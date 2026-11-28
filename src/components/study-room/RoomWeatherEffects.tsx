@@ -19,15 +19,16 @@ export default function RoomWeatherEffects({
   const particleCount = weather === 'clear' ? 0 : isMobile ? 80 : 160;
   const dustCount = ambientEffects ? (isMobile ? 25 : 45) : 0;
 
-  // Weather particles strictly outside the back window (z between -4.6 and -6.2)
+  // Weather particles (outside back window for rain/snow/sakura, ambient room-wide for fireflies)
   const weatherGeo = useMemo(() => {
     const geo = new THREE.BufferGeometry();
     if (particleCount === 0) return geo;
     const positions = new Float32Array(particleCount * 3);
+    const isFireflies = weather === 'fireflies';
     for (let i = 0; i < particleCount; i++) {
-      positions[i * 3] = (Math.random() - 0.5) * 4.4;
-      positions[i * 3 + 1] = 0.6 + Math.random() * 3.8;
-      positions[i * 3 + 2] = -4.55 - Math.random() * 1.4;
+      positions[i * 3] = (Math.random() - 0.5) * (isFireflies ? 8.5 : 4.4);
+      positions[i * 3 + 1] = 0.6 + Math.random() * (isFireflies ? 2.8 : 3.8);
+      positions[i * 3 + 2] = isFireflies ? (Math.random() - 0.5) * 6.5 : -4.55 - Math.random() * 1.4;
     }
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     return geo;
@@ -60,18 +61,32 @@ export default function RoomWeatherEffects({
   }, [dustGeo]);
 
   useFrame(({ clock }, delta) => {
+    const t = clock.getElapsedTime();
     if (weatherRef.current && particleCount > 0) {
       const posAttr = weatherRef.current.geometry.getAttribute('position') as THREE.BufferAttribute;
       const arr = posAttr.array as Float32Array;
-      const speedY = weather === 'rain' ? 6.5 : 1.15;
-      const driftX = weather === 'rain' ? -0.35 : Math.sin(clock.getElapsedTime() * 0.9) * 0.3;
+      if (weather === 'fireflies') {
+        for (let i = 0; i < particleCount; i++) {
+          arr[i * 3] += Math.sin(t * 0.7 + i * 1.3) * 0.14 * delta;
+          arr[i * 3 + 1] += Math.cos(t * 0.9 + i * 0.8) * 0.12 * delta;
+          arr[i * 3 + 2] += Math.sin(t * 0.5 + i * 0.6) * 0.14 * delta;
+        }
+      } else {
+        const speedY = weather === 'rain' ? 6.5 : weather === 'sakura' ? 0.75 : 1.15;
+        const driftX =
+          weather === 'rain'
+            ? -0.35
+            : weather === 'sakura'
+            ? 0.42 + Math.sin(t * 1.4) * 0.35
+            : Math.sin(t * 0.9) * 0.3;
 
-      for (let i = 0; i < particleCount; i++) {
-        arr[i * 3 + 1] -= speedY * delta;
-        arr[i * 3] += driftX * delta;
-        if (arr[i * 3 + 1] < 0.4) {
-          arr[i * 3 + 1] = 4.3;
-          arr[i * 3] = (Math.random() - 0.5) * 4.4;
+        for (let i = 0; i < particleCount; i++) {
+          arr[i * 3 + 1] -= speedY * delta;
+          arr[i * 3] += driftX * delta;
+          if (arr[i * 3 + 1] < 0.4) {
+            arr[i * 3 + 1] = 4.3;
+            arr[i * 3] = (Math.random() - 0.5) * 4.4;
+          }
         }
       }
       posAttr.needsUpdate = true;
@@ -80,7 +95,6 @@ export default function RoomWeatherEffects({
     if (dustRef.current && dustCount > 0) {
       const posAttr = dustRef.current.geometry.getAttribute('position') as THREE.BufferAttribute;
       const arr = posAttr.array as Float32Array;
-      const t = clock.getElapsedTime();
       for (let i = 0; i < dustCount; i++) {
         arr[i * 3 + 1] += Math.sin(t + i) * 0.0012;
       }
@@ -88,15 +102,26 @@ export default function RoomWeatherEffects({
     }
   });
 
+  const weatherColor =
+    weather === 'rain'
+      ? '#93c5fd'
+      : weather === 'sakura'
+      ? '#f9a8d4'
+      : weather === 'fireflies'
+      ? '#fde047'
+      : '#f8fafc';
+  const weatherSize =
+    weather === 'rain' ? 0.055 : weather === 'sakura' ? 0.11 : weather === 'fireflies' ? 0.095 : 0.085;
+
   return (
     <group>
       {particleCount > 0 && (
         <points ref={weatherRef} geometry={weatherGeo}>
           <pointsMaterial
-            color={weather === 'rain' ? '#93c5fd' : '#f8fafc'}
-            size={weather === 'rain' ? 0.055 : 0.085}
+            color={weatherColor}
+            size={weatherSize}
             transparent
-            opacity={weather === 'rain' ? 0.65 : 0.85}
+            opacity={weather === 'rain' ? 0.65 : weather === 'fireflies' ? 0.9 : 0.85}
             sizeAttenuation
             depthWrite={false}
           />

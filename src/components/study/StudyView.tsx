@@ -42,6 +42,7 @@ import {
   searchStudyWorkspace,
 } from '../../lib/studyIntelligence.ts';
 import { saveTimerState } from '../../lib/timerEngine.ts';
+import { exportExamCheatSheet } from '../../lib/studyCheatSheetExporter.ts';
 import { ThemeCard, ThemeButton, ThemeBadge } from '../ui/ThemePrimitives.tsx';
 import {
   AnimatedNumber,
@@ -1612,9 +1613,31 @@ export const StudyView: React.FC = () => {
                   >
                     <span className="flex items-center gap-2.5">
                       <Bookmark className="w-3.5 h-3.5 text-amber-400" fill={isBookmarksOnly ? 'currentColor' : 'none'} />
-                      <span>Bookmarks Only</span>
+                      <span>Important Only (⭐)</span>
                     </span>
                     {isBookmarksOnly && <Check className="w-3.5 h-3.5 text-emerald-400" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHeaderToolsOpen(false);
+                      const res = exportExamCheatSheet({
+                        topics: activeTopics,
+                        notes,
+                        flashcards,
+                        subjects,
+                        subjectCode: selectedSubjectCode,
+                      });
+                      if (!res.exported) {
+                        showToast('Star/Bookmark at least one topic, note, or flashcard first!', 'info');
+                      } else {
+                        showToast(`Generated Exam-Night Cheat Sheet (${res.itemCount} starred items)`, 'success');
+                      }
+                    }}
+                    className="w-full px-3 py-2 rounded-xl hover:bg-[var(--ff-surface-muted)] flex items-center gap-2.5 text-[var(--ff-text-primary)] text-left"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Exam-Night Cheat Sheet</span>
                   </button>
                   <button
                     type="button"

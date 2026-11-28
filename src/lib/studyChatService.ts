@@ -29,6 +29,7 @@ import type {
   StudyChatMessage,
   StudyChatMessageType,
 } from '../features/social/squad-types.ts';
+import { playMessageNotificationSound } from './sound.ts';
 
 export type ChatChannelKind = 'squad' | 'dm';
 
@@ -515,4 +516,107 @@ export function markChatRoomRead(uid: string, channel: ChatChannelRef, timestamp
   } catch {
     // ignore
   }
+}
+
+const CHAT_MUTE_STORAGE_PREFIX = 'ff_chat_sound_muted_v1_';
+const CHAT_MUTE_EVENT = 'ff:chat-mute-changed';
+const CHAT_SESSION_START_MS = Date.now();
+const seenIncomingMessageIds = new Set<string>();
+
+function chatMuteStorageKey(uid?: string | null): string {
+  return `${CHAT_MUTE_STORAGE_PREFIX}${uid?.trim() || 'guest'}`;
+}
+
+export function isChatSoundMuted(uid?: string | null): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(chatMuteStorageKey(uid)) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setChatSoundMuted(uid: string | null | undefined, muted: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const key = chatMuteStorageKey(uid);
+    if (muted) {
+      window.localStorage.setItem(key, '1');
+    } else {
+      window.localStorage.removeItem(key);
+    }
+    window.dispatchEvent(
+      new CustomEvent(CHAT_MUTE_EVENT, {
+        detail: { key, muted },
+      })
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function subscribeChatSoundMute(
+  uid: string | null | undefined,
+  onChange: (muted: boolean) => void
+): () => void {
+  onChange(isChatSoundMuted(uid));
+  if (typeof window === 'undefined') return () => {};
+
+  const targetKey = chatMuteStorageKey(uid);
+  const handleCustom = (evt: Event) => {
+    const detail = (evt as CustomEvent<{ key?: string; muted?: boolean }>).detail;
+    if (detail?.key === targetKey && typeof detail.muted === 'boolean') {
+      onChange(detail.muted);
+    }
+  };
+  const handleStorage = (evt: StorageEvent) => {
+    if (evt.key === null || evt.key === targetKey) {
+      onChange(isChatSoundMuted(uid));
+    }
+  };
+
+  window.addEventListener(CHAT_MUTE_EVENT, handleCustom);
+  window.addEventListener('storage', handleStorage);
+  return () => {
+    window.removeEventListener(CHAT_MUTE_EVENT, handleCustom);
+    window.removeEventListener('storage', handleStorage);
+  };
+}
+
+/**
+ * Plays a chat notification chime once per newly arrived incoming message
+ * (ignoring initial history loads, own messages, and muted state).
+ */
+export function notifyIncomingChatMessages(params: {
+  messages: StudyChatMessage[];
+  currentUid: string;
+  soundEnabled?: boolean;
+  soundVolume?: number;
+}): boolean {
+  const { messages, currentUid, soundEnabled = true, soundVolume = 70 } = params;
+  if (!messages.length) return false;
+
+  let shouldChime = false;
+  for (const msg of messages) {
+    if (!msg?.id) continue;
+    if (seenIncomingMessageIds.has(msg.id)) continue;
+    seenIncomingMessageIds.add(msg.id);
+    if (seenIncomingMessageIds.size > 500) {
+      const oldest = seenIncomingMessageIds.values().next().value;
+      if (oldest) seenIncomingMessageIds.delete(oldest);
+    }
+    if (
+      currentUid &&
+      msg.senderId !== currentUid &&
+      (msg.createdAt || 0) >= CHAT_SESSION_START_MS - 2000
+    ) {
+      shouldChime = true;
+    }
+  }
+
+  if (!shouldChime) return false;
+  if (soundEnabled === false || isChatSoundMuted(currentUid)) return false;
+
+  playMessageNotificationSound(true, soundVolume);
+  return true;
 }

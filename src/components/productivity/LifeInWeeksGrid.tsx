@@ -146,6 +146,22 @@ export const LifeInWeeksGrid: React.FC = () => {
     };
   }, [birthDate]);
 
+  const nextMilestone = useMemo(() => {
+    const upcoming = milestones
+      .map((m) => ({
+        milestone: m,
+        targetWeek: m.age * 52 + (((m.weekIndex % 52) + 52) % 52),
+      }))
+      .filter((item) => item.targetWeek > stats.totalWeeksLived)
+      .sort((a, b) => a.targetWeek - b.targetWeek);
+    if (upcoming.length === 0) return null;
+    const first = upcoming[0];
+    return {
+      title: first.milestone.title || first.milestone.label,
+      weeksLeft: first.targetWeek - stats.totalWeeksLived,
+    };
+  }, [milestones, stats.totalWeeksLived]);
+
   const milestoneMap = useMemo(() => {
     const map = new Map<number, LifeMilestone[]>();
     for (const m of milestones) {
@@ -198,6 +214,11 @@ export const LifeInWeeksGrid: React.FC = () => {
             </span>
             <h2 className="text-lg font-bold text-[var(--ff-text-primary)]">Life in Weeks (Memento Mori)</h2>
             <ThemeBadge tone="accent">90-Year Horizon</ThemeBadge>
+            {nextMilestone && (
+              <ThemeBadge tone="warning">
+                ⏳ {nextMilestone.title}: {nextMilestone.weeksLeft}w left
+              </ThemeBadge>
+            )}
           </div>
           <p className="text-xs text-[var(--ff-text-muted)]">
             Every square represents one single week of your life. Make each one count intentionally.

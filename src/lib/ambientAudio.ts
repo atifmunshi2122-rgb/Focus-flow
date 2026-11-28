@@ -1,4 +1,50 @@
 export type AmbientPreset = 'off' | 'rain' | 'drone' | 'ocean' | 'cafe';
+export type AmbientLayerId = 'rain' | 'cafe' | 'lofi' | 'ocean' | 'drone';
+export type AmbientMixerState = Record<AmbientLayerId, number>;
+
+export interface AmbientMixerPreset {
+  id: string;
+  name: string;
+  layers: AmbientMixerState;
+  builtIn?: boolean;
+}
+
+export const DEFAULT_MIXER_STATE: AmbientMixerState = {
+  rain: 0,
+  cafe: 0,
+  lofi: 0,
+  ocean: 0,
+  drone: 0,
+};
+
+export const BUILT_IN_MIXER_PRESETS: AmbientMixerPreset[] = [
+  {
+    id: 'monsoon_study',
+    name: 'Monsoon Study',
+    layers: { rain: 0.45, cafe: 0, lofi: 0.30, ocean: 0, drone: 0 },
+    builtIn: true,
+  },
+  {
+    id: 'night_coder',
+    name: 'Night Coder',
+    layers: { rain: 0.25, cafe: 0, lofi: 0.40, ocean: 0, drone: 0.18 },
+    builtIn: true,
+  },
+  {
+    id: 'cafe_focus',
+    name: 'Cafe Focus',
+    layers: { rain: 0, cafe: 0.45, lofi: 0.25, ocean: 0, drone: 0 },
+    builtIn: true,
+  },
+  {
+    id: 'deep_ocean',
+    name: 'Deep Ocean',
+    layers: { rain: 0, cafe: 0, lofi: 0, ocean: 0.45, drone: 0.22 },
+    builtIn: true,
+  },
+];
+
+const MIXER_PRESETS_STORAGE_KEY = 'ff_ambient_mixer_presets_v1';
 
 interface ActiveNodes {
   masterGain: GainNode;
@@ -66,6 +112,7 @@ export async function startSoundscape(
 ): Promise<AmbientPreset> {
   if (preset === 'off') {
     stopSoundscape();
+  stopAmbientMixer();
     return 'off';
   }
 
@@ -81,6 +128,7 @@ export async function startSoundscape(
   }
 
   stopSoundscape();
+  stopAmbientMixer();
   currentVolume = Math.max(0, Math.min(1, volume));
   const masterGain = ctx.createGain();
   masterGain.gain.setValueAtTime(0.0001, ctx.currentTime);
@@ -156,4 +204,220 @@ export async function startSoundscape(
   };
   currentPreset = preset;
   return preset;
+}
+
+const activeMixerLayers = new Map<AmbientLayerId, ActiveNodes>();
+let mixerState: AmbientMixerState = { ...DEFAULT_MIXER_STATE };
+
+function startSingleLayerNode(
+  ctx: AudioContext,
+  layer: AmbientLayerId,
+  volume: number
+): ActiveNodes {
+  const masterGain = ctx.createGain();
+  masterGain.gain.setValueAtTime(0.0001, ctx.currentTime);
+  masterGain.gain.exponentialRampToValueAtTime(Math.max(0.005, volume), ctx.currentTime + 0.35);
+  masterGain.connect(ctx.destination);
+  const stoppers: Array<() => void> = [];
+
+  if (layer === 'rain' || layer === 'ocean' || layer === 'cafe') {
+    const source = ctx.createBufferSource();
+    source.buffer = createNoiseBuffer(ctx, 5);
+    source.loop = true;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = layer === 'rain' ? 'lowpass' : layer === 'cafe' ? 'bandpass' : 'lowpass';
+    filter.frequency.setValueAtTime(
+      layer === 'rain' ? 780 : layer === 'cafe' ? 520 : 380,
+      ctx.currentTime
+    );
+    filter.Q.setValueAtTime(layer === 'cafe' ? 0.65 : 0.9, ctx.currentTime);
+
+    if (layer === 'ocean') {
+      const lfo = ctx.createOscillator();
+      const lfoGain = ctx.createGain();
+      lfo.type = 'sine';
+      lfo.frequency.setValueAtTime(0.11, ctx.currentTime);
+      lfoGain.gain.setValueAtTime(240, ctx.currentTime);
+      lfo.connect(lfoGain);
+      lfoGain.connect(filter.frequency);
+      lfo.start();
+      stoppers.push(() => {
+        lfo.stop();
+        lfo.disconnect();
+      });
+    }
+
+    source.connect(filter);
+    filter.connect(masterGain);
+    source.start();
+    stoppers.push(() => {
+      source.stop();
+      source.disconnect();
+    });
+  } else if (layer === 'lofi') {
+    // Warm Lo-Fi minor-9th pad chord with gentle lowpass warmth
+    const freqs = [174.61, 220.0, 261.63, 329.63, 392.0];
+    const oscGain = ctx.createGain();
+    oscGain.gain.setValueAtTime(0.11, ctx.currentTime);
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(620, ctx.currentTime);
+    oscGain.connect(filter);
+    filter.connect(masterGain);
+
+    for (const freq of freqs) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, ctx.currentTime);
+      osc.connect(oscGain);
+      osc.start();
+      stoppers.push(() => {
+        osc.stop();
+        osc.disconnect();
+      });
+    }
+  } else if (layer === 'drone') {
+    const freqs = [110, 164.81, 220];
+    const oscGain = ctx.createGain();
+    oscGain.gain.setValueAtTime(0.16, ctx.currentTime);
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(420, ctx.currentTime);
+    oscGain.connect(filter);
+    filter.connect(masterGain);
+
+    for (const freq of freqs) {
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, ctx.currentTime);
+      osc.connect(oscGain);
+      osc.start();
+      stoppers.push(() => {
+        osc.stop();
+        osc.disconnect();
+      });
+    }
+  }
+
+  return {
+    masterGain,
+    cleanup: () => {
+      stoppers.forEach((fn) => fn());
+      masterGain.disconnect();
+    },
+  };
+}
+
+export function stopAmbientMixer(): void {
+  activeMixerLayers.forEach((node) => {
+    try {
+      node.cleanup();
+    } catch {
+      // Ignore already disconnected nodes
+    }
+  });
+  activeMixerLayers.clear();
+  mixerState = { ...DEFAULT_MIXER_STATE };
+}
+
+export function getAmbientMixerState(): AmbientMixerState {
+  return { ...mixerState };
+}
+
+export async function setAmbientMixerLayers(
+  nextLayers: Partial<AmbientMixerState>
+): Promise<AmbientMixerState> {
+  const merged: AmbientMixerState = {
+    ...mixerState,
+    ...nextLayers,
+  };
+  mixerState = merged;
+
+  const hasAny = (Object.values(merged) as number[]).some((v) => v > 0.01);
+  if (!hasAny) {
+    stopAmbientMixer();
+    return { ...DEFAULT_MIXER_STATE };
+  }
+
+  // Stop single-preset soundscape when multi-layer mixer is active
+  stopSoundscape();
+
+  const ctx = getOrCreateContext();
+  if (!ctx) return merged;
+  if (ctx.state === 'suspended') {
+    try {
+      await ctx.resume();
+    } catch {
+      return merged;
+    }
+  }
+
+  (Object.keys(merged) as AmbientLayerId[]).forEach((layer) => {
+    const vol = Math.max(0, Math.min(0.9, Number(merged[layer]) || 0));
+    const existing = activeMixerLayers.get(layer);
+    if (vol <= 0.01) {
+      if (existing) {
+        try {
+          existing.cleanup();
+        } catch {
+          // ignore
+        }
+        activeMixerLayers.delete(layer);
+      }
+    } else if (existing) {
+      existing.masterGain.gain.setTargetAtTime(vol, ctx.currentTime, 0.08);
+    } else {
+      activeMixerLayers.set(layer, startSingleLayerNode(ctx, layer, vol));
+    }
+  });
+
+  return { ...mixerState };
+}
+
+export function loadCustomMixerPresets(): AmbientMixerPreset[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(MIXER_PRESETS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomMixerPreset(
+  name: string,
+  layers: AmbientMixerState
+): AmbientMixerPreset[] {
+  const cleanName = name.trim().slice(0, 32);
+  if (!cleanName || typeof window === 'undefined') return loadCustomMixerPresets();
+  const existing = loadCustomMixerPresets();
+  const next: AmbientMixerPreset[] = [
+    ...existing.filter((p) => p.name.toLowerCase() !== cleanName.toLowerCase()),
+    {
+      id: `mix_${Date.now().toString(36)}`,
+      name: cleanName,
+      layers: { ...layers },
+    },
+  ];
+  try {
+    window.localStorage.setItem(MIXER_PRESETS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
+export function deleteCustomMixerPreset(id: string): AmbientMixerPreset[] {
+  const next = loadCustomMixerPresets().filter((p) => p.id !== id);
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(MIXER_PRESETS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  }
+  return next;
 }

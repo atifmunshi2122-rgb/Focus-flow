@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Award, Flame, History, Sparkles, Trophy } from 'lucide-react';
+import { Award, Flame, Gamepad2, History, Sparkles, Trophy } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { api } from '../../lib/api.ts';
+import type { FocusSession, Task } from '../../types/index.ts';
+import type { StudyTopic } from '../../types/study.ts';
 import type {
   Achievement,
   GamificationLeaderboardCategory,
@@ -28,8 +30,9 @@ import {
 import GamificationHUD from './GamificationHUD.tsx';
 import AchievementCard from './AchievementCard.tsx';
 import Leaderboard, { type LeaderboardEntry } from './Leaderboard.tsx';
+import GamingZoneView from './GamingZoneView.tsx';
 
-type GamificationSubTab = 'overview' | 'achievements' | 'leaderboard' | 'history' | 'streaks';
+type GamificationSubTab = 'overview' | 'gaming_zone' | 'achievements' | 'leaderboard' | 'history' | 'streaks';
 
 const CATEGORY_OPTIONS: Array<{ id: GamificationLeaderboardCategory; label: string }> = [
   { id: 'global', label: 'Global' },
@@ -41,7 +44,7 @@ const CATEGORY_OPTIONS: Array<{ id: GamificationLeaderboardCategory; label: stri
 ];
 
 export const GamificationHubView: React.FC = () => {
-  const { user, firebaseUser, habits, settings, refreshKey, setCurrentTab } = useApp();
+  const { user, firebaseUser, habits, settings, refreshKey, setCurrentTab, showToast } = useApp();
   const currentUserId = firebaseUser?.uid || user?.id || 'usr_guest';
 
   const cacheKey = `focusflow_rpg_cache_${currentUserId}`;
@@ -68,6 +71,9 @@ export const GamificationHubView: React.FC = () => {
   const [transactions, setTransactions] = useState<XPTransaction[]>(
     () => cachedSnapshot?.transactions ?? []
   );
+  const [rawTasks, setRawTasks] = useState<Task[]>([]);
+  const [rawSessions, setRawSessions] = useState<FocusSession[]>([]);
+  const [rawTopics, setRawTopics] = useState<StudyTopic[]>([]);
 
   const [lbCategory, setLbCategory] = useState<GamificationLeaderboardCategory>('all_time');
   const [lbEntries, setLbEntries] = useState<LeaderboardEntry[]>([]);
@@ -125,6 +131,9 @@ export const GamificationHubView: React.FC = () => {
         timezone: settings?.timezone,
       });
 
+      setRawTasks(Array.isArray(tasks) ? tasks : []);
+      setRawSessions(Array.isArray(focusSessions) ? focusSessions : []);
+      setRawTopics(Array.isArray(studyTopics) ? studyTopics : []);
       setProfile(computed.profile);
       setProgress(computed.progress);
       setAchievements(computed.achievements);
@@ -301,6 +310,7 @@ export const GamificationHubView: React.FC = () => {
           {(
             [
               { id: 'overview', label: 'Overview', icon: Sparkles },
+              { id: 'gaming_zone', label: 'Gaming Zone', icon: Gamepad2 },
               { id: 'achievements', label: `Achievements (${unlockedCount}/${achievements.length})`, icon: Award },
               { id: 'leaderboard', label: 'XP Leaderboard', icon: Trophy },
               { id: 'history', label: 'XP History', icon: History },
@@ -335,6 +345,17 @@ export const GamificationHubView: React.FC = () => {
           Open 3D Study Room →
         </button>
       </div>
+
+      {/* Gaming Zone */}
+      {subTab === 'gaming_zone' && (
+        <GamingZoneView
+          userId={currentUserId}
+          tasks={rawTasks}
+          focusSessions={rawSessions}
+          topics={rawTopics}
+          onNotify={(msg, type) => showToast?.(msg, type || 'info')}
+        />
+      )}
 
       {/* Overview */}
       {subTab === 'overview' && (

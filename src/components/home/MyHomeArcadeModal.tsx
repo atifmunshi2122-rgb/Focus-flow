@@ -1,29 +1,31 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Gamepad2, Globe2, Send, Sparkles, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Gamepad2, Globe2, Send, Sparkles, Volume2, VolumeX, X } from 'lucide-react';
 import {
   DREAM_GLOBE_CITIES,
   type DreamGlobeDestination,
   type PaperAirplaneMessage,
 } from '../../features/home/homeDreamAndArcade.ts';
+import {
+  ARCADE_GAMES,
+  type ArcadeDifficulty,
+  type ArcadeGameId,
+} from '../../lib/gamingZoneEngine.ts';
+import { ArcadeGameStage } from '../gamification/ArcadeGames.tsx';
 
 /* ------------------------------------------------------------------ *
- * 1. Playable 2-Minute Break Retro Arcade (Snake & Pong)
+ * 1. Playable 2-Minute Break Retro Arcade (All 7 Zero-AI Games)
  * ------------------------------------------------------------------ */
 export const ArcadeMiniGameModal: React.FC<{
   highScore: number;
   onUpdateHighScore: (score: number) => void;
   onClose: () => void;
 }> = ({ highScore, onUpdateHighScore, onClose }) => {
-  const [gameMode, setGameMode] = useState<'snake' | 'pong'>('snake');
+  const [gameMode, setGameMode] = useState<ArcadeGameId>('snake');
+  const [difficulty, setDifficulty] = useState<ArcadeDifficulty>('normal');
   const [score, setScore] = useState(0);
   const [breakSecLeft, setBreakSecLeft] = useState(120);
-  const [gameOver, setGameOver] = useState(false);
+  const [sfxMuted, setSfxMuted] = useState(false);
 
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const dirRef = useRef<{ dx: number; dy: number }>({ dx: 1, dy: 0 });
-  const paddleYRef = useRef(100);
-
-  // 2-minute break timer
   useEffect(() => {
     const id = window.setInterval(() => {
       setBreakSecLeft((s) => (s <= 1 ? 0 : s - 1));
@@ -31,229 +33,94 @@ export const ArcadeMiniGameModal: React.FC<{
     return () => window.clearInterval(id);
   }, []);
 
-  // Keyboard controls
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const k = e.key.toLowerCase();
-      if (gameMode === 'snake') {
-        if ((k === 'arrowup' || k === 'w') && dirRef.current.dy !== 1) dirRef.current = { dx: 0, dy: -1 };
-        else if ((k === 'arrowdown' || k === 's') && dirRef.current.dy !== -1) dirRef.current = { dx: 0, dy: 1 };
-        else if ((k === 'arrowleft' || k === 'a') && dirRef.current.dx !== 1) dirRef.current = { dx: -1, dy: 0 };
-        else if ((k === 'arrowright' || k === 'd') && dirRef.current.dx !== -1) dirRef.current = { dx: 1, dy: 0 };
-      } else {
-        if (k === 'arrowup' || k === 'w') paddleYRef.current = Math.max(10, paddleYRef.current - 22);
-        else if (k === 'arrowdown' || k === 's') paddleYRef.current = Math.min(180, paddleYRef.current + 22);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [gameMode]);
-
-  // Game Loop (Snake & Pong)
-  useEffect(() => {
-    setScore(0);
-    setGameOver(false);
-    dirRef.current = { dx: 1, dy: 0 };
-
-    const cols = 20;
-    const rows = 15;
-    const cell = 16;
-
-    let snake = [
-      { x: 6, y: 7 },
-      { x: 5, y: 7 },
-      { x: 4, y: 7 },
-    ];
-    let food = { x: 14, y: 7 };
-    let localScore = 0;
-
-    // Pong state
-    let bx = 160;
-    let by = 120;
-    let bvx = 3.2;
-    let bvy = 2.4;
-    let aiY = 100;
-
-    const tickMs = gameMode === 'snake' ? 125 : 22;
-    const id = window.setInterval(() => {
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-
-      ctx.fillStyle = '#060918';
-      ctx.fillRect(0, 0, 320, 240);
-
-      if (gameMode === 'snake') {
-        const head = {
-          x: (snake[0].x + dirRef.current.dx + cols) % cols,
-          y: (snake[0].y + dirRef.current.dy + rows) % rows,
-        };
-        if (snake.some((s) => s.x === head.x && s.y === head.y)) {
-          setGameOver(true);
-          window.clearInterval(id);
-          return;
-        }
-        snake = [head, ...snake];
-        if (head.x === food.x && head.y === food.y) {
-          localScore += 10;
-          setScore(localScore);
-          if (localScore > highScore) onUpdateHighScore(localScore);
-          food = {
-            x: Math.floor(Math.random() * cols),
-            y: Math.floor(Math.random() * rows),
-          };
-        } else {
-          snake.pop();
-        }
-
-        ctx.fillStyle = '#f43f5e';
-        ctx.fillRect(food.x * cell + 2, food.y * cell + 2, cell - 4, cell - 4);
-        snake.forEach((seg, idx) => {
-          ctx.fillStyle = idx === 0 ? '#34d399' : '#10b981';
-          ctx.fillRect(seg.x * cell + 1, seg.y * cell + 1, cell - 2, cell - 2);
-        });
-      } else {
-        bx += bvx;
-        by += bvy;
-        if (by <= 6 || by >= 234) bvy = -bvy;
-        aiY += (by - (aiY + 25)) * 0.09;
-
-        // Player left paddle
-        if (bx <= 22 && bx >= 12 && by >= paddleYRef.current && by <= paddleYRef.current + 50) {
-          bvx = Math.abs(bvx) * 1.03;
-          localScore += 5;
-          setScore(localScore);
-          if (localScore > highScore) onUpdateHighScore(localScore);
-        }
-        // AI right paddle
-        if (bx >= 298 && bx <= 308 && by >= aiY && by <= aiY + 50) {
-          bvx = -Math.abs(bvx);
-        }
-        if (bx < 0 || bx > 320) {
-          bx = 160;
-          by = 120;
-          bvx = 3.2;
-        }
-
-        ctx.fillStyle = '#38bdf8';
-        ctx.fillRect(14, paddleYRef.current, 8, 50);
-        ctx.fillStyle = '#c084fc';
-        ctx.fillRect(298, aiY, 8, 50);
-        ctx.fillStyle = '#fde047';
-        ctx.beginPath();
-        ctx.arc(bx, by, 5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }, tickMs);
-
-    return () => window.clearInterval(id);
-  }, [gameMode]);
+  const currentMeta = ARCADE_GAMES.find((g) => g.id === gameMode) || ARCADE_GAMES[0];
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4">
-      <div className="w-full max-w-md rounded-2xl border border-purple-400/35 bg-[#090d24] text-slate-100 shadow-2xl overflow-hidden">
+      <div className="w-full max-w-lg rounded-2xl border border-purple-400/35 bg-[#090d24] text-slate-100 shadow-2xl overflow-hidden">
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-white/10">
           <div className="flex items-center gap-2">
             <Gamepad2 className="w-5 h-5 text-purple-300" />
             <div>
-              <h3 className="text-sm font-bold text-white">Focus Break Arcade</h3>
+              <h3 className="text-sm font-bold text-white">Focus Break Arcade · 7 Games</h3>
               <p className="text-[11px] text-purple-200/80">
-                Break Left: {Math.floor(breakSecLeft / 60)}:{String(breakSecLeft % 60).padStart(2, '0')} · Best: {highScore}
+                Break Left: {Math.floor(breakSecLeft / 60)}:{String(breakSecLeft % 60).padStart(2, '0')} · Best: {Math.max(highScore, score)}
               </p>
             </div>
           </div>
-          <button type="button" onClick={onClose} className="p-1.5 rounded-lg hover:bg-white/10">
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSfxMuted((m) => !m)}
+              className="p-1.5 rounded-lg hover:bg-white/10"
+              title={sfxMuted ? 'Unmute 8-bit SFX' : 'Mute 8-bit SFX'}
+            >
+              {sfxMuted ? <VolumeX className="w-4 h-4 text-rose-300" /> : <Volume2 className="w-4 h-4 text-emerald-300" />}
+            </button>
+            <button type="button" onClick={onClose} className="p-1.5 rounded-lg hover:bg-white/10">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         <div className="p-4 space-y-3 flex flex-col items-center">
-          <div className="flex items-center justify-between w-full text-xs">
-            <div className="flex gap-1.5">
+          {/* Game Selector Pills */}
+          <div className="flex flex-wrap items-center justify-center gap-1.5 w-full text-[11px]">
+            {ARCADE_GAMES.map((g) => (
               <button
+                key={g.id}
                 type="button"
-                onClick={() => setGameMode('snake')}
-                className={`px-3 py-1 rounded-lg font-semibold ${
-                  gameMode === 'snake' ? 'bg-emerald-500 text-slate-950' : 'bg-white/10 text-slate-300'
+                onClick={() => {
+                  setGameMode(g.id);
+                  setScore(0);
+                }}
+                className={`px-2.5 py-1 rounded-lg font-semibold transition ${
+                  gameMode === g.id
+                    ? 'bg-indigo-500 text-white'
+                    : 'bg-white/10 text-slate-300 hover:bg-white/15'
                 }`}
               >
-                🐍 Snake
+                {g.emoji} {g.title}
               </button>
-              <button
-                type="button"
-                onClick={() => setGameMode('pong')}
-                className={`px-3 py-1 rounded-lg font-semibold ${
-                  gameMode === 'pong' ? 'bg-sky-500 text-slate-950' : 'bg-white/10 text-slate-300'
-                }`}
-              >
-                🏓 Pong
-              </button>
-            </div>
-            <span className="font-mono font-bold text-amber-300">Score: {score}</span>
+            ))}
           </div>
 
-          <canvas
-            ref={canvasRef}
-            width={320}
-            height={240}
-            className="rounded-xl border border-purple-500/40 shadow-inner bg-[#060918]"
+          <div className="flex items-center justify-between w-full text-xs">
+            <div className="flex gap-1 bg-white/5 p-0.5 rounded-lg border border-white/10 text-[10px]">
+              {(['chill', 'normal', 'turbo'] as const).map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => setDifficulty(d)}
+                  className={`px-2 py-0.5 rounded capitalize font-bold ${
+                    difficulty === d ? 'bg-purple-500 text-white' : 'text-slate-400'
+                  }`}
+                >
+                  {d}
+                </button>
+              ))}
+            </div>
+            <span className="font-mono font-bold text-amber-300">
+              Score: {score} {currentMeta.scoreUnit}
+            </span>
+          </div>
+
+          <ArcadeGameStage
+            gameId={gameMode}
+            difficulty={difficulty}
+            themeId="cyber_neon"
+            sfxMuted={sfxMuted}
+            highScore={highScore}
+            onScoreChange={(s) => {
+              setScore(s);
+              if (s > highScore) onUpdateHighScore(s);
+            }}
+            onGameEnd={(finalScore) => {
+              if (finalScore > highScore) onUpdateHighScore(finalScore);
+            }}
           />
 
-          {gameOver && (
-            <div className="text-xs font-semibold text-rose-300">
-              Game Over! Switch game or reopen to play again.
-            </div>
-          )}
-
-          {/* Touch / Click D-pad Controls */}
-          <div className="flex items-center gap-2 text-xs">
-            <button
-              type="button"
-              onClick={() =>
-                gameMode === 'snake'
-                  ? dirRef.current.dx !== 1 && (dirRef.current = { dx: -1, dy: 0 })
-                  : undefined
-              }
-              className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20"
-            >
-              ◀
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                gameMode === 'snake'
-                  ? dirRef.current.dy !== 1 && (dirRef.current = { dx: 0, dy: -1 })
-                  : (paddleYRef.current = Math.max(10, paddleYRef.current - 26))
-              }
-              className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20"
-            >
-              ▲
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                gameMode === 'snake'
-                  ? dirRef.current.dy !== -1 && (dirRef.current = { dx: 0, dy: 1 })
-                  : (paddleYRef.current = Math.min(180, paddleYRef.current + 26))
-              }
-              className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20"
-            >
-              ▼
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                gameMode === 'snake'
-                  ? dirRef.current.dx !== -1 && (dirRef.current = { dx: 1, dy: 0 })
-                  : undefined
-              }
-              className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20"
-            >
-              ▶
-            </button>
-          </div>
-          <p className="text-[10px] text-slate-400">Use Arrow Keys or WASD to play</p>
+          <p className="text-[10px] text-slate-400">{currentMeta.controlsHint}</p>
         </div>
       </div>
     </div>

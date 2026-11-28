@@ -22,6 +22,8 @@ import {
   playTimerStartSound,
   playTimerPauseSound,
   playAlertTone,
+  startPomodoroRing,
+  stopPomodoroRing,
   playErrorSound,
   unlockAudioContext,
 } from '../lib/sound.ts';
@@ -86,6 +88,7 @@ export type NavTab =
   | 'timeblocks'
   | 'tasks'
   | 'habits'
+  | 'fitness'
   | 'study'
   | 'leaderboard'
   | 'gamification'
@@ -114,6 +117,7 @@ export const VALID_NAV_TABS: readonly NavTab[] = [
   'timeblocks',
   'tasks',
   'habits',
+  'fitness',
   'study',
   'leaderboard',
   'gamification',
@@ -2563,11 +2567,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
     }
     setIsRunning(false);
+    stopPomodoroRing();
     playTimerPauseSound(settings?.soundEnabled ?? true, settings?.soundVolume);
   }, [settings, clearTimerHandles, timerEngine, firebaseUser?.uid]);
 
   const resetTimer = useCallback(() => {
     clearTimerHandles();
+    stopPomodoroRing();
     unlockAudioContext();
     finalizeInterruptedWorkSession('reset');
     targetEndTimeMsRef.current = null;
@@ -2867,7 +2873,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       if (modeNow === 'work') {
         const tone = currentPom?.alertTone || 'chime';
-        playAlertTone(tone, isSound, soundVol);
+        startPomodoroRing(tone, isSound, soundVol, 12_000);
         toastNow('Focus session complete! Great work!', 'success');
 
         const currentCycles = (completedCycleCountRef.current || 0) + 1;
@@ -3119,7 +3125,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }, 1000);
         }
       } else {
-        playBreakEndSound(isSound, soundVol);
+        startPomodoroRing('break', isSound, soundVol, 12_000);
         toastNow('Break finished! Ready to focus?', 'info');
 
         if (currentPom?.desktopNotifications) {
@@ -3414,6 +3420,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       focus: 'Pomodoro Timer & Focus Lab',
       clock: 'Real Clock',
       habits: 'Habit Tracker',
+      fitness: 'Fitness & Health',
       tasks: 'Task Manager',
       study: 'Study Management System',
       leaderboard: 'Study Leaderboard',

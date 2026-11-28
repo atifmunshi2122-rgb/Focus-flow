@@ -26,6 +26,11 @@ import { GoogleCalendarSyncPanel } from './GoogleCalendarSyncPanel.tsx';
 import { googleCalendarClient } from '../../lib/googleCalendarService.ts';
 import type { GoogleCalendarEntry } from '../../types/calendar.ts';
 import {
+  autoScheduleTasksIntoFreeSlots,
+  buildIcsCalendarContent,
+  downloadIcsFile,
+} from '../../lib/calendarExport.ts';
+import {
   Calendar as CalendarIcon,
   ChevronLeft,
   ChevronRight,
@@ -114,6 +119,56 @@ export const ProductivityCalendar: React.FC<ProductivityCalendarProps> = ({ onOp
   const [isStale, setIsStale] = useState<boolean>(false);
   const [googleEvents, setGoogleEvents] = useState<GoogleCalendarEntry[]>([]);
   const [showGoogleEvents, setShowGoogleEvents] = useState<boolean>(true);
+  const [autoScheduling, setAutoScheduling] = useState<boolean>(false);
+
+  const handleAutoFillToday = async () => {
+    setAutoScheduling(true);
+    try {
+      const existingBlocks = await api.getTimeBlocks(todayStr).catch(() => []);
+      const slots = autoScheduleTasksIntoFreeSlots({
+        date: todayStr,
+        tasks,
+        existingBlocks: Array.isArray(existingBlocks) ? existingBlocks : [],
+      });
+      if (slots.length === 0) {
+        showToast('No free slots or unscheduled tasks available for today.', 'info');
+        return;
+      }
+      await Promise.all(
+        slots.map((slot) =>
+          api.createTimeBlock({
+            date: slot.date,
+            title: slot.task.title,
+            category: slot.task.category === 'Study' ? 'study' : 'deep_work',
+            startMinute: slot.startMinute,
+            endMinute: slot.endMinute,
+            taskId: slot.task.id,
+          })
+        )
+      );
+      showToast(`Auto-scheduled ${slots.length} priority task(s) into free slots today!`, 'success');
+      triggerRefresh();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to auto-schedule tasks', 'error');
+    } finally {
+      setAutoScheduling(false);
+    }
+  };
+
+  const handleExportIcs = async () => {
+    try {
+      const blocks = await api.getTimeBlocks().catch(() => []);
+      const ics = buildIcsCalendarContent({
+        tasks,
+        bills,
+        timeBlocks: Array.isArray(blocks) ? blocks : [],
+      });
+      downloadIcsFile(`focusflow-schedule-${todayStr}.ics`, ics);
+      showToast('Exported schedule as .ics (ready for Apple/Google Calendar)', 'success');
+    } catch {
+      showToast('Failed to export .ics calendar', 'error');
+    }
+  };
 
   const fetchCalendarData = () => {
     if (!hasCachedCalendar && tasks.length === 0) {
@@ -432,7 +487,26 @@ export const ProductivityCalendar: React.FC<ProductivityCalendarProps> = ({ onOp
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <ThemeButton
+            variant="secondary"
+            size="sm"
+            onClick={() => void handleAutoFillToday()}
+            disabled={autoScheduling}
+            title="Auto-schedule today's uncompleted tasks into free time slots"
+          >
+            <Layers className="w-3.5 h-3.5 mr-1" />
+            <span>{autoScheduling ? 'Scheduling...' : 'Auto-Fill Today'}</span>
+          </ThemeButton>
+          <ThemeButton
+            variant="secondary"
+            size="sm"
+            onClick={() => void handleExportIcs()}
+            title="Export tasks, bills & time blocks to .ics"
+          >
+            <CalendarIcon className="w-3.5 h-3.5 mr-1" />
+            <span>Export .ics</span>
+          </ThemeButton>
           <div className="flex items-center bg-[var(--ff-card-bg)] border ff-divider rounded-lg p-0.5">
             <button
               onClick={() => setViewMode('month')}

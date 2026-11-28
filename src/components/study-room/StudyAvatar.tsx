@@ -47,6 +47,8 @@ export interface StudyAvatarProps {
   isLive?: boolean;
   isSelected?: boolean;
   subtitle?: string;
+  speechBubble?: string | null;
+  moodBadge?: string | null;
   emoteEvent?: AvatarEmoteEvent | null;
   onSelect?: () => void;
   onRigInspected?: (capabilities: RigCapabilities) => void;
@@ -126,6 +128,8 @@ function StudyAvatarMesh({
   isLive = false,
   isSelected = false,
   subtitle,
+  speechBubble = null,
+  moodBadge = null,
   emoteEvent = null,
   onSelect,
   onRigInspected,
@@ -378,7 +382,7 @@ function StudyAvatarMesh({
 
       {showNameplate && (
         <Html position={[0, nameplateHeight, 0]} center zIndexRange={[20, 0]}>
-          <div className="flex flex-col items-center pointer-events-none">
+          <div className="flex flex-col items-center pointer-events-none gap-1">
             {isSleeping && !emoteMeta && (
               <div className="avatar-sleeping-zzz">
                 <span>💤</span>
@@ -391,6 +395,29 @@ function StudyAvatarMesh({
                 <span>{emoteMeta.label}</span>
               </div>
             )}
+            {!emoteMeta && !isSleeping && (() => {
+              const autoBubble =
+                speechBubble ??
+                (isLive
+                  ? activity === 'typing'
+                    ? 'Coding in flow 💻'
+                    : activity === 'reading'
+                    ? 'Deep reading 📖'
+                    : activity === 'writing'
+                    ? 'Taking notes ✍️'
+                    : 'Locking in! 🎯'
+                  : activity === 'coffee'
+                  ? 'Coffee break ☕'
+                  : activity === 'eating'
+                  ? 'Refueling 🍱'
+                  : null);
+              if (!autoBubble) return null;
+              return (
+                <div className="px-2.5 py-0.5 rounded-full bg-slate-950/85 border border-indigo-400/40 text-[10px] font-semibold text-indigo-100 whitespace-nowrap shadow-md backdrop-blur-sm">
+                  {autoBubble}
+                </div>
+              );
+            })()}
             <div
               className={`avatar-nameplate ${isLive ? 'avatar-nameplate--live' : ''} ${
                 isSelected ? 'avatar-nameplate--selected' : ''
@@ -403,6 +430,11 @@ function StudyAvatarMesh({
                   }`}
                 />
                 <span>{name}</span>
+                {moodBadge && (
+                  <span className="ml-1 px-1.5 py-0.2 rounded-full bg-indigo-500/25 text-indigo-200 text-[9px] font-bold">
+                    {moodBadge}
+                  </span>
+                )}
               </div>
               {subtitle && (
                 <span className={`avatar-nameplate-sub ${isLive ? 'avatar-nameplate-sub--live' : ''}`}>

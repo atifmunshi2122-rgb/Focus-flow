@@ -92,7 +92,29 @@ export const DataRecoveryCenter: React.FC = () => {
     try {
       showToast('Generating snapshot backup...', 'info');
       const backupData = await api.exportBackup();
-      const jsonStr = JSON.stringify(backupData, null, 2);
+      const clientPreferences: Record<string, string> = {};
+      if (typeof window !== 'undefined' && window.localStorage) {
+        const prefixAllowlist = [
+          'ff_gaming_zone_',
+          'ff_fitness_store_v1_',
+          'ff_theme_studio_',
+          'ff_ambient_mixer_presets_v1',
+          'ff_chat_sound_muted_v1_',
+          'focusflow_',
+        ];
+        for (let i = 0; i < window.localStorage.length; i++) {
+          const k = window.localStorage.key(i);
+          if (k && prefixAllowlist.some((p) => k.startsWith(p))) {
+            const v = window.localStorage.getItem(k);
+            if (v !== null) clientPreferences[k] = v;
+          }
+        }
+      }
+      const snapshotPayload = {
+        ...backupData,
+        clientPreferences,
+      };
+      const jsonStr = JSON.stringify(snapshotPayload, null, 2);
       const blob = new Blob([jsonStr], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -133,6 +155,22 @@ export const DataRecoveryCenter: React.FC = () => {
 
       setRestoring(true);
       const res = await api.restoreBackup(parsed);
+      if (
+        parsed.clientPreferences &&
+        typeof parsed.clientPreferences === 'object' &&
+        typeof window !== 'undefined' &&
+        window.localStorage
+      ) {
+        for (const [k, v] of Object.entries(parsed.clientPreferences as Record<string, unknown>)) {
+          if (typeof v === 'string') {
+            try {
+              window.localStorage.setItem(k, v);
+            } catch {
+              // ignore storage quota errors
+            }
+          }
+        }
+      }
       setRestoreStats(res.counts);
       showToast('Workspace data restored successfully!', 'success');
       triggerRefresh();

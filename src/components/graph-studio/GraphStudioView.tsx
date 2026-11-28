@@ -50,7 +50,7 @@ import { HabitCompletionTrendChart } from './charts/habits/HabitCompletionTrendC
 import { FocusVsSpendCorrelationChart } from './charts/custom/FocusVsSpendCorrelationChart.tsx';
 
 import { GraphDetailModal } from './core/GraphDetailModal.tsx';
-import { exportDatasetToCsv } from './core/GraphExport.ts';
+import { exportDatasetToCsv, exportSvgToPng, exportSvgToSvg } from './core/GraphExport.ts';
 import { openPrintableGraphStudioReport } from './core/GraphPrintReports.ts';
 
 // Types
@@ -79,6 +79,43 @@ export const GraphStudioView: React.FC = () => {
   const { user, currency, settings, refreshKey, showToast } = useApp();
   const tz = settings?.timezone || DEFAULT_TIMEZONE;
   const todayStr = useMemo(() => getTodayDateString(tz), [tz]);
+
+  const studioContainerRef = React.useRef<HTMLDivElement | null>(null);
+
+  const handleExportChartGraphic = async (format: 'png' | 'svg') => {
+    const svg = studioContainerRef.current?.querySelector('svg');
+    if (!svg) {
+      showToast('No rendered chart graphic found to export.', 'info');
+      return;
+    }
+    const baseName = `focusflow-${activeCategory}-${timeframe}-${todayStr}`;
+    try {
+      if (format === 'png') {
+        await exportSvgToPng(svg as SVGSVGElement, `${baseName}.png`, 2);
+      } else {
+        exportSvgToSvg(svg as SVGSVGElement, `${baseName}.svg`);
+      }
+      showToast(`Exported high-res chart as ${format.toUpperCase()}`, 'success');
+    } catch {
+      showToast(`Failed to export chart as ${format.toUpperCase()}`, 'error');
+    }
+  };
+
+  const applyQuickTemplate = (tpl: { category: GraphStudioCategory; timeframe: TimeframeFilter; label: string }) => {
+    setActiveCategory(tpl.category);
+    setTimeframe(tpl.timeframe);
+    if (tpl.timeframe === 'weekly') {
+      setStartDateStr(addDays(todayStr, -6));
+      setEndDateStr(todayStr);
+    } else if (tpl.timeframe === 'monthly') {
+      setStartDateStr(addDays(todayStr, -29));
+      setEndDateStr(todayStr);
+    } else if (tpl.timeframe === 'yearly') {
+      setStartDateStr(addDays(todayStr, -364));
+      setEndDateStr(todayStr);
+    }
+    showToast(`Applied template: ${tpl.label}`, 'info');
+  };
 
   // UI state
   const [activeCategory, setActiveCategory] = useState<GraphStudioCategory>('all');
@@ -291,7 +328,7 @@ export const GraphStudioView: React.FC = () => {
   };
 
   return (
-    <div className="flex flex-col space-y-6">
+    <div ref={studioContainerRef} className="flex flex-col space-y-6">
       {/* Studio Header & Global Controls */}
       <ThemeCard className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="space-y-1">
@@ -359,6 +396,12 @@ export const GraphStudioView: React.FC = () => {
           )}
 
           {/* Action Buttons */}
+          <ThemeButton variant="secondary" size="sm" onClick={() => void handleExportChartGraphic('png')}>
+            <Download className="w-3.5 h-3.5 mr-1" /> PNG (2x)
+          </ThemeButton>
+          <ThemeButton variant="secondary" size="sm" onClick={() => void handleExportChartGraphic('svg')}>
+            <Download className="w-3.5 h-3.5 mr-1" /> SVG
+          </ThemeButton>
           <ThemeButton variant="secondary" size="sm" onClick={handleExportFullStudioCsv}>
             <Download className="w-3.5 h-3.5 mr-1" /> Export Summary CSV
           </ThemeButton>
@@ -404,6 +447,26 @@ export const GraphStudioView: React.FC = () => {
           </ThemeButton>
         </div>
       </ThemeCard>
+
+      {/* Quick Templates Strip */}
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span className="text-[11px] font-semibold text-[var(--ff-text-muted)]">Quick Templates:</span>
+        {[
+          { label: 'Semester & Study Velocity', category: 'study' as const, timeframe: 'monthly' as const },
+          { label: 'Subject Hours vs Mastery', category: 'study' as const, timeframe: 'yearly' as const },
+          { label: 'Monthly Spend Split', category: 'finance' as const, timeframe: 'monthly' as const },
+          { label: 'Weekly Focus Burndown', category: 'productivity' as const, timeframe: 'weekly' as const },
+        ].map((tpl) => (
+          <button
+            key={tpl.label}
+            type="button"
+            onClick={() => applyQuickTemplate(tpl)}
+            className="px-2.5 py-1 rounded-lg bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] text-[11px] font-medium text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] hover:border-[var(--ff-accent)] transition-colors"
+          >
+            {tpl.label}
+          </button>
+        ))}
+      </div>
 
       {/* Category Navigation Tabs */}
       <div className="flex items-center gap-1.5 p-1 bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] rounded-xl max-w-full overflow-x-auto scrollbar-none shrink-0 w-fit">

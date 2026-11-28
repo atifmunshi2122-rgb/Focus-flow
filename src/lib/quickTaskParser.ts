@@ -3,6 +3,7 @@ import { Task } from '../types/index.ts';
 export interface ParsedQuickTask {
   title: string;
   priority: Task['priority'];
+  important: boolean;
   dueDate: string;
   category?: string;
   estimatedPomodoros: number;
@@ -35,10 +36,19 @@ export function parseQuickTaskInput(
 ): ParsedQuickTask {
   let working = raw.trim();
   let priority: Task['priority'] = 'medium';
+  let important = false;
   let dueDate = todayStr;
   let category: string | undefined;
   let estimatedPomodoros = 2;
   const detectedBadges: string[] = [];
+
+  // 0. Important tokens (#important, #imp, *important, ⭐)
+  const impMatch = working.match(/(?:^|\s)(#important|#imp|\*important|\*imp|⭐)(?=\s|$)/i);
+  if (impMatch) {
+    important = true;
+    detectedBadges.push('Important ⭐');
+    working = working.replace(impMatch[0], ' ');
+  }
 
   // 1. Priority tokens
   const priorityMatch = working.match(/(?:^|\s)(#high|!high|!1|#medium|#med|!med|!2|#low|!low|!3)(?=\s|$)/i);
@@ -107,6 +117,7 @@ export function parseQuickTaskInput(
   return {
     title: cleanTitle,
     priority,
+    important,
     dueDate,
     category,
     estimatedPomodoros,

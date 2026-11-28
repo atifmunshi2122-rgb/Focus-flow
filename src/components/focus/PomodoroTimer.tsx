@@ -1,7 +1,20 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { TimerEngineMode, TimerMode, useApp } from '../../context/AppContext.tsx';
-import { AmbientPreset } from '../../lib/ambientAudio.ts';
+import {
+  AmbientPreset,
+  AmbientLayerId,
+  AmbientMixerPreset,
+  AmbientMixerState,
+  BUILT_IN_MIXER_PRESETS,
+  DEFAULT_MIXER_STATE,
+  deleteCustomMixerPreset,
+  getAmbientMixerState,
+  loadCustomMixerPresets,
+  saveCustomMixerPreset,
+  setAmbientMixerLayers,
+  stopAmbientMixer,
+} from '../../lib/ambientAudio.ts';
 import { api } from '../../lib/api.ts';
 import { DEFAULT_TIMEZONE, getTodayDateString } from '../../lib/dateTime.ts';
 import { saveTimerState } from '../../lib/timerEngine.ts';
@@ -166,6 +179,27 @@ export const PomodoroTimer: React.FC = () => {
   const [showCelebration, setShowCelebration] = useState(false);
   const [isTypingWarmupOpen, setIsTypingWarmupOpen] = useState(false);
   const [showDistractionPicker, setShowDistractionPicker] = useState(false);
+  const [showAmbientMixer, setShowAmbientMixer] = useState(false);
+  const [eyeGuardEnabled, setEyeGuardEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.localStorage.getItem('ff_eye_guard_20_20_20_v1') === '1';
+  });
+  const [showEyeGuardNudge, setShowEyeGuardNudge] = useState(false);
+
+  useEffect(() => {
+    if (!eyeGuardEnabled || !isRunning || timerMode !== 'work') {
+      return;
+    }
+    const id = window.setInterval(() => {
+      setShowEyeGuardNudge(true);
+    }, 20 * 60 * 1000);
+    return () => window.clearInterval(id);
+  }, [eyeGuardEnabled, isRunning, timerMode]);
+  const [mixerLayers, setMixerLayers] = useState<AmbientMixerState>(() => getAmbientMixerState());
+  const [customMixerPresets, setCustomMixerPresets] = useState<AmbientMixerPreset[]>(() =>
+    loadCustomMixerPresets()
+  );
+  const [newMixName, setNewMixName] = useState('');
   const [todayDistractionsCount, setTodayDistractionsCount] = useState<number>(() => {
     const t = getTodayDateString(userTimezone);
     return loadDistractionEvents(firebaseUser?.uid).filter((e) => e.date === t).length;
@@ -1618,6 +1652,36 @@ export const PomodoroTimer: React.FC = () => {
             <Music className="w-3.5 h-3.5 text-[var(--ff-accent-text)]" /> Ambient Soundscape
           </span>
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const next = !eyeGuardEnabled;
+                setEyeGuardEnabled(next);
+                try {
+                  window.localStorage.setItem('ff_eye_guard_20_20_20_v1', next ? '1' : '0');
+                } catch {}
+                if (!next) setShowEyeGuardNudge(false);
+              }}
+              className={`px-2 py-1 text-[11px] font-semibold rounded-lg border transition-colors ${
+                eyeGuardEnabled
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                  : 'border-[var(--ff-border-color)] bg-[var(--ff-surface-subtle)] text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)]'
+              }`}
+              title="Toggle 20-20-20 Eye-Rest & Posture Guard every 20 min"
+            >
+              {eyeGuardEnabled ? '👁️ 20-20-20 On' : '👁️ 20-20-20'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAmbientMixer((v) => !v)}
+              className={`px-2 py-1 text-[11px] font-semibold rounded-lg border transition-colors ${
+                showAmbientMixer
+                  ? 'border-[var(--ff-accent-border)] bg-[var(--ff-accent-soft)] text-[var(--ff-accent-text)]'
+                  : 'border-[var(--ff-border-color)] bg-[var(--ff-surface-subtle)] text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)]'
+              }`}
+            >
+              {showAmbientMixer ? 'Hide Mixer' : 'Multi-Layer Mixer'}
+            </button>
             <input
               type="range"
               min="0.05"
@@ -1651,12 +1715,132 @@ export const PomodoroTimer: React.FC = () => {
             );
           })}
         </div>
+
+        {showAmbientMixer && (
+          <div className="mt-2 p-3 rounded-xl bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-bold text-[var(--ff-text-primary)]">
+                Layer Mix (Rain + Cafe + Lo-Fi + Ocean + Drone)
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  stopAmbientMixer();
+                  setMixerLayers({ ...DEFAULT_MIXER_STATE });
+                }}
+                className="text-[10px] font-semibold text-rose-400 hover:underline"
+              >
+                Mute All Layers
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {(
+                [
+                  { id: 'rain', label: 'Rain' },
+                  { id: 'cafe', label: 'Soft Cafe' },
+                  { id: 'lofi', label: 'Lo-Fi Pad' },
+                  { id: 'ocean', label: 'Ocean' },
+                  { id: 'drone', label: 'Deep Drone' },
+                ] as const
+              ).map((layer) => (
+                <label key={layer.id} className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-[var(--ff-text-secondary)] w-20">{layer.label}</span>
+                  <input
+                    type="range"
+                    min="0"
+                    max="0.8"
+                    step="0.05"
+                    value={mixerLayers[layer.id] || 0}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      void setAmbientMixerLayers({ [layer.id]: val }).then(setMixerLayers);
+                    }}
+                    className="flex-1 accent-[var(--ff-accent)]"
+                    aria-label={`${layer.label} layer volume`}
+                  />
+                  <span className="font-mono text-[10px] text-[var(--ff-text-muted)] w-8 text-right">
+                    {Math.round((mixerLayers[layer.id] || 0) * 100)}%
+                  </span>
+                </label>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[var(--ff-border-color)]">
+              {[...BUILT_IN_MIXER_PRESETS, ...customMixerPresets].map((preset) => (
+                <span key={preset.id} className="inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void setAmbientMixerLayers(preset.layers).then(setMixerLayers);
+                      showToast(`Mix "${preset.name}" active`, 'info');
+                    }}
+                    className="px-2 py-1 rounded-lg text-[10px] font-semibold bg-[var(--ff-surface-card)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)] hover:border-[var(--ff-accent)]"
+                  >
+                    {preset.name}
+                  </button>
+                  {!preset.builtIn && (
+                    <button
+                      type="button"
+                      onClick={() => setCustomMixerPresets(deleteCustomMixerPreset(preset.id))}
+                      className="text-[10px] text-[var(--ff-text-muted)] hover:text-rose-400 px-1"
+                      title="Delete custom preset"
+                    >
+                      ×
+                    </button>
+                  )}
+                </span>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={newMixName}
+                onChange={(e) => setNewMixName(e.target.value)}
+                placeholder="Save mix preset (e.g. Late Night Rain)..."
+                className="flex-1 min-w-0 px-2.5 py-1 text-[11px] rounded-lg bg-[var(--ff-surface-card)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)] focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={!newMixName.trim()}
+                onClick={() => {
+                  const next = saveCustomMixerPreset(newMixName, mixerLayers);
+                  setCustomMixerPresets(next);
+                  setNewMixName('');
+                  showToast('Custom ambient mix saved!', 'success');
+                }}
+                className="px-2.5 py-1 text-[11px] font-semibold rounded-lg bg-[var(--ff-accent)] text-white disabled:opacity-40"
+              >
+                Save Mix
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Web Audio Binaural Beats Controller */}
       <div className="relative z-10 w-full mt-3">
         <BinauralBeatsController />
       </div>
+
+      {showEyeGuardNudge && (
+        <div className="relative z-10 w-full mt-3 p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-between gap-3 text-xs">
+          <div>
+            <div className="font-bold text-emerald-300">👁️ 20-20-20 Eye-Rest &amp; Posture Check</div>
+            <div className="text-[11px] text-[var(--ff-text-secondary)]">
+              Look 20 ft away for 20 seconds, relax your shoulders, and sit straight!
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowEyeGuardNudge(false)}
+            className="px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 font-bold text-[11px] shrink-0"
+          >
+            Done
+          </button>
+        </div>
+      )}
 
       {/* Quick Settings Toggles & Keyboard Shortcuts Bar */}
       <div className="relative z-10 w-full flex flex-wrap items-center justify-between gap-3 mt-3 pt-3 border-t border-[var(--ff-border-color)] text-xs text-[var(--ff-text-muted)]">

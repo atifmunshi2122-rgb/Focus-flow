@@ -3,7 +3,14 @@ import { useFrame } from '@react-three/fiber';
 import { CameraControls } from '@react-three/drei';
 import * as THREE from 'three';
 
-export type RoomCameraMode = 'isometric' | 'free' | 'cinematic' | 'desk_pov' | 'observatory';
+export type RoomCameraMode =
+  | 'isometric'
+  | 'free'
+  | 'cinematic'
+  | 'desk_pov'
+  | 'observatory'
+  | 'wide_lounge'
+  | 'orbit_focus';
 
 type Vector3Tuple = [number, number, number];
 
@@ -39,6 +46,14 @@ const defaultPresets: Record<RoomCameraMode, { position: Vector3Tuple; target: V
   observatory: {
     position: [-5.4, 1.85, 2.2],
     target: [-3.8, 4.7, -5.8],
+  },
+  wide_lounge: {
+    position: [0, 6.8, 12.2],
+    target: [0, 0.8, -0.5],
+  },
+  orbit_focus: {
+    position: [3.2, 2.6, 4.4],
+    target: [0, 0.95, 0],
   },
 };
 

@@ -14,7 +14,8 @@ export interface MyHomePetProps {
   avatarGroupRef: React.RefObject<THREE.Group | null>;
   streakDays: number;
   isVisiting?: boolean;
-  reactionCue?: { type: 'pet' | 'feed'; seq: number } | null;
+  followMode?: boolean;
+  reactionCue?: { type: 'pet' | 'feed' | 'play'; seq: number } | null;
   onClickPet?: () => void;
 }
 
@@ -29,6 +30,7 @@ export const MyHomePet: React.FC<MyHomePetProps> = ({
   avatarGroupRef,
   streakDays,
   isVisiting = false,
+  followMode = true,
   reactionCue = null,
   onClickPet,
 }) => {
@@ -42,7 +44,8 @@ export const MyHomePet: React.FC<MyHomePetProps> = ({
   const legBRRef = useRef<THREE.Mesh | null>(null);
 
   const [hovered, setHovered] = useState(false);
-  const [activeReaction, setActiveReaction] = useState<'pet' | 'feed' | null>(null);
+  const [activeReaction, setActiveReaction] = useState<'pet' | 'feed' | 'play' | null>(null);
+  const petLevel = Math.max(1, 1 + Math.floor(streakDays / 5));
 
   React.useEffect(() => {
     if (!reactionCue) return;
@@ -74,7 +77,7 @@ export const MyHomePet: React.FC<MyHomePetProps> = ({
     };
   }, [species]);
 
-  const shouldCurlAndRest = !isWalking && (activeZone === 'study' || activeZone === 'bedroom');
+  const shouldCurlAndRest = (!followMode || (!isWalking && (activeZone === 'study' || activeZone === 'bedroom'))) && activeReaction !== 'play';
 
   useFrame((state, delta) => {
     const dt = Math.min(delta, 0.05);
@@ -201,18 +204,8 @@ export const MyHomePet: React.FC<MyHomePetProps> = ({
           document.body.style.cursor = 'auto';
         }}
       >
-        <group ref={bodyRef} position={[0, 0.21, 0]}>
-          {/* Torso */}
-          <mesh castShadow receiveShadow>
-            <capsuleGeometry args={[0.105, 0.18, 8, 12]} />
-            <meshStandardMaterial color={palette.primary} roughness={0.78} />
-          </mesh>
-          {/* Rotate torso slightly horizontal */}
-          {/* Actually keep capsule vertical or rotate child torso mesh: */}
-        </group>
-
-        {/* Cleaner Horizontal Quadruped Pet Assembly (synced cleanly under root) */}
-        <group position={[0, shouldCurlAndRest ? 0.13 : 0.21, 0]}>
+        {/* Horizontal Quadruped Pet Assembly (synced cleanly with breathing bodyRef) */}
+        <group ref={bodyRef} position={[0, shouldCurlAndRest ? 0.13 : 0.21, 0]}>
           {/* Horizontal Torso */}
           <mesh rotation={[Math.PI / 2, 0, 0]} castShadow receiveShadow>
             <capsuleGeometry args={[0.105, 0.19, 8, 14]} />
@@ -327,11 +320,13 @@ export const MyHomePet: React.FC<MyHomePetProps> = ({
                 ? '❤️ Purr / Happy! +Mood'
                 : activeReaction === 'feed'
                   ? '🍖 Yum! +Energy'
-                  : hovered
-                    ? isVisiting
-                      ? `${species === 'cat' ? '🐈 Cat' : '🐕 Shiba'} · ${streakDays}d Streak`
-                      : `${species === 'cat' ? '🐈 Mochi (Click to switch)' : '🐕 Kibo (Click to switch)'}`
-                    : '🐾 💤'}
+                  : activeReaction === 'play'
+                    ? '🎾 Zoomies! +Joy'
+                    : hovered
+                      ? isVisiting
+                        ? `${species === 'cat' ? '🐈 Cat' : '🐕 Shiba'} Lv.${petLevel} · ${streakDays}d`
+                        : `${species === 'cat' ? '🐈 Mochi' : '🐕 Kibo'} Lv.${petLevel} (Click)`
+                      : `🐾 Lv.${petLevel} 💤`}
             </div>
           </Html>
         )}

@@ -57,6 +57,7 @@ import {
   ChevronDown,
   LayoutGrid,
   CheckCheck,
+  Star,
 } from 'lucide-react';
 import { getOverdueTasks } from '../../lib/productivityIntelligence.ts';
 import { playTaskCompleteSound } from '../../lib/sound.ts';
@@ -64,6 +65,7 @@ import { parseQuickTaskInput, addDaysIso } from '../../lib/quickTaskParser.ts';
 
 type TaskViewMode =
   | 'list'
+  | 'important'
   | 'kanban'
   | 'eisenhower'
   | 'calendar'
@@ -76,6 +78,8 @@ const CATEGORIES = ['General', 'Engineering', 'Finance', 'Personal', 'Design', '
 
 export const TaskManager: React.FC = () => {
   const {
+    user,
+    firebaseUser,
     refreshKey,
     triggerRefresh,
     showToast,
@@ -94,10 +98,21 @@ export const TaskManager: React.FC = () => {
     googleSpreadsheetId,
     googleAccessToken,
   } = useApp();
+  const activeUid = firebaseUser?.uid || user?.id || 'guest';
+  const importantStorageKey = `ff_important_tasks_v1_${activeUid}`;
 
   const { intensity, isDisabled, profile } = useMotionPreferences();
   const cachedTasks = clientDataCache.getTasks();
   const [tasks, setTasks] = useState<Task[]>(() => cachedTasks || []);
+  const [importantMap, setImportantMap] = useState<Record<string, boolean>>(() => {
+    if (typeof window === 'undefined') return {};
+    try {
+      const raw = window.localStorage.getItem(`ff_important_tasks_v1_${firebaseUser?.uid || user?.id || 'guest'}`);
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  });
   const [loading, setLoading] = useState(!cachedTasks);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isStale, setIsStale] = useState<boolean>(false);
@@ -112,6 +127,7 @@ export const TaskManager: React.FC = () => {
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [priority, setPriority] = useState<Task['priority']>('medium');
+  const [isImportantDraft, setIsImportantDraft] = useState(false);
   const [status, setStatus] = useState<Task['status']>('todo');
   const [category, setCategory] = useState('General');
   const [recurrence, setRecurrence] = useState<TaskRecurrence>('none');
@@ -176,11 +192,43 @@ export const TaskManager: React.FC = () => {
     }
   }, [refreshKey]);
 
+  const isTaskImportant = (t: Task): boolean => {
+    if (t.id in importantMap) return Boolean(importantMap[t.id]);
+    return Boolean(t.important);
+  };
+
+  const persistImportantFlag = (taskId: string, val: boolean) => {
+    setImportantMap((prev) => {
+      const next = { ...prev, [taskId]: val };
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(importantStorageKey, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleToggleImportant = async (task: Task) => {
+    const nextVal = !isTaskImportant(task);
+    persistImportantFlag(task.id, nextVal);
+    setTasks((prev) => prev.map((t) => (t.id === task.id ? { ...t, important: nextVal } : t)));
+    showToast(nextVal ? `Marked ${task.title} as Important` : 'Removed Important mark', 'info');
+    try {
+      await api.updateTask(task.id, { important: nextVal });
+    } catch {
+      // local persistence already saved
+    }
+  };
+
   const openCreateModal = () => {
     setEditingTask(null);
     setTitle('');
     setDescription('');
     setPriority('medium');
+    setIsImportantDraft(false);
     setStatus('todo');
     setCategory('General');
     setRecurrence('none');
@@ -197,6 +245,7 @@ export const TaskManager: React.FC = () => {
     setTitle(task.title);
     setDescription(task.description);
     setPriority(task.priority);
+    setIsImportantDraft(isTaskImportant(task));
     setStatus(task.status);
     setCategory(task.category || 'General');
     setRecurrence(task.recurrence || 'none');
@@ -231,6 +280,7 @@ export const TaskManager: React.FC = () => {
       title: title.trim(),
       description,
       priority,
+      important: isImportantDraft,
       status,
       category,
       recurrence,
@@ -248,6 +298,7 @@ export const TaskManager: React.FC = () => {
         savedTask = await api.createTask(payload);
         showToast('Task created successfully', 'success');
       }
+      persistImportantFlag(savedTask.id, isImportantDraft);
       await syncCoordinator.syncMutation(
         'Tasks',
         [
@@ -436,12 +487,16 @@ export const TaskManager: React.FC = () => {
         description: '',
         status: 'todo',
         priority: parsed.priority,
+        important: parsed.important,
         category: parsed.category || (categoryFilter !== 'ALL' ? categoryFilter : 'General'),
         dueDate: parsed.dueDate,
         estimatedPomodoros: parsed.estimatedPomodoros,
         recurrence: 'none',
         subtasks: [],
       });
+      if (parsed.important) {
+        persistImportantFlag(created.id, true);
+      }
       await syncCoordinator.syncMutation(
         'Tasks',
         [
@@ -474,7 +529,7 @@ export const TaskManager: React.FC = () => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
-  const handleBulkAction = async (action: 'complete' | 'today' | 'tomorrow' | 'delete') => {
+  const handleBulkAction = async (action: 'complete' | 'important' | 'today' | 'tomorrow' | 'delete') => {
     if (selectedIds.length === 0 || isBulkRunning) return;
     const targets = tasks.filter((t) => selectedIds.includes(t.id));
     if (targets.length === 0) return;
@@ -495,6 +550,10 @@ export const TaskManager: React.FC = () => {
       if (action === 'delete') {
         await Promise.all(targets.map((t) => api.deleteTask(t.id)));
         showToast(`Moved ${targets.length} task(s) to Trash`, 'info');
+      } else if (action === 'important') {
+        targets.forEach((t) => persistImportantFlag(t.id, true));
+        await Promise.allSettled(targets.map((t) => api.updateTask(t.id, { important: true })));
+        showToast(`Marked ${targets.length} task(s) as Important`, 'success');
       } else if (action === 'complete') {
         await Promise.all(targets.map((t) => api.updateTask(t.id, { status: 'completed' })));
         playTaskCompleteSound(settings?.soundEnabled ?? true, settings?.soundVolume);
@@ -624,7 +683,15 @@ export const TaskManager: React.FC = () => {
     }
   };
 
+  const importantCount = useMemo(
+    () => baseFiltered.filter((t) => isTaskImportant(t) && t.status !== 'completed').length,
+    [baseFiltered, importantMap]
+  );
+
   const visibleTasks = useMemo(() => {
+    if (viewMode === 'important') {
+      return baseFiltered.filter((t) => isTaskImportant(t));
+    }
     if (viewMode === 'today') {
       return baseFiltered.filter(
         (t) => t.status !== 'completed' && Boolean(t.dueDate) && (t.dueDate as string) <= todayStr
@@ -833,7 +900,20 @@ export const TaskManager: React.FC = () => {
               </div>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+            <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
+              <button
+                type="button"
+                onClick={() => void handleToggleImportant(task)}
+                className={`p-2 rounded-lg transition-colors ${
+                  isTaskImportant(task)
+                    ? 'text-amber-400 bg-amber-500/15 hover:bg-amber-500/25'
+                    : 'text-[var(--ff-text-muted)] hover:text-amber-400 hover:bg-[var(--ff-surface-hover)]'
+                }`}
+                title={isTaskImportant(task) ? 'Remove Important mark' : 'Mark as Important'}
+                aria-label={isTaskImportant(task) ? `Unmark ${task.title} as important` : `Mark ${task.title} as important`}
+              >
+                <Star className={`w-4 h-4 ${isTaskImportant(task) ? 'fill-amber-400' : ''}`} />
+              </button>
               {!isCompleted && (
                 <ThemeButton
                   variant="secondary"
@@ -874,6 +954,7 @@ export const TaskManager: React.FC = () => {
           {(
             [
               { id: 'list', label: 'List', icon: List },
+              { id: 'important', label: `Important${importantCount > 0 ? ` (${importantCount})` : ''}`, icon: Star },
               { id: 'kanban', label: 'Kanban', icon: Columns },
               { id: 'eisenhower', label: 'Matrix', icon: LayoutGrid },
               { id: 'today', label: 'Today', icon: Clock },
@@ -1051,6 +1132,14 @@ export const TaskManager: React.FC = () => {
             </button>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
+            <ThemeButton
+              variant="secondary"
+              size="xs"
+              disabled={selectedIds.length === 0 || isBulkRunning}
+              onClick={() => void handleBulkAction('important')}
+            >
+              ⭐ Important
+            </ThemeButton>
             <ThemeButton
               variant="secondary"
               size="xs"
@@ -1247,38 +1336,39 @@ export const TaskManager: React.FC = () => {
           const urgentCutoff = addDaysIso(todayStr, 2);
           const openTasks = baseFiltered.filter((t) => t.status !== 'completed');
           const isUrgent = (t: Task) => Boolean(t.dueDate) && (t.dueDate as string) <= urgentCutoff;
+          const isImp = (t: Task) => isTaskImportant(t) || t.priority === 'high';
           const quadrants = [
             {
               id: 'q1',
               title: 'Q1 · Do First',
-              subtitle: 'Urgent & High Priority',
+              subtitle: 'Urgent & Important',
               tone: 'danger' as const,
-              items: openTasks.filter((t) => t.priority === 'high' && isUrgent(t)),
-              dropUpdate: { priority: 'high' as const, dueDate: todayStr },
+              items: openTasks.filter((t) => isImp(t) && isUrgent(t)),
+              dropUpdate: { priority: 'high' as const, important: true, dueDate: todayStr },
             },
             {
               id: 'q2',
               title: 'Q2 · Schedule',
               subtitle: 'Important, Not Urgent',
               tone: 'accent' as const,
-              items: openTasks.filter((t) => t.priority === 'high' && !isUrgent(t)),
-              dropUpdate: { priority: 'high' as const, dueDate: addDaysIso(todayStr, 4) },
+              items: openTasks.filter((t) => isImp(t) && !isUrgent(t)),
+              dropUpdate: { priority: 'high' as const, important: true, dueDate: addDaysIso(todayStr, 4) },
             },
             {
               id: 'q3',
               title: 'Q3 · Quick Win / Delegate',
-              subtitle: 'Urgent, Lower Priority',
+              subtitle: 'Urgent, Not Important',
               tone: 'warning' as const,
-              items: openTasks.filter((t) => t.priority !== 'high' && isUrgent(t)),
-              dropUpdate: { priority: 'medium' as const, dueDate: todayStr },
+              items: openTasks.filter((t) => !isImp(t) && isUrgent(t)),
+              dropUpdate: { priority: 'medium' as const, important: false, dueDate: todayStr },
             },
             {
               id: 'q4',
               title: 'Q4 · Later / Backlog',
-              subtitle: 'Not Urgent, Lower Priority',
+              subtitle: 'Not Urgent, Not Important',
               tone: 'neutral' as const,
-              items: openTasks.filter((t) => t.priority !== 'high' && !isUrgent(t)),
-              dropUpdate: { priority: 'low' as const, dueDate: addDaysIso(todayStr, 7) },
+              items: openTasks.filter((t) => !isImp(t) && !isUrgent(t)),
+              dropUpdate: { priority: 'low' as const, important: false, dueDate: addDaysIso(todayStr, 7) },
             },
           ];
           return (
@@ -1558,6 +1648,17 @@ export const TaskManager: React.FC = () => {
               </ThemeSelect>
             </div>
           </div>
+
+          <label className="flex items-center gap-2 text-xs font-semibold text-[var(--ff-text-primary)] cursor-pointer select-none p-2.5 rounded-xl bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)]">
+            <input
+              type="checkbox"
+              checked={isImportantDraft}
+              onChange={(e) => setIsImportantDraft(e.target.checked)}
+              className="w-4 h-4 accent-amber-400 rounded"
+            />
+            <Star className={`w-3.5 h-3.5 ${isImportantDraft ? 'text-amber-400 fill-amber-400' : 'text-[var(--ff-text-muted)]'}`} />
+            <span>Mark as Important (pins to Important tab &amp; Q1/Q2 Matrix)</span>
+          </label>
 
           {/* Subtasks Editor */}
           <div className="space-y-2">

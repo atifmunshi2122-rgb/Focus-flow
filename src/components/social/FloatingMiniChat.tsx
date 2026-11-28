@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { BellOff, MessageSquare, Users, User, X } from 'lucide-react';
+import { BellOff, Maximize2, MessageSquare, Minimize2, Users, User, Volume2, VolumeX, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import StudyChat, { type SendMessagePayload } from './StudyChat.tsx';
 import {
@@ -7,9 +7,13 @@ import {
   clearStudyChat,
   deleteStudyChatMessage,
   getLastReadTimestamp,
+  isChatSoundMuted,
   markChatRoomRead,
+  notifyIncomingChatMessages,
   sendStudyChatMessage,
+  setChatSoundMuted,
   setStudyChatTyping,
+  subscribeChatSoundMute,
   subscribeChatSyncWarning,
   subscribeStudyChatMessages,
   subscribeStudyChatTyping,
@@ -29,6 +33,7 @@ export const FloatingMiniChat: React.FC = () => {
   const {
     firebaseUser,
     user,
+    settings,
     currentTab,
     isRunning,
     timerMode,
@@ -43,6 +48,7 @@ export const FloatingMiniChat: React.FC = () => {
   } = useApp();
 
   const [isOpen, setIsOpen] = useState(false);
+  const [isExpanded, setIsExpanded] = useState(false);
   const [squads, setSquads] = useState<StudySquad[]>([]);
   const [selectedSquadId, setSelectedSquadId] = useState<string | null>(null);
   const [members, setMembers] = useState<LeaderboardProfile[]>([]);
@@ -56,7 +62,10 @@ export const FloatingMiniChat: React.FC = () => {
 
   const currentUid = firebaseUser?.uid || user?.id || '';
   const currentName = firebaseUser?.displayName || user?.name || 'Student';
+  const [chatMuted, setChatMuted] = useState<boolean>(() => isChatSoundMuted(currentUid));
   const isInDeepFocus = isRunning && timerMode === 'work';
+
+  useEffect(() => subscribeChatSoundMute(currentUid, setChatMuted), [currentUid]);
 
   useEffect(() => subscribeChatSyncWarning(setSyncWarning), []);
 
@@ -139,6 +148,12 @@ export const FloatingMiniChat: React.FC = () => {
       activeChannel,
       (nextMsgs) => {
         setMessages(nextMsgs);
+        notifyIncomingChatMessages({
+          messages: nextMsgs,
+          currentUid,
+          soundEnabled: settings?.soundEnabled,
+          soundVolume: settings?.soundVolume,
+        });
         if (isOpen) {
           markChatRoomRead(currentUid, activeChannel);
           setUnreadMap((prev) => (prev[activeKey] ? { ...prev, [activeKey]: 0 } : prev));
@@ -181,6 +196,12 @@ export const FloatingMiniChat: React.FC = () => {
       return subscribeStudyChatMessages(
         ch,
         (nextMsgs) => {
+          notifyIncomingChatMessages({
+            messages: nextMsgs,
+            currentUid,
+            soundEnabled: settings?.soundEnabled,
+            soundVolume: settings?.soundVolume,
+          });
           const lastRead = getLastReadTimestamp(currentUid, ch);
           const unread = nextMsgs.filter(
             (m) => m.senderId !== currentUid && (m.createdAt || 0) > lastRead
@@ -194,7 +215,7 @@ export const FloatingMiniChat: React.FC = () => {
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [squads, members, activeChannel, currentUid, firebaseUser?.uid]);
+  }, [squads, members, activeChannel, currentUid, firebaseUser?.uid, settings?.soundEnabled, settings?.soundVolume]);
 
   const unreadCount = useMemo(
     () => Object.values(unreadMap).reduce((sum, n) => sum + (n || 0), 0),
@@ -313,7 +334,13 @@ export const FloatingMiniChat: React.FC = () => {
   return (
     <div className="fixed bottom-20 right-4 md:bottom-5 md:right-5 z-40 flex flex-col items-end gap-2.5">
       {isOpen && (
-        <div className="w-[340px] sm:w-[375px] max-w-[calc(100vw-2rem)] rounded-2xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-card)] shadow-2xl overflow-hidden animate-in fade-in slide-in-from-bottom-3 duration-200">
+        <div
+          className={
+            isExpanded
+              ? 'fixed inset-3 sm:inset-6 z-50 flex flex-col rounded-2xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-card)] shadow-2xl overflow-hidden animate-in fade-in duration-150'
+              : 'w-[340px] sm:w-[375px] max-w-[calc(100vw-2rem)] rounded-2xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-card)] shadow-2xl overflow-hidden animate-in fade-in slide-in-from-bottom-3 duration-200'
+          }
+        >
           {/* Channel Switcher Header */}
           <div className="flex items-center justify-between gap-2 px-3 py-2 bg-[var(--ff-surface-muted)] border-b border-[var(--ff-border-color)]">
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
@@ -358,14 +385,41 @@ export const FloatingMiniChat: React.FC = () => {
                 );
               })}
             </div>
-            <button
-              type="button"
-              onClick={() => setIsOpen(false)}
-              className="p-1 rounded-lg text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)] hover:bg-white/10 shrink-0"
-              aria-label="Close mini chat"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => setChatSoundMuted(currentUid, !chatMuted)}
+                className={`p-1 rounded-lg transition-colors ${
+                  chatMuted
+                    ? 'text-amber-300 bg-amber-500/15 hover:bg-amber-500/25'
+                    : 'text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)] hover:bg-white/10'
+                }`}
+                title={chatMuted ? 'Unmute message notification sound' : 'Mute message notification sound'}
+                aria-label={chatMuted ? 'Unmute chat notifications' : 'Mute chat notifications'}
+              >
+                {chatMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsExpanded((v) => !v)}
+                className="p-1 rounded-lg text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)] hover:bg-white/10"
+                title={isExpanded ? 'Exit full screen chat' : 'Open chat in full screen'}
+                aria-label={isExpanded ? 'Exit full screen chat' : 'Expand chat to full screen'}
+              >
+                {isExpanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsExpanded(false);
+                  setIsOpen(false);
+                }}
+                className="p-1 rounded-lg text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)] hover:bg-white/10"
+                aria-label="Close mini chat"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
 
           {syncWarning && (
@@ -374,32 +428,41 @@ export const FloatingMiniChat: React.FC = () => {
             </div>
           )}
 
-          <StudyChat
-            messages={messages}
-            currentUserId={currentUid}
-            title={dmTarget ? dmTarget.displayName : activeSquad?.name || 'Squad Chat'}
-            subtitle={dmTarget ? 'Direct Message (1-on-1)' : 'Live Squad Conversation'}
-            typingUsers={typingUsers}
-            isRecipientInFocus={isInDeepFocus}
-            compact
-            onSend={handleSend}
-            onReact={handleReact}
-            onDeleteMessage={handleDeleteMessage}
-            onClearChat={handleClearChat}
-            onTypingChange={(typing) => {
-              if (!activeChannel || !currentUid) return;
-              void setStudyChatTyping({
-                channel: activeChannel,
-                uid: currentUid,
-                displayName: currentName,
-                isTyping: typing,
-                isAuthenticated: Boolean(firebaseUser?.uid),
-              });
-            }}
-            onJoinSprint={handleJoinSprint}
-            onStartCall={handleStartCall}
-            callingMode={callingMode}
-          />
+          <div className={isExpanded ? 'flex-1 min-h-0 flex flex-col' : undefined}>
+            <StudyChat
+              messages={messages}
+              currentUserId={currentUid}
+              title={dmTarget ? dmTarget.displayName : activeSquad?.name || 'Squad Chat'}
+              subtitle={dmTarget ? 'Direct Message (1-on-1)' : 'Live Squad Conversation'}
+              typingUsers={typingUsers}
+              isRecipientInFocus={isInDeepFocus}
+              compact={!isExpanded}
+              fullHeight={isExpanded}
+              onSend={handleSend}
+              onReact={handleReact}
+              onDeleteMessage={handleDeleteMessage}
+              onClearChat={handleClearChat}
+              onTypingChange={(typing) => {
+                if (!activeChannel || !currentUid) return;
+                void setStudyChatTyping({
+                  channel: activeChannel,
+                  uid: currentUid,
+                  displayName: currentName,
+                  isTyping: typing,
+                  isAuthenticated: Boolean(firebaseUser?.uid),
+                });
+              }}
+              onJoinSprint={handleJoinSprint}
+              onStartCall={handleStartCall}
+              callingMode={callingMode}
+              isMuted={chatMuted}
+              onToggleMute={() => setChatMuted((prev) => {
+                const next = !prev;
+                setChatSoundMuted(currentUid, next);
+                return next;
+              })}
+            />
+          </div>
         </div>
       )}
 

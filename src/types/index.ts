@@ -121,6 +121,7 @@ export interface Task {
   title: string;
   description: string;
   priority: 'low' | 'medium' | 'high';
+  important?: boolean;
   status: 'todo' | 'in_progress' | 'completed';
   category?: string;
   subtasks?: SubtaskItem[];

@@ -46,6 +46,7 @@ const RealClock = lazyWithRetry(() => import('./components/focus/RealClock.tsx')
 const FocusAnalytics = lazyWithRetry(() => import('./components/focus/FocusAnalytics.tsx').then((m) => ({ default: m.FocusAnalytics })));
 const TaskManager = lazyWithRetry(() => import('./components/tasks/TaskManager.tsx').then((m) => ({ default: m.TaskManager })));
 const HabitTrackerView = lazyWithRetry(() => import('./components/focus/HabitTrackerView.tsx').then((m) => ({ default: m.HabitTrackerView })));
+const FitnessHubView = lazyWithRetry(() => import('./components/fitness/FitnessHubView.tsx').then((m) => ({ default: m.FitnessHubView })));
 const FinanceOverview = lazyWithRetry(() => import('./components/finance/FinanceOverview.tsx').then((m) => ({ default: m.FinanceOverview })));
 const BillsTracker = lazyWithRetry(() => import('./components/finance/BillsTracker.tsx').then((m) => ({ default: m.BillsTracker })));
 const TransactionsLedger = lazyWithRetry(() => import('./components/finance/TransactionsLedger.tsx').then((m) => ({ default: m.TransactionsLedger })));
@@ -97,6 +98,7 @@ import {
   Users,
   Sparkles,
   Home,
+  Dumbbell,
 } from 'lucide-react';
 
 const PRIMARY_MOBILE_TABS: NavTab[] = ['dashboard', 'focus', 'tasks', 'finance'];
@@ -117,6 +119,7 @@ const MOBILE_MORE_SECTIONS: Array<{ title: string; items: MobileMoreItem[] }> = 
       { id: 'clock', label: 'Real Clock', shortLabel: 'Clock', icon: Clock },
       { id: 'timeblocks', label: 'Time Blocks', shortLabel: 'Blocks', icon: Clock },
       { id: 'planner', label: 'Smart Planner', shortLabel: 'Planner', icon: Calendar, badge: 'Auto' },
+      { id: 'fitness', label: 'Fitness & Health', shortLabel: 'Fitness', icon: Dumbbell, badge: 'New' },
       { id: 'my_home', label: 'My Home', shortLabel: 'Home', icon: Home, badge: '3D' },
       { id: 'avatar_studio', label: 'Avatar Studio', shortLabel: 'Avatar', icon: Sparkles, badge: '3D' },
     ],
@@ -483,6 +486,7 @@ const MainContent: React.FC = () => {
                   {currentTab === 'tasks' && <TaskManager />}
 
                   {currentTab === 'habits' && <HabitTrackerView />}
+                  {currentTab === 'fitness' && <FitnessHubView />}
 
                   {currentTab === 'finance' && (
                     <FinanceOverview onOpenQuickAction={(type, date) => handleOpenQuickAction(type, date, 'finance')} />

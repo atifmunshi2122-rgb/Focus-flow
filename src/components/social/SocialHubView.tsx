@@ -37,9 +37,13 @@ import {
   buildDmRoomId,
   clearStudyChat,
   deleteStudyChatMessage,
+  isChatSoundMuted,
   markChatRoomRead,
+  notifyIncomingChatMessages,
   sendStudyChatMessage,
+  setChatSoundMuted,
   setStudyChatTyping,
+  subscribeChatSoundMute,
   subscribeStudyChatMessages,
   subscribeStudyChatTyping,
   toggleStudyChatReaction,
@@ -96,6 +100,7 @@ export const SocialHubView: React.FC = () => {
   const [joinCodeInput, setJoinCodeInput] = useState('');
   const [joiningSquad, setJoiningSquad] = useState(false);
   const [callingMode, setCallingMode] = useState<'audio' | 'video' | null>(null);
+  const [chatMuted, setChatMuted] = useState<boolean>(() => isChatSoundMuted(firebaseUser?.uid || user?.id || ''));
   const [challenges, setChallenges] = useState<SquadChallengeSummary[]>([]);
   const [chatMessages, setChatMessages] = useState<StudyChatMessage[]>([]);
   const [typingUsers, setTypingUsers] = useState<TypingUser[]>([]);
@@ -229,6 +234,10 @@ export const SocialHubView: React.FC = () => {
   }, [dmTarget, selectedSquadId, currentUserId]);
 
   useEffect(() => {
+    return subscribeChatSoundMute(currentUserId, setChatMuted);
+  }, [currentUserId]);
+
+  useEffect(() => {
     if (!activeChatChannel) {
       setChatMessages([]);
       setTypingUsers([]);
@@ -238,6 +247,12 @@ export const SocialHubView: React.FC = () => {
       activeChatChannel,
       (msgs) => {
         setChatMessages(msgs);
+        notifyIncomingChatMessages({
+          messages: msgs,
+          currentUid: currentUserId,
+          soundEnabled: settings?.soundEnabled,
+          soundVolume: settings?.soundVolume,
+        });
         markChatRoomRead(currentUserId, activeChatChannel);
       },
       { isAuthenticated: Boolean(firebaseUser?.uid) }
@@ -977,6 +992,15 @@ export const SocialHubView: React.FC = () => {
                   showToast(`Joined ${durationMinutes}m Deep Focus sprint!`, 'success');
                 }}
                 callingMode={callingMode}
+                isMuted={chatMuted}
+                onToggleMute={() => {
+                  const next = !chatMuted;
+                  setChatSoundMuted(currentUserId, next);
+                  showToast(
+                    next ? 'Message notification sound muted' : 'Message notification sound enabled',
+                    'info'
+                  );
+                }}
                 onStartCall={async (mode) => {
                   if (!activeChatChannel || callingMode) return;
                   setCallingMode(mode);

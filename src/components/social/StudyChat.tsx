@@ -11,6 +11,8 @@ import {
   Timer,
   Trash2,
   Video,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import type {
@@ -45,6 +47,7 @@ interface StudyChatProps {
   typingUsers?: TypingUser[];
   isRecipientInFocus?: boolean;
   compact?: boolean;
+  fullHeight?: boolean;
   onSend: (payload: SendMessagePayload) => Promise<void>;
   onReact: (message: StudyChatMessage, emoji: string) => Promise<void>;
   onDeleteMessage?: (message: StudyChatMessage) => Promise<void>;
@@ -53,6 +56,8 @@ interface StudyChatProps {
   onJoinSprint?: (durationMinutes: number, subjectCode?: string) => void;
   onStartCall?: (mode: 'audio' | 'video') => Promise<void> | void;
   callingMode?: 'audio' | 'video' | null;
+  isMuted?: boolean;
+  onToggleMute?: () => void;
   loading?: boolean;
 }
 
@@ -90,6 +95,7 @@ export default function StudyChat({
   typingUsers = [],
   isRecipientInFocus = false,
   compact = false,
+  fullHeight = false,
   onSend,
   onReact,
   onDeleteMessage,
@@ -98,6 +104,8 @@ export default function StudyChat({
   onJoinSprint,
   onStartCall,
   callingMode = null,
+  isMuted = false,
+  onToggleMute,
   loading = false,
 }: StudyChatProps) {
   const [message, setMessage] = useState('');
@@ -242,16 +250,38 @@ export default function StudyChat({
 
   return (
     <section
-      className="study-chat"
-      style={compact ? { minHeight: '340px', maxHeight: '420px', padding: '0.75rem' } : undefined}
+      className={`study-chat ${fullHeight ? 'flex-1 min-h-0 h-full max-h-none' : ''}`}
+      style={
+        fullHeight
+          ? { height: '100%', maxHeight: 'none', minHeight: 0 }
+          : compact
+            ? { minHeight: '340px', maxHeight: '420px', padding: '0.75rem' }
+            : undefined
+      }
     >
       <header className="study-chat-header flex items-center justify-between gap-2">
         <div className="min-w-0">
           <h3 className="truncate">{title}</h3>
           <span className="truncate block">{subtitle}</span>
         </div>
-        {(onStartCall || (onClearChat && messages.length > 0)) && (
+        {(onStartCall || onToggleMute || (onClearChat && messages.length > 0)) && (
           <div className="flex items-center gap-1.5 shrink-0">
+            {onToggleMute && (
+              <button
+                type="button"
+                onClick={onToggleMute}
+                className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors ${
+                  isMuted
+                    ? 'bg-amber-500/15 text-amber-300 border-amber-400/35 hover:bg-amber-500/25'
+                    : 'bg-white/5 text-slate-300 border-white/15 hover:bg-white/10'
+                }`}
+                title={isMuted ? 'Unmute message notification sound' : 'Mute message notification sound'}
+                aria-label={isMuted ? 'Unmute chat notifications' : 'Mute chat notifications'}
+              >
+                {isMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                {!compact && <span>{isMuted ? 'Muted' : 'Sound'}</span>}
+              </button>
+            )}
             {onStartCall && (
               <>
                 <button

@@ -10,7 +10,7 @@ export type RoomTheme =
   | 'sakura'
   | 'midnight';
 
-export type RoomWeather = 'clear' | 'rain' | 'snow';
+export type RoomWeather = 'clear' | 'rain' | 'snow' | 'sakura' | 'fireflies';
 
 export type RoomLighting = 'morning' | 'afternoon' | 'sunset' | 'night' | 'auto';
 
@@ -48,7 +48,7 @@ const VALID_THEMES: readonly RoomTheme[] = [
   'sakura',
   'midnight',
 ];
-const VALID_WEATHERS: readonly RoomWeather[] = ['clear', 'rain', 'snow'];
+const VALID_WEATHERS: readonly RoomWeather[] = ['clear', 'rain', 'snow', 'sakura', 'fireflies'];
 const VALID_LIGHTINGS: readonly RoomLighting[] = [
   'morning',
   'afternoon',

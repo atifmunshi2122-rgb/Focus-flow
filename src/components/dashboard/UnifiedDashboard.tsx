@@ -71,8 +71,10 @@ import {
   Coins,
   Compass,
   Mail,
+  Keyboard,
 } from 'lucide-react';
 import { FocusReceiptModal } from './FocusReceiptModal.tsx';
+import { ShortcutCheatSheetModal } from '../common/ShortcutCheatSheetModal.tsx';
 import { DecisionJournal } from '../productivity/DecisionJournal.tsx';
 import { DoomscrollTaxJar } from '../productivity/DoomscrollTaxJar.tsx';
 import { LifeInWeeksGrid } from '../productivity/LifeInWeeksGrid.tsx';
@@ -198,6 +200,7 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
     return 'overview';
   });
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
+  const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
   const studyFetchedForRefreshRef = useRef<number>(-1);
 
   const layoutConfig = useMemo<DashboardLayoutConfig>(
@@ -1871,16 +1874,56 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
             })}
           </div>
 
-          <ThemeButton
-            variant="secondary"
-            size="sm"
-            onClick={() => setIsReceiptModalOpen(true)}
-            className="font-bold text-emerald-400"
-          >
-            <Receipt className="w-3.5 h-3.5 mr-1" />
-            <span>Today's Focus Receipt</span>
-          </ThemeButton>
+          <div className="flex items-center gap-2">
+            <ThemeButton
+              variant="secondary"
+              size="sm"
+              onClick={() => setIsShortcutsOpen(true)}
+              title="Keyboard Shortcuts (?)"
+            >
+              <Keyboard className="w-3.5 h-3.5 mr-1" />
+              <span>Shortcuts (?)</span>
+            </ThemeButton>
+            <ThemeButton
+              variant="secondary"
+              size="sm"
+              onClick={() => setIsReceiptModalOpen(true)}
+              className="font-bold text-emerald-400"
+            >
+              <Receipt className="w-3.5 h-3.5 mr-1" />
+              <span>Today's Focus Receipt</span>
+            </ThemeButton>
+          </div>
         </div>
+
+        {/* Deterministic Daily Briefing Strip */}
+        {activeProductivitySubTab === 'overview' && (
+          <div className="px-4 py-2.5 rounded-2xl bg-[var(--ff-surface-card)] border border-[var(--ff-border-color)] flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="font-bold text-[var(--ff-accent-text)] uppercase tracking-wider text-[10px]">
+                Daily Briefing
+              </span>
+              <span className="text-[var(--ff-text-secondary)]">
+                <strong>{data?.pendingTasksCount || 0}</strong> open tasks
+              </span>
+              <span className="text-[var(--ff-text-muted)]">·</span>
+              <span className="text-[var(--ff-text-secondary)]">
+                <strong>{Math.max(0, dailyGoalMin - (data?.todayFocusMinutes || 0))}m</strong> left to daily focus goal
+              </span>
+              <span className="text-[var(--ff-text-muted)]">·</span>
+              <span className="text-[var(--ff-text-secondary)]">
+                <strong>{data?.unpaidBillsCount || 0}</strong> unpaid bill{(data?.unpaidBillsCount || 0) === 1 ? '' : 's'}
+              </span>
+              <span className="text-[var(--ff-text-muted)]">·</span>
+              <span className="text-amber-400 font-semibold">
+                🔥 {data?.focusStreakDays || 0}d streak
+              </span>
+            </div>
+            <span className="text-[10px] font-mono text-[var(--ff-text-muted)] hidden md:inline">
+              Press <kbd className="px-1 py-0.5 rounded border border-[var(--ff-border-color)]">?</kbd> for shortcuts · <kbd className="px-1 py-0.5 rounded border border-[var(--ff-border-color)]">G</kbd>+key to jump
+            </span>
+          </div>
+        )}
 
         {/* SUBTAB VIEWS */}
         {activeProductivitySubTab === 'decisions' && <DecisionJournal />}
@@ -2108,6 +2151,13 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
           isOpen={isReceiptModalOpen}
           onClose={() => setIsReceiptModalOpen(false)}
           data={focusReceiptData}
+        />
+
+        {/* Global Keyboard Shortcuts Cheat-Sheet Modal */}
+        <ShortcutCheatSheetModal
+          isOpen={isShortcutsOpen}
+          onClose={() => setIsShortcutsOpen(false)}
+          onOpen={() => setIsShortcutsOpen(true)}
         />
       </div>
     </SkeletonCrossfade>

@@ -182,6 +182,24 @@ export const DecisionJournal: React.FC = () => {
     setLessonsLearned('');
   };
 
+  const dueForReviewDecisions = useMemo(
+    () =>
+      decisions.filter(
+        (d) =>
+          d.status === 'pending_review' &&
+          Boolean(d.expectedReviewDate) &&
+          d.expectedReviewDate <= todayStr
+      ),
+    [decisions, todayStr]
+  );
+
+  const avgConfidence = useMemo(() => {
+    if (decisions.length === 0) return 0;
+    return Number(
+      (decisions.reduce((acc, d) => acc + (d.confidenceScore || 0), 0) / decisions.length).toFixed(1)
+    );
+  }, [decisions]);
+
   const filteredDecisions = useMemo(() => {
     if (activeTab === 'all') return decisions;
     return decisions.filter((d) => d.status === (activeTab === 'pending' ? 'pending_review' : 'reviewed'));
@@ -245,6 +263,30 @@ export const DecisionJournal: React.FC = () => {
           </ThemeButton>
         </div>
       </div>
+
+      {/* 30/60/90-Day Outcome Review Reminder Banner */}
+      {dueForReviewDecisions.length > 0 && (
+        <div className="p-4 rounded-2xl bg-amber-500/12 border border-amber-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-xs">
+            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+            <div>
+              <span className="font-bold text-[var(--ff-text-primary)]">
+                {dueForReviewDecisions.length} Decision{dueForReviewDecisions.length > 1 ? 's' : ''} Due for Outcome Review
+              </span>
+              <span className="text-[var(--ff-text-muted)] ml-1.5">
+                (Avg Confidence Calibration: {avgConfidence}/10)
+              </span>
+            </div>
+          </div>
+          <ThemeButton
+            variant="primary"
+            size="sm"
+            onClick={() => setReviewModalEntry(dueForReviewDecisions[0])}
+          >
+            Review Next Due
+          </ThemeButton>
+        </div>
+      )}
 
       {/* Decisions List */}
       <div className="grid grid-cols-1 gap-4">

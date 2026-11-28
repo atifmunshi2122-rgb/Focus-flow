@@ -37,6 +37,7 @@ export const StudyFlashcardsTab: React.FC<StudyFlashcardsTabProps> = ({
   const [flipped, setFlipped] = useState(false);
   const [selectedSubject, setSelectedSubject] = useState('all');
   const [dueOnly, setDueOnly] = useState(false);
+  const [starredOnly, setStarredOnly] = useState(false);
   const [reviewing, setReviewing] = useState(false);
   const [importingCsv, setImportingCsv] = useState(false);
   const csvInputRef = useRef<HTMLInputElement | null>(null);
@@ -46,6 +47,7 @@ export const StudyFlashcardsTab: React.FC<StudyFlashcardsTabProps> = ({
     if (c.deletedAt) return false;
     if (selectedSubject !== 'all' && c.subjectId !== selectedSubject) return false;
     if (dueOnly && c.nextReviewAt && c.nextReviewAt > nowIso) return false;
+    if (starredOnly && !c.isBookmarked) return false;
     return true;
   });
 
@@ -209,6 +211,22 @@ export const StudyFlashcardsTab: React.FC<StudyFlashcardsTabProps> = ({
             title="Filter to cards due for spaced-repetition review"
           >
             {dueOnly ? 'Due Only ✓' : 'All Cards'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setStarredOnly((v) => !v);
+              setActiveIdx(0);
+              setFlipped(false);
+            }}
+            className={`px-3 py-1.5 text-xs font-semibold rounded-xl border transition-colors ${
+              starredOnly
+                ? 'bg-amber-500/20 border-amber-400 text-amber-300'
+                : 'bg-[var(--ff-surface-muted)] border-[var(--ff-border-color)] text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)]'
+            }`}
+            title="Show only Important / Starred flashcards"
+          >
+            {starredOnly ? '⭐ Important Only' : '⭐ Important'}
           </button>
           <select
             value={selectedSubject}

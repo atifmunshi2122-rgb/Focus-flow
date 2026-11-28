@@ -64,7 +64,7 @@ export default function RoomCustomizationPanel({ value, onChange, onClose }: Pro
         <option value="auto">Auto Day / Night Cycle</option>
       </select>
 
-      <label htmlFor="room-weather-select">Window Weather</label>
+      <label htmlFor="room-weather-select">Window &amp; Room Weather</label>
       <select
         id="room-weather-select"
         value={value.weather}
@@ -72,7 +72,9 @@ export default function RoomCustomizationPanel({ value, onChange, onClose }: Pro
       >
         <option value="clear">Clear</option>
         <option value="rain">Rain</option>
-        <option value="snow">Snow</option>
+        <option value="snow">Cozy Snow</option>
+        <option value="sakura">Sakura Petals</option>
+        <option value="fireflies">Warm Fireflies</option>
       </select>
 
       <label htmlFor="room-desk-select">Desk Style</label>

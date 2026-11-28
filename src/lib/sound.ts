@@ -556,6 +556,105 @@ export function playCashSound(enabled = true, volume = 70) {
   }
 }
 
+let pomodoroRingIntervalId: ReturnType<typeof setInterval> | null = null;
+let pomodoroRingStopTimeoutId: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * Stops any active Pomodoro completion ring immediately.
+ */
+export function stopPomodoroRing(): void {
+  if (pomodoroRingIntervalId !== null) {
+    clearInterval(pomodoroRingIntervalId);
+    pomodoroRingIntervalId = null;
+  }
+  if (pomodoroRingStopTimeoutId !== null) {
+    clearTimeout(pomodoroRingStopTimeoutId);
+    pomodoroRingStopTimeoutId = null;
+  }
+}
+
+/**
+ * Rings the Pomodoro completion alarm repeatedly for ~12 seconds (10-15s window)
+ * until it completes or the user interacts with the timer.
+ */
+export function startPomodoroRing(
+  tone: PomodoroAlertTone | 'break' = 'chime',
+  enabled = true,
+  volume = 70,
+  durationMs = 12_000
+): void {
+  stopPomodoroRing();
+  if (!enabled) return;
+  const master = getMasterGain(volume);
+  if (master <= 0) return;
+
+  const triggerOnce = () => {
+    if (tone === 'break') {
+      playBreakEndSound(enabled, volume);
+    } else {
+      playAlertTone(tone, enabled, volume);
+    }
+  };
+
+  triggerOnce();
+  if (typeof window === 'undefined') return;
+
+  pomodoroRingIntervalId = setInterval(triggerOnce, 2000);
+  pomodoroRingStopTimeoutId = setTimeout(() => {
+    stopPomodoroRing();
+  }, Math.max(2000, durationMs));
+}
+
+/**
+ * Chat message notification: Distinct bouncy "toing" pop sound
+ */
+export function playMessageNotificationSound(enabled = true, volume = 70) {
+  if (!enabled) return;
+  const master = getMasterGain(volume);
+  if (master <= 0) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  try {
+    const now = ctx.currentTime;
+    const osc1 = ctx.createOscillator();
+    const osc2 = ctx.createOscillator();
+    const gain1 = ctx.createGain();
+    const gain2 = ctx.createGain();
+
+    // Primary bouncy "toing" pitch bend: 320 Hz -> 720 Hz -> 640 Hz
+    osc1.type = 'sine';
+    osc1.frequency.setValueAtTime(320, now);
+    osc1.frequency.exponentialRampToValueAtTime(720, now + 0.055);
+    osc1.frequency.exponentialRampToValueAtTime(640, now + 0.28);
+
+    gain1.gain.setValueAtTime(0.001, now);
+    gain1.gain.linearRampToValueAtTime(0.24 * master, now + 0.012);
+    gain1.gain.exponentialRampToValueAtTime(0.0001, now + 0.30);
+
+    // Subtle harmonic shimmer on the bounce peak
+    osc2.type = 'triangle';
+    osc2.frequency.setValueAtTime(960, now + 0.045);
+    osc2.frequency.exponentialRampToValueAtTime(1280, now + 0.14);
+
+    gain2.gain.setValueAtTime(0.001, now + 0.045);
+    gain2.gain.linearRampToValueAtTime(0.08 * master, now + 0.06);
+    gain2.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+
+    osc1.connect(gain1);
+    gain1.connect(ctx.destination);
+    osc2.connect(gain2);
+    gain2.connect(ctx.destination);
+
+    osc1.start(now);
+    osc1.stop(now + 0.32);
+    osc2.start(now + 0.045);
+    osc2.stop(now + 0.24);
+  } catch {
+    // Unsupported environment
+  }
+}
+
 /**
  * Centralized Sound Manager interface for consistent access across components
  */
@@ -566,6 +665,8 @@ export const soundManager = {
   playTimerPause: playTimerPauseSound,
   playTimerComplete: playFocusCompleteSound,
   playAlertTone,
+  startPomodoroRing,
+  stopPomodoroRing,
   playTick: playTickSound,
   playHabitComplete: playHabitCompleteSound,
   playStudyMilestone: playStudyMilestoneSound,
@@ -573,5 +674,6 @@ export const soundManager = {
   playError: playErrorSound,
   playCash: playCashSound,
   playBreakEnd: playBreakEndSound,
+  playMessageNotification: playMessageNotificationSound,
   unlock: unlockAudioContext,
 };

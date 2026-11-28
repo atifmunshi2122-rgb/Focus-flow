@@ -1,4 +1,5 @@
 import React, { Component, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getUnlockedHomeFitnessGear, loadFitnessStore } from '../../lib/fitnessEngine.ts';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import {
@@ -211,6 +212,14 @@ const HOME_CAMERA_PRESETS: Record<RoomCameraMode, { position: [number, number, n
   observatory: {
     position: [-5.4, 1.85, 2.2],
     target: [-3.8, 4.7, -5.8],
+  },
+  wide_lounge: {
+    position: [0.2, 7.2, 12.4],
+    target: [0, 0.8, -0.35],
+  },
+  orbit_focus: {
+    position: [3.4, 2.8, 4.8],
+    target: [0, 0.95, 0],
   },
 };
 
@@ -2268,14 +2277,13 @@ export const MyHomeView: React.FC = () => {
       }
 
       if (shortcut === 'arcade_cabinet') {
+        setActiveShortcutModal('arcade');
         if (examSummary.dailyTargetPct < 100) {
           showToast?.(
-            `🕹️ Retro Arcade unlocks at 100% daily focus goal (${Math.round(examSummary.dailyTargetPct)}% done)!`,
+            `🕹️ Opening Focus Break Arcade! Reach 100% daily focus (${Math.round(examSummary.dailyTargetPct)}%) for unlimited FREE play.`,
             'info'
           );
-          return;
         }
-        setActiveShortcutModal('arcade');
         return;
       }
 
@@ -2887,6 +2895,47 @@ export const MyHomeView: React.FC = () => {
               onCompleteCorkboardTask={handleCompleteCorkboardTask}
               onClickPet={handleTogglePetSpecies}
             />
+            {(() => {
+              const gear = getUnlockedHomeFitnessGear(loadFitnessStore(user?.id));
+              return (
+                <group name="MyHomeFitnessGear">
+                  {gear.yogaMat && (
+                    <mesh position={[0.95, 0.015, 1.85]} rotation={[0, 0.2, 0]} receiveShadow>
+                      <boxGeometry args={[1.25, 0.02, 0.52]} />
+                      <meshStandardMaterial color="#10b981" roughness={0.8} />
+                    </mesh>
+                  )}
+                  {gear.proteinShaker && (
+                    <group position={[-2.95, 0.78, 1.32]}>
+                      <mesh castShadow>
+                        <cylinderGeometry args={[0.045, 0.04, 0.18, 14]} />
+                        <meshStandardMaterial color="#38bdf8" roughness={0.35} />
+                      </mesh>
+                      <mesh position={[0, 0.1, 0]}>
+                        <cylinderGeometry args={[0.048, 0.048, 0.03, 14]} />
+                        <meshStandardMaterial color="#0f172a" roughness={0.4} />
+                      </mesh>
+                    </group>
+                  )}
+                  {gear.dumbbellRack && (
+                    <group position={[1.85, 0.16, 1.95]}>
+                      <mesh castShadow>
+                        <boxGeometry args={[0.62, 0.32, 0.24]} />
+                        <meshStandardMaterial color="#1e293b" metalness={0.5} roughness={0.4} />
+                      </mesh>
+                      <mesh position={[-0.18, 0.2, 0]} rotation={[0, 0, Math.PI / 2]}>
+                        <cylinderGeometry args={[0.055, 0.055, 0.22, 12]} />
+                        <meshStandardMaterial color="#94a3b8" metalness={0.7} roughness={0.3} />
+                      </mesh>
+                      <mesh position={[0.18, 0.2, 0]} rotation={[0, 0, Math.PI / 2]}>
+                        <cylinderGeometry args={[0.055, 0.055, 0.22, 12]} />
+                        <meshStandardMaterial color="#94a3b8" metalness={0.7} roughness={0.3} />
+                      </mesh>
+                    </group>
+                  )}
+                </group>
+              );
+            })()}
           </Canvas>
         </div>
 

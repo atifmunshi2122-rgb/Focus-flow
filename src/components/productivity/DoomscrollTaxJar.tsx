@@ -279,7 +279,17 @@ export const DoomscrollTaxJar: React.FC = () => {
             {totalWastedMinutes} <span className="text-sm font-normal text-[var(--ff-text-muted)]">mins</span>
           </div>
           <p className="text-[11px] text-[var(--ff-text-muted)]">
-            {Math.round((totalWastedMinutes / 60) * 10) / 10} hours surrendered to algorithms.
+            {Math.round((totalWastedMinutes / 60) * 10) / 10}h total
+            {(() => {
+              if (entries.length === 0) return '';
+              const counts: Record<string, number> = {};
+              for (const en of entries) {
+                const k = en.platform || en.distractionApp || 'Other';
+                counts[k] = (counts[k] || 0) + (en.durationMinutes ?? en.minutes ?? 0);
+              }
+              const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+              return top ? ` · Top: ${top[0]} (${top[1]}m)` : '';
+            })()}
           </p>
         </div>
 
@@ -339,9 +349,27 @@ export const DoomscrollTaxJar: React.FC = () => {
 
       {/* Log Distraction Form */}
       <div className="p-5 rounded-2xl bg-[var(--ff-surface)] border border-[var(--ff-border)] space-y-4">
-        <h3 className="text-xs font-bold text-[var(--ff-text-primary)] uppercase tracking-wider">
-          Log Mindless Scrolling Episode
-        </h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-xs font-bold text-[var(--ff-text-primary)] uppercase tracking-wider">
+            Log Mindless Scrolling Episode
+          </h3>
+          <div className="flex items-center gap-1.5">
+            {[10, 15, 30, 45, 60].map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setDurationMinutes(m)}
+                className={`px-2 py-0.5 rounded-lg text-[11px] font-mono font-semibold border transition-colors ${
+                  durationMinutes === m
+                    ? 'bg-rose-500/20 border-rose-400 text-rose-300'
+                    : 'bg-[var(--ff-surface-muted)] border-[var(--ff-border)] text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)]'
+                }`}
+              >
+                {m}m
+              </button>
+            ))}
+          </div>
+        </div>
 
         <form onSubmit={handleLogTax} className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
           <div>
