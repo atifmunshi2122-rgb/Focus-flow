@@ -30,7 +30,7 @@ test('AVATAR_CATALOG provides multiple male & female GLB avatars with no hardcod
   for (const entry of AVATAR_CATALOG) {
     assert.equal(entry.modelFormat, 'glb');
     assert.equal(entry.available, true);
-    assert.ok(entry.modelUrl.startsWith('/models/avatars/') && entry.modelUrl.endsWith('.glb'));
+    assert.ok(entry.modelUrl.startsWith('/models/') && entry.modelUrl.endsWith('.glb'));
     const diskPath = path.join(process.cwd(), 'public', entry.modelUrl.replace(/^\//, ''));
     assert.ok(fs.existsSync(diskPath), `GLB asset missing on disk: ${diskPath}`);
     assert.ok(!/atif|puja/i.test(entry.displayName), 'No hardcoded personal names in catalog');

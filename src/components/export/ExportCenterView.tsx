@@ -654,6 +654,42 @@ export const ExportCenterView: React.FC = () => {
 
           <div className="flex flex-wrap items-center gap-3">
             <ThemeButton
+              variant="primary"
+              size="sm"
+              onClick={() => {
+                const weekRange = resolveDateFilterRange('this_week', tz);
+                const weekPayload = filterPayloadByDateRange(rawData, weekRange, tz);
+                const weekMods = new Set<ExportModuleId>([
+                  'finance_overview',
+                  'tasks',
+                  'focus_sessions',
+                  'habits',
+                  'study_os',
+                ]);
+                const ok = printExecutivePdfReport(
+                  weekPayload,
+                  `WEEKLY REVIEW (${weekRange.startDate} to ${weekRange.endDate})`,
+                  user?.name || 'Verified User',
+                  {
+                    templateId: 'executive_master',
+                    customTitle: '1-Page Weekly Review Scorecard',
+                    selectedModules: weekMods,
+                    currency,
+                  }
+                );
+                showToast(
+                  ok
+                    ? 'Printable Weekly Review Scorecard opened!'
+                    : 'Pop-up blocked — downloaded HTML Weekly Review instead.',
+                  ok ? 'success' : 'info'
+                );
+              }}
+              className="flex items-center gap-1.5"
+            >
+              <FileText className="w-4 h-4" />
+              <span>1-Click Weekly Review PDF</span>
+            </ThemeButton>
+            <ThemeButton
               variant="secondary"
               size="sm"
               onClick={() => setShowAccuracyModal(true)}

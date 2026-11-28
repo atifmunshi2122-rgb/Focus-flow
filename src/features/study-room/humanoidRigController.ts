@@ -182,11 +182,17 @@ export function applyHumanoidProceduralPose({
   const alpha = Math.min(1, Math.max(0.06, deltaSeconds * 7.5));
   const { bones, hasHumanoidSkeleton, rigKind, restHipsY } = capabilities;
 
-  // Unrigged static models: upright gentle breathing & celebration bounce only
+  // Unrigged static models: upright organic breathing, gentle sway & celebration bounce
   if (!hasHumanoidSkeleton) {
-    modelGroup.rotation.x = THREE.MathUtils.lerp(modelGroup.rotation.x, 0, alpha);
-    modelGroup.rotation.z = THREE.MathUtils.lerp(modelGroup.rotation.z, 0, alpha);
-    const bounce = activeEmote ? Math.abs(Math.sin(t * 7)) * 0.04 : Math.sin(t * 2.0) * 0.007;
+    const leanX = activity === 'studying' || activity === 'reading' ? 0.045 : 0;
+    const swayZ = activeEmote ? Math.sin(t * 9) * 0.05 : Math.sin(t * 1.1) * 0.014;
+    modelGroup.rotation.x = THREE.MathUtils.lerp(modelGroup.rotation.x, leanX, alpha);
+    modelGroup.rotation.z = THREE.MathUtils.lerp(modelGroup.rotation.z, swayZ, alpha);
+    const bounce = activeEmote
+      ? Math.abs(Math.sin(t * 7.5)) * 0.045
+      : activity === 'walking'
+      ? Math.abs(Math.sin(t * 7.2)) * 0.025
+      : Math.sin(t * 2.0) * 0.008;
     modelGroup.position.y = basePositionY + bounce;
     return;
   }
@@ -218,13 +224,16 @@ export function applyHumanoidProceduralPose({
   }
   modelGroup.position.y = basePositionY + bounceY;
 
-  // 2. Hips height
+  // 2. Hips height & subtle natural standing weight-shift
   if (bones.hips) {
     const targetHipsY = effectiveSeated ? restHipsY - seatedHipDrop : restHipsY;
+    const idleWeightShiftZ = !effectiveSeated && !effectiveSleeping && activity !== 'walking'
+      ? Math.sin(t * 0.85) * 0.018
+      : 0;
     bones.hips.position.y = THREE.MathUtils.lerp(bones.hips.position.y, targetHipsY, alpha);
     bones.hips.rotation.x = THREE.MathUtils.lerp(bones.hips.rotation.x, 0, alpha);
     bones.hips.rotation.y = THREE.MathUtils.lerp(bones.hips.rotation.y, 0, alpha);
-    bones.hips.rotation.z = THREE.MathUtils.lerp(bones.hips.rotation.z, 0, alpha);
+    bones.hips.rotation.z = THREE.MathUtils.lerp(bones.hips.rotation.z, idleWeightShiftZ, alpha);
   }
 
   // 3. Spine & Chest breathing + posture lean
@@ -298,8 +307,10 @@ export function applyHumanoidProceduralPose({
     } else if (activeEmote === 'success') {
       headX = Math.sin(t * 6.5) * 0.14;
     }
+    const headZ = effectiveSleeping ? 0.04 : Math.sin(t * 0.65) * 0.035;
     bones.head.rotation.x = THREE.MathUtils.lerp(bones.head.rotation.x, headX, alpha);
     bones.head.rotation.y = THREE.MathUtils.lerp(bones.head.rotation.y, headY, alpha);
+    bones.head.rotation.z = THREE.MathUtils.lerp(bones.head.rotation.z, headZ, alpha);
   }
 
   // 6. Arms & Hands (Left arm = +X, Right arm = -X, Forward = -X rotation around shoulder)

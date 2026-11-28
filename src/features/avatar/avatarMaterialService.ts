@@ -117,17 +117,18 @@ export function applyAvatarMaterialCustomization(
       nextCloned.push(clonedMat);
       const mName = clonedMat.name;
 
-      // Protected materials: only tune subtle anime lighting response, never recolor
+      // Protected materials: tune subtle anime lighting response, never recolor
       if (mapping.protected.has(mName)) {
-        if (mName === 'skin') {
-          clonedMat.roughness = 0.68;
+        if (mName === 'skin' || mName === 'Skin') {
+          clonedMat.roughness = 0.62;
           clonedMat.metalness = 0;
-          clonedMat.envMapIntensity = 0.75;
-        } else if (mName === 'eye_white') {
-          clonedMat.roughness = 0.14;
-          clonedMat.metalness = 0;
+          clonedMat.envMapIntensity = 0.85;
+        } else if (mName === 'eye_white' || mName === 'EyeWhite') {
+          clonedMat.roughness = 0.12;
+          clonedMat.metalness = 0.02;
+          clonedMat.envMapIntensity = 1.1;
         } else if (mName === 'blush' || mName === 'lips' || mName === 'mouth') {
-          clonedMat.roughness = 0.52;
+          clonedMat.roughness = 0.48;
         }
         return clonedMat;
       }
@@ -135,33 +136,38 @@ export function applyAvatarMaterialCustomization(
       if (mapping.hair.includes(mName)) {
         clonedMat.roughness = hairPbr.roughness;
         clonedMat.metalness = hairPbr.metalness;
+        clonedMat.envMapIntensity = hairPbr.roughness < 0.5 ? 1.15 : 0.75;
         if (customization?.hairColor) {
           clonedMat.color.set(customization.hairColor);
         }
       } else if (mapping.hairHighlight.includes(mName)) {
-        clonedMat.roughness = hairPbr.roughness;
-        clonedMat.metalness = hairPbr.metalness;
+        clonedMat.roughness = Math.max(0.18, hairPbr.roughness - 0.08);
+        clonedMat.metalness = hairPbr.metalness + 0.04;
+        clonedMat.envMapIntensity = 1.25;
         if (customization?.hairColor) {
-          clonedMat.color.set(customization.hairColor).offsetHSL(0, 0.04, 0.12);
+          clonedMat.color.set(customization.hairColor).offsetHSL(0, 0.05, 0.14);
         }
       } else if (mapping.iris.includes(mName)) {
-        clonedMat.roughness = 0.18;
-        clonedMat.metalness = 0.05;
+        clonedMat.roughness = 0.12;
+        clonedMat.metalness = 0.08;
+        clonedMat.envMapIntensity = 1.3;
         if (irisHex) {
           clonedMat.color.set(irisHex);
           clonedMat.emissive.set(irisHex);
-          clonedMat.emissiveIntensity = 0.16;
+          clonedMat.emissiveIntensity = 0.22;
         }
       } else if (mapping.irisInner.includes(mName)) {
-        clonedMat.roughness = 0.16;
-        clonedMat.metalness = 0.05;
+        clonedMat.roughness = 0.1;
+        clonedMat.metalness = 0.08;
+        clonedMat.envMapIntensity = 1.4;
         if (irisHex) {
-          clonedMat.color.set(irisHex).offsetHSL(0, 0.05, 0.12);
+          clonedMat.color.set(irisHex).offsetHSL(0, 0.06, 0.14);
           clonedMat.emissive.set(irisHex);
-          clonedMat.emissiveIntensity = 0.3;
+          clonedMat.emissiveIntensity = 0.36;
         }
       } else if (mapping.outfitPrimary.includes(mName)) {
-        clonedMat.roughness = 0.68;
+        clonedMat.roughness = 0.72;
+        clonedMat.envMapIntensity = 0.72;
         if (outfitPrimaryHex) {
           clonedMat.color.set(outfitPrimaryHex);
         }

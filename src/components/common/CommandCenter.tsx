@@ -38,6 +38,7 @@ import {
 import { useApp, NavTab } from '../../context/AppContext.tsx';
 import { api } from '../../lib/api.ts';
 import { Bill, ExpenseTransaction, Habit, IncomeTransaction, SavingsGoal, SubscriptionPlan, Task, TimeBlock, BudgetEnvelope } from '../../types/index.ts';
+import type { StudyFlashcard, StudySubject, StudyTopic } from '../../types/study.ts';
 import { useMotionPreferences } from '../ui/MotionPrimitives.tsx';
 import {
   clearRecentSearches,
@@ -64,6 +65,7 @@ const FILTER_TABS: Array<{ id: SearchFilterType; label: string }> = [
   { id: 'actions', label: 'Actions' },
   { id: 'navigation', label: 'Pages' },
   { id: 'tasks', label: 'Tasks' },
+  { id: 'study', label: 'Study' },
   { id: 'finance', label: 'Finance' },
   { id: 'habits', label: 'Habits' },
   { id: 'budgets', label: 'Budgets' },
@@ -104,6 +106,9 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
   const [savingsGoals, setSavingsGoals] = useState<SavingsGoal[]>([]);
   const [timeBlocks, setTimeBlocks] = useState<TimeBlock[]>([]);
   const [subscriptions, setSubscriptions] = useState<SubscriptionPlan[]>([]);
+  const [studySubjects, setStudySubjects] = useState<StudySubject[]>([]);
+  const [studyTopics, setStudyTopics] = useState<StudyTopic[]>([]);
+  const [flashcards, setFlashcards] = useState<StudyFlashcard[]>([]);
 
   // Recent history
   const [recentSearchesList, setRecentSearchesList] = useState<string[]>([]);
@@ -132,8 +137,11 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
       api.getSavingsGoals().catch(() => [] as SavingsGoal[]),
       api.getTimeBlocks().catch(() => [] as TimeBlock[]),
       api.getSubscriptions().catch(() => [] as SubscriptionPlan[]),
+      api.getStudySubjects().catch(() => [] as StudySubject[]),
+      api.getStudyTopics().catch(() => [] as StudyTopic[]),
+      api.getStudyFlashcards().catch(() => [] as StudyFlashcard[]),
     ])
-      .then(([t, b, i, e, h, env, sg, tb, sub]) => {
+      .then(([t, b, i, e, h, env, sg, tb, sub, sSub, sTop, fc]) => {
         setTasks(t);
         setBills(b);
         setIncomes(i);
@@ -143,6 +151,9 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
         setSavingsGoals(sg);
         setTimeBlocks(tb);
         setSubscriptions(sub);
+        setStudySubjects(sSub);
+        setStudyTopics(sTop);
+        setFlashcards(fc);
       })
       .catch(console.error);
   }, [commandCenterOpen]);
@@ -159,6 +170,9 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
       savingsGoals,
       timeBlocks,
       subscriptions,
+      studySubjects,
+      studyTopics,
+      flashcards,
       onNavigate: (tab: NavTab) => {
         setCommandCenterOpen(false);
         setCurrentTab(tab);
@@ -218,6 +232,9 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
     savingsGoals,
     timeBlocks,
     subscriptions,
+    studySubjects,
+    studyTopics,
+    flashcards,
     isRunning,
     theme,
     themeConfig,

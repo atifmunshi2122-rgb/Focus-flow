@@ -14,6 +14,9 @@ import {
   UserCheck,
   Watch,
   X,
+  Shuffle,
+  Crown,
+  Bookmark,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import {
@@ -26,7 +29,7 @@ import {
   type UserAvatarConfig,
   type UserAvatarCustomization,
 } from '../../features/avatar/avatar-catalog.ts';
-import type { StudyActivity } from '../../features/study-room/types.ts';
+import type { AvatarEmote, AvatarEmoteEvent, StudyActivity } from '../../features/study-room/types.ts';
 import { updateUserAvatarConfig } from '../../lib/leaderboardService.ts';
 import StudyAvatar, { type StudyAvatarActivity } from '../study-room/StudyAvatar.tsx';
 import { AnimeCharacterSvg } from '../study-room/AnimeCharacterSvg.tsx';
@@ -124,9 +127,82 @@ export const AvatarStudioView: React.FC = () => {
     setDraftCustomization({ ...reloaded.customization });
   }, [localAvatarStorageKey, settings?.avatarConfig]);
   const [previewActivity, setPreviewActivity] = useState<StudyAvatarActivity>('studying');
+  const [previewEmote, setPreviewEmote] = useState<AvatarEmoteEvent | null>(null);
   const [activeCategory, setActiveCategory] = useState<CustomizationTab>('hair');
   const [styleFilter, setStyleFilter] = useState<'all' | 'male' | 'female'>('all');
   const [saving, setSaving] = useState(false);
+  const loadoutStorageKey = `ff_avatar_loadouts_v1_${activeUid}`;
+  const [loadouts, setLoadouts] = useState<Record<string, UserAvatarConfig>>(() => {
+    try {
+      const raw = localStorage.getItem(`ff_avatar_loadouts_v1_${activeUid}`);
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const triggerPreviewEmote = (type: AvatarEmote) => {
+    setPreviewEmote({
+      id: `studio_emote_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      memberId: activeUid,
+      type,
+      createdAt: Date.now(),
+    });
+  };
+
+  const handleRandomizeLook = () => {
+    const pick = <T,>(arr?: readonly T[]): T | undefined =>
+      arr && arr.length > 0 ? arr[Math.floor(Math.random() * arr.length)] : undefined;
+    const sc = selectedEntry.supportedCustomization;
+    const nextHair = pick(sc.hairColors) || selectedEntry.defaults.hairColor;
+    const nextEye = pick(sc.eyeColors) || selectedEntry.defaults.eyeColor;
+    const nextOutfit = pick(sc.outfitColors) || selectedEntry.defaults.outfitColor;
+    const nextSec = pick(sc.outfitSecondaryColors) || selectedEntry.defaults.outfitSecondary;
+    const nextPants = pick(sc.pantsColors) || selectedEntry.defaults.pantsColor;
+    const nextShoes = pick(sc.shoesColors) || selectedEntry.defaults.shoesColor;
+    const nextMat = pick(sc.hairMaterials) || 'silky';
+    const accPool = sc.accessories;
+    const randomAcc = accPool.length > 0 && Math.random() > 0.3 ? [accPool[Math.floor(Math.random() * accPool.length)]] : [];
+    setDraftCustomization({
+      hairColor: nextHair,
+      hairMaterial: nextMat,
+      eyeColor: nextEye,
+      irisColor: nextEye,
+      outfitColor: nextOutfit,
+      outfitPrimary: nextOutfit,
+      outfitSecondary: nextSec,
+      pantsColor: nextPants,
+      shoesColor: nextShoes,
+      accessories: randomAcc,
+    });
+    triggerPreviewEmote('celebrate');
+  };
+
+  const handleSaveLoadout = (slot: string) => {
+    const clean = validateAndSanitizeAvatarConfig({
+      avatarId: selectedEntry.id,
+      customization: draftCustomization,
+      updatedAt: Date.now(),
+    });
+    const next = { ...loadouts, [slot]: clean };
+    setLoadouts(next);
+    try {
+      localStorage.setItem(loadoutStorageKey, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+    showToast?.(`Saved ${slot} outfit loadout!`, 'success');
+  };
+
+  const handleApplyLoadout = (slot: string) => {
+    const preset = loadouts[slot];
+    if (!preset) return;
+    const clean = validateAndSanitizeAvatarConfig(preset);
+    setDraftAvatarId(clean.avatarId);
+    setDraftCustomization({ ...clean.customization });
+    triggerPreviewEmote('wave');
+    showToast?.(`Loaded ${slot} outfit!`, 'info');
+  };
 
   const selectedEntry: AvatarCatalogEntry = useMemo(
     () => getAvatarCatalogEntry(draftAvatarId),
@@ -258,7 +334,7 @@ export const AvatarStudioView: React.FC = () => {
           <span className="text-xs font-semibold text-[var(--ff-text-secondary)]">{label}</span>
           <span className="text-[10px] font-mono text-[var(--ff-text-muted)]">{currentHex || colors[0]}</span>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {colors.map((hex) => {
             const active = (currentHex || colors[0]).toLowerCase() === hex.toLowerCase();
             return (
@@ -276,6 +352,18 @@ export const AvatarStudioView: React.FC = () => {
               />
             );
           })}
+          <label
+            className="w-7 h-7 rounded-full border border-dashed border-[var(--ff-text-muted)] flex items-center justify-center cursor-pointer overflow-hidden hover:border-[var(--ff-accent)] transition-colors"
+            title={`Custom ${label} color picker`}
+          >
+            <input
+              type="color"
+              value={currentHex || colors[0]}
+              onChange={(e) => onSelect(e.target.value)}
+              className="w-10 h-10 cursor-pointer opacity-90"
+              aria-label={`Custom ${label} color`}
+            />
+          </label>
         </div>
       </div>
     );
@@ -305,14 +393,24 @@ export const AvatarStudioView: React.FC = () => {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleUseDefaultAvatar}
-          className="self-start md:self-auto inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] transition-colors"
-        >
-          <UserCheck className="w-3.5 h-3.5" />
-          <span>Default Avatar</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
+          <button
+            type="button"
+            onClick={handleRandomizeLook}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border border-[var(--ff-accent)]/40 bg-[var(--ff-accent)]/10 text-[var(--ff-accent)] hover:bg-[var(--ff-accent)]/20 transition-colors"
+          >
+            <Shuffle className="w-3.5 h-3.5" />
+            <span>Randomize Look</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleUseDefaultAvatar}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] transition-colors"
+          >
+            <UserCheck className="w-3.5 h-3.5" />
+            <span>Default Avatar</span>
+          </button>
+        </div>
       </div>
 
       {/* 3-Column Studio Layout: Left (Catalog) · Center (3D Preview) · Right (Categories) */}
@@ -455,10 +553,11 @@ export const AvatarStudioView: React.FC = () => {
                     );
                   }}
                 >
-                  <ambientLight intensity={0.75} />
-                  <hemisphereLight args={['#c7d2fe', '#1e293b', 0.9]} />
-                  <directionalLight position={[2.5, 4, 2.5]} intensity={1.35} castShadow />
-                  <directionalLight position={[-2.5, 2, -2]} intensity={0.45} color="#818cf8" />
+                  <ambientLight intensity={0.68} />
+                  <hemisphereLight args={['#e0e7ff', '#1e293b', 0.95]} />
+                  <directionalLight position={[2.6, 4.2, 2.8]} intensity={1.45} color="#fff7ed" castShadow />
+                  <directionalLight position={[-2.4, 2.4, -2.2]} intensity={0.72} color="#818cf8" />
+                  <pointLight position={[0, 1.8, -1.8]} intensity={0.65} color="#38bdf8" />
 
                   <Suspense fallback={null}>
                     <StudyAvatar
@@ -476,6 +575,7 @@ export const AvatarStudioView: React.FC = () => {
                       nameplateHeight={1.82}
                       showNameplate={false}
                       customization={sanitizedPreviewConfig.customization}
+                      emoteEvent={previewEmote}
                       isLive
                       isSelected
                       subtitle="Live 3D Preview"
@@ -516,6 +616,26 @@ export const AvatarStudioView: React.FC = () => {
                 </Canvas>
               </div>
             </AvatarWebGLErrorBoundary>
+
+            {/* Live Emote Preview Strip */}
+            <div className="absolute top-3 right-3 flex items-center gap-1 bg-slate-950/70 backdrop-blur-md border border-white/10 rounded-xl p-1">
+              {(
+                [
+                  { id: 'wave', label: '👋 Wave' },
+                  { id: 'celebrate', label: '🎉 Cheer' },
+                  { id: 'success', label: '🔥 Boost' },
+                ] as const
+              ).map((em) => (
+                <button
+                  key={em.id}
+                  type="button"
+                  onClick={() => triggerPreviewEmote(em.id)}
+                  className="px-2 py-1 rounded-lg text-[10px] font-semibold text-slate-200 hover:bg-white/15 transition-colors"
+                >
+                  {em.label}
+                </button>
+              ))}
+            </div>
 
             {/* Activity Preview Bar (scoped to selected model's actual animationCompatibility) */}
             <div className="absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-center gap-1.5 bg-slate-950/75 backdrop-blur-md border border-white/10 rounded-xl p-1.5">
@@ -697,6 +817,10 @@ export const AvatarStudioView: React.FC = () => {
                         ? Glasses
                         : acc === 'watch'
                         ? Watch
+                        : acc === 'halo'
+                        ? Crown
+                        : acc === 'cat_ears' || acc === 'beanie' || acc === 'ribbon'
+                        ? Sparkles
                         : Headphones;
                     return (
                       <button
@@ -710,13 +834,54 @@ export const AvatarStudioView: React.FC = () => {
                         }`}
                       >
                         <Icon className="w-3.5 h-3.5" />
-                        <span>{acc}</span>
+                        <span>{acc.replace('_', ' ')}</span>
                       </button>
                     );
                   })}
                 </div>
               </div>
             )}
+          </div>
+
+          {/* Saved Outfit Loadout Slots */}
+          <div className="pt-3 border-t border-[var(--ff-border-color)] space-y-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ff-text-secondary)]">
+              <Bookmark className="w-3.5 h-3.5 text-[var(--ff-accent)]" />
+              <span>Saved Outfit Loadouts</span>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {(['Exam Mode', 'Night Coder', 'Chill'] as const).map((slot) => {
+                const hasSaved = Boolean(loadouts[slot]);
+                return (
+                  <div
+                    key={slot}
+                    className="p-2 rounded-xl bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] space-y-1.5 text-center"
+                  >
+                    <span className="text-[10px] font-bold text-[var(--ff-text-primary)] block truncate">
+                      {slot}
+                    </span>
+                    <div className="flex items-center justify-center gap-1">
+                      {hasSaved && (
+                        <button
+                          type="button"
+                          onClick={() => handleApplyLoadout(slot)}
+                          className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-[var(--ff-accent)] text-white"
+                        >
+                          Wear
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleSaveLoadout(slot)}
+                        className="px-2 py-0.5 rounded-md text-[10px] font-semibold border border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)]"
+                      >
+                        Save
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
       </div>

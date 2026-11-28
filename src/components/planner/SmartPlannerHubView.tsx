@@ -283,6 +283,39 @@ export const SmartPlannerHubView: React.FC = () => {
     showToast('Session moved +1 day', 'success');
   };
 
+  const handleMoveSessionToDay = (sessionId: string, targetDayKey: string) => {
+    const [ty, tm, td] = targetDayKey.split('-').map(Number);
+    if (!ty || !tm || !td) return;
+    let moved = false;
+    setPlannedSessions((prev) =>
+      prev.map((s) => {
+        if (s.id !== sessionId || s.locked) return s;
+        const oldStart = new Date(s.startAt);
+        const nextStartDate = new Date(oldStart);
+        nextStartDate.setFullYear(ty, tm - 1, td);
+        const deltaMs = nextStartDate.getTime() - s.startAt;
+        if (deltaMs === 0) return s;
+        moved = true;
+        const newStart = nextStartDate.getTime();
+        const newEnd = s.endAt + deltaMs;
+        setChangeHistory((h) => [
+          {
+            id: `chg_${Date.now().toString(36)}`,
+            taskId: s.taskId,
+            originalStartAt: s.startAt,
+            newStartAt: newStart,
+            reason: `Dragged to ${targetDayKey}`,
+            source: 'manual_edit',
+            timestamp: Date.now(),
+          },
+          ...h.slice(0, 29),
+        ]);
+        return { ...s, startAt: newStart, endAt: newEnd, generated: false };
+      })
+    );
+    if (moved) showToast(`Session rescheduled to ${targetDayKey}`, 'success');
+  };
+
   // Missed session assisted reschedule suggestions
   const rescheduleSuggestions: RescheduleSuggestion[] = useMemo(() => {
     const now = Date.now();
@@ -455,6 +488,7 @@ export const SmartPlannerHubView: React.FC = () => {
             unscheduled={unscheduled}
             onToggleLockSession={handleToggleLockSession}
             onMoveSessionNextDay={handleMoveSessionNextDay}
+            onMoveSessionToDay={handleMoveSessionToDay}
             timezone={timezone}
           />
 

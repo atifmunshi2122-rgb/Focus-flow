@@ -2520,6 +2520,11 @@ export const StudyView: React.FC = () => {
                         <div className="divide-y divide-[var(--ff-border-color)]/50 border-t border-[var(--ff-border-color)]/60 bg-[var(--ff-surface-subtle)]/30">
                           {group.topics.map((item) => {
                             const isFullyCompleted = item.theory && item.practice;
+                            const updatedMs = item.updatedAt ? Date.parse(item.updatedAt) : NaN;
+                            const daysSinceUpdate = Number.isFinite(updatedMs)
+                              ? Math.floor((Date.now() - updatedMs) / 86400_000)
+                              : 0;
+                            const isMasteryDecaying = isFullyCompleted && daysSinceUpdate >= 14;
                             const priorityDot =
                               item.priority === 'High'
                                 ? 'bg-rose-400'
@@ -2566,6 +2571,14 @@ export const StudyView: React.FC = () => {
                                       >
                                         {item.subtopic || item.topic}
                                       </span>
+                                      {isMasteryDecaying && (
+                                        <span
+                                          className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 shrink-0"
+                                          title={`Mastered ${daysSinceUpdate} days ago — schedule a quick revision to prevent forgetting`}
+                                        >
+                                          Revise ({daysSinceUpdate}d)
+                                        </span>
+                                      )}
                                     </div>
                                     {item.notes && (
                                       <p className="text-[11px] text-[var(--ff-text-muted)] truncate mt-0.5 pl-3.5">
@@ -3059,7 +3072,22 @@ export const StudyView: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-end pt-3 mt-3 border-t border-[var(--ff-border-color)]">
+                  <div className="flex items-center justify-between gap-2 pt-3 mt-3 border-t border-[var(--ff-border-color)]">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCreateFlashcard({
+                          question: `[${m.topic}] Trap: ${m.trap}`,
+                          answer: `Golden Rule: ${m.goldenRule}${m.rootCause ? ` (Root Cause: ${m.rootCause})` : ''}`,
+                          subjectId: m.subjectCode,
+                          difficulty: m.severity === 'High' ? 'hard' : 'medium',
+                        })
+                      }
+                      className="text-xs font-semibold text-indigo-400 hover:text-indigo-300 flex items-center gap-1 transition-colors"
+                      title="Convert this mistake into an active recall flashcard"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" /> Convert to Flashcard
+                    </button>
                     <button
                       onClick={() => handleDeleteMistake(m.id)}
                       className="text-xs text-[var(--ff-text-muted)] hover:text-rose-400 flex items-center gap-1 transition-colors"

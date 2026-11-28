@@ -204,6 +204,71 @@ function StudyAvatarMesh({
           });
         }
 
+        if (accList.includes('ribbon')) {
+          const ribbonMat = new THREE.MeshStandardMaterial({ color: '#f43f5e', roughness: 0.4, metalness: 0.1 });
+          const knot = new THREE.Mesh(new THREE.SphereGeometry(0.018, 10, 10), ribbonMat);
+          knot.position.set(anchorX + headRadius * 0.58, anchorY + headRadius * 0.72, anchorZ - headRadius * 0.55);
+          accGroup.add(knot);
+          [-1, 1].forEach((side) => {
+            const wing = new THREE.Mesh(new THREE.ConeGeometry(0.028, 0.055, 8), ribbonMat);
+            wing.rotation.z = side * 1.15;
+            wing.position.set(
+              anchorX + headRadius * 0.58 + side * 0.026,
+              anchorY + headRadius * 0.72,
+              anchorZ - headRadius * 0.55
+            );
+            accGroup.add(wing);
+          });
+        }
+
+        if (accList.includes('cat_ears')) {
+          const outerMat = new THREE.MeshStandardMaterial({
+            color: customization?.hairColor || '#1e293b',
+            roughness: 0.45,
+          });
+          const innerMat = new THREE.MeshStandardMaterial({ color: '#fda4af', roughness: 0.5 });
+          [-1, 1].forEach((side) => {
+            const ear = new THREE.Mesh(new THREE.ConeGeometry(0.038, 0.085, 4), outerMat);
+            ear.position.set(anchorX + side * headRadius * 0.56, anchorY + headRadius * 0.92, anchorZ - headRadius * 0.65);
+            ear.rotation.z = -side * 0.28;
+            ear.rotation.y = side * 0.25;
+            accGroup.add(ear);
+            const inner = new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.055, 4), innerMat);
+            inner.position.set(anchorX + side * headRadius * 0.56, anchorY + headRadius * 0.91, anchorZ - headRadius * 0.61);
+            inner.rotation.z = -side * 0.28;
+            accGroup.add(inner);
+          });
+        }
+
+        if (accList.includes('beanie')) {
+          const beanieColor = customization?.outfitPrimary || customization?.outfitColor || '#334155';
+          const beanieMat = new THREE.MeshStandardMaterial({ color: beanieColor, roughness: 0.82 });
+          const dome = new THREE.Mesh(
+            new THREE.SphereGeometry(headRadius * 1.04, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.52),
+            beanieMat
+          );
+          dome.position.set(anchorX, anchorY + 0.02, anchorZ - headRadius * 0.82);
+          accGroup.add(dome);
+          const cuff = new THREE.Mesh(new THREE.TorusGeometry(headRadius * 1.03, 0.02, 8, 24), beanieMat);
+          cuff.rotation.x = Math.PI / 2;
+          cuff.position.set(anchorX, anchorY + 0.025, anchorZ - headRadius * 0.82);
+          accGroup.add(cuff);
+        }
+
+        if (accList.includes('halo')) {
+          const haloMat = new THREE.MeshStandardMaterial({
+            color: '#fbbf24',
+            emissive: '#f59e0b',
+            emissiveIntensity: 1.4,
+            metalness: 0.6,
+            roughness: 0.2,
+          });
+          const halo = new THREE.Mesh(new THREE.TorusGeometry(headRadius * 0.82, 0.011, 10, 32), haloMat);
+          halo.rotation.x = Math.PI / 2;
+          halo.position.set(anchorX, anchorY + headRadius * 1.38, anchorZ - headRadius * 0.8);
+          accGroup.add(halo);
+        }
+
         headObj.add(accGroup);
       }
     }
@@ -297,6 +362,19 @@ function StudyAvatarMesh({
       <group ref={modelGroupRef} position={modelPosition}>
         <primitive object={clonedScene} />
       </group>
+
+      {/* Subtle Luminous Focus Aura Ring beneath feet when actively focusing */}
+      {isLive && poseMode !== 'sleeping' && (
+        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.015, 0]}>
+          <ringGeometry args={[0.36, 0.44, 36]} />
+          <meshBasicMaterial
+            color={isSelected ? '#38bdf8' : '#818cf8'}
+            transparent
+            opacity={0.42}
+            side={THREE.DoubleSide}
+          />
+        </mesh>
+      )}
 
       {showNameplate && (
         <Html position={[0, nameplateHeight, 0]} center zIndexRange={[20, 0]}>

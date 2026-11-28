@@ -3,7 +3,9 @@ import {
   BellOff,
   CornerUpLeft,
   Phone,
+  Pin,
   Play,
+  Plus,
   Send,
   Sparkles,
   Timer,
@@ -27,9 +29,17 @@ export interface SendMessagePayload {
   metadata?: StudyChatMessage['metadata'];
 }
 
+interface PinnedStudyNote {
+  id: string;
+  text: string;
+  author: string;
+  pinnedAt: string;
+}
+
 interface StudyChatProps {
   messages: StudyChatMessage[];
   currentUserId: string;
+  channelId?: string;
   title?: string;
   subtitle?: string;
   typingUsers?: TypingUser[];
@@ -74,6 +84,7 @@ function renderMessageWithMeetLinks(text: string): React.ReactNode {
 export default function StudyChat({
   messages,
   currentUserId,
+  channelId = 'default',
   title = 'Study Chat',
   subtitle = 'Real-Time Conversation',
   typingUsers = [],
@@ -94,6 +105,50 @@ export default function StudyChat({
   const [deliverOnBreak, setDeliverOnBreak] = useState(false);
   const [replyingTo, setReplyingTo] = useState<StudyChatMessage | null>(null);
   const [revealHeldDuringFocus, setRevealHeldDuringFocus] = useState(false);
+  const [showPinnedDrawer, setShowPinnedDrawer] = useState(false);
+  const [newPinText, setNewPinText] = useState('');
+  const pinStorageKey = `ff_squad_pinned_notes_v1_${channelId}`;
+  const [pinnedNotes, setPinnedNotes] = useState<PinnedStudyNote[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = window.localStorage.getItem(`ff_squad_pinned_notes_v1_${channelId}`);
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const raw = window.localStorage.getItem(pinStorageKey);
+      setPinnedNotes(raw ? JSON.parse(raw) : []);
+    } catch {
+      setPinnedNotes([]);
+    }
+  }, [pinStorageKey]);
+
+  const persistPins = (next: PinnedStudyNote[]) => {
+    setPinnedNotes(next);
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(pinStorageKey, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const handlePinText = (text: string, author: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    const next: PinnedStudyNote[] = [
+      { id: `pin_${Date.now()}`, text: clean, author, pinnedAt: new Date().toISOString() },
+      ...pinnedNotes.filter((p) => p.text !== clean),
+    ].slice(0, 20);
+    persistPins(next);
+    setShowPinnedDrawer(true);
+  };
 
   const listEndRef = useRef<HTMLDivElement | null>(null);
   const typingTimeoutRef = useRef<number | null>(null);
@@ -239,6 +294,79 @@ export default function StudyChat({
         )}
       </header>
 
+      {/* Pinned Study Notes & Formulas Bar */}
+      <div className="px-2.5 py-1.5 rounded-xl bg-indigo-500/10 border border-indigo-400/25 space-y-1.5">
+        <div className="flex items-center justify-between gap-2 text-[11px]">
+          <button
+            type="button"
+            onClick={() => setShowPinnedDrawer((v) => !v)}
+            className="inline-flex items-center gap-1.5 font-semibold text-indigo-300 hover:text-indigo-200"
+          >
+            <Pin className="w-3 h-3" />
+            <span>Pinned Notes &amp; Formulas ({pinnedNotes.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowPinnedDrawer((v) => !v)}
+            className="text-[10px] text-indigo-300 underline"
+          >
+            {showPinnedDrawer ? 'Hide' : 'Open'}
+          </button>
+        </div>
+        {showPinnedDrawer && (
+          <div className="space-y-1.5 pt-1 border-t border-indigo-400/20">
+            <div className="flex gap-1.5">
+              <input
+                value={newPinText}
+                onChange={(e) => setNewPinText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && newPinText.trim()) {
+                    e.preventDefault();
+                    handlePinText(newPinText, 'Pinned Note');
+                    setNewPinText('');
+                  }
+                }}
+                placeholder="Pin a formula, theorem, or exam link..."
+                className="flex-1 min-w-0 px-2 py-1 rounded-lg text-[11px] bg-black/25 border border-white/10 text-white placeholder-slate-400 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  if (!newPinText.trim()) return;
+                  handlePinText(newPinText, 'Pinned Note');
+                  setNewPinText('');
+                }}
+                className="px-2 py-1 rounded-lg text-[11px] font-semibold bg-indigo-500 text-white inline-flex items-center gap-1"
+              >
+                <Plus className="w-3 h-3" /> Pin
+              </button>
+            </div>
+            {pinnedNotes.length === 0 ? (
+              <p className="text-[10px] text-slate-400">No pinned notes yet. Pin any chat message or add a formula above.</p>
+            ) : (
+              <div className="space-y-1 max-h-28 overflow-y-auto">
+                {pinnedNotes.map((pin) => (
+                  <div
+                    key={pin.id}
+                    className="flex items-start justify-between gap-2 px-2 py-1 rounded-lg bg-black/20 text-[11px]"
+                  >
+                    <span className="text-slate-200 break-words flex-1">{pin.text}</span>
+                    <button
+                      type="button"
+                      onClick={() => persistPins(pinnedNotes.filter((p) => p.id !== pin.id))}
+                      className="text-slate-400 hover:text-rose-300 shrink-0"
+                      title="Unpin note"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
       {/* Focus-Safe Break-Only Quiet Banner */}
       {heldMessages.length > 0 && (
         <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-500/12 border border-amber-500/30 text-[11px] text-amber-200">
@@ -373,6 +501,15 @@ export default function StudyChat({
                   >
                     <CornerUpLeft className="w-3 h-3 inline mr-0.5" />
                     Reply
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handlePinText(item.text, item.senderName)}
+                    title="Pin note/formula"
+                    aria-label="Pin message"
+                  >
+                    <Pin className="w-3 h-3 inline mr-0.5" />
+                    Pin
                   </button>
                   {own && onDeleteMessage && (
                     <button

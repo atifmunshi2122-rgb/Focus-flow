@@ -157,27 +157,45 @@ function resolveFirebaseProjectId(): string {
   return resolved;
 }
 
+let certFetchInFlight: Promise<Record<string, string>> | null = null;
+
 async function getGooglePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
   const now = Date.now();
   if (!forceRefresh && Object.keys(certCache.certs).length > 0 && now < certCache.expiresAt) {
     return certCache.certs;
   }
 
-  const response = await fetch(GOOGLE_CERTS_URL);
-  if (!response.ok) {
-    throw new Error(`Failed to fetch Google public certificates (${response.status})`);
+  if (!forceRefresh && certFetchInFlight) {
+    return certFetchInFlight;
   }
 
-  const certs = (await response.json()) as Record<string, string>;
-  const cacheControl = response.headers.get('cache-control') || '';
-  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
-  const ttlMs = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) * 1000 : 3600 * 1000;
+  const fetchPromise = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10_000);
+    try {
+      const response = await fetch(GOOGLE_CERTS_URL, { signal: controller.signal });
+      if (!response.ok) {
+        throw new Error(`Failed to fetch Google public certificates (${response.status})`);
+      }
 
-  certCache = {
-    certs,
-    expiresAt: now + ttlMs,
-  };
-  return certs;
+      const certs = (await response.json()) as Record<string, string>;
+      const cacheControl = response.headers.get('cache-control') || '';
+      const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+      const ttlMs = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) * 1000 : 3600 * 1000;
+
+      certCache = {
+        certs,
+        expiresAt: Date.now() + ttlMs,
+      };
+      return certs;
+    } finally {
+      clearTimeout(timer);
+      certFetchInFlight = null;
+    }
+  })();
+
+  certFetchInFlight = fetchPromise;
+  return fetchPromise;
 }
 
 function decodeBase64UrlJson<T>(segment: string): T {

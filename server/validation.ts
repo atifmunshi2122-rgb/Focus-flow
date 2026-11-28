@@ -69,6 +69,7 @@ export function parseOptionalString(value: unknown, maxLen = 2000): string | nul
  */
 export function escapeSheetFormulaCell(value: string): string {
   const str = String(value ?? '');
+  if (/^-\d+(\.\d+)?$/.test(str)) return str;
   return /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
 }
 

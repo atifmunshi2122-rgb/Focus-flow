@@ -15,6 +15,7 @@ import { formatCurrency } from './currency.ts';
 import { getTodayDateString } from './dateTime.ts';
 import { SETTINGS_CATEGORIES } from '../components/settings/settingsCategories.ts';
 import { COMPLETE_THEME_COLLECTION } from '../theme/presetThemes.ts';
+import type { StudyFlashcard, StudySubject, StudyTopic } from '../types/study.ts';
 
 import { NavTab } from '../context/AppContext.tsx';
 
@@ -23,6 +24,7 @@ export type SearchFilterType =
   | 'actions'
   | 'navigation'
   | 'tasks'
+  | 'study'
   | 'finance'
   | 'habits'
   | 'budgets'
@@ -55,6 +57,9 @@ export interface UniversalSearchDataSources {
   savingsGoals: SavingsGoal[];
   timeBlocks?: TimeBlock[];
   subscriptions?: SubscriptionPlan[];
+  studySubjects?: StudySubject[];
+  studyTopics?: StudyTopic[];
+  flashcards?: StudyFlashcard[];
   settings?: UserSettings | null;
   onNavigate: (tab: NavTab) => void;
   onOpenQuickAction: (initialType?: 'task' | 'expense' | 'income' | 'bill' | 'habit' | 'envelope' | 'goal') => void;
@@ -470,6 +475,82 @@ export function searchUniversalWorkspace(
       iconName: 'Wallet',
       score: 0,
       run: () => sources.onNavigate('transactions'),
+    });
+  }
+
+  // 5b. Study OS (Subjects, Topics & Flashcards)
+  for (const sub of sources.studySubjects || []) {
+    if (sub.deletedAt) continue;
+    addHit({
+      id: `study_sub_${sub.id}`,
+      filterGroup: 'study',
+      groupLabel: 'Study Subjects',
+      title: `${sub.code} — ${sub.name}`,
+      subtitle: `Subject • ${sub.completedSubtopics || 0}/${sub.totalSubtopics || 0} topics completed`,
+      badge: 'Subject',
+      badgeTone: 'accent',
+      category: sub.code,
+      iconName: 'GraduationCap',
+      score: 0,
+      run: () => sources.onNavigate('study'),
+    });
+  }
+
+  for (const top of (sources.studyTopics || []).slice(0, 60)) {
+    if (top.deletedAt) continue;
+    addHit({
+      id: `study_top_${top.id}`,
+      filterGroup: 'study',
+      groupLabel: 'Study Topics',
+      title: top.subtopic || top.topic,
+      subtitle: `${top.subjectCode}${top.unit ? ` • ${top.unit}` : ''} • ${top.theory ? 'Theory ✓' : 'Theory Pending'} • ${top.practice ? 'Practice ✓' : 'Practice Pending'}`,
+      badge: top.subjectCode,
+      badgeTone: top.theory && top.practice ? 'success' : 'neutral',
+      category: top.subjectCode,
+      iconName: 'GraduationCap',
+      score: 0,
+      run: () => sources.onNavigate('study'),
+    });
+  }
+
+  for (const card of (sources.flashcards || []).slice(0, 40)) {
+    if (card.deletedAt) continue;
+    addHit({
+      id: `study_fc_${card.id}`,
+      filterGroup: 'study',
+      groupLabel: 'Flashcards',
+      title: card.question,
+      subtitle: `Flashcard • ${card.subjectId || 'General'}${card.isBookmarked ? ' • Bookmarked' : ''}`,
+      badge: 'Flashcard',
+      badgeTone: 'accent',
+      category: card.subjectId || 'General',
+      iconName: 'Sparkles',
+      score: 0,
+      run: () => {
+        try {
+          sessionStorage.setItem('focusflow_study_initial_subtab', 'flashcards');
+        } catch {}
+        sources.onNavigate('study');
+      },
+    });
+  }
+
+  // 5c. Subscriptions
+  for (const s of sources.subscriptions || []) {
+    if (s.deletedAt) continue;
+    addHit({
+      id: `sub_${s.id}`,
+      filterGroup: 'finance',
+      groupLabel: 'Subscriptions',
+      title: `${s.name} (${formatCurrency(s.amountPaise)}/${s.billingCycle})`,
+      subtitle: `Subscription • ${s.status.toUpperCase()} • Renews ${s.nextRenewalDate}`,
+      badge: s.status,
+      badgeTone: s.status === 'active' ? 'accent' : 'neutral',
+      category: 'Subscriptions',
+      date: s.nextRenewalDate,
+      iconName: 'Repeat',
+      score: 0,
+      run: () => sources.onNavigate('subscriptions'),
     });
   }
 

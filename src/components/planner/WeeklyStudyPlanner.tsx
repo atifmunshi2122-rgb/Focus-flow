@@ -14,6 +14,7 @@ interface WeeklyStudyPlannerProps {
   unscheduled: Array<{ taskId: string; reason: string }>;
   onToggleLockSession: (sessionId: string) => void;
   onMoveSessionNextDay: (sessionId: string) => void;
+  onMoveSessionToDay?: (sessionId: string, targetDayKey: string) => void;
   timezone?: string;
 }
 
@@ -29,8 +30,10 @@ export default function WeeklyStudyPlanner({
   unscheduled,
   onToggleLockSession,
   onMoveSessionNextDay,
+  onMoveSessionToDay,
   timezone = DEFAULT_TIMEZONE,
 }: WeeklyStudyPlannerProps) {
+  const [dragOverDay, setDragOverDay] = React.useState<string | null>(null);
   const todayKey = formatDateInTimezone(new Date(), timezone);
   const taskMap = useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks]);
 
@@ -94,7 +97,23 @@ export default function WeeklyStudyPlanner({
           return (
             <div
               key={day.dayKey}
-              className={`planner-day-column ${day.isToday ? 'today' : ''}`}
+              onDragOver={(e) => {
+                if (!onMoveSessionToDay) return;
+                e.preventDefault();
+                if (dragOverDay !== day.dayKey) setDragOverDay(day.dayKey);
+              }}
+              onDragLeave={() => {
+                if (dragOverDay === day.dayKey) setDragOverDay(null);
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragOverDay(null);
+                const draggedId = e.dataTransfer.getData('text/plain');
+                if (draggedId && onMoveSessionToDay) {
+                  onMoveSessionToDay(draggedId, day.dayKey);
+                }
+              }}
+              className={`planner-day-column ${day.isToday ? 'today' : ''} ${dragOverDay === day.dayKey ? 'ring-2 ring-indigo-400 bg-indigo-500/10' : ''}`}
             >
               <div className="planner-day-heading flex items-center justify-between">
                 <span>
@@ -109,7 +128,7 @@ export default function WeeklyStudyPlanner({
 
               {daySessions.length === 0 ? (
                 <div className="text-[11px] text-slate-400 py-4 text-center">
-                  No sessions
+                  Drop session here
                 </div>
               ) : (
                 daySessions.map((sess) => {
@@ -119,11 +138,18 @@ export default function WeeklyStudyPlanner({
                     minute: '2-digit',
                     timeZone: timezone,
                   });
+                  const canDrag = !sess.locked && !task?.completed && Boolean(onMoveSessionToDay);
                   return (
                     <article
                       key={sess.id}
-                      className={`planner-session-card ${task?.completed ? 'completed' : ''}`}
-                      title={sess.reason}
+                      draggable={canDrag}
+                      onDragStart={(e) => {
+                        if (!canDrag) return;
+                        e.dataTransfer.setData('text/plain', sess.id);
+                        e.dataTransfer.effectAllowed = 'move';
+                      }}
+                      className={`planner-session-card ${task?.completed ? 'completed' : ''} ${canDrag ? 'cursor-grab active:cursor-grabbing' : ''}`}
+                      title={canDrag ? `${sess.reason} (Drag to another day to reschedule)` : sess.reason}
                     >
                       <div className="flex items-start justify-between gap-1">
                         <strong>{task?.title || 'Study Task'}</strong>

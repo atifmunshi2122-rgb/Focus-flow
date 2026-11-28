@@ -3,6 +3,7 @@ import { useApp } from '../../context/AppContext.tsx';
 import { api } from '../../lib/api.ts';
 import { AuditLogEntry } from '../../types/index.ts';
 import { ThemeCard, ThemeButton, ThemeBadge, ThemeInput } from '../ui/ThemePrimitives.tsx';
+import { OutboxInspectorModal } from '../common/OutboxInspectorModal.tsx';
 import { getTodayDateString } from '../../lib/dateTime.ts';
 import {
   ShieldAlert,
@@ -24,6 +25,7 @@ export const DataRecoveryCenter: React.FC = () => {
   const [auditCursor, setAuditCursor] = useState<string | null>(null);
   const [hasMoreLogs, setHasMoreLogs] = useState(false);
   const [reconciling, setReconciling] = useState(false);
+  const [outboxModalOpen, setOutboxModalOpen] = useState(false);
   const [searchLog, setSearchLog] = useState('');
   const [actionFilter, setActionFilter] = useState('all');
 
@@ -277,18 +279,28 @@ export const DataRecoveryCenter: React.FC = () => {
             </p>
           </div>
 
-          <ThemeButton
-            type="button"
-            variant={offlineOutboxCount > 0 ? 'primary' : 'secondary'}
-            size="sm"
-            onClick={() => void handleReconcileOutbox()}
-            disabled={reconciling || !isOnline}
-            loading={reconciling}
-            loadingText="Reconciling..."
-          >
-            <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${reconciling ? 'animate-spin' : ''}`} />
-            Reconcile Now
-          </ThemeButton>
+          <div className="flex items-center gap-2 shrink-0">
+            <ThemeButton
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => setOutboxModalOpen(true)}
+            >
+              Inspect Queue ({offlineOutboxCount})
+            </ThemeButton>
+            <ThemeButton
+              type="button"
+              variant={offlineOutboxCount > 0 ? 'primary' : 'secondary'}
+              size="sm"
+              onClick={() => void handleReconcileOutbox()}
+              disabled={reconciling || !isOnline}
+              loading={reconciling}
+              loadingText="Reconciling..."
+            >
+              <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${reconciling ? 'animate-spin' : ''}`} />
+              Reconcile Now
+            </ThemeButton>
+          </div>
         </div>
       </ThemeCard>
 
@@ -466,6 +478,11 @@ export const DataRecoveryCenter: React.FC = () => {
           </>
         )}
       </ThemeCard>
+
+      <OutboxInspectorModal
+        isOpen={outboxModalOpen}
+        onClose={() => setOutboxModalOpen(false)}
+      />
     </div>
   );
 };

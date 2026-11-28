@@ -38,13 +38,16 @@ import {
   Grid3X3,
   BarChart3,
   ListTodo,
+  ZapOff,
 } from 'lucide-react';
+import { loadDistractionEvents, summarizeDistractions } from '../../lib/distractionLog.ts';
 import { ProductivityScoreCard } from './ProductivityScoreCard.tsx';
 import { DailyProductivityTimeline } from './DailyProductivityTimeline.tsx';
 import { SmartDailyPlanner } from './SmartDailyPlanner.tsx';
 
 export const FocusAnalytics: React.FC = () => {
-  const { refreshKey, settings } = useApp();
+  const { refreshKey, settings, firebaseUser, user } = useApp();
+  const activeUid = firebaseUser?.uid || user?.id || null;
   const { isDisabled, intensity } = useMotionPreferences();
   const factor = getIntensityFactor(intensity);
 
@@ -690,6 +693,67 @@ export const FocusAnalytics: React.FC = () => {
           })}
         </div>
       </ThemeCard>
+
+      {/* Mid-Session Distraction Telemetry (Deterministic Log) */}
+      {(() => {
+        const distEvents = loadDistractionEvents(activeUid);
+        const distSummary = summarizeDistractions(distEvents, todayStr);
+        return (
+          <ThemeCard className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ZapOff className="w-4 h-4 text-amber-500" />
+                <div>
+                  <h3 className="text-sm font-bold text-[var(--ff-text-primary)]">
+                    Distraction Counter Telemetry
+                  </h3>
+                  <p className="text-xs text-[var(--ff-text-muted)]">
+                    Mid-session interruptions logged from your Pomodoro timer
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <ThemeBadge tone={distSummary.todayCount === 0 ? 'success' : 'warning'}>
+                  Today: {distSummary.todayCount}
+                </ThemeBadge>
+                <ThemeBadge tone="neutral">7-Day: {distSummary.last7Count}</ThemeBadge>
+                {distSummary.topReason && (
+                  <ThemeBadge tone="danger">Top Trigger: {distSummary.topReason}</ThemeBadge>
+                )}
+              </div>
+            </div>
+            {distSummary.rankedReasons.length === 0 ? (
+              <p className="text-xs text-[var(--ff-text-muted)]">
+                No distractions logged in the last 7 days. Use the Distraction Counter button on the Pomodoro timer whenever something breaks your focus.
+              </p>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                {distSummary.rankedReasons.map(([reason, count]) => {
+                  const pct = Math.round((count / Math.max(1, distSummary.last7Count)) * 100);
+                  return (
+                    <div
+                      key={reason}
+                      className="p-2.5 rounded-xl bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] space-y-1"
+                    >
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-[var(--ff-text-primary)]">{reason}</span>
+                        <span className="font-mono text-amber-500 font-bold">{count}</span>
+                      </div>
+                      <div className="w-full h-1.5 rounded-full bg-[var(--ff-border-color)] overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-amber-500"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                      <span className="text-[10px] text-[var(--ff-text-muted)] block">{pct}% of 7d</span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </ThemeCard>
+        );
+      })()}
 
       {/* 84-Day Focus Calendar Heatmap */}
       {heatmapDays.length > 0 && (

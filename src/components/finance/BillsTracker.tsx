@@ -78,15 +78,27 @@ export const BillsTracker: React.FC = () => {
   const [payDate, setPayDate] = useState(() => getTodayDateString(settings?.timezone || DEFAULT_TIMEZONE));
   const [paymentMethod, setPaymentMethod] = useState<'credit_card' | 'debit_card' | 'upi_bank' | 'cash'>('upi_bank');
   const [paymentNotes, setPaymentNotes] = useState('');
+  const [rolloverNextMonth, setRolloverNextMonth] = useState(false);
   const [paying, setPaying] = useState(false);
   const [paySuccess, setPaySuccess] = useState(false);
   const [recentlyPaidBillId, setRecentlyPaidBillId] = useState<string | null>(null);
+
+  const computeNextMonthDueDate = (isoDate: string): string => {
+    const [y, m, d] = isoDate.split('-').map(Number);
+    if (!y || !m || !d) return todayStr;
+    const nextYear = m === 12 ? y + 1 : y;
+    const nextMonth = m === 12 ? 1 : m + 1;
+    const lastDayOfNextMonth = new Date(Date.UTC(nextYear, nextMonth, 0)).getUTCDate();
+    const clampedDay = Math.min(d, lastDayOfNextMonth);
+    return `${nextYear}-${String(nextMonth).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
+  };
 
   const openPayModal = (bill: Bill) => {
     setPayingBill(bill);
     setPaymentIdempotencyKey(`idem_${bill.id}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`);
     setPayDate(todayStr);
     setPaymentNotes('');
+    setRolloverNextMonth(Boolean(bill.recurringExpenseId));
     setPaySuccess(false);
   };
 
@@ -213,9 +225,45 @@ export const BillsTracker: React.FC = () => {
       } catch {
         sheetsSynced = false;
       }
+      let rolledOverNextDue: string | null = null;
+      if (rolloverNextMonth) {
+        const nextDueDate = computeNextMonthDueDate(payingBill.dueDate);
+        try {
+          const nextBill = await api.createBill({
+            name: payingBill.name,
+            amountPaise: payingBill.amountPaise,
+            categoryId: payingBill.categoryId,
+            dueDate: nextDueDate,
+            notes: payingBill.notes || '',
+          });
+          rolledOverNextDue = nextDueDate;
+          void syncCoordinator
+            .syncMutation(
+              'Bills_Payments',
+              [
+                nextBill.id,
+                nextBill.dueDate,
+                nextBill.name,
+                payingBill.categoryName || 'Bill',
+                nextBill.amountPaise / 100,
+                nextBill.status || 'UNPAID',
+                '',
+                '—',
+                nextBill.notes || '',
+              ],
+              'append',
+              `Bills_Payments_append_${nextBill.id}`
+            )
+            .catch(() => {});
+        } catch {
+          // Non-fatal: primary payment is already recorded
+        }
+      }
       showToast(
         sheetsSynced
-          ? `Payment of ${formatCurrency(payingBill.amountPaise, currency)} recorded!`
+          ? rolledOverNextDue
+            ? `Payment of ${formatCurrency(payingBill.amountPaise, currency)} recorded & next bill scheduled for ${rolledOverNextDue}!`
+            : `Payment of ${formatCurrency(payingBill.amountPaise, currency)} recorded!`
           : `Payment of ${formatCurrency(payingBill.amountPaise, currency)} recorded, but Sheets sync failed (will retry)`,
         sheetsSynced ? 'success' : 'info'
       );
@@ -861,6 +909,19 @@ export const BillsTracker: React.FC = () => {
               placeholder="e.g., Transaction ID, bank receipt note"
             />
           </div>
+
+          <label className="flex items-center gap-2 text-xs text-[var(--ff-text-secondary)] cursor-pointer select-none pt-1">
+            <input
+              type="checkbox"
+              checked={rolloverNextMonth}
+              onChange={(e) => setRolloverNextMonth(e.target.checked)}
+              className="rounded accent-[var(--ff-accent)]"
+            />
+            <span>
+              Auto-schedule next month&apos;s bill
+              {payingBill ? ` (${computeNextMonthDueDate(payingBill.dueDate)})` : ''}
+            </span>
+          </label>
 
           <div className="pt-2 flex items-center justify-end gap-2">
             <ThemeButton variant="ghost" size="sm" onClick={() => setPayingBill(null)}>

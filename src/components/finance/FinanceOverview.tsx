@@ -17,7 +17,10 @@ import { JointVaultsView } from './JointVaultsView.tsx';
 import { WhatIfFinancialSandbox } from './WhatIfFinancialSandbox.tsx';
 import { InflationGoalCalculator } from './InflationGoalCalculator.tsx';
 import { EmergencyAssetSummary } from './EmergencyAssetSummary.tsx';
-import type { ExpenseTransaction, IncomeTransaction } from '../../types/index.ts';
+import { CsvExpenseImporterModal } from './CsvExpenseImporterModal.tsx';
+import { CashflowForecastCard } from './CashflowForecastCard.tsx';
+import { DebtPayoffAndSplitLedger } from './DebtPayoffAndSplitLedger.tsx';
+import type { Bill, ExpenseCategory, ExpenseTransaction, IncomeTransaction, SubscriptionPlan } from '../../types/index.ts';
 import {
   ThemeButton,
   ThemeCard,
@@ -49,6 +52,7 @@ import {
   ChevronRight,
   AlertTriangle,
   RotateCcw,
+  Upload,
 } from 'lucide-react';
 
 interface FinanceOverviewProps {
@@ -62,6 +66,7 @@ type FinanceSubTab =
   | 'income'
   | 'expenses'
   | 'savings'
+  | 'debt_splits'
   | 'vaults'
   | 'reports'
   | 'sandbox'
@@ -69,7 +74,7 @@ type FinanceSubTab =
   | 'emergency';
 
 export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAction }) => {
-  const { currency, refreshKey, setTrashModalOpen, setCurrentTab } = useApp();
+  const { currency, refreshKey, triggerRefresh, setTrashModalOpen, setCurrentTab } = useApp();
   const [subTab, setSubTab] = useState<FinanceSubTab>('overview');
   const { isDisabled, intensity } = useMotionPreferences();
   const factor = getIntensityFactor(intensity);
@@ -80,6 +85,10 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
   const [summary, setSummary] = useState<FinanceSummaryData | null>(null);
   const [allExpenses, setAllExpenses] = useState<ExpenseTransaction[]>(() => cachedExpenses || []);
   const [allIncomes, setAllIncomes] = useState<IncomeTransaction[]>(() => cachedIncomes || []);
+  const [allBills, setAllBills] = useState<Bill[]>(() => clientDataCache.getBills() || []);
+  const [allSubscriptions, setAllSubscriptions] = useState<SubscriptionPlan[]>(() => clientDataCache.getSubscriptions() || []);
+  const [categories, setCategories] = useState<ExpenseCategory[]>(() => clientDataCache.getCategories() || []);
+  const [csvModalOpen, setCsvModalOpen] = useState(false);
   const [loading, setLoading] = useState(!hasCachedFinance);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isStale, setIsStale] = useState<boolean>(false);
@@ -147,8 +156,14 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
       api.getFinanceSummary(f, start, end).catch(() => null),
       api.getExpenses().catch(() => clientDataCache.getExpenses() || []),
       api.getIncomes().catch(() => clientDataCache.getIncomes() || []),
+      api.getBills('ALL').catch(() => clientDataCache.getBills() || []),
+      api.getSubscriptions().catch(() => clientDataCache.getSubscriptions() || []),
+      api.getCategories().catch(() => clientDataCache.getCategories() || []),
     ])
-      .then(([sum, exps, incs]) => {
+      .then(([sum, exps, incs, billsRes, subsRes, catsRes]) => {
+        if (Array.isArray(billsRes)) setAllBills(billsRes);
+        if (Array.isArray(subsRes)) setAllSubscriptions(subsRes);
+        if (Array.isArray(catsRes)) setCategories(catsRes);
         if (sum) {
           setSummary(sum);
           setIsStale(false);
@@ -222,6 +237,7 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
             { id: 'income', label: 'Income' },
             { id: 'expenses', label: 'Expenses' },
             { id: 'savings', label: 'Savings Goals' },
+            { id: 'debt_splits', label: 'Debt & Splits' },
             { id: 'vaults', label: 'Joint Vaults' },
             { id: 'sandbox', label: 'What-If Sandbox' },
             { id: 'inflation', label: 'Inflation Goals' },
@@ -249,6 +265,8 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
         <ExpenseManager />
       ) : subTab === 'savings' ? (
         <BudgetSavingsManager showBudgets={false} showSavings={true} />
+      ) : subTab === 'debt_splits' ? (
+        <DebtPayoffAndSplitLedger />
       ) : subTab === 'vaults' ? (
         <JointVaultsView />
       ) : subTab === 'sandbox' ? (
@@ -276,10 +294,16 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
           ]}
         />
 
-        <ThemeButton variant="secondary" size="sm" onClick={() => onOpenQuickAction('expense')} className="shrink-0">
-          <Plus className="w-3.5 h-3.5" />
-          <span>Add Transaction</span>
-        </ThemeButton>
+        <div className="flex items-center gap-2 shrink-0">
+          <ThemeButton variant="secondary" size="sm" onClick={() => setCsvModalOpen(true)}>
+            <Upload className="w-3.5 h-3.5" />
+            <span>Import CSV</span>
+          </ThemeButton>
+          <ThemeButton variant="secondary" size="sm" onClick={() => onOpenQuickAction('expense')}>
+            <Plus className="w-3.5 h-3.5" />
+            <span>Add Transaction</span>
+          </ThemeButton>
+        </div>
       </div>
 
       {/* Stale Cache Notice */}
@@ -576,6 +600,7 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
       ) : summary ? (
         <>
           <SmartSpendingInsightsCard expenses={allExpenses} incomes={allIncomes} />
+          <CashflowForecastCard expenses={allExpenses} bills={allBills} subscriptions={allSubscriptions} />
           <BudgetSavingsManager showBudgets={true} showSavings={false} />
           <AnalyticsCharts data={summary} />
         </>
@@ -858,6 +883,17 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
           </div>
         </div>
       </ThemeModal>
+
+      <CsvExpenseImporterModal
+        isOpen={csvModalOpen}
+        onClose={() => setCsvModalOpen(false)}
+        categories={categories}
+        existingExpenses={allExpenses}
+        onImported={() => {
+          triggerRefresh();
+          fetchSummary(filter, customStart, customEnd);
+        }}
+      />
     </div>
   );
 };

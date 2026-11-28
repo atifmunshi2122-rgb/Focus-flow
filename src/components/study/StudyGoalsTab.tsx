@@ -23,7 +23,7 @@ export const StudyGoalsTab: React.FC<StudyGoalsTabProps> = ({
   onUpdateGoal,
   onDeleteGoal,
 }) => {
-  const { settings, showToast } = useApp();
+  const { settings, showToast, confirmAction } = useApp();
   const tz = settings?.timezone || DEFAULT_TIMEZONE;
   const today = getTodayDateString(tz);
   const activeGoals = goals.filter((g) => !g.deletedAt);
@@ -161,7 +161,15 @@ export const StudyGoalsTab: React.FC<StudyGoalsTabProps> = ({
                       )}
                       <button
                         type="button"
-                        onClick={() => onDeleteGoal(goal.id)}
+                        onClick={async () => {
+                          const confirmed = await confirmAction({
+                            title: 'Delete Academic Goal?',
+                            message: `Delete '${goal.title}' and all its milestones?`,
+                            confirmLabel: 'Delete',
+                            tone: 'danger',
+                          });
+                          if (confirmed) void onDeleteGoal(goal.id);
+                        }}
                         className="text-[var(--ff-text-muted)] hover:text-rose-400 p-1 transition-colors"
                         title="Delete goal"
                         aria-label={`Delete ${goal.title}`}

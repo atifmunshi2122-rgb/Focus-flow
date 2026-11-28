@@ -199,7 +199,7 @@ export const SubscriptionManager: React.FC = () => {
   };
 
   // Cost projections
-  const activeSubs = subscriptions.filter((s) => s.status === 'active');
+  const activeSubs = subscriptions.filter((s) => !s.deletedAt && s.status === 'active');
   const monthlyProjectedPaise = activeSubs.reduce((sum, s) => {
     if (s.billingCycle === 'monthly') return sum + s.amountPaise;
     if (s.billingCycle === 'quarterly') return sum + Math.round(s.amountPaise / 3);

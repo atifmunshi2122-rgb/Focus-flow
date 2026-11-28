@@ -1,7 +1,7 @@
 import type { StudyAvatarActivity } from '../../components/study-room/StudyAvatar.tsx';
 import type { RoomLighting } from '../study-room/customization-types.ts';
 import type { TimerEngineMode, TimerMode } from '../../lib/timerEngine.ts';
-import { getHomeRoomTheme, type HomeRoomStyle } from './homeRoomCatalog.ts';
+import { getHomeRoomTheme, type HomeRoomStyle, type RoomObstacleBox } from './homeRoomCatalog.ts';
 
 export type HomeZoneId = 'study' | 'bedroom' | 'kitchen' | 'dining' | 'washroom';
 
@@ -164,6 +164,47 @@ function findNearestFloorNodeId(pos: [number, number, number]): string {
   return bestId;
 }
 
+const CLASSIC_OBSTACLES: ReadonlyArray<RoomObstacleBox> = [
+  { minX: -2.95, maxX: -1.32, minZ: -3.35, maxZ: -1.12, pushAxis: 'z_front' }, // Bed
+  { minX: -0.78, maxX: 0.48, minZ: 0.32, maxZ: 1.58 }, // Dining Table
+  { minX: 2.68, maxX: 2.98, minZ: -3.45, maxZ: 0.95 }, // Washroom partition wall
+];
+
+const CLASSIC_WALK_BOUNDS = { minX: -3.65, maxX: 2.45, minZ: -2.75, maxZ: 2.45 };
+
+function getRoomGraph(roomStyle: HomeRoomStyle = 'classic'): {
+  nodes: Record<string, [number, number, number]>;
+  edges: Record<string, readonly string[]>;
+  zoneFinalNode: Record<HomeZoneId, string>;
+  zoneApproachNode: Record<HomeZoneId, string>;
+  obstacles: ReadonlyArray<RoomObstacleBox>;
+  walkBounds: { minX: number; maxX: number; minZ: number; maxZ: number };
+} {
+  const nav = getHomeRoomTheme(roomStyle).navigation;
+  if (nav) {
+    return {
+      nodes: nav.waypoints,
+      edges: nav.edges,
+      zoneFinalNode: nav.zoneFinalNode,
+      zoneApproachNode: nav.zoneApproachNode,
+      obstacles: nav.obstacles,
+      walkBounds: nav.walkBounds,
+    };
+  }
+  const classicNodes: Record<string, [number, number, number]> = {};
+  for (const [id, node] of Object.entries(HOME_WAYPOINT_NODES)) {
+    classicNodes[id] = node.position;
+  }
+  return {
+    nodes: classicNodes,
+    edges: HOME_WAYPOINT_EDGES,
+    zoneFinalNode: ZONE_FINAL_NODE,
+    zoneApproachNode: ZONE_APPROACH_NODE,
+    obstacles: CLASSIC_OBSTACLES,
+    walkBounds: CLASSIC_WALK_BOUNDS,
+  };
+}
+
 /**
  * Resolves the effective zone anchor/approach/rotation for the active room theme.
  */
@@ -172,7 +213,7 @@ export function resolveHomeZoneConfig(
   roomStyle: HomeRoomStyle = 'classic'
 ): HomeZoneConfig {
   const base = HOME_ZONES[zone];
-  const override = getHomeRoomTheme(roomStyle).roomLayout?.zoneOverrides?.[zone];
+  const override = getHomeRoomTheme(roomStyle).navigation?.zones?.[zone];
   if (!override) return base;
   return {
     ...base,
@@ -187,7 +228,7 @@ function segmentIntersectsBox(
   z1: number,
   x2: number,
   z2: number,
-  box: { minX: number; maxX: number; minZ: number; maxZ: number }
+  box: RoomObstacleBox
 ): boolean {
   let tMin = 0;
   let tMax = 1;
@@ -221,139 +262,52 @@ function segmentIntersectsBox(
   return tMin < tMax;
 }
 
-function isPointClearOfObstacles(
-  x: number,
-  z: number,
-  bounds: { minX: number; maxX: number; minZ: number; maxZ: number },
-  obstacles: ReadonlyArray<{ minX: number; maxX: number; minZ: number; maxZ: number }>
+function isDirectWalkClear(
+  fromPos: [number, number, number],
+  toPos: [number, number, number],
+  obstacles: ReadonlyArray<RoomObstacleBox>
 ): boolean {
-  if (x < bounds.minX || x > bounds.maxX || z < bounds.minZ || z > bounds.maxZ) return false;
   for (const box of obstacles) {
-    if (x > box.minX && x < box.maxX && z > box.minZ && z < box.maxZ) return false;
+    if (segmentIntersectsBox(fromPos[0], fromPos[2], toPos[0], toPos[2], box)) {
+      return false;
+    }
   }
   return true;
 }
 
-/**
- * Computes a collision-free floor path around room obstacle boxes for any room theme.
- */
-export function computeObstacleAwareFloorPath(
-  fromPos: [number, number, number],
-  toPos: [number, number, number],
-  roomStyle: HomeRoomStyle = 'classic'
-): Array<[number, number, number]> {
-  const layout = getHomeRoomTheme(roomStyle).roomLayout;
-  const bounds = layout?.walkBounds || { minX: -3.65, maxX: 2.45, minZ: -2.75, maxZ: 2.45 };
-  const obstacles = layout?.obstacles || [];
+function findNearestVisibleNodeId(
+  pos: [number, number, number],
+  nodes: Record<string, [number, number, number]>,
+  obstacles: ReadonlyArray<RoomObstacleBox>
+): string {
+  let bestVisibleId: string | null = null;
+  let bestVisibleDist = Infinity;
+  let bestAnyId = Object.keys(nodes)[0] || 'hall_center';
+  let bestAnyDist = Infinity;
 
-  const isSegmentClear = (ax: number, az: number, bx: number, bz: number) =>
-    !obstacles.some((box) => segmentIntersectsBox(ax, az, bx, bz, box));
-
-  if (obstacles.length === 0 || isSegmentClear(fromPos[0], fromPos[2], toPos[0], toPos[2])) {
-    return [toPos];
-  }
-
-  const start: [number, number, number] = [fromPos[0], 0, fromPos[2]];
-  const goal: [number, number, number] = [toPos[0], toPos[1], toPos[2]];
-  const candidates: Array<[number, number, number]> = [start];
-
-  const pad = 0.16;
-  for (const box of obstacles) {
-    const corners: Array<[number, number]> = [
-      [box.minX - pad, box.minZ - pad],
-      [box.maxX + pad, box.minZ - pad],
-      [box.minX - pad, box.maxZ + pad],
-      [box.maxX + pad, box.maxZ + pad],
-    ];
-    for (const [cx, cz] of corners) {
-      if (isPointClearOfObstacles(cx, cz, bounds, obstacles)) {
-        candidates.push([cx, 0, cz]);
-      }
+  for (const [id, nodePos] of Object.entries(nodes)) {
+    const dx = nodePos[0] - pos[0];
+    const dz = nodePos[2] - pos[2];
+    const d2 = dx * dx + dz * dz;
+    if (d2 < bestAnyDist) {
+      bestAnyDist = d2;
+      bestAnyId = id;
+    }
+    if (d2 < bestVisibleDist && isDirectWalkClear(pos, nodePos, obstacles)) {
+      bestVisibleDist = d2;
+      bestVisibleId = id;
     }
   }
-  if (isPointClearOfObstacles(0, 0, bounds, obstacles)) {
-    candidates.push([0, 0, 0]);
-  }
-  candidates.push(goal);
-
-  const n = candidates.length;
-  const goalIdx = n - 1;
-  const dist = new Array<number>(n).fill(Infinity);
-  const prev = new Array<number>(n).fill(-1);
-  const visited = new Array<boolean>(n).fill(false);
-  dist[0] = 0;
-
-  for (let iter = 0; iter < n; iter++) {
-    let u = -1;
-    let best = Infinity;
-    for (let i = 0; i < n; i++) {
-      if (!visited[i] && dist[i] < best) {
-        best = dist[i];
-        u = i;
-      }
-    }
-    if (u === -1 || u === goalIdx) break;
-    visited[u] = true;
-
-    for (let v = 0; v < n; v++) {
-      if (visited[v] || u === v) continue;
-      const ax = candidates[u][0];
-      const az = candidates[u][2];
-      const bx = candidates[v][0];
-      const bz = candidates[v][2];
-      if (!isSegmentClear(ax, az, bx, bz)) continue;
-      const alt = dist[u] + Math.hypot(bx - ax, bz - az);
-      if (alt < dist[v]) {
-        dist[v] = alt;
-        prev[v] = u;
-      }
-    }
-  }
-
-  if (dist[goalIdx] === Infinity) {
-    return [toPos];
-  }
-
-  const path: Array<[number, number, number]> = [];
-  let curr = goalIdx;
-  while (curr > 0) {
-    path.unshift(candidates[curr]);
-    curr = prev[curr];
-  }
-  return path.length > 0 ? path : [toPos];
+  return bestVisibleId || bestAnyId;
 }
 
-/**
- * Deterministic BFS shortest path across room hallways avoiding walls & furniture collisions.
- */
-export function computeHomeWaypointPath(
-  fromPos: [number, number, number],
-  toZone: HomeZoneId,
-  options: { standingOnlyFallback?: boolean; roomStyle?: HomeRoomStyle } = {}
-): Array<[number, number, number]> {
-  const roomStyle = options.roomStyle || 'classic';
-  if (roomStyle !== 'classic') {
-    const zoneCfg = resolveHomeZoneConfig(toZone, roomStyle);
-    const approachPath = computeObstacleAwareFloorPath(
-      fromPos,
-      zoneCfg.approachPosition,
-      roomStyle
-    );
-    if (options.standingOnlyFallback && zoneCfg.supportsStaticStandingOnlyFallback) {
-      return approachPath;
-    }
-    return [...approachPath, zoneCfg.anchorPosition];
-  }
-
-  const startNode = findNearestFloorNodeId(fromPos);
-  const goalNode = options.standingOnlyFallback
-    ? ZONE_APPROACH_NODE[toZone]
-    : ZONE_FINAL_NODE[toZone];
-
-  if (startNode === goalNode) {
-    return [HOME_WAYPOINT_NODES[goalNode].position];
-  }
-
+function bfsGraphPath(
+  startNode: string,
+  goalNode: string,
+  nodes: Record<string, [number, number, number]>,
+  edges: Record<string, readonly string[]>
+): string[] {
+  if (startNode === goalNode) return [goalNode];
   const queue: string[] = [startNode];
   const visited = new Set<string>([startNode]);
   const parent = new Map<string, string>();
@@ -361,9 +315,9 @@ export function computeHomeWaypointPath(
   while (queue.length > 0) {
     const curr = queue.shift()!;
     if (curr === goalNode) break;
-    const neighbors = HOME_WAYPOINT_EDGES[curr] || [];
+    const neighbors = edges[curr] || [];
     for (const next of neighbors) {
-      if (!visited.has(next)) {
+      if (!visited.has(next) && nodes[next]) {
         visited.add(next);
         parent.set(next, curr);
         queue.push(next);
@@ -371,10 +325,7 @@ export function computeHomeWaypointPath(
     }
   }
 
-  if (!visited.has(goalNode)) {
-    return [HOME_WAYPOINT_NODES[goalNode].position];
-  }
-
+  if (!visited.has(goalNode)) return [goalNode];
   const nodeIds: string[] = [];
   let cursor: string | undefined = goalNode;
   while (cursor) {
@@ -382,9 +333,49 @@ export function computeHomeWaypointPath(
     if (cursor === startNode) break;
     cursor = parent.get(cursor);
   }
+  return nodeIds;
+}
+
+/**
+ * Computes a wall-safe floor path around walls & furniture for Click-to-Walk in any 3D room.
+ */
+export function computeObstacleAwareFloorPath(
+  fromPos: [number, number, number],
+  toPos: [number, number, number],
+  roomStyle: HomeRoomStyle = 'classic'
+): Array<[number, number, number]> {
+  const graph = getRoomGraph(roomStyle);
+  const clampedGoal = clampWalkableFloorPosition(toPos[0], toPos[2], roomStyle);
+  if (isDirectWalkClear(fromPos, clampedGoal, graph.obstacles)) {
+    return [clampedGoal];
+  }
+  const startNode = findNearestVisibleNodeId(fromPos, graph.nodes, graph.obstacles);
+  const goalNode = findNearestVisibleNodeId(clampedGoal, graph.nodes, graph.obstacles);
+  const nodeIds = bfsGraphPath(startNode, goalNode, graph.nodes, graph.edges);
+  const path = nodeIds.map((id) => graph.nodes[id]).filter(Boolean);
+  path.push(clampedGoal);
+  return path;
+}
+
+/**
+ * Deterministic BFS shortest path across room hallways & doorways avoiding walls & furniture collisions.
+ */
+export function computeHomeWaypointPath(
+  fromPos: [number, number, number],
+  toZone: HomeZoneId,
+  options: { standingOnlyFallback?: boolean; roomStyle?: HomeRoomStyle } = {}
+): Array<[number, number, number]> {
+  const roomStyle = options.roomStyle || 'classic';
+  const graph = getRoomGraph(roomStyle);
+  const startNode = findNearestVisibleNodeId(fromPos, graph.nodes, graph.obstacles);
+  const goalNode = options.standingOnlyFallback
+    ? graph.zoneApproachNode[toZone]
+    : graph.zoneFinalNode[toZone];
+
+  const nodeIds = bfsGraphPath(startNode, goalNode, graph.nodes, graph.edges);
 
   // Skip startNode if character is already essentially standing there
-  const firstPos = HOME_WAYPOINT_NODES[nodeIds[0]]?.position;
+  const firstPos = graph.nodes[nodeIds[0]];
   if (firstPos && nodeIds.length > 1) {
     const distStart = Math.hypot(firstPos[0] - fromPos[0], firstPos[2] - fromPos[2]);
     if (distStart < 0.25) {
@@ -392,7 +383,7 @@ export function computeHomeWaypointPath(
     }
   }
 
-  return nodeIds.map((id) => HOME_WAYPOINT_NODES[id].position);
+  return nodeIds.map((id) => graph.nodes[id]).filter(Boolean);
 }
 
 export interface RoutineTimeBlockInput {
@@ -768,15 +759,30 @@ export function getZonedHourMinute(timezone?: string, date: Date = new Date()): 
 export function clampWalkableFloorPosition(
   x: number,
   z: number,
-  roomStyle: HomeRoomStyle = 'classic'
+  roomStyle: HomeRoomStyle = 'classic',
+  prevPos?: [number, number, number]
 ): [number, number, number] {
-  const layout = getHomeRoomTheme(roomStyle).roomLayout;
-  const bounds = layout?.walkBounds || { minX: -3.65, maxX: 2.45, minZ: -2.75, maxZ: 2.45 };
+  const graph = getRoomGraph(roomStyle);
+  const bounds = graph.walkBounds;
   let cx = Math.max(bounds.minX, Math.min(bounds.maxX, x));
   let cz = Math.max(bounds.minZ, Math.min(bounds.maxZ, z));
 
-  const obstacles = layout?.obstacles || [];
-  for (const box of obstacles) {
+  // Prevent stepping across interior partition walls during WASD movement (slide along wall instead)
+  if (prevPos && !isDirectWalkClear(prevPos, [cx, 0, cz], graph.obstacles)) {
+    const slideX: [number, number, number] = [cx, 0, prevPos[2]];
+    const slideZ: [number, number, number] = [prevPos[0], 0, cz];
+    const canSlideX = isDirectWalkClear(prevPos, slideX, graph.obstacles);
+    const canSlideZ = isDirectWalkClear(prevPos, slideZ, graph.obstacles);
+    if (canSlideX && !canSlideZ) {
+      cz = prevPos[2];
+    } else if (canSlideZ && !canSlideX) {
+      cx = prevPos[0];
+    } else {
+      return [prevPos[0], 0, prevPos[2]];
+    }
+  }
+
+  for (const box of graph.obstacles) {
     if (cx > box.minX && cx < box.maxX && cz > box.minZ && cz < box.maxZ) {
       if (box.pushAxis === 'z_front') {
         cz = box.maxZ;

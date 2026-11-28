@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext.tsx';
+import { api } from '../../lib/api.ts';
 import { StudyFlashcard, StudySubject } from '../../types/study.ts';
 import { ThemeCard, ThemeButton } from '../ui/ThemePrimitives.tsx';
 import {
@@ -10,6 +11,8 @@ import {
   RotateCcw,
   ChevronLeft,
   ChevronRight,
+  Upload,
+  Download,
 } from 'lucide-react';
 
 interface StudyFlashcardsTabProps {
@@ -29,15 +32,20 @@ export const StudyFlashcardsTab: React.FC<StudyFlashcardsTabProps> = ({
   onToggleBookmark,
   onDeleteFlashcard,
 }) => {
-  const { showToast } = useApp();
+  const { showToast, confirmAction, triggerRefresh } = useApp();
   const [activeIdx, setActiveIdx] = useState(0);
   const [flipped, setFlipped] = useState(false);
   const [selectedSubject, setSelectedSubject] = useState('all');
+  const [dueOnly, setDueOnly] = useState(false);
   const [reviewing, setReviewing] = useState(false);
+  const [importingCsv, setImportingCsv] = useState(false);
+  const csvInputRef = useRef<HTMLInputElement | null>(null);
 
+  const nowIso = new Date().toISOString();
   const activeCards = flashcards.filter((c) => {
     if (c.deletedAt) return false;
     if (selectedSubject !== 'all' && c.subjectId !== selectedSubject) return false;
+    if (dueOnly && c.nextReviewAt && c.nextReviewAt > nowIso) return false;
     return true;
   });
 
@@ -80,6 +88,97 @@ export const StudyFlashcardsTab: React.FC<StudyFlashcardsTabProps> = ({
     }
   };
 
+  const parseDelimitedRow = (line: string, delimiter: string): string[] => {
+    const cols: string[] = [];
+    let cur = '';
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQuotes && line[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (ch === delimiter && !inQuotes) {
+        cols.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    cols.push(cur.trim());
+    return cols;
+  };
+
+  const handleExportCsv = () => {
+    if (activeCards.length === 0) {
+      showToast('No flashcards to export', 'info');
+      return;
+    }
+    const escapeCell = (v: string) => '"' + String(v || '').replace(/"/g, '""') + '"';
+    const header = 'Question,Answer,SubjectCode';
+    const lines = activeCards.map((c) =>
+      [escapeCell(c.question), escapeCell(c.answer), escapeCell(c.subjectId || 'General')].join(',')
+    );
+    const blob = new Blob(['\uFEFF' + [header, ...lines].join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `focusflow-flashcards-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(`Exported ${activeCards.length} flashcards to CSV`, 'success');
+  };
+
+  const handleImportCsvFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setImportingCsv(true);
+    try {
+      const text = await file.text();
+      const rawLines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      if (rawLines.length === 0) {
+        showToast('CSV file is empty', 'error');
+        return;
+      }
+      const delimiter = rawLines[0].includes('\t') ? '\t' : ',';
+      let startIdx = 0;
+      const firstCols = parseDelimitedRow(rawLines[0], delimiter).map((c) => c.toLowerCase());
+      if (firstCols[0]?.includes('question') || firstCols[0]?.includes('front')) {
+        startIdx = 1;
+      }
+      let imported = 0;
+      const defaultSub = selectedSubject !== 'all' ? selectedSubject : subjects[0]?.code || 'General';
+      for (let i = startIdx; i < Math.min(rawLines.length, startIdx + 200); i++) {
+        const cols = parseDelimitedRow(rawLines[i], delimiter);
+        const question = cols[0]?.trim();
+        const answer = cols[1]?.trim();
+        const subjectId = cols[2]?.trim() || defaultSub;
+        if (!question || !answer) continue;
+        await api.saveStudyFlashcard({
+          question,
+          answer,
+          subjectId,
+          difficulty: 'medium',
+        });
+        imported++;
+      }
+      if (imported > 0) {
+        triggerRefresh();
+        showToast(`Imported ${imported} flashcard${imported === 1 ? '' : 's'} from CSV!`, 'success');
+      } else {
+        showToast('No valid Question,Answer rows found in file', 'error');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to import flashcards CSV', 'error');
+    } finally {
+      setImportingCsv(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Top Header */}
@@ -94,7 +193,23 @@ export const StudyFlashcardsTab: React.FC<StudyFlashcardsTabProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setDueOnly((v) => !v);
+              setActiveIdx(0);
+              setFlipped(false);
+            }}
+            className={`px-3 py-1.5 text-xs font-semibold rounded-xl border transition-colors ${
+              dueOnly
+                ? 'bg-indigo-500/20 border-indigo-400 text-indigo-300'
+                : 'bg-[var(--ff-surface-muted)] border-[var(--ff-border-color)] text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)]'
+            }`}
+            title="Filter to cards due for spaced-repetition review"
+          >
+            {dueOnly ? 'Due Only ✓' : 'All Cards'}
+          </button>
           <select
             value={selectedSubject}
             onChange={(e) => {
@@ -112,6 +227,32 @@ export const StudyFlashcardsTab: React.FC<StudyFlashcardsTabProps> = ({
             ))}
           </select>
 
+          <input
+            ref={csvInputRef}
+            type="file"
+            accept=".csv,.tsv,.txt"
+            onChange={(e) => void handleImportCsvFile(e)}
+            className="hidden"
+          />
+          <ThemeButton
+            variant="secondary"
+            size="sm"
+            disabled={importingCsv}
+            onClick={() => csvInputRef.current?.click()}
+            title="Import Question,Answer,SubjectCode CSV or Anki TSV"
+          >
+            <Upload className="w-3.5 h-3.5 mr-1" />
+            {importingCsv ? 'Importing...' : 'Import CSV'}
+          </ThemeButton>
+          <ThemeButton
+            variant="secondary"
+            size="sm"
+            onClick={handleExportCsv}
+            title="Export visible flashcards to CSV"
+          >
+            <Download className="w-3.5 h-3.5 mr-1" />
+            Export
+          </ThemeButton>
           <ThemeButton variant="primary" size="sm" onClick={onOpenAddFlashcard}>
             <Plus className="w-4 h-4 mr-1.5" />
             Add Flashcard
@@ -152,7 +293,15 @@ export const StudyFlashcardsTab: React.FC<StudyFlashcardsTabProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => onDeleteFlashcard(currentCard.id)}
+                    onClick={async () => {
+                      const confirmed = await confirmAction({
+                        title: 'Delete Flashcard?',
+                        message: 'Remove this flashcard from your active recall deck?',
+                        confirmLabel: 'Delete',
+                        tone: 'danger',
+                      });
+                      if (confirmed) void onDeleteFlashcard(currentCard.id);
+                    }}
                     className="p-1.5 text-[var(--ff-text-muted)] hover:text-rose-400 transition-colors"
                     title="Delete flashcard"
                   >
@@ -180,6 +329,15 @@ export const StudyFlashcardsTab: React.FC<StudyFlashcardsTabProps> = ({
                 } else if (e.key === 'ArrowLeft') {
                   e.preventDefault();
                   handlePrev();
+                } else if (flipped && !reviewing && e.key === '1') {
+                  e.preventDefault();
+                  void handleDifficultyReview('hard');
+                } else if (flipped && !reviewing && e.key === '2') {
+                  e.preventDefault();
+                  void handleDifficultyReview('medium');
+                } else if (flipped && !reviewing && e.key === '3') {
+                  e.preventDefault();
+                  void handleDifficultyReview('easy');
                 }
               }}
               className="cursor-pointer min-h-[280px] p-8 rounded-3xl bg-[var(--ff-surface-card)] border border-[var(--ff-border-color)] shadow-lg hover:shadow-xl transition-all duration-300 flex flex-col justify-between select-none relative group focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ff-accent)]"

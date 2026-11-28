@@ -553,7 +553,8 @@ const HomeSceneContent: React.FC<HomeSceneContentProps> = ({
         const nextClamped = clampWalkableFloorPosition(
           currentPosRef.current[0] + (moveX / len) * speed,
           currentPosRef.current[2] + (moveZ / len) * speed,
-          roomStyle
+          roomStyle,
+          currentPosRef.current
         );
         currentPosRef.current = nextClamped;
         queueRef.current = [];
@@ -608,9 +609,8 @@ const HomeSceneContent: React.FC<HomeSceneContentProps> = ({
     } else {
       // Arrived cleanly: face the zone's natural orientation
       if (routineState.zone === 'study' && !isVisiting && !isStaticUnrigged) {
-        const standingPos = getHomeRoomTheme(roomStyle).roomLayout?.standingDeskPos;
-        const targetStandX = isStandingDesk && standingPos ? standingPos[0] : zoneCfg.anchorPosition[0];
-        const targetStandZ = isStandingDesk && standingPos ? standingPos[2] : zoneCfg.anchorPosition[2];
+        const targetStandX = isStandingDesk && roomStyle === 'classic' ? -3.68 : zoneCfg.anchorPosition[0];
+        const targetStandZ = isStandingDesk && roomStyle === 'classic' ? 1.05 : zoneCfg.anchorPosition[2];
         currentPosRef.current = [
           THREE.MathUtils.lerp(currentPosRef.current[0], targetStandX, Math.min(1, clampedDelta * 6)),
           currentPosRef.current[1],
@@ -993,9 +993,16 @@ export const MyHomeView: React.FC = () => {
 
   const [autoRoutine, setAutoRoutine] = useState(true);
   const [manualZone, setManualZone] = useState<HomeZoneId>('study');
+  const [autoLighting, setAutoLighting] = useState(true);
   const [lighting, setLighting] = useState<RoomLighting>(() =>
     deriveDefaultLightingForHour(clockTick.hour)
   );
+
+  // Real-time circadian lighting sync when Auto-Lighting is active
+  useEffect(() => {
+    if (!autoLighting) return;
+    setLighting(deriveDefaultLightingForHour(clockTick.hour));
+  }, [autoLighting, clockTick.hour]);
   const [roomStyle, setRoomStyle] = useState<HomeRoomStyle>(() => {
     try {
       const saved = localStorage.getItem(`focusflow_home_room_style_${activeUid}`);
@@ -2458,11 +2465,11 @@ export const MyHomeView: React.FC = () => {
         setSelectedShopItemId(targetId);
         return;
       }
-      const clamped = clampWalkableFloorPosition(x, z);
+      const clamped = clampWalkableFloorPosition(x, z, effectiveRoomStyle);
       setAutoRoutine(false);
       setWalkTarget({ pos: clamped, seq: Date.now() });
     },
-    [isVisiting, layoutEditMode, selectedShopItemId, shopState, persistShop, showToast]
+    [isVisiting, layoutEditMode, selectedShopItemId, shopState, persistShop, showToast, effectiveRoomStyle]
   );
 
   const handleBuyShopItem = useCallback(
@@ -3154,16 +3161,34 @@ export const MyHomeView: React.FC = () => {
             </div>
           )}
 
-          {/* Day / Sunset / Night Toggle */}
+          {/* Circadian Auto + Day / Sunset / Night Toggle */}
           <div className="shrink-0 flex items-center p-1 rounded-xl bg-[#0e1733]/85 backdrop-blur-md border border-white/12 shadow-lg">
+            <button
+              type="button"
+              onClick={() => {
+                setAutoLighting(true);
+                setLighting(deriveDefaultLightingForHour(clockTick.hour));
+              }}
+              title="Sync room lighting automatically with your local time of day"
+              className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold transition ${
+                autoLighting
+                  ? 'bg-emerald-500/35 text-emerald-100 border border-emerald-400/50'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <span>Auto</span>
+            </button>
             {lightingOptions.map((opt) => {
               const Icon = opt.icon;
-              const active = lighting === opt.mode;
+              const active = !autoLighting && lighting === opt.mode;
               return (
                 <button
                   key={opt.mode}
                   type="button"
-                  onClick={() => setLighting(opt.mode)}
+                  onClick={() => {
+                    setAutoLighting(false);
+                    setLighting(opt.mode);
+                  }}
                   className={`inline-flex items-center gap-1 px-2 md:px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition ${
                     active
                       ? 'bg-indigo-500/40 text-white border border-indigo-400/50'

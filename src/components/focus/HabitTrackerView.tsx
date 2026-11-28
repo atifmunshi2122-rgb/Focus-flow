@@ -39,7 +39,15 @@ import {
   AlertTriangle,
   RotateCcw,
   RefreshCw,
+  Snowflake,
+  Link2,
 } from 'lucide-react';
+import {
+  computeFreezeTokenBalance,
+  loadHabitUpgrades,
+  saveHabitUpgrades,
+  type HabitUpgradeStore,
+} from '../../lib/habitUpgrades.ts';
 import { MOTION_DURATION, MOTION_EASING } from '../../theme/motionTokens.ts';
 import {
   flushPendingHabitWritebacks,
@@ -93,7 +101,11 @@ export const HabitTrackerView: React.FC = () => {
   const [frequency, setFrequency] = useState<Habit['frequency']>('daily');
   const [customDays, setCustomDays] = useState<number[]>([1, 2, 3, 4, 5]); // Mon-Fri default
   const [reminderTime, setReminderTime] = useState('');
+  const [stackCue, setStackCue] = useState('');
   const [saving, setSaving] = useState(false);
+  const [habitUpgrades, setHabitUpgrades] = useState<HabitUpgradeStore>(() =>
+    loadHabitUpgrades(activeUserId)
+  );
 
   // Month navigation for matrix heatmap & configured timezone
   const userTimezone = settings?.timezone || DEFAULT_TIMEZONE;
@@ -117,14 +129,41 @@ export const HabitTrackerView: React.FC = () => {
 
   useEffect(() => {
     loadHabits();
+    setHabitUpgrades(loadHabitUpgrades(activeUserId));
     setPendingWritebacksCount(listPendingHabitWritebacks(activeUserId).length);
   }, [refreshKey, activeUserId]);
 
   const stats = useMemo(() => computeAllHabitsStats(habits, todayStr), [habits, todayStr]);
+  const freezeBalance = useMemo(
+    () => computeFreezeTokenBalance(habits, habitUpgrades),
+    [habits, habitUpgrades]
+  );
   const hasLinkedSheetHabits = useMemo(
     () => habits.some((h) => !h.deletedAt && Boolean(h.sourceSpreadsheetId)),
     [habits]
   );
+
+  const handleUseFreezeToken = (habit: Habit) => {
+    const existing = habitUpgrades.frozenDatesByHabit[habit.id] || [];
+    if (existing.includes(todayStr)) {
+      showToast(`Streak already protected today for ${habit.title}`, 'info');
+      return;
+    }
+    if (freezeBalance.available <= 0) {
+      showToast(`No Freeze Tokens left! Complete ${freezeBalance.nextTokenIn} more check-ins to earn one.`, 'error');
+      return;
+    }
+    const nextStore: HabitUpgradeStore = {
+      ...habitUpgrades,
+      frozenDatesByHabit: {
+        ...habitUpgrades.frozenDatesByHabit,
+        [habit.id]: [...existing, todayStr],
+      },
+    };
+    saveHabitUpgrades(activeUserId, nextStore);
+    setHabitUpgrades(nextStore);
+    showToast(`Used 1 Freeze Token to protect ${habit.title} today!`, 'success');
+  };
 
   const openCreateModal = () => {
     setEditingHabit(null);
@@ -135,6 +174,7 @@ export const HabitTrackerView: React.FC = () => {
     setFrequency('daily');
     setCustomDays([0, 1, 2, 3, 4, 5, 6]);
     setReminderTime('');
+    setStackCue('');
     setIsModalOpen(true);
   };
 
@@ -147,6 +187,7 @@ export const HabitTrackerView: React.FC = () => {
     setFrequency(h.frequency);
     setCustomDays(h.customDays || [0, 1, 2, 3, 4, 5, 6]);
     setReminderTime(h.reminderTime || '');
+    setStackCue(habitUpgrades.stackCueByHabit[h.id] || '');
     setIsModalOpen(true);
   };
 
@@ -156,6 +197,7 @@ export const HabitTrackerView: React.FC = () => {
 
     setSaving(true);
     try {
+      let savedId = editingHabit?.id || '';
       if (editingHabit) {
         await api.updateHabit(editingHabit.id, {
           title: title.trim(),
@@ -168,7 +210,7 @@ export const HabitTrackerView: React.FC = () => {
           reminderTime: reminderTime || undefined,
         });
       } else {
-        await api.createHabit({
+        const created = await api.createHabit({
           title: title.trim(),
           description: description.trim(),
           category,
@@ -180,6 +222,15 @@ export const HabitTrackerView: React.FC = () => {
           bestStreakDays: 0,
           reminderTime: reminderTime || undefined,
         });
+        savedId = created?.id || '';
+      }
+      if (savedId) {
+        const nextStack = { ...habitUpgrades.stackCueByHabit };
+        if (stackCue.trim()) nextStack[savedId] = stackCue.trim();
+        else delete nextStack[savedId];
+        const nextStore: HabitUpgradeStore = { ...habitUpgrades, stackCueByHabit: nextStack };
+        saveHabitUpgrades(activeUserId, nextStore);
+        setHabitUpgrades(nextStore);
       }
       setIsModalOpen(false);
       triggerRefresh();
@@ -396,8 +447,9 @@ export const HabitTrackerView: React.FC = () => {
               <AnimatedNumber value={stats.bestCurrentStreak} />
               <span className="text-sm font-sans font-medium text-[var(--ff-text-muted)]">days</span>
             </div>
-            <span className="text-[11px] text-[var(--ff-text-muted)] mt-2 block">
-              Longest continuous run
+            <span className="text-[11px] text-sky-400 mt-2 flex items-center gap-1 font-semibold">
+              <Snowflake className="w-3 h-3" />
+              {freezeBalance.available} Freeze Token{freezeBalance.available !== 1 ? 's' : ''} ({freezeBalance.nextTokenIn} to next)
             </span>
           </ThemeCard>
         </MotionStaggerItem>
@@ -611,27 +663,50 @@ export const HabitTrackerView: React.FC = () => {
                           {habit.description}
                         </p>
                       )}
+                      {habitUpgrades.stackCueByHabit[habit.id] && (
+                        <span className="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
+                          <Link2 className="w-2.5 h-2.5" />
+                          After: {habitUpgrades.stackCueByHabit[habit.id]}
+                        </span>
+                      )}
                     </div>
 
-                    {/* Quick Today Toggle Button */}
-                    <button
-                      type="button"
-                      data-habit-id={habit.id}
-                      onClick={() => handleToggleHabit(habit.id, todayStr)}
-                      className={`relative flex items-center justify-center w-10 h-10 rounded-xl border-2 transition-all active:scale-95 shrink-0 ${
-                        isDoneToday
-                          ? 'border-emerald-500 bg-emerald-500 text-white shadow-sm'
-                          : 'border-[var(--ff-border-color)] bg-[var(--ff-surface-subtle)] hover:border-emerald-400 text-[var(--ff-text-muted)]'
-                      }`}
-                      title={isDoneToday ? 'Completed today! Tap to undo' : 'Mark as completed for today'}
-                      aria-label={`Toggle habit ${habit.title}`}
-                    >
-                      {isDoneToday ? (
-                        <AnimatedCheckmark checked={true} size={20} strokeWidth={2.75} color="#ffffff" />
-                      ) : (
-                        <div className="w-3 h-3 rounded-sm border border-current opacity-40" />
+                    {/* Quick Today Toggle + Freeze Button */}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {!isDoneToday && (
+                        <button
+                          type="button"
+                          onClick={() => handleUseFreezeToken(habit)}
+                          className={`flex items-center justify-center w-9 h-9 rounded-xl border transition-all active:scale-95 ${
+                            (habitUpgrades.frozenDatesByHabit[habit.id] || []).includes(todayStr)
+                              ? 'border-sky-400 bg-sky-500/20 text-sky-400'
+                              : 'border-[var(--ff-border-color)] bg-[var(--ff-surface-subtle)] hover:border-sky-400 text-[var(--ff-text-muted)] hover:text-sky-400'
+                          }`}
+                          title="Use 1 Freeze Token to protect streak today"
+                          aria-label={`Freeze streak for ${habit.title}`}
+                        >
+                          <Snowflake className="w-4 h-4" />
+                        </button>
                       )}
-                    </button>
+                      <button
+                        type="button"
+                        data-habit-id={habit.id}
+                        onClick={() => handleToggleHabit(habit.id, todayStr)}
+                        className={`relative flex items-center justify-center w-10 h-10 rounded-xl border-2 transition-all active:scale-95 shrink-0 ${
+                          isDoneToday
+                            ? 'border-emerald-500 bg-emerald-500 text-white shadow-sm'
+                            : 'border-[var(--ff-border-color)] bg-[var(--ff-surface-subtle)] hover:border-emerald-400 text-[var(--ff-text-muted)]'
+                        }`}
+                        title={isDoneToday ? 'Completed today! Tap to undo' : 'Mark as completed for today'}
+                        aria-label={`Toggle habit ${habit.title}`}
+                      >
+                        {isDoneToday ? (
+                          <AnimatedCheckmark checked={true} size={20} strokeWidth={2.75} color="#ffffff" />
+                        ) : (
+                          <div className="w-3 h-3 rounded-sm border border-current opacity-40" />
+                        )}
+                      </button>
+                    </div>
                   </div>
 
                   {/* Streak & Consistency Bar */}
@@ -667,7 +742,15 @@ export const HabitTrackerView: React.FC = () => {
                   <div className="mt-3.5">
                     <div className="text-[10px] font-medium text-[var(--ff-text-muted)] mb-1 flex items-center justify-between">
                       <span>Past 7 Days</span>
-                      <span>{isDueToday ? (isDoneToday ? 'Done today' : 'Due today') : 'Not scheduled'}</span>
+                      <span>
+                        {(habitUpgrades.frozenDatesByHabit[habit.id] || []).includes(todayStr)
+                          ? 'Frozen today'
+                          : isDueToday
+                          ? isDoneToday
+                            ? 'Done today'
+                            : 'Due today'
+                          : 'Not scheduled'}
+                      </span>
                     </div>
                     <div className="grid grid-cols-7 gap-1.5">
                       {last7Days.map((dStr) => {
@@ -676,6 +759,7 @@ export const HabitTrackerView: React.FC = () => {
                         const dayLetter = WEEKDAY_SHORT[dayDate.getDay()].slice(0, 1);
                         const isScheduled = isHabitScheduledOnDate(habit, dStr);
                         const isCompleted = (habit.completedDates || []).includes(dStr);
+                        const isFrozen = (habitUpgrades.frozenDatesByHabit[habit.id] || []).includes(dStr);
                         const isCurrent = dStr === todayStr;
 
                         return (
@@ -686,16 +770,20 @@ export const HabitTrackerView: React.FC = () => {
                             className={`flex flex-col items-center justify-center py-1.5 px-0.5 rounded-lg text-[10px] transition-all duration-200 active:scale-95 hover:scale-105 border ${
                               isCompleted
                                 ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-600 dark:text-emerald-400 font-bold'
+                                : isFrozen
+                                ? 'bg-sky-500/15 border-sky-400/50 text-sky-400 font-bold'
                                 : isScheduled
                                 ? 'bg-[var(--ff-surface-subtle)] border-[var(--ff-border-color)] text-[var(--ff-text-muted)]'
                                 : 'bg-transparent border-dashed border-[var(--ff-border-color)]/40 text-[var(--ff-text-muted)] opacity-40'
                             } ${isCurrent ? 'ring-1 ring-[var(--ff-accent)]' : ''}`}
-                            title={`${dStr}: ${isCompleted ? 'Completed' : isScheduled ? 'Scheduled' : 'Off day'} (Click to toggle)`}
+                            title={`${dStr}: ${isCompleted ? 'Completed' : isFrozen ? 'Frozen (Protected)' : isScheduled ? 'Scheduled' : 'Off day'} (Click to toggle)`}
                           >
                             <span className="text-[9px] opacity-75">{dayLetter}</span>
                             <div className="mt-0.5 flex items-center justify-center h-3">
                               {isCompleted ? (
                                 <AnimatedCheckmark checked={true} size={12} strokeWidth={3} />
+                              ) : isFrozen ? (
+                                <Snowflake className="w-3 h-3 text-sky-400" />
                               ) : (
                                 <div className="w-1.5 h-1.5 rounded-full bg-current opacity-30" />
                               )}
@@ -817,6 +905,19 @@ export const HabitTrackerView: React.FC = () => {
                     </div>
                   </div>
                 )}
+
+                <div>
+                  <label className="block text-xs font-semibold text-[var(--ff-text-secondary)] mb-1">
+                    Habit Stacking Cue (Optional — After X &rarr; Do This)
+                  </label>
+                  <input
+                    type="text"
+                    value={stackCue}
+                    onChange={(e) => setStackCue(e.target.value)}
+                    placeholder="e.g. Morning Coffee, Brush Teeth, Finish Class"
+                    className="w-full px-3 py-2 text-sm bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] rounded-xl text-[var(--ff-text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--ff-accent)]"
+                  />
+                </div>
 
                 <div>
                   <label className="block text-xs font-semibold text-[var(--ff-text-secondary)] mb-1.5">

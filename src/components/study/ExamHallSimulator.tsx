@@ -18,6 +18,8 @@ import {
   ChevronRight,
   Award,
   Printer,
+  Plus,
+  Trash2,
 } from 'lucide-react';
 
 const PRESET_EXAMS: ExamSimulationConfig[] = [
@@ -150,11 +152,38 @@ export const ExamHallSimulator: React.FC = () => {
     []
   );
 
+  const customPresetsKey = `focusflow_${activeUid}_custom_exam_presets_v1`;
+  const [userCustomPresets, setUserCustomPresets] = useState<ExamSimulationConfig[]>(() => {
+    try {
+      const raw = localStorage.getItem(customPresetsKey);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  const [showCustomBuilder, setShowCustomBuilder] = useState(false);
+  const [builderName, setBuilderName] = useState('');
+  const [builderSections, setBuilderSections] = useState<Array<{ name: string; durationMinutes: number; questionsCount: number }>>([
+    { name: 'Section 1', durationMinutes: 30, questionsCount: 20 },
+    { name: 'Section 2', durationMinutes: 45, questionsCount: 30 },
+  ]);
+
   const [studyExamPresets, setStudyExamPresets] = useState<ExamSimulationConfig[]>([]);
   const [selectedPresetIndex, setSelectedPresetIndex] = useState(0);
   const [customConfig, setCustomConfig] = useState<ExamSimulationConfig>(
     () => initialRestored?.config || PRESET_EXAMS[0]
   );
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(customPresetsKey);
+      const parsed = raw ? JSON.parse(raw) : [];
+      setUserCustomPresets(Array.isArray(parsed) ? parsed : []);
+    } catch {
+      setUserCustomPresets([]);
+    }
+  }, [customPresetsKey]);
 
   useEffect(() => {
     api.getStudyExams()
@@ -181,9 +210,44 @@ export const ExamHallSimulator: React.FC = () => {
   }, [refreshKey, initialRestored?.examState]);
 
   const allExamPresets = useMemo(
-    () => [...studyExamPresets, ...PRESET_EXAMS],
-    [studyExamPresets]
+    () => [...userCustomPresets, ...studyExamPresets, ...PRESET_EXAMS],
+    [userCustomPresets, studyExamPresets]
   );
+
+  const handleSaveCustomPreset = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedName = builderName.trim();
+    const validSections: ExamSection[] = builderSections
+      .filter((s) => s.name.trim() && Number(s.durationMinutes) >= 1)
+      .map((s, idx) => ({
+        id: `csec-${Date.now()}-${idx}`,
+        name: s.name.trim(),
+        durationMinutes: Math.max(1, Math.round(Number(s.durationMinutes) || 15)),
+        questionsCount: Math.max(1, Math.round(Number(s.questionsCount) || 10)),
+      }));
+    if (!trimmedName || validSections.length === 0) {
+      showToast?.('Enter an exam name and at least one valid section (min 1 min)', 'error');
+      return;
+    }
+    const totalMinutes = validSections.reduce((sum, s) => sum + s.durationMinutes, 0);
+    const nextPreset: ExamSimulationConfig = {
+      examName: trimmedName,
+      totalMinutes,
+      sections: validSections,
+    };
+    const updated = [nextPreset, ...userCustomPresets].slice(0, 12);
+    setUserCustomPresets(updated);
+    try {
+      localStorage.setItem(customPresetsKey, JSON.stringify(updated));
+    } catch {
+      // ignore quota errors
+    }
+    setSelectedPresetIndex(0);
+    setCustomConfig(nextPreset);
+    setBuilderName('');
+    setShowCustomBuilder(false);
+    showToast?.(`Custom exam '${trimmedName}' saved`, 'success');
+  };
 
   // Active state (strictly sanitized without localStorage-only timer keys)
   const [examState, setExamState] = useState<ExamSimulationState | null>(
@@ -435,7 +499,7 @@ export const ExamHallSimulator: React.FC = () => {
   // Pace Assessment
   const paceStatus = useMemo(() => {
     if (!currentSection || !examState) return 'on_track';
-    const totalSecs = currentSection.durationMinutes * 60;
+    const totalSecs = Math.max(1, currentSection.durationMinutes * 60);
     const elapsed = totalSecs - sectionTimeRemaining;
     const progressRatio = elapsed / totalSecs;
 
@@ -463,7 +527,7 @@ export const ExamHallSimulator: React.FC = () => {
         </div>
 
         {!examState && !isFinished && (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <select
               value={selectedPresetIndex}
               onChange={(e) => {
@@ -479,6 +543,15 @@ export const ExamHallSimulator: React.FC = () => {
                 </option>
               ))}
             </select>
+
+            <ThemeButton
+              variant="secondary"
+              size="sm"
+              onClick={() => setShowCustomBuilder((v) => !v)}
+            >
+              <Plus className="w-3.5 h-3.5 mr-1" />
+              {showCustomBuilder ? 'Close Builder' : 'Custom Exam'}
+            </ThemeButton>
 
             <ThemeButton variant="primary" size="sm" onClick={handleStartExam}>
               <Play className="w-3.5 h-3.5 mr-1" />
@@ -577,7 +650,7 @@ export const ExamHallSimulator: React.FC = () => {
                     0,
                     Math.min(
                       100,
-                      (1 - sectionTimeRemaining / (currentSection.durationMinutes * 60)) * 100
+                      (1 - sectionTimeRemaining / Math.max(1, currentSection.durationMinutes * 60)) * 100
                     )
                   )}%`,
                 }}
@@ -702,6 +775,112 @@ export const ExamHallSimulator: React.FC = () => {
             </ThemeButton>
           </div>
         </div>
+      )}
+
+      {/* Custom Exam Builder */}
+      {!examState && !isFinished && showCustomBuilder && (
+        <form
+          onSubmit={handleSaveCustomPreset}
+          className="p-5 rounded-2xl bg-[var(--ff-surface)] border border-[var(--ff-accent)]/40 space-y-4"
+        >
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-[var(--ff-text-primary)]">Build Custom Mock Exam</h3>
+            <span className="text-[11px] font-mono text-[var(--ff-text-muted)]">
+              Total: {builderSections.reduce((s, sec) => s + (Number(sec.durationMinutes) || 0), 0)} mins
+            </span>
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-[var(--ff-text-muted)] mb-1">Exam Title</label>
+            <input
+              type="text"
+              required
+              value={builderName}
+              onChange={(e) => setBuilderName(e.target.value)}
+              placeholder="e.g. Semester 4 DBMS + OS Mock"
+              className="w-full px-3 py-2 text-xs rounded-xl bg-[var(--ff-surface-muted)] border border-[var(--ff-border)] text-[var(--ff-text-primary)]"
+            />
+          </div>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-semibold text-[var(--ff-text-muted)]">Sections</span>
+              <button
+                type="button"
+                onClick={() =>
+                  setBuilderSections((prev) => [
+                    ...prev,
+                    { name: `Section ${prev.length + 1}`, durationMinutes: 30, questionsCount: 15 },
+                  ])
+                }
+                className="text-[11px] font-semibold text-[var(--ff-accent-text)] hover:underline"
+              >
+                + Add Section
+              </button>
+            </div>
+            {builderSections.map((sec, idx) => (
+              <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+                <input
+                  type="text"
+                  value={sec.name}
+                  onChange={(e) =>
+                    setBuilderSections((prev) =>
+                      prev.map((item, i) => (i === idx ? { ...item, name: e.target.value } : item))
+                    )
+                  }
+                  placeholder="Section name"
+                  className="col-span-6 px-2.5 py-1.5 text-xs rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border)] text-[var(--ff-text-primary)]"
+                />
+                <input
+                  type="number"
+                  min={1}
+                  max={300}
+                  value={sec.durationMinutes}
+                  onChange={(e) =>
+                    setBuilderSections((prev) =>
+                      prev.map((item, i) =>
+                        i === idx ? { ...item, durationMinutes: Number(e.target.value) } : item
+                      )
+                    )
+                  }
+                  title="Minutes"
+                  className="col-span-3 px-2.5 py-1.5 text-xs font-mono rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border)] text-[var(--ff-text-primary)]"
+                />
+                <input
+                  type="number"
+                  min={1}
+                  max={300}
+                  value={sec.questionsCount}
+                  onChange={(e) =>
+                    setBuilderSections((prev) =>
+                      prev.map((item, i) =>
+                        i === idx ? { ...item, questionsCount: Number(e.target.value) } : item
+                      )
+                    )
+                  }
+                  title="Questions"
+                  className="col-span-2 px-2.5 py-1.5 text-xs font-mono rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border)] text-[var(--ff-text-primary)]"
+                />
+                {builderSections.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setBuilderSections((prev) => prev.filter((_, i) => i !== idx))}
+                    className="col-span-1 p-1 text-[var(--ff-text-muted)] hover:text-rose-400"
+                    title="Remove section"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+          <div className="flex justify-end gap-2">
+            <ThemeButton type="button" variant="ghost" size="sm" onClick={() => setShowCustomBuilder(false)}>
+              Cancel
+            </ThemeButton>
+            <ThemeButton type="submit" variant="primary" size="sm">
+              Save & Select Exam
+            </ThemeButton>
+          </div>
+        </form>
       )}
 
       {/* Preset Details Preview */}

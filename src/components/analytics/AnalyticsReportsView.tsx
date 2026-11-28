@@ -28,6 +28,7 @@ import {
   Task,
 } from '../../types/index.ts';
 import { AnalyticsCharts } from '../finance/AnalyticsCharts.tsx';
+import { PeakHourAndCorrelationCard } from './PeakHourAndCorrelationCard.tsx';
 import { ThemeButton, ThemeCard, ThemeSegmentedControl } from '../ui/ThemePrimitives.tsx';
 import {
   AnimatedNumber,
@@ -313,6 +314,13 @@ export const AnalyticsReportsView: React.FC = () => {
               </MotionStaggerGrid>
 
               <AnalyticsCharts data={financeSummary} />
+              <PeakHourAndCorrelationCard
+                sessions={sessions}
+                expenses={expenses}
+                currency={currency}
+                timezone={settings?.timezone}
+                dailyFocusGoalMinutes={settings?.dailyFocusGoalMinutes}
+              />
             </>
           )}
         </>

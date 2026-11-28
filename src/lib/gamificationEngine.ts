@@ -240,8 +240,8 @@ export function computeGamificationState(input: {
       title: 'Reserve Builder',
       description: 'Create and fund a dedicated savings goal',
       category: 'finance',
-      earned: savingsGoals.some((g) => g.savedPaise > 0),
-      progress: savingsGoals.some((g) => g.savedPaise > 0) ? 1 : 0,
+      earned: activeSavingsGoals.some((g) => g.savedPaise > 0),
+      progress: activeSavingsGoals.some((g) => g.savedPaise > 0) ? 1 : 0,
       target: 1,
     },
     {

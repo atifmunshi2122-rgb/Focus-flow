@@ -189,31 +189,70 @@ export function securityHeaders(req: Request, res: Response, next: NextFunction)
   next();
 }
 
+const SENSITIVE_KEY_EXACT = new Set([
+  'token',
+  'accesstoken',
+  'refreshtoken',
+  'idtoken',
+  'password',
+  'passwd',
+  'secret',
+  'clientsecret',
+  'authorization',
+  'cookie',
+  'set-cookie',
+  'apikey',
+  'api_key',
+  'privatekey',
+  'private_key',
+  'creditcard',
+  'cardnumber',
+  'cvv',
+  'cvc',
+  'credential',
+  'credentials',
+]);
+
+function isSensitiveLogKey(key: string): boolean {
+  const lower = key.toLowerCase();
+  if (SENSITIVE_KEY_EXACT.has(lower)) return true;
+  if (
+    lower === 'auth' ||
+    lower.startsWith('auth_') ||
+    lower.endsWith('_auth') ||
+    lower.includes('password') ||
+    lower.includes('secret') ||
+    lower.includes('token') ||
+    lower.includes('authorization') ||
+    lower.includes('credential') ||
+    lower.includes('apikey') ||
+    lower.includes('api_key') ||
+    lower.includes('privatekey') ||
+    lower.includes('private_key') ||
+    lower.includes('creditcard') ||
+    lower.includes('cardnumber')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /**
- * Sanitize and redact sensitive data from log objects.
+ * Sanitize and redact sensitive data from log objects (circular-safe).
  */
-export function sanitizeLogData(data: unknown): unknown {
+export function sanitizeLogData(data: unknown, seen = new WeakSet<object>()): unknown {
   if (!data || typeof data !== 'object') return data;
-  if (Array.isArray(data)) return data.map(sanitizeLogData);
+  if (seen.has(data as object)) return '[CIRCULAR_REF]';
+  seen.add(data as object);
+
+  if (Array.isArray(data)) return data.map((item) => sanitizeLogData(item, seen));
 
   const clean: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(data as Record<string, unknown>)) {
-    const lowerKey = key.toLowerCase();
-    if (
-      lowerKey.includes('token') ||
-      lowerKey.includes('password') ||
-      lowerKey.includes('secret') ||
-      lowerKey.includes('authorization') ||
-      lowerKey.includes('auth') ||
-      lowerKey.includes('apikey') ||
-      lowerKey.includes('key') ||
-      lowerKey.includes('card') ||
-      lowerKey.includes('creditcard') ||
-      lowerKey.includes('credential')
-    ) {
+    if (isSensitiveLogKey(key)) {
       clean[key] = '[REDACTED_SECRET]';
     } else if (typeof value === 'object' && value !== null) {
-      clean[key] = sanitizeLogData(value);
+      clean[key] = sanitizeLogData(value, seen);
     } else {
       clean[key] = value;
     }

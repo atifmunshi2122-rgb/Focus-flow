@@ -82,6 +82,15 @@ export const SocialHubView: React.FC = () => {
   });
 
   const [selectedSquadId, setSelectedSquadId] = useState<string | null>(null);
+  const [customSquadSprintHours, setCustomSquadSprintHours] = useState<Record<string, number>>(() => {
+    if (typeof window === 'undefined') return {};
+    try {
+      const raw = window.localStorage.getItem('ff_squad_sprint_targets_v1');
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  });
   const [firestoreSquads, setFirestoreSquads] = useState<StudySquad[]>([]);
   const [squadMembers, setSquadMembers] = useState<LeaderboardProfile[]>([]);
   const [joinCodeInput, setJoinCodeInput] = useState('');
@@ -713,6 +722,69 @@ export const SocialHubView: React.FC = () => {
                 </div>
               )}
 
+              {/* Weekly Squad Focus Sprint Goal Bar */}
+              {selectedSquadId && (
+                (() => {
+                  const keys = getCurrentPeriodKeys(settings?.timezone);
+                  const collectiveMins = squadMembers.reduce(
+                    (sum, m) => sum + getEffectivePeriodMinutes(m, 'week', keys),
+                    0
+                  );
+                  const activeFs = firestoreSquads.find((s) => s.id === selectedSquadId);
+                  const targetHours =
+                    customSquadSprintHours[selectedSquadId] ||
+                    Math.max(5, activeFs?.weeklyGoalHours || 20);
+                  const targetMins = targetHours * 60;
+                  const pct = Math.min(100, Math.round((collectiveMins / Math.max(1, targetMins)) * 100));
+                  const updateTarget = (delta: number) => {
+                    const nextHours = Math.max(5, Math.min(200, targetHours + delta));
+                    const nextMap = { ...customSquadSprintHours, [selectedSquadId]: nextHours };
+                    setCustomSquadSprintHours(nextMap);
+                    try {
+                      window.localStorage.setItem('ff_squad_sprint_targets_v1', JSON.stringify(nextMap));
+                    } catch {
+                      // ignore
+                    }
+                  };
+                  return (
+                    <div className="space-y-1.5 pt-2 border-t border-[var(--ff-border-color)]">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="font-bold text-[var(--ff-text-primary)]">
+                          Weekly Squad Focus Sprint Goal
+                        </span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => updateTarget(-5)}
+                            className="px-1.5 py-0.5 rounded bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-[10px] font-mono"
+                          >
+                            -5h
+                          </button>
+                          <span className="font-mono font-bold text-indigo-400">{targetHours}h</span>
+                          <button
+                            type="button"
+                            onClick={() => updateTarget(5)}
+                            className="px-1.5 py-0.5 rounded bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-[10px] font-mono"
+                          >
+                            +5h
+                          </button>
+                        </div>
+                      </div>
+                      <div className="h-2 rounded-full bg-black/25 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-emerald-400 transition-all"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] text-[var(--ff-text-muted)] font-mono">
+                        <span>{formatFocusMinutesShort(collectiveMins)} logged collectively</span>
+                        <span>{pct}% of {targetHours}h target</span>
+                      </div>
+                    </div>
+                  );
+                })()
+              )}
+
               {challenges.length > 0 && (
                 <div className="space-y-2 pt-2 border-t border-[var(--ff-border-color)]">
                   <div className="text-[11px] font-bold text-[var(--ff-text-muted)]">
@@ -823,6 +895,7 @@ export const SocialHubView: React.FC = () => {
               <StudyChat
                 messages={chatMessages}
                 currentUserId={currentUserId}
+                channelId={activeChatChannel.id}
                 title={dmTarget ? dmTarget.displayName : squads.find((s) => s.id === selectedSquadId)?.name || 'Study Chat'}
                 subtitle={dmTarget ? 'Direct Message (Real-Time)' : 'Group Conversation (Real-Time)'}
                 typingUsers={typingUsers}

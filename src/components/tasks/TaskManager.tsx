@@ -55,13 +55,17 @@ import {
   RotateCcw,
   Sparkles,
   ChevronDown,
+  LayoutGrid,
+  CheckCheck,
 } from 'lucide-react';
 import { getOverdueTasks } from '../../lib/productivityIntelligence.ts';
 import { playTaskCompleteSound } from '../../lib/sound.ts';
+import { parseQuickTaskInput, addDaysIso } from '../../lib/quickTaskParser.ts';
 
 type TaskViewMode =
   | 'list'
   | 'kanban'
+  | 'eisenhower'
   | 'calendar'
   | 'timeline'
   | 'today'
@@ -121,6 +125,9 @@ export const TaskManager: React.FC = () => {
   const [formError, setFormError] = useState<string | null>(null);
   const [quickTaskTitle, setQuickTaskTitle] = useState('');
   const [isSubmittingQuick, setIsSubmittingQuick] = useState(false);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [isBulkRunning, setIsBulkRunning] = useState(false);
   const [syllabusModalOpen, setSyllabusModalOpen] = useState(false);
   const [studySubjects, setStudySubjects] = useState<StudySubject[]>(
     () => clientDataCache.getStudySubjects() || []
@@ -410,21 +417,28 @@ export const TaskManager: React.FC = () => {
     }
   };
 
+  const parsedQuickPreview = useMemo(() => {
+    const tStr = getTodayDateString(settings?.timezone);
+    if (!quickTaskTitle.trim()) return null;
+    return parseQuickTaskInput(quickTaskTitle, tStr, CATEGORIES);
+  }, [quickTaskTitle, settings?.timezone]);
+
   const handleQuickAddTask = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanTitle = quickTaskTitle.trim();
-    if (!cleanTitle || isSubmittingQuick) return;
+    const raw = quickTaskTitle.trim();
+    if (!raw || isSubmittingQuick) return;
     setIsSubmittingQuick(true);
     try {
-      const todayStr = getTodayDateString(settings?.timezone);
+      const todayLocal = getTodayDateString(settings?.timezone);
+      const parsed = parseQuickTaskInput(raw, todayLocal, CATEGORIES);
       const created = await api.createTask({
-        title: cleanTitle,
+        title: parsed.title,
         description: '',
         status: 'todo',
-        priority: 'medium',
-        category: categoryFilter !== 'ALL' ? categoryFilter : 'General',
-        dueDate: todayStr,
-        estimatedPomodoros: 2,
+        priority: parsed.priority,
+        category: parsed.category || (categoryFilter !== 'ALL' ? categoryFilter : 'General'),
+        dueDate: parsed.dueDate,
+        estimatedPomodoros: parsed.estimatedPomodoros,
         recurrence: 'none',
         subtasks: [],
       });
@@ -446,13 +460,57 @@ export const TaskManager: React.FC = () => {
         `Tasks_append_${created.id}`
       );
       setQuickTaskTitle('');
-      showToast(`Quick task added & synchronized: "${cleanTitle}"`, 'success');
+      showToast(`Quick task added: ${parsed.title}`, 'success');
       triggerRefresh();
       loadTasks();
     } catch {
       showToast('Failed to quick-add task', 'error');
     } finally {
       setIsSubmittingQuick(false);
+    }
+  };
+
+  const toggleSelectTask = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const handleBulkAction = async (action: 'complete' | 'today' | 'tomorrow' | 'delete') => {
+    if (selectedIds.length === 0 || isBulkRunning) return;
+    const targets = tasks.filter((t) => selectedIds.includes(t.id));
+    if (targets.length === 0) return;
+
+    if (action === 'delete') {
+      const confirmed = await confirmAction({
+        title: `Move ${targets.length} Tasks to Trash`,
+        message: `Move ${targets.length} selected task(s) to the Trash Bin?`,
+        confirmLabel: 'Move to Trash',
+        tone: 'danger',
+      });
+      if (!confirmed) return;
+    }
+
+    setIsBulkRunning(true);
+    try {
+      const targetDate = action === 'today' ? todayStr : addDaysIso(todayStr, 1);
+      if (action === 'delete') {
+        await Promise.all(targets.map((t) => api.deleteTask(t.id)));
+        showToast(`Moved ${targets.length} task(s) to Trash`, 'info');
+      } else if (action === 'complete') {
+        await Promise.all(targets.map((t) => api.updateTask(t.id, { status: 'completed' })));
+        playTaskCompleteSound(settings?.soundEnabled ?? true, settings?.soundVolume);
+        showToast(`Completed ${targets.length} task(s)!`, 'success');
+      } else {
+        await Promise.all(targets.map((t) => api.updateTask(t.id, { dueDate: targetDate })));
+        showToast(`Rescheduled ${targets.length} task(s) to ${targetDate}`, 'success');
+      }
+      setSelectedIds([]);
+      setSelectionMode(false);
+      triggerRefresh();
+      loadTasks();
+    } catch {
+      showToast('Bulk action failed for some tasks', 'error');
+    } finally {
+      setIsBulkRunning(false);
     }
   };
 
@@ -622,7 +680,16 @@ export const TaskManager: React.FC = () => {
           <SubtleConfetti show={celebratingTaskId === task.id} />
           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
             <div className="flex items-start gap-3 min-w-0 flex-1">
-              {allowDrag && (
+              {selectionMode && (
+                <input
+                  type="checkbox"
+                  checked={selectedIds.includes(task.id)}
+                  onChange={() => toggleSelectTask(task.id)}
+                  aria-label={`Select ${task.title}`}
+                  className="mt-1 w-4 h-4 rounded accent-[var(--ff-accent)] cursor-pointer shrink-0"
+                />
+              )}
+              {allowDrag && !selectionMode && (
                 <span className="mt-1 text-[var(--ff-text-muted)] cursor-grab" title="Drag to reorder">
                   <GripVertical className="w-4 h-4" />
                 </span>
@@ -808,6 +875,7 @@ export const TaskManager: React.FC = () => {
             [
               { id: 'list', label: 'List', icon: List },
               { id: 'kanban', label: 'Kanban', icon: Columns },
+              { id: 'eisenhower', label: 'Matrix', icon: LayoutGrid },
               { id: 'today', label: 'Today', icon: Clock },
               { id: 'upcoming', label: 'Upcoming', icon: Calendar },
               { id: 'timeline', label: 'Timeline', icon: CalendarDays },
@@ -850,7 +918,18 @@ export const TaskManager: React.FC = () => {
           })}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <ThemeButton
+            variant={selectionMode ? 'primary' : 'secondary'}
+            size="sm"
+            onClick={() => {
+              setSelectionMode((prev) => !prev);
+              setSelectedIds([]);
+            }}
+          >
+            <CheckCheck className="w-3.5 h-3.5" />
+            <span>{selectionMode ? 'Cancel Select' : 'Bulk Select'}</span>
+          </ThemeButton>
           <ThemeButton variant="secondary" size="sm" onClick={() => setTrashModalOpen(true)}>
             <Trash2 className="w-3.5 h-3.5" />
             <span>Trash</span>
@@ -916,28 +995,97 @@ export const TaskManager: React.FC = () => {
         </div>
       )}
 
-      {/* Quick Inline Task Bar */}
-      <form
-        onSubmit={handleQuickAddTask}
-        className="flex items-center gap-2 p-2 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-card)] focus-within:border-[var(--ff-accent)] focus-within:ring-2 focus-within:ring-[var(--ff-accent-soft)] transition-all"
-      >
-        <Plus className="w-4 h-4 text-[var(--ff-accent-text)] shrink-0 ml-1.5" />
-        <input
-          type="text"
-          value={quickTaskTitle}
-          onChange={(e) => setQuickTaskTitle(e.target.value)}
-          placeholder="Quick add a new task... (press Enter to create)"
-          className="bg-transparent text-xs text-[var(--ff-text-primary)] placeholder-[var(--ff-text-muted)] focus:outline-none flex-1 min-w-0"
-        />
-        <ThemeButton
-          type="submit"
-          variant="primary"
-          size="xs"
-          disabled={!quickTaskTitle.trim() || isSubmittingQuick}
+      {/* Quick Inline Task Bar (Deterministic Parser) */}
+      <div className="space-y-1.5">
+        <form
+          onSubmit={handleQuickAddTask}
+          className="flex items-center gap-2 p-2 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-card)] focus-within:border-[var(--ff-accent)] focus-within:ring-2 focus-within:ring-[var(--ff-accent-soft)] transition-all"
         >
-          {isSubmittingQuick ? 'Adding...' : 'Add'}
-        </ThemeButton>
-      </form>
+          <Plus className="w-4 h-4 text-[var(--ff-accent-text)] shrink-0 ml-1.5" />
+          <input
+            type="text"
+            value={quickTaskTitle}
+            onChange={(e) => setQuickTaskTitle(e.target.value)}
+            placeholder="Quick add: e.g. Finish DBMS lab tomorrow #high @Learning ~3p"
+            className="bg-transparent text-xs text-[var(--ff-text-primary)] placeholder-[var(--ff-text-muted)] focus:outline-none flex-1 min-w-0"
+          />
+          <ThemeButton
+            type="submit"
+            variant="primary"
+            size="xs"
+            disabled={!quickTaskTitle.trim() || isSubmittingQuick}
+          >
+            {isSubmittingQuick ? 'Adding...' : 'Add'}
+          </ThemeButton>
+        </form>
+        {parsedQuickPreview?.hasTokens && (
+          <div className="flex flex-wrap items-center gap-1.5 px-2 text-[11px]">
+            <span className="text-[var(--ff-text-muted)]">Parsed:</span>
+            <span className="font-semibold text-[var(--ff-text-primary)] truncate max-w-[260px]">
+              {parsedQuickPreview.title}
+            </span>
+            {parsedQuickPreview.detectedBadges.map((b) => (
+              <ThemeBadge key={b} tone="accent">
+                {b}
+              </ThemeBadge>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Bulk Selection Action Bar */}
+      {selectionMode && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-[var(--ff-accent-border)] bg-[var(--ff-accent-soft)]">
+          <div className="flex items-center gap-2 text-xs font-semibold text-[var(--ff-text-primary)]">
+            <span>{selectedIds.length} selected</span>
+            <button
+              type="button"
+              onClick={() =>
+                setSelectedIds(
+                  selectedIds.length === visibleTasks.length ? [] : visibleTasks.map((t) => t.id)
+                )
+              }
+              className="underline text-[var(--ff-accent-text)] hover:opacity-80"
+            >
+              {selectedIds.length === visibleTasks.length ? 'Clear all' : `Select all (${visibleTasks.length})`}
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <ThemeButton
+              variant="secondary"
+              size="xs"
+              disabled={selectedIds.length === 0 || isBulkRunning}
+              onClick={() => void handleBulkAction('complete')}
+            >
+              Complete
+            </ThemeButton>
+            <ThemeButton
+              variant="secondary"
+              size="xs"
+              disabled={selectedIds.length === 0 || isBulkRunning}
+              onClick={() => void handleBulkAction('today')}
+            >
+              Due Today
+            </ThemeButton>
+            <ThemeButton
+              variant="secondary"
+              size="xs"
+              disabled={selectedIds.length === 0 || isBulkRunning}
+              onClick={() => void handleBulkAction('tomorrow')}
+            >
+              Tomorrow
+            </ThemeButton>
+            <ThemeButton
+              variant="danger"
+              size="xs"
+              disabled={selectedIds.length === 0 || isBulkRunning}
+              onClick={() => void handleBulkAction('delete')}
+            >
+              Trash
+            </ThemeButton>
+          </div>
+        </div>
+      )}
 
       {/* Search & Multi-Filter Row */}
       <ThemeCard className="p-3.5 grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
@@ -1094,6 +1242,124 @@ export const TaskManager: React.FC = () => {
             );
           })}
         </div>
+      ) : viewMode === 'eisenhower' ? (
+        (() => {
+          const urgentCutoff = addDaysIso(todayStr, 2);
+          const openTasks = baseFiltered.filter((t) => t.status !== 'completed');
+          const isUrgent = (t: Task) => Boolean(t.dueDate) && (t.dueDate as string) <= urgentCutoff;
+          const quadrants = [
+            {
+              id: 'q1',
+              title: 'Q1 · Do First',
+              subtitle: 'Urgent & High Priority',
+              tone: 'danger' as const,
+              items: openTasks.filter((t) => t.priority === 'high' && isUrgent(t)),
+              dropUpdate: { priority: 'high' as const, dueDate: todayStr },
+            },
+            {
+              id: 'q2',
+              title: 'Q2 · Schedule',
+              subtitle: 'Important, Not Urgent',
+              tone: 'accent' as const,
+              items: openTasks.filter((t) => t.priority === 'high' && !isUrgent(t)),
+              dropUpdate: { priority: 'high' as const, dueDate: addDaysIso(todayStr, 4) },
+            },
+            {
+              id: 'q3',
+              title: 'Q3 · Quick Win / Delegate',
+              subtitle: 'Urgent, Lower Priority',
+              tone: 'warning' as const,
+              items: openTasks.filter((t) => t.priority !== 'high' && isUrgent(t)),
+              dropUpdate: { priority: 'medium' as const, dueDate: todayStr },
+            },
+            {
+              id: 'q4',
+              title: 'Q4 · Later / Backlog',
+              subtitle: 'Not Urgent, Lower Priority',
+              tone: 'neutral' as const,
+              items: openTasks.filter((t) => t.priority !== 'high' && !isUrgent(t)),
+              dropUpdate: { priority: 'low' as const, dueDate: addDaysIso(todayStr, 7) },
+            },
+          ];
+          return (
+            <div className="grid grid-cols-1 md:grid-cols-2" style={{ gap: 'var(--ff-grid-gap)' }}>
+              {quadrants.map((q) => (
+                <ThemeCard
+                  key={q.id}
+                  variant="default"
+                  tilt={false}
+                  className="space-y-3 min-h-[240px]"
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={() => {
+                    if (!draggedTaskId) return;
+                    const dragged = tasks.find((t) => t.id === draggedTaskId);
+                    setDraggedTaskId(null);
+                    if (!dragged) return;
+                    void api
+                      .updateTask(dragged.id, q.dropUpdate)
+                      .then(() => {
+                        showToast(`Moved ${dragged.title} to ${q.title}`, 'info');
+                        triggerRefresh();
+                        loadTasks();
+                      })
+                      .catch(() => showToast('Failed to move task', 'error'));
+                  }}
+                >
+                  <div className="flex items-center justify-between pb-2 border-b border-[var(--ff-border-color)]">
+                    <div>
+                      <h3 className="text-xs font-extrabold uppercase tracking-wider text-[var(--ff-text-primary)]">
+                        {q.title}
+                      </h3>
+                      <p className="text-[11px] text-[var(--ff-text-muted)]">{q.subtitle}</p>
+                    </div>
+                    <ThemeBadge tone={q.tone}>{q.items.length}</ThemeBadge>
+                  </div>
+                  <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
+                    {q.items.length === 0 ? (
+                      <p className="text-xs text-[var(--ff-text-muted)] py-6 text-center">
+                        Drop a task here
+                      </p>
+                    ) : (
+                      q.items.map((t) => (
+                        <div
+                          key={t.id}
+                          draggable
+                          onDragStart={() => setDraggedTaskId(t.id)}
+                          className="ff-card ff-card-interactive p-2.5 flex items-center justify-between gap-2 cursor-grab"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-[var(--ff-text-primary)] truncate">
+                              {t.title}
+                            </p>
+                            <p className="text-[10px] text-[var(--ff-text-muted)]">
+                              {t.category || 'General'} · {t.dueDate || 'No date'}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => void toggleTaskStatus(t, 'completed')}
+                              className="text-[10px] font-semibold px-2 py-0.5 rounded bg-[var(--ff-success-soft)] text-[var(--ff-success)]"
+                            >
+                              Done
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleStartFocusOnTask(t)}
+                              className="text-[10px] font-semibold px-2 py-0.5 rounded bg-[var(--ff-accent-soft)] text-[var(--ff-accent-text)]"
+                            >
+                              Focus
+                            </button>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </ThemeCard>
+              ))}
+            </div>
+          );
+        })()
       ) : viewMode === 'calendar' ? (
         <ThemeCard className="space-y-4">
           <div className="flex items-center justify-between">

@@ -111,8 +111,9 @@ export const GlbRoomModel: React.FC<GlbRoomModelProps> = ({
           }
         }
       });
+      useGLTF.clear(glbUrl);
     };
-  }, [clonedScene]);
+  }, [clonedScene, glbUrl]);
 
   useEffect(() => {
     const isNight = lightingMode === 'night';

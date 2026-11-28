@@ -679,7 +679,7 @@ export const EnvelopeBudgetManager: React.FC = () => {
                 >
                   {envelopes.map((e) => (
                     <option key={e.id} value={e.id}>
-                      {e.name} (Available: {formatCurrency(e.allocatedPaise - (e.spentPaise || 0), currency)})
+                      {e.name} (Available: {formatCurrency(Math.max(0, e.allocatedPaise - (e.spentPaise || 0)), currency)})
                     </option>
                   ))}
                 </select>
