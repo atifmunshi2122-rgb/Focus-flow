@@ -743,25 +743,10 @@ export const PomodoroTimer: React.FC = () => {
     if (completedCycleCount > prevCycleCountRef.current) {
       prevCycleCountRef.current = completedCycleCount;
       setShowCelebration(true);
-      if (firebaseUser?.uid) {
-        api
-          .getFocusSessions()
-          .then((freshSessions) =>
-            syncUserLeaderboardStats({
-              uid: firebaseUser.uid,
-              displayName: firebaseUser.displayName || undefined,
-              dailyGoalMinutes: settings?.dailyFocusGoalMinutes || 120,
-              sessions: freshSessions,
-              timezone: userTimezone,
-              onlyIfExists: true,
-            })
-          )
-          .catch((err) => console.warn('[PomodoroTimer] Leaderboard sync warning:', err));
-      }
       const timer = setTimeout(() => setShowCelebration(false), 2400);
       return () => clearTimeout(timer);
     }
-  }, [completedCycleCount, firebaseUser?.uid, firebaseUser?.displayName, settings?.dailyFocusGoalMinutes, userTimezone]);
+  }, [completedCycleCount]);
 
   // Fullscreen keyboard escape & general shortcut handler
   useEffect(() => {

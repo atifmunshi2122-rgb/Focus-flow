@@ -3019,15 +3019,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               }
 
               if (fbUserNow?.uid) {
-                void api.getFocusSessions().then((allSessions) =>
-                  syncUserLeaderboardStats({
+                void api.getFocusSessions().then((allSessions) => {
+                  const base = Array.isArray(allSessions) ? allSessions : [];
+                  const mergedSessions = [newSession, ...base.filter((s) => s.id !== newSession.id)];
+                  return syncUserLeaderboardStats({
                     uid: fbUserNow.uid,
                     displayName: fbUserNow.displayName || undefined,
-                    sessions: Array.isArray(allSessions) ? allSessions : [newSession],
+                    dailyGoalMinutes: settingsNow?.dailyFocusGoalMinutes || 120,
+                    sessions: mergedSessions,
                     timezone: settingsNow?.timezone,
                     onlyIfExists: true,
-                  })
-                ).catch(() => {});
+                  });
+                }).catch(() => {});
               }
 
               // Refresh UI immediately once session is saved in Firestore/local DB

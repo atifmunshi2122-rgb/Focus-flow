@@ -1088,20 +1088,33 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'OPEN_FOCUSFLOW_PAIRING') {
     (async () => {
-      // Fast path: check if a localhost FocusFlow tab is already open (0ms)
-      let targetOrigin = 'https://focus-flow-by-atif.vercel.app';
       const tabs = await chrome.tabs.query({}).catch(() => []);
-      const openLocalTab = tabs.find((t) => {
+      const openFocusTab = tabs.find((t) => {
         try {
           const u = new URL(t.url || '');
-          return (u.hostname === 'localhost' || u.hostname === '127.0.0.1') && EXACT_APPROVED_APP_ORIGINS.has(u.origin);
+          return EXACT_APPROVED_APP_ORIGINS.has(u.origin);
         } catch {
           return false;
         }
       });
 
-      if (openLocalTab && openLocalTab.url) {
-        targetOrigin = new URL(openLocalTab.url).origin;
+      // If FocusFlow is already open and user isn't forcing account switch, trigger instant bridge sync!
+      if (openFocusTab && openFocusTab.id && !msg.switchAccount) {
+        try {
+          await chrome.tabs.sendMessage(openFocusTab.id, { type: 'FF_EXT_TRIGGER_PAIR' });
+          if (openFocusTab.windowId) {
+            await chrome.windows.update(openFocusTab.windowId, { focused: true }).catch(() => {});
+          }
+          await chrome.tabs.update(openFocusTab.id, { active: true }).catch(() => {});
+          return { ok: true, reusedOpenTab: true };
+        } catch {
+          // content script not injected yet; fall through to opening auth tab
+        }
+      }
+
+      let targetOrigin = 'https://focus-flow-by-atif.vercel.app';
+      if (openFocusTab && openFocusTab.url) {
+        targetOrigin = new URL(openFocusTab.url).origin;
       } else {
         for (const localOrigin of ['http://localhost:3000', 'http://localhost:5173']) {
           try {
@@ -1120,18 +1133,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       const authUrl = `${targetOrigin}/?wellbeing_auth=1${msg.switchAccount ? '&switch=1' : ''}`;
-      if (chrome.windows && chrome.windows.create) {
-        await chrome.windows.create({
-          url: authUrl,
-          type: 'popup',
-          width: 440,
-          height: 620,
-          focused: true,
-        });
-      } else {
-        await chrome.tabs.create({ url: authUrl });
-      }
-      return { ok: true, openedAuthPopup: true, url: authUrl };
+      // Open as a normal tab (avoids macOS Full-Screen Chrome popup freeze)
+      await chrome.tabs.create({ url: authUrl, active: true });
+      return { ok: true, openedAuthTab: true, url: authUrl };
     })().then(sendResponse);
     return true;
   }

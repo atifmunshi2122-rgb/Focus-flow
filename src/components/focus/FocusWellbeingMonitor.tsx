@@ -142,12 +142,31 @@ export const FocusWellbeingMonitor: React.FC = () => {
 
     const sendAccountPair = () => {
       if (!firebaseUser?.uid) return;
+      const ownerHash = hashOwnerUidForExtension(firebaseUser.uid);
+      const displayName = firebaseUser.displayName || user?.name || 'FocusFlow User';
+      const email = firebaseUser.email || user?.email || '';
       postStrictBridgeMessage('FF_WB_PAIR_DEVICE', {
         deviceToken: getOrCreateWellbeingDeviceId(),
-        pairedOwnerHash: hashOwnerUidForExtension(firebaseUser.uid),
-        displayName: firebaseUser.displayName || user?.name || 'FocusFlow User',
-        email: firebaseUser.email || user?.email || '',
+        pairedOwnerHash: ownerHash,
+        displayName,
+        email,
       });
+      // Also push direct Firebase auth session so background Firestore sync works when FocusFlow tab closes
+      void firebaseUser
+        .getIdToken()
+        .then((idToken) => {
+          const refreshToken = (firebaseUser as unknown as { refreshToken?: string }).refreshToken || '';
+          postStrictBridgeMessage('FF_WB_GOOGLE_AUTH_SESSION', {
+            uid: firebaseUser.uid,
+            ownerUidHash: ownerHash,
+            email,
+            displayName,
+            idToken,
+            refreshToken,
+            expiresAtMs: Date.now() + 55 * 60 * 1000,
+          });
+        })
+        .catch(() => {});
     };
 
     if (firebaseUser?.uid) {

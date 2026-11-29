@@ -43,6 +43,7 @@ import type {
 } from '../../types/leaderboard.ts';
 import {
   LEADERBOARD_AVATAR_COLORS,
+  aggregateFocusStatsForLeaderboard,
   computeSquadChallengeProgress,
   createStudySquad,
   extractAvailableSubjects,
@@ -190,6 +191,38 @@ export const StudyLeaderboardView: React.FC<StudyLeaderboardViewProps> = ({ focu
     () => squads.find((s) => s.id === activeSquadId) || null,
     [squads, activeSquadId]
   );
+
+  // Auto-reconcile leaderboard profile when local completed focus sessions differ from Firestore profile
+  const lastAutoSyncSigRef = React.useRef<string>('');
+  useEffect(() => {
+    if (!activeUid || !myProfile || focusSessions.length === 0) return;
+    const agg = aggregateFocusStatsForLeaderboard({ sessions: focusSessions, timezone });
+    const needsSync =
+      myProfile.todayKey !== agg.todayKey ||
+      myProfile.todayMinutes !== agg.todayMinutes ||
+      myProfile.weekKey !== agg.weekKey ||
+      myProfile.weekMinutes !== agg.weekMinutes ||
+      myProfile.monthKey !== agg.monthKey ||
+      myProfile.monthMinutes !== agg.monthMinutes;
+    if (!needsSync) return;
+    const sig = `${activeUid}:${agg.todayKey}:${agg.todayMinutes}:${agg.weekMinutes}:${agg.monthMinutes}`;
+    if (lastAutoSyncSigRef.current === sig) return;
+    lastAutoSyncSigRef.current = sig;
+    void syncUserLeaderboardStats({
+      uid: activeUid,
+      displayName: myProfile.displayName || user?.name || 'Focus Student',
+      avatarColor: myProfile.avatarColor,
+      isPublic: myProfile.isPublic,
+      dailyGoalMinutes,
+      sessions: focusSessions,
+      timezone,
+      onlyIfExists: true,
+    })
+      .then((updated) => {
+        if (updated) setMyProfile(updated);
+      })
+      .catch(() => {});
+  }, [activeUid, myProfile, focusSessions, timezone, dailyGoalMinutes, user?.name]);
 
   // Periodic 60s ticker so live elapsed minutes & 5-min stale timeout stay fresh
   useEffect(() => {
