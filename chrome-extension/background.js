@@ -18,7 +18,7 @@ const STUDY_DOMAINS = [
   'nptel.ac.in', 'coursera.org', 'udemy.com', 'khanacademy.org',
   'developer.mozilla.org', 'w3schools.com', 'codeforces.com', 'codechef.com',
   'hackerrank.com', 'overleaf.com', 'arxiv.org', 'wikipedia.org',
-  'colab.research.google.com', 'kaggle.com', 'brilliant.org', 'gateoverflow.in',
+  'colab.research.google.com', 'kaggle.com', 'brilliant.org', 'gateoverflow.in', 'mit.edu',
 ];
 
 const PRODUCTIVITY_DOMAINS = [
@@ -84,9 +84,9 @@ function isFocusFlowDomain(domain) {
   return (
     domain === 'localhost' ||
     domain === '127.0.0.1' ||
-    domain.endsWith('.vercel.app') ||
-    domain.endsWith('.web.app') ||
-    domain.endsWith('.firebaseapp.com')
+    domain === 'focus-flow-by-atif.vercel.app' ||
+    domain === 'focus-flow-by-atif.web.app' ||
+    domain === 'focus-flow-by-atif.firebaseapp.com'
   );
 }
 
@@ -164,7 +164,6 @@ function splitByLocalDateAndHour(startMs, endMs) {
 function isWithinScheduledFocus(schedule, now = new Date()) {
   if (!schedule || !schedule.enabled) return false;
   const days = Array.isArray(schedule.daysOfWeek) ? schedule.daysOfWeek : [];
-  if (days.length > 0 && !days.includes(now.getDay())) return false;
   const parseMin = (hhmm) => {
     const [h, m] = String(hhmm || '').split(':').map(Number);
     if (!Number.isFinite(h) || !Number.isFinite(m)) return -1;
@@ -174,8 +173,19 @@ function isWithinScheduledFocus(schedule, now = new Date()) {
   const endM = parseMin(schedule.endHHMM);
   if (startM < 0 || endM < 0) return false;
   const curM = now.getHours() * 60 + now.getMinutes();
-  if (startM <= endM) return curM >= startM && curM < endM;
-  return curM >= startM || curM < endM; // overnight schedule
+  if (startM <= endM) {
+    if (days.length > 0 && !days.includes(now.getDay())) return false;
+    return curM >= startM && curM < endM;
+  }
+  // Overnight schedule: e.g. 22:00 - 02:00
+  if (curM >= startM) {
+    return days.length === 0 || days.includes(now.getDay());
+  }
+  if (curM < endM) {
+    const yesterday = (now.getDay() + 6) % 7;
+    return days.length === 0 || days.includes(yesterday);
+  }
+  return false;
 }
 
 async function getStore() {
@@ -285,11 +295,13 @@ async function flushActiveSessionUnlocked() {
     return store;
   }
 
-  // Only account active_foreground time; record idle time separately
+  // Only account active_foreground time; record idle time split accurately across midnight
   if (sess.trackingState !== 'active_foreground') {
-    const idleSecs = Math.min(3600, Math.round((nowMs - sess.lastAccountedMs) / 1000));
-    const dateStr = getLocalDateStr(nowMs);
-    store.idleByDate[dateStr] = (store.idleByDate[dateStr] || 0) + Math.max(0, idleSecs);
+    const cappedEndMs = Math.min(nowMs, sess.lastAccountedMs + 24 * 3600 * 1000);
+    const idleSegs = splitByLocalDateAndHour(sess.lastAccountedMs, cappedEndMs);
+    for (const seg of idleSegs) {
+      store.idleByDate[seg.dateStr] = (store.idleByDate[seg.dateStr] || 0) + seg.seconds;
+    }
     sess.lastAccountedMs = nowMs;
     await chrome.storage.local.set({ activeSession: sess, idleByDate: store.idleByDate });
     return store;
@@ -432,7 +444,14 @@ chrome.tabs.onActivated.addListener(({ tabId }) => {
 chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
   if (!tab.active) return;
   if (changeInfo.url || changeInfo.title) {
-    void setActiveTab(tab);
+    chrome.windows.get(tab.windowId).then((win) => {
+      if (!win || !win.focused) return;
+      chrome.idle.queryState(120, (idleState) => {
+        if (idleState === 'active') {
+          void setActiveTab(tab);
+        }
+      });
+    }).catch(() => {});
   }
 });
 
@@ -467,7 +486,11 @@ chrome.idle.onStateChanged.addListener((newState) => {
   }
 });
 
-chrome.alarms.create('ff_wellbeing_flush', { periodInMinutes: 1 });
+chrome.alarms.get('ff_wellbeing_flush', (existing) => {
+  if (!existing) {
+    chrome.alarms.create('ff_wellbeing_flush', { periodInMinutes: 1 });
+  }
+});
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === 'ff_wellbeing_flush') {
     void withStorageLock(flushActiveSessionUnlocked);
@@ -569,7 +592,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const dayMap = store.wellbeingByDate[dateStr] || {};
       const domains = Object.values(dayMap).sort((a, b) => b.seconds - a.seconds);
       const syncedAt = new Date().toISOString();
-      await chrome.storage.local.set({ lastAppSyncAt: syncedAt });
+      if (sender && sender.tab) {
+        await chrome.storage.local.set({ lastAppSyncAt: syncedAt });
+      }
       return {
         dateStr,
         syncedAt,
@@ -659,7 +684,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         ...prev,
         ...(p.trackingEnabled !== undefined ? { trackingEnabled: Boolean(p.trackingEnabled) } : {}),
         ...(p.captureTitles !== undefined ? { captureTitles: Boolean(p.captureTitles) } : {}),
-        ...(p.syncEnabled !== undefined ? { syncEnabled: Boolean(p.syncEnabled) } : {}),
+        ...(p.syncEnabled !== undefined
+          ? { syncEnabled: Boolean(p.syncEnabled) }
+          : p.cloudSyncEnabled !== undefined
+            ? { syncEnabled: Boolean(p.cloudSyncEnabled) }
+            : {}),
         ...(p.localRetentionDays !== undefined && Number.isFinite(Number(p.localRetentionDays))
           ? { localRetentionDays: Math.max(1, Math.min(365, Math.floor(Number(p.localRetentionDays)))) }
           : {}),
@@ -751,9 +780,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const dateStr = getLocalDateStr();
       delete store.wellbeingByDate[dateStr];
       delete store.idleByDate[dateStr];
+      const nowMs = Date.now();
+      const nextSession = store.activeSession
+        ? { ...store.activeSession, sessionStartMs: nowMs, lastAccountedMs: nowMs }
+        : null;
       await chrome.storage.local.set({
         wellbeingByDate: store.wellbeingByDate,
         idleByDate: store.idleByDate,
+        activeSession: nextSession,
       });
       return { ok: true };
     }).then(sendResponse);
@@ -786,7 +820,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const dayMap = store.wellbeingByDate[dateStr] || {};
       const usedSeconds = dayMap[reqDomain] ? Number(dayMap[reqDomain].seconds || 0) : 0;
 
-      const rule = store.customRules.find(
+      const sortedRules = [...(store.customRules || [])].sort((a, b) => (b.priority || 0) - (a.priority || 0));
+      const rule = sortedRules.find(
         (r) => r.domain && (reqDomain === r.domain || reqDomain.endsWith(`.${r.domain}`))
       );
       const category = classifySite(
@@ -839,6 +874,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         delete store.tempPermissions[reqDomain];
         await chrome.storage.local.set({ tempPermissions: store.tempPermissions });
       }
+
+      recordShieldEventUnlocked(store, reqDomain, 'blocked', reason);
+      await chrome.storage.local.set({ shieldEvents: store.shieldEvents });
 
       return {
         shouldBlock: true,

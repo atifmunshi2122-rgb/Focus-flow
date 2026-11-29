@@ -15,6 +15,7 @@
 import { collection, deleteDoc, doc, getDoc, getDocs, serverTimestamp, setDoc } from 'firebase/firestore';
 import { auth, db } from './firebase.ts';
 import {
+  clearLocalWellbeingHistoryFull,
   loadBlockerConfig,
   loadCustomSiteRules,
   loadExtensionSnapshot,
@@ -36,6 +37,7 @@ import {
 import {
   bumpDeletionGeneration,
   enqueueSyncItem,
+  getDeletionGeneration,
   loadUserSyncQueue,
   processUserSyncQueue,
   type WellbeingSyncQueueItem,
@@ -153,6 +155,10 @@ function mergeDomainStats(
 
 async function executeQueueItem(uid: string, item: WellbeingSyncQueueItem): Promise<boolean> {
   if (!isCloudEligible(uid) || item.ownerUid !== uid) return false;
+  // Drop stale items created before the latest deletion generation
+  if (item.deletionGeneration < getDeletionGeneration(uid)) {
+    return true;
+  }
   const deviceId = getOrCreateWellbeingDeviceId();
   const pairedDevices = listPairedDevices(uid);
   // If user has paired devices registered, enforce D4 ownership verification before upload
@@ -166,6 +172,13 @@ async function executeQueueItem(uid: string, item: WellbeingSyncQueueItem): Prom
       pairedDevices,
     });
     if (!check.ok) {
+      if (check.error === 'DEVICE_NOT_PAIRED_OR_REVOKED') {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('ff:wellbeing-pairing-required', { detail: { deviceId } }));
+        }
+        // Pause upload instead of spinning in infinite exponential backoff
+        return true;
+      }
       throw new Error(check.error || 'CROSS_UID_UPLOAD_REJECTED');
     }
   }
@@ -286,7 +299,14 @@ export async function pullWellbeingFromCloud(
         customRules?: CustomSiteRule[];
         blockerConfig?: BlockerConfig;
         privacySettings?: WellbeingPrivacySettings;
+        deletionGeneration?: number;
       };
+      if (typeof data.deletionGeneration === 'number' && data.deletionGeneration > getDeletionGeneration(uid)) {
+        clearLocalWellbeingHistoryFull(uid);
+        while (getDeletionGeneration(uid) < data.deletionGeneration) {
+          bumpDeletionGeneration(uid);
+        }
+      }
       if (Array.isArray(data.customRules) && data.customRules.length > 0) {
         const local = loadCustomSiteRules(uid);
         const byDomain = new Map<string, CustomSiteRule>();
@@ -402,17 +422,19 @@ export async function deleteCloudWellbeingHistory(
 
     // Fallback: also delete recent 30-day doc IDs directly in case listing was empty
     const recentDates = Array.from({ length: 30 }, (_, i) => shiftWellbeingDateStr(todayStr, i - 29));
-    await Promise.all(
+    const fallbackResults = await Promise.allSettled(
       recentDates.map((dStr) =>
-        deleteDoc(doc(db, 'users', uid, 'digitalWellbeing', 'dailySummaries', 'days', dStr)).catch(() => {})
+        deleteDoc(doc(db, 'users', uid, 'digitalWellbeing', 'dailySummaries', 'days', dStr))
       )
     );
+    const fallbackSucceeded = fallbackResults.filter((r) => r.status === 'fulfilled').length;
 
-    // Record durable deletionGeneration in settings so stale devices cannot resurrect deleted data
+    // Record durable deletionGeneration in settings with schemaVersion: 2 so rules allow it
     await setDoc(
       doc(db, 'users', uid, 'digitalWellbeing', 'settings'),
       {
         userId: uid,
+        schemaVersion: 2,
         deletionGeneration,
         lastCloudDeletedAt: new Date().toISOString(),
         serverUpdatedAt: serverTimestamp(),
@@ -420,7 +442,7 @@ export async function deleteCloudWellbeingHistory(
       { merge: true }
     );
 
-    return { confirmed: true, deletedDocs: Math.max(deletedDocs, recentDates.length), deletionGeneration };
+    return { confirmed: true, deletedDocs: Math.max(deletedDocs, fallbackSucceeded > 0 ? deletedDocs : 0), deletionGeneration };
   } catch (err) {
     return {
       confirmed: false,

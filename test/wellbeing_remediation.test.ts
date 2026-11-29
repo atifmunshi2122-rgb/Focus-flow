@@ -31,7 +31,12 @@ import {
   replayRecoveryJournal,
   splitIntervalByLocalDateAndHour,
 } from '../src/lib/wellbeing/timeAccounting.ts';
-import { computeFocusIntegrity2 } from '../src/lib/digitalWellbeingEngine.ts';
+import {
+  computeDailyWellbeingSummary,
+  computeFocusIntegrity2,
+  computeHourlyActivity24h,
+  computeMultiRangeWellbeing,
+} from '../src/lib/digitalWellbeingEngine.ts';
 
 function createMemStorage(): StorageLike {
   const map = new Map<string, string>();
@@ -463,4 +468,57 @@ test('Phase 3 Workstream E & F: Lock, wake, unsupported state, offline sync repl
   });
   assert.equal(secondRun.remaining, 0);
   assert.equal(uploadedCount, 1);
+});
+
+test('28-Bug Audit Regressions: hourly sum, peak distraction from extension, priority sort, and exact isFocusFlowDomain', () => {
+  // #12: 24h chart sums multiple domains in the same hour (20m GitHub + 25m LeetCode = 45m, not 25m)
+  const snap = {
+    dateStr: '2026-11-30',
+    syncedAt: '2026-11-30T12:00:00.000Z',
+    idleSeconds: 0,
+    domains: [
+      { domain: 'github.com', seconds: 1200, category: 'study' as const, visits: 1, hourlySeconds: { '10': 1200 } as Record<string, number> },
+      { domain: 'leetcode.com', seconds: 1500, category: 'study' as const, visits: 1, hourlySeconds: { '10': 1500 } as Record<string, number> },
+      { domain: 'instagram.com', seconds: 900, category: 'social' as const, visits: 1, hourlySeconds: { '22': 900 } as Record<string, number> },
+    ],
+  };
+  const hourly = computeHourlyActivity24h({ events: [], extensionSnapshot: snap, dateStr: '2026-11-30' });
+  assert.equal(hourly[10].studySeconds, 2700);
+  assert.equal(hourly[22].wasteSeconds, 900);
+
+  // #20: Peak distraction window uses extension hourlySeconds
+  const range = computeMultiRangeWellbeing({
+    events: [],
+    snapshotsByDate: { '2026-11-30': snap },
+    todayStr: '2026-11-30',
+    rangeDays: 7,
+  });
+  assert.equal(range.peakDistractionHourLabel, '10 PM – 12 AM');
+  assert.equal(range.peakDistractionPct, 100);
+
+  // #24: Custom rule priority descending
+  const summary = computeDailyWellbeingSummary({
+    events: [],
+    extensionSnapshot: {
+      dateStr: '2026-11-30',
+      syncedAt: '2026-11-30T12:00:00.000Z',
+      idleSeconds: 0,
+      domains: [{ domain: 'sub.example.com', seconds: 600, category: 'neutral' as const, visits: 1 }],
+    },
+    customRules: [
+      { domain: 'example.com', category: 'waste' as const, priority: 1 },
+      { domain: 'sub.example.com', category: 'study' as const, priority: 10 },
+    ],
+    dateStr: '2026-11-30',
+    focusMinutesToday: 10,
+  });
+  assert.equal(summary.studyAwaySeconds, 600);
+  assert.equal(summary.wasteSeconds, 0);
+
+  // #4: isFocusFlowDomain must NOT exempt arbitrary *.vercel.app / *.web.app / *.firebaseapp.com
+  const bg = fs.readFileSync(path.resolve('chrome-extension/background.js'), 'utf8');
+  assert.equal(bg.includes("domain.endsWith('.vercel.app')"), false);
+  assert.equal(bg.includes("domain.endsWith('.web.app')"), false);
+  assert.equal(bg.includes("domain.endsWith('.firebaseapp.com')"), false);
+  assert.ok(bg.includes('mit.edu'));
 });

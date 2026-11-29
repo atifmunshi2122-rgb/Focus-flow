@@ -110,7 +110,14 @@ function render(snapshot) {
 }
 
 function refresh() {
-  chrome.runtime.sendMessage({ type: 'GET_TODAY_SNAPSHOT' }, render);
+  try {
+    chrome.runtime.sendMessage({ type: 'GET_TODAY_SNAPSHOT' }, (res) => {
+      if (chrome.runtime.lastError) return;
+      render(res);
+    });
+  } catch {
+    // ignore invalidated context
+  }
 }
 
 document.addEventListener('DOMContentLoaded', () => {

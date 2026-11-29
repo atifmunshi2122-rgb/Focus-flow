@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Cloud,
   CloudOff,
@@ -49,6 +49,13 @@ export const WellbeingPrivacyCenter: React.FC<WellbeingPrivacyCenterProps> = ({
 }) => {
   const { showToast, confirmAction, isAuthenticated } = useApp();
   const [privacy, setPrivacy] = useState<WellbeingPrivacySettings>(() => loadPrivacySettings(uid));
+
+  useEffect(() => {
+    setPrivacy(loadPrivacySettings(uid));
+    const onUpdated = () => setPrivacy(loadPrivacySettings(uid));
+    window.addEventListener('ff:wellbeing-updated', onUpdated);
+    return () => window.removeEventListener('ff:wellbeing-updated', onUpdated);
+  }, [uid]);
   const [excludeInput, setExcludeInput] = useState('');
   const [isDeletingCloud, setIsDeletingCloud] = useState(false);
   const [isFlushing, setIsFlushing] = useState(false);

@@ -883,7 +883,8 @@ export function computeDailyWellbeingSummary(params: {
     let extNeutral = 0;
 
     const reclassified = extensionSnapshot.domains.map((d) => {
-      const rule = customRules.find((r) => d.domain === r.domain || d.domain.endsWith(`.${r.domain}`));
+      const sortedRules = [...customRules].sort((a, b) => (b.priority || 0) - (a.priority || 0));
+      const rule = sortedRules.find((r) => d.domain === r.domain || d.domain.endsWith(`.${r.domain}`));
       const effectiveCategory: WellbeingCategory = rule ? rule.category : d.category;
       if (rule?.dailyLimitMinutes && rule.dailyLimitMinutes > 0) {
         const limitSecs = rule.dailyLimitMinutes * 60;
@@ -1053,6 +1054,22 @@ export function computeMultiRangeWellbeing(params: {
     totalEventWaste += secs;
   }
 
+  for (const dayItem of days) {
+    const snap = params.snapshotsByDate?.[dayItem.dateStr];
+    if (!snap || !Array.isArray(snap.domains)) continue;
+    for (const dom of snap.domains) {
+      if (!isDistractionCategory(dom.category) || !dom.hourlySeconds) continue;
+      for (const [hKey, secsVal] of Object.entries(dom.hourlySeconds)) {
+        const hr = Number(hKey);
+        if (!Number.isFinite(hr) || hr < 0 || hr > 23) continue;
+        const bucket = Math.floor(hr / 2) * 2;
+        const secs = Math.max(0, Math.round(secsVal || 0));
+        bucketSeconds.set(bucket, (bucketSeconds.get(bucket) || 0) + secs);
+        totalEventWaste += secs;
+      }
+    }
+  }
+
   let peakBucket: number | null = null;
   let peakSecs = 0;
   for (const [bucket, secs] of bucketSeconds.entries()) {
@@ -1130,8 +1147,8 @@ export function computeHourlyActivity24h(params: {
         const h = Number(hKey);
         if (!Number.isFinite(h) || h < 0 || h > 23) continue;
         const secs = Math.max(0, Math.round(secsVal || 0));
-        if (isProductiveCategory(dom.category)) buckets[h].studySeconds = Math.max(buckets[h].studySeconds, secs);
-        else if (isDistractionCategory(dom.category)) buckets[h].wasteSeconds = Math.max(buckets[h].wasteSeconds, secs);
+        if (isProductiveCategory(dom.category)) buckets[h].studySeconds += secs;
+        else if (isDistractionCategory(dom.category)) buckets[h].wasteSeconds += secs;
       }
     }
   }
@@ -1158,8 +1175,8 @@ export function openPrintableWellbeingPdfReport(params: {
   summary: DailyWellbeingSummary;
   weekly: MultiRangeWellbeingInsights;
   userName?: string;
-}): void {
-  if (typeof window === 'undefined') return;
+}): boolean {
+  if (typeof window === 'undefined') return false;
   const esc = (s: string) =>
     String(s || '')
       .replace(/&/g, '&amp;')
@@ -1200,7 +1217,7 @@ export function openPrintableWellbeingPdfReport(params: {
       <div class="box"><div class="lbl">Productivity</div><div class="val">${esc(formatWellbeingDuration(summary.productivitySeconds))}</div></div>
       <div class="box"><div class="lbl">Time Waste</div><div class="val">${esc(formatWellbeingDuration(summary.wasteSeconds))}</div></div>
     </div>
-    <h3>7-Day Totals</h3>
+    <h3>${weekly.days.length}-Day Totals</h3>
     <p style="font-size:13px;">Study: <strong>${esc(formatWellbeingDuration(weekly.totalStudySeconds))}</strong> · Productivity: <strong>${esc(formatWellbeingDuration(weekly.totalProductivitySeconds))}</strong> · Time Waste: <strong>${esc(formatWellbeingDuration(weekly.totalWasteSeconds))}</strong> · Focus Streak: <strong>${weekly.focusStreakDays}d</strong></p>
     <h3>Top Domains (${esc(summary.dateStr)})</h3>
     <table><thead><tr><th>Domain</th><th>Category</th><th style="text-align:right">Duration</th></tr></thead><tbody>${rowsHtml || '<tr><td colspan="3">No domain records logged today.</td></tr>'}</tbody></table>
@@ -1208,10 +1225,11 @@ export function openPrintableWellbeingPdfReport(params: {
   </body></html>`;
 
   const w = window.open('', '_blank', 'width=860,height=720');
-  if (!w) return;
+  if (!w) return false;
   w.document.open();
   w.document.write(html);
   w.document.close();
   w.focus();
   setTimeout(() => w.print(), 250);
+  return true;
 }

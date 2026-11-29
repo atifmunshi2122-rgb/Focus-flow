@@ -16,13 +16,22 @@
   }
 
   function renderShield(res) {
-    if (document.getElementById('ff-focus-shield-overlay')) return;
-
     const host = location.hostname.replace(/^www\./, '');
     const isDailyLimit = res.reason === 'daily_limit';
     const isStudyOnly = res.reason === 'study_only';
     const isShorts = res.reason === 'shorts_guard';
     const isScheduled = res.reason === 'scheduled_focus';
+
+    const bodyText = isDailyLimit
+      ? `You have spent ${Math.round((res.usedSeconds || 0) / 60)}m on ${host} today.`
+      : `Your focus policy currently restricts ${host}${res.focusSecondsLeft > 0 ? ` (${formatTime(res.focusSecondsLeft)} remaining)` : ''}. Shield unlocks automatically during breaks.`;
+
+    const existingOverlay = document.getElementById('ff-focus-shield-overlay');
+    if (existingOverlay) {
+      const existingBody = document.getElementById('ff-focus-shield-body');
+      if (existingBody) existingBody.textContent = bodyText;
+      return;
+    }
 
     const badgeText = isDailyLimit
       ? 'Daily Limit Reached'
@@ -43,10 +52,6 @@
           : res.focusSubject
             ? `Stay locked in on ${res.focusSubject}`
             : 'Focus session in progress';
-
-    const bodyText = isDailyLimit
-      ? `You have spent ${Math.round((res.usedSeconds || 0) / 60)}m on ${host} today.`
-      : `Your focus policy currently restricts ${host}${res.focusSecondsLeft > 0 ? ` (${formatTime(res.focusSecondsLeft)} remaining)` : ''}. Shield unlocks automatically during breaks.`;
 
     const overlay = document.createElement('div');
     overlay.id = 'ff-focus-shield-overlay';
@@ -83,6 +88,7 @@
     heading.style.cssText = 'margin:0 0 8px;font-size:20px;font-weight:700;color:#ffffff;';
 
     const body = document.createElement('p');
+    body.id = 'ff-focus-shield-body';
     body.textContent = bodyText;
     body.style.cssText = 'margin:0 0 20px;font-size:13px;line-height:1.5;color:#94a3b8;';
 
@@ -95,8 +101,12 @@
     backBtn.style.cssText =
       'padding:10px 18px;border-radius:12px;border:none;background:#6366f1;color:#fff;font-weight:600;font-size:13px;cursor:pointer;';
     backBtn.addEventListener('click', () => {
-      if (window.history.length > 1) window.history.back();
-      else window.close();
+      if (window.history.length > 1) {
+        window.history.back();
+      } else {
+        window.close();
+        window.location.href = 'https://focus-flow-by-atif.vercel.app';
+      }
     });
     actions.appendChild(backBtn);
 
@@ -131,6 +141,7 @@
   }
 
   function checkShield() {
+    if (document.visibilityState === 'hidden') return;
     try {
       chrome.runtime.sendMessage(
         {
@@ -154,5 +165,8 @@
   }
 
   checkShield();
-  setInterval(checkShield, 5000);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') checkShield();
+  });
+  setInterval(checkShield, 15000);
 })();

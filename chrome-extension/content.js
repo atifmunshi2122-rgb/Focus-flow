@@ -89,15 +89,22 @@
     window.postMessage(env, pageOrigin);
   }
 
-  function pushSnapshotToApp(requestId) {
+  function safeSendMessage(msg, cb) {
     try {
-      chrome.runtime.sendMessage({ type: 'GET_TODAY_SNAPSHOT' }, (snapshot) => {
-        if (chrome.runtime.lastError || !snapshot) return;
-        postToApp('FF_WB_SNAPSHOT_RESPONSE', { snapshot }, requestId);
+      chrome.runtime.sendMessage(msg, (resp) => {
+        if (chrome.runtime.lastError) return;
+        if (typeof cb === 'function') cb(resp);
       });
     } catch {
-      // extension reloaded
+      // extension reloaded / context invalidated
     }
+  }
+
+  function pushSnapshotToApp(requestId) {
+    safeSendMessage({ type: 'GET_TODAY_SNAPSHOT' }, (snapshot) => {
+      if (!snapshot) return;
+      postToApp('FF_WB_SNAPSHOT_RESPONSE', { snapshot }, requestId);
+    });
   }
 
   window.addEventListener('message', (event) => {
@@ -121,7 +128,7 @@
       postToApp('FF_WB_HANDSHAKE_ACK', { version: '2.0.0', connected: true }, raw.messageId);
       pushSnapshotToApp(raw.messageId);
     } else if (raw.type === 'FF_WB_FOCUS_STATE') {
-      chrome.runtime.sendMessage({
+      safeSendMessage({
         type: 'UPDATE_FOCUS_STATE',
         isRunning: Boolean(p.isRunning),
         isBreak: Boolean(p.isBreak),
@@ -129,28 +136,28 @@
         secondsLeft: Number(p.secondsLeft || 0),
       });
     } else if (raw.type === 'FF_WB_SYNC_RULES') {
-      chrome.runtime.sendMessage({
+      safeSendMessage({
         type: 'UPDATE_CUSTOM_RULES',
         rules: Array.isArray(p.rules) ? p.rules : [],
       });
     } else if (raw.type === 'FF_WB_SYNC_BLOCKER') {
-      chrome.runtime.sendMessage({
+      safeSendMessage({
         type: 'UPDATE_BLOCKER_CONFIG',
         blockerConfig: p.blockerConfig || {},
       });
     } else if (raw.type === 'FF_WB_SYNC_PRIVACY') {
-      chrome.runtime.sendMessage({
+      safeSendMessage({
         type: 'UPDATE_PRIVACY_SETTINGS',
         privacySettings: p.privacySettings || {},
       });
     } else if (raw.type === 'FF_WB_REQUEST_SNAPSHOT') {
       pushSnapshotToApp(raw.messageId);
     } else if (raw.type === 'FF_WB_CLEAR_LOCAL_HISTORY') {
-      chrome.runtime.sendMessage({ type: 'CLEAR_LOCAL_HISTORY' }, (ack) => {
+      safeSendMessage({ type: 'CLEAR_LOCAL_HISTORY' }, (ack) => {
         postToApp('FF_WB_CLEAR_LOCAL_ACK', ack || { ok: false }, raw.messageId);
       });
     } else if (raw.type === 'FF_WB_PAIR_DEVICE') {
-      chrome.runtime.sendMessage(
+      safeSendMessage(
         {
           type: 'SET_PAIRED_DEVICE',
           deviceToken: typeof p.deviceToken === 'string' ? p.deviceToken : null,

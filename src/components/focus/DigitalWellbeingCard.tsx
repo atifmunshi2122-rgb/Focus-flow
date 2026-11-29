@@ -153,7 +153,10 @@ export const DigitalWellbeingCard: React.FC<DigitalWellbeingCardProps> = ({
     [summary.wasteDomains]
   );
 
-  const postSecure = (type: 'FF_WB_REQUEST_SNAPSHOT' | 'FF_WB_SYNC_RULES' | 'FF_WB_SYNC_BLOCKER', payload: Record<string, unknown>) => {
+  const postSecure = (
+    type: 'FF_WB_REQUEST_SNAPSHOT' | 'FF_WB_SYNC_RULES' | 'FF_WB_SYNC_BLOCKER' | 'FF_WB_CLEAR_LOCAL_HISTORY',
+    payload: Record<string, unknown>
+  ) => {
     if (typeof window === 'undefined' || !isAllowedWellbeingOrigin(window.location.origin)) return;
     window.postMessage(createBridgeEnvelope({ type, sender: 'focusflow_app', payload }), window.location.origin);
   };
@@ -224,6 +227,7 @@ export const DigitalWellbeingCard: React.FC<DigitalWellbeingCardProps> = ({
     });
     if (!ok) return;
     clearTodayWellbeingEvents(uid, todayStr);
+    postSecure('FF_WB_CLEAR_LOCAL_HISTORY', {});
     void pushWellbeingDayToCloud(uid, todayStr);
     showToast('Today’s Digital Wellbeing stats reset', 'info');
   };
@@ -556,7 +560,7 @@ export const DigitalWellbeingCard: React.FC<DigitalWellbeingCardProps> = ({
               {(() => {
                 const maxHr = Math.max(60, ...hourly24.map((h) => Math.max(h.studySeconds, h.wasteSeconds)));
                 return (
-                  <div className="grid grid-cols-12 sm:grid-cols-24 gap-1 items-end h-24 pt-2">
+                  <div className="grid gap-1 items-end h-24 pt-2" style={{ gridTemplateColumns: 'repeat(24, minmax(0, 1fr))' }}>
                     {hourly24.map((b) => {
                       const sH = b.studySeconds > 0 ? Math.max(12, Math.round((b.studySeconds / maxHr) * 100)) : 4;
                       const wH = b.wasteSeconds > 0 ? Math.max(12, Math.round((b.wasteSeconds / maxHr) * 100)) : 4;
@@ -606,9 +610,8 @@ export const DigitalWellbeingCard: React.FC<DigitalWellbeingCardProps> = ({
                 const maxSecs = Math.max(60, ...rangeInsights.days.map((d) => Math.max(d.studySeconds + d.productivitySeconds, d.wasteSeconds)));
                 return (
                   <div
-                    className={`grid gap-1.5 items-end h-28 pt-2 border-b border-[var(--ff-border-color)]/60 pb-1.5 ${
-                      rangeMode === 'monthly' ? 'grid-cols-15 sm:grid-cols-30' : 'grid-cols-7'
-                    }`}
+                    className="grid gap-1.5 items-end h-28 pt-2 border-b border-[var(--ff-border-color)]/60 pb-1.5"
+                    style={{ gridTemplateColumns: `repeat(${rangeInsights.days.length || 7}, minmax(0, 1fr))` }}
                   >
                     {rangeInsights.days.map((d) => {
                       const prodTotal = d.studySeconds + d.productivitySeconds;
@@ -961,7 +964,10 @@ export const DigitalWellbeingCard: React.FC<DigitalWellbeingCardProps> = ({
           <ThemeButton
             variant="ghost"
             size="xs"
-            onClick={() => openPrintableWellbeingPdfReport({ summary, weekly: rangeInsights, userName: user?.name })}
+            onClick={() => {
+              const opened = openPrintableWellbeingPdfReport({ summary, weekly: rangeInsights, userName: user?.name });
+              if (!opened) showToast('Allow popups in your browser to open the printable PDF report.', 'info');
+            }}
           >
             <FileText className="w-3.5 h-3.5 mr-1" /> PDF Report
           </ThemeButton>
