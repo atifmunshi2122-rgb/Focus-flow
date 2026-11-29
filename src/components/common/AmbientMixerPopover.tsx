@@ -1,0 +1,185 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Headphones, Save, Volume2, VolumeX } from 'lucide-react';
+import {
+  BUILT_IN_MIXER_PRESETS,
+  DEFAULT_MIXER_STATE,
+  deleteCustomMixerPreset,
+  getAmbientMixerState,
+  loadCustomMixerPresets,
+  saveCustomMixerPreset,
+  setAmbientMixerLayers,
+  stopAmbientMixer,
+  type AmbientLayerId,
+  type AmbientMixerPreset,
+  type AmbientMixerState,
+} from '../../lib/ambientAudio.ts';
+
+const LAYERS: Array<{ id: AmbientLayerId; label: string }> = [
+  { id: 'rain', label: 'Rain' },
+  { id: 'cafe', label: 'Cafe' },
+  { id: 'lofi', label: 'Lo-Fi Pad' },
+  { id: 'ocean', label: 'Ocean' },
+  { id: 'drone', label: 'Focus Drone' },
+];
+
+export const AmbientMixerPopover: React.FC = () => {
+  const [open, setOpen] = useState(false);
+  const [layers, setLayers] = useState<AmbientMixerState>(() => getAmbientMixerState());
+  const [customPresets, setCustomPresets] = useState<AmbientMixerPreset[]>(() =>
+    loadCustomMixerPresets()
+  );
+  const [presetName, setPresetName] = useState('');
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  const isPlaying = (Object.values(layers) as number[]).some((v) => v > 0.01);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [open]);
+
+  const handleLayerChange = async (id: AmbientLayerId, value: number) => {
+    const next = await setAmbientMixerLayers({ [id]: value });
+    setLayers(next);
+  };
+
+  const handleApplyPreset = async (preset: AmbientMixerPreset) => {
+    const next = await setAmbientMixerLayers(preset.layers);
+    setLayers(next);
+  };
+
+  const handleMuteAll = () => {
+    stopAmbientMixer();
+    setLayers({ ...DEFAULT_MIXER_STATE });
+  };
+
+  const handleSavePreset = () => {
+    if (!presetName.trim() || !isPlaying) return;
+    const updated = saveCustomMixerPreset(presetName, layers);
+    setCustomPresets(updated);
+    setPresetName('');
+  };
+
+  return (
+    <div ref={containerRef} className="relative shrink-0">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className={`cursor-pointer relative flex items-center justify-center p-2 rounded-lg border transition-colors ${
+          isPlaying
+            ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
+            : 'border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]'
+        }`}
+        style={{ borderRadius: 'var(--ff-radius-button)' }}
+        title="Multi-Layer Ambient Sound Mixer"
+        aria-label="Multi-Layer Ambient Sound Mixer"
+        aria-expanded={open}
+      >
+        <Headphones className="w-3.5 h-3.5" />
+        {isPlaying && (
+          <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+        )}
+      </button>
+
+      {open && (
+        <div className="absolute right-0 mt-2 w-72 sm:w-80 rounded-2xl bg-[var(--ff-surface-elevated)] border border-[var(--ff-border-color)] shadow-2xl p-4 z-50 space-y-3.5">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1.5">
+              <Volume2 className="w-4 h-4 text-[var(--ff-accent-text)]" />
+              <span className="text-xs font-extrabold text-[var(--ff-text-primary)]">
+                Ambient Sound Mixer
+              </span>
+            </div>
+            {isPlaying && (
+              <button
+                type="button"
+                onClick={handleMuteAll}
+                className="cursor-pointer inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-rose-500/15 text-rose-400 text-[10px] font-bold hover:bg-rose-500/25"
+              >
+                <VolumeX className="w-3 h-3" /> Mute All
+              </button>
+            )}
+          </div>
+
+          {/* Curated Vibes */}
+          <div className="flex flex-wrap gap-1.5">
+            {[...BUILT_IN_MIXER_PRESETS, ...customPresets].map((p) => (
+              <div key={p.id} className="inline-flex items-center">
+                <button
+                  type="button"
+                  onClick={() => void handleApplyPreset(p)}
+                  className="cursor-pointer px-2.5 py-1 rounded-lg bg-[var(--ff-surface-muted)] hover:border-[var(--ff-accent)] border border-[var(--ff-border-color)] text-[11px] font-semibold text-[var(--ff-text-primary)] transition"
+                >
+                  {p.name}
+                </button>
+                {!p.builtIn && (
+                  <button
+                    type="button"
+                    onClick={() => setCustomPresets(deleteCustomMixerPreset(p.id))}
+                    className="cursor-pointer ml-0.5 text-[10px] text-rose-400 px-1"
+                    title="Delete preset"
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+
+          {/* Independent Layer Sliders */}
+          <div className="space-y-2">
+            {LAYERS.map((layer) => {
+              const pct = Math.round((layers[layer.id] || 0) * 100);
+              return (
+                <div key={layer.id} className="space-y-0.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-[var(--ff-text-secondary)]">{layer.label}</span>
+                    <span className="font-mono text-[var(--ff-text-muted)]">{pct}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={85}
+                    value={pct}
+                    onChange={(e) => void handleLayerChange(layer.id, Number(e.target.value) / 100)}
+                    aria-label={`${layer.label} volume`}
+                    className="w-full accent-[var(--ff-accent)] h-1.5 cursor-pointer"
+                  />
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Save Custom Mix */}
+          {isPlaying && (
+            <div className="flex gap-1.5 pt-2 border-t border-[var(--ff-border-color)]">
+              <input
+                type="text"
+                value={presetName}
+                onChange={(e) => setPresetName(e.target.value)}
+                placeholder="Save custom mix..."
+                className="flex-1 px-2.5 py-1 rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-xs text-[var(--ff-text-primary)]"
+              />
+              <button
+                type="button"
+                disabled={!presetName.trim()}
+                onClick={handleSavePreset}
+                className="cursor-pointer px-2.5 py-1 rounded-lg bg-[var(--ff-accent)] disabled:opacity-40 text-white text-xs font-bold inline-flex items-center gap-1"
+              >
+                <Save className="w-3 h-3" /> Save
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default AmbientMixerPopover;

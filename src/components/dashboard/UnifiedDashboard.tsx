@@ -75,6 +75,7 @@ import {
 } from 'lucide-react';
 import { FocusReceiptModal } from './FocusReceiptModal.tsx';
 import { ShortcutCheatSheetModal } from '../common/ShortcutCheatSheetModal.tsx';
+import { IllustratedEmptyState, MicroSparkline } from '../common/MicroSparkline.tsx';
 import { DecisionJournal } from '../productivity/DecisionJournal.tsx';
 import { DoomscrollTaxJar } from '../productivity/DoomscrollTaxJar.tsx';
 import { LifeInWeeksGrid } from '../productivity/LifeInWeeksGrid.tsx';
@@ -591,6 +592,40 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
   const hour = nowClock.getHours();
   const greetingText =
     hour < 12 ? 'Good Morning' : hour < 17 ? 'Good Afternoon' : 'Good Evening';
+  const timeOfDayGlow =
+    hour < 12
+      ? 'radial-gradient(520px circle at 0% 0%, rgba(251,191,36,0.14), transparent 65%)'
+      : hour < 17
+        ? 'radial-gradient(520px circle at 0% 0%, rgba(56,189,248,0.14), transparent 65%)'
+        : 'radial-gradient(520px circle at 0% 0%, rgba(139,92,246,0.16), transparent 65%)';
+
+  // 7-day deterministic micro-sparkline series (Focus minutes & Completed tasks)
+  const { focus7Spark, task7Spark } = useMemo(() => {
+    const tz = settings?.timezone || DEFAULT_TIMEZONE;
+    const days: string[] = [];
+    const cursor = new Date();
+    cursor.setDate(cursor.getDate() - 6);
+    for (let i = 0; i < 7; i++) {
+      days.push(formatDateInTimezone(cursor.toISOString(), tz));
+      cursor.setDate(cursor.getDate() + 1);
+    }
+    const focusMap = new Map<string, number>();
+    for (const s of sessions) {
+      if (s.completed === false || s.mode !== 'work') continue;
+      const d = formatDateInTimezone(s.endedAt || s.startedAt, tz);
+      focusMap.set(d, (focusMap.get(d) || 0) + (s.durationMinutes || 0));
+    }
+    const taskMap = new Map<string, number>();
+    for (const t of tasks) {
+      if (t.deletedAt || t.status !== 'completed' || !t.completedAt) continue;
+      const d = formatDateInTimezone(t.completedAt, tz);
+      taskMap.set(d, (taskMap.get(d) || 0) + 1);
+    }
+    return {
+      focus7Spark: days.map((d) => focusMap.get(d) || 0),
+      task7Spark: days.map((d) => taskMap.get(d) || 0),
+    };
+  }, [sessions, tasks, settings?.timezone]);
   const dailyGoalMin = Math.max(15, settings?.dailyFocusGoalMinutes || 100);
   const weeklyGoalMin = Math.max(30, settings?.weeklyFocusGoalMinutes || 500);
   const dailyGoalPct = Math.min(
@@ -675,7 +710,10 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
        * ================================================================ */
       case 'clock_greeting':
         return (
-          <ThemeCard className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 py-4">
+          <ThemeCard
+            className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 py-4"
+            style={{ backgroundImage: timeOfDayGlow }}
+          >
             <div className="space-y-1 min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--ff-accent-text)]">
@@ -915,13 +953,18 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
                         {timeframe === 'weekly' ? `${weeklyGoalPct}%` : `${dailyGoalPct}%`}
                       </span>
                     </div>
-                    <AnimatedProgressBar
-                      value={timeframe === 'weekly' ? weeklyGoalPct : dailyGoalPct}
-                      max={100}
-                      heightClass="h-1.5"
-                      tone={(timeframe === 'weekly' ? weeklyGoalPct : dailyGoalPct) >= 100 ? 'success' : 'accent'}
-                      ariaLabel="Focus goal completion"
-                    />
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex-1">
+                        <AnimatedProgressBar
+                          value={timeframe === 'weekly' ? weeklyGoalPct : dailyGoalPct}
+                          max={100}
+                          heightClass="h-1.5"
+                          tone={(timeframe === 'weekly' ? weeklyGoalPct : dailyGoalPct) >= 100 ? 'success' : 'accent'}
+                          ariaLabel="Focus goal completion"
+                        />
+                      </div>
+                      <MicroSparkline values={focus7Spark} stroke="#818cf8" width={58} height={20} />
+                    </div>
                   </div>
                 </ThemeCard>
               </MotionStaggerItem>
@@ -962,13 +1005,18 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
                         {taskCompletionPct}%
                       </span>
                     </div>
-                    <AnimatedProgressBar
-                      value={taskCompletionPct}
-                      max={100}
-                      heightClass="h-1.5"
-                      tone="success"
-                      ariaLabel="Task completion percentage"
-                    />
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex-1">
+                        <AnimatedProgressBar
+                          value={taskCompletionPct}
+                          max={100}
+                          heightClass="h-1.5"
+                          tone="success"
+                          ariaLabel="Task completion percentage"
+                        />
+                      </div>
+                      <MicroSparkline values={task7Spark} stroke="#34d399" width={58} height={20} />
+                    </div>
                   </div>
                 </ThemeCard>
               </MotionStaggerItem>
@@ -1598,25 +1646,12 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
               </div>
 
               {!data?.upcomingPayments || data.upcomingPayments.length === 0 ? (
-                <div className="ff-surface-subtle px-3.5 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-                  <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                    <CheckCircle2 className="w-4 h-4 text-[var(--ff-success)] shrink-0 mt-0.5" />
-                    <div className="min-w-0">
-                      <p className="font-semibold text-[var(--ff-text-primary)] leading-snug">All bills settled</p>
-                      <p className="text-[11px] text-[var(--ff-text-muted)] whitespace-normal break-words leading-relaxed mt-0.5">
-                        No unpaid obligations scheduled for this cycle.
-                      </p>
-                    </div>
-                  </div>
-                  <ThemeButton
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => setCurrentTab('bills')}
-                    className="text-xs px-2.5 py-1 shrink-0"
-                  >
-                    + Add Bill
-                  </ThemeButton>
-                </div>
+                <IllustratedEmptyState
+                  title="All bills settled"
+                  description="No unpaid obligations scheduled for this cycle."
+                  actionLabel="Add Bill"
+                  onAction={() => setCurrentTab('bills')}
+                />
               ) : (
                 <div className="divide-y ff-divider">
                   {data.upcomingPayments.slice(0, 5).map((bill) => (
@@ -1684,27 +1719,12 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
               </div>
 
               {!data?.recentTransactions || data.recentTransactions.length === 0 ? (
-                <div className="ff-surface-subtle px-3.5 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-                  <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                    <Scale className="w-4 h-4 text-[var(--ff-text-muted)] shrink-0 mt-0.5" />
-                    <div className="min-w-0">
-                      <p className="font-semibold text-[var(--ff-text-primary)] leading-snug">
-                        No recent transactions
-                      </p>
-                      <p className="text-[11px] text-[var(--ff-text-muted)] whitespace-normal break-words leading-relaxed mt-0.5">
-                        Log an expense or income entry to see live cashflow.
-                      </p>
-                    </div>
-                  </div>
-                  <ThemeButton
-                    variant="secondary"
-                    size="sm"
-                    onClick={onOpenQuickAction}
-                    className="text-xs px-2.5 py-1 shrink-0"
-                  >
-                    + Log Entry
-                  </ThemeButton>
-                </div>
+                <IllustratedEmptyState
+                  title="No recent transactions"
+                  description="Log an expense or income entry to track live cashflow."
+                  actionLabel="Log Entry"
+                  onAction={onOpenQuickAction}
+                />
               ) : (
                 <div className="divide-y divide-[var(--ff-border-color)]">
                   {data.recentTransactions.slice(0, 5).map((tx) => {

@@ -6,9 +6,11 @@ import { ThemeButton } from '../ui/ThemePrimitives.tsx';
 import { RollingTimerDigits, useMotionPreferences } from '../ui/MotionPrimitives.tsx';
 import { MOTION_DURATION, MOTION_EASING } from '../../theme/motionTokens.ts';
 import { NotificationCenter } from '../common/NotificationCenter.tsx';
+import { AmbientMixerPopover } from '../common/AmbientMixerPopover.tsx';
 import type { QuickActionType } from '../common/QuickActionModal.tsx';
 import {
   Menu,
+  NotebookPen,
   Play,
   Pause,
   Plus,
@@ -26,9 +28,10 @@ import {
 interface HeaderProps {
   onOpenMobileMenu: () => void;
   onOpenQuickAction: (initialType?: QuickActionType) => void;
+  onOpenQuickCapture?: () => void;
 }
 
-export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAction }) => {
+export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAction, onOpenQuickCapture }) => {
   const {
     currentTab,
     setCurrentTab,
@@ -281,6 +284,23 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
             ⌘K
           </kbd>
         </motion.button>
+
+        {/* Multi-Layer Ambient Sound Mixer */}
+        <AmbientMixerPopover />
+
+        {/* Quick-Capture Scratchpad (Alt+N) */}
+        {onOpenQuickCapture && (
+          <button
+            type="button"
+            onClick={onOpenQuickCapture}
+            className="cursor-pointer hidden sm:flex items-center justify-center p-2 rounded-lg border border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)] transition-colors shrink-0"
+            style={{ borderRadius: 'var(--ff-radius-button)' }}
+            title="Quick Capture Scratchpad (Alt+N)"
+            aria-label="Open Quick Capture Scratchpad"
+          >
+            <NotebookPen className="w-3.5 h-3.5" />
+          </button>
+        )}
 
         {/* Keyboard Shortcuts Cheat-Sheet Trigger */}
         <motion.button

@@ -10,6 +10,7 @@ import { Header } from './components/layout/Header.tsx';
 import { ToastContainer } from './components/layout/ToastContainer.tsx';
 import { FloatingMiniChat } from './components/social/FloatingMiniChat.tsx';
 import { QuickActionModal, type QuickActionType } from './components/common/QuickActionModal.tsx';
+import { QuickCaptureDrawer } from './components/common/QuickCaptureDrawer.tsx';
 import { CommandCenter } from './components/common/CommandCenter.tsx';
 import { TrashRestoreModal } from './components/common/TrashRestoreModal.tsx';
 import { ConfirmDialogModal } from './components/common/ConfirmDialogModal.tsx';
@@ -194,6 +195,7 @@ const MainContent: React.FC = () => {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [quickActionOpen, setQuickActionOpen] = useState(false);
+  const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [quickActionInitialDate, setQuickActionInitialDate] = useState<string | undefined>(undefined);
   const [quickActionContext, setQuickActionContext] = useState<'global' | 'finance' | 'calendar'>('global');
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
@@ -254,6 +256,13 @@ const MainContent: React.FC = () => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setCommandCenterOpen(true);
+        return;
+      }
+
+      // Alt + N toggles Quick Capture Scratchpad Drawer
+      if (e.altKey && !e.metaKey && !e.ctrlKey && e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        setQuickCaptureOpen((prev) => !prev);
         return;
       }
 
@@ -390,6 +399,7 @@ const MainContent: React.FC = () => {
             setMobileOpen(true);
           }}
           onOpenQuickAction={(type) => handleOpenQuickAction(type, undefined, 'global')}
+          onOpenQuickCapture={() => setQuickCaptureOpen(true)}
         />
 
         {/* Viewport Content Area */}
@@ -881,6 +891,12 @@ const MainContent: React.FC = () => {
         initialType={quickActionInitialType}
         initialDate={quickActionInitialDate}
         context={quickActionContext}
+      />
+
+      {/* Global Alt+N Quick Capture Scratchpad Drawer */}
+      <QuickCaptureDrawer
+        isOpen={quickCaptureOpen}
+        onClose={() => setQuickCaptureOpen(false)}
       />
 
       {/* Keyboard Shortcuts Cheat-Sheet Modal */}
