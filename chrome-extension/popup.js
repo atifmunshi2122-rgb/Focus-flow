@@ -61,19 +61,27 @@ function render(snapshot) {
 
   // Connected FocusFlow / Google Account Card
   const acct = snapshot.pairedAccount;
+  const codeConnectBox = document.getElementById('code-connect-box');
   if (accountCard && accountName && accountEmail && connectBtn && unlinkBtn) {
     if (acct && (acct.email || acct.displayName)) {
       accountCard.className = 'account-card linked';
-      accountName.textContent = acct.displayName || 'FocusFlow Account';
-      accountEmail.textContent = acct.email || 'Connected to FocusFlow';
+      accountName.textContent = acct.viaCode && acct.codeUsed
+        ? `${acct.displayName || 'FocusFlow Account'} · ${acct.codeUsed}`
+        : (acct.displayName || 'FocusFlow Account');
+      accountEmail.textContent = acct.viaCode
+        ? `${acct.email || 'Connected'} (via Code)`
+        : (acct.email || 'Connected to FocusFlow');
       connectBtn.style.display = 'none';
       unlinkBtn.style.display = 'inline-block';
+      unlinkBtn.textContent = acct.viaCode ? 'Disconnect' : 'Sign Out';
+      if (codeConnectBox) codeConnectBox.style.display = 'none';
     } else {
       accountCard.className = 'account-card';
       accountName.textContent = 'Not signed in';
-      accountEmail.textContent = 'Sign in with Google for direct FocusFlow sync';
+      accountEmail.textContent = 'Sign in with Google or enter a Connection Code';
       connectBtn.style.display = 'inline-block';
       unlinkBtn.style.display = 'none';
+      if (codeConnectBox) codeConnectBox.style.display = 'block';
     }
   }
 
@@ -163,6 +171,52 @@ document.addEventListener('DOMContentLoaded', () => {
 
   document.getElementById('unlink-account-btn')?.addEventListener('click', () => {
     safeSend({ type: 'UNLINK_PAIRED_ACCOUNT' }, refresh);
+  });
+
+  const codeInput = document.getElementById('connect-code-input');
+  const codeBtn = document.getElementById('connect-code-btn');
+  const codeMsg = document.getElementById('connect-code-msg');
+  const submitConnectCode = () => {
+    const raw = (codeInput?.value || '').trim().toUpperCase();
+    if (raw.length < 6) {
+      if (codeMsg) {
+        codeMsg.className = 'code-connect-msg err';
+        codeMsg.textContent = 'Enter a valid 6-20 character connection code.';
+      }
+      return;
+    }
+    if (codeBtn) {
+      codeBtn.disabled = true;
+      codeBtn.textContent = 'Linking...';
+    }
+    if (codeMsg) {
+      codeMsg.className = 'code-connect-msg';
+      codeMsg.textContent = 'Connecting to FocusFlow account...';
+    }
+    safeSend({ type: 'REDEEM_CONNECT_CODE', code: raw }, (res) => {
+      if (codeBtn) {
+        codeBtn.disabled = false;
+        codeBtn.textContent = 'Connect';
+      }
+      if (res && res.ok) {
+        if (codeInput) codeInput.value = '';
+        if (codeMsg) {
+          codeMsg.className = 'code-connect-msg ok';
+          codeMsg.textContent = `Connected to ${res.ownerEmail || res.ownerName || 'FocusFlow'}!`;
+        }
+        refresh();
+      } else if (codeMsg) {
+        codeMsg.className = 'code-connect-msg err';
+        codeMsg.textContent = (res && res.error) || 'Could not connect. Check the code and try again.';
+      }
+    });
+  };
+  codeBtn?.addEventListener('click', submitConnectCode);
+  codeInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      submitConnectCode();
+    }
   });
 
   document.getElementById('shield-toggle')?.addEventListener('change', (e) => {

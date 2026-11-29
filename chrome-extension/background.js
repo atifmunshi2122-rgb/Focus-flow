@@ -213,6 +213,7 @@ async function getStore() {
     'pairedOwnerHash',
     'deviceToken',
     'googleAuthSession',
+    'codeLinkSession',
     'lastCloudSyncAt',
     'lastCloudSyncError',
   ]);
@@ -264,6 +265,7 @@ async function getStore() {
     pairedOwnerHash: data.pairedOwnerHash || null,
     deviceToken: data.deviceToken || null,
     googleAuthSession: data.googleAuthSession || null,
+    codeLinkSession: data.codeLinkSession || null,
     lastCloudSyncAt: data.lastCloudSyncAt || null,
     lastCloudSyncError: data.lastCloudSyncError || null,
   };
@@ -340,8 +342,110 @@ async function ensureValidFirebaseIdTokenUnlocked(session) {
   }
 }
 
+async function resolveConnectApiOrigin() {
+  try {
+    const tabs = await chrome.tabs.query({});
+    const openFocusTab = tabs.find((t) => {
+      try {
+        return EXACT_APPROVED_APP_ORIGINS.has(new URL(t.url || '').origin);
+      } catch {
+        return false;
+      }
+    });
+    if (openFocusTab && openFocusTab.url) {
+      return new URL(openFocusTab.url).origin;
+    }
+  } catch {
+    // ignore
+  }
+  for (const localOrigin of ['http://localhost:3000', 'http://localhost:5173']) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 350);
+      const res = await fetch(localOrigin, { method: 'GET', signal: ctrl.signal });
+      clearTimeout(timer);
+      if (res.ok) return localOrigin;
+    } catch {
+      // not running locally
+    }
+  }
+  return 'https://focus-flow-by-atif.vercel.app';
+}
+
+async function syncSnapshotViaCodeTokenUnlocked(store) {
+  const link = store.codeLinkSession;
+  if (!link || !link.deviceToken) return { ok: false, skipped: 'NO_CODE_LINK' };
+
+  const apiOrigin = link.apiOrigin || 'https://focus-flow-by-atif.vercel.app';
+  const dateStr = getLocalDateStr();
+  const dayMap = store.wellbeingByDate[dateStr] || {};
+  const domains = Object.values(dayMap)
+    .sort((a, b) => b.seconds - a.seconds)
+    .map((d) => ({
+      domain: d.domain,
+      seconds: Math.max(0, Math.round(d.seconds || 0)),
+      category: d.category || 'neutral',
+      visits: Number(d.visits || 0),
+      hourlySeconds: d.hourlySeconds || {},
+    }));
+
+  try {
+    const res = await fetch(`${apiOrigin}/api/wellbeing/connect/sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Wellbeing-Device-Token': link.deviceToken,
+      },
+      body: JSON.stringify({
+        dateStr,
+        domains,
+        idleSeconds: Number(store.idleByDate[dateStr] || 0),
+        shieldEnabled: store.shieldEnabled,
+        deviceId: store.deviceId,
+      }),
+    });
+
+    if (res.status === 401) {
+      await chrome.storage.local.set({
+        codeLinkSession: null,
+        pairedAccount: null,
+        lastCloudSyncError: 'DISCONNECTED_BY_OWNER',
+      });
+      return { ok: false, error: 'DISCONNECTED_BY_OWNER' };
+    }
+    if (!res.ok) {
+      await chrome.storage.local.set({ lastCloudSyncError: `HTTP_${res.status}` });
+      return { ok: false, error: `HTTP_${res.status}` };
+    }
+
+    const json = await res.json().catch(() => ({}));
+    const patch = {
+      lastCloudSyncAt: json.syncedAt || new Date().toISOString(),
+      lastCloudSyncError: null,
+    };
+    let shieldUpdated = false;
+    if (json.blockerConfig && typeof json.blockerConfig === 'object') {
+      patch.blockerConfig = json.blockerConfig;
+      shieldUpdated = true;
+    }
+    if (Array.isArray(json.customRules)) {
+      patch.customRules = json.customRules;
+      shieldUpdated = true;
+    }
+    await chrome.storage.local.set(patch);
+    if (shieldUpdated) void notifyActiveTabsShieldChanged();
+    return { ok: true, syncedAt: patch.lastCloudSyncAt };
+  } catch (err) {
+    await chrome.storage.local.set({ lastCloudSyncError: 'NETWORK_ERROR' });
+    return { ok: false, error: err && err.message ? err.message : 'NETWORK_ERROR' };
+  }
+}
+
 async function syncSnapshotToFirestoreDirectUnlocked() {
   const store = await getStore();
+  if (store.codeLinkSession && store.codeLinkSession.deviceToken) {
+    return await syncSnapshotViaCodeTokenUnlocked(store);
+  }
   if (!store.googleAuthSession || !store.googleAuthSession.uid) return { ok: false, skipped: 'NOT_SIGNED_IN' };
   const session = await ensureValidFirebaseIdTokenUnlocked(store.googleAuthSession);
   if (!session || !session.idToken) {
@@ -1068,6 +1172,63 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === 'REDEEM_CONNECT_CODE') {
+    withStorageLock(async () => {
+      const store = await getStore();
+      const rawCode = typeof msg.code === 'string' ? msg.code.trim() : '';
+      if (!rawCode) {
+        return { ok: false, error: 'Please enter a connection code.' };
+      }
+      const apiOrigin = await resolveConnectApiOrigin();
+      const browserName = navigator.userAgent.includes('Edg/') ? 'Edge' : 'Chrome';
+      const deviceLabel = `${browserName} Extension (${store.deviceId.slice(-5)})`;
+      try {
+        const res = await fetch(`${apiOrigin}/api/wellbeing/connect/redeem`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            code: rawCode,
+            deviceId: store.deviceId,
+            deviceLabel,
+          }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || !json.ok || !json.deviceToken) {
+          return { ok: false, error: json.error || `Connection failed (HTTP ${res.status})` };
+        }
+        const linkedAt = new Date().toISOString();
+        const codeLinkSession = {
+          deviceToken: json.deviceToken,
+          apiOrigin,
+          code: json.code || rawCode.toUpperCase(),
+          ownerEmail: json.ownerEmail || '',
+          ownerName: json.ownerName || 'FocusFlow User',
+          linkedAt,
+        };
+        const pairedAccount = {
+          displayName: codeLinkSession.ownerName,
+          email: codeLinkSession.ownerEmail,
+          viaCode: true,
+          codeUsed: codeLinkSession.code,
+          directCloudSync: true,
+          pairedAt: linkedAt,
+        };
+        await chrome.storage.local.set({
+          codeLinkSession,
+          pairedAccount,
+          googleAuthSession: null,
+          lastCloudSyncError: null,
+        });
+        // Trigger immediate sync so activity & blocker rules sync right away
+        void withStorageLock(syncSnapshotToFirestoreDirectUnlocked);
+        return { ok: true, ownerEmail: codeLinkSession.ownerEmail, ownerName: codeLinkSession.ownerName, code: codeLinkSession.code };
+      } catch (err) {
+        return { ok: false, error: err && err.message ? err.message : 'Network error connecting to FocusFlow.' };
+      }
+    }).then(sendResponse);
+    return true;
+  }
+
   if (msg.type === 'UNLINK_PAIRED_ACCOUNT') {
     withStorageLock(async () => {
       const generation = (Number((await chrome.storage.local.get('deletionGeneration')).deletionGeneration) || 0) + 1;
@@ -1076,6 +1237,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         pairedOwnerHash: null,
         deviceToken: null,
         googleAuthSession: null,
+        codeLinkSession: null,
         lastAppSyncAt: null,
         lastCloudSyncAt: null,
         lastCloudSyncError: null,

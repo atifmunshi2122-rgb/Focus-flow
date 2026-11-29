@@ -100,6 +100,10 @@ import { googleCalendarOAuthCallbackRouter } from './routes/googleCalendarOAuthC
 import { googleCalendarRouter } from './routes/googleCalendarRoutes.js';
 import { pushRouter } from './routes/pushRoutes.js';
 import { cronNotificationRouter } from './routes/cronNotificationRoutes.js';
+import {
+  wellbeingConnectOwnerRouter,
+  wellbeingConnectPublicRouter,
+} from './routes/wellbeingConnect.js';
 import { getAdminFirestore, hasServiceAccountCredentials } from './firebaseAdmin.js';
 
 export const apiRouter = Router();
@@ -107,6 +111,7 @@ export const apiRouter = Router();
 // Specialized system / callback routes mounted before requireUserContext
 apiRouter.use(googleCalendarOAuthCallbackRouter);
 apiRouter.use(cronNotificationRouter);
+apiRouter.use(wellbeingConnectPublicRouter);
 
 // Enforce authenticated token verification (or isolated guest session in non-strict dev/demo mode)
 apiRouter.use(requireUserContext);
@@ -115,6 +120,7 @@ apiRouter.use(rateLimiter({ maxRequests: 300, windowMs: 60_000 }));
 // Authenticated integration routes
 apiRouter.use(googleCalendarRouter);
 apiRouter.use(pushRouter);
+apiRouter.use(wellbeingConnectOwnerRouter);
 
 const getAuth = (req: Request) => (req as AuthenticatedRequest).auth;
 

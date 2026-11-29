@@ -1,17 +1,22 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Check,
   Cloud,
   CloudOff,
+  Copy,
   Download,
   HardDrive,
+  KeyRound,
   Plus,
   RefreshCw,
   ShieldCheck,
   Smartphone,
   Trash2,
+  Unlink,
   X,
 } from 'lucide-react';
 import { ThemeButton } from '../ui/ThemePrimitives.tsx';
+import { getFirebaseIdToken } from '../../lib/firebase.ts';
 import {
   clearLocalWellbeingHistoryFull,
   estimateWellbeingStorageBytes,
@@ -59,6 +64,141 @@ export const WellbeingPrivacyCenter: React.FC<WellbeingPrivacyCenterProps> = ({
   const [excludeInput, setExcludeInput] = useState('');
   const [isDeletingCloud, setIsDeletingCloud] = useState(false);
   const [isFlushing, setIsFlushing] = useState(false);
+  const [connectCode, setConnectCode] = useState<string | null>(null);
+  const [customCodeInput, setCustomCodeInput] = useState('');
+  const [linkedCodeDevices, setLinkedCodeDevices] = useState<
+    Array<{ deviceId: string; deviceLabel: string; lastSyncAt: string | null; createdAt: string }>
+  >([]);
+  const [connectLoading, setConnectLoading] = useState(false);
+  const [connectSaving, setConnectSaving] = useState(false);
+  const [connectError, setConnectError] = useState<string | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
+
+  const loadConnectCode = useCallback(async () => {
+    if (!isAuthenticated || !uid || uid === 'guest' || uid.startsWith('usr_guest')) {
+      setConnectCode(null);
+      setLinkedCodeDevices([]);
+      return;
+    }
+    setConnectLoading(true);
+    setConnectError(null);
+    try {
+      const token = await getFirebaseIdToken();
+      if (!token) return;
+      const res = await fetch('/api/wellbeing/connect-code', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) {
+        setConnectCode(data.code || null);
+        setLinkedCodeDevices(Array.isArray(data.devices) ? data.devices : []);
+      } else {
+        setConnectError(data.error || 'Could not load connection code.');
+      }
+    } catch {
+      setConnectError('Network error loading connection code.');
+    } finally {
+      setConnectLoading(false);
+    }
+  }, [isAuthenticated, uid]);
+
+  useEffect(() => {
+    void loadConnectCode();
+  }, [loadConnectCode]);
+
+  const handleCopyCode = async () => {
+    if (!connectCode) return;
+    try {
+      await navigator.clipboard.writeText(connectCode);
+      setCopiedCode(true);
+      showToast(`Copied code ${connectCode}`, 'success');
+      setTimeout(() => setCopiedCode(false), 2000);
+    } catch {
+      showToast('Copy failed — select and copy manually', 'info');
+    }
+  };
+
+  const handleSaveCustomCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = customCodeInput.trim();
+    if (!raw) return;
+    setConnectSaving(true);
+    setConnectError(null);
+    try {
+      const token = await getFirebaseIdToken();
+      if (!token) {
+        setConnectError('Please sign in again to customize your code.');
+        return;
+      }
+      const res = await fetch('/api/wellbeing/connect-code', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ customCode: raw }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok && data.code) {
+        setConnectCode(data.code);
+        setCustomCodeInput('');
+        showToast(`Custom connection code saved: ${data.code}`, 'success');
+      } else {
+        setConnectError(data.error || 'Could not save custom code.');
+      }
+    } catch {
+      setConnectError('Network error saving custom code.');
+    } finally {
+      setConnectSaving(false);
+    }
+  };
+
+  const handleRegenerateCode = async () => {
+    setConnectSaving(true);
+    setConnectError(null);
+    try {
+      const token = await getFirebaseIdToken();
+      if (!token) return;
+      const res = await fetch('/api/wellbeing/connect-code', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ regenerate: true }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok && data.code) {
+        setConnectCode(data.code);
+        showToast(`Generated new code: ${data.code}`, 'info');
+      } else {
+        setConnectError(data.error || 'Could not regenerate code.');
+      }
+    } catch {
+      setConnectError('Network error regenerating code.');
+    } finally {
+      setConnectSaving(false);
+    }
+  };
+
+  const handleRevokeCodeDevice = async (deviceId: string) => {
+    const token = await getFirebaseIdToken();
+    if (!token) return;
+    try {
+      const res = await fetch(`/api/wellbeing/connect-code/devices/${encodeURIComponent(deviceId)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        setLinkedCodeDevices((prev) => prev.filter((d) => d.deviceId !== deviceId));
+        showToast('Revoked linked browser access', 'info');
+      } else {
+        showToast('Failed to revoke device', 'error');
+      }
+    } catch {
+      showToast('Network error revoking device', 'error');
+    }
+  };
 
   const syncStatus = useMemo(() => getWellbeingSyncStatus(uid), [uid, privacy, isFlushing]);
   const storageKb = useMemo(() => (estimateWellbeingStorageBytes(uid) / 1024).toFixed(1), [uid, privacy]);
@@ -352,6 +492,83 @@ export const WellbeingPrivacyCenter: React.FC<WellbeingPrivacyCenterProps> = ({
           </div>
         )}
       </div>
+
+      {/* Reusable + Customizable Extension Connection Code (Cross-Account Linking) */}
+      {isAuthenticated && uid && !uid.startsWith('usr_guest') && (
+        <div className="p-3 rounded-xl bg-[var(--ff-surface-card)] border border-indigo-500/30 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="font-semibold text-[var(--ff-text-primary)] flex items-center gap-1.5">
+                <KeyRound className="w-3.5 h-3.5 text-indigo-400" />
+                <span>Extension Connection Code (Cross-Account)</span>
+              </div>
+              <div className="text-[11px] text-[var(--ff-text-muted)]">
+                Enter this reusable code in Chrome Extension on another Google profile to sync Digital Wellbeing &amp; Focus Shield to this account.
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="px-2.5 py-1 rounded-lg bg-indigo-500/15 border border-indigo-500/30 font-mono font-bold tracking-wider text-indigo-300 text-xs">
+                {connectLoading ? 'Loading...' : connectCode || '—'}
+              </span>
+              <ThemeButton variant="secondary" size="xs" onClick={() => void handleCopyCode()} disabled={!connectCode}>
+                {copiedCode ? <Check className="w-3 h-3 mr-1 text-emerald-400" /> : <Copy className="w-3 h-3 mr-1" />}
+                {copiedCode ? 'Copied' : 'Copy'}
+              </ThemeButton>
+              <ThemeButton variant="ghost" size="xs" loading={connectSaving} onClick={() => void handleRegenerateCode()}>
+                <RefreshCw className="w-3 h-3 mr-1" /> New
+              </ThemeButton>
+            </div>
+          </div>
+
+          <form onSubmit={(e) => void handleSaveCustomCode(e)} className="flex flex-wrap gap-2">
+            <input
+              type="text"
+              value={customCodeInput}
+              onChange={(e) => setCustomCodeInput(e.target.value.toUpperCase())}
+              placeholder="Set custom code (e.g. ATIF2122, 6–20 chars)"
+              maxLength={20}
+              className="flex-1 min-w-[180px] px-2.5 py-1.5 rounded-lg bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] font-mono uppercase text-[var(--ff-text-primary)] focus:outline-none"
+            />
+            <ThemeButton variant="secondary" size="xs" type="submit" loading={connectSaving} disabled={customCodeInput.trim().length < 6}>
+              Save Custom Code
+            </ThemeButton>
+          </form>
+
+          {connectError && (
+            <div className="text-[11px] text-rose-400 font-medium">{connectError}</div>
+          )}
+
+          {linkedCodeDevices.length > 0 && (
+            <div className="pt-1.5 border-t border-[var(--ff-border-color)] space-y-1.5">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ff-text-muted)]">
+                Linked External Browsers ({linkedCodeDevices.length})
+              </div>
+              {linkedCodeDevices.map((dev) => (
+                <div
+                  key={dev.deviceId}
+                  className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)]"
+                >
+                  <div className="min-w-0">
+                    <div className="font-semibold text-[var(--ff-text-primary)] truncate">{dev.deviceLabel}</div>
+                    <div className="text-[10px] text-[var(--ff-text-muted)] font-mono">
+                      {dev.lastSyncAt
+                        ? `Last sync ${new Date(dev.lastSyncAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                        : 'Linked · waiting for first sync'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleRevokeCodeDevice(dev.deviceId)}
+                    className="px-2 py-1 rounded-md text-[10px] font-semibold text-rose-400 hover:bg-rose-500/10 flex items-center gap-1"
+                  >
+                    <Unlink className="w-3 h-3" /> Revoke
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Devices & Explicit UID Pairing (D2) */}
       <div className="p-2.5 rounded-xl bg-[var(--ff-surface-card)] border border-[var(--ff-border-color)] space-y-2">

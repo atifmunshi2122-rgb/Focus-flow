@@ -328,9 +328,16 @@ export function corsHandler(req: Request, res: Response, next: NextFunction): vo
     }
   }
 
+  const isExtensionConnectPath =
+    typeof req.path === 'string' &&
+    (req.path.startsWith('/wellbeing/connect/') || req.path.startsWith('/api/wellbeing/connect/'));
+
   let isAllowed = false;
   let isWildcardCors = false;
   if (!origin || sameHostOrigin) {
+    isAllowed = true;
+  } else if (isExtensionConnectPath && origin.startsWith('chrome-extension://')) {
+    // Allow Chrome Extension Companion to call token-scoped /wellbeing/connect/* endpoints
     isAllowed = true;
   } else if (allowedOriginsEnv && allowedOriginsEnv.trim() !== '') {
     const list = allowedOriginsEnv.split(',').map((o) => o.trim()).filter(Boolean);
@@ -368,7 +375,7 @@ export function corsHandler(req: Request, res: Response, next: NextFunction): vo
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     res.setHeader(
       'Access-Control-Allow-Headers',
-      'Content-Type, Authorization, x-demo-session, x-user-id, x-google-access-token, X-CSRF-Token, X-Requested-With, Accept, Accept-Version'
+      'Content-Type, Authorization, x-demo-session, x-user-id, x-google-access-token, X-Wellbeing-Device-Token, X-CSRF-Token, X-Requested-With, Accept, Accept-Version'
     );
     res.setHeader('Access-Control-Max-Age', '86400');
   }

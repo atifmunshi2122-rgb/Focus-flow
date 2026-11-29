@@ -1,0 +1,612 @@
+import crypto from 'crypto';
+import { Router, type Request, type Response } from 'express';
+import { getAdminFirestore, hasServiceAccountCredentials } from '../firebaseAdmin.js';
+import { rateLimiter } from '../security.js';
+
+const CODES_COL = 'wellbeing_connect_codes';
+const TOKENS_COL = 'wellbeing_device_tokens';
+
+const RESERVED_CODES = new Set([
+  '123456',
+  '000000',
+  '111111',
+  'ABCDEF',
+  'PASSWORD',
+  'ADMIN1',
+  'FOCUSFLOW',
+  'TEST12',
+]);
+
+// In-memory fallback store for local dev / unit tests without Firebase Admin credentials
+interface CodeRecord {
+  code: string;
+  ownerUid: string;
+  ownerEmail: string;
+  ownerName: string;
+  createdAt: string;
+  updatedAt: string;
+  active: boolean;
+}
+
+interface DeviceTokenRecord {
+  tokenHash: string;
+  ownerUid: string;
+  deviceId: string;
+  deviceLabel: string;
+  codeUsed: string;
+  createdAt: string;
+  lastSyncAt: string | null;
+  revoked: boolean;
+}
+
+const memCodes = new Map<string, CodeRecord>();
+const memOwnerToCode = new Map<string, string>();
+const memTokens = new Map<string, DeviceTokenRecord>();
+const memDailySummaries = new Map<string, Record<string, unknown>>();
+const memSettings = new Map<string, Record<string, unknown>>();
+
+export function _resetWellbeingConnectMemoryForTests(): void {
+  memCodes.clear();
+  memOwnerToCode.clear();
+  memTokens.clear();
+  memDailySummaries.clear();
+  memSettings.clear();
+}
+
+export function normalizeConnectionCode(raw: unknown): { ok: boolean; code?: string; error?: string } {
+  if (typeof raw !== 'string') {
+    return { ok: false, error: 'Connection code must be a string.' };
+  }
+  const cleaned = raw.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').replace(/-+/g, '-').replace(/^-|-$/g, '');
+  if (cleaned.length < 6 || cleaned.length > 20) {
+    return { ok: false, error: 'Code must be 6 to 20 characters (letters, numbers, or hyphens).' };
+  }
+  const alnumCount = cleaned.replace(/-/g, '').length;
+  if (alnumCount < 4) {
+    return { ok: false, error: 'Code must include at least 4 letters or numbers.' };
+  }
+  if (RESERVED_CODES.has(cleaned.replace(/-/g, ''))) {
+    return { ok: false, error: 'That code is too common. Please choose a more unique custom code.' };
+  }
+  return { ok: true, code: cleaned };
+}
+
+export function generateRandomConnectionCode(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = crypto.randomBytes(8);
+  let raw = '';
+  for (let i = 0; i < 8; i++) {
+    raw += alphabet[bytes[i] % alphabet.length];
+  }
+  return `FF-${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
+}
+
+export function hashDeviceToken(token: string): string {
+  return crypto.createHash('sha256').update(`ff_wb_dev_tok:${token}`).digest('hex');
+}
+
+function getAuthUser(req: Request): { uid: string; email: string; name: string } | null {
+  const auth = (req as unknown as { auth?: { userId?: string; email?: string; name?: string } }).auth;
+  if (!auth?.userId || auth.userId.startsWith('usr_guest') || auth.userId.startsWith('gst_')) {
+    return null;
+  }
+  return {
+    uid: auth.userId,
+    email: auth.email || '',
+    name: auth.name || auth.email || 'FocusFlow User',
+  };
+}
+
+function sanitizeIncomingDomains(rawDomains: unknown): Array<Record<string, unknown>> {
+  if (!Array.isArray(rawDomains)) return [];
+  return rawDomains
+    .slice(0, 200)
+    .filter((d): d is Record<string, unknown> => Boolean(d && typeof d === 'object' && typeof (d as Record<string, unknown>).domain === 'string'))
+    .map((d) => {
+      const domain = String(d.domain).trim().toLowerCase().slice(0, 253);
+      const seconds = Math.max(0, Math.min(86400, Math.round(Number(d.seconds) || 0)));
+      const visits = Math.max(0, Math.min(10000, Math.round(Number(d.visits) || 0)));
+      const category = typeof d.category === 'string' ? d.category.slice(0, 32) : 'neutral';
+      const hourlyRaw = d.hourlySeconds && typeof d.hourlySeconds === 'object' ? (d.hourlySeconds as Record<string, unknown>) : {};
+      const hourlySeconds: Record<string, number> = {};
+      for (const [h, v] of Object.entries(hourlyRaw)) {
+        const hn = Number(h);
+        if (Number.isInteger(hn) && hn >= 0 && hn <= 23) {
+          hourlySeconds[String(hn)] = Math.max(0, Math.min(3600, Math.round(Number(v) || 0)));
+        }
+      }
+      return { domain, seconds, visits, category, hourlySeconds };
+    });
+}
+
+function mergeDomainLists(
+  existing: Array<Record<string, unknown>>,
+  incoming: Array<Record<string, unknown>>
+): Array<Record<string, unknown>> {
+  const map = new Map<string, Record<string, unknown>>();
+  for (const item of existing) {
+    if (typeof item.domain === 'string') map.set(item.domain, { ...item });
+  }
+  for (const inc of incoming) {
+    const dom = String(inc.domain || '');
+    if (!dom) continue;
+    const prev = map.get(dom);
+    if (!prev) {
+      map.set(dom, { ...inc });
+    } else {
+      const mergedHourly: Record<string, number> = {
+        ...((prev.hourlySeconds as Record<string, number>) || {}),
+      };
+      for (const [h, v] of Object.entries((inc.hourlySeconds as Record<string, number>) || {})) {
+        mergedHourly[h] = Math.max(mergedHourly[h] || 0, Number(v) || 0);
+      }
+      map.set(dom, {
+        ...prev,
+        seconds: Math.max(Number(prev.seconds || 0), Number(inc.seconds || 0)),
+        visits: Math.max(Number(prev.visits || 0), Number(inc.visits || 0)),
+        category: inc.category || prev.category,
+        hourlySeconds: mergedHourly,
+      });
+    }
+  }
+  return Array.from(map.values())
+    .sort((a, b) => Number(b.seconds || 0) - Number(a.seconds || 0))
+    .slice(0, 200);
+}
+
+// ============================================================================
+// CORE OPERATIONS (Firestore Admin when configured, clean in-memory fallback)
+// ============================================================================
+
+async function getOrCreateOwnerCode(owner: { uid: string; email: string; name: string }): Promise<{
+  code: string;
+  updatedAt: string;
+  devices: Array<{ deviceId: string; deviceLabel: string; lastSyncAt: string | null; createdAt: string }>;
+}> {
+  if (!hasServiceAccountCredentials()) {
+    let code = memOwnerToCode.get(owner.uid);
+    const nowIso = new Date().toISOString();
+    if (!code) {
+      code = generateRandomConnectionCode();
+      memOwnerToCode.set(owner.uid, code);
+      memCodes.set(code, {
+        code,
+        ownerUid: owner.uid,
+        ownerEmail: owner.email,
+        ownerName: owner.name,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        active: true,
+      });
+    }
+    const devices = Array.from(memTokens.values())
+      .filter((t) => t.ownerUid === owner.uid && !t.revoked)
+      .map((t) => ({
+        deviceId: t.deviceId,
+        deviceLabel: t.deviceLabel,
+        lastSyncAt: t.lastSyncAt,
+        createdAt: t.createdAt,
+      }));
+    return { code, updatedAt: memCodes.get(code)?.updatedAt || nowIso, devices };
+  }
+
+  const db = getAdminFirestore();
+  const ownerDocRef = db.doc(`users/${owner.uid}/digitalWellbeing/connectCode`);
+  const ownerSnap = await ownerDocRef.get();
+  let code = ownerSnap.exists ? String(ownerSnap.data()?.code || '') : '';
+  let updatedAt = ownerSnap.exists ? String(ownerSnap.data()?.updatedAt || '') : '';
+
+  if (!code) {
+    const nowIso = new Date().toISOString();
+    code = generateRandomConnectionCode();
+    updatedAt = nowIso;
+    await db.runTransaction(async (tx) => {
+      const codeRef = db.doc(`${CODES_COL}/${code}`);
+      tx.set(codeRef, {
+        code,
+        ownerUid: owner.uid,
+        ownerEmail: owner.email,
+        ownerName: owner.name,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        active: true,
+      });
+      tx.set(ownerDocRef, { userId: owner.uid, schemaVersion: 2, code, updatedAt: nowIso }, { merge: true });
+    });
+  }
+
+  const tokSnap = await db
+    .collection(TOKENS_COL)
+    .where('ownerUid', '==', owner.uid)
+    .where('revoked', '==', false)
+    .limit(20)
+    .get();
+  const devices = tokSnap.docs.map((d) => {
+    const data = d.data();
+    return {
+      deviceId: String(data.deviceId || d.id),
+      deviceLabel: String(data.deviceLabel || 'Linked Browser'),
+      lastSyncAt: data.lastSyncAt ? String(data.lastSyncAt) : null,
+      createdAt: String(data.createdAt || ''),
+    };
+  });
+
+  return { code, updatedAt, devices };
+}
+
+async function setOwnerConnectionCode(
+  owner: { uid: string; email: string; name: string },
+  desiredCode: string
+): Promise<{ ok: true; code: string; updatedAt: string } | { ok: false; status: number; error: string }> {
+  const nowIso = new Date().toISOString();
+
+  if (!hasServiceAccountCredentials()) {
+    const existing = memCodes.get(desiredCode);
+    if (existing && existing.ownerUid !== owner.uid) {
+      return { ok: false, status: 409, error: `Code "${desiredCode}" is already taken. Try a different custom code.` };
+    }
+    const prevCode = memOwnerToCode.get(owner.uid);
+    if (prevCode && prevCode !== desiredCode) {
+      memCodes.delete(prevCode);
+    }
+    memOwnerToCode.set(owner.uid, desiredCode);
+    memCodes.set(desiredCode, {
+      code: desiredCode,
+      ownerUid: owner.uid,
+      ownerEmail: owner.email,
+      ownerName: owner.name,
+      createdAt: existing?.createdAt || nowIso,
+      updatedAt: nowIso,
+      active: true,
+    });
+    return { ok: true, code: desiredCode, updatedAt: nowIso };
+  }
+
+  const db = getAdminFirestore();
+  const ownerDocRef = db.doc(`users/${owner.uid}/digitalWellbeing/connectCode`);
+  const nextCodeRef = db.doc(`${CODES_COL}/${desiredCode}`);
+
+  try {
+    await db.runTransaction(async (tx) => {
+      const [ownerSnap, nextSnap] = await Promise.all([tx.get(ownerDocRef), tx.get(nextCodeRef)]);
+      if (nextSnap.exists && nextSnap.data()?.ownerUid !== owner.uid) {
+        throw new Error('CODE_TAKEN');
+      }
+      const prevCode = ownerSnap.exists ? String(ownerSnap.data()?.code || '') : '';
+      if (prevCode && prevCode !== desiredCode) {
+        tx.delete(db.doc(`${CODES_COL}/${prevCode}`));
+      }
+      tx.set(nextCodeRef, {
+        code: desiredCode,
+        ownerUid: owner.uid,
+        ownerEmail: owner.email,
+        ownerName: owner.name,
+        createdAt: nextSnap.exists ? nextSnap.data()?.createdAt || nowIso : nowIso,
+        updatedAt: nowIso,
+        active: true,
+      });
+      tx.set(ownerDocRef, { userId: owner.uid, schemaVersion: 2, code: desiredCode, updatedAt: nowIso }, { merge: true });
+    });
+    return { ok: true, code: desiredCode, updatedAt: nowIso };
+  } catch (err) {
+    if (err instanceof Error && err.message === 'CODE_TAKEN') {
+      return { ok: false, status: 409, error: `Code "${desiredCode}" is already taken. Try a different custom code.` };
+    }
+    throw err;
+  }
+}
+
+async function revokeOwnerDevice(ownerUid: string, deviceId: string): Promise<number> {
+  if (!hasServiceAccountCredentials()) {
+    let count = 0;
+    for (const [k, rec] of memTokens.entries()) {
+      if (rec.ownerUid === ownerUid && rec.deviceId === deviceId && !rec.revoked) {
+        memTokens.set(k, { ...rec, revoked: true });
+        count++;
+      }
+    }
+    return count;
+  }
+
+  const db = getAdminFirestore();
+  const snap = await db
+    .collection(TOKENS_COL)
+    .where('ownerUid', '==', ownerUid)
+    .where('deviceId', '==', deviceId)
+    .get();
+  let count = 0;
+  for (const d of snap.docs) {
+    await d.ref.update({ revoked: true });
+    count++;
+  }
+  return count;
+}
+
+export async function redeemConnectionCode(params: {
+  rawCode: unknown;
+  deviceId: string;
+  deviceLabel: string;
+}): Promise<
+  | { ok: true; deviceToken: string; ownerName: string; ownerEmail: string; code: string }
+  | { ok: false; status: number; error: string }
+> {
+  const norm = normalizeConnectionCode(params.rawCode);
+  if (!norm.ok || !norm.code) {
+    return { ok: false, status: 400, error: norm.error || 'Invalid connection code.' };
+  }
+  const code = norm.code;
+  const cleanDeviceId = String(params.deviceId || '').trim().slice(0, 64) || `ext_${Date.now().toString(36)}`;
+  const cleanLabel = String(params.deviceLabel || 'Chrome Extension').trim().slice(0, 64);
+  const nowIso = new Date().toISOString();
+
+  let codeDoc: CodeRecord | null = null;
+  if (!hasServiceAccountCredentials()) {
+    codeDoc = memCodes.get(code) || null;
+  } else {
+    const db = getAdminFirestore();
+    const snap = await db.doc(`${CODES_COL}/${code}`).get();
+    if (snap.exists) {
+      codeDoc = snap.data() as CodeRecord;
+    }
+  }
+
+  if (!codeDoc || !codeDoc.active || !codeDoc.ownerUid) {
+    return { ok: false, status: 404, error: 'Connection code not found. Double-check the code in FocusFlow.' };
+  }
+
+  const deviceToken = crypto.randomBytes(32).toString('base64url');
+  const tokenHash = hashDeviceToken(deviceToken);
+
+  const tokenRecord: DeviceTokenRecord = {
+    tokenHash,
+    ownerUid: codeDoc.ownerUid,
+    deviceId: cleanDeviceId,
+    deviceLabel: cleanLabel,
+    codeUsed: code,
+    createdAt: nowIso,
+    lastSyncAt: null,
+    revoked: false,
+  };
+
+  if (!hasServiceAccountCredentials()) {
+    memTokens.set(tokenHash, tokenRecord);
+  } else {
+    const db = getAdminFirestore();
+    await db.doc(`${TOKENS_COL}/${tokenHash}`).set(tokenRecord);
+  }
+
+  return {
+    ok: true,
+    deviceToken,
+    ownerName: codeDoc.ownerName || 'FocusFlow User',
+    ownerEmail: codeDoc.ownerEmail || '',
+    code,
+  };
+}
+
+export async function syncWithDeviceToken(params: {
+  deviceToken: string;
+  dateStr: string;
+  domains: unknown;
+  idleSeconds?: number;
+  shieldEnabled?: boolean;
+  deviceId?: string;
+}): Promise<
+  | { ok: true; syncedAt: string; blockerConfig?: unknown; customRules?: unknown }
+  | { ok: false; status: number; error: string }
+> {
+  if (!params.deviceToken || params.deviceToken.length < 20) {
+    return { ok: false, status: 401, error: 'Missing or invalid device token.' };
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(params.dateStr || '')) {
+    return { ok: false, status: 400, error: 'Invalid dateStr (expected YYYY-MM-DD).' };
+  }
+
+  const tokenHash = hashDeviceToken(params.deviceToken);
+  const syncedAt = new Date().toISOString();
+  const incomingDomains = sanitizeIncomingDomains(params.domains);
+  const idleSeconds = Math.max(0, Math.min(86400, Math.round(Number(params.idleSeconds) || 0)));
+
+  if (!hasServiceAccountCredentials()) {
+    const rec = memTokens.get(tokenHash);
+    if (!rec || rec.revoked) {
+      return { ok: false, status: 401, error: 'Device disconnected or token revoked.' };
+    }
+    const dayKey = `${rec.ownerUid}:${params.dateStr}`;
+    const prevDoc = memDailySummaries.get(dayKey);
+    const prevDomains = Array.isArray((prevDoc?.extensionSnapshot as Record<string, unknown> | undefined)?.domains)
+      ? ((prevDoc?.extensionSnapshot as Record<string, unknown>).domains as Array<Record<string, unknown>>)
+      : [];
+    const mergedDomains = mergeDomainLists(prevDomains, incomingDomains);
+    memDailySummaries.set(dayKey, {
+      userId: rec.ownerUid,
+      schemaVersion: 2,
+      dateStr: params.dateStr,
+      extensionSnapshot: {
+        dateStr: params.dateStr,
+        syncedAt,
+        domains: mergedDomains,
+        idleSeconds,
+        extensionVersion: '2.0.0',
+        shieldEnabled: Boolean(params.shieldEnabled),
+        deviceId: rec.deviceId,
+      },
+      deviceId: rec.deviceId,
+      updatedAt: syncedAt,
+    });
+    memTokens.set(tokenHash, { ...rec, lastSyncAt: syncedAt });
+    const settings = memSettings.get(rec.ownerUid) || {};
+    return {
+      ok: true,
+      syncedAt,
+      blockerConfig: settings.blockerConfig,
+      customRules: settings.customRules,
+    };
+  }
+
+  const db = getAdminFirestore();
+  const tokRef = db.doc(`${TOKENS_COL}/${tokenHash}`);
+  const tokSnap = await tokRef.get();
+  if (!tokSnap.exists) {
+    return { ok: false, status: 401, error: 'Invalid device token.' };
+  }
+  const rec = tokSnap.data() as DeviceTokenRecord;
+  if (rec.revoked || !rec.ownerUid) {
+    return { ok: false, status: 401, error: 'Device has been disconnected from FocusFlow.' };
+  }
+
+  const dayRef = db.doc(`users/${rec.ownerUid}/digitalWellbeing/dailySummaries/days/${params.dateStr}`);
+  const settingsRef = db.doc(`users/${rec.ownerUid}/digitalWellbeing/settings`);
+  const [daySnap, settingsSnap] = await Promise.all([dayRef.get(), settingsRef.get()]);
+
+  const prevDomains =
+    daySnap.exists && Array.isArray(daySnap.data()?.extensionSnapshot?.domains)
+      ? (daySnap.data()?.extensionSnapshot?.domains as Array<Record<string, unknown>>)
+      : [];
+  const mergedDomains = mergeDomainLists(prevDomains, incomingDomains);
+
+  await dayRef.set(
+    {
+      userId: rec.ownerUid,
+      schemaVersion: 2,
+      dateStr: params.dateStr,
+      extensionSnapshot: {
+        dateStr: params.dateStr,
+        syncedAt,
+        domains: mergedDomains,
+        idleSeconds: Math.max(Number(daySnap.data()?.extensionSnapshot?.idleSeconds || 0), idleSeconds),
+        extensionVersion: '2.0.0',
+        shieldEnabled: Boolean(params.shieldEnabled),
+        deviceId: rec.deviceId,
+      },
+      deviceId: rec.deviceId,
+      updatedAt: syncedAt,
+    },
+    { merge: true }
+  );
+  await tokRef.update({ lastSyncAt: syncedAt }).catch(() => {});
+
+  const settingsData = settingsSnap.exists ? settingsSnap.data() : null;
+  return {
+    ok: true,
+    syncedAt,
+    blockerConfig: settingsData?.blockerConfig,
+    customRules: settingsData?.customRules,
+  };
+}
+
+// ============================================================================
+// EXPRESS ROUTERS
+// ============================================================================
+
+/** Public router (mounted BEFORE requireUserContext) — rate-limited for extension code redeem & token sync */
+export const wellbeingConnectPublicRouter = Router();
+
+wellbeingConnectPublicRouter.post(
+  '/wellbeing/connect/redeem',
+  rateLimiter({ windowMs: 60_000, maxRequests: 20, message: 'Too many code attempts. Please wait a minute.' }),
+  async (req: Request, res: Response) => {
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const result = await redeemConnectionCode({
+        rawCode: body.code,
+        deviceId: typeof body.deviceId === 'string' ? body.deviceId : '',
+        deviceLabel: typeof body.deviceLabel === 'string' ? body.deviceLabel : 'Chrome Extension',
+      });
+      if (!result.ok) {
+        res.status(result.status).json({ ok: false, error: result.error });
+        return;
+      }
+      res.status(200).json(result);
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Redeem failed.' });
+    }
+  }
+);
+
+wellbeingConnectPublicRouter.post(
+  '/wellbeing/connect/sync',
+  rateLimiter({ windowMs: 60_000, maxRequests: 60 }),
+  async (req: Request, res: Response) => {
+    try {
+      const deviceToken = String(req.headers['x-wellbeing-device-token'] || '').trim();
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const result = await syncWithDeviceToken({
+        deviceToken,
+        dateStr: String(body.dateStr || ''),
+        domains: body.domains,
+        idleSeconds: Number(body.idleSeconds || 0),
+        shieldEnabled: Boolean(body.shieldEnabled),
+        deviceId: typeof body.deviceId === 'string' ? body.deviceId : undefined,
+      });
+      if (!result.ok) {
+        res.status(result.status).json({ ok: false, error: result.error });
+        return;
+      }
+      res.status(200).json(result);
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Sync failed.' });
+    }
+  }
+);
+
+/** Authenticated owner router (mounted AFTER requireUserContext) */
+export const wellbeingConnectOwnerRouter = Router();
+
+wellbeingConnectOwnerRouter.get('/wellbeing/connect-code', async (req: Request, res: Response) => {
+  const owner = getAuthUser(req);
+  if (!owner) {
+    res.status(401).json({ ok: false, error: 'Sign in with Google to manage your Extension Connection Code.' });
+    return;
+  }
+  try {
+    const info = await getOrCreateOwnerCode(owner);
+    res.status(200).json({ ok: true, ...info });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to load code.' });
+  }
+});
+
+wellbeingConnectOwnerRouter.post('/wellbeing/connect-code', async (req: Request, res: Response) => {
+  const owner = getAuthUser(req);
+  if (!owner) {
+    res.status(401).json({ ok: false, error: 'Sign in with Google to customize your Extension Connection Code.' });
+    return;
+  }
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    let nextCode: string;
+    if (body.regenerate) {
+      nextCode = generateRandomConnectionCode();
+    } else {
+      const norm = normalizeConnectionCode(body.customCode);
+      if (!norm.ok || !norm.code) {
+        res.status(400).json({ ok: false, error: norm.error || 'Invalid custom code.' });
+        return;
+      }
+      nextCode = norm.code;
+    }
+    const result = await setOwnerConnectionCode(owner, nextCode);
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, error: result.error });
+      return;
+    }
+    res.status(200).json(result);
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to save code.' });
+  }
+});
+
+wellbeingConnectOwnerRouter.delete('/wellbeing/connect-code/devices/:deviceId', async (req: Request, res: Response) => {
+  const owner = getAuthUser(req);
+  if (!owner) {
+    res.status(401).json({ ok: false, error: 'Unauthorized' });
+    return;
+  }
+  try {
+    const revokedCount = await revokeOwnerDevice(owner.uid, String(req.params.deviceId || ''));
+    res.status(200).json({ ok: true, revokedCount });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to revoke device.' });
+  }
+});
