@@ -73,6 +73,9 @@ const AvatarStudioView = lazyWithRetry(() => import('./components/avatar/AvatarS
 const AvatarQAView = import.meta.env.DEV
   ? lazyWithRetry(() => import('./components/avatar/AvatarQAView.tsx').then((m) => ({ default: m.AvatarQAView })))
   : null;
+const ExtensionGoogleAuthView = lazyWithRetry(() =>
+  import('./components/focus/ExtensionGoogleAuthView.tsx').then((m) => ({ default: m.ExtensionGoogleAuthView }))
+);
 const AnalyticsReportsView = lazyWithRetry(() => import('./components/analytics/AnalyticsReportsView.tsx').then((m) => ({ default: m.AnalyticsReportsView })));
 const ExportCenterView = lazyWithRetry(() => import('./components/export/ExportCenterView.tsx').then((m) => ({ default: m.ExportCenterView })));
 const ProductivityCalendar = lazyWithRetry(() => import('./components/calendar/ProductivityCalendar.tsx').then((m) => ({ default: m.ProductivityCalendar })));
@@ -1214,6 +1217,18 @@ const MainContent: React.FC = () => {
 export default function App() {
   if (configurationError) {
     return <StagingConfigurationFallback error={configurationError} />;
+  }
+
+  const isExtensionGoogleAuth =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('wellbeing_auth') === '1';
+
+  if (isExtensionGoogleAuth) {
+    return (
+      <Suspense fallback={<TabLoadingFallback label="Loading Google Sign-In..." />}>
+        <ExtensionGoogleAuthView />
+      </Suspense>
+    );
   }
 
   return (

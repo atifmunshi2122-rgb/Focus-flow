@@ -1,8 +1,13 @@
-// FocusFlow Digital Wellbeing 2.0 — Advanced Focus Shield (shield.js)
+// FocusFlow Digital Wellbeing 2.0 — Event-Driven Focus Shield (shield.js)
 // Uses 100% safe DOM APIs (createElement + textContent — ZERO innerHTML interpolation).
-// Temporary 5-minute permissions are persisted in background storage and bound to (domain, policy).
+// Zero 5-second background polling: reacts to page load, tab visibility, SPA URL changes,
+// and push messages from background.js. Updates countdown live locally while visible.
 
 (function () {
+  let countdownTimer = null;
+  let liveSecondsLeft = 0;
+  let tempAllowTimer = null;
+
   function formatTime(secs) {
     const s = Math.max(0, Math.round(secs || 0));
     const m = Math.floor(s / 60);
@@ -10,28 +15,40 @@
     return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
   }
 
+  function stopCountdown() {
+    if (countdownTimer) {
+      clearInterval(countdownTimer);
+      countdownTimer = null;
+    }
+  }
+
   function removeShield() {
+    stopCountdown();
     const existing = document.getElementById('ff-focus-shield-overlay');
     if (existing) existing.remove();
   }
 
+  function buildBodyText(res, secsLeft) {
+    const host = location.hostname.replace(/^www\./, '');
+    if (res.reason === 'daily_limit') {
+      return `You have spent ${Math.round((res.usedSeconds || 0) / 60)}m on ${host} today.`;
+    }
+    return `Your focus policy currently restricts ${host}${secsLeft > 0 ? ` (${formatTime(secsLeft)} remaining)` : ''}. Shield unlocks automatically during breaks.`;
+  }
+
   function renderShield(res) {
+    liveSecondsLeft = Math.max(0, Math.round(res.focusSecondsLeft || 0));
+    const existingBody = document.getElementById('ff-focus-shield-body');
+    if (document.getElementById('ff-focus-shield-overlay')) {
+      if (existingBody) existingBody.textContent = buildBodyText(res, liveSecondsLeft);
+      return;
+    }
+
     const host = location.hostname.replace(/^www\./, '');
     const isDailyLimit = res.reason === 'daily_limit';
     const isStudyOnly = res.reason === 'study_only';
     const isShorts = res.reason === 'shorts_guard';
     const isScheduled = res.reason === 'scheduled_focus';
-
-    const bodyText = isDailyLimit
-      ? `You have spent ${Math.round((res.usedSeconds || 0) / 60)}m on ${host} today.`
-      : `Your focus policy currently restricts ${host}${res.focusSecondsLeft > 0 ? ` (${formatTime(res.focusSecondsLeft)} remaining)` : ''}. Shield unlocks automatically during breaks.`;
-
-    const existingOverlay = document.getElementById('ff-focus-shield-overlay');
-    if (existingOverlay) {
-      const existingBody = document.getElementById('ff-focus-shield-body');
-      if (existingBody) existingBody.textContent = bodyText;
-      return;
-    }
 
     const badgeText = isDailyLimit
       ? 'Daily Limit Reached'
@@ -89,7 +106,7 @@
 
     const body = document.createElement('p');
     body.id = 'ff-focus-shield-body';
-    body.textContent = bodyText;
+    body.textContent = buildBodyText(res, liveSecondsLeft);
     body.style.cssText = 'margin:0 0 20px;font-size:13px;line-height:1.5;color:#94a3b8;';
 
     const actions = document.createElement('div');
@@ -104,8 +121,13 @@
       if (window.history.length > 1) {
         window.history.back();
       } else {
-        window.close();
-        window.location.href = 'https://focus-flow-by-atif.vercel.app';
+        try {
+          chrome.runtime.sendMessage({ type: 'REDIRECT_TO_FOCUSFLOW' }, () => {
+            void chrome.runtime.lastError;
+          });
+        } catch {
+          window.location.href = 'https://focus-flow-by-atif.vercel.app';
+        }
       }
     });
     actions.appendChild(backBtn);
@@ -117,12 +139,20 @@
       allow5Btn.style.cssText =
         'padding:10px 16px;border-radius:12px;border:1px solid rgba(255,255,255,0.14);background:transparent;color:#cbd5e1;font-weight:600;font-size:12px;cursor:pointer;';
       allow5Btn.addEventListener('click', () => {
-        chrome.runtime.sendMessage(
-          { type: 'GRANT_TEMP_PERMISSION', domain: host, reason: res.reason, manualOverride: false },
-          (resp) => {
-            if (resp && resp.ok) removeShield();
-          }
-        );
+        try {
+          chrome.runtime.sendMessage(
+            { type: 'GRANT_TEMP_PERMISSION', domain: host, reason: res.reason, manualOverride: false },
+            (resp) => {
+              if (chrome.runtime.lastError) return;
+              if (resp && resp.ok) {
+                removeShield();
+                scheduleTempAllowRecheck(resp.expiresAtMs);
+              }
+            }
+          );
+        } catch {
+          // ignore
+        }
       });
       actions.appendChild(allow5Btn);
     }
@@ -138,10 +168,33 @@
     card.appendChild(note);
     overlay.appendChild(card);
     document.documentElement.appendChild(overlay);
+
+    // Local 1-second countdown while overlay is visible (zero service worker wakeups)
+    stopCountdown();
+    if (liveSecondsLeft > 0) {
+      countdownTimer = setInterval(() => {
+        liveSecondsLeft = Math.max(0, liveSecondsLeft - 1);
+        const bodyEl = document.getElementById('ff-focus-shield-body');
+        if (bodyEl) bodyEl.textContent = buildBodyText(res, liveSecondsLeft);
+        if (liveSecondsLeft === 0) {
+          stopCountdown();
+          checkShield();
+        }
+      }, 1000);
+    }
+  }
+
+  function scheduleTempAllowRecheck(expiresAtMs) {
+    if (tempAllowTimer) clearTimeout(tempAllowTimer);
+    if (!expiresAtMs) return;
+    const delayMs = Math.max(1000, expiresAtMs - Date.now() + 500);
+    tempAllowTimer = setTimeout(() => {
+      if (document.visibilityState === 'visible') checkShield();
+    }, delayMs);
   }
 
   function checkShield() {
-    if (document.visibilityState === 'hidden') return;
+    if (document.visibilityState !== 'visible') return;
     try {
       chrome.runtime.sendMessage(
         {
@@ -156,17 +209,27 @@
             renderShield(res);
           } else {
             removeShield();
+            if (res.tempAllowExpiresAtMs) {
+              scheduleTempAllowRecheck(res.tempAllowExpiresAtMs);
+            }
           }
         }
       );
     } catch {
-      // ignore
+      // extension reloaded
     }
   }
 
+  // Event-driven triggers (no 5s background polling)
   checkShield();
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') checkShield();
   });
-  setInterval(checkShield, 15000);
+  window.addEventListener('popstate', checkShield);
+  window.addEventListener('yt-navigate-finish', checkShield);
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (msg && msg.type === 'SHIELD_STATE_CHANGED') {
+      checkShield();
+    }
+  });
 })();

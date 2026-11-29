@@ -15,6 +15,7 @@ import {
 } from '../../lib/digitalWellbeingEngine.ts';
 import {
   flushWellbeingSyncQueue,
+  getOrCreateWellbeingDeviceId,
   pullWellbeingFromCloud,
   pushWellbeingConfigToCloud,
   pushWellbeingDayToCloud,
@@ -35,6 +36,18 @@ interface PendingAwayPrompt {
 }
 
 const MIN_PROMPT_SECONDS = 10;
+
+function hashOwnerUidForExtension(uid: string): string {
+  // Deterministic 64-bit FNV-1a hex tag so raw Firebase UID is never stored in extension storage
+  let h1 = 0x811c9dc5;
+  let h2 = 0x811c9dc5;
+  for (let i = 0; i < uid.length; i++) {
+    const c = uid.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (c + 31), 0x01000193) >>> 0;
+  }
+  return `ff_${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
 
 function postStrictBridgeMessage(type: BridgeMessageType, payload: Record<string, unknown>): void {
   if (typeof window === 'undefined') return;
@@ -68,6 +81,7 @@ export const FocusWellbeingMonitor: React.FC = () => {
 
   const leftAtRef = useRef<number | null>(null);
   const lastCloudPushMsRef = useRef<number>(0);
+  const wasSignedInRef = useRef<boolean>(false);
   const dedupeRef = useRef<MessageDedupeWindow>(new MessageDedupeWindow(400));
   const [pendingPrompt, setPendingPrompt] = useState<PendingAwayPrompt | null>(null);
 
@@ -121,10 +135,27 @@ export const FocusWellbeingMonitor: React.FC = () => {
     return () => window.removeEventListener('ff:wellbeing-updated', onUpdated);
   }, [activeUid, tz]);
 
-  // 3. Strict Protocol v2.0 Extension Bridge Listener + Handshake
+  // 3. Strict Protocol v2.0 Extension Bridge Listener + Handshake + 1-Click Account Pairing
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const pageOrigin = window.location.origin;
+
+    const sendAccountPair = () => {
+      if (!firebaseUser?.uid) return;
+      postStrictBridgeMessage('FF_WB_PAIR_DEVICE', {
+        deviceToken: getOrCreateWellbeingDeviceId(),
+        pairedOwnerHash: hashOwnerUidForExtension(firebaseUser.uid),
+        displayName: firebaseUser.displayName || user?.name || 'FocusFlow User',
+        email: firebaseUser.email || user?.email || '',
+      });
+    };
+
+    if (firebaseUser?.uid) {
+      wasSignedInRef.current = true;
+    } else if (wasSignedInRef.current) {
+      wasSignedInRef.current = false;
+      postStrictBridgeMessage('FF_WB_UNPAIR_DEVICE', {});
+    }
 
     const onMessage = (event: MessageEvent) => {
       if (event.source !== window || event.origin !== pageOrigin) return;
@@ -137,7 +168,17 @@ export const FocusWellbeingMonitor: React.FC = () => {
       if (!validation.ok || !validation.envelope) return;
 
       const { type, payload } = validation.envelope;
-      if (type === 'FF_WB_SNAPSHOT_RESPONSE') {
+      if (type === 'FF_WB_HANDSHAKE_ACK') {
+        sendAccountPair();
+      } else if (type === 'FF_WB_PAIR_ACK') {
+        if (payload?.ok && window.location.search.includes('wellbeing_pair=1')) {
+          const url = new URL(window.location.href);
+          url.searchParams.delete('wellbeing_pair');
+          window.history.replaceState({}, '', url.toString());
+          const label = firebaseUser?.email || firebaseUser?.displayName || 'FocusFlow Account';
+          showToast(`Extension linked to ${label}`, 'success');
+        }
+      } else if (type === 'FF_WB_SNAPSHOT_RESPONSE') {
         const snap = payload.snapshot as ExtensionSyncSnapshot | undefined;
         if (snap && Array.isArray(snap.domains)) {
           const dStr = snap.dateStr || getTodayDateString(tz);
@@ -157,8 +198,11 @@ export const FocusWellbeingMonitor: React.FC = () => {
 
     window.addEventListener('message', onMessage);
     postStrictBridgeMessage('FF_WB_HANDSHAKE_INIT', { clientVersion: '2.0.0' });
+    if (firebaseUser?.uid) {
+      sendAccountPair();
+    }
     return () => window.removeEventListener('message', onMessage);
-  }, [activeUid, tz]);
+  }, [activeUid, tz, firebaseUser?.uid, firebaseUser?.displayName, firebaseUser?.email, user?.name, user?.email, showToast]);
 
   // 4. Page Visibility API away-time tracker during active Focus Work sessions
   useEffect(() => {

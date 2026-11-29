@@ -522,3 +522,29 @@ test('28-Bug Audit Regressions: hourly sum, peak distraction from extension, pri
   assert.equal(bg.includes("domain.endsWith('.firebaseapp.com')"), false);
   assert.ok(bg.includes('mit.edu'));
 });
+
+test('Option 1 1-Click FocusFlow Account Pairing: protocol, popup UI & account-switch quarantine', () => {
+  const unpairEnv = createBridgeEnvelope({
+    type: 'FF_WB_UNPAIR_DEVICE',
+    sender: 'focusflow_app',
+    payload: {},
+  });
+  const unpairRes = validateWellbeingEnvelope({
+    origin: 'https://focus-flow-by-atif.vercel.app',
+    expectedSender: 'focusflow_app',
+    raw: unpairEnv,
+  });
+  assert.equal(unpairRes.ok, true);
+
+  const popupHtml = fs.readFileSync(path.resolve('chrome-extension/popup.html'), 'utf8');
+  const popupJs = fs.readFileSync(path.resolve('chrome-extension/popup.js'), 'utf8');
+  const bg = fs.readFileSync(path.resolve('chrome-extension/background.js'), 'utf8');
+
+  assert.ok(popupHtml.includes('connect-account-btn'));
+  assert.ok(popupHtml.includes('unlink-account-btn'));
+  assert.ok(popupJs.includes('OPEN_FOCUSFLOW_PAIRING'));
+  assert.ok(popupJs.includes('UNLINK_PAIRED_ACCOUNT'));
+  assert.ok(bg.includes('switchedAccount'));
+  assert.ok(bg.includes('UNLINK_PAIRED_ACCOUNT'));
+  assert.ok(bg.includes('OPEN_FOCUSFLOW_PAIRING'));
+});

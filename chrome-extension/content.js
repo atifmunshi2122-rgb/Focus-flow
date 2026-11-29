@@ -122,7 +122,7 @@
     }
 
     const p = raw.payload && typeof raw.payload === 'object' ? raw.payload : {};
-    if (hasForbiddenKeys(p, 0)) return;
+    if (raw.type !== 'FF_WB_GOOGLE_AUTH_SESSION' && hasForbiddenKeys(p, 0)) return;
 
     if (raw.type === 'FF_WB_HANDSHAKE_INIT') {
       postToApp('FF_WB_HANDSHAKE_ACK', { version: '2.0.0', connected: true }, raw.messageId);
@@ -162,16 +162,53 @@
           type: 'SET_PAIRED_DEVICE',
           deviceToken: typeof p.deviceToken === 'string' ? p.deviceToken : null,
           pairedOwnerHash: typeof p.pairedOwnerHash === 'string' ? p.pairedOwnerHash : null,
+          displayName: typeof p.displayName === 'string' ? p.displayName : null,
+          email: typeof p.email === 'string' ? p.email : null,
         },
         (ack) => {
           postToApp('FF_WB_PAIR_ACK', ack || { ok: false }, raw.messageId);
         }
       );
+    } else if (raw.type === 'FF_WB_UNPAIR_DEVICE') {
+      safeSendMessage({ type: 'UNLINK_PAIRED_ACCOUNT' }, (ack) => {
+        postToApp('FF_WB_UNPAIR_ACK', ack || { ok: false }, raw.messageId);
+      });
+    } else if (raw.type === 'FF_WB_GOOGLE_AUTH_SESSION') {
+      const p = raw.payload || {};
+      safeSendMessage(
+        {
+          type: 'SET_GOOGLE_AUTH_SESSION',
+          uid: p.uid || '',
+          ownerUidHash: p.ownerUidHash || '',
+          email: p.email || '',
+          displayName: p.displayName || '',
+          idToken: p.idToken || '',
+          refreshToken: p.refreshToken || '',
+          expiresAtMs: p.expiresAtMs || 0,
+        },
+        (ack) => {
+          postToApp('FF_WB_GOOGLE_AUTH_ACK', ack || { ok: false }, raw.messageId);
+        }
+      );
     }
   });
 
-  // Initial handshake announce + periodic sync every 20s
+  if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
+    chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+      if (msg && msg.type === 'FF_EXT_TRIGGER_PAIR') {
+        postToApp('FF_WB_HANDSHAKE_ACK', { version: '2.0.0', connected: true });
+        pushSnapshotToApp();
+        sendResponse({ ok: true });
+        return true;
+      }
+      return false;
+    });
+  }
+
+  // Initial handshake announce + periodic sync every 20s while visible
   postToApp('FF_WB_HANDSHAKE_ACK', { version: '2.0.0', connected: true });
   pushSnapshotToApp();
-  setInterval(() => pushSnapshotToApp(), 20000);
+  setInterval(() => {
+    if (document.visibilityState === 'visible') pushSnapshotToApp();
+  }, 20000);
 })();

@@ -2,6 +2,10 @@
 importScripts('nativeClient.js');
 const nativeClient = self.FocusFlowNativeClient ? self.FocusFlowNativeClient.createNativeClient(chrome.runtime) : null;
 self.__focusflowNativeClient = nativeClient;
+
+const FIREBASE_WEB_API_KEY = 'AIzaSyBYl8FBizO0sOEy7DOrHl1dUtsPixuIdpI';
+const FIREBASE_PROJECT_ID = 'focus-flow-by-atif';
+const FIRESTORE_BASE_URL = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents`;
 // 100% local, deterministic, zero-AI.
 // Features:
 //   - Persistent active session in chrome.storage.local (survives SW sleep & browser restart)
@@ -205,6 +209,12 @@ async function getStore() {
     'tempPermissions',
     'shieldEvents',
     'lastAppSyncAt',
+    'pairedAccount',
+    'pairedOwnerHash',
+    'deviceToken',
+    'googleAuthSession',
+    'lastCloudSyncAt',
+    'lastCloudSyncError',
   ]);
 
   let deviceId = data.deviceId;
@@ -250,7 +260,190 @@ async function getStore() {
     tempPermissions: data.tempPermissions && typeof data.tempPermissions === 'object' ? data.tempPermissions : {},
     shieldEvents: Array.isArray(data.shieldEvents) ? data.shieldEvents : [],
     lastAppSyncAt: data.lastAppSyncAt || null,
+    pairedAccount: data.pairedAccount || null,
+    pairedOwnerHash: data.pairedOwnerHash || null,
+    deviceToken: data.deviceToken || null,
+    googleAuthSession: data.googleAuthSession || null,
+    lastCloudSyncAt: data.lastCloudSyncAt || null,
+    lastCloudSyncError: data.lastCloudSyncError || null,
   };
+}
+
+function toFirestoreValue(val) {
+  if (val === null || val === undefined) return { nullValue: null };
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') {
+    return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+  }
+  if (typeof val === 'string') return { stringValue: val };
+  if (Array.isArray(val)) {
+    return { arrayValue: { values: val.map((item) => toFirestoreValue(item)) } };
+  }
+  if (typeof val === 'object') {
+    const fields = {};
+    for (const [k, v] of Object.entries(val)) {
+      if (v !== undefined) fields[k] = toFirestoreValue(v);
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+
+function fromFirestoreValue(field) {
+  if (!field || typeof field !== 'object') return undefined;
+  if ('nullValue' in field) return null;
+  if ('booleanValue' in field) return Boolean(field.booleanValue);
+  if ('integerValue' in field) return Number(field.integerValue);
+  if ('doubleValue' in field) return Number(field.doubleValue);
+  if ('stringValue' in field) return String(field.stringValue);
+  if ('arrayValue' in field) {
+    const vals = Array.isArray(field.arrayValue?.values) ? field.arrayValue.values : [];
+    return vals.map((v) => fromFirestoreValue(v));
+  }
+  if ('mapValue' in field) {
+    const out = {};
+    const fields = field.mapValue?.fields || {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = fromFirestoreValue(v);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+async function ensureValidFirebaseIdTokenUnlocked(session) {
+  if (!session || !session.uid) return null;
+  const now = Date.now();
+  if (session.idToken && Number(session.expiresAtMs || 0) - now > 120000) {
+    return session;
+  }
+  if (!session.refreshToken) return null;
+  try {
+    const res = await fetch(`https://securetoken.googleapis.com/v1/token?key=${FIREBASE_WEB_API_KEY}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: `grant_type=refresh_token&refresh_token=${encodeURIComponent(session.refreshToken)}`,
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    if (!json.id_token) return null;
+    const updated = {
+      ...session,
+      idToken: json.id_token,
+      refreshToken: json.refresh_token || session.refreshToken,
+      expiresAtMs: now + Math.max(60, Number(json.expires_in || 3600) - 120) * 1000,
+    };
+    await chrome.storage.local.set({ googleAuthSession: updated });
+    return updated;
+  } catch {
+    return null;
+  }
+}
+
+async function syncSnapshotToFirestoreDirectUnlocked() {
+  const store = await getStore();
+  if (!store.googleAuthSession || !store.googleAuthSession.uid) return { ok: false, skipped: 'NOT_SIGNED_IN' };
+  const session = await ensureValidFirebaseIdTokenUnlocked(store.googleAuthSession);
+  if (!session || !session.idToken) {
+    await chrome.storage.local.set({ lastCloudSyncError: 'AUTH_EXPIRED' });
+    return { ok: false, error: 'AUTH_EXPIRED' };
+  }
+
+  const uid = session.uid;
+  const dateStr = getLocalDateStr();
+  const dayMap = store.wellbeingByDate[dateStr] || {};
+  const domains = Object.values(dayMap)
+    .sort((a, b) => b.seconds - a.seconds)
+    .map((d) => ({
+      domain: d.domain,
+      seconds: Math.max(0, Math.round(d.seconds || 0)),
+      category: d.category || 'neutral',
+      visits: Number(d.visits || 0),
+      lastTitle: store.privacySettings.captureTitles ? d.lastTitle : undefined,
+      hourlySeconds: d.hourlySeconds || {},
+    }));
+
+  const syncedAt = new Date().toISOString();
+  const extensionSnapshot = {
+    dateStr,
+    syncedAt,
+    domains,
+    idleSeconds: Number(store.idleByDate[dateStr] || 0),
+    extensionVersion: '2.0.0',
+    shieldEnabled: store.shieldEnabled,
+    focusRunning: store.focusRunning,
+    isBreak: store.isBreak,
+    focusSubject: store.focusSubject || null,
+    trackingEnabled: store.privacySettings.trackingEnabled,
+    deviceId: store.deviceId,
+  };
+
+  const docUrl =
+    `${FIRESTORE_BASE_URL}/users/${encodeURIComponent(uid)}/digitalWellbeing/dailySummaries/days/${encodeURIComponent(dateStr)}` +
+    '?updateMask.fieldPaths=userId&updateMask.fieldPaths=schemaVersion&updateMask.fieldPaths=dateStr&updateMask.fieldPaths=extensionSnapshot&updateMask.fieldPaths=deviceId&updateMask.fieldPaths=updatedAt';
+
+  try {
+    const patchRes = await fetch(docUrl, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${session.idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        fields: {
+          userId: toFirestoreValue(uid),
+          schemaVersion: toFirestoreValue(2),
+          dateStr: toFirestoreValue(dateStr),
+          extensionSnapshot: toFirestoreValue(extensionSnapshot),
+          deviceId: toFirestoreValue(store.deviceId),
+          updatedAt: toFirestoreValue(syncedAt),
+        },
+      }),
+    });
+
+    if (!patchRes.ok) {
+      const errText = await patchRes.text().catch(() => String(patchRes.status));
+      await chrome.storage.local.set({ lastCloudSyncError: `HTTP_${patchRes.status}` });
+      return { ok: false, error: `HTTP_${patchRes.status}`, detail: errText.slice(0, 160) };
+    }
+
+    // Also pull FocusFlow settings (blockerConfig / customRules) so shield stays synced even when FocusFlow tab is closed
+    try {
+      const settingsRes = await fetch(
+        `${FIRESTORE_BASE_URL}/users/${encodeURIComponent(uid)}/digitalWellbeing/settings`,
+        { headers: { Authorization: `Bearer ${session.idToken}` } }
+      );
+      if (settingsRes.ok) {
+        const settingsJson = await settingsRes.json();
+        const f = settingsJson && settingsJson.fields ? settingsJson.fields : null;
+        if (f) {
+          const patch = {};
+          if (f.blockerConfig) {
+            const parsedBc = fromFirestoreValue(f.blockerConfig);
+            if (parsedBc && typeof parsedBc === 'object') patch.blockerConfig = parsedBc;
+          }
+          if (f.customRules) {
+            const parsedRules = fromFirestoreValue(f.customRules);
+            if (Array.isArray(parsedRules)) patch.customRules = parsedRules;
+          }
+          if (Object.keys(patch).length > 0) {
+            await chrome.storage.local.set(patch);
+          }
+        }
+      }
+    } catch {
+      // ignore settings pull error
+    }
+
+    await chrome.storage.local.set({
+      lastCloudSyncAt: syncedAt,
+      lastCloudSyncError: null,
+    });
+    return { ok: true, syncedAt };
+  } catch (err) {
+    await chrome.storage.local.set({ lastCloudSyncError: 'NETWORK_ERROR' });
+    return { ok: false, error: err && err.message ? err.message : 'NETWORK_ERROR' };
+  }
 }
 
 async function updateToolbarBadge(store) {
@@ -425,6 +618,8 @@ function setActiveTab(tab) {
   });
 }
 
+const lastBlockLogByDomain = new Map();
+
 function recordShieldEventUnlocked(store, domain, action, reason) {
   const ev = {
     id: `sh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -434,6 +629,19 @@ function recordShieldEventUnlocked(store, domain, action, reason) {
     reason,
   };
   store.shieldEvents = [ev, ...(store.shieldEvents || [])].slice(0, 60);
+}
+
+async function notifyActiveTabsShieldChanged() {
+  try {
+    const tabs = await chrome.tabs.query({ active: true });
+    for (const tab of tabs) {
+      if (tab.id && tab.url && tab.url.startsWith('http')) {
+        chrome.tabs.sendMessage(tab.id, { type: 'SHIELD_STATE_CHANGED' }).catch(() => {});
+      }
+    }
+  } catch {
+    // ignore
+  }
 }
 
 // Chrome lifecycle listeners (all serialized via withStorageLock)
@@ -449,6 +657,9 @@ chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
       chrome.idle.queryState(120, (idleState) => {
         if (idleState === 'active') {
           void setActiveTab(tab);
+          if (changeInfo.url && tab.id) {
+            chrome.tabs.sendMessage(tab.id, { type: 'SHIELD_STATE_CHANGED' }).catch(() => {});
+          }
         }
       });
     }).catch(() => {});
@@ -493,7 +704,10 @@ chrome.alarms.get('ff_wellbeing_flush', (existing) => {
 });
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === 'ff_wellbeing_flush') {
-    void withStorageLock(flushActiveSessionUnlocked);
+    void withStorageLock(async () => {
+      await flushActiveSessionUnlocked();
+      await syncSnapshotToFirestoreDirectUnlocked();
+    });
   }
 });
 
@@ -522,7 +736,10 @@ function isTrustedExtensionSender(sender, msgType) {
     return senderUrl.startsWith(`chrome-extension://${chrome.runtime.id}/`);
   }
   // Shield.js on blocked sites may only request shield-specific actions
-  const shieldAllowed = msgType === 'GET_SHIELD_STATUS' || msgType === 'GRANT_TEMP_PERMISSION';
+  const shieldAllowed =
+    msgType === 'GET_SHIELD_STATUS' ||
+    msgType === 'GRANT_TEMP_PERMISSION' ||
+    msgType === 'REDIRECT_TO_FOCUSFLOW';
   if (shieldAllowed) return true;
   // App bridge messages must come from a top-level frame of an exact approved FocusFlow origin
   if (typeof sender.frameId === 'number' && sender.frameId !== 0) {
@@ -540,6 +757,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return false;
   if (!isTrustedExtensionSender(sender, msg.type)) {
     sendResponse({ ok: false, error: 'UNTRUSTED_SENDER' });
+    return false;
+  }
+
+  if (msg.type === 'REDIRECT_TO_FOCUSFLOW') {
+    if (sender.tab && sender.tab.id) {
+      chrome.tabs.update(sender.tab.id, { url: 'https://focus-flow-by-atif.vercel.app' }).catch(() => {});
+    }
+    sendResponse({ ok: true });
     return false;
   }
 
@@ -608,7 +833,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         trackingEnabled: store.privacySettings.trackingEnabled,
         shieldEvents: store.shieldEvents.slice(0, 20),
         deviceId: store.deviceId,
-        lastAppSyncAt: syncedAt,
+        lastAppSyncAt: (sender && sender.tab) ? syncedAt : store.lastAppSyncAt,
+        lastCloudSyncAt: store.lastCloudSyncAt,
+        lastCloudSyncError: store.lastCloudSyncError,
+        pairedAccount: store.pairedAccount,
       };
     }).then(sendResponse);
     return true;
@@ -616,15 +844,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'UPDATE_FOCUS_STATE') {
     withStorageLock(async () => {
+      const prev = await getStore();
       const patch = {
         focusRunning: Boolean(msg.isRunning),
         isBreak: Boolean(msg.isBreak),
         focusSubject: msg.subjectCode || null,
         focusSecondsLeft: Number(msg.secondsLeft || 0),
       };
+      const stateFlipped = prev.focusRunning !== patch.focusRunning || prev.isBreak !== patch.isBreak;
+      if (!prev.isBreak && patch.isBreak && prev.activeSession?.domain) {
+        recordShieldEventUnlocked(prev, prev.activeSession.domain, 'break_unlock', 'focus_session');
+        patch.shieldEvents = prev.shieldEvents;
+      }
       await chrome.storage.local.set(patch);
       const store = await getStore();
       await updateToolbarBadge(store);
+      if (stateFlipped) void notifyActiveTabsShieldChanged();
       return { ok: true };
     }).then(sendResponse);
     return true;
@@ -643,6 +878,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             }))
         : [];
       await chrome.storage.local.set({ customRules: cleaned });
+      void notifyActiveTabsShieldChanged();
       return { ok: true };
     }).then(sendResponse);
     return true;
@@ -664,6 +900,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         schedule: bc.schedule || { enabled: false, startHHMM: '09:00', endHHMM: '12:00', daysOfWeek: [1, 2, 3, 4, 5] },
       };
       await chrome.storage.local.set({ blockerConfig: cleaned });
+      void notifyActiveTabsShieldChanged();
       return { ok: true };
     }).then(sendResponse);
     return true;
@@ -725,18 +962,184 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'SET_PAIRED_DEVICE') {
     withStorageLock(async () => {
+      const store = await getStore();
+      const nextHash = typeof msg.pairedOwnerHash === 'string' && msg.pairedOwnerHash ? msg.pairedOwnerHash : null;
+      const prevHash = store.pairedOwnerHash || null;
+      const switchedAccount = Boolean(prevHash && nextHash && prevHash !== nextHash);
+
+      const pairedAccount = nextHash
+        ? {
+            displayName: typeof msg.displayName === 'string' && msg.displayName.trim() ? msg.displayName.trim().slice(0, 64) : 'FocusFlow User',
+            email: typeof msg.email === 'string' ? msg.email.trim().slice(0, 128) : '',
+            pairedOwnerHash: nextHash,
+            deviceId: store.deviceId,
+            pairedAt: new Date().toISOString(),
+          }
+        : null;
+
+      if (switchedAccount) {
+        const generation = (Number((await chrome.storage.local.get('deletionGeneration')).deletionGeneration) || 0) + 1;
+        await chrome.storage.local.set({
+          wellbeingByDate: {},
+          idleByDate: {},
+          shieldEvents: [],
+          tempPermissions: {},
+          activeSession: null,
+          lastAppSyncAt: null,
+          deletionGeneration: generation,
+          pairedOwnerHash: nextHash,
+          deviceToken: msg.deviceToken || null,
+          pairedAccount,
+        });
+      } else {
+        await chrome.storage.local.set({
+          pairedOwnerHash: nextHash,
+          deviceToken: msg.deviceToken || null,
+          pairedAccount,
+        });
+      }
+      return { ok: true, switchedAccount, pairedAccount };
+    }).then(sendResponse);
+    return true;
+  }
+
+  if (msg.type === 'SET_GOOGLE_AUTH_SESSION') {
+    withStorageLock(async () => {
+      const store = await getStore();
+      const nextHash = msg.ownerUidHash ? String(msg.ownerUidHash) : null;
+      const nextUid = msg.uid ? String(msg.uid) : null;
+      if (!nextUid || !msg.idToken) {
+        return { ok: false, error: 'INVALID_GOOGLE_SESSION' };
+      }
+      const prevHash = store.pairedOwnerHash;
+      const switchedAccount = Boolean(prevHash && nextHash && prevHash !== nextHash);
+      const pairedAccount = {
+        uid: nextUid,
+        ownerUidHash: nextHash,
+        displayName: msg.displayName ? String(msg.displayName).slice(0, 80) : null,
+        email: msg.email ? String(msg.email).slice(0, 120) : null,
+        directCloudSync: true,
+        pairedAt: new Date().toISOString(),
+      };
+      const googleAuthSession = {
+        uid: nextUid,
+        ownerUidHash: nextHash,
+        email: pairedAccount.email,
+        displayName: pairedAccount.displayName,
+        idToken: String(msg.idToken),
+        refreshToken: msg.refreshToken ? String(msg.refreshToken) : '',
+        expiresAtMs: Number(msg.expiresAtMs || Date.now() + 50 * 60 * 1000),
+      };
+      if (switchedAccount) {
+        const generation = (Number((await chrome.storage.local.get('deletionGeneration')).deletionGeneration) || 0) + 1;
+        await chrome.storage.local.set({
+          wellbeingByDate: {},
+          idleByDate: {},
+          shieldEvents: [],
+          tempPermissions: {},
+          activeSession: null,
+          lastAppSyncAt: null,
+          lastCloudSyncAt: null,
+          lastCloudSyncError: null,
+          deletionGeneration: generation,
+          pairedOwnerHash: nextHash,
+          pairedAccount,
+          googleAuthSession,
+        });
+      } else {
+        await chrome.storage.local.set({
+          pairedOwnerHash: nextHash,
+          pairedAccount,
+          googleAuthSession,
+        });
+      }
+      // Kick off Firestore sync in background so auth ACK returns immediately
+      void withStorageLock(syncSnapshotToFirestoreDirectUnlocked);
+      return { ok: true, switchedAccount, pairedAccount };
+    }).then(sendResponse);
+    return true;
+  }
+
+  if (msg.type === 'SYNC_CLOUD_NOW') {
+    withStorageLock(async () => {
+      await flushActiveSessionUnlocked();
+      return await syncSnapshotToFirestoreDirectUnlocked();
+    }).then(sendResponse);
+    return true;
+  }
+
+  if (msg.type === 'UNLINK_PAIRED_ACCOUNT') {
+    withStorageLock(async () => {
+      const generation = (Number((await chrome.storage.local.get('deletionGeneration')).deletionGeneration) || 0) + 1;
       await chrome.storage.local.set({
-        pairedOwnerHash: msg.pairedOwnerHash || null,
-        deviceToken: msg.deviceToken || null,
+        pairedAccount: null,
+        pairedOwnerHash: null,
+        deviceToken: null,
+        googleAuthSession: null,
+        lastAppSyncAt: null,
+        lastCloudSyncAt: null,
+        lastCloudSyncError: null,
+        deletionGeneration: generation,
       });
       return { ok: true };
     }).then(sendResponse);
     return true;
   }
 
+  if (msg.type === 'OPEN_FOCUSFLOW_PAIRING') {
+    (async () => {
+      // Fast path: check if a localhost FocusFlow tab is already open (0ms)
+      let targetOrigin = 'https://focus-flow-by-atif.vercel.app';
+      const tabs = await chrome.tabs.query({}).catch(() => []);
+      const openLocalTab = tabs.find((t) => {
+        try {
+          const u = new URL(t.url || '');
+          return (u.hostname === 'localhost' || u.hostname === '127.0.0.1') && EXACT_APPROVED_APP_ORIGINS.has(u.origin);
+        } catch {
+          return false;
+        }
+      });
+
+      if (openLocalTab && openLocalTab.url) {
+        targetOrigin = new URL(openLocalTab.url).origin;
+      } else {
+        for (const localOrigin of ['http://localhost:3000', 'http://localhost:5173']) {
+          try {
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 300);
+            const res = await fetch(localOrigin, { method: 'GET', signal: ctrl.signal });
+            clearTimeout(timer);
+            if (res.ok) {
+              targetOrigin = localOrigin;
+              break;
+            }
+          } catch {
+            // not running locally
+          }
+        }
+      }
+
+      const authUrl = `${targetOrigin}/?wellbeing_auth=1${msg.switchAccount ? '&switch=1' : ''}`;
+      if (chrome.windows && chrome.windows.create) {
+        await chrome.windows.create({
+          url: authUrl,
+          type: 'popup',
+          width: 440,
+          height: 620,
+          focused: true,
+        });
+      } else {
+        await chrome.tabs.create({ url: authUrl });
+      }
+      return { ok: true, openedAuthPopup: true, url: authUrl };
+    })().then(sendResponse);
+    return true;
+  }
+
   if (msg.type === 'TOGGLE_SHIELD') {
     withStorageLock(async () => {
       await chrome.storage.local.set({ shieldEnabled: Boolean(msg.enabled) });
+      void notifyActiveTabsShieldChanged();
       return { ok: true, shieldEnabled: Boolean(msg.enabled) };
     }).then(sendResponse);
     return true;
@@ -875,8 +1278,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         await chrome.storage.local.set({ tempPermissions: store.tempPermissions });
       }
 
-      recordShieldEventUnlocked(store, reqDomain, 'blocked', reason);
-      await chrome.storage.local.set({ shieldEvents: store.shieldEvents });
+      const lastLogged = lastBlockLogByDomain.get(reqDomain) || 0;
+      if (nowMs - lastLogged > 60000) {
+        lastBlockLogByDomain.set(reqDomain, nowMs);
+        recordShieldEventUnlocked(store, reqDomain, 'blocked', reason);
+        await chrome.storage.local.set({ shieldEvents: store.shieldEvents });
+      }
 
       return {
         shouldBlock: true,

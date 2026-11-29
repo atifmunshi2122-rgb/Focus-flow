@@ -11,11 +11,27 @@ function formatDuration(secs) {
 
 let resetArmed = false;
 
+function safeSend(msg, cb) {
+  try {
+    chrome.runtime.sendMessage(msg, (res) => {
+      if (chrome.runtime.lastError) return;
+      if (cb) cb(res);
+    });
+  } catch {
+    // ignore
+  }
+}
+
 function render(snapshot) {
   if (!snapshot) return;
 
   const dateLabel = document.getElementById('date-label');
   const focusBadge = document.getElementById('focus-badge');
+  const accountCard = document.getElementById('account-card');
+  const accountName = document.getElementById('account-name');
+  const accountEmail = document.getElementById('account-email');
+  const connectBtn = document.getElementById('connect-account-btn');
+  const unlinkBtn = document.getElementById('unlink-account-btn');
   const studyEl = document.getElementById('study-time');
   const prodEl = document.getElementById('prod-time');
   const wasteEl = document.getElementById('waste-time');
@@ -43,15 +59,40 @@ function render(snapshot) {
     }
   }
 
+  // Connected FocusFlow / Google Account Card
+  const acct = snapshot.pairedAccount;
+  if (accountCard && accountName && accountEmail && connectBtn && unlinkBtn) {
+    if (acct && (acct.email || acct.displayName)) {
+      accountCard.className = 'account-card linked';
+      accountName.textContent = acct.displayName || 'FocusFlow Account';
+      accountEmail.textContent = acct.email || 'Connected to FocusFlow';
+      connectBtn.style.display = 'none';
+      unlinkBtn.style.display = 'inline-block';
+    } else {
+      accountCard.className = 'account-card';
+      accountName.textContent = 'Not signed in';
+      accountEmail.textContent = 'Sign in with Google for direct FocusFlow sync';
+      connectBtn.style.display = 'inline-block';
+      unlinkBtn.style.display = 'none';
+    }
+  }
+
   if (shieldToggle) shieldToggle.checked = Boolean(snapshot.shieldEnabled);
   if (trackingToggle) trackingToggle.checked = snapshot.trackingEnabled !== false;
 
   if (syncStatus) {
-    syncStatus.textContent = snapshot.shieldEnabled ? 'Shield Armed · Local-first' : 'Shield Off · Local-first';
+    if (snapshot.lastCloudSyncError) {
+      syncStatus.textContent = `Cloud sync: ${snapshot.lastCloudSyncError}`;
+    } else if (acct && acct.directCloudSync) {
+      syncStatus.textContent = snapshot.shieldEnabled ? 'Cloud Sync + Shield Armed' : 'Cloud Sync Active';
+    } else {
+      syncStatus.textContent = snapshot.shieldEnabled ? 'Shield Armed · Local-first' : 'Shield Off · Local-first';
+    }
   }
   if (syncTime) {
-    syncTime.textContent = snapshot.lastAppSyncAt
-      ? `Synced ${new Date(snapshot.lastAppSyncAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+    const ts = snapshot.lastCloudSyncAt || snapshot.lastAppSyncAt;
+    syncTime.textContent = ts
+      ? `Synced ${new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
       : 'Not synced';
   }
 
@@ -110,25 +151,26 @@ function render(snapshot) {
 }
 
 function refresh() {
-  try {
-    chrome.runtime.sendMessage({ type: 'GET_TODAY_SNAPSHOT' }, (res) => {
-      if (chrome.runtime.lastError) return;
-      render(res);
-    });
-  } catch {
-    // ignore invalidated context
-  }
+  safeSend({ type: 'GET_TODAY_SNAPSHOT' }, render);
 }
 
 document.addEventListener('DOMContentLoaded', () => {
   refresh();
 
+  document.getElementById('connect-account-btn')?.addEventListener('click', () => {
+    safeSend({ type: 'OPEN_FOCUSFLOW_PAIRING', switchAccount: false });
+  });
+
+  document.getElementById('unlink-account-btn')?.addEventListener('click', () => {
+    safeSend({ type: 'UNLINK_PAIRED_ACCOUNT' }, refresh);
+  });
+
   document.getElementById('shield-toggle')?.addEventListener('change', (e) => {
-    chrome.runtime.sendMessage({ type: 'TOGGLE_SHIELD', enabled: Boolean(e.target.checked) }, refresh);
+    safeSend({ type: 'TOGGLE_SHIELD', enabled: Boolean(e.target.checked) }, refresh);
   });
 
   document.getElementById('tracking-toggle')?.addEventListener('change', (e) => {
-    chrome.runtime.sendMessage(
+    safeSend(
       { type: 'UPDATE_PRIVACY_SETTINGS', privacySettings: { trackingEnabled: Boolean(e.target.checked) } },
       refresh
     );
@@ -147,6 +189,6 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     resetArmed = false;
     resetBtn.textContent = 'Reset Today';
-    chrome.runtime.sendMessage({ type: 'RESET_TODAY' }, refresh);
+    safeSend({ type: 'RESET_TODAY' }, refresh);
   });
 });

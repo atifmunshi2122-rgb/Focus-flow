@@ -69,6 +69,17 @@
     }
     button:hover { background: #334155; }
     button.danger { color: #fb7185; border-color: rgba(244,63,94,0.3); }
+    button.primary { background: #4f46e5; border-color: #6366f1; color: #fff; }
+    button.primary:hover { background: #4338ca; }
+    .account-card {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 8px 10px; border-radius: 11px; background: #11141d;
+      border: 1px solid rgba(99,102,241,0.28); margin-bottom: 10px;
+    }
+    .account-card.linked { border-color: rgba(16,185,129,0.3); background: rgba(16,185,129,0.06); }
+    .account-info { min-width: 0; }
+    .account-name { font-size: 11px; font-weight: 700; color: #f1f5f9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .account-email { font-size: 10px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .empty { font-size: 11px; color: #64748b; text-align: center; padding: 14px 0; }
   </style>
 </head>
@@ -82,6 +93,15 @@
       </div>
     </div>
     <span class="pill" id="focus-badge">Standby</span>
+  </div>
+
+  <div class="account-card" id="account-card">
+    <div class="account-info">
+      <div class="account-name" id="account-name">Not signed in</div>
+      <div class="account-email" id="account-email">Sign in with Google for direct FocusFlow sync</div>
+    </div>
+    <button id="connect-account-btn" class="primary" type="button">Continue with Google</button>
+    <button id="unlink-account-btn" type="button" style="display:none;">Sign Out</button>
   </div>
 
   <div class="grid">
