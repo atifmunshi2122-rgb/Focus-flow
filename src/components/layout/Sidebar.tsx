@@ -18,6 +18,7 @@ import {
   CreditCard,
   BarChart3,
   Settings,
+  ChevronDown,
   ChevronLeft,
   Flame,
   Sun,
@@ -82,6 +83,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
   } = useApp();
 
   const [hoveredTab, setHoveredTab] = React.useState<NavTab | null>(null);
+  const [collapsedSections, setCollapsedSections] = React.useState<Record<string, boolean>>(() => {
+    try {
+      const raw = localStorage.getItem('ff_sidebar_collapsed_sections_v1');
+      return raw ? JSON.parse(raw) : { 'System & Intelligence': true, 'Data & Integrations': true };
+    } catch {
+      return { 'System & Intelligence': true, 'Data & Integrations': true };
+    }
+  });
+  const toggleSection = (section: string) => {
+    setCollapsedSections((prev) => {
+      const next = { ...prev, [section]: !prev[section] };
+      try {
+        localStorage.setItem('ff_sidebar_collapsed_sections_v1', JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
   const { isDisabled, intensity } = useMotionPreferences();
   const activeStyle = getStyleDefinition(effectiveThemeConfig.styleId);
   const factor = getIntensityFactor(intensity);
@@ -273,28 +293,78 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {/* Nav Items List */}
         <nav aria-label="Primary Sidebar" className="flex-1 px-3 py-3 space-y-1 overflow-y-auto scrollbar-thin">
-          {navItems.map((item, index) => {
+          {/* Pinned Favorites Quick Dock */}
+          {isExpanded && favoriteTabs.length > 0 && (
+            <div className="mb-3 pb-2.5 border-b border-[var(--ff-border-color)]/60">
+              <div className="px-2.5 mb-1.5 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-amber-400/90 select-none">
+                <span className="inline-flex items-center gap-1">
+                  <Star className="w-3 h-3 fill-amber-400 text-amber-400" /> Pinned
+                </span>
+                <span className="font-mono opacity-75">{favoriteTabs.length}</span>
+              </div>
+              <div className="flex flex-wrap gap-1 px-1">
+                {favoriteTabs
+                  .map((tabId) => navItems.find((n) => n.id === tabId))
+                  .filter((n): n is NavItem => Boolean(n))
+                  .map((fav) => {
+                    const FavIcon = fav.icon;
+                    const active = currentTab === fav.id;
+                    return (
+                      <button
+                        key={`pin-${fav.id}`}
+                        type="button"
+                        onClick={() => handleNavClick(fav.id)}
+                        className={`cursor-pointer inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition ${
+                          active
+                            ? 'bg-[var(--ff-accent-soft)] border-[var(--ff-accent)] text-[var(--ff-accent-text)]'
+                            : 'bg-[var(--ff-surface-muted)]/70 border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] hover:border-[var(--ff-border-strong)]'
+                        }`}
+                      >
+                        <FavIcon className="w-3 h-3 shrink-0" />
+                        <span className="truncate max-w-[92px]">{fav.label}</span>
+                      </button>
+                    );
+                  })}
+              </div>
+            </div>
+          )}
+
+          {(() => {
+            const activeSection = navItems.find((n) => n.id === currentTab)?.section;
+            return navItems.map((item, index) => {
             const Icon = item.icon;
             const isActive = currentTab === item.id;
             const isFirstOfSection = index === 0 || navItems[index - 1].section !== item.section;
+            const isSectionCollapsed =
+              isExpanded && Boolean(collapsedSections[item.section]) && activeSection !== item.section;
 
             return (
               <React.Fragment key={item.id}>
-                {/* Section Header when Expanded */}
+                {/* Collapsible Section Header when Expanded */}
                 {isExpanded && isFirstOfSection && (
-                  <div
-                    className={`px-2.5 text-[10px] font-bold uppercase tracking-wider text-[var(--ff-text-muted)] select-none opacity-75 ${
-                      index === 0 ? 'mb-1' : 'mt-3 mb-1'
+                  <button
+                    type="button"
+                    onClick={() => toggleSection(item.section)}
+                    aria-expanded={!isSectionCollapsed}
+                    className={`cursor-pointer w-full flex items-center justify-between px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wider text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]/60 select-none transition ${
+                      index === 0 ? 'mb-0.5' : 'mt-2.5 mb-0.5'
                     }`}
                   >
-                    {item.section}
-                  </div>
+                    <span>{item.section}</span>
+                    <ChevronDown
+                      className={`w-3 h-3 transition-transform duration-200 ${
+                        isSectionCollapsed ? '-rotate-90 opacity-60' : 'opacity-80'
+                      }`}
+                    />
+                  </button>
                 )}
 
                 {/* Subtle Divider when Collapsed */}
                 {!isExpanded && index > 0 && isFirstOfSection && (
                   <div className="my-1.5 mx-2 border-t border-[var(--ff-border-color)] opacity-40" />
                 )}
+
+                {!isSectionCollapsed && (
 
                 <motion.div
                   data-active={isActive ? 'true' : 'false'}
@@ -460,9 +530,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     </button>
                   )}
                 </motion.div>
+                )}
               </React.Fragment>
             );
-          })}
+          });
+          })()}
         </nav>
 
         {/* Footer / User Profile */}

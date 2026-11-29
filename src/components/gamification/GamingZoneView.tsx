@@ -32,6 +32,7 @@ import {
   type GamingZoneStore,
 } from '../../lib/gamingZoneEngine.ts';
 import { ArcadeGameStage } from './ArcadeGames.tsx';
+import { triggerMicroConfetti } from '../../lib/microConfetti.ts';
 
 interface GamingZoneViewProps {
   userId: string;
@@ -148,6 +149,7 @@ export const GamingZoneView: React.FC<GamingZoneViewProps> = ({
   const handleClaimDailyChallenge = () => {
     if (dailyChallengeClaimed || !dailyChallengeCompleted) return;
     playArcadeSfx('victory', store.sfxMuted);
+    triggerMicroConfetti({ particleCount: 40 });
     persistStore((prev) => ({
       ...prev,
       ticketsBalance: prev.ticketsBalance + dailyChallenge.rewardTickets,
@@ -164,6 +166,7 @@ export const GamingZoneView: React.FC<GamingZoneViewProps> = ({
   const handleClaimBossReward = () => {
     if (!boss.defeated || boss.claimed) return;
     playArcadeSfx('victory', store.sfxMuted);
+    triggerMicroConfetti({ particleCount: 54 });
     persistStore((prev) => ({
       ...prev,
       ticketsBalance: prev.ticketsBalance + boss.rewardTickets,

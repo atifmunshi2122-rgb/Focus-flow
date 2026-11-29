@@ -43,6 +43,7 @@ import {
 import ActivityRingsHero from './ActivityRingsHero.tsx';
 import MuscleRecoveryBodyMap from './MuscleRecoveryBodyMap.tsx';
 import GuidedWorkoutPlayer from './GuidedWorkoutPlayer.tsx';
+import { triggerMicroConfetti } from '../../lib/microConfetti.ts';
 import {
   BenchmarkAndBreathing,
   CustomRoutineBuilder,
@@ -148,6 +149,7 @@ export const HomeWorkoutHubView: React.FC = () => {
         sessions: [entry, ...prev.sessions].slice(0, 120),
       }));
       creditWorkoutToGamingZone(activeUid, routine.tokenReward, routine.bossDmgTickets);
+      triggerMicroConfetti({ particleCount: 42 });
       showToast?.(
         `${routine.title} logged! +${routine.tokenReward} Arcade Token & +${routine.bossDmgTickets} Boss Tickets`,
         'success'

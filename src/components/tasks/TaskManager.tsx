@@ -61,6 +61,7 @@ import {
 } from 'lucide-react';
 import { getOverdueTasks } from '../../lib/productivityIntelligence.ts';
 import { playTaskCompleteSound } from '../../lib/sound.ts';
+import { triggerMicroConfetti } from '../../lib/microConfetti.ts';
 import { parseQuickTaskInput, addDaysIso } from '../../lib/quickTaskParser.ts';
 
 type TaskViewMode =
@@ -352,6 +353,7 @@ export const TaskManager: React.FC = () => {
       loadTasks();
       if (nextStatus === 'completed') {
         playTaskCompleteSound(settings?.soundEnabled ?? true, settings?.soundVolume);
+        triggerMicroConfetti({ particleCount: 28 });
         setCelebratingTaskId(task.id);
         setTimeout(() => setCelebratingTaskId((curr) => (curr === task.id ? null : curr)), 1400);
         void api
@@ -417,6 +419,7 @@ export const TaskManager: React.FC = () => {
       setTasks((prev) => prev.map((t) => (t.id === task.id ? { ...t, subtasks: updatedSubs } : t)));
       if (!isTargetDone) {
         playTaskCompleteSound(settings?.soundEnabled ?? true, settings?.soundVolume);
+        triggerMicroConfetti({ particleCount: 28 });
       }
       // If task is linked to study syllabus, sync progress
       if (!isTargetDone && (task.subjectCode || task.topicId)) {
