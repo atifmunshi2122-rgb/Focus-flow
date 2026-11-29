@@ -295,7 +295,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
             onClick={onOpenQuickCapture}
             className="cursor-pointer hidden sm:flex items-center justify-center p-2 rounded-lg border border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)] transition-colors shrink-0"
             style={{ borderRadius: 'var(--ff-radius-button)' }}
-            title="Quick Capture Scratchpad (Alt+N)"
+            title="Quick Capture Scratchpad (⌥N on Mac / Alt+N)"
             aria-label="Open Quick Capture Scratchpad"
           >
             <NotebookPen className="w-3.5 h-3.5" />

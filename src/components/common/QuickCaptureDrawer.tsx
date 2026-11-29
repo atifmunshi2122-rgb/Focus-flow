@@ -158,7 +158,7 @@ export const QuickCaptureDrawer: React.FC<QuickCaptureDrawerProps> = ({ isOpen, 
             <div>
               <h2 className="text-sm font-extrabold text-[var(--ff-text-primary)]">Quick Capture</h2>
               <p className="text-[11px] text-[var(--ff-text-muted)]">
-                Shortcut <kbd className="px-1 py-0.2 rounded border border-[var(--ff-border-color)] font-mono">Alt+N</kbd> · Scratchpad, Task or Expense
+                Shortcut <kbd className="px-1 py-0.2 rounded border border-[var(--ff-border-color)] font-mono">⌥N</kbd> / <kbd className="px-1 py-0.2 rounded border border-[var(--ff-border-color)] font-mono">Alt+N</kbd> · Scratchpad, Task or Expense
               </p>
             </div>
           </div>

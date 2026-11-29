@@ -259,8 +259,8 @@ const MainContent: React.FC = () => {
         return;
       }
 
-      // Alt + N toggles Quick Capture Scratchpad Drawer
-      if (e.altKey && !e.metaKey && !e.ctrlKey && e.key.toLowerCase() === 'n') {
+      // Option/Alt + N (uses e.code so macOS Option+N dead-key '˜' still triggers cleanly)
+      if (e.altKey && !e.metaKey && !e.ctrlKey && (e.code === 'KeyN' || e.key.toLowerCase() === 'n')) {
         e.preventDefault();
         setQuickCaptureOpen((prev) => !prev);
         return;
