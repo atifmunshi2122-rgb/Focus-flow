@@ -45,8 +45,9 @@ import {
   type WorkoutLog,
 } from '../../lib/fitnessEngine.ts';
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeSegmentedControl } from '../ui/ThemePrimitives.tsx';
+import HomeWorkoutHubView from './HomeWorkoutHubView.tsx';
 
-type FitnessSubTab = 'workouts' | 'hiit' | 'daily' | 'body';
+type FitnessSubTab = 'home_workout' | 'workouts' | 'hiit' | 'daily' | 'body';
 
 export const FitnessHubView: React.FC = () => {
   const { user, firebaseUser, settings, currency, showToast } = useApp();
@@ -57,7 +58,7 @@ export const FitnessHubView: React.FC = () => {
   const soundVolume = settings?.soundVolume ?? 70;
 
   const [store, setStore] = useState<FitnessStore>(() => loadFitnessStore(uid));
-  const [subTab, setSubTab] = useState<FitnessSubTab>('workouts');
+  const [subTab, setSubTab] = useState<FitnessSubTab>('home_workout');
   const [savingsGoals, setSavingsGoals] = useState<SavingsGoal[]>([]);
   const [calcWeightKg, setCalcWeightKg] = useState(80);
   const [calcReps, setCalcReps] = useState(5);
@@ -387,7 +388,8 @@ export const FitnessHubView: React.FC = () => {
           value={subTab}
           onChange={setSubTab}
           options={[
-            { id: 'workouts', label: 'Workouts & PRs' },
+            { id: 'home_workout', label: 'Home (No Gear)' },
+            { id: 'workouts', label: 'Gym & PRs' },
             { id: 'hiit', label: 'HIIT & Stretch' },
             { id: 'daily', label: 'Water & Steps' },
             { id: 'body', label: 'Body & Macros' },
@@ -395,7 +397,11 @@ export const FitnessHubView: React.FC = () => {
         />
       </ThemeCard>
 
-      {/* Top KPI Strip */}
+      {/* TAB 0: ZERO-EQUIPMENT HOME WORKOUT HUB */}
+      {subTab === 'home_workout' && <HomeWorkoutHubView />}
+
+      {/* Top KPI Strip (shown on Gym / HIIT / Water / Body tabs; Home tab uses 3-Ring Activity Hero) */}
+      {subTab !== 'home_workout' && (
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <ThemeCard className="p-4 space-y-1.5">
           <div className="flex items-center justify-between text-xs text-[var(--ff-text-muted)]">
@@ -456,6 +462,7 @@ export const FitnessHubView: React.FC = () => {
           </div>
         </ThemeCard>
       </div>
+      )}
 
       {/* TAB 1: WORKOUTS & PR LOGGER + REST TIMER */}
       {subTab === 'workouts' && (
