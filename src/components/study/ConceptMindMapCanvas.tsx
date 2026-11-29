@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { GitBranch, Link2, Plus, Trash2 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
+import { useUidScopedState } from '../../lib/useUidScopedState.ts';
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput, ThemeSelect } from '../ui/ThemePrimitives.tsx';
 
 export type ConceptMastery = 'weak' | 'moderate' | 'strong';
@@ -45,29 +46,17 @@ const MASTERY_STYLES: Record<ConceptMastery, string> = {
 export const ConceptMindMapCanvas: React.FC = () => {
   const { user, firebaseUser, showToast } = useApp();
   const uid = firebaseUser?.uid || user?.id || 'usr_guest';
-  const storageKey = `ff_concept_mindmap_v1_${uid}`;
 
-  const [mapState, setMapState] = useState<MindMapState>(() => {
-    try {
-      const raw = window.localStorage.getItem(storageKey);
-      return raw ? JSON.parse(raw) : DEFAULT_MINDMAP;
-    } catch {
-      return DEFAULT_MINDMAP;
-    }
-  });
+  const [mapState, setMapState] = useUidScopedState<MindMapState>(
+    'ff_concept_mindmap_v1_',
+    uid,
+    () => DEFAULT_MINDMAP
+  );
   const [label, setLabel] = useState('');
   const [mastery, setMastery] = useState<ConceptMastery>('moderate');
   const [connectFromId, setConnectFromId] = useState<string | null>(null);
   const draggingRef = useRef<{ id: string; offsetX: number; offsetY: number } | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(storageKey, JSON.stringify(mapState));
-    } catch {
-      // ignore
-    }
-  }, [storageKey, mapState]);
 
   const handleAddNode = (e: React.FormEvent) => {
     e.preventDefault();

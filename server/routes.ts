@@ -3395,7 +3395,8 @@ apiRouter.delete('/study/mistakes/:id', async (req: Request, res: Response, next
 // ----------------------------------------------------
 apiRouter.get('/audit-logs', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
-  const limit = typeof req.query.limit === 'string' ? parseInt(req.query.limit, 10) : 100;
+  const rawLimit = typeof req.query.limit === 'string' ? parseInt(req.query.limit, 10) : 100;
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(500, rawLimit)) : 100;
   const logs = dbService.getAuditLogs(userId, limit);
   res.json(logs);
 });
@@ -4102,9 +4103,12 @@ apiRouter.get('/sheet-hub/sample-semester3', async (_req: Request, res: Response
     const candidatePaths = [
       path.resolve(process.cwd(), 'test/fixtures/Semester 3 - Syllabus & Topic Tracker.xlsx'),
       path.resolve(process.cwd(), 'Semester 3 - Syllabus & Topic Tracker.xlsx'),
-      '/Users/munshimdatif/Downloads/Semester 3 - Syllabus & Topic Tracker.xlsx',
     ];
-    const fixturePath = candidatePaths.find((p) => fs.existsSync(p)) || candidatePaths[0];
+    const fixturePath = candidatePaths.find((p) => fs.existsSync(p));
+    if (!fixturePath) {
+      res.status(404).json({ error: 'Sample workbook fixture not found', code: 'FIXTURE_NOT_FOUND' });
+      return;
+    }
     const parsedTabs = parseLocalXlsxFixture(fixturePath);
     const inspectedWorkbook = detectWorkbookSchema(parsedTabs);
     const inspectedTabs = inspectedWorkbook.tabs;
@@ -4151,8 +4155,8 @@ apiRouter.get('/sheet-hub/sample-semester3', async (_req: Request, res: Response
         pulledAt: new Date().toISOString(),
       },
     });
-  } catch (err) {
-    res.status(500).json({ error: String(err), code: 'FIXTURE_LOAD_ERROR' });
+  } catch {
+    res.status(500).json({ error: 'Failed to load sample workbook fixture', code: 'FIXTURE_LOAD_ERROR' });
   }
 });
 
@@ -4687,8 +4691,9 @@ apiRouter.post('/whiteboard', async (req: Request, res: Response) => {
   const body = req.body || {};
   const dataUrl = typeof body.dataUrl === 'string' ? body.dataUrl.trim() : '';
 
-  const isDataUrl = /^data:image\/(png|jpeg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(dataUrl) ||
-    (dataUrl.startsWith('data:image/') && dataUrl.length <= 2 * 1024 * 1024);
+  const isDataUrl =
+    /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(dataUrl) &&
+    dataUrl.length <= 2 * 1024 * 1024;
 
   if (!isDataUrl) {
     res.status(400).json({
@@ -5832,10 +5837,14 @@ apiRouter.post('/social/users/:id/report', async (req: Request, res: Response) =
 });
 
 apiRouter.put('/social/privacy', async (req: Request, res: Response) => {
-  const { userId } = getAuth(req);
-  const next = socialService.updateUserPrivacy(dbService.getRawDatabase(), userId, req.body || {});
-  await dbService.save();
-  res.json(next);
+  try {
+    const { userId } = getAuth(req);
+    const next = socialService.updateUserPrivacy(dbService.getRawDatabase(), userId, req.body || {});
+    await dbService.save();
+    res.json(next);
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to update privacy settings' });
+  }
 });
 
 apiRouter.post('/social/squads', async (req: Request, res: Response) => {
@@ -6028,14 +6037,18 @@ apiRouter.delete('/social/chat/:id', async (req: Request, res: Response) => {
 });
 
 apiRouter.post('/social/notifications/:id/read', async (req: Request, res: Response) => {
-  const { userId } = getAuth(req);
-  const db = dbService.getRawDatabase();
-  const n = (db.socialNotifications || []).find((x) => x.id === req.params.id && x.userId === userId);
-  if (n) {
-    n.read = true;
-    await dbService.save();
+  try {
+    const { userId } = getAuth(req);
+    const db = dbService.getRawDatabase();
+    const n = (db.socialNotifications || []).find((x) => x.id === req.params.id && x.userId === userId);
+    if (n) {
+      n.read = true;
+      await dbService.save();
+    }
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to mark notification read' });
   }
-  res.json({ success: true });
 });
 
 // ----------------------------------------------------
@@ -6049,25 +6062,67 @@ apiRouter.get('/habits', (req: Request, res: Response) => {
 });
 
 apiRouter.post('/habits', async (req: Request, res: Response) => {
-  const { userId } = getAuth(req);
-  const db = dbService.getRawDatabase() as any;
-  if (!Array.isArray(db.habits)) db.habits = [];
-  const nowIso = new Date().toISOString();
-  const created = {
-    id: req.body?.id || `hab_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    userId,
-    title: String(req.body?.title || 'Daily Habit').trim().slice(0, 128),
-    category: req.body?.category || 'Study',
-    targetPerWeek: Number(req.body?.targetPerWeek ?? 7),
-    completedDates: Array.isArray(req.body?.completedDates) ? req.body.completedDates : [],
-    bestStreakDays: Number(req.body?.bestStreakDays ?? 0),
-    createdAt: nowIso,
-    updatedAt: nowIso,
-    deletedAt: null,
-  };
-  db.habits.unshift(created);
-  await dbService.save();
-  res.status(201).json(created);
+  try {
+    const { userId } = getAuth(req);
+    const db = dbService.getRawDatabase() as any;
+    if (!Array.isArray(db.habits)) db.habits = [];
+
+    const rawId = req.body?.id;
+    const safeId =
+      typeof rawId === 'string' && /^[a-zA-Z0-9_-]{3,80}$/.test(rawId.trim())
+        ? rawId.trim()
+        : `hab_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+    const targetPerWeek =
+      req.body?.targetPerWeek !== undefined ? parsePositiveInt(req.body.targetPerWeek, 1, 7) : 7;
+    if (targetPerWeek === null) {
+      res.status(400).json({ error: 'targetPerWeek must be an integer between 1 and 7' });
+      return;
+    }
+
+    const bestStreakDays =
+      req.body?.bestStreakDays !== undefined ? parseNonNegativeInt(req.body.bestStreakDays, 10000) : 0;
+    if (bestStreakDays === null) {
+      res.status(400).json({ error: 'bestStreakDays must be a non-negative integer' });
+      return;
+    }
+
+    let completedDates: string[] = [];
+    if (req.body?.completedDates !== undefined) {
+      if (!Array.isArray(req.body.completedDates)) {
+        res.status(400).json({ error: 'completedDates must be an array of YYYY-MM-DD strings' });
+        return;
+      }
+      for (const d of req.body.completedDates) {
+        const parsed = parseIsoDate(d);
+        if (!parsed) {
+          res.status(400).json({ error: 'completedDates entries must be valid YYYY-MM-DD dates' });
+          return;
+        }
+        completedDates.push(parsed);
+      }
+      completedDates = Array.from(new Set(completedDates)).sort();
+    }
+
+    const nowIso = new Date().toISOString();
+    const created = {
+      id: safeId,
+      userId,
+      title: String(req.body?.title || 'Daily Habit').trim().slice(0, 128) || 'Daily Habit',
+      category: typeof req.body?.category === 'string' && req.body.category.trim() ? req.body.category.trim().slice(0, 64) : 'Study',
+      targetPerWeek,
+      completedDates,
+      bestStreakDays,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      deletedAt: null,
+    };
+    db.habits.unshift(created);
+    await dbService.save();
+    res.status(201).json(created);
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to create habit' });
+  }
 });
 
 function validateAndApplyHabitUpdate(
@@ -6156,71 +6211,83 @@ function validateAndApplyHabitUpdate(
 }
 
 apiRouter.post('/habits/:id/toggle', async (req: Request, res: Response) => {
-  const { userId } = getAuth(req);
-  const db = dbService.getRawDatabase() as any;
-  const list = Array.isArray(db.habits) ? db.habits : [];
-  const habit = list.find((h: any) => h.id === req.params.id && h.userId === userId && !h.deletedAt);
-  if (!habit) {
-    res.status(404).json({ error: 'Habit not found' });
-    return;
-  }
-  const userSettings = Array.isArray(db.userSettings)
-    ? db.userSettings.find((s: any) => s.userId === userId)
-    : undefined;
-  const tz = userSettings?.timezone || DEFAULT_TIMEZONE;
-  const rawDate = req.body?.dateStr ?? req.body?.date;
-  let dateStr: string;
-  if (rawDate !== undefined && rawDate !== null && rawDate !== '') {
-    const parsedDate = parseIsoDate(rawDate);
-    if (!parsedDate) {
-      res.status(400).json({ error: 'dateStr must be a valid YYYY-MM-DD date' });
+  try {
+    const { userId } = getAuth(req);
+    const db = dbService.getRawDatabase() as any;
+    const list = Array.isArray(db.habits) ? db.habits : [];
+    const habit = list.find((h: any) => h.id === req.params.id && h.userId === userId && !h.deletedAt);
+    if (!habit) {
+      res.status(404).json({ error: 'Habit not found' });
       return;
     }
-    dateStr = parsedDate;
-  } else {
-    dateStr = getTodayDateString(tz);
+    const userSettings = Array.isArray(db.userSettings)
+      ? db.userSettings.find((s: any) => s.userId === userId)
+      : undefined;
+    const tz = userSettings?.timezone || DEFAULT_TIMEZONE;
+    const rawDate = req.body?.dateStr ?? req.body?.date;
+    let dateStr: string;
+    if (rawDate !== undefined && rawDate !== null && rawDate !== '') {
+      const parsedDate = parseIsoDate(rawDate);
+      if (!parsedDate) {
+        res.status(400).json({ error: 'dateStr must be a valid YYYY-MM-DD date' });
+        return;
+      }
+      dateStr = parsedDate;
+    } else {
+      dateStr = getTodayDateString(tz);
+    }
+    const set = new Set<string>(Array.isArray(habit.completedDates) ? habit.completedDates : []);
+    if (set.has(dateStr)) set.delete(dateStr);
+    else set.add(dateStr);
+    habit.completedDates = Array.from(set).sort();
+    habit.updatedAt = new Date().toISOString();
+    await dbService.save();
+    res.json(habit);
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to toggle habit' });
   }
-  const set = new Set<string>(Array.isArray(habit.completedDates) ? habit.completedDates : []);
-  if (set.has(dateStr)) set.delete(dateStr);
-  else set.add(dateStr);
-  habit.completedDates = Array.from(set).sort();
-  habit.updatedAt = new Date().toISOString();
-  await dbService.save();
-  res.json(habit);
 });
 
 const handleUpdateHabit = async (req: Request, res: Response) => {
-  const { userId } = getAuth(req);
-  const db = dbService.getRawDatabase() as any;
-  const list = Array.isArray(db.habits) ? db.habits : [];
-  const habit = list.find((h: any) => h.id === req.params.id && h.userId === userId && !h.deletedAt);
-  if (!habit) {
-    res.status(404).json({ error: 'Habit not found' });
-    return;
+  try {
+    const { userId } = getAuth(req);
+    const db = dbService.getRawDatabase() as any;
+    const list = Array.isArray(db.habits) ? db.habits : [];
+    const habit = list.find((h: any) => h.id === req.params.id && h.userId === userId && !h.deletedAt);
+    if (!habit) {
+      res.status(404).json({ error: 'Habit not found' });
+      return;
+    }
+    const applied = validateAndApplyHabitUpdate(habit, req.body);
+    if (!applied.ok) {
+      res.status(400).json({ error: applied.error });
+      return;
+    }
+    await dbService.save();
+    res.json(habit);
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to update habit' });
   }
-  const applied = validateAndApplyHabitUpdate(habit, req.body);
-  if (!applied.ok) {
-    res.status(400).json({ error: applied.error });
-    return;
-  }
-  await dbService.save();
-  res.json(habit);
 };
 
 apiRouter.put('/habits/:id', handleUpdateHabit);
 apiRouter.patch('/habits/:id', handleUpdateHabit);
 
 apiRouter.delete('/habits/:id', async (req: Request, res: Response) => {
-  const { userId } = getAuth(req);
-  const db = dbService.getRawDatabase() as any;
-  const list = Array.isArray(db.habits) ? db.habits : [];
-  const habit = list.find((h: any) => h.id === req.params.id && h.userId === userId);
-  if (habit) {
-    habit.deletedAt = new Date().toISOString();
-    habit.updatedAt = new Date().toISOString();
-    await dbService.save();
+  try {
+    const { userId } = getAuth(req);
+    const db = dbService.getRawDatabase() as any;
+    const list = Array.isArray(db.habits) ? db.habits : [];
+    const habit = list.find((h: any) => h.id === req.params.id && h.userId === userId);
+    if (habit) {
+      habit.deletedAt = new Date().toISOString();
+      habit.updatedAt = new Date().toISOString();
+      await dbService.save();
+    }
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to delete habit' });
   }
-  res.json({ success: true });
 });
 
 // ----------------------------------------------------

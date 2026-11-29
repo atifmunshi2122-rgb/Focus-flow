@@ -127,11 +127,12 @@ export const EnvelopeBudgetManager: React.FC = () => {
       return;
     }
 
-    const allocatedPaise = toPaise(formAllocated);
-    if (allocatedPaise < 0) {
-      showToast('Allocated budget cannot be negative', 'error');
+    const rawAlloc = Number(formAllocated);
+    if (!Number.isFinite(rawAlloc) || rawAlloc < 0 || String(formAllocated).trim() === '') {
+      showToast('Allocated budget must be a valid non-negative number', 'error');
       return;
     }
+    const allocatedPaise = toPaise(rawAlloc);
 
     setSavingEnvelope(true);
     try {

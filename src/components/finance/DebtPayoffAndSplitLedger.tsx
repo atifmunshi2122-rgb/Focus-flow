@@ -4,6 +4,7 @@ import { Calculator, CheckCircle2, Copy, Plus, QrCode, Share2, Trash2, Users, Ar
 import { useApp } from '../../context/AppContext.tsx';
 import { formatCurrency } from '../../lib/currency.ts';
 import { getTodayDateString } from '../../lib/dateTime.ts';
+import { useUidScopedState } from '../../lib/useUidScopedState.ts';
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput, ThemeSelect } from '../ui/ThemePrimitives.tsx';
 
 interface DebtItem {
@@ -130,20 +131,10 @@ export function buildWhatsAppReminderText(params: {
 
 export const DebtPayoffAndSplitLedger: React.FC = () => {
   const { firebaseUser, user, currency, settings, showToast } = useApp();
-  const uid = firebaseUser?.uid || user?.id || 'guest';
-  const debtKey = `ff_debt_simulator_v1_${uid}`;
-  const splitKey = `ff_split_ledger_v1_${uid}`;
-  const upiKey = `ff_my_upi_id_v1_${uid}`;
+  const uid = firebaseUser?.uid || user?.id || 'usr_guest';
 
   // Debt State
-  const [debts, setDebts] = useState<DebtItem[]>(() => {
-    try {
-      const raw = window.localStorage.getItem(debtKey);
-      return raw ? JSON.parse(raw) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [debts, setDebts] = useUidScopedState<DebtItem[]>('ff_debt_simulator_v1_', uid, () => []);
   const [extraMonthlyRupees, setExtraMonthlyRupees] = useState('2000');
   const [debtName, setDebtName] = useState('');
   const [debtBalance, setDebtBalance] = useState('');
@@ -151,35 +142,14 @@ export const DebtPayoffAndSplitLedger: React.FC = () => {
   const [debtMinPay, setDebtMinPay] = useState('');
 
   // Split Ledger State
-  const [splits, setSplits] = useState<SplitEntry[]>(() => {
-    try {
-      const raw = window.localStorage.getItem(splitKey);
-      return raw ? JSON.parse(raw) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [splits, setSplits] = useUidScopedState<SplitEntry[]>('ff_split_ledger_v1_', uid, () => []);
   const [friendName, setFriendName] = useState('');
   const [splitDesc, setSplitDesc] = useState('');
   const [splitAmount, setSplitAmount] = useState('');
   const [splitDirection, setSplitDirection] = useState<'half_they_owe' | 'full_they_owe' | 'i_owe'>('half_they_owe');
-  const [myUpiId, setMyUpiId] = useState<string>(() => {
-    try {
-      return window.localStorage.getItem(upiKey) || '';
-    } catch {
-      return '';
-    }
-  });
+  const [myUpiId, setMyUpiId] = useUidScopedState<string>('ff_my_upi_id_v1_', uid, () => '');
   const [qrTarget, setQrTarget] = useState<{ name: string; netPaise: number } | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(upiKey, myUpiId);
-    } catch {
-      // ignore
-    }
-  }, [upiKey, myUpiId]);
 
   useEffect(() => {
     if (!qrTarget || !myUpiId.trim() || qrTarget.netPaise <= 0) {
@@ -204,22 +174,6 @@ export const DebtPayoffAndSplitLedger: React.FC = () => {
       cancelled = true;
     };
   }, [qrTarget, myUpiId, user?.name]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(debtKey, JSON.stringify(debts));
-    } catch {
-      // ignore
-    }
-  }, [debtKey, debts]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(splitKey, JSON.stringify(splits));
-    } catch {
-      // ignore
-    }
-  }, [splitKey, splits]);
 
   const handleAddDebt = (e: React.FormEvent) => {
     e.preventDefault();

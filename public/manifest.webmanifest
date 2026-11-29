@@ -19,5 +19,35 @@
       "type": "image/png",
       "purpose": "any maskable"
     }
+  ],
+  "shortcuts": [
+    {
+      "name": "Start 25m Focus",
+      "short_name": "Focus",
+      "description": "Jump straight into Focus Timer and start a session",
+      "url": "/?shortcut=focus",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Log Expense",
+      "short_name": "Expense",
+      "description": "Open Quick Expense / UPI SMS Logger",
+      "url": "/?shortcut=expense",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Quick Task",
+      "short_name": "Task",
+      "description": "Add a new task immediately",
+      "url": "/?shortcut=task",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Study OS",
+      "short_name": "Study",
+      "description": "Open Study OS & Exam Countdown",
+      "url": "/?shortcut=study",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
   ]
 }

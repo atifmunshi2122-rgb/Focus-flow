@@ -16,6 +16,7 @@ import {
 } from '../../lib/dateTime.ts';
 import { ThemeCard, ThemeButton } from '../ui/ThemePrimitives.tsx';
 import { playHabitCompleteSound } from '../../lib/sound.ts';
+import { triggerHaptic } from '../../lib/haptics.ts';
 import {
   AnimatedCheckmark,
   AnimatedNumber,
@@ -246,7 +247,10 @@ export const HabitTrackerView: React.FC = () => {
     const targetHabit = habits.find((h) => h.id === habitId);
     const willComplete = !targetHabit?.completedDates?.includes(dateStr);
     if (willComplete) {
+      triggerHaptic('success');
       playHabitCompleteSound(settings?.soundEnabled ?? true, settings?.soundVolume);
+    } else {
+      triggerHaptic('tap');
     }
 
     // Optimistic UI update
@@ -805,13 +809,13 @@ export const HabitTrackerView: React.FC = () => {
       {/* Habit Create / Edit Modal */}
       <AnimatePresence>
         {isModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
+          <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/60 backdrop-blur-xs">
             <motion.div
-              initial={isDisabled ? { opacity: 1 } : { opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={isDisabled ? { opacity: 0 } : { opacity: 0, scale: 0.95 }}
+              initial={isDisabled ? { opacity: 1 } : { opacity: 0, y: 24, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={isDisabled ? { opacity: 0 } : { opacity: 0, y: 24, scale: 0.98 }}
               transition={{ duration: MOTION_DURATION.card, ease: MOTION_EASING.standard }}
-              className="bg-[var(--ff-surface-card)] border border-[var(--ff-border-color)] rounded-2xl p-6 w-full max-w-md shadow-2xl max-h-[90vh] overflow-y-auto"
+              className="bg-[var(--ff-surface-card)] border border-[var(--ff-border-color)] rounded-t-2xl sm:rounded-2xl p-5 sm:p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] w-full max-w-md shadow-2xl max-h-[90dvh] overflow-y-auto"
             >
               <h2 className="text-lg font-bold text-[var(--ff-text-primary)] mb-4 flex items-center gap-2">
                 <Flame className="w-5 h-5 text-amber-500" />

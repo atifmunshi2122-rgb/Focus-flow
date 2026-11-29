@@ -1997,7 +1997,7 @@ export const PomodoroTimer: React.FC = () => {
       <ThemeCard
         variant="elevated"
         tilt={false}
-        className={`relative overflow-hidden flex flex-col items-center justify-center p-6 sm:p-7 ${
+        className={`relative overflow-hidden flex flex-col items-center justify-center p-4 sm:p-7 ${
           isRunning ? 'ff-pulse-running' : isPaused ? 'ff-pulse-paused' : ''
         }`}
       >

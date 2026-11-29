@@ -501,7 +501,10 @@ export const SocialHubView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() =>
-                          void api.respondFriendRequest(req.friendship.id, 'accept').then(() => loadOverview())
+                          void api
+                            .respondFriendRequest(req.friendship.id, 'accept')
+                            .then(() => loadOverview())
+                            .catch(() => showToast('Failed to accept request', 'error'))
                         }
                         className="px-2 py-1 rounded-lg bg-emerald-500/20 text-emerald-400 font-semibold"
                       >
@@ -510,7 +513,10 @@ export const SocialHubView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() =>
-                          void api.respondFriendRequest(req.friendship.id, 'reject').then(() => loadOverview())
+                          void api
+                            .respondFriendRequest(req.friendship.id, 'reject')
+                            .then(() => loadOverview())
+                            .catch(() => showToast('Failed to reject request', 'error'))
                         }
                         className="px-2 py-1 rounded-lg bg-rose-500/20 text-rose-400 font-semibold"
                       >
@@ -584,8 +590,12 @@ export const SocialHubView: React.FC = () => {
                   type="checkbox"
                   checked={privacy[item.key]}
                   onChange={async (e) => {
-                    const next = await api.updateSocialPrivacy({ [item.key]: e.target.checked });
-                    setPrivacy(next);
+                    try {
+                      const next = await api.updateSocialPrivacy({ [item.key]: e.target.checked });
+                      setPrivacy(next);
+                    } catch {
+                      showToast('Could not update privacy setting', 'error');
+                    }
                   }}
                 />
               </label>

@@ -353,9 +353,16 @@ export const DailyTimeBlockPlanner: React.FC = () => {
               (b) => b.startMinute < hourEndMin && b.endMinute > hourStartMin
             );
 
-            const currentHour = new Date().getHours();
+            const nowParts = new Intl.DateTimeFormat('en-GB', {
+              timeZone: tz,
+              hour: '2-digit',
+              minute: '2-digit',
+              hour12: false,
+            }).formatToParts(new Date());
+            const currentHour = Number(nowParts.find((p) => p.type === 'hour')?.value ?? 0) % 24;
+            const currentMin = Number(nowParts.find((p) => p.type === 'minute')?.value ?? 0);
             const isCurrentHour = selectedDate === todayStr && hour === currentHour;
-            const currentMinutePercent = Math.round((new Date().getMinutes() / 60) * 100);
+            const currentMinutePercent = Math.round((currentMin / 60) * 100);
 
             return (
               <div

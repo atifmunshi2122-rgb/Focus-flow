@@ -72,7 +72,7 @@ export function loadCareerOsStore(uid?: string | null): CareerOsStore {
     const parsed = JSON.parse(raw) as Partial<CareerOsStore>;
     return {
       applications: Array.isArray(parsed.applications) ? parsed.applications : [],
-      dsaProblems: Array.isArray(parsed.dsaProblems) && parsed.dsaProblems.length > 0
+      dsaProblems: Array.isArray(parsed.dsaProblems)
         ? parsed.dsaProblems
         : DEFAULT_STARTER_DSA_PROBLEMS,
     };

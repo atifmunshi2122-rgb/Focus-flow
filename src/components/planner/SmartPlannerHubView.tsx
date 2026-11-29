@@ -260,60 +260,60 @@ export const SmartPlannerHubView: React.FC = () => {
   };
 
   const handleMoveSessionNextDay = (sessionId: string) => {
+    const target = plannedSessions.find((s) => s.id === sessionId && !s.locked);
+    if (!target) return;
+    const newStart = target.startAt + 86400000;
+    const newEnd = target.endAt + 86400000;
     setPlannedSessions((prev) =>
-      prev.map((s) => {
-        if (s.id !== sessionId || s.locked) return s;
-        const newStart = s.startAt + 86400000;
-        const newEnd = s.endAt + 86400000;
-        setChangeHistory((h) => [
-          {
-            id: `chg_${Date.now().toString(36)}`,
-            taskId: s.taskId,
-            originalStartAt: s.startAt,
-            newStartAt: newStart,
-            reason: 'Manual +1 day reschedule',
-            source: 'manual_edit',
-            timestamp: Date.now(),
-          },
-          ...h.slice(0, 29),
-        ]);
-        return { ...s, startAt: newStart, endAt: newEnd, generated: false };
-      })
+      prev.map((s) =>
+        s.id === sessionId ? { ...s, startAt: newStart, endAt: newEnd, generated: false } : s
+      )
     );
+    setChangeHistory((h) => [
+      {
+        id: `chg_${Date.now().toString(36)}`,
+        taskId: target.taskId,
+        originalStartAt: target.startAt,
+        newStartAt: newStart,
+        reason: 'Manual +1 day reschedule',
+        source: 'manual_edit',
+        timestamp: Date.now(),
+      },
+      ...h.slice(0, 29),
+    ]);
     showToast('Session moved +1 day', 'success');
   };
 
   const handleMoveSessionToDay = (sessionId: string, targetDayKey: string) => {
     const [ty, tm, td] = targetDayKey.split('-').map(Number);
     if (!ty || !tm || !td) return;
-    let moved = false;
+    const target = plannedSessions.find((s) => s.id === sessionId && !s.locked);
+    if (!target) return;
+    const oldStart = new Date(target.startAt);
+    const nextStartDate = new Date(oldStart);
+    nextStartDate.setFullYear(ty, tm - 1, td);
+    const deltaMs = nextStartDate.getTime() - target.startAt;
+    if (deltaMs === 0) return;
+    const newStart = nextStartDate.getTime();
+    const newEnd = target.endAt + deltaMs;
     setPlannedSessions((prev) =>
-      prev.map((s) => {
-        if (s.id !== sessionId || s.locked) return s;
-        const oldStart = new Date(s.startAt);
-        const nextStartDate = new Date(oldStart);
-        nextStartDate.setFullYear(ty, tm - 1, td);
-        const deltaMs = nextStartDate.getTime() - s.startAt;
-        if (deltaMs === 0) return s;
-        moved = true;
-        const newStart = nextStartDate.getTime();
-        const newEnd = s.endAt + deltaMs;
-        setChangeHistory((h) => [
-          {
-            id: `chg_${Date.now().toString(36)}`,
-            taskId: s.taskId,
-            originalStartAt: s.startAt,
-            newStartAt: newStart,
-            reason: `Dragged to ${targetDayKey}`,
-            source: 'manual_edit',
-            timestamp: Date.now(),
-          },
-          ...h.slice(0, 29),
-        ]);
-        return { ...s, startAt: newStart, endAt: newEnd, generated: false };
-      })
+      prev.map((s) =>
+        s.id === sessionId ? { ...s, startAt: newStart, endAt: newEnd, generated: false } : s
+      )
     );
-    if (moved) showToast(`Session rescheduled to ${targetDayKey}`, 'success');
+    setChangeHistory((h) => [
+      {
+        id: `chg_${Date.now().toString(36)}`,
+        taskId: target.taskId,
+        originalStartAt: target.startAt,
+        newStartAt: newStart,
+        reason: `Dragged to ${targetDayKey}`,
+        source: 'manual_edit',
+        timestamp: Date.now(),
+      },
+      ...h.slice(0, 29),
+    ]);
+    showToast(`Session rescheduled to ${targetDayKey}`, 'success');
   };
 
   // Missed session assisted reschedule suggestions

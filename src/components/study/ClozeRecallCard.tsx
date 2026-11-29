@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Eye, EyeOff, RotateCcw, Sparkles } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
+import { useUidScopedState } from '../../lib/useUidScopedState.ts';
 import { ThemeBadge, ThemeButton, ThemeCard } from '../ui/ThemePrimitives.tsx';
 
 export interface ClozeSegment {
@@ -39,25 +40,14 @@ In OS, {{Belady's Anomaly}} can occur in {{FIFO}} page replacement when adding m
 export const ClozeRecallCard: React.FC = () => {
   const { user, firebaseUser } = useApp();
   const uid = firebaseUser?.uid || user?.id || 'usr_guest';
-  const storageKey = `ff_cloze_note_v1_${uid}`;
 
-  const [noteText, setNoteText] = useState<string>(() => {
-    try {
-      return window.localStorage.getItem(storageKey) || DEFAULT_CLOZE_NOTE;
-    } catch {
-      return DEFAULT_CLOZE_NOTE;
-    }
-  });
+  const [noteText, setNoteText] = useUidScopedState<string>(
+    'ff_cloze_note_v1_',
+    uid,
+    () => DEFAULT_CLOZE_NOTE
+  );
   const [practiceMode, setPracticeMode] = useState(true);
   const [revealedIndices, setRevealedIndices] = useState<number[]>([]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(storageKey, noteText);
-    } catch {
-      // ignore
-    }
-  }, [storageKey, noteText]);
 
   const segments = useMemo(() => parseClozeText(noteText), [noteText]);
   const totalBlanks = useMemo(

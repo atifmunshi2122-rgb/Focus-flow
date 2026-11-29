@@ -13,10 +13,13 @@ export interface FullWorkspaceBackupPayload {
   schema: 'focusflow_full_backup_v2';
   exportedAt: string;
   localStorageSnapshot: Record<string, string>;
+  fullApiBackup?: Record<string, unknown>;
   workspaceData: {
     tasks: unknown[];
     incomes: unknown[];
     expenses: unknown[];
+    incomeTransactions?: unknown[];
+    expenseTransactions?: unknown[];
     bills: unknown[];
     envelopes: unknown[];
     subscriptions: unknown[];
@@ -39,6 +42,22 @@ const INCLUDED_LOCAL_PREFIXES = [
   'ff_quick_capture_',
   'ff_sidebar_collapsed_',
   'ff_tactile_sfx_',
+  'ff_career_os_',
+  'ff_nightly_journal_',
+  'ff_90day_goals_',
+  'ff_cloze_note_',
+  'ff_playlist_book_',
+  'ff_concept_mindmap_',
+  'ff_snippet_vault_',
+  'ff_multistage_routines_',
+  'ff_reusable_checklists_',
+  'ff_impulse_wishlist_',
+  'ff_impulse_daily_budget_',
+  'ff_gadget_warranty_',
+  'ff_debt_simulator_',
+  'ff_split_ledger_',
+  'ff_my_upi_id_',
+  'ff_sub_audit_unused_',
 ];
 
 export async function exportFullWorkspaceBackupJson(): Promise<{
@@ -72,6 +91,8 @@ export async function exportFullWorkspaceBackupJson(): Promise<{
     api.getStudyExams().catch(() => []),
   ]);
 
+  const fullApiBackup = await api.exportBackup().catch(() => null);
+
   const localStorageSnapshot: Record<string, string> = {};
   if (typeof window !== 'undefined' && window.localStorage) {
     for (let i = 0; i < window.localStorage.length; i++) {
@@ -88,10 +109,13 @@ export async function exportFullWorkspaceBackupJson(): Promise<{
     schema: 'focusflow_full_backup_v2',
     exportedAt: new Date().toISOString(),
     localStorageSnapshot,
+    ...(fullApiBackup ? { fullApiBackup: fullApiBackup as unknown as Record<string, unknown> } : {}),
     workspaceData: {
       tasks,
       incomes,
       expenses,
+      incomeTransactions: incomes,
+      expenseTransactions: expenses,
       bills,
       envelopes,
       subscriptions,
@@ -158,40 +182,42 @@ export async function restoreFullWorkspaceBackupJson(
 
   let restoredRecords = 0;
   const wd = parsed.workspaceData;
-  if (wd) {
+  const restoreSource = (parsed.fullApiBackup || wd) as Record<string, unknown> | undefined;
+  if (restoreSource) {
+    const normalizedPayload: Record<string, any> = {
+      ...restoreSource,
+      incomeTransactions: restoreSource.incomeTransactions ?? restoreSource.incomes ?? [],
+      expenseTransactions: restoreSource.expenseTransactions ?? restoreSource.expenses ?? [],
+    };
     try {
-      const bulkRes = await api.restoreBackup(wd);
+      const bulkRes = await api.restoreBackup(normalizedPayload);
       for (const count of Object.values(bulkRes?.counts || {})) {
         restoredRecords += Number(count || 0);
       }
     } catch {
-      // Fallback to individual study entity restores if bulk restore fails
-      if (Array.isArray(wd.studyExams)) {
-        for (const ex of wd.studyExams as any[]) {
+      // Fallback to individual entity restores if bulk restore fails
+      const tryRestore = async <T,>(items: unknown, fn: (item: T) => Promise<unknown>) => {
+        if (!Array.isArray(items)) return;
+        for (const item of items as T[]) {
           try {
-            await api.saveStudyExam(ex);
+            await fn(item);
             restoredRecords++;
           } catch {
             // ignore individual failure
           }
         }
-      }
-      if (Array.isArray(wd.studySubjects)) {
-        for (const s of wd.studySubjects as any[]) {
-          try {
-            await api.saveStudySubject(s);
-            restoredRecords++;
-          } catch {}
-        }
-      }
-      if (Array.isArray(wd.studyTopics)) {
-        for (const t of wd.studyTopics as any[]) {
-          try {
-            await api.saveStudyTopic(t);
-            restoredRecords++;
-          } catch {}
-        }
-      }
+      };
+      await tryRestore(normalizedPayload.tasks, (t: any) => api.createTask(t));
+      await tryRestore(normalizedPayload.incomeTransactions, (inc: any) => api.createIncome(inc));
+      await tryRestore(normalizedPayload.expenseTransactions, (exp: any) => api.createExpense(exp));
+      await tryRestore(normalizedPayload.bills, (b: any) => api.createBill(b));
+      await tryRestore(normalizedPayload.envelopes, (env: any) => api.createEnvelope(env));
+      await tryRestore(normalizedPayload.subscriptions, (sub: any) => api.createSubscription(sub));
+      await tryRestore(normalizedPayload.habits, (h: any) => api.createHabit(h));
+      await tryRestore(normalizedPayload.timeBlocks, (tb: any) => api.createTimeBlock(tb));
+      await tryRestore(normalizedPayload.studyExams, (ex: any) => api.saveStudyExam(ex));
+      await tryRestore(normalizedPayload.studySubjects, (s: any) => api.saveStudySubject(s));
+      await tryRestore(normalizedPayload.studyTopics, (t: any) => api.saveStudyTopic(t));
     }
   }
 

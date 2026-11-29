@@ -197,8 +197,9 @@ export const BudgetSavingsManager: React.FC<{ showBudgets?: boolean; showSavings
   };
 
   const handleAdjustGoal = async (goal: SavingsGoal, sign: 1 | -1) => {
-    const raw = Number(contribAmounts[goal.id] || '1000');
-    if (!Number.isFinite(raw) || raw <= 0) {
+    const rawStr = (contribAmounts[goal.id] ?? '').trim();
+    const raw = Number(rawStr);
+    if (!rawStr || !Number.isFinite(raw) || raw <= 0) {
       showToast('Enter a positive amount to adjust', 'error');
       return;
     }

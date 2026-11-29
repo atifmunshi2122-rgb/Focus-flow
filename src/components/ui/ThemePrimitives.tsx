@@ -263,7 +263,7 @@ export function ThemeSegmentedControl<T extends string>({
     <div
       role="group"
       aria-label={ariaLabel}
-      className={`ff-segmented ${fullWidth ? 'w-full' : ''} ${wrap ? 'flex-wrap overflow-visible' : 'overflow-x-auto'} ${className}`.trim()}
+      className={`ff-segmented max-w-full min-w-0 ${fullWidth ? 'w-full' : ''} ${wrap ? 'flex-wrap overflow-visible' : 'overflow-x-auto no-scrollbar'} ${className}`.trim()}
     >
       {options.map((opt) => {
         const isActive = opt.id === value;
@@ -278,7 +278,7 @@ export function ThemeSegmentedControl<T extends string>({
               playTactileSfx('tap');
               onChange(opt.id);
             }}
-            className={`ff-segmented-item relative flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs whitespace-nowrap ${
+            className={`ff-segmented-item relative flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs whitespace-nowrap shrink-0 ${
               fullWidth ? 'flex-1' : ''
             }`}
           >

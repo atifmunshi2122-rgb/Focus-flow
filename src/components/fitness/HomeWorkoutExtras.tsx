@@ -359,14 +359,16 @@ export const BenchmarkAndBreathing: React.FC<{
   useEffect(() => {
     if (!breathing) return;
     const id = window.setInterval(() => {
-      setBreathTick((t) => {
-        const next = t + 1;
-        if (next % 4 === 0) playWorkoutBeep('tick', soundMuted);
-        return next;
-      });
+      setBreathTick((t) => t + 1);
     }, 1000);
     return () => window.clearInterval(id);
-  }, [breathing, soundMuted]);
+  }, [breathing]);
+
+  useEffect(() => {
+    if (breathing && breathTick > 0 && breathTick % 4 === 0) {
+      playWorkoutBeep('tick', soundMuted);
+    }
+  }, [breathing, breathTick, soundMuted]);
 
   const phaseIdx = Math.floor((breathTick % 16) / 4);
   const phaseSec = 4 - (breathTick % 4);

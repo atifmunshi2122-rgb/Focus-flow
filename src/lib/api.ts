@@ -302,6 +302,13 @@ async function withPrimaryWrite<T>(
       }
       if (op.includes('bill')) {
         clientDataCache.invalidate('bills');
+        clientDataCache.invalidate('expenses');
+        clientDataCache.invalidate('transactions');
+        clientDataCache.invalidate('finance_summary');
+      }
+      if (op.includes('recurring')) {
+        clientDataCache.invalidate('recurring');
+        clientDataCache.invalidate('bills');
         clientDataCache.invalidate('finance_summary');
       }
       if (op.includes('habit')) clientDataCache.invalidate('habits');
@@ -555,6 +562,40 @@ async function applyOfflineOutboxOp(userId: string, op: OfflineOutboxOperation):
   }
 }
 
+const reconcileInFlightByUid = new Map<string, Promise<{ reconciled: number; failed: number }>>();
+
+const runReconcileOfflineOutbox = async (uid: string): Promise<{ reconciled: number; failed: number }> => {
+  const ops = offlineOutbox.list(uid);
+  if (ops.length === 0) return { reconciled: 0, failed: 0 };
+
+  let reconciled = 0;
+  let failed = 0;
+
+  for (const op of ops) {
+    if ((op.attempts || 0) >= 12) {
+      offlineOutbox.remove(uid, op.id);
+      continue;
+    }
+    if (!offlineOutbox.isEligibleForRetry(op)) {
+      continue;
+    }
+
+    try {
+      await applyOfflineOutboxOp(uid, op);
+      offlineOutbox.remove(uid, op.id);
+      reconciled++;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Reconciliation failed';
+      offlineOutbox.recordError(uid, op.id, msg);
+      failed++;
+      if (isTransientFirestoreError(err)) {
+        break;
+      }
+    }
+  }
+  return { reconciled, failed };
+};
+
 export const api = {
   // Offline Outbox Reconciliation
   getOfflineOutboxCount: (userId?: string): number => {
@@ -570,31 +611,13 @@ export const api = {
   reconcileOfflineOutbox: async (userId?: string): Promise<{ reconciled: number; failed: number }> => {
     const uid = userId || auth.currentUser?.uid;
     if (!uid) return { reconciled: 0, failed: 0 };
-    const ops = offlineOutbox.list(uid);
-    if (ops.length === 0) return { reconciled: 0, failed: 0 };
-
-    let reconciled = 0;
-    let failed = 0;
-
-    for (const op of ops) {
-      if (!offlineOutbox.isEligibleForRetry(op)) {
-        continue;
-      }
-
-      try {
-        await applyOfflineOutboxOp(uid, op);
-        offlineOutbox.remove(uid, op.id);
-        reconciled++;
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Reconciliation failed';
-        offlineOutbox.recordError(uid, op.id, msg);
-        failed++;
-        if (isTransientFirestoreError(err)) {
-          break;
-        }
-      }
-    }
-    return { reconciled, failed };
+    const existing = reconcileInFlightByUid.get(uid);
+    if (existing) return existing;
+    const promise = runReconcileOfflineOutbox(uid).finally(() => {
+      reconcileInFlightByUid.delete(uid);
+    });
+    reconcileInFlightByUid.set(uid, promise);
+    return promise;
   },
 
   // Auth & Settings

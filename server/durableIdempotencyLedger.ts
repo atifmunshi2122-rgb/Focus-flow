@@ -388,7 +388,8 @@ export class FirestoreTransactionalLedgerRepository implements IdempotencyLedger
   ): Promise<void> {
     const auth = await this.getAuthHeader();
     const url = `${this.getBaseUrl()}:commit`;
-    const docName = `projects/${this.projectId}/databases/${this.databaseId}/documents/${DEFAULT_COLLECTION_NAME}/${operationId}`;
+    const safeOpId = encodeURIComponent(operationId.replace(/\//g, '_'));
+    const docName = `projects/${this.projectId}/databases/${this.databaseId}/documents/${DEFAULT_COLLECTION_NAME}/${safeOpId}`;
 
     const writeOp: Record<string, unknown> = {
       update: {
@@ -588,6 +589,7 @@ export class FirestoreTransactionalLedgerRepository implements IdempotencyLedger
         await this.commitWrite(opId, existing, txId, updateTime ? { updateTime } : undefined);
         return { record: existing, action: 'reclaimed' };
       } catch (err: any) {
+        await this.rollback(txId).catch(() => {});
         if (err?.code === 'TRANSACTION_CONTENTION' && attempts < 3) {
           await new Promise((r) => setTimeout(r, 20 + Math.random() * 50));
           continue;

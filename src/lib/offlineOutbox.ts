@@ -132,7 +132,7 @@ export const offlineOutbox = {
       operationType,
       payload,
       createdAt: idx >= 0 ? existing[idx].createdAt : new Date().toISOString(),
-      attempts: idx >= 0 ? existing[idx].attempts : 0,
+      attempts: 0,
     };
 
     if (idx >= 0) {

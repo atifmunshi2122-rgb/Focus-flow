@@ -141,6 +141,10 @@ service cloud.firestore {
               isNonEmptyString(request.resource.data.title, 256)
               && request.resource.data.priority in ['low', 'medium', 'high']
               && request.resource.data.status in ['todo', 'in_progress', 'completed']
+              && (
+                !('estimatedPomodoros' in request.resource.data) ||
+                isBoundedInt(request.resource.data.estimatedPomodoros, 1, 100)
+              )
             )
           );
         allow delete: if isOwner(userId);
@@ -175,6 +179,18 @@ service cloud.firestore {
         allow update: if isOwner(userId)
           && request.resource.data.userId == resource.data.userId
           && request.resource.data.startedAt == resource.data.startedAt
+          && (
+            !('mode' in request.resource.data) ||
+            request.resource.data.mode in ['work', 'short_break', 'long_break']
+          )
+          && (
+            !('durationSeconds' in request.resource.data) ||
+            isBoundedInt(request.resource.data.durationSeconds, 1, 86400)
+          )
+          && (
+            !('completed' in request.resource.data) ||
+            request.resource.data.completed is bool
+          )
           && (
             !('status' in request.resource.data) ||
             request.resource.data.status in ['in_progress', 'completed', 'interrupted']
@@ -435,7 +451,14 @@ service cloud.firestore {
           && request.resource.data.userId == userId
           && isNonEmptyString(request.resource.data.title, 256)
           && request.resource.data.frequency in ['daily', 'weekly', 'custom']
-          && isBoundedInt(request.resource.data.targetDaysPerWeek, 1, 7);
+          && (
+            ('targetDaysPerWeek' in request.resource.data && isBoundedInt(request.resource.data.targetDaysPerWeek, 1, 7))
+            || ('targetPerWeek' in request.resource.data && isBoundedInt(request.resource.data.targetPerWeek, 1, 7))
+          )
+          && (!('targetDaysPerWeek' in request.resource.data) || isBoundedInt(request.resource.data.targetDaysPerWeek, 1, 7))
+          && (!('targetPerWeek' in request.resource.data) || isBoundedInt(request.resource.data.targetPerWeek, 1, 7))
+          && (!('customDays' in request.resource.data) || request.resource.data.customDays == null || (request.resource.data.customDays is list && request.resource.data.customDays.size() <= 7))
+          && (!('scheduledDays' in request.resource.data) || request.resource.data.scheduledDays == null || (request.resource.data.scheduledDays is list && request.resource.data.scheduledDays.size() <= 7));
         allow update: if isOwner(userId)
           && request.resource.data.userId == resource.data.userId
           && (!('id' in resource.data) || request.resource.data.id == resource.data.id)
@@ -445,13 +468,20 @@ service cloud.firestore {
               request.resource.data.userId == resource.data.userId
               && isNonEmptyString(request.resource.data.title, 256)
               && request.resource.data.frequency in ['daily', 'weekly', 'custom']
-              && isBoundedInt(request.resource.data.targetDaysPerWeek, 1, 7)
+              && (
+                ('targetDaysPerWeek' in request.resource.data && isBoundedInt(request.resource.data.targetDaysPerWeek, 1, 7))
+                || ('targetPerWeek' in request.resource.data && isBoundedInt(request.resource.data.targetPerWeek, 1, 7))
+              )
+              && (!('targetDaysPerWeek' in request.resource.data) || isBoundedInt(request.resource.data.targetDaysPerWeek, 1, 7))
+              && (!('targetPerWeek' in request.resource.data) || isBoundedInt(request.resource.data.targetPerWeek, 1, 7))
+              && (!('customDays' in request.resource.data) || request.resource.data.customDays == null || (request.resource.data.customDays is list && request.resource.data.customDays.size() <= 7))
+              && (!('scheduledDays' in request.resource.data) || request.resource.data.scheduledDays == null || (request.resource.data.scheduledDays is list && request.resource.data.scheduledDays.size() <= 7))
               && (!('sourceSpreadsheetId' in request.resource.data) || request.resource.data.sourceSpreadsheetId == null || isOptionalString(request.resource.data.sourceSpreadsheetId, 128))
               && (!('sourceSheetId' in request.resource.data) || request.resource.data.sourceSheetId == null || request.resource.data.sourceSheetId is int || isNonEmptyString(request.resource.data.sourceSheetId, 128))
               && (!('sourceRowId' in request.resource.data) || isOptionalString(request.resource.data.sourceRowId, 128))
               && (!('sourceMappingKey' in request.resource.data) || isOptionalString(request.resource.data.sourceMappingKey, 256))
               && (!('sourceLayout' in request.resource.data) || request.resource.data.sourceLayout == null || request.resource.data.sourceLayout in ['matrix', 'log'])
-              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'description', 'category', 'color', 'frequency', 'targetDaysPerWeek', 'customDays', 'completedDates', 'bestStreakDays', 'reminderTime', 'archived', 'updatedAt', 'deletedAt', 'sourceSpreadsheetId', 'sourceSheetId', 'sourceRowId', 'sourceMappingKey', 'sourceLayout'])
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'description', 'category', 'color', 'frequency', 'targetDaysPerWeek', 'targetPerWeek', 'customDays', 'scheduledDays', 'completedDates', 'bestStreakDays', 'reminderTime', 'archived', 'updatedAt', 'deletedAt', 'sourceSpreadsheetId', 'sourceSheetId', 'sourceRowId', 'sourceMappingKey', 'sourceLayout'])
             )
           );
         allow delete: if isOwner(userId);
@@ -2932,7 +2962,7 @@ service cloud.firestore {
               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deletedAt', 'updatedAt'])
             )
           );
-        allow delete: if isSquadMember();
+        allow delete: if isSquadMember() && resource.data.senderId == request.auth.uid;
       }
 
       // Ephemeral typing presence indicators for squad chat
@@ -2970,7 +3000,7 @@ service cloud.firestore {
               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deletedAt', 'updatedAt'])
             )
           );
-        allow delete: if isDmParticipant();
+        allow delete: if isDmParticipant() && resource.data.senderId == request.auth.uid;
       }
 
       match /typing/{typingUid} {

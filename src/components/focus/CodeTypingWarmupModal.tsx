@@ -54,18 +54,18 @@ export const CodeTypingWarmupModal: React.FC<CodeTypingWarmupModalProps> = ({
     if (!isActive || isFinished) return;
 
     const timer = setInterval(() => {
-      setSecondsRemaining((prev) => {
-        if (prev <= 1) {
-          setIsFinished(true);
-          setIsActive(false);
-          return 0;
-        }
-        return prev - 1;
-      });
+      setSecondsRemaining((prev) => (prev > 1 ? prev - 1 : 0));
     }, 1000);
 
     return () => clearInterval(timer);
   }, [isActive, isFinished]);
+
+  useEffect(() => {
+    if (isActive && !isFinished && secondsRemaining === 0) {
+      setIsFinished(true);
+      setIsActive(false);
+    }
+  }, [isActive, isFinished, secondsRemaining]);
 
   // Handle typing input
   const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {

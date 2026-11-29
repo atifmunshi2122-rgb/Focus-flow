@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { BookOpen, PlaySquare, Plus, Trash2 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
+import { useUidScopedState } from '../../lib/useUidScopedState.ts';
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput, ThemeSelect } from '../ui/ThemePrimitives.tsx';
 
 export interface MediaTrackItem {
@@ -22,28 +23,16 @@ export function computeRemainingHours(item: MediaTrackItem, speedMultiplier: num
 export const PlaylistBookTrackerCard: React.FC = () => {
   const { user, firebaseUser, showToast } = useApp();
   const uid = firebaseUser?.uid || user?.id || 'usr_guest';
-  const storageKey = `ff_playlist_book_v1_${uid}`;
 
-  const [items, setItems] = useState<MediaTrackItem[]>(() => {
-    try {
-      const raw = window.localStorage.getItem(storageKey);
-      return raw ? JSON.parse(raw) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [items, setItems] = useUidScopedState<MediaTrackItem[]>(
+    'ff_playlist_book_v1_',
+    uid,
+    () => []
+  );
   const [kind, setKind] = useState<'playlist' | 'book'>('playlist');
   const [title, setTitle] = useState('');
   const [totalUnits, setTotalUnits] = useState('');
   const [minsPerUnit, setMinsPerUnit] = useState('18');
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(storageKey, JSON.stringify(items));
-    } catch {
-      // ignore
-    }
-  }, [storageKey, items]);
 
   const handleAdd = (e: React.FormEvent) => {
     e.preventDefault();

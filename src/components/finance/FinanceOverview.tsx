@@ -19,6 +19,7 @@ import { InflationGoalCalculator } from './InflationGoalCalculator.tsx';
 import { EmergencyAssetSummary } from './EmergencyAssetSummary.tsx';
 import { CsvExpenseImporterModal } from './CsvExpenseImporterModal.tsx';
 import { CashflowForecastCard } from './CashflowForecastCard.tsx';
+import { NoSpendAndRunwayCard } from './NoSpendAndRunwayCard.tsx';
 import { DebtPayoffAndSplitLedger } from './DebtPayoffAndSplitLedger.tsx';
 import { ImpulseCoolingWishlistCard } from './ImpulseCoolingWishlistCard.tsx';
 import { GadgetWarrantyCard } from './GadgetWarrantyCard.tsx';
@@ -174,11 +175,11 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
         } else {
           setIsStale(true);
         }
-        if (exps && exps.length > 0) {
+        if (exps) {
           setAllExpenses(exps);
           clientDataCache.setExpenses(exps);
         }
-        if (incs && incs.length > 0) {
+        if (incs) {
           setAllIncomes(incs);
           clientDataCache.setIncomes(incs);
         }
@@ -205,7 +206,6 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
       setShowCustomRange(true);
     } else {
       setShowCustomRange(false);
-      fetchSummary(newFilter);
     }
   };
 
@@ -607,6 +607,12 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
         <>
           <SmartSpendingInsightsCard expenses={allExpenses} incomes={allIncomes} />
           <CashflowForecastCard expenses={allExpenses} bills={allBills} subscriptions={allSubscriptions} />
+          <NoSpendAndRunwayCard
+            availableBalancePaise={summary.remainingBalancePaise}
+            expenses={allExpenses}
+            bills={allBills}
+            subscriptions={allSubscriptions}
+          />
           <BudgetSavingsManager showBudgets={true} showSavings={false} />
           <AnalyticsCharts data={summary} />
         </>

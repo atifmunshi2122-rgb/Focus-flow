@@ -64,6 +64,46 @@ export const TrashRestoreModal: React.FC = () => {
     }
   };
 
+  const [emptyingTrash, setEmptyingTrash] = useState(false);
+
+  const handleEmptyTrash = async () => {
+    if (items.length === 0 || emptyingTrash) return;
+    const confirmed = await confirmAction({
+      title: 'Empty Trash Bin?',
+      message: `Permanently delete all ${items.length} item${items.length === 1 ? '' : 's'} in Trash? This cannot be undone.`,
+      itemLabel: `${items.length} deleted record${items.length === 1 ? '' : 's'}`,
+      confirmLabel: 'Empty Trash',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
+    setEmptyingTrash(true);
+    try {
+      const results = await Promise.allSettled(
+        items.map((item) => api.permanentlyDeleteTrashItem(item.entityType, item.id))
+      );
+      const purged = results.filter((r) => r.status === 'fulfilled').length;
+      showToast(`Permanently emptied ${purged} item${purged === 1 ? '' : 's'} from Trash`, 'info');
+      triggerRefresh();
+      await loadTrash();
+    } catch {
+      showToast('Failed to empty trash', 'error');
+    } finally {
+      setEmptyingTrash(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!trashModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setTrashModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [trashModalOpen, setTrashModalOpen]);
+
   return (
     <AnimatePresence>
       {trashModalOpen && (
@@ -89,28 +129,41 @@ export const TrashRestoreModal: React.FC = () => {
             className="ff-card-elevated relative z-10 w-full max-w-2xl max-h-[82vh] flex flex-col overflow-hidden"
           >
             <div
-              className="flex items-center justify-between px-5 py-4 border-b"
+              className="flex items-center justify-between gap-3 px-5 py-4 border-b"
               style={{ borderColor: 'var(--ff-border-color)' }}
             >
-              <div className="flex items-center gap-2.5">
-                <Trash2 className="w-5 h-5 text-[var(--ff-accent-text)]" />
-                <div>
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Trash2 className="w-5 h-5 text-[var(--ff-accent-text)] shrink-0" />
+                <div className="min-w-0">
                   <h2 className="ff-heading text-base font-bold text-[var(--ff-text-primary)]">
                     Trash &amp; Restore Bin
                   </h2>
-                  <p className="text-xs text-[var(--ff-text-muted)]">
+                  <p className="text-xs text-[var(--ff-text-muted)] truncate">
                     Recover soft-deleted tasks, incomes, expenses, or bills cleanly
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setTrashModalOpen(false)}
-                className="p-1.5 rounded-lg text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]"
-                aria-label="Close trash bin"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {items.length > 0 && (
+                  <ThemeButton
+                    variant="danger"
+                    size="xs"
+                    disabled={emptyingTrash}
+                    onClick={() => void handleEmptyTrash()}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{emptyingTrash ? 'Emptying...' : `Empty Trash (${items.length})`}</span>
+                  </ThemeButton>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setTrashModalOpen(false)}
+                  className="p-1.5 rounded-lg text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]"
+                  aria-label="Close trash bin"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             <div className="flex-1 overflow-y-auto p-5 space-y-2.5">

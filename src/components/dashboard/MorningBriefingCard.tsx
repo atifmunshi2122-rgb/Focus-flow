@@ -26,7 +26,7 @@ export const MorningBriefingCard: React.FC = () => {
   const tz = settings?.timezone || DEFAULT_TIMEZONE;
   const todayStr = useMemo(() => getTodayDateString(tz), [tz]);
 
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(true);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [bills, setBills] = useState<Bill[]>([]);
   const [exams, setExams] = useState<StudyExam[]>([]);

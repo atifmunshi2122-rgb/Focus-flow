@@ -409,7 +409,8 @@ export async function flushPendingHabitWritebacks(userId: string): Promise<numbe
   const remaining: PendingHabitWriteback[] = [];
   const now = new Date().toISOString();
 
-  for (const entry of queue) {
+  for (let i = 0; i < queue.length; i++) {
+    const entry = queue[i];
     try {
       await api.sheetHubPushCells(
         {
@@ -429,6 +430,10 @@ export async function flushPendingHabitWritebacks(userId: string): Promise<numbe
       flushedEntries.push(entry);
     } catch (err: unknown) {
       const { isPermanentErr, message } = classifyHabitPushError(err);
+      if (/401|unauthori|auth|token|expired/i.test(message)) {
+        remaining.push(...queue.slice(i));
+        break;
+      }
       const nextAttempts = (entry.attempts || 0) + 1;
       if (!isPermanentErr && nextAttempts < MAX_HABIT_WRITEBACK_ATTEMPTS) {
         remaining.push({

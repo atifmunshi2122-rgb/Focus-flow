@@ -44,6 +44,7 @@ import { loadDistractionEvents, summarizeDistractions } from '../../lib/distract
 import { ProductivityScoreCard } from './ProductivityScoreCard.tsx';
 import { DailyProductivityTimeline } from './DailyProductivityTimeline.tsx';
 import { SmartDailyPlanner } from './SmartDailyPlanner.tsx';
+import { FocusEnergyHeatmapCard } from './FocusEnergyHeatmapCard.tsx';
 
 export const FocusAnalytics: React.FC = () => {
   const { refreshKey, settings, firebaseUser, user } = useApp();
@@ -693,6 +694,9 @@ export const FocusAnalytics: React.FC = () => {
           })}
         </div>
       </ThemeCard>
+
+      {/* Peak Energy & Time-of-Day Chronotype Heatmap */}
+      <FocusEnergyHeatmapCard sessions={sessions} />
 
       {/* Mid-Session Distraction Telemetry (Deterministic Log) */}
       {(() => {

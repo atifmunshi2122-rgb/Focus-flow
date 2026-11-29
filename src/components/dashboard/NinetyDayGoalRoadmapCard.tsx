@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { Flag, Plus, Trash2 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { DEFAULT_TIMEZONE, getTodayDateString } from '../../lib/dateTime.ts';
+import { useUidScopedState } from '../../lib/useUidScopedState.ts';
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput } from '../ui/ThemePrimitives.tsx';
 
 export interface NinetyDayGoal {
@@ -36,27 +37,15 @@ export const NinetyDayGoalRoadmapCard: React.FC = () => {
   const { user, firebaseUser, settings, showToast } = useApp();
   const uid = firebaseUser?.uid || user?.id || 'usr_guest';
   const todayStr = getTodayDateString(settings?.timezone || DEFAULT_TIMEZONE);
-  const storageKey = `ff_90day_goals_v1_${uid}`;
 
-  const [goals, setGoals] = useState<NinetyDayGoal[]>(() => {
-    try {
-      const raw = window.localStorage.getItem(storageKey);
-      return raw ? JSON.parse(raw) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [goals, setGoals] = useUidScopedState<NinetyDayGoal[]>(
+    'ff_90day_goals_v1_',
+    uid,
+    () => []
+  );
   const [title, setTitle] = useState('');
   const [target, setTarget] = useState('150');
   const [unit, setUnit] = useState('problems');
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(storageKey, JSON.stringify(goals));
-    } catch {
-      // ignore
-    }
-  }, [storageKey, goals]);
 
   const handleAdd = (e: React.FormEvent) => {
     e.preventDefault();

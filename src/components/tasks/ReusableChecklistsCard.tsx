@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { CheckSquare, ClipboardList, Plus, RotateCcw, Square, Trash2 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
+import { useUidScopedState } from '../../lib/useUidScopedState.ts';
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput } from '../ui/ThemePrimitives.tsx';
 
 export interface ChecklistTemplate {
@@ -45,27 +46,14 @@ const DEFAULT_CHECKLISTS: ChecklistTemplate[] = [
 export const ReusableChecklistsCard: React.FC = () => {
   const { user, firebaseUser, showToast } = useApp();
   const uid = firebaseUser?.uid || user?.id || 'usr_guest';
-  const storageKey = `ff_reusable_checklists_v1_${uid}`;
 
-  const [lists, setLists] = useState<ChecklistTemplate[]>(() => {
-    try {
-      const raw = window.localStorage.getItem(storageKey);
-      const parsed = raw ? JSON.parse(raw) : null;
-      return Array.isArray(parsed) && parsed.length > 0 ? parsed : DEFAULT_CHECKLISTS;
-    } catch {
-      return DEFAULT_CHECKLISTS;
-    }
-  });
+  const [lists, setLists] = useUidScopedState<ChecklistTemplate[]>(
+    'ff_reusable_checklists_v1_',
+    uid,
+    () => DEFAULT_CHECKLISTS
+  );
   const [activeId, setActiveId] = useState<string>(lists[0]?.id || DEFAULT_CHECKLISTS[0].id);
   const [newItemText, setNewItemText] = useState('');
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(storageKey, JSON.stringify(lists));
-    } catch {
-      // ignore
-    }
-  }, [storageKey, lists]);
 
   const activeList = lists.find((l) => l.id === activeId) || lists[0];
   const checkedCount = activeList ? activeList.items.filter((i) => i.checked).length : 0;

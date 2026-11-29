@@ -840,11 +840,16 @@ export function buildDailyProductivityTimeline(input: {
     const cat = tb.category || 'Planning';
     categoryBreakdown[cat] = (categoryBreakdown[cat] || 0) + duration;
 
+    const cleanNotes = (tb.notes || '')
+      .replace(/\[?smartplan_[a-zA-Z0-9_-]+\]?/gi, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+
     items.push({
       id: `block_${tb.id}`,
       type: 'time_block',
       title: tb.title,
-      subtitle: tb.notes || `${duration} min scheduled block`,
+      subtitle: cleanNotes || `${duration} min scheduled block`,
       timeStr: minutesToTimeString(tb.startMinute),
       startMinute: tb.startMinute,
       durationMinutes: duration,

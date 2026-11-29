@@ -128,7 +128,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
     setSelectedIndex(0);
     setRecentSearchesList(getRecentSearches());
     setRecentActionsList(getRecentActions());
-    setTimeout(() => inputRef.current?.focus(), 50);
+    const focusTimer = setTimeout(() => inputRef.current?.focus(), 50);
 
     Promise.all([
       api.getTasks().catch(() => [] as Task[]),
@@ -223,6 +223,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
           a.href = u;
           a.download = `focusflow-backup-${getTodayDateString()}.json`;
           a.click();
+          URL.revokeObjectURL(u);
           showToast('Backup JSON exported successfully', 'success');
         });
       },

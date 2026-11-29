@@ -54,6 +54,7 @@ export const AnalyticsReportsView: React.FC = () => {
   const [goals, setGoals] = useState<SavingsGoal[]>([]);
 
   useEffect(() => {
+    let active = true;
     Promise.all([
       api.getFinanceSummary(filter).catch(() => null),
       api.getFocusStats().catch(() => null),
@@ -65,6 +66,7 @@ export const AnalyticsReportsView: React.FC = () => {
       api.getSavingsGoals().catch(() => [] as SavingsGoal[]),
     ])
       .then(([fs, foc, t, s, inc, exp, b, sg]) => {
+        if (!active) return;
         setFinanceSummary(fs);
         setFocusStats(foc);
         setTasks((t || []).filter((item) => !item.deletedAt));
@@ -75,6 +77,9 @@ export const AnalyticsReportsView: React.FC = () => {
         setGoals((sg || []).filter((item) => !(item as { deletedAt?: string | null }).deletedAt));
       })
       .catch(console.error);
+    return () => {
+      active = false;
+    };
   }, [filter, refreshKey]);
 
   const todayStr = getTodayDateString(settings?.timezone);

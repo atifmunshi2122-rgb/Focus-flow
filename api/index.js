@@ -6949,15 +6949,17 @@ function sendRoomInvitation(db, senderId, input) {
   if (input.squadId && !getMemberRole(db, input.squadId, senderId)) {
     throw new Error("Only squad members can invite to this squad room.");
   }
+  const recipientExists = db.users?.some((u) => u.id === input.recipientId);
+  if (!recipientExists) {
+    throw new Error("Recipient user does not exist.");
+  }
   const privacy = getUserPrivacy(db, input.recipientId);
   if (!privacy.allowRoomInvites || isBlockedBetween(db, senderId, input.recipientId)) {
     throw new Error("Recipient is not accepting study room invitations.");
   }
-  if (input.squadId) {
-    const activeMembers = db.squadMembers.filter((m) => m.squadId === input.squadId).length;
-    if (activeMembers > MAX_ROOM_CAPACITY) {
-      throw new Error("Study room has reached maximum capacity.");
-    }
+  const activeRoom = db.groupSessions?.find((s) => s.id === input.roomId && s.status !== "completed");
+  if (activeRoom && activeRoom.participantIds.length >= MAX_ROOM_CAPACITY) {
+    throw new Error("Study room has reached maximum capacity.");
   }
   const now = Date.now();
   const dup = db.roomInvitations.find(
@@ -12244,7 +12246,8 @@ var FirestoreTransactionalLedgerRepository = class {
   async commitWrite(operationId, record, txId, currentDocumentCondition) {
     const auth = await this.getAuthHeader();
     const url = `${this.getBaseUrl()}:commit`;
-    const docName = `projects/${this.projectId}/databases/${this.databaseId}/documents/${DEFAULT_COLLECTION_NAME}/${operationId}`;
+    const safeOpId = encodeURIComponent(operationId.replace(/\//g, "_"));
+    const docName = `projects/${this.projectId}/databases/${this.databaseId}/documents/${DEFAULT_COLLECTION_NAME}/${safeOpId}`;
     const writeOp = {
       update: {
         name: docName,
@@ -12405,6 +12408,8 @@ var FirestoreTransactionalLedgerRepository = class {
         await this.commitWrite(opId, existing, txId, updateTime ? { updateTime } : void 0);
         return { record: existing, action: "reclaimed" };
       } catch (err) {
+        await this.rollback(txId).catch(() => {
+        });
         if (err?.code === "TRANSACTION_CONTENTION" && attempts < 3) {
           await new Promise((r) => setTimeout(r, 20 + Math.random() * 50));
           continue;
@@ -13813,12 +13818,15 @@ var GoogleCalendarService = class {
       throw new Error("Authorization code and state are required");
     }
     const stateRef = this.firestore.collection("oauth_states").doc(stateId);
-    const stateDoc = await stateRef.get();
-    if (!stateDoc.exists) {
-      throw new Error("Invalid or already used OAuth state");
-    }
-    const stateData = stateDoc.data();
-    await stateRef.delete();
+    const stateData = await this.firestore.runTransaction(async (tx) => {
+      const stateDoc = await tx.get(stateRef);
+      if (!stateDoc.exists) {
+        throw new Error("Invalid or already used OAuth state");
+      }
+      const data = stateDoc.data();
+      tx.delete(stateRef);
+      return data;
+    });
     if (Date.now() > stateData.expiresAt) {
       throw new Error("Expired OAuth state nonce");
     }
@@ -14198,7 +14206,9 @@ var GoogleCalendarService = class {
     if (!accessToken) {
       throw new Error("Google Calendar is not connected or authorization expired");
     }
-    const encodedCal = encodeURIComponent(calendarId);
+    const linkDoc = linkQuery.docs[0];
+    const resolvedCalendarId = linkDoc.data()?.calendarId || calendarId || "primary";
+    const encodedCal = encodeURIComponent(resolvedCalendarId);
     const res = await fetch(`https://www.googleapis.com/calendar/v3/calendars/${encodedCal}/events/${encodeURIComponent(eventId)}`, {
       method: "DELETE",
       headers: { Authorization: `Bearer ${accessToken}` }
@@ -14206,7 +14216,6 @@ var GoogleCalendarService = class {
     if (!res.ok && res.status !== 404 && res.status !== 410) {
       throw new Error(`Failed to delete calendar event (${res.status}): ${await res.text()}`);
     }
-    const linkDoc = linkQuery.docs[0];
     await linkDoc.ref.delete();
   }
   /**
@@ -18397,7 +18406,8 @@ apiRouter.delete("/study/mistakes/:id", async (req, res, next) => {
 });
 apiRouter.get("/audit-logs", (req, res) => {
   const { userId } = getAuth(req);
-  const limit = typeof req.query.limit === "string" ? parseInt(req.query.limit, 10) : 100;
+  const rawLimit = typeof req.query.limit === "string" ? parseInt(req.query.limit, 10) : 100;
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(500, rawLimit)) : 100;
   const logs = dbService.getAuditLogs(userId, limit);
   res.json(logs);
 });
@@ -18997,10 +19007,13 @@ apiRouter.get("/sheet-hub/sample-semester3", async (_req, res) => {
     const { detectWorkbookSchema: detectWorkbookSchema2 } = await Promise.resolve().then(() => (init_schemaDetector(), schemaDetector_exports));
     const candidatePaths = [
       path6.resolve(process.cwd(), "test/fixtures/Semester 3 - Syllabus & Topic Tracker.xlsx"),
-      path6.resolve(process.cwd(), "Semester 3 - Syllabus & Topic Tracker.xlsx"),
-      "/Users/munshimdatif/Downloads/Semester 3 - Syllabus & Topic Tracker.xlsx"
+      path6.resolve(process.cwd(), "Semester 3 - Syllabus & Topic Tracker.xlsx")
     ];
-    const fixturePath = candidatePaths.find((p) => fs7.existsSync(p)) || candidatePaths[0];
+    const fixturePath = candidatePaths.find((p) => fs7.existsSync(p));
+    if (!fixturePath) {
+      res.status(404).json({ error: "Sample workbook fixture not found", code: "FIXTURE_NOT_FOUND" });
+      return;
+    }
     const parsedTabs = parseLocalXlsxFixture2(fixturePath);
     const inspectedWorkbook = detectWorkbookSchema2(parsedTabs);
     const inspectedTabs = inspectedWorkbook.tabs;
@@ -19045,8 +19058,8 @@ apiRouter.get("/sheet-hub/sample-semester3", async (_req, res) => {
         pulledAt: (/* @__PURE__ */ new Date()).toISOString()
       }
     });
-  } catch (err) {
-    res.status(500).json({ error: String(err), code: "FIXTURE_LOAD_ERROR" });
+  } catch {
+    res.status(500).json({ error: "Failed to load sample workbook fixture", code: "FIXTURE_LOAD_ERROR" });
   }
 });
 apiRouter.get("/backup/export", (req, res) => {
@@ -19520,7 +19533,7 @@ apiRouter.post("/whiteboard", async (req, res) => {
   if (!auth) return;
   const body = req.body || {};
   const dataUrl = typeof body.dataUrl === "string" ? body.dataUrl.trim() : "";
-  const isDataUrl = /^data:image\/(png|jpeg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(dataUrl) || dataUrl.startsWith("data:image/") && dataUrl.length <= 2 * 1024 * 1024;
+  const isDataUrl = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(dataUrl) && dataUrl.length <= 2 * 1024 * 1024;
   if (!isDataUrl) {
     res.status(400).json({
       error: "Invalid whiteboard dataUrl: must be a valid base64 image data URL under 2MB",
@@ -20518,10 +20531,14 @@ apiRouter.post("/social/users/:id/report", async (req, res) => {
   }
 });
 apiRouter.put("/social/privacy", async (req, res) => {
-  const { userId } = getAuth(req);
-  const next = updateUserPrivacy(dbService.getRawDatabase(), userId, req.body || {});
-  await dbService.save();
-  res.json(next);
+  try {
+    const { userId } = getAuth(req);
+    const next = updateUserPrivacy(dbService.getRawDatabase(), userId, req.body || {});
+    await dbService.save();
+    res.json(next);
+  } catch (err) {
+    res.status(500).json({ error: err?.message || "Failed to update privacy settings" });
+  }
 });
 apiRouter.post("/social/squads", async (req, res) => {
   const { userId } = getAuth(req);
@@ -20699,14 +20716,18 @@ apiRouter.delete("/social/chat/:id", async (req, res) => {
   }
 });
 apiRouter.post("/social/notifications/:id/read", async (req, res) => {
-  const { userId } = getAuth(req);
-  const db = dbService.getRawDatabase();
-  const n = (db.socialNotifications || []).find((x) => x.id === req.params.id && x.userId === userId);
-  if (n) {
-    n.read = true;
-    await dbService.save();
+  try {
+    const { userId } = getAuth(req);
+    const db = dbService.getRawDatabase();
+    const n = (db.socialNotifications || []).find((x) => x.id === req.params.id && x.userId === userId);
+    if (n) {
+      n.read = true;
+      await dbService.save();
+    }
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || "Failed to mark notification read" });
   }
-  res.json({ success: true });
 });
 apiRouter.get("/habits", (req, res) => {
   const { userId } = getAuth(req);
@@ -20715,25 +20736,57 @@ apiRouter.get("/habits", (req, res) => {
   res.json(list.filter((h) => h.userId === userId && !h.deletedAt));
 });
 apiRouter.post("/habits", async (req, res) => {
-  const { userId } = getAuth(req);
-  const db = dbService.getRawDatabase();
-  if (!Array.isArray(db.habits)) db.habits = [];
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  const created = {
-    id: req.body?.id || `hab_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    userId,
-    title: String(req.body?.title || "Daily Habit").trim().slice(0, 128),
-    category: req.body?.category || "Study",
-    targetPerWeek: Number(req.body?.targetPerWeek ?? 7),
-    completedDates: Array.isArray(req.body?.completedDates) ? req.body.completedDates : [],
-    bestStreakDays: Number(req.body?.bestStreakDays ?? 0),
-    createdAt: nowIso,
-    updatedAt: nowIso,
-    deletedAt: null
-  };
-  db.habits.unshift(created);
-  await dbService.save();
-  res.status(201).json(created);
+  try {
+    const { userId } = getAuth(req);
+    const db = dbService.getRawDatabase();
+    if (!Array.isArray(db.habits)) db.habits = [];
+    const rawId = req.body?.id;
+    const safeId = typeof rawId === "string" && /^[a-zA-Z0-9_-]{3,80}$/.test(rawId.trim()) ? rawId.trim() : `hab_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const targetPerWeek = req.body?.targetPerWeek !== void 0 ? parsePositiveInt(req.body.targetPerWeek, 1, 7) : 7;
+    if (targetPerWeek === null) {
+      res.status(400).json({ error: "targetPerWeek must be an integer between 1 and 7" });
+      return;
+    }
+    const bestStreakDays = req.body?.bestStreakDays !== void 0 ? parseNonNegativeInt(req.body.bestStreakDays, 1e4) : 0;
+    if (bestStreakDays === null) {
+      res.status(400).json({ error: "bestStreakDays must be a non-negative integer" });
+      return;
+    }
+    let completedDates = [];
+    if (req.body?.completedDates !== void 0) {
+      if (!Array.isArray(req.body.completedDates)) {
+        res.status(400).json({ error: "completedDates must be an array of YYYY-MM-DD strings" });
+        return;
+      }
+      for (const d of req.body.completedDates) {
+        const parsed = parseIsoDate(d);
+        if (!parsed) {
+          res.status(400).json({ error: "completedDates entries must be valid YYYY-MM-DD dates" });
+          return;
+        }
+        completedDates.push(parsed);
+      }
+      completedDates = Array.from(new Set(completedDates)).sort();
+    }
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const created = {
+      id: safeId,
+      userId,
+      title: String(req.body?.title || "Daily Habit").trim().slice(0, 128) || "Daily Habit",
+      category: typeof req.body?.category === "string" && req.body.category.trim() ? req.body.category.trim().slice(0, 64) : "Study",
+      targetPerWeek,
+      completedDates,
+      bestStreakDays,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      deletedAt: null
+    };
+    db.habits.unshift(created);
+    await dbService.save();
+    res.status(201).json(created);
+  } catch (err) {
+    res.status(500).json({ error: err?.message || "Failed to create habit" });
+  }
 });
 function validateAndApplyHabitUpdate(habit, rawBody) {
   const body = rawBody && typeof rawBody === "object" ? rawBody : {};
@@ -20807,66 +20860,78 @@ function validateAndApplyHabitUpdate(habit, rawBody) {
   return { ok: true };
 }
 apiRouter.post("/habits/:id/toggle", async (req, res) => {
-  const { userId } = getAuth(req);
-  const db = dbService.getRawDatabase();
-  const list = Array.isArray(db.habits) ? db.habits : [];
-  const habit = list.find((h) => h.id === req.params.id && h.userId === userId && !h.deletedAt);
-  if (!habit) {
-    res.status(404).json({ error: "Habit not found" });
-    return;
-  }
-  const userSettings = Array.isArray(db.userSettings) ? db.userSettings.find((s) => s.userId === userId) : void 0;
-  const tz = userSettings?.timezone || DEFAULT_TIMEZONE;
-  const rawDate = req.body?.dateStr ?? req.body?.date;
-  let dateStr;
-  if (rawDate !== void 0 && rawDate !== null && rawDate !== "") {
-    const parsedDate = parseIsoDate(rawDate);
-    if (!parsedDate) {
-      res.status(400).json({ error: "dateStr must be a valid YYYY-MM-DD date" });
+  try {
+    const { userId } = getAuth(req);
+    const db = dbService.getRawDatabase();
+    const list = Array.isArray(db.habits) ? db.habits : [];
+    const habit = list.find((h) => h.id === req.params.id && h.userId === userId && !h.deletedAt);
+    if (!habit) {
+      res.status(404).json({ error: "Habit not found" });
       return;
     }
-    dateStr = parsedDate;
-  } else {
-    dateStr = getTodayDateString(tz);
+    const userSettings = Array.isArray(db.userSettings) ? db.userSettings.find((s) => s.userId === userId) : void 0;
+    const tz = userSettings?.timezone || DEFAULT_TIMEZONE;
+    const rawDate = req.body?.dateStr ?? req.body?.date;
+    let dateStr;
+    if (rawDate !== void 0 && rawDate !== null && rawDate !== "") {
+      const parsedDate = parseIsoDate(rawDate);
+      if (!parsedDate) {
+        res.status(400).json({ error: "dateStr must be a valid YYYY-MM-DD date" });
+        return;
+      }
+      dateStr = parsedDate;
+    } else {
+      dateStr = getTodayDateString(tz);
+    }
+    const set = new Set(Array.isArray(habit.completedDates) ? habit.completedDates : []);
+    if (set.has(dateStr)) set.delete(dateStr);
+    else set.add(dateStr);
+    habit.completedDates = Array.from(set).sort();
+    habit.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    await dbService.save();
+    res.json(habit);
+  } catch (err) {
+    res.status(500).json({ error: err?.message || "Failed to toggle habit" });
   }
-  const set = new Set(Array.isArray(habit.completedDates) ? habit.completedDates : []);
-  if (set.has(dateStr)) set.delete(dateStr);
-  else set.add(dateStr);
-  habit.completedDates = Array.from(set).sort();
-  habit.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-  await dbService.save();
-  res.json(habit);
 });
 var handleUpdateHabit = async (req, res) => {
-  const { userId } = getAuth(req);
-  const db = dbService.getRawDatabase();
-  const list = Array.isArray(db.habits) ? db.habits : [];
-  const habit = list.find((h) => h.id === req.params.id && h.userId === userId && !h.deletedAt);
-  if (!habit) {
-    res.status(404).json({ error: "Habit not found" });
-    return;
+  try {
+    const { userId } = getAuth(req);
+    const db = dbService.getRawDatabase();
+    const list = Array.isArray(db.habits) ? db.habits : [];
+    const habit = list.find((h) => h.id === req.params.id && h.userId === userId && !h.deletedAt);
+    if (!habit) {
+      res.status(404).json({ error: "Habit not found" });
+      return;
+    }
+    const applied = validateAndApplyHabitUpdate(habit, req.body);
+    if (!applied.ok) {
+      res.status(400).json({ error: applied.error });
+      return;
+    }
+    await dbService.save();
+    res.json(habit);
+  } catch (err) {
+    res.status(500).json({ error: err?.message || "Failed to update habit" });
   }
-  const applied = validateAndApplyHabitUpdate(habit, req.body);
-  if (!applied.ok) {
-    res.status(400).json({ error: applied.error });
-    return;
-  }
-  await dbService.save();
-  res.json(habit);
 };
 apiRouter.put("/habits/:id", handleUpdateHabit);
 apiRouter.patch("/habits/:id", handleUpdateHabit);
 apiRouter.delete("/habits/:id", async (req, res) => {
-  const { userId } = getAuth(req);
-  const db = dbService.getRawDatabase();
-  const list = Array.isArray(db.habits) ? db.habits : [];
-  const habit = list.find((h) => h.id === req.params.id && h.userId === userId);
-  if (habit) {
-    habit.deletedAt = (/* @__PURE__ */ new Date()).toISOString();
-    habit.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-    await dbService.save();
+  try {
+    const { userId } = getAuth(req);
+    const db = dbService.getRawDatabase();
+    const list = Array.isArray(db.habits) ? db.habits : [];
+    const habit = list.find((h) => h.id === req.params.id && h.userId === userId);
+    if (habit) {
+      habit.deletedAt = (/* @__PURE__ */ new Date()).toISOString();
+      habit.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+      await dbService.save();
+    }
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || "Failed to delete habit" });
   }
-  res.json({ success: true });
 });
 apiRouter.use((_req, res) => {
   res.status(404).json({ error: "API route not found" });

@@ -2162,7 +2162,7 @@ export const StudyView: React.FC = () => {
           {/* Filters: Academic Tier + Subject Select + Search */}
           <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
             {/* Academic Tiers */}
-            <div className="flex flex-wrap items-center gap-1.5 py-1">
+            <div className="flex items-center gap-1.5 overflow-x-auto sm:flex-wrap no-scrollbar py-1 max-w-full min-w-0">
               <button
                 type="button"
                 onClick={() => {
@@ -2221,12 +2221,12 @@ export const StudyView: React.FC = () => {
             </div>
 
             {/* Subject Dropdown & Search */}
-            <div className="flex items-center gap-2">
-              <div className="flex items-center gap-1">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 min-w-0">
+              <div className="flex items-center gap-1 min-w-0">
                 <select
                   value={selectedSubjectCode}
                   onChange={(e) => setSelectedSubjectCode(e.target.value)}
-                  className="px-3 py-1.5 text-xs rounded-xl bg-[var(--ff-surface-card)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)] focus:outline-none"
+                  className="flex-1 sm:flex-none min-w-0 max-w-full px-3 py-1.5 text-xs rounded-xl bg-[var(--ff-surface-card)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)] focus:outline-none"
                 >
                   <option value="all">All Subjects ({visibleSubjects.length})</option>
                   {visibleSubjects.map((sub) => (

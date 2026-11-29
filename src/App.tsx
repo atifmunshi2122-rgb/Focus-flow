@@ -127,6 +127,8 @@ const MOBILE_MORE_SECTIONS: Array<{ title: string; items: MobileMoreItem[] }> = 
       { id: 'planner', label: 'Smart Planner', shortLabel: 'Planner', icon: Calendar, badge: 'Auto' },
       { id: 'fitness', label: 'Fitness & Health', shortLabel: 'Fitness', icon: Dumbbell, badge: 'New' },
       { id: 'career', label: 'Career & DSA OS', shortLabel: 'Career', icon: Briefcase, badge: 'New' },
+      { id: 'gamification', label: 'Study RPG', shortLabel: 'Study RPG', icon: Trophy, badge: 'XP' },
+      { id: 'social', label: 'Social & Squads', shortLabel: 'Social', icon: Users, badge: 'New' },
       { id: 'my_home', label: 'My Home', shortLabel: 'Home', icon: Home, badge: '3D' },
       { id: 'avatar_studio', label: 'Avatar Studio', shortLabel: 'Avatar', icon: Sparkles, badge: '3D' },
     ],
@@ -232,6 +234,30 @@ const MainContent: React.FC = () => {
     setQuickActionOpen(true);
   };
 
+  // Handle PWA Home-Screen Shortcuts (?shortcut=focus|expense|task|study)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const sc = params.get('shortcut');
+    if (!sc) return;
+    if (sc === 'focus') {
+      setCurrentTab('focus');
+      if (!isRunning) startTimer();
+    } else if (sc === 'expense') {
+      setCurrentTab('finance');
+      handleOpenQuickAction('expense', undefined, 'finance');
+    } else if (sc === 'task') {
+      setCurrentTab('tasks');
+      handleOpenQuickAction('task', undefined, 'global');
+    } else if (sc === 'study') {
+      setCurrentTab('study');
+    }
+    params.delete('shortcut');
+    const cleanUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}${window.location.hash}`;
+    window.history.replaceState({}, '', cleanUrl);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Global keyboard shortcuts (Cmd/Ctrl + K, Alt + 1..8, Quick Actions N, E, I, F, ?)
   useEffect(() => {
     const enabled = settings?.keyboardShortcutsEnabled ?? true;
@@ -325,8 +351,14 @@ const MainContent: React.FC = () => {
         }
       }
 
-      // If user is currently typing in an input field, do not trigger single-key action shortcuts
-      if (isFormElement(document.activeElement)) {
+      // If user is currently typing in an input field or an overlay modal is open, do not trigger single-key shortcuts
+      if (
+        isFormElement(document.activeElement) ||
+        quickActionOpen ||
+        quickCaptureOpen ||
+        keyboardShortcutsGuideOpen ||
+        confirmDialogState?.isOpen
+      ) {
         return;
       }
 
@@ -339,19 +371,19 @@ const MainContent: React.FC = () => {
           e.preventDefault();
           togglePrivacyBlur();
           showToast(privacyBlur ? 'Privacy Blur OFF' : 'Privacy Blur ON (Shift+H)', 'info');
-        } else if (e.key.toLowerCase() === 'n') {
+        } else if (!e.shiftKey && e.key.toLowerCase() === 'n') {
           e.preventDefault();
           setQuickActionInitialType('task');
           setQuickActionOpen(true);
-        } else if (e.key.toLowerCase() === 'e') {
+        } else if (!e.shiftKey && e.key.toLowerCase() === 'e') {
           e.preventDefault();
           setQuickActionInitialType('expense');
           setQuickActionOpen(true);
-        } else if (e.key.toLowerCase() === 'i') {
+        } else if (!e.shiftKey && e.key.toLowerCase() === 'i') {
           e.preventDefault();
           setQuickActionInitialType('income');
           setQuickActionOpen(true);
-        } else if (e.key.toLowerCase() === 'f') {
+        } else if (!e.shiftKey && e.key.toLowerCase() === 'f') {
           e.preventDefault();
           if (isRunning) {
             pauseTimer();
@@ -378,6 +410,12 @@ const MainContent: React.FC = () => {
     setQuickActionInitialType,
     mobileMoreOpen,
     mobileOpen,
+    privacyBlur,
+    togglePrivacyBlur,
+    quickActionOpen,
+    quickCaptureOpen,
+    keyboardShortcutsGuideOpen,
+    confirmDialogState?.isOpen,
   ]);
 
   // Lock background page scroll while any mobile navigation drawer is open
@@ -434,8 +472,8 @@ const MainContent: React.FC = () => {
               ? 'true'
               : undefined
           }
-          className="flex-1 p-4 sm:p-6 lg:p-8 w-full max-w-[1920px] mx-auto min-w-0 pb-[calc(5.5rem+env(safe-area-inset-bottom))] lg:pb-8"
-          style={{ paddingBottom: isFullAppPreview ? '8rem' : undefined }}
+          className="flex-1 px-3 py-3.5 sm:p-6 lg:p-8 w-full max-w-[1920px] mx-auto min-w-0 pb-[calc(6rem+env(safe-area-inset-bottom))] lg:pb-8"
+          style={{ paddingBottom: isFullAppPreview ? '8.5rem' : undefined }}
         >
           {!isAuthenticated && Boolean(user) && !guestBannerDismissed && (
             <div
@@ -498,9 +536,9 @@ const MainContent: React.FC = () => {
                   )}
 
                   {currentTab === 'focus' && (
-                    <div className="space-y-8">
-                      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-                        <div className="lg:col-span-5 lg:sticky lg:top-20 max-h-[calc(100dvh-6rem)] overflow-y-auto scrollbar-thin">
+                    <div className="space-y-6 lg:space-y-8">
+                      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start">
+                        <div className="lg:col-span-5 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:overflow-y-auto scrollbar-thin">
                           <PomodoroTimer />
                         </div>
                         <div className="lg:col-span-7">

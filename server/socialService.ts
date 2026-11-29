@@ -613,15 +613,17 @@ export function sendRoomInvitation(
   if (input.squadId && !getMemberRole(db, input.squadId, senderId)) {
     throw new Error('Only squad members can invite to this squad room.');
   }
+  const recipientExists = db.users?.some((u) => u.id === input.recipientId);
+  if (!recipientExists) {
+    throw new Error('Recipient user does not exist.');
+  }
   const privacy = getUserPrivacy(db, input.recipientId);
   if (!privacy.allowRoomInvites || isBlockedBetween(db, senderId, input.recipientId)) {
     throw new Error('Recipient is not accepting study room invitations.');
   }
-  if (input.squadId) {
-    const activeMembers = db.squadMembers!.filter((m) => m.squadId === input.squadId).length;
-    if (activeMembers > MAX_ROOM_CAPACITY) {
-      throw new Error('Study room has reached maximum capacity.');
-    }
+  const activeRoom = db.groupSessions?.find((s) => s.id === input.roomId && s.status !== 'completed');
+  if (activeRoom && activeRoom.participantIds.length >= MAX_ROOM_CAPACITY) {
+    throw new Error('Study room has reached maximum capacity.');
   }
   const now = Date.now();
   const dup = db.roomInvitations!.find(

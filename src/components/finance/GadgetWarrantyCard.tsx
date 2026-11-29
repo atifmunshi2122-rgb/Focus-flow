@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { Laptop, Plus, ShieldAlert, Trash2 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { formatCurrency, toPaise } from '../../lib/currency.ts';
 import { DEFAULT_TIMEZONE, getTodayDateString } from '../../lib/dateTime.ts';
+import { useUidScopedState } from '../../lib/useUidScopedState.ts';
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput } from '../ui/ThemePrimitives.tsx';
 
 export interface GadgetWarrantyItem {
@@ -31,28 +32,16 @@ export const GadgetWarrantyCard: React.FC = () => {
   const { user, firebaseUser, currency, settings, showToast } = useApp();
   const uid = firebaseUser?.uid || user?.id || 'usr_guest';
   const todayStr = getTodayDateString(settings?.timezone || DEFAULT_TIMEZONE);
-  const storageKey = `ff_gadget_warranty_v1_${uid}`;
 
-  const [gadgets, setGadgets] = useState<GadgetWarrantyItem[]>(() => {
-    try {
-      const raw = window.localStorage.getItem(storageKey);
-      return raw ? JSON.parse(raw) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [gadgets, setGadgets] = useUidScopedState<GadgetWarrantyItem[]>(
+    'ff_gadget_warranty_v1_',
+    uid,
+    () => []
+  );
   const [name, setName] = useState('');
   const [price, setPrice] = useState('');
   const [purchaseDate, setPurchaseDate] = useState(todayStr);
   const [warrantyUntil, setWarrantyUntil] = useState('');
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(storageKey, JSON.stringify(gadgets));
-    } catch {
-      // ignore
-    }
-  }, [storageKey, gadgets]);
 
   const handleAdd = (e: React.FormEvent) => {
     e.preventDefault();

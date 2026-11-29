@@ -36,6 +36,8 @@ import {
   resolveDefaultCategoryForReason,
 } from '../../lib/expenseReasons.ts';
 import type { ExpenseCategory, Bill } from '../../types/index.ts';
+import { parseUpiOrBankSms } from '../../lib/upiSmsParser.ts';
+import { triggerHaptic } from '../../lib/haptics.ts';
 
 export type QuickActionType =
   | 'task'
@@ -138,6 +140,40 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
   const [paymentMethod, setPaymentMethod] = useState<
     'credit_card' | 'debit_card' | 'upi_bank' | 'cash'
   >('upi_bank');
+
+  // Bank / UPI SMS Paste-to-Log state
+  const [smsText, setSmsText] = useState('');
+  const [smsOpen, setSmsOpen] = useState(false);
+
+  const handleParseSms = () => {
+    const parsed = parseUpiOrBankSms(smsText);
+    if (!parsed) {
+      setFormError('Could not detect an amount in that SMS. Try pasting a full bank/UPI alert.');
+      return;
+    }
+    setFormError(null);
+    if (parsed.date) setDate(parsed.date);
+    setPaymentMethod(parsed.paymentMethod);
+    if (parsed.type === 'income') {
+      setActiveType('income');
+      setIncomeSource(parsed.merchant);
+      setIncomeAmount(String(parsed.amount));
+      setIncomeCategory(parsed.category);
+      if (parsed.referenceId) setIncomeNotes(`Ref: ${parsed.referenceId}`);
+    } else {
+      setActiveType('expense');
+      setIsCustomReason(true);
+      setSelectedReason('Custom');
+      setCustomReasonInput(parsed.merchant);
+      setCurrentAmount(String(parsed.amount));
+      setCurrentCategory(parsed.category);
+      if (parsed.referenceId) setCurrentNotes(`UTR/Ref: ${parsed.referenceId}`);
+    }
+    triggerHaptic('success');
+    setSmsText('');
+    setSmsOpen(false);
+    showToast(`Parsed ${parsed.type}: ${parsed.merchant} (${parsed.amount})`, 'success');
+  };
 
   // Daily Expense Manager states (multiple entries in one session)
   const [expenseEntries, setExpenseEntries] = useState<ExpenseSessionEntry[]>([]);
@@ -807,6 +843,44 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
                       <option value="credit_card">Credit Card</option>
                     </select>
                   </div>
+                </div>
+
+                {/* 1-Click Bank / UPI SMS Paste-to-Log */} 
+                <div className="rounded-xl border border-dashed border-[var(--ff-accent-border)] bg-[var(--ff-accent-soft)]/40 p-2.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-[var(--ff-accent-text)]">
+                      ⚡ Paste Bank / UPI SMS (Auto-Fill)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSmsOpen((v) => !v)}
+                      className="text-[11px] font-semibold text-[var(--ff-accent-text)] hover:underline cursor-pointer"
+                    >
+                      {smsOpen ? 'Hide' : 'Paste SMS'}
+                    </button>
+                  </div>
+                  {smsOpen && (
+                    <div className="space-y-2">
+                      <textarea
+                        rows={2}
+                        value={smsText}
+                        onChange={(e) => setSmsText(e.target.value)}
+                        placeholder="e.g. Debited Rs.240 at Zomato via UPI on 29-Nov-26 Ref 43219876"
+                        className="ff-input w-full px-2.5 py-1.5 text-xs"
+                      />
+                      <div className="flex justify-end">
+                        <ThemeButton
+                          type="button"
+                          variant="primary"
+                          size="xs"
+                          disabled={!smsText.trim()}
+                          onClick={handleParseSms}
+                        >
+                          Parse &amp; Auto-Fill
+                        </ThemeButton>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Daily Item Composer Card */}

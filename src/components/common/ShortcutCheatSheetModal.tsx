@@ -75,7 +75,7 @@ export const ShortcutCheatSheetModal: React.FC<ShortcutCheatSheetModalProps> = (
           f: { tab: 'focus', label: 'Focus & Pomodoro' },
           t: { tab: 'tasks', label: 'Tasks' },
           s: { tab: 'study', label: 'Study OS' },
-          h: { tab: 'home', label: '3D My Home' },
+          h: { tab: 'my_home', label: '3D My Home' },
           n: { tab: 'finance', label: 'Finance' },
           a: { tab: 'analytics', label: 'Analytics' },
         };

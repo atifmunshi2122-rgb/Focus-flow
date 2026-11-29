@@ -587,7 +587,7 @@ export const SettingsView: React.FC = () => {
       )}
 
       {/* Mobile Category Selector (Scrollable Horizontal Pill Navigation) */}
-      <div className="lg:hidden overflow-x-auto pb-1 scrollbar-none">
+      <div className="lg:hidden overflow-x-auto pb-1 no-scrollbar max-w-full">
         <div className="flex items-center gap-1.5 min-w-max">
           {SETTINGS_CATEGORIES.map((cat) => {
             const Icon = cat.icon;

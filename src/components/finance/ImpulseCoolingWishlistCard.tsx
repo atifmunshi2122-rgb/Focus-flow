@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Clock, Flame, Hourglass, Plus, ShieldCheck, ShoppingBag, Trash2 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { formatCurrency, toPaise } from '../../lib/currency.ts';
+import { useUidScopedState } from '../../lib/useUidScopedState.ts';
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput } from '../ui/ThemePrimitives.tsx';
 
 export interface CoolingWishlistItem {
@@ -25,24 +26,17 @@ export function formatCoolingRemaining(remainingMs: number): string {
 export const ImpulseCoolingWishlistCard: React.FC = () => {
   const { user, firebaseUser, currency, showToast } = useApp();
   const uid = firebaseUser?.uid || user?.id || 'usr_guest';
-  const storageKey = `ff_impulse_wishlist_v1_${uid}`;
-  const dailyBudgetKey = `ff_impulse_daily_budget_v1_${uid}`;
 
-  const [items, setItems] = useState<CoolingWishlistItem[]>(() => {
-    try {
-      const raw = window.localStorage.getItem(storageKey);
-      return raw ? JSON.parse(raw) : [];
-    } catch {
-      return [];
-    }
-  });
-  const [dailyBudgetRupees, setDailyBudgetRupees] = useState<string>(() => {
-    try {
-      return window.localStorage.getItem(dailyBudgetKey) || '500';
-    } catch {
-      return '500';
-    }
-  });
+  const [items, setItems] = useUidScopedState<CoolingWishlistItem[]>(
+    'ff_impulse_wishlist_v1_',
+    uid,
+    () => []
+  );
+  const [dailyBudgetRupees, setDailyBudgetRupees] = useUidScopedState<string>(
+    'ff_impulse_daily_budget_v1_',
+    uid,
+    () => '500'
+  );
   const [name, setName] = useState('');
   const [price, setPrice] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -51,22 +45,6 @@ export const ImpulseCoolingWishlistCard: React.FC = () => {
     const id = window.setInterval(() => setNowMs(Date.now()), 60000);
     return () => window.clearInterval(id);
   }, []);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(storageKey, JSON.stringify(items));
-    } catch {
-      // ignore
-    }
-  }, [storageKey, items]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(dailyBudgetKey, dailyBudgetRupees);
-    } catch {
-      // ignore
-    }
-  }, [dailyBudgetKey, dailyBudgetRupees]);
 
   const dailyBudgetPaise = Math.max(100, toPaise(Number(dailyBudgetRupees) || 500));
 

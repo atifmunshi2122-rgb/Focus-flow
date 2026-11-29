@@ -40,8 +40,15 @@ export const AmbientMixerPopover: React.FC = () => {
         setOpen(false);
       }
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
     window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
   }, [open]);
 
   const handleLayerChange = async (id: AmbientLayerId, value: number) => {
@@ -88,7 +95,11 @@ export const AmbientMixerPopover: React.FC = () => {
       </button>
 
       {open && (
-        <div className="absolute right-0 mt-2 w-72 sm:w-80 rounded-2xl bg-[var(--ff-surface-elevated)] border border-[var(--ff-border-color)] shadow-2xl p-4 z-50 space-y-3.5">
+        <div
+          role="dialog"
+          aria-label="Ambient Sound Mixer"
+          className="fixed top-[4.25rem] right-3 sm:right-5 w-[min(20rem,calc(100vw-1.5rem))] rounded-2xl bg-[var(--ff-surface-elevated)] border border-[var(--ff-border-color)] shadow-2xl p-4 z-[60] space-y-3.5"
+        >
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-1.5">
               <Volume2 className="w-4 h-4 text-[var(--ff-accent-text)]" />

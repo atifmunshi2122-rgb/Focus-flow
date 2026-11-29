@@ -230,6 +230,7 @@ export const SmartDailyPlanner: React.FC = () => {
 
   // Toggle Task Completion
   const handleToggleTask = async (task: Task) => {
+    if (/^(sp_|rev_|ex_)/.test(task.id)) return;
     const nextStatus = task.status === 'completed' ? 'todo' : 'completed';
     const nowIso = new Date().toISOString();
     try {

@@ -223,20 +223,20 @@ export class GoogleCalendarService {
     }
 
     const stateRef = this.firestore.collection('oauth_states').doc(stateId);
-    const stateDoc = await stateRef.get();
-
-    if (!stateDoc.exists) {
-      throw new Error('Invalid or already used OAuth state');
-    }
-
-    const stateData = stateDoc.data() as {
-      userId: string;
-      redirectUri: string;
-      expiresAt: number;
-    };
-
-    // Immediately delete state to guarantee single-use invariant
-    await stateRef.delete();
+    const stateData = await this.firestore.runTransaction(async (tx: any) => {
+      const stateDoc = await tx.get(stateRef);
+      if (!stateDoc.exists) {
+        throw new Error('Invalid or already used OAuth state');
+      }
+      const data = stateDoc.data() as {
+        userId: string;
+        redirectUri: string;
+        expiresAt: number;
+      };
+      // Atomically delete state inside the transaction to guarantee single-use invariant
+      tx.delete(stateRef);
+      return data;
+    });
 
     if (Date.now() > stateData.expiresAt) {
       throw new Error('Expired OAuth state nonce');
@@ -770,7 +770,9 @@ export class GoogleCalendarService {
       throw new Error('Google Calendar is not connected or authorization expired');
     }
 
-    const encodedCal = encodeURIComponent(calendarId);
+    const linkDoc = linkQuery.docs[0];
+    const resolvedCalendarId = (linkDoc.data()?.calendarId as string | undefined) || calendarId || 'primary';
+    const encodedCal = encodeURIComponent(resolvedCalendarId);
     const res = await fetch(`https://www.googleapis.com/calendar/v3/calendars/${encodedCal}/events/${encodeURIComponent(eventId)}`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${accessToken}` },
@@ -781,7 +783,6 @@ export class GoogleCalendarService {
     }
 
     // Delete mapping
-    const linkDoc = linkQuery.docs[0];
     await linkDoc.ref.delete();
   }
 

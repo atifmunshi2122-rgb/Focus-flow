@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   Award,
@@ -60,6 +60,12 @@ export const HomeWorkoutHubView: React.FC = () => {
   const todayKey = getTodayKey();
 
   const [store, setStore] = useState<HomeWorkoutStore>(() => loadHomeWorkoutStore(activeUid));
+  const loadedUidRef = React.useRef<string>(activeUid);
+  useEffect(() => {
+    if (loadedUidRef.current === activeUid) return;
+    loadedUidRef.current = activeUid;
+    setStore(loadHomeWorkoutStore(activeUid));
+  }, [activeUid]);
   const [subTab, setSubTab] = useState<FitnessSubTab>('workouts');
   const [activeRoutine, setActiveRoutine] = useState<HomeWorkoutRoutine | null>(null);
   const [selectedMuscle, setSelectedMuscle] = useState<MuscleGroup | null>(null);

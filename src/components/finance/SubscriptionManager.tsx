@@ -5,6 +5,7 @@ import { api } from '../../lib/api.ts';
 import { SubscriptionPlan, ExpenseCategory } from '../../types/index.ts';
 import { DEFAULT_TIMEZONE, getTodayDateString } from '../../lib/dateTime.ts';
 import { formatCurrency, toPaise, toMajorCurrency } from '../../lib/currency.ts';
+import { useUidScopedState } from '../../lib/useUidScopedState.ts';
 import { ThemeCard, ThemeButton, ThemeInput, ThemeBadge } from '../ui/ThemePrimitives.tsx';
 import { AnimatedNumber, MotionStaggerGrid, MotionStaggerItem, SkeletonList, useMotionPreferences } from '../ui/MotionPrimitives.tsx';
 import { getSpringTransition, MOTION_DURATION } from '../../theme/motionTokens.ts';
@@ -36,7 +37,8 @@ export function findTrialBombSubscriptions(subs: SubscriptionPlan[], todayStr: s
 }
 
 export const SubscriptionManager: React.FC = () => {
-  const { currency, settings, showToast, refreshKey, triggerRefresh, confirmAction } = useApp();
+  const { user, firebaseUser, currency, settings, showToast, refreshKey, triggerRefresh, confirmAction } = useApp();
+  const uid = firebaseUser?.uid || user?.id || 'usr_guest';
   const { intensity, isDisabled } = useMotionPreferences();
   const tz = settings?.timezone || DEFAULT_TIMEZONE;
   const todayStr = useMemo(() => getTodayDateString(tz), [tz]);
@@ -61,25 +63,14 @@ export const SubscriptionManager: React.FC = () => {
   const [formUrl, setFormUrl] = useState('');
   const [formNotes, setFormNotes] = useState('');
   const [saving, setSaving] = useState(false);
-  const [unusedSubIds, setUnusedSubIds] = useState<string[]>(() => {
-    try {
-      const raw = window.localStorage.getItem('ff_sub_audit_unused_v1');
-      return raw ? JSON.parse(raw) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [unusedSubIds, setUnusedSubIds] = useUidScopedState<string[]>(
+    'ff_sub_audit_unused_v1_',
+    uid,
+    () => []
+  );
 
   const toggleUnusedFlag = (id: string) => {
-    setUnusedSubIds((prev) => {
-      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
-      try {
-        window.localStorage.setItem('ff_sub_audit_unused_v1', JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      return next;
-    });
+    setUnusedSubIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
   const fetchSubscriptions = useCallback(() => {

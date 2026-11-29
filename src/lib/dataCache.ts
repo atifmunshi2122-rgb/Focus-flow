@@ -314,6 +314,11 @@ class ClientDataCache {
         this.entries.delete(key);
       }
     }
+    for (const key of Array.from(this.inFlightPromises.keys())) {
+      if (key.includes(domainPrefix)) {
+        this.inFlightPromises.delete(key);
+      }
+    }
   }
 
   /**

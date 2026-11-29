@@ -85,13 +85,21 @@ function normalizeDateToIso(raw: string): string | null {
   }
   const parsed = Date.parse(s);
   if (Number.isFinite(parsed)) {
-    return new Date(parsed).toISOString().slice(0, 10);
+    const d = new Date(parsed);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
   }
   return null;
 }
 
 function parseAmountNumber(raw: string): number {
-  const cleaned = raw.replace(/[₹$€£,\s]/g, '').replace(/^(dr|cr)/i, '');
+  const trimmed = raw.trim();
+  if (/^cr\b|\bcr$/i.test(trimmed) || trimmed.startsWith('+')) {
+    return 0;
+  }
+  const cleaned = trimmed.replace(/[₹$€£,\s]/g, '').replace(/^(dr|cr)/i, '');
   const n = Number(cleaned);
   return Number.isFinite(n) ? Math.abs(n) : 0;
 }

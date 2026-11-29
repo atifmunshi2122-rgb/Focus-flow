@@ -674,6 +674,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     totalDurationRef.current = 25 * 60;
     setCompletedCycleCount(0);
     completedCycleCountRef.current = 0;
+    setStopwatchElapsed(0);
+    stopwatchElapsedRef.current = 0;
+    pauseCountRef.current = 0;
+    pauseStartedMsRef.current = null;
+    totalPauseSecsRef.current = 0;
 
     setUser(null);
     setFirebaseUser(null);
@@ -2189,7 +2194,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       pauseStartedMsRef.current = null;
       totalPauseSecsRef.current = 0;
     },
-    [timerEngine, timerMode, triggerRefresh]
+    [timerEngine, timerMode, triggerRefresh, firebaseUser]
   );
 
   // Timer controls

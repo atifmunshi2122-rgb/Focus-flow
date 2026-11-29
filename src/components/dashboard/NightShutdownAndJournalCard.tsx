@@ -4,6 +4,7 @@ import { useApp } from '../../context/AppContext.tsx';
 import { api } from '../../lib/api.ts';
 import { formatCurrency } from '../../lib/currency.ts';
 import { DEFAULT_TIMEZONE, formatDateInTimezone, getTodayDateString } from '../../lib/dateTime.ts';
+import { useUidScopedState } from '../../lib/useUidScopedState.ts';
 import type { ExpenseTransaction, FocusSession, Task } from '../../types/index.ts';
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput } from '../ui/ThemePrimitives.tsx';
 
@@ -56,16 +57,12 @@ export const NightShutdownAndJournalCard: React.FC = () => {
   const tz = settings?.timezone || DEFAULT_TIMEZONE;
   const todayStr = getTodayDateString(tz);
   const tomorrowStr = addOneDay(todayStr);
-  const storageKey = `ff_nightly_journal_v1_${uid}`;
 
-  const [entries, setEntries] = useState<NightlyJournalEntry[]>(() => {
-    try {
-      const raw = window.localStorage.getItem(storageKey);
-      return raw ? JSON.parse(raw) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [entries, setEntries] = useUidScopedState<NightlyJournalEntry[]>(
+    'ff_nightly_journal_v1_',
+    uid,
+    () => []
+  );
   const [tasks, setTasks] = useState<Task[]>([]);
   const [expenses, setExpenses] = useState<ExpenseTransaction[]>([]);
   const [sessions, setSessions] = useState<FocusSession[]>([]);
@@ -97,12 +94,11 @@ export const NightShutdownAndJournalCard: React.FC = () => {
   }, [refreshKey]);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(storageKey, JSON.stringify(entries));
-    } catch {
-      // ignore
-    }
-  }, [storageKey, entries]);
+    setWin(todayEntry?.win || '');
+    setBlocker(todayEntry?.blocker || '');
+    setTomorrowTopGoal(todayEntry?.tomorrowTopGoal || '');
+    setEnergy(todayEntry?.energy || 4);
+  }, [uid, todayStr, todayEntry?.win, todayEntry?.blocker, todayEntry?.tomorrowTopGoal, todayEntry?.energy]);
 
   const incompleteTodayTasks = useMemo(
     () => tasks.filter((t) => t.status !== 'completed' && t.dueDate === todayStr),

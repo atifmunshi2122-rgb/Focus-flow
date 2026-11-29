@@ -127,9 +127,20 @@ export function buildThemeCssVariables(
   const basePalette = resolvedMode === 'dark' ? styleDef.dark : styleDef.light;
   const isDark = resolvedMode === 'dark';
 
-  // Check for active curated palette or custom palette overrides
+  // Check for active curated palette or custom palette overrides.
+  // Guard against mode mismatch: if user toggles Dark/Light mode while a palette of the
+  // opposite luminance is active, keep its accent/semantic colors but use basePalette's
+  // mode-accurate canvas, surfaces, and text so the ENTIRE app (not just the sidebar) switches cleanly.
   const curatedPal = config.activePaletteId ? getPaletteById(config.activePaletteId) : null;
   const palTokens = config.customPalette || curatedPal?.tokens || null;
+  const palCanvasHex = palTokens?.bgCanvas ? normalizeHex(palTokens.bgCanvas) : null;
+  const palMatchesResolvedMode = (() => {
+    if (!palTokens) return false;
+    if (!palCanvasHex) return true;
+    const lum = getRelativeLuminance(palCanvasHex);
+    return isDark ? lum < 0.42 : lum >= 0.42;
+  })();
+  const surfacePal = palMatchesResolvedMode ? palTokens : null;
 
   // Check for dynamic style fusion configuration
   const fusedTokens = config.fusionConfig
@@ -139,19 +150,19 @@ export function buildThemeCssVariables(
   // Resolved palette
   const palette = {
     ...basePalette,
-    bgCanvas: palTokens?.bgCanvas || basePalette.bgCanvas,
-    bgBackdrop: palTokens?.bgBackdrop || basePalette.bgBackdrop,
-    surfaceCard: palTokens?.surfaceCard || fusedTokens?.surfaceCard || basePalette.surfaceCard,
+    bgCanvas: surfacePal?.bgCanvas || basePalette.bgCanvas,
+    bgBackdrop: surfacePal?.bgBackdrop || basePalette.bgBackdrop,
+    surfaceCard: surfacePal?.surfaceCard || fusedTokens?.surfaceCard || basePalette.surfaceCard,
     surfaceElevated:
-      palTokens?.surfaceElevated || fusedTokens?.surfaceElevated || basePalette.surfaceElevated,
-    surfaceMuted: palTokens?.surfaceMuted || basePalette.surfaceMuted,
-    surfaceInset: palTokens?.surfaceInset || basePalette.surfaceInset,
-    borderColor: palTokens?.borderColor || fusedTokens?.borderColor || basePalette.borderColor,
+      surfacePal?.surfaceElevated || fusedTokens?.surfaceElevated || basePalette.surfaceElevated,
+    surfaceMuted: surfacePal?.surfaceMuted || basePalette.surfaceMuted,
+    surfaceInset: surfacePal?.surfaceInset || basePalette.surfaceInset,
+    borderColor: surfacePal?.borderColor || fusedTokens?.borderColor || basePalette.borderColor,
     borderStrong:
-      palTokens?.borderGlow || fusedTokens?.borderStrong || basePalette.borderStrong,
-    textPrimary: palTokens?.textPrimary || basePalette.textPrimary,
-    textSecondary: palTokens?.textSecondary || basePalette.textSecondary,
-    textMuted: palTokens?.textMuted || basePalette.textMuted,
+      surfacePal?.borderGlow || fusedTokens?.borderStrong || basePalette.borderStrong,
+    textPrimary: surfacePal?.textPrimary || basePalette.textPrimary,
+    textSecondary: surfacePal?.textSecondary || basePalette.textSecondary,
+    textMuted: surfacePal?.textMuted || basePalette.textMuted,
     accentDefault: palTokens?.accent || basePalette.accentDefault,
     secondaryDefault: palTokens?.secondary || basePalette.secondaryDefault,
     success: palTokens?.success || basePalette.success,

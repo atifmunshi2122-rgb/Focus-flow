@@ -2751,7 +2751,12 @@ export const MyHomeView: React.FC = () => {
     if (typeof document === 'undefined') return false;
     try {
       const c = document.createElement('canvas');
-      return Boolean(c.getContext('webgl2') || c.getContext('webgl'));
+      const gl = c.getContext('webgl2') || c.getContext('webgl');
+      const supported = Boolean(gl);
+      if (gl && 'getExtension' in gl) {
+        (gl as WebGLRenderingContext).getExtension('WEBGL_lose_context')?.loseContext();
+      }
+      return supported;
     } catch {
       return false;
     }

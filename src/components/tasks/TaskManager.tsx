@@ -63,6 +63,8 @@ import {
 import { UniversalSheetImportModal } from '../common/UniversalSheetImportModal.tsx';
 import { getOverdueTasks } from '../../lib/productivityIntelligence.ts';
 import { playTaskCompleteSound } from '../../lib/sound.ts';
+import { triggerHaptic } from '../../lib/haptics.ts';
+import { SwipeableRow } from '../common/SwipeableRow.tsx';
 import { triggerMicroConfetti } from '../../lib/microConfetti.ts';
 import { parseQuickTaskInput, addDaysIso } from '../../lib/quickTaskParser.ts';
 
@@ -112,14 +114,21 @@ export const TaskManager: React.FC = () => {
   const [importantMap, setImportantMap] = useState<Record<string, boolean>>(() => {
     if (typeof window === 'undefined') return {};
     try {
-      const raw =
-        window.localStorage.getItem(`ff_important_tasks_v1_${firebaseUser?.uid || user?.id || 'usr_guest'}`) ||
-        window.localStorage.getItem('ff_important_tasks_v1_guest');
+      const raw = window.localStorage.getItem(importantStorageKey);
       return raw ? JSON.parse(raw) : {};
     } catch {
       return {};
     }
   });
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const raw = window.localStorage.getItem(importantStorageKey);
+      setImportantMap(raw ? JSON.parse(raw) : {});
+    } catch {
+      setImportantMap({});
+    }
+  }, [importantStorageKey]);
   const [loading, setLoading] = useState(!cachedTasks);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isStale, setIsStale] = useState<boolean>(false);
@@ -359,6 +368,7 @@ export const TaskManager: React.FC = () => {
       triggerRefresh();
       loadTasks();
       if (nextStatus === 'completed') {
+        triggerHaptic('success');
         playTaskCompleteSound(settings?.soundEnabled ?? true, settings?.soundVolume);
         triggerMicroConfetti({ particleCount: 28 });
         setCelebratingTaskId(task.id);
@@ -744,6 +754,12 @@ export const TaskManager: React.FC = () => {
         transition={profile.listLayout}
         className="w-full"
       >
+        <SwipeableRow
+          rightLabel={isCompleted ? 'Reopen' : 'Done'}
+          leftLabel="Trash"
+          onSwipeRight={() => void toggleTaskStatus(task)}
+          onSwipeLeft={() => void handleDelete(task)}
+        >
         <ThemeCard
           variant="3d"
           className={`space-y-3 transition-[background-color,border-color,transform] duration-300 relative overflow-visible ${
@@ -952,6 +968,7 @@ export const TaskManager: React.FC = () => {
             </div>
           </div>
         </ThemeCard>
+        </SwipeableRow>
       </motion.div>
     );
   };
@@ -959,8 +976,8 @@ export const TaskManager: React.FC = () => {
   return (
     <div className="flex flex-col" style={{ gap: 'var(--ff-section-gap)' }}>
       {/* View Switcher & Primary Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3 min-w-0">
+        <div className="flex items-center gap-1.5 overflow-x-auto sm:flex-wrap no-scrollbar max-w-full pb-1 sm:pb-0">
           {(
             [
               { id: 'list', label: 'List', icon: List },
@@ -981,7 +998,7 @@ export const TaskManager: React.FC = () => {
                 key={v.id}
                 type="button"
                 onClick={() => setViewMode(v.id)}
-                className="relative inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border transition-colors"
+                className="relative inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border transition-colors whitespace-nowrap shrink-0"
                 style={{
                   borderRadius: 'var(--ff-radius-button)',
                   borderColor: active ? 'var(--ff-accent-border)' : 'var(--ff-border-color)',

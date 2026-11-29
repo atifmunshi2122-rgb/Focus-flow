@@ -492,7 +492,11 @@ export function computeBodyMetrics(profile: BodyProfile) {
 
 export function computeSleepCycles(bedtimeHHMM: string): Array<{ cycles: number; hours: string; wakeTime: string; label: string }> {
   const [hStr, mStr] = bedtimeHHMM.split(':');
-  const baseMin = (Number(hStr) || 23) * 60 + (Number(mStr) || 0) + 14; // +14 min avg fall-asleep buffer
+  const hNum = Number(hStr);
+  const mNum = Number(mStr);
+  const safeHour = Number.isFinite(hNum) && hNum >= 0 && hNum <= 23 ? hNum : 23;
+  const safeMin = Number.isFinite(mNum) && mNum >= 0 && mNum <= 59 ? mNum : 0;
+  const baseMin = safeHour * 60 + safeMin + 14; // +14 min avg fall-asleep buffer
   return [4, 5, 6].map((cycles) => {
     const total = (baseMin + cycles * 90) % (24 * 60);
     const hh = Math.floor(total / 60);

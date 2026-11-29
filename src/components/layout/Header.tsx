@@ -295,11 +295,11 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
         {/* Multi-Layer Ambient Sound Mixer */}
         <AmbientMixerPopover />
 
-        {/* 1-Click / Shift+H Privacy Blur */}
+        {/* 1-Click / Shift+H Privacy Blur (hidden on narrow phones to keep header clean) */}
         <button
           type="button"
           onClick={togglePrivacyBlur}
-          className={`cursor-pointer flex items-center justify-center p-2 rounded-lg border transition-colors shrink-0 ${
+          className={`cursor-pointer hidden sm:flex items-center justify-center p-2 rounded-lg border transition-colors shrink-0 ${
             privacyBlur
               ? 'border-amber-400/60 bg-amber-500/15 text-amber-300'
               : 'border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]'
@@ -537,7 +537,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
             <span className="hidden sm:inline">Sign in</span>
           </ThemeButton>
         ) : (
-          <div className="flex items-center gap-1.5">
+          <div className="hidden sm:flex items-center gap-1.5">
             <div
               className="w-7 h-7 rounded-full overflow-hidden border border-[var(--ff-border-color)] shrink-0"
               title={`Logged in as ${firebaseUser?.displayName || firebaseUser?.email}`}

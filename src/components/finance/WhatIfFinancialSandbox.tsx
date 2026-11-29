@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext.tsx';
 import { api } from '../../lib/api.ts';
 import { formatCurrency } from '../../lib/currency.ts';
+import { getTodayDateString } from '../../lib/dateTime.ts';
 import { ThemeButton, ThemeBadge } from '../ui/ThemePrimitives.tsx';
 import {
   Sliders,
@@ -40,7 +41,7 @@ export const WhatIfFinancialSandbox: React.FC = () => {
 
   useEffect(() => {
     let active = true;
-    const monthPrefix = new Date().toISOString().slice(0, 7);
+    const monthPrefix = getTodayDateString(settings?.timezone).slice(0, 7);
     Promise.all([
       api.getIncomes().catch(() => []),
       api.getExpenses().catch(() => []),

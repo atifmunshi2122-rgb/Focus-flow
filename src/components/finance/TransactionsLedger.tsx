@@ -55,7 +55,7 @@ interface UnifiedTransaction {
 }
 
 export const TransactionsLedger: React.FC = () => {
-  const { currency, refreshKey, showToast, triggerRefresh, confirmAction, setCurrentTab } = useApp();
+  const { currency, settings, refreshKey, showToast, triggerRefresh, confirmAction, setCurrentTab } = useApp();
   const { isDisabled, intensity } = useMotionPreferences();
   const factor = getIntensityFactor(intensity);
   const cachedTx = clientDataCache.getTransactions();
@@ -336,13 +336,13 @@ export const TransactionsLedger: React.FC = () => {
     }
   };
 
-  const todayStr = useMemo(() => getTodayDateString(), []);
+  const todayStr = useMemo(() => getTodayDateString(settings?.timezone), [settings?.timezone]);
   const currentMonthStr = useMemo(() => todayStr.slice(0, 7), [todayStr]);
   const oneWeekAgoStr = useMemo(() => {
     const d = new Date();
     d.setDate(d.getDate() - 7);
-    return formatDateInTimezone(d);
-  }, []);
+    return formatDateInTimezone(d, settings?.timezone);
+  }, [settings?.timezone]);
 
   const filtered = transactions.filter((t) => {
     const matchesSearch =
@@ -432,14 +432,14 @@ export const TransactionsLedger: React.FC = () => {
       </div>
 
       {/* Secondary Filters & Sort Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 text-xs bg-[var(--ff-surface-subtle)] p-2.5 rounded-xl border border-[var(--ff-border-color)]">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5">
-            <Filter className="w-3.5 h-3.5 text-[var(--ff-text-muted)]" />
+      <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5 text-xs bg-[var(--ff-surface-subtle)] p-2.5 rounded-xl border border-[var(--ff-border-color)]">
+        <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto">
+          <div className="flex items-center gap-1.5 w-full sm:w-auto">
+            <Filter className="w-3.5 h-3.5 text-[var(--ff-text-muted)] shrink-0" />
             <ThemeSelect
               value={categoryFilter}
               onChange={(e) => setCategoryFilter(e.target.value)}
-              className="text-xs py-1 px-2"
+              className="text-xs py-1.5 sm:py-1 px-2 flex-1 sm:flex-none"
               aria-label="Filter by category"
             >
               <option value="all">All Categories</option>
@@ -454,7 +454,7 @@ export const TransactionsLedger: React.FC = () => {
           <ThemeSelect
             value={paymentMethodFilter}
             onChange={(e) => setPaymentMethodFilter(e.target.value)}
-            className="text-xs py-1 px-2"
+            className="text-xs py-1.5 sm:py-1 px-2 w-full sm:w-auto"
             aria-label="Filter by payment method"
           >
             <option value="all">All Payment Methods</option>
@@ -465,12 +465,12 @@ export const TransactionsLedger: React.FC = () => {
             <option value="other">Other</option>
           </ThemeSelect>
 
-          <div className="flex items-center gap-1.5">
-            <ArrowUpDown className="w-3.5 h-3.5 text-[var(--ff-text-muted)]" />
+          <div className="flex items-center gap-1.5 w-full sm:w-auto">
+            <ArrowUpDown className="w-3.5 h-3.5 text-[var(--ff-text-muted)] shrink-0" />
             <ThemeSelect
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as any)}
-              className="text-xs py-1 px-2"
+              className="text-xs py-1.5 sm:py-1 px-2 flex-1 sm:flex-none"
               aria-label="Sort transactions"
             >
               <option value="date_desc">Newest Date First</option>

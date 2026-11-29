@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Eye, FileText, FolderLock, Plus, Trash2, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { DEFAULT_TIMEZONE, getTodayDateString } from '../../lib/dateTime.ts';
@@ -23,12 +23,17 @@ export const OfflineDocVaultCard: React.FC = () => {
   const [file, setFile] = useState<File | null>(null);
   const [previewDoc, setPreviewDoc] = useState<OfflineVaultDoc | null>(null);
   const [saving, setSaving] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    listVaultDocs(uid).then((list) => {
-      if (!cancelled) setDocs(list.sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
-    });
+    listVaultDocs(uid)
+      .then((list) => {
+        if (!cancelled) setDocs(list.sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
+      })
+      .catch(() => {
+        if (!cancelled) setDocs([]);
+      });
     return () => {
       cancelled = true;
     };
@@ -68,6 +73,7 @@ export const OfflineDocVaultCard: React.FC = () => {
       setTitle('');
       setExpiryDate('');
       setFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = '';
       showToast(`Saved "${newDoc.title}" offline in IndexedDB`, 'success');
     } catch {
       showToast('Could not save document offline', 'error');
@@ -119,6 +125,7 @@ export const OfflineDocVaultCard: React.FC = () => {
           title="Optional expiry / exam date"
         />
         <input
+          ref={fileInputRef}
           type="file"
           accept="application/pdf,image/*"
           onChange={(e) => setFile(e.target.files?.[0] || null)}

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Layers, Pause, Play, Plus, RotateCcw, SkipForward, Trash2 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { playAlertTone } from '../../lib/sound.ts';
+import { useUidScopedState } from '../../lib/useUidScopedState.ts';
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput } from '../ui/ThemePrimitives.tsx';
 
 export interface RoutineStage {
@@ -33,17 +34,12 @@ const DEFAULT_ROUTINES: MultiStageRoutine[] = [
 export const MultiStageRoutineCard: React.FC = () => {
   const { user, firebaseUser, showToast } = useApp();
   const uid = firebaseUser?.uid || user?.id || 'usr_guest';
-  const storageKey = `ff_multistage_routines_v1_${uid}`;
 
-  const [routines, setRoutines] = useState<MultiStageRoutine[]>(() => {
-    try {
-      const raw = window.localStorage.getItem(storageKey);
-      const parsed = raw ? JSON.parse(raw) : null;
-      return Array.isArray(parsed) && parsed.length > 0 ? parsed : DEFAULT_ROUTINES;
-    } catch {
-      return DEFAULT_ROUTINES;
-    }
-  });
+  const [routines, setRoutines] = useUidScopedState<MultiStageRoutine[]>(
+    'ff_multistage_routines_v1_',
+    uid,
+    () => DEFAULT_ROUTINES
+  );
   const [selectedId, setSelectedId] = useState<string>(routines[0]?.id || DEFAULT_ROUTINES[0].id);
   const [stageIdx, setStageIdx] = useState(0);
   const [secLeft, setSecLeft] = useState((routines[0]?.stages[0]?.minutes || 45) * 60);
@@ -53,24 +49,18 @@ export const MultiStageRoutineCard: React.FC = () => {
   const [newName, setNewName] = useState('');
   const [newStagesText, setNewStagesText] = useState('45m Theory, 5m Stretch, 40m Practice');
 
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(storageKey, JSON.stringify(routines));
-    } catch {
-      // ignore
-    }
-  }, [storageKey, routines]);
-
   const activeRoutine = routines.find((r) => r.id === selectedId) || routines[0];
   const currentStage = activeRoutine?.stages[stageIdx] || activeRoutine?.stages[0];
 
   useEffect(() => {
     if (!running) return;
+    const targetMs = Date.now() + secLeft * 1000;
     const id = window.setInterval(() => {
-      setSecLeft((prev) => (prev > 0 ? prev - 1 : 0));
-    }, 1000);
+      setSecLeft(Math.max(0, Math.ceil((targetMs - Date.now()) / 1000)));
+    }, 250);
     return () => window.clearInterval(id);
-  }, [running]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [running, stageIdx, selectedId]);
 
   useEffect(() => {
     if (!running || secLeft > 0 || !activeRoutine) return;
@@ -181,64 +171,65 @@ export const MultiStageRoutineCard: React.FC = () => {
 
       {/* Active Stage Runner */}
       {activeRoutine && (
-        <div className="p-3 rounded-xl bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
+        <div className="p-3.5 rounded-xl bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="font-mono tabular-nums text-2xl font-black text-[var(--ff-text-primary)]">
               {String(mins).padStart(2, '0')}:{String(secs).padStart(2, '0')}
             </div>
-            <div className="flex flex-wrap gap-1">
-              {activeRoutine.stages.map((st, idx) => (
-                <span
-                  key={st.id}
-                  className={`px-2 py-0.5 rounded-lg text-[10px] font-semibold border ${
-                    idx === stageIdx
-                      ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
-                      : idx < stageIdx
-                        ? 'opacity-50 bg-[var(--ff-surface-elevated)] border-[var(--ff-border-color)]'
-                        : 'bg-[var(--ff-surface-elevated)] border-[var(--ff-border-color)] text-[var(--ff-text-muted)]'
-                  }`}
-                >
-                  {st.minutes}m {st.label}
-                </span>
-              ))}
-            </div>
-          </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            <ThemeButton variant="primary" size="xs" onClick={() => setRunning((prev) => !prev)}>
-              {running ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-              {running ? 'Pause' : 'Start Chain'}
-            </ThemeButton>
-            <ThemeButton
-              variant="secondary"
-              size="xs"
-              onClick={() => {
-                const next = stageIdx + 1;
-                if (next < activeRoutine.stages.length) {
-                  setStageIdx(next);
-                  setSecLeft(activeRoutine.stages[next].minutes * 60);
-                } else {
+            <div className="flex items-center gap-1.5 shrink-0">
+              <ThemeButton variant="primary" size="xs" onClick={() => setRunning((prev) => !prev)}>
+                {running ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                <span className="whitespace-nowrap">{running ? 'Pause' : 'Start Chain'}</span>
+              </ThemeButton>
+              <ThemeButton
+                variant="secondary"
+                size="xs"
+                onClick={() => {
+                  const next = stageIdx + 1;
+                  if (next < activeRoutine.stages.length) {
+                    setStageIdx(next);
+                    setSecLeft(activeRoutine.stages[next].minutes * 60);
+                  } else {
+                    setRunning(false);
+                    setStageIdx(0);
+                    setSecLeft((activeRoutine.stages[0]?.minutes || 25) * 60);
+                  }
+                }}
+                title="Skip to next stage"
+              >
+                <SkipForward className="w-3.5 h-3.5" />
+              </ThemeButton>
+              <ThemeButton
+                variant="secondary"
+                size="xs"
+                onClick={() => {
                   setRunning(false);
                   setStageIdx(0);
                   setSecLeft((activeRoutine.stages[0]?.minutes || 25) * 60);
-                }
-              }}
-              title="Skip to next stage"
-            >
-              <SkipForward className="w-3.5 h-3.5" />
-            </ThemeButton>
-            <ThemeButton
-              variant="secondary"
-              size="xs"
-              onClick={() => {
-                setRunning(false);
-                setStageIdx(0);
-                setSecLeft((activeRoutine.stages[0]?.minutes || 25) * 60);
-              }}
-              title="Reset routine"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-            </ThemeButton>
+                }}
+                title="Reset routine"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </ThemeButton>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {activeRoutine.stages.map((st, idx) => (
+              <span
+                key={st.id}
+                className={`whitespace-nowrap px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
+                  idx === stageIdx
+                    ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-500 dark:text-emerald-300'
+                    : idx < stageIdx
+                      ? 'opacity-50 bg-[var(--ff-surface-elevated)] border-[var(--ff-border-color)] text-[var(--ff-text-muted)]'
+                      : 'bg-[var(--ff-surface-elevated)] border-[var(--ff-border-color)] text-[var(--ff-text-secondary)]'
+                }`}
+              >
+                {st.minutes}m {st.label}
+              </span>
+            ))}
           </div>
         </div>
       )}

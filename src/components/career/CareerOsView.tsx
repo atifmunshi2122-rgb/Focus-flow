@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Briefcase,
   CheckCircle2,
@@ -16,13 +16,13 @@ import { DEFAULT_TIMEZONE, getTodayDateString } from '../../lib/dateTime.ts';
 import {
   APPLICATION_STAGES,
   computeCareerStats,
-  loadCareerOsStore,
-  saveCareerOsStore,
+  DEFAULT_STARTER_DSA_PROBLEMS,
   type ApplicationStage,
   type CareerOsStore,
   type DsaDifficulty,
   type JobApplication,
 } from '../../lib/careerOsEngine.ts';
+import { useUidScopedState } from '../../lib/useUidScopedState.ts';
 import {
   ThemeBadge,
   ThemeButton,
@@ -37,7 +37,11 @@ export const CareerOsView: React.FC = () => {
   const uid = firebaseUser?.uid || user?.id || 'usr_guest';
   const timeZone = settings?.timezone || DEFAULT_TIMEZONE;
 
-  const [store, setStore] = useState<CareerOsStore>(() => loadCareerOsStore(uid));
+  const [store, setStore] = useUidScopedState<CareerOsStore>(
+    'ff_career_os_v1_',
+    uid,
+    () => ({ applications: [], dsaProblems: DEFAULT_STARTER_DSA_PROBLEMS })
+  );
   const [activeSubTab, setActiveSubTab] = useState<'kanban' | 'dsa'>('kanban');
 
   // Application form state
@@ -54,14 +58,6 @@ export const CareerOsView: React.FC = () => {
   const [dsaTitle, setDsaTitle] = useState('');
   const [dsaDiff, setDsaDiff] = useState<DsaDifficulty>('Medium');
   const [dsaPattern, setDsaPattern] = useState('');
-
-  useEffect(() => {
-    setStore(loadCareerOsStore(uid));
-  }, [uid]);
-
-  useEffect(() => {
-    saveCareerOsStore(store, uid);
-  }, [store, uid]);
 
   const stats = useMemo(() => computeCareerStats(store, timeZone), [store, timeZone]);
 

@@ -332,13 +332,13 @@ export const FloatingMiniChat: React.FC = () => {
   };
 
   return (
-    <div className="fixed bottom-20 right-4 md:bottom-5 md:right-5 z-40 flex flex-col items-end gap-2.5">
+    <div className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] lg:bottom-5 right-3 sm:right-5 z-40 flex flex-col items-end gap-2.5">
       {isOpen && (
         <div
           className={
             isExpanded
-              ? 'fixed inset-3 sm:inset-6 z-50 flex flex-col rounded-2xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-card)] shadow-2xl overflow-hidden animate-in fade-in duration-150'
-              : 'w-[340px] sm:w-[375px] max-w-[calc(100vw-2rem)] rounded-2xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-card)] shadow-2xl overflow-hidden animate-in fade-in slide-in-from-bottom-3 duration-200'
+              ? 'fixed inset-2 sm:inset-6 z-[60] flex flex-col rounded-2xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-card)] shadow-2xl overflow-hidden animate-in fade-in duration-150'
+              : 'w-[340px] sm:w-[375px] max-w-[calc(100vw-1.5rem)] max-h-[calc(100dvh-10rem)] flex flex-col rounded-2xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-card)] shadow-2xl overflow-hidden animate-in fade-in slide-in-from-bottom-3 duration-200'
           }
         >
           {/* Channel Switcher Header */}

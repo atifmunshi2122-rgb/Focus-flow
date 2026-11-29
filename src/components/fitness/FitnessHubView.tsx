@@ -98,19 +98,21 @@ export const FitnessHubView: React.FC = () => {
 
   useEffect(() => {
     if (!restRunning) return;
+    const targetMs = Date.now() + restLeft * 1000;
     const id = window.setInterval(() => {
-      setRestLeft((prev) => {
-        if (prev <= 1) {
-          setRestRunning(false);
-          playAlertTone('chime', soundEnabled, soundVolume);
-          showToast('Rest timer complete! Ready for your next set.', 'success');
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
+      const next = Math.max(0, Math.ceil((targetMs - Date.now()) / 1000));
+      setRestLeft(next);
+    }, 250);
     return () => window.clearInterval(id);
-  }, [restRunning, soundEnabled, soundVolume, showToast]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [restRunning]);
+
+  useEffect(() => {
+    if (!restRunning || restLeft > 0) return;
+    setRestRunning(false);
+    playAlertTone('chime', soundEnabled, soundVolume);
+    showToast('Rest timer complete! Ready for your next set.', 'success');
+  }, [restRunning, restLeft, soundEnabled, soundVolume, showToast]);
 
   // --- HIIT / Tabata Timer State ---
   const [hiitWorkSec, setHiitWorkSec] = useState(40);
@@ -123,36 +125,40 @@ export const FitnessHubView: React.FC = () => {
 
   useEffect(() => {
     if (!hiitRunning) return;
+    const targetMs = Date.now() + hiitLeft * 1000;
     const id = window.setInterval(() => {
-      setHiitLeft((prev) => {
-        if (prev > 1) return prev - 1;
-        // Phase transition
-        if (hiitPhase === 'work') {
-          if (hiitRound >= hiitRounds) {
-            setHiitRunning(false);
-            playTaskCompleteSound(soundEnabled, soundVolume);
-            awardFitnessGamingBonus(uid, 2, 15);
-            persistStore((s) => ({
-              ...s,
-              totalFitnessTokensEarned: s.totalFitnessTokensEarned + 2,
-              totalBossDamageBoosted: s.totalBossDamageBoosted + 15,
-            }));
-            showToast('HIIT Session complete! +2 Arcade Tokens & +15 Boss Boost!', 'success');
-            return 0;
-          }
-          playAlertTone('bell', soundEnabled, soundVolume);
-          setHiitPhase('rest');
-          return hiitRestSec;
-        } else {
-          playAlertTone('chime', soundEnabled, soundVolume);
-          setHiitPhase('work');
-          setHiitRound((r) => r + 1);
-          return hiitWorkSec;
-        }
-      });
-    }, 1000);
+      const next = Math.max(0, Math.ceil((targetMs - Date.now()) / 1000));
+      setHiitLeft(next);
+    }, 250);
     return () => window.clearInterval(id);
-  }, [hiitRunning, hiitPhase, hiitRound, hiitRounds, hiitWorkSec, hiitRestSec, soundEnabled, soundVolume, uid, showToast]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hiitRunning, hiitPhase, hiitRound]);
+
+  useEffect(() => {
+    if (!hiitRunning || hiitLeft > 0) return;
+    if (hiitPhase === 'work') {
+      if (hiitRound >= hiitRounds) {
+        setHiitRunning(false);
+        playTaskCompleteSound(soundEnabled, soundVolume);
+        awardFitnessGamingBonus(uid, 2, 15);
+        persistStore((s) => ({
+          ...s,
+          totalFitnessTokensEarned: s.totalFitnessTokensEarned + 2,
+          totalBossDamageBoosted: s.totalBossDamageBoosted + 15,
+        }));
+        showToast('HIIT Session complete! +2 Arcade Tokens & +15 Boss Boost!', 'success');
+        return;
+      }
+      playAlertTone('bell', soundEnabled, soundVolume);
+      setHiitPhase('rest');
+      setHiitLeft(hiitRestSec);
+    } else {
+      playAlertTone('chime', soundEnabled, soundVolume);
+      setHiitPhase('work');
+      setHiitRound((r) => r + 1);
+      setHiitLeft(hiitWorkSec);
+    }
+  }, [hiitRunning, hiitLeft, hiitPhase, hiitRound, hiitRounds, hiitWorkSec, hiitRestSec, soundEnabled, soundVolume, uid, showToast]);
 
   // --- Desk Stretch Guide State ---
   const [stretchIdx, setStretchIdx] = useState(0);
@@ -161,23 +167,28 @@ export const FitnessHubView: React.FC = () => {
 
   useEffect(() => {
     if (!stretchRunning) return;
+    const targetMs = Date.now() + stretchLeft * 1000;
     const id = window.setInterval(() => {
-      setStretchLeft((prev) => {
-        if (prev > 1) return prev - 1;
-        if (stretchIdx + 1 < DESK_STRETCH_STEPS.length) {
-          const nextIdx = stretchIdx + 1;
-          setStretchIdx(nextIdx);
-          playClickSound(soundEnabled, soundVolume);
-          return DESK_STRETCH_STEPS[nextIdx].durationSeconds;
-        }
-        setStretchRunning(false);
-        playTaskCompleteSound(soundEnabled, soundVolume);
-        showToast('Desk-stretch break complete! Posture & eyes refreshed.', 'success');
-        return 0;
-      });
-    }, 1000);
+      const next = Math.max(0, Math.ceil((targetMs - Date.now()) / 1000));
+      setStretchLeft(next);
+    }, 250);
     return () => window.clearInterval(id);
-  }, [stretchRunning, stretchIdx, soundEnabled, soundVolume, showToast]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stretchRunning, stretchIdx]);
+
+  useEffect(() => {
+    if (!stretchRunning || stretchLeft > 0) return;
+    if (stretchIdx + 1 < DESK_STRETCH_STEPS.length) {
+      const nextIdx = stretchIdx + 1;
+      setStretchIdx(nextIdx);
+      setStretchLeft(DESK_STRETCH_STEPS[nextIdx].durationSeconds);
+      playClickSound(soundEnabled, soundVolume);
+    } else {
+      setStretchRunning(false);
+      playTaskCompleteSound(soundEnabled, soundVolume);
+      showToast('Desk-stretch break complete! Posture & eyes refreshed.', 'success');
+    }
+  }, [stretchRunning, stretchLeft, stretchIdx, soundEnabled, soundVolume, showToast]);
 
   // --- Derived Metrics ---
   const todayLog = store.dailyLogs[todayStr] || {
@@ -507,9 +518,9 @@ export const FitnessHubView: React.FC = () => {
                 />
               </div>
 
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 {exercises.map((ex, idx) => (
-                  <div key={ex.id} className="grid grid-cols-12 gap-2 items-center">
+                  <div key={ex.id} className="grid grid-cols-6 sm:grid-cols-12 gap-2 items-center">
                     <input
                       type="text"
                       value={ex.name}
@@ -519,8 +530,16 @@ export const FitnessHubView: React.FC = () => {
                         )
                       }
                       placeholder="Exercise"
-                      className="col-span-5 px-2.5 py-1.5 text-xs rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+                      className="col-span-5 sm:col-span-5 px-2.5 py-1.5 text-xs rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
                     />
+                    <button
+                      type="button"
+                      onClick={() => setExercises((prev) => prev.filter((_, i) => i !== idx))}
+                      className="col-span-1 sm:order-last text-[var(--ff-text-muted)] hover:text-rose-400 flex justify-center p-1"
+                      aria-label="Remove exercise"
+                    >
+                      <Trash2 className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                    </button>
                     <input
                       type="number"
                       min={1}
@@ -531,7 +550,7 @@ export const FitnessHubView: React.FC = () => {
                         )
                       }
                       placeholder="Sets"
-                      className="col-span-2 px-2 py-1.5 text-xs rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+                      className="col-span-2 px-2.5 py-1.5 text-xs rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
                       aria-label="Sets"
                     />
                     <input
@@ -544,7 +563,7 @@ export const FitnessHubView: React.FC = () => {
                         )
                       }
                       placeholder="Reps"
-                      className="col-span-2 px-2 py-1.5 text-xs rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+                      className="col-span-2 px-2.5 py-1.5 text-xs rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
                       aria-label="Reps"
                     />
                     <input
@@ -558,17 +577,9 @@ export const FitnessHubView: React.FC = () => {
                         )
                       }
                       placeholder="kg"
-                      className="col-span-2 px-2 py-1.5 text-xs rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+                      className="col-span-2 px-2.5 py-1.5 text-xs rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
                       aria-label="Weight in kg"
                     />
-                    <button
-                      type="button"
-                      onClick={() => setExercises((prev) => prev.filter((_, i) => i !== idx))}
-                      className="col-span-1 text-[var(--ff-text-muted)] hover:text-rose-400 flex justify-center"
-                      aria-label="Remove exercise"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
                   </div>
                 ))}
               </div>
@@ -578,6 +589,7 @@ export const FitnessHubView: React.FC = () => {
                   type="button"
                   variant="secondary"
                   size="sm"
+                  className="whitespace-nowrap shrink-0"
                   onClick={() =>
                     setExercises((prev) => [
                       ...prev,
@@ -585,10 +597,10 @@ export const FitnessHubView: React.FC = () => {
                     ])
                   }
                 >
-                  <Plus className="w-3.5 h-3.5 mr-1" /> Add Exercise
+                  <Plus className="w-3.5 h-3.5 mr-1 shrink-0" /> Add Exercise
                 </ThemeButton>
 
-                <ThemeButton type="submit" variant="primary" size="sm">
+                <ThemeButton type="submit" variant="primary" size="sm" className="whitespace-nowrap shrink-0">
                   Log Workout (+3 🪙)
                 </ThemeButton>
               </div>

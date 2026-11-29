@@ -5,6 +5,7 @@ import { DEFAULT_TIMEZONE } from '../../lib/dateTime.ts';
 import { StudyExam, StudySubject, StudyTopic } from '../../types/study.ts';
 import { computeStudyExamReadiness } from '../../lib/studyIntelligence.ts';
 import { ThemeCard, ThemeButton, ThemeBadge } from '../ui/ThemePrimitives.tsx';
+import { ExamReversePlannerCard } from './ExamReversePlannerCard.tsx';
 import { Award, Plus, Trash2, Calendar, Clock, BookOpen, AlertCircle, Edit2, Check, X } from 'lucide-react';
 
 interface StudyExamsTabProps {
@@ -86,6 +87,9 @@ export const StudyExamsTab: React.FC<StudyExamsTabProps> = ({
           Add Exam Schedule
         </ThemeButton>
       </div>
+
+      {/* Exam Syllabus Reverse-Planner (Auto Daily Quota + 1-Click Push to Tasks) */}
+      <ExamReversePlannerCard exams={activeExams} topics={topics} />
 
       {/* Exams Grid */}
       {activeExams.length === 0 ? (

@@ -105,6 +105,10 @@ export const DailyExpenseTracker: React.FC<DailyExpenseTrackerProps> = ({ onOpen
 
   const handleSaveDailyLimit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (dailyLimitInput.trim() === '') {
+      showToast('Enter a limit amount (or 0 to clear)', 'error');
+      return;
+    }
     const num = Number(dailyLimitInput);
     if (!Number.isFinite(num) || num < 0) {
       showToast('Enter a valid non-negative limit', 'error');

@@ -616,18 +616,25 @@ export const ProductivityCalendar: React.FC<ProductivityCalendarProps> = ({ onOp
       ) : (
         <>
           {/* Weekday Header */}
-          <div className="grid grid-cols-7 gap-2 text-center text-xs font-semibold text-[var(--ff-text-muted)] uppercase tracking-wider py-1">
-            <div>Mon</div>
-            <div>Tue</div>
-            <div>Wed</div>
-            <div>Thu</div>
-            <div>Fri</div>
-            <div>Sat</div>
-            <div>Sun</div>
+          <div className="grid grid-cols-7 gap-1 sm:gap-2 text-center text-[11px] sm:text-xs font-semibold text-[var(--ff-text-muted)] uppercase tracking-wider py-1">
+            {[
+              ['M', 'Mon'],
+              ['T', 'Tue'],
+              ['W', 'Wed'],
+              ['T', 'Thu'],
+              ['F', 'Fri'],
+              ['S', 'Sat'],
+              ['S', 'Sun'],
+            ].map(([short, full], i) => (
+              <div key={i}>
+                <span className="sm:hidden">{short}</span>
+                <span className="hidden sm:inline">{full}</span>
+              </div>
+            ))}
           </div>
 
           {/* Calendar Grid */}
-          <div className="grid grid-cols-7 gap-2">
+          <div className="grid grid-cols-7 gap-1 sm:gap-2">
         {displayedDays.map((day) => {
           const netPaise = day.incomePaise - day.expensePaise;
           const dayGoogleEvents = showGoogleEvents
@@ -638,9 +645,9 @@ export const ProductivityCalendar: React.FC<ProductivityCalendarProps> = ({ onOp
             <button
               key={day.date}
               onClick={() => setSelectedDateStr(day.date)}
-              className={`flex flex-col text-left p-2.5 ${
-                viewMode === 'week' ? 'min-h-[220px]' : 'min-h-[112px]'
-              } rounded-xl border transition-all duration-150 relative group ${
+              className={`flex flex-col text-left p-1 sm:p-2.5 ${
+                viewMode === 'week' ? 'min-h-[120px] sm:min-h-[220px]' : 'min-h-[68px] sm:min-h-[112px]'
+              } rounded-lg sm:rounded-xl border transition-all duration-150 relative group overflow-hidden ${
                 day.isToday
                   ? 'border-[var(--ff-accent)] bg-[var(--ff-accent-soft)]/20 shadow-xs ring-1 ring-[var(--ff-accent)]'
                   : day.isCurrentMonth
@@ -649,9 +656,9 @@ export const ProductivityCalendar: React.FC<ProductivityCalendarProps> = ({ onOp
               }`}
             >
               {/* Day Header */}
-              <div className="flex items-center justify-between w-full mb-1.5">
+              <div className="flex items-center justify-between w-full mb-1 sm:mb-1.5">
                 <span
-                  className={`text-xs font-bold font-mono rounded-md px-1.5 py-0.5 ${
+                  className={`text-[11px] sm:text-xs font-bold font-mono rounded-md px-1 sm:px-1.5 py-0.5 ${
                     day.isToday
                       ? 'bg-[var(--ff-accent)] text-white'
                       : 'text-[var(--ff-text-primary)]'
@@ -662,7 +669,7 @@ export const ProductivityCalendar: React.FC<ProductivityCalendarProps> = ({ onOp
 
                 <div className="flex items-center gap-1">
                   {day.focusMinutes > 0 && (
-                    <span className="flex items-center gap-0.5 text-[10px] font-mono text-[var(--ff-accent-text)] font-semibold">
+                    <span className="hidden sm:flex items-center gap-0.5 text-[10px] font-mono text-[var(--ff-accent-text)] font-semibold">
                       <Clock className="w-2.5 h-2.5" />
                       {day.focusMinutes}m
                     </span>
@@ -670,15 +677,37 @@ export const ProductivityCalendar: React.FC<ProductivityCalendarProps> = ({ onOp
                   {/* Subtle hover plus badge */}
                   <span
                     title={`Click to open ${day.date}`}
-                    className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-[var(--ff-text-muted)] group-hover:text-[var(--ff-accent-text)] transition-opacity"
+                    className="hidden sm:inline opacity-0 group-hover:opacity-100 p-0.5 rounded text-[var(--ff-text-muted)] group-hover:text-[var(--ff-accent-text)] transition-opacity"
                   >
                     <Plus className="w-3 h-3" />
                   </span>
                 </div>
               </div>
 
-              {/* Event Indicators */}
-              <div className="flex flex-col gap-1 w-full flex-1 overflow-hidden">
+              {/* Mobile Compact Indicator Dots (< 640px) */}
+              <div className="flex sm:hidden flex-wrap items-center gap-1 mt-auto pt-1">
+                {day.bills.length > 0 && (
+                  <span className="w-2 h-2 rounded-full bg-rose-500" title={`${day.bills.length} bill(s)`} />
+                )}
+                {day.tasks.length > 0 && (
+                  <span className="w-2 h-2 rounded-full bg-indigo-400" title={`${day.tasks.length} task(s)`} />
+                )}
+                {dayGoogleEvents.length > 0 && (
+                  <span className="w-2 h-2 rounded-full bg-sky-400" title={`${dayGoogleEvents.length} Google event(s)`} />
+                )}
+                {day.focusMinutes > 0 && (
+                  <span className="w-2 h-2 rounded-full bg-emerald-400" title={`${day.focusMinutes}m focus`} />
+                )}
+                {(day.incomePaise > 0 || day.expensePaise > 0) && (
+                  <span
+                    className={`w-2 h-2 rounded-full ${netPaise >= 0 ? 'bg-emerald-500' : 'bg-amber-400'}`}
+                    title="Cashflow recorded"
+                  />
+                )}
+              </div>
+
+              {/* Desktop Event Indicators (>= 640px) */}
+              <div className="hidden sm:flex flex-col gap-1 w-full flex-1 overflow-hidden">
                 {/* Bills Due */}
                 {day.bills.slice(0, viewMode === 'week' ? 3 : 2).map((b) => (
                   <div

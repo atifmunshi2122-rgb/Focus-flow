@@ -300,10 +300,10 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
                   {phase === 'work' ? 'WORK INTERVAL' : 'REST & RECOVER'}
                 </span>
                 <h3 className="text-lg font-extrabold text-white mt-2">
-                  {phase === 'work' ? currentStep.name : `Up Next: ${nextStep?.name || 'Finish'}`}
+                  {phase === 'work' ? (currentStep?.name || routine.title) : `Up Next: ${nextStep?.name || 'Finish'}`}
                 </h3>
                 <p className="text-xs text-slate-300 mt-1 min-h-[30px]">
-                  {phase === 'work' ? currentStep.cue : 'Shake out arms, slow nasal inhale, prepare your stance.'}
+                  {phase === 'work' ? (currentStep?.cue || 'Maintain steady breathing and form.') : 'Shake out arms, slow nasal inhale, prepare your stance.'}
                 </p>
               </div>
 
