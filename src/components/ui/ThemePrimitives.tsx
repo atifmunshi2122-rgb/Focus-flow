@@ -2,6 +2,7 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
 import { Check, X } from 'lucide-react';
 import { MOTION_DURATION, MOTION_EASING } from '../../theme/motionTokens.ts';
+import { playTactileSfx } from '../../lib/tactileAudio.ts';
 
 let cachedSupportsDisplayTransition: boolean | undefined;
 
@@ -55,10 +56,14 @@ export const ThemeCard: React.FC<ThemeCardProps> = ({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     props.onPointerMove?.(e);
-    // Strict touch protection: 3D tilt is strictly mouse-only, disabled on touch/pen
-    if (!is3D || prefersReduced || e.pointerType !== 'mouse' || !cardRef.current) return;
+    if (e.pointerType !== 'mouse' || !cardRef.current) return;
     const rect = cardRef.current.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
+    // Zero-rerender CSS cursor spotlight coordinates
+    cardRef.current.style.setProperty('--ff-spot-x', `${Math.round(e.clientX - rect.left)}px`);
+    cardRef.current.style.setProperty('--ff-spot-y', `${Math.round(e.clientY - rect.top)}px`);
+    // Strict touch protection: 3D tilt is strictly mouse-only, disabled on touch/pen
+    if (!is3D || prefersReduced) return;
     const px = (e.clientX - rect.left) / rect.width;
     const py = (e.clientY - rect.top) / rect.height;
     // Restrained, premium tilt angle: ±2.4 degrees
@@ -269,7 +274,10 @@ export function ThemeSegmentedControl<T extends string>({
             data-active={isActive ? 'true' : 'false'}
             data-animated-pill="true"
             aria-pressed={isActive}
-            onClick={() => onChange(opt.id)}
+            onClick={() => {
+              playTactileSfx('tap');
+              onChange(opt.id);
+            }}
             className={`ff-segmented-item relative flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs whitespace-nowrap ${
               fullWidth ? 'flex-1' : ''
             }`}

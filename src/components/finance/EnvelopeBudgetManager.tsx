@@ -18,7 +18,9 @@ import {
   AlertTriangle,
   ChevronLeft,
   ChevronRight,
+  FileSpreadsheet,
 } from 'lucide-react';
+import { UniversalSheetImportModal } from '../common/UniversalSheetImportModal.tsx';
 
 const ENVELOPE_COLORS = [
   '#6366f1', '#0ea5e9', '#10b981', '#f59e0b',
@@ -39,6 +41,7 @@ export const EnvelopeBudgetManager: React.FC = () => {
 
   // Modal states
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [sheetImportOpen, setSheetImportOpen] = useState(false);
   const [editingEnvelope, setEditingEnvelope] = useState<BudgetEnvelope | null>(null);
   const [formName, setFormName] = useState('');
   const [formCategoryId, setFormCategoryId] = useState('');
@@ -323,6 +326,11 @@ export const EnvelopeBudgetManager: React.FC = () => {
               Transfer Funds
             </ThemeButton>
           )}
+
+          <ThemeButton variant="secondary" size="sm" onClick={() => setSheetImportOpen(true)} title="Import envelope budgets from Google Sheet or CSV">
+            <FileSpreadsheet className="w-4 h-4 mr-1.5 text-emerald-500" />
+            Import Sheet
+          </ThemeButton>
 
           <ThemeButton variant="primary" size="sm" onClick={openCreateModal}>
             <Plus className="w-4 h-4 mr-1.5" />
@@ -739,6 +747,12 @@ export const EnvelopeBudgetManager: React.FC = () => {
         </motion.div>
       )}
     </AnimatePresence>
+
+      <UniversalSheetImportModal
+        isOpen={sheetImportOpen}
+        onClose={() => setSheetImportOpen(false)}
+        target="envelopes"
+      />
     </div>
   );
 };

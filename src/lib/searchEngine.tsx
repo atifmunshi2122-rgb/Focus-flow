@@ -16,6 +16,7 @@ import { getTodayDateString } from './dateTime.ts';
 import { SETTINGS_CATEGORIES } from '../components/settings/settingsCategories.ts';
 import { COMPLETE_THEME_COLLECTION } from '../theme/presetThemes.ts';
 import type { StudyFlashcard, StudySubject, StudyTopic } from '../types/study.ts';
+import { loadSnippets } from './snippetVaultEngine.ts';
 
 import { NavTab } from '../context/AppContext.tsx';
 
@@ -376,6 +377,7 @@ export function searchUniversalWorkspace(
     { tab: 'subscriptions', label: 'Recurring Subscriptions', desc: 'Monthly renewals, subscription audits & leak alerts', shortcut: 'Alt+S', icon: 'Repeat' },
     { tab: 'vaults', label: 'Couple Shared Vaults', desc: 'Shared savings goals, partner splits & contributions', icon: 'Heart' },
     { tab: 'study', label: 'Study OS & Academic Intelligence', desc: 'Syllabus mastery, Ebbinghaus spaced repetitions & mistake notebook', shortcut: 'Alt+9', icon: 'GraduationCap' },
+    { tab: 'career', label: 'Career OS · Placements & DSA', desc: 'Internship/job Kanban pipeline, company prep notes & daily DSA sheet', icon: 'Briefcase' },
     { tab: 'leaderboard', label: 'Study Leaderboard & Squads', desc: 'Private study squads, live presence, weekly challenges & subject rankings', shortcut: 'Alt+L', icon: 'Trophy' },
     { tab: 'my_home', label: 'My Home (Virtual Life Room)', desc: 'Interactive 3D apartment synced with your live focus & daily schedule', icon: 'Home' },
     { tab: 'avatar_studio', label: '3D Avatar Studio', desc: 'Customize your 3D study & home character appearance', icon: 'Sparkles' },
@@ -436,6 +438,25 @@ export function searchUniversalWorkspace(
       iconName: 'Flame',
       score: 0,
       run: () => sources.onNavigate('habits'),
+    });
+  }
+
+  // 4b. Code & Formula Snippet Vault (1-click copy from ⌘K)
+  for (const snip of loadSnippets()) {
+    addHit({
+      id: `snippet_${snip.id}`,
+      filterGroup: 'study',
+      groupLabel: 'Snippet Vault',
+      title: `${snip.title} (${snip.language})`,
+      subtitle: snip.code.split('\n')[0].slice(0, 80),
+      badge: 'Copy',
+      badgeTone: 'accent',
+      category: snip.tags.join(' '),
+      iconName: 'Code2',
+      score: 0,
+      run: () => {
+        void navigator.clipboard?.writeText(snip.code);
+      },
     });
   }
 

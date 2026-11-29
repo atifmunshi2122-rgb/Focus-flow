@@ -21,7 +21,19 @@ import {
   TrendingUp,
   AlertTriangle,
   RotateCcw,
+  FileSpreadsheet,
 } from 'lucide-react';
+import { UniversalSheetImportModal } from '../common/UniversalSheetImportModal.tsx';
+
+export function findTrialBombSubscriptions(subs: SubscriptionPlan[], todayStr: string): SubscriptionPlan[] {
+  const todayMs = new Date(`${todayStr}T12:00:00Z`).getTime();
+  return subs.filter((s) => {
+    if (s.deletedAt || s.status !== 'active' || !s.autoRenew) return false;
+    const diffDays = Math.round((new Date(`${s.nextRenewalDate}T12:00:00Z`).getTime() - todayMs) / 86400000);
+    const isTrialText = /trial|free|promo/i.test(`${s.name} ${s.notes || ''}`);
+    return diffDays <= 2 && (isTrialText || diffDays >= 0);
+  });
+}
 
 export const SubscriptionManager: React.FC = () => {
   const { currency, settings, showToast, refreshKey, triggerRefresh, confirmAction } = useApp();
@@ -36,6 +48,7 @@ export const SubscriptionManager: React.FC = () => {
 
   // Modal state
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [sheetImportOpen, setSheetImportOpen] = useState(false);
   const [editingSub, setEditingSub] = useState<SubscriptionPlan | null>(null);
   const [formName, setFormName] = useState('');
   const [formAmount, setFormAmount] = useState('');
@@ -48,6 +61,26 @@ export const SubscriptionManager: React.FC = () => {
   const [formUrl, setFormUrl] = useState('');
   const [formNotes, setFormNotes] = useState('');
   const [saving, setSaving] = useState(false);
+  const [unusedSubIds, setUnusedSubIds] = useState<string[]>(() => {
+    try {
+      const raw = window.localStorage.getItem('ff_sub_audit_unused_v1');
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const toggleUnusedFlag = (id: string) => {
+    setUnusedSubIds((prev) => {
+      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+      try {
+        window.localStorage.setItem('ff_sub_audit_unused_v1', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
 
   const fetchSubscriptions = useCallback(() => {
     let isMounted = true;
@@ -209,6 +242,21 @@ export const SubscriptionManager: React.FC = () => {
 
   const annualProjectedPaise = monthlyProjectedPaise * 12;
 
+  const trialBombs = useMemo(() => findTrialBombSubscriptions(activeSubs, todayStr), [activeSubs, todayStr]);
+  const unusedActiveSubs = useMemo(
+    () => activeSubs.filter((s) => unusedSubIds.includes(s.id) || /unused|rarely/i.test(s.notes || '')),
+    [activeSubs, unusedSubIds]
+  );
+  const unusedAnnualSavingsPaise = useMemo(
+    () =>
+      unusedActiveSubs.reduce((sum, s) => {
+        if (s.billingCycle === 'monthly') return sum + s.amountPaise * 12;
+        if (s.billingCycle === 'quarterly') return sum + s.amountPaise * 4;
+        return sum + s.amountPaise;
+      }, 0),
+    [unusedActiveSubs]
+  );
+
   // Upcoming & overdue renewals respecting each subscription's configured reminderDays
   const renewalsNear = activeSubs.filter((s) => {
     const diffDays = Math.round(
@@ -240,10 +288,16 @@ export const SubscriptionManager: React.FC = () => {
           </div>
         </div>
 
-        <ThemeButton variant="secondary" size="sm" onClick={openCreateModal}>
-          <Plus className="w-4 h-4 mr-1.5" />
-          Add Subscription
-        </ThemeButton>
+        <div className="flex items-center gap-2">
+          <ThemeButton variant="secondary" size="sm" onClick={() => setSheetImportOpen(true)} title="Import subscriptions from Google Sheet or CSV">
+            <FileSpreadsheet className="w-4 h-4 mr-1.5 text-emerald-500" />
+            Import Sheet
+          </ThemeButton>
+          <ThemeButton variant="primary" size="sm" onClick={openCreateModal}>
+            <Plus className="w-4 h-4 mr-1.5" />
+            Add Subscription
+          </ThemeButton>
+        </div>
       </div>
 
       {/* Financial Projections Banner */}
@@ -288,6 +342,38 @@ export const SubscriptionManager: React.FC = () => {
           <TrendingUp className="w-5 h-5 text-[var(--ff-accent)]" />
         </MotionStaggerItem>
       </MotionStaggerGrid>
+
+      {/* 48-Hour Free-Trial Bomb & Subscription Audit Alert */}
+      {(trialBombs.length > 0 || unusedActiveSubs.length > 0) && (
+        <div className="space-y-2.5">
+          {trialBombs.length > 0 && (
+            <div className="p-4 rounded-xl border border-rose-500/50 bg-rose-500/12 flex items-start gap-3">
+              <AlertCircle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+              <div className="text-xs space-y-0.5">
+                <p className="font-bold text-rose-300">
+                  48-Hour Auto-Debit / Free-Trial Bomb Alert ({trialBombs.length})
+                </p>
+                <p className="text-rose-200/90">
+                  Cancel before auto-charge:{' '}
+                  <strong className="text-white">
+                    {trialBombs.map((b) => `${b.name} (${formatCurrency(b.amountPaise, currency)})`).join(', ')}
+                  </strong>
+                </p>
+              </div>
+            </div>
+          )}
+          {unusedActiveSubs.length > 0 && (
+            <div className="p-3.5 rounded-xl border border-indigo-500/35 bg-indigo-500/10 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-indigo-200">
+                <strong>Subscription Audit:</strong> {unusedActiveSubs.length} flagged as unused/rarely used — cancelling saves{' '}
+                <strong className="font-mono text-emerald-400">
+                  {formatCurrency(unusedAnnualSavingsPaise, currency)}/yr
+                </strong>
+              </span>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Near Renewal Alert */}
       <AnimatePresence>
@@ -443,9 +529,21 @@ export const SubscriptionManager: React.FC = () => {
 
                 {/* Renewal Date Footer */}
                 <div className="flex items-center justify-between pt-3 mt-1 border-t ff-divider text-xs">
-                  <div className="flex items-center gap-1.5 text-[var(--ff-text-muted)] font-mono">
-                    <Calendar className="w-3.5 h-3.5" />
-                    <span>{sub.nextRenewalDate}</span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => toggleUnusedFlag(sub.id)}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border transition cursor-pointer ${
+                        unusedSubIds.includes(sub.id)
+                          ? 'bg-rose-500/15 border-rose-400/40 text-rose-300'
+                          : 'border-[var(--ff-border-color)] text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)]'
+                      }`}
+                      title="Flag as unused in Subscription Audit"
+                    >
+                      {unusedSubIds.includes(sub.id) ? 'Unused' : 'Audit'}
+                    </button>
+                    <Calendar className="w-3.5 h-3.5 text-[var(--ff-text-muted)]" />
+                    <span className="text-[var(--ff-text-muted)] font-mono">{sub.nextRenewalDate}</span>
                   </div>
 
                   <ThemeBadge
@@ -682,6 +780,13 @@ export const SubscriptionManager: React.FC = () => {
         </motion.div>
       )}
     </AnimatePresence>
+
+      <UniversalSheetImportModal
+        isOpen={sheetImportOpen}
+        onClose={() => setSheetImportOpen(false)}
+        target="subscriptions"
+        onImported={() => fetchSubscriptions()}
+      />
     </div>
   );
 };

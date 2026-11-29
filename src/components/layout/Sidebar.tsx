@@ -40,6 +40,7 @@ import {
   Sparkles,
   Home,
   Dumbbell,
+  Briefcase,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -128,6 +129,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'habits', label: 'Habits & Streaks', icon: Flame, section: 'Focus & Productivity' },
     { id: 'fitness', label: 'Fitness & Health', icon: Dumbbell, section: 'Focus & Productivity', tag: 'New' },
     { id: 'study', label: 'Study OS', icon: GraduationCap, section: 'Focus & Productivity' },
+    { id: 'career', label: 'Career & DSA OS', icon: Briefcase, section: 'Focus & Productivity', tag: 'New' },
     { id: 'leaderboard', label: 'Leaderboard', icon: Trophy, section: 'Focus & Productivity', tag: 'Live' },
     { id: 'gamification', label: 'Study RPG', icon: Trophy, section: 'Focus & Productivity', tag: 'XP' },
     { id: 'social', label: 'Social & Squads', icon: Users, section: 'Focus & Productivity', tag: 'New' },

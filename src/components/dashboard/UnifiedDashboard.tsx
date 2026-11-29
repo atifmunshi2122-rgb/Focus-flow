@@ -74,6 +74,9 @@ import {
   Keyboard,
 } from 'lucide-react';
 import { FocusReceiptModal } from './FocusReceiptModal.tsx';
+import { MorningBriefingCard } from './MorningBriefingCard.tsx';
+import { NightShutdownAndJournalCard } from './NightShutdownAndJournalCard.tsx';
+import { NinetyDayGoalRoadmapCard } from './NinetyDayGoalRoadmapCard.tsx';
 import { ShortcutCheatSheetModal } from '../common/ShortcutCheatSheetModal.tsx';
 import { IllustratedEmptyState, MicroSparkline } from '../common/MicroSparkline.tsx';
 import { DecisionJournal } from '../productivity/DecisionJournal.tsx';
@@ -1915,6 +1918,15 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
             </ThemeButton>
           </div>
         </div>
+
+        {/* Morning Briefing & Live Exam Countdown Card */}
+        {activeProductivitySubTab === 'overview' && (
+          <>
+            <MorningBriefingCard />
+            <NightShutdownAndJournalCard />
+            <NinetyDayGoalRoadmapCard />
+          </>
+        )}
 
         {/* Deterministic Daily Briefing Strip */}
         {activeProductivitySubTab === 'overview' && (

@@ -58,7 +58,9 @@ import {
   LayoutGrid,
   CheckCheck,
   Star,
+  FileSpreadsheet,
 } from 'lucide-react';
+import { UniversalSheetImportModal } from '../common/UniversalSheetImportModal.tsx';
 import { getOverdueTasks } from '../../lib/productivityIntelligence.ts';
 import { playTaskCompleteSound } from '../../lib/sound.ts';
 import { triggerMicroConfetti } from '../../lib/microConfetti.ts';
@@ -76,6 +78,8 @@ type TaskViewMode =
   | 'completed';
 
 const CATEGORIES = ['General', 'Engineering', 'Finance', 'Personal', 'Design', 'Learning'];
+
+import { ReusableChecklistsCard } from './ReusableChecklistsCard.tsx';
 
 export const TaskManager: React.FC = () => {
   const {
@@ -99,7 +103,7 @@ export const TaskManager: React.FC = () => {
     googleSpreadsheetId,
     googleAccessToken,
   } = useApp();
-  const activeUid = firebaseUser?.uid || user?.id || 'guest';
+  const activeUid = firebaseUser?.uid || user?.id || 'usr_guest';
   const importantStorageKey = `ff_important_tasks_v1_${activeUid}`;
 
   const { intensity, isDisabled, profile } = useMotionPreferences();
@@ -108,7 +112,9 @@ export const TaskManager: React.FC = () => {
   const [importantMap, setImportantMap] = useState<Record<string, boolean>>(() => {
     if (typeof window === 'undefined') return {};
     try {
-      const raw = window.localStorage.getItem(`ff_important_tasks_v1_${firebaseUser?.uid || user?.id || 'guest'}`);
+      const raw =
+        window.localStorage.getItem(`ff_important_tasks_v1_${firebaseUser?.uid || user?.id || 'usr_guest'}`) ||
+        window.localStorage.getItem('ff_important_tasks_v1_guest');
       return raw ? JSON.parse(raw) : {};
     } catch {
       return {};
@@ -146,6 +152,7 @@ export const TaskManager: React.FC = () => {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [isBulkRunning, setIsBulkRunning] = useState(false);
   const [syllabusModalOpen, setSyllabusModalOpen] = useState(false);
+  const [sheetImportOpen, setSheetImportOpen] = useState(false);
   const [studySubjects, setStudySubjects] = useState<StudySubject[]>(
     () => clientDataCache.getStudySubjects() || []
   );
@@ -1021,6 +1028,15 @@ export const TaskManager: React.FC = () => {
           <ThemeButton
             variant="secondary"
             size="sm"
+            onClick={() => setSheetImportOpen(true)}
+            title="Import tasks from Google Sheet or CSV"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-500" />
+            <span>Import Sheet</span>
+          </ThemeButton>
+          <ThemeButton
+            variant="secondary"
+            size="sm"
             onClick={() => setSyllabusModalOpen(true)}
             className="flex items-center gap-1.5"
             title="Convert Study Syllabus into Tasks"
@@ -1741,6 +1757,16 @@ export const TaskManager: React.FC = () => {
           loadTasks();
         }}
       />
+
+      <UniversalSheetImportModal
+        isOpen={sheetImportOpen}
+        onClose={() => setSheetImportOpen(false)}
+        target="tasks"
+        onImported={() => loadTasks()}
+      />
+
+      {/* Reusable Exam-Hall & Travel Checklists */}
+      <ReusableChecklistsCard />
     </div>
   );
 };

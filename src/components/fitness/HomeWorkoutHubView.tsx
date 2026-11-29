@@ -17,7 +17,9 @@ import {
   Trash2,
   TrendingUp,
   Utensils,
+  FileSpreadsheet,
 } from 'lucide-react';
+import { UniversalSheetImportModal } from '../common/UniversalSheetImportModal.tsx';
 import { useApp } from '../../context/AppContext.tsx';
 import {
   CALISTHENICS_LADDERS,
@@ -63,6 +65,7 @@ export const HomeWorkoutHubView: React.FC = () => {
   const [selectedMuscle, setSelectedMuscle] = useState<MuscleGroup | null>(null);
   const [activeChallengeId, setActiveChallengeId] = useState<'pushup30' | 'plank30' | 'squat30'>('pushup30');
   const [bedtimeInput, setBedtimeInput] = useState('23:30');
+  const [sheetImportOpen, setSheetImportOpen] = useState(false);
 
   const persist = useCallback(
     (updater: (prev: HomeWorkoutStore) => HomeWorkoutStore) => {
@@ -273,6 +276,15 @@ export const HomeWorkoutHubView: React.FC = () => {
             </button>
           );
         })}
+        <button
+          type="button"
+          onClick={() => setSheetImportOpen(true)}
+          className="cursor-pointer px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 border border-emerald-500/35 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20 transition"
+          title="Import body weight, calories & protein logs from Google Sheet or CSV"
+        >
+          <FileSpreadsheet className="w-3.5 h-3.5" />
+          <span>Import Log Sheet</span>
+        </button>
       </div>
 
       {/* TAB 1: GUIDED ZERO-EQUIPMENT WORKOUTS + INTERACTIVE BODY RECOVERY MAP */}
@@ -828,6 +840,13 @@ export const HomeWorkoutHubView: React.FC = () => {
           onClose={() => setActiveRoutine(null)}
         />
       )}
+
+      <UniversalSheetImportModal
+        isOpen={sheetImportOpen}
+        onClose={() => setSheetImportOpen(false)}
+        target="fitness_logs"
+        onImported={() => setStore(loadHomeWorkoutStore(activeUid))}
+      />
     </div>
   );
 };

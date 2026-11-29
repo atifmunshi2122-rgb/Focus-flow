@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Award,
   CheckCircle2,
@@ -48,6 +48,7 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
   const [secLeft, setSecLeft] = useState(routine.steps[0]?.workSec || 40);
   const [phaseTotal, setPhaseTotal] = useState(routine.steps[0]?.workSec || 40);
   const [paused, setPaused] = useState(false);
+  const completedRef = useRef(false);
 
   const currentStep = routine.steps[stepIdx];
   const nextStep = routine.steps[stepIdx + 1];
@@ -63,50 +64,56 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
   useEffect(() => {
     if (paused || phase === 'done') return;
     const id = window.setInterval(() => {
-      setSecLeft((prev) => {
-        if (phase === 'work' && prev === Math.floor(phaseTotal / 2) && phaseTotal >= 20) {
-          speakWorkoutCue('Halfway there! Keep strong form.', voiceCoachEnabled);
-        }
-        if (prev <= 4 && prev > 1) {
-          playWorkoutBeep('tick', soundMuted);
-          if (prev === 4) {
-            speakWorkoutCue('3, 2, 1', voiceCoachEnabled);
-          }
-        }
-        if (prev <= 1) {
-          if (phase === 'work') {
-            if (stepIdx >= routine.steps.length - 1) {
-              playWorkoutBeep('done', soundMuted);
-              speakWorkoutCue('Workout complete! Great job!', voiceCoachEnabled);
-              setPhase('done');
-              onComplete(routine);
-              return 0;
-            }
-            playWorkoutBeep('rest', soundMuted);
-            const upNext = routine.steps[stepIdx + 1]?.name || 'next move';
-            speakWorkoutCue(`Rest for ${currentStep.restSec} seconds. Next up: ${upNext}.`, voiceCoachEnabled);
-            setPhase('rest');
-            setPhaseTotal(currentStep.restSec);
-            return currentStep.restSec;
-          } else {
-            const nextIdx = stepIdx + 1;
-            const nextMove = routine.steps[nextIdx];
-            setStepIdx(nextIdx);
-            setPhase('work');
-            playWorkoutBeep('go', soundMuted);
-            const nextSec = nextMove?.workSec || 40;
-            setPhaseTotal(nextSec);
-            if (nextMove) {
-              speakWorkoutCue(`${nextMove.name}, ${nextSec} seconds. Go!`, voiceCoachEnabled);
-            }
-            return nextSec;
-          }
-        }
-        return prev - 1;
-      });
+      setSecLeft((prev) => (prev > 0 ? prev - 1 : 0));
     }, 1000);
     return () => window.clearInterval(id);
-  }, [paused, phase, phaseTotal, stepIdx, routine, currentStep, soundMuted, voiceCoachEnabled, onComplete]);
+  }, [paused, phase]);
+
+  useEffect(() => {
+    if (paused || phase === 'done') return;
+
+    if (phase === 'work' && secLeft === Math.floor(phaseTotal / 2) && phaseTotal >= 20 && secLeft > 0) {
+      speakWorkoutCue('Halfway there! Keep strong form.', voiceCoachEnabled);
+    }
+    if (secLeft <= 3 && secLeft >= 1) {
+      playWorkoutBeep('tick', soundMuted);
+      if (secLeft === 3) {
+        speakWorkoutCue('3, 2, 1', voiceCoachEnabled);
+      }
+    }
+    if (secLeft > 0) return;
+
+    if (phase === 'work') {
+      if (stepIdx >= routine.steps.length - 1) {
+        playWorkoutBeep('done', soundMuted);
+        speakWorkoutCue('Workout complete! Great job!', voiceCoachEnabled);
+        setPhase('done');
+        if (!completedRef.current) {
+          completedRef.current = true;
+          onComplete(routine);
+        }
+        return;
+      }
+      playWorkoutBeep('rest', soundMuted);
+      const upNext = routine.steps[stepIdx + 1]?.name || 'next move';
+      speakWorkoutCue(`Rest for ${currentStep.restSec} seconds. Next up: ${upNext}.`, voiceCoachEnabled);
+      setPhase('rest');
+      setPhaseTotal(currentStep.restSec);
+      setSecLeft(currentStep.restSec);
+    } else {
+      const nextIdx = stepIdx + 1;
+      const nextMove = routine.steps[nextIdx];
+      const nextSec = nextMove?.workSec || 40;
+      setStepIdx(nextIdx);
+      setPhase('work');
+      playWorkoutBeep('go', soundMuted);
+      setPhaseTotal(nextSec);
+      setSecLeft(nextSec);
+      if (nextMove) {
+        speakWorkoutCue(`${nextMove.name}, ${nextSec} seconds. Go!`, voiceCoachEnabled);
+      }
+    }
+  }, [secLeft, paused, phase, phaseTotal, stepIdx, routine, currentStep, soundMuted, voiceCoachEnabled, onComplete]);
 
   const handleSkip = () => {
     if (phase === 'done') return;
@@ -114,7 +121,10 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
       playWorkoutBeep('done', soundMuted);
       speakWorkoutCue('Workout complete!', voiceCoachEnabled);
       setPhase('done');
-      onComplete(routine);
+      if (!completedRef.current) {
+        completedRef.current = true;
+        onComplete(routine);
+      }
       return;
     }
     const nextIdx = stepIdx + 1;
@@ -128,6 +138,7 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
   };
 
   const handleRestart = () => {
+    completedRef.current = false;
     const firstSec = routine.steps[0]?.workSec || 40;
     setStepIdx(0);
     setPhase('work');

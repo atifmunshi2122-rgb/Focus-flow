@@ -44,7 +44,12 @@ import {
   FolderArchive,
   ArrowRight,
   ShieldCheck,
+  Upload,
 } from 'lucide-react';
+import {
+  exportFullWorkspaceBackupJson,
+  restoreFullWorkspaceBackupJson,
+} from '../../lib/fullWorkspaceBackup.ts';
 import { ThemeButton, ThemeCard, ThemeBadge } from '../ui/ThemePrimitives.tsx';
 import { useMotionPreferences, EmptyStateIllustration } from '../ui/MotionPrimitives.tsx';
 import {
@@ -101,7 +106,10 @@ const MODULE_OPTIONS: ModuleOption[] = [
 ];
 
 export const ExportCenterView: React.FC = () => {
-  const { user, currency, settings, showToast, refreshKey } = useApp();
+  const { user, currency, settings, showToast, refreshKey, triggerRefresh } = useApp();
+  const restoreFileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const [backingUpAll, setBackingUpAll] = useState(false);
+  const [restoringAll, setRestoringAll] = useState(false);
   const { isDisabled } = useMotionPreferences();
   const tz = settings?.timezone || DEFAULT_TIMEZONE;
   const todayStr = useMemo(() => getTodayDateString(tz), [tz]);
@@ -688,6 +696,64 @@ export const ExportCenterView: React.FC = () => {
             >
               <FileText className="w-4 h-4" />
               <span>1-Click Weekly Review PDF</span>
+            </ThemeButton>
+            <ThemeButton
+              variant="secondary"
+              size="sm"
+              loading={backingUpAll}
+              onClick={async () => {
+                setBackingUpAll(true);
+                try {
+                  const res = await exportFullWorkspaceBackupJson();
+                  showToast(
+                    `Saved full backup (${res.totalRecordsCount} records + ${res.localKeysCount} local hubs)!`,
+                    'success'
+                  );
+                } catch {
+                  showToast('Full backup failed', 'error');
+                } finally {
+                  setBackingUpAll(false);
+                }
+              }}
+              className="flex items-center gap-1.5"
+            >
+              <FolderArchive className="w-4 h-4 text-emerald-500" />
+              <span>Full JSON Backup</span>
+            </ThemeButton>
+            <input
+              ref={restoreFileInputRef}
+              type="file"
+              accept=".json"
+              className="hidden"
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                setRestoringAll(true);
+                try {
+                  const text = await file.text();
+                  const res = await restoreFullWorkspaceBackupJson(text);
+                  showToast(
+                    `Restored ${res.restoredLocalKeys} local hubs & ${res.restoredRecords} records!`,
+                    'success'
+                  );
+                  triggerRefresh();
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : 'Restore failed', 'error');
+                } finally {
+                  setRestoringAll(false);
+                  e.target.value = '';
+                }
+              }}
+            />
+            <ThemeButton
+              variant="secondary"
+              size="sm"
+              loading={restoringAll}
+              onClick={() => restoreFileInputRef.current?.click()}
+              className="flex items-center gap-1.5"
+            >
+              <Upload className="w-4 h-4 text-sky-400" />
+              <span>Restore JSON</span>
             </ThemeButton>
             <ThemeButton
               variant="secondary"

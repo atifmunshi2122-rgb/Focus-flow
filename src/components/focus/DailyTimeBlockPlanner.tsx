@@ -19,7 +19,9 @@ import {
   Edit2,
   GripVertical,
   BookOpen,
+  FileSpreadsheet,
 } from 'lucide-react';
+import { UniversalSheetImportModal } from '../common/UniversalSheetImportModal.tsx';
 
 const CATEGORY_COLORS: Record<string, string> = {
   Focus: '#6366f1',
@@ -43,6 +45,7 @@ export const DailyTimeBlockPlanner: React.FC = () => {
 
   // Form modal state
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [sheetImportOpen, setSheetImportOpen] = useState(false);
   const [editingBlock, setEditingBlock] = useState<TimeBlock | null>(null);
   const [formTitle, setFormTitle] = useState('');
   const [formCategory, setFormCategory] = useState('Focus');
@@ -290,6 +293,11 @@ export const DailyTimeBlockPlanner: React.FC = () => {
               <span>Now</span>
             </ThemeButton>
           )}
+
+          <ThemeButton variant="secondary" size="sm" onClick={() => setSheetImportOpen(true)} title="Import timetable or routine from Google Sheet / CSV">
+            <FileSpreadsheet className="w-4 h-4 mr-1.5 text-emerald-500" />
+            Import Sheet
+          </ThemeButton>
 
           <ThemeButton variant="primary" size="sm" onClick={() => openCreateModal()}>
             <Plus className="w-4 h-4 mr-1.5" />
@@ -659,6 +667,12 @@ export const DailyTimeBlockPlanner: React.FC = () => {
           </div>
         )}
       </AnimatePresence>
+
+      <UniversalSheetImportModal
+        isOpen={sheetImportOpen}
+        onClose={() => setSheetImportOpen(false)}
+        target="timeblocks"
+      />
     </div>
   );
 };

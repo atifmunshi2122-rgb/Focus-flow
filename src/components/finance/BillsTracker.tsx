@@ -39,7 +39,9 @@ import {
   History,
   Check,
   Tag,
+  FileSpreadsheet,
 } from 'lucide-react';
+import { UniversalSheetImportModal } from '../common/UniversalSheetImportModal.tsx';
 import { syncCoordinator } from '../../lib/syncCoordinator.ts';
 
 export const BillsTracker: React.FC = () => {
@@ -64,6 +66,7 @@ export const BillsTracker: React.FC = () => {
   const [showHistory, setShowHistory] = useState(false);
 
   const [addBillModal, setAddBillModal] = useState(false);
+  const [sheetImportOpen, setSheetImportOpen] = useState(false);
   const [name, setName] = useState('');
   const [amount, setAmount] = useState('');
   const [categoryId, setCategoryId] = useState('');
@@ -459,6 +462,15 @@ export const BillsTracker: React.FC = () => {
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Add Bill</span>
+              </ThemeButton>
+              <ThemeButton
+                variant="secondary"
+                size="sm"
+                onClick={() => setSheetImportOpen(true)}
+                title="Import bills from Google Sheet or CSV"
+              >
+                <FileSpreadsheet className="w-4 h-4 text-emerald-500" />
+                <span>Import</span>
               </ThemeButton>
               <ThemeButton
                 variant={showHistory ? 'primary' : 'secondary'}
@@ -1064,6 +1076,13 @@ export const BillsTracker: React.FC = () => {
           </div>
         </form>
       </ThemeModal>
+
+      <UniversalSheetImportModal
+        isOpen={sheetImportOpen}
+        onClose={() => setSheetImportOpen(false)}
+        target="bills"
+        onImported={() => loadData()}
+      />
     </div>
   );
 };

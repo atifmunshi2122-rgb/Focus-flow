@@ -37,6 +37,8 @@ import {
   MotionStaggerItem,
 } from '../ui/MotionPrimitives.tsx';
 import { GraphStudioView } from '../graph-studio/GraphStudioView.tsx';
+import { MonthlyWrappedCard } from './MonthlyWrappedCard.tsx';
+import { UnifiedLifeHeatmapCard } from './UnifiedLifeHeatmapCard.tsx';
 
 export const AnalyticsReportsView: React.FC = () => {
   const { user, currency, refreshKey, showToast, settings, setCurrentTab } = useApp();
@@ -152,6 +154,31 @@ export const AnalyticsReportsView: React.FC = () => {
 
   return (
     <div className="flex flex-col" style={{ gap: 'var(--ff-section-gap)' }}>
+      {/* Monthly Wrapped Shareable PNG Summary Card */}
+      <MonthlyWrappedCard
+        monthLabel={
+          filter === 'today'
+            ? `Today (${todayStr})`
+            : filter === 'this_week'
+              ? `This Week (${weekStartStr})`
+              : filter === 'last_month'
+                ? new Date(Date.UTC(yr, mo - 2, 1)).toLocaleDateString(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' })
+                : new Date(Date.UTC(yr, mo - 1, 1)).toLocaleDateString(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' })
+        }
+        focusMinutes={periodFocusMinutes}
+        completedTasks={completedTasks}
+        incomePaise={financeSummary?.totalIncomePaise || 0}
+        expensePaise={financeSummary?.totalExpensePaise || 0}
+        streakDays={focusStats?.last7Days?.filter((d) => d.minutes > 0).length || 0}
+      />
+
+      {/* 365-Day Unified Life Heatmap + No-Spend Challenge */}
+      <UnifiedLifeHeatmapCard
+        sessions={sessions}
+        tasks={tasks}
+        expenses={expenses}
+      />
+
       {/* View Mode Switcher: Graph Studio vs Executive Reports */}
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <ThemeSegmentedControl<'studio' | 'reports'>

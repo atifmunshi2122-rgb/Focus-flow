@@ -38,7 +38,9 @@ import {
   Download,
   ArrowUpDown,
   Filter,
+  FileSpreadsheet,
 } from 'lucide-react';
+import { UniversalSheetImportModal } from '../common/UniversalSheetImportModal.tsx';
 
 interface UnifiedTransaction {
   id: string;
@@ -99,8 +101,9 @@ export const TransactionsLedger: React.FC = () => {
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(15);
 
-  // Detail Modal
+  // Detail Modal & Sheet Import
   const [selectedTxForDetails, setSelectedTxForDetails] = useState<UnifiedTransaction | null>(null);
+  const [sheetImportOpen, setSheetImportOpen] = useState(false);
 
   // Edit Modal
   const [editingTx, setEditingTx] = useState<UnifiedTransaction | null>(null);
@@ -479,7 +482,10 @@ export const TransactionsLedger: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <ThemeButton variant="primary" size="xs" onClick={() => setSheetImportOpen(true)} title="Import expenses & income from Google Sheet or CSV">
+            <FileSpreadsheet className="w-3.5 h-3.5" /> Import Sheet / CSV
+          </ThemeButton>
           <ThemeButton variant="secondary" size="xs" onClick={() => setCurrentTab('exports')}>
             <Download className="w-3.5 h-3.5" /> Export Center
           </ThemeButton>
@@ -1057,6 +1063,13 @@ export const TransactionsLedger: React.FC = () => {
           </form>
         </ThemeModal>
       )}
+
+      <UniversalSheetImportModal
+        isOpen={sheetImportOpen}
+        onClose={() => setSheetImportOpen(false)}
+        target="transactions"
+        onImported={() => loadTransactions()}
+      />
     </div>
   );
 };

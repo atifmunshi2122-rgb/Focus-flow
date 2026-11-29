@@ -21,6 +21,8 @@ import {
   LogOut,
   Palette,
   Search,
+  Eye,
+  EyeOff,
   WifiOff,
   Keyboard,
 } from 'lucide-react';
@@ -56,6 +58,8 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
     syncNowToGoogleSheets,
     effectiveThemeConfig,
     setCommandCenterOpen,
+    privacyBlur,
+    togglePrivacyBlur,
     isOnline,
     offlineOutboxCount,
     isSyncingOutbox,
@@ -110,6 +114,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
     settings: 'Settings & Theme Studio',
     vaults: 'Couple Shared Vaults',
     sheet_hub: 'Universal Sheet Sync Hub',
+    career: 'Career OS & DSA Tracker',
   };
 
   const mobileTabLabels: Record<string, string> = {
@@ -139,6 +144,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
     settings: 'Settings',
     vaults: 'Vaults',
     sheet_hub: 'Sheet Hub',
+    career: 'Career OS',
   };
 
   const tabSectionMap: Record<string, string> = {
@@ -168,6 +174,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
     settings: 'Preferences',
     vaults: 'Wealth Command',
     sheet_hub: 'Data & Integrations',
+    career: 'Academics & Focus',
   };
 
   const formatTimerMinSec = (seconds: number) => {
@@ -287,6 +294,22 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
 
         {/* Multi-Layer Ambient Sound Mixer */}
         <AmbientMixerPopover />
+
+        {/* 1-Click / Shift+H Privacy Blur */}
+        <button
+          type="button"
+          onClick={togglePrivacyBlur}
+          className={`cursor-pointer flex items-center justify-center p-2 rounded-lg border transition-colors shrink-0 ${
+            privacyBlur
+              ? 'border-amber-400/60 bg-amber-500/15 text-amber-300'
+              : 'border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]'
+          }`}
+          style={{ borderRadius: 'var(--ff-radius-button)' }}
+          title={privacyBlur ? 'Disable Privacy Blur (Shift+H)' : 'Blur ₹ Balances & Notes (Shift+H)'}
+          aria-label={privacyBlur ? 'Disable Privacy Blur' : 'Enable Privacy Blur'}
+        >
+          {privacyBlur ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+        </button>
 
         {/* Quick-Capture Scratchpad (Alt+N) */}
         {onOpenQuickCapture && (

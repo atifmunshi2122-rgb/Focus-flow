@@ -20,6 +20,8 @@ import { EmergencyAssetSummary } from './EmergencyAssetSummary.tsx';
 import { CsvExpenseImporterModal } from './CsvExpenseImporterModal.tsx';
 import { CashflowForecastCard } from './CashflowForecastCard.tsx';
 import { DebtPayoffAndSplitLedger } from './DebtPayoffAndSplitLedger.tsx';
+import { ImpulseCoolingWishlistCard } from './ImpulseCoolingWishlistCard.tsx';
+import { GadgetWarrantyCard } from './GadgetWarrantyCard.tsx';
 import type { Bill, ExpenseCategory, ExpenseTransaction, IncomeTransaction, SubscriptionPlan } from '../../types/index.ts';
 import {
   ThemeButton,
@@ -266,7 +268,11 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
       ) : subTab === 'savings' ? (
         <BudgetSavingsManager showBudgets={false} showSavings={true} />
       ) : subTab === 'debt_splits' ? (
-        <DebtPayoffAndSplitLedger />
+        <div className="space-y-6">
+          <DebtPayoffAndSplitLedger />
+          <ImpulseCoolingWishlistCard />
+          <GadgetWarrantyCard />
+        </div>
       ) : subTab === 'vaults' ? (
         <JointVaultsView />
       ) : subTab === 'sandbox' ? (

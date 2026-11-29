@@ -126,6 +126,9 @@ import { CoaMathMicroLab } from './CoaMathMicroLab.tsx';
 import { SkillTreeLab } from './SkillTreeLab.tsx';
 import { WhiteboardCanvas } from './WhiteboardCanvas.tsx';
 import { ExamHallSimulator } from './ExamHallSimulator.tsx';
+import { LiveExamCountdownBanner } from './LiveExamCountdownBanner.tsx';
+import { StudyAttendanceAndGpaTab } from './StudyAttendanceAndGpaTab.tsx';
+import { StudyPowerupsPanel } from './StudyPowerupsPanel.tsx';
 
 type StudySubTab =
   | 'overview'
@@ -133,6 +136,7 @@ type StudySubTab =
   | 'plans'
   | 'goals'
   | 'exams'
+  | 'attendance_gpa'
   | 'revisions'
   | 'flashcards'
   | 'notes'
@@ -145,6 +149,7 @@ type StudySubTab =
   | 'microlab'
   | 'skilltree'
   | 'whiteboard'
+  | 'powerups'
   | 'simulator';
 
 export const StudyView: React.FC = () => {
@@ -1724,6 +1729,13 @@ export const StudyView: React.FC = () => {
         </div>
       )}
 
+      {/* Live Ticking Exam Countdown Banner */}
+      <LiveExamCountdownBanner
+        exams={exams}
+        onAddExam={() => setIsAddExamOpen(true)}
+        onOpenExamsTab={() => setActiveSubTab('exams')}
+      />
+
       {/* Top Academic Pulse KPI Cards */}
       <MotionStaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <MotionStaggerItem>
@@ -1891,6 +1903,7 @@ export const StudyView: React.FC = () => {
             items: [
               { id: 'goals', label: 'Academic Goals', icon: Target },
               { id: 'exams', label: 'Exams & Countdown', icon: Award },
+              { id: 'attendance_gpa', label: 'Attendance & SGPA', icon: CheckSquare },
               {
                 id: 'flashcards',
                 label: 'Flashcards',
@@ -1907,6 +1920,7 @@ export const StudyView: React.FC = () => {
             title: 'Labs & Insights',
             items: [
               { id: 'microlab', label: 'COA / Math Lab', icon: Binary },
+              { id: 'powerups', label: 'Snippets, Cloze & Mind-Map', icon: Sparkles },
               { id: 'skilltree', label: 'Skill Tree', icon: GitBranch },
               { id: 'whiteboard', label: 'Rough Whiteboard', icon: PenTool },
               { id: 'simulator', label: 'Exam Simulator', icon: Clock },
@@ -3382,6 +3396,11 @@ export const StudyView: React.FC = () => {
         />
       )}
 
+      {/* SUB-VIEW 8B: 75% ATTENDANCE SAFE-BUNK & SGPA/CGPA PREDICTOR */}
+      {activeSubTab === 'attendance_gpa' && (
+        <StudyAttendanceAndGpaTab subjects={subjects} />
+      )}
+
       {/* SUB-VIEW 9: ACTIVE RECALL FLASHCARDS */}
       {activeSubTab === 'flashcards' && (
         <StudyFlashcardsTab
@@ -3468,6 +3487,11 @@ export const StudyView: React.FC = () => {
       {/* SUB-VIEW 17: EXAM HALL SECTIONAL SIMULATOR */}
       {activeSubTab === 'simulator' && (
         <ExamHallSimulator />
+      )}
+
+      {/* SUB-VIEW 18: STUDY POWERUPS (SNIPPET VAULT, PLAYLIST/BOOK ETA, CLOZE, MIND-MAP) */}
+      {activeSubTab === 'powerups' && (
+        <StudyPowerupsPanel />
       )}
 
       {/* MODALS */}

@@ -11,6 +11,9 @@ import { ToastContainer } from './components/layout/ToastContainer.tsx';
 import { FloatingMiniChat } from './components/social/FloatingMiniChat.tsx';
 import { QuickActionModal, type QuickActionType } from './components/common/QuickActionModal.tsx';
 import { QuickCaptureDrawer } from './components/common/QuickCaptureDrawer.tsx';
+import { DynamicIslandPill } from './components/common/DynamicIslandPill.tsx';
+import { DocumentPipMiniTimerHost } from './components/focus/DocumentPipMiniTimer.tsx';
+import { CinemaZenOverlay } from './components/focus/CinemaZenOverlay.tsx';
 import { CommandCenter } from './components/common/CommandCenter.tsx';
 import { TrashRestoreModal } from './components/common/TrashRestoreModal.tsx';
 import { ConfirmDialogModal } from './components/common/ConfirmDialogModal.tsx';
@@ -71,7 +74,9 @@ const DailyTimeBlockPlanner = lazyWithRetry(() => import('./components/focus/Dai
 const SettingsView = lazyWithRetry(() => import('./components/settings/SettingsView.tsx').then((m) => ({ default: m.SettingsView })));
 const DataRecoveryCenter = lazyWithRetry(() => import('./components/settings/DataRecoveryCenter.tsx').then((m) => ({ default: m.DataRecoveryCenter })));
 const SheetHubView = lazyWithRetry(() => import('./components/sheets-hub/SheetHubView.tsx').then((m) => ({ default: m.SheetHubView })));
+const CareerOsView = lazyWithRetry(() => import('./components/career/CareerOsView.tsx').then((m) => ({ default: m.CareerOsView })));
 import {
+  Briefcase,
   Check,
   Eye,
   X,
@@ -121,6 +126,7 @@ const MOBILE_MORE_SECTIONS: Array<{ title: string; items: MobileMoreItem[] }> = 
       { id: 'timeblocks', label: 'Time Blocks', shortLabel: 'Blocks', icon: Clock },
       { id: 'planner', label: 'Smart Planner', shortLabel: 'Planner', icon: Calendar, badge: 'Auto' },
       { id: 'fitness', label: 'Fitness & Health', shortLabel: 'Fitness', icon: Dumbbell, badge: 'New' },
+      { id: 'career', label: 'Career & DSA OS', shortLabel: 'Career', icon: Briefcase, badge: 'New' },
       { id: 'my_home', label: 'My Home', shortLabel: 'Home', icon: Home, badge: '3D' },
       { id: 'avatar_studio', label: 'Avatar Studio', shortLabel: 'Avatar', icon: Sparkles, badge: '3D' },
     ],
@@ -172,6 +178,8 @@ const MainContent: React.FC = () => {
     applyThemeConfig,
     stopFullAppPreview,
     resolvedThemeMode,
+    privacyBlur,
+    togglePrivacyBlur,
     confirmDialogState,
     resolveConfirmDialog,
     authError,
@@ -266,9 +274,30 @@ const MainContent: React.FC = () => {
         return;
       }
 
-      // Alt + 1..8, Alt+H, Alt+C, Alt+B, Alt+E, Alt+S, Alt+R
+      // Alt + 1..9/0, Alt+O, Alt+L, Alt+H, Alt+C, Alt+B, Alt+E, Alt+S, Alt+R
+      // Check e.code first so macOS Option+key special characters (¡, ç, ˚, etc.) still match.
       if (e.altKey && !e.metaKey && !e.ctrlKey) {
-        const map: Record<string, NavTab> = {
+        const codeMap: Record<string, NavTab> = {
+          Digit1: 'dashboard',
+          Digit2: 'focus',
+          Digit3: 'tasks',
+          Digit4: 'finance',
+          Digit5: 'transactions',
+          Digit6: 'bills',
+          Digit7: 'analytics',
+          Digit8: 'settings',
+          Digit9: 'study',
+          Digit0: 'clock',
+          KeyO: 'study',
+          KeyL: 'leaderboard',
+          KeyH: 'habits',
+          KeyC: 'calendar',
+          KeyB: 'timeblocks',
+          KeyE: 'envelopes',
+          KeyS: 'subscriptions',
+          KeyR: 'recovery',
+        };
+        const keyMap: Record<string, NavTab> = {
           '1': 'dashboard',
           '2': 'focus',
           '3': 'tasks',
@@ -279,24 +308,16 @@ const MainContent: React.FC = () => {
           '8': 'settings',
           '9': 'study',
           '0': 'clock',
-          'o': 'study',
-          'O': 'study',
-          'l': 'leaderboard',
-          'L': 'leaderboard',
-          'h': 'habits',
-          'H': 'habits',
-          'c': 'calendar',
-          'C': 'calendar',
-          'b': 'timeblocks',
-          'B': 'timeblocks',
-          'e': 'envelopes',
-          'E': 'envelopes',
-          's': 'subscriptions',
-          'S': 'subscriptions',
-          'r': 'recovery',
-          'R': 'recovery',
+          o: 'study',
+          l: 'leaderboard',
+          h: 'habits',
+          c: 'calendar',
+          b: 'timeblocks',
+          e: 'envelopes',
+          s: 'subscriptions',
+          r: 'recovery',
         };
-        const target = map[e.key];
+        const target = codeMap[e.code] ?? keyMap[e.key.toLowerCase()];
         if (target) {
           e.preventDefault();
           setCurrentTab(target);
@@ -314,6 +335,10 @@ const MainContent: React.FC = () => {
         if (e.key === '?' || (e.shiftKey && e.key === '/')) {
           e.preventDefault();
           setKeyboardShortcutsGuideOpen(true);
+        } else if (e.shiftKey && (e.code === 'KeyH' || e.key.toLowerCase() === 'h')) {
+          e.preventDefault();
+          togglePrivacyBlur();
+          showToast(privacyBlur ? 'Privacy Blur OFF' : 'Privacy Blur ON (Shift+H)', 'info');
         } else if (e.key.toLowerCase() === 'n') {
           e.preventDefault();
           setQuickActionInitialType('task');
@@ -404,6 +429,11 @@ const MainContent: React.FC = () => {
 
         {/* Viewport Content Area */}
         <main
+          data-privacy-finance={
+            ['finance', 'transactions', 'bills', 'envelopes', 'subscriptions', 'vaults'].includes(currentTab)
+              ? 'true'
+              : undefined
+          }
           className="flex-1 p-4 sm:p-6 lg:p-8 w-full max-w-[1920px] mx-auto min-w-0 pb-[calc(5.5rem+env(safe-area-inset-bottom))] lg:pb-8"
           style={{ paddingBottom: isFullAppPreview ? '8rem' : undefined }}
         >
@@ -534,6 +564,8 @@ const MainContent: React.FC = () => {
                   {currentTab === 'settings' && <SettingsView />}
 
                   {currentTab === 'sheet_hub' && <SheetHubView />}
+
+                  {currentTab === 'career' && <CareerOsView />}
                 </MotionPage>
               </AnimatePresence>
             </Suspense>
@@ -898,6 +930,15 @@ const MainContent: React.FC = () => {
         isOpen={quickCaptureOpen}
         onClose={() => setQuickCaptureOpen(false)}
       />
+
+      {/* Apple Dynamic Island–style Floating Live Activity Pill */}
+      <DynamicIslandPill />
+
+      {/* Always-on-Top Document Picture-in-Picture Floating Mini Timer */}
+      <DocumentPipMiniTimerHost />
+
+      {/* Full-Screen Cinema Zen Focus Overlay (Flip Clock + Radial Ring) */}
+      <CinemaZenOverlay />
 
       {/* Keyboard Shortcuts Cheat-Sheet Modal */}
       <KeyboardShortcutsModal

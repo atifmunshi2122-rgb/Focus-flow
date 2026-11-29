@@ -90,6 +90,7 @@ export type NavTab =
   | 'habits'
   | 'fitness'
   | 'study'
+  | 'career'
   | 'leaderboard'
   | 'gamification'
   | 'social'
@@ -119,6 +120,7 @@ export const VALID_NAV_TABS: readonly NavTab[] = [
   'habits',
   'fitness',
   'study',
+  'career',
   'leaderboard',
   'gamification',
   'social',
@@ -250,6 +252,8 @@ interface AppContextType {
   setCommandCenterOpen: (open: boolean) => void;
   fullScreenFocus: boolean;
   setFullScreenFocus: (open: boolean) => void;
+  privacyBlur: boolean;
+  togglePrivacyBlur: () => void;
   trashModalOpen: boolean;
   setTrashModalOpen: (open: boolean) => void;
   ambientPreset: AmbientPreset;
@@ -505,6 +509,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Command Center, Full-Screen Focus, Trash, Audio & Offline/Notifications state
   const [commandCenterOpen, setCommandCenterOpen] = useState(false);
   const [fullScreenFocus, setFullScreenFocus] = useState(false);
+  const [privacyBlur, setPrivacyBlur] = useState(false);
+
+  const togglePrivacyBlur = useCallback(() => {
+    setPrivacyBlur((prev) => {
+      const next = !prev;
+      if (typeof document !== 'undefined') {
+        document.documentElement.classList.toggle('ff-privacy-active', next);
+      }
+      return next;
+    });
+  }, []);
   const [trashModalOpen, setTrashModalOpen] = useState(false);
   const [ambientPreset, setAmbientPreset] = useState<AmbientPreset>('off');
   const [ambientVolume, setAmbientVolume] = useState<number>(0.35);
@@ -3441,6 +3456,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       recovery: 'Data Recovery Center',
       settings: 'Settings & Preferences',
       sheet_hub: 'Universal Sheet Sync Hub',
+      career: 'Career OS & DSA Tracker',
     };
     const routeTitle = tabTitles[currentTab] || 'Executive OS';
 
@@ -3514,6 +3530,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setCommandCenterOpen,
         fullScreenFocus,
         setFullScreenFocus,
+        privacyBlur,
+        togglePrivacyBlur,
         trashModalOpen,
         setTrashModalOpen,
         ambientPreset,

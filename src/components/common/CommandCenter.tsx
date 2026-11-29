@@ -55,6 +55,7 @@ import {
 } from '../../lib/searchEngine.tsx';
 import { ThemeBadge } from '../ui/ThemePrimitives.tsx';
 import { getTodayDateString } from '../../lib/dateTime.ts';
+import { buildRaycastSmartHits } from '../../lib/raycastCommands.ts';
 
 interface CommandCenterProps {
   onOpenQuickAction: (initialType?: 'task' | 'expense' | 'income' | 'bill' | 'habit' | 'envelope' | 'goal') => void;
@@ -88,6 +89,8 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
     applyThemeConfig,
     syncNowToGoogleSheets,
     setTrashModalOpen,
+    setFullScreenFocus,
+    triggerRefresh,
     showToast,
   } = useApp();
 
@@ -158,9 +161,21 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
       .catch(console.error);
   }, [commandCenterOpen]);
 
+  const raycastHits = useMemo<UniversalSearchHit[]>(
+    () =>
+      buildRaycastSmartHits({
+        query,
+        closePalette: () => setCommandCenterOpen(false),
+        openCinemaZen: () => setFullScreenFocus(true),
+        triggerRefresh,
+        showToast,
+      }),
+    [query, setCommandCenterOpen, setFullScreenFocus, triggerRefresh, showToast]
+  );
+
   // Search Results
   const searchResults = useMemo<UniversalSearchHit[]>(() => {
-    return searchUniversalWorkspace(query, activeFilter, {
+    const base = searchUniversalWorkspace(query, activeFilter, {
       tasks,
       bills,
       incomes,
@@ -220,7 +235,8 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
         void applyThemeConfig({ ...themeConfig, styleId: styleId as any }, null);
       },
     });
-  }, [
+    return [...raycastHits, ...base];
+  }, [raycastHits,
     query,
     activeFilter,
     tasks,
@@ -378,7 +394,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search tasks, transactions, habits, budgets, pages, or commands..."
+                placeholder="Search, calculate (= 1450*1.18), or type 'task ...' / 'spend 180 lunch'..."
                 className="w-full bg-transparent text-sm text-[var(--ff-text-primary)] placeholder-[var(--ff-text-muted)] focus:outline-none"
                 aria-label="Universal Command Center Search"
               />

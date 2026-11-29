@@ -51,7 +51,9 @@ import {
   Check,
   AlertTriangle,
   RotateCcw,
+  FileSpreadsheet,
 } from 'lucide-react';
+import { UniversalSheetImportModal } from '../common/UniversalSheetImportModal.tsx';
 import { type QuickActionType } from '../common/QuickActionModal.tsx';
 
 export interface ProductivityCalendarProps {
@@ -120,6 +122,7 @@ export const ProductivityCalendar: React.FC<ProductivityCalendarProps> = ({ onOp
   const [googleEvents, setGoogleEvents] = useState<GoogleCalendarEntry[]>([]);
   const [showGoogleEvents, setShowGoogleEvents] = useState<boolean>(true);
   const [autoScheduling, setAutoScheduling] = useState<boolean>(false);
+  const [sheetImportOpen, setSheetImportOpen] = useState<boolean>(false);
 
   const handleAutoFillToday = async () => {
     setAutoScheduling(true);
@@ -497,6 +500,15 @@ export const ProductivityCalendar: React.FC<ProductivityCalendarProps> = ({ onOp
           >
             <Layers className="w-3.5 h-3.5 mr-1" />
             <span>{autoScheduling ? 'Scheduling...' : 'Auto-Fill Today'}</span>
+          </ThemeButton>
+          <ThemeButton
+            variant="secondary"
+            size="sm"
+            onClick={() => setSheetImportOpen(true)}
+            title="Import class routine or schedule from Google Sheet / CSV"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 mr-1 text-emerald-500" />
+            <span>Import Sheet</span>
           </ThemeButton>
           <ThemeButton
             variant="secondary"
@@ -1261,6 +1273,13 @@ export const ProductivityCalendar: React.FC<ProductivityCalendarProps> = ({ onOp
           </motion.div>
         )}
       </AnimatePresence>
+
+      <UniversalSheetImportModal
+        isOpen={sheetImportOpen}
+        onClose={() => setSheetImportOpen(false)}
+        target="timeblocks"
+        onImported={() => fetchCalendarData()}
+      />
     </div>
   );
 };

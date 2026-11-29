@@ -10,6 +10,7 @@ import {
 import { useApp } from '../../context/AppContext.tsx';
 import { api } from '../../lib/api.ts';
 import { getTodayDateString, DEFAULT_TIMEZONE } from '../../lib/dateTime.ts';
+import { resolveCategoryByKeywordRules } from '../../lib/csvExpenseImporter.ts';
 import { triggerMicroConfetti } from '../../lib/microConfetti.ts';
 
 interface ScratchNote {
@@ -117,10 +118,10 @@ export const QuickCaptureDrawer: React.FC<QuickCaptureDrawerProps> = ({ isOpen, 
     setSaving(true);
     try {
       const cats = await api.getCategories().catch(() => []);
-      const defaultCatId = cats[0]?.id || 'cat_other';
+      const resolved = resolveCategoryByKeywordRules(clean, cats);
       await api.createExpense({
         type: 'variable',
-        categoryId: defaultCatId,
+        categoryId: resolved.id,
         amountPaise: Math.round(rupees * 100),
         date: getTodayDateString(settings?.timezone || DEFAULT_TIMEZONE),
         description: clean.slice(0, 100),

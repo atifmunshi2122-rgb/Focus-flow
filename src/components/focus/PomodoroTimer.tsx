@@ -43,6 +43,9 @@ import type {
   PomodoroInterruption,
 } from '../../types/pomodoro.ts';
 import { StudySubject, StudyTopic } from '../../types/study.ts';
+import { DocumentPipTriggerButton } from './DocumentPipMiniTimer.tsx';
+import { computeFocusPurityScore } from '../../lib/focusPurityEngine.ts';
+import { MultiStageRoutineCard } from './MultiStageRoutineCard.tsx';
 import {
   ThemeButton,
   ThemeCard,
@@ -185,6 +188,24 @@ export const PomodoroTimer: React.FC = () => {
     return window.localStorage.getItem('ff_eye_guard_20_20_20_v1') === '1';
   });
   const [showEyeGuardNudge, setShowEyeGuardNudge] = useState(false);
+  const [focusGuardEnabled, setFocusGuardEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    return window.localStorage.getItem('ff_focus_guard_v1') !== '0';
+  });
+  const [tabSwitchCount, setTabSwitchCount] = useState(0);
+  const purityScore = computeFocusPurityScore(tabSwitchCount);
+
+  useEffect(() => {
+    if (!focusGuardEnabled || !isRunning || timerMode !== 'work') return;
+    const onVisibility = () => {
+      if (document.hidden) {
+        setTabSwitchCount((prev) => prev + 1);
+        void playAlertTone('chime');
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [focusGuardEnabled, isRunning, timerMode]);
 
   useEffect(() => {
     if (!eyeGuardEnabled || !isRunning || timerMode !== 'work') {
@@ -1022,6 +1043,9 @@ export const PomodoroTimer: React.FC = () => {
             <Settings className="w-4 h-4" />
           </button>
 
+          {/* Always-on-Top Floating Mini Timer (Document PiP) */}
+          <DocumentPipTriggerButton />
+
           {/* Fullscreen Button */}
           <button
             type="button"
@@ -1077,6 +1101,55 @@ export const PomodoroTimer: React.FC = () => {
                   />
                 );
               })}
+            </div>
+          </div>
+
+          {/* Tab-Switch Focus Guard & Focus Purity Score */}
+          <div className="flex items-center justify-between gap-2 px-2 pt-0.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => {
+                setFocusGuardEnabled((prev) => {
+                  const next = !prev;
+                  try {
+                    window.localStorage.setItem('ff_focus_guard_v1', next ? '1' : '0');
+                  } catch {
+                    // ignore
+                  }
+                  return next;
+                });
+              }}
+              className={`px-2 py-0.5 rounded-full border font-semibold transition cursor-pointer ${
+                focusGuardEnabled
+                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                  : 'bg-[var(--ff-surface-subtle)] border-[var(--ff-border-color)] text-[var(--ff-text-muted)]'
+              }`}
+              title="Play a subtle chime and track tab switches during work sessions"
+            >
+              Focus Guard: {focusGuardEnabled ? 'ON' : 'OFF'}
+            </button>
+            <div className="flex items-center gap-2 font-mono">
+              <span className="text-[var(--ff-text-muted)]">Switches: {tabSwitchCount}</span>
+              <span
+                className={`font-bold ${
+                  purityScore >= 85
+                    ? 'text-emerald-400'
+                    : purityScore >= 60
+                      ? 'text-amber-400'
+                      : 'text-rose-400'
+                }`}
+              >
+                Purity: {purityScore}%
+              </span>
+              {tabSwitchCount > 0 && !isRunning && (
+                <button
+                  type="button"
+                  onClick={() => setTabSwitchCount(0)}
+                  className="text-[10px] underline text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)] cursor-pointer"
+                >
+                  Reset
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -2990,6 +3063,9 @@ export const PomodoroTimer: React.FC = () => {
           </div>
         </form>
       </ThemeModal>
+
+      {/* Custom Multi-Stage Focus Routines */}
+      <MultiStageRoutineCard />
 
       {/* 60-Second Code-Typing Mental Warmup Modal */}
       <CodeTypingWarmupModal

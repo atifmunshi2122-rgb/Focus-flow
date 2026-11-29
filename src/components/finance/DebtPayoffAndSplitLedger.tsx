@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Calculator, CheckCircle2, Plus, Trash2, Users, ArrowRightLeft } from 'lucide-react';
+import QRCode from 'qrcode';
+import { Calculator, CheckCircle2, Copy, Plus, QrCode, Share2, Trash2, Users, ArrowRightLeft, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { formatCurrency } from '../../lib/currency.ts';
+import { getTodayDateString } from '../../lib/dateTime.ts';
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput, ThemeSelect } from '../ui/ThemePrimitives.tsx';
 
 interface DebtItem {
@@ -97,11 +99,41 @@ function simulateDebtPayoff(
   };
 }
 
+export function buildUpiPaymentUri(params: {
+  upiId: string;
+  payeeName: string;
+  amountPaise: number;
+  note?: string;
+}): string {
+  const cleanUpi = params.upiId.trim();
+  const amountRupees = (Math.max(0, params.amountPaise) / 100).toFixed(2);
+  const query = new URLSearchParams({
+    pa: cleanUpi,
+    pn: params.payeeName.trim() || 'FocusFlow',
+    am: amountRupees,
+    cu: 'INR',
+    tn: (params.note || 'Split bill settlement').slice(0, 50),
+  });
+  return `upi://pay?${query.toString()}`;
+}
+
+export function buildWhatsAppReminderText(params: {
+  friendName: string;
+  amountFormatted: string;
+  upiId?: string;
+}): string {
+  const base = `Hey ${params.friendName}! Quick reminder for our split balance of ${params.amountFormatted}.`;
+  return params.upiId?.trim()
+    ? `${base} You can pay via UPI: ${params.upiId.trim()}`
+    : base;
+}
+
 export const DebtPayoffAndSplitLedger: React.FC = () => {
-  const { firebaseUser, user, currency, showToast } = useApp();
+  const { firebaseUser, user, currency, settings, showToast } = useApp();
   const uid = firebaseUser?.uid || user?.id || 'guest';
   const debtKey = `ff_debt_simulator_v1_${uid}`;
   const splitKey = `ff_split_ledger_v1_${uid}`;
+  const upiKey = `ff_my_upi_id_v1_${uid}`;
 
   // Debt State
   const [debts, setDebts] = useState<DebtItem[]>(() => {
@@ -131,6 +163,47 @@ export const DebtPayoffAndSplitLedger: React.FC = () => {
   const [splitDesc, setSplitDesc] = useState('');
   const [splitAmount, setSplitAmount] = useState('');
   const [splitDirection, setSplitDirection] = useState<'half_they_owe' | 'full_they_owe' | 'i_owe'>('half_they_owe');
+  const [myUpiId, setMyUpiId] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem(upiKey) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [qrTarget, setQrTarget] = useState<{ name: string; netPaise: number } | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(upiKey, myUpiId);
+    } catch {
+      // ignore
+    }
+  }, [upiKey, myUpiId]);
+
+  useEffect(() => {
+    if (!qrTarget || !myUpiId.trim() || qrTarget.netPaise <= 0) {
+      setQrDataUrl('');
+      return;
+    }
+    let cancelled = false;
+    const uri = buildUpiPaymentUri({
+      upiId: myUpiId,
+      payeeName: user?.name || 'FocusFlow',
+      amountPaise: qrTarget.netPaise,
+      note: `Split with ${qrTarget.name}`,
+    });
+    QRCode.toDataURL(uri, { width: 184, margin: 1 })
+      .then((url) => {
+        if (!cancelled) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setQrDataUrl('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [qrTarget, myUpiId, user?.name]);
 
   useEffect(() => {
     try {
@@ -198,7 +271,7 @@ export const DebtPayoffAndSplitLedger: React.FC = () => {
         friendName: friendName.trim(),
         description: splitDesc.trim() || 'Shared Expense',
         netPaise,
-        date: new Date().toISOString().slice(0, 10),
+        date: getTodayDateString(settings?.timezone),
         settled: false,
       },
       ...prev,
@@ -363,6 +436,19 @@ export const DebtPayoffAndSplitLedger: React.FC = () => {
           <ThemeBadge tone="neutral">{friendBalances.length} Open</ThemeBadge>
         </div>
 
+        {/* Saved UPI ID for 1-click offline QR & WhatsApp reminders */}
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2 p-2.5 rounded-xl bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)]">
+          <span className="text-[11px] font-semibold text-[var(--ff-text-secondary)] shrink-0">
+            Your UPI ID (for QR):
+          </span>
+          <ThemeInput
+            placeholder="yourname@okicici or phone@ybl"
+            value={myUpiId}
+            onChange={(e) => setMyUpiId(e.target.value)}
+            className="text-xs flex-1"
+          />
+        </div>
+
         <form onSubmit={handleAddSplit} className="space-y-2">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             <ThemeInput
@@ -427,11 +513,97 @@ export const DebtPayoffAndSplitLedger: React.FC = () => {
                       : `you owe ${formatCurrency(Math.abs(fb.netPaise), currency)}`}
                   </span>
                 </div>
-                <ThemeButton variant="secondary" size="xs" onClick={() => settleFriend(fb.name)}>
-                  <CheckCircle2 className="w-3 h-3 text-emerald-500" /> Settle
-                </ThemeButton>
+                <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                  {fb.netPaise > 0 && (
+                    <>
+                      <ThemeButton
+                        variant="secondary"
+                        size="xs"
+                        onClick={() => {
+                          if (!myUpiId.trim()) {
+                            showToast('Enter your UPI ID above to generate a payment QR', 'info');
+                            return;
+                          }
+                          setQrTarget({ name: fb.name, netPaise: fb.netPaise });
+                        }}
+                        title="Show Offline UPI QR Code"
+                      >
+                        <QrCode className="w-3 h-3 text-indigo-400" /> QR
+                      </ThemeButton>
+                      <ThemeButton
+                        variant="secondary"
+                        size="xs"
+                        onClick={() => {
+                          const msg = buildWhatsAppReminderText({
+                            friendName: fb.name,
+                            amountFormatted: formatCurrency(fb.netPaise, currency),
+                            upiId: myUpiId,
+                          });
+                          void navigator.clipboard?.writeText(msg);
+                          showToast(`Copied WhatsApp reminder for ${fb.name}`, 'success');
+                        }}
+                        title="Copy 1-click WhatsApp reminder"
+                      >
+                        <Copy className="w-3 h-3 text-emerald-400" /> Remind
+                      </ThemeButton>
+                    </>
+                  )}
+                  <ThemeButton variant="secondary" size="xs" onClick={() => settleFriend(fb.name)}>
+                    <CheckCircle2 className="w-3 h-3 text-emerald-500" /> Settle
+                  </ThemeButton>
+                </div>
               </div>
             ))}
+
+            {qrTarget && (
+              <div className="p-3 rounded-xl bg-[var(--ff-surface-elevated)] border border-[var(--ff-accent)]/40 flex flex-col sm:flex-row items-center gap-3">
+                {qrDataUrl ? (
+                  <img
+                    src={qrDataUrl}
+                    alt={`UPI QR for ${qrTarget.name}`}
+                    className="w-32 h-32 rounded-lg bg-white p-1.5 shrink-0"
+                  />
+                ) : (
+                  <div className="w-32 h-32 rounded-lg bg-[var(--ff-surface-muted)] flex items-center justify-center text-[11px] text-[var(--ff-text-muted)] shrink-0">
+                    Generating QR...
+                  </div>
+                )}
+                <div className="flex-1 min-w-0 space-y-1.5 text-xs text-center sm:text-left">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-[var(--ff-text-primary)]">
+                      Collect {formatCurrency(qrTarget.netPaise, currency)} from {qrTarget.name}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setQrTarget(null)}
+                      className="p-1 rounded-lg text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)]"
+                      aria-label="Close UPI QR"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-[var(--ff-text-muted)] truncate">
+                    UPI: <span className="font-mono text-[var(--ff-text-primary)]">{myUpiId.trim()}</span> (100% offline QR)
+                  </p>
+                  <div className="flex items-center justify-center sm:justify-start gap-2 pt-1">
+                    <a
+                      href={`https://wa.me/?text=${encodeURIComponent(
+                        buildWhatsAppReminderText({
+                          friendName: qrTarget.name,
+                          amountFormatted: formatCurrency(qrTarget.netPaise, currency),
+                          upiId: myUpiId,
+                        })
+                      )}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25 font-semibold text-[11px] transition"
+                    >
+                      <Share2 className="w-3 h-3" /> Send on WhatsApp
+                    </a>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
