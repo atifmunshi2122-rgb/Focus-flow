@@ -44,9 +44,10 @@ export function syncLiveTabTimerChrome(params: {
   totalDuration: number;
   modeLabel: string;
   isBreak: boolean;
+  isStopwatch?: boolean;
 }): void {
   if (typeof document === 'undefined') return;
-  const { isRunning, isPaused, secondsDisplay, totalDuration, modeLabel, isBreak } = params;
+  const { isRunning, isPaused, secondsDisplay, totalDuration, modeLabel, isBreak, isStopwatch } = params;
 
   if (!isRunning && !isPaused) {
     if (document.title !== DEFAULT_TITLE) {
@@ -63,8 +64,11 @@ export function syncLiveTabTimerChrome(params: {
   const prefix = isPaused ? '⏸ ' : '';
   document.title = `${prefix}${formatted} · ${modeLabel} — FocusFlow`;
 
-  const ratio =
-    totalDuration > 0 ? Math.max(0, Math.min(1, (totalDuration - safeSecs) / totalDuration)) : 0.65;
+  const ratio = isStopwatch
+    ? Math.max(0.08, (safeSecs % 3600) / 3600)
+    : totalDuration > 0
+      ? Math.max(0, Math.min(1, (totalDuration - safeSecs) / totalDuration))
+      : 0.65;
   const accent = isBreak ? '#10b981' : '#6366f1';
   setFaviconHref(buildProgressFaviconDataUrl(ratio, accent, isPaused));
 }

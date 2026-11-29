@@ -766,7 +766,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
       <div className="space-y-4">
         {/* Action Type Selector Tabs */}
         {!showConfirmStep && (
-          <div className="flex items-center gap-1.5 p-1 rounded-xl bg-[var(--ff-surface-muted)] overflow-x-auto scrollbar-none">
+          <div className="flex items-center gap-1.5 p-1 rounded-xl bg-[var(--ff-surface-muted)] overflow-x-auto no-scrollbar">
             {availableTabs.map((tab) => {
               const Icon = tab.icon;
               const isActive = activeType === tab.id;

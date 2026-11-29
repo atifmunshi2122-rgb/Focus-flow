@@ -11,3 +11,4 @@ data/idempotency_ledger.json
 .vscode/
 
 .vercel
+desktop-companion/src-tauri/target/

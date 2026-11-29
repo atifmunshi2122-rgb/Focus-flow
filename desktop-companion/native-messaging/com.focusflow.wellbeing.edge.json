@@ -1,0 +1,10 @@
+{
+  "name": "com.focusflow.wellbeing",
+  "description": "FocusFlow Digital Wellbeing Native Messaging Host (Edge)",
+  "path": "C:\\Program Files\\FocusFlow Digital Wellbeing\\focusflow-wellbeing-companion.exe",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://REPLACE_WITH_PUBLISHED_EDGE_EXTENSION_ID/"
+  ]
+}
+

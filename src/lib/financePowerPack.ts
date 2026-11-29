@@ -74,12 +74,14 @@ export function detectDuplicateExpenses(expenses: ExpenseTransaction[]): Duplica
 
   for (let i = 0; i < active.length; i++) {
     const a = active[i];
-    const timeA = new Date(`${a.date}T12:00:00`).getTime();
+    const timeA = new Date(`${a.date}T12:00:00Z`).getTime();
+    if (!Number.isFinite(timeA)) continue;
     const normA = (a.description || '').trim().toLowerCase();
     for (let j = i + 1; j < active.length; j++) {
       const b = active[j];
       if (a.amountPaise !== b.amountPaise) continue;
-      const timeB = new Date(`${b.date}T12:00:00`).getTime();
+      const timeB = new Date(`${b.date}T12:00:00Z`).getTime();
+      if (!Number.isFinite(timeB)) continue;
       const diffDays = Math.abs(timeB - timeA) / (1000 * 60 * 60 * 24);
       if (diffDays > 1) continue;
       const normB = (b.description || '').trim().toLowerCase();

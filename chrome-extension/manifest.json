@@ -1,0 +1,72 @@
+{
+  "manifest_version": 3,
+  "name": "FocusFlow Digital Wellbeing Companion",
+  "version": "2.0.0",
+  "description": "Digital Wellbeing 2.0 — 100% offline, zero-AI browser tracker and Focus Shield for FocusFlow & Finance.",
+  "permissions": [
+    "tabs",
+    "storage",
+    "idle",
+    "alarms",
+    "nativeMessaging"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "FocusFlow Digital Wellbeing",
+    "default_icon": {
+      "16": "icon16.png",
+      "32": "icon32.png",
+      "48": "icon48.png",
+      "128": "icon128.png"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://focus-flow-by-atif.vercel.app/*",
+        "https://focus-flow-by-atif.web.app/*",
+        "https://focus-flow-by-atif.firebaseapp.com/*",
+        "http://localhost:5173/*",
+        "http://localhost:3000/*",
+        "http://localhost:4173/*",
+        "http://127.0.0.1:5173/*",
+        "http://127.0.0.1:3000/*",
+        "http://127.0.0.1:4173/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://*/*",
+        "http://*/*"
+      ],
+      "exclude_matches": [
+        "https://focus-flow-by-atif.vercel.app/*",
+        "https://focus-flow-by-atif.web.app/*",
+        "https://focus-flow-by-atif.firebaseapp.com/*",
+        "http://localhost:5173/*",
+        "http://localhost:3000/*",
+        "http://localhost:4173/*",
+        "http://127.0.0.1:5173/*",
+        "http://127.0.0.1:3000/*",
+        "http://127.0.0.1:4173/*"
+      ],
+      "js": [
+        "shield.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "icons": {
+    "16": "icon16.png",
+    "32": "icon32.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  }
+}

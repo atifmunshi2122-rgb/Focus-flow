@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext.tsx';
 import { api } from '../../lib/api.ts';
+import { getTodayDateString } from '../../lib/dateTime.ts';
 import { StudyFlashcard, StudySubject } from '../../types/study.ts';
 import { ThemeCard, ThemeButton } from '../ui/ThemePrimitives.tsx';
 import {
@@ -128,7 +129,7 @@ export const StudyFlashcardsTab: React.FC<StudyFlashcardsTabProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `focusflow-flashcards-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `focusflow-flashcards-${getTodayDateString()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
     showToast(`Exported ${activeCards.length} flashcards to CSV`, 'success');

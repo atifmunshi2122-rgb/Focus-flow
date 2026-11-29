@@ -72,7 +72,7 @@ interface StudyLeaderboardViewProps {
 }
 
 export const StudyLeaderboardView: React.FC<StudyLeaderboardViewProps> = ({ focusSessions: focusSessionsProp }) => {
-  const { user, firebaseUser, settings, signInWithGoogle, showToast, refreshKey, setCurrentTab } = useApp();
+  const { user, firebaseUser, settings, signInWithGoogle, showToast, confirmAction, refreshKey, setCurrentTab } = useApp();
   const activeUid = firebaseUser?.uid || null;
   const timezone = settings?.timezone || DEFAULT_TIMEZONE;
   const dailyGoalMinutes = settings?.dailyFocusGoalMinutes || 120;
@@ -310,7 +310,13 @@ export const StudyLeaderboardView: React.FC<StudyLeaderboardViewProps> = ({ focu
 
   const handleLeaveSquad = async (squad: StudySquad) => {
     if (!activeUid) return;
-    if (!window.confirm(`Leave squad "${squad.name}"?`)) return;
+    const confirmed = await confirmAction({
+      title: 'Leave Study Squad?',
+      message: `Are you sure you want to leave "${squad.name}"? You can rejoin later with the invite code.`,
+      confirmLabel: 'Leave Squad',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     try {
       await leaveStudySquad(activeUid, squad.id);
       await loadLeaderboardData();

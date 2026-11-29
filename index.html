@@ -54,7 +54,10 @@
       <div style="width:120px;height:3px;border-radius:999px;background:rgba(255,255,255,0.1);overflow:hidden;">
         <div style="width:45%;height:100%;border-radius:999px;background:linear-gradient(90deg,#6366f1,#34d399);animation:ffSplashSlide 1s ease-in-out infinite alternate;"></div>
       </div>
-      <style>@keyframes ffSplashSlide{from{transform:translateX(-15%)}to{transform:translateX(140%)}}</style>
+      <style>
+        @keyframes ffSplashSlide{from{transform:translateX(-15%)}to{transform:translateX(140%)}}
+        html:not(.dark) #ff-boot-splash{background:#f8fafc !important;color:#0f172a !important;}
+      </style>
     </div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>

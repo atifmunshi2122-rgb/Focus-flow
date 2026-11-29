@@ -1,0 +1,10 @@
+{
+  "name": "com.focusflow.wellbeing",
+  "description": "FocusFlow Digital Wellbeing Native Messaging Host (Chrome)",
+  "path": "/Applications/FocusFlow Digital Wellbeing.app/Contents/MacOS/focusflow-wellbeing-companion",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://REPLACE_WITH_PUBLISHED_CHROME_EXTENSION_ID/"
+  ]
+}
+

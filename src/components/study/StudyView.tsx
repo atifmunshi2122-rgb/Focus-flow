@@ -160,6 +160,7 @@ export const StudyView: React.FC = () => {
     refreshKey,
     triggerRefresh,
     showToast,
+    confirmAction,
     setCurrentTab,
     timerMode,
     isRunning,
@@ -820,7 +821,13 @@ export const StudyView: React.FC = () => {
 
   const handleDeleteTier = async (tier: AcademicTier, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!window.confirm(`Delete academic tier "${tier.name}"? Subjects assigned to it will remain intact.`)) return;
+    const confirmed = await confirmAction({
+      title: 'Delete Academic Tier?',
+      message: `Delete academic tier "${tier.name}"? Subjects assigned to it will remain intact.`,
+      confirmLabel: 'Delete Tier',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     setCustomTiers((prev) => prev.filter((t) => t.id !== tier.id));
     if (selectedTier === tier.id) {
       setSelectedTier('all');
@@ -836,13 +843,13 @@ export const StudyView: React.FC = () => {
   };
 
   const handleClearAllStudyData = async () => {
-    if (
-      !window.confirm(
-        'Are you sure you want to delete ALL study subjects and topics? This will clear all subjects, topics, revisions, and mistakes.'
-      )
-    ) {
-      return;
-    }
+    const confirmed = await confirmAction({
+      title: 'Clear All Study Data?',
+      message: 'Are you sure you want to delete ALL study subjects and topics? This will clear all subjects, topics, revisions, and mistakes.',
+      confirmLabel: 'Clear All',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
 
     setSubjects([]);
     setTopics([]);
@@ -878,7 +885,13 @@ export const StudyView: React.FC = () => {
             subTopics.length > 1 ? 's' : ''
           }?`
         : `Are you sure you want to delete "${subject.name}" (${subject.code})?`;
-    if (!window.confirm(confirmMsg)) return;
+    const confirmed = await confirmAction({
+      title: 'Delete Subject?',
+      message: confirmMsg,
+      confirmLabel: 'Delete Subject',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
 
     setDeletingSubjectId(targetKey);
 
@@ -905,7 +918,13 @@ export const StudyView: React.FC = () => {
   };
 
   const handleDeleteTopic = async (topicId: string) => {
-    if (!window.confirm('Delete this topic from syllabus?')) return;
+    const confirmed = await confirmAction({
+      title: 'Delete Topic?',
+      message: 'Delete this topic from syllabus?',
+      confirmLabel: 'Delete',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     setTopics((prev) => prev.filter((t) => t.id !== topicId));
     try {
       await api.deleteStudyTopic(topicId);
@@ -916,7 +935,13 @@ export const StudyView: React.FC = () => {
   };
 
   const handleDeleteRevision = async (revId: string) => {
-    if (!window.confirm('Remove this spaced revision schedule?')) return;
+    const confirmed = await confirmAction({
+      title: 'Remove Revision?',
+      message: 'Remove this spaced revision schedule?',
+      confirmLabel: 'Remove',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     setRevisions((prev) => prev.filter((r) => r.id !== revId));
     try {
       await api.deleteStudyRevision(revId);
@@ -927,7 +952,13 @@ export const StudyView: React.FC = () => {
   };
 
   const handleDeleteMistake = async (mistakeId: string) => {
-    if (!window.confirm('Delete this mistake entry?')) return;
+    const confirmed = await confirmAction({
+      title: 'Delete Mistake?',
+      message: 'Delete this mistake entry?',
+      confirmLabel: 'Delete',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     setMistakes((prev) => prev.filter((m) => m.id !== mistakeId));
     try {
       await api.deleteStudyMistake(mistakeId);
@@ -1063,7 +1094,13 @@ export const StudyView: React.FC = () => {
   };
 
   const handleDeleteGoal = async (goalId: string) => {
-    if (!window.confirm('Delete this academic goal?')) return;
+    const confirmed = await confirmAction({
+      title: 'Delete Goal?',
+      message: 'Delete this academic goal?',
+      confirmLabel: 'Delete',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     setGoals((prev) => prev.filter((g) => g.id !== goalId));
     try {
       await api.deleteStudyGoal(goalId);
@@ -1098,7 +1135,13 @@ export const StudyView: React.FC = () => {
   };
 
   const handleDeletePlan = async (planId: string) => {
-    if (!window.confirm('Delete this study plan?')) return;
+    const confirmed = await confirmAction({
+      title: 'Delete Study Plan?',
+      message: 'Delete this study plan?',
+      confirmLabel: 'Delete',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     setPlans((prev) => prev.filter((p) => p.id !== planId));
     try {
       await api.deleteStudyPlan(planId);
@@ -1193,7 +1236,13 @@ export const StudyView: React.FC = () => {
   };
 
   const handleDeleteExam = async (examId: string) => {
-    if (!window.confirm('Delete this exam entry?')) return;
+    const confirmed = await confirmAction({
+      title: 'Delete Exam?',
+      message: 'Delete this exam entry?',
+      confirmLabel: 'Delete',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     setExams((prev) => prev.filter((e) => e.id !== examId));
     try {
       await api.deleteStudyExam(examId);
@@ -1254,7 +1303,13 @@ export const StudyView: React.FC = () => {
   };
 
   const handleDeleteNote = async (noteId: string) => {
-    if (!window.confirm('Delete this note?')) return;
+    const confirmed = await confirmAction({
+      title: 'Delete Note?',
+      message: 'Delete this note?',
+      confirmLabel: 'Delete',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     setNotes((prev) => prev.filter((n) => n.id !== noteId));
     try {
       await api.deleteStudyNote(noteId);
@@ -1303,7 +1358,13 @@ export const StudyView: React.FC = () => {
   };
 
   const handleDeleteResource = async (resId: string) => {
-    if (!window.confirm('Delete this resource?')) return;
+    const confirmed = await confirmAction({
+      title: 'Delete Resource?',
+      message: 'Delete this resource?',
+      confirmLabel: 'Delete',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     setResources((prev) => prev.filter((r) => r.id !== resId));
     try {
       await api.deleteStudyResource(resId);
@@ -1368,7 +1429,6 @@ export const StudyView: React.FC = () => {
   };
 
   const handleDeleteFlashcard = async (cardId: string) => {
-    if (!window.confirm('Delete this flashcard?')) return;
     setFlashcards((prev) => prev.filter((c) => c.id !== cardId));
     try {
       await api.deleteStudyFlashcard(cardId);
@@ -1403,7 +1463,13 @@ export const StudyView: React.FC = () => {
   };
 
   const handleDeleteQuiz = async (quizId: string) => {
-    if (!window.confirm('Delete this quiz?')) return;
+    const confirmed = await confirmAction({
+      title: 'Delete Quiz?',
+      message: 'Delete this quiz?',
+      confirmLabel: 'Delete',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     setQuizzes((prev) => prev.filter((q) => q.id !== quizId));
     try {
       await api.deleteStudyQuiz(quizId);

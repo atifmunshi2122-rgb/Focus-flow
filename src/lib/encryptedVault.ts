@@ -32,7 +32,11 @@ function base64ToBytes(b64: string): Uint8Array {
   return out;
 }
 
-async function deriveAesKey(passphrase: string, salt: Uint8Array): Promise<CryptoKey> {
+async function deriveAesKey(
+  passphrase: string,
+  salt: Uint8Array,
+  iterations = PBKDF2_ITERATIONS
+): Promise<CryptoKey> {
   const enc = new TextEncoder();
   const baseKey = await crypto.subtle.importKey(
     'raw',
@@ -45,7 +49,7 @@ async function deriveAesKey(passphrase: string, salt: Uint8Array): Promise<Crypt
     {
       name: 'PBKDF2',
       salt: salt as BufferSource,
-      iterations: PBKDF2_ITERATIONS,
+      iterations,
       hash: 'SHA-256',
     },
     baseKey,
@@ -64,7 +68,7 @@ export async function encryptWorkspaceVault(
   }
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const key = await deriveAesKey(passphrase, salt);
+  const key = await deriveAesKey(passphrase, salt, PBKDF2_ITERATIONS);
   const plaintext = new TextEncoder().encode(JSON.stringify(payloadObj));
   const cipherBuf = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plaintext);
   return {
@@ -88,7 +92,11 @@ export async function decryptWorkspaceVault<T = unknown>(
   const salt = base64ToBytes(envelope.saltB64);
   const iv = base64ToBytes(envelope.ivB64);
   const ciphertext = base64ToBytes(envelope.ciphertextB64);
-  const key = await deriveAesKey(passphrase, salt);
+  const iters =
+    typeof envelope.iterations === 'number' && envelope.iterations >= 10000
+      ? envelope.iterations
+      : PBKDF2_ITERATIONS;
+  const key = await deriveAesKey(passphrase, salt, iters);
   const plainBuf = await crypto.subtle.decrypt(
     { name: 'AES-GCM', iv: iv as BufferSource },
     key,

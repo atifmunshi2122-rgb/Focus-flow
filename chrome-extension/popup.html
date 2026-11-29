@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FocusFlow Digital Wellbeing 2.0</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      width: 356px;
+      background: #090b10;
+      color: #f1f5f9;
+      font-family: Inter, system-ui, -apple-system, sans-serif;
+      padding: 14px;
+    }
+    .header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; gap: 8px; }
+    .brand { display: flex; align-items: center; gap: 8px; }
+    .brand img { width: 24px; height: 24px; border-radius: 6px; }
+    .title { font-size: 13px; font-weight: 700; letter-spacing: -0.02em; }
+    .subtitle { font-size: 10px; color: #94a3b8; }
+    .pill {
+      font-size: 10px; font-weight: 700; padding: 3px 8px; border-radius: 999px;
+      background: rgba(99, 102, 241, 0.18); color: #a5b4fc; text-transform: uppercase;
+    }
+    .pill.active { background: rgba(16, 185, 129, 0.18); color: #34d399; }
+    .pill.paused { background: rgba(148, 163, 184, 0.18); color: #cbd5e1; }
+    .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin-bottom: 11px; }
+    .stat { padding: 9px 8px; border-radius: 12px; border: 1px solid rgba(255,255,255,0.08); background: #11141d; }
+    .stat.study { border-color: rgba(16,185,129,0.28); background: rgba(16,185,129,0.08); }
+    .stat.prod { border-color: rgba(99,102,241,0.28); background: rgba(99,102,241,0.08); }
+    .stat.waste { border-color: rgba(244,63,94,0.28); background: rgba(244,63,94,0.08); }
+    .stat-label { font-size: 9px; font-weight: 700; text-transform: uppercase; color: #94a3b8; }
+    .stat-val { font-size: 15px; font-weight: 700; font-family: ui-monospace, SFMono-Regular, monospace; margin-top: 3px; }
+    .study .stat-val { color: #34d399; }
+    .prod .stat-val { color: #818cf8; }
+    .waste .stat-val { color: #fb7185; }
+    .controls { display: flex; flex-direction: column; gap: 6px; margin-bottom: 11px; }
+    .toggle-row {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 8px 10px; border-radius: 11px; background: #11141d;
+      border: 1px solid rgba(255,255,255,0.08); font-size: 12px;
+    }
+    .section-title {
+      font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
+      color: #94a3b8; margin-bottom: 6px; display: flex; justify-content: space-between;
+    }
+    .domain-list { display: flex; flex-direction: column; gap: 5px; max-height: 175px; overflow-y: auto; margin-bottom: 10px; }
+    .domain-row {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 7px 9px; border-radius: 10px; background: #11141d;
+      border: 1px solid rgba(255,255,255,0.06); font-size: 11px;
+    }
+    .domain-name { font-weight: 600; max-width: 175px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tag { font-size: 9px; font-weight: 700; text-transform: uppercase; padding: 2px 5px; border-radius: 5px; margin-left: 6px; }
+    .tag.study { background: rgba(16,185,129,0.16); color: #34d399; }
+    .tag.productivity { background: rgba(99,102,241,0.16); color: #818cf8; }
+    .tag.social, .tag.entertainment, .tag.waste { background: rgba(244,63,94,0.16); color: #fb7185; }
+    .tag.neutral, .tag.custom { background: rgba(148,163,184,0.14); color: #94a3b8; }
+    .time { font-family: ui-monospace, SFMono-Regular, monospace; font-weight: 600; font-size: 11px; }
+    .sync-bar {
+      font-size: 10px; color: #94a3b8; padding: 6px 9px; border-radius: 9px;
+      background: #0f131c; border: 1px solid rgba(255,255,255,0.06); margin-bottom: 10px;
+      display: flex; justify-content: space-between;
+    }
+    .footer { display: flex; justify-content: space-between; align-items: center; padding-top: 8px; border-top: 1px solid rgba(255,255,255,0.08); }
+    button {
+      background: #1e293b; color: #e2e8f0; border: 1px solid rgba(255,255,255,0.1);
+      border-radius: 8px; padding: 5px 10px; font-size: 11px; font-weight: 600; cursor: pointer;
+    }
+    button:hover { background: #334155; }
+    button.danger { color: #fb7185; border-color: rgba(244,63,94,0.3); }
+    .empty { font-size: 11px; color: #64748b; text-align: center; padding: 14px 0; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="brand">
+      <img src="icon48.png" alt="FocusFlow" />
+      <div>
+        <div class="title">FocusFlow Wellbeing 2.0</div>
+        <div class="subtitle" id="date-label">Today</div>
+      </div>
+    </div>
+    <span class="pill" id="focus-badge">Standby</span>
+  </div>
+
+  <div class="grid">
+    <div class="stat study">
+      <div class="stat-label">Study</div>
+      <div class="stat-val" id="study-time">0s</div>
+    </div>
+    <div class="stat prod">
+      <div class="stat-label">Productive</div>
+      <div class="stat-val" id="prod-time">0s</div>
+    </div>
+    <div class="stat waste">
+      <div class="stat-label">Time Waste</div>
+      <div class="stat-val" id="waste-time">0s</div>
+    </div>
+  </div>
+
+  <div class="controls">
+    <label class="toggle-row">
+      <div>
+        <div style="font-weight: 600;">Focus Shield</div>
+        <div style="font-size: 10px; color: #94a3b8;">Block distractions during Focus &amp; Daily Caps</div>
+      </div>
+      <input type="checkbox" id="shield-toggle" checked style="width:16px;height:16px;cursor:pointer;" />
+    </label>
+    <label class="toggle-row">
+      <div>
+        <div style="font-weight: 600;">Activity Tracking</div>
+        <div style="font-size: 10px; color: #94a3b8;">Domain aggregates only · Titles opt-in</div>
+      </div>
+      <input type="checkbox" id="tracking-toggle" checked style="width:16px;height:16px;cursor:pointer;" />
+    </label>
+  </div>
+
+  <div class="sync-bar">
+    <span id="sync-status">Local-first · Ready</span>
+    <span id="sync-time">—</span>
+  </div>
+
+  <div class="section-title">
+    <span>Top Sites Today</span>
+    <span id="sites-count">0 sites</span>
+  </div>
+  <div class="domain-list" id="domain-list">
+    <div class="empty">Browse tabs to start tracking...</div>
+  </div>
+
+  <div class="footer">
+    <span style="font-size: 10px; color: #64748b;">v2.0 · Zero AI</span>
+    <button id="reset-btn" class="danger" type="button">Reset Today</button>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

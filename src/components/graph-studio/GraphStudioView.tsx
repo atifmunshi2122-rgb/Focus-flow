@@ -469,7 +469,7 @@ export const GraphStudioView: React.FC = () => {
       </div>
 
       {/* Category Navigation Tabs */}
-      <div className="flex items-center gap-1.5 p-1 bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] rounded-xl max-w-full overflow-x-auto scrollbar-none shrink-0 w-fit">
+      <div className="flex items-center gap-1.5 p-1 bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] rounded-xl max-w-full overflow-x-auto no-scrollbar shrink-0 w-fit">
         <button
           type="button"
           onClick={() => setActiveCategory('all')}

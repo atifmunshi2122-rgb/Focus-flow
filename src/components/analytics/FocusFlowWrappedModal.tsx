@@ -69,16 +69,17 @@ export const FocusFlowWrappedModal: React.FC<FocusFlowWrappedModalProps> = ({
     ctx.fillText(current.kicker, W / 2, 620);
 
     ctx.fillStyle = '#ffffff';
-    ctx.font = '800 136px "JetBrains Mono", monospace';
-    ctx.fillText(current.bigValue, W / 2, 810);
+    const bigFontSize = current.bigValue.length > 12 ? 68 : current.bigValue.length > 7 ? 96 : 132;
+    ctx.font = `800 ${bigFontSize}px "JetBrains Mono", monospace`;
+    ctx.fillText(current.bigValue, W / 2, 810, W - 120);
 
     ctx.fillStyle = '#ffffff';
     ctx.font = '700 48px "Plus Jakarta Sans", system-ui, sans-serif';
-    ctx.fillText(current.title, W / 2, 920);
+    ctx.fillText(current.title, W / 2, 920, W - 120);
 
     ctx.fillStyle = 'rgba(255,255,255,0.68)';
     ctx.font = '500 32px "Plus Jakarta Sans", system-ui, sans-serif';
-    ctx.fillText(current.subtitle, W / 2, 995);
+    ctx.fillText(current.subtitle, W / 2, 995, W - 140);
 
     ctx.fillStyle = 'rgba(255,255,255,0.45)';
     ctx.font = '600 26px "JetBrains Mono", monospace';

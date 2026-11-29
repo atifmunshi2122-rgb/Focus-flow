@@ -15,6 +15,11 @@ import { buildUpiPayUri, isValidUpiVpa } from '../src/lib/upiPayLink.ts';
 import { buildFocusFlowWrapped, computeCrossDomainCorrelations } from '../src/lib/correlationAndWrappedEngine.ts';
 import { buildObsidianDailyNoteMarkdown } from '../src/lib/markdownDailyExport.ts';
 import { encryptWorkspaceVault, decryptWorkspaceVault } from '../src/lib/encryptedVault.ts';
+import {
+  classifyDomainAndTitle,
+  computeDailyWellbeingSummary,
+  formatWellbeingDuration,
+} from '../src/lib/digitalWellbeingEngine.ts';
 
 test('UPI SMS Parser — parses HDFC/SBI/GPay debit & credit alerts accurately', () => {
   const debit = parseUpiOrBankSms(
@@ -179,4 +184,50 @@ test('Correlations, FocusFlow Wrapped, Obsidian Export & AES-256 Encrypted Vault
   assert.equal(env.format, 'ffvault-v1');
   const dec = await decryptWorkspaceVault<{ hello: string; count: number }>(env, 'super-secret-key');
   assert.deepEqual(dec, { hello: 'focusflow', count: 42 });
+});
+
+test('Digital Wellbeing Engine — smart YouTube/domain classification & Focus Integrity score', () => {
+  assert.equal(classifyDomainAndTitle('github.com'), 'study');
+  assert.equal(classifyDomainAndTitle('instagram.com'), 'social');
+  assert.equal(
+    classifyDomainAndTitle('youtube.com', 'DBMS Normalization One Shot Lecture', 'https://youtube.com/watch?v=abc'),
+    'study'
+  );
+  assert.equal(
+    classifyDomainAndTitle('youtube.com', 'Funny clip', 'https://youtube.com/shorts/xyz'),
+    'entertainment'
+  );
+  assert.equal(classifyDomainAndTitle('youtube.com', 'Random Vlog', 'https://youtube.com/watch?v=123'), 'neutral');
+
+  const summary = computeDailyWellbeingSummary({
+    events: [
+      {
+        id: 'w1',
+        dateStr: '2026-11-29',
+        startedAt: '2026-11-29T10:00:00Z',
+        endedAt: '2026-11-29T10:10:00Z',
+        durationSeconds: 600,
+        category: 'waste',
+        source: 'visibility',
+      },
+    ],
+    extensionSnapshot: {
+      dateStr: '2026-11-29',
+      syncedAt: '2026-11-29T10:15:00Z',
+      domains: [
+        { domain: 'leetcode.com', seconds: 900, category: 'study', visits: 2 },
+        { domain: 'instagram.com', seconds: 600, category: 'waste', visits: 3 },
+      ],
+      shieldEnabled: true,
+    },
+    focusMinutesToday: 60,
+    dateStr: '2026-11-29',
+  });
+
+  assert.equal(summary.studyAwaySeconds, 900);
+  assert.equal(summary.wasteSeconds, 600);
+  assert.equal(summary.extensionConnected, true);
+  assert.equal(summary.shieldEnabled, true);
+  assert.equal(summary.focusIntegrityPct, 86);
+  assert.equal(formatWellbeingDuration(900), '15m');
 });

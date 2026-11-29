@@ -14,6 +14,7 @@ import { QuickCaptureDrawer } from './components/common/QuickCaptureDrawer.tsx';
 import { DynamicIslandPill } from './components/common/DynamicIslandPill.tsx';
 import { DocumentPipMiniTimerHost } from './components/focus/DocumentPipMiniTimer.tsx';
 import { CinemaZenOverlay } from './components/focus/CinemaZenOverlay.tsx';
+import { FocusWellbeingMonitor } from './components/focus/FocusWellbeingMonitor.tsx';
 import { CommandCenter } from './components/common/CommandCenter.tsx';
 import { TrashRestoreModal } from './components/common/TrashRestoreModal.tsx';
 import { ConfirmDialogModal } from './components/common/ConfirmDialogModal.tsx';
@@ -325,6 +326,7 @@ const MainContent: React.FC = () => {
       totalDuration,
       modeLabel,
       isBreak: timerEngine === 'pomodoro' && timerMode !== 'work',
+      isStopwatch: timerEngine === 'stopwatch',
     });
   }, [isRunning, timeLeft, totalDuration, stopwatchElapsed, timerEngine, timerMode]);
 
@@ -573,7 +575,10 @@ const MainContent: React.FC = () => {
     };
 
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      if (gChordTimer) clearTimeout(gChordTimer);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [
     settings?.keyboardShortcutsEnabled,
     setCommandCenterOpen,
@@ -631,8 +636,8 @@ const MainContent: React.FC = () => {
         setMobileOpen={setMobileOpen}
       />
 
-      {/* Main Viewport (scales back slightly on iOS-style mobile sheet open) */}
-      <div className={`ff-viewport-shell relative z-10 flex-1 flex flex-col min-w-0 min-h-screen overflow-x-hidden ${mobileMoreOpen ? 'ff-depth-scaled' : ''}`}>
+      {/* Main Viewport */}
+      <div className="relative z-10 flex-1 flex flex-col min-w-0 min-h-screen overflow-x-hidden">
         {/* Top Header */}
         <Header
           onOpenMobileMenu={() => {
@@ -643,14 +648,14 @@ const MainContent: React.FC = () => {
           onOpenQuickCapture={() => setQuickCaptureOpen(true)}
         />
 
-        {/* Viewport Content Area */}
+        {/* Viewport Content Area (scales back cleanly without breaking fixed mobile nav/sheets) */}
         <main
           data-privacy-finance={
             ['finance', 'transactions', 'bills', 'envelopes', 'subscriptions', 'vaults'].includes(currentTab)
               ? 'true'
               : undefined
           }
-          className="flex-1 px-3 py-3.5 sm:p-6 lg:p-8 w-full max-w-[1920px] mx-auto min-w-0 pb-[calc(6rem+env(safe-area-inset-bottom))] lg:pb-8"
+          className={`ff-viewport-shell flex-1 px-3 py-3.5 sm:p-6 lg:p-8 w-full max-w-[1920px] mx-auto min-w-0 pb-[calc(6rem+env(safe-area-inset-bottom))] lg:pb-8 ${mobileMoreOpen ? 'ff-depth-scaled' : ''}`}
           style={{ paddingBottom: isFullAppPreview ? '8.5rem' : undefined }}
         >
           {!isAuthenticated && Boolean(user) && !guestBannerDismissed && (
@@ -1147,6 +1152,9 @@ const MainContent: React.FC = () => {
 
       {/* Apple Dynamic Island–style Floating Live Activity Pill */}
       <DynamicIslandPill />
+
+      {/* Digital Wellbeing Page Visibility Tracker & Chrome Extension Bridge */}
+      <FocusWellbeingMonitor />
 
       {/* Always-on-Top Document Picture-in-Picture Floating Mini Timer */}
       <DocumentPipMiniTimerHost />

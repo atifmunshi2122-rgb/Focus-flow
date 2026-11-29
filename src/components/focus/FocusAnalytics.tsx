@@ -45,6 +45,7 @@ import { ProductivityScoreCard } from './ProductivityScoreCard.tsx';
 import { DailyProductivityTimeline } from './DailyProductivityTimeline.tsx';
 import { SmartDailyPlanner } from './SmartDailyPlanner.tsx';
 import { FocusEnergyHeatmapCard } from './FocusEnergyHeatmapCard.tsx';
+import { DigitalWellbeingCard } from './DigitalWellbeingCard.tsx';
 
 export const FocusAnalytics: React.FC = () => {
   const { refreshKey, settings, firebaseUser, user } = useApp();
@@ -315,7 +316,7 @@ export const FocusAnalytics: React.FC = () => {
       )}
 
       {/* Productivity Suite Sub-Navigation */}
-      <div className="flex items-center gap-1.5 p-1 bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] rounded-xl max-w-full overflow-x-auto scrollbar-none shrink-0 w-fit">
+      <div className="flex items-center gap-1.5 p-1 bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] rounded-xl max-w-full overflow-x-auto no-scrollbar shrink-0 w-fit">
         <button
           type="button"
           onClick={() => setSubTab('analytics')}
@@ -694,6 +695,9 @@ export const FocusAnalytics: React.FC = () => {
           })}
         </div>
       </ThemeCard>
+
+      {/* Digital Wellbeing & Chrome Extension Telemetry */}
+      <DigitalWellbeingCard uid={activeUid} todayStr={todayStr} focusMinutesToday={todayMinutes} />
 
       {/* Peak Energy & Time-of-Day Chronotype Heatmap */}
       <FocusEnergyHeatmapCard sessions={sessions} />

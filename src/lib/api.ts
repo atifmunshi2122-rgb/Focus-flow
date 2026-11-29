@@ -3872,7 +3872,7 @@ export const api = {
     withPrimaryRead(
       async (uid) => {
         const list = await firestoreService.getTimeCapsules(uid);
-        const todayStr = new Date().toISOString().slice(0, 10);
+        const todayStr = getTodayDateString();
         return list.map((c) => {
           const unlocked = !c.unlockDate || c.unlockDate.slice(0, 10) <= todayStr;
           return unlocked
@@ -3889,7 +3889,7 @@ export const api = {
         const list = await firestoreService.getTimeCapsules(uid);
         const found = list.find((c) => c.id === id);
         if (!found) throw new Error('Time capsule not found');
-        const todayStr = new Date().toISOString().slice(0, 10);
+        const todayStr = getTodayDateString();
         const unlocked = !found.unlockDate || found.unlockDate.slice(0, 10) <= todayStr;
         return unlocked
           ? { ...found, isUnlocked: true, isSealed: false }
