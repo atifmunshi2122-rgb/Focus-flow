@@ -4,6 +4,8 @@ import { getTodayDateString } from './dateTime.ts';
 import { BUILT_IN_MIXER_PRESETS, setAmbientMixerLayers, stopAmbientMixer } from './ambientAudio.ts';
 import { isTactileSfxEnabled, playTactileSfx, setTactileSfxEnabled } from './tactileAudio.ts';
 import { triggerMicroConfetti } from './microConfetti.ts';
+import { haptics } from './haptics.ts';
+import type { NavTab } from '../context/AppContext.tsx';
 import type { UniversalSearchHit } from './searchEngine.tsx';
 
 /**
@@ -25,15 +27,41 @@ export function evalSafeArithmetic(raw: string): number | null {
   }
 }
 
+const THEME_QUICK_ALIASES: Array<{ id: string; label: string; keywords: string[] }> = [
+  { id: 'oled', label: 'OLED True Pitch-Black (#000000)', keywords: ['oled', 'black', 'pitch', 'amoled'] },
+  { id: 'glassmorphism', label: 'Glassmorphism (Frosted)', keywords: ['glass', 'glassmorphism', 'frosted'] },
+  { id: 'minimalism', label: 'Minimalism (Hairline)', keywords: ['minimal', 'minimalism', 'clean'] },
+  { id: 'editorial', label: 'Editorial Serif', keywords: ['editorial', 'serif', 'magazine'] },
+  { id: 'aurora', label: 'Aurora Ambient', keywords: ['aurora', 'northern', 'mesh'] },
+  { id: 'cyberpunk', label: 'Cyberpunk HUD', keywords: ['cyber', 'cyberpunk', 'neon'] },
+];
+
 export function buildRaycastSmartHits(params: {
   query: string;
   closePalette: () => void;
   openCinemaZen: () => void;
   triggerRefresh: () => void;
   showToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
+  onNavigate?: (tab: NavTab) => void;
+  onStartTimer?: () => void;
+  onToggleTheme?: () => void;
+  onApplyThemeStyle?: (styleId: string) => void;
+  isDarkMode?: boolean;
 }): UniversalSearchHit[] {
-  const { query, closePalette, openCinemaZen, triggerRefresh, showToast } = params;
+  const {
+    query,
+    closePalette,
+    openCinemaZen,
+    triggerRefresh,
+    showToast,
+    onNavigate,
+    onStartTimer,
+    onToggleTheme,
+    onApplyThemeStyle,
+    isDarkMode,
+  } = params;
   const trimmed = query.trim();
+  const normalizedCmd = trimmed.replace(/^>\s*/, '').trim();
   const hits: UniversalSearchHit[] = [];
 
   // 1. Live Inline Calculator (= 1450 * 1.18 or 2500 / 12)
@@ -51,6 +79,7 @@ export function buildRaycastSmartHits(params: {
       badgeTone: 'accent',
       score: 1000,
       run: () => {
+        haptics.tap();
         playTactileSfx('pop');
         if (navigator.clipboard) {
           void navigator.clipboard.writeText(String(calcResult)).catch(() => {});
@@ -61,8 +90,8 @@ export function buildRaycastSmartHits(params: {
     });
   }
 
-  // 2. Quick-Log Task ("task finish DBMS viva")
-  const taskMatch = trimmed.match(/^task\s+(.+)$/i);
+  // 2. Quick-Log Task ("task finish DBMS viva" or "> task finish DBMS viva")
+  const taskMatch = normalizedCmd.match(/^task\s+(.+)$/i);
   if (taskMatch && taskMatch[1].trim()) {
     const taskTitle = taskMatch[1].trim();
     hits.push({
@@ -76,6 +105,7 @@ export function buildRaycastSmartHits(params: {
       badgeTone: 'success',
       score: 990,
       run: () => {
+        haptics.success();
         playTactileSfx('pop');
         closePalette();
         void api
@@ -96,8 +126,10 @@ export function buildRaycastSmartHits(params: {
     });
   }
 
-  // 3. Quick-Log Expense ("spend 180 lunch" or "pay 250 coffee")
-  const spendMatch = trimmed.match(/^(?:spend|pay|expense)\s+(\d+(?:\.\d{1,2})?)\s+(.+)$/i);
+  // 3. Quick-Log Expense ("spend 180 lunch", "pay 250 coffee", or "> 180 coffee")
+  const spendMatch =
+    normalizedCmd.match(/^(?:spend|pay|expense)\s+(\d+(?:\.\d{1,2})?)\s+(.+)$/i) ||
+    (trimmed.startsWith('>') ? normalizedCmd.match(/^(\d+(?:\.\d{1,2})?)\s+(.+)$/i) : null);
   if (spendMatch) {
     const rupees = Number(spendMatch[1]);
     const desc = spendMatch[2].trim();
@@ -113,6 +145,7 @@ export function buildRaycastSmartHits(params: {
         badgeTone: 'warning',
         score: 990,
         run: () => {
+          haptics.success();
           playTactileSfx('pop');
           closePalette();
           void api
@@ -140,8 +173,129 @@ export function buildRaycastSmartHits(params: {
     }
   }
 
-  // 4. Cinema Zen Mode
-  const lower = trimmed.toLowerCase();
+  // 4. Instant Focus Launch ("focus" or "focus 45" or "timer 25")
+  const focusMatch = normalizedCmd.match(/^(?:focus|timer|pomo)(?:\s+(\d{1,3}))?$/i);
+  if (focusMatch && onStartTimer) {
+    const mins = focusMatch[1] ? Math.max(5, Math.min(180, Number(focusMatch[1]))) : null;
+    hits.push({
+      id: 'raycast_quick_focus',
+      filterGroup: 'actions',
+      groupLabel: 'Quick Commands',
+      title: mins ? `Start Focus Session (${mins}m target)` : 'Start Focus Timer Now',
+      subtitle: 'Jump to Focus Lab & start Pomodoro immediately',
+      iconName: 'Timer',
+      badge: mins ? `${mins}m` : 'Start',
+      badgeTone: 'accent',
+      score: 960,
+      run: () => {
+        haptics.success();
+        playTactileSfx('chime');
+        closePalette();
+        onNavigate?.('focus');
+        onStartTimer();
+        showToast(mins ? `Focus started (${mins}m target)` : 'Focus timer started', 'success');
+      },
+    });
+  }
+
+  // 5. Instant Theme / OLED Switch ("theme oled", "oled", "theme light", "theme dark")
+  const lower = normalizedCmd.toLowerCase();
+  if (lower && (lower.startsWith('theme') || lower.includes('oled') || lower.includes('glass'))) {
+    const themeQuery = lower.replace(/^theme\s*/, '').trim();
+    if (onToggleTheme && (!themeQuery || themeQuery === 'dark' || themeQuery === 'light' || themeQuery === 'toggle')) {
+      hits.push({
+        id: 'raycast_theme_mode_toggle',
+        filterGroup: 'settings',
+        groupLabel: 'Appearance',
+        title: isDarkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode',
+        subtitle: 'Instant global appearance toggle',
+        iconName: isDarkMode ? 'Sun' : 'Moon',
+        badge: 'Theme',
+        badgeTone: 'accent',
+        score: 940,
+        run: () => {
+          haptics.tap();
+          playTactileSfx('toggle_on');
+          closePalette();
+          onToggleTheme();
+        },
+      });
+    }
+    if (onApplyThemeStyle) {
+      for (const preset of THEME_QUICK_ALIASES) {
+        if (!themeQuery || preset.keywords.some((kw) => kw.includes(themeQuery) || themeQuery.includes(kw))) {
+          hits.push({
+            id: `raycast_theme_${preset.id}`,
+            filterGroup: 'settings',
+            groupLabel: 'Theme Presets',
+            title: `Apply Theme: ${preset.label}`,
+            subtitle: 'Switch design system instantly without opening Settings',
+            iconName: 'Palette',
+            badge: preset.id === 'oled' ? 'OLED' : 'Style',
+            badgeTone: 'accent',
+            score: preset.id === 'oled' ? 950 : 920,
+            run: () => {
+              haptics.tap();
+              playTactileSfx('pop');
+              closePalette();
+              onApplyThemeStyle(preset.id);
+              showToast(`Applied ${preset.label}`, 'success');
+            },
+          });
+        }
+      }
+    }
+  }
+
+  // 6. Dashboard Calm Mode Toggle ("calm", "calm mode", "minimal dashboard")
+  if (lower && ('calm mode minimal dashboard clean'.includes(lower) || lower.includes('calm'))) {
+    hits.push({
+      id: 'raycast_calm_mode',
+      filterGroup: 'actions',
+      groupLabel: 'Dashboard Focus',
+      title: 'Toggle Dashboard Calm Mode',
+      subtitle: 'Hide secondary widgets & show only daily essentials',
+      iconName: 'LayoutDashboard',
+      badge: 'Calm',
+      badgeTone: 'success',
+      score: 930,
+      run: () => {
+        haptics.tap();
+        playTactileSfx('toggle_on');
+        closePalette();
+        onNavigate?.('dashboard');
+        setTimeout(() => {
+          window.dispatchEvent(new CustomEvent('ff:toggle-calm-mode'));
+        }, 40);
+      },
+    });
+  }
+
+  // 7. Shareable 9:16 Story Card & Focus Receipt ("story", "receipt", "share card")
+  if (lower && ('story card receipt share export summary'.includes(lower) || lower.includes('story') || lower.includes('receipt'))) {
+    hits.push({
+      id: 'raycast_story_card',
+      filterGroup: 'actions',
+      groupLabel: 'Shareable Cards',
+      title: "Open Today's 9:16 Story Card & Receipt",
+      subtitle: 'Export branded 1080×1920 story PNG or thermal receipt',
+      iconName: 'Receipt',
+      badge: '9:16 PNG',
+      badgeTone: 'accent',
+      score: 925,
+      run: () => {
+        haptics.tap();
+        playTactileSfx('pop');
+        closePalette();
+        onNavigate?.('dashboard');
+        setTimeout(() => {
+          window.dispatchEvent(new CustomEvent('ff:open-receipt-modal'));
+        }, 60);
+      },
+    });
+  }
+
+  // 8. Cinema Zen Mode
   if (!lower || 'zen cinema flip clock fullscreen focus'.includes(lower) || lower.includes('zen')) {
     hits.push({
       id: 'raycast_cinema_zen',
@@ -154,6 +308,7 @@ export function buildRaycastSmartHits(params: {
       badgeTone: 'accent',
       score: lower ? 850 : 60,
       run: () => {
+        haptics.tap();
         playTactileSfx('chime');
         closePalette();
         openCinemaZen();
@@ -161,7 +316,7 @@ export function buildRaycastSmartHits(params: {
     });
   }
 
-  // 5. Tactile UI Sound Pack Toggle
+  // 9. Tactile UI Sound Pack Toggle
   if (lower && ('sound audio tactile click sfx mute'.includes(lower) || lower.includes('sound') || lower.includes('sfx'))) {
     const enabled = isTactileSfxEnabled();
     hits.push({
@@ -184,7 +339,7 @@ export function buildRaycastSmartHits(params: {
     });
   }
 
-  // 6. Multi-Layer Ambient Soundscape Quick Switch
+  // 10. Multi-Layer Ambient Soundscape Quick Switch
   if (lower && (lower.includes('rain') || lower.includes('lofi') || lower.includes('monsoon') || lower.includes('ambient') || lower.includes('cafe'))) {
     for (const preset of BUILT_IN_MIXER_PRESETS) {
       hits.push({

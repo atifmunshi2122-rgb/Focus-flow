@@ -45,6 +45,17 @@
     />
   </head>
   <body class="antialiased min-h-screen">
+    <div
+      id="ff-boot-splash"
+      style="position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#09090b;color:#fafafa;transition:opacity 240ms ease,visibility 240ms ease;"
+    >
+      <img src="/logo.png" alt="FocusFlow" style="width:52px;height:52px;border-radius:14px;box-shadow:0 12px 32px rgba(99,102,241,0.35);" />
+      <div style="font-family:'Plus Jakarta Sans',system-ui,sans-serif;font-weight:800;font-size:15px;letter-spacing:-0.02em;">FocusFlow &amp; Finance</div>
+      <div style="width:120px;height:3px;border-radius:999px;background:rgba(255,255,255,0.1);overflow:hidden;">
+        <div style="width:45%;height:100%;border-radius:999px;background:linear-gradient(90deg,#6366f1,#34d399);animation:ffSplashSlide 1s ease-in-out infinite alternate;"></div>
+      </div>
+      <style>@keyframes ffSplashSlide{from{transform:translateX(-15%)}to{transform:translateX(140%)}}</style>
+    </div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

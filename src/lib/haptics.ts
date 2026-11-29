@@ -23,3 +23,10 @@ export function triggerHaptic(kind: HapticPattern = 'tap'): void {
     // ignore unsupported browsers
   }
 }
+
+export const haptics = {
+  tap: () => triggerHaptic('tap'),
+  success: () => triggerHaptic('success'),
+  warning: () => triggerHaptic('warning'),
+  celebrate: () => triggerHaptic('celebrate'),
+};

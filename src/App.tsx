@@ -29,6 +29,11 @@ import { getStyleDefinition } from './theme/stylesRegistry.ts';
 import { ThemeButton } from './components/ui/ThemePrimitives.tsx';
 import { MotionPage } from './components/ui/MotionPrimitives.tsx';
 import { MOTION_EASING, MOTION_DURATION, getIntensityFactor, getThemeMotionProfile } from './theme/motionTokens.ts';
+import { haptics } from './lib/haptics.ts';
+import { syncLiveTabTimerChrome } from './lib/tabTitleFavicon.ts';
+import { acquireScreenWakeLock, releaseScreenWakeLock } from './lib/wakeLock.ts';
+import { api } from './lib/api.ts';
+import { getTodayDateString } from './lib/dateTime.ts';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 
 // Resilient lazy loader: retries once after a short backoff on transient chunk/module fetch errors
@@ -194,8 +199,14 @@ const MainContent: React.FC = () => {
     authorizeGoogleSheets,
     authorizeSheetHubReadOnly,
     isRunning,
+    timeLeft,
+    totalDuration,
+    stopwatchElapsed,
+    timerEngine,
+    timerMode,
     startTimer,
     pauseTimer,
+    triggerRefresh,
     showToast,
     keyboardShortcutsGuideOpen,
     setKeyboardShortcutsGuideOpen,
@@ -234,29 +245,158 @@ const MainContent: React.FC = () => {
     setQuickActionOpen(true);
   };
 
-  // Handle PWA Home-Screen Shortcuts (?shortcut=focus|expense|task|study)
+  // Handle PWA Home-Screen Shortcuts (?shortcut=...) & PWA Share Target (?share_title=&share_text=&share_url=)
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
     const sc = params.get('shortcut');
-    if (!sc) return;
-    if (sc === 'focus') {
-      setCurrentTab('focus');
-      if (!isRunning) startTimer();
-    } else if (sc === 'expense') {
-      setCurrentTab('finance');
-      handleOpenQuickAction('expense', undefined, 'finance');
-    } else if (sc === 'task') {
-      setCurrentTab('tasks');
-      handleOpenQuickAction('task', undefined, 'global');
-    } else if (sc === 'study') {
-      setCurrentTab('study');
+    const shareTitle = params.get('share_title');
+    const shareText = params.get('share_text');
+    const shareUrl = params.get('share_url');
+
+    let dirty = false;
+    if (sc) {
+      dirty = true;
+      if (sc === 'focus') {
+        setCurrentTab('focus');
+        if (!isRunning) startTimer();
+      } else if (sc === 'expense') {
+        setCurrentTab('finance');
+        handleOpenQuickAction('expense', undefined, 'finance');
+      } else if (sc === 'task') {
+        setCurrentTab('tasks');
+        handleOpenQuickAction('task', undefined, 'global');
+      } else if (sc === 'study') {
+        setCurrentTab('study');
+      }
+      params.delete('shortcut');
     }
-    params.delete('shortcut');
-    const cleanUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}${window.location.hash}`;
-    window.history.replaceState({}, '', cleanUrl);
+
+    if (shareTitle || shareText || shareUrl) {
+      dirty = true;
+      const combinedTitle = (shareTitle || shareText || shareUrl || 'Shared Item').trim().slice(0, 140);
+      const combinedDesc = [shareText, shareUrl].filter(Boolean).join(' — ').trim();
+      setCurrentTab('tasks');
+      void api
+        .createTask({
+          title: combinedTitle,
+          description: combinedDesc || 'Captured via PWA Share Sheet',
+          priority: 'medium',
+          estimatedPomodoros: 1,
+          dueDate: getTodayDateString(),
+        })
+        .then(() => {
+          triggerRefresh();
+          showToast(`Saved shared item: "${combinedTitle}"`, 'success');
+        })
+        .catch(() => showToast('Could not save shared item', 'error'));
+      params.delete('share_title');
+      params.delete('share_text');
+      params.delete('share_url');
+    }
+
+    if (dirty) {
+      const cleanUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', cleanUrl);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Live Browser Tab Title & Dynamic SVG Progress-Ring Favicon while timer is active/paused
+  useEffect(() => {
+    const isPaused =
+      !isRunning &&
+      (timerEngine === 'stopwatch'
+        ? stopwatchElapsed > 0
+        : timeLeft < totalDuration && timeLeft > 0);
+    const secondsDisplay = timerEngine === 'stopwatch' ? stopwatchElapsed : timeLeft;
+    const modeLabel =
+      timerEngine === 'stopwatch'
+        ? 'Stopwatch'
+        : timerEngine === 'countdown'
+          ? 'Countdown'
+          : timerMode === 'work'
+            ? 'Focus'
+            : 'Break';
+    syncLiveTabTimerChrome({
+      isRunning,
+      isPaused,
+      secondsDisplay,
+      totalDuration,
+      modeLabel,
+      isBreak: timerEngine === 'pomodoro' && timerMode !== 'work',
+    });
+  }, [isRunning, timeLeft, totalDuration, stopwatchElapsed, timerEngine, timerMode]);
+
+  // Screen Wake Lock during active focus sessions (prevents phone/laptop sleep)
+  useEffect(() => {
+    if (!isRunning) {
+      void releaseScreenWakeLock();
+      return;
+    }
+    void acquireScreenWakeLock();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && isRunning) {
+        void acquireScreenWakeLock();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      void releaseScreenWakeLock();
+    };
+  }, [isRunning]);
+
+  // Linear / Stripe Live Cursor Spotlight Glow on .ff-card (desktop fine-pointer only)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia('(hover: hover) and (pointer: fine)').matches) {
+      return;
+    }
+    let rafId = 0;
+    let lastEvent: PointerEvent | null = null;
+    const updateSpot = () => {
+      rafId = 0;
+      if (!lastEvent) return;
+      const target = lastEvent.target as HTMLElement | null;
+      const card = target?.closest?.('.ff-card') as HTMLElement | null;
+      if (!card) return;
+      const rect = card.getBoundingClientRect();
+      card.style.setProperty('--ff-spot-x', `${Math.round(lastEvent.clientX - rect.left)}px`);
+      card.style.setProperty('--ff-spot-y', `${Math.round(lastEvent.clientY - rect.top)}px`);
+    };
+    const onPointerMove = (e: PointerEvent) => {
+      lastEvent = e;
+      if (!rafId) rafId = window.requestAnimationFrame(updateSpot);
+    };
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, []);
+
+  // 5-Minute Idle Privacy Auto-Blur when viewing Finance tabs
+  useEffect(() => {
+    const isFinanceTab = ['finance', 'transactions', 'bills', 'envelopes', 'subscriptions', 'vaults'].includes(
+      currentTab
+    );
+    if (!isFinanceTab || privacyBlur) return;
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    const resetTimer = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        togglePrivacyBlur();
+        showToast('Privacy Blur auto-enabled after 5m idle on Finance', 'info');
+      }, 5 * 60 * 1000);
+    };
+    resetTimer();
+    const events: Array<keyof WindowEventMap> = ['pointerdown', 'keydown', 'scroll'];
+    events.forEach((ev) => window.addEventListener(ev, resetTimer, { passive: true }));
+    return () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      events.forEach((ev) => window.removeEventListener(ev, resetTimer));
+    };
+  }, [currentTab, privacyBlur, togglePrivacyBlur, showToast]);
 
   // Global keyboard shortcuts (Cmd/Ctrl + K, Alt + 1..8, Quick Actions N, E, I, F, ?)
   useEffect(() => {
@@ -271,6 +411,9 @@ const MainContent: React.FC = () => {
         (element as HTMLElement).isContentEditable
       );
     };
+
+    let gChordActive = false;
+    let gChordTimer: ReturnType<typeof setTimeout> | null = null;
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -362,6 +505,39 @@ const MainContent: React.FC = () => {
         return;
       }
 
+      // Linear-Style 'G' + Key Chord Navigation (G then D/F/T/S/W/C/H/A/E)
+      if (!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        const lowerKey = e.key.toLowerCase();
+        if (gChordActive) {
+          gChordActive = false;
+          if (gChordTimer) clearTimeout(gChordTimer);
+          const chordMap: Record<string, NavTab> = {
+            d: 'dashboard',
+            f: 'focus',
+            t: 'tasks',
+            s: 'study',
+            w: 'finance',
+            c: 'calendar',
+            h: 'habits',
+            a: 'analytics',
+            e: 'exports',
+          };
+          const dest = chordMap[lowerKey];
+          if (dest) {
+            e.preventDefault();
+            setCurrentTab(dest);
+            return;
+          }
+        } else if (lowerKey === 'g') {
+          gChordActive = true;
+          if (gChordTimer) clearTimeout(gChordTimer);
+          gChordTimer = setTimeout(() => {
+            gChordActive = false;
+          }, 1100);
+          return;
+        }
+      }
+
       // Standalone single-key shortcuts
       if (!e.metaKey && !e.ctrlKey && !e.altKey) {
         if (e.key === '?' || (e.shiftKey && e.key === '/')) {
@@ -444,6 +620,8 @@ const MainContent: React.FC = () => {
       <div className="ff-app-shell flex flex-col lg:flex-row">
       {/* Ambient / Atmospheric Layer for Glassmorphism, Cyberpunk & Aurora */}
       <div className="ff-ambient-layer" aria-hidden="true" />
+      {/* Ultra-Fine Matte Film Grain Overlay */}
+      <div className="ff-grain-overlay" aria-hidden="true" />
 
       {/* Sidebar */}
       <Sidebar
@@ -453,8 +631,8 @@ const MainContent: React.FC = () => {
         setMobileOpen={setMobileOpen}
       />
 
-      {/* Main Viewport */}
-      <div className="relative z-10 flex-1 flex flex-col min-w-0 min-h-screen overflow-x-hidden">
+      {/* Main Viewport (scales back slightly on iOS-style mobile sheet open) */}
+      <div className={`ff-viewport-shell relative z-10 flex-1 flex flex-col min-w-0 min-h-screen overflow-x-hidden ${mobileMoreOpen ? 'ff-depth-scaled' : ''}`}>
         {/* Top Header */}
         <Header
           onOpenMobileMenu={() => {
@@ -610,13 +788,10 @@ const MainContent: React.FC = () => {
           </LazyChunkErrorBoundary>
         </main>
 
-        {/* Sticky Mobile Bottom Navigation Bar (lg:hidden) */}
+        {/* Sticky Frosted Glass Mobile Bottom Navigation Bar (lg:hidden) */}
         <nav
           aria-label="Mobile Bottom Navigation"
-          className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[var(--ff-surface-header)] backdrop-blur-md border-t border-[var(--ff-border-color)] px-2 py-1 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
-          style={{
-            boxShadow: '0 -4px 16px rgba(0, 0, 0, 0.12)',
-          }}
+          className="ff-mobile-nav lg:hidden fixed bottom-0 inset-x-0 z-40 px-2 py-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
         >
           <div className="flex items-center justify-around max-w-lg mx-auto">
             {/* Primary 4 Tabs */}
@@ -635,6 +810,7 @@ const MainContent: React.FC = () => {
                   data-tab={item.id}
                   data-bottom-nav={item.id}
                   onClick={() => {
+                    haptics.tap();
                     setCurrentTab(item.id);
                     setMobileMoreOpen(false);
                   }}

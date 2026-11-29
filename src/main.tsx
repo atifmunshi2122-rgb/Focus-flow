@@ -11,3 +11,13 @@ if ('serviceWorker' in navigator) {
 }
 
 createRoot(document.getElementById('root')!).render(<App />);
+
+// Smoothly dismiss branded boot splash once React mounts
+requestAnimationFrame(() => {
+  const splash = document.getElementById('ff-boot-splash');
+  if (splash) {
+    splash.style.opacity = '0';
+    splash.style.visibility = 'hidden';
+    setTimeout(() => splash.remove(), 260);
+  }
+});

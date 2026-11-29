@@ -169,8 +169,27 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
         openCinemaZen: () => setFullScreenFocus(true),
         triggerRefresh,
         showToast,
+        onNavigate: (tab: NavTab) => setCurrentTab(tab),
+        onStartTimer: () => startTimer(),
+        onToggleTheme: () => toggleTheme(),
+        onApplyThemeStyle: (styleId: string) => {
+          void applyThemeConfig({ ...themeConfig, styleId: styleId as any }, null);
+        },
+        isDarkMode: theme === 'dark',
       }),
-    [query, setCommandCenterOpen, setFullScreenFocus, triggerRefresh, showToast]
+    [
+      query,
+      setCommandCenterOpen,
+      setFullScreenFocus,
+      triggerRefresh,
+      showToast,
+      setCurrentTab,
+      startTimer,
+      toggleTheme,
+      applyThemeConfig,
+      themeConfig,
+      theme,
+    ]
   );
 
   // Search Results
@@ -395,7 +414,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search, calculate (= 1450*1.18), or type 'task ...' / 'spend 180 lunch'..."
+                placeholder="Try '> 180 coffee', 'task ...', 'theme oled', 'calm', 'story', or '= 1450*1.18'..."
                 className="w-full bg-transparent text-sm text-[var(--ff-text-primary)] placeholder-[var(--ff-text-muted)] focus:outline-none"
                 aria-label="Universal Command Center Search"
               />
@@ -409,12 +428,12 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
                 </button>
               )}
               <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-[10px] font-mono font-bold rounded border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)] text-[var(--ff-text-muted)]">
-                ESC to close
+                ESC
               </kbd>
             </div>
 
             {/* Category Filter Pills */}
-            <div className="flex items-center gap-1 px-3 py-2 border-b border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)]/50 overflow-x-auto scrollbar-none">
+            <div className="flex items-center gap-1 px-3 py-2 border-b border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)]/50 overflow-x-auto no-scrollbar">
               {FILTER_TABS.map((tab) => {
                 const isActive = activeFilter === tab.id;
                 return (

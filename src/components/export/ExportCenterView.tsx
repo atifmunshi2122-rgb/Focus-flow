@@ -51,6 +51,7 @@ import {
   restoreFullWorkspaceBackupJson,
 } from '../../lib/fullWorkspaceBackup.ts';
 import { ThemeButton, ThemeCard, ThemeBadge } from '../ui/ThemePrimitives.tsx';
+import { PowerUserVaultCard } from './PowerUserVaultCard.tsx';
 import { useMotionPreferences, EmptyStateIllustration } from '../ui/MotionPrimitives.tsx';
 import {
   ExportFormat,
@@ -777,6 +778,9 @@ export const ExportCenterView: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Power-User Data Ownership: AES-256 Encrypted .ffvault & Obsidian Markdown Daily Note */}
+      <PowerUserVaultCard showToast={showToast} />
 
       {/* Document Template Presets */}
       <div className="flex flex-col gap-2.5">

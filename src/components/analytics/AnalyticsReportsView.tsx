@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Download,
   Printer,
@@ -7,6 +7,7 @@ import {
   CheckSquare,
   Wallet,
   PiggyBank,
+  Sparkles,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { api } from '../../lib/api.ts';
@@ -39,10 +40,15 @@ import {
 import { GraphStudioView } from '../graph-studio/GraphStudioView.tsx';
 import { MonthlyWrappedCard } from './MonthlyWrappedCard.tsx';
 import { UnifiedLifeHeatmapCard } from './UnifiedLifeHeatmapCard.tsx';
+import { FocusFlowWrappedModal } from './FocusFlowWrappedModal.tsx';
+import { buildFocusFlowWrapped, computeCrossDomainCorrelations } from '../../lib/correlationAndWrappedEngine.ts';
+import type { Habit } from '../../types/index.ts';
 
 export const AnalyticsReportsView: React.FC = () => {
   const { user, currency, refreshKey, showToast, settings, setCurrentTab } = useApp();
   const [viewMode, setViewMode] = useState<'studio' | 'reports'>('studio');
+  const [wrappedOpen, setWrappedOpen] = useState(false);
+  const [habits, setHabits] = useState<Habit[]>([]);
   const [filter, setFilter] = useState<string>('this_month');
   const [financeSummary, setFinanceSummary] = useState<FinanceSummaryData | null>(null);
   const [focusStats, setFocusStats] = useState<FocusStatsData | null>(null);
@@ -64,8 +70,9 @@ export const AnalyticsReportsView: React.FC = () => {
       api.getExpenses().catch(() => [] as ExpenseTransaction[]),
       api.getBills().catch(() => [] as Bill[]),
       api.getSavingsGoals().catch(() => [] as SavingsGoal[]),
+      api.getHabits().catch(() => [] as Habit[]),
     ])
-      .then(([fs, foc, t, s, inc, exp, b, sg]) => {
+      .then(([fs, foc, t, s, inc, exp, b, sg, hab]) => {
         if (!active) return;
         setFinanceSummary(fs);
         setFocusStats(foc);
@@ -75,6 +82,7 @@ export const AnalyticsReportsView: React.FC = () => {
         setExpenses((exp || []).filter((item) => !item.deletedAt));
         setBills((b || []).filter((item) => !item.deletedAt));
         setGoals((sg || []).filter((item) => !(item as { deletedAt?: string | null }).deletedAt));
+        setHabits((hab || []).filter((item) => !item.deletedAt));
       })
       .catch(console.error);
     return () => {
@@ -157,8 +165,70 @@ export const AnalyticsReportsView: React.FC = () => {
       filteredTasks.length === 0 &&
       filteredWorkSessions.length === 0);
 
+  const correlationInsights = useMemo(
+    () => computeCrossDomainCorrelations({ sessions, tasks, habits, expenses }),
+    [sessions, tasks, habits, expenses]
+  );
+
+  const wrappedSummary = useMemo(
+    () => buildFocusFlowWrapped({ sessions, tasks, expenses, incomes }),
+    [sessions, tasks, expenses, incomes]
+  );
+
   return (
     <div className="flex flex-col" style={{ gap: 'var(--ff-section-gap)' }}>
+      {/* Cross-Domain Mathematical Correlations & FocusFlow Wrapped Launcher */}
+      <ThemeCard className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-[var(--ff-text-primary)]">
+              Cross-Domain Mathematical Correlations
+            </h3>
+            <p className="text-xs text-[var(--ff-text-muted)]">
+              100% deterministic patterns across your focus hours, habits, tasks &amp; spending
+            </p>
+          </div>
+          <ThemeButton variant="primary" size="sm" onClick={() => setWrappedOpen(true)}>
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Launch FocusFlow Wrapped</span>
+          </ThemeButton>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          {correlationInsights.map((ins) => (
+            <div
+              key={ins.id}
+              className="ff-surface-subtle p-3 flex items-start justify-between gap-2.5"
+            >
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-[var(--ff-text-primary)] leading-snug">
+                  {ins.headline}
+                </p>
+                <p className="text-[11px] text-[var(--ff-text-muted)] mt-0.5 leading-relaxed">
+                  {ins.detail}
+                </p>
+              </div>
+              <span
+                className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-md shrink-0 ${
+                  ins.tone === 'positive'
+                    ? 'bg-emerald-500/15 text-emerald-400'
+                    : ins.tone === 'warning'
+                      ? 'bg-amber-500/15 text-amber-400'
+                      : 'bg-[var(--ff-accent-soft)] text-[var(--ff-accent-text)]'
+                }`}
+              >
+                {ins.metricBadge}
+              </span>
+            </div>
+          ))}
+        </div>
+      </ThemeCard>
+
+      <FocusFlowWrappedModal
+        isOpen={wrappedOpen}
+        onClose={() => setWrappedOpen(false)}
+        summary={wrappedSummary}
+      />
+
       {/* Monthly Wrapped Shareable PNG Summary Card */}
       <MonthlyWrappedCard
         monthLabel={

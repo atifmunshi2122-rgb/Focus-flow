@@ -20,6 +20,8 @@ import { EmergencyAssetSummary } from './EmergencyAssetSummary.tsx';
 import { CsvExpenseImporterModal } from './CsvExpenseImporterModal.tsx';
 import { CashflowForecastCard } from './CashflowForecastCard.tsx';
 import { NoSpendAndRunwayCard } from './NoSpendAndRunwayCard.tsx';
+import { FinancePowerPackCard } from './FinancePowerPackCard.tsx';
+import { getTodayDateString } from '../../lib/dateTime.ts';
 import { DebtPayoffAndSplitLedger } from './DebtPayoffAndSplitLedger.tsx';
 import { ImpulseCoolingWishlistCard } from './ImpulseCoolingWishlistCard.tsx';
 import { GadgetWarrantyCard } from './GadgetWarrantyCard.tsx';
@@ -612,6 +614,12 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
             expenses={allExpenses}
             bills={allBills}
             subscriptions={allSubscriptions}
+          />
+          <FinancePowerPackCard
+            expenses={allExpenses}
+            subscriptions={allSubscriptions}
+            todayStr={getTodayDateString()}
+            currency={currency}
           />
           <BudgetSavingsManager showBudgets={true} showSavings={false} />
           <AnalyticsCharts data={summary} />

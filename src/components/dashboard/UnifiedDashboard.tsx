@@ -72,7 +72,11 @@ import {
   Compass,
   Mail,
   Keyboard,
+  Feather,
 } from 'lucide-react';
+import { haptics } from '../../lib/haptics.ts';
+import { NextBestActionBar } from './NextBestActionBar.tsx';
+import { WORKSPACE_MODE_PRESETS, type WorkspaceModeId } from '../../lib/nextActionEngine.ts';
 import { FocusReceiptModal } from './FocusReceiptModal.tsx';
 import { MorningBriefingCard } from './MorningBriefingCard.tsx';
 import { NightShutdownAndJournalCard } from './NightShutdownAndJournalCard.tsx';
@@ -205,7 +209,38 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
   });
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
   const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
+  const [calmMode, setCalmMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('ff_dashboard_calm_mode_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
   const studyFetchedForRefreshRef = useRef<number>(-1);
+
+  const toggleCalmMode = useCallback(() => {
+    haptics.tap();
+    setCalmMode((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('ff_dashboard_calm_mode_v1', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const onToggleCalm = () => toggleCalmMode();
+    const onOpenReceipt = () => setIsReceiptModalOpen(true);
+    window.addEventListener('ff:toggle-calm-mode', onToggleCalm);
+    window.addEventListener('ff:open-receipt-modal', onOpenReceipt);
+    return () => {
+      window.removeEventListener('ff:toggle-calm-mode', onToggleCalm);
+      window.removeEventListener('ff:open-receipt-modal', onOpenReceipt);
+    };
+  }, [toggleCalmMode]);
 
   const layoutConfig = useMemo<DashboardLayoutConfig>(
     () => normalizeDashboardLayout(settings?.dashboardLayout),
@@ -220,10 +255,12 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
     [layoutConfig.hiddenWidgets]
   );
 
-  const visibleWidgets = useMemo(
-    () => layoutConfig.widgetOrder.filter((id) => !layoutConfig.hiddenWidgets.includes(id)),
-    [layoutConfig.widgetOrder, layoutConfig.hiddenWidgets]
-  );
+  const visibleWidgets = useMemo<DashboardWidgetId[]>(() => {
+    if (calmMode) {
+      return ['clock_greeting', 'focus_kpis', 'todays_priorities'];
+    }
+    return layoutConfig.widgetOrder.filter((id) => !layoutConfig.hiddenWidgets.includes(id));
+  }, [calmMode, layoutConfig.widgetOrder, layoutConfig.hiddenWidgets]);
 
   const gridSpans = useMemo(
     () => computeDashboardGridSpans(visibleWidgets, layoutConfig.widgetSizes),
@@ -1899,6 +1936,16 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
 
           <div className="flex items-center justify-end gap-2 shrink-0">
             <ThemeButton
+              variant={calmMode ? 'primary' : 'secondary'}
+              size="sm"
+              onClick={toggleCalmMode}
+              title={calmMode ? 'Exit Calm Mode to show all widgets' : 'Calm Mode: show only today’s core essentials'}
+              className="whitespace-nowrap shrink-0"
+            >
+              <Feather className="w-3.5 h-3.5 shrink-0" />
+              <span>{calmMode ? 'Calm: ON' : 'Calm Mode'}</span>
+            </ThemeButton>
+            <ThemeButton
               variant="secondary"
               size="sm"
               onClick={() => setIsShortcutsOpen(true)}
@@ -1912,16 +1959,39 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
               variant="secondary"
               size="sm"
               onClick={() => setIsReceiptModalOpen(true)}
-              className="font-bold text-emerald-400 w-full sm:w-auto justify-center"
+              className="font-bold text-emerald-400 flex-1 sm:flex-none justify-center whitespace-nowrap"
             >
               <Receipt className="w-3.5 h-3.5 mr-1 shrink-0" />
-              <span>Today&apos;s Focus Receipt</span>
+              <span>Story Card / Receipt</span>
             </ThemeButton>
           </div>
         </div>
 
-        {/* Morning Briefing, Night Shutdown & 90-Day Roadmap */}
+        {/* Deterministic 'What Should I Do Now?' 1-Tap Recommender + 1-Click Workspace Modes */}
         {activeProductivitySubTab === 'overview' && (
+          <NextBestActionBar
+            tasks={tasks}
+            exams={studyExams}
+            revisions={studyRevisions}
+            sessions={sessions}
+            todayStr={todayStr}
+            onLaunchFocus={handleStartQuickFocus}
+            onNavigate={(tab) => setCurrentTab(tab)}
+            onApplyWorkspaceMode={(mode: WorkspaceModeId) => {
+              const preset = WORKSPACE_MODE_PRESETS[mode];
+              setCalmMode(preset.enableCalmMode);
+              try {
+                localStorage.setItem('ff_dashboard_calm_mode_v1', preset.enableCalmMode ? '1' : '0');
+              } catch {
+                // ignore
+              }
+              void updateSettings({ dailyFocusGoalMinutes: preset.dailyFocusMinutes });
+            }}
+          />
+        )}
+
+        {/* Morning Briefing, Night Shutdown & 90-Day Roadmap (hidden in Calm Mode) */}
+        {activeProductivitySubTab === 'overview' && !calmMode && (
           <>
             <MorningBriefingCard />
             <NightShutdownAndJournalCard />
@@ -1937,7 +2007,8 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
 
         {activeProductivitySubTab === 'overview' && (
           <>
-            {/* Customize, Horizon & Layout Presets Toolbar */}
+            {/* Customize, Horizon & Layout Presets Toolbar (hidden in Calm Mode) */}
+        {!calmMode && (
         <div className="flex flex-wrap items-center justify-between gap-2.5 p-2.5 rounded-2xl bg-[var(--ff-surface-card)] border border-[var(--ff-border-color)]">
           <div className="flex flex-wrap items-center gap-2.5 min-w-0">
             {/* Timeframe Filter Pills */}
@@ -2014,9 +2085,10 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
             <span>{customizeMode ? 'Done Customizing' : 'Customize Widgets'}</span>
           </ThemeButton>
         </div>
+        )}
 
         {/* Customize Drawer */}
-        {customizeMode && (
+        {!calmMode && customizeMode && (
           <ThemeCard className="space-y-3 border-[var(--ff-accent-border)]">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
