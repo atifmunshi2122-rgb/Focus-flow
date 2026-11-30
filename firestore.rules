@@ -91,6 +91,50 @@ service cloud.firestore {
       );
     }
 
+    function wellbeingNoForbiddenFields(data) {
+      return !('rawUrls' in data)
+        && !('fullUrl' in data)
+        && !('queryParams' in data)
+        && !('urlFragment' in data)
+        && !('passwords' in data)
+        && !('password' in data)
+        && !('formContents' in data)
+        && !('pageContent' in data)
+        && !('authToken' in data);
+    }
+
+    function isValidWellbeingExtensionSnapshot(snap) {
+      return snap == null || (
+        snap is map
+        && snap.keys().hasOnly([
+          'dateStr', 'syncedAt', 'domains', 'idleSeconds',
+          'extensionVersion', 'shieldEnabled', 'shieldEvents', 'deviceId'
+        ])
+        && isIsoDate(snap.dateStr)
+        && snap.syncedAt is string && snap.syncedAt.size() <= 64
+        && snap.domains is list && snap.domains.size() <= 200
+        && (!('idleSeconds' in snap) || (snap.idleSeconds is number && snap.idleSeconds >= 0 && snap.idleSeconds <= 86400))
+        && (!('deviceId' in snap) || isValidId(snap.deviceId))
+        && wellbeingNoForbiddenFields(snap)
+      );
+    }
+
+    function isValidLiveFocusState(state) {
+      return state == null || (
+        state is map
+        && state.keys().hasOnly([
+          'isRunning', 'isBreak', 'subjectCode', 'secondsLeft', 'updatedAt', 'updatedAtMs'
+        ])
+        && state.isRunning is bool
+        && state.isBreak is bool
+        && (!('subjectCode' in state) || isOptionalString(state.subjectCode, 64))
+        && (!('secondsLeft' in state) || (state.secondsLeft is number && state.secondsLeft >= 0 && state.secondsLeft <= 86400))
+        && (!('updatedAt' in state) || (state.updatedAt is string && state.updatedAt.size() <= 64))
+        && (!('updatedAtMs' in state) || (state.updatedAtMs is number && state.updatedAtMs >= 0))
+        && wellbeingNoForbiddenFields(state)
+      );
+    }
+
     // Test connection doc for client health-checks
     match /test/connection {
       allow read: if true;
@@ -123,9 +167,83 @@ service cloud.firestore {
         allow delete: if isOwner(userId);
       }
 
-      // Digital Wellbeing subcollections (settings, dailySummaries/days/{dateStr}, syncMetadata/devices/{deviceId})
-      match /digitalWellbeing/{document=**} {
-        allow read, write: if isOwner(userId);
+      // Digital Wellbeing 2.0 isolated namespace: users/{userId}/digitalWellbeing/
+      match /digitalWellbeing/{docId} {
+        allow read: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && isValidId(docId)
+          && request.resource.data.userId == userId
+          && request.resource.data.schemaVersion == 2
+          && wellbeingNoForbiddenFields(request.resource.data)
+          && (!('liveFocusState' in request.resource.data) || isValidLiveFocusState(request.resource.data.liveFocusState));
+        allow delete: if isOwner(userId);
+
+        // Daily summaries: users/{userId}/digitalWellbeing/dailySummaries/days/{date}
+        match /days/{dateKey} {
+          allow read: if isOwner(userId);
+          allow create, update: if isOwner(userId)
+            && isIsoDate(dateKey)
+            && request.resource.data.keys().hasOnly([
+              'userId', 'schemaVersion', 'dateStr', 'events',
+              'extensionSnapshot', 'deviceId', 'updatedAt', 'serverUpdatedAt'
+            ])
+            && request.resource.data.userId == userId
+            && request.resource.data.dateStr == dateKey
+            && request.resource.data.schemaVersion == 2
+            && isValidId(request.resource.data.deviceId)
+            && request.resource.data.updatedAt is string && request.resource.data.updatedAt.size() <= 64
+            && request.resource.data.events is list && request.resource.data.events.size() <= 150
+            && isValidWellbeingExtensionSnapshot(request.resource.data.extensionSnapshot)
+            && wellbeingNoForbiddenFields(request.resource.data);
+          allow delete: if isOwner(userId);
+        }
+
+        // Domain aggregates: users/{userId}/digitalWellbeing/domainStats/domains/{domainId}
+        match /domains/{domainId} {
+          allow read: if isOwner(userId);
+          allow create, update: if isOwner(userId)
+            && isValidId(domainId)
+            && request.resource.data.keys().hasOnly([
+              'userId', 'domain', 'seconds', 'visits', 'category', 'updatedAt'
+            ])
+            && request.resource.data.userId == userId
+            && isNonEmptyString(request.resource.data.domain, 253)
+            && request.resource.data.seconds is number && request.resource.data.seconds >= 0 && request.resource.data.seconds <= 86400
+            && wellbeingNoForbiddenFields(request.resource.data);
+          allow delete: if isOwner(userId);
+        }
+
+        // Device sync metadata: users/{userId}/digitalWellbeing/syncMetadata/devices/{deviceId}
+        match /devices/{deviceId} {
+          allow read: if isOwner(userId);
+          allow create, update: if isOwner(userId)
+            && isValidId(deviceId)
+            && request.resource.data.keys().hasOnly([
+              'userId', 'deviceId', 'browserProfileId', 'platform',
+              'lastSyncedAt', 'serverSyncedAt', 'revoked'
+            ])
+            && request.resource.data.userId == userId
+            && request.resource.data.deviceId == deviceId
+            && wellbeingNoForbiddenFields(request.resource.data);
+          allow delete: if isOwner(userId);
+        }
+
+        // Idempotent event batches: users/{userId}/digitalWellbeing/eventBatches/batches/{batchId}
+        match /batches/{batchId} {
+          allow read: if isOwner(userId);
+          allow create: if isOwner(userId)
+            && isValidId(batchId)
+            && request.resource.data.keys().hasOnly([
+              'userId', 'batchId', 'deviceId', 'events', 'createdAt'
+            ])
+            && request.resource.data.userId == userId
+            && request.resource.data.batchId == batchId
+            && isValidId(request.resource.data.deviceId)
+            && request.resource.data.events is list && request.resource.data.events.size() <= 200
+            && wellbeingNoForbiddenFields(request.resource.data);
+          allow update: if false; // Idempotent append-only batches
+          allow delete: if isOwner(userId);
+        }
       }
 
       // Tasks subcollection
