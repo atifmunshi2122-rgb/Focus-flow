@@ -95,6 +95,15 @@ export const EmergencyAssetSummary: React.FC = () => {
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+  const actionTimerRef = React.useRef<number | null>(null);
+  const printTimerRef = React.useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (actionTimerRef.current !== null) window.clearTimeout(actionTimerRef.current);
+      if (printTimerRef.current !== null) window.clearTimeout(printTimerRef.current);
+    };
+  }, []);
 
   // View & Modal states
   const [isEditing, setIsEditing] = useState<boolean>(false);
@@ -284,7 +293,8 @@ export const EmergencyAssetSummary: React.FC = () => {
       } catch {}
       setIsEditing(false);
       setActionSuccess('Emergency dossier saved successfully and persisted securely.');
-      setTimeout(() => setActionSuccess(null), 4000);
+      if (actionTimerRef.current !== null) window.clearTimeout(actionTimerRef.current);
+      actionTimerRef.current = window.setTimeout(() => setActionSuccess(null), 4000);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to save emergency profile to database';
       setFetchError(msg);
@@ -305,7 +315,8 @@ export const EmergencyAssetSummary: React.FC = () => {
       setIsDeleteConfirmOpen(false);
       setIsEditing(false);
       setActionSuccess('Emergency profile permanently deleted.');
-      setTimeout(() => setActionSuccess(null), 4000);
+      if (actionTimerRef.current !== null) window.clearTimeout(actionTimerRef.current);
+      actionTimerRef.current = window.setTimeout(() => setActionSuccess(null), 4000);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to delete emergency profile';
       setFetchError(msg);
@@ -324,7 +335,8 @@ export const EmergencyAssetSummary: React.FC = () => {
     }
     setIsPrintModalOpen(false);
     // Execute browser print dialogue safely
-    setTimeout(() => {
+    if (printTimerRef.current !== null) window.clearTimeout(printTimerRef.current);
+    printTimerRef.current = window.setTimeout(() => {
       window.print();
     }, 150);
   };
@@ -551,11 +563,11 @@ export const EmergencyAssetSummary: React.FC = () => {
                     <input
                       type="text"
                       value={contact.name}
-                      onChange={(e) => {
-                        const updated = [...formContacts];
-                        updated[idx].name = e.target.value;
-                        setFormContacts(updated);
-                      }}
+                      onChange={(e) =>
+                        setFormContacts((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, name: e.target.value } : item))
+                        )
+                      }
                       placeholder="Contact Name"
                       className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--ff-surface)] border border-[var(--ff-border)] text-xs text-[var(--ff-text-primary)]"
                     />
@@ -566,11 +578,11 @@ export const EmergencyAssetSummary: React.FC = () => {
                     <input
                       type="text"
                       value={contact.relationship}
-                      onChange={(e) => {
-                        const updated = [...formContacts];
-                        updated[idx].relationship = e.target.value;
-                        setFormContacts(updated);
-                      }}
+                      onChange={(e) =>
+                        setFormContacts((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, relationship: e.target.value } : item))
+                        )
+                      }
                       placeholder="e.g. Spouse / Doctor"
                       className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--ff-surface)] border border-[var(--ff-border)] text-xs text-[var(--ff-text-primary)]"
                     />
@@ -581,11 +593,11 @@ export const EmergencyAssetSummary: React.FC = () => {
                     <input
                       type="text"
                       value={contact.phone}
-                      onChange={(e) => {
-                        const updated = [...formContacts];
-                        updated[idx].phone = e.target.value;
-                        setFormContacts(updated);
-                      }}
+                      onChange={(e) =>
+                        setFormContacts((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, phone: e.target.value } : item))
+                        )
+                      }
                       placeholder="+1 (555) 000-0000"
                       className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--ff-surface)] border border-[var(--ff-border)] text-xs font-mono text-[var(--ff-text-primary)]"
                     />
@@ -596,11 +608,11 @@ export const EmergencyAssetSummary: React.FC = () => {
                       <input
                         type="checkbox"
                         checked={contact.isPrimary}
-                        onChange={(e) => {
-                          const updated = [...formContacts];
-                          updated[idx].isPrimary = e.target.checked;
-                          setFormContacts(updated);
-                        }}
+                        onChange={(e) =>
+                          setFormContacts((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, isPrimary: e.target.checked } : item))
+                          )
+                        }
                         className="rounded accent-rose-500"
                       />
                       <span>Primary</span>
@@ -671,11 +683,11 @@ export const EmergencyAssetSummary: React.FC = () => {
                     <input
                       type="text"
                       value={acc.institution}
-                      onChange={(e) => {
-                        const updated = [...formAccounts];
-                        updated[idx].institution = e.target.value;
-                        setFormAccounts(updated);
-                      }}
+                      onChange={(e) =>
+                        setFormAccounts((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, institution: e.target.value } : item))
+                        )
+                      }
                       placeholder="e.g. Chase Bank"
                       className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--ff-surface)] border border-[var(--ff-border)] text-xs text-[var(--ff-text-primary)]"
                     />
@@ -686,11 +698,11 @@ export const EmergencyAssetSummary: React.FC = () => {
                     <input
                       type="text"
                       value={acc.nickname}
-                      onChange={(e) => {
-                        const updated = [...formAccounts];
-                        updated[idx].nickname = e.target.value;
-                        setFormAccounts(updated);
-                      }}
+                      onChange={(e) =>
+                        setFormAccounts((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, nickname: e.target.value } : item))
+                        )
+                      }
                       placeholder="e.g. Primary Salary"
                       className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--ff-surface)] border border-[var(--ff-border)] text-xs text-[var(--ff-text-primary)]"
                     />
@@ -703,16 +715,18 @@ export const EmergencyAssetSummary: React.FC = () => {
                     <input
                       type="text"
                       value={acc.maskedNumber}
-                      onChange={(e) => {
-                        const updated = [...formAccounts];
-                        updated[idx].maskedNumber = e.target.value;
-                        setFormAccounts(updated);
-                      }}
-                      onBlur={() => {
-                        const updated = [...formAccounts];
-                        updated[idx].maskedNumber = maskReference(updated[idx].maskedNumber);
-                        setFormAccounts(updated);
-                      }}
+                      onChange={(e) =>
+                        setFormAccounts((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, maskedNumber: e.target.value } : item))
+                        )
+                      }
+                      onBlur={() =>
+                        setFormAccounts((prev) =>
+                          prev.map((item, i) =>
+                            i === idx ? { ...item, maskedNumber: maskReference(item.maskedNumber) } : item
+                          )
+                        )
+                      }
                       placeholder="•••• 1234"
                       className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--ff-surface)] border border-[var(--ff-border)] text-xs font-mono text-[var(--ff-text-primary)]"
                     />
@@ -722,11 +736,15 @@ export const EmergencyAssetSummary: React.FC = () => {
                     <label className="text-[10px] uppercase text-[var(--ff-text-muted)] font-bold">Account Type</label>
                     <select
                       value={acc.accountType}
-                      onChange={(e) => {
-                        const updated = [...formAccounts];
-                        updated[idx].accountType = e.target.value as MaskedAccountRecord['accountType'];
-                        setFormAccounts(updated);
-                      }}
+                      onChange={(e) =>
+                        setFormAccounts((prev) =>
+                          prev.map((item, i) =>
+                            i === idx
+                              ? { ...item, accountType: e.target.value as MaskedAccountRecord['accountType'] }
+                              : item
+                          )
+                        )
+                      }
                       className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--ff-surface)] border border-[var(--ff-border)] text-xs text-[var(--ff-text-primary)]"
                     >
                       {ACCOUNT_TYPES.map((t) => (
@@ -743,11 +761,11 @@ export const EmergencyAssetSummary: React.FC = () => {
                       <input
                         type="text"
                         value={acc.nomineeName || ''}
-                        onChange={(e) => {
-                          const updated = [...formAccounts];
-                          updated[idx].nomineeName = e.target.value;
-                          setFormAccounts(updated);
-                        }}
+                        onChange={(e) =>
+                          setFormAccounts((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, nomineeName: e.target.value } : item))
+                          )
+                        }
                         placeholder="Nominee"
                         className="w-full px-2 py-1 rounded-lg bg-[var(--ff-surface)] border border-[var(--ff-border)] text-[11px] text-[var(--ff-text-primary)]"
                       />
@@ -819,11 +837,11 @@ export const EmergencyAssetSummary: React.FC = () => {
                     <input
                       type="text"
                       value={pol.provider}
-                      onChange={(e) => {
-                        const updated = [...formPolicies];
-                        updated[idx].provider = e.target.value;
-                        setFormPolicies(updated);
-                      }}
+                      onChange={(e) =>
+                        setFormPolicies((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, provider: e.target.value } : item))
+                        )
+                      }
                       placeholder="e.g. BlueCross / LIC"
                       className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--ff-surface)] border border-[var(--ff-border)] text-xs text-[var(--ff-text-primary)]"
                     />
@@ -833,11 +851,11 @@ export const EmergencyAssetSummary: React.FC = () => {
                     <label className="text-[10px] uppercase text-[var(--ff-text-muted)] font-bold">Policy Type</label>
                     <select
                       value={pol.policyType}
-                      onChange={(e) => {
-                        const updated = [...formPolicies];
-                        updated[idx].policyType = e.target.value;
-                        setFormPolicies(updated);
-                      }}
+                      onChange={(e) =>
+                        setFormPolicies((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, policyType: e.target.value } : item))
+                        )
+                      }
                       className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--ff-surface)] border border-[var(--ff-border)] text-xs text-[var(--ff-text-primary)]"
                     >
                       {POLICY_TYPES.map((t) => (
@@ -853,16 +871,18 @@ export const EmergencyAssetSummary: React.FC = () => {
                     <input
                       type="text"
                       value={pol.policyNumber || ''}
-                      onChange={(e) => {
-                        const updated = [...formPolicies];
-                        updated[idx].policyNumber = e.target.value;
-                        setFormPolicies(updated);
-                      }}
-                      onBlur={() => {
-                        const updated = [...formPolicies];
-                        updated[idx].policyNumber = maskReference(updated[idx].policyNumber || '');
-                        setFormPolicies(updated);
-                      }}
+                      onChange={(e) =>
+                        setFormPolicies((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, policyNumber: e.target.value } : item))
+                        )
+                      }
+                      onBlur={() =>
+                        setFormPolicies((prev) =>
+                          prev.map((item, i) =>
+                            i === idx ? { ...item, policyNumber: maskReference(item.policyNumber || '') } : item
+                          )
+                        )
+                      }
                       placeholder="•••• 7712"
                       className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--ff-surface)] border border-[var(--ff-border)] text-xs font-mono text-[var(--ff-text-primary)]"
                     />
@@ -873,11 +893,15 @@ export const EmergencyAssetSummary: React.FC = () => {
                     <input
                       type="number"
                       value={pol.coverageAmountPaise ? pol.coverageAmountPaise / 100 : ''}
-                      onChange={(e) => {
-                        const updated = [...formPolicies];
-                        updated[idx].coverageAmountPaise = Math.max(0, Number(e.target.value) * 100);
-                        setFormPolicies(updated);
-                      }}
+                      onChange={(e) =>
+                        setFormPolicies((prev) =>
+                          prev.map((item, i) =>
+                            i === idx
+                              ? { ...item, coverageAmountPaise: Math.max(0, Math.round(Number(e.target.value) * 100)) }
+                              : item
+                          )
+                        )
+                      }
                       placeholder="1000000"
                       className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--ff-surface)] border border-[var(--ff-border)] text-xs font-mono text-[var(--ff-text-primary)]"
                     />
@@ -888,11 +912,11 @@ export const EmergencyAssetSummary: React.FC = () => {
                     <input
                       type="text"
                       value={pol.emergencyHelpline}
-                      onChange={(e) => {
-                        const updated = [...formPolicies];
-                        updated[idx].emergencyHelpline = e.target.value;
-                        setFormPolicies(updated);
-                      }}
+                      onChange={(e) =>
+                        setFormPolicies((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, emergencyHelpline: e.target.value } : item))
+                        )
+                      }
                       placeholder="1800 2666"
                       className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--ff-surface)] border border-[var(--ff-border)] text-xs font-mono text-[var(--ff-text-primary)]"
                     />
@@ -981,11 +1005,6 @@ export const EmergencyAssetSummary: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2">
-          <ThemeButton variant="secondary" size="sm" onClick={() => setShowMasked(!showMasked)}>
-            {showMasked ? <EyeOff className="w-3.5 h-3.5 mr-1 text-amber-400" /> : <Eye className="w-3.5 h-3.5 mr-1" />}
-            {showMasked ? 'Masked' : 'Unmasked Preview'}
-          </ThemeButton>
-
           <ThemeButton variant="secondary" size="sm" onClick={handleOpenEdit}>
             <Edit3 className="w-3.5 h-3.5 mr-1" />
             Edit Profile

@@ -67,6 +67,12 @@ export const DigitalWellbeingCard: React.FC<DigitalWellbeingCardProps> = ({
   const [showSetupGuide, setShowSetupGuide] = useState(false);
   const [activePanel, setActivePanel] = useState<'graphs' | 'blocker' | 'rules' | 'privacy'>('graphs');
   const [rangeMode, setRangeMode] = useState<'daily' | 'weekly' | 'monthly'>('weekly');
+  const [selectedDateStr, setSelectedDateStr] = useState<string>(todayStr);
+  const yesterdayStr = useMemo(() => shiftWellbeingDateStr(todayStr, -1), [todayStr]);
+
+  useEffect(() => {
+    setSelectedDateStr(todayStr);
+  }, [todayStr]);
 
   // Custom rule form state
   const [ruleDomain, setRuleDomain] = useState('');
@@ -86,7 +92,6 @@ export const DigitalWellbeingCard: React.FC<DigitalWellbeingCardProps> = ({
   const events = useMemo(() => loadWellbeingEvents(uid), [uid, tick]);
   const customRules = useMemo(() => loadCustomSiteRules(uid), [uid, tick]);
   const blockerConfig = useMemo(() => loadBlockerConfig(uid), [uid, tick]);
-  const extensionSnapshot = useMemo(() => loadExtensionSnapshot(uid, todayStr), [uid, todayStr, tick]);
 
   const snapshotsByDate = useMemo(() => {
     const map: Record<string, ExtensionSyncSnapshot | null> = {};
@@ -97,16 +102,23 @@ export const DigitalWellbeingCard: React.FC<DigitalWellbeingCardProps> = ({
     return map;
   }, [uid, todayStr, tick]);
 
+  const extensionSnapshot = useMemo(
+    () => snapshotsByDate[selectedDateStr] ?? loadExtensionSnapshot(uid, selectedDateStr),
+    [snapshotsByDate, uid, selectedDateStr]
+  );
+
+  const selectedFocusMinutes = selectedDateStr === todayStr ? focusMinutesToday : 0;
+
   const summary = useMemo(
     () =>
       computeDailyWellbeingSummary({
         events,
         extensionSnapshot,
-        focusMinutesToday,
-        dateStr: todayStr,
+        focusMinutesToday: selectedFocusMinutes,
+        dateStr: selectedDateStr,
         customRules,
       }),
-    [events, extensionSnapshot, focusMinutesToday, todayStr, customRules]
+    [events, extensionSnapshot, selectedFocusMinutes, selectedDateStr, customRules]
   );
 
   const rangeInsights = useMemo(
@@ -121,17 +133,17 @@ export const DigitalWellbeingCard: React.FC<DigitalWellbeingCardProps> = ({
   );
 
   const hourly24 = useMemo(
-    () => computeHourlyActivity24h({ events, extensionSnapshot, dateStr: todayStr }),
-    [events, extensionSnapshot, todayStr]
+    () => computeHourlyActivity24h({ events, extensionSnapshot, dateStr: selectedDateStr }),
+    [events, extensionSnapshot, selectedDateStr]
   );
 
   const todayEvents = useMemo(
-    () => events.filter((e) => e.dateStr === todayStr).slice(0, 6),
-    [events, todayStr]
+    () => events.filter((e) => e.dateStr === selectedDateStr).slice(0, 6),
+    [events, selectedDateStr]
   );
 
   const pieData = useMemo(() => {
-    const studyMin = Math.round(((focusMinutesToday * 60 + summary.studyAwaySeconds) / 60) * 10) / 10;
+    const studyMin = Math.round(((selectedFocusMinutes * 60 + summary.studyAwaySeconds) / 60) * 10) / 10;
     const prodMin = Math.round((summary.productivitySeconds / 60) * 10) / 10;
     const wasteMin = Math.round((summary.wasteSeconds / 60) * 10) / 10;
     const otherMin = Math.round(((summary.breakSeconds + summary.neutralSeconds) / 60) * 10) / 10;
@@ -294,6 +306,48 @@ export const DigitalWellbeingCard: React.FC<DigitalWellbeingCardProps> = ({
               {showSetupGuide ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
             </button>
           )}
+        </div>
+      </div>
+
+      {/* Date History Selector (Today / Yesterday / Calendar) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)]">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <span className="text-[11px] font-semibold text-[var(--ff-text-muted)] mr-1">Viewing:</span>
+          <button
+            type="button"
+            onClick={() => setSelectedDateStr(todayStr)}
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer ${
+              selectedDateStr === todayStr
+                ? 'bg-indigo-500 text-white'
+                : 'bg-[var(--ff-surface-muted)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)]'
+            }`}
+          >
+            Today ({todayStr})
+          </button>
+          <button
+            type="button"
+            onClick={() => setSelectedDateStr(yesterdayStr)}
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer ${
+              selectedDateStr === yesterdayStr
+                ? 'bg-indigo-500 text-white'
+                : 'bg-[var(--ff-surface-muted)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)]'
+            }`}
+          >
+            Yesterday ({yesterdayStr})
+          </button>
+        </div>
+        <div className="flex items-center gap-2">
+          <input
+            type="date"
+            value={selectedDateStr}
+            max={todayStr}
+            min={shiftWellbeingDateStr(todayStr, -29)}
+            onChange={(e) => {
+              if (e.target.value) setSelectedDateStr(e.target.value);
+            }}
+            aria-label="Select wellbeing history date"
+            className="px-2 py-1 rounded-lg text-[11px] bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+          />
         </div>
       </div>
 

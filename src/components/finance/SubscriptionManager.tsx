@@ -453,7 +453,7 @@ export const SubscriptionManager: React.FC = () => {
                         <a
                           href={sub.websiteUrl.startsWith('http') ? sub.websiteUrl : `https://${sub.websiteUrl}`}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           className="text-[var(--ff-text-muted)] hover:text-[var(--ff-accent)]"
                         >
                           <ExternalLink className="w-3.5 h-3.5" />

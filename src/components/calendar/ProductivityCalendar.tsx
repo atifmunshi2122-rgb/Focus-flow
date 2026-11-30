@@ -1278,7 +1278,7 @@ export const ProductivityCalendar: React.FC<ProductivityCalendarProps> = ({ onOp
                               <a
                                 href={ge.htmlLink}
                                 target="_blank"
-                                rel="noreferrer"
+                                rel="noopener noreferrer"
                                 className="text-[11px] font-medium text-blue-500 hover:text-blue-600 dark:hover:text-blue-400 shrink-0 mt-0.5"
                               >
                                 View ↗

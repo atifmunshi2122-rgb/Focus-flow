@@ -31,7 +31,9 @@ export const LiveExamCountdownBanner: React.FC<LiveExamCountdownBannerProps> = (
 
   useEffect(() => {
     if (upcomingExams.length === 0) return;
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible') setNowMs(Date.now());
+    }, 1000);
     return () => window.clearInterval(id);
   }, [upcomingExams.length]);
 

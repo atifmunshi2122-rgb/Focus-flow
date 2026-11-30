@@ -61,7 +61,9 @@ export function openPrintableGraphStudioReport(params: GraphStudioReportParams):
     habits,
   } = params;
 
-  const nowStr = new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' });
+  const nowStr = new Date().toLocaleString('en-IN', {
+    timeZone: (params as { timezone?: string }).timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata',
+  });
 
   // 1. Study Subject Rows
   const subjectRows = subjects
@@ -376,12 +378,9 @@ export function openPrintableGraphStudioReport(params: GraphStudioReportParams):
 </body>
 </html>`;
 
-  const printWindow = window.open('', '_blank');
-  if (printWindow) {
-    printWindow.document.open();
-    printWindow.document.write(html);
-    printWindow.document.close();
-    return true;
-  }
-  return false;
+  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const printWindow = window.open(url, '_blank', 'noopener,noreferrer');
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  return Boolean(printWindow);
 }

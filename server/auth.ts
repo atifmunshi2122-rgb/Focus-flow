@@ -158,6 +158,7 @@ function resolveFirebaseProjectId(): string {
 }
 
 let certFetchInFlight: Promise<Record<string, string>> | null = null;
+let lastCertForceRefreshMs = 0;
 
 async function getGooglePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
   const now = Date.now();
@@ -165,8 +166,15 @@ async function getGooglePublicCerts(forceRefresh = false): Promise<Record<string
     return certCache.certs;
   }
 
-  if (!forceRefresh && certFetchInFlight) {
+  // Always dedupe concurrent fetches (even on forceRefresh) and enforce a 60s cooldown on forced refreshes
+  if (certFetchInFlight) {
     return certFetchInFlight;
+  }
+  if (forceRefresh && Object.keys(certCache.certs).length > 0 && now - lastCertForceRefreshMs < 60_000) {
+    return certCache.certs;
+  }
+  if (forceRefresh) {
+    lastCertForceRefreshMs = now;
   }
 
   const fetchPromise = (async () => {
@@ -260,7 +268,7 @@ export async function verifyFirebaseIdToken(token: string): Promise<AuthContext>
       'focus-flow-by-atif',
       'seismic-codex-m01dl',
     ]);
-    if (payload.aud && !validAuds.has(payload.aud)) {
+    if (!payload.aud || !validAuds.has(payload.aud)) {
       throw new Error('Token audience mismatch');
     }
     if (!payload.sub || typeof payload.sub !== 'string' || payload.sub.length > 128) {
@@ -319,6 +327,9 @@ export async function verifyFirebaseIdToken(token: string): Promise<AuthContext>
   if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) {
     throw new Error('Token issued in the future');
   }
+  if (typeof payload.auth_time === 'number' && payload.auth_time > nowSec + 300) {
+    throw new Error('Token auth_time in the future');
+  }
 
   return {
     userId: payload.sub,
@@ -327,6 +338,23 @@ export async function verifyFirebaseIdToken(token: string): Promise<AuthContext>
     avatarUrl: typeof payload.picture === 'string' ? payload.picture : undefined,
     isGuest: false,
   };
+}
+
+const publicSheetIpHits = new Map<string, { count: number; resetAt: number }>();
+
+function checkPublicSheetRateLimit(clientIp: string): boolean {
+  const now = Date.now();
+  const entry = publicSheetIpHits.get(clientIp);
+  if (!entry || now >= entry.resetAt) {
+    if (publicSheetIpHits.size > 5000) publicSheetIpHits.clear();
+    publicSheetIpHits.set(clientIp, { count: 1, resetAt: now + 60_000 });
+    return true;
+  }
+  if (entry.count >= 25) {
+    return false;
+  }
+  entry.count += 1;
+  return true;
 }
 
 /**
@@ -384,8 +412,14 @@ export async function requireUserContext(
     ((req.path === '/sheet-hub/pull' || req.path === '/sheet-hub/pull/') && req.body?.publicAccess === true);
 
   if (isPublicSheetHubRequest) {
+    const clientIp = resolveClientIp(req) || 'localhost';
+    const pubHash = crypto.createHash('sha256').update(`pub:${clientIp}`).digest('hex').slice(0, 16);
+    if (!checkPublicSheetRateLimit(clientIp)) {
+      res.status(429).json({ error: 'Too many public sheet requests. Please wait a minute.', code: 'RATE_LIMITED' });
+      return;
+    }
     (req as AuthenticatedRequest).auth = {
-      userId: 'usr_guest',
+      userId: `gst_pub_${pubHash}`,
       email: 'guest@focusflow.local',
       isGuest: true,
     };

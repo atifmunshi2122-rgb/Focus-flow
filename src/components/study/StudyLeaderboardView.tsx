@@ -226,7 +226,9 @@ export const StudyLeaderboardView: React.FC<StudyLeaderboardViewProps> = ({ focu
 
   // Periodic 60s ticker so live elapsed minutes & 5-min stale timeout stay fresh
   useEffect(() => {
-    const id = window.setInterval(() => setNowTick(Date.now()), 60_000);
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible') setNowTick(Date.now());
+    }, 60_000);
     return () => window.clearInterval(id);
   }, []);
 

@@ -63,7 +63,7 @@ service cloud.firestore {
         && (u0 in ratio)
         && (u1 in ratio)
         && isValidRatioValue(ratio[u0])
-        && (ratio[u1] is int || ratio[u1] is float)
+        && isValidRatioValue(ratio[u1])
         && (ratio[u0] + ratio[u1] == 100);
     }
 
@@ -117,8 +117,15 @@ service cloud.firestore {
       match /settings/{settingId} {
         allow read: if isOwner(userId);
         allow create, update: if isOwner(userId)
-          && isValidId(settingId);
+          && isValidId(settingId)
+          && !('accessToken' in request.resource.data)
+          && !('refreshToken' in request.resource.data);
         allow delete: if isOwner(userId);
+      }
+
+      // Digital Wellbeing subcollections (settings, dailySummaries/days/{dateStr}, syncMetadata/devices/{deviceId})
+      match /digitalWellbeing/{document=**} {
+        allow read, write: if isOwner(userId);
       }
 
       // Tasks subcollection
@@ -620,7 +627,8 @@ service cloud.firestore {
         allow create: if isOwner(userId)
           && isValidId(goalId)
           && request.resource.data.userId == userId
-          && isNonEmptyString(request.resource.data.title, 256);
+          && isNonEmptyString(request.resource.data.title, 256)
+          && (!('milestones' in request.resource.data) || (request.resource.data.milestones is list && request.resource.data.milestones.size() <= 100));
         allow update: if isOwner(userId)
           && request.resource.data.userId == resource.data.userId
           && (!('id' in resource.data) || request.resource.data.id == resource.data.id)
@@ -630,6 +638,7 @@ service cloud.firestore {
               isNonEmptyString(request.resource.data.title, 256)
               && (!('status' in request.resource.data) || request.resource.data.status in ['active', 'completed', 'paused', 'cancelled'])
               && (!('priority' in request.resource.data) || request.resource.data.priority in ['low', 'medium', 'high'])
+              && (!('milestones' in request.resource.data) || (request.resource.data.milestones is list && request.resource.data.milestones.size() <= 100))
               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'description', 'goalType', 'subjectId', 'subjectCode', 'targetValue', 'currentValue', 'unit', 'startDate', 'endDate', 'status', 'priority', 'milestones', 'updatedAt', 'deletedAt'])
             )
           );
@@ -786,7 +795,9 @@ service cloud.firestore {
         allow create: if isOwner(userId)
           && isValidId(quizId)
           && request.resource.data.userId == userId
-          && isNonEmptyString(request.resource.data.title, 256);
+          && isNonEmptyString(request.resource.data.title, 256)
+          && (!('questions' in request.resource.data) || (request.resource.data.questions is list && request.resource.data.questions.size() <= 100))
+          && (!('attempts' in request.resource.data) || (request.resource.data.attempts is list && request.resource.data.attempts.size() <= 100));
         allow update: if isOwner(userId)
           && request.resource.data.userId == resource.data.userId
           && (!('id' in resource.data) || request.resource.data.id == resource.data.id)
@@ -794,6 +805,8 @@ service cloud.firestore {
           && (
             isSoftDelete(resource.data) || (
               isNonEmptyString(request.resource.data.title, 256)
+              && (!('questions' in request.resource.data) || (request.resource.data.questions is list && request.resource.data.questions.size() <= 100))
+              && (!('attempts' in request.resource.data) || (request.resource.data.attempts is list && request.resource.data.attempts.size() <= 100))
               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'subjectId', 'topicId', 'questions', 'attempts', 'highestScore', 'updatedAt', 'deletedAt'])
             )
           );
@@ -882,11 +895,38 @@ service cloud.firestore {
 
       // Pomodoro settings subcollection (User timer preferences fallback)
       match /pomodoro_settings/{settingId} {
+        function isValidPomodoroSettings(data, sId, uid) {
+          return data.keys().hasOnly([
+              'id', 'userId', 'focusDuration', 'shortBreakDuration',
+              'longBreakDuration', 'longBreakInterval', 'autoStartBreaks',
+              'autoStartFocus', 'alertTone', 'soundVolume', 'ambientPreset',
+              'ambientVolume', 'desktopNotifications', 'tickingSoundEnabled',
+              'selectedPresetId', 'updatedAt'
+            ])
+            && data.userId == uid
+            && (!('id' in data) || data.id == sId)
+            && (!('focusDuration' in data) || isBoundedInt(data.focusDuration, 1, 180))
+            && (!('shortBreakDuration' in data) || isBoundedInt(data.shortBreakDuration, 1, 60))
+            && (!('longBreakDuration' in data) || isBoundedInt(data.longBreakDuration, 1, 120))
+            && (!('longBreakInterval' in data) || isBoundedInt(data.longBreakInterval, 1, 12))
+            && (!('autoStartBreaks' in data) || data.autoStartBreaks is bool)
+            && (!('autoStartFocus' in data) || data.autoStartFocus is bool)
+            && (!('alertTone' in data) || isNonEmptyString(data.alertTone, 64))
+            && (!('soundVolume' in data) || isBoundedInt(data.soundVolume, 0, 100))
+            && (!('ambientPreset' in data) || isNonEmptyString(data.ambientPreset, 64))
+            && (!('ambientVolume' in data) || ((data.ambientVolume is int || data.ambientVolume is float) && data.ambientVolume >= 0 && data.ambientVolume <= 1))
+            && (!('desktopNotifications' in data) || data.desktopNotifications is bool)
+            && (!('tickingSoundEnabled' in data) || data.tickingSoundEnabled is bool)
+            && (!('selectedPresetId' in data) || data.selectedPresetId == null || isNonEmptyString(data.selectedPresetId, 128))
+            && (!('updatedAt' in data) || isIsoDate(data.updatedAt));
+        }
+
         allow read: if isOwner(userId);
         allow create: if isOwner(userId)
           && isValidId(settingId)
-          && request.resource.data.userId == userId;
+          && isValidPomodoroSettings(request.resource.data, settingId, userId);
         allow update: if isOwner(userId)
+          && isValidPomodoroSettings(request.resource.data, settingId, userId)
           && request.resource.data.userId == resource.data.userId
           && (!('id' in resource.data) || request.resource.data.id == resource.data.id);
         allow delete: if isOwner(userId);
@@ -894,15 +934,30 @@ service cloud.firestore {
 
       // Pomodoro ambient presets subcollection (Custom sound presets)
       match /pomodoro_ambient_presets/{presetId} {
+        function isValidPomodoroAmbientPreset(data, pId, uid) {
+          return data.keys().hasOnly([
+              'id', 'userId', 'name', 'soundType', 'volume',
+              'isFavorite', 'createdAt', 'updatedAt'
+            ])
+            && data.userId == uid
+            && (!('id' in data) || data.id == pId)
+            && isNonEmptyString(data.name, 128)
+            && (!('soundType' in data) || isNonEmptyString(data.soundType, 64))
+            && (!('volume' in data) || ((data.volume is int || data.volume is float) && data.volume >= 0 && data.volume <= 1))
+            && (!('isFavorite' in data) || data.isFavorite is bool)
+            && (!('createdAt' in data) || isIsoDate(data.createdAt))
+            && (!('updatedAt' in data) || isIsoDate(data.updatedAt));
+        }
+
         allow read: if isOwner(userId);
         allow create: if isOwner(userId)
           && isValidId(presetId)
-          && request.resource.data.userId == userId
-          && isNonEmptyString(request.resource.data.name, 128);
+          && isValidPomodoroAmbientPreset(request.resource.data, presetId, userId);
         allow update: if isOwner(userId)
+          && isValidPomodoroAmbientPreset(request.resource.data, presetId, userId)
           && request.resource.data.userId == resource.data.userId
           && (!('id' in resource.data) || request.resource.data.id == resource.data.id)
-          && isNonEmptyString(request.resource.data.name, 128);
+          && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt);
         allow delete: if isOwner(userId);
       }
 
@@ -1944,7 +1999,8 @@ service cloud.firestore {
           && isValidTimeCapsule(request.resource.data, capsuleId, userId)
           && request.resource.data.userId == resource.data.userId
           && (!('id' in resource.data) || request.resource.data.id == resource.data.id)
-          && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt);
+          && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt)
+          && (resource.data.isUnlocked == true || request.resource.data.unlockDate >= resource.data.unlockDate);
         allow delete: if isOwner(userId);
       }
 
@@ -2956,7 +3012,19 @@ service cloud.firestore {
           && request.resource.data.createdAt is int;
         allow update: if isSquadMember()
           && (
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactionCounts', 'reactionUsers', 'updatedAt'])
+            (
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactionCounts', 'reactionUsers', 'updatedAt'])
+              && request.resource.data.reactionCounts is map
+              && request.resource.data.reactionCounts.size() <= 50
+              && request.resource.data.reactionUsers is map
+              && request.resource.data.reactionUsers.size() <= 50
+              && request.resource.data.updatedAt is int
+              && request.resource.data.updatedAt >= 0
+              && request.resource.data.reactionUsers.diff(resource.data.get('reactionUsers', {})).affectedKeys().size() <= 1
+              && request.resource.data.reactionCounts.diff(resource.data.get('reactionCounts', {})).affectedKeys().size() <= 1
+              && request.resource.data.reactionUsers.keys().hasAll(resource.data.get('reactionUsers', {}).keys())
+              && request.resource.data.reactionCounts.keys().hasAll(resource.data.get('reactionCounts', {}).keys())
+            )
             || (
               resource.data.senderId == request.auth.uid
               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deletedAt', 'updatedAt'])
@@ -2979,8 +3047,13 @@ service cloud.firestore {
     // Real-time 1-on-1 Study Direct Messages (dmRoomId = sorted "uidA__uidB")
     match /study_dms/{dmRoomId} {
       function isDmParticipant() {
+        let parts = dmRoomId.split('__');
         return isSignedIn()
-          && dmRoomId.matches('^' + request.auth.uid + '__.*$|^.*__' + request.auth.uid + '$');
+          && isValidId(dmRoomId)
+          && parts.size() == 2
+          && isValidId(parts[0])
+          && isValidId(parts[1])
+          && (parts[0] == request.auth.uid || parts[1] == request.auth.uid);
       }
 
       match /messages/{messageId} {
@@ -2994,7 +3067,19 @@ service cloud.firestore {
           && request.resource.data.createdAt is int;
         allow update: if isDmParticipant()
           && (
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactionCounts', 'reactionUsers', 'updatedAt'])
+            (
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactionCounts', 'reactionUsers', 'updatedAt'])
+              && request.resource.data.reactionCounts is map
+              && request.resource.data.reactionCounts.size() <= 50
+              && request.resource.data.reactionUsers is map
+              && request.resource.data.reactionUsers.size() <= 50
+              && request.resource.data.updatedAt is int
+              && request.resource.data.updatedAt >= 0
+              && request.resource.data.reactionUsers.diff(resource.data.get('reactionUsers', {})).affectedKeys().size() <= 1
+              && request.resource.data.reactionCounts.diff(resource.data.get('reactionCounts', {})).affectedKeys().size() <= 1
+              && request.resource.data.reactionUsers.keys().hasAll(resource.data.get('reactionUsers', {}).keys())
+              && request.resource.data.reactionCounts.keys().hasAll(resource.data.get('reactionCounts', {}).keys())
+            )
             || (
               resource.data.senderId == request.auth.uid
               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deletedAt', 'updatedAt'])

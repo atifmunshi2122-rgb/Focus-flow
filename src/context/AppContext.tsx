@@ -43,15 +43,16 @@ import {
   authorizeGoogleSheets as fbAuthorizeGoogleSheets,
   authorizeSheetHubReadOnly as fbAuthorizeSheetHubReadOnly,
   authorizeSheetHubWrite as fbAuthorizeSheetHubWrite,
-  authorizeSheetHubDualCopy as fbAuthorizeSheetHubDualCopy,
   signOut as fbSignOut,
   initAuthListener,
   getAccessToken,
   setAccessToken as fbSetAccessToken,
   getSheetHubAccessToken,
   setSheetHubAccessToken as fbSetSheetHubAccessToken,
+  setSheetHubWriteAccessToken,
   testConnection,
 } from '../lib/firebase.ts';
+import { formatDateInTimezone } from '../lib/dateTime.ts';
 import { User as FirebaseUser } from 'firebase/auth';
 import { requestGoogleDriveToken } from '../lib/googleAuthGis.ts';
 import { AuthDiagnostic, classifyFirebaseAuthError } from '../lib/authDiagnostics.ts';
@@ -479,7 +480,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const themePersistSeqRef = useRef(0);
   const authGenerationRef = useRef<number>(0);
   const lastTimerMsgTimestampRef = useRef<number>(0);
-  const lastTimerMsgRevisionRef = useRef<number>(0);
+  const finalizeExpiredSessionRef = useRef<((timer: typeof initialTimer, uid: string | null) => void) | null>(null);
+  const isRunningRef = useRef<boolean>(false);
+  const timerModeRef = useRef<TimerMode>('work');
 
   // Firebase Auth state
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
@@ -669,7 +672,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     completionHandledRef.current = false;
     setIsRunning(false);
     setTimerMode('work');
-    setTimerEngine('pomodoro');
+    setTimerEngineState('pomodoro');
     setTimeLeft(25 * 60);
     timeLeftRef.current = 25 * 60;
     setTotalDuration(25 * 60);
@@ -1071,10 +1074,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     void applyThemeConfig(nextConfig, activeSavedThemeId, true);
   }, [resolvedThemeMode, themeConfig, activeSavedThemeId, applyThemeConfig]);
 
-  // Load user & settings from API & check Firebase test connection
+  // Run Firebase connection health check once on mount (not on every refreshKey bump)
   useEffect(() => {
     testConnection().catch(console.error);
+  }, []);
 
+  // Keep refs in sync for async callbacks
+  useEffect(() => {
+    isRunningRef.current = isRunning;
+    timerModeRef.current = timerMode;
+  }, [isRunning, timerMode]);
+
+  // Load user & settings from API
+  useEffect(() => {
     const gen = authGenerationRef.current;
     api
       .getMe()
@@ -1108,7 +1120,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const safeWorkMin =
           Number.isFinite(rawWorkMin) && rawWorkMin >= 1 ? Math.min(180, Math.round(rawWorkMin)) : 25;
         const initialSecs = safeWorkMin * 60;
-        if (!isRunning && !timerModifiedByUserRef.current && timerMode === 'work') {
+        if (!isRunningRef.current && !timerModifiedByUserRef.current && timerModeRef.current === 'work') {
           setTimeLeft(initialSecs);
           timeLeftRef.current = initialSecs;
           setTotalDuration(initialSecs);
@@ -1160,7 +1172,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             fbUser.uid
           );
           if (userTimer.isExpired && userTimer.timerMode === 'work' && userTimer.sessionStartTime) {
-            finalizeExpiredSession(userTimer, fbUser.uid);
+            finalizeExpiredSessionRef.current?.(userTimer, fbUser.uid);
           } else if (userTimer.isRunning || userTimer.timerMode !== 'work' || userTimer.timeLeft !== 25 * 60) {
             setTimerEngineState(userTimer.timerEngine);
             setTimerMode(userTimer.timerMode);
@@ -1269,7 +1281,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => unsubscribe();
   }, [clearUserScopedState]);
 
-  // Load tasks & evaluate deterministic notifications
+  // Load tasks & evaluate deterministic notifications (ignore theme-only settings changes)
+  const notifSettingsKey = `${settings?.currency || ''}|${settings?.timezone || ''}|${settings?.dailyFocusGoalMinutes || ''}`;
   useEffect(() => {
     const gen = authGenerationRef.current;
     Promise.all([
@@ -1299,7 +1312,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setNotifications(items);
       })
       .catch(console.error);
-  }, [refreshKey, settings, syncLastError]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshKey, notifSettingsKey, syncLastError]);
 
   const activeTask = tasks.find((t) => t.id === activeTaskId) || null;
   const liveSessionStartRef = useRef<string | null>(null);
@@ -1565,7 +1579,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               'Focus_Sessions',
               [
                 savedSession.id,
-                savedSession.startedAt.split('T')[0],
+                formatDateInTimezone(savedSession.startedAt, settings?.timezone),
                 'WORK',
                 savedSession.durationMinutes,
                 savedSession.taskTitle ||
@@ -1583,13 +1597,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             console.warn('[Focus] Sheets sync deferred after expired session recovery:', syncErr);
           }
         })
-        .catch((err) => {
-          console.error('[Focus] Failed to recover expired focus session:', err);
-          showToast('Could not save completed background focus session. Please check your connection.', 'error');
-        });
+      return () => {
+        // placeholder
+      };
     },
     [triggerRefresh, showToast]
   );
+
+  useEffect(() => {
+    finalizeExpiredSessionRef.current = finalizeExpiredSession;
+  }, [finalizeExpiredSession]);
 
   // Expired Timer Recovery (Tab reopen or sleep/wake completion for initial guest/fallback timer)
   useEffect(() => {
@@ -1768,6 +1785,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         loginHint: firebaseUser?.email || null,
       });
       if (accessToken) {
+        setSheetHubWriteAccessToken(accessToken);
         showToast('Google Drive & Sheets permissions granted via FocusFlow OAuth!', 'success');
         triggerRefresh();
         return accessToken;
@@ -2745,7 +2763,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           'Focus_Sessions',
           [
             created.id,
-            created.startedAt.split('T')[0],
+            formatDateInTimezone(created.startedAt, settings?.timezone),
             'WORK',
             created.durationMinutes,
             created.taskTitle ||
@@ -3063,7 +3081,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   'Focus_Sessions',
                   [
                     newSession.id,
-                    newSession.startedAt.split('T')[0],
+                    formatDateInTimezone(newSession.startedAt, settings?.timezone),
                     'WORK',
                     newSession.durationMinutes,
                     newSession.taskTitle ||
@@ -3332,6 +3350,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setTimerEngineState(msg.payload.timerEngine);
             setTotalDuration(msg.payload.totalDuration);
             totalDurationRef.current = msg.payload.totalDuration;
+            const syncedLeft = msg.payload.targetEndTimeMs
+              ? Math.max(0, Math.ceil((msg.payload.targetEndTimeMs - Date.now()) / 1000))
+              : msg.payload.totalDuration;
+            setTimeLeft(syncedLeft);
+            timeLeftRef.current = syncedLeft;
             if (msg.payload.activeTaskId !== undefined) {
               setActiveTaskId(msg.payload.activeTaskId);
             }
@@ -3489,10 +3512,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         timerMode === 'work' ? 'Focus' : timerMode === 'short_break' ? 'Break' : 'Long Break';
       document.title = `(${timeStr}) ${modeLabel} · ${routeTitle} | FocusFlow`;
     }
-
-    return () => {
-      document.title = `${routeTitle} | FocusFlow & Finance`;
-    };
   }, [isRunning, timeLeft, stopwatchElapsed, timerEngine, timerMode, currentTab]);
 
   const currency = settings?.currency || 'INR';

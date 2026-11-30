@@ -10,6 +10,13 @@ function formatDuration(secs) {
 }
 
 let resetArmed = false;
+let selectedPopupDayOffset = 0; // 0 = today, -1 = yesterday
+
+function getLocalPopupDateStr(offsetDays) {
+  const d = new Date();
+  d.setDate(d.getDate() + (offsetDays || 0));
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
 
 function safeSend(msg, cb) {
   try {
@@ -172,10 +179,27 @@ function render(snapshot) {
 }
 
 function refresh() {
-  safeSend({ type: 'GET_TODAY_SNAPSHOT' }, render);
+  const targetDateStr = getLocalPopupDateStr(selectedPopupDayOffset);
+  const todayBtn = document.getElementById('popup-day-today');
+  const yestBtn = document.getElementById('popup-day-yesterday');
+  if (todayBtn && yestBtn) {
+    todayBtn.style.background = selectedPopupDayOffset === 0 ? '#4f46e5' : '#1e293b';
+    todayBtn.style.color = selectedPopupDayOffset === 0 ? '#fff' : '#cbd5e1';
+    yestBtn.style.background = selectedPopupDayOffset === -1 ? '#4f46e5' : '#1e293b';
+    yestBtn.style.color = selectedPopupDayOffset === -1 ? '#fff' : '#cbd5e1';
+  }
+  safeSend({ type: 'GET_TODAY_SNAPSHOT', dateStr: targetDateStr }, render);
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+  document.getElementById('popup-day-today')?.addEventListener('click', () => {
+    selectedPopupDayOffset = 0;
+    refresh();
+  });
+  document.getElementById('popup-day-yesterday')?.addEventListener('click', () => {
+    selectedPopupDayOffset = -1;
+    refresh();
+  });
   refresh();
 
   let activeDomain = '';

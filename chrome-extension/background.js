@@ -1157,18 +1157,48 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'GET_TODAY_SNAPSHOT') {
     withStorageLock(async () => {
       const store = await flushActiveSessionUnlocked();
-      const dateStr = getLocalDateStr();
-      const dayMap = store.wellbeingByDate[dateStr] || {};
+      const todayStr = getLocalDateStr();
+      const requestedDate =
+        typeof msg.dateStr === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(msg.dateStr)
+          ? msg.dateStr
+          : todayStr;
+      const dayMap = store.wellbeingByDate[requestedDate] || {};
       const domains = Object.values(dayMap).sort((a, b) => b.seconds - a.seconds);
       const syncedAt = new Date().toISOString();
       if (sender && sender.tab) {
         await chrome.storage.local.set({ lastAppSyncAt: syncedAt });
       }
+
+      // Include recent past days (last 7 days, capped to stay well within 64 KB bridge limit)
+      let recentDays = undefined;
+      if (sender && sender.tab) {
+        recentDays = {};
+        const allDates = Object.keys(store.wellbeingByDate || {})
+          .filter((d) => d !== todayStr && /^\d{4}-\d{2}-\d{2}$/.test(d))
+          .sort()
+          .slice(-7);
+        for (const dStr of allDates) {
+          const dMap = store.wellbeingByDate[dStr] || {};
+          const dList = Object.values(dMap)
+            .sort((a, b) => b.seconds - a.seconds)
+            .slice(0, 25);
+          if (dList.length > 0 || (store.idleByDate && store.idleByDate[dStr] > 0)) {
+            recentDays[dStr] = {
+              dateStr: dStr,
+              domains: dList,
+              idleSeconds: (store.idleByDate && store.idleByDate[dStr]) || 0,
+            };
+          }
+        }
+      }
+
       return {
-        dateStr,
+        dateStr: requestedDate,
+        todayStr,
         syncedAt,
         domains,
-        idleSeconds: store.idleByDate[dateStr] || 0,
+        recentDays,
+        idleSeconds: store.idleByDate[requestedDate] || 0,
         extensionVersion: '2.0.0',
         shieldEnabled: store.shieldEnabled,
         focusRunning: store.focusRunning,

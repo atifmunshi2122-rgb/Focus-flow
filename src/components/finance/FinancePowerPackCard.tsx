@@ -85,13 +85,24 @@ export const FinancePowerPackCard: React.FC<FinancePowerPackCardProps> = ({
       })
     : '';
 
+  const copyTimerRef = React.useRef<number | null>(null);
+  React.useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
   const handleCopyUpi = () => {
     if (!generatedUpiUri) return;
     haptics.tap();
-    void navigator.clipboard?.writeText(generatedUpiUri).then(() => {
-      setCopiedUri(true);
-      setTimeout(() => setCopiedUri(false), 2000);
-    });
+    void navigator.clipboard
+      ?.writeText(generatedUpiUri)
+      .then(() => {
+        setCopiedUri(true);
+        if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(() => setCopiedUri(false), 2000);
+      })
+      .catch(() => {});
   };
 
   return (
@@ -212,23 +223,29 @@ export const FinancePowerPackCard: React.FC<FinancePowerPackCardProps> = ({
               </label>
             </div>
 
+            {needsPct + wantsPct + savingsPct !== 100 && (
+              <div className="text-[11px] font-semibold text-amber-400">
+                Split sum is {needsPct + wantsPct + savingsPct}% (recommended: 100%).
+              </div>
+            )}
+
             <div className="grid grid-cols-3 gap-2 pt-1">
               <div className="p-2.5 rounded-xl bg-[var(--ff-surface-card)] border border-[var(--ff-border-color)]">
                 <div className="text-[10px] text-[var(--ff-text-muted)] font-semibold">Needs</div>
                 <div className="text-sm font-black font-mono tabular-nums text-[var(--ff-text-primary)]">
-                  {formatCurrency(splitResult.needsRupees * 100, currency)}
+                  {formatCurrency(Math.round(splitResult.needsRupees * 100), currency)}
                 </div>
               </div>
               <div className="p-2.5 rounded-xl bg-[var(--ff-surface-card)] border border-[var(--ff-border-color)]">
                 <div className="text-[10px] text-[var(--ff-text-muted)] font-semibold">Wants</div>
                 <div className="text-sm font-black font-mono tabular-nums text-amber-400">
-                  {formatCurrency(splitResult.wantsRupees * 100, currency)}
+                  {formatCurrency(Math.round(splitResult.wantsRupees * 100), currency)}
                 </div>
               </div>
               <div className="p-2.5 rounded-xl bg-[var(--ff-surface-card)] border border-[var(--ff-border-color)]">
                 <div className="text-[10px] text-[var(--ff-text-muted)] font-semibold">Savings</div>
                 <div className="text-sm font-black font-mono tabular-nums text-emerald-400">
-                  {formatCurrency(splitResult.savingsRupees * 100, currency)}
+                  {formatCurrency(Math.round(splitResult.savingsRupees * 100), currency)}
                 </div>
               </div>
             </div>

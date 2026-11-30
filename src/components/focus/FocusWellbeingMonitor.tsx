@@ -298,6 +298,25 @@ export const FocusWellbeingMonitor: React.FC = () => {
             shieldEvents: snap.shieldEvents,
             deviceId: snap.deviceId,
           });
+          // Also persist recent past days (e.g. yesterday after midnight rollover)
+          const recentDays = (snap as unknown as {
+            recentDays?: Record<string, { dateStr: string; domains: ExtensionSyncSnapshot['domains']; idleSeconds?: number }>;
+          }).recentDays;
+          if (recentDays && typeof recentDays === 'object') {
+            for (const pastDay of Object.values(recentDays)) {
+              if (pastDay && pastDay.dateStr && Array.isArray(pastDay.domains)) {
+                saveExtensionSnapshot(activeUid, {
+                  dateStr: pastDay.dateStr,
+                  syncedAt: snap.syncedAt || new Date().toISOString(),
+                  domains: pastDay.domains,
+                  idleSeconds: pastDay.idleSeconds || 0,
+                  extensionVersion: snap.extensionVersion,
+                  shieldEnabled: snap.shieldEnabled,
+                  deviceId: snap.deviceId,
+                });
+              }
+            }
+          }
           const pendingCaptures = (snap as unknown as {
             pendingCaptures?: Array<{
               id: string;

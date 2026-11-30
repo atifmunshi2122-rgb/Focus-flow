@@ -1040,20 +1040,19 @@ export function computeMultiRangeWellbeing(params: {
     });
   }
 
-  // Peak 2-hour distraction window
-  const bucketSeconds = new Map<number, number>();
-  let totalEventWaste = 0;
+  // Peak 2-hour distraction window (reconcile events vs extension per-day per-hour via Math.max to avoid double-counting)
+  const eventHourWaste = new Map<string, number>();
   for (const ev of events) {
     if (!isDistractionCategory(ev.category) || !dateSet.has(ev.dateStr)) continue;
     const ms = Date.parse(ev.startedAt);
     if (!Number.isFinite(ms)) continue;
     const hr = new Date(ms).getHours();
-    const bucket = Math.floor(hr / 2) * 2;
+    const key = `${ev.dateStr}|${hr}`;
     const secs = Math.max(0, Math.round(ev.durationSeconds || 0));
-    bucketSeconds.set(bucket, (bucketSeconds.get(bucket) || 0) + secs);
-    totalEventWaste += secs;
+    eventHourWaste.set(key, (eventHourWaste.get(key) || 0) + secs);
   }
 
+  const extHourWaste = new Map<string, number>();
   for (const dayItem of days) {
     const snap = params.snapshotsByDate?.[dayItem.dateStr];
     if (!snap || !Array.isArray(snap.domains)) continue;
@@ -1062,12 +1061,22 @@ export function computeMultiRangeWellbeing(params: {
       for (const [hKey, secsVal] of Object.entries(dom.hourlySeconds)) {
         const hr = Number(hKey);
         if (!Number.isFinite(hr) || hr < 0 || hr > 23) continue;
-        const bucket = Math.floor(hr / 2) * 2;
+        const key = `${dayItem.dateStr}|${hr}`;
         const secs = Math.max(0, Math.round(secsVal || 0));
-        bucketSeconds.set(bucket, (bucketSeconds.get(bucket) || 0) + secs);
-        totalEventWaste += secs;
+        extHourWaste.set(key, (extHourWaste.get(key) || 0) + secs);
       }
     }
+  }
+
+  const bucketSeconds = new Map<number, number>();
+  let totalEventWaste = 0;
+  const allHourKeys = new Set([...eventHourWaste.keys(), ...extHourWaste.keys()]);
+  for (const key of allHourKeys) {
+    const hr = Number(key.split('|')[1]);
+    const bucket = Math.floor(hr / 2) * 2;
+    const reconciled = Math.max(eventHourWaste.get(key) || 0, extHourWaste.get(key) || 0);
+    bucketSeconds.set(bucket, (bucketSeconds.get(bucket) || 0) + reconciled);
+    totalEventWaste += reconciled;
   }
 
   let peakBucket: number | null = null;
@@ -1224,12 +1233,10 @@ export function openPrintableWellbeingPdfReport(params: {
     <div class="foot">100% deterministic local-first report · FocusFlow & Finance Digital Wellbeing 2.0</div>
   </body></html>`;
 
-  const w = window.open('', '_blank', 'width=860,height=720');
+  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const w = window.open(url, '_blank', 'noopener,noreferrer,width=860,height=720');
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
   if (!w) return false;
-  w.document.open();
-  w.document.write(html);
-  w.document.close();
-  w.focus();
-  setTimeout(() => w.print(), 250);
   return true;
 }

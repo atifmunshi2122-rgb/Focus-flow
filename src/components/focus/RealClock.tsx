@@ -270,7 +270,7 @@ export const RealClock: React.FC = () => {
 
     setNowMs(Date.now());
     const interval = setInterval(() => {
-      setNowMs(Date.now());
+      if (document.visibilityState === 'visible') setNowMs(Date.now());
     }, 250);
     return () => clearInterval(interval);
   }, [effectiveSweep]);

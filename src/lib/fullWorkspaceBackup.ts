@@ -137,7 +137,7 @@ export async function exportFullWorkspaceBackupJson(): Promise<{
   a.href = url;
   a.download = filename;
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 
   const totalRecordsCount =
     tasks.length +
@@ -162,7 +162,12 @@ export async function exportFullWorkspaceBackupJson(): Promise<{
 export async function restoreFullWorkspaceBackupJson(
   jsonText: string
 ): Promise<{ restoredLocalKeys: number; restoredRecords: number }> {
-  const parsed = JSON.parse(jsonText) as Partial<FullWorkspaceBackupPayload>;
+  let parsed: Partial<FullWorkspaceBackupPayload>;
+  try {
+    parsed = JSON.parse(jsonText) as Partial<FullWorkspaceBackupPayload>;
+  } catch {
+    throw new Error('Corrupt backup file: could not parse JSON.');
+  }
   if (parsed.schema !== 'focusflow_full_backup_v2' && !parsed.localStorageSnapshot && !parsed.workspaceData) {
     throw new Error('Invalid FocusFlow backup file format.');
   }
@@ -174,8 +179,12 @@ export async function restoreFullWorkspaceBackupJson(
         typeof value === 'string' &&
         INCLUDED_LOCAL_PREFIXES.some((prefix) => key.startsWith(prefix))
       ) {
-        window.localStorage.setItem(key, value);
-        restoredLocalKeys++;
+        try {
+          window.localStorage.setItem(key, value);
+          restoredLocalKeys++;
+        } catch {
+          // Skip keys if localStorage quota is exceeded
+        }
       }
     }
   }
