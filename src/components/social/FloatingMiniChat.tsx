@@ -337,8 +337,8 @@ export const FloatingMiniChat: React.FC = () => {
         <div
           className={
             isExpanded
-              ? 'fixed inset-2 sm:inset-6 z-[60] flex flex-col rounded-2xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-card)] shadow-2xl overflow-hidden animate-in fade-in duration-150'
-              : 'w-[340px] sm:w-[375px] max-w-[calc(100vw-1.5rem)] max-h-[calc(100dvh-10rem)] flex flex-col rounded-2xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-card)] shadow-2xl overflow-hidden animate-in fade-in slide-in-from-bottom-3 duration-200'
+              ? 'fixed inset-0 sm:inset-6 z-[70] flex flex-col rounded-none sm:rounded-2xl pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] sm:p-0 border-0 sm:border sm:border-[var(--ff-border-color)] bg-[var(--ff-surface-card)] shadow-2xl overflow-hidden animate-in fade-in duration-150'
+              : 'fixed inset-0 z-[70] rounded-none pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] sm:static sm:inset-auto sm:z-auto sm:p-0 sm:w-[375px] sm:max-w-[calc(100vw-1.5rem)] sm:max-h-[calc(100dvh-10rem)] flex flex-col sm:rounded-2xl sm:border sm:border-[var(--ff-border-color)] bg-[var(--ff-surface-card)] shadow-2xl overflow-hidden animate-in fade-in slide-in-from-bottom-3 duration-200'
           }
         >
           {/* Channel Switcher Header */}
@@ -402,7 +402,7 @@ export const FloatingMiniChat: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setIsExpanded((v) => !v)}
-                className="p-1 rounded-lg text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)] hover:bg-white/10"
+                className="hidden sm:inline-flex p-1 rounded-lg text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)] hover:bg-white/10"
                 title={isExpanded ? 'Exit full screen chat' : 'Open chat in full screen'}
                 aria-label={isExpanded ? 'Exit full screen chat' : 'Expand chat to full screen'}
               >
@@ -414,7 +414,7 @@ export const FloatingMiniChat: React.FC = () => {
                   setIsExpanded(false);
                   setIsOpen(false);
                 }}
-                className="p-1 rounded-lg text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)] hover:bg-white/10"
+                className="p-1.5 sm:p-1 rounded-lg text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)] hover:bg-white/10"
                 aria-label="Close mini chat"
               >
                 <X className="w-4 h-4" />
@@ -428,7 +428,7 @@ export const FloatingMiniChat: React.FC = () => {
             </div>
           )}
 
-          <div className={isExpanded ? 'flex-1 min-h-0 flex flex-col' : undefined}>
+          <div className={isExpanded ? 'flex-1 min-h-0 flex flex-col' : 'flex-1 min-h-0 flex flex-col sm:block'}>
             <StudyChat
               messages={messages}
               currentUserId={currentUid}
@@ -470,7 +470,7 @@ export const FloatingMiniChat: React.FC = () => {
       <button
         type="button"
         onClick={() => setIsOpen((v) => !v)}
-        className={`relative inline-flex items-center gap-2 px-3.5 py-2.5 rounded-full shadow-lg border transition-all ${
+        className={`relative inline-flex items-center gap-2 p-2.5 sm:px-3.5 sm:py-2.5 rounded-full shadow-lg border transition-all ${
           isInDeepFocus
             ? 'bg-slate-900/85 border-amber-500/40 text-amber-200 hover:bg-slate-900'
             : 'bg-[var(--ff-accent)] border-indigo-400/50 text-white hover:opacity-95'

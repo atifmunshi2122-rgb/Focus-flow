@@ -2411,8 +2411,8 @@ export const MyHomeView: React.FC = () => {
   const handleSweepDoomscrollJarToGoal = useCallback(async () => {
     try {
       const topGoal = savingsGoalsData[0];
-      if (topGoal && doomscrollJarState.totalTaxAmount > 0) {
-        const addedPaise = Math.round(doomscrollJarState.totalTaxAmount * 100);
+      const addedPaise = doomscrollJarState.totalTaxPaise ?? Math.round(doomscrollJarState.totalTaxAmount * 100);
+      if (topGoal && addedPaise > 0) {
         await api.updateSavingsGoal(topGoal.id, {
           savedPaise: (topGoal.savedPaise || 0) + addedPaise,
         });

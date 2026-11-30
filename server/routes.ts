@@ -2828,7 +2828,15 @@ apiRouter.post('/time-blocks', async (req: Request, res: Response, next: NextFun
   try {
     const { userId } = getAuth(req);
     const body = req.body || {};
-    const block = dbService.saveTimeBlock(userId, body);
+    const title = parseNonEmptyString(body.title, 200);
+    const date = typeof body.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.date) ? body.date : null;
+    const startMinute = Number(body.startMinute);
+    const endMinute = Number(body.endMinute);
+    if (!title || !date || !Number.isFinite(startMinute) || !Number.isFinite(endMinute) || startMinute < 0 || endMinute <= startMinute || endMinute > 1440) {
+      res.status(400).json({ error: 'Valid title, date (YYYY-MM-DD), and startMinute < endMinute (0..1440) are required' });
+      return;
+    }
+    const block = dbService.saveTimeBlock(userId, { ...body, title, date, startMinute, endMinute });
     await dbService.flush();
     res.status(201).json(block);
   } catch (err) {
@@ -2841,6 +2849,14 @@ apiRouter.put('/time-blocks/:id', async (req: Request, res: Response, next: Next
     const { userId } = getAuth(req);
     const { id } = req.params;
     const body = req.body || {};
+    if (body.title !== undefined && !parseNonEmptyString(body.title, 200)) {
+      res.status(400).json({ error: 'Invalid time block title' });
+      return;
+    }
+    if (body.date !== undefined && (typeof body.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(body.date))) {
+      res.status(400).json({ error: 'Invalid date (expected YYYY-MM-DD)' });
+      return;
+    }
     const block = dbService.saveTimeBlock(userId, { ...body, id });
     await dbService.flush();
     res.json(block);
@@ -2879,6 +2895,12 @@ apiRouter.post('/envelopes', async (req: Request, res: Response, next: NextFunct
   try {
     const { userId } = getAuth(req);
     const body = req.body || {};
+    const name = parseNonEmptyString(body.name || body.categoryName, 120);
+    const allocatedPaise = Number(body.allocatedPaise ?? 0);
+    if (!name || !Number.isFinite(allocatedPaise) || allocatedPaise < 0) {
+      res.status(400).json({ error: 'Valid envelope name and non-negative allocatedPaise are required' });
+      return;
+    }
     const env = dbService.saveEnvelope(userId, body);
     await dbService.flush();
     res.status(201).json(env);
@@ -2892,6 +2914,10 @@ apiRouter.put('/envelopes/:id', async (req: Request, res: Response, next: NextFu
     const { userId } = getAuth(req);
     const { id } = req.params;
     const body = req.body || {};
+    if (body.allocatedPaise !== undefined && (!Number.isFinite(Number(body.allocatedPaise)) || Number(body.allocatedPaise) < 0)) {
+      res.status(400).json({ error: 'allocatedPaise must be a non-negative number' });
+      return;
+    }
     const env = dbService.saveEnvelope(userId, { ...body, id });
     await dbService.flush();
     res.json(env);
@@ -2956,6 +2982,12 @@ apiRouter.post('/subscriptions', async (req: Request, res: Response, next: NextF
   try {
     const { userId } = getAuth(req);
     const body = req.body || {};
+    const name = parseNonEmptyString(body.name, 120);
+    const amountPaise = Number(body.amountPaise ?? 0);
+    if (!name || !Number.isFinite(amountPaise) || amountPaise < 0) {
+      res.status(400).json({ error: 'Valid subscription name and non-negative amountPaise are required' });
+      return;
+    }
     const sub = dbService.saveSubscription(userId, body);
     await dbService.flush();
     res.status(201).json(sub);
@@ -2969,6 +3001,10 @@ apiRouter.put('/subscriptions/:id', async (req: Request, res: Response, next: Ne
     const { userId } = getAuth(req);
     const { id } = req.params;
     const body = req.body || {};
+    if (body.amountPaise !== undefined && (!Number.isFinite(Number(body.amountPaise)) || Number(body.amountPaise) < 0)) {
+      res.status(400).json({ error: 'amountPaise must be a non-negative number' });
+      return;
+    }
     const sub = dbService.saveSubscription(userId, { ...body, id });
     await dbService.flush();
     res.json(sub);

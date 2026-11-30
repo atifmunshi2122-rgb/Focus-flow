@@ -156,6 +156,7 @@ export interface FlowStateAuraSummary {
 
 export interface DoomscrollJarState {
   totalTaxAmount: number;
+  totalTaxPaise?: number;
   totalMinutes: number;
   entryCount: number;
   coinCount: number;
@@ -1120,28 +1121,29 @@ export function computeFlowStateStatus(params: {
  * Batch 4 #1 — 3D Doomscroll Tax Jar coin visual state.
  */
 export function computeDoomscrollJarState(entries: ReadonlyArray<DoomscrollTaxEntry>): DoomscrollJarState {
-  let totalTaxAmount = 0;
+  let totalTaxPaise = 0;
   let totalMinutes = 0;
 
   for (const e of entries) {
     if (!e) continue;
-    const taxVal =
-      typeof e.amountTaxed === 'number' && e.amountTaxed > 0
-        ? e.amountTaxed
-        : Number(e.taxAmountPaise || 0) / 100;
-    totalTaxAmount += Math.max(0, taxVal);
-    totalMinutes += Math.max(0, Number(e.minutes || e.durationMinutes || 0));
+    const paise =
+      typeof e.taxAmountPaise === 'number' && e.taxAmountPaise > 0
+        ? Math.round(e.taxAmountPaise)
+        : Math.round(Math.max(0, Number(e.amountTaxed || 0)) * 100);
+    totalTaxPaise += Math.max(0, paise);
+    totalMinutes += Math.max(0, Number(e.durationMinutes ?? e.minutes ?? 0));
   }
 
-  const roundedTax = Math.round(totalTaxAmount);
-  const coinCount = roundedTax <= 0 ? 0 : Math.min(18, Math.max(2, Math.ceil(roundedTax / 25)));
+  const totalTaxAmount = Math.round(totalTaxPaise) / 100;
+  const coinCount = totalTaxPaise <= 0 ? 0 : Math.min(18, Math.max(2, Math.ceil(totalTaxAmount / 25)));
 
   return {
-    totalTaxAmount: roundedTax,
+    totalTaxAmount,
+    totalTaxPaise,
     totalMinutes: Math.round(totalMinutes),
     entryCount: entries.length,
     coinCount,
-    isEmpty: entries.length === 0 || roundedTax <= 0,
+    isEmpty: entries.length === 0 || totalTaxPaise <= 0,
   };
 }
 

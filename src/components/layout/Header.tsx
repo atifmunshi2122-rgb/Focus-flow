@@ -92,6 +92,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
     calendar: 'Productivity Calendar',
     focus: 'Focus & Pomodoro Timer',
     clock: 'Real Clock & World Time',
+    wellbeing: 'Digital Wellbeing 2.0',
     timeblocks: 'Daily Time-Block Planner',
     tasks: 'Task Management',
     habits: 'Habit Tracker & Streaks',
@@ -122,6 +123,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
     calendar: 'Calendar',
     focus: 'Focus Timer',
     clock: 'Real Clock',
+    wellbeing: 'Wellbeing',
     timeblocks: 'Time Blocks',
     tasks: 'Tasks',
     habits: 'Habits',
@@ -152,6 +154,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
     calendar: 'Overview',
     focus: 'Focus Lab',
     clock: 'Focus Lab',
+    wellbeing: 'Focus Lab',
     timeblocks: 'Focus Lab',
     tasks: 'Focus Lab',
     habits: 'Focus Lab',
@@ -187,7 +190,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
   return (
     <header
       data-scrolled={isScrolled ? 'true' : 'false'}
-      className="ff-header sticky top-0 z-30 flex items-center justify-between gap-1 sm:gap-3 lg:gap-4 h-16 px-2 sm:px-4 md:px-6 lg:px-6 2xl:px-8 max-w-full"
+      className="ff-header sticky top-0 z-30 flex items-center justify-between gap-1 sm:gap-3 lg:gap-4 min-h-[4rem] pt-[env(safe-area-inset-top)] px-2 sm:px-4 md:px-6 lg:px-6 2xl:px-8 max-w-full"
     >
       {/* Zone 1: Mobile Menu Trigger + Section Heading */}
       <div className="flex items-center gap-1 sm:gap-3 min-w-0 flex-1 mr-1 sm:mr-2">
@@ -269,7 +272,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
             title="Pending changes queued offline. Click to sync now."
           >
             <RefreshCw className={`w-3 h-3 ${isSyncingOutbox ? 'animate-spin' : ''}`} />
-            <span>{offlineOutboxCount} pending</span>
+            <span>{offlineOutboxCount}<span className="hidden sm:inline"> pending</span></span>
           </button>
         )}
 
@@ -292,8 +295,10 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
           </kbd>
         </motion.button>
 
-        {/* Multi-Layer Ambient Sound Mixer */}
-        <AmbientMixerPopover />
+        {/* Multi-Layer Ambient Sound Mixer (desktop/tablet header; mobile accessible in Focus Timer) */}
+        <div className="hidden sm:block">
+          <AmbientMixerPopover />
+        </div>
 
         {/* 1-Click / Shift+H Privacy Blur (hidden on narrow phones to keep header clean) */}
         <button

@@ -93,8 +93,8 @@ export const DynamicIslandPill: React.FC = () => {
       aria-label="Live Activity Pill"
       className={`fixed left-1/2 -translate-x-1/2 z-40 pointer-events-auto max-w-[calc(100vw-1.5rem)] transition-all duration-200 ${
         isFullAppPreview
-          ? 'bottom-[calc(10rem+env(safe-area-inset-bottom))] lg:bottom-[5.25rem]'
-          : 'bottom-[calc(4.75rem+env(safe-area-inset-bottom))] lg:bottom-5'
+          ? 'top-[calc(4.25rem+env(safe-area-inset-top))] sm:top-auto sm:bottom-[calc(10rem+env(safe-area-inset-bottom))] lg:bottom-[5.25rem]'
+          : 'top-[calc(4.25rem+env(safe-area-inset-top))] sm:top-auto sm:bottom-[calc(4.75rem+env(safe-area-inset-bottom))] lg:bottom-5'
       }`}
     >
       <style>{`

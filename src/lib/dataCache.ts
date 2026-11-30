@@ -28,7 +28,7 @@ interface CacheEntry<T> {
   userId: string | null;
 }
 
-const DEFAULT_TTL_MS = 2 * 60 * 1000; // 2 minutes
+const DEFAULT_TTL_MS = 5 * 60 * 1000; // 5 minutes (writes invalidate immediately; cuts redundant Firestore reads)
 
 /**
  * High-performance, user-scoped in-memory cache with request deduplication.

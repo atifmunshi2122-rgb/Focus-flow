@@ -108,6 +108,7 @@ import {
   Download,
   FileSpreadsheet,
   ShieldAlert,
+  ShieldCheck,
   LogOut,
   Users,
   Sparkles,
@@ -131,6 +132,7 @@ const MOBILE_MORE_SECTIONS: Array<{ title: string; items: MobileMoreItem[] }> = 
     items: [
       { id: 'calendar', label: 'Calendar', shortLabel: 'Calendar', icon: Calendar },
       { id: 'clock', label: 'Real Clock', shortLabel: 'Clock', icon: Clock },
+      { id: 'wellbeing', label: 'Digital Wellbeing', shortLabel: 'Wellbeing', icon: ShieldCheck, badge: '2.0' },
       { id: 'timeblocks', label: 'Time Blocks', shortLabel: 'Blocks', icon: Clock },
       { id: 'planner', label: 'Smart Planner', shortLabel: 'Planner', icon: Calendar, badge: 'Auto' },
       { id: 'fitness', label: 'Fitness & Health', shortLabel: 'Fitness', icon: Dumbbell, badge: 'New' },
@@ -657,7 +659,7 @@ const MainContent: React.FC = () => {
               ? 'true'
               : undefined
           }
-          className={`ff-viewport-shell flex-1 px-3 py-3.5 sm:p-6 lg:p-8 w-full max-w-[1920px] mx-auto min-w-0 pb-[calc(6rem+env(safe-area-inset-bottom))] lg:pb-8 ${mobileMoreOpen ? 'ff-depth-scaled' : ''}`}
+          className={`ff-viewport-shell flex-1 px-3 py-3.5 sm:p-6 lg:p-8 w-full max-w-[1920px] mx-auto min-w-0 pb-[calc(7.5rem+env(safe-area-inset-bottom))] lg:pb-8 ${mobileMoreOpen ? 'ff-depth-scaled' : ''}`}
           style={{ paddingBottom: isFullAppPreview ? '8.5rem' : undefined }}
         >
           {!isAuthenticated && Boolean(user) && !guestBannerDismissed && (

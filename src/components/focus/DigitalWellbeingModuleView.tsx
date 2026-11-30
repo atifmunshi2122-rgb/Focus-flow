@@ -47,11 +47,11 @@ export const DigitalWellbeingModuleView: React.FC = () => {
   const [linkedDevices, setLinkedDevices] = useState<LinkedDeviceSummary[]>([]);
   const [loadingDevices, setLoadingDevices] = useState(false);
   const [loggingTax, setLoggingTax] = useState(false);
-  const [taxLoggedTodayKey, setTaxLoggedTodayKey] = useState<string | null>(() => {
+  const [loggedMinutesToday, setLoggedMinutesToday] = useState<number>(() => {
     try {
-      return localStorage.getItem(`ff_wb_tax_logged_${activeUid}_${todayStr}`);
+      return Math.max(0, Number(localStorage.getItem(`ff_wb_tax_logged_mins_${activeUid}_${todayStr}`) || 0));
     } catch {
-      return null;
+      return 0;
     }
   });
 
@@ -113,11 +113,24 @@ export const DigitalWellbeingModuleView: React.FC = () => {
     );
     const wasteSeconds = wasteDomains.reduce((acc, d) => acc + (d.seconds || 0), 0);
     const wasteMinutes = Math.round(wasteSeconds / 60);
-    const hourlyRate = Number(settings?.doomscrollHourlyTax || 20);
-    const suggestedTax = wasteMinutes >= 5 ? Math.max(1, Math.round((wasteMinutes / 60) * hourlyRate)) : 0;
+    const unloggedMinutes = Math.max(0, wasteMinutes - loggedMinutesToday);
+    let hourlyRate = 100; // ₹25 / 15m default matching DoomscrollTaxJar
+    try {
+      const savedRate = Number(localStorage.getItem(`focusflow_${activeUid}_doomscroll_rate_hourly_v1`));
+      if (Number.isFinite(savedRate) && savedRate > 0) hourlyRate = savedRate;
+      else if (settings?.doomscrollHourlyTax && settings.doomscrollHourlyTax > 0) {
+        hourlyRate = Number(settings.doomscrollHourlyTax);
+      }
+    } catch {
+      if (settings?.doomscrollHourlyTax && settings.doomscrollHourlyTax > 0) {
+        hourlyRate = Number(settings.doomscrollHourlyTax);
+      }
+    }
+    const taxPaise = unloggedMinutes >= 1 ? Math.round((unloggedMinutes / 60) * hourlyRate * 100) : 0;
+    const suggestedTax = Math.round(taxPaise) / 100;
     const topApps = wasteDomains.slice(0, 3).map((d) => d.domain);
-    return { wasteSeconds, wasteMinutes, hourlyRate, suggestedTax, topApps };
-  }, [snapshot, settings?.doomscrollHourlyTax]);
+    return { wasteSeconds, wasteMinutes, unloggedMinutes, hourlyRate, taxPaise, suggestedTax, topApps };
+  }, [snapshot, settings?.doomscrollHourlyTax, activeUid, loggedMinutesToday]);
 
   const studyMinutesToday = useMemo(() => {
     const domains = snapshot?.domains || [];
@@ -174,19 +187,24 @@ export const DigitalWellbeingModuleView: React.FC = () => {
   };
 
   const handleLogDoomscrollTax = async () => {
-    if (!wasteSummary.suggestedTax || loggingTax) return;
+    if (!wasteSummary.taxPaise || wasteSummary.unloggedMinutes <= 0 || loggingTax) return;
     setLoggingTax(true);
     try {
+      const appLabel = wasteSummary.topApps.join(', ') || 'Distraction Sites';
+      const noteText = `Auto-calculated from Chrome Extension (${wasteSummary.unloggedMinutes}m @ ₹${wasteSummary.hourlyRate}/hr)`;
       const entry: DoomscrollTaxEntry = {
         id: `tax_ext_${todayStr}_${Date.now().toString(36)}`,
         userId: activeUid || 'local',
-        minutes: wasteSummary.wasteMinutes,
-        distractionApp: wasteSummary.topApps.join(', ') || 'Distraction Sites',
+        minutes: wasteSummary.unloggedMinutes,
+        durationMinutes: wasteSummary.unloggedMinutes,
+        distractionApp: appLabel,
+        platform: appLabel,
         ratePerHour: wasteSummary.hourlyRate,
-        amountTaxed: wasteSummary.suggestedTax,
-        taxAmountPaise: Math.round(wasteSummary.suggestedTax * 100),
+        amountTaxed: wasteSummary.taxPaise / 100,
+        taxAmountPaise: wasteSummary.taxPaise,
         currency: settings?.currency || 'INR',
-        notes: `Auto-calculated from Chrome Extension (${formatWellbeingDuration(wasteSummary.wasteSeconds)} @ ₹${wasteSummary.hourlyRate}/hr)`,
+        notes: noteText,
+        reason: noteText,
         createdAt: new Date().toISOString(),
       };
 
@@ -200,14 +218,14 @@ export const DigitalWellbeingModuleView: React.FC = () => {
       }
 
       await api.saveDoomscrollLog(entry).catch(() => {});
-      const marker = `${wasteSummary.wasteMinutes}m`;
-      setTaxLoggedTodayKey(marker);
+      const nextLogged = wasteSummary.wasteMinutes;
+      setLoggedMinutesToday(nextLogged);
       try {
-        localStorage.setItem(`ff_wb_tax_logged_${activeUid}_${todayStr}`, marker);
+        localStorage.setItem(`ff_wb_tax_logged_mins_${activeUid}_${todayStr}`, String(nextLogged));
       } catch {
         // ignore
       }
-      showToast(`Logged ₹${wasteSummary.suggestedTax} to Doomscroll Self-Tax Jar!`, 'success');
+      showToast(`Logged ₹${wasteSummary.suggestedTax.toFixed(2).replace(/\.00$/, '')} (${wasteSummary.unloggedMinutes}m) to Doomscroll Self-Tax Jar!`, 'success');
     } finally {
       setLoggingTax(false);
     }
@@ -271,10 +289,12 @@ export const DigitalWellbeingModuleView: React.FC = () => {
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <div className="text-xs text-[var(--ff-text-secondary)]">
-              {wasteSummary.suggestedTax > 0 ? (
+              {wasteSummary.unloggedMinutes > 0 && wasteSummary.suggestedTax > 0 ? (
                 <>
-                  Suggested self-tax:{' '}
-                  <span className="font-bold text-amber-400">₹{wasteSummary.suggestedTax}</span>
+                  Unlogged self-tax ({wasteSummary.unloggedMinutes}m):{' '}
+                  <span className="font-bold text-amber-400">
+                    ₹{wasteSummary.suggestedTax.toFixed(2).replace(/\.00$/, '')}
+                  </span>
                   {wasteSummary.topApps.length > 0 && (
                     <span className="text-[var(--ff-text-muted)]">
                       {' '}
@@ -282,15 +302,19 @@ export const DigitalWellbeingModuleView: React.FC = () => {
                     </span>
                   )}
                 </>
+              ) : loggedMinutesToday > 0 ? (
+                <span className="text-emerald-400 font-medium">
+                  All {wasteSummary.wasteMinutes}m logged to Tax Jar today ✓
+                </span>
               ) : (
                 <span className="text-emerald-400 font-medium">
-                  Under 5m distraction today — ₹0 tax owed!
+                  Zero unlogged distraction today — ₹0 tax owed!
                 </span>
               )}
             </div>
 
             <div className="flex items-center gap-2">
-              {wasteSummary.suggestedTax > 0 && (
+              {wasteSummary.unloggedMinutes > 0 && wasteSummary.suggestedTax > 0 && (
                 <ThemeButton
                   variant="primary"
                   size="xs"
@@ -299,9 +323,7 @@ export const DigitalWellbeingModuleView: React.FC = () => {
                 >
                   {loggingTax
                     ? 'Logging...'
-                    : taxLoggedTodayKey
-                      ? `Log Again (+₹${wasteSummary.suggestedTax})`
-                      : `Log ₹${wasteSummary.suggestedTax} Tax`}
+                    : `Log ₹${wasteSummary.suggestedTax.toFixed(2).replace(/\.00$/, '')} Tax`}
                 </ThemeButton>
               )}
               <ThemeButton

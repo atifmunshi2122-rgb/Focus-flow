@@ -10,7 +10,7 @@ export const ToastContainer: React.FC = () => {
 
   return (
     <div
-      className="fixed bottom-[calc(5.25rem+env(safe-area-inset-bottom))] lg:bottom-20 right-3 sm:right-5 left-3 sm:left-auto z-[60] flex flex-col gap-2 sm:max-w-sm sm:w-full pointer-events-none"
+      className="fixed top-[calc(4.25rem+env(safe-area-inset-top))] sm:top-auto sm:bottom-[calc(5.25rem+env(safe-area-inset-bottom))] lg:bottom-20 right-3 sm:right-5 left-3 sm:left-auto z-[60] flex flex-col gap-2 sm:max-w-sm sm:w-full pointer-events-none"
       aria-live="polite"
       aria-atomic="false"
     >

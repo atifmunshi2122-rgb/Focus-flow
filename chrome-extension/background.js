@@ -616,8 +616,9 @@ async function syncSnapshotToFirestoreDirectUnlocked() {
   const uid = session.uid;
   const dateStr = getLocalDateStr();
   const dayMap = store.wellbeingByDate[dateStr] || {};
-  const domains = Object.values(dayMap)
+  const localDomains = Object.values(dayMap)
     .sort((a, b) => b.seconds - a.seconds)
+    .slice(0, 200)
     .map((d) => ({
       domain: d.domain,
       seconds: Math.max(0, Math.round(d.seconds || 0)),
@@ -627,23 +628,68 @@ async function syncSnapshotToFirestoreDirectUnlocked() {
       hourlySeconds: d.hourlySeconds || {},
     }));
 
+  const rawDocUrl = `${FIRESTORE_BASE_URL}/users/${encodeURIComponent(uid)}/digitalWellbeing/dailySummaries/days/${encodeURIComponent(dateStr)}`;
+  let mergedDomains = localDomains;
+  let mergedIdleSeconds = Math.max(0, Math.min(86400, Math.round(Number(store.idleByDate[dateStr] || 0))));
+
+  // Multi-profile Firestore merge: read existing cloud snapshot first so profile A & profile B never overwrite each other
+  try {
+    const prevRes = await fetch(rawDocUrl, {
+      headers: { Authorization: `Bearer ${session.idToken}` },
+    });
+    if (prevRes.ok) {
+      const prevJson = await prevRes.json().catch(() => null);
+      const prevSnap = prevJson?.fields?.extensionSnapshot
+        ? fromFirestoreValue(prevJson.fields.extensionSnapshot)
+        : null;
+      if (prevSnap && typeof prevSnap === 'object') {
+        mergedIdleSeconds = Math.max(mergedIdleSeconds, Math.round(Number(prevSnap.idleSeconds || 0)));
+        if (Array.isArray(prevSnap.domains)) {
+          const byDomain = new Map();
+          for (const d of prevSnap.domains) {
+            if (d && d.domain) byDomain.set(d.domain, { ...d });
+          }
+          for (const d of localDomains) {
+            const existing = byDomain.get(d.domain);
+            if (!existing) {
+              byDomain.set(d.domain, d);
+            } else {
+              const mergedHourly = { ...(existing.hourlySeconds || {}) };
+              for (const [h, s] of Object.entries(d.hourlySeconds || {})) {
+                mergedHourly[h] = Math.max(Number(mergedHourly[h] || 0), Number(s || 0));
+              }
+              byDomain.set(d.domain, {
+                ...existing,
+                ...d,
+                seconds: Math.max(Number(existing.seconds || 0), Number(d.seconds || 0)),
+                visits: Math.max(Number(existing.visits || 0), Number(d.visits || 0)),
+                hourlySeconds: mergedHourly,
+              });
+            }
+          }
+          mergedDomains = Array.from(byDomain.values())
+            .sort((a, b) => (b.seconds || 0) - (a.seconds || 0))
+            .slice(0, 200);
+        }
+      }
+    }
+  } catch {
+    // proceed with local snapshot if GET fails
+  }
+
   const syncedAt = new Date().toISOString();
   const extensionSnapshot = {
     dateStr,
     syncedAt,
-    domains,
-    idleSeconds: Number(store.idleByDate[dateStr] || 0),
+    domains: mergedDomains,
+    idleSeconds: mergedIdleSeconds,
     extensionVersion: '2.0.0',
-    shieldEnabled: store.shieldEnabled,
-    focusRunning: store.focusRunning,
-    isBreak: store.isBreak,
-    focusSubject: store.focusSubject || null,
-    trackingEnabled: store.privacySettings.trackingEnabled,
+    shieldEnabled: Boolean(store.shieldEnabled),
     deviceId: store.deviceId,
   };
 
   const docUrl =
-    `${FIRESTORE_BASE_URL}/users/${encodeURIComponent(uid)}/digitalWellbeing/dailySummaries/days/${encodeURIComponent(dateStr)}` +
+    `${rawDocUrl}` +
     '?updateMask.fieldPaths=userId&updateMask.fieldPaths=schemaVersion&updateMask.fieldPaths=dateStr&updateMask.fieldPaths=extensionSnapshot&updateMask.fieldPaths=deviceId&updateMask.fieldPaths=updatedAt';
 
   try {

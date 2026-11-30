@@ -46,12 +46,34 @@ const SEED_ENTRIES: DoomscrollTaxEntry[] = [
 ];
 
 export const DoomscrollTaxJar: React.FC = () => {
-  const { user, showToast, currency, confirmAction } = useApp();
+  const { user, settings, showToast, currency, confirmAction } = useApp();
   const currencySymbol = CURRENCY_SYMBOLS[currency] || '₹';
   const activeUid = user?.id || 'usr_guest';
   const storageKey = `focusflow_${activeUid}_doomscroll_jar_v1`;
+  const rateStorageKey = `focusflow_${activeUid}_doomscroll_rate_hourly_v1`;
 
-  const [taxRatePer15Min, setTaxRatePer15Min] = useState<number>(25); // 25 per 15 min default
+  const [taxRatePer15Min, setTaxRatePer15Min] = useState<number>(() => {
+    try {
+      const savedRate = Number(localStorage.getItem(rateStorageKey));
+      if (Number.isFinite(savedRate) && savedRate > 0) {
+        return Math.max(1, Math.round(savedRate / 4));
+      }
+    } catch {}
+    if (settings?.doomscrollHourlyTax && settings.doomscrollHourlyTax > 0) {
+      return Math.max(1, Math.round(settings.doomscrollHourlyTax / 4));
+    }
+    return 25; // ₹25 per 15 min (₹100/hr) default
+  });
+
+  const handleRatePer15Change = (next15: number) => {
+    const safe15 = Math.max(1, Math.min(500, Math.round(next15)));
+    setTaxRatePer15Min(safe15);
+    const hourly = safe15 * 4;
+    try {
+      localStorage.setItem(rateStorageKey, String(hourly));
+    } catch {}
+    void api.updateSettings({ doomscrollHourlyTax: hourly }).catch(() => {});
+  };
   const [transferError, setTransferError] = useState<string | null>(null);
   const [savingsGoals, setSavingsGoals] = useState<SavingsGoal[]>([]);
   const [selectedGoalId, setSelectedGoalId] = useState<string>('');
@@ -242,10 +264,13 @@ export const DoomscrollTaxJar: React.FC = () => {
             <span className="text-[var(--ff-text-muted)]">Tax Rate:</span>
             <input
               type="number"
-              min="5"
+              min="1"
               max="500"
               value={taxRatePer15Min}
-              onChange={(e) => setTaxRatePer15Min(Math.max(1, parseInt(e.target.value, 10) || 1))}
+              onChange={(e) => {
+                const v = parseInt(e.target.value, 10);
+                if (Number.isFinite(v) && v >= 1) handleRatePer15Change(v);
+              }}
               className="w-14 px-1.5 py-0.5 rounded bg-[var(--ff-surface)] border border-[var(--ff-border)] text-center font-bold text-[var(--ff-text-primary)]"
             />
             <span className="text-[var(--ff-text-muted)]">{currencySymbol} / 15m</span>
@@ -433,26 +458,35 @@ export const DoomscrollTaxJar: React.FC = () => {
           </div>
         ) : (
           <div className="divide-y divide-[var(--ff-border)] rounded-2xl bg-[var(--ff-surface)] border border-[var(--ff-border)] overflow-hidden">
-            {entries.map((entry) => (
+            {entries.map((entry) => {
+              const label = entry.platform || entry.distractionApp || 'Other';
+              const mins = entry.durationMinutes ?? entry.minutes ?? 0;
+              const noteText = entry.reason || entry.notes;
+              const paise =
+                typeof entry.taxAmountPaise === 'number' && entry.taxAmountPaise > 0
+                  ? entry.taxAmountPaise
+                  : Math.round((entry.amountTaxed || 0) * 100);
+              return (
               <div key={entry.id} className="p-3.5 flex items-center justify-between gap-3 text-xs">
                 <div>
                   <div className="flex items-center gap-2">
-                    <span className="font-bold text-[var(--ff-text-primary)]">{entry.platform}</span>
-                    <ThemeBadge tone="danger">{entry.durationMinutes} mins</ThemeBadge>
+                    <span className="font-bold text-[var(--ff-text-primary)]">{label}</span>
+                    <ThemeBadge tone="danger">{mins} mins</ThemeBadge>
                   </div>
-                  {entry.reason && <p className="text-[11px] text-[var(--ff-text-muted)] mt-0.5">{entry.reason}</p>}
+                  {noteText && <p className="text-[11px] text-[var(--ff-text-muted)] mt-0.5">{noteText}</p>}
                 </div>
 
                 <div className="text-right">
                   <div className="font-bold font-mono text-rose-400">
-                    + {formatCurrency(entry.taxAmountPaise ?? Math.round((entry.amountTaxed || 0) * 100), currency)}
+                    + {formatCurrency(paise, currency)}
                   </div>
                   <div className="text-[10px] text-[var(--ff-text-muted)] font-mono">
-                    {entry.createdAt.split('T')[0]}
+                    {new Date(entry.createdAt).toLocaleDateString()}
                   </div>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

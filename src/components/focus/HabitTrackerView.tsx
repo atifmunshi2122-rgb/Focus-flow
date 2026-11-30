@@ -756,7 +756,7 @@ export const HabitTrackerView: React.FC = () => {
                           : 'Not scheduled'}
                       </span>
                     </div>
-                    <div className="grid grid-cols-7 gap-1.5">
+                    <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
                       {last7Days.map((dStr) => {
                         const parsed = parseDateString(dStr);
                         const dayDate = parsed ? new Date(parsed.year, parsed.month - 1, parsed.day) : new Date();
@@ -771,7 +771,7 @@ export const HabitTrackerView: React.FC = () => {
                             key={dStr}
                             type="button"
                             onClick={() => handleToggleHabit(habit.id, dStr)}
-                            className={`flex flex-col items-center justify-center py-1.5 px-0.5 rounded-lg text-[10px] transition-all duration-200 active:scale-95 hover:scale-105 border ${
+                            className={`flex flex-col items-center justify-center min-h-[44px] py-1.5 px-0.5 rounded-lg text-[10px] transition-all duration-200 active:scale-95 hover:scale-105 border ${
                               isCompleted
                                 ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-600 dark:text-emerald-400 font-bold'
                                 : isFrozen
@@ -896,7 +896,7 @@ export const HabitTrackerView: React.FC = () => {
                             key={dayName}
                             type="button"
                             onClick={() => toggleCustomDay(idx)}
-                            className={`py-1.5 text-xs font-semibold rounded-lg border transition-all ${
+                            className={`min-h-[40px] py-1.5 text-[11px] sm:text-xs font-semibold rounded-lg border transition-all ${
                               isSelected
                                 ? 'bg-[var(--ff-accent)] text-white border-[var(--ff-accent)]'
                                 : 'bg-[var(--ff-surface-subtle)] border-[var(--ff-border-color)] text-[var(--ff-text-muted)]'

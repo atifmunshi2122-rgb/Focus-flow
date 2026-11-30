@@ -529,54 +529,56 @@ export const FocusAnalytics: React.FC = () => {
         </div>
 
         {/* 7-Day Consistency Dot Matrix */}
-        <div className="grid grid-cols-7 gap-2 pt-1">
-          {stats?.last7Days.map((d) => {
-            const hitTarget = d.minutes >= dailyGoalMin;
-            const hasActivity = d.minutes > 0;
-            const isToday = d.date === todayStr;
-            return (
-              <div
-                key={d.date}
-                className="p-2.5 rounded-xl border flex flex-col items-center justify-center gap-1.5 transition-all text-center"
-                style={{
-                  background: isToday
-                    ? 'var(--ff-accent-soft)'
-                    : hitTarget
-                    ? 'var(--ff-success-soft)'
-                    : 'var(--ff-surface-subtle)',
-                  borderColor: isToday
-                    ? 'var(--ff-accent-border)'
-                    : hitTarget
-                    ? 'var(--ff-success)'
-                    : 'var(--ff-border-color)',
-                }}
-              >
-                <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--ff-text-muted)]">
-                  {d.dayName.slice(0, 3)}
-                </span>
+        <div className="overflow-x-auto no-scrollbar -mx-1 px-1">
+          <div className="grid grid-cols-7 gap-1.5 sm:gap-2 pt-1 min-w-[330px]">
+            {stats?.last7Days.map((d) => {
+              const hitTarget = d.minutes >= dailyGoalMin;
+              const hasActivity = d.minutes > 0;
+              const isToday = d.date === todayStr;
+              return (
                 <div
-                  className="w-5 h-5 rounded-full flex items-center justify-center"
+                  key={d.date}
+                  className="p-1.5 sm:p-2.5 rounded-xl border flex flex-col items-center justify-center gap-1.5 transition-all text-center"
                   style={{
-                    background: hitTarget
+                    background: isToday
+                      ? 'var(--ff-accent-soft)'
+                      : hitTarget
+                      ? 'var(--ff-success-soft)'
+                      : 'var(--ff-surface-subtle)',
+                    borderColor: isToday
+                      ? 'var(--ff-accent-border)'
+                      : hitTarget
                       ? 'var(--ff-success)'
-                      : hasActivity
-                      ? 'var(--ff-accent)'
-                      : 'var(--ff-surface-muted)',
-                    color: '#ffffff',
+                      : 'var(--ff-border-color)',
                   }}
                 >
-                  {hitTarget ? (
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                  ) : (
-                    <span className="text-[9px] font-mono font-bold">{d.minutes > 0 ? d.minutes : '0'}</span>
-                  )}
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--ff-text-muted)]">
+                    {d.dayName.slice(0, 3)}
+                  </span>
+                  <div
+                    className="w-5 h-5 rounded-full flex items-center justify-center"
+                    style={{
+                      background: hitTarget
+                        ? 'var(--ff-success)'
+                        : hasActivity
+                        ? 'var(--ff-accent)'
+                        : 'var(--ff-surface-muted)',
+                      color: '#ffffff',
+                    }}
+                  >
+                    {hitTarget ? (
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                    ) : (
+                      <span className="text-[9px] font-mono font-bold">{d.minutes > 0 ? d.minutes : '0'}</span>
+                    )}
+                  </div>
+                  <span className="text-[10px] font-mono text-[var(--ff-text-primary)]">
+                    {d.minutes}m
+                  </span>
                 </div>
-                <span className="text-[10px] font-mono text-[var(--ff-text-primary)]">
-                  {d.minutes}m
-                </span>
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
         </div>
 
         {/* Dynamic Insights Grid */}
@@ -640,58 +642,60 @@ export const FocusAnalytics: React.FC = () => {
           </div>
         </div>
 
-        <div
-          className="flex items-end justify-between gap-2 sm:gap-4 h-44 pt-4 px-2 border-b"
-          style={{ borderColor: 'var(--ff-border-color)' }}
-        >
-          {stats?.last7Days.map((day, index) => {
-            const heightPercent =
-              maxMinutesInWeek > 0 ? (day.minutes / maxMinutesInWeek) * chartHeight : 8;
-            const targetHeight = Math.max(12, Math.round(heightPercent));
-            const isToday = day.date === todayStr;
+        <div className="overflow-x-auto no-scrollbar -mx-1 px-1">
+          <div
+            className="flex items-end justify-between gap-2 sm:gap-4 h-44 pt-4 px-2 border-b min-w-[310px]"
+            style={{ borderColor: 'var(--ff-border-color)' }}
+          >
+            {stats?.last7Days.map((day, index) => {
+              const heightPercent =
+                maxMinutesInWeek > 0 ? (day.minutes / maxMinutesInWeek) * chartHeight : 8;
+              const targetHeight = Math.max(12, Math.round(heightPercent));
+              const isToday = day.date === todayStr;
 
-            return (
-              <div key={day.date} className="flex-1 flex flex-col items-center gap-2 group">
-                <span className="text-[10px] font-mono tabular-nums text-[var(--ff-text-muted)] opacity-0 group-hover:opacity-100 group-hover:-translate-y-0.5 transition-all duration-150">
-                  {day.minutes}m
-                </span>
+              return (
+                <div key={day.date} className="flex-1 flex flex-col items-center gap-2 group">
+                  <span className="text-[10px] font-mono tabular-nums text-[var(--ff-text-muted)] opacity-0 group-hover:opacity-100 group-hover:-translate-y-0.5 transition-all duration-150">
+                    {day.minutes}m
+                  </span>
 
-                <motion.div
-                  initial={isDisabled ? { height: targetHeight } : { height: 0 }}
-                  animate={{ height: targetHeight }}
-                  transition={{
-                    duration: MOTION_DURATION.card * 1.15 * Math.max(0.5, factor || 0.01),
-                    delay: isDisabled ? 0 : index * 0.04,
-                    ease: MOTION_EASING.decelerate,
-                  }}
-                  whileHover={isDisabled ? undefined : { scaleY: 1.04 }}
-                  className="w-full max-w-[42px] relative overflow-hidden origin-bottom"
-                  style={{
-                    borderTopLeftRadius: 'var(--ff-radius-badge)',
-                    borderTopRightRadius: 'var(--ff-radius-badge)',
-                    background: isToday
-                      ? 'linear-gradient(180deg, var(--ff-accent), var(--ff-accent-secondary))'
-                      : 'var(--ff-surface-muted)',
-                    border: '1px solid var(--ff-border-color)',
-                  }}
-                />
-
-                <div className="text-center">
-                  <span
-                    className="text-[11px] font-semibold block"
-                    style={{
-                      color: isToday ? 'var(--ff-accent-text)' : 'var(--ff-text-muted)',
+                  <motion.div
+                    initial={isDisabled ? { height: targetHeight } : { height: 0 }}
+                    animate={{ height: targetHeight }}
+                    transition={{
+                      duration: MOTION_DURATION.card * 1.15 * Math.max(0.5, factor || 0.01),
+                      delay: isDisabled ? 0 : index * 0.04,
+                      ease: MOTION_EASING.decelerate,
                     }}
-                  >
-                    {day.dayName}
-                  </span>
-                  <span className="text-[10px] text-[var(--ff-text-muted)] font-mono tabular-nums block">
-                    {day.sessionsCount} sess
-                  </span>
+                    whileHover={isDisabled ? undefined : { scaleY: 1.04 }}
+                    className="w-full max-w-[42px] relative overflow-hidden origin-bottom"
+                    style={{
+                      borderTopLeftRadius: 'var(--ff-radius-badge)',
+                      borderTopRightRadius: 'var(--ff-radius-badge)',
+                      background: isToday
+                        ? 'linear-gradient(180deg, var(--ff-accent), var(--ff-accent-secondary))'
+                        : 'var(--ff-surface-muted)',
+                      border: '1px solid var(--ff-border-color)',
+                    }}
+                  />
+
+                  <div className="text-center">
+                    <span
+                      className="text-[11px] font-semibold block"
+                      style={{
+                        color: isToday ? 'var(--ff-accent-text)' : 'var(--ff-text-muted)',
+                      }}
+                    >
+                      {day.dayName}
+                    </span>
+                    <span className="text-[10px] text-[var(--ff-text-muted)] font-mono tabular-nums block whitespace-nowrap">
+                      {day.sessionsCount} sess
+                    </span>
+                  </div>
                 </div>
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
         </div>
       </ThemeCard>
 
