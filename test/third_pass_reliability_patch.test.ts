@@ -427,7 +427,7 @@ test('Issue 2 — computeStudyExamReadiness incorporates configured timezone', (
     title: 'Midterm Calculus',
     examType: 'Midterm',
     subjectIds: ['Sub_MATH'],
-    examDate: '2026-12-01',
+    examDate: new Date(Date.now() + 14 * 86400_000).toISOString().slice(0, 10),
     startTime: '09:00',
     durationMinutes: 180,
     totalMarks: 100,

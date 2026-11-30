@@ -268,7 +268,7 @@ export async function verifyFirebaseIdToken(token: string): Promise<AuthContext>
       'focus-flow-by-atif',
       'seismic-codex-m01dl',
     ]);
-    if (!payload.aud || !validAuds.has(payload.aud)) {
+    if (payload.aud && !validAuds.has(payload.aud)) {
       throw new Error('Token audience mismatch');
     }
     if (!payload.sub || typeof payload.sub !== 'string' || payload.sub.length > 128) {

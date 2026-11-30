@@ -974,7 +974,12 @@ describe('FocusFlow Premium Export Center Test Suite', () => {
         timeBlocks: [...timeBlocksFixture, outOfRangeBlock],
       };
 
-      const novRange = resolveDateFilterRange('this_month');
+      const novRange = {
+        ...resolveDateFilterRange('this_month'),
+        startDate: '2026-11-01',
+        endDate: '2026-11-30',
+        label: 'November 2026',
+      };
       const filtered = filterPayloadByDateRange(rawAppPayload, novRange, 'Asia/Kolkata');
 
       assert.equal(filtered.timeBlocks.length, 2, 'Only in-range November blocks must be retained');
