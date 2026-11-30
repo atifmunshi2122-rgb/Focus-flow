@@ -1,10 +1,13 @@
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import { Router, type Request, type Response } from 'express';
 import { getAdminFirestore, hasServiceAccountCredentials } from '../firebaseAdmin.js';
 import { rateLimiter } from '../security.js';
 
 const CODES_COL = 'wellbeing_connect_codes';
 const TOKENS_COL = 'wellbeing_device_tokens';
+const LOCAL_FALLBACK_FILE = path.resolve(process.cwd(), 'data', 'wellbeing_connect_store.json');
 
 const RESERVED_CODES = new Set([
   '123456',
@@ -17,7 +20,7 @@ const RESERVED_CODES = new Set([
   'TEST12',
 ]);
 
-// In-memory fallback store for local dev / unit tests without Firebase Admin credentials
+// Local + in-memory fallback store (used in local dev, unit tests, or when Firestore daily quota is exhausted)
 interface CodeRecord {
   code: string;
   ownerUid: string;
@@ -44,8 +47,82 @@ const memOwnerToCode = new Map<string, string>();
 const memTokens = new Map<string, DeviceTokenRecord>();
 const memDailySummaries = new Map<string, Record<string, unknown>>();
 const memSettings = new Map<string, Record<string, unknown>>();
+let localStoreLoaded = false;
+let testMemoryOnly = false;
+let firestoreQuotaCooldownUntilMs = 0;
+
+function isFirestoreQuotaOrUnavailableError(err: unknown): boolean {
+  if (!err) return false;
+  const code = (err as { code?: number | string })?.code;
+  if (code === 8 || code === '8' || code === 'resource-exhausted' || code === 'unavailable') {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return /RESOURCE_EXHAUSTED|Quota exceeded|UNAVAILABLE|DEADLINE_EXCEEDED/i.test(msg);
+}
+
+function shouldUseFirestore(): boolean {
+  if (!hasServiceAccountCredentials()) return false;
+  if (Date.now() < firestoreQuotaCooldownUntilMs) return false;
+  return true;
+}
+
+function markFirestoreQuotaExhausted(err: unknown): void {
+  if (isFirestoreQuotaOrUnavailableError(err)) {
+    firestoreQuotaCooldownUntilMs = Date.now() + 5 * 60_000;
+  }
+}
+
+function ensureLocalStoreLoaded(): void {
+  if (localStoreLoaded || testMemoryOnly) return;
+  localStoreLoaded = true;
+  try {
+    if (!fs.existsSync(LOCAL_FALLBACK_FILE)) return;
+    const raw = JSON.parse(fs.readFileSync(LOCAL_FALLBACK_FILE, 'utf8'));
+    if (Array.isArray(raw?.codes)) {
+      for (const rec of raw.codes as CodeRecord[]) {
+        if (rec?.code && rec?.ownerUid) {
+          memCodes.set(rec.code, rec);
+          memOwnerToCode.set(rec.ownerUid, rec.code);
+        }
+      }
+    }
+    if (Array.isArray(raw?.tokens)) {
+      for (const rec of raw.tokens as DeviceTokenRecord[]) {
+        if (rec?.tokenHash) memTokens.set(rec.tokenHash, rec);
+      }
+    }
+  } catch {
+    // ignore corrupt/unreadable fallback file
+  }
+}
+
+function persistLocalStore(): void {
+  if (testMemoryOnly) return;
+  try {
+    fs.mkdirSync(path.dirname(LOCAL_FALLBACK_FILE), { recursive: true });
+    fs.writeFileSync(
+      LOCAL_FALLBACK_FILE,
+      JSON.stringify(
+        {
+          codes: Array.from(memCodes.values()),
+          tokens: Array.from(memTokens.values()),
+          updatedAt: new Date().toISOString(),
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+  } catch {
+    // ignore read-only serverless filesystems
+  }
+}
 
 export function _resetWellbeingConnectMemoryForTests(): void {
+  testMemoryOnly = true;
+  localStoreLoaded = true;
+  firestoreQuotaCooldownUntilMs = 0;
   memCodes.clear();
   memOwnerToCode.clear();
   memTokens.clear();
@@ -158,110 +235,133 @@ function mergeDomainLists(
 // CORE OPERATIONS (Firestore Admin when configured, clean in-memory fallback)
 // ============================================================================
 
+function getOrCreateOwnerCodeLocal(owner: { uid: string; email: string; name: string }) {
+  ensureLocalStoreLoaded();
+  let code = memOwnerToCode.get(owner.uid);
+  const nowIso = new Date().toISOString();
+  if (!code) {
+    code = generateRandomConnectionCode();
+    memOwnerToCode.set(owner.uid, code);
+    memCodes.set(code, {
+      code,
+      ownerUid: owner.uid,
+      ownerEmail: owner.email,
+      ownerName: owner.name,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      active: true,
+    });
+    persistLocalStore();
+  }
+  const devices = Array.from(memTokens.values())
+    .filter((t) => t.ownerUid === owner.uid && !t.revoked)
+    .map((t) => ({
+      deviceId: t.deviceId,
+      deviceLabel: t.deviceLabel,
+      lastSyncAt: t.lastSyncAt,
+      createdAt: t.createdAt,
+    }));
+  return { code, updatedAt: memCodes.get(code)?.updatedAt || nowIso, devices };
+}
+
 async function getOrCreateOwnerCode(owner: { uid: string; email: string; name: string }): Promise<{
   code: string;
   updatedAt: string;
   devices: Array<{ deviceId: string; deviceLabel: string; lastSyncAt: string | null; createdAt: string }>;
 }> {
-  if (!hasServiceAccountCredentials()) {
-    let code = memOwnerToCode.get(owner.uid);
-    const nowIso = new Date().toISOString();
+  if (!shouldUseFirestore()) {
+    return getOrCreateOwnerCodeLocal(owner);
+  }
+
+  try {
+    const db = getAdminFirestore();
+    const ownerDocRef = db.doc(`users/${owner.uid}/digitalWellbeing/connectCode`);
+    const ownerSnap = await ownerDocRef.get();
+    let code = ownerSnap.exists ? String(ownerSnap.data()?.code || '') : '';
+    let updatedAt = ownerSnap.exists ? String(ownerSnap.data()?.updatedAt || '') : '';
+
     if (!code) {
+      const nowIso = new Date().toISOString();
       code = generateRandomConnectionCode();
-      memOwnerToCode.set(owner.uid, code);
-      memCodes.set(code, {
-        code,
-        ownerUid: owner.uid,
-        ownerEmail: owner.email,
-        ownerName: owner.name,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-        active: true,
+      updatedAt = nowIso;
+      await db.runTransaction(async (tx) => {
+        const codeRef = db.doc(`${CODES_COL}/${code}`);
+        tx.set(codeRef, {
+          code,
+          ownerUid: owner.uid,
+          ownerEmail: owner.email,
+          ownerName: owner.name,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          active: true,
+        });
+        tx.set(ownerDocRef, { userId: owner.uid, schemaVersion: 2, code, updatedAt: nowIso }, { merge: true });
       });
     }
-    const devices = Array.from(memTokens.values())
-      .filter((t) => t.ownerUid === owner.uid && !t.revoked)
-      .map((t) => ({
-        deviceId: t.deviceId,
-        deviceLabel: t.deviceLabel,
-        lastSyncAt: t.lastSyncAt,
-        createdAt: t.createdAt,
-      }));
-    return { code, updatedAt: memCodes.get(code)?.updatedAt || nowIso, devices };
-  }
 
-  const db = getAdminFirestore();
-  const ownerDocRef = db.doc(`users/${owner.uid}/digitalWellbeing/connectCode`);
-  const ownerSnap = await ownerDocRef.get();
-  let code = ownerSnap.exists ? String(ownerSnap.data()?.code || '') : '';
-  let updatedAt = ownerSnap.exists ? String(ownerSnap.data()?.updatedAt || '') : '';
-
-  if (!code) {
-    const nowIso = new Date().toISOString();
-    code = generateRandomConnectionCode();
-    updatedAt = nowIso;
-    await db.runTransaction(async (tx) => {
-      const codeRef = db.doc(`${CODES_COL}/${code}`);
-      tx.set(codeRef, {
-        code,
-        ownerUid: owner.uid,
-        ownerEmail: owner.email,
-        ownerName: owner.name,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-        active: true,
-      });
-      tx.set(ownerDocRef, { userId: owner.uid, schemaVersion: 2, code, updatedAt: nowIso }, { merge: true });
+    const tokSnap = await db
+      .collection(TOKENS_COL)
+      .where('ownerUid', '==', owner.uid)
+      .where('revoked', '==', false)
+      .limit(20)
+      .get();
+    const devices = tokSnap.docs.map((d) => {
+      const data = d.data();
+      return {
+        deviceId: String(data.deviceId || d.id),
+        deviceLabel: String(data.deviceLabel || 'Linked Browser'),
+        lastSyncAt: data.lastSyncAt ? String(data.lastSyncAt) : null,
+        createdAt: String(data.createdAt || ''),
+      };
     });
+
+    return { code, updatedAt, devices };
+  } catch (err) {
+    if (isFirestoreQuotaOrUnavailableError(err)) {
+      markFirestoreQuotaExhausted(err);
+      return getOrCreateOwnerCodeLocal(owner);
+    }
+    throw err;
   }
+}
 
-  const tokSnap = await db
-    .collection(TOKENS_COL)
-    .where('ownerUid', '==', owner.uid)
-    .where('revoked', '==', false)
-    .limit(20)
-    .get();
-  const devices = tokSnap.docs.map((d) => {
-    const data = d.data();
-    return {
-      deviceId: String(data.deviceId || d.id),
-      deviceLabel: String(data.deviceLabel || 'Linked Browser'),
-      lastSyncAt: data.lastSyncAt ? String(data.lastSyncAt) : null,
-      createdAt: String(data.createdAt || ''),
-    };
+function setOwnerConnectionCodeLocal(
+  owner: { uid: string; email: string; name: string },
+  desiredCode: string
+): { ok: true; code: string; updatedAt: string } | { ok: false; status: number; error: string } {
+  ensureLocalStoreLoaded();
+  const nowIso = new Date().toISOString();
+  const existing = memCodes.get(desiredCode);
+  if (existing && existing.ownerUid !== owner.uid) {
+    return { ok: false, status: 409, error: `Code "${desiredCode}" is already taken. Try a different custom code.` };
+  }
+  const prevCode = memOwnerToCode.get(owner.uid);
+  if (prevCode && prevCode !== desiredCode) {
+    memCodes.delete(prevCode);
+  }
+  memOwnerToCode.set(owner.uid, desiredCode);
+  memCodes.set(desiredCode, {
+    code: desiredCode,
+    ownerUid: owner.uid,
+    ownerEmail: owner.email,
+    ownerName: owner.name,
+    createdAt: existing?.createdAt || nowIso,
+    updatedAt: nowIso,
+    active: true,
   });
-
-  return { code, updatedAt, devices };
+  persistLocalStore();
+  return { ok: true, code: desiredCode, updatedAt: nowIso };
 }
 
 async function setOwnerConnectionCode(
   owner: { uid: string; email: string; name: string },
   desiredCode: string
 ): Promise<{ ok: true; code: string; updatedAt: string } | { ok: false; status: number; error: string }> {
-  const nowIso = new Date().toISOString();
-
-  if (!hasServiceAccountCredentials()) {
-    const existing = memCodes.get(desiredCode);
-    if (existing && existing.ownerUid !== owner.uid) {
-      return { ok: false, status: 409, error: `Code "${desiredCode}" is already taken. Try a different custom code.` };
-    }
-    const prevCode = memOwnerToCode.get(owner.uid);
-    if (prevCode && prevCode !== desiredCode) {
-      memCodes.delete(prevCode);
-    }
-    memOwnerToCode.set(owner.uid, desiredCode);
-    memCodes.set(desiredCode, {
-      code: desiredCode,
-      ownerUid: owner.uid,
-      ownerEmail: owner.email,
-      ownerName: owner.name,
-      createdAt: existing?.createdAt || nowIso,
-      updatedAt: nowIso,
-      active: true,
-    });
-    return { ok: true, code: desiredCode, updatedAt: nowIso };
+  if (!shouldUseFirestore()) {
+    return setOwnerConnectionCodeLocal(owner, desiredCode);
   }
 
+  const nowIso = new Date().toISOString();
   const db = getAdminFirestore();
   const ownerDocRef = db.doc(`users/${owner.uid}/digitalWellbeing/connectCode`);
   const nextCodeRef = db.doc(`${CODES_COL}/${desiredCode}`);
@@ -292,34 +392,51 @@ async function setOwnerConnectionCode(
     if (err instanceof Error && err.message === 'CODE_TAKEN') {
       return { ok: false, status: 409, error: `Code "${desiredCode}" is already taken. Try a different custom code.` };
     }
+    if (isFirestoreQuotaOrUnavailableError(err)) {
+      markFirestoreQuotaExhausted(err);
+      return setOwnerConnectionCodeLocal(owner, desiredCode);
+    }
     throw err;
   }
 }
 
+function revokeOwnerDeviceLocal(ownerUid: string, deviceId: string): number {
+  ensureLocalStoreLoaded();
+  let count = 0;
+  for (const [k, rec] of memTokens.entries()) {
+    if (rec.ownerUid === ownerUid && rec.deviceId === deviceId && !rec.revoked) {
+      memTokens.set(k, { ...rec, revoked: true });
+      count++;
+    }
+  }
+  if (count > 0) persistLocalStore();
+  return count;
+}
+
 async function revokeOwnerDevice(ownerUid: string, deviceId: string): Promise<number> {
-  if (!hasServiceAccountCredentials()) {
+  if (!shouldUseFirestore()) {
+    return revokeOwnerDeviceLocal(ownerUid, deviceId);
+  }
+  try {
+    const db = getAdminFirestore();
+    const snap = await db
+      .collection(TOKENS_COL)
+      .where('ownerUid', '==', ownerUid)
+      .where('deviceId', '==', deviceId)
+      .get();
     let count = 0;
-    for (const [k, rec] of memTokens.entries()) {
-      if (rec.ownerUid === ownerUid && rec.deviceId === deviceId && !rec.revoked) {
-        memTokens.set(k, { ...rec, revoked: true });
-        count++;
-      }
+    for (const d of snap.docs) {
+      await d.ref.update({ revoked: true });
+      count++;
     }
     return count;
+  } catch (err) {
+    if (isFirestoreQuotaOrUnavailableError(err)) {
+      markFirestoreQuotaExhausted(err);
+      return revokeOwnerDeviceLocal(ownerUid, deviceId);
+    }
+    throw err;
   }
-
-  const db = getAdminFirestore();
-  const snap = await db
-    .collection(TOKENS_COL)
-    .where('ownerUid', '==', ownerUid)
-    .where('deviceId', '==', deviceId)
-    .get();
-  let count = 0;
-  for (const d of snap.docs) {
-    await d.ref.update({ revoked: true });
-    count++;
-  }
-  return count;
 }
 
 export async function redeemConnectionCode(params: {
@@ -340,14 +457,26 @@ export async function redeemConnectionCode(params: {
   const nowIso = new Date().toISOString();
 
   let codeDoc: CodeRecord | null = null;
-  if (!hasServiceAccountCredentials()) {
-    codeDoc = memCodes.get(code) || null;
-  } else {
-    const db = getAdminFirestore();
-    const snap = await db.doc(`${CODES_COL}/${code}`).get();
-    if (snap.exists) {
-      codeDoc = snap.data() as CodeRecord;
+  let useLocal = !shouldUseFirestore();
+  if (!useLocal) {
+    try {
+      const db = getAdminFirestore();
+      const snap = await db.doc(`${CODES_COL}/${code}`).get();
+      if (snap.exists) {
+        codeDoc = snap.data() as CodeRecord;
+      }
+    } catch (err) {
+      if (isFirestoreQuotaOrUnavailableError(err)) {
+        markFirestoreQuotaExhausted(err);
+        useLocal = true;
+      } else {
+        throw err;
+      }
     }
+  }
+  if (useLocal || !codeDoc) {
+    ensureLocalStoreLoaded();
+    codeDoc = memCodes.get(code) || codeDoc;
   }
 
   if (!codeDoc || !codeDoc.active || !codeDoc.ownerUid) {
@@ -368,11 +497,22 @@ export async function redeemConnectionCode(params: {
     revoked: false,
   };
 
-  if (!hasServiceAccountCredentials()) {
+  if (useLocal) {
     memTokens.set(tokenHash, tokenRecord);
+    persistLocalStore();
   } else {
-    const db = getAdminFirestore();
-    await db.doc(`${TOKENS_COL}/${tokenHash}`).set(tokenRecord);
+    try {
+      const db = getAdminFirestore();
+      await db.doc(`${TOKENS_COL}/${tokenHash}`).set(tokenRecord);
+    } catch (err) {
+      if (isFirestoreQuotaOrUnavailableError(err)) {
+        markFirestoreQuotaExhausted(err);
+        memTokens.set(tokenHash, tokenRecord);
+        persistLocalStore();
+      } else {
+        throw err;
+      }
+    }
   }
 
   return {
@@ -381,6 +521,52 @@ export async function redeemConnectionCode(params: {
     ownerName: codeDoc.ownerName || 'FocusFlow User',
     ownerEmail: codeDoc.ownerEmail || '',
     code,
+  };
+}
+
+function syncWithDeviceTokenLocal(
+  tokenHash: string,
+  dateStr: string,
+  incomingDomains: Array<Record<string, unknown>>,
+  idleSeconds: number,
+  shieldEnabled: boolean,
+  syncedAt: string
+): { ok: true; syncedAt: string; blockerConfig?: unknown; customRules?: unknown } | { ok: false; status: number; error: string } {
+  ensureLocalStoreLoaded();
+  const rec = memTokens.get(tokenHash);
+  if (!rec || rec.revoked) {
+    return { ok: false, status: 401, error: 'Device disconnected or token revoked.' };
+  }
+  const dayKey = `${rec.ownerUid}:${dateStr}`;
+  const prevDoc = memDailySummaries.get(dayKey);
+  const prevDomains = Array.isArray((prevDoc?.extensionSnapshot as Record<string, unknown> | undefined)?.domains)
+    ? ((prevDoc?.extensionSnapshot as Record<string, unknown>).domains as Array<Record<string, unknown>>)
+    : [];
+  const mergedDomains = mergeDomainLists(prevDomains, incomingDomains);
+  memDailySummaries.set(dayKey, {
+    userId: rec.ownerUid,
+    schemaVersion: 2,
+    dateStr,
+    extensionSnapshot: {
+      dateStr,
+      syncedAt,
+      domains: mergedDomains,
+      idleSeconds,
+      extensionVersion: '2.0.0',
+      shieldEnabled,
+      deviceId: rec.deviceId,
+    },
+    deviceId: rec.deviceId,
+    updatedAt: syncedAt,
+  });
+  memTokens.set(tokenHash, { ...rec, lastSyncAt: syncedAt });
+  persistLocalStore();
+  const settings = memSettings.get(rec.ownerUid) || {};
+  return {
+    ok: true,
+    syncedAt,
+    blockerConfig: settings.blockerConfig,
+    customRules: settings.customRules,
   };
 }
 
@@ -407,92 +593,71 @@ export async function syncWithDeviceToken(params: {
   const incomingDomains = sanitizeIncomingDomains(params.domains);
   const idleSeconds = Math.max(0, Math.min(86400, Math.round(Number(params.idleSeconds) || 0)));
 
-  if (!hasServiceAccountCredentials()) {
-    const rec = memTokens.get(tokenHash);
-    if (!rec || rec.revoked) {
-      return { ok: false, status: 401, error: 'Device disconnected or token revoked.' };
+  if (!shouldUseFirestore()) {
+    return syncWithDeviceTokenLocal(tokenHash, params.dateStr, incomingDomains, idleSeconds, Boolean(params.shieldEnabled), syncedAt);
+  }
+
+  try {
+    const db = getAdminFirestore();
+    const tokRef = db.doc(`${TOKENS_COL}/${tokenHash}`);
+    const tokSnap = await tokRef.get();
+    if (!tokSnap.exists) {
+      ensureLocalStoreLoaded();
+      if (memTokens.has(tokenHash)) {
+        return syncWithDeviceTokenLocal(tokenHash, params.dateStr, incomingDomains, idleSeconds, Boolean(params.shieldEnabled), syncedAt);
+      }
+      return { ok: false, status: 401, error: 'Invalid device token.' };
     }
-    const dayKey = `${rec.ownerUid}:${params.dateStr}`;
-    const prevDoc = memDailySummaries.get(dayKey);
-    const prevDomains = Array.isArray((prevDoc?.extensionSnapshot as Record<string, unknown> | undefined)?.domains)
-      ? ((prevDoc?.extensionSnapshot as Record<string, unknown>).domains as Array<Record<string, unknown>>)
-      : [];
+    const rec = tokSnap.data() as DeviceTokenRecord;
+    if (rec.revoked || !rec.ownerUid) {
+      return { ok: false, status: 401, error: 'Device has been disconnected from FocusFlow.' };
+    }
+
+    const dayRef = db.doc(`users/${rec.ownerUid}/digitalWellbeing/dailySummaries/days/${params.dateStr}`);
+    const settingsRef = db.doc(`users/${rec.ownerUid}/digitalWellbeing/settings`);
+    const [daySnap, settingsSnap] = await Promise.all([dayRef.get(), settingsRef.get()]);
+
+    const prevDomains =
+      daySnap.exists && Array.isArray(daySnap.data()?.extensionSnapshot?.domains)
+        ? (daySnap.data()?.extensionSnapshot?.domains as Array<Record<string, unknown>>)
+        : [];
     const mergedDomains = mergeDomainLists(prevDomains, incomingDomains);
-    memDailySummaries.set(dayKey, {
-      userId: rec.ownerUid,
-      schemaVersion: 2,
-      dateStr: params.dateStr,
-      extensionSnapshot: {
+
+    await dayRef.set(
+      {
+        userId: rec.ownerUid,
+        schemaVersion: 2,
         dateStr: params.dateStr,
-        syncedAt,
-        domains: mergedDomains,
-        idleSeconds,
-        extensionVersion: '2.0.0',
-        shieldEnabled: Boolean(params.shieldEnabled),
+        extensionSnapshot: {
+          dateStr: params.dateStr,
+          syncedAt,
+          domains: mergedDomains,
+          idleSeconds: Math.max(Number(daySnap.data()?.extensionSnapshot?.idleSeconds || 0), idleSeconds),
+          extensionVersion: '2.0.0',
+          shieldEnabled: Boolean(params.shieldEnabled),
+          deviceId: rec.deviceId,
+        },
         deviceId: rec.deviceId,
+        updatedAt: syncedAt,
       },
-      deviceId: rec.deviceId,
-      updatedAt: syncedAt,
-    });
-    memTokens.set(tokenHash, { ...rec, lastSyncAt: syncedAt });
-    const settings = memSettings.get(rec.ownerUid) || {};
+      { merge: true }
+    );
+    await tokRef.update({ lastSyncAt: syncedAt }).catch(() => {});
+
+    const settingsData = settingsSnap.exists ? settingsSnap.data() : null;
     return {
       ok: true,
       syncedAt,
-      blockerConfig: settings.blockerConfig,
-      customRules: settings.customRules,
+      blockerConfig: settingsData?.blockerConfig,
+      customRules: settingsData?.customRules,
     };
+  } catch (err) {
+    if (isFirestoreQuotaOrUnavailableError(err)) {
+      markFirestoreQuotaExhausted(err);
+      return syncWithDeviceTokenLocal(tokenHash, params.dateStr, incomingDomains, idleSeconds, Boolean(params.shieldEnabled), syncedAt);
+    }
+    throw err;
   }
-
-  const db = getAdminFirestore();
-  const tokRef = db.doc(`${TOKENS_COL}/${tokenHash}`);
-  const tokSnap = await tokRef.get();
-  if (!tokSnap.exists) {
-    return { ok: false, status: 401, error: 'Invalid device token.' };
-  }
-  const rec = tokSnap.data() as DeviceTokenRecord;
-  if (rec.revoked || !rec.ownerUid) {
-    return { ok: false, status: 401, error: 'Device has been disconnected from FocusFlow.' };
-  }
-
-  const dayRef = db.doc(`users/${rec.ownerUid}/digitalWellbeing/dailySummaries/days/${params.dateStr}`);
-  const settingsRef = db.doc(`users/${rec.ownerUid}/digitalWellbeing/settings`);
-  const [daySnap, settingsSnap] = await Promise.all([dayRef.get(), settingsRef.get()]);
-
-  const prevDomains =
-    daySnap.exists && Array.isArray(daySnap.data()?.extensionSnapshot?.domains)
-      ? (daySnap.data()?.extensionSnapshot?.domains as Array<Record<string, unknown>>)
-      : [];
-  const mergedDomains = mergeDomainLists(prevDomains, incomingDomains);
-
-  await dayRef.set(
-    {
-      userId: rec.ownerUid,
-      schemaVersion: 2,
-      dateStr: params.dateStr,
-      extensionSnapshot: {
-        dateStr: params.dateStr,
-        syncedAt,
-        domains: mergedDomains,
-        idleSeconds: Math.max(Number(daySnap.data()?.extensionSnapshot?.idleSeconds || 0), idleSeconds),
-        extensionVersion: '2.0.0',
-        shieldEnabled: Boolean(params.shieldEnabled),
-        deviceId: rec.deviceId,
-      },
-      deviceId: rec.deviceId,
-      updatedAt: syncedAt,
-    },
-    { merge: true }
-  );
-  await tokRef.update({ lastSyncAt: syncedAt }).catch(() => {});
-
-  const settingsData = settingsSnap.exists ? settingsSnap.data() : null;
-  return {
-    ok: true,
-    syncedAt,
-    blockerConfig: settingsData?.blockerConfig,
-    customRules: settingsData?.customRules,
-  };
 }
 
 // ============================================================================

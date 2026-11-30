@@ -342,34 +342,39 @@ async function ensureValidFirebaseIdTokenUnlocked(session) {
   }
 }
 
-async function resolveConnectApiOrigin() {
-  try {
-    const tabs = await chrome.tabs.query({});
-    const openFocusTab = tabs.find((t) => {
-      try {
-        return EXACT_APPROVED_APP_ORIGINS.has(new URL(t.url || '').origin);
-      } catch {
-        return false;
-      }
-    });
-    if (openFocusTab && openFocusTab.url) {
-      return new URL(openFocusTab.url).origin;
-    }
-  } catch {
-    // ignore
-  }
+async function getCandidateConnectApiOrigins() {
+  const ordered = [];
+  const add = (origin) => {
+    if (origin && !ordered.includes(origin)) ordered.push(origin);
+  };
+  // Prefer live local dev server when running on localhost
   for (const localOrigin of ['http://localhost:3000', 'http://localhost:5173']) {
     try {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 350);
       const res = await fetch(localOrigin, { method: 'GET', signal: ctrl.signal });
       clearTimeout(timer);
-      if (res.ok) return localOrigin;
+      if (res.ok) add(localOrigin);
     } catch {
       // not running locally
     }
   }
-  return 'https://focus-flow-by-atif.vercel.app';
+  // Then check any open approved FocusFlow tab
+  try {
+    const tabs = await chrome.tabs.query({});
+    for (const t of tabs) {
+      try {
+        const origin = new URL(t.url || '').origin;
+        if (EXACT_APPROVED_APP_ORIGINS.has(origin)) add(origin);
+      } catch {
+        // ignore
+      }
+    }
+  } catch {
+    // ignore
+  }
+  add('https://focus-flow-by-atif.vercel.app');
+  return ordered;
 }
 
 async function syncSnapshotViaCodeTokenUnlocked(store) {
@@ -1179,27 +1184,42 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (!rawCode) {
         return { ok: false, error: 'Please enter a connection code.' };
       }
-      const apiOrigin = await resolveConnectApiOrigin();
+      const candidateOrigins = await getCandidateConnectApiOrigins();
       const browserName = navigator.userAgent.includes('Edg/') ? 'Edge' : 'Chrome';
       const deviceLabel = `${browserName} Extension (${store.deviceId.slice(-5)})`;
       try {
-        const res = await fetch(`${apiOrigin}/api/wellbeing/connect/redeem`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            code: rawCode,
-            deviceId: store.deviceId,
-            deviceLabel,
-          }),
-        });
-        const json = await res.json().catch(() => ({}));
-        if (!res.ok || !json.ok || !json.deviceToken) {
-          return { ok: false, error: json.error || `Connection failed (HTTP ${res.status})` };
+        let res = null;
+        let json = {};
+        let chosenOrigin = candidateOrigins[0] || 'https://focus-flow-by-atif.vercel.app';
+        for (const origin of candidateOrigins) {
+          try {
+            const attempt = await fetch(`${origin}/api/wellbeing/connect/redeem`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                code: rawCode,
+                deviceId: store.deviceId,
+                deviceLabel,
+              }),
+            });
+            const attemptJson = await attempt.json().catch(() => ({}));
+            res = attempt;
+            json = attemptJson;
+            chosenOrigin = origin;
+            // If this origin doesn't have the route yet (404 API route not found), try the next candidate
+            const isRouteMissing = attempt.status === 404 && String(attemptJson?.error || '').toLowerCase().includes('api route not found');
+            if (!isRouteMissing) break;
+          } catch {
+            // try next candidate origin
+          }
+        }
+        if (!res || !res.ok || !json.ok || !json.deviceToken) {
+          return { ok: false, error: json.error || (res ? `Connection failed (HTTP ${res.status})` : 'Could not reach FocusFlow server.') };
         }
         const linkedAt = new Date().toISOString();
         const codeLinkSession = {
           deviceToken: json.deviceToken,
-          apiOrigin,
+          apiOrigin: chosenOrigin,
           code: json.code || rawCode.toUpperCase(),
           ownerEmail: json.ownerEmail || '',
           ownerName: json.ownerName || 'FocusFlow User',

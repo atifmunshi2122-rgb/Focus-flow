@@ -525,9 +525,9 @@ export const WellbeingPrivacyCenter: React.FC<WellbeingPrivacyCenterProps> = ({
               type="text"
               value={customCodeInput}
               onChange={(e) => setCustomCodeInput(e.target.value.toUpperCase())}
-              placeholder="Set custom code (e.g. ATIF2122, 6–20 chars)"
+              placeholder="Custom code (e.g. ATIF2122)"
               maxLength={20}
-              className="flex-1 min-w-[180px] px-2.5 py-1.5 rounded-lg bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] font-mono uppercase text-[var(--ff-text-primary)] focus:outline-none"
+              className="flex-1 min-w-[180px] px-2.5 py-1.5 rounded-lg bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] font-mono uppercase placeholder:normal-case text-[var(--ff-text-primary)] focus:outline-none"
             />
             <ThemeButton variant="secondary" size="xs" type="submit" loading={connectSaving} disabled={customCodeInput.trim().length < 6}>
               Save Custom Code
