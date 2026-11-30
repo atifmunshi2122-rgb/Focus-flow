@@ -157,13 +157,14 @@ export function computeGamificationFromRealData(input: {
   let completedTopicsCount = 0;
 
   for (const topic of topics) {
-    if (topic.deletedAt || seenTopicIds.has(topic.id)) continue;
+    if (seenTopicIds.has(topic.id)) continue;
     const isMastered =
       Boolean(topic.theory && topic.practice) ||
       (topic as any).status === 'mastered' ||
       (topic as any).status === 'completed' ||
       (topic as any).completed === true;
     const hasPartialProgress = !isMastered && Boolean(topic.theory || topic.practice || topic.pyq);
+    const archivedTag = topic.deletedAt ? ' (Archived)' : '';
 
     if (isMastered) {
       seenTopicIds.add(topic.id);
@@ -177,7 +178,7 @@ export function computeGamificationFromRealData(input: {
         sourceId: topic.id,
         amount: XP_REWARDS.topic_completion,
         createdAt: ts,
-        description: `Mastered topic: ${topic.subtopic || topic.topic || topic.subjectCode}`,
+        description: `Mastered topic${archivedTag}: ${topic.subtopic || topic.topic || topic.subjectCode}`,
       });
     } else if (hasPartialProgress) {
       seenTopicIds.add(topic.id);
@@ -192,7 +193,7 @@ export function computeGamificationFromRealData(input: {
         sourceId: topic.id,
         amount: 15,
         createdAt: ts,
-        description: `Studied topic (${flags}): ${topic.subtopic || topic.topic || topic.subjectCode}`,
+        description: `Studied topic${archivedTag} (${flags}): ${topic.subtopic || topic.topic || topic.subjectCode}`,
       });
     }
   }

@@ -45,10 +45,9 @@ import { ProductivityScoreCard } from './ProductivityScoreCard.tsx';
 import { DailyProductivityTimeline } from './DailyProductivityTimeline.tsx';
 import { SmartDailyPlanner } from './SmartDailyPlanner.tsx';
 import { FocusEnergyHeatmapCard } from './FocusEnergyHeatmapCard.tsx';
-import { DigitalWellbeingCard } from './DigitalWellbeingCard.tsx';
 
 export const FocusAnalytics: React.FC = () => {
-  const { refreshKey, settings, firebaseUser, user } = useApp();
+  const { refreshKey, settings, firebaseUser, user, setCurrentTab } = useApp();
   const activeUid = firebaseUser?.uid || user?.id || null;
   const { isDisabled, intensity } = useMotionPreferences();
   const factor = getIntensityFactor(intensity);
@@ -696,8 +695,24 @@ export const FocusAnalytics: React.FC = () => {
         </div>
       </ThemeCard>
 
-      {/* Digital Wellbeing & Chrome Extension Telemetry */}
-      <DigitalWellbeingCard uid={activeUid} todayStr={todayStr} focusMinutesToday={todayMinutes} />
+      {/* Digital Wellbeing 2.0 Standalone Module Link */}
+      <ThemeCard className="p-4 flex flex-wrap items-center justify-between gap-3 border border-indigo-500/25 bg-indigo-500/[0.04]">
+        <div>
+          <h3 className="text-sm font-bold text-[var(--ff-text-primary)]">
+            Digital Wellbeing 2.0 Module
+          </h3>
+          <p className="text-xs text-[var(--ff-text-muted)]">
+            Browser telemetry, Focus Shield, YouTube Study Mode, Doomscroll Tax Bridge &amp; Cross-Profile Sync now live in their own dedicated tab.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setCurrentTab('wellbeing')}
+          className="px-3.5 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white text-xs font-semibold transition cursor-pointer"
+        >
+          Open Digital Wellbeing →
+        </button>
+      </ThemeCard>
 
       {/* Peak Energy & Time-of-Day Chronotype Heatmap */}
       <FocusEnergyHeatmapCard sessions={sessions} />

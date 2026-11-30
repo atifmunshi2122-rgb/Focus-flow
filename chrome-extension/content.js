@@ -150,6 +150,17 @@
         type: 'UPDATE_PRIVACY_SETTINGS',
         privacySettings: p.privacySettings || {},
       });
+    } else if (raw.type === 'FF_WB_SYNC_FINANCE') {
+      safeSendMessage({
+        type: 'UPDATE_FINANCE_CONTEXT',
+        safeToSpend: p.safeToSpend ?? null,
+        currency: typeof p.currency === 'string' ? p.currency : 'INR',
+      });
+    } else if (raw.type === 'FF_WB_CONSUME_CAPTURES') {
+      safeSendMessage({
+        type: 'CONSUME_PENDING_CAPTURES',
+        ids: Array.isArray(p.ids) ? p.ids : [],
+      });
     } else if (raw.type === 'FF_WB_REQUEST_SNAPSHOT') {
       pushSnapshotToApp(raw.messageId);
     } else if (raw.type === 'FF_WB_CLEAR_LOCAL_HISTORY') {

@@ -100,7 +100,7 @@ export const GamificationHubView: React.FC = () => {
         api.getTasks().catch(() => []),
         api.getFocusSessions().catch(() => []),
         api.getStudySubjects().catch(() => []),
-        api.getStudyTopics().catch(() => []),
+        api.getStudyTopicsForXp().catch(() => []),
         api.getStudyPlanTasks().catch(() => []),
         api.getStudyRevisions().catch(() => []),
         api.getHabits().catch(() => habits || []),

@@ -15685,6 +15685,7 @@ var memOwnerToCode = /* @__PURE__ */ new Map();
 var memTokens = /* @__PURE__ */ new Map();
 var memDailySummaries = /* @__PURE__ */ new Map();
 var memSettings = /* @__PURE__ */ new Map();
+var memFocusStates = /* @__PURE__ */ new Map();
 var localStoreLoaded = false;
 var testMemoryOnly = false;
 var firestoreQuotaCooldownUntilMs = 0;
@@ -16078,6 +16079,82 @@ async function redeemConnectionCode(params) {
     code
   };
 }
+function getEffectiveLiveFocusState(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const s = raw;
+  const updatedAtMs = Number(s.updatedAtMs || 0);
+  const stale = updatedAtMs > 0 && Date.now() - updatedAtMs > 3 * 60 * 60 * 1e3;
+  return {
+    isRunning: stale ? false : Boolean(s.isRunning),
+    isBreak: stale ? false : Boolean(s.isBreak),
+    subjectCode: typeof s.subjectCode === "string" ? s.subjectCode.slice(0, 64) : null,
+    secondsLeft: Math.max(0, Math.round(Number(s.secondsLeft || 0))),
+    updatedAt: typeof s.updatedAt === "string" ? s.updatedAt : (/* @__PURE__ */ new Date()).toISOString(),
+    updatedAtMs
+  };
+}
+async function setOwnerLiveFocusState(ownerUid, patch) {
+  const nowMs = Date.now();
+  const state = {
+    isRunning: Boolean(patch.isRunning),
+    isBreak: Boolean(patch.isBreak),
+    subjectCode: typeof patch.subjectCode === "string" && patch.subjectCode.trim() ? patch.subjectCode.trim().slice(0, 64) : null,
+    secondsLeft: Math.max(0, Math.round(Number(patch.secondsLeft || 0))),
+    updatedAt: new Date(nowMs).toISOString(),
+    updatedAtMs: nowMs
+  };
+  memFocusStates.set(ownerUid, state);
+  if (shouldUseFirestore()) {
+    try {
+      const db = getAdminFirestore();
+      await db.doc(`users/${ownerUid}/digitalWellbeing/settings`).set(
+        { liveFocusState: state, updatedAt: state.updatedAt },
+        { merge: true }
+      );
+    } catch (err) {
+      markFirestoreQuotaExhausted(err);
+    }
+  }
+  return state;
+}
+async function getOwnerConnectSummary(ownerUid, dateStr) {
+  ensureLocalStoreLoaded();
+  const dayKey = `${ownerUid}:${dateStr}`;
+  const localDoc = memDailySummaries.get(dayKey);
+  let localSnap = localDoc?.extensionSnapshot || null;
+  let liveFocusState = getEffectiveLiveFocusState(memFocusStates.get(ownerUid));
+  if (shouldUseFirestore()) {
+    try {
+      const db = getAdminFirestore();
+      const [daySnap, settingsSnap] = await Promise.all([
+        db.doc(`users/${ownerUid}/digitalWellbeing/dailySummaries/days/${dateStr}`).get(),
+        db.doc(`users/${ownerUid}/digitalWellbeing/settings`).get()
+      ]);
+      const cloudSnap = daySnap.exists ? daySnap.data()?.extensionSnapshot || null : null;
+      if (cloudSnap) {
+        const cloudDomains = Array.isArray(cloudSnap.domains) ? cloudSnap.domains : [];
+        const localDomains = Array.isArray(localSnap?.domains) ? localSnap.domains : [];
+        const merged = mergeDomainLists(cloudDomains, localDomains);
+        localSnap = {
+          ...cloudSnap,
+          ...localSnap || {},
+          domains: merged,
+          idleSeconds: Math.max(Number(cloudSnap.idleSeconds || 0), Number(localSnap?.idleSeconds || 0))
+        };
+      }
+      if (!liveFocusState && settingsSnap.exists) {
+        liveFocusState = getEffectiveLiveFocusState(settingsSnap.data()?.liveFocusState);
+      }
+    } catch (err) {
+      markFirestoreQuotaExhausted(err);
+    }
+  }
+  return {
+    dateStr,
+    extensionSnapshot: localSnap,
+    liveFocusState
+  };
+}
 function syncWithDeviceTokenLocal(tokenHash, dateStr, incomingDomains, idleSeconds, shieldEnabled, syncedAt) {
   ensureLocalStoreLoaded();
   const rec = memTokens.get(tokenHash);
@@ -16111,7 +16188,8 @@ function syncWithDeviceTokenLocal(tokenHash, dateStr, incomingDomains, idleSecon
     ok: true,
     syncedAt,
     blockerConfig: settings.blockerConfig,
-    customRules: settings.customRules
+    customRules: settings.customRules,
+    liveFocusState: getEffectiveLiveFocusState(memFocusStates.get(rec.ownerUid) || settings.liveFocusState)
   };
 }
 async function syncWithDeviceToken(params) {
@@ -16170,11 +16248,15 @@ async function syncWithDeviceToken(params) {
     await tokRef.update({ lastSyncAt: syncedAt }).catch(() => {
     });
     const settingsData = settingsSnap.exists ? settingsSnap.data() : null;
+    const liveFocusState = getEffectiveLiveFocusState(
+      memFocusStates.get(rec.ownerUid) || settingsData?.liveFocusState
+    );
     return {
       ok: true,
       syncedAt,
       blockerConfig: settingsData?.blockerConfig,
-      customRules: settingsData?.customRules
+      customRules: settingsData?.customRules,
+      liveFocusState
     };
   } catch (err) {
     if (isFirestoreQuotaOrUnavailableError(err)) {
@@ -16285,6 +16367,43 @@ wellbeingConnectOwnerRouter.delete("/wellbeing/connect-code/devices/:deviceId", 
     res.status(200).json({ ok: true, revokedCount });
   } catch (err) {
     res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Failed to revoke device." });
+  }
+});
+wellbeingConnectOwnerRouter.post("/wellbeing/connect/focus-state", async (req, res) => {
+  const owner = getAuthUser(req);
+  if (!owner) {
+    res.status(401).json({ ok: false, error: "Unauthorized" });
+    return;
+  }
+  try {
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const liveFocusState = await setOwnerLiveFocusState(owner.uid, {
+      isRunning: Boolean(body.isRunning),
+      isBreak: Boolean(body.isBreak),
+      subjectCode: typeof body.subjectCode === "string" ? body.subjectCode : null,
+      secondsLeft: Number(body.secondsLeft || 0)
+    });
+    res.status(200).json({ ok: true, liveFocusState });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Failed to update live focus state." });
+  }
+});
+wellbeingConnectOwnerRouter.get("/wellbeing/connect/summary", async (req, res) => {
+  const owner = getAuthUser(req);
+  if (!owner) {
+    res.status(401).json({ ok: false, error: "Unauthorized" });
+    return;
+  }
+  const dateStr = String(req.query.dateStr || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    res.status(400).json({ ok: false, error: "Invalid dateStr (expected YYYY-MM-DD)." });
+    return;
+  }
+  try {
+    const summary = await getOwnerConnectSummary(owner.uid, dateStr);
+    res.status(200).json({ ok: true, ...summary });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Failed to load summary." });
   }
 });
 

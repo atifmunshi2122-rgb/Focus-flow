@@ -8,6 +8,7 @@ import {
   formatWellbeingDuration,
   loadBlockerConfig,
   loadCustomSiteRules,
+  loadExtensionSnapshot,
   loadPrivacySettings,
   saveExtensionSnapshot,
   type ExtensionSyncSnapshot,
@@ -28,6 +29,7 @@ import {
   type BridgeMessageType,
 } from '../../lib/wellbeing/protocol.ts';
 import { haptics } from '../../lib/haptics.ts';
+import { api } from '../../lib/api.ts';
 
 interface PendingAwayPrompt {
   startedAt: string;
@@ -85,20 +87,71 @@ export const FocusWellbeingMonitor: React.FC = () => {
   const dedupeRef = useRef<MessageDedupeWindow>(new MessageDedupeWindow(400));
   const [pendingPrompt, setPendingPrompt] = useState<PendingAwayPrompt | null>(null);
 
-  // 0. Pull user-wise Digital Wellbeing & Blocker config from Firestore + flush offline queue on reconnect
+  // 0. Pull user-wise Digital Wellbeing & Blocker config from Firestore + fallback connect summary
   useEffect(() => {
     if (!activeUid) return;
     const todayStr = getTodayDateString(tz);
-    void pullWellbeingFromCloud(activeUid, todayStr).then(() => flushWellbeingSyncQueue(activeUid));
+
+    const pullSummaryFallback = async () => {
+      if (!firebaseUser) return;
+      try {
+        const token = await firebaseUser.getIdToken();
+        if (!token) return;
+        const res = await fetch(`/api/wellbeing/connect/summary?dateStr=${encodeURIComponent(todayStr)}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok) return;
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          extensionSnapshot?: ExtensionSyncSnapshot | null;
+        } | null;
+        if (!data?.ok || !data.extensionSnapshot) return;
+
+        const existing = loadExtensionSnapshot(activeUid, todayStr);
+        const byDomain = new Map<string, ExtensionSyncSnapshot['domains'][number]>();
+        for (const d of existing?.domains || []) {
+          if (d?.domain) byDomain.set(d.domain, { ...d });
+        }
+        for (const d of data.extensionSnapshot.domains || []) {
+          if (!d?.domain) continue;
+          const prev = byDomain.get(d.domain);
+          if (!prev || (d.seconds || 0) > (prev.seconds || 0)) {
+            byDomain.set(d.domain, { ...d });
+          }
+        }
+        const merged: ExtensionSyncSnapshot = {
+          ...(existing || data.extensionSnapshot),
+          ...data.extensionSnapshot,
+          dateStr: todayStr,
+          domains: Array.from(byDomain.values()).sort((a, b) => (b.seconds || 0) - (a.seconds || 0)),
+          idleSeconds: Math.max(existing?.idleSeconds || 0, data.extensionSnapshot.idleSeconds || 0),
+        };
+        saveExtensionSnapshot(activeUid, merged);
+      } catch {
+        // ignore network/offline errors
+      }
+    };
+
+    void pullWellbeingFromCloud(activeUid, todayStr)
+      .then(() => flushWellbeingSyncQueue(activeUid))
+      .then(() => pullSummaryFallback());
+
+    const summaryTimer = window.setInterval(() => {
+      void pullSummaryFallback();
+    }, 60_000);
 
     const onOnline = () => {
       void flushWellbeingSyncQueue(activeUid);
+      void pullSummaryFallback();
     };
     window.addEventListener('online', onOnline);
-    return () => window.removeEventListener('online', onOnline);
-  }, [activeUid, tz]);
+    return () => {
+      window.clearInterval(summaryTimer);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [activeUid, firebaseUser, tz]);
 
-  // 1. Broadcast live Focus & Break state to Chrome Extension via strict protocol v2.0
+  // 1. Broadcast live Focus & Break state to Chrome Extension + Cross-Profile Server
   useEffect(() => {
     postStrictBridgeMessage('FF_WB_FOCUS_STATE', {
       isRunning: isWorkFocusActive,
@@ -109,6 +162,40 @@ export const FocusWellbeingMonitor: React.FC = () => {
       dateStr: getTodayDateString(tz),
     });
   }, [isWorkFocusActive, isBreakActive, timerMode, timeLeft, activeStudySubjectCode, tz]);
+
+  useEffect(() => {
+    if (!firebaseUser) return;
+    const pushFocusStateToServer = async () => {
+      try {
+        const token = await firebaseUser.getIdToken();
+        if (!token) return;
+        await fetch('/api/wellbeing/connect/focus-state', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            isRunning: isWorkFocusActive,
+            isBreak: isBreakActive,
+            subjectCode: activeStudySubjectCode || null,
+            secondsLeft: timeLeft,
+          }),
+        });
+      } catch {
+        // ignore transient network error
+      }
+    };
+
+    void pushFocusStateToServer();
+    if (!isRunning) return;
+    const heartbeat = window.setInterval(() => {
+      void pushFocusStateToServer();
+    }, 25_000);
+    return () => window.clearInterval(heartbeat);
+    // Intentionally omit `timeLeft` so we push immediately on start/pause/break/subject change and every 25s heartbeat
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [firebaseUser, isRunning, isWorkFocusActive, isBreakActive, activeStudySubjectCode]);
 
   // 2. Sync Custom Site Rules, Blocker Config, and Privacy Settings to Extension + Cloud
   useEffect(() => {
@@ -211,9 +298,65 @@ export const FocusWellbeingMonitor: React.FC = () => {
             shieldEvents: snap.shieldEvents,
             deviceId: snap.deviceId,
           });
+          const pendingCaptures = (snap as unknown as {
+            pendingCaptures?: Array<{
+              id: string;
+              kind: 'task' | 'revision';
+              title: string;
+              url?: string;
+              domain?: string;
+              selectionText?: string;
+            }>;
+          }).pendingCaptures;
+          if (Array.isArray(pendingCaptures) && pendingCaptures.length > 0) {
+            void Promise.allSettled(
+              pendingCaptures.map(async (cap) => {
+                if (cap.kind === 'revision') {
+                  await api.saveStudyRevision({
+                    subjectCode: activeStudySubjectCode || 'GENERAL',
+                    topicTitle: cap.title,
+                    notes: [cap.selectionText, cap.url].filter(Boolean).join('\n'),
+                    status: 'due',
+                    nextReviewDate: dStr,
+                  } as Record<string, unknown>);
+                } else {
+                  await api.createTask({
+                    title: cap.title,
+                    description: [cap.selectionText, cap.url].filter(Boolean).join('\n'),
+                    status: 'pending',
+                    priority: 'medium',
+                    category: 'study',
+                    dueDate: dStr,
+                  } as Record<string, unknown>);
+                }
+                return cap.id;
+              })
+            ).then((results) => {
+              const doneIds = results
+                .filter((r): r is PromiseFulfilledResult<string> => r.status === 'fulfilled')
+                .map((r) => r.value);
+              if (doneIds.length > 0) {
+                postStrictBridgeMessage('FF_WB_CONSUME_CAPTURES', { ids: doneIds });
+                showToast(`Captured ${doneIds.length} item${doneIds.length === 1 ? '' : 's'} from browser!`, 'success');
+              }
+            });
+          }
         }
       }
     };
+
+    // Sync today's Safe-to-Spend to Shopping Guard
+    void api.getDashboard().then((dash) => {
+      if (!dash) return;
+      const now = new Date();
+      const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+      const daysLeft = Math.max(1, daysInMonth - now.getDate() + 1);
+      const safeToSpend = Math.max(0, Math.round((Number(dash.remainingBalancePaise || 0) / 100) / daysLeft));
+      postStrictBridgeMessage('FF_WB_SYNC_FINANCE', {
+        safeToSpend,
+        currency: settings?.currency || 'INR',
+      });
+    }).catch(() => {});
 
     window.addEventListener('message', onMessage);
     postStrictBridgeMessage('FF_WB_HANDSHAKE_INIT', { clientVersion: '2.0.0' });

@@ -1159,7 +1159,7 @@ export const MyHomeView: React.FC = () => {
           api.getExpenses().catch(() => [] as ExpenseTransaction[]),
           api.getStudyExams().catch(() => [] as StudyExam[]),
           api.getStudySubjects().catch(() => [] as StudySubject[]),
-          api.getStudyTopics().catch(() => [] as StudyTopic[]),
+          api.getStudyTopicsForXp().catch(() => [] as StudyTopic[]),
           api.getWhiteboardDrawings().catch(() => []),
           api.getDoomscrollLogs().catch(() => [] as DoomscrollTaxEntry[]),
           api.getTimeCapsules().catch(() => [] as TimeCapsuleLetter[]),

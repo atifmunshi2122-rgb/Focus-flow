@@ -2324,6 +2324,14 @@ export const api = {
       180 * 1000
     ),
 
+  getStudyTopicsForXp: () =>
+    withPrimaryRead(
+      (uid) => firestoreService.getStudyTopicsForXp(uid),
+      () => request<StudyTopic[]>('/study/topics'),
+      'study_topics_xp',
+      180 * 1000
+    ),
+
   saveStudyTopic: (topic: Partial<StudyTopic>) =>
     withPrimaryWrite(
       (uid) => firestoreService.saveStudyTopic(uid, topic),

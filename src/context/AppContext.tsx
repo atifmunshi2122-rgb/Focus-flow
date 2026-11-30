@@ -84,6 +84,7 @@ export type NavTab =
   | 'dashboard'
   | 'calendar'
   | 'focus'
+  | 'wellbeing'
   | 'clock'
   | 'timeblocks'
   | 'tasks'
@@ -114,6 +115,7 @@ export const VALID_NAV_TABS: readonly NavTab[] = [
   'dashboard',
   'calendar',
   'focus',
+  'wellbeing',
   'clock',
   'timeblocks',
   'tasks',
@@ -3441,6 +3443,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       calendar: 'Master Calendar',
       timeblocks: 'Daily Time Blocks',
       focus: 'Pomodoro Timer & Focus Lab',
+      wellbeing: 'Digital Wellbeing 2.0',
       clock: 'Real Clock',
       habits: 'Habit Tracker',
       fitness: 'Fitness & Health',

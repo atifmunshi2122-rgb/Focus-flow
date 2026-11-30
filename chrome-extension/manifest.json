@@ -8,8 +8,23 @@
     "storage",
     "idle",
     "alarms",
-    "nativeMessaging"
+    "nativeMessaging",
+    "contextMenus"
   ],
+  "commands": {
+    "toggle-focus-shield": {
+      "suggested_key": {
+        "default": "Alt+Shift+F"
+      },
+      "description": "Toggle FocusFlow Focus Shield on or off"
+    },
+    "quick-focus-25m": {
+      "suggested_key": {
+        "default": "Alt+Shift+P"
+      },
+      "description": "Start or pause a 25-minute Focus session"
+    }
+  },
   "background": {
     "service_worker": "background.js"
   },

@@ -74,6 +74,7 @@ const AvatarQAView = import.meta.env.DEV
   ? lazyWithRetry(() => import('./components/avatar/AvatarQAView.tsx').then((m) => ({ default: m.AvatarQAView })))
   : null;
 import { ExtensionGoogleAuthView } from './components/focus/ExtensionGoogleAuthView.tsx';
+const DigitalWellbeingModuleView = lazyWithRetry(() => import('./components/focus/DigitalWellbeingModuleView.tsx').then((m) => ({ default: m.DigitalWellbeingModuleView })));
 const AnalyticsReportsView = lazyWithRetry(() => import('./components/analytics/AnalyticsReportsView.tsx').then((m) => ({ default: m.AnalyticsReportsView })));
 const ExportCenterView = lazyWithRetry(() => import('./components/export/ExportCenterView.tsx').then((m) => ({ default: m.ExportCenterView })));
 const ProductivityCalendar = lazyWithRetry(() => import('./components/calendar/ProductivityCalendar.tsx').then((m) => ({ default: m.ProductivityCalendar })));
@@ -742,6 +743,8 @@ const MainContent: React.FC = () => {
                   )}
 
                   {currentTab === 'clock' && <RealClock />}
+
+                  {currentTab === 'wellbeing' && <DigitalWellbeingModuleView />}
 
                   {currentTab === 'timeblocks' && <DailyTimeBlockPlanner />}
 

@@ -216,6 +216,10 @@ async function getStore() {
     'codeLinkSession',
     'lastCloudSyncAt',
     'lastCloudSyncError',
+    'snoozedTabs',
+    'windDownEnabled',
+    'financeContext',
+    'pendingCaptures',
   ]);
 
   let deviceId = data.deviceId;
@@ -268,7 +272,138 @@ async function getStore() {
     codeLinkSession: data.codeLinkSession || null,
     lastCloudSyncAt: data.lastCloudSyncAt || null,
     lastCloudSyncError: data.lastCloudSyncError || null,
+    snoozedTabs: Array.isArray(data.snoozedTabs) ? data.snoozedTabs : [],
+    windDownEnabled: data.windDownEnabled !== undefined ? Boolean(data.windDownEnabled) : true,
+    financeContext:
+      data.financeContext && typeof data.financeContext === 'object'
+        ? data.financeContext
+        : { safeToSpend: null, currency: 'INR' },
+    pendingCaptures: Array.isArray(data.pendingCaptures) ? data.pendingCaptures : [],
   };
+}
+
+const SHOPPING_DOMAINS = [
+  'amazon.in',
+  'amazon.com',
+  'flipkart.com',
+  'swiggy.com',
+  'zomato.com',
+  'myntra.com',
+  'ajio.com',
+  'blinkit.com',
+  'zeptonow.com',
+];
+
+function isShoppingDomain(domain) {
+  const d = normalizeDomain(domain || '');
+  if (!d) return false;
+  return SHOPPING_DOMAINS.some((s) => d === s || d.endsWith(`.${s}`));
+}
+
+function isWithinWindDownHours() {
+  const now = new Date();
+  const mins = now.getHours() * 60 + now.getMinutes();
+  // 00:30 (30m) to 06:00 (360m)
+  return mins >= 30 && mins < 360;
+}
+
+async function autoSnoozeDistractionTabsUnlocked(store) {
+  try {
+    if (!store.shieldEnabled) return;
+    const tabs = await chrome.tabs.query({ currentWindow: true });
+    const toSnooze = [];
+    const tabIdsToClose = [];
+    for (const t of tabs) {
+      if (!t || !t.id || !t.url || t.pinned) continue;
+      let domain = '';
+      try {
+        const u = new URL(t.url);
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') continue;
+        domain = normalizeDomain(u.hostname);
+      } catch {
+        continue;
+      }
+      if (!domain || isFocusFlowDomain(domain)) continue;
+      const isAllowlisted = store.blockerConfig.allowlistDomains.some(
+        (d) => domain === d || domain.endsWith(`.${d}`)
+      );
+      if (isAllowlisted) continue;
+      const cat = classifySite(domain, t.title || '', t.url, store.customRules, false);
+      const isBlocked =
+        isDistractionCategory(cat) ||
+        store.blockerConfig.blockedDomains.some((d) => domain === d || domain.endsWith(`.${d}`));
+      if (!isBlocked) continue;
+      toSnooze.push({
+        url: t.url,
+        title: (t.title || domain).slice(0, 120),
+        domain,
+        snoozedAt: new Date().toISOString(),
+      });
+      tabIdsToClose.push(t.id);
+    }
+    if (tabIdsToClose.length > 0) {
+      const merged = [...toSnooze, ...(store.snoozedTabs || [])].slice(0, 20);
+      await chrome.storage.local.set({ snoozedTabs: merged });
+      await chrome.tabs.remove(tabIdsToClose).catch(() => {});
+    }
+  } catch {
+    // ignore tab snooze error
+  }
+}
+
+function setupContextMenus() {
+  if (!chrome.contextMenus) return;
+  try {
+    chrome.contextMenus.removeAll(() => {
+      chrome.contextMenus.create({
+        id: 'ff-capture-task',
+        title: 'Add to FocusFlow Tasks',
+        contexts: ['page', 'selection', 'link'],
+      });
+      chrome.contextMenus.create({
+        id: 'ff-capture-revision',
+        title: 'Save to Study Revision / Mistake Notebook',
+        contexts: ['page', 'selection', 'link'],
+      });
+    });
+  } catch {
+    // ignore
+  }
+}
+
+if (chrome.runtime && chrome.runtime.onInstalled) {
+  chrome.runtime.onInstalled.addListener(() => setupContextMenus());
+}
+if (chrome.runtime && chrome.runtime.onStartup) {
+  chrome.runtime.onStartup.addListener(() => setupContextMenus());
+}
+if (chrome.contextMenus && chrome.contextMenus.onClicked) {
+  chrome.contextMenus.onClicked.addListener((info, tab) => {
+    const kind = info.menuItemId === 'ff-capture-revision' ? 'revision' : 'task';
+    const rawUrl = info.linkUrl || info.pageUrl || (tab && tab.url) || '';
+    let domain = '';
+    try {
+      domain = normalizeDomain(new URL(rawUrl).hostname);
+    } catch {
+      domain = '';
+    }
+    const selectionText = typeof info.selectionText === 'string' ? info.selectionText.trim().slice(0, 300) : '';
+    const title = selectionText || (tab && tab.title ? tab.title.slice(0, 120) : domain || 'Captured Item');
+    const capture = {
+      id: `cap_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      kind,
+      title,
+      url: rawUrl.slice(0, 500),
+      domain,
+      selectionText,
+      createdAt: new Date().toISOString(),
+    };
+    void withStorageLock(async () => {
+      const store = await getStore();
+      const next = [capture, ...(store.pendingCaptures || [])].slice(0, 50);
+      await chrome.storage.local.set({ pendingCaptures: next });
+    });
+  });
 }
 
 function toFirestoreValue(val) {
@@ -437,8 +572,28 @@ async function syncSnapshotViaCodeTokenUnlocked(store) {
       patch.customRules = json.customRules;
       shieldUpdated = true;
     }
+    let focusChanged = false;
+    if (json.liveFocusState && typeof json.liveFocusState === 'object') {
+      const nextRunning = Boolean(json.liveFocusState.isRunning);
+      const nextBreak = Boolean(json.liveFocusState.isBreak);
+      const nextSubject = typeof json.liveFocusState.subjectCode === 'string' ? json.liveFocusState.subjectCode : null;
+      const nextSecs = Math.max(0, Number(json.liveFocusState.secondsLeft || 0));
+      if (nextRunning !== store.focusRunning || nextBreak !== store.isBreak) {
+        focusChanged = true;
+      }
+      patch.focusRunning = nextRunning;
+      patch.isBreak = nextBreak;
+      patch.focusSubject = nextSubject;
+      patch.focusSecondsLeft = nextSecs;
+    }
     await chrome.storage.local.set(patch);
-    if (shieldUpdated) void notifyActiveTabsShieldChanged();
+    if (shieldUpdated || focusChanged) {
+      void notifyActiveTabsShieldChanged();
+      if (focusChanged) {
+        const updatedStore = await getStore();
+        void updateToolbarBadge(updatedStore);
+      }
+    }
     return { ok: true, syncedAt: patch.lastCloudSyncAt };
   } catch (err) {
     await chrome.storage.local.set({ lastCloudSyncError: 'NETWORK_ERROR' });
@@ -753,9 +908,57 @@ async function notifyActiveTabsShieldChanged() {
   }
 }
 
+let lastFastCodeSyncMs = 0;
+let tabSwitchTimestamps = [];
+function maybeFastSyncCodeLink() {
+  const now = Date.now();
+  if (now - lastFastCodeSyncMs < 10_000) return;
+  lastFastCodeSyncMs = now;
+  void withStorageLock(async () => {
+    const store = await getStore();
+    if (store.codeLinkSession && store.codeLinkSession.deviceToken) {
+      await syncSnapshotViaCodeTokenUnlocked(store);
+    }
+  });
+}
+
+// Global Keyboard Shortcuts (Alt+Shift+F = Toggle Shield, Alt+Shift+P = 25m Quick Focus)
+if (chrome.commands && chrome.commands.onCommand) {
+  chrome.commands.onCommand.addListener((command) => {
+    if (command === 'toggle-focus-shield') {
+      void withStorageLock(async () => {
+        const store = await getStore();
+        const nextEnabled = !store.shieldEnabled;
+        await chrome.storage.local.set({ shieldEnabled: nextEnabled });
+        const updated = await getStore();
+        void notifyActiveTabsShieldChanged();
+        void updateToolbarBadge(updated);
+      });
+    } else if (command === 'quick-focus-25m') {
+      void withStorageLock(async () => {
+        const store = await getStore();
+        const nextRunning = !store.focusRunning;
+        await chrome.storage.local.set({
+          focusRunning: nextRunning,
+          isBreak: false,
+          focusSubject: nextRunning ? (store.focusSubject || 'Quick Focus') : null,
+          focusSecondsLeft: nextRunning ? (store.focusSecondsLeft > 0 ? store.focusSecondsLeft : 1500) : 0,
+        });
+        const updated = await getStore();
+        void notifyActiveTabsShieldChanged();
+        void updateToolbarBadge(updated);
+      });
+    }
+  });
+}
+
 // Chrome lifecycle listeners (all serialized via withStorageLock)
 chrome.tabs.onActivated.addListener(({ tabId }) => {
+  const now = Date.now();
+  tabSwitchTimestamps = tabSwitchTimestamps.filter((ts) => now - ts <= 120_000);
+  tabSwitchTimestamps.push(now);
   chrome.tabs.get(tabId).then(setActiveTab).catch(() => {});
+  maybeFastSyncCodeLink();
 });
 
 chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
@@ -870,11 +1073,43 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'REDIRECT_TO_FOCUSFLOW') {
-    if (sender.tab && sender.tab.id) {
-      chrome.tabs.update(sender.tab.id, { url: 'https://focus-flow-by-atif.vercel.app' }).catch(() => {});
-    }
-    sendResponse({ ok: true });
-    return false;
+    (async () => {
+      const blockedTabId = sender.tab && sender.tab.id ? sender.tab.id : null;
+      try {
+        const tabs = await chrome.tabs.query({}).catch(() => []);
+        const openFocusTab = tabs.find((t) => {
+          if (!t || !t.id || t.id === blockedTabId) return false;
+          try {
+            return EXACT_APPROVED_APP_ORIGINS.has(new URL(t.url || '').origin);
+          } catch {
+            return false;
+          }
+        });
+        if (openFocusTab && openFocusTab.id) {
+          if (openFocusTab.windowId) {
+            await chrome.windows.update(openFocusTab.windowId, { focused: true }).catch(() => {});
+          }
+          await chrome.tabs.update(openFocusTab.id, { active: true }).catch(() => {});
+          if (blockedTabId) {
+            await chrome.tabs.remove(blockedTabId).catch(() => {});
+          }
+          return { ok: true, switchedToExisting: true };
+        }
+        const store = await getStore();
+        const targetUrl =
+          (store.codeLinkSession && store.codeLinkSession.apiOrigin) ||
+          'https://focus-flow-by-atif.vercel.app';
+        if (blockedTabId) {
+          await chrome.tabs.update(blockedTabId, { url: targetUrl });
+        } else {
+          await chrome.tabs.create({ url: targetUrl, active: true });
+        }
+        return { ok: true, redirected: true };
+      } catch {
+        return { ok: false };
+      }
+    })().then(sendResponse);
+    return true;
   }
 
   if (msg.type === 'GET_NATIVE_STATUS') {
@@ -946,6 +1181,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         lastCloudSyncAt: store.lastCloudSyncAt,
         lastCloudSyncError: store.lastCloudSyncError,
         pairedAccount: store.pairedAccount,
+        snoozedTabs: store.snoozedTabs || [],
+        windDownEnabled: store.windDownEnabled,
+        pendingCaptures: store.pendingCaptures || [],
       };
     }).then(sendResponse);
     return true;
@@ -967,6 +1205,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
       await chrome.storage.local.set(patch);
       const store = await getStore();
+      if ((!prev.focusRunning || prev.isBreak) && patch.focusRunning && !patch.isBreak) {
+        await autoSnoozeDistractionTabsUnlocked(store);
+      }
       await updateToolbarBadge(store);
       if (stateFlipped) void notifyActiveTabsShieldChanged();
       return { ok: true };
@@ -1331,6 +1572,86 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === 'TOGGLE_WIND_DOWN') {
+    withStorageLock(async () => {
+      await chrome.storage.local.set({ windDownEnabled: Boolean(msg.enabled) });
+      void notifyActiveTabsShieldChanged();
+      return { ok: true, windDownEnabled: Boolean(msg.enabled) };
+    }).then(sendResponse);
+    return true;
+  }
+
+  if (msg.type === 'RESTORE_SNOOZED_TABS') {
+    withStorageLock(async () => {
+      const store = await getStore();
+      const tabsToRestore = Array.isArray(store.snoozedTabs) ? store.snoozedTabs : [];
+      for (const item of tabsToRestore) {
+        if (item && item.url) {
+          await chrome.tabs.create({ url: item.url, active: false }).catch(() => {});
+        }
+      }
+      await chrome.storage.local.set({ snoozedTabs: [] });
+      return { ok: true, restoredCount: tabsToRestore.length };
+    }).then(sendResponse);
+    return true;
+  }
+
+  if (msg.type === 'UPDATE_FINANCE_CONTEXT') {
+    withStorageLock(async () => {
+      await chrome.storage.local.set({
+        financeContext: {
+          safeToSpend: typeof msg.safeToSpend === 'number' && Number.isFinite(msg.safeToSpend) ? msg.safeToSpend : null,
+          currency: typeof msg.currency === 'string' ? msg.currency : 'INR',
+        },
+      });
+      return { ok: true };
+    }).then(sendResponse);
+    return true;
+  }
+
+  if (msg.type === 'CONSUME_PENDING_CAPTURES') {
+    withStorageLock(async () => {
+      const store = await getStore();
+      const ids = new Set(Array.isArray(msg.ids) ? msg.ids : []);
+      const remaining = (store.pendingCaptures || []).filter((c) => !ids.has(c.id));
+      await chrome.storage.local.set({ pendingCaptures: remaining });
+      return { ok: true, remaining: remaining.length };
+    }).then(sendResponse);
+    return true;
+  }
+
+  if (msg.type === 'QUICK_CLASSIFY_DOMAIN') {
+    withStorageLock(async () => {
+      const store = await getStore();
+      const domain = normalizeDomain(msg.domain || '');
+      if (!domain) return { ok: false, error: 'INVALID_DOMAIN' };
+      const mode = msg.mode === 'study' ? 'study' : 'block';
+
+      if (mode === 'block') {
+        const nextBlocked = Array.from(new Set([...(store.blockerConfig.blockedDomains || []), domain]));
+        const nextAllow = (store.blockerConfig.allowlistDomains || []).filter((d) => d !== domain);
+        const nextCustom = (store.customRules || []).filter((r) => normalizeDomain(r.domain) !== domain);
+        await chrome.storage.local.set({
+          blockerConfig: { ...store.blockerConfig, blockedDomains: nextBlocked, allowlistDomains: nextAllow },
+          customRules: nextCustom,
+        });
+      } else {
+        const nextBlocked = (store.blockerConfig.blockedDomains || []).filter((d) => d !== domain);
+        const nextCustom = [
+          ...(store.customRules || []).filter((r) => normalizeDomain(r.domain) !== domain),
+          { domain, category: 'study', priority: 100 },
+        ];
+        await chrome.storage.local.set({
+          blockerConfig: { ...store.blockerConfig, blockedDomains: nextBlocked },
+          customRules: nextCustom,
+        });
+      }
+      void notifyActiveTabsShieldChanged();
+      return { ok: true, domain, mode };
+    }).then(sendResponse);
+    return true;
+  }
+
   if (msg.type === 'GRANT_TEMP_PERMISSION') {
     withStorageLock(async () => {
       const store = await getStore();
@@ -1390,22 +1711,61 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const reqUrl = String(msg.url || '');
       const reqTitle = String(msg.title || '');
 
+      const dateStr = getLocalDateStr();
+      const scheduledActive = isWithinScheduledFocus(store.blockerConfig.schedule);
+      const isWorkFocus = (store.focusRunning && !store.isBreak) || scheduledActive;
+      const isYouTube = reqDomain === 'youtube.com' || reqDomain === 'm.youtube.com';
+
+      const nowMs = Date.now();
+      tabSwitchTimestamps = tabSwitchTimestamps.filter((ts) => nowMs - ts <= 120_000);
+      const switchesIn2Min = tabSwitchTimestamps.length;
+      let openTabs = 0;
+      try {
+        const winTabs = await chrome.tabs.query({ currentWindow: true });
+        openTabs = Array.isArray(winTabs) ? winTabs.length : 0;
+      } catch {
+        openTabs = 0;
+      }
+
+      const blockedTodayCount = (store.shieldEvents || []).filter(
+        (e) => e && e.action === 'blocked' && String(e.at || '').startsWith(dateStr)
+      ).length;
+
+      const baseMeta = {
+        focusRunning: Boolean(store.focusRunning && !store.isBreak),
+        isBreak: Boolean(store.isBreak),
+        focusSubject: store.focusSubject || null,
+        focusSecondsLeft: Number(store.focusSecondsLeft || 0),
+        youtubeStudyMode: Boolean(isYouTube && isWorkFocus && store.shieldEnabled),
+        blockedTodayCount,
+        contextSwitchWarning:
+          isWorkFocus && (switchesIn2Min >= 10 || openTabs >= 12)
+            ? { active: true, switchesIn2Min, openTabs }
+            : { active: false, switchesIn2Min, openTabs },
+        shoppingGuard: isShoppingDomain(reqDomain)
+          ? {
+              active: true,
+              safeToSpend: store.financeContext ? store.financeContext.safeToSpend : null,
+              currency: (store.financeContext && store.financeContext.currency) || 'INR',
+            }
+          : { active: false },
+      };
+
       if (!reqDomain || isFocusFlowDomain(reqDomain) || !store.shieldEnabled) {
-        return { shouldBlock: false };
+        return { shouldBlock: false, ...baseMeta, youtubeStudyMode: false };
       }
 
       // Allowlist always takes priority over blocklist (except explicit Shorts guard)
-      const isShorts = (reqDomain === 'youtube.com' || reqDomain === 'm.youtube.com') && reqUrl.toLowerCase().includes('/shorts/');
+      const isShorts = isYouTube && reqUrl.toLowerCase().includes('/shorts/');
       const isAllowlisted =
         !isShorts &&
         store.blockerConfig.allowlistDomains.some(
           (d) => reqDomain === d || reqDomain.endsWith(`.${d}`)
         );
       if (isAllowlisted) {
-        return { shouldBlock: false };
+        return { shouldBlock: false, ...baseMeta };
       }
 
-      const dateStr = getLocalDateStr();
       const dayMap = store.wellbeingByDate[dateStr] || {};
       const usedSeconds = dayMap[reqDomain] ? Number(dayMap[reqDomain].seconds || 0) : 0;
 
@@ -1423,8 +1783,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       const limitMinutes = rule && rule.dailyLimitMinutes ? Number(rule.dailyLimitMinutes) : 0;
       const limitExceeded = limitMinutes > 0 && usedSeconds >= limitMinutes * 60;
-      const scheduledActive = isWithinScheduledFocus(store.blockerConfig.schedule);
-      const isWorkFocus = (store.focusRunning && !store.isBreak) || scheduledActive;
 
       const isExplicitlyBlocked =
         isDistractionCategory(category) ||
@@ -1435,11 +1793,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const shortsBlocked = isShorts && store.blockerConfig.youtubeShortsBlocked && (isWorkFocus || store.blockerConfig.studyOnlyMode);
       const studyOnlyBlocked = isWorkFocus && store.blockerConfig.studyOnlyMode && category !== 'study' && category !== 'productivity';
       const listBlocked = isWorkFocus && isExplicitlyBlocked;
+      const windDownBlocked = Boolean(store.windDownEnabled && isWithinWindDownHours() && isExplicitlyBlocked);
       const limitBlocked = limitExceeded;
 
-      const rawBlock = shortsBlocked || limitBlocked || studyOnlyBlocked || listBlocked;
+      const rawBlock = shortsBlocked || limitBlocked || studyOnlyBlocked || listBlocked || windDownBlocked;
       if (!rawBlock) {
-        return { shouldBlock: false };
+        return { shouldBlock: false, ...baseMeta };
       }
 
       const reason = limitBlocked
@@ -1448,16 +1807,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           ? 'shorts_guard'
           : studyOnlyBlocked
             ? 'study_only'
-            : scheduledActive && !store.focusRunning
-              ? 'scheduled_focus'
-              : 'focus_session';
+            : windDownBlocked
+              ? 'wind_down'
+              : scheduledActive && !store.focusRunning
+                ? 'scheduled_focus'
+                : 'focus_session';
 
       // Check persistent temporary permission bound to (domain, policyKey)
-      const nowMs = Date.now();
       const perm = store.tempPermissions[reqDomain];
       if (!store.blockerConfig.strictNoBypass && perm && perm.policyKey === reason) {
         if (perm.expiresAtMs > nowMs) {
-          return { shouldBlock: false, tempAllowExpiresAtMs: perm.expiresAtMs };
+          return { shouldBlock: false, tempAllowExpiresAtMs: perm.expiresAtMs, ...baseMeta };
         }
         // Expired -> clean up automatically
         delete store.tempPermissions[reqDomain];
@@ -1474,11 +1834,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return {
         shouldBlock: true,
         reason,
-        focusSubject: store.focusSubject,
-        focusSecondsLeft: store.focusSecondsLeft,
         strictNoBypass: store.blockerConfig.strictNoBypass,
         limitMinutes,
         usedSeconds,
+        ...baseMeta,
       };
     }).then(sendResponse);
     return true;

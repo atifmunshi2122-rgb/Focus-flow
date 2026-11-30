@@ -87,6 +87,19 @@ function render(snapshot) {
 
   if (shieldToggle) shieldToggle.checked = Boolean(snapshot.shieldEnabled);
   if (trackingToggle) trackingToggle.checked = snapshot.trackingEnabled !== false;
+  const windDownToggle = document.getElementById('winddown-toggle');
+  if (windDownToggle) windDownToggle.checked = snapshot.windDownEnabled !== false;
+
+  const restoreBtn = document.getElementById('restore-snoozed-btn');
+  const snoozedCount = Array.isArray(snapshot.snoozedTabs) ? snapshot.snoozedTabs.length : 0;
+  if (restoreBtn) {
+    if (snoozedCount > 0) {
+      restoreBtn.style.display = 'block';
+      restoreBtn.textContent = `Restore ${snoozedCount} Snoozed Distraction Tab${snoozedCount === 1 ? '' : 's'}`;
+    } else {
+      restoreBtn.style.display = 'none';
+    }
+  }
 
   if (syncStatus) {
     if (snapshot.lastCloudSyncError) {
@@ -165,6 +178,49 @@ function refresh() {
 document.addEventListener('DOMContentLoaded', () => {
   refresh();
 
+  let activeDomain = '';
+  if (chrome.tabs && chrome.tabs.query) {
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      const tab = tabs && tabs[0];
+      if (!tab || !tab.url) return;
+      try {
+        const u = new URL(tab.url);
+        if (u.protocol === 'http:' || u.protocol === 'https:') {
+          activeDomain = u.hostname.replace(/^www\./, '');
+          const bar = document.getElementById('quick-site-bar');
+          const domEl = document.getElementById('quick-site-domain');
+          if (bar && domEl && activeDomain) {
+            domEl.textContent = activeDomain;
+            bar.style.display = 'flex';
+          }
+        }
+      } catch {
+        // ignore non-http tabs
+      }
+    });
+  }
+
+  const syncNowBtn = document.getElementById('sync-now-btn');
+  syncNowBtn?.addEventListener('click', () => {
+    syncNowBtn.disabled = true;
+    syncNowBtn.textContent = 'Syncing...';
+    safeSend({ type: 'SYNC_CLOUD_NOW' }, () => {
+      syncNowBtn.disabled = false;
+      syncNowBtn.textContent = 'Sync Now';
+      refresh();
+    });
+  });
+
+  document.getElementById('mark-study-btn')?.addEventListener('click', () => {
+    if (!activeDomain) return;
+    safeSend({ type: 'QUICK_CLASSIFY_DOMAIN', domain: activeDomain, mode: 'study' }, refresh);
+  });
+
+  document.getElementById('block-site-btn')?.addEventListener('click', () => {
+    if (!activeDomain) return;
+    safeSend({ type: 'QUICK_CLASSIFY_DOMAIN', domain: activeDomain, mode: 'block' }, refresh);
+  });
+
   document.getElementById('connect-account-btn')?.addEventListener('click', () => {
     safeSend({ type: 'OPEN_FOCUSFLOW_PAIRING', switchAccount: false });
   });
@@ -229,6 +285,21 @@ document.addEventListener('DOMContentLoaded', () => {
       refresh
     );
   });
+
+  document.getElementById('winddown-toggle')?.addEventListener('change', (e) => {
+    safeSend({ type: 'TOGGLE_WIND_DOWN', enabled: Boolean(e.target.checked) }, refresh);
+  });
+
+  document.getElementById('restore-snoozed-btn')?.addEventListener('click', () => {
+    safeSend({ type: 'RESTORE_SNOOZED_TABS' }, refresh);
+  });
+
+  if (chrome.extension && chrome.extension.isAllowedIncognitoAccess) {
+    chrome.extension.isAllowedIncognitoAccess((allowed) => {
+      const warn = document.getElementById('incognito-warning');
+      if (warn) warn.style.display = allowed ? 'none' : 'block';
+    });
+  }
 
   const resetBtn = document.getElementById('reset-btn');
   resetBtn?.addEventListener('click', () => {

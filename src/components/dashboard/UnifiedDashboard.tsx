@@ -166,6 +166,9 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
   const [studyTopics, setStudyTopics] = useState<StudyTopic[]>(
     () => clientDataCache.getStudyTopics() || []
   );
+  const [studyTopicsForXp, setStudyTopicsForXp] = useState<StudyTopic[]>(
+    () => clientDataCache.getStudyTopics() || []
+  );
   const [studyRevisions, setStudyRevisions] = useState<StudyRevision[]>(
     () => clientDataCache.getStudyRevisions() || []
   );
@@ -295,8 +298,9 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
   }, []);
 
   const fetchStudyBundle = useCallback(async () => {
-    const [st, sr, sm, ssub, spt, sexams] = await Promise.all([
+    const [st, stXp, sr, sm, ssub, spt, sexams] = await Promise.all([
       api.getStudyTopics().catch(() => [] as StudyTopic[]),
+      api.getStudyTopicsForXp().catch(() => [] as StudyTopic[]),
       api.getStudyRevisions().catch(() => [] as StudyRevision[]),
       api.getStudyMistakes().catch(() => [] as StudyMistake[]),
       api.getStudySubjects().catch(() => [] as StudySubject[]),
@@ -310,6 +314,7 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
     clientDataCache.setStudyPlanTasks(spt);
     clientDataCache.setStudyExams(sexams);
     setStudyTopics(st);
+    setStudyTopicsForXp(stXp);
     setStudyRevisions(sr);
     setStudyMistakes(sm);
     setStudySubjects(ssub);
@@ -341,6 +346,9 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
         ? api.getStudyTopics().catch(() => [] as StudyTopic[])
         : Promise.resolve(clientDataCache.getStudyTopics() || []),
       shouldLoadStudy
+        ? api.getStudyTopicsForXp().catch(() => [] as StudyTopic[])
+        : Promise.resolve([] as StudyTopic[]),
+      shouldLoadStudy
         ? api.getStudyRevisions().catch(() => [] as StudyRevision[])
         : Promise.resolve(clientDataCache.getStudyRevisions() || []),
       shouldLoadStudy
@@ -356,7 +364,7 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
         ? api.getStudyExams().catch(() => [] as StudyExam[])
         : Promise.resolve(clientDataCache.getStudyExams() || []),
     ])
-      .then(([dash, sess, tsk, b, sg, hab, blocks, logs, st, sr, sm, ssub, spt, sexams]) => {
+      .then(([dash, sess, tsk, b, sg, hab, blocks, logs, st, stXp, sr, sm, ssub, spt, sexams]) => {
         clientDataCache.setDashboardData(dash);
         clientDataCache.setFocusSessions(sess);
         clientDataCache.setTasks(tsk);
@@ -383,6 +391,7 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
         setTimeBlocks(blocks);
         setAuditLogs(logs);
         setStudyTopics(st);
+        if (stXp.length > 0) setStudyTopicsForXp(stXp);
         setStudyRevisions(sr);
         setStudyMistakes(sm);
         setStudySubjects(ssub);
@@ -710,7 +719,7 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
       tasks,
       focusSessions: sessions,
       subjects: studySubjects,
-      topics: studyTopics,
+      topics: studyTopicsForXp.length > 0 ? studyTopicsForXp : studyTopics,
       studyPlanTasks,
       studyRevisions,
       habits,

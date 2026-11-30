@@ -3251,6 +3251,23 @@ export const firestoreService = {
       .sort((a, b) => (a.rowIndex || 0) - (b.rowIndex || 0));
   },
 
+  /** Returns active topics plus soft-deleted topics that had earned XP so deleting a completed subject never reduces XP/level. */
+  async getStudyTopicsForXp(userId: string): Promise<StudyTopic[]> {
+    const list = await listSubcollection<StudyTopic>(`users/${userId}/study_topics`);
+    return list.filter((t) => {
+      if (!t.deletedAt) return true;
+      const anyT = t as unknown as Record<string, unknown>;
+      return Boolean(
+        t.theory ||
+          t.practice ||
+          t.pyq ||
+          anyT.status === 'mastered' ||
+          anyT.status === 'completed' ||
+          anyT.completed === true
+      );
+    });
+  },
+
   async saveStudyTopic(userId: string, input: Partial<StudyTopic>): Promise<StudyTopic> {
     const id = input.id || `topic_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const nowIso = new Date().toISOString();
