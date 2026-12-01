@@ -352,8 +352,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     type="button"
                     onClick={() => toggleSection(item.section)}
                     aria-expanded={!isSectionCollapsed}
-                    className={`cursor-pointer w-full flex items-center justify-between px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wider text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]/60 select-none transition ${
-                      index === 0 ? 'mb-0.5' : 'mt-2.5 mb-0.5'
+                    className={`cursor-pointer w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold uppercase tracking-[0.08em] text-[var(--ff-text-primary)] bg-[var(--ff-surface-subtle)]/55 border border-[var(--ff-border-color)]/40 hover:bg-[var(--ff-surface-hover)]/80 select-none transition ${
+                      index === 0 ? 'mb-1' : 'mt-3 mb-1'
                     }`}
                   >
                     <span>{item.section}</span>

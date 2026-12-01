@@ -401,6 +401,7 @@ export interface DashboardData {
   pendingTasksCount?: number;
   todayIncomePaise?: number;
   todayExpensesPaise?: number;
+  todayVariableExpensesPaise?: number;
   weeklyExpensesPaise?: number;
   monthlyIncomePaise: number;
   monthlyExpensesPaise: number;

@@ -144,6 +144,9 @@ function buildGuestDashboard(sessionId: string): DashboardData {
   const todayExpensesPaise = expenses
     .filter((e) => e.date.slice(0, 10) === todayStr)
     .reduce((acc, e) => acc + (e.amountPaise || 0), 0);
+  const todayVariableExpensesPaise = expenses
+    .filter((e) => e.date.slice(0, 10) === todayStr && e.type !== 'fixed' && !e.billId)
+    .reduce((acc, e) => acc + (e.amountPaise || 0), 0);
   const monthlyIncomePaise = incomes
     .filter((i) => i.date.startsWith(monthPrefix))
     .reduce((acc, i) => acc + (i.amountPaise || 0), 0);
@@ -191,6 +194,7 @@ function buildGuestDashboard(sessionId: string): DashboardData {
     pendingTasksCount: tasks.filter((t) => t.status !== 'completed').length,
     todayIncomePaise,
     todayExpensesPaise,
+    todayVariableExpensesPaise,
     weeklyExpensesPaise: expenses
       .filter((e) => e.date.slice(0, 10) >= weekStartStr)
       .reduce((acc, e) => acc + (e.amountPaise || 0), 0),

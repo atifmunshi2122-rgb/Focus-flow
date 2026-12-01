@@ -1826,6 +1826,9 @@ export const firestoreService = {
     const todayExpensesPaise = expenses
       .filter((exp) => exp.date === todayStr)
       .reduce((acc, exp) => acc + exp.amountPaise, 0);
+    const todayVariableExpensesPaise = expenses
+      .filter((exp) => exp.date === todayStr && exp.type !== 'fixed' && !exp.billId)
+      .reduce((acc, exp) => acc + exp.amountPaise, 0);
 
     const currentIncomes = incomes.filter((inc) => inc.date.startsWith(currentMonthKey));
     const monthlyIncomePaise = currentIncomes.reduce((acc, inc) => acc + inc.amountPaise, 0);
@@ -1896,6 +1899,7 @@ export const firestoreService = {
       pendingTasksCount,
       todayIncomePaise,
       todayExpensesPaise,
+      todayVariableExpensesPaise,
       monthlyIncomePaise,
       monthlyExpensesPaise,
       fixedExpensesPaise,

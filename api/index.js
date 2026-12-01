@@ -17977,6 +17977,7 @@ apiRouter.get("/dashboard", (req, res) => {
   const currentExpenses = activeExpenses.filter((exp) => exp.date.startsWith(currentMonthKey));
   const monthlyExpensesPaise = currentExpenses.reduce((acc, exp) => acc + exp.amountPaise, 0);
   const todayExpensesPaise = activeExpenses.filter((exp) => exp.date === todayStr).reduce((acc, exp) => acc + exp.amountPaise, 0);
+  const todayVariableExpensesPaise = activeExpenses.filter((exp) => exp.date === todayStr && exp.type !== "fixed" && !exp.billId).reduce((acc, exp) => acc + exp.amountPaise, 0);
   const fixedExpensesPaise = currentExpenses.filter((e) => e.type === "fixed").reduce((acc, e) => acc + e.amountPaise, 0);
   const variableExpensesPaise = currentExpenses.filter((e) => e.type === "variable").reduce((acc, e) => acc + e.amountPaise, 0);
   const remainingBalancePaise = monthlyIncomePaise - monthlyExpensesPaise;
@@ -18023,6 +18024,7 @@ apiRouter.get("/dashboard", (req, res) => {
     pendingTasksCount,
     todayIncomePaise,
     todayExpensesPaise,
+    todayVariableExpensesPaise,
     monthlyIncomePaise,
     monthlyExpensesPaise,
     fixedExpensesPaise,

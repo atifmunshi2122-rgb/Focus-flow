@@ -282,15 +282,17 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
   const dailySafeLimitPaise =
     monthlyCapPaise > 0 ? Math.round(remainingBudgetPaise / daysRemaining) : 0;
   const todaySpentPaise = data?.todayExpensesPaise || 0;
-  // Compare today's spending against today's start-of-day allowance (before subtracting today's expenses)
+  const todayVariableSpentPaise = data?.todayVariableExpensesPaise ?? todaySpentPaise;
+  // Compare today's daily variable spending against today's start-of-day allowance
+  // (fixed/bill payments like House Rent reduce remaining monthly safe-to-spend without triggering daily Over Limit)
   const startOfDayRemainingPaise = Math.max(
     0,
-    monthlyCapPaise - Math.max(0, spentMonthPaise - todaySpentPaise)
+    monthlyCapPaise - Math.max(0, spentMonthPaise - todayVariableSpentPaise)
   );
   const dailyAllowanceTodayPaise =
     monthlyCapPaise > 0 ? Math.round(startOfDayRemainingPaise / daysRemaining) : 0;
   const isOverDailyLimit =
-    dailyAllowanceTodayPaise > 0 && todaySpentPaise > dailyAllowanceTodayPaise;
+    dailyAllowanceTodayPaise > 0 && todayVariableSpentPaise > dailyAllowanceTodayPaise;
 
   useEffect(() => {
     const id = setInterval(() => setNowClock(new Date()), 1000);

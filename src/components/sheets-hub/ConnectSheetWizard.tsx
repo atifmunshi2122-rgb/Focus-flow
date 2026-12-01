@@ -230,7 +230,7 @@ export const ConnectSheetWizard: React.FC<ConnectSheetWizardProps> = ({
       setTabRoles(initialRoles);
       setTabColumns(initialCols);
       setSelectedKeyColumns(initialKeys);
-      setActiveEditingTabId(initialTabIds.find((id) => initialRoles[id] === 'data') || initialTabIds[0]);
+      setActiveEditingTabId(initialTabIds.find((id) => initialRoles[id] === 'data') ?? initialTabIds[0] ?? null);
       setPreferredView('checklist');
       setCurrentStep('tabs');
     } catch (err) {
@@ -492,7 +492,7 @@ export const ConnectSheetWizard: React.FC<ConnectSheetWizardProps> = ({
       setTabRoles(initialRoles);
       setTabColumns(initialCols);
       setSelectedKeyColumns(initialKeys);
-      setActiveEditingTabId(initialTabIds.find((id) => initialRoles[id] === 'data') || initialTabIds[0]);
+      setActiveEditingTabId(initialTabIds.find((id) => initialRoles[id] === 'data') ?? initialTabIds[0] ?? null);
 
       // Suggest default view based on tabs
       const hasDoneCol = res.tabs.some((t) =>
@@ -1520,8 +1520,8 @@ export const ConnectSheetWizard: React.FC<ConnectSheetWizardProps> = ({
               variant="primary"
               disabled={selectedTabIds.length === 0}
               onClick={() => {
-                if (!activeEditingTabId) {
-                  setActiveEditingTabId(selectedTabIds[0]);
+                if (activeEditingTabId === null || !selectedTabIds.includes(activeEditingTabId)) {
+                  setActiveEditingTabId(selectedTabIds[0] ?? null);
                 }
                 setCurrentStep('mapping');
               }}
@@ -1533,7 +1533,7 @@ export const ConnectSheetWizard: React.FC<ConnectSheetWizardProps> = ({
       )}
 
       {/* STEP 5: Column Mapping */}
-      {currentStep === 'mapping' && activeEditingTabId && inspectData && (
+      {currentStep === 'mapping' && activeEditingTabId !== null && inspectData && (
         <ThemeCard variant="elevated" className="p-6 border border-[var(--ff-border-color)] space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
