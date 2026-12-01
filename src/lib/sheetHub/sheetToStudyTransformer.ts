@@ -924,11 +924,16 @@ export function generateImportPreview(input: GenerateImportPreviewInput): {
     if (!mapping.isIncluded) continue;
     totalEvaluatedRows += rows.length;
 
-    // Only skip overview/summary tabs when no syllabus topic/subtopic column is mapped
+    // Always skip the recognized workbook Overview/Dashboard reference sheet, and skip other
+    // overview/summary tabs when no syllabus topic/subtopic column is mapped.
+    const isRecognizedDashboardTab =
+      Boolean(input.dashboardReport?.isRecognizedDashboard && input.dashboardReport?.sheetTitle) &&
+      input.dashboardReport!.sheetTitle.trim().toLowerCase() ===
+        mapping.sheetTitle.trim().toLowerCase();
     const hasMappedTopicColumns = mapping.columns.some(
       (c) => c.targetField === 'topic' || c.targetField === 'subtopic'
     );
-    if (isTabOverview(mapping.sheetTitle) && !hasMappedTopicColumns) {
+    if (isRecognizedDashboardTab || (isTabOverview(mapping.sheetTitle) && !hasMappedTopicColumns)) {
       invalidRowsCount += rows.length;
       continue;
     }
