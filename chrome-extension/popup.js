@@ -29,6 +29,60 @@ function safeSend(msg, cb) {
   }
 }
 
+function formatCountdown(totalSecs) {
+  const s = Math.max(0, Math.floor(Number(totalSecs || 0)));
+  const mins = Math.floor(s / 60);
+  const secs = s % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+let lastPomodoroSnapshot = null;
+
+function updatePomodoroCountdownUI() {
+  const focusBadge = document.getElementById('focus-badge');
+  const pomoCard = document.getElementById('pomodoro-live-card');
+  const pomoLabel = document.getElementById('pomodoro-live-label');
+  const pomoSubject = document.getElementById('pomodoro-live-subject');
+  const pomoCountdown = document.getElementById('pomodoro-countdown');
+
+  if (!lastPomodoroSnapshot) return;
+  const s = lastPomodoroSnapshot;
+  const isActive = (s.focusRunning || s.isBreak) && s.trackingEnabled;
+  const elapsed = s.receivedAtMs ? Math.max(0, Math.floor((Date.now() - s.receivedAtMs) / 1000)) : 0;
+  const liveSecs = Math.max(0, Number(s.focusSecondsLeft || 0) - elapsed);
+  const clockStr = formatCountdown(liveSecs);
+
+  if (focusBadge) {
+    if (!s.trackingEnabled) {
+      focusBadge.textContent = 'Paused';
+      focusBadge.className = 'pill paused';
+    } else if (s.focusRunning && !s.isBreak) {
+      const prefix = s.focusSubject ? `Focus · ${s.focusSubject}` : 'Focus';
+      focusBadge.textContent = liveSecs > 0 ? `${prefix} · ${clockStr}` : prefix;
+      focusBadge.className = 'pill active';
+    } else if (s.isBreak) {
+      focusBadge.textContent = liveSecs > 0 ? `Break · ${clockStr}` : 'Break';
+      focusBadge.className = 'pill active';
+    } else {
+      focusBadge.textContent = 'Standby';
+      focusBadge.className = 'pill';
+    }
+  }
+
+  if (pomoCard && pomoLabel && pomoSubject && pomoCountdown) {
+    if (isActive && liveSecs > 0) {
+      pomoCard.style.display = 'flex';
+      pomoCard.style.borderColor = s.isBreak ? '#10b981' : '#4f46e5';
+      pomoLabel.textContent = s.isBreak ? 'Pomodoro Break' : 'Pomodoro Focus';
+      pomoLabel.style.color = s.isBreak ? '#6ee7b7' : '#a5b4fc';
+      pomoSubject.textContent = s.focusSubject ? `Subject: ${s.focusSubject}` : 'Synced with FocusFlow App';
+      pomoCountdown.textContent = clockStr;
+    } else {
+      pomoCard.style.display = 'none';
+    }
+  }
+}
+
 function render(snapshot) {
   if (!snapshot) return;
 
@@ -50,21 +104,15 @@ function render(snapshot) {
   const listEl = document.getElementById('domain-list');
 
   if (dateLabel) dateLabel.textContent = snapshot.dateStr || 'Today';
-  if (focusBadge) {
-    if (!snapshot.trackingEnabled) {
-      focusBadge.textContent = 'Paused';
-      focusBadge.className = 'pill paused';
-    } else if (snapshot.focusRunning && !snapshot.isBreak) {
-      focusBadge.textContent = snapshot.focusSubject ? `Focus · ${snapshot.focusSubject}` : 'Focus Active';
-      focusBadge.className = 'pill active';
-    } else if (snapshot.isBreak) {
-      focusBadge.textContent = 'Break';
-      focusBadge.className = 'pill active';
-    } else {
-      focusBadge.textContent = 'Standby';
-      focusBadge.className = 'pill';
-    }
-  }
+  lastPomodoroSnapshot = {
+    trackingEnabled: snapshot.trackingEnabled,
+    focusRunning: Boolean(snapshot.focusRunning),
+    isBreak: Boolean(snapshot.isBreak),
+    focusSubject: snapshot.focusSubject || null,
+    focusSecondsLeft: Number(snapshot.focusSecondsLeft || 0),
+    receivedAtMs: Date.now(),
+  };
+  updatePomodoroCountdownUI();
 
   // Connected FocusFlow / Google Account Card
   const acct = snapshot.pairedAccount;
@@ -201,6 +249,8 @@ document.addEventListener('DOMContentLoaded', () => {
     refresh();
   });
   refresh();
+  setInterval(updatePomodoroCountdownUI, 1000);
+  setInterval(refresh, 5000);
 
   let activeDomain = '';
   if (chrome.tabs && chrome.tabs.query) {

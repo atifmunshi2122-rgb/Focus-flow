@@ -2,10 +2,10 @@ import React, { useEffect } from 'react';
 import { Calendar, CheckCircle2, Lock, Sparkles, Star, X } from 'lucide-react';
 import type { Achievement, AchievementRarity } from '../../features/gamification/types.ts';
 import {
-  AchievementGlyph,
   RARITY_STYLES,
   getAchievementProgressStats,
 } from './AchievementCard.tsx';
+import { TrophyArtIcon, resolveTrophyArtVariant } from './TrophyArtIcons.tsx';
 import { VIRUS_UI } from './virusTheme.ts';
 
 interface AchievementDetailModalProps {
@@ -53,13 +53,26 @@ export const AchievementDetailModal: React.FC<AchievementDetailModalProps> = ({
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
             <div
-              className={`w-11 h-11 rounded-xl border flex items-center justify-center shrink-0 ${
+              className={`w-14 h-14 rounded-2xl border flex items-center justify-center shrink-0 ${
                 isCompleted
-                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
-                  : 'bg-[#182238] border-[#24324F] text-[var(--virus-accent-soft,#B8A0FF)]'
+                  ? rarity === 'legendary'
+                    ? 'bg-gradient-to-b from-amber-500/15 to-[#0B1020] border-amber-400/40'
+                    : rarity === 'epic'
+                      ? 'bg-gradient-to-b from-purple-500/15 to-[#0B1020] border-purple-400/40'
+                      : 'bg-[#0B1020] border-emerald-500/35'
+                  : 'bg-[#0E1525] border-[#24324F]'
               }`}
             >
-              <AchievementGlyph id={achievement.id} category={achievement.category} className="w-5 h-5" />
+              <TrophyArtIcon
+                variant={resolveTrophyArtVariant({
+                  id: achievement.id,
+                  category: achievement.category,
+                  rarity,
+                  rewardXP: achievement.rewardXP,
+                })}
+                className="w-12 h-12"
+                locked={!isCompleted}
+              />
             </div>
             <div>
               <div className="flex items-center gap-2 flex-wrap">

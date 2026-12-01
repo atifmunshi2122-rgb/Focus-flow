@@ -82,6 +82,10 @@ export const DailyExpenseTracker: React.FC<DailyExpenseTrackerProps> = ({ onOpen
   }, [incomes, selectedDate]);
 
   const totalDayExpensesPaise = dayExpenses.reduce((s, e) => s + e.amountPaise, 0);
+  const dayVariableExpensesPaise = dayExpenses
+    .filter((e) => e.type !== 'fixed' && !e.billId)
+    .reduce((s, e) => s + e.amountPaise, 0);
+  const dayFixedExpensesPaise = Math.max(0, totalDayExpensesPaise - dayVariableExpensesPaise);
   const totalDayIncomesPaise = dayIncomes.reduce((s, i) => s + i.amountPaise, 0);
   const netDayFlowPaise = totalDayIncomesPaise - totalDayExpensesPaise;
 
@@ -163,9 +167,9 @@ export const DailyExpenseTracker: React.FC<DailyExpenseTrackerProps> = ({ onOpen
   };
 
   const limitPaise = insights.todaySpending.limitPaise;
-  const isOverLimit = limitPaise > 0 && totalDayExpensesPaise > limitPaise;
-  const limitPct = limitPaise > 0 ? Math.round((totalDayExpensesPaise / limitPaise) * 100) : 0;
-  const remainingPaise = Math.max(0, limitPaise - totalDayExpensesPaise);
+  const isOverLimit = limitPaise > 0 && dayVariableExpensesPaise > limitPaise;
+  const limitPct = limitPaise > 0 ? Math.round((dayVariableExpensesPaise / limitPaise) * 100) : 0;
+  const remainingPaise = Math.max(0, limitPaise - dayVariableExpensesPaise);
   const vsYesterday = insights.todaySpending.vsYesterdayPaise;
 
   const isToday = selectedDate === todayStr;
@@ -308,7 +312,14 @@ export const DailyExpenseTracker: React.FC<DailyExpenseTrackerProps> = ({ onOpen
           </div>
           <div className="text-[11px] text-[var(--ff-text-muted)]">
             {limitPaise > 0 ? (
-              <span>{isOverLimit ? `Exceeded limit by ${formatCurrency(totalDayExpensesPaise - limitPaise, currency)}` : `Remaining from ${formatCurrency(limitPaise, currency)} allowance`}</span>
+              <span>
+                {isOverLimit
+                  ? `Exceeded limit by ${formatCurrency(dayVariableExpensesPaise - limitPaise, currency)}`
+                  : `Remaining from ${formatCurrency(limitPaise, currency)} allowance`}
+                {dayFixedExpensesPaise > 0
+                  ? ` · Fixed/Bills (${formatCurrency(dayFixedExpensesPaise, currency, { compact: true })}) excluded`
+                  : ''}
+              </span>
             ) : (
               <span>Set daily ceiling to enforce pacing</span>
             )}

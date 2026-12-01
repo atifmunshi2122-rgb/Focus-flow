@@ -81,6 +81,7 @@ import NotificationCenterModal from './NotificationCenterPopover.tsx';
 import RankEvolutionSection from './RankEvolutionSection.tsx';
 import PersonalizationModal from './PersonalizationModal.tsx';
 import TrophyRoomSection from './TrophyRoomSection.tsx';
+import { TrophyArtIcon } from './TrophyArtIcons.tsx';
 
 type GamificationSubTab =
   | 'overview'
@@ -777,12 +778,11 @@ export const GamificationHubView: React.FC = () => {
             className="rounded-xl p-4 bg-[#182238] border border-[var(--virus-accent-border,rgba(152,120,255,0.45))] flex items-center justify-between gap-3"
           >
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-9 h-9 rounded-lg bg-[var(--virus-accent-bg,rgba(152,120,255,0.2))] border border-[var(--virus-accent-border,rgba(152,120,255,0.35))] flex items-center justify-center shrink-0 text-[var(--virus-accent-soft,#B8A0FF)]">
-                {celebrationBanner.kind === 'level' ? (
-                  <Trophy className="w-4 h-4" />
-                ) : (
-                  <Award className="w-4 h-4" />
-                )}
+              <div className="w-11 h-11 rounded-xl bg-[#0B1020] border border-[var(--virus-accent-border,rgba(152,120,255,0.35))] flex items-center justify-center shrink-0">
+                <TrophyArtIcon
+                  variant={celebrationBanner.kind === 'level' ? 'apex_trophy' : 'gold_trophy'}
+                  className="w-9 h-9"
+                />
               </div>
               <div className="min-w-0">
                 <div className="text-sm font-semibold text-[#F4F5FA] truncate">

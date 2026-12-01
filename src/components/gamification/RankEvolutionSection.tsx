@@ -3,6 +3,19 @@ import { CheckCircle2, Crown, Gift, Lock, Shield, Sparkles } from 'lucide-react'
 import { buildRankEvolutionLadder } from '../../features/gamification/virusRpgEngine.ts';
 import { VirusBadge, VirusCard, VirusProgressBar } from './VirusPrimitives.tsx';
 import { VIRUS_UI } from './virusTheme.ts';
+import { TrophyArtIcon, type TrophyArtVariant } from './TrophyArtIcons.tsx';
+
+const RANK_TIER_ARTS: TrophyArtVariant[] = [
+  'blue_star_hex',
+  'emerald_shield',
+  'blue_bolt_hex',
+  'purple_diamond_medal',
+  'purple_crown_hex',
+  'silver_trophy',
+  'gold_trophy',
+  'crystal_trophy',
+  'apex_trophy',
+];
 
 interface RankEvolutionSectionProps {
   currentLevel: number;
@@ -70,16 +83,17 @@ export const RankEvolutionSection: React.FC<RankEvolutionSectionProps> = ({
       </VirusCard>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
-        {ladder.map((tier) => {
+        {ladder.map((tier, idx) => {
           const isUnlocked = tier.status !== 'upcoming';
           const isCurrent = tier.status === 'current';
           const isEquipped =
             activeCustomTitle === tier.title || (!activeCustomTitle && isCurrent);
+          const tierArt = RANK_TIER_ARTS[Math.min(idx, RANK_TIER_ARTS.length - 1)];
 
           return (
             <div
               key={tier.level}
-              className={`${VIRUS_UI.card} p-4 flex flex-col justify-between gap-3 transition-colors ${
+              className={`group ${VIRUS_UI.card} p-4 flex flex-col justify-between gap-3 transition-colors ${
                 isCurrent
                   ? 'border-[var(--virus-accent-border,rgba(152,120,255,0.5))] bg-[#182238]/75'
                   : isUnlocked
@@ -105,11 +119,20 @@ export const RankEvolutionSection: React.FC<RankEvolutionSectionProps> = ({
                   )}
                 </div>
 
-                <div>
-                  <h3 className="text-sm font-semibold text-[#F4F5FA]">{tier.title}</h3>
-                  <div className="mt-1.5 inline-flex items-center gap-1.5 text-xs text-[#929CB1] bg-[#182238] border border-[#24324F] px-2.5 py-1 rounded-lg">
-                    <Gift className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                    <span>{tier.reward}</span>
+                <div className="flex items-center gap-3">
+                  <div className="w-11 h-11 rounded-xl bg-[#0B1020] border border-[#24324F] flex items-center justify-center shrink-0">
+                    <TrophyArtIcon
+                      variant={tierArt}
+                      className="w-9 h-9 group-hover:scale-110"
+                      locked={!isUnlocked}
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-semibold text-[#F4F5FA]">{tier.title}</h3>
+                    <div className="mt-1 inline-flex items-center gap-1.5 text-xs text-[#929CB1] bg-[#182238] border border-[#24324F] px-2.5 py-0.5 rounded-lg">
+                      <Gift className="w-3 h-3 text-amber-400 shrink-0" />
+                      <span className="truncate">{tier.reward}</span>
+                    </div>
                   </div>
                 </div>
               </div>

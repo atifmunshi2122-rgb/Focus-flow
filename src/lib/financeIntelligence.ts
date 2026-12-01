@@ -190,14 +190,17 @@ export function computeSpendingInsights(input: {
   const yesterdayExpenses = activeExpenses.filter((e) => e.date === yesterdayStr);
 
   const todayPaise = todayExpenses.reduce((s, e) => s + e.amountPaise, 0);
+  const todayVariablePaise = todayExpenses
+    .filter((e) => e.type !== 'fixed' && !e.billId)
+    .reduce((s, e) => s + e.amountPaise, 0);
   const yesterdayPaise = yesterdayExpenses.reduce((s, e) => s + e.amountPaise, 0);
 
-  // Daily limit
+  // Daily limit (excludes fixed obligations & bill payments)
   const daysInMonth = new Date(currY, currM, 0).getDate();
   const currentDayNum = Number(todayStr.slice(8, 10)) || 1;
   const daysRemaining = Math.max(1, daysInMonth - currentDayNum + 1);
   const monthlyCap = settings?.monthlyBudgetPaise || 0;
-  const spentBeforeTodayPaise = Math.max(0, thisMonthExpensesPaise - todayPaise);
+  const spentBeforeTodayPaise = Math.max(0, thisMonthExpensesPaise - todayVariablePaise);
   const remainingAtStartOfDayPaise = Math.max(0, monthlyCap - spentBeforeTodayPaise);
 
   const configuredDailyLimit = settings?.dailySpendingLimitPaise || 0;
@@ -208,8 +211,8 @@ export function computeSpendingInsights(input: {
         ? Math.round(remainingAtStartOfDayPaise / daysRemaining)
         : 0;
 
-  const isOverDailyLimit = effectiveDailyLimit > 0 && todayPaise > effectiveDailyLimit;
-  const remainingDailyPaise = Math.max(0, effectiveDailyLimit - todayPaise);
+  const isOverDailyLimit = effectiveDailyLimit > 0 && todayVariablePaise > effectiveDailyLimit;
+  const remainingDailyPaise = Math.max(0, effectiveDailyLimit - todayVariablePaise);
 
   // Current week calculation (last 7 days)
   const sevenDaysAgo = new Date(baseDate);

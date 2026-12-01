@@ -3,10 +3,14 @@ import { Award, Crown, EyeOff, Lock, Sparkles, Star, Trophy } from 'lucide-react
 import type { Achievement, AchievementRarity } from '../../features/gamification/types.ts';
 import { isHiddenSecretTrophy } from '../../features/gamification/virusRpgEngine.ts';
 import {
-  AchievementGlyph,
   RARITY_STYLES,
   getAchievementProgressStats,
 } from './AchievementCard.tsx';
+import {
+  TrophyArtIcon,
+  resolveTrophyArtVariant,
+  type TrophyArtVariant,
+} from './TrophyArtIcons.tsx';
 import { VirusBadge, VirusCard, VirusEmptyState, VirusProgressBar } from './VirusPrimitives.tsx';
 import { VIRUS_UI } from './virusTheme.ts';
 
@@ -17,6 +21,13 @@ interface TrophyRoomSectionProps {
   onSelectAchievement: (ach: Achievement) => void;
   onOpenAchievements: () => void;
 }
+
+const RARITY_SUMMARY_ART: Record<AchievementRarity, TrophyArtVariant> = {
+  common: 'blue_star_hex',
+  rare: 'silver_trophy',
+  epic: 'gold_trophy',
+  legendary: 'apex_trophy',
+};
 
 export const TrophyRoomSection: React.FC<TrophyRoomSectionProps> = ({
   achievements,
@@ -108,10 +119,17 @@ export const TrophyRoomSection: React.FC<TrophyRoomSectionProps> = ({
             const st = RARITY_STYLES[r];
             const c = rarityCounts[r];
             return (
-              <div key={r} className={`${VIRUS_UI.elevated} p-3 flex items-center justify-between`}>
-                <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${st.badgeClass}`}>
-                  {st.label}
-                </span>
+              <div key={r} className={`${VIRUS_UI.elevated} p-3 flex items-center justify-between gap-2`}>
+                <div className="flex items-center gap-2 min-w-0">
+                  <TrophyArtIcon
+                    variant={RARITY_SUMMARY_ART[r]}
+                    className="w-7 h-7"
+                    locked={c.unlocked === 0}
+                  />
+                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${st.badgeClass}`}>
+                    {st.label}
+                  </span>
+                </div>
                 <span className="font-mono font-semibold text-[#F4F5FA] tabular-nums">
                   {c.unlocked}/{c.total}
                 </span>
@@ -145,19 +163,25 @@ export const TrophyRoomSection: React.FC<TrophyRoomSectionProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {favorites.map((ach) => {
               const st = RARITY_STYLES[ach.rarity || 'common'];
+              const artVariant = resolveTrophyArtVariant({
+                id: ach.id,
+                category: ach.category,
+                rarity: ach.rarity,
+                rewardXP: ach.rewardXP,
+              });
               return (
                 <div
                   key={ach.id}
-                  className={`${VIRUS_UI.elevated} border-amber-400/35 p-3.5 flex flex-col justify-between gap-2.5`}
+                  className={`group ${VIRUS_UI.elevated} border-amber-400/40 bg-gradient-to-b from-amber-500/10 via-[#121A2B] to-[#0E1525] p-3.5 flex flex-col justify-between gap-2.5`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <button
                       type="button"
                       onClick={() => onSelectAchievement(ach)}
-                      className="cursor-pointer flex items-center gap-2 min-w-0 text-left"
+                      className="cursor-pointer flex items-center gap-2.5 min-w-0 text-left"
                     >
-                      <div className="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-400/30 text-amber-300 flex items-center justify-center shrink-0">
-                        <AchievementGlyph id={ach.id} category={ach.category} className="w-4 h-4" />
+                      <div className="w-12 h-12 rounded-xl bg-[#0B1020]/90 border border-amber-400/35 flex items-center justify-center shrink-0">
+                        <TrophyArtIcon variant={artVariant} className="w-10 h-10 group-hover:scale-110" />
                       </div>
                       <div className="min-w-0">
                         <div className="text-xs font-semibold text-[#F4F5FA] truncate">{ach.title}</div>
@@ -201,10 +225,24 @@ export const TrophyRoomSection: React.FC<TrophyRoomSectionProps> = ({
             {rareShowcase.map((ach) => {
               const st = RARITY_STYLES[ach.rarity || 'common'];
               const isFav = favoriteIds.includes(ach.id);
+              const artVariant = resolveTrophyArtVariant({
+                id: ach.id,
+                category: ach.category,
+                rarity: ach.rarity,
+                rewardXP: ach.rewardXP,
+              });
+              const frameBorder =
+                ach.rarity === 'legendary'
+                  ? 'border-amber-400/35 bg-gradient-to-b from-amber-500/10 to-[#0B1020]'
+                  : ach.rarity === 'epic'
+                    ? 'border-purple-400/35 bg-gradient-to-b from-purple-500/10 to-[#0B1020]'
+                    : ach.rarity === 'rare'
+                      ? 'border-sky-400/30 bg-gradient-to-b from-sky-500/10 to-[#0B1020]'
+                      : 'border-emerald-400/25 bg-[#0B1020]';
               return (
                 <div
                   key={ach.id}
-                  className={`${VIRUS_UI.elevated} p-3.5 flex flex-col justify-between gap-2.5 hover:border-[#2F4166] transition-colors`}
+                  className={`group ${VIRUS_UI.elevated} p-3.5 flex flex-col justify-between gap-2.5 hover:border-[#3A4F7A] transition-colors`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <button
@@ -212,8 +250,8 @@ export const TrophyRoomSection: React.FC<TrophyRoomSectionProps> = ({
                       onClick={() => onSelectAchievement(ach)}
                       className="cursor-pointer text-left flex items-center gap-2.5 min-w-0"
                     >
-                      <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0">
-                        <AchievementGlyph id={ach.id} category={ach.category} className="w-4 h-4" />
+                      <div className={`w-12 h-12 rounded-xl border flex items-center justify-center shrink-0 ${frameBorder}`}>
+                        <TrophyArtIcon variant={artVariant} className="w-10 h-10 group-hover:scale-110" />
                       </div>
                       <div className="min-w-0">
                         <div className="text-xs font-semibold text-[#F4F5FA] truncate">{ach.title}</div>
@@ -255,10 +293,13 @@ export const TrophyRoomSection: React.FC<TrophyRoomSectionProps> = ({
             {secretLocked.map((ach) => (
               <div
                 key={ach.id}
-                className="rounded-xl p-3.5 bg-[#121A2B] border border-dashed border-[#24324F] flex items-center gap-3"
+                className="rounded-xl p-3.5 bg-[#121A2B] border border-dashed border-amber-400/25 flex items-center gap-3"
               >
-                <div className="w-9 h-9 rounded-lg bg-[#182238] border border-[#24324F] text-[#929CB1] flex items-center justify-center shrink-0">
-                  <Lock className="w-4 h-4" />
+                <div className="relative w-11 h-11 rounded-xl bg-[#0B1020] border border-[#24324F] flex items-center justify-center shrink-0">
+                  <TrophyArtIcon variant="apex_trophy" className="w-9 h-9" locked={true} />
+                  <span className="absolute -bottom-1 -right-1 w-4 h-4 rounded-full bg-[#182238] border border-amber-400/40 text-amber-300 flex items-center justify-center">
+                    <Lock className="w-2.5 h-2.5" />
+                  </span>
                 </div>
                 <div className="min-w-0">
                   <div className="text-xs font-semibold text-[#F4F5FA] flex items-center gap-1.5">

@@ -241,6 +241,7 @@ async function getStore() {
     isBreak: Boolean(data.isBreak),
     focusSubject: data.focusSubject || null,
     focusSecondsLeft: Number(data.focusSecondsLeft || 0),
+    focusUpdatedAt: Number(data.focusUpdatedAt || 0),
     customRules: Array.isArray(data.customRules) ? data.customRules : [],
     blockerConfig: {
       studyOnlyMode: Boolean(bc.studyOnlyMode),
@@ -585,6 +586,7 @@ async function syncSnapshotViaCodeTokenUnlocked(store) {
       patch.isBreak = nextBreak;
       patch.focusSubject = nextSubject;
       patch.focusSecondsLeft = nextSecs;
+      patch.focusUpdatedAt = Date.now();
     }
     await chrome.storage.local.set(patch);
     if (shieldUpdated || focusChanged) {
@@ -756,6 +758,15 @@ async function syncSnapshotToFirestoreDirectUnlocked() {
   }
 }
 
+function getEffectiveFocusSecondsLeft(store) {
+  const base = Math.max(0, Number(store.focusSecondsLeft || 0));
+  if ((!store.focusRunning && !store.isBreak) || !store.focusUpdatedAt || base <= 0) {
+    return base;
+  }
+  const elapsedSec = Math.max(0, Math.floor((Date.now() - store.focusUpdatedAt) / 1000));
+  return Math.max(0, base - elapsedSec);
+}
+
 async function updateToolbarBadge(store) {
   try {
     if (!store.privacySettings.trackingEnabled) {
@@ -770,7 +781,8 @@ async function updateToolbarBadge(store) {
       return;
     }
     if (store.focusRunning && !store.isBreak) {
-      const mins = Math.max(1, Math.ceil((store.focusSecondsLeft || 60) / 60));
+      const effectiveSecs = getEffectiveFocusSecondsLeft(store);
+      const mins = Math.max(1, Math.ceil((effectiveSecs || 60) / 60));
       await chrome.action.setBadgeText({ text: `${mins}m` });
       await chrome.action.setBadgeBackgroundColor({ color: '#4f46e5' });
       return;
@@ -989,6 +1001,7 @@ if (chrome.commands && chrome.commands.onCommand) {
           isBreak: false,
           focusSubject: nextRunning ? (store.focusSubject || 'Quick Focus') : null,
           focusSecondsLeft: nextRunning ? (store.focusSecondsLeft > 0 ? store.focusSecondsLeft : 1500) : 0,
+          focusUpdatedAt: Date.now(),
         });
         const updated = await getStore();
         void notifyActiveTabsShieldChanged();
@@ -1250,6 +1263,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         focusRunning: store.focusRunning,
         isBreak: store.isBreak,
         focusSubject: store.focusSubject,
+        focusSecondsLeft: getEffectiveFocusSecondsLeft(store),
+        focusUpdatedAt: store.focusUpdatedAt || Date.now(),
         trackingEnabled: store.privacySettings.trackingEnabled,
         shieldEvents: store.shieldEvents.slice(0, 20),
         deviceId: store.deviceId,
@@ -1273,6 +1288,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         isBreak: Boolean(msg.isBreak),
         focusSubject: msg.subjectCode || null,
         focusSecondsLeft: Number(msg.secondsLeft || 0),
+        focusUpdatedAt: Date.now(),
       };
       const stateFlipped = prev.focusRunning !== patch.focusRunning || prev.isBreak !== patch.isBreak;
       if (!prev.isBreak && patch.isBreak && prev.activeSession?.domain) {
@@ -1839,7 +1855,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         focusRunning: Boolean(store.focusRunning && !store.isBreak),
         isBreak: Boolean(store.isBreak),
         focusSubject: store.focusSubject || null,
-        focusSecondsLeft: Number(store.focusSecondsLeft || 0),
+        focusSecondsLeft: getEffectiveFocusSecondsLeft(store),
         youtubeStudyMode: Boolean(isYouTube && isWorkFocus && store.shieldEnabled),
         blockedTodayCount,
         contextSwitchWarning:

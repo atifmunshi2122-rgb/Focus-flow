@@ -17,6 +17,7 @@ import { getLevelTitle, getNextLevelMilestone } from '../../features/gamificatio
 import { getXPForLevelGap } from '../../features/gamification/xp-calculator.ts';
 import { useMotionPreferences } from '../ui/MotionPrimitives.tsx';
 import { VIRUS_UI } from './virusTheme.ts';
+import { TrophyArtIcon, resolveTrophyArtVariant } from './TrophyArtIcons.tsx';
 
 interface GamificationHUDProps {
   progress: XPProgress;
@@ -160,10 +161,18 @@ export default function GamificationHUD({
                   key={ach.id}
                   type="button"
                   onClick={() => onSelectAchievement?.(ach)}
-                  className="cursor-pointer inline-flex items-center gap-1 text-[11px] font-medium text-amber-200 bg-amber-500/10 border border-amber-400/25 hover:border-amber-400/50 rounded-lg px-2 py-1 transition-colors"
+                  className="cursor-pointer inline-flex items-center gap-1.5 text-[11px] font-medium text-amber-200 bg-amber-500/10 border border-amber-400/25 hover:border-amber-400/50 rounded-lg px-2 py-0.5 transition-colors"
                   title={`Pinned Achievement: ${ach.title}`}
                 >
-                  <Star className="w-3 h-3 text-amber-400 fill-amber-400 shrink-0" />
+                  <TrophyArtIcon
+                    variant={resolveTrophyArtVariant({
+                      id: ach.id,
+                      category: ach.category,
+                      rarity: ach.rarity,
+                      rewardXP: ach.rewardXP,
+                    })}
+                    className="w-5 h-5"
+                  />
                   <span className="truncate max-w-[120px]">{ach.title}</span>
                 </button>
               ))}

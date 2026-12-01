@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import type { Achievement, AchievementRarity } from '../../features/gamification/types.ts';
 import { VIRUS_UI } from './virusTheme.ts';
+import { TrophyArtIcon, resolveTrophyArtVariant } from './TrophyArtIcons.tsx';
 
 interface AchievementCardProps {
   achievement: Achievement;
@@ -118,6 +119,13 @@ export default function AchievementCard({
     getAchievementProgressStats(achievement);
   const displayedCount = Math.min(safeProgress, safeRequirement);
 
+  const artVariant = resolveTrophyArtVariant({
+    id: achievement.id,
+    category: achievement.category,
+    rarity,
+    rewardXP: achievement.rewardXP,
+  });
+
   return (
     <div
       className={`group w-full text-left p-4 ${VIRUS_UI.cardInteractive} ${
@@ -128,14 +136,22 @@ export default function AchievementCard({
         <button
           type="button"
           onClick={() => onSelect?.(achievement)}
-          className={`cursor-pointer w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
+          className={`cursor-pointer w-12 h-12 rounded-xl flex items-center justify-center shrink-0 border ${
             isCompleted
-              ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
-              : 'bg-[#182238] border-[#24324F] text-[#929CB1] group-hover:text-[var(--virus-accent-soft,#B8A0FF)]'
+              ? rarity === 'legendary'
+                ? 'bg-gradient-to-b from-amber-500/15 to-[#0B1020] border-amber-400/35'
+                : rarity === 'epic'
+                  ? 'bg-gradient-to-b from-purple-500/15 to-[#0B1020] border-purple-400/35'
+                  : 'bg-[#0B1020] border-emerald-500/30'
+              : 'bg-[#0E1525] border-[#24324F]'
           }`}
           aria-label={`Inspect ${achievement.title}`}
         >
-          <AchievementGlyph id={achievement.id} category={achievement.category} className="w-4 h-4" />
+          <TrophyArtIcon
+            variant={artVariant}
+            className="w-10 h-10 group-hover:scale-110"
+            locked={!isCompleted}
+          />
         </button>
 
         <div className="flex-1 min-w-0 space-y-2">
