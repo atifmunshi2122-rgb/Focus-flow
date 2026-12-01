@@ -504,7 +504,10 @@ export function loadFitnessStore(uid?: string | null): FitnessStore {
       totalBossDamageBoosted: Number(parsed.totalBossDamageBoosted || 0),
       phaseMode: parsed.phaseMode === 'transformation' ? 'transformation' : 'exam_control',
       forearmSafeMode: typeof parsed.forearmSafeMode === 'boolean' ? parsed.forearmSafeMode : true,
-      dailyFoodBudgetInr: Math.max(30, Number(parsed.dailyFoodBudgetInr) || 120),
+      dailyFoodBudgetInr:
+        Number.isFinite(Number(parsed.dailyFoodBudgetInr)) && Number(parsed.dailyFoodBudgetInr) >= 10
+          ? Math.round(Number(parsed.dailyFoodBudgetInr))
+          : def.dailyFoodBudgetInr,
       weeklyTreatLimit: Math.max(0, Number(parsed.weeklyTreatLimit ?? 1)),
       autoSyncMealsToFinance: Boolean(parsed.autoSyncMealsToFinance),
       mealLogs: Array.isArray(parsed.mealLogs) ? parsed.mealLogs : [],

@@ -164,9 +164,12 @@
     } else if (raw.type === 'FF_WB_REQUEST_SNAPSHOT') {
       pushSnapshotToApp(raw.messageId);
     } else if (raw.type === 'FF_WB_CLEAR_LOCAL_HISTORY') {
-      safeSendMessage({ type: 'CLEAR_LOCAL_HISTORY' }, (ack) => {
-        postToApp('FF_WB_CLEAR_LOCAL_ACK', ack || { ok: false }, raw.messageId);
-      });
+      safeSendMessage(
+        { type: 'CLEAR_LOCAL_HISTORY', dateStr: typeof p.dateStr === 'string' ? p.dateStr : null },
+        (ack) => {
+          postToApp('FF_WB_CLEAR_LOCAL_ACK', ack || { ok: false }, raw.messageId);
+        }
+      );
     } else if (raw.type === 'FF_WB_PAIR_DEVICE') {
       safeSendMessage(
         {

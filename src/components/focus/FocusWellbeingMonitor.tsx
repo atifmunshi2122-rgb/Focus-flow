@@ -144,10 +144,16 @@ export const FocusWellbeingMonitor: React.FC = () => {
       void flushWellbeingSyncQueue(activeUid);
       void pullSummaryFallback();
     };
+    const onRemoteReset = (ev: Event) => {
+      const dateStr = (ev as CustomEvent<{ dateStr?: string }>).detail?.dateStr;
+      postStrictBridgeMessage('FF_WB_CLEAR_LOCAL_HISTORY', dateStr ? { dateStr } : {});
+    };
     window.addEventListener('online', onOnline);
+    window.addEventListener('ff:wellbeing-remote-reset', onRemoteReset);
     return () => {
       window.clearInterval(summaryTimer);
       window.removeEventListener('online', onOnline);
+      window.removeEventListener('ff:wellbeing-remote-reset', onRemoteReset);
     };
   }, [activeUid, firebaseUser, tz]);
 

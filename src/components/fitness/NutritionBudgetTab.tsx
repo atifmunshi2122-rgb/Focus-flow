@@ -1,9 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
   Circle,
   Flame,
-  IndianRupee,
+  Pencil,
   Plus,
   ShieldCheck,
   Sparkles,
@@ -28,6 +29,7 @@ import { ThemeBadge, ThemeButton, ThemeCard } from '../ui/ThemePrimitives.tsx';
 interface NutritionBudgetTabProps {
   store: FitnessStore;
   todayStr: string;
+  userLabel?: string;
   targetCalories: number;
   targetProteinGrams: number;
   onUpdateStore: (updater: (prev: FitnessStore) => FitnessStore) => void;
@@ -70,9 +72,12 @@ const CHECKLIST_ITEMS: Array<{
   },
 ];
 
+const BUDGET_QUICK_PRESETS = [100, 120, 150, 200, 300];
+
 export const NutritionBudgetTab: React.FC<NutritionBudgetTabProps> = ({
   store,
   todayStr,
+  userLabel,
   targetCalories,
   targetProteinGrams,
   onUpdateStore,
@@ -80,6 +85,8 @@ export const NutritionBudgetTab: React.FC<NutritionBudgetTabProps> = ({
   onFinanceSynced,
 }) => {
   const [slotFilter, setSlotFilter] = useState<'all' | MealSlot | 'treat'>('all');
+  const [budgetDraft, setBudgetDraft] = useState<string>(String(store.dailyFoodBudgetInr));
+  const [editingBudgetInline, setEditingBudgetInline] = useState(false);
   const [customName, setCustomName] = useState('');
   const [customPortion, setCustomPortion] = useState('');
   const [customSlot, setCustomSlot] = useState<MealSlot>('lunch');
@@ -87,6 +94,27 @@ export const NutritionBudgetTab: React.FC<NutritionBudgetTabProps> = ({
   const [customCalories, setCustomCalories] = useState('400');
   const [customProtein, setCustomProtein] = useState('18');
   const [customIsTreat, setCustomIsTreat] = useState(false);
+
+  // Keep draft synced when switching user accounts or updating budget
+  useEffect(() => {
+    setBudgetDraft(String(store.dailyFoodBudgetInr));
+  }, [store.dailyFoodBudgetInr]);
+
+  const handleSaveCustomBudget = (rawValue?: number) => {
+    const parsed = rawValue !== undefined ? rawValue : Math.round(Number(budgetDraft));
+    if (!Number.isFinite(parsed) || parsed < 10) {
+      onShowToast('Enter a valid daily budget (at least ₹10).', 'error');
+      setBudgetDraft(String(store.dailyFoodBudgetInr));
+      return;
+    }
+    onUpdateStore((s) => ({ ...s, dailyFoodBudgetInr: parsed }));
+    setBudgetDraft(String(parsed));
+    setEditingBudgetInline(false);
+    onShowToast(
+      `Daily food budget saved: ₹${parsed}/day${userLabel ? ` (${userLabel})` : ''}`,
+      'success'
+    );
+  };
 
   const summary = useMemo(
     () => computeDailyNutritionSummary(store.mealLogs, todayStr, store.dailyFoodBudgetInr),
@@ -240,20 +268,57 @@ export const NutritionBudgetTab: React.FC<NutritionBudgetTabProps> = ({
         <ThemeCard className="p-4 space-y-2">
           <div className="flex items-center justify-between text-xs text-[var(--ff-text-muted)]">
             <span>Daily Food Budget</span>
-            <IndianRupee className="w-4 h-4 text-emerald-400" />
-          </div>
-          <div className="flex items-baseline gap-1.5">
-            <span
-              className={`text-xl font-bold font-mono ${
-                summary.isOverBudget ? 'text-rose-400' : 'text-[var(--ff-text-primary)]'
-              }`}
+            <button
+              type="button"
+              onClick={() => setEditingBudgetInline((v) => !v)}
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25"
+              title="Set your custom daily food budget"
             >
-              ₹{summary.totalCostInr}
-            </span>
-            <span className="text-xs text-[var(--ff-text-muted)] font-mono">
-              / ₹{store.dailyFoodBudgetInr}
-            </span>
+              <Pencil className="w-2.5 h-2.5" />
+              <span>{editingBudgetInline ? 'Done' : 'Custom'}</span>
+            </button>
           </div>
+          {editingBudgetInline ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleSaveCustomBudget();
+              }}
+              className="flex items-center gap-1.5"
+            >
+              <span className="text-sm font-mono text-emerald-400">₹</span>
+              <input
+                type="number"
+                min={10}
+                step={1}
+                autoFocus
+                value={budgetDraft}
+                onChange={(e) => setBudgetDraft(e.target.value)}
+                placeholder="Custom ₹"
+                className="w-full px-2 py-1 text-sm font-mono rounded-lg bg-[var(--ff-surface-muted)] border border-emerald-500/50 text-[var(--ff-text-primary)] focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="p-1.5 rounded-lg bg-emerald-500 text-slate-950 font-bold hover:opacity-90 shrink-0"
+                aria-label="Save custom daily budget"
+              >
+                <Check className="w-3.5 h-3.5" />
+              </button>
+            </form>
+          ) : (
+            <div className="flex items-baseline gap-1.5">
+              <span
+                className={`text-xl font-bold font-mono ${
+                  summary.isOverBudget ? 'text-rose-400' : 'text-[var(--ff-text-primary)]'
+                }`}
+              >
+                ₹{summary.totalCostInr}
+              </span>
+              <span className="text-xs text-[var(--ff-text-muted)] font-mono">
+                / ₹{store.dailyFoodBudgetInr}
+              </span>
+            </div>
+          )}
           <div className="w-full h-1.5 rounded-full bg-[var(--ff-surface-muted)] overflow-hidden">
             <div
               className={`h-full transition-all ${summary.isOverBudget ? 'bg-rose-500' : 'bg-emerald-500'}`}
@@ -370,43 +435,84 @@ export const NutritionBudgetTab: React.FC<NutritionBudgetTabProps> = ({
         </ThemeCard>
 
         <ThemeCard className="space-y-3">
-          <h3 className="text-sm font-bold text-[var(--ff-text-primary)] flex items-center gap-1.5">
-            <Wallet className="w-4 h-4 text-emerald-400" /> Budget &amp; Finance Bridge
-          </h3>
-          <div className="grid grid-cols-2 gap-2 text-xs">
-            <label className="space-y-1">
-              <span className="text-[11px] text-[var(--ff-text-muted)]">Daily Budget (₹)</span>
-              <input
-                type="number"
-                min={30}
-                step={10}
-                value={store.dailyFoodBudgetInr}
-                onChange={(e) =>
-                  onUpdateStore((s) => ({
-                    ...s,
-                    dailyFoodBudgetInr: Math.max(30, Number(e.target.value) || 120),
-                  }))
-                }
-                className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="text-[11px] text-[var(--ff-text-muted)]">Treats / Week</span>
-              <input
-                type="number"
-                min={0}
-                max={7}
-                value={store.weeklyTreatLimit}
-                onChange={(e) =>
-                  onUpdateStore((s) => ({
-                    ...s,
-                    weeklyTreatLimit: Math.max(0, Math.min(7, Number(e.target.value) || 0)),
-                  }))
-                }
-                className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
-              />
-            </label>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-[var(--ff-text-primary)] flex items-center gap-1.5">
+              <Wallet className="w-4 h-4 text-emerald-400" /> Custom Budget &amp; Finance
+            </h3>
+            {userLabel && (
+              <span className="text-[10px] font-semibold text-[var(--ff-text-muted)] truncate max-w-[110px]">
+                {userLabel}
+              </span>
+            )}
           </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleSaveCustomBudget();
+            }}
+            className="space-y-2 text-xs"
+          >
+            <div className="grid grid-cols-2 gap-2">
+              <label className="space-y-1">
+                <span className="text-[11px] text-[var(--ff-text-muted)]">My Daily Budget (₹)</span>
+                <div className="flex items-center gap-1">
+                  <input
+                    type="number"
+                    min={10}
+                    step={1}
+                    value={budgetDraft}
+                    onChange={(e) => setBudgetDraft(e.target.value)}
+                    onBlur={() => {
+                      if (budgetDraft.trim() && Number(budgetDraft) !== store.dailyFoodBudgetInr) {
+                        handleSaveCustomBudget();
+                      }
+                    }}
+                    placeholder="Any ₹"
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+                  />
+                  <button
+                    type="submit"
+                    className="px-2 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 font-bold hover:bg-emerald-500/30 shrink-0"
+                    title="Save custom budget"
+                  >
+                    Save
+                  </button>
+                </div>
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] text-[var(--ff-text-muted)]">Treats / Week</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={7}
+                  value={store.weeklyTreatLimit}
+                  onChange={(e) =>
+                    onUpdateStore((s) => ({
+                      ...s,
+                      weeklyTreatLimit: Math.max(0, Math.min(7, Number(e.target.value) || 0)),
+                    }))
+                  }
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+                />
+              </label>
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              {BUDGET_QUICK_PRESETS.map((amt) => (
+                <button
+                  key={amt}
+                  type="button"
+                  onClick={() => handleSaveCustomBudget(amt)}
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold border transition-colors ${
+                    store.dailyFoodBudgetInr === amt
+                      ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                      : 'bg-[var(--ff-surface-muted)] border-[var(--ff-border-color)] text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)]'
+                  }`}
+                >
+                  ₹{amt}
+                </button>
+              ))}
+            </div>
+          </form>
           <label className="flex items-start gap-2 text-xs cursor-pointer p-2.5 rounded-xl bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)]">
             <input
               type="checkbox"

@@ -1369,6 +1369,28 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'CLEAR_LOCAL_HISTORY') {
     withStorageLock(async () => {
+      const targetDate =
+        typeof msg.dateStr === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(msg.dateStr)
+          ? msg.dateStr
+          : null;
+      if (targetDate) {
+        const store = await getStore();
+        delete store.wellbeingByDate[targetDate];
+        delete store.idleByDate[targetDate];
+        const nowMs = Date.now();
+        const nextSession = store.activeSession
+          ? { ...store.activeSession, sessionStartMs: nowMs, lastAccountedMs: nowMs }
+          : null;
+        await chrome.storage.local.set({
+          wellbeingByDate: store.wellbeingByDate,
+          idleByDate: store.idleByDate,
+          activeSession: nextSession,
+        });
+        const nextStore = await getStore();
+        await updateToolbarBadge(nextStore);
+        return { ok: true, clearedDate: targetDate, clearedAt: new Date().toISOString() };
+      }
+
       const generation = (Number((await chrome.storage.local.get('deletionGeneration')).deletionGeneration) || 0) + 1;
       await chrome.storage.local.set({
         wellbeingByDate: {},

@@ -46,6 +46,7 @@ import {
 import {
   pushWellbeingConfigToCloud,
   pushWellbeingDayToCloud,
+  resetWellbeingDayInCloud,
 } from '../../lib/wellbeingCloudSync.ts';
 import { createBridgeEnvelope, isAllowedWellbeingOrigin } from '../../lib/wellbeing/protocol.ts';
 import { WellbeingPrivacyCenter } from './WellbeingPrivacyCenter.tsx';
@@ -239,9 +240,9 @@ export const DigitalWellbeingCard: React.FC<DigitalWellbeingCardProps> = ({
     });
     if (!ok) return;
     clearTodayWellbeingEvents(uid, todayStr);
-    postSecure('FF_WB_CLEAR_LOCAL_HISTORY', {});
-    void pushWellbeingDayToCloud(uid, todayStr);
-    showToast('Today’s Digital Wellbeing stats reset', 'info');
+    postSecure('FF_WB_CLEAR_LOCAL_HISTORY', { dateStr: todayStr });
+    void resetWellbeingDayInCloud(uid, todayStr);
+    showToast('Today’s Digital Wellbeing stats reset across devices', 'info');
   };
 
   const integrityReady = summary.integrity.status === 'ready' && summary.integrity.scorePct !== null;

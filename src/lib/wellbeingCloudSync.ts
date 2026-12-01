@@ -16,6 +16,7 @@ import { collection, deleteDoc, doc, getDoc, getDocs, serverTimestamp, setDoc } 
 import { auth, db } from './firebase.ts';
 import {
   clearLocalWellbeingHistoryFull,
+  clearTodayWellbeingEvents,
   loadBlockerConfig,
   loadCustomSiteRules,
   loadExtensionSnapshot,
@@ -294,17 +295,42 @@ export async function pullWellbeingFromCloud(
   try {
     // 1. Pull settings
     const configSnap = await getDoc(doc(db, 'users', uid, 'digitalWellbeing', 'settings'));
+    let remoteResetDate: string | null = null;
+    let remoteResetAtMs = 0;
     if (configSnap.exists()) {
       const data = configSnap.data() as {
         customRules?: CustomSiteRule[];
         blockerConfig?: BlockerConfig;
         privacySettings?: WellbeingPrivacySettings;
         deletionGeneration?: number;
+        lastResetDate?: string;
+        lastResetAt?: string;
       };
       if (typeof data.deletionGeneration === 'number' && data.deletionGeneration > getDeletionGeneration(uid)) {
         clearLocalWellbeingHistoryFull(uid);
         while (getDeletionGeneration(uid) < data.deletionGeneration) {
           bumpDeletionGeneration(uid);
+        }
+      }
+      if (data.lastResetDate && data.lastResetAt) {
+        const parsedMs = Date.parse(data.lastResetAt);
+        if (Number.isFinite(parsedMs)) {
+          remoteResetDate = data.lastResetDate;
+          remoteResetAtMs = parsedMs;
+          const localResetKey = `ff_wb_reset_at_${uid}_${data.lastResetDate}`;
+          let localResetMs = 0;
+          try {
+            localResetMs = Date.parse(window.localStorage.getItem(localResetKey) || '') || 0;
+          } catch {}
+          if (parsedMs > localResetMs) {
+            clearTodayWellbeingEvents(uid, data.lastResetDate);
+            try {
+              window.localStorage.setItem(localResetKey, data.lastResetAt);
+            } catch {}
+            window.dispatchEvent(
+              new CustomEvent('ff:wellbeing-remote-reset', { detail: { dateStr: data.lastResetDate } })
+            );
+          }
         }
       }
       if (Array.isArray(data.customRules) && data.customRules.length > 0) {
@@ -344,7 +370,15 @@ export async function pullWellbeingFromCloud(
       const data = snap.data() as {
         events?: WellbeingAwayEvent[];
         extensionSnapshot?: ExtensionSyncSnapshot | null;
+        updatedAt?: string;
       };
+      // If this day was reset remotely after our local snapshot, skip merging old local data
+      if (remoteResetDate === dStr && remoteResetAtMs > 0) {
+        const snapUpdatedMs = Date.parse(data.updatedAt || '') || 0;
+        if (snapUpdatedMs <= remoteResetAtMs && (!data.events || data.events.length === 0) && !data.extensionSnapshot) {
+          continue;
+        }
+      }
       if (Array.isArray(data.events)) {
         for (const ev of data.events) {
           if (ev?.id && !eventById.has(ev.id)) {
@@ -381,6 +415,61 @@ export async function pullWellbeingFromCloud(
     return true;
   } catch (err) {
     console.warn('[WellbeingCloud] Pull deferred:', err);
+    return false;
+  }
+}
+
+/**
+ * Resets a single day (e.g. Today) in Cloud Firestore immediately and stamps
+ * `lastResetDate` / `lastResetAt` on `settings` so other devices & extensions
+ * clear their local caches for that date instead of re-merging old stats.
+ */
+export async function resetWellbeingDayInCloud(
+  uid: string | null | undefined,
+  dateStr: string
+): Promise<boolean> {
+  if (!uid || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return false;
+  const nowIso = new Date().toISOString();
+  try {
+    window.localStorage.setItem(`ff_wb_reset_at_${uid}_${dateStr}`, nowIso);
+  } catch {}
+
+  if (!isCloudEligible(uid)) return false;
+  const deviceId = getOrCreateWellbeingDeviceId();
+  try {
+    await Promise.all([
+      setDoc(
+        doc(db, 'users', uid, 'digitalWellbeing', 'dailySummaries', 'days', dateStr),
+        {
+          userId: uid,
+          schemaVersion: 2,
+          dateStr,
+          events: [],
+          extensionSnapshot: null,
+          deviceId,
+          updatedAt: nowIso,
+          serverUpdatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      ),
+      setDoc(
+        doc(db, 'users', uid, 'digitalWellbeing', 'settings'),
+        {
+          userId: uid,
+          schemaVersion: 2,
+          lastResetDate: dateStr,
+          lastResetAt: nowIso,
+          updatedByDeviceId: deviceId,
+          updatedAt: nowIso,
+          serverUpdatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      ),
+    ]);
+    recordLastSyncSuccess(uid);
+    return true;
+  } catch (err) {
+    console.warn('[WellbeingCloud] Reset day deferred:', err);
     return false;
   }
 }

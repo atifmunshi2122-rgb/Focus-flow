@@ -83,9 +83,12 @@ export const FitnessHubView: React.FC = () => {
     void api.getSavingsGoals().then((gs) => setSavingsGoals(Array.isArray(gs) ? gs.filter((g) => !(g as { deletedAt?: string | null }).deletedAt) : [])).catch(() => {});
   }, [uid]);
 
-  // Reload when user changes
+  // Reload user-scoped fitness & custom budget store whenever account changes
   useEffect(() => {
-    setStore(loadFitnessStore(uid));
+    const nextStore = loadFitnessStore(uid);
+    setStore(nextStore);
+    const lastWaist = nextStore.waistHistory[nextStore.waistHistory.length - 1];
+    setWaistInput(lastWaist ? String(lastWaist.waistCm) : '');
   }, [uid]);
 
   const persistStore = (updater: (prev: FitnessStore) => FitnessStore) => {
@@ -517,6 +520,7 @@ export const FitnessHubView: React.FC = () => {
         <NutritionBudgetTab
           store={store}
           todayStr={todayStr}
+          userLabel={firebaseUser?.displayName || user?.name || 'Guest'}
           targetCalories={bodyMetrics.targetCalories}
           targetProteinGrams={bodyMetrics.proteinGrams}
           onUpdateStore={persistStore}
