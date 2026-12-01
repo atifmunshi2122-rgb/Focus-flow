@@ -710,7 +710,7 @@ export const TaskManager: React.FC = () => {
 
   const visibleTasks = useMemo(() => {
     if (viewMode === 'important') {
-      return baseFiltered.filter((t) => isTaskImportant(t));
+      return baseFiltered.filter((t) => isTaskImportant(t) && t.status !== 'completed');
     }
     if (viewMode === 'today') {
       return baseFiltered.filter(
@@ -730,7 +730,7 @@ export const TaskManager: React.FC = () => {
         (a.dueDate || '9999-99-99').localeCompare(b.dueDate || '9999-99-99')
       );
     }
-    return baseFiltered;
+    return baseFiltered.filter((t) => t.status !== 'completed');
   }, [baseFiltered, viewMode, todayStr]);
 
   const priorityTone: Record<Task['priority'], 'danger' | 'warning' | 'neutral'> = {
