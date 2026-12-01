@@ -751,9 +751,12 @@ export async function executeSheetToStudyImport(
       }
     }
 
-    // Invariant 3: Never automatically create a Study OS subject from an Overview or Summary sheet
-    if (isOverview) {
-      console.warn(`[sheetToStudyImportEngine] Skipping Overview/Summary tab "${tabMapping.sheetTitle}" — never automatically created as a Study OS subject.`);
+    // Only skip overview/summary tabs when no syllabus topic/subtopic column is mapped
+    const hasMappedTopicColumns = tabMapping.columns.some(
+      (c) => c.targetField === 'topic' || c.targetField === 'subtopic'
+    );
+    if (isOverview && !hasMappedTopicColumns) {
+      console.warn(`[sheetToStudyImportEngine] Skipping Overview/Summary tab "${tabMapping.sheetTitle}" — no syllabus topic columns mapped.`);
       totalInvalidRows += rows.length;
       resultDetails.push({
         subjectCode: cleanSubjectCode,

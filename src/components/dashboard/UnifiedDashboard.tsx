@@ -260,7 +260,7 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
   const handleOpenDailyLimitModal = useCallback(() => {
     const currentPaise = settings?.dailySpendingLimitPaise || 0;
     setDailyLimitDraft(currentPaise > 0 ? String(Math.round(currentPaise / 100)) : '');
-    setDailyRolloverDraft(Boolean(settings?.dailyLimitRolloverEnabled));
+    setDailyRolloverDraft(settings?.dailyLimitRolloverEnabled ?? true);
     setDailyLimitModalOpen(true);
   }, [settings?.dailySpendingLimitPaise, settings?.dailyLimitRolloverEnabled]);
 
@@ -356,7 +356,7 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
   );
   const dailyAllowanceTodayPaise =
     monthlyCapPaise > 0 ? Math.round(startOfDayRemainingPaise / daysRemaining) : 0;
-  const dailyRolloverEnabled = Boolean(settings?.dailyLimitRolloverEnabled);
+  const dailyRolloverEnabled = settings?.dailyLimitRolloverEnabled ?? true;
   const priorDaysThisMonth = Math.max(0, currentDay - 1);
   const priorVariableSpentPaise = Math.max(
     0,
@@ -364,17 +364,27 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
   );
   const dailyRolloverPaise =
     dailyRolloverEnabled && configuredDailyLimitPaise > 0 && priorDaysThisMonth > 0
-      ? Math.max(0, configuredDailyLimitPaise * priorDaysThisMonth - priorVariableSpentPaise)
+      ? configuredDailyLimitPaise * priorDaysThisMonth - priorVariableSpentPaise
       : 0;
-  const effectiveDailyLimitPaise =
+  const rawEffectiveDailyLimitPaise =
     configuredDailyLimitPaise > 0
       ? configuredDailyLimitPaise + dailyRolloverPaise
       : dailyAllowanceTodayPaise;
-  const hasDailyBudget = effectiveDailyLimitPaise > 0 || monthlyCapPaise > 0;
-  const dailySafeRemainingPaise = Math.max(0, effectiveDailyLimitPaise - todayVariableSpentPaise);
-  const dailyOverspendPaise = Math.max(0, todayVariableSpentPaise - effectiveDailyLimitPaise);
+  const effectiveDailyLimitPaise = Math.max(0, rawEffectiveDailyLimitPaise);
+  const hasDailyBudget =
+    configuredDailyLimitPaise > 0 || effectiveDailyLimitPaise > 0 || monthlyCapPaise > 0;
+  const dailySafeRemainingPaise = Math.max(
+    0,
+    rawEffectiveDailyLimitPaise - todayVariableSpentPaise
+  );
+  const dailyOverspendPaise = Math.max(
+    0,
+    todayVariableSpentPaise - rawEffectiveDailyLimitPaise
+  );
   const isOverDailyLimit =
-    effectiveDailyLimitPaise > 0 && todayVariableSpentPaise > effectiveDailyLimitPaise;
+    configuredDailyLimitPaise > 0
+      ? todayVariableSpentPaise > rawEffectiveDailyLimitPaise
+      : effectiveDailyLimitPaise > 0 && todayVariableSpentPaise > effectiveDailyLimitPaise;
 
   useEffect(() => {
     const id = setInterval(() => setNowClock(new Date()), 1000);
@@ -1316,9 +1326,22 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
                             ? `Over by ${formatCurrency(dailyOverspendPaise, currency, { compact: true })}`
                             : 'Left for today'}
                         </span>
-                        <span className="text-[var(--ff-text-muted)] font-mono shrink-0">
-                          {formatCurrency(todayVariableSpentPaise, currency, { compact: true })} /
-                          {formatCurrency(effectiveDailyLimitPaise, currency, { compact: true })}
+                        <span className="text-[var(--ff-text-muted)] font-mono shrink-0 flex items-center gap-1">
+                          <span>
+                            {formatCurrency(todayVariableSpentPaise, currency, { compact: true })} /
+                            {formatCurrency(effectiveDailyLimitPaise, currency, { compact: true })}
+                          </span>
+                          {dailyRolloverPaise !== 0 && (
+                            <span
+                              title="Carry-over from earlier days this month"
+                              className={`text-[10px] font-semibold ${
+                                dailyRolloverPaise < 0 ? 'text-rose-400' : 'text-emerald-400'
+                              }`}
+                            >
+                              ({dailyRolloverPaise > 0 ? '+' : '-'}
+                              {formatCurrency(Math.abs(dailyRolloverPaise), currency, { compact: true })})
+                            </span>
+                          )}
                         </span>
                       </>
                     ) : (
@@ -1782,8 +1805,19 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
                         <span aria-hidden="true" className="text-[var(--ff-text-muted)]">·</span>
                         <span className="text-[var(--ff-text-muted)] font-mono">
                           {formatCurrency(todayVariableSpentPaise, currency, { compact: true })} /
-                          {formatCurrency(effectiveDailyLimitPaise, currency, { compact: true })} today
+                          {formatCurrency(effectiveDailyLimitPaise, currency, { compact: true })}
                         </span>
+                        {dailyRolloverPaise !== 0 && (
+                          <span
+                            title="Carry-over from earlier days this month"
+                            className={`text-[10px] font-mono font-semibold ${
+                              dailyRolloverPaise < 0 ? 'text-rose-400' : 'text-emerald-400'
+                            }`}
+                          >
+                            ({dailyRolloverPaise > 0 ? '+' : '-'}
+                            {formatCurrency(Math.abs(dailyRolloverPaise), currency, { compact: true })} carry-over)
+                          </span>
+                        )}
                       </>
                     ) : (
                       <>
@@ -2447,8 +2481,8 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
                 className="mt-0.5 rounded border-[var(--ff-border-color)] text-[var(--ff-accent)]"
               />
               <span className="text-xs text-[var(--ff-text-secondary)] leading-snug">
-                <strong className="block text-[var(--ff-text-primary)]">Rollover unspent budget</strong>
-                Unused daily limit from earlier days this month carries over to today.
+                <strong className="block text-[var(--ff-text-primary)]">Two-way daily rollover</strong>
+                Unspent limit adds to tomorrow; overspending deducts from tomorrow&apos;s limit.
               </span>
             </label>
 

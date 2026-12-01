@@ -122,7 +122,7 @@ export interface ImportPreviewSummary {
 }
 
 export const OVERVIEW_TAB_REGEX =
-  /\b(overview|summary|dashboard|kpi|readme|guide|index|home|instructions|about|progress|stats|statistics|tracker|syllabus[\s_-]?overview|course[\s_-]?overview)\b/i;
+  /\b(overview|summary|dashboard|kpi|readme|guide|index|home|instructions|about|progress|stats|statistics|syllabus[\s_-]?overview|course[\s_-]?overview)\b/i;
 
 const PURE_NUMERIC_PATTERN = /^\s*#?\s*\d+(?:\.\d+)?\s*%?\s*$/;
 const TOTAL_ROW_PATTERN =
@@ -924,8 +924,11 @@ export function generateImportPreview(input: GenerateImportPreviewInput): {
     if (!mapping.isIncluded) continue;
     totalEvaluatedRows += rows.length;
 
-    // Invariant 3: Never automatically create a Study OS subject from an Overview or Summary sheet
-    if (isTabOverview(mapping.sheetTitle)) {
+    // Only skip overview/summary tabs when no syllabus topic/subtopic column is mapped
+    const hasMappedTopicColumns = mapping.columns.some(
+      (c) => c.targetField === 'topic' || c.targetField === 'subtopic'
+    );
+    if (isTabOverview(mapping.sheetTitle) && !hasMappedTopicColumns) {
       invalidRowsCount += rows.length;
       continue;
     }

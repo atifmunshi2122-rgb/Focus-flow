@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { useApp } from '../../context/AppContext.tsx';
 import { api } from '../../lib/api.ts';
 import { clientDataCache } from '../../lib/dataCache.ts';
-import { auth } from '../../lib/firebase.ts';
+import { auth, getSheetHubWriteAccessToken } from '../../lib/firebase.ts';
 import {
   syncStudyTopicCompletionToGoogleSheets,
   pollAndSyncGoogleSheetsToStudyOS,
@@ -168,6 +168,7 @@ export const StudyView: React.FC = () => {
     setActiveStudySubjectCode,
     setActiveStudyTopicId,
     setActiveStudyActivityType,
+    authorizeSheetHubWrite,
   } = useApp();
 
   const { isDisabled, profile } = useMotionPreferences();
@@ -452,7 +453,18 @@ export const StudyView: React.FC = () => {
     setIsSyncingSheets(true);
     const activeUserId = user?.id || auth.currentUser?.uid || 'usr_guest';
     try {
-      const report = await pollAndSyncGoogleSheetsToStudyOS(activeUserId, { manual: true });
+      // Ensure we have a live Google Sheets OAuth token on manual sync clicks
+      let token = await getSheetHubWriteAccessToken().catch(() => null);
+      if (!token) {
+        token = await authorizeSheetHubWrite().catch(() => null);
+      }
+      let report = await pollAndSyncGoogleSheetsToStudyOS(activeUserId, { manual: true });
+      if (!report.success && report.error && /authorization|auth expired|token/i.test(report.error) && !token) {
+        const reauthToken = await authorizeSheetHubWrite().catch(() => null);
+        if (reauthToken) {
+          report = await pollAndSyncGoogleSheetsToStudyOS(activeUserId, { manual: true });
+        }
+      }
       if (report.success) {
         if (report.updatedTopicsCount > 0) {
           showToast(

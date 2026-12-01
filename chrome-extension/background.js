@@ -1825,9 +1825,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         openTabs = 0;
       }
 
-      const blockedTodayCount = (store.shieldEvents || []).filter(
-        (e) => e && e.action === 'blocked' && String(e.at || '').startsWith(dateStr)
-      ).length;
+      const countBlockedToday = (events) =>
+        (events || []).filter((e) => {
+          if (!e || e.action !== 'blocked') return false;
+          const ts = e.timestamp || e.at;
+          if (!ts) return false;
+          const ms = Date.parse(ts);
+          return Number.isFinite(ms) ? getLocalDateStr(ms) === dateStr : String(ts).startsWith(dateStr);
+        }).length;
+      const blockedTodayCount = countBlockedToday(store.shieldEvents);
 
       const baseMeta = {
         focusRunning: Boolean(store.focusRunning && !store.isBreak),
@@ -1911,9 +1917,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                 ? 'scheduled_focus'
                 : 'focus_session';
 
-      // Check persistent temporary permission bound to (domain, policyKey)
+      // Check persistent temporary permission (applies across overlapping focus/wind-down policies)
       const perm = store.tempPermissions[reqDomain];
-      if (!store.blockerConfig.strictNoBypass && perm && perm.policyKey === reason) {
+      const permMatchesPolicy =
+        perm &&
+        (perm.policyKey === reason ||
+          (['wind_down', 'focus_session', 'scheduled_focus'].includes(perm.policyKey) &&
+            ['wind_down', 'focus_session', 'scheduled_focus'].includes(reason)));
+      if (!store.blockerConfig.strictNoBypass && permMatchesPolicy) {
         if (perm.expiresAtMs > nowMs) {
           return { shouldBlock: false, tempAllowExpiresAtMs: perm.expiresAtMs, ...baseMeta };
         }
@@ -1936,6 +1947,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         limitMinutes,
         usedSeconds,
         ...baseMeta,
+        blockedTodayCount: countBlockedToday(store.shieldEvents),
       };
     }).then(sendResponse);
     return true;
