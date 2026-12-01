@@ -8895,8 +8895,14 @@ function rateLimiter(options = {}) {
 function securityHeaders(req, res, next) {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
-  res.setHeader("X-Frame-Options", "DENY");
-  res.setHeader("Content-Security-Policy", "frame-ancestors 'none'; base-uri 'self'; object-src 'none';");
+  const host = String(req.headers.host || "");
+  const isProdNonPreview = process.env.NODE_ENV === "production" && !/\.run\.app(?::\d+)?$/i.test(host);
+  if (isProdNonPreview) {
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Content-Security-Policy", "frame-ancestors 'none'; base-uri 'self'; object-src 'none';");
+  } else {
+    res.setHeader("Content-Security-Policy", "base-uri 'self'; object-src 'none';");
+  }
   res.setHeader("X-XSS-Protection", "1; mode=block");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
   res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
