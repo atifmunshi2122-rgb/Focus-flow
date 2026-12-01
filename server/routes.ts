@@ -2829,14 +2829,23 @@ apiRouter.post('/time-blocks', async (req: Request, res: Response, next: NextFun
     const { userId } = getAuth(req);
     const body = req.body || {};
     const title = parseNonEmptyString(body.title, 200);
-    const date = typeof body.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.date) ? body.date : null;
-    const startMinute = Number(body.startMinute);
-    const endMinute = Number(body.endMinute);
-    if (!title || !date || !Number.isFinite(startMinute) || !Number.isFinite(endMinute) || startMinute < 0 || endMinute <= startMinute || endMinute > 1440) {
-      res.status(400).json({ error: 'Valid title, date (YYYY-MM-DD), and startMinute < endMinute (0..1440) are required' });
+    if (!title) {
+      res.status(400).json({ error: 'Valid time block title is required' });
       return;
     }
-    const block = dbService.saveTimeBlock(userId, { ...body, title, date, startMinute, endMinute });
+    if (body.date !== undefined && (typeof body.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(body.date))) {
+      res.status(400).json({ error: 'Invalid date (expected YYYY-MM-DD)' });
+      return;
+    }
+    if (body.startMinute !== undefined || body.endMinute !== undefined) {
+      const startMinute = Number(body.startMinute);
+      const endMinute = Number(body.endMinute);
+      if (!Number.isFinite(startMinute) || !Number.isFinite(endMinute) || startMinute < 0 || endMinute <= startMinute || endMinute > 1440) {
+        res.status(400).json({ error: 'startMinute and endMinute must satisfy 0 <= startMinute < endMinute <= 1440' });
+        return;
+      }
+    }
+    const block = dbService.saveTimeBlock(userId, { ...body, title });
     await dbService.flush();
     res.status(201).json(block);
   } catch (err) {
