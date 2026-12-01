@@ -80,7 +80,27 @@ type FinanceSubTab =
 
 export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAction }) => {
   const { currency, refreshKey, triggerRefresh, setTrashModalOpen, setCurrentTab } = useApp();
-  const [subTab, setSubTab] = useState<FinanceSubTab>('overview');
+  const [subTab, setSubTab] = useState<FinanceSubTab>(() => {
+    try {
+      const requested = sessionStorage.getItem('focusflow_finance_initial_subtab');
+      if (
+        requested === 'debt_splits' ||
+        requested === 'daily' ||
+        requested === 'calendar' ||
+        requested === 'income' ||
+        requested === 'expenses' ||
+        requested === 'savings' ||
+        requested === 'vaults' ||
+        requested === 'reports'
+      ) {
+        sessionStorage.removeItem('focusflow_finance_initial_subtab');
+        return requested;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 'overview';
+  });
   const { isDisabled, intensity } = useMotionPreferences();
   const factor = getIntensityFactor(intensity);
   const cachedExpenses = clientDataCache.getExpenses();

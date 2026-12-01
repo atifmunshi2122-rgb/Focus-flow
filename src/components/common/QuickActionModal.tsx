@@ -20,6 +20,7 @@ import {
   Edit2,
   X,
   Wallet,
+  Users,
 } from 'lucide-react';
 import { formatPaymentMethodLabel } from '../../lib/googleSheetsService.ts';
 import { syncCoordinator } from '../../lib/syncCoordinator.ts';
@@ -38,12 +39,14 @@ import {
 import type { ExpenseCategory, Bill } from '../../types/index.ts';
 import { parseUpiOrBankSms } from '../../lib/upiSmsParser.ts';
 import { triggerHaptic } from '../../lib/haptics.ts';
+import { addSplitEntryAndSync } from '../../lib/splitLedgerSync.ts';
 
 export type QuickActionType =
   | 'task'
   | 'expense'
   | 'income'
   | 'bill'
+  | 'split'
   | 'habit'
   | 'envelope'
   | 'goal';
@@ -62,16 +65,18 @@ export const GLOBAL_ACTION_TABS: Array<{ id: QuickActionType; label: string; ico
   { id: 'expense', label: 'Expense', icon: Receipt },
   { id: 'income', label: 'Income', icon: CreditCard },
   { id: 'bill', label: 'Bill', icon: Calendar },
+  { id: 'split', label: 'Dhar / Split', icon: Users },
   { id: 'habit', label: 'Habit', icon: Flame },
   { id: 'envelope', label: 'Budget', icon: Layers },
   { id: 'goal', label: 'Savings', icon: Target },
 ];
 
-// Finance contextual actions: ONLY finance transaction types (Expense, Income, Bill)
-export const FINANCE_ACTION_TABS: Array<{ id: 'expense' | 'income' | 'bill'; label: string; icon: any }> = [
+// Finance contextual actions: finance transaction types (Expense, Income, Bill, Dhar / Split)
+export const FINANCE_ACTION_TABS: Array<{ id: 'expense' | 'income' | 'bill' | 'split'; label: string; icon: any }> = [
   { id: 'expense', label: 'Expense', icon: Receipt },
   { id: 'income', label: 'Income', icon: CreditCard },
   { id: 'bill', label: 'Bill / Payment', icon: Calendar },
+  { id: 'split', label: 'Dhar / Split', icon: Users },
 ];
 
 // Calendar contextual actions: Calendar-centric creation tabs
@@ -80,6 +85,7 @@ export const CALENDAR_ACTION_TABS: Array<{ id: QuickActionType; label: string; i
   { id: 'income', label: 'Income', icon: CreditCard },
   { id: 'task', label: 'Task', icon: CheckSquare },
   { id: 'bill', label: 'Bill', icon: Calendar },
+  { id: 'split', label: 'Dhar / Split', icon: Users },
   { id: 'habit', label: 'Habit', icon: Flame },
   { id: 'envelope', label: 'Budget', icon: Layers },
   { id: 'goal', label: 'Savings', icon: Target },
@@ -100,7 +106,8 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
   initialDate,
   context = 'global',
 }) => {
-  const { showToast, triggerRefresh, currency, settings } = useApp();
+  const { firebaseUser, user, showToast, triggerRefresh, currency, settings } = useApp();
+  const uid = firebaseUser?.uid || user?.id || 'usr_guest';
 
   const isFinanceContext = context === 'finance';
   const isCalendarContext = context === 'calendar';
@@ -113,7 +120,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
   // Resolve safe initial type based on context
   const safeInitialType: QuickActionType = useMemo(() => {
     if (isFinanceContext) {
-      if (initialType === 'income' || initialType === 'bill') return initialType;
+      if (initialType === 'income' || initialType === 'bill' || initialType === 'split') return initialType;
       return 'expense';
     }
     if (isCalendarContext) {
@@ -200,6 +207,13 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
   const [billDueDate, setBillDueDate] = useState(() => getTodayDateString(settings?.timezone));
   const [billCategory, setBillCategory] = useState('Bills & Utilities');
 
+  // Friend Dhar / Split specific states (saved to Friend Split-Bill Ledger, excluded from Daily Safe-to-Spend)
+  const [splitFriendName, setSplitFriendName] = useState('');
+  const [splitDescription, setSplitDescription] = useState('');
+  const [splitAmount, setSplitAmount] = useState('');
+  const [splitDirection, setSplitDirection] = useState<'full_they_owe' | 'half_they_owe' | 'i_owe'>('full_they_owe');
+  const [splitDueDate, setSplitDueDate] = useState('');
+
   // Task specific states
   const [taskTitle, setTaskTitle] = useState('');
   const [taskPriority, setTaskPriority] = useState<'low' | 'medium' | 'high'>('medium');
@@ -265,6 +279,12 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
     setBillAmount('');
     setBillDueDate(today);
     setBillCategory('Bills & Utilities');
+
+    setSplitFriendName('');
+    setSplitDescription('');
+    setSplitAmount('');
+    setSplitDirection('full_they_owe');
+    setSplitDueDate('');
 
     setTaskTitle('');
     setTaskPriority('medium');
@@ -452,6 +472,17 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
       const numAmount = Number(billAmount);
       if (!billAmount || isNaN(numAmount) || numAmount <= 0) {
         setFormError('Please enter a valid positive bill amount.');
+        return;
+      }
+      setShowConfirmStep(true);
+    } else if (activeType === 'split') {
+      if (!splitFriendName.trim()) {
+        setFormError('Please enter your friend\'s name.');
+        return;
+      }
+      const numAmount = Number(splitAmount);
+      if (!splitAmount || isNaN(numAmount) || numAmount <= 0) {
+        setFormError('Please enter a valid positive amount.');
         return;
       }
       setShowConfirmStep(true);
@@ -653,6 +684,32 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
           `Bills_Payments_append_${createdBill.id}`
         );
         showToast('Bill scheduled & synchronized', 'success');
+      } else if (activeType === 'split') {
+        const basePaise = toPaise(splitAmount);
+        const netPaise =
+          splitDirection === 'half_they_owe'
+            ? Math.round(basePaise / 2)
+            : splitDirection === 'full_they_owe'
+            ? basePaise
+            : -basePaise;
+        await addSplitEntryAndSync(
+          uid,
+          Boolean(firebaseUser),
+          {
+            id: `split_${Date.now()}`,
+            friendName: splitFriendName.trim(),
+            description: splitDescription.trim() || 'Dhar / Lending',
+            netPaise,
+            date: date || getTodayDateString(settings?.timezone),
+            ...(splitDueDate ? { dueDate: splitDueDate } : {}),
+            settled: false,
+          },
+          'quick_action_modal'
+        );
+        showToast(
+          `Saved to Friend Split Ledger (${formatCurrency(Math.abs(netPaise), currency)}) — Daily Safe-to-Spend unchanged`,
+          'success'
+        );
       } else if (activeType === 'task') {
         const createdTask = await api.createTask({
           title: taskTitle.trim(),
@@ -1416,6 +1473,144 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
               </form>
             )}
 
+            {/* === 3B. DHAR / FRIEND SPLIT FLOW === */}
+            {activeType === 'split' && (
+              <form onSubmit={handleProceedToConfirm} className="space-y-3.5">
+                <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-[11px] text-emerald-400 flex items-center gap-2">
+                  <Users className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    Saved in <strong>Friend Split-Bill Ledger</strong> — does not reduce your Daily Safe-to-Spend or monthly expense report.
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="split-friend-input"
+                      className="block text-xs font-semibold text-[var(--ff-text-secondary)] mb-1"
+                    >
+                      Friend Name *
+                    </label>
+                    <input
+                      id="split-friend-input"
+                      type="text"
+                      required
+                      value={splitFriendName}
+                      onChange={(e) => setSplitFriendName(e.target.value)}
+                      placeholder="e.g., Rahul, Arnab, Riya"
+                      className="ff-input w-full px-3 py-2 text-xs"
+                      autoFocus
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="split-amount-input"
+                      className="block text-xs font-semibold text-[var(--ff-text-secondary)] mb-1"
+                    >
+                      Amount ({currency}) *
+                    </label>
+                    <input
+                      id="split-amount-input"
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      required
+                      value={splitAmount}
+                      onChange={(e) => setSplitAmount(e.target.value)}
+                      placeholder="0.00"
+                      className="ff-input w-full px-3 py-2 text-xs font-mono font-bold"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="split-direction-input"
+                      className="block text-xs font-semibold text-[var(--ff-text-secondary)] mb-1"
+                    >
+                      Type
+                    </label>
+                    <select
+                      id="split-direction-input"
+                      value={splitDirection}
+                      onChange={(e) =>
+                        setSplitDirection(e.target.value as 'full_they_owe' | 'half_they_owe' | 'i_owe')
+                      }
+                      className="ff-input w-full px-3 py-2 text-xs"
+                    >
+                      <option value="full_they_owe">Dhar / Paid full for them (They owe full)</option>
+                      <option value="half_they_owe">I paid · Split 50/50 (They owe half)</option>
+                      <option value="i_owe">They paid / lent me (I owe them)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="split-date-input"
+                      className="block text-xs font-semibold text-[var(--ff-text-secondary)] mb-1"
+                    >
+                      Date *
+                    </label>
+                    <input
+                      id="split-date-input"
+                      type="date"
+                      required
+                      value={date}
+                      onChange={(e) => setDate(e.target.value)}
+                      className="ff-input w-full px-3 py-2 text-xs font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="split-due-date-input"
+                      className="block text-xs font-medium text-[var(--ff-text-secondary)] mb-1"
+                    >
+                      Expected Return Date (Optional)
+                    </label>
+                    <input
+                      id="split-due-date-input"
+                      type="date"
+                      value={splitDueDate}
+                      onChange={(e) => setSplitDueDate(e.target.value)}
+                      className="ff-input w-full px-3 py-2 text-xs font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="split-desc-input"
+                      className="block text-xs font-medium text-[var(--ff-text-secondary)] mb-1"
+                    >
+                      Note / Reason (Optional)
+                    </label>
+                    <input
+                      id="split-desc-input"
+                      type="text"
+                      value={splitDescription}
+                      onChange={(e) => setSplitDescription(e.target.value)}
+                      placeholder="e.g., Dhar, Hostel mess, Cab fare"
+                      className="ff-input w-full px-3 py-2 text-xs"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-3 border-t border-[var(--ff-border-color)]">
+                  <ThemeButton variant="secondary" size="sm" type="button" onClick={onClose}>
+                    Cancel
+                  </ThemeButton>
+                  <ThemeButton variant="primary" size="sm" type="submit">
+                    <span>Continue</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </ThemeButton>
+                </div>
+              </form>
+            )}
+
             {/* === 4. TASK FLOW (Global Quick Action) === */}
             {activeType === 'task' && (
               <form onSubmit={handleProceedToConfirm} className="space-y-3.5">
@@ -1863,6 +2058,45 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
                     <span className="text-[var(--ff-text-muted)]">Category:</span>
                     <span className="text-[var(--ff-text-secondary)]">{billCategory}</span>
                   </div>
+                </div>
+              )}
+
+              {activeType === 'split' && (
+                <div className="space-y-1.5 text-xs">
+                  <div className="flex justify-between">
+                    <span className="text-[var(--ff-text-muted)]">Friend:</span>
+                    <span className="font-bold text-[var(--ff-text-primary)]">{splitFriendName}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[var(--ff-text-muted)]">Balance Impact:</span>
+                    <span
+                      className={`font-mono font-bold ${
+                        splitDirection === 'i_owe' ? 'text-rose-400' : 'text-emerald-500'
+                      }`}
+                    >
+                      {splitDirection === 'full_they_owe'
+                        ? `${splitFriendName} owes you ${formatCurrency(toPaise(splitAmount), currency)}`
+                        : splitDirection === 'half_they_owe'
+                        ? `${splitFriendName} owes you ${formatCurrency(Math.round(toPaise(splitAmount) / 2), currency)} (50/50)`
+                        : `You owe ${splitFriendName} ${formatCurrency(toPaise(splitAmount), currency)}`}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[var(--ff-text-muted)]">Date:</span>
+                    <span className="font-mono text-[var(--ff-text-primary)]">{date}</span>
+                  </div>
+                  {splitDueDate && (
+                    <div className="flex justify-between">
+                      <span className="text-[var(--ff-text-muted)]">Expected Return:</span>
+                      <span className="font-mono text-amber-400 font-semibold">{splitDueDate}</span>
+                    </div>
+                  )}
+                  {splitDescription && (
+                    <div className="flex justify-between">
+                      <span className="text-[var(--ff-text-muted)]">Reason:</span>
+                      <span className="text-[var(--ff-text-secondary)]">{splitDescription}</span>
+                    </div>
+                  )}
                 </div>
               )}
 

@@ -17730,6 +17730,8 @@ apiRouter.put("/settings", async (req, res, next) => {
     dailyFocusGoalMinutes,
     weeklyFocusGoalMinutes,
     monthlyBudgetPaise,
+    dailySpendingLimitPaise,
+    dailyLimitRolloverEnabled,
     categoryBudgets,
     dashboardLayout,
     notificationPrefs,
@@ -17852,6 +17854,21 @@ apiRouter.put("/settings", async (req, res, next) => {
       return;
     }
     settings.monthlyBudgetPaise = parsedBudget;
+  }
+  if (dailySpendingLimitPaise !== void 0) {
+    const parsedDailyLimit = parseNonNegativeInt(dailySpendingLimitPaise, 1e9);
+    if (parsedDailyLimit === null) {
+      res.status(400).json({ error: "dailySpendingLimitPaise must be a non-negative integer" });
+      return;
+    }
+    settings.dailySpendingLimitPaise = parsedDailyLimit;
+  }
+  if (dailyLimitRolloverEnabled !== void 0) {
+    if (typeof dailyLimitRolloverEnabled !== "boolean") {
+      res.status(400).json({ error: "dailyLimitRolloverEnabled must be a boolean" });
+      return;
+    }
+    settings.dailyLimitRolloverEnabled = dailyLimitRolloverEnabled;
   }
   if (categoryBudgets !== void 0) {
     if (typeof categoryBudgets !== "object" || categoryBudgets === null || Array.isArray(categoryBudgets)) {

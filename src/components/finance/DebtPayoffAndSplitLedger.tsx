@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
-import { Calculator, CheckCircle2, Copy, Plus, QrCode, Share2, Trash2, Users, ArrowRightLeft, X } from 'lucide-react';
+import { Calculator, CheckCircle2, Cloud, Coins, Copy, Plus, QrCode, Share2, Trash2, Users, ArrowRightLeft, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { formatCurrency } from '../../lib/currency.ts';
 import { getTodayDateString } from '../../lib/dateTime.ts';
 import { useUidScopedState } from '../../lib/useUidScopedState.ts';
+import { computePendingSplitSummary, loadSplitsFromCloud, syncSplitsToCloud, type SplitEntry } from '../../lib/splitLedgerSync.ts';
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput, ThemeSelect } from '../ui/ThemePrimitives.tsx';
 
 interface DebtItem {
@@ -13,16 +14,6 @@ interface DebtItem {
   balancePaise: number;
   aprPercent: number;
   minMonthlyPaise: number;
-}
-
-interface SplitEntry {
-  id: string;
-  friendName: string;
-  description: string;
-  /** Positive = friend owes you; Negative = you owe friend */
-  netPaise: number;
-  date: string;
-  settled: boolean;
 }
 
 interface PayoffResult {
@@ -141,15 +132,41 @@ export const DebtPayoffAndSplitLedger: React.FC = () => {
   const [debtApr, setDebtApr] = useState('14');
   const [debtMinPay, setDebtMinPay] = useState('');
 
-  // Split Ledger State
+  // Split Ledger State (synced to Firestore when signed in)
+  const isSignedIn = Boolean(firebaseUser);
   const [splits, setSplits] = useUidScopedState<SplitEntry[]>('ff_split_ledger_v1_', uid, () => []);
   const [friendName, setFriendName] = useState('');
   const [splitDesc, setSplitDesc] = useState('');
   const [splitAmount, setSplitAmount] = useState('');
-  const [splitDirection, setSplitDirection] = useState<'half_they_owe' | 'full_they_owe' | 'i_owe'>('half_they_owe');
+  const [splitDirection, setSplitDirection] = useState<'half_they_owe' | 'full_they_owe' | 'i_owe'>('full_they_owe');
+  const [splitDueDate, setSplitDueDate] = useState('');
   const [myUpiId, setMyUpiId] = useUidScopedState<string>('ff_my_upi_id_v1_', uid, () => '');
+  const todayStr = getTodayDateString(settings?.timezone);
   const [qrTarget, setQrTarget] = useState<{ name: string; netPaise: number } | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [partialTarget, setPartialTarget] = useState<string | null>(null);
+  const [partialAmountInput, setPartialAmountInput] = useState('');
+
+  // Pull & merge cloud splits on mount / user switch
+  useEffect(() => {
+    if (!isSignedIn) return;
+    let cancelled = false;
+    void loadSplitsFromCloud(uid, true).then((merged) => {
+      if (!cancelled) setSplits(merged);
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [uid, isSignedIn]);
+
+  const updateSplitsAndSync = (updater: (prev: SplitEntry[]) => SplitEntry[]) => {
+    setSplits((prev) => {
+      const next = updater(prev);
+      void syncSplitsToCloud(uid, next, isSignedIn);
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (!qrTarget || !myUpiId.trim() || qrTarget.netPaise <= 0) {
@@ -219,37 +236,97 @@ export const DebtPayoffAndSplitLedger: React.FC = () => {
         ? basePaise
         : -basePaise;
 
-    setSplits((prev) => [
+    const nowIso = new Date().toISOString();
+    updateSplitsAndSync((prev) => [
       {
         id: `split_${Date.now()}`,
         friendName: friendName.trim(),
-        description: splitDesc.trim() || 'Shared Expense',
+        description: splitDesc.trim() || 'Dhar / Shared Expense',
         netPaise,
-        date: getTodayDateString(settings?.timezone),
+        date: todayStr,
+        ...(splitDueDate ? { dueDate: splitDueDate } : {}),
         settled: false,
+        updatedAt: nowIso,
       },
       ...prev,
     ]);
     setFriendName('');
     setSplitDesc('');
     setSplitAmount('');
+    setSplitDueDate('');
     showToast('Split entry recorded', 'success');
   };
 
+  const splitSummary = useMemo(
+    () => computePendingSplitSummary(splits, todayStr),
+    [splits, todayStr]
+  );
+
   const friendBalances = useMemo(() => {
-    const map = new Map<string, number>();
+    const map = new Map<string, { netPaise: number; earliestDueDate?: string }>();
     for (const s of splits) {
       if (s.settled) continue;
-      map.set(s.friendName, (map.get(s.friendName) || 0) + s.netPaise);
+      const cur = map.get(s.friendName) || { netPaise: 0, earliestDueDate: undefined };
+      cur.netPaise += s.netPaise;
+      if (s.dueDate && (!cur.earliestDueDate || s.dueDate < cur.earliestDueDate)) {
+        cur.earliestDueDate = s.dueDate;
+      }
+      map.set(s.friendName, cur);
     }
     return Array.from(map.entries())
-      .map(([name, netPaise]) => ({ name, netPaise }))
-      .sort((a, b) => Math.abs(b.netPaise) - Math.abs(a.netPaise));
-  }, [splits]);
+      .map(([name, info]) => ({
+        name,
+        netPaise: info.netPaise,
+        earliestDueDate: info.earliestDueDate,
+        isOverdue: Boolean(info.earliestDueDate && info.earliestDueDate < todayStr),
+      }))
+      .filter((fb) => fb.netPaise !== 0)
+      .sort((a, b) => Number(b.isOverdue) - Number(a.isOverdue) || Math.abs(b.netPaise) - Math.abs(a.netPaise));
+  }, [splits, todayStr]);
 
   const settleFriend = (name: string) => {
-    setSplits((prev) => prev.map((s) => (s.friendName === name ? { ...s, settled: true } : s)));
+    const nowIso = new Date().toISOString();
+    updateSplitsAndSync((prev) =>
+      prev.map((s) => (s.friendName === name ? { ...s, settled: true, updatedAt: nowIso } : s))
+    );
+    if (partialTarget === name) {
+      setPartialTarget(null);
+      setPartialAmountInput('');
+    }
     showToast(`Settled all open splits with ${name}`, 'success');
+  };
+
+  const handleRecordPartialRepayment = (name: string, currentNetPaise: number) => {
+    const amt = Number(partialAmountInput);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      showToast('Enter a valid repayment amount', 'error');
+      return;
+    }
+    const partialPaise = Math.round(amt * 100);
+    if (partialPaise >= Math.abs(currentNetPaise)) {
+      settleFriend(name);
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const counterPaise = currentNetPaise > 0 ? -partialPaise : partialPaise;
+    updateSplitsAndSync((prev) => [
+      {
+        id: `split_repay_${Date.now()}`,
+        friendName: name,
+        description: currentNetPaise > 0 ? 'Partial repayment received' : 'Partial repayment paid',
+        netPaise: counterPaise,
+        date: getTodayDateString(settings?.timezone),
+        settled: false,
+        updatedAt: nowIso,
+      },
+      ...prev,
+    ]);
+    setPartialTarget(null);
+    setPartialAmountInput('');
+    showToast(
+      `Recorded ${formatCurrency(partialPaise, currency)} partial repayment with ${name}`,
+      'success'
+    );
   };
 
   return (
@@ -387,7 +464,49 @@ export const DebtPayoffAndSplitLedger: React.FC = () => {
               Track who owes whom and settle balances in 1 click
             </p>
           </div>
-          <ThemeBadge tone="neutral">{friendBalances.length} Open</ThemeBadge>
+          <div className="flex items-center gap-1.5">
+            {isSignedIn && (
+              <ThemeBadge tone="success">
+                <span className="inline-flex items-center gap-1">
+                  <Cloud className="w-3 h-3" /> Synced
+                </span>
+              </ThemeBadge>
+            )}
+            <ThemeBadge tone="neutral">{friendBalances.length} Open</ThemeBadge>
+          </div>
+        </div>
+
+        {/* 3-stat Split Ledger Summary Bar */}
+        <div className="grid grid-cols-3 gap-2">
+          <div className="p-2.5 rounded-xl bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)]">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--ff-text-muted)] block">
+              Friends Owe
+            </span>
+            <span className="text-sm font-mono font-bold text-emerald-500">
+              {formatCurrency(splitSummary.friendsOwePaise, currency)}
+            </span>
+          </div>
+          <div className="p-2.5 rounded-xl bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)]">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--ff-text-muted)] block">
+              You Owe
+            </span>
+            <span className="text-sm font-mono font-bold text-rose-400">
+              {formatCurrency(splitSummary.iOwePaise, currency)}
+            </span>
+          </div>
+          <div className="p-2.5 rounded-xl bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)]">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--ff-text-muted)] block">
+              Net Balance
+            </span>
+            <span
+              className={`text-sm font-mono font-bold ${
+                splitSummary.netPaise >= 0 ? 'text-emerald-500' : 'text-rose-400'
+              }`}
+            >
+              {splitSummary.netPaise >= 0 ? '+' : '-'}
+              {formatCurrency(Math.abs(splitSummary.netPaise), currency)}
+            </span>
+          </div>
         </div>
 
         {/* Saved UPI ID for 1-click offline QR & WhatsApp reminders */}
@@ -412,7 +531,7 @@ export const DebtPayoffAndSplitLedger: React.FC = () => {
               className="text-xs"
             />
             <ThemeInput
-              placeholder="What for? (Dinner, Cab)"
+              placeholder="What for? (Dhar, Cab)"
               value={splitDesc}
               onChange={(e) => setSplitDesc(e.target.value)}
               className="text-xs"
@@ -426,18 +545,26 @@ export const DebtPayoffAndSplitLedger: React.FC = () => {
               className="text-xs"
             />
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <ThemeSelect
               value={splitDirection}
               onChange={(e) =>
                 setSplitDirection(e.target.value as 'half_they_owe' | 'full_they_owe' | 'i_owe')
               }
-              className="text-xs flex-1"
+              className="text-xs flex-1 min-w-[180px]"
             >
+              <option value="full_they_owe">Dhar / Paid full for them (They owe full)</option>
               <option value="half_they_owe">I paid · Split 50/50 (They owe half)</option>
-              <option value="full_they_owe">I paid for them (They owe full)</option>
-              <option value="i_owe">They paid for me (I owe them)</option>
+              <option value="i_owe">They paid / lent me (I owe them)</option>
             </ThemeSelect>
+            <ThemeInput
+              type="date"
+              value={splitDueDate}
+              onChange={(e) => setSplitDueDate(e.target.value)}
+              title="Expected return date (optional)"
+              aria-label="Expected return date"
+              className="text-xs w-36 font-mono"
+            />
             <ThemeButton type="submit" variant="primary" size="sm">
               <Plus className="w-3.5 h-3.5" /> Add
             </ThemeButton>
@@ -453,59 +580,111 @@ export const DebtPayoffAndSplitLedger: React.FC = () => {
             {friendBalances.map((fb) => (
               <div
                 key={fb.name}
-                className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] text-xs"
+                className="p-2.5 rounded-xl bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] text-xs space-y-2"
               >
-                <div>
-                  <span className="font-bold text-[var(--ff-text-primary)]">{fb.name}</span>
-                  <span
-                    className={`ml-2 font-mono font-semibold ${
-                      fb.netPaise >= 0 ? 'text-emerald-500' : 'text-rose-400'
-                    }`}
-                  >
-                    {fb.netPaise >= 0
-                      ? `owes you ${formatCurrency(fb.netPaise, currency)}`
-                      : `you owe ${formatCurrency(Math.abs(fb.netPaise), currency)}`}
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-bold text-[var(--ff-text-primary)]">{fb.name}</span>
+                    <span
+                      className={`font-mono font-semibold ${
+                        fb.netPaise >= 0 ? 'text-emerald-500' : 'text-rose-400'
+                      }`}
+                    >
+                      {fb.netPaise >= 0
+                        ? `owes you ${formatCurrency(fb.netPaise, currency)}`
+                        : `you owe ${formatCurrency(Math.abs(fb.netPaise), currency)}`}
+                    </span>
+                    {fb.isOverdue ? (
+                      <ThemeBadge tone="danger">Overdue · {fb.earliestDueDate}</ThemeBadge>
+                    ) : fb.earliestDueDate ? (
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--ff-surface-card)] text-[var(--ff-text-muted)] border border-[var(--ff-border-color)]">
+                        Due {fb.earliestDueDate}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                    {fb.netPaise > 0 && (
+                      <>
+                        <ThemeButton
+                          variant="secondary"
+                          size="xs"
+                          onClick={() => {
+                            if (!myUpiId.trim()) {
+                              showToast('Enter your UPI ID above to generate a payment QR', 'info');
+                              return;
+                            }
+                            setQrTarget({ name: fb.name, netPaise: fb.netPaise });
+                          }}
+                          title="Show Offline UPI QR Code"
+                        >
+                          <QrCode className="w-3 h-3 text-indigo-400" /> QR
+                        </ThemeButton>
+                        <ThemeButton
+                          variant="secondary"
+                          size="xs"
+                          onClick={() => {
+                            const msg = buildWhatsAppReminderText({
+                              friendName: fb.name,
+                              amountFormatted: formatCurrency(fb.netPaise, currency),
+                              upiId: myUpiId,
+                            });
+                            void navigator.clipboard?.writeText(msg);
+                            showToast(`Copied WhatsApp reminder for ${fb.name}`, 'success');
+                          }}
+                          title="Copy 1-click WhatsApp reminder"
+                        >
+                          <Copy className="w-3 h-3 text-emerald-400" /> Remind
+                        </ThemeButton>
+                      </>
+                    )}
+                    <ThemeButton
+                      variant="secondary"
+                      size="xs"
+                      onClick={() => {
+                        setPartialTarget((prev) => (prev === fb.name ? null : fb.name));
+                        setPartialAmountInput('');
+                      }}
+                      title="Record partial repayment"
+                    >
+                      <Coins className="w-3 h-3 text-amber-400" /> Partial
+                    </ThemeButton>
+                    <ThemeButton variant="secondary" size="xs" onClick={() => settleFriend(fb.name)}>
+                      <CheckCircle2 className="w-3 h-3 text-emerald-500" /> Settle
+                    </ThemeButton>
+                  </div>
                 </div>
-                <div className="flex items-center gap-1.5 flex-wrap shrink-0">
-                  {fb.netPaise > 0 && (
-                    <>
-                      <ThemeButton
-                        variant="secondary"
-                        size="xs"
-                        onClick={() => {
-                          if (!myUpiId.trim()) {
-                            showToast('Enter your UPI ID above to generate a payment QR', 'info');
-                            return;
-                          }
-                          setQrTarget({ name: fb.name, netPaise: fb.netPaise });
-                        }}
-                        title="Show Offline UPI QR Code"
-                      >
-                        <QrCode className="w-3 h-3 text-indigo-400" /> QR
-                      </ThemeButton>
-                      <ThemeButton
-                        variant="secondary"
-                        size="xs"
-                        onClick={() => {
-                          const msg = buildWhatsAppReminderText({
-                            friendName: fb.name,
-                            amountFormatted: formatCurrency(fb.netPaise, currency),
-                            upiId: myUpiId,
-                          });
-                          void navigator.clipboard?.writeText(msg);
-                          showToast(`Copied WhatsApp reminder for ${fb.name}`, 'success');
-                        }}
-                        title="Copy 1-click WhatsApp reminder"
-                      >
-                        <Copy className="w-3 h-3 text-emerald-400" /> Remind
-                      </ThemeButton>
-                    </>
-                  )}
-                  <ThemeButton variant="secondary" size="xs" onClick={() => settleFriend(fb.name)}>
-                    <CheckCircle2 className="w-3 h-3 text-emerald-500" /> Settle
-                  </ThemeButton>
-                </div>
+
+                {partialTarget === fb.name && (
+                  <div className="flex items-center gap-2 pt-1.5 border-t border-[var(--ff-border-color)]">
+                    <ThemeInput
+                      type="number"
+                      min="1"
+                      step="0.01"
+                      placeholder={fb.netPaise > 0 ? 'Amount returned' : 'Amount paid back'}
+                      value={partialAmountInput}
+                      onChange={(e) => setPartialAmountInput(e.target.value)}
+                      className="text-xs flex-1 font-mono"
+                    />
+                    <ThemeButton
+                      variant="primary"
+                      size="xs"
+                      onClick={() => handleRecordPartialRepayment(fb.name, fb.netPaise)}
+                    >
+                      Record
+                    </ThemeButton>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPartialTarget(null);
+                        setPartialAmountInput('');
+                      }}
+                      className="p-1 text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)]"
+                      aria-label="Cancel partial repayment"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
               </div>
             ))}
 
@@ -586,7 +765,7 @@ export const DebtPayoffAndSplitLedger: React.FC = () => {
                   </span>
                   <button
                     type="button"
-                    onClick={() => setSplits((prev) => prev.filter((x) => x.id !== s.id))}
+                    onClick={() => updateSplitsAndSync((prev) => prev.filter((x) => x.id !== s.id))}
                     className="text-[var(--ff-text-muted)] hover:text-[var(--ff-danger)]"
                   >
                     <Trash2 className="w-3 h-3" />

@@ -73,6 +73,7 @@ export interface UserSettings {
   selectedPresetId?: string | null;
   monthlyBudgetPaise?: number;
   dailySpendingLimitPaise?: number;
+  dailyLimitRolloverEnabled?: boolean;
   weeklySpendingLimitPaise?: number;
   categoryBudgets?: Record<string, number>;
   studyRoomCustomization?: RoomCustomization;

@@ -22,7 +22,13 @@ import {
   Task,
   TimeBlock,
 } from '../../types/index.ts';
-import { formatCurrency } from '../../lib/currency.ts';
+import { formatCurrency, toPaise } from '../../lib/currency.ts';
+import { useUidScopedState } from '../../lib/useUidScopedState.ts';
+import {
+  computePendingSplitSummary,
+  loadSplitsFromCloud,
+  type SplitEntry,
+} from '../../lib/splitLedgerSync.ts';
 import { DEFAULT_TIMEZONE, formatDateInTimezone, getTodayDateString } from '../../lib/dateTime.ts';
 import {
   computeHabitStreak,
@@ -73,6 +79,8 @@ import {
   Mail,
   Keyboard,
   Feather,
+  Pencil,
+  Users,
 } from 'lucide-react';
 import { haptics } from '../../lib/haptics.ts';
 import { NextBestActionBar } from './NextBestActionBar.tsx';
@@ -94,7 +102,7 @@ import { ExamPrepCard } from './ExamPrepCard.tsx';
 import { RecentActivityCard } from './RecentActivityCard.tsx';
 import { ProductivityScoreCard } from '../focus/ProductivityScoreCard.tsx';
 import { AnalogClockDial } from '../focus/AnalogClockDial.tsx';
-import { ThemeBadge, ThemeButton, ThemeCard } from '../ui/ThemePrimitives.tsx';
+import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput, ThemeModal } from '../ui/ThemePrimitives.tsx';
 import {
   AnimatedNumber,
   AnimatedProgressBar,
@@ -212,6 +220,64 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
   });
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
   const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
+  const [dailyLimitModalOpen, setDailyLimitModalOpen] = useState(false);
+  const [dailyLimitDraft, setDailyLimitDraft] = useState('');
+  const [dailyRolloverDraft, setDailyRolloverDraft] = useState(false);
+  const [savingDailyLimit, setSavingDailyLimit] = useState(false);
+
+  const uid = firebaseUser?.uid || user?.id || 'usr_guest';
+  const [splitEntries, setSplitEntries] = useUidScopedState<SplitEntry[]>(
+    'ff_split_ledger_v1_',
+    uid,
+    () => []
+  );
+  useEffect(() => {
+    if (!firebaseUser?.uid) return;
+    let cancelled = false;
+    void loadSplitsFromCloud(uid, true).then((merged) => {
+      if (!cancelled) setSplitEntries(merged);
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [uid, firebaseUser?.uid]);
+
+  const pendingSplitSummary = useMemo(
+    () => computePendingSplitSummary(splitEntries, todayStr),
+    [splitEntries, todayStr]
+  );
+
+  const handleOpenSplitLedger = useCallback(() => {
+    try {
+      sessionStorage.setItem('focusflow_finance_initial_subtab', 'debt_splits');
+    } catch {
+      // ignore storage errors
+    }
+    setCurrentTab('finance');
+  }, [setCurrentTab]);
+
+  const handleOpenDailyLimitModal = useCallback(() => {
+    const currentPaise = settings?.dailySpendingLimitPaise || 0;
+    setDailyLimitDraft(currentPaise > 0 ? String(Math.round(currentPaise / 100)) : '');
+    setDailyRolloverDraft(Boolean(settings?.dailyLimitRolloverEnabled));
+    setDailyLimitModalOpen(true);
+  }, [settings?.dailySpendingLimitPaise, settings?.dailyLimitRolloverEnabled]);
+
+  const handleSaveDailyLimit = async (overrideRupees?: number) => {
+    setSavingDailyLimit(true);
+    try {
+      const raw = overrideRupees !== undefined ? overrideRupees : Number(dailyLimitDraft || 0);
+      const paise = Number.isFinite(raw) && raw > 0 ? toPaise(String(raw)) : 0;
+      await updateSettings({
+        dailySpendingLimitPaise: paise,
+        dailyLimitRolloverEnabled: dailyRolloverDraft,
+      });
+      setDailyLimitModalOpen(false);
+    } finally {
+      setSavingDailyLimit(false);
+    }
+  };
   const [calmMode, setCalmMode] = useState<boolean>(() => {
     try {
       return localStorage.getItem('ff_dashboard_calm_mode_v1') === '1';
@@ -290,8 +356,20 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
   );
   const dailyAllowanceTodayPaise =
     monthlyCapPaise > 0 ? Math.round(startOfDayRemainingPaise / daysRemaining) : 0;
+  const dailyRolloverEnabled = Boolean(settings?.dailyLimitRolloverEnabled);
+  const priorDaysThisMonth = Math.max(0, currentDay - 1);
+  const priorVariableSpentPaise = Math.max(
+    0,
+    (data?.variableExpensesPaise || 0) - todayVariableSpentPaise
+  );
+  const dailyRolloverPaise =
+    dailyRolloverEnabled && configuredDailyLimitPaise > 0 && priorDaysThisMonth > 0
+      ? Math.max(0, configuredDailyLimitPaise * priorDaysThisMonth - priorVariableSpentPaise)
+      : 0;
   const effectiveDailyLimitPaise =
-    configuredDailyLimitPaise > 0 ? configuredDailyLimitPaise : dailyAllowanceTodayPaise;
+    configuredDailyLimitPaise > 0
+      ? configuredDailyLimitPaise + dailyRolloverPaise
+      : dailyAllowanceTodayPaise;
   const hasDailyBudget = effectiveDailyLimitPaise > 0 || monthlyCapPaise > 0;
   const dailySafeRemainingPaise = Math.max(0, effectiveDailyLimitPaise - todayVariableSpentPaise);
   const dailyOverspendPaise = Math.max(0, todayVariableSpentPaise - effectiveDailyLimitPaise);
@@ -942,11 +1020,33 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
       case 'focus_kpis':
         return (
           <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--ff-text-muted)]">
                   Daily Snapshot · {timeframe === 'daily' ? 'Today' : timeframe === 'weekly' ? 'Weekly Pace' : 'Monthly View'}
                 </h2>
+                {pendingSplitSummary.openFriendsCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleOpenSplitLedger}
+                    title="Open Friend Split-Bill Ledger"
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer ${
+                      pendingSplitSummary.friendsOwePaise > 0
+                        ? 'bg-emerald-500/12 border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/20'
+                        : 'bg-rose-500/12 border-rose-500/30 text-rose-400 hover:bg-rose-500/20'
+                    }`}
+                  >
+                    <Users className="w-3 h-3 shrink-0" />
+                    <span>
+                      {pendingSplitSummary.friendsOwePaise > 0
+                        ? `Friends owe ${formatCurrency(pendingSplitSummary.friendsOwePaise, currency, { compact: true })}`
+                        : `You owe ${formatCurrency(pendingSplitSummary.iOwePaise, currency, { compact: true })}`}
+                      {pendingSplitSummary.overdueFriendsCount > 0
+                        ? ` · ${pendingSplitSummary.overdueFriendsCount} overdue`
+                        : ''}
+                    </span>
+                  </button>
+                )}
               </div>
               <button
                 type="button"
@@ -1145,9 +1245,20 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
                 <ThemeCard className="h-full min-h-[138px] p-4 sm:p-5 flex flex-col justify-between gap-3.5 min-w-0">
                   <div className="flex items-start justify-between gap-2.5 min-w-0">
                     <div className="min-w-0 flex-1">
-                      <span className="text-xs font-medium text-[var(--ff-text-muted)] block leading-snug break-words">
-                        {hasDailyBudget ? 'Daily Safe-to-Spend' : 'Bills Pending'}
-                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-medium text-[var(--ff-text-muted)] block leading-snug break-words">
+                          {hasDailyBudget ? 'Daily Safe-to-Spend' : 'Bills Pending'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleOpenDailyLimitModal}
+                          title="Edit Daily Spending Limit"
+                          aria-label="Edit Daily Spending Limit"
+                          className="p-0.5 rounded text-[var(--ff-text-muted)] hover:text-[var(--ff-accent-text)] hover:bg-[var(--ff-surface-subtle)] transition-colors cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                      </div>
                       <div
                         className="text-xl sm:text-2xl font-bold font-mono tabular-nums mt-1.5 leading-tight break-words"
                         style={{
@@ -1612,9 +1723,20 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
               <MotionStaggerItem className="min-w-0 h-full">
                 <ThemeCard className="h-full min-h-[138px] p-4 sm:p-5 flex flex-col justify-between gap-3 min-w-0">
                   <div className="flex items-start justify-between gap-2 text-[var(--ff-text-muted)] min-w-0">
-                    <span className="text-xs font-medium leading-snug break-words min-w-0">
-                      {hasDailyBudget ? 'Daily Safe-to-Spend' : 'Bills Pending'}
-                    </span>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-xs font-medium leading-snug break-words min-w-0">
+                        {hasDailyBudget ? 'Daily Safe-to-Spend' : 'Bills Pending'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleOpenDailyLimitModal}
+                        title="Edit Daily Spending Limit"
+                        aria-label="Edit Daily Spending Limit"
+                        className="p-0.5 rounded text-[var(--ff-text-muted)] hover:text-[var(--ff-accent-text)] hover:bg-[var(--ff-surface-subtle)] transition-colors cursor-pointer shrink-0"
+                      >
+                        <Pencil className="w-3 h-3" />
+                      </button>
+                    </div>
                     {hasDailyBudget ? (
                       <Target
                         className="w-4 h-4 shrink-0 mt-0.5"
@@ -2258,6 +2380,100 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
           onClose={() => setIsShortcutsOpen(false)}
           onOpen={() => setIsShortcutsOpen(true)}
         />
+
+        {/* Quick Daily Safe-to-Spend Limit Modal */}
+        <ThemeModal
+          isOpen={dailyLimitModalOpen}
+          onClose={() => setDailyLimitModalOpen(false)}
+          title="Daily Safe-to-Spend Limit"
+          maxWidthClass="max-w-sm"
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSaveDailyLimit();
+            }}
+            className="space-y-4"
+          >
+            <p className="text-xs text-[var(--ff-text-muted)] leading-relaxed">
+              Set a fixed daily limit (e.g. 200) or leave blank / 0 to auto-calculate from your monthly budget.
+            </p>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="quick-daily-limit-input"
+                className="block text-xs font-semibold text-[var(--ff-text-secondary)]"
+              >
+                Daily Limit ({currency})
+              </label>
+              <ThemeInput
+                id="quick-daily-limit-input"
+                type="number"
+                min="0"
+                step="1"
+                placeholder={dailyAllowanceTodayPaise > 0 ? `Auto (${Math.round(dailyAllowanceTodayPaise / 100)})` : 'e.g. 200'}
+                value={dailyLimitDraft}
+                onChange={(e) => setDailyLimitDraft(e.target.value)}
+                className="text-sm font-mono font-bold"
+                autoFocus
+              />
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {[150, 200, 300, 500].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setDailyLimitDraft(String(preset))}
+                  className="px-2.5 py-1 rounded-lg text-xs font-mono font-semibold bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-accent-text)] hover:border-[var(--ff-accent-border)] transition-colors cursor-pointer"
+                >
+                  {formatCurrency(preset * 100, currency, { compact: true })}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => setDailyLimitDraft('')}
+                className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)] transition-colors cursor-pointer"
+              >
+                Auto (Monthly)
+              </button>
+            </div>
+
+            <label className="flex items-start gap-2.5 p-2.5 rounded-xl bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={dailyRolloverDraft}
+                onChange={(e) => setDailyRolloverDraft(e.target.checked)}
+                className="mt-0.5 rounded border-[var(--ff-border-color)] text-[var(--ff-accent)]"
+              />
+              <span className="text-xs text-[var(--ff-text-secondary)] leading-snug">
+                <strong className="block text-[var(--ff-text-primary)]">Rollover unspent budget</strong>
+                Unused daily limit from earlier days this month carries over to today.
+              </span>
+            </label>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--ff-border-color)]">
+              <ThemeButton
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setDailyLimitModalOpen(false)}
+                disabled={savingDailyLimit}
+              >
+                Cancel
+              </ThemeButton>
+              <ThemeButton
+                type="submit"
+                variant="primary"
+                size="sm"
+                loading={savingDailyLimit}
+                loadingText="Saving..."
+              >
+                Save Limit
+              </ThemeButton>
+            </div>
+          </form>
+        </ThemeModal>
       </div>
     </SkeletonCrossfade>
   );
