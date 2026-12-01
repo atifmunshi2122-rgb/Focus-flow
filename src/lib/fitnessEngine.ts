@@ -5,6 +5,46 @@ export type WorkoutCategory = 'push' | 'pull' | 'legs' | 'home' | 'cardio' | 'cu
 export type ActivityLevel = 'sedentary' | 'light' | 'moderate' | 'active' | 'athlete';
 export type FitnessGoalType = 'cut' | 'maintain' | 'bulk';
 export type BiologicalSex = 'male' | 'female';
+export type FitnessPhaseMode = 'exam_control' | 'transformation';
+export type MealSlot = 'breakfast' | 'lunch' | 'snack' | 'dinner' | 'late_night';
+
+export interface MealLogEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  slot: MealSlot;
+  name: string;
+  portion: string;
+  costInr: number;
+  calories: number;
+  proteinGrams: number;
+  isTreat?: boolean;
+  syncedToFinance?: boolean;
+  createdAt: string;
+}
+
+export interface FoodControlChecklist {
+  proteinFirst: boolean;
+  oilDrained: boolean;
+  noJunkSnack: boolean;
+  healthyLateSnack: boolean;
+}
+
+export interface WaistEntry {
+  date: string;
+  waistCm: number;
+}
+
+export interface IndianMealPreset {
+  id: string;
+  slot: MealSlot;
+  name: string;
+  portion: string;
+  costInr: number;
+  calories: number;
+  proteinGrams: number;
+  isTreat?: boolean;
+  tag: string;
+}
 
 export interface WorkoutExerciseEntry {
   id: string;
@@ -60,10 +100,18 @@ export interface FitnessStore {
   workouts: WorkoutLog[];
   dailyLogs: Record<string, DailyHealthLog>;
   weightHistory: WeightEntry[];
+  waistHistory: WaistEntry[];
   profile: BodyProfile;
   sweatEquity: SweatEquityConfig;
   totalFitnessTokensEarned: number;
   totalBossDamageBoosted: number;
+  phaseMode: FitnessPhaseMode;
+  forearmSafeMode: boolean;
+  dailyFoodBudgetInr: number;
+  weeklyTreatLimit: number;
+  autoSyncMealsToFinance: boolean;
+  mealLogs: MealLogEntry[];
+  foodControlByDate: Record<string, FoodControlChecklist>;
 }
 
 export interface WorkoutTemplate {
@@ -71,6 +119,8 @@ export interface WorkoutTemplate {
   title: string;
   category: WorkoutCategory;
   estimatedMinutes: number;
+  forearmSafe?: boolean;
+  shortLabel?: string;
   exercises: Array<{ name: string; sets: number; reps: number; weightKg: number }>;
 }
 
@@ -128,10 +178,233 @@ export const WORKOUT_TEMPLATES: WorkoutTemplate[] = [
     title: 'Cardio & Endurance Run',
     category: 'cardio',
     estimatedMinutes: 30,
+    forearmSafe: true,
+    shortLabel: 'CARDIO',
     exercises: [
       { name: 'Brisk Run / Cycling (min)', sets: 1, reps: 25, weightKg: 0 },
       { name: 'Jump Rope', sets: 4, reps: 60, weightKg: 0 },
     ],
+  },
+  {
+    id: 'tpl_safe_upper',
+    title: 'Forearm-Safe Upper Body (Neutral Grip)',
+    category: 'push',
+    estimatedMinutes: 40,
+    forearmSafe: true,
+    shortLabel: 'SAFE UPPER',
+    exercises: [
+      { name: 'Incline Push-Ups (Desk / Handles)', sets: 3, reps: 12, weightKg: 0 },
+      { name: 'Neutral-Grip Dumbbell / Band Row', sets: 3, reps: 12, weightKg: 10 },
+      { name: 'Neutral-Grip Overhead Press', sets: 3, reps: 10, weightKg: 8 },
+      { name: 'Hammer Curls (Neutral Grip)', sets: 3, reps: 12, weightKg: 8 },
+      { name: 'Rope / Overhead Tricep Extension', sets: 3, reps: 12, weightKg: 10 },
+    ],
+  },
+  {
+    id: 'tpl_safe_lower_core',
+    title: 'Lower Body + Forearm-Free Core',
+    category: 'legs',
+    estimatedMinutes: 40,
+    forearmSafe: true,
+    shortLabel: 'SAFE LOWER',
+    exercises: [
+      { name: 'Bodyweight / Goblet Squats', sets: 3, reps: 12, weightKg: 0 },
+      { name: 'Glute Bridges', sets: 3, reps: 15, weightKg: 0 },
+      { name: 'Reverse Lunges', sets: 3, reps: 10, weightKg: 0 },
+      { name: 'Forearm Plank (sec)', sets: 3, reps: 40, weightKg: 0 },
+      { name: 'Dead Bugs (per side)', sets: 3, reps: 10, weightKg: 0 },
+      { name: 'Lying Leg Raises', sets: 3, reps: 12, weightKg: 0 },
+    ],
+  },
+  {
+    id: 'tpl_safe_full',
+    title: 'Forearm-Safe Full Body Strength',
+    category: 'custom',
+    estimatedMinutes: 45,
+    forearmSafe: true,
+    shortLabel: 'SAFE FULL',
+    exercises: [
+      { name: 'Neutral-Grip Dumbbell Floor / Bench Press', sets: 3, reps: 12, weightKg: 10 },
+      { name: 'Neutral-Grip Lat Pulldown / Band Pull', sets: 3, reps: 12, weightKg: 25 },
+      { name: 'Dumbbell Lateral Raises', sets: 3, reps: 12, weightKg: 5 },
+      { name: 'Dumbbell Romanian Deadlift', sets: 3, reps: 12, weightKg: 12 },
+      { name: 'Hammer Curls (Neutral Grip)', sets: 2, reps: 12, weightKg: 8 },
+    ],
+  },
+];
+
+export const INDIAN_MEAL_PRESETS: IndianMealPreset[] = [
+  {
+    id: 'preset_bf_eggs_bread',
+    slot: 'breakfast',
+    name: '2 Boiled Eggs + 2 Bread Slices',
+    portion: '2 eggs + 2 slices',
+    costInr: 25,
+    calories: 290,
+    proteinGrams: 16,
+    tag: 'High Protein',
+  },
+  {
+    id: 'preset_bf_muri_chola',
+    slot: 'breakfast',
+    name: 'Muri + Bhaja Chola + 1 Banana',
+    portion: '1 bati muri + 1 mutho chola + 1 banana',
+    costInr: 20,
+    calories: 310,
+    proteinGrams: 10,
+    tag: 'Budget Fiber',
+  },
+  {
+    id: 'preset_bf_omelette_ruti',
+    slot: 'breakfast',
+    name: '2-Egg Low-Oil Omelette + 2 Ruti',
+    portion: '2 eggs + 2 atta ruti',
+    costInr: 30,
+    calories: 340,
+    proteinGrams: 16,
+    tag: 'Filling',
+  },
+  {
+    id: 'preset_ln_bhat_dal_fish',
+    slot: 'lunch',
+    name: 'Bhat + Ghono Dal + 1pc Fish (Oil Drained)',
+    portion: '1.5 bati bhat + 1 bati dal + 1pc fish',
+    costInr: 50,
+    calories: 520,
+    proteinGrams: 28,
+    tag: 'Hotel Balanced',
+  },
+  {
+    id: 'preset_ln_bhat_dal_egg',
+    slot: 'lunch',
+    name: 'Bhat + Dal + 2 Egg Curry (Oil Drained)',
+    portion: '1.5 bati bhat + 1 bati dal + 2 eggs',
+    costInr: 45,
+    calories: 510,
+    proteinGrams: 22,
+    tag: 'Budget Protein',
+  },
+  {
+    id: 'preset_ln_bhat_soya_chicken',
+    slot: 'lunch',
+    name: 'Bhat + Soya / Chicken Curry (Oil Drained)',
+    portion: '1.5 bati bhat + 1 bowl curry',
+    costInr: 55,
+    calories: 540,
+    proteinGrams: 30,
+    tag: 'High Protein',
+  },
+  {
+    id: 'preset_sn_sattu',
+    slot: 'snack',
+    name: 'Chhatu (Sattu) Shorbot',
+    portion: '2 tbsp sattu + lemon + water',
+    costInr: 12,
+    calories: 140,
+    proteinGrams: 8,
+    tag: 'Junk Swap',
+  },
+  {
+    id: 'preset_sn_chola_badam',
+    slot: 'snack',
+    name: 'Bhaja Chola + 10 Peanuts',
+    portion: '1 mutho chola + 10 peanuts',
+    costInr: 15,
+    calories: 190,
+    proteinGrams: 9,
+    tag: 'Crunchy Swap',
+  },
+  {
+    id: 'preset_sn_doi',
+    slot: 'snack',
+    name: 'Plain Tok Doi (Curd)',
+    portion: '1 small cup (~100g)',
+    costInr: 15,
+    calories: 95,
+    proteinGrams: 5,
+    tag: 'Gut Friendly',
+  },
+  {
+    id: 'preset_dn_ruti_tarka',
+    slot: 'dinner',
+    name: '2-3 Atta Ruti + Tarka / Dal (Low Oil)',
+    portion: '2-3 ruti + 1 bati tarka',
+    costInr: 35,
+    calories: 380,
+    proteinGrams: 14,
+    tag: 'Light Dinner',
+  },
+  {
+    id: 'preset_dn_ruti_egg',
+    slot: 'dinner',
+    name: '2 Atta Ruti + 2 Egg Poach / Bhurji',
+    portion: '2 ruti + 2 eggs',
+    costInr: 35,
+    calories: 360,
+    proteinGrams: 18,
+    tag: 'High Protein',
+  },
+  {
+    id: 'preset_dn_ruti_chicken',
+    slot: 'dinner',
+    name: '2 Atta Ruti + Chicken (2pcs, Oil Drained)',
+    portion: '2 ruti + 2pcs chicken',
+    costInr: 50,
+    calories: 420,
+    proteinGrams: 26,
+    tag: 'Protein Dinner',
+  },
+  {
+    id: 'preset_ln_boiled_egg',
+    slot: 'late_night',
+    name: '1 Boiled Egg (Late-Night Study)',
+    portion: '1 boiled egg + pinch salt',
+    costInr: 8,
+    calories: 75,
+    proteinGrams: 6,
+    tag: 'Study Fuel',
+  },
+  {
+    id: 'preset_ln_muri_chola',
+    slot: 'late_night',
+    name: 'Muri + Bhaja Chola (Late-Night)',
+    portion: '1 small mutho + water',
+    costInr: 10,
+    calories: 140,
+    proteinGrams: 5,
+    tag: 'Binge Guard',
+  },
+  {
+    id: 'preset_ln_banana',
+    slot: 'late_night',
+    name: '1 Banana + Glass of Water',
+    portion: '1 medium banana',
+    costInr: 6,
+    calories: 95,
+    proteinGrams: 1,
+    tag: 'Sweet Craving',
+  },
+  {
+    id: 'preset_treat_biryani',
+    slot: 'lunch',
+    name: 'Half Plate Biryani + Plain Curd',
+    portion: 'Half plate (or split across 2 meals)',
+    costInr: 90,
+    calories: 580,
+    proteinGrams: 22,
+    isTreat: true,
+    tag: 'Weekly Treat',
+  },
+  {
+    id: 'preset_treat_chicken_roll',
+    slot: 'dinner',
+    name: 'Heavy Chicken Curry / Roll Treat',
+    portion: '1 controlled portion',
+    costInr: 80,
+    calories: 520,
+    proteinGrams: 24,
+    isTreat: true,
+    tag: 'Weekly Treat',
   },
 ];
 
@@ -171,11 +444,21 @@ export const DESK_STRETCH_STEPS: DeskStretchStep[] = [
 
 const FITNESS_STORAGE_PREFIX = 'ff_fitness_store_v1_';
 
+export function defaultFoodControlChecklist(): FoodControlChecklist {
+  return {
+    proteinFirst: false,
+    oilDrained: false,
+    noJunkSnack: false,
+    healthyLateSnack: false,
+  };
+}
+
 function defaultFitnessStore(): FitnessStore {
   return {
     workouts: [],
     dailyLogs: {},
     weightHistory: [],
+    waistHistory: [],
     profile: {
       heightCm: 172,
       weightKg: 68,
@@ -193,6 +476,13 @@ function defaultFitnessStore(): FitnessStore {
     },
     totalFitnessTokensEarned: 0,
     totalBossDamageBoosted: 0,
+    phaseMode: 'exam_control',
+    forearmSafeMode: true,
+    dailyFoodBudgetInr: 120,
+    weeklyTreatLimit: 1,
+    autoSyncMealsToFinance: false,
+    mealLogs: [],
+    foodControlByDate: {},
   };
 }
 
@@ -207,10 +497,21 @@ export function loadFitnessStore(uid?: string | null): FitnessStore {
       workouts: Array.isArray(parsed.workouts) ? parsed.workouts : [],
       dailyLogs: parsed.dailyLogs && typeof parsed.dailyLogs === 'object' ? parsed.dailyLogs : {},
       weightHistory: Array.isArray(parsed.weightHistory) ? parsed.weightHistory : [],
+      waistHistory: Array.isArray(parsed.waistHistory) ? parsed.waistHistory : [],
       profile: { ...def.profile, ...(parsed.profile || {}) },
       sweatEquity: { ...def.sweatEquity, ...(parsed.sweatEquity || {}) },
       totalFitnessTokensEarned: Number(parsed.totalFitnessTokensEarned || 0),
       totalBossDamageBoosted: Number(parsed.totalBossDamageBoosted || 0),
+      phaseMode: parsed.phaseMode === 'transformation' ? 'transformation' : 'exam_control',
+      forearmSafeMode: typeof parsed.forearmSafeMode === 'boolean' ? parsed.forearmSafeMode : true,
+      dailyFoodBudgetInr: Math.max(30, Number(parsed.dailyFoodBudgetInr) || 120),
+      weeklyTreatLimit: Math.max(0, Number(parsed.weeklyTreatLimit ?? 1)),
+      autoSyncMealsToFinance: Boolean(parsed.autoSyncMealsToFinance),
+      mealLogs: Array.isArray(parsed.mealLogs) ? parsed.mealLogs : [],
+      foodControlByDate:
+        parsed.foodControlByDate && typeof parsed.foodControlByDate === 'object'
+          ? parsed.foodControlByDate
+          : {},
     };
   } catch {
     return defaultFitnessStore();
@@ -476,5 +777,91 @@ export function getUnlockedHomeFitnessGear(store: FitnessStore): {
     proteinShaker: hitWater,
     dumbbellRack: store.workouts.length >= 3,
   };
+}
+
+/**
+ * Deterministic Forearm-Safety Check for users with limited forearm rotation.
+ * Returns a safe neutral-grip alternative when a wrist-twisting movement is detected.
+ */
+export function getForearmRiskWarning(exerciseName: string): {
+  warning: string;
+  safeAlternative: string;
+} | null {
+  const lower = exerciseName.trim().toLowerCase();
+  if (!lower || lower.includes('neutral') || lower.includes('hammer') || lower.includes('forearm plank') || lower.includes('incline')) {
+    return null;
+  }
+  if (lower.includes('barbell curl') || lower.includes('bicep curl') || lower.includes('ez bar curl')) {
+    return {
+      warning: 'Supinated curls twist the forearm.',
+      safeAlternative: 'Hammer Curls (Neutral Grip)',
+    };
+  }
+  if (lower.includes('barbell row') || lower.includes('underhand row')) {
+    return {
+      warning: 'Straight-bar rows strain forearm rotation.',
+      safeAlternative: 'Neutral-Grip Dumbbell / Band Row',
+    };
+  }
+  if (lower.includes('push-up') || lower.includes('pushup') || lower.includes('burpee')) {
+    return {
+      warning: 'Flat-palm floor impact can irritate the wrist/forearm.',
+      safeAlternative: 'Incline Push-Ups (Desk / Handles)',
+    };
+  }
+  if (lower.includes('bench press') && !lower.includes('dumbbell')) {
+    return {
+      warning: 'Fixed barbell locks wrist angle.',
+      safeAlternative: 'Neutral-Grip Dumbbell Floor / Bench Press',
+    };
+  }
+  if (lower.includes('dip')) {
+    return {
+      warning: 'Straight-bar dips put heavy torque on wrists.',
+      safeAlternative: 'Rope / Overhead Tricep Extension',
+    };
+  }
+  if (lower.includes('plank') && !lower.includes('forearm')) {
+    return {
+      warning: 'High wrist plank loads wrist extension.',
+      safeAlternative: 'Forearm Plank (sec)',
+    };
+  }
+  return null;
+}
+
+export function computeDailyNutritionSummary(
+  mealLogs: MealLogEntry[],
+  dateStr: string,
+  dailyBudgetInr: number
+): {
+  totalCostInr: number;
+  totalCalories: number;
+  totalProteinGrams: number;
+  mealCount: number;
+  remainingBudgetInr: number;
+  isOverBudget: boolean;
+} {
+  const dayMeals = mealLogs.filter((m) => m.date === dateStr);
+  const totalCostInr = dayMeals.reduce((s, m) => s + (Number(m.costInr) || 0), 0);
+  const totalCalories = dayMeals.reduce((s, m) => s + (Number(m.calories) || 0), 0);
+  const totalProteinGrams = dayMeals.reduce((s, m) => s + (Number(m.proteinGrams) || 0), 0);
+  const remainingBudgetInr = dailyBudgetInr - totalCostInr;
+  return {
+    totalCostInr,
+    totalCalories,
+    totalProteinGrams,
+    mealCount: dayMeals.length,
+    remainingBudgetInr,
+    isOverBudget: remainingBudgetInr < 0,
+  };
+}
+
+export function countWeeklyTreats(mealLogs: MealLogEntry[], todayStr: string): number {
+  const windowDates = new Set<string>();
+  for (let i = 0; i < 7; i++) {
+    windowDates.add(addDays(todayStr, -i));
+  }
+  return mealLogs.filter((m) => m.isTreat && windowDates.has(m.date)).length;
 }
 

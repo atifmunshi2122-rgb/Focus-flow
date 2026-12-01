@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   Award,
+  BookOpen,
   Droplets,
   Dumbbell,
   Flame,
@@ -11,7 +13,9 @@ import {
   Play,
   Plus,
   RotateCcw,
+  Ruler,
   Scale,
+  ShieldCheck,
   Timer,
   Trash2,
   Trophy,
@@ -32,6 +36,7 @@ import {
   computeOneRepMaxAndPlates,
   computeSleepCycles,
   detectNewPrs,
+  getForearmRiskWarning,
   getLast7DaysHealthLogs,
   getUnlockedHomeFitnessGear,
   loadFitnessStore,
@@ -46,11 +51,12 @@ import {
 } from '../../lib/fitnessEngine.ts';
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeSegmentedControl } from '../ui/ThemePrimitives.tsx';
 import HomeWorkoutHubView from './HomeWorkoutHubView.tsx';
+import { NutritionBudgetTab } from './NutritionBudgetTab.tsx';
 
-type FitnessSubTab = 'home_workout' | 'workouts' | 'hiit' | 'daily' | 'body';
+type FitnessSubTab = 'diet' | 'home_workout' | 'workouts' | 'hiit' | 'daily' | 'body';
 
 export const FitnessHubView: React.FC = () => {
-  const { user, firebaseUser, settings, currency, showToast } = useApp();
+  const { user, firebaseUser, settings, currency, showToast, triggerRefresh } = useApp();
   const uid = firebaseUser?.uid || user?.id || 'usr_guest';
   const tz = settings?.timezone || DEFAULT_TIMEZONE;
   const todayStr = useMemo(() => getTodayDateString(tz), [tz]);
@@ -58,7 +64,14 @@ export const FitnessHubView: React.FC = () => {
   const soundVolume = settings?.soundVolume ?? 70;
 
   const [store, setStore] = useState<FitnessStore>(() => loadFitnessStore(uid));
-  const [subTab, setSubTab] = useState<FitnessSubTab>('home_workout');
+  const [subTab, setSubTab] = useState<FitnessSubTab>(() =>
+    loadFitnessStore(uid).phaseMode === 'exam_control' ? 'diet' : 'home_workout'
+  );
+  const [waistInput, setWaistInput] = useState<string>(() => {
+    const loaded = loadFitnessStore(uid);
+    const last = loaded.waistHistory[loaded.waistHistory.length - 1];
+    return last ? String(last.waistCm) : '';
+  });
   const [savingsGoals, setSavingsGoals] = useState<SavingsGoal[]>([]);
   const [calcWeightKg, setCalcWeightKg] = useState(80);
   const [calcReps, setCalcReps] = useState(5);
@@ -362,57 +375,161 @@ export const FitnessHubView: React.FC = () => {
 
   const handleLogWeight = () => {
     const w = Math.max(20, Number(store.profile.weightKg) || 68);
+    const parsedWaist = Number(waistInput);
+    const hasValidWaist = Number.isFinite(parsedWaist) && parsedWaist >= 45 && parsedWaist <= 200;
     persistStore((prev) => {
-      const filtered = prev.weightHistory.filter((item) => item.date !== todayStr);
-      const next = [...filtered, { date: todayStr, weightKg: w }].sort((a, b) =>
+      const filteredWeight = prev.weightHistory.filter((item) => item.date !== todayStr);
+      const nextWeight = [...filteredWeight, { date: todayStr, weightKg: w }].sort((a, b) =>
         a.date.localeCompare(b.date)
       );
-      return { ...prev, weightHistory: next };
+      let nextWaist = prev.waistHistory;
+      if (hasValidWaist) {
+        const filteredWaist = prev.waistHistory.filter((item) => item.date !== todayStr);
+        nextWaist = [...filteredWaist, { date: todayStr, waistCm: Math.round(parsedWaist * 10) / 10 }].sort((a, b) =>
+          a.date.localeCompare(b.date)
+        );
+      }
+      return { ...prev, weightHistory: nextWeight, waistHistory: nextWaist };
     });
-    showToast(`Logged weight: ${w} kg`, 'success');
+    showToast(
+      hasValidWaist
+        ? `Weekly check-in saved: ${w} kg • Waist ${Math.round(parsedWaist * 10) / 10} cm`
+        : `Weekly check-in saved: ${w} kg`,
+      'success'
+    );
   };
 
   const waterPct = Math.min(100, Math.round((todayLog.waterMl / Math.max(500, store.profile.waterTargetMl)) * 100));
   const stepsPct = Math.min(100, Math.round((todayLog.steps / Math.max(1000, store.profile.stepsTarget)) * 100));
+  const visibleWorkoutTemplates = useMemo(
+    () => (store.forearmSafeMode ? WORKOUT_TEMPLATES.filter((t) => t.forearmSafe) : WORKOUT_TEMPLATES),
+    [store.forearmSafeMode]
+  );
 
   return (
     <div className="space-y-6">
       {/* Header */}
-      <ThemeCard className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-11 h-11 rounded-2xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center">
-            <Dumbbell className="w-6 h-6" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-xl font-bold text-[var(--ff-text-primary)]">Fitness &amp; Health Hub</h1>
-              <ThemeBadge tone="success">Zero-AI Deterministic</ThemeBadge>
+      <ThemeCard className="space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center shrink-0">
+              <Dumbbell className="w-6 h-6" />
             </div>
-            <p className="text-xs text-[var(--ff-text-muted)]">
-              Workouts, PRs, HIIT &amp; Desk-Stretch timers, Hydration, Body Metrics &amp; Gaming Zone sync
-            </p>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h1 className="text-xl font-bold text-[var(--ff-text-primary)]">Fitness &amp; Health Hub</h1>
+                <ThemeBadge tone="success">Zero-AI Deterministic</ThemeBadge>
+              </div>
+              <p className="text-xs text-[var(--ff-text-muted)]">
+                Indian Budget Diet, Forearm-Safe Workouts, PRs, Hydration, Waist &amp; Weekly Check-ins
+              </p>
+            </div>
           </div>
+
+          <ThemeSegmentedControl<FitnessSubTab>
+            ariaLabel="Fitness Hub Sections"
+            value={subTab}
+            onChange={setSubTab}
+            options={[
+              { id: 'diet', label: 'Diet & ₹ Budget' },
+              { id: 'home_workout', label: 'Home (No Gear)' },
+              { id: 'workouts', label: 'Gym & PRs' },
+              { id: 'hiit', label: 'HIIT & Stretch' },
+              { id: 'daily', label: 'Water & Steps' },
+              { id: 'body', label: 'Body & Macros' },
+            ]}
+          />
         </div>
 
-        <ThemeSegmentedControl<FitnessSubTab>
-          ariaLabel="Fitness Hub Sections"
-          value={subTab}
-          onChange={setSubTab}
-          options={[
-            { id: 'home_workout', label: 'Home (No Gear)' },
-            { id: 'workouts', label: 'Gym & PRs' },
-            { id: 'hiit', label: 'HIIT & Stretch' },
-            { id: 'daily', label: 'Water & Steps' },
-            { id: 'body', label: 'Body & Macros' },
-          ]}
-        />
+        {/* Phase Mode & Forearm-Safe Injury Filter Strip */}
+        <div className="pt-3 border-t border-[var(--ff-border-color)] flex flex-wrap items-center justify-between gap-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                persistStore((s) => ({ ...s, phaseMode: 'exam_control' }));
+                setSubTab('diet');
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-semibold border transition-colors ${
+                store.phaseMode === 'exam_control'
+                  ? 'bg-indigo-500/15 border-indigo-400/50 text-indigo-300'
+                  : 'bg-[var(--ff-surface-muted)] border-[var(--ff-border-color)] text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)]'
+              }`}
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              <span>Exam Mode (Food Control)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => persistStore((s) => ({ ...s, phaseMode: 'transformation' }))}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-semibold border transition-colors ${
+                store.phaseMode === 'transformation'
+                  ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-300'
+                  : 'bg-[var(--ff-surface-muted)] border-[var(--ff-border-color)] text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)]'
+              }`}
+            >
+              <Flame className="w-3.5 h-3.5" />
+              <span>Transformation Mode (Jan+)</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              const nextSafe = !store.forearmSafeMode;
+              persistStore((s) => ({ ...s, forearmSafeMode: nextSafe }));
+              showToast(
+                nextSafe
+                  ? 'Forearm-Safe Filter ON — neutral-grip templates & wrist warnings active.'
+                  : 'Forearm-Safe Filter OFF — all standard gym templates visible.',
+                'info'
+              );
+            }}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-semibold border transition-colors ${
+              store.forearmSafeMode
+                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
+                : 'bg-[var(--ff-surface-muted)] border-[var(--ff-border-color)] text-[var(--ff-text-muted)]'
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>Forearm-Safe Filter: {store.forearmSafeMode ? 'ON' : 'OFF'}</span>
+          </button>
+        </div>
+
+        {store.phaseMode === 'exam_control' && (
+          <div className="px-3 py-2 rounded-xl bg-indigo-500/10 border border-indigo-500/25 text-[11px] text-indigo-200 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              <strong>Exam Mode Active:</strong> Zero mandatory gym pressure. Focus on ₹{store.dailyFoodBudgetInr}/day food control, hydration &amp; 2-min desk stretches between study blocks.
+            </span>
+            <button
+              type="button"
+              onClick={() => setSubTab('hiit')}
+              className="font-bold underline hover:opacity-80 shrink-0"
+            >
+              2-min Desk Stretch →
+            </button>
+          </div>
+        )}
       </ThemeCard>
+
+      {/* TAB: DIET & ₹ BUDGET */}
+      {subTab === 'diet' && (
+        <NutritionBudgetTab
+          store={store}
+          todayStr={todayStr}
+          targetCalories={bodyMetrics.targetCalories}
+          targetProteinGrams={bodyMetrics.proteinGrams}
+          onUpdateStore={persistStore}
+          onShowToast={showToast}
+          onFinanceSynced={triggerRefresh}
+        />
+      )}
 
       {/* TAB 0: ZERO-EQUIPMENT HOME WORKOUT HUB */}
       {subTab === 'home_workout' && <HomeWorkoutHubView />}
 
-      {/* Top KPI Strip (shown on Gym / HIIT / Water / Body tabs; Home tab uses 3-Ring Activity Hero) */}
-      {subTab !== 'home_workout' && (
+      {/* Top KPI Strip (shown on Gym / HIIT / Water / Body tabs; Diet & Home tabs have their own Hero KPIs) */}
+      {subTab !== 'home_workout' && subTab !== 'diet' && (
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <ThemeCard className="p-4 space-y-1.5">
           <div className="flex items-center justify-between text-xs text-[var(--ff-text-muted)]">
@@ -485,14 +602,19 @@ export const FitnessHubView: React.FC = () => {
                 Workout &amp; PR Logger
               </h2>
               <div className="flex flex-wrap gap-1.5">
-                {WORKOUT_TEMPLATES.map((tpl) => (
+                {visibleWorkoutTemplates.map((tpl) => (
                   <button
                     key={tpl.id}
                     type="button"
                     onClick={() => handleApplyTemplate(tpl.id)}
-                    className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] hover:border-[var(--ff-accent)]"
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
+                      tpl.forearmSafe
+                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400 hover:border-emerald-400'
+                        : 'bg-[var(--ff-surface-muted)] border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] hover:border-[var(--ff-accent)]'
+                    }`}
                   >
-                    {tpl.category.toUpperCase()}
+                    {tpl.forearmSafe && <ShieldCheck className="w-3 h-3" />}
+                    <span>{tpl.shortLabel || tpl.category.toUpperCase()}</span>
                   </button>
                 ))}
               </div>
@@ -519,69 +641,95 @@ export const FitnessHubView: React.FC = () => {
               </div>
 
               <div className="space-y-2.5">
-                {exercises.map((ex, idx) => (
-                  <div key={ex.id} className="grid grid-cols-6 sm:grid-cols-12 gap-2 items-center">
-                    <input
-                      type="text"
-                      value={ex.name}
-                      onChange={(e) =>
-                        setExercises((prev) =>
-                          prev.map((item, i) => (i === idx ? { ...item, name: e.target.value } : item))
-                        )
-                      }
-                      placeholder="Exercise"
-                      className="col-span-5 sm:col-span-5 px-2.5 py-1.5 text-xs rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setExercises((prev) => prev.filter((_, i) => i !== idx))}
-                      className="col-span-1 sm:order-last text-[var(--ff-text-muted)] hover:text-rose-400 flex justify-center p-1"
-                      aria-label="Remove exercise"
-                    >
-                      <Trash2 className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
-                    </button>
-                    <input
-                      type="number"
-                      min={1}
-                      value={ex.sets}
-                      onChange={(e) =>
-                        setExercises((prev) =>
-                          prev.map((item, i) => (i === idx ? { ...item, sets: Number(e.target.value) } : item))
-                        )
-                      }
-                      placeholder="Sets"
-                      className="col-span-2 px-2.5 py-1.5 text-xs rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
-                      aria-label="Sets"
-                    />
-                    <input
-                      type="number"
-                      min={1}
-                      value={ex.reps}
-                      onChange={(e) =>
-                        setExercises((prev) =>
-                          prev.map((item, i) => (i === idx ? { ...item, reps: Number(e.target.value) } : item))
-                        )
-                      }
-                      placeholder="Reps"
-                      className="col-span-2 px-2.5 py-1.5 text-xs rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
-                      aria-label="Reps"
-                    />
-                    <input
-                      type="number"
-                      min={0}
-                      step={0.5}
-                      value={ex.weightKg}
-                      onChange={(e) =>
-                        setExercises((prev) =>
-                          prev.map((item, i) => (i === idx ? { ...item, weightKg: Number(e.target.value) } : item))
-                        )
-                      }
-                      placeholder="kg"
-                      className="col-span-2 px-2.5 py-1.5 text-xs rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
-                      aria-label="Weight in kg"
-                    />
-                  </div>
-                ))}
+                {exercises.map((ex, idx) => {
+                  const risk = store.forearmSafeMode ? getForearmRiskWarning(ex.name) : null;
+                  return (
+                    <div key={ex.id} className="space-y-1">
+                      <div className="grid grid-cols-6 sm:grid-cols-12 gap-2 items-center">
+                        <input
+                          type="text"
+                          value={ex.name}
+                          onChange={(e) =>
+                            setExercises((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, name: e.target.value } : item))
+                            )
+                          }
+                          placeholder="Exercise"
+                          className="col-span-5 sm:col-span-5 px-2.5 py-1.5 text-xs rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setExercises((prev) => prev.filter((_, i) => i !== idx))}
+                          className="col-span-1 sm:order-last text-[var(--ff-text-muted)] hover:text-rose-400 flex justify-center p-1"
+                          aria-label="Remove exercise"
+                        >
+                          <Trash2 className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                        </button>
+                        <input
+                          type="number"
+                          min={1}
+                          value={ex.sets}
+                          onChange={(e) =>
+                            setExercises((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, sets: Number(e.target.value) } : item))
+                            )
+                          }
+                          placeholder="Sets"
+                          className="col-span-2 px-2.5 py-1.5 text-xs rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+                          aria-label="Sets"
+                        />
+                        <input
+                          type="number"
+                          min={1}
+                          value={ex.reps}
+                          onChange={(e) =>
+                            setExercises((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, reps: Number(e.target.value) } : item))
+                            )
+                          }
+                          placeholder="Reps"
+                          className="col-span-2 px-2.5 py-1.5 text-xs rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+                          aria-label="Reps"
+                        />
+                        <input
+                          type="number"
+                          min={0}
+                          step={0.5}
+                          value={ex.weightKg}
+                          onChange={(e) =>
+                            setExercises((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, weightKg: Number(e.target.value) } : item))
+                            )
+                          }
+                          placeholder="kg"
+                          className="col-span-2 px-2.5 py-1.5 text-xs rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+                          aria-label="Weight in kg"
+                        />
+                      </div>
+                      {risk && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-300">
+                          <span className="inline-flex items-center gap-1">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                            <span>{risk.warning}</span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExercises((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, name: risk.safeAlternative } : item
+                                )
+                              )
+                            }
+                            className="font-bold underline text-emerald-300 hover:text-emerald-200"
+                          >
+                            Swap → {risk.safeAlternative}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
@@ -1230,18 +1378,40 @@ export const FitnessHubView: React.FC = () => {
               </div>
             </div>
 
-            <div className="flex justify-end">
+            {/* Weekly Check-in (Weight + Waist) */}
+            <div className="pt-3 border-t border-[var(--ff-border-color)] flex flex-wrap items-end justify-between gap-3">
+              <label className="space-y-1 text-xs flex-1 min-w-[140px]">
+                <span className="text-[var(--ff-text-muted)] flex items-center gap-1">
+                  <Ruler className="w-3.5 h-3.5 text-emerald-400" /> Waist at Navel (cm, optional)
+                </span>
+                <input
+                  type="number"
+                  step={0.5}
+                  min={45}
+                  max={200}
+                  value={waistInput}
+                  onChange={(e) => setWaistInput(e.target.value)}
+                  placeholder="e.g. 94"
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+                />
+              </label>
               <ThemeButton size="sm" variant="primary" onClick={handleLogWeight}>
-                Log Today&apos;s Weight ({store.profile.weightKg} kg)
+                Log Weekly Check-in ({store.profile.weightKg} kg)
               </ThemeButton>
             </div>
+            <p className="text-[11px] text-[var(--ff-text-muted)]">
+              Tip: Weigh once a week (Sunday morning, empty stomach) and measure waist every 2 weeks — skip daily scale stress.
+            </p>
           </ThemeCard>
 
-          <ThemeCard className="space-y-3">
-            <h2 className="text-sm font-bold text-[var(--ff-text-primary)]">Weight Progress Chart</h2>
+          <ThemeCard className="space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold text-[var(--ff-text-primary)]">Weekly Weight &amp; Waist Trend</h2>
+              <ThemeBadge tone="accent">Weekly Check-in</ThemeBadge>
+            </div>
             {store.weightHistory.length === 0 ? (
-              <div className="h-56 flex items-center justify-center text-xs text-[var(--ff-text-muted)]">
-                Click &ldquo;Log Today&apos;s Weight&rdquo; to start your weight trend chart.
+              <div className="h-48 flex items-center justify-center text-xs text-[var(--ff-text-muted)]">
+                Click &ldquo;Log Weekly Check-in&rdquo; to start your weight &amp; waist trend.
               </div>
             ) : (
               (() => {
@@ -1296,6 +1466,42 @@ export const FitnessHubView: React.FC = () => {
                 );
               })()
             )}
+
+            {/* Waist Measurement History */}
+            <div className="pt-3 border-t border-[var(--ff-border-color)] space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-bold text-[var(--ff-text-primary)] flex items-center gap-1.5">
+                  <Ruler className="w-3.5 h-3.5 text-emerald-400" /> Waist Measurements
+                </span>
+                {store.waistHistory.length >= 2 && (() => {
+                  const first = store.waistHistory[0].waistCm;
+                  const last = store.waistHistory[store.waistHistory.length - 1].waistCm;
+                  const diff = Math.round((last - first) * 10) / 10;
+                  return (
+                    <span className={`font-mono font-bold ${diff <= 0 ? 'text-emerald-400' : 'text-amber-400'}`}>
+                      {diff > 0 ? `+${diff}` : diff} cm total
+                    </span>
+                  );
+                })()}
+              </div>
+              {store.waistHistory.length === 0 ? (
+                <p className="text-[11px] text-[var(--ff-text-muted)]">
+                  Enter your waist (cm) on the left and click Log Weekly Check-in to track inch loss.
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {store.waistHistory.slice(-6).map((wItem) => (
+                    <div
+                      key={wItem.date}
+                      className="px-2.5 py-1.5 rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-xs font-mono"
+                    >
+                      <span className="text-[var(--ff-text-muted)] mr-1.5">{wItem.date.slice(5)}:</span>
+                      <strong className="text-emerald-400">{wItem.waistCm} cm</strong>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </ThemeCard>
         </div>
       )}
