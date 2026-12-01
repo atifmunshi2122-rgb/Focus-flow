@@ -277,22 +277,26 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
   const currentDay = nowClock.getDate();
   const daysRemaining = Math.max(1, daysInMonth - currentDay + 1);
   const monthlyCapPaise = settings?.monthlyBudgetPaise || 0;
+  const configuredDailyLimitPaise = settings?.dailySpendingLimitPaise || 0;
   const spentMonthPaise = data?.monthlyExpensesPaise || 0;
-  const remainingBudgetPaise = Math.max(0, monthlyCapPaise - spentMonthPaise);
-  const dailySafeLimitPaise =
-    monthlyCapPaise > 0 ? Math.round(remainingBudgetPaise / daysRemaining) : 0;
   const todaySpentPaise = data?.todayExpensesPaise || 0;
   const todayVariableSpentPaise = data?.todayVariableExpensesPaise ?? todaySpentPaise;
-  // Compare today's daily variable spending against today's start-of-day allowance
-  // (fixed/bill payments like House Rent reduce remaining monthly safe-to-spend without triggering daily Over Limit)
+  // Compare today's daily variable spending against today's daily allowance:
+  // prefer explicit Daily Spending Limit if set, otherwise today's start-of-day monthly allowance
+  // (fixed/bill payments like House Rent reduce remaining monthly pool without triggering daily Over Limit)
   const startOfDayRemainingPaise = Math.max(
     0,
     monthlyCapPaise - Math.max(0, spentMonthPaise - todayVariableSpentPaise)
   );
   const dailyAllowanceTodayPaise =
     monthlyCapPaise > 0 ? Math.round(startOfDayRemainingPaise / daysRemaining) : 0;
+  const effectiveDailyLimitPaise =
+    configuredDailyLimitPaise > 0 ? configuredDailyLimitPaise : dailyAllowanceTodayPaise;
+  const hasDailyBudget = effectiveDailyLimitPaise > 0 || monthlyCapPaise > 0;
+  const dailySafeRemainingPaise = Math.max(0, effectiveDailyLimitPaise - todayVariableSpentPaise);
+  const dailyOverspendPaise = Math.max(0, todayVariableSpentPaise - effectiveDailyLimitPaise);
   const isOverDailyLimit =
-    dailyAllowanceTodayPaise > 0 && todayVariableSpentPaise > dailyAllowanceTodayPaise;
+    effectiveDailyLimitPaise > 0 && todayVariableSpentPaise > effectiveDailyLimitPaise;
 
   useEffect(() => {
     const id = setInterval(() => setNowClock(new Date()), 1000);
@@ -1142,21 +1146,21 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
                   <div className="flex items-start justify-between gap-2.5 min-w-0">
                     <div className="min-w-0 flex-1">
                       <span className="text-xs font-medium text-[var(--ff-text-muted)] block leading-snug break-words">
-                        {monthlyCapPaise > 0 ? 'Daily Safe-to-Spend' : 'Bills Pending'}
+                        {hasDailyBudget ? 'Daily Safe-to-Spend' : 'Bills Pending'}
                       </span>
                       <div
                         className="text-xl sm:text-2xl font-bold font-mono tabular-nums mt-1.5 leading-tight break-words"
                         style={{
                           color:
-                            monthlyCapPaise > 0 && isOverDailyLimit
+                            hasDailyBudget && isOverDailyLimit
                               ? 'var(--ff-danger)'
                               : 'var(--ff-text-primary)',
                         }}
                       >
                         <AnimatedNumber
                           value={
-                            monthlyCapPaise > 0
-                              ? dailySafeLimitPaise
+                            hasDailyBudget
+                              ? dailySafeRemainingPaise
                               : data?.totalUnpaidAmountPaise || 0
                           }
                           format={(paise) => formatCurrency(Math.round(paise), currency)}
@@ -1168,20 +1172,20 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
                       style={{
                         borderRadius: 'var(--ff-radius-button)',
                         background:
-                          monthlyCapPaise > 0 && isOverDailyLimit
+                          hasDailyBudget && isOverDailyLimit
                             ? 'var(--ff-danger-soft)'
                             : 'var(--ff-warning-soft)',
                         borderColor:
-                          monthlyCapPaise > 0 && isOverDailyLimit
+                          hasDailyBudget && isOverDailyLimit
                             ? 'color-mix(in oklab, var(--ff-danger) 30%, transparent)'
                             : 'color-mix(in oklab, var(--ff-warning) 30%, transparent)',
                         color:
-                          monthlyCapPaise > 0 && isOverDailyLimit
+                          hasDailyBudget && isOverDailyLimit
                             ? 'var(--ff-danger)'
                             : 'var(--ff-warning)',
                       }}
                     >
-                      {monthlyCapPaise > 0 ? (
+                      {hasDailyBudget ? (
                         <Target className="w-4 h-4" />
                       ) : (
                         <CreditCard className="w-4 h-4" />
@@ -1189,7 +1193,7 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] leading-relaxed min-w-0">
-                    {monthlyCapPaise > 0 ? (
+                    {hasDailyBudget ? (
                       <>
                         <span
                           className="font-semibold whitespace-normal break-words"
@@ -1197,10 +1201,13 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
                             color: isOverDailyLimit ? 'var(--ff-danger)' : 'var(--ff-success)',
                           }}
                         >
-                          {isOverDailyLimit ? 'Over daily guardrail' : 'Within daily guardrail'}
+                          {isOverDailyLimit
+                            ? `Over by ${formatCurrency(dailyOverspendPaise, currency, { compact: true })}`
+                            : 'Left for today'}
                         </span>
                         <span className="text-[var(--ff-text-muted)] font-mono shrink-0">
-                          {daysRemaining}d left
+                          {formatCurrency(todayVariableSpentPaise, currency, { compact: true })} /
+                          {formatCurrency(effectiveDailyLimitPaise, currency, { compact: true })}
                         </span>
                       </>
                     ) : (
@@ -1606,9 +1613,9 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
                 <ThemeCard className="h-full min-h-[138px] p-4 sm:p-5 flex flex-col justify-between gap-3 min-w-0">
                   <div className="flex items-start justify-between gap-2 text-[var(--ff-text-muted)] min-w-0">
                     <span className="text-xs font-medium leading-snug break-words min-w-0">
-                      {monthlyCapPaise > 0 ? 'Daily Safe-to-Spend' : 'Bills Pending'}
+                      {hasDailyBudget ? 'Daily Safe-to-Spend' : 'Bills Pending'}
                     </span>
-                    {monthlyCapPaise > 0 ? (
+                    {hasDailyBudget ? (
                       <Target
                         className="w-4 h-4 shrink-0 mt-0.5"
                         style={{
@@ -1623,22 +1630,22 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
                     className="text-xl sm:text-2xl font-bold font-mono tabular-nums leading-tight break-words"
                     style={{
                       color:
-                        monthlyCapPaise > 0 && isOverDailyLimit
+                        hasDailyBudget && isOverDailyLimit
                           ? 'var(--ff-danger)'
                           : 'var(--ff-text-primary)',
                     }}
                   >
                     <AnimatedNumber
                       value={
-                        monthlyCapPaise > 0
-                          ? dailySafeLimitPaise
+                        hasDailyBudget
+                          ? dailySafeRemainingPaise
                           : data?.totalUnpaidAmountPaise || 0
                       }
                       format={(paise) => formatCurrency(Math.round(paise), currency)}
                     />
                   </div>
                   <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] leading-relaxed">
-                    {monthlyCapPaise > 0 ? (
+                    {hasDailyBudget ? (
                       <>
                         <span
                           className="font-semibold"
@@ -1646,10 +1653,15 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
                             color: isOverDailyLimit ? 'var(--ff-danger)' : 'var(--ff-success)',
                           }}
                         >
-                          {isOverDailyLimit ? 'Over Limit' : 'Within Budget'}
+                          {isOverDailyLimit
+                            ? `Over by ${formatCurrency(dailyOverspendPaise, currency, { compact: true })}`
+                            : 'Left for today'}
                         </span>
                         <span aria-hidden="true" className="text-[var(--ff-text-muted)]">·</span>
-                        <span className="text-[var(--ff-text-muted)]">{daysRemaining} days left</span>
+                        <span className="text-[var(--ff-text-muted)] font-mono">
+                          {formatCurrency(todayVariableSpentPaise, currency, { compact: true })} /
+                          {formatCurrency(effectiveDailyLimitPaise, currency, { compact: true })} today
+                        </span>
                       </>
                     ) : (
                       <>
