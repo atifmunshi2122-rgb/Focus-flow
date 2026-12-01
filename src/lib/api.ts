@@ -3110,7 +3110,17 @@ export const api = {
 
   cleanupOverviewImportData: () =>
     withPrimaryWrite(
-      async () => ({ success: true, removedSubjects: [], removedTopicsCount: 0 }),
+      async (uid) => {
+        const { cleanupErroneousOverviewImportData } = await import(
+          './sheetHub/sheetToStudyImportEngine.ts'
+        );
+        const report = await cleanupErroneousOverviewImportData(uid);
+        return {
+          success: report.success,
+          removedSubjects: report.identifiedSubjects.map((s) => s.code || s.name || s.id),
+          removedTopicsCount: report.removedTopicsCount,
+        };
+      },
       () =>
         request<{ success: boolean; removedSubjects: string[]; removedTopicsCount: number }>(
           '/study/cleanup-overview-import',
@@ -3120,13 +3130,10 @@ export const api = {
 
   undoImportSession: (sessionId: string, force?: boolean) =>
     withPrimaryWrite(
-      async () => ({
-        success: true,
-        removedTopicsCount: 0,
-        removedSubjectsCount: 0,
-        preservedTopicsWithProgressCount: 0,
-        sessionId,
-      }),
+      async (uid) => {
+        const { undoImportSession } = await import('./sheetHub/sheetToStudyImportEngine.ts');
+        return undoImportSession(uid, sessionId, { force });
+      },
       () =>
         request<{
           success: boolean;

@@ -180,8 +180,9 @@ service cloud.firestore {
 
         // Daily summaries: users/{userId}/digitalWellbeing/dailySummaries/days/{date}
         match /days/{dateKey} {
-          allow read: if isOwner(userId);
+          allow read: if isOwner(userId) && docId == 'dailySummaries';
           allow create, update: if isOwner(userId)
+            && docId == 'dailySummaries'
             && isIsoDate(dateKey)
             && request.resource.data.keys().hasOnly([
               'userId', 'schemaVersion', 'dateStr', 'events',
@@ -193,9 +194,22 @@ service cloud.firestore {
             && isValidId(request.resource.data.deviceId)
             && request.resource.data.updatedAt is string && request.resource.data.updatedAt.size() <= 64
             && request.resource.data.events is list && request.resource.data.events.size() <= 150
+            // CEL cannot iterate over arbitrary-length lists (up to 150 items);
+            // inspect boundary items here while relying on client/server sanitization for full array inspection.
+            && (
+              request.resource.data.events.size() == 0
+              || (request.resource.data.events[0] is map && wellbeingNoForbiddenFields(request.resource.data.events[0]))
+            )
+            && (
+              request.resource.data.events.size() <= 1
+              || (
+                request.resource.data.events[request.resource.data.events.size() - 1] is map
+                && wellbeingNoForbiddenFields(request.resource.data.events[request.resource.data.events.size() - 1])
+              )
+            )
             && isValidWellbeingExtensionSnapshot(request.resource.data.extensionSnapshot)
             && wellbeingNoForbiddenFields(request.resource.data);
-          allow delete: if isOwner(userId);
+          allow delete: if isOwner(userId) && docId == 'dailySummaries';
         }
 
         // Domain aggregates: users/{userId}/digitalWellbeing/domainStats/domains/{domainId}
@@ -1846,7 +1860,7 @@ service cloud.firestore {
           && data.userId == uid
           && (!('id' in data) || data.id == drawingId)
           && isNonEmptyString(data.title, 128)
-          && (data.dataUrl is string && data.dataUrl.size() > 0 && data.dataUrl.size() <= 2097152)
+          && (data.dataUrl is string && data.dataUrl.size() > 0 && data.dataUrl.size() <= 900000)
           && ((data.sizeBytes is int || data.sizeBytes is float) && data.sizeBytes >= 0 && data.sizeBytes <= 10485760)
           && isBoundedInt(data.width, 1, 4096)
           && isBoundedInt(data.height, 1, 4096)
@@ -2829,6 +2843,33 @@ service cloud.firestore {
             && (!('updatedAt' in next) || isIsoDate(next.updatedAt));
         }
 
+        function isValidExpenseMemberShares(shares, memberUids, amountPaise) {
+          return shares is map
+            && shares.size() >= 1
+            && shares.size() <= 2
+            && shares.keys().hasOnly(memberUids)
+            && (
+              (
+                shares.size() == 1
+                && (
+                  (memberUids.size() >= 1 && (memberUids[0] in shares) && isNonNegativePaise(shares[memberUids[0]]) && shares[memberUids[0]] <= amountPaise)
+                  || (memberUids.size() == 2 && (memberUids[1] in shares) && isNonNegativePaise(shares[memberUids[1]]) && shares[memberUids[1]] <= amountPaise)
+                )
+              )
+              || (
+                shares.size() == 2
+                && memberUids.size() == 2
+                && (memberUids[0] in shares)
+                && (memberUids[1] in shares)
+                && isNonNegativePaise(shares[memberUids[0]])
+                && isNonNegativePaise(shares[memberUids[1]])
+                && shares[memberUids[0]] <= amountPaise
+                && shares[memberUids[1]] <= amountPaise
+                && (shares[memberUids[0]] + shares[memberUids[1]] == amountPaise)
+              )
+            );
+        }
+
         allow read: if isMemberOfVault(vaultId);
         allow create: if isActiveMemberOfVault(vaultId)
           && isValidId(expenseId)
@@ -2854,7 +2895,7 @@ service cloud.firestore {
           && isIsoDate(request.resource.data.date)
           && isNonEmptyString(request.resource.data.description, 256)
           && request.resource.data.splitMode in ['equal', 'custom', 'ratio']
-          && (!('memberShares' in request.resource.data) || (request.resource.data.memberShares is map && request.resource.data.memberShares.size() <= 2))
+          && (!('memberShares' in request.resource.data) || isValidExpenseMemberShares(request.resource.data.memberShares, getVaultDoc(vaultId).data.memberUids, request.resource.data.amountPaise))
           && (!('createdAt' in request.resource.data) || isIsoDate(request.resource.data.createdAt));
         allow update: if isValidExpenseReversal(vaultId);
         allow delete: if false;
@@ -2883,6 +2924,8 @@ service cloud.firestore {
           && (!('fromName' in request.resource.data) || isNonEmptyString(request.resource.data.fromName, 128))
           && isPositivePaise(request.resource.data.amountPaise)
           && isNonEmptyString(request.resource.data.toUid, 128)
+          && (request.resource.data.toUid in getVaultDoc(vaultId).data.memberUids)
+          && request.resource.data.toUid != request.resource.data.fromUid
           && (!('toName' in request.resource.data) || isNonEmptyString(request.resource.data.toName, 128))
           && isIsoDate(request.resource.data.date)
           && (!('notes' in request.resource.data) || (request.resource.data.notes is string && request.resource.data.notes.size() <= 512))
@@ -3042,6 +3085,106 @@ service cloud.firestore {
       allow delete: if isOwner(uid);
     }
 
+    function isValidStudyChatMessageCreate(data, msgId, uid) {
+      return isValidId(msgId)
+        && data.keys().hasOnly([
+          'id', 'roomId', 'squadId', 'senderId', 'senderName', 'senderAvatar',
+          'text', 'messageType', 'deliverOnBreak', 'metadata', 'replyToId',
+          'replyPreview', 'reactionCounts', 'reactionUsers', 'createdAt'
+        ])
+        && data.id == msgId
+        && data.senderId == uid
+        && isNonEmptyString(data.senderName, 64)
+        && isNonEmptyString(data.text, 1000)
+        && data.createdAt is int && data.createdAt >= 0
+        && (!('roomId' in data) || isNonEmptyString(data.roomId, 256))
+        && (!('squadId' in data) || isNonEmptyString(data.squadId, 128))
+        && (!('senderAvatar' in data) || isOptionalString(data.senderAvatar, 512))
+        && (!('messageType' in data) || data.messageType in ['text', 'pomodoro_invite', 'study_card', 'nudge', 'call_link'])
+        && (!('deliverOnBreak' in data) || data.deliverOnBreak is bool)
+        && (!('metadata' in data) || (
+          data.metadata is map
+          && data.metadata.keys().hasOnly(['durationMinutes', 'subjectCode', 'meetingUri', 'cardTitle'])
+          && (!('durationMinutes' in data.metadata) || isBoundedInt(data.metadata.durationMinutes, 1, 600))
+          && (!('subjectCode' in data.metadata) || isOptionalString(data.metadata.subjectCode, 64))
+          && (!('meetingUri' in data.metadata) || isOptionalString(data.metadata.meetingUri, 512))
+          && (!('cardTitle' in data.metadata) || isOptionalString(data.metadata.cardTitle, 128))
+        ))
+        && (!('replyToId' in data) || isNonEmptyString(data.replyToId, 128))
+        && (!('replyPreview' in data) || (
+          data.replyPreview is map
+          && data.replyPreview.keys().hasOnly(['senderName', 'text'])
+          && isNonEmptyString(data.replyPreview.senderName, 64)
+          && isNonEmptyString(data.replyPreview.text, 200)
+        ))
+        && (!('reactionCounts' in data) || (data.reactionCounts is map && data.reactionCounts.size() == 0))
+        && (!('reactionUsers' in data) || (data.reactionUsers is map && data.reactionUsers.size() == 0));
+    }
+
+    function isValidSingleEmojiToggle(prevUsers, nextUsers, prevCounts, nextCounts, emoji, uid) {
+      let prevList = prevUsers.get(emoji, []);
+      let nextList = nextUsers.get(emoji, []);
+      let prevCount = prevCounts.get(emoji, 0);
+      let nextCount = nextCounts.get(emoji, 0);
+      return nextList is list
+        && nextList.size() <= 100
+        && nextCount is int
+        && nextCount == nextList.size()
+        && (
+          (nextList == prevList && nextCount == prevCount)
+          || (
+            !(uid in prevList)
+            && (uid in nextList)
+            && nextList.size() == prevList.size() + 1
+            && nextList.hasAll(prevList)
+            && nextList.removeAll(prevList) == [uid]
+          )
+          || (
+            (uid in prevList)
+            && !(uid in nextList)
+            && prevList.size() == nextList.size() + 1
+            && prevList.hasAll(nextList)
+            && prevList.removeAll(nextList) == [uid]
+          )
+        );
+    }
+
+    function isValidStudyChatReactionUpdate(prev, next, uid) {
+      let prevUsers = prev.get('reactionUsers', {});
+      let prevCounts = prev.get('reactionCounts', {});
+      let nextUsers = next.reactionUsers;
+      let nextCounts = next.reactionCounts;
+      return next.diff(prev).affectedKeys().hasOnly(['reactionCounts', 'reactionUsers', 'updatedAt'])
+        && nextCounts is map && nextCounts.size() <= 50
+        && nextUsers is map && nextUsers.size() <= 50
+        && next.updatedAt is int && next.updatedAt >= 0
+        && nextUsers.diff(prevUsers).affectedKeys().size() <= 1
+        && nextCounts.diff(prevCounts).affectedKeys().size() <= 1
+        && nextUsers.diff(prevUsers).affectedKeys().hasOnly(['👍', '❤️', '🔥', '💡', '🎯'])
+        && nextCounts.diff(prevCounts).affectedKeys().hasOnly(['👍', '❤️', '🔥', '💡', '🎯'])
+        && nextUsers.keys().hasAll(prevUsers.keys())
+        && nextCounts.keys().hasAll(prevCounts.keys())
+        && isValidSingleEmojiToggle(prevUsers, nextUsers, prevCounts, nextCounts, '👍', uid)
+        && isValidSingleEmojiToggle(prevUsers, nextUsers, prevCounts, nextCounts, '❤️', uid)
+        && isValidSingleEmojiToggle(prevUsers, nextUsers, prevCounts, nextCounts, '🔥', uid)
+        && isValidSingleEmojiToggle(prevUsers, nextUsers, prevCounts, nextCounts, '💡', uid)
+        && isValidSingleEmojiToggle(prevUsers, nextUsers, prevCounts, nextCounts, '🎯', uid);
+    }
+
+    function isValidStudyChatSoftDelete(prev, next, uid) {
+      return prev.senderId == uid
+        && next.diff(prev).affectedKeys().hasOnly(['deletedAt', 'updatedAt'])
+        && (
+          (next.deletedAt is int && next.deletedAt >= 0)
+          || (next.deletedAt is string && next.deletedAt.size() > 0 && next.deletedAt.size() <= 64)
+        )
+        && (
+          !('updatedAt' in next)
+          || (next.updatedAt is int && next.updatedAt >= 0)
+          || (next.updatedAt is string && next.updatedAt.size() > 0 && next.updatedAt.size() <= 64)
+        );
+    }
+
     match /study_squads/{squadId} {
       function isValidSquadCreate(data, sId) {
         return isValidId(sId)
@@ -3066,8 +3209,14 @@ service cloud.firestore {
       allow read: if isSignedIn() && (request.auth.uid in resource.data.memberUids);
       allow create: if isSignedIn() && isValidSquadCreate(request.resource.data, squadId);
       // a) Self-join: non-member adds only their own UID (max 25 members)
+      // Requires an active, matching squad_invites/{inviteCode} document to exist for this squad.
       allow update: if isSignedIn()
         && !(request.auth.uid in resource.data.memberUids)
+        && ('inviteCode' in resource.data)
+        && isNonEmptyString(resource.data.inviteCode, 12)
+        && exists(/databases/$(database)/documents/squad_invites/$(resource.data.inviteCode))
+        && get(/databases/$(database)/documents/squad_invites/$(resource.data.inviteCode)).data.squadId == squadId
+        && get(/databases/$(database)/documents/squad_invites/$(resource.data.inviteCode)).data.inviteCode == resource.data.inviteCode
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
         && request.resource.data.memberUids is list
         && request.resource.data.memberUids.size() <= 25
@@ -3122,31 +3271,12 @@ service cloud.firestore {
 
         allow read: if isSquadMember();
         allow create: if isSquadMember()
-          && isValidId(messageId)
-          && request.resource.data.id == messageId
-          && request.resource.data.senderId == request.auth.uid
-          && isNonEmptyString(request.resource.data.senderName, 64)
-          && isNonEmptyString(request.resource.data.text, 1000)
-          && request.resource.data.createdAt is int;
+          && isValidStudyChatMessageCreate(request.resource.data, messageId, request.auth.uid)
+          && (!('squadId' in request.resource.data) || request.resource.data.squadId == squadId);
         allow update: if isSquadMember()
           && (
-            (
-              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactionCounts', 'reactionUsers', 'updatedAt'])
-              && request.resource.data.reactionCounts is map
-              && request.resource.data.reactionCounts.size() <= 50
-              && request.resource.data.reactionUsers is map
-              && request.resource.data.reactionUsers.size() <= 50
-              && request.resource.data.updatedAt is int
-              && request.resource.data.updatedAt >= 0
-              && request.resource.data.reactionUsers.diff(resource.data.get('reactionUsers', {})).affectedKeys().size() <= 1
-              && request.resource.data.reactionCounts.diff(resource.data.get('reactionCounts', {})).affectedKeys().size() <= 1
-              && request.resource.data.reactionUsers.keys().hasAll(resource.data.get('reactionUsers', {}).keys())
-              && request.resource.data.reactionCounts.keys().hasAll(resource.data.get('reactionCounts', {}).keys())
-            )
-            || (
-              resource.data.senderId == request.auth.uid
-              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deletedAt', 'updatedAt'])
-            )
+            isValidStudyChatReactionUpdate(resource.data, request.resource.data, request.auth.uid)
+            || isValidStudyChatSoftDelete(resource.data, request.resource.data, request.auth.uid)
           );
         allow delete: if isSquadMember() && resource.data.senderId == request.auth.uid;
       }
@@ -3177,31 +3307,11 @@ service cloud.firestore {
       match /messages/{messageId} {
         allow read: if isDmParticipant();
         allow create: if isDmParticipant()
-          && isValidId(messageId)
-          && request.resource.data.id == messageId
-          && request.resource.data.senderId == request.auth.uid
-          && isNonEmptyString(request.resource.data.senderName, 64)
-          && isNonEmptyString(request.resource.data.text, 1000)
-          && request.resource.data.createdAt is int;
+          && isValidStudyChatMessageCreate(request.resource.data, messageId, request.auth.uid);
         allow update: if isDmParticipant()
           && (
-            (
-              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactionCounts', 'reactionUsers', 'updatedAt'])
-              && request.resource.data.reactionCounts is map
-              && request.resource.data.reactionCounts.size() <= 50
-              && request.resource.data.reactionUsers is map
-              && request.resource.data.reactionUsers.size() <= 50
-              && request.resource.data.updatedAt is int
-              && request.resource.data.updatedAt >= 0
-              && request.resource.data.reactionUsers.diff(resource.data.get('reactionUsers', {})).affectedKeys().size() <= 1
-              && request.resource.data.reactionCounts.diff(resource.data.get('reactionCounts', {})).affectedKeys().size() <= 1
-              && request.resource.data.reactionUsers.keys().hasAll(resource.data.get('reactionUsers', {}).keys())
-              && request.resource.data.reactionCounts.keys().hasAll(resource.data.get('reactionCounts', {}).keys())
-            )
-            || (
-              resource.data.senderId == request.auth.uid
-              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deletedAt', 'updatedAt'])
-            )
+            isValidStudyChatReactionUpdate(resource.data, request.resource.data, request.auth.uid)
+            || isValidStudyChatSoftDelete(resource.data, request.resource.data, request.auth.uid)
           );
         allow delete: if isDmParticipant() && resource.data.senderId == request.auth.uid;
       }

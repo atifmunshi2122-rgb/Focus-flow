@@ -775,6 +775,20 @@ export function transitionGroupStudySession(
   return session;
 }
 
+function ensureRoomChatAuthorized(db: DatabaseSchema, roomId: string, userId: string): void {
+  const activeRoom = db.groupSessions?.find((s) => s.id === roomId && s.status !== 'completed');
+  if (!activeRoom) {
+    throw new Error('Unauthorized: Study room not found or no longer active.');
+  }
+  const isParticipant =
+    activeRoom.hostId === userId ||
+    (Array.isArray(activeRoom.participantIds) && activeRoom.participantIds.includes(userId));
+  const isSquadMember = activeRoom.squadId ? Boolean(getMemberRole(db, activeRoom.squadId, userId)) : false;
+  if (!isParticipant && !isSquadMember) {
+    throw new Error('Unauthorized: Not a participant of this study room.');
+  }
+}
+
 export function getChatMessages(
   db: DatabaseSchema,
   userId: string,
@@ -783,6 +797,12 @@ export function getChatMessages(
   ensureSocialCollections(db);
   if (input.squadId && !getMemberRole(db, input.squadId, userId)) {
     throw new Error('Unauthorized: Not a member of this squad.');
+  }
+  if (!input.squadId && input.roomId) {
+    ensureRoomChatAuthorized(db, input.roomId, userId);
+  }
+  if (!input.squadId && !input.roomId) {
+    throw new Error('Unauthorized: squadId or roomId is required.');
   }
   const safeLimit = Math.min(50, Math.max(1, input.limit || 25));
   const msgs = db.studyChatMessages!
@@ -807,6 +827,12 @@ export function sendChatMessage(
   ensureSocialCollections(db);
   if (input.squadId && !getMemberRole(db, input.squadId, senderId)) {
     throw new Error('Unauthorized: Not a member of this squad.');
+  }
+  if (!input.squadId && input.roomId) {
+    ensureRoomChatAuthorized(db, input.roomId, senderId);
+  }
+  if (!input.squadId && !input.roomId) {
+    throw new Error('Unauthorized: squadId or roomId is required.');
   }
   const text = (input.text || '').trim();
   if (!text || text.length > 1000) {

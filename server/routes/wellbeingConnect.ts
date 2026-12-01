@@ -455,7 +455,7 @@ export async function redeemConnectionCode(params: {
   deviceId: string;
   deviceLabel: string;
 }): Promise<
-  | { ok: true; deviceToken: string; ownerName: string; ownerEmail: string; code: string }
+  | { ok: true; deviceToken: string; ownerName: string; code: string }
   | { ok: false; status: number; error: string }
 > {
   const norm = normalizeConnectionCode(params.rawCode);
@@ -530,7 +530,6 @@ export async function redeemConnectionCode(params: {
     ok: true,
     deviceToken,
     ownerName: codeDoc.ownerName || 'FocusFlow User',
-    ownerEmail: codeDoc.ownerEmail || '',
     code,
   };
 }
@@ -571,7 +570,7 @@ export async function setOwnerLiveFocusState(
     try {
       const db = getAdminFirestore();
       await db.doc(`users/${ownerUid}/digitalWellbeing/settings`).set(
-        { liveFocusState: state, updatedAt: state.updatedAt },
+        { userId: ownerUid, schemaVersion: 2, liveFocusState: state, updatedAt: state.updatedAt },
         { merge: true }
       );
     } catch (err) {

@@ -134,6 +134,15 @@ export function rateLimiter(options: RateLimitOptions = {}) {
 
     let record = rateLimitMap.get(key);
     if (!record || now > record.resetAt) {
+      if (rateLimitMap.size >= 10_000) {
+        for (const [k, v] of rateLimitMap.entries()) {
+          if (now > v.resetAt) rateLimitMap.delete(k);
+        }
+        if (rateLimitMap.size >= 10_000) {
+          const oldestKey = rateLimitMap.keys().next().value;
+          if (oldestKey) rateLimitMap.delete(oldestKey);
+        }
+      }
       record = {
         count: 1,
         resetAt: now + windowMs,
@@ -171,6 +180,10 @@ export function securityHeaders(req: Request, res: Response, next: NextFunction)
 
   // Allow Firebase/Google Sign-In popups to communicate back to opener across origins
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+
+  // Prevent clickjacking
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Content-Security-Policy', "frame-ancestors 'none'; base-uri 'self'; object-src 'none';");
 
   // XSS protection for legacy browsers
   res.setHeader('X-XSS-Protection', '1; mode=block');
@@ -334,11 +347,14 @@ export function corsHandler(req: Request, res: Response, next: NextFunction): vo
 
   let isAllowed = false;
   let isWildcardCors = false;
+  let omitCredentials = false;
   if (!origin || sameHostOrigin) {
     isAllowed = true;
   } else if (isExtensionConnectPath && origin.startsWith('chrome-extension://')) {
     // Allow Chrome Extension Companion to call token-scoped /wellbeing/connect/* endpoints
+    // without credentialed cookies (extension authenticates via X-Wellbeing-Device-Token)
     isAllowed = true;
+    omitCredentials = true;
   } else if (allowedOriginsEnv && allowedOriginsEnv.trim() !== '') {
     const list = allowedOriginsEnv.split(',').map((o) => o.trim()).filter(Boolean);
     if (list.includes(origin)) {
@@ -369,7 +385,9 @@ export function corsHandler(req: Request, res: Response, next: NextFunction): vo
       res.setHeader('Access-Control-Allow-Origin', '*');
     } else {
       res.setHeader('Access-Control-Allow-Origin', origin);
-      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      if (!omitCredentials) {
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
+      }
       res.setHeader('Vary', 'Origin');
     }
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');

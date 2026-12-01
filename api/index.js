@@ -3895,48 +3895,57 @@ var init_vaultBackendService = __esm({
           let txId = "";
           try {
             txId = await beginFirestoreTransaction(token, baseUrl);
-            const queryUrl = `${baseUrl}:runQuery`;
-            const queryBody = {
-              transaction: txId,
-              structuredQuery: {
-                from: [{ collectionId: "invitations", allDescendants: true }],
-                where: {
-                  fieldFilter: {
-                    field: { fieldPath: "inviteCode" },
-                    op: "EQUAL",
-                    value: { stringValue: code }
-                  }
+            let inviteDoc = null;
+            const canonicalInviteRes = await fetch(
+              `${baseUrl}/vaultInvitations/${encodeURIComponent(code)}?transaction=${encodeURIComponent(txId)}`,
+              { headers: { Authorization: `Bearer ${token}` } }
+            );
+            if (canonicalInviteRes.ok) {
+              inviteDoc = await canonicalInviteRes.json();
+            } else {
+              const queryUrl = `${baseUrl}:runQuery`;
+              const queryBody = {
+                transaction: txId,
+                structuredQuery: {
+                  from: [{ collectionId: "invitations", allDescendants: true }],
+                  where: {
+                    fieldFilter: {
+                      field: { fieldPath: "inviteCode" },
+                      op: "EQUAL",
+                      value: { stringValue: code }
+                    }
+                  },
+                  limit: 1
+                }
+              };
+              const queryRes = await fetch(queryUrl, {
+                method: "POST",
+                headers: {
+                  Authorization: `Bearer ${token}`,
+                  "Content-Type": "application/json"
                 },
-                limit: 1
+                body: JSON.stringify(queryBody)
+              });
+              if (!queryRes.ok) {
+                const errText = await queryRes.text();
+                throw new VaultServiceError(`Firestore query failed (${queryRes.status}): ${errText}`, 500);
               }
-            };
-            const queryRes = await fetch(queryUrl, {
-              method: "POST",
-              headers: {
-                Authorization: `Bearer ${token}`,
-                "Content-Type": "application/json"
-              },
-              body: JSON.stringify(queryBody)
-            });
-            if (!queryRes.ok) {
-              const errText = await queryRes.text();
-              throw new VaultServiceError(`Firestore query failed (${queryRes.status}): ${errText}`, 500);
+              const queryResults = await queryRes.json();
+              const firstResult = queryResults.find((r) => r.document);
+              inviteDoc = firstResult?.document || null;
             }
-            const queryResults = await queryRes.json();
-            const firstResult = queryResults.find((r) => r.document);
-            if (!firstResult || !firstResult.document) {
+            if (!inviteDoc) {
               await rollbackFirestoreTransaction(token, baseUrl, txId);
               throw new VaultServiceError("Invalid invitation code. Please verify the code and retry.", 400, "INVALID_CODE");
             }
-            const inviteDoc = firstResult.document;
             const inviteData = fromFirestoreDoc(inviteDoc);
             const invitePath = inviteDoc.name;
             const pathMatch = invitePath.match(/documents\/sharedVaults\/([^/]+)\/invitations\/([^/]+)$/);
-            if (!pathMatch) {
+            const vaultId = inviteData.vaultId || pathMatch?.[1] || "";
+            if (!vaultId) {
               await rollbackFirestoreTransaction(token, baseUrl, txId);
               throw new VaultServiceError("Malformed invitation document path", 500);
             }
-            const vaultId = pathMatch[1];
             const vaultRes = await fetch(`${baseUrl}/sharedVaults/${vaultId}?transaction=${encodeURIComponent(txId)}`, {
               headers: { Authorization: `Bearer ${token}` }
             });
@@ -3991,10 +4000,12 @@ var init_vaultBackendService = __esm({
             }
             const nowIso = now.toISOString();
             const updatedMembers = [...currentMembers, user.id];
-            const updatedRatio = {
-              [vaultData.createdBy]: 50,
-              [user.id]: 50
-            };
+            const evenShare = Math.floor(100 / updatedMembers.length);
+            const remainder = 100 - evenShare * updatedMembers.length;
+            const updatedRatio = {};
+            updatedMembers.forEach((uid, idx) => {
+              updatedRatio[uid] = evenShare + (idx === 0 ? remainder : 0);
+            });
             const newMember = {
               uid: user.id,
               email: user.email || `${user.id}@focusflow.app`,
@@ -4247,6 +4258,14 @@ var init_vaultBackendService = __esm({
             await rollbackFirestoreTransaction(token, baseUrl, txId);
             throw new VaultServiceError("User is not an active member of this vault", 403, "NOT_A_MEMBER");
           }
+          if (vaultData.createdBy !== user.id && currentMembers.length > 1) {
+            await rollbackFirestoreTransaction(token, baseUrl, txId);
+            throw new VaultServiceError(
+              "Only the vault creator can archive a shared vault with multiple active partners.",
+              403,
+              "ONLY_CREATOR_CAN_ARCHIVE"
+            );
+          }
           const nowIso = (/* @__PURE__ */ new Date()).toISOString();
           const activityId = `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
           const activity = {
@@ -4491,74 +4510,87 @@ var init_vaultBackendService = __esm({
         const projectId = resolveProjectId(sa);
         const databaseId = resolveFirestoreDatabaseId();
         const baseUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${databaseId}/documents`;
-        const vaultRes = await fetch(`${baseUrl}/sharedVaults/${vaultId}`, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
-        if (!vaultRes.ok) {
-          throw new VaultServiceError("Vault not found", 404, "VAULT_NOT_FOUND");
-        }
-        const vaultDoc = await vaultRes.json();
-        const vaultData = fromFirestoreDoc(vaultDoc);
-        const memberUids = Array.isArray(vaultData.memberUids) ? vaultData.memberUids : [];
-        if (!memberUids.includes(user.id)) {
-          throw new VaultServiceError("User is not an active member of this vault", 403, "NOT_A_MEMBER");
-        }
-        const expenseRes = await fetch(`${baseUrl}/sharedVaults/${vaultId}/expenses/${expenseId}`, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
-        if (!expenseRes.ok) {
-          throw new VaultServiceError("Expense not found", 404, "EXPENSE_NOT_FOUND");
-        }
-        const expenseDoc = await expenseRes.json();
-        const expenseData = fromFirestoreDoc(expenseDoc);
-        if (expenseData.status === "reversed") {
-          throw new VaultServiceError("Expense has already been reversed", 400, "ALREADY_REVERSED");
-        }
-        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-        const activityId = `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-        const writes = [
-          {
-            update: {
-              name: `${baseUrl}/sharedVaults/${vaultId}/expenses/${expenseId}`,
-              fields: {
-                status: { stringValue: "reversed" },
-                reversedAt: { stringValue: nowIso },
-                reversedByUid: { stringValue: user.id },
-                reversalReason: { stringValue: reason || "Reversed by member" },
-                updatedAt: { stringValue: nowIso }
-              }
+        let txId = "";
+        try {
+          txId = await beginFirestoreTransaction(token, baseUrl);
+          const vaultRes = await fetch(
+            `${baseUrl}/sharedVaults/${vaultId}?transaction=${encodeURIComponent(txId)}`,
+            { headers: { Authorization: `Bearer ${token}` } }
+          );
+          if (!vaultRes.ok) {
+            await rollbackFirestoreTransaction(token, baseUrl, txId);
+            throw new VaultServiceError("Vault not found", 404, "VAULT_NOT_FOUND");
+          }
+          const vaultDoc = await vaultRes.json();
+          const vaultData = fromFirestoreDoc(vaultDoc);
+          const memberUids = Array.isArray(vaultData.memberUids) ? vaultData.memberUids : [];
+          if (!memberUids.includes(user.id)) {
+            await rollbackFirestoreTransaction(token, baseUrl, txId);
+            throw new VaultServiceError("User is not an active member of this vault", 403, "NOT_A_MEMBER");
+          }
+          const expenseRes = await fetch(
+            `${baseUrl}/sharedVaults/${vaultId}/expenses/${expenseId}?transaction=${encodeURIComponent(txId)}`,
+            { headers: { Authorization: `Bearer ${token}` } }
+          );
+          if (!expenseRes.ok) {
+            await rollbackFirestoreTransaction(token, baseUrl, txId);
+            throw new VaultServiceError("Expense not found", 404, "EXPENSE_NOT_FOUND");
+          }
+          const expenseDoc = await expenseRes.json();
+          const expenseData = fromFirestoreDoc(expenseDoc);
+          if (expenseData.paidByUid !== user.id) {
+            await rollbackFirestoreTransaction(token, baseUrl, txId);
+            throw new VaultServiceError("Only the member who paid this expense can reverse it", 403, "FORBIDDEN");
+          }
+          if (expenseData.status === "reversed") {
+            await rollbackFirestoreTransaction(token, baseUrl, txId);
+            throw new VaultServiceError("Expense has already been reversed", 400, "ALREADY_REVERSED");
+          }
+          const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+          const activityId = `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+          const writes = [
+            {
+              update: {
+                name: `${baseUrl}/sharedVaults/${vaultId}/expenses/${expenseId}`,
+                fields: {
+                  status: { stringValue: "reversed" },
+                  reversedAt: { stringValue: nowIso },
+                  reversedByUid: { stringValue: user.id },
+                  reversalReason: { stringValue: reason || "Reversed by member" },
+                  updatedAt: { stringValue: nowIso }
+                }
+              },
+              updateMask: { fieldPaths: ["status", "reversedAt", "reversedByUid", "reversalReason", "updatedAt"] }
             },
-            updateMask: { fieldPaths: ["status", "reversedAt", "reversedByUid", "reversalReason", "updatedAt"] }
-          },
-          {
-            update: {
-              name: `${baseUrl}/sharedVaults/${vaultId}/activity/${activityId}`,
-              fields: {
-                id: { stringValue: activityId },
-                vaultId: { stringValue: vaultId },
-                actorUid: { stringValue: user.id },
-                actorName: { stringValue: "Member" },
-                type: { stringValue: "expense_reversed" },
-                title: { stringValue: "Joint Expense Reversed" },
-                description: { stringValue: reason || "Expense was reversed" },
-                timestamp: { stringValue: nowIso }
+            {
+              update: {
+                name: `${baseUrl}/sharedVaults/${vaultId}/activity/${activityId}`,
+                fields: {
+                  id: { stringValue: activityId },
+                  vaultId: { stringValue: vaultId },
+                  actorUid: { stringValue: user.id },
+                  actorName: { stringValue: "Member" },
+                  type: { stringValue: "expense_reversed" },
+                  title: { stringValue: "Joint Expense Reversed" },
+                  description: { stringValue: reason || "Expense was reversed" },
+                  timestamp: { stringValue: nowIso }
+                }
               }
             }
+          ];
+          await commitFirestoreTransaction(token, baseUrl, txId, writes);
+          return { success: true };
+        } catch (err) {
+          if (txId) {
+            await rollbackFirestoreTransaction(token, baseUrl, txId);
           }
-        ];
-        const commitRes = await fetch(`${baseUrl}:commit`, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify({ writes })
-        });
-        if (!commitRes.ok) {
-          const errText = await commitRes.text();
-          throw new VaultServiceError(`Failed to reverse vault expense: ${errText}`, 500, "FIRESTORE_COMMIT_FAILED");
+          if (err instanceof VaultServiceError) throw err;
+          throw new VaultServiceError(
+            err instanceof Error ? err.message : "Failed to reverse vault expense",
+            500,
+            "FIRESTORE_COMMIT_FAILED"
+          );
         }
-        return { success: true };
       }
       /**
        * Fetches full vault summary including subcollections.
@@ -4624,7 +4656,12 @@ var init_vaultBackendService = __esm({
           );
         } catch (err) {
           console.warn("[vaultBackendService] getVaultSummary error:", err);
-          return dbService.getVaultSummary(vaultId, userId);
+          if (err instanceof VaultServiceError) throw err;
+          throw new VaultServiceError(
+            "Unable to load vault summary from Firestore. Please retry.",
+            503,
+            "FIRESTORE_UNAVAILABLE"
+          );
         }
       }
     };
@@ -8258,10 +8295,27 @@ function transitionGroupStudySession(db, actorId, sessionId, action) {
   session.updatedAt = now;
   return session;
 }
+function ensureRoomChatAuthorized(db, roomId, userId) {
+  const activeRoom = db.groupSessions?.find((s) => s.id === roomId && s.status !== "completed");
+  if (!activeRoom) {
+    throw new Error("Unauthorized: Study room not found or no longer active.");
+  }
+  const isParticipant = activeRoom.hostId === userId || Array.isArray(activeRoom.participantIds) && activeRoom.participantIds.includes(userId);
+  const isSquadMember = activeRoom.squadId ? Boolean(getMemberRole(db, activeRoom.squadId, userId)) : false;
+  if (!isParticipant && !isSquadMember) {
+    throw new Error("Unauthorized: Not a participant of this study room.");
+  }
+}
 function getChatMessages(db, userId, input) {
   ensureSocialCollections(db);
   if (input.squadId && !getMemberRole(db, input.squadId, userId)) {
     throw new Error("Unauthorized: Not a member of this squad.");
+  }
+  if (!input.squadId && input.roomId) {
+    ensureRoomChatAuthorized(db, input.roomId, userId);
+  }
+  if (!input.squadId && !input.roomId) {
+    throw new Error("Unauthorized: squadId or roomId is required.");
   }
   const safeLimit = Math.min(50, Math.max(1, input.limit || 25));
   const msgs = db.studyChatMessages.filter((m) => {
@@ -8278,6 +8332,12 @@ function sendChatMessage(db, senderId, input) {
   ensureSocialCollections(db);
   if (input.squadId && !getMemberRole(db, input.squadId, senderId)) {
     throw new Error("Unauthorized: Not a member of this squad.");
+  }
+  if (!input.squadId && input.roomId) {
+    ensureRoomChatAuthorized(db, input.roomId, senderId);
+  }
+  if (!input.squadId && !input.roomId) {
+    throw new Error("Unauthorized: squadId or roomId is required.");
   }
   const text = (input.text || "").trim();
   if (!text || text.length > 1e3) {
@@ -8800,6 +8860,15 @@ function rateLimiter(options = {}) {
     const now = Date.now();
     let record = rateLimitMap.get(key);
     if (!record || now > record.resetAt) {
+      if (rateLimitMap.size >= 1e4) {
+        for (const [k, v] of rateLimitMap.entries()) {
+          if (now > v.resetAt) rateLimitMap.delete(k);
+        }
+        if (rateLimitMap.size >= 1e4) {
+          const oldestKey = rateLimitMap.keys().next().value;
+          if (oldestKey) rateLimitMap.delete(oldestKey);
+        }
+      }
       record = {
         count: 1,
         resetAt: now + windowMs
@@ -8826,6 +8895,8 @@ function rateLimiter(options = {}) {
 function securityHeaders(req, res, next) {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Content-Security-Policy", "frame-ancestors 'none'; base-uri 'self'; object-src 'none';");
   res.setHeader("X-XSS-Protection", "1; mode=block");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
   res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
@@ -8914,10 +8985,12 @@ function corsHandler(req, res, next) {
   const isExtensionConnectPath = typeof req.path === "string" && (req.path.startsWith("/wellbeing/connect/") || req.path.startsWith("/api/wellbeing/connect/"));
   let isAllowed = false;
   let isWildcardCors = false;
+  let omitCredentials = false;
   if (!origin || sameHostOrigin) {
     isAllowed = true;
   } else if (isExtensionConnectPath && origin.startsWith("chrome-extension://")) {
     isAllowed = true;
+    omitCredentials = true;
   } else if (allowedOriginsEnv && allowedOriginsEnv.trim() !== "") {
     const list = allowedOriginsEnv.split(",").map((o) => o.trim()).filter(Boolean);
     if (list.includes(origin)) {
@@ -8943,7 +9016,9 @@ function corsHandler(req, res, next) {
       res.setHeader("Access-Control-Allow-Origin", "*");
     } else {
       res.setHeader("Access-Control-Allow-Origin", origin);
-      res.setHeader("Access-Control-Allow-Credentials", "true");
+      if (!omitCredentials) {
+        res.setHeader("Access-Control-Allow-Credentials", "true");
+      }
       res.setHeader("Vary", "Origin");
     }
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
@@ -17281,7 +17356,6 @@ async function redeemConnectionCode(params) {
     ok: true,
     deviceToken,
     ownerName: codeDoc.ownerName || "FocusFlow User",
-    ownerEmail: codeDoc.ownerEmail || "",
     code
   };
 }
@@ -17314,7 +17388,7 @@ async function setOwnerLiveFocusState(ownerUid, patch) {
     try {
       const db = getAdminFirestore();
       await db.doc(`users/${ownerUid}/digitalWellbeing/settings`).set(
-        { liveFocusState: state, updatedAt: state.updatedAt },
+        { userId: ownerUid, schemaVersion: 2, liveFocusState: state, updatedAt: state.updatedAt },
         { merge: true }
       );
     } catch (err) {
