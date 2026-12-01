@@ -211,15 +211,15 @@ describe('Daily Expense Manager & Add Transaction Simplification', () => {
   });
 
   describe('5. Global Quick Actions vs Finance Contextual Actions', () => {
-    it('Global Quick Actions retains all 7 primary module shortcuts', () => {
+    it('Global Quick Actions retains all 8 primary module shortcuts', () => {
       const globalIds = GLOBAL_ACTION_TABS.map((t) => t.id);
-      const expectedGlobal = ['task', 'expense', 'income', 'bill', 'habit', 'envelope', 'goal'];
+      const expectedGlobal = ['task', 'expense', 'income', 'bill', 'split', 'habit', 'envelope', 'goal'];
       assert.deepStrictEqual(globalIds, expectedGlobal);
     });
 
     it('Finance Contextual Actions contains ONLY finance transaction types', () => {
       const financeIds = FINANCE_ACTION_TABS.map((t) => t.id);
-      assert.deepStrictEqual(financeIds, ['expense', 'income', 'bill']);
+      assert.deepStrictEqual(financeIds, ['expense', 'income', 'bill', 'split']);
     });
 
     it('Finance Contextual Actions never contains Task, Habit, or non-finance tabs', () => {

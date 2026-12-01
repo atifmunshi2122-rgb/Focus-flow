@@ -8,13 +8,14 @@ import {
 import { formatDateInTimezone, getTodayDateString } from '../src/lib/dateTime.ts';
 
 describe('Calendar Contextual Hub & Action Isolation Tests', () => {
-  test('A1: Calendar Contextual Tabs include Expense, Income, Task, Bill, Habit, Budget, Savings', () => {
+  test('A1: Calendar Contextual Tabs include Expense, Income, Task, Bill, Split, Habit, Budget, Savings', () => {
     const calendarTabIds = CALENDAR_ACTION_TABS.map((t) => t.id);
     assert.deepEqual(calendarTabIds, [
       'expense',
       'income',
       'task',
       'bill',
+      'split',
       'habit',
       'envelope',
       'goal',
@@ -23,7 +24,7 @@ describe('Calendar Contextual Hub & Action Isolation Tests', () => {
 
   test('A2: Finance Contextual Tabs strictly isolate finance transactions only', () => {
     const financeTabIds = FINANCE_ACTION_TABS.map((t) => t.id);
-    assert.deepEqual(financeTabIds, ['expense', 'income', 'bill']);
+    assert.deepEqual(financeTabIds, ['expense', 'income', 'bill', 'split']);
     assert.ok(!financeTabIds.includes('task' as any));
     assert.ok(!financeTabIds.includes('habit' as any));
   });
