@@ -86,6 +86,22 @@ export const FocusWellbeingMonitor: React.FC = () => {
   const wasSignedInRef = useRef<boolean>(false);
   const dedupeRef = useRef<MessageDedupeWindow>(new MessageDedupeWindow(400));
   const [pendingPrompt, setPendingPrompt] = useState<PendingAwayPrompt | null>(null);
+  const focusStateRef = useRef({
+    isRunning: isWorkFocusActive,
+    isBreak: isBreakActive,
+    timerMode,
+    secondsLeft: timeLeft,
+    subjectCode: activeStudySubjectCode || null,
+    dateStr: getTodayDateString(tz),
+  });
+  focusStateRef.current = {
+    isRunning: isWorkFocusActive,
+    isBreak: isBreakActive,
+    timerMode,
+    secondsLeft: timeLeft,
+    subjectCode: activeStudySubjectCode || null,
+    dateStr: getTodayDateString(tz),
+  };
 
   // 0. Pull user-wise Digital Wellbeing & Blocker config from Firestore + fallback connect summary
   useEffect(() => {
@@ -182,10 +198,10 @@ export const FocusWellbeingMonitor: React.FC = () => {
             Authorization: `Bearer ${token}`,
           },
           body: JSON.stringify({
-            isRunning: isWorkFocusActive,
-            isBreak: isBreakActive,
-            subjectCode: activeStudySubjectCode || null,
-            secondsLeft: timeLeft,
+            isRunning: focusStateRef.current.isRunning,
+            isBreak: focusStateRef.current.isBreak,
+            subjectCode: focusStateRef.current.subjectCode,
+            secondsLeft: focusStateRef.current.secondsLeft,
           }),
         });
       } catch {
@@ -282,6 +298,7 @@ export const FocusWellbeingMonitor: React.FC = () => {
       const { type, payload } = validation.envelope;
       if (type === 'FF_WB_HANDSHAKE_ACK') {
         sendAccountPair();
+        postStrictBridgeMessage('FF_WB_FOCUS_STATE', focusStateRef.current);
       } else if (type === 'FF_WB_PAIR_ACK') {
         if (payload?.ok && window.location.search.includes('wellbeing_pair=1')) {
           const url = new URL(window.location.href);

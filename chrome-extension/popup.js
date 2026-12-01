@@ -47,22 +47,22 @@ function updatePomodoroCountdownUI() {
 
   if (!lastPomodoroSnapshot) return;
   const s = lastPomodoroSnapshot;
-  const isActive = (s.focusRunning || s.isBreak) && s.trackingEnabled;
+  const isActive = Boolean(s.focusRunning || s.isBreak);
   const elapsed = s.receivedAtMs ? Math.max(0, Math.floor((Date.now() - s.receivedAtMs) / 1000)) : 0;
   const liveSecs = Math.max(0, Number(s.focusSecondsLeft || 0) - elapsed);
   const clockStr = formatCountdown(liveSecs);
 
   if (focusBadge) {
-    if (!s.trackingEnabled) {
+    if (s.focusRunning && !s.isBreak && liveSecs > 0) {
+      const prefix = s.focusSubject ? `Focus · ${s.focusSubject}` : 'Focus';
+      focusBadge.textContent = `${prefix} · ${clockStr}`;
+      focusBadge.className = 'pill active';
+    } else if (s.isBreak && liveSecs > 0) {
+      focusBadge.textContent = `Break · ${clockStr}`;
+      focusBadge.className = 'pill active';
+    } else if (!s.trackingEnabled) {
       focusBadge.textContent = 'Paused';
       focusBadge.className = 'pill paused';
-    } else if (s.focusRunning && !s.isBreak) {
-      const prefix = s.focusSubject ? `Focus · ${s.focusSubject}` : 'Focus';
-      focusBadge.textContent = liveSecs > 0 ? `${prefix} · ${clockStr}` : prefix;
-      focusBadge.className = 'pill active';
-    } else if (s.isBreak) {
-      focusBadge.textContent = liveSecs > 0 ? `Break · ${clockStr}` : 'Break';
-      focusBadge.className = 'pill active';
     } else {
       focusBadge.textContent = 'Standby';
       focusBadge.className = 'pill';

@@ -203,6 +203,7 @@ async function getStore() {
     'isBreak',
     'focusSubject',
     'focusSecondsLeft',
+    'focusUpdatedAt',
     'customRules',
     'blockerConfig',
     'privacySettings',
@@ -591,10 +592,10 @@ async function syncSnapshotViaCodeTokenUnlocked(store) {
     await chrome.storage.local.set(patch);
     if (shieldUpdated || focusChanged) {
       void notifyActiveTabsShieldChanged();
-      if (focusChanged) {
-        const updatedStore = await getStore();
-        void updateToolbarBadge(updatedStore);
-      }
+    }
+    if (focusChanged || (json.liveFocusState && typeof json.liveFocusState === 'object')) {
+      const updatedStore = await getStore();
+      void updateToolbarBadge(updatedStore);
     }
     return { ok: true, syncedAt: patch.lastCloudSyncAt };
   } catch (err) {
@@ -769,6 +770,22 @@ function getEffectiveFocusSecondsLeft(store) {
 
 async function updateToolbarBadge(store) {
   try {
+    const effectiveSecs = getEffectiveFocusSecondsLeft(store);
+    const focusActive = Boolean(store.focusRunning && !store.isBreak && effectiveSecs > 0);
+    const breakActive = Boolean(store.isBreak && effectiveSecs > 0);
+
+    if (focusActive) {
+      const badgeLabel = effectiveSecs < 60 ? `${effectiveSecs}s` : `${Math.ceil(effectiveSecs / 60)}m`;
+      await chrome.action.setBadgeText({ text: badgeLabel });
+      await chrome.action.setBadgeBackgroundColor({ color: '#4f46e5' });
+      return;
+    }
+    if (breakActive) {
+      const badgeLabel = effectiveSecs < 60 ? `${effectiveSecs}s` : `${Math.ceil(effectiveSecs / 60)}m`;
+      await chrome.action.setBadgeText({ text: badgeLabel });
+      await chrome.action.setBadgeBackgroundColor({ color: '#10b981' });
+      return;
+    }
     if (!store.privacySettings.trackingEnabled) {
       await chrome.action.setBadgeText({ text: 'OFF' });
       await chrome.action.setBadgeBackgroundColor({ color: '#64748b' });
@@ -778,18 +795,6 @@ async function updateToolbarBadge(store) {
     if (sess && sess.trackingState === 'active_foreground' && isDistractionCategory(sess.category)) {
       await chrome.action.setBadgeText({ text: '!' });
       await chrome.action.setBadgeBackgroundColor({ color: '#e11d48' });
-      return;
-    }
-    if (store.focusRunning && !store.isBreak) {
-      const effectiveSecs = getEffectiveFocusSecondsLeft(store);
-      const mins = Math.max(1, Math.ceil((effectiveSecs || 60) / 60));
-      await chrome.action.setBadgeText({ text: `${mins}m` });
-      await chrome.action.setBadgeBackgroundColor({ color: '#4f46e5' });
-      return;
-    }
-    if (store.isBreak) {
-      await chrome.action.setBadgeText({ text: 'BRK' });
-      await chrome.action.setBadgeBackgroundColor({ color: '#10b981' });
       return;
     }
     await chrome.action.setBadgeText({ text: '' });
@@ -1078,6 +1083,20 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     void withStorageLock(async () => {
       await flushActiveSessionUnlocked();
       await syncSnapshotToFirestoreDirectUnlocked();
+      const store = await getStore();
+      const effectiveSecs = getEffectiveFocusSecondsLeft(store);
+      if ((store.focusRunning || store.isBreak) && store.focusUpdatedAt > 0 && effectiveSecs <= 0) {
+        await chrome.storage.local.set({
+          focusRunning: false,
+          isBreak: false,
+          focusSecondsLeft: 0,
+        });
+        const clearedStore = await getStore();
+        await updateToolbarBadge(clearedStore);
+        void notifyActiveTabsShieldChanged();
+      } else {
+        await updateToolbarBadge(store);
+      }
     });
   }
 });
@@ -1251,6 +1270,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
       }
 
+      const effectiveFocusSecs = getEffectiveFocusSecondsLeft(store);
+      const isExpired = (store.focusRunning || store.isBreak) && store.focusUpdatedAt > 0 && effectiveFocusSecs <= 0;
       return {
         dateStr: requestedDate,
         todayStr,
@@ -1260,10 +1281,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         idleSeconds: store.idleByDate[requestedDate] || 0,
         extensionVersion: '2.0.0',
         shieldEnabled: store.shieldEnabled,
-        focusRunning: store.focusRunning,
-        isBreak: store.isBreak,
-        focusSubject: store.focusSubject,
-        focusSecondsLeft: getEffectiveFocusSecondsLeft(store),
+        focusRunning: isExpired ? false : store.focusRunning,
+        isBreak: isExpired ? false : store.isBreak,
+        focusSubject: isExpired ? null : store.focusSubject,
+        focusSecondsLeft: isExpired ? 0 : effectiveFocusSecs,
         focusUpdatedAt: store.focusUpdatedAt || Date.now(),
         trackingEnabled: store.privacySettings.trackingEnabled,
         shieldEvents: store.shieldEvents.slice(0, 20),
