@@ -157,7 +157,7 @@ describe('Phase 5 — Study RPG Gamification, XP, Achievements & Leaderboard', (
   it('awards XP for verified task completion and enforces strict idempotency', () => {
     const db = makeMockDb();
 
-    // First valid completion -> 10 XP + First Step (25 XP) + Early Bird (40 XP from 06:30 IST session) = 75 XP
+    // First valid completion -> 10 XP + First Step (25) + First Session (25) + First Topic (30) + Early Bird (40) = 130 XP
     const res1 = awardAuthoritativeXP(db, 'u_atif', {
       eventId: 'ev_task_1',
       source: 'task_completion',
@@ -165,7 +165,7 @@ describe('Phase 5 — Study RPG Gamification, XP, Achievements & Leaderboard', (
     });
     assert.equal(res1.awarded, true);
     assert.equal(res1.alreadyAwarded, false);
-    assert.equal(res1.xpAdded, 75);
+    assert.equal(res1.xpAdded, 130);
     assert.equal(res1.unlockedAchievements.some((a) => a.id === 'first_step'), true);
 
     // Repeated click / different eventId for same task -> blocked!
