@@ -4,9 +4,15 @@ import './index.css';
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch((err) => {
-      console.warn('[SW] ServiceWorker registration failed:', err);
-    });
+    if (import.meta.env.DEV) {
+      navigator.serviceWorker.getRegistrations().then((regs) => {
+        for (const r of regs) void r.unregister();
+      }).catch(() => {});
+    } else {
+      navigator.serviceWorker.register('/sw.js').catch((err) => {
+        console.warn('[SW] ServiceWorker registration failed:', err);
+      });
+    }
   });
 }
 

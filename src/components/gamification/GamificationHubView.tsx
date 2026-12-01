@@ -1,11 +1,34 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Award, Flame, Gamepad2, History, Sparkles, Trophy } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Award,
+  BarChart3,
+  BookOpen,
+  CheckCircle2,
+  Clock,
+  Crown,
+  Flame,
+  Gamepad2,
+  Gift,
+  History,
+  Medal,
+  RotateCcw,
+  Shield,
+  Sparkles,
+  Target,
+  Trophy,
+  X,
+} from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { api } from '../../lib/api.ts';
 import type { FocusSession, Task } from '../../types/index.ts';
-import type { StudyTopic } from '../../types/study.ts';
+import type { StudyRevision, StudyTopic } from '../../types/study.ts';
 import type {
   Achievement,
+  AchievementCategory,
+  AchievementRarity,
   GamificationLeaderboardCategory,
   UserGamificationProfile,
   XPProgress,
@@ -22,17 +45,52 @@ import {
   listUserSquads,
   subscribeGlobalLeaderboard,
 } from '../../lib/leaderboardService.ts';
+import { LEVEL_MILESTONES, XP_REWARDS } from '../../features/gamification/reward-config.ts';
 import {
-  LEVEL_MILESTONES,
-  STREAK_REWARDS,
-  XP_REWARDS,
-} from '../../features/gamification/reward-config.ts';
+  claimDailyMission,
+  computeDailyMissions,
+  getClaimedMissionTransactions,
+  loadVirusNotifications,
+  loadVirusPrefs,
+  pushVirusNotification,
+  saveVirusNotifications,
+  saveVirusPrefs,
+  syncSmartNotifications,
+  type DailyMission,
+  type VirusNotification,
+  type VirusPersonalizationPrefs,
+} from '../../features/gamification/virusRpgEngine.ts';
+import {
+  addDays,
+  DEFAULT_TIMEZONE,
+  formatDateInTimezone,
+  getTodayDateString,
+} from '../../lib/dateTime.ts';
+import { triggerMicroConfetti } from '../../lib/microConfetti.ts';
+import { useMotionPreferences } from '../ui/MotionPrimitives.tsx';
+import { getVirusAccentStyle, VIRUS_UI } from './virusTheme.ts';
 import GamificationHUD from './GamificationHUD.tsx';
-import AchievementCard from './AchievementCard.tsx';
+import AchievementCard, { getAchievementProgressStats } from './AchievementCard.tsx';
+import AchievementDetailModal from './AchievementDetailModal.tsx';
 import Leaderboard, { type LeaderboardEntry } from './Leaderboard.tsx';
 import GamingZoneView from './GamingZoneView.tsx';
+import XPHistorySection from './XPHistorySection.tsx';
+import StudyStreaksSection from './StudyStreaksSection.tsx';
+import DailyMissionsPanel from './DailyMissionsPanel.tsx';
+import NotificationCenterModal from './NotificationCenterPopover.tsx';
+import RankEvolutionSection from './RankEvolutionSection.tsx';
+import PersonalizationModal from './PersonalizationModal.tsx';
+import TrophyRoomSection from './TrophyRoomSection.tsx';
 
-type GamificationSubTab = 'overview' | 'gaming_zone' | 'achievements' | 'leaderboard' | 'history' | 'streaks';
+type GamificationSubTab =
+  | 'overview'
+  | 'gaming_zone'
+  | 'achievements'
+  | 'trophy_room'
+  | 'rank_evolution'
+  | 'leaderboard'
+  | 'history'
+  | 'streaks';
 
 const CATEGORY_OPTIONS: Array<{ id: GamificationLeaderboardCategory; label: string }> = [
   { id: 'global', label: 'Global' },
@@ -45,10 +103,15 @@ const CATEGORY_OPTIONS: Array<{ id: GamificationLeaderboardCategory; label: stri
 
 export const GamificationHubView: React.FC = () => {
   const { user, firebaseUser, habits, settings, refreshKey, setCurrentTab, showToast } = useApp();
+  const { isDisabled } = useMotionPreferences();
   const currentUserId = firebaseUser?.uid || user?.id || 'usr_guest';
+  const tz = settings?.timezone || DEFAULT_TIMEZONE;
+  const todayStr = useMemo(() => getTodayDateString(tz), [tz]);
 
   const cacheKey = `focusflow_rpg_cache_${currentUserId}`;
-  const cachedSnapshot = React.useMemo(() => {
+  const celebrationKey = `focusflow_rpg_seen_${currentUserId}`;
+
+  const cachedSnapshot = useMemo(() => {
     try {
       const raw = localStorage.getItem(cacheKey);
       return raw ? JSON.parse(raw) : null;
@@ -59,6 +122,7 @@ export const GamificationHubView: React.FC = () => {
 
   const [subTab, setSubTab] = useState<GamificationSubTab>('overview');
   const [loading, setLoading] = useState(!cachedSnapshot);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [profile, setProfile] = useState<UserGamificationProfile | null>(
     () => cachedSnapshot?.profile ?? null
   );
@@ -71,10 +135,94 @@ export const GamificationHubView: React.FC = () => {
   const [transactions, setTransactions] = useState<XPTransaction[]>(
     () => cachedSnapshot?.transactions ?? []
   );
+  const [dailyActivityMap, setDailyActivityMap] = useState<
+    Record<string, { xp: number; count: number }>
+  >(() => cachedSnapshot?.dailyActivityMap ?? {});
   const [rawTasks, setRawTasks] = useState<Task[]>([]);
   const [rawSessions, setRawSessions] = useState<FocusSession[]>([]);
   const [rawTopics, setRawTopics] = useState<StudyTopic[]>([]);
+  const [rawRevisions, setRawRevisions] = useState<StudyRevision[]>([]);
 
+  // Virus Personalization, Notifications & Mission claim revision counter
+  const [virusPrefs, setVirusPrefs] = useState<VirusPersonalizationPrefs>(() =>
+    loadVirusPrefs(currentUserId)
+  );
+  const [notifications, setNotifications] = useState<VirusNotification[]>(() =>
+    loadVirusNotifications(currentUserId)
+  );
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [personalizeOpen, setPersonalizeOpen] = useState(false);
+  const [missionVersion, setMissionVersion] = useState(0);
+
+  // Sync per-user preferences, notifications, and cached RPG snapshot when user switches account
+  const prevCacheKeyRef = useRef(cacheKey);
+  useEffect(() => {
+    setVirusPrefs(loadVirusPrefs(currentUserId));
+    setNotifications(loadVirusNotifications(currentUserId));
+    if (prevCacheKeyRef.current !== cacheKey) {
+      prevCacheKeyRef.current = cacheKey;
+      setProfile(cachedSnapshot?.profile ?? null);
+      setProgress(cachedSnapshot?.progress ?? calculateXPProgress(0));
+      setAchievements(cachedSnapshot?.achievements ?? []);
+      setTransactions(cachedSnapshot?.transactions ?? []);
+      setDailyActivityMap(cachedSnapshot?.dailyActivityMap ?? {});
+      setRawTasks([]);
+      setRawSessions([]);
+      setRawTopics([]);
+      setRawRevisions([]);
+      setCelebrationBanner(null);
+      setLbEntries([]);
+      setLbCurrentUserRank(null);
+      setLoading(!cachedSnapshot);
+    }
+  }, [currentUserId, cacheKey, cachedSnapshot]);
+
+  const updateVirusPrefs = useCallback(
+    (next: VirusPersonalizationPrefs) => {
+      setVirusPrefs(next);
+      saveVirusPrefs(currentUserId, next);
+    },
+    [currentUserId]
+  );
+
+  const handleToggleFavorite = useCallback(
+    (achId: string) => {
+      const exists = virusPrefs.favoriteAchievementIds.includes(achId);
+      if (!exists && virusPrefs.favoriteAchievementIds.length >= 4) {
+        showToast?.('You can pin up to 4 favourite achievements.', 'info');
+        return;
+      }
+      const nextIds = exists
+        ? virusPrefs.favoriteAchievementIds.filter((x) => x !== achId)
+        : [...virusPrefs.favoriteAchievementIds, achId];
+      updateVirusPrefs({ ...virusPrefs, favoriteAchievementIds: nextIds });
+    },
+    [virusPrefs, updateVirusPrefs, showToast]
+  );
+
+  // Interactive chart hover state
+  const [hoveredChartDay, setHoveredChartDay] = useState<{
+    date: string;
+    dayLabel: string;
+    xp: number;
+    count: number;
+  } | null>(null);
+
+  // Achievement filters, search, sort, pagination & modal
+  const [achStatusFilter, setAchStatusFilter] = useState<'all' | 'unlocked' | 'locked'>('all');
+  const [achCategoryFilter, setAchCategoryFilter] = useState<'all' | AchievementCategory>('all');
+  const [achRarityFilter, setAchRarityFilter] = useState<'all' | AchievementRarity>('all');
+  const [achSearchQuery, setAchSearchQuery] = useState('');
+  const [achSortBy, setAchSortBy] = useState<'closest' | 'unlocked' | 'xp'>('closest');
+  const [achVisibleCount, setAchVisibleCount] = useState(24);
+  const [selectedAchievement, setSelectedAchievement] = useState<Achievement | null>(null);
+  const [celebrationBanner, setCelebrationBanner] = useState<{
+    kind: 'level' | 'achievement';
+    title: string;
+    subtitle: string;
+  } | null>(null);
+
+  // Leaderboard state
   const [lbCategory, setLbCategory] = useState<GamificationLeaderboardCategory>('all_time');
   const [lbEntries, setLbEntries] = useState<LeaderboardEntry[]>([]);
   const [lbPage, setLbPage] = useState(1);
@@ -84,6 +232,7 @@ export const GamificationHubView: React.FC = () => {
 
   const loadProfile = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const [
         tasks,
@@ -106,16 +255,19 @@ export const GamificationHubView: React.FC = () => {
         api.getHabits().catch(() => habits || []),
         api.getBills().catch(() => []),
         api.getSavingsGoals().catch(() => []),
-        firebaseUser?.uid ? getLeaderboardProfile(firebaseUser.uid).catch(() => null) : Promise.resolve(null),
+        firebaseUser?.uid
+          ? getLeaderboardProfile(firebaseUser.uid).catch(() => null)
+          : Promise.resolve(null),
       ]);
 
       const resolvedHabits =
         Array.isArray(freshHabits) && freshHabits.length > 0
           ? freshHabits
           : Array.isArray(habits)
-          ? habits
-          : [];
+            ? habits
+            : [];
 
+      const missionTxs = getClaimedMissionTransactions(currentUserId);
       const computed = computeGamificationFromRealData({
         userId: currentUserId,
         tasks: Array.isArray(tasks) ? tasks : [],
@@ -128,44 +280,159 @@ export const GamificationHubView: React.FC = () => {
         bills: Array.isArray(bills) ? bills : [],
         savingsGoals: Array.isArray(savingsGoals) ? savingsGoals : [],
         leaderboardProfile: lbProfile,
+        extraTransactions: missionTxs,
         timezone: settings?.timezone,
       });
+
+      const mergedDailyMap = computed.dailyActivityMap;
+      const mergedProgress = computed.progress;
+      const mergedProfile = computed.profile;
+      const mergedTxs = computed.transactions;
 
       setRawTasks(Array.isArray(tasks) ? tasks : []);
       setRawSessions(Array.isArray(focusSessions) ? focusSessions : []);
       setRawTopics(Array.isArray(studyTopics) ? studyTopics : []);
-      setProfile(computed.profile);
-      setProgress(computed.progress);
+      setRawRevisions(Array.isArray(studyRevisions) ? studyRevisions : []);
+      setProfile(mergedProfile);
+      setProgress(mergedProgress);
       setAchievements(computed.achievements);
-      setTransactions(computed.transactions);
+      setTransactions(mergedTxs);
+      setDailyActivityMap(mergedDailyMap);
+
+      // Celebrations + Smart Notifications
+      const activePrefs = loadVirusPrefs(currentUserId);
+      try {
+        const seenRaw = localStorage.getItem(celebrationKey);
+        const unlockedIds = computed.achievements.filter((a) => a.unlocked).map((a) => a.id);
+        if (seenRaw) {
+          const seen = JSON.parse(seenRaw) as { level?: number; unlockedIds?: string[] };
+          const prevLevel = Number(seen.level || 1);
+          const prevUnlocked = new Set(Array.isArray(seen.unlockedIds) ? seen.unlockedIds : []);
+          const newlyUnlocked = computed.achievements.find(
+            (a) => a.unlocked && !prevUnlocked.has(a.id)
+          );
+
+          if (mergedProgress.level > prevLevel) {
+            setCelebrationBanner({
+              kind: 'level',
+              title: `Level ${mergedProgress.level} Reached`,
+              subtitle: `You climbed to Level ${mergedProgress.level} with ${mergedProgress.totalXP.toLocaleString()} total XP.`,
+            });
+            if (activePrefs.notificationPrefs.levelUps) {
+              pushVirusNotification(currentUserId, {
+                id: `lvl_${mergedProgress.level}`,
+                type: 'level_up',
+                title: `Level ${mergedProgress.level} Unlocked`,
+                message: `You reached Level ${mergedProgress.level} (${mergedProgress.totalXP.toLocaleString()} total XP).`,
+                createdAt: Date.now(),
+              });
+            }
+            if (!isDisabled) triggerMicroConfetti({ particleCount: 32 });
+          } else if (newlyUnlocked) {
+            setCelebrationBanner({
+              kind: 'achievement',
+              title: `Achievement Unlocked: ${newlyUnlocked.title}`,
+              subtitle: `${newlyUnlocked.description} (+${newlyUnlocked.rewardXP} XP)`,
+            });
+            if (activePrefs.notificationPrefs.achievements) {
+              pushVirusNotification(currentUserId, {
+                id: `ach_${newlyUnlocked.id}`,
+                type: 'achievement',
+                title: `Achievement: ${newlyUnlocked.title}`,
+                message: `${newlyUnlocked.description} (+${newlyUnlocked.rewardXP} XP)`,
+                createdAt: Date.now(),
+              });
+            }
+            if (!isDisabled) triggerMicroConfetti({ particleCount: 24 });
+          }
+        }
+        localStorage.setItem(
+          celebrationKey,
+          JSON.stringify({ level: mergedProgress.level, unlockedIds })
+        );
+      } catch {
+        // ignore storage quota errors
+      }
+
+      // Sync streak warning & weekly performance report notifications
+      const todayMins = Math.round(
+        (Array.isArray(focusSessions) ? focusSessions : [])
+          .filter(
+            (s) =>
+              (s.mode === 'work' || !s.mode) &&
+              (s.status === 'completed' || (s as unknown as { completed?: boolean }).completed === true) &&
+              formatDateInTimezone(s.endedAt || s.startedAt, tz) === todayStr
+          )
+          .reduce(
+            (acc, s) =>
+              acc +
+              (typeof s.actualDurationSeconds === 'number' && s.actualDurationSeconds > 0
+                ? s.actualDurationSeconds
+                : s.durationSeconds || (s.durationMinutes || 0) * 60),
+            0
+          ) / 60
+      );
+
+      const syncedNotifs = syncSmartNotifications({
+        userId: currentUserId,
+        prefs: activePrefs.notificationPrefs,
+        currentStreak: mergedProfile.currentStreak,
+        todayFocusMinutes: todayMins,
+        weeklyXP: mergedProfile.weeklyXP,
+        todayStr,
+        timezone: tz,
+      });
+      setNotifications(syncedNotifs);
+
       try {
         localStorage.setItem(
           cacheKey,
           JSON.stringify({
-            profile: computed.profile,
-            progress: computed.progress,
+            profile: mergedProfile,
+            progress: mergedProgress,
             achievements: computed.achievements,
-            transactions: computed.transactions.slice(0, 30),
+            transactions: mergedTxs.slice(0, 60),
+            dailyActivityMap: mergedDailyMap,
           })
         );
       } catch {
         // ignore storage quota errors
       }
+    } catch {
+      setLoadError('Unable to compute Virus Study RPG progress right now. Please try again.');
     } finally {
       setLoading(false);
     }
-  }, [currentUserId, cacheKey, firebaseUser?.uid, habits, settings?.timezone, refreshKey]);
+  }, [
+    currentUserId,
+    cacheKey,
+    celebrationKey,
+    firebaseUser?.uid,
+    habits,
+    settings?.timezone,
+    refreshKey,
+    missionVersion,
+    isDisabled,
+    todayStr,
+    tz,
+  ]);
 
   const loadLeaderboard = useCallback(
     async (cat: GamificationLeaderboardCategory, pageNum: number, _append: boolean) => {
       setLbLoading(true);
+      const timeframeUserXP =
+        cat === 'weekly'
+          ? (profile?.weeklyXP ?? 0)
+          : cat === 'monthly'
+            ? (profile?.monthlyXP ?? 0)
+            : progress.totalXP;
       try {
         if (!firebaseUser?.uid) {
           const guestEntry: LeaderboardEntry = {
             userId: currentUserId,
-            displayName: 'You (Local)',
-            level: progress.level,
-            totalXP: progress.totalXP,
+            displayName: user?.name || 'You (Local)',
+            level: calculateXPProgress(timeframeUserXP).level,
+            totalXP: timeframeUserXP,
             streak: profile?.currentStreak ?? 0,
             rank: 1,
           };
@@ -187,7 +454,7 @@ export const GamificationHubView: React.FC = () => {
             profiles,
             category: cat,
             currentUid: firebaseUser.uid,
-            currentUserXP: progress.totalXP,
+            currentUserXP: timeframeUserXP,
             timezone: settings?.timezone,
           });
           setLbEntries(ranked.slice(0, pageNum * 10));
@@ -240,14 +507,12 @@ export const GamificationHubView: React.FC = () => {
               settled = true;
               clearTimeout(timer);
               const filteredProfiles =
-                cat === 'friends'
-                  ? profiles.filter((p) => friendUids.has(p.uid))
-                  : profiles;
+                cat === 'friends' ? profiles.filter((p) => friendUids.has(p.uid)) : profiles;
               const ranked = computeLeaderboardEntriesFromProfiles({
                 profiles: filteredProfiles,
                 category: cat,
                 currentUid: firebaseUser.uid,
-                currentUserXP: progress.totalXP,
+                currentUserXP: timeframeUserXP,
                 timezone: settings?.timezone,
               });
               setLbEntries(ranked.slice(0, pageNum * 10));
@@ -275,7 +540,16 @@ export const GamificationHubView: React.FC = () => {
         setLbLoading(false);
       }
     },
-    [currentUserId, firebaseUser?.uid, profile?.currentStreak, progress.level, progress.totalXP]
+    [
+      currentUserId,
+      firebaseUser?.uid,
+      profile?.currentStreak,
+      profile?.weeklyXP,
+      profile?.monthlyXP,
+      progress.totalXP,
+      settings?.timezone,
+      user?.name,
+    ]
   );
 
   useEffect(() => {
@@ -287,34 +561,308 @@ export const GamificationHubView: React.FC = () => {
     void loadLeaderboard(lbCategory, 1, false);
   }, [lbCategory, loadLeaderboard]);
 
-  const unlockedCount = achievements.filter((a) => a.unlocked).length;
+  const dailyMissionState = useMemo(
+    () =>
+      computeDailyMissions({
+        userId: currentUserId,
+        tasks: rawTasks,
+        focusSessions: rawSessions,
+        topics: rawTopics,
+        revisions: rawRevisions,
+        timezone: tz,
+      }),
+    [currentUserId, rawTasks, rawSessions, rawTopics, rawRevisions, tz, missionVersion]
+  );
+
+  const handleClaimMission = useCallback(
+    (mission: DailyMission) => {
+      const res = claimDailyMission(currentUserId, dailyMissionState.dateStr, mission);
+      if (res.alreadyClaimed) {
+        showToast?.('Mission reward already claimed today.', 'info');
+        return;
+      }
+      if (!res.ok) {
+        showToast?.('Complete the mission requirement first.', 'info');
+        return;
+      }
+      if (virusPrefs.notificationPrefs.missions) {
+        const nextNotifs = pushVirusNotification(currentUserId, {
+          id: `mission_claim_${dailyMissionState.dateStr}_${mission.id}`,
+          type: 'mission',
+          title: `Mission Claimed: ${mission.title}`,
+          message: `You earned +${res.rewardXP} XP for completing today’s mission.`,
+          createdAt: Date.now(),
+        });
+        setNotifications(nextNotifs);
+      }
+      if (!isDisabled) triggerMicroConfetti({ particleCount: 18 });
+      showToast?.(`+${res.rewardXP} XP claimed for ${mission.title}`, 'success');
+      setMissionVersion((v) => v + 1);
+    },
+    [currentUserId, dailyMissionState.dateStr, virusPrefs.notificationPrefs.missions, isDisabled, showToast]
+  );
+
+  const unlockedCount = useMemo(
+    () => achievements.filter((a) => getAchievementProgressStats(a).isCompleted).length,
+    [achievements]
+  );
+
+  const favoriteAchievements = useMemo(() => {
+    const favSet = new Set(virusPrefs.favoriteAchievementIds);
+    return achievements.filter(
+      (a) => favSet.has(a.id) && getAchievementProgressStats(a).isCompleted
+    );
+  }, [achievements, virusPrefs.favoriteAchievementIds]);
+
+  const unreadNotifications = useMemo(
+    () => notifications.filter((n) => !n.read).length,
+    [notifications]
+  );
+
+  const weeklyXpChart = useMemo(() => {
+    const days: Array<{
+      date: string;
+      dayLabel: string;
+      xp: number;
+      count: number;
+      isToday: boolean;
+    }> = [];
+    for (let i = 6; i >= 0; i--) {
+      const d = addDays(todayStr, -i);
+      const parsed = new Date(`${d}T12:00:00Z`);
+      const dayLabel = Number.isNaN(parsed.getTime())
+        ? d.slice(5)
+        : parsed.toLocaleDateString(undefined, { weekday: 'short' });
+      const entry = dailyActivityMap[d] || { xp: 0, count: 0 };
+      days.push({
+        date: d,
+        dayLabel,
+        xp: entry.xp,
+        count: entry.count,
+        isToday: d === todayStr,
+      });
+    }
+    const maxXp = Math.max(50, ...days.map((d) => d.xp));
+    return { days, maxXp };
+  }, [dailyActivityMap, todayStr]);
+
+  const dailyStudyGoal = useMemo(() => {
+    const targetMinutes = Math.max(15, settings?.dailyFocusGoalMinutes || 100);
+    const todayMinutes = Math.round(
+      rawSessions
+        .filter(
+          (s) =>
+            (s.mode === 'work' || !s.mode) &&
+            (s.status === 'completed' || (s as unknown as { completed?: boolean }).completed === true) &&
+            formatDateInTimezone(s.endedAt || s.startedAt, tz) === todayStr
+        )
+        .reduce(
+          (acc, s) =>
+            acc +
+            (typeof s.actualDurationSeconds === 'number' && s.actualDurationSeconds > 0
+              ? s.actualDurationSeconds
+              : s.durationSeconds || (s.durationMinutes || 0) * 60),
+          0
+        ) / 60
+    );
+    const pct = Math.min(100, Math.round((todayMinutes / targetMinutes) * 100));
+    return { todayMinutes, targetMinutes, pct };
+  }, [rawSessions, settings?.dailyFocusGoalMinutes, tz, todayStr]);
+
+  const personalStats = useMemo(() => {
+    const completedWorkSessions = rawSessions.filter(
+      (s) =>
+        (s.mode === 'work' || !s.mode) &&
+        (s.status === 'completed' || (s as unknown as { completed?: boolean }).completed === true)
+    );
+    const totalFocusMinutes = Math.round(
+      completedWorkSessions.reduce(
+        (acc, s) =>
+          acc +
+          (typeof s.actualDurationSeconds === 'number' && s.actualDurationSeconds > 0
+            ? s.actualDurationSeconds
+            : s.durationSeconds || (s.durationMinutes || 0) * 60),
+        0
+      ) / 60
+    );
+    const longestSessionMins = completedWorkSessions.reduce((max, s) => {
+      const m = Math.round(
+        (typeof s.actualDurationSeconds === 'number' && s.actualDurationSeconds > 0
+          ? s.actualDurationSeconds
+          : s.durationSeconds || (s.durationMinutes || 0) * 60) / 60
+      );
+      return m > max ? m : max;
+    }, 0);
+    const bestDayXp = Object.values(dailyActivityMap).reduce(
+      (max, d) => (d.xp > max ? d.xp : max),
+      0
+    );
+    const completedTasksCount = rawTasks.filter(
+      (t) => !t.deletedAt && (t.status === 'completed' || (t as unknown as { completed?: boolean }).completed === true)
+    ).length;
+    const masteredTopicsCount = rawTopics.filter(
+      (t) => !t.deletedAt && Boolean(t.theory && t.practice)
+    ).length;
+    const avgDailyXp7d = Math.round((profile?.weeklyXP ?? 0) / 7);
+    return {
+      totalFocusHours: (totalFocusMinutes / 60).toFixed(1),
+      longestSessionMins,
+      bestDayXp,
+      completedTasksCount,
+      masteredTopicsCount,
+      avgDailyXp7d,
+    };
+  }, [rawSessions, rawTasks, rawTopics, profile?.weeklyXP, dailyActivityMap]);
+
+  const upcomingMilestones = useMemo(() => {
+    const lockedAch = achievements
+      .map((a) => ({ a, stats: getAchievementProgressStats(a) }))
+      .filter(({ stats }) => !stats.isCompleted)
+      .sort((x, y) => y.stats.percent - x.stats.percent)[0]?.a;
+
+    const nextLevelMilestone = LEVEL_MILESTONES.find((m) => m.level > progress.level) || null;
+    return { lockedAch, nextLevelMilestone };
+  }, [achievements, progress.level]);
+
+  const filteredAchievements = useMemo(() => {
+    const q = achSearchQuery.trim().toLowerCase();
+    const list = achievements.filter((ach) => {
+      const { isCompleted } = getAchievementProgressStats(ach);
+      if (achStatusFilter === 'unlocked' && !isCompleted) return false;
+      if (achStatusFilter === 'locked' && isCompleted) return false;
+      if (achCategoryFilter !== 'all' && ach.category !== achCategoryFilter) return false;
+      if (achRarityFilter !== 'all' && ach.rarity !== achRarityFilter) return false;
+      if (q && !ach.title.toLowerCase().includes(q) && !ach.description.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+    return [...list].sort((a, b) => {
+      const sa = getAchievementProgressStats(a);
+      const sb = getAchievementProgressStats(b);
+      if (achSortBy === 'unlocked') {
+        if (sa.isCompleted !== sb.isCompleted) return sa.isCompleted ? -1 : 1;
+        return sb.percent - sa.percent;
+      }
+      if (achSortBy === 'xp') {
+        return b.rewardXP - a.rewardXP;
+      }
+      if (sa.isCompleted !== sb.isCompleted) return sa.isCompleted ? 1 : -1;
+      return sb.percent - sa.percent;
+    });
+  }, [achievements, achStatusFilter, achCategoryFilter, achRarityFilter, achSearchQuery, achSortBy]);
+
+  const totalAchievementXpEarned = useMemo(
+    () =>
+      achievements
+        .filter((a) => getAchievementProgressStats(a).isCompleted)
+        .reduce((sum, a) => sum + a.rewardXP, 0),
+    [achievements]
+  );
 
   return (
-    <div className="space-y-5">
-      {/* Top XP HUD */}
+    <div
+      style={getVirusAccentStyle(virusPrefs.accentId)}
+      className={`${VIRUS_UI.canvas} rounded-2xl border border-[#1E2942] p-3.5 sm:p-6 space-y-5`}
+    >
+      {/* Celebration Banner */}
+      <AnimatePresence>
+        {celebrationBanner && (
+          <motion.div
+            initial={isDisabled ? false : { opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={isDisabled ? { opacity: 0 } : { opacity: 0, y: -8 }}
+            transition={{ duration: isDisabled ? 0 : 0.2 }}
+            role="status"
+            className="rounded-xl p-4 bg-[#182238] border border-[var(--virus-accent-border,rgba(152,120,255,0.45))] flex items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-lg bg-[var(--virus-accent-bg,rgba(152,120,255,0.2))] border border-[var(--virus-accent-border,rgba(152,120,255,0.35))] flex items-center justify-center shrink-0 text-[var(--virus-accent-soft,#B8A0FF)]">
+                {celebrationBanner.kind === 'level' ? (
+                  <Trophy className="w-4 h-4" />
+                ) : (
+                  <Award className="w-4 h-4" />
+                )}
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-[#F4F5FA] truncate">
+                  {celebrationBanner.title}
+                </div>
+                <div className="text-xs text-[#929CB1] truncate">{celebrationBanner.subtitle}</div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setCelebrationBanner(null)}
+              className="cursor-pointer p-1.5 rounded-lg text-[#929CB1] hover:text-[#F4F5FA] hover:bg-[#121A2B] shrink-0"
+              aria-label="Dismiss celebration"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Error State Banner */}
+      {loadError && (
+        <div className="rounded-xl p-4 bg-amber-500/10 border border-amber-400/30 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-200">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>{loadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadProfile()}
+            className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#182238] border border-[#24324F] font-semibold text-[#F4F5FA]"
+          >
+            <RotateCcw className="w-3.5 h-3.5" /> Retry
+          </button>
+        </div>
+      )}
+
+      {/* Player Hero */}
       {loading && !profile ? (
-        <div className="h-32 rounded-2xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-card)]/60 animate-pulse" />
+        <div className="h-40 rounded-2xl border border-[#1E2942] bg-[#121A2B] animate-pulse" />
       ) : (
         <GamificationHUD
           progress={progress}
           streak={profile?.currentStreak ?? 0}
           dailyXP={profile?.dailyXP ?? 0}
+          leaderboardRank={lbCurrentUserRank}
+          playerName={firebaseUser?.displayName || user?.name}
+          playerAvatarUrl={firebaseUser?.photoURL || user?.avatarUrl}
+          customTitle={virusPrefs.customTitle}
+          favoriteAchievements={favoriteAchievements}
+          unreadNotifications={unreadNotifications}
           onOpenAchievements={() => setSubTab('achievements')}
           onOpenLeaderboard={() => setSubTab('leaderboard')}
+          onOpenNotifications={() => setNotifOpen(true)}
+          onOpenPersonalize={() => setPersonalizeOpen(true)}
+          onSelectAchievement={setSelectedAchievement}
         />
       )}
 
-      {/* Sub-navigation */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5 bg-[var(--ff-surface-muted)] p-1 rounded-xl border border-[var(--ff-border-color)]">
+      {/* Sub-Navigation */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div
+          role="tablist"
+          aria-label="Virus Study RPG sections"
+          className="flex items-center gap-1 overflow-x-auto no-scrollbar bg-[#121A2B] p-1 rounded-xl border border-[#1E2942] max-w-full"
+        >
           {(
             [
               { id: 'overview', label: 'Overview', icon: Sparkles },
               { id: 'gaming_zone', label: 'Gaming Zone', icon: Gamepad2 },
-              { id: 'achievements', label: `Achievements (${unlockedCount}/${achievements.length})`, icon: Award },
-              { id: 'leaderboard', label: 'XP Leaderboard', icon: Trophy },
+              {
+                id: 'achievements',
+                label: `Achievements (${unlockedCount}/${achievements.length})`,
+                icon: Award,
+              },
+              { id: 'trophy_room', label: 'Trophy Room', icon: Medal },
+              { id: 'rank_evolution', label: 'Ranks', icon: Shield },
+              { id: 'leaderboard', label: 'Leaderboard', icon: Trophy },
               { id: 'history', label: 'XP History', icon: History },
-              { id: 'streaks', label: 'Study Streaks', icon: Flame },
+              { id: 'streaks', label: 'Streaks', icon: Flame },
             ] as const
           ).map((t) => {
             const Icon = t.icon;
@@ -322,15 +870,17 @@ export const GamificationHubView: React.FC = () => {
             return (
               <button
                 key={t.id}
+                role="tab"
                 type="button"
+                aria-selected={active}
                 onClick={() => setSubTab(t.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
+                className={`cursor-pointer px-3 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
                   active
-                    ? 'bg-[var(--ff-accent)] text-white shadow-xs'
-                    : 'text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)]'
+                    ? 'bg-[var(--virus-accent,#9878FF)] text-[#0B1020]'
+                    : 'text-[#929CB1] hover:text-[#F4F5FA] hover:bg-[#182238]'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" />
+                <Icon className="w-3.5 h-3.5 shrink-0" />
                 <span>{t.label}</span>
               </button>
             );
@@ -340,230 +890,711 @@ export const GamificationHubView: React.FC = () => {
         <button
           type="button"
           onClick={() => setCurrentTab('leaderboard')}
-          className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-[var(--ff-surface-card)] border border-[var(--ff-border-color)] hover:border-[var(--ff-accent)]/50 text-[var(--ff-text-secondary)]"
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs ${VIRUS_UI.subtleButton}`}
         >
-          Open 3D Study Room →
+          <span>Open 3D Study Room</span>
+          <ArrowRight className="w-3.5 h-3.5" />
         </button>
       </div>
 
-      {/* Gaming Zone */}
-      {subTab === 'gaming_zone' && (
-        <GamingZoneView
-          userId={currentUserId}
-          tasks={rawTasks}
-          focusSessions={rawSessions}
-          topics={rawTopics}
-          onNotify={(msg, type) => showToast?.(msg, type || 'info')}
-        />
-      )}
+      {/* Section Stage */}
+      <AnimatePresence mode="wait">
+        <motion.div
+          key={subTab}
+          initial={isDisabled ? false : { opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={isDisabled ? { opacity: 0 } : { opacity: 0, y: -6 }}
+          transition={{ duration: isDisabled ? 0 : 0.16 }}
+        >
+          {/* OVERVIEW */}
+          {subTab === 'overview' && (
+            <div className="space-y-4">
+              {/* Daily Missions Strip (if enabled in Personalization) */}
+              {virusPrefs.dashboardHighlights.showDailyMissions && (
+                <DailyMissionsPanel
+                  missions={dailyMissionState.missions}
+                  resetIn={dailyMissionState.resetIn}
+                  claimedTodayXP={dailyMissionState.claimedTodayXP}
+                  onClaim={handleClaimMission}
+                />
+              )}
 
-      {/* Overview */}
-      {subTab === 'overview' && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <div className="p-4 rounded-2xl bg-[var(--ff-surface-card)] border border-[var(--ff-border-color)] space-y-3">
-            <h3 className="text-sm font-bold text-[var(--ff-text-primary)]">XP Breakdown</h3>
-            <div className="grid grid-cols-2 gap-2.5 text-xs">
-              <div className="p-3 rounded-xl bg-[var(--ff-surface-muted)]">
-                <div className="text-[var(--ff-text-muted)]">Today</div>
-                <div className="text-lg font-extrabold text-[var(--ff-text-primary)]">
-                  {profile?.dailyXP ?? 0} XP
-                </div>
-              </div>
-              <div className="p-3 rounded-xl bg-[var(--ff-surface-muted)]">
-                <div className="text-[var(--ff-text-muted)]">This Week</div>
-                <div className="text-lg font-extrabold text-[var(--ff-text-primary)]">
-                  {profile?.weeklyXP ?? 0} XP
-                </div>
-              </div>
-              <div className="p-3 rounded-xl bg-[var(--ff-surface-muted)]">
-                <div className="text-[var(--ff-text-muted)]">This Month</div>
-                <div className="text-lg font-extrabold text-[var(--ff-text-primary)]">
-                  {profile?.monthlyXP ?? 0} XP
-                </div>
-              </div>
-              <div className="p-3 rounded-xl bg-[var(--ff-surface-muted)]">
-                <div className="text-[var(--ff-text-muted)]">Lifetime</div>
-                <div className="text-lg font-extrabold text-[var(--ff-accent-text)]">
-                  {progress.totalXP.toLocaleString()} XP
-                </div>
-              </div>
-            </div>
-            <div className="pt-2 border-t border-[var(--ff-border-color)] text-[11px] text-[var(--ff-text-muted)] space-y-1">
-              <div>• Complete Task: +{XP_REWARDS.task_completion} XP</div>
-              <div>• Verified Focus Session: +{XP_REWARDS.focus_session} XP</div>
-              <div>• Master Study Topic: +{XP_REWARDS.topic_completion} XP</div>
-              <div>• Daily Study Goal: +{XP_REWARDS.daily_goal} XP</div>
-            </div>
-          </div>
-
-          <div className="lg:col-span-2 p-4 rounded-2xl bg-[var(--ff-surface-card)] border border-[var(--ff-border-color)] space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-[var(--ff-text-primary)]">
-                Featured Achievements
-              </h3>
-              <button
-                type="button"
-                onClick={() => setSubTab('achievements')}
-                className="text-xs font-semibold text-[var(--ff-accent-text)]"
-              >
-                View All →
-              </button>
-            </div>
-            {loading ? (
-              <div className="text-xs text-[var(--ff-text-muted)] py-6 text-center">
-                Loading achievements...
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {achievements.slice(0, 4).map((ach) => (
-                  <AchievementCard key={ach.id} achievement={ach} />
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Achievements */}
-      {subTab === 'achievements' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-          {achievements.map((ach) => (
-            <AchievementCard key={ach.id} achievement={ach} />
-          ))}
-        </div>
-      )}
-
-      {/* Leaderboard */}
-      {subTab === 'leaderboard' && (
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {CATEGORY_OPTIONS.map((cat) => (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => setLbCategory(cat.id)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
-                  lbCategory === cat.id
-                    ? 'bg-[var(--ff-accent)] text-white border-[var(--ff-accent)]'
-                    : 'bg-[var(--ff-surface-card)] text-[var(--ff-text-muted)] border-[var(--ff-border-color)] hover:text-[var(--ff-text-primary)]'
-                }`}
-              >
-                {cat.label}
-              </button>
-            ))}
-          </div>
-
-          <Leaderboard
-            entries={lbEntries}
-            currentUserId={currentUserId}
-            loading={lbLoading}
-            hasMore={lbHasMore}
-            currentUserRank={lbCurrentUserRank}
-            onLoadMore={() => {
-              const nextPage = lbPage + 1;
-              setLbPage(nextPage);
-              void loadLeaderboard(lbCategory, nextPage, true);
-            }}
-          />
-        </div>
-      )}
-
-      {/* XP History */}
-      {subTab === 'history' && (
-        <div className="p-4 rounded-2xl bg-[var(--ff-surface-card)] border border-[var(--ff-border-color)] space-y-3">
-          <h3 className="text-sm font-bold text-[var(--ff-text-primary)]">Recent XP Ledger</h3>
-          {transactions.length === 0 ? (
-            <div className="text-xs text-[var(--ff-text-muted)] py-8 text-center">
-              Complete tasks, verified focus sessions, or syllabus topics to earn your first XP!
-            </div>
-          ) : (
-            <div className="divide-y divide-[var(--ff-border-color)]">
-              {transactions.map((tx) => (
-                <div key={tx.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
-                  <div className="min-w-0">
-                    <div className="font-semibold text-[var(--ff-text-primary)] truncate">
-                      {tx.description}
-                    </div>
-                    <div className="text-[10px] text-[var(--ff-text-muted)]">
-                      {new Date(tx.createdAt).toLocaleString()} · {tx.source}
+              {/* Row 1: XP Breakdown + Weekly XP Analytics + Daily Study & Upcoming Milestones */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                {/* XP Breakdown */}
+                <div
+                  className={`${
+                    virusPrefs.dashboardHighlights.showWeeklyChart ? 'lg:col-span-4' : 'lg:col-span-6'
+                  } ${VIRUS_UI.card} p-4 sm:p-5 flex flex-col justify-between gap-4`}
+                >
+                  <div className="space-y-3">
+                    <h2 className="text-sm font-semibold text-[#F4F5FA] flex items-center gap-2">
+                      <Sparkles className="w-4 h-4 text-[var(--virus-accent-soft,#B8A0FF)]" />
+                      XP Breakdown
+                    </h2>
+                    <div className="grid grid-cols-2 gap-2.5 text-xs">
+                      <div className={`${VIRUS_UI.elevated} p-3`}>
+                        <div className="text-[#929CB1]">Today</div>
+                        <div className="mt-0.5 text-lg font-bold font-mono text-emerald-400 tabular-nums">
+                          +{profile?.dailyXP ?? 0}
+                        </div>
+                      </div>
+                      <div className={`${VIRUS_UI.elevated} p-3`}>
+                        <div className="text-[#929CB1]">7 Days</div>
+                        <div className="mt-0.5 text-lg font-bold font-mono text-[#F4F5FA] tabular-nums">
+                          {(profile?.weeklyXP ?? 0).toLocaleString()}
+                        </div>
+                      </div>
+                      <div className={`${VIRUS_UI.elevated} p-3`}>
+                        <div className="text-[#929CB1]">30 Days</div>
+                        <div className="mt-0.5 text-lg font-bold font-mono text-[#F4F5FA] tabular-nums">
+                          {(profile?.monthlyXP ?? 0).toLocaleString()}
+                        </div>
+                      </div>
+                      <div className={`${VIRUS_UI.elevated} p-3 border-[var(--virus-accent-border,rgba(152,120,255,0.3))]`}>
+                        <div className="text-[#929CB1]">Lifetime</div>
+                        <div className="mt-0.5 text-lg font-bold font-mono text-[var(--virus-accent-soft,#B8A0FF)] tabular-nums">
+                          {progress.totalXP.toLocaleString()}
+                        </div>
+                      </div>
                     </div>
                   </div>
-                  <span className="font-mono font-bold text-emerald-400 shrink-0">
-                    +{tx.amount} XP
-                  </span>
+
+                  <div className="pt-3 border-t border-[#1E2942] grid grid-cols-2 gap-1.5 text-[11px] text-[#929CB1]">
+                    <span>Task: +{XP_REWARDS.task_completion} XP</span>
+                    <span>Focus: +{XP_REWARDS.focus_session} XP</span>
+                    <span>Topic: +{XP_REWARDS.topic_completion} XP</span>
+                    <span>Goal: +{XP_REWARDS.daily_goal} XP</span>
+                  </div>
                 </div>
-              ))}
+
+                {/* Interactive Weekly XP Analytics Chart */}
+                {virusPrefs.dashboardHighlights.showWeeklyChart && (
+                  <div className={`lg:col-span-5 ${VIRUS_UI.card} p-4 sm:p-5 flex flex-col justify-between gap-4`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <h2 className="text-sm font-semibold text-[#F4F5FA] flex items-center gap-2">
+                          <BarChart3 className="w-4 h-4 text-[var(--virus-accent-soft,#B8A0FF)]" />
+                          Weekly XP Analytics
+                        </h2>
+                        <p className="text-[11px] text-[#929CB1]">
+                          {hoveredChartDay
+                            ? `${hoveredChartDay.dayLabel} (${hoveredChartDay.date}): +${hoveredChartDay.xp} XP · ${hoveredChartDay.count} activities`
+                            : 'Hover or tap any bar to inspect daily XP'}
+                        </p>
+                      </div>
+                      <span className="text-xs font-mono font-semibold text-[var(--virus-accent-soft,#B8A0FF)] tabular-nums">
+                        {(profile?.weeklyXP ?? 0).toLocaleString()} XP
+                      </span>
+                    </div>
+
+                    <div className="flex items-end justify-between gap-2 h-36 pt-4 px-1 border-b border-[#1E2942]">
+                      {weeklyXpChart.days.map((d) => {
+                        const heightPct = Math.max(8, Math.round((d.xp / weeklyXpChart.maxXp) * 100));
+                        const isHovered = hoveredChartDay?.date === d.date;
+                        return (
+                          <button
+                            key={d.date}
+                            type="button"
+                            onMouseEnter={() => setHoveredChartDay(d)}
+                            onFocus={() => setHoveredChartDay(d)}
+                            onMouseLeave={() => setHoveredChartDay(null)}
+                            onBlur={() => setHoveredChartDay(null)}
+                            onClick={() => setHoveredChartDay(d)}
+                            className="cursor-pointer flex-1 flex flex-col items-center gap-1.5 group focus:outline-none"
+                            aria-label={`${d.date}: ${d.xp} XP`}
+                          >
+                            <span
+                              className={`text-[10px] font-mono tabular-nums transition-colors ${
+                                isHovered || d.isToday
+                                  ? 'text-[var(--virus-accent-soft,#B8A0FF)]'
+                                  : 'text-[#929CB1]'
+                              }`}
+                            >
+                              {d.xp}
+                            </span>
+                            <div className="w-full max-w-[34px] h-24 flex items-end">
+                              <div
+                                className="w-full rounded-t-md transition-all duration-300"
+                                style={{
+                                  height: `${heightPct}%`,
+                                  backgroundColor: d.isToday
+                                    ? 'var(--virus-accent, #9878FF)'
+                                    : isHovered
+                                      ? 'var(--virus-accent-soft, #B8A0FF)'
+                                      : d.xp > 0
+                                        ? 'var(--virus-accent-border, rgba(152,120,255,0.45))'
+                                        : '#182238',
+                                }}
+                              />
+                            </div>
+                            <span
+                              className={`text-[10px] font-semibold ${
+                                d.isToday ? 'text-[#F4F5FA]' : 'text-[#929CB1]'
+                              }`}
+                            >
+                              {d.dayLabel}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Daily Study Progress + Upcoming Milestones */}
+                <div
+                  className={`${
+                    virusPrefs.dashboardHighlights.showWeeklyChart ? 'lg:col-span-3' : 'lg:col-span-6'
+                  } flex flex-col gap-4`}
+                >
+                  <div className={`${VIRUS_UI.card} p-4 space-y-3 flex-1`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-sm font-semibold text-[#F4F5FA] flex items-center gap-1.5">
+                        <Target className="w-4 h-4 text-emerald-400" />
+                        Daily Study Goal
+                      </h2>
+                      <span className="text-xs font-mono font-bold text-emerald-400 tabular-nums">
+                        {dailyStudyGoal.pct}%
+                      </span>
+                    </div>
+                    <div className="h-2 rounded-full bg-[#182238] overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-emerald-400 transition-all duration-500"
+                        style={{ width: `${dailyStudyGoal.pct}%` }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-[#929CB1]">
+                      <span className="font-mono tabular-nums">
+                        {dailyStudyGoal.todayMinutes} / {dailyStudyGoal.targetMinutes} min
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setCurrentTab('focus')}
+                        className="cursor-pointer text-[var(--virus-accent-soft,#B8A0FF)] hover:text-[#F4F5FA] font-semibold"
+                      >
+                        Start Focus →
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Upcoming Milestones */}
+                  <div className={`${VIRUS_UI.card} p-4 space-y-2.5`}>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-[#929CB1]">
+                        Upcoming Milestones
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSubTab('rank_evolution')}
+                        className="cursor-pointer text-[11px] text-[var(--virus-accent-soft,#B8A0FF)] hover:text-[#F4F5FA]"
+                      >
+                        Ranks →
+                      </button>
+                    </div>
+
+                    {upcomingMilestones.nextLevelMilestone && (
+                      <div className={`${VIRUS_UI.elevated} px-3 py-2 flex items-center justify-between gap-2 text-xs`}>
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Gift className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                          <span className="truncate text-[#F4F5FA]">
+                            Lv.{upcomingMilestones.nextLevelMilestone.level}{' '}
+                            {upcomingMilestones.nextLevelMilestone.title}
+                          </span>
+                        </div>
+                        <span className="text-[10px] text-[var(--virus-accent-soft,#B8A0FF)] font-medium shrink-0">
+                          {upcomingMilestones.nextLevelMilestone.reward}
+                        </span>
+                      </div>
+                    )}
+
+                    {upcomingMilestones.lockedAch && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedAchievement(upcomingMilestones.lockedAch!)}
+                        className={`cursor-pointer w-full text-left ${VIRUS_UI.elevated} hover:border-[var(--virus-accent-border,rgba(152,120,255,0.45))] px-3 py-2 space-y-1.5 transition-colors`}
+                      >
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-[#F4F5FA] truncate">
+                            {upcomingMilestones.lockedAch.title}
+                          </span>
+                          <span className="font-mono text-[11px] text-[var(--virus-accent-soft,#B8A0FF)] tabular-nums">
+                            +{upcomingMilestones.lockedAch.rewardXP} XP
+                          </span>
+                        </div>
+                        {(() => {
+                          const st = getAchievementProgressStats(upcomingMilestones.lockedAch!);
+                          return (
+                            <div className="h-1.5 rounded-full bg-[#121A2B] overflow-hidden">
+                              <div
+                                className="h-full rounded-full bg-[var(--virus-accent,#9878FF)]"
+                                style={{ width: `${st.percent}%` }}
+                              />
+                            </div>
+                          );
+                        })()}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Row 2: Personal Records & Performance Statistics */}
+              {virusPrefs.dashboardHighlights.showPersonalRecords && (
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                  <div className={`${VIRUS_UI.card} p-3.5 flex items-center justify-between gap-2`}>
+                    <div className="min-w-0">
+                      <div className="text-[11px] text-[#929CB1] truncate">Focus Time</div>
+                      <div className="mt-1 text-lg font-bold font-mono text-[#F4F5FA] tabular-nums">
+                        {personalStats.totalFocusHours}h
+                      </div>
+                    </div>
+                    <Clock className="w-4 h-4 text-[var(--virus-accent-soft,#B8A0FF)] shrink-0" />
+                  </div>
+
+                  <div className={`${VIRUS_UI.card} p-3.5 flex items-center justify-between gap-2`}>
+                    <div className="min-w-0">
+                      <div className="text-[11px] text-[#929CB1] truncate">Best Session</div>
+                      <div className="mt-1 text-lg font-bold font-mono text-[#F4F5FA] tabular-nums">
+                        {personalStats.longestSessionMins}m
+                      </div>
+                    </div>
+                    <Crown className="w-4 h-4 text-amber-400 shrink-0" />
+                  </div>
+
+                  <div className={`${VIRUS_UI.card} p-3.5 flex items-center justify-between gap-2`}>
+                    <div className="min-w-0">
+                      <div className="text-[11px] text-[#929CB1] truncate">Best Day XP</div>
+                      <div className="mt-1 text-lg font-bold font-mono text-emerald-400 tabular-nums">
+                        +{personalStats.bestDayXp}
+                      </div>
+                    </div>
+                    <Trophy className="w-4 h-4 text-emerald-400 shrink-0" />
+                  </div>
+
+                  <div className={`${VIRUS_UI.card} p-3.5 flex items-center justify-between gap-2`}>
+                    <div className="min-w-0">
+                      <div className="text-[11px] text-[#929CB1] truncate">Tasks Done</div>
+                      <div className="mt-1 text-lg font-bold font-mono text-emerald-400 tabular-nums">
+                        {personalStats.completedTasksCount}
+                      </div>
+                    </div>
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  </div>
+
+                  <div className={`${VIRUS_UI.card} p-3.5 flex items-center justify-between gap-2`}>
+                    <div className="min-w-0">
+                      <div className="text-[11px] text-[#929CB1] truncate">Topics</div>
+                      <div className="mt-1 text-lg font-bold font-mono text-[#F4F5FA] tabular-nums">
+                        {personalStats.masteredTopicsCount}
+                      </div>
+                    </div>
+                    <BookOpen className="w-4 h-4 text-[var(--virus-accent,#9878FF)] shrink-0" />
+                  </div>
+
+                  <div className={`${VIRUS_UI.card} p-3.5 flex items-center justify-between gap-2`}>
+                    <div className="min-w-0">
+                      <div className="text-[11px] text-[#929CB1] truncate">7d Avg XP</div>
+                      <div className="mt-1 text-lg font-bold font-mono text-amber-400 tabular-nums">
+                        +{personalStats.avgDailyXp7d}
+                      </div>
+                    </div>
+                    <Flame className="w-4 h-4 text-amber-400 shrink-0" />
+                  </div>
+                </div>
+              )}
+
+              {/* Row 3: Featured Achievements + Recent Activities */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                <div
+                  className={`${
+                    virusPrefs.dashboardHighlights.showRecentActivities ? 'lg:col-span-7' : 'lg:col-span-12'
+                  } ${VIRUS_UI.card} p-4 sm:p-5 space-y-3`}
+                >
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-sm font-semibold text-[#F4F5FA] flex items-center gap-2">
+                      <Award className="w-4 h-4 text-[var(--virus-accent-soft,#B8A0FF)]" />
+                      Featured Achievements
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setSubTab('achievements')}
+                      className="cursor-pointer text-xs font-semibold text-[var(--virus-accent-soft,#B8A0FF)] hover:text-[#F4F5FA]"
+                    >
+                      View All ({achievements.length}) →
+                    </button>
+                  </div>
+                  {loading && achievements.length === 0 ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {[1, 2, 3, 4].map((i) => (
+                        <div key={i} className="h-28 rounded-xl bg-[#182238] animate-pulse" />
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {(favoriteAchievements.length > 0
+                        ? [
+                            ...favoriteAchievements,
+                            ...achievements.filter(
+                              (a) => !virusPrefs.favoriteAchievementIds.includes(a.id)
+                            ),
+                          ]
+                        : achievements
+                      )
+                        .slice(0, 4)
+                        .map((ach) => (
+                          <AchievementCard
+                            key={ach.id}
+                            achievement={ach}
+                            onSelect={setSelectedAchievement}
+                            isFavorite={virusPrefs.favoriteAchievementIds.includes(ach.id)}
+                            onToggleFavorite={handleToggleFavorite}
+                          />
+                        ))}
+                    </div>
+                  )}
+                </div>
+
+                {virusPrefs.dashboardHighlights.showRecentActivities && (
+                  <div className={`lg:col-span-5 ${VIRUS_UI.card} p-4 sm:p-5 space-y-3`}>
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-sm font-semibold text-[#F4F5FA] flex items-center gap-2">
+                        <History className="w-4 h-4 text-emerald-400" />
+                        Recent Activities
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => setSubTab('history')}
+                        className="cursor-pointer text-xs font-semibold text-[var(--virus-accent-soft,#B8A0FF)] hover:text-[#F4F5FA]"
+                      >
+                        Full Timeline →
+                      </button>
+                    </div>
+
+                    {transactions.length === 0 ? (
+                      <div className="py-10 text-center text-xs text-[#929CB1]">
+                        Complete a task or verified focus session to see live XP entries here.
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {transactions.slice(0, 6).map((tx) => (
+                          <div
+                            key={tx.id}
+                            className={`${VIRUS_UI.elevated} px-3 py-2.5 flex items-center justify-between gap-2 text-xs`}
+                          >
+                            <div className="min-w-0">
+                              <div className="font-medium text-[#F4F5FA] truncate">
+                                {tx.description}
+                              </div>
+                              <div className="text-[10px] text-[#929CB1]">
+                                {new Date(tx.createdAt).toLocaleDateString(undefined, {
+                                  month: 'short',
+                                  day: 'numeric',
+                                })}
+                              </div>
+                            </div>
+                            <span className="font-mono font-semibold text-emerald-400 shrink-0 tabular-nums">
+                              +{tx.amount} XP
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           )}
-        </div>
-      )}
 
-      {/* Study Streaks & Level Milestones */}
-      {subTab === 'streaks' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="p-4 rounded-2xl bg-[var(--ff-surface-card)] border border-[var(--ff-border-color)] space-y-3">
-            <h3 className="text-sm font-bold text-[var(--ff-text-primary)]">Streak Milestones</h3>
-            <div className="grid grid-cols-2 gap-3 text-xs">
-              <div className="p-3 rounded-xl bg-[var(--ff-surface-muted)]">
-                <div className="text-[var(--ff-text-muted)]">Current Streak</div>
-                <div className="text-2xl font-extrabold text-amber-400">
-                  🔥 {profile?.currentStreak ?? 0}d
-                </div>
-              </div>
-              <div className="p-3 rounded-xl bg-[var(--ff-surface-muted)]">
-                <div className="text-[var(--ff-text-muted)]">Longest Streak</div>
-                <div className="text-2xl font-extrabold text-[var(--ff-text-primary)]">
-                  🏆 {profile?.longestStreak ?? 0}d
-                </div>
-              </div>
-            </div>
-            <div className="space-y-2 pt-2">
-              {Object.entries(STREAK_REWARDS).map(([days, xp]) => {
-                const reached = (profile?.longestStreak ?? 0) >= Number(days);
-                return (
-                  <div
-                    key={days}
-                    className="flex items-center justify-between px-3 py-2 rounded-xl bg-[var(--ff-surface-muted)] text-xs"
-                  >
-                    <span>{days}-Day Study Streak</span>
-                    <span className={reached ? 'text-emerald-400 font-bold' : 'text-[var(--ff-text-muted)]'}>
-                      {reached ? `✓ +${xp} XP` : `+${xp} XP`}
+          {/* GAMING ZONE */}
+          {subTab === 'gaming_zone' && (
+            <GamingZoneView
+              userId={currentUserId}
+              tasks={rawTasks}
+              focusSessions={rawSessions}
+              topics={rawTopics}
+              dailyTargetPct={dailyStudyGoal.pct}
+              onNotify={(msg, type) => showToast?.(msg, type || 'info')}
+            />
+          )}
+
+          {/* ACHIEVEMENTS */}
+          {subTab === 'achievements' && (
+            <div className="space-y-4">
+              <div className={`${VIRUS_UI.card} p-4 space-y-3`}>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="font-semibold text-[#F4F5FA]">
+                      {unlockedCount} / {achievements.length} Unlocked (
+                      {achievements.length > 0
+                        ? Math.round((unlockedCount / achievements.length) * 100)
+                        : 0}
+                      %)
+                    </span>
+                    <span className="text-[#929CB1]">·</span>
+                    <span className="font-mono text-[var(--virus-accent-soft,#B8A0FF)] font-semibold tabular-nums">
+                      +{totalAchievementXpEarned.toLocaleString()} Achievement XP
+                    </span>
+                    <span className="text-[#929CB1]">·</span>
+                    <span className="text-[#929CB1]">
+                      Showing {Math.min(achVisibleCount, filteredAchievements.length)} of{' '}
+                      {filteredAchievements.length}
                     </span>
                   </div>
-                );
-              })}
-            </div>
-          </div>
 
-          <div className="p-4 rounded-2xl bg-[var(--ff-surface-card)] border border-[var(--ff-border-color)] space-y-3">
-            <h3 className="text-sm font-bold text-[var(--ff-text-primary)]">Level Milestones</h3>
-            <div className="space-y-2">
-              {LEVEL_MILESTONES.map((m) => {
-                const unlocked = progress.level >= m.level;
-                return (
-                  <div
-                    key={m.level}
-                    className="flex items-center justify-between px-3 py-2 rounded-xl bg-[var(--ff-surface-muted)] text-xs"
+                  <input
+                    type="text"
+                    value={achSearchQuery}
+                    onChange={(e) => {
+                      setAchSearchQuery(e.target.value);
+                      setAchVisibleCount(24);
+                    }}
+                    placeholder="Search 110 achievements..."
+                    aria-label="Search achievements"
+                    className="w-full sm:w-56 px-3 py-1.5 text-xs rounded-xl bg-[#182238] border border-[#24324F] text-[#F4F5FA] placeholder:text-[#929CB1]/60 focus:outline-none focus:border-[var(--virus-accent,#9878FF)]"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <div className="flex rounded-lg bg-[#182238] p-0.5 border border-[#24324F]">
+                    {(['all', 'unlocked', 'locked'] as const).map((st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => {
+                          setAchStatusFilter(st);
+                          setAchVisibleCount(24);
+                        }}
+                        className={`cursor-pointer px-2.5 py-1 rounded-md font-semibold capitalize transition-colors ${
+                          achStatusFilter === st
+                            ? 'bg-[var(--virus-accent,#9878FF)] text-[#0B1020]'
+                            : 'text-[#929CB1] hover:text-[#F4F5FA]'
+                        }`}
+                      >
+                        {st}
+                      </button>
+                    ))}
+                  </div>
+
+                  <select
+                    value={achCategoryFilter}
+                    onChange={(e) => {
+                      setAchCategoryFilter(e.target.value as 'all' | AchievementCategory);
+                      setAchVisibleCount(24);
+                    }}
+                    aria-label="Filter achievements by category"
+                    className="px-2.5 py-1.5 rounded-lg bg-[#182238] border border-[#24324F] text-[#F4F5FA] focus:outline-none focus:border-[var(--virus-accent,#9878FF)]"
                   >
-                    <div>
-                      <span className="font-bold text-[var(--ff-text-primary)]">
-                        Lv.{m.level} {m.title}
-                      </span>
-                      <div className="text-[10px] text-[var(--ff-text-muted)]">{m.reward}</div>
+                    <option value="all">All Categories (7)</option>
+                    <option value="tasks">Tasks</option>
+                    <option value="focus">Focus &amp; Deep Work</option>
+                    <option value="streaks">Streaks &amp; Active Days</option>
+                    <option value="academics">Academics &amp; Revisions</option>
+                    <option value="habits">Habits</option>
+                    <option value="finance">Finance Discipline</option>
+                    <option value="milestones">XP Milestones</option>
+                  </select>
+
+                  <select
+                    value={achRarityFilter}
+                    onChange={(e) => {
+                      setAchRarityFilter(e.target.value as 'all' | AchievementRarity);
+                      setAchVisibleCount(24);
+                    }}
+                    aria-label="Filter achievements by rarity"
+                    className="px-2.5 py-1.5 rounded-lg bg-[#182238] border border-[#24324F] text-[#F4F5FA] focus:outline-none focus:border-[var(--virus-accent,#9878FF)]"
+                  >
+                    <option value="all">All Rarities</option>
+                    <option value="common">Common</option>
+                    <option value="rare">Rare</option>
+                    <option value="epic">Epic</option>
+                    <option value="legendary">Legendary</option>
+                  </select>
+
+                  <select
+                    value={achSortBy}
+                    onChange={(e) => setAchSortBy(e.target.value as 'closest' | 'unlocked' | 'xp')}
+                    aria-label="Sort achievements"
+                    className="px-2.5 py-1.5 rounded-lg bg-[#182238] border border-[#24324F] text-[#F4F5FA] focus:outline-none focus:border-[var(--virus-accent,#9878FF)]"
+                  >
+                    <option value="closest">Sort: Closest to Unlock</option>
+                    <option value="unlocked">Sort: Unlocked First</option>
+                    <option value="xp">Sort: Highest XP Reward</option>
+                  </select>
+                </div>
+              </div>
+
+              {filteredAchievements.length === 0 ? (
+                <div className={`${VIRUS_UI.card} p-10 text-center space-y-2`}>
+                  <Award className="w-7 h-7 text-[#929CB1] mx-auto" />
+                  <p className="text-sm font-semibold text-[#F4F5FA]">
+                    No achievements match these filters
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAchStatusFilter('all');
+                      setAchCategoryFilter('all');
+                      setAchRarityFilter('all');
+                      setAchSearchQuery('');
+                      setAchVisibleCount(24);
+                    }}
+                    className="cursor-pointer text-xs font-semibold text-[var(--virus-accent-soft,#B8A0FF)] hover:text-[#F4F5FA]"
+                  >
+                    Reset Filters
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                    {filteredAchievements.slice(0, achVisibleCount).map((ach) => (
+                      <AchievementCard
+                        key={ach.id}
+                        achievement={ach}
+                        onSelect={setSelectedAchievement}
+                        isFavorite={virusPrefs.favoriteAchievementIds.includes(ach.id)}
+                        onToggleFavorite={handleToggleFavorite}
+                      />
+                    ))}
+                  </div>
+                  {filteredAchievements.length > achVisibleCount && (
+                    <div className="flex justify-center pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setAchVisibleCount((c) => c + 24)}
+                        className={`px-4 py-2 rounded-xl text-xs ${VIRUS_UI.subtleButton}`}
+                      >
+                        Load More ({filteredAchievements.length - achVisibleCount} remaining)
+                      </button>
                     </div>
-                    <span className={unlocked ? 'text-emerald-400 font-bold' : 'text-[var(--ff-text-muted)]'}>
-                      {unlocked ? 'Unlocked ✓' : 'Locked'}
-                    </span>
-                  </div>
-                );
-              })}
+                  )}
+                </>
+              )}
             </div>
-          </div>
-        </div>
-      )}
+          )}
+
+          {/* TROPHY ROOM */}
+          {subTab === 'trophy_room' && (
+            <TrophyRoomSection
+              achievements={achievements}
+              favoriteIds={virusPrefs.favoriteAchievementIds}
+              onToggleFavorite={handleToggleFavorite}
+              onSelectAchievement={setSelectedAchievement}
+              onOpenAchievements={() => setSubTab('achievements')}
+            />
+          )}
+
+          {/* RANK EVOLUTION */}
+          {subTab === 'rank_evolution' && (
+            <RankEvolutionSection
+              currentLevel={progress.level}
+              totalXP={progress.totalXP}
+              activeCustomTitle={virusPrefs.customTitle}
+              onSelectTitle={(title) => {
+                updateVirusPrefs({ ...virusPrefs, customTitle: title });
+                showToast?.(
+                  title ? `Equipped rank title: ${title}` : 'Using automatic highest rank title',
+                  'success'
+                );
+              }}
+            />
+          )}
+
+          {/* LEADERBOARD */}
+          {subTab === 'leaderboard' && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {CATEGORY_OPTIONS.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setLbCategory(cat.id)}
+                    className={`cursor-pointer px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
+                      lbCategory === cat.id
+                        ? 'bg-[var(--virus-accent,#9878FF)] text-[#0B1020] border-[var(--virus-accent,#9878FF)]'
+                        : 'bg-[#121A2B] text-[#929CB1] border-[#1E2942] hover:text-[#F4F5FA]'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+
+              <Leaderboard
+                entries={lbEntries}
+                currentUserId={currentUserId}
+                loading={lbLoading}
+                hasMore={lbHasMore}
+                currentUserRank={lbCurrentUserRank}
+                onLoadMore={() => {
+                  const nextPage = lbPage + 1;
+                  setLbPage(nextPage);
+                  void loadLeaderboard(lbCategory, nextPage, true);
+                }}
+              />
+            </div>
+          )}
+
+          {/* XP HISTORY */}
+          {subTab === 'history' && (
+            <XPHistorySection transactions={transactions} timezone={tz} />
+          )}
+
+          {/* STUDY STREAKS */}
+          {subTab === 'streaks' && (
+            <StudyStreaksSection
+              currentStreak={profile?.currentStreak ?? 0}
+              longestStreak={profile?.longestStreak ?? 0}
+              currentLevel={progress.level}
+              dailyActivityMap={dailyActivityMap}
+              timezone={tz}
+            />
+          )}
+        </motion.div>
+      </AnimatePresence>
+
+      {/* Modals */}
+      <AchievementDetailModal
+        achievement={selectedAchievement}
+        onClose={() => setSelectedAchievement(null)}
+        isFavorite={
+          selectedAchievement
+            ? virusPrefs.favoriteAchievementIds.includes(selectedAchievement.id)
+            : false
+        }
+        onToggleFavorite={handleToggleFavorite}
+      />
+
+      <NotificationCenterModal
+        open={notifOpen}
+        onClose={() => setNotifOpen(false)}
+        notifications={notifications}
+        onMarkRead={(id) => {
+          const next = notifications.map((n) => (n.id === id ? { ...n, read: true } : n));
+          setNotifications(next);
+          saveVirusNotifications(currentUserId, next);
+        }}
+        onMarkAllRead={() => {
+          const next = notifications.map((n) => ({ ...n, read: true }));
+          setNotifications(next);
+          saveVirusNotifications(currentUserId, next);
+        }}
+        onClearAll={() => {
+          setNotifications([]);
+          saveVirusNotifications(currentUserId, []);
+        }}
+      />
+
+      <PersonalizationModal
+        open={personalizeOpen}
+        onClose={() => setPersonalizeOpen(false)}
+        prefs={virusPrefs}
+        currentLevel={progress.level}
+        achievements={achievements}
+        onChangePrefs={updateVirusPrefs}
+      />
     </div>
   );
 };
 
 export default GamificationHubView;
-

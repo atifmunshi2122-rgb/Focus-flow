@@ -31,6 +31,7 @@ export interface ComputedGamificationData {
   progress: XPProgress;
   achievements: Achievement[];
   transactions: XPTransaction[];
+  dailyActivityMap: Record<string, { xp: number; count: number }>;
 }
 
 function toTimestampMs(val: unknown, fallbackMs = Date.now()): number {
@@ -54,6 +55,7 @@ export function computeGamificationFromRealData(input: {
   bills?: Bill[];
   savingsGoals?: SavingsGoal[];
   leaderboardProfile?: LeaderboardProfile | null;
+  extraTransactions?: XPTransaction[];
   timezone?: string;
   now?: Date;
 }): ComputedGamificationData {
@@ -69,6 +71,7 @@ export function computeGamificationFromRealData(input: {
     bills = [],
     savingsGoals = [],
     leaderboardProfile,
+    extraTransactions = [],
     timezone = DEFAULT_TIMEZONE,
     now,
   } = input;
@@ -124,7 +127,14 @@ export function computeGamificationFromRealData(input: {
   );
   let nightOwlCount = 0;
   let earlyBirdCount = 0;
+  let totalFocusMinutes = 0;
+  let longFocusSessionsCount = 0;
+  const longFocusTimestamps: number[] = [];
   for (const s of completedSessions) {
+    const mins = s.durationMinutes || Math.max(1, Math.round((s.durationSeconds || 1500) / 60));
+    const sessionXP = calculateFocusSessionXP(mins);
+    if (sessionXP <= 0) continue;
+
     const ts = toTimestampMs((s as any).endedAt || (s as any).completedAt || s.startedAt || (s as any).createdAt, nowMs);
     sessionCompletionTimestamps.push(ts);
     const hr = getZonedDateParts(ts, timezone).hour;
@@ -137,9 +147,11 @@ export function computeGamificationFromRealData(input: {
       earlyBirdTimestamps.push(ts);
     }
 
-    const mins = s.durationMinutes || Math.max(1, Math.round((s.durationSeconds || 1500) / 60));
-    const sessionXP = calculateFocusSessionXP(mins);
-    if (sessionXP <= 0) continue;
+    totalFocusMinutes += Math.max(0, mins);
+    if (mins >= 45) {
+      longFocusSessionsCount += 1;
+      longFocusTimestamps.push(ts);
+    }
     transactions.push({
       id: `xp_focus_${s.id}`,
       userId,
@@ -221,10 +233,12 @@ export function computeGamificationFromRealData(input: {
   }
 
   // Completed / Reviewed Study Revisions
+  const revisionTimestamps: number[] = [];
   for (const rev of studyRevisions as any[]) {
     if (rev.deletedAt) continue;
     if (rev.status === 'mastered' || rev.status === 'completed' || (rev.repetition ?? 0) > 0) {
       const ts = toTimestampMs(rev.lastReviewedAt || rev.updatedAt || rev.createdAt, nowMs);
+      revisionTimestamps.push(ts);
       transactions.push({
         id: `xp_rev_${rev.id}`,
         userId,
@@ -238,11 +252,13 @@ export function computeGamificationFromRealData(input: {
   }
 
   // Habit Check-ins (real completedDates)
+  const habitCheckinTimestamps: number[] = [];
   for (const h of habits) {
     if (h.deletedAt || !Array.isArray(h.completedDates)) continue;
     for (const dateStr of h.completedDates) {
       if (!dateStr) continue;
       const ts = toTimestampMs(`${dateStr.slice(0, 10)}T12:00:00Z`, nowMs);
+      habitCheckinTimestamps.push(ts);
       transactions.push({
         id: `xp_habit_${h.id}_${dateStr.slice(0, 10)}`,
         userId,
@@ -256,9 +272,11 @@ export function computeGamificationFromRealData(input: {
   }
 
   // Paid Bills & Savings Goals (aligns with Dashboard GamificationCard)
+  const paidBillTimestamps: number[] = [];
   for (const bill of bills) {
     if (bill.deletedAt || bill.status !== 'PAID') continue;
     const ts = toTimestampMs(bill.paymentDate || bill.updatedAt || bill.createdAt, nowMs);
+    paidBillTimestamps.push(ts);
     transactions.push({
       id: `xp_bill_${bill.id}`,
       userId,
@@ -270,10 +288,14 @@ export function computeGamificationFromRealData(input: {
     });
   }
 
+  const fundedGoalTimestamps: number[] = [];
+  const completedGoalTimestamps: number[] = [];
   for (const goal of savingsGoals) {
     if (goal.savedPaise <= 0) continue;
     const reached = goal.targetPaise > 0 && goal.savedPaise >= goal.targetPaise;
     const ts = toTimestampMs(goal.updatedAt || goal.createdAt, nowMs);
+    fundedGoalTimestamps.push(ts);
+    if (reached) completedGoalTimestamps.push(ts);
     transactions.push({
       id: `xp_goal_${goal.id}`,
       userId,
@@ -375,13 +397,34 @@ export function computeGamificationFromRealData(input: {
     }
   }
 
+  // Include extra verified XP transactions (e.g., claimed Daily Missions) before evaluating total_xp achievements
+  if (Array.isArray(extraTransactions) && extraTransactions.length > 0) {
+    const existingIds = new Set(transactions.map((tx) => tx.id));
+    for (const etx of extraTransactions) {
+      if (etx && etx.id && !existingIds.has(etx.id) && Number(etx.amount) > 0) {
+        existingIds.add(etx.id);
+        transactions.push(etx);
+      }
+    }
+  }
+
   const baseXP = transactions.reduce((sum, tx) => sum + tx.amount, 0);
 
   taskCompletionTimestamps.sort((a, b) => a - b);
   sessionCompletionTimestamps.sort((a, b) => a - b);
+  longFocusTimestamps.sort((a, b) => a - b);
   topicCompletionTimestamps.sort((a, b) => a - b);
+  revisionTimestamps.sort((a, b) => a - b);
+  habitCheckinTimestamps.sort((a, b) => a - b);
+  paidBillTimestamps.sort((a, b) => a - b);
+  fundedGoalTimestamps.sort((a, b) => a - b);
+  completedGoalTimestamps.sort((a, b) => a - b);
   nightOwlTimestamps.sort((a, b) => a - b);
   earlyBirdTimestamps.sort((a, b) => a - b);
+
+  const uniqueActiveDayKeys = Array.from(
+    new Set(transactions.map((tx) => formatDateInTimezone(tx.createdAt, timezone)))
+  ).sort();
 
   const resolveAchievementTimestamp = (metric: string, requirement: number): number => {
     const idx = Math.max(0, requirement - 1);
@@ -390,10 +433,30 @@ export function computeGamificationFromRealData(input: {
         return taskCompletionTimestamps[idx] ?? fallbackActivityTs;
       case 'completed_sessions':
         return sessionCompletionTimestamps[idx] ?? leaderboardUpdatedTs ?? fallbackActivityTs;
+      case 'long_focus_sessions':
+        return longFocusTimestamps[idx] ?? fallbackActivityTs;
       case 'completed_topics':
         return topicCompletionTimestamps[idx] ?? fallbackActivityTs;
+      case 'completed_revisions':
+        return revisionTimestamps[idx] ?? fallbackActivityTs;
+      case 'habit_checkins':
+        return habitCheckinTimestamps[idx] ?? fallbackActivityTs;
+      case 'paid_bills':
+        return paidBillTimestamps[idx] ?? fallbackActivityTs;
+      case 'funded_goals':
+        return fundedGoalTimestamps[idx] ?? fallbackActivityTs;
+      case 'completed_goals':
+        return completedGoalTimestamps[idx] ?? fallbackActivityTs;
       case 'streak_days':
         return resolveStreakMilestoneTs(requirement);
+      case 'active_days': {
+        const dayKey = uniqueActiveDayKeys[idx];
+        if (dayKey) {
+          const parsed = Date.parse(`${dayKey}T12:00:00Z`);
+          if (Number.isFinite(parsed)) return parsed;
+        }
+        return fallbackActivityTs;
+      }
       case 'night_owl_sessions':
         return nightOwlTimestamps[idx] ?? fallbackActivityTs;
       case 'early_bird_sessions':
@@ -403,17 +466,33 @@ export function computeGamificationFromRealData(input: {
     }
   };
 
-  // Evaluate achievements (two-pass for total_xp achievement)
+  // Evaluate achievements (two-pass for total_xp achievements)
   const metricValue = (metric: string, xpSoFar: number): number => {
     switch (metric) {
       case 'completed_tasks':
         return completedTasks.length + completedPlanTasks.length;
       case 'completed_sessions':
         return Math.max(completedSessions.length, Number(leaderboardProfile?.totalSessionsCount || 0));
+      case 'total_focus_minutes':
+        return totalFocusMinutes;
+      case 'long_focus_sessions':
+        return longFocusSessionsCount;
       case 'completed_topics':
         return completedTopicsCount;
+      case 'completed_revisions':
+        return revisionTimestamps.length;
       case 'streak_days':
-        return currentStreak;
+        return Math.max(currentStreak, longestStreak);
+      case 'active_days':
+        return uniqueActiveDayKeys.length;
+      case 'habit_checkins':
+        return habitCheckinTimestamps.length;
+      case 'paid_bills':
+        return paidBillTimestamps.length;
+      case 'funded_goals':
+        return fundedGoalTimestamps.length;
+      case 'completed_goals':
+        return completedGoalTimestamps.length;
       case 'night_owl_sessions':
         return nightOwlCount;
       case 'early_bird_sessions':
@@ -495,35 +574,57 @@ export function computeGamificationFromRealData(input: {
   const resolvedMap = new Map([...nonTotalAchEntries, ...totalAchEntries].map((e) => [e.def.id, e]));
   const achievements: Achievement[] = ACHIEVEMENT_CATALOG.map((def) => {
     const entry = resolvedMap.get(def.id)!;
+    const safeProgress = Math.max(0, Math.floor(entry.prog));
+    // Strict invariant: an achievement is unlocked if and only if progress >= requirement
+    const strictUnlocked = safeProgress >= def.requirement;
     return {
       id: def.id,
       title: def.title,
       description: def.description,
       icon: def.icon,
+      category: def.category,
+      rarity: def.rarity,
       requirement: def.requirement,
       rewardXP: def.rewardXP,
-      unlocked: entry.unlocked,
-      progress: entry.prog,
-      unlockedAt: entry.ts,
+      unlocked: strictUnlocked,
+      progress: safeProgress,
+      unlockedAt: strictUnlocked ? entry.ts : undefined,
     };
   });
 
-  transactions.sort((a, b) => b.createdAt - a.createdAt);
+  // Deduplicate transactions by id to strictly prevent duplicate XP rewards or duplicate unlocks
+  const seenTxIds = new Set<string>();
+  const dedupedTransactions: XPTransaction[] = [];
+  for (const tx of transactions) {
+    if (seenTxIds.has(tx.id)) continue;
+    seenTxIds.add(tx.id);
+    dedupedTransactions.push(tx);
+  }
+  dedupedTransactions.sort((a, b) => b.createdAt - a.createdAt);
 
-  const totalXP = transactions.reduce((sum, tx) => sum + tx.amount, 0);
+  const totalXP = dedupedTransactions.reduce((sum, tx) => sum + tx.amount, 0);
   const progress = calculateXPProgress(totalXP);
+
+  const dailyActivityMap: Record<string, { xp: number; count: number }> = {};
+  for (const tx of dedupedTransactions) {
+    const dayKey = formatDateInTimezone(tx.createdAt, timezone);
+    const curr = dailyActivityMap[dayKey] || { xp: 0, count: 0 };
+    curr.xp += tx.amount;
+    curr.count += 1;
+    dailyActivityMap[dayKey] = curr;
+  }
 
   const todayKey = todayKeyStr;
   const weekAgoMs = nowMs - 7 * 86400_000;
   const monthAgoMs = nowMs - 30 * 86400_000;
 
-  const dailyXP = transactions
+  const dailyXP = dedupedTransactions
     .filter((tx) => formatDateInTimezone(tx.createdAt, timezone) === todayKey)
     .reduce((s, tx) => s + tx.amount, 0);
-  const weeklyXP = transactions
+  const weeklyXP = dedupedTransactions
     .filter((tx) => tx.createdAt >= weekAgoMs)
     .reduce((s, tx) => s + tx.amount, 0);
-  const monthlyXP = transactions
+  const monthlyXP = dedupedTransactions
     .filter((tx) => tx.createdAt >= monthAgoMs)
     .reduce((s, tx) => s + tx.amount, 0);
 
@@ -544,7 +645,8 @@ export function computeGamificationFromRealData(input: {
     profile,
     progress,
     achievements,
-    transactions,
+    transactions: dedupedTransactions,
+    dailyActivityMap,
   };
 }
 

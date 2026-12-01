@@ -23,6 +23,7 @@ import {
   ACHIEVEMENT_CATALOG,
   STREAK_REWARDS,
   XP_REWARDS,
+  type AchievementMetric,
 } from '../src/features/gamification/reward-config.ts';
 import { DEFAULT_TIMEZONE, formatDateInTimezone } from '../src/lib/dateTime.ts';
 
@@ -167,7 +168,12 @@ function getOrCreateProfile(db: DatabaseSchema, userId: string, timezone: string
   return profile;
 }
 
-function computeAchievementMetrics(db: DatabaseSchema, userId: string, profile: UserGamificationProfile, timezone: string) {
+function computeAchievementMetrics(
+  db: DatabaseSchema,
+  userId: string,
+  profile: UserGamificationProfile,
+  timezone: string
+): Record<AchievementMetric, number> {
   const completedTasks = db.tasks.filter(
     (t: Task) => t.userId === userId && !t.deletedAt && t.status === 'completed'
   ).length;
@@ -176,22 +182,69 @@ function computeAchievementMetrics(db: DatabaseSchema, userId: string, profile: 
       s.userId === userId && s.completed && s.mode === 'work' && (s.durationMinutes || 0) >= 5
   );
   const completedTopics = (db.studyTopics || []).filter(
-    (t) => t.userId === userId && t.theory && t.practice
+    (t) => t.userId === userId && !t.deletedAt && t.theory && t.practice
+  ).length;
+  const completedRevisions = (db.studyRevisions || []).filter(
+    (r) =>
+      r.userId === userId &&
+      !r.deletedAt &&
+      (r.status === 'mastered' || (r.repetition ?? 0) > 0)
   ).length;
 
   let nightOwlSessions = 0;
   let earlyBirdSessions = 0;
+  let totalFocusMinutes = 0;
+  let longFocusSessions = 0;
+  const activeDaySet = new Set<string>();
+
   for (const s of completedSessions) {
+    const mins = Math.max(0, Math.round(s.durationMinutes || 0));
+    totalFocusMinutes += mins;
+    if (mins >= 45) longFocusSessions++;
     const hr = getHourInTimezone(s.startedAt, timezone);
     if (hr >= 22 || hr < 4) nightOwlSessions++;
     if (hr >= 5 && hr < 8) earlyBirdSessions++;
+    if (s.startedAt) {
+      activeDaySet.add(formatDateInTimezone(s.startedAt, timezone));
+    }
   }
+
+  for (const tx of db.xpTransactions || []) {
+    if (tx.userId === userId && tx.createdAt) {
+      activeDaySet.add(formatDateInTimezone(new Date(tx.createdAt), timezone));
+    }
+  }
+
+  const rawHabits = ((db as unknown as { habits?: Array<{ userId?: string; deletedAt?: string | null; completedDates?: string[] }> }).habits || []);
+  let habitCheckins = 0;
+  for (const h of rawHabits) {
+    if (h.userId === userId && !h.deletedAt && Array.isArray(h.completedDates)) {
+      habitCheckins += h.completedDates.length;
+    }
+  }
+
+  const paidBills = (db.bills || []).filter(
+    (b) => b.userId === userId && !b.deletedAt && b.status === 'PAID'
+  ).length;
+  const userGoals = (db.savingsGoals || []).filter((g) => g.userId === userId);
+  const fundedGoals = userGoals.filter((g) => (g.savedPaise || 0) > 0).length;
+  const completedGoals = userGoals.filter(
+    (g) => (g.targetPaise || 0) > 0 && (g.savedPaise || 0) >= g.targetPaise
+  ).length;
 
   return {
     completed_tasks: completedTasks,
     completed_sessions: completedSessions.length,
+    total_focus_minutes: totalFocusMinutes,
+    long_focus_sessions: longFocusSessions,
     completed_topics: completedTopics,
+    completed_revisions: completedRevisions,
     streak_days: Math.max(profile.currentStreak, profile.longestStreak),
+    active_days: activeDaySet.size,
+    habit_checkins: habitCheckins,
+    paid_bills: paidBills,
+    funded_goals: fundedGoals,
+    completed_goals: completedGoals,
     night_owl_sessions: nightOwlSessions,
     early_bird_sessions: earlyBirdSessions,
     total_xp: profile.totalXP,
@@ -210,15 +263,15 @@ export function buildUserAchievements(
   return ACHIEVEMENT_CATALOG.map((def) => {
     const val = metrics[def.metric] || 0;
     const unlocked = unlockedSet.has(def.id) || val >= def.requirement;
-    const progress = unlocked
-      ? 100
-      : Math.min(99, Math.round((val / Math.max(1, def.requirement)) * 100));
+    const progress = Math.max(0, Math.floor(val));
 
     return {
       id: def.id,
       title: def.title,
       description: def.description,
       icon: def.icon,
+      category: def.category,
+      rarity: def.rarity,
       requirement: def.requirement,
       rewardXP: def.rewardXP,
       unlocked,
@@ -478,6 +531,8 @@ export function awardAuthoritativeXP(
         title: def.title,
         description: def.description,
         icon: def.icon,
+        category: def.category,
+        rarity: def.rarity,
         requirement: def.requirement,
         rewardXP: def.rewardXP,
         unlocked: true,

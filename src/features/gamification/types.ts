@@ -46,11 +46,24 @@ export interface UserGamificationProfile {
   awardedMilestoneLevels?: number[];
 }
 
+export type AchievementRarity = 'common' | 'rare' | 'epic' | 'legendary';
+
+export type AchievementCategory =
+  | 'tasks'
+  | 'focus'
+  | 'streaks'
+  | 'academics'
+  | 'habits'
+  | 'finance'
+  | 'milestones';
+
 export interface Achievement {
   id: string;
   title: string;
   description: string;
   icon: string;
+  category?: AchievementCategory;
+  rarity?: AchievementRarity;
   requirement: number;
   rewardXP: number;
   unlocked: boolean;

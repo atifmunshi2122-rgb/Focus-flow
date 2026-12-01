@@ -5954,13 +5954,38 @@ var STREAK_REWARDS = {
   30: 300
 };
 var ACHIEVEMENT_CATALOG = [
+  // ── 1. TASKS (12) ──────────────────────────────────────────────────────────
   {
     id: "first_step",
     title: "First Step",
     description: "Complete your first study or productivity task",
     icon: "\u{1F331}",
+    category: "tasks",
+    rarity: "common",
     requirement: 1,
     rewardXP: 25,
+    metric: "completed_tasks"
+  },
+  {
+    id: "task_trio",
+    title: "Momentum Spark",
+    description: "Complete 3 tasks cleanly",
+    icon: "\u2705",
+    category: "tasks",
+    rarity: "common",
+    requirement: 3,
+    rewardXP: 30,
+    metric: "completed_tasks"
+  },
+  {
+    id: "task_five",
+    title: "Daily Finisher",
+    description: "Complete 5 tracked tasks",
+    icon: "\u2705",
+    category: "tasks",
+    rarity: "common",
+    requirement: 5,
+    rewardXP: 35,
     metric: "completed_tasks"
   },
   {
@@ -5968,17 +5993,154 @@ var ACHIEVEMENT_CATALOG = [
     title: "Getting Started",
     description: "Complete 10 tasks",
     icon: "\u2705",
+    category: "tasks",
+    rarity: "rare",
     requirement: 10,
     rewardXP: 50,
     metric: "completed_tasks"
+  },
+  {
+    id: "task_25",
+    title: "Task Tactician",
+    description: "Complete 25 tasks across your workspace",
+    icon: "\u2705",
+    category: "tasks",
+    rarity: "rare",
+    requirement: 25,
+    rewardXP: 75,
+    metric: "completed_tasks"
+  },
+  {
+    id: "task_50",
+    title: "Execution Engine",
+    description: "Complete 50 tasks",
+    icon: "\u2705",
+    category: "tasks",
+    rarity: "rare",
+    requirement: 50,
+    rewardXP: 110,
+    metric: "completed_tasks"
+  },
+  {
+    id: "task_75",
+    title: "Checklist Commander",
+    description: "Complete 75 tasks",
+    icon: "\u2705",
+    category: "tasks",
+    rarity: "epic",
+    requirement: 75,
+    rewardXP: 140,
+    metric: "completed_tasks"
+  },
+  {
+    id: "task_100",
+    title: "Centurion Operator",
+    description: "Complete 100 tasks",
+    icon: "\u2705",
+    category: "tasks",
+    rarity: "epic",
+    requirement: 100,
+    rewardXP: 180,
+    metric: "completed_tasks"
+  },
+  {
+    id: "task_150",
+    title: "Relentless Executor",
+    description: "Complete 150 tasks",
+    icon: "\u2705",
+    category: "tasks",
+    rarity: "epic",
+    requirement: 150,
+    rewardXP: 220,
+    metric: "completed_tasks"
+  },
+  {
+    id: "task_250",
+    title: "Productivity Architect",
+    description: "Complete 250 tasks",
+    icon: "\u2705",
+    category: "tasks",
+    rarity: "epic",
+    requirement: 250,
+    rewardXP: 300,
+    metric: "completed_tasks"
+  },
+  {
+    id: "task_500",
+    title: "Master of Delivery",
+    description: "Complete 500 tasks",
+    icon: "\u{1F451}",
+    category: "tasks",
+    rarity: "legendary",
+    requirement: 500,
+    rewardXP: 450,
+    metric: "completed_tasks"
+  },
+  {
+    id: "task_1000",
+    title: "Thousand-Task Titan",
+    description: "Complete 1,000 lifetime tasks",
+    icon: "\u{1F451}",
+    category: "tasks",
+    rarity: "legendary",
+    requirement: 1e3,
+    rewardXP: 750,
+    metric: "completed_tasks"
+  },
+  // ── 2. FOCUS SESSIONS (12) ─────────────────────────────────────────────────
+  {
+    id: "focus_first",
+    title: "First Deep Block",
+    description: "Complete your very first verified focus session",
+    icon: "\u23F1\uFE0F",
+    category: "focus",
+    rarity: "common",
+    requirement: 1,
+    rewardXP: 25,
+    metric: "completed_sessions"
   },
   {
     id: "focus_beginner",
     title: "Focus Beginner",
     description: "Complete 5 verified focus sessions",
     icon: "\u23F1\uFE0F",
+    category: "focus",
+    rarity: "common",
     requirement: 5,
     rewardXP: 50,
+    metric: "completed_sessions"
+  },
+  {
+    id: "focus_10",
+    title: "Locked In",
+    description: "Complete 10 verified focus sessions",
+    icon: "\u23F1\uFE0F",
+    category: "focus",
+    rarity: "common",
+    requirement: 10,
+    rewardXP: 65,
+    metric: "completed_sessions"
+  },
+  {
+    id: "focus_20",
+    title: "Flow Builder",
+    description: "Complete 20 verified focus sessions",
+    icon: "\u{1F3AF}",
+    category: "focus",
+    rarity: "rare",
+    requirement: 20,
+    rewardXP: 90,
+    metric: "completed_sessions"
+  },
+  {
+    id: "focus_35",
+    title: "Deep Work Adept",
+    description: "Complete 35 verified focus sessions",
+    icon: "\u{1F3AF}",
+    category: "focus",
+    rarity: "rare",
+    requirement: 35,
+    rewardXP: 120,
     metric: "completed_sessions"
   },
   {
@@ -5986,44 +6148,276 @@ var ACHIEVEMENT_CATALOG = [
     title: "Focus Master",
     description: "Complete 50 verified focus sessions",
     icon: "\u{1F3AF}",
+    category: "focus",
+    rarity: "epic",
     requirement: 50,
     rewardXP: 150,
     metric: "completed_sessions"
   },
   {
-    id: "consistent_learner",
-    title: "Consistent Learner",
-    description: "Maintain a 7-day study streak",
-    icon: "\u{1F525}",
-    requirement: 7,
-    rewardXP: 75,
-    metric: "streak_days"
+    id: "focus_75",
+    title: "Concentration Specialist",
+    description: "Complete 75 verified focus sessions",
+    icon: "\u{1F3AF}",
+    category: "focus",
+    rarity: "epic",
+    requirement: 75,
+    rewardXP: 190,
+    metric: "completed_sessions"
   },
   {
-    id: "study_warrior",
-    title: "Study Warrior",
-    description: "Maintain a 30-day study streak",
-    icon: "\u2694\uFE0F",
-    requirement: 30,
+    id: "focus_100",
+    title: "Century Pomodoro",
+    description: "Complete 100 verified focus sessions",
+    icon: "\u{1F3AF}",
+    category: "focus",
+    rarity: "epic",
+    requirement: 100,
+    rewardXP: 240,
+    metric: "completed_sessions"
+  },
+  {
+    id: "focus_150",
+    title: "Monk Mode Initiate",
+    description: "Complete 150 verified focus sessions",
+    icon: "\u{1F3AF}",
+    category: "focus",
+    rarity: "epic",
+    requirement: 150,
     rewardXP: 300,
-    metric: "streak_days"
+    metric: "completed_sessions"
   },
   {
-    id: "knowledge_seeker",
-    title: "Knowledge Seeker",
-    description: "Complete 25 syllabus topics",
-    icon: "\u{1F4DA}",
-    requirement: 25,
-    rewardXP: 120,
-    metric: "completed_topics"
+    id: "focus_250",
+    title: "Quarter-Thousand Scholar",
+    description: "Complete 250 verified focus sessions",
+    icon: "\u{1F451}",
+    category: "focus",
+    rarity: "legendary",
+    requirement: 250,
+    rewardXP: 400,
+    metric: "completed_sessions"
   },
+  {
+    id: "focus_500",
+    title: "Iron Focus Sovereign",
+    description: "Complete 500 verified focus sessions",
+    icon: "\u{1F451}",
+    category: "focus",
+    rarity: "legendary",
+    requirement: 500,
+    rewardXP: 600,
+    metric: "completed_sessions"
+  },
+  {
+    id: "focus_1000",
+    title: "Grandmaster of Flow",
+    description: "Complete 1,000 verified focus sessions",
+    icon: "\u{1F451}",
+    category: "focus",
+    rarity: "legendary",
+    requirement: 1e3,
+    rewardXP: 1e3,
+    metric: "completed_sessions"
+  },
+  // ── 3. DEEP FOCUS TIME (12) ────────────────────────────────────────────────
+  {
+    id: "mins_30",
+    title: "Half-Hour Sprint",
+    description: "Accumulate 30 minutes of verified focus time",
+    icon: "\u23F1\uFE0F",
+    category: "focus",
+    rarity: "common",
+    requirement: 30,
+    rewardXP: 20,
+    metric: "total_focus_minutes"
+  },
+  {
+    id: "mins_60",
+    title: "First Full Hour",
+    description: "Accumulate 1 hour (60 min) of verified focus time",
+    icon: "\u23F1\uFE0F",
+    category: "focus",
+    rarity: "common",
+    requirement: 60,
+    rewardXP: 30,
+    metric: "total_focus_minutes"
+  },
+  {
+    id: "mins_180",
+    title: "Three-Hour Foundation",
+    description: "Accumulate 3 hours (180 min) of verified focus time",
+    icon: "\u23F1\uFE0F",
+    category: "focus",
+    rarity: "common",
+    requirement: 180,
+    rewardXP: 45,
+    metric: "total_focus_minutes"
+  },
+  {
+    id: "mins_300",
+    title: "Five-Hour Club",
+    description: "Accumulate 5 hours (300 min) of verified focus time",
+    icon: "\u23F1\uFE0F",
+    category: "focus",
+    rarity: "rare",
+    requirement: 300,
+    rewardXP: 65,
+    metric: "total_focus_minutes"
+  },
+  {
+    id: "mins_600",
+    title: "Ten-Hour Grinder",
+    description: "Accumulate 10 hours (600 min) of verified focus time",
+    icon: "\u23F1\uFE0F",
+    category: "focus",
+    rarity: "rare",
+    requirement: 600,
+    rewardXP: 100,
+    metric: "total_focus_minutes"
+  },
+  {
+    id: "mins_1500",
+    title: "25-Hour Scholar",
+    description: "Accumulate 25 hours (1,500 min) of deep focus",
+    icon: "\u{1F3AF}",
+    category: "focus",
+    rarity: "rare",
+    requirement: 1500,
+    rewardXP: 150,
+    metric: "total_focus_minutes"
+  },
+  {
+    id: "mins_3000",
+    title: "50-Hour Deep Worker",
+    description: "Accumulate 50 hours (3,000 min) of deep focus",
+    icon: "\u{1F3AF}",
+    category: "focus",
+    rarity: "epic",
+    requirement: 3e3,
+    rewardXP: 220,
+    metric: "total_focus_minutes"
+  },
+  {
+    id: "mins_6000",
+    title: "100-Hour Centurion",
+    description: "Accumulate 100 hours (6,000 min) of deep focus",
+    icon: "\u{1F3AF}",
+    category: "focus",
+    rarity: "epic",
+    requirement: 6e3,
+    rewardXP: 320,
+    metric: "total_focus_minutes"
+  },
+  {
+    id: "mins_12000",
+    title: "200-Hour Virtuoso",
+    description: "Accumulate 200 hours (12,000 min) of deep focus",
+    icon: "\u{1F451}",
+    category: "focus",
+    rarity: "epic",
+    requirement: 12e3,
+    rewardXP: 450,
+    metric: "total_focus_minutes"
+  },
+  {
+    id: "mins_18000",
+    title: "300-Hour Strategist",
+    description: "Accumulate 300 hours (18,000 min) of deep focus",
+    icon: "\u{1F451}",
+    category: "focus",
+    rarity: "legendary",
+    requirement: 18e3,
+    rewardXP: 550,
+    metric: "total_focus_minutes"
+  },
+  {
+    id: "mins_30000",
+    title: "500-Hour Luminary",
+    description: "Accumulate 500 hours (30,000 min) of deep focus",
+    icon: "\u{1F451}",
+    category: "focus",
+    rarity: "legendary",
+    requirement: 3e4,
+    rewardXP: 750,
+    metric: "total_focus_minutes"
+  },
+  {
+    id: "mins_60000",
+    title: "1,000-Hour Legend",
+    description: "Accumulate 1,000 hours (60,000 min) of deep focus",
+    icon: "\u{1F451}",
+    category: "focus",
+    rarity: "legendary",
+    requirement: 6e4,
+    rewardXP: 1200,
+    metric: "total_focus_minutes"
+  },
+  // ── 4. FOCUS SPECIALTIES: NIGHT OWL, EARLY BIRD, DEEP BLOCKS (16) ──────────
   {
     id: "night_owl",
     title: "Night Owl",
     description: "Complete a verified focus session between 10 PM and 4 AM",
     icon: "\u{1F989}",
+    category: "focus",
+    rarity: "rare",
     requirement: 1,
     rewardXP: 40,
+    metric: "night_owl_sessions"
+  },
+  {
+    id: "night_owl_5",
+    title: "Midnight Scholar",
+    description: "Complete 5 late-night focus sessions (10 PM \u2013 4 AM)",
+    icon: "\u{1F989}",
+    category: "focus",
+    rarity: "rare",
+    requirement: 5,
+    rewardXP: 70,
+    metric: "night_owl_sessions"
+  },
+  {
+    id: "night_owl_15",
+    title: "Nocturnal Grinder",
+    description: "Complete 15 late-night focus sessions",
+    icon: "\u{1F989}",
+    category: "focus",
+    rarity: "epic",
+    requirement: 15,
+    rewardXP: 120,
+    metric: "night_owl_sessions"
+  },
+  {
+    id: "night_owl_30",
+    title: "Moonlight Strategist",
+    description: "Complete 30 late-night focus sessions",
+    icon: "\u{1F989}",
+    category: "focus",
+    rarity: "epic",
+    requirement: 30,
+    rewardXP: 180,
+    metric: "night_owl_sessions"
+  },
+  {
+    id: "night_owl_50",
+    title: "Phantom of the Library",
+    description: "Complete 50 late-night focus sessions",
+    icon: "\u{1F989}",
+    category: "focus",
+    rarity: "legendary",
+    requirement: 50,
+    rewardXP: 260,
+    metric: "night_owl_sessions"
+  },
+  {
+    id: "night_owl_100",
+    title: "Sovereign of the Night",
+    description: "Complete 100 late-night focus sessions",
+    icon: "\u{1F989}",
+    category: "focus",
+    rarity: "legendary",
+    requirement: 100,
+    rewardXP: 420,
     metric: "night_owl_sessions"
   },
   {
@@ -6031,17 +6425,754 @@ var ACHIEVEMENT_CATALOG = [
     title: "Early Bird",
     description: "Complete a verified focus session between 5 AM and 8 AM",
     icon: "\u{1F305}",
+    category: "focus",
+    rarity: "rare",
     requirement: 1,
     rewardXP: 40,
     metric: "early_bird_sessions"
+  },
+  {
+    id: "early_bird_5",
+    title: "Sunrise Starter",
+    description: "Complete 5 early-morning focus sessions (5 AM \u2013 8 AM)",
+    icon: "\u{1F305}",
+    category: "focus",
+    rarity: "rare",
+    requirement: 5,
+    rewardXP: 70,
+    metric: "early_bird_sessions"
+  },
+  {
+    id: "early_bird_15",
+    title: "Dawn Disciplinarian",
+    description: "Complete 15 early-morning focus sessions",
+    icon: "\u{1F305}",
+    category: "focus",
+    rarity: "epic",
+    requirement: 15,
+    rewardXP: 120,
+    metric: "early_bird_sessions"
+  },
+  {
+    id: "early_bird_30",
+    title: "Morning Architect",
+    description: "Complete 30 early-morning focus sessions",
+    icon: "\u{1F305}",
+    category: "focus",
+    rarity: "epic",
+    requirement: 30,
+    rewardXP: 180,
+    metric: "early_bird_sessions"
+  },
+  {
+    id: "early_bird_50",
+    title: "First-Light Champion",
+    description: "Complete 50 early-morning focus sessions",
+    icon: "\u{1F305}",
+    category: "focus",
+    rarity: "legendary",
+    requirement: 50,
+    rewardXP: 260,
+    metric: "early_bird_sessions"
+  },
+  {
+    id: "early_bird_100",
+    title: "Solar Grandmaster",
+    description: "Complete 100 early-morning focus sessions",
+    icon: "\u{1F305}",
+    category: "focus",
+    rarity: "legendary",
+    requirement: 100,
+    rewardXP: 420,
+    metric: "early_bird_sessions"
+  },
+  {
+    id: "deep_block_1",
+    title: "Deep Dive Initiate",
+    description: "Complete a single focus session of 45 minutes or longer",
+    icon: "\u{1F3AF}",
+    category: "focus",
+    rarity: "common",
+    requirement: 1,
+    rewardXP: 35,
+    metric: "long_focus_sessions"
+  },
+  {
+    id: "deep_block_5",
+    title: "Endurance Thinker",
+    description: "Complete 5 focus sessions of 45+ minutes",
+    icon: "\u{1F3AF}",
+    category: "focus",
+    rarity: "rare",
+    requirement: 5,
+    rewardXP: 80,
+    metric: "long_focus_sessions"
+  },
+  {
+    id: "deep_block_15",
+    title: "Ultra-Focus Specialist",
+    description: "Complete 15 focus sessions of 45+ minutes",
+    icon: "\u{1F3AF}",
+    category: "focus",
+    rarity: "epic",
+    requirement: 15,
+    rewardXP: 150,
+    metric: "long_focus_sessions"
+  },
+  {
+    id: "deep_block_50",
+    title: "Marathon Mind",
+    description: "Complete 50 focus sessions of 45+ minutes",
+    icon: "\u{1F451}",
+    category: "focus",
+    rarity: "legendary",
+    requirement: 50,
+    rewardXP: 320,
+    metric: "long_focus_sessions"
+  },
+  // ── 5. STUDY STREAKS (10) ──────────────────────────────────────────────────
+  {
+    id: "streak_2",
+    title: "Back-to-Back",
+    description: "Maintain a 2-day study streak",
+    icon: "\u{1F525}",
+    category: "streaks",
+    rarity: "common",
+    requirement: 2,
+    rewardXP: 20,
+    metric: "streak_days"
+  },
+  {
+    id: "streak_3",
+    title: "Three-Day Cadence",
+    description: "Maintain a 3-day study streak",
+    icon: "\u{1F525}",
+    category: "streaks",
+    rarity: "common",
+    requirement: 3,
+    rewardXP: 35,
+    metric: "streak_days"
+  },
+  {
+    id: "streak_5",
+    title: "Workweek Rhythm",
+    description: "Maintain a 5-day study streak",
+    icon: "\u{1F525}",
+    category: "streaks",
+    rarity: "common",
+    requirement: 5,
+    rewardXP: 50,
+    metric: "streak_days"
+  },
+  {
+    id: "consistent_learner",
+    title: "Consistent Learner",
+    description: "Maintain a 7-day study streak",
+    icon: "\u{1F525}",
+    category: "streaks",
+    rarity: "rare",
+    requirement: 7,
+    rewardXP: 75,
+    metric: "streak_days"
+  },
+  {
+    id: "streak_14",
+    title: "Fortnight Focus",
+    description: "Maintain a 14-day study streak",
+    icon: "\u{1F525}",
+    category: "streaks",
+    rarity: "rare",
+    requirement: 14,
+    rewardXP: 130,
+    metric: "streak_days"
+  },
+  {
+    id: "streak_21",
+    title: "Habit Forged",
+    description: "Maintain a 21-day study streak",
+    icon: "\u{1F525}",
+    category: "streaks",
+    rarity: "epic",
+    requirement: 21,
+    rewardXP: 200,
+    metric: "streak_days"
+  },
+  {
+    id: "study_warrior",
+    title: "Study Warrior",
+    description: "Maintain a 30-day study streak",
+    icon: "\u2694\uFE0F",
+    category: "streaks",
+    rarity: "epic",
+    requirement: 30,
+    rewardXP: 300,
+    metric: "streak_days"
+  },
+  {
+    id: "streak_60",
+    title: "Two-Month Iron Will",
+    description: "Maintain a 60-day study streak",
+    icon: "\u2694\uFE0F",
+    category: "streaks",
+    rarity: "epic",
+    requirement: 60,
+    rewardXP: 450,
+    metric: "streak_days"
+  },
+  {
+    id: "streak_100",
+    title: "Century Streak",
+    description: "Maintain a 100-day study streak",
+    icon: "\u{1F451}",
+    category: "streaks",
+    rarity: "legendary",
+    requirement: 100,
+    rewardXP: 700,
+    metric: "streak_days"
+  },
+  {
+    id: "streak_365",
+    title: "Unbroken Year",
+    description: "Maintain a 365-day study streak",
+    icon: "\u{1F451}",
+    category: "streaks",
+    rarity: "legendary",
+    requirement: 365,
+    rewardXP: 1500,
+    metric: "streak_days"
+  },
+  // ── 6. ACTIVE STUDY DAYS (8) ───────────────────────────────────────────────
+  {
+    id: "active_3",
+    title: "Showing Up",
+    description: "Record XP activity on 3 different days",
+    icon: "\u{1F4C5}",
+    category: "streaks",
+    rarity: "common",
+    requirement: 3,
+    rewardXP: 25,
+    metric: "active_days"
+  },
+  {
+    id: "active_7",
+    title: "Active Week",
+    description: "Record XP activity on 7 different days",
+    icon: "\u{1F4C5}",
+    category: "streaks",
+    rarity: "common",
+    requirement: 7,
+    rewardXP: 45,
+    metric: "active_days"
+  },
+  {
+    id: "active_15",
+    title: "Half-Month Presence",
+    description: "Record XP activity on 15 different days",
+    icon: "\u{1F4C5}",
+    category: "streaks",
+    rarity: "rare",
+    requirement: 15,
+    rewardXP: 75,
+    metric: "active_days"
+  },
+  {
+    id: "active_30",
+    title: "Monthly Regular",
+    description: "Record XP activity on 30 different days",
+    icon: "\u{1F4C5}",
+    category: "streaks",
+    rarity: "rare",
+    requirement: 30,
+    rewardXP: 120,
+    metric: "active_days"
+  },
+  {
+    id: "active_60",
+    title: "Semester Veteran",
+    description: "Record XP activity on 60 different days",
+    icon: "\u{1F4C5}",
+    category: "streaks",
+    rarity: "epic",
+    requirement: 60,
+    rewardXP: 200,
+    metric: "active_days"
+  },
+  {
+    id: "active_100",
+    title: "Hundred-Day Club",
+    description: "Record XP activity on 100 different days",
+    icon: "\u{1F4C5}",
+    category: "streaks",
+    rarity: "epic",
+    requirement: 100,
+    rewardXP: 320,
+    metric: "active_days"
+  },
+  {
+    id: "active_200",
+    title: "Bicentennial Scholar",
+    description: "Record XP activity on 200 different days",
+    icon: "\u{1F451}",
+    category: "streaks",
+    rarity: "legendary",
+    requirement: 200,
+    rewardXP: 500,
+    metric: "active_days"
+  },
+  {
+    id: "active_365",
+    title: "Year-Round Dedication",
+    description: "Record XP activity on 365 different days",
+    icon: "\u{1F451}",
+    category: "streaks",
+    rarity: "legendary",
+    requirement: 365,
+    rewardXP: 900,
+    metric: "active_days"
+  },
+  // ── 7. ACADEMICS: SYLLABUS TOPICS (10) ─────────────────────────────────────
+  {
+    id: "topic_1",
+    title: "First Concept Mastered",
+    description: "Master your first syllabus topic (Theory + Practice)",
+    icon: "\u{1F4DA}",
+    category: "academics",
+    rarity: "common",
+    requirement: 1,
+    rewardXP: 30,
+    metric: "completed_topics"
+  },
+  {
+    id: "topic_5",
+    title: "Chapter Finisher",
+    description: "Master 5 syllabus topics",
+    icon: "\u{1F4DA}",
+    category: "academics",
+    rarity: "common",
+    requirement: 5,
+    rewardXP: 55,
+    metric: "completed_topics"
+  },
+  {
+    id: "topic_10",
+    title: "Unit Specialist",
+    description: "Master 10 syllabus topics",
+    icon: "\u{1F4DA}",
+    category: "academics",
+    rarity: "rare",
+    requirement: 10,
+    rewardXP: 80,
+    metric: "completed_topics"
+  },
+  {
+    id: "topic_15",
+    title: "Curriculum Climber",
+    description: "Master 15 syllabus topics",
+    icon: "\u{1F4DA}",
+    category: "academics",
+    rarity: "rare",
+    requirement: 15,
+    rewardXP: 100,
+    metric: "completed_topics"
+  },
+  {
+    id: "knowledge_seeker",
+    title: "Knowledge Seeker",
+    description: "Complete 25 syllabus topics",
+    icon: "\u{1F4DA}",
+    category: "academics",
+    rarity: "epic",
+    requirement: 25,
+    rewardXP: 120,
+    metric: "completed_topics"
+  },
+  {
+    id: "topic_40",
+    title: "Subject Strategist",
+    description: "Master 40 syllabus topics",
+    icon: "\u{1F4DA}",
+    category: "academics",
+    rarity: "epic",
+    requirement: 40,
+    rewardXP: 180,
+    metric: "completed_topics"
+  },
+  {
+    id: "topic_60",
+    title: "Exam-Ready Scholar",
+    description: "Master 60 syllabus topics",
+    icon: "\u{1F4DA}",
+    category: "academics",
+    rarity: "epic",
+    requirement: 60,
+    rewardXP: 240,
+    metric: "completed_topics"
+  },
+  {
+    id: "topic_100",
+    title: "Polymath Initiate",
+    description: "Master 100 syllabus topics",
+    icon: "\u{1F451}",
+    category: "academics",
+    rarity: "legendary",
+    requirement: 100,
+    rewardXP: 360,
+    metric: "completed_topics"
+  },
+  {
+    id: "topic_150",
+    title: "Dean\u2019s List Laureate",
+    description: "Master 150 syllabus topics",
+    icon: "\u{1F451}",
+    category: "academics",
+    rarity: "legendary",
+    requirement: 150,
+    rewardXP: 500,
+    metric: "completed_topics"
+  },
+  {
+    id: "topic_250",
+    title: "Encyclopedic Mind",
+    description: "Master 250 syllabus topics",
+    icon: "\u{1F451}",
+    category: "academics",
+    rarity: "legendary",
+    requirement: 250,
+    rewardXP: 800,
+    metric: "completed_topics"
+  },
+  // ── 8. ACADEMICS: SPACED REVISIONS (6) ─────────────────────────────────────
+  {
+    id: "rev_1",
+    title: "Memory Refresh",
+    description: "Complete your first spaced repetition review",
+    icon: "\u{1F9E0}",
+    category: "academics",
+    rarity: "common",
+    requirement: 1,
+    rewardXP: 25,
+    metric: "completed_revisions"
+  },
+  {
+    id: "rev_5",
+    title: "Recall Builder",
+    description: "Complete 5 revision reviews",
+    icon: "\u{1F9E0}",
+    category: "academics",
+    rarity: "common",
+    requirement: 5,
+    rewardXP: 50,
+    metric: "completed_revisions"
+  },
+  {
+    id: "rev_15",
+    title: "Retention Engine",
+    description: "Complete 15 revision reviews",
+    icon: "\u{1F9E0}",
+    category: "academics",
+    rarity: "rare",
+    requirement: 15,
+    rewardXP: 90,
+    metric: "completed_revisions"
+  },
+  {
+    id: "rev_30",
+    title: "Active Recall Pro",
+    description: "Complete 30 revision reviews",
+    icon: "\u{1F9E0}",
+    category: "academics",
+    rarity: "epic",
+    requirement: 30,
+    rewardXP: 150,
+    metric: "completed_revisions"
+  },
+  {
+    id: "rev_60",
+    title: "Long-Term Memory Vault",
+    description: "Complete 60 revision reviews",
+    icon: "\u{1F9E0}",
+    category: "academics",
+    rarity: "epic",
+    requirement: 60,
+    rewardXP: 240,
+    metric: "completed_revisions"
+  },
+  {
+    id: "rev_120",
+    title: "Photographic Recall",
+    description: "Complete 120 revision reviews",
+    icon: "\u{1F451}",
+    category: "academics",
+    rarity: "legendary",
+    requirement: 120,
+    rewardXP: 400,
+    metric: "completed_revisions"
+  },
+  // ── 9. HABITS (8) ──────────────────────────────────────────────────────────
+  {
+    id: "habit_1",
+    title: "Tiny Habit Seed",
+    description: "Log your first daily habit check-in",
+    icon: "\u{1F331}",
+    category: "habits",
+    rarity: "common",
+    requirement: 1,
+    rewardXP: 20,
+    metric: "habit_checkins"
+  },
+  {
+    id: "habit_7",
+    title: "Routine Builder",
+    description: "Complete 7 habit check-ins",
+    icon: "\u{1F331}",
+    category: "habits",
+    rarity: "common",
+    requirement: 7,
+    rewardXP: 40,
+    metric: "habit_checkins"
+  },
+  {
+    id: "habit_15",
+    title: "Daily Ritualist",
+    description: "Complete 15 habit check-ins",
+    icon: "\u{1F331}",
+    category: "habits",
+    rarity: "rare",
+    requirement: 15,
+    rewardXP: 65,
+    metric: "habit_checkins"
+  },
+  {
+    id: "habit_30",
+    title: "Discipline Loop",
+    description: "Complete 30 habit check-ins",
+    icon: "\u{1F525}",
+    category: "habits",
+    rarity: "rare",
+    requirement: 30,
+    rewardXP: 100,
+    metric: "habit_checkins"
+  },
+  {
+    id: "habit_60",
+    title: "Compound Consistency",
+    description: "Complete 60 habit check-ins",
+    icon: "\u{1F525}",
+    category: "habits",
+    rarity: "epic",
+    requirement: 60,
+    rewardXP: 160,
+    metric: "habit_checkins"
+  },
+  {
+    id: "habit_100",
+    title: "Century of Habits",
+    description: "Complete 100 habit check-ins",
+    icon: "\u{1F525}",
+    category: "habits",
+    rarity: "epic",
+    requirement: 100,
+    rewardXP: 240,
+    metric: "habit_checkins"
+  },
+  {
+    id: "habit_250",
+    title: "Atomic System Master",
+    description: "Complete 250 habit check-ins",
+    icon: "\u{1F451}",
+    category: "habits",
+    rarity: "legendary",
+    requirement: 250,
+    rewardXP: 400,
+    metric: "habit_checkins"
+  },
+  {
+    id: "habit_500",
+    title: "Unshakeable Lifestyle",
+    description: "Complete 500 habit check-ins",
+    icon: "\u{1F451}",
+    category: "habits",
+    rarity: "legendary",
+    requirement: 500,
+    rewardXP: 700,
+    metric: "habit_checkins"
+  },
+  // ── 10. FINANCE DISCIPLINE (8) ─────────────────────────────────────────────
+  {
+    id: "bill_1",
+    title: "First Bill Settled",
+    description: "Mark your first bill as paid cleanly",
+    icon: "\u{1F4B3}",
+    category: "finance",
+    rarity: "common",
+    requirement: 1,
+    rewardXP: 25,
+    metric: "paid_bills"
+  },
+  {
+    id: "bill_5",
+    title: "Zero Late Fees",
+    description: "Pay 5 bills through your tracker",
+    icon: "\u{1F4B3}",
+    category: "finance",
+    rarity: "common",
+    requirement: 5,
+    rewardXP: 50,
+    metric: "paid_bills"
+  },
+  {
+    id: "bill_15",
+    title: "Cashflow Guardian",
+    description: "Pay 15 bills cleanly",
+    icon: "\u{1F4B3}",
+    category: "finance",
+    rarity: "rare",
+    requirement: 15,
+    rewardXP: 90,
+    metric: "paid_bills"
+  },
+  {
+    id: "bill_30",
+    title: "Financial Steward",
+    description: "Pay 30 bills cleanly",
+    icon: "\u{1F4B3}",
+    category: "finance",
+    rarity: "epic",
+    requirement: 30,
+    rewardXP: 160,
+    metric: "paid_bills"
+  },
+  {
+    id: "bill_60",
+    title: "Ledger Master",
+    description: "Pay 60 bills cleanly",
+    icon: "\u{1F451}",
+    category: "finance",
+    rarity: "legendary",
+    requirement: 60,
+    rewardXP: 280,
+    metric: "paid_bills"
+  },
+  {
+    id: "goal_funded_1",
+    title: "Reserve Builder",
+    description: "Fund your first savings goal",
+    icon: "\u{1F3E6}",
+    category: "finance",
+    rarity: "common",
+    requirement: 1,
+    rewardXP: 35,
+    metric: "funded_goals"
+  },
+  {
+    id: "goal_funded_3",
+    title: "Multi-Goal Saver",
+    description: "Fund 3 separate savings goals",
+    icon: "\u{1F3E6}",
+    category: "finance",
+    rarity: "rare",
+    requirement: 3,
+    rewardXP: 85,
+    metric: "funded_goals"
+  },
+  {
+    id: "goal_completed_1",
+    title: "Target Achieved",
+    description: "Reach 100% on a savings goal",
+    icon: "\u{1F3C6}",
+    category: "finance",
+    rarity: "epic",
+    requirement: 1,
+    rewardXP: 150,
+    metric: "completed_goals"
+  },
+  // ── 11. LIFETIME XP MILESTONES (8) ─────────────────────────────────────────
+  {
+    id: "xp_250",
+    title: "First Spark of XP",
+    description: "Earn 250 lifetime XP",
+    icon: "\u26A1",
+    category: "milestones",
+    rarity: "common",
+    requirement: 250,
+    rewardXP: 25,
+    metric: "total_xp"
+  },
+  {
+    id: "xp_500",
+    title: "Rising Scholar",
+    description: "Earn 500 lifetime XP",
+    icon: "\u26A1",
+    category: "milestones",
+    rarity: "common",
+    requirement: 500,
+    rewardXP: 40,
+    metric: "total_xp"
+  },
+  {
+    id: "xp_1000",
+    title: "One-Thousand Club",
+    description: "Earn 1,000 lifetime XP",
+    icon: "\u26A1",
+    category: "milestones",
+    rarity: "rare",
+    requirement: 1e3,
+    rewardXP: 75,
+    metric: "total_xp"
+  },
+  {
+    id: "xp_2500",
+    title: "Seasoned Achiever",
+    description: "Earn 2,500 lifetime XP",
+    icon: "\u26A1",
+    category: "milestones",
+    rarity: "rare",
+    requirement: 2500,
+    rewardXP: 120,
+    metric: "total_xp"
+  },
+  {
+    id: "xp_5000",
+    title: "Five-Thousand Vanguard",
+    description: "Earn 5,000 lifetime XP",
+    icon: "\u{1F451}",
+    category: "milestones",
+    rarity: "epic",
+    requirement: 5e3,
+    rewardXP: 200,
+    metric: "total_xp"
   },
   {
     id: "century_club",
     title: "Century Club",
     description: "Earn 10,000 lifetime XP",
     icon: "\u{1F451}",
+    category: "milestones",
+    rarity: "legendary",
     requirement: 1e4,
     rewardXP: 500,
+    metric: "total_xp"
+  },
+  {
+    id: "xp_25000",
+    title: "Apex Scholar",
+    description: "Earn 25,000 lifetime XP",
+    icon: "\u{1F451}",
+    category: "milestones",
+    rarity: "legendary",
+    requirement: 25e3,
+    rewardXP: 750,
+    metric: "total_xp"
+  },
+  {
+    id: "xp_50000",
+    title: "Virus Immortal",
+    description: "Earn 50,000 lifetime XP",
+    icon: "\u{1F451}",
+    category: "milestones",
+    rarity: "legendary",
+    requirement: 5e4,
+    rewardXP: 1200,
     metric: "total_xp"
   }
 ];
@@ -6172,20 +7303,60 @@ function computeAchievementMetrics(db, userId, profile, timezone) {
     (s) => s.userId === userId && s.completed && s.mode === "work" && (s.durationMinutes || 0) >= 5
   );
   const completedTopics = (db.studyTopics || []).filter(
-    (t) => t.userId === userId && t.theory && t.practice
+    (t) => t.userId === userId && !t.deletedAt && t.theory && t.practice
+  ).length;
+  const completedRevisions = (db.studyRevisions || []).filter(
+    (r) => r.userId === userId && !r.deletedAt && (r.status === "mastered" || (r.repetition ?? 0) > 0)
   ).length;
   let nightOwlSessions = 0;
   let earlyBirdSessions = 0;
+  let totalFocusMinutes = 0;
+  let longFocusSessions = 0;
+  const activeDaySet = /* @__PURE__ */ new Set();
   for (const s of completedSessions) {
+    const mins = Math.max(0, Math.round(s.durationMinutes || 0));
+    totalFocusMinutes += mins;
+    if (mins >= 45) longFocusSessions++;
     const hr = getHourInTimezone(s.startedAt, timezone);
     if (hr >= 22 || hr < 4) nightOwlSessions++;
     if (hr >= 5 && hr < 8) earlyBirdSessions++;
+    if (s.startedAt) {
+      activeDaySet.add(formatDateInTimezone(s.startedAt, timezone));
+    }
   }
+  for (const tx of db.xpTransactions || []) {
+    if (tx.userId === userId && tx.createdAt) {
+      activeDaySet.add(formatDateInTimezone(new Date(tx.createdAt), timezone));
+    }
+  }
+  const rawHabits = db.habits || [];
+  let habitCheckins = 0;
+  for (const h of rawHabits) {
+    if (h.userId === userId && !h.deletedAt && Array.isArray(h.completedDates)) {
+      habitCheckins += h.completedDates.length;
+    }
+  }
+  const paidBills = (db.bills || []).filter(
+    (b) => b.userId === userId && !b.deletedAt && b.status === "PAID"
+  ).length;
+  const userGoals = (db.savingsGoals || []).filter((g) => g.userId === userId);
+  const fundedGoals = userGoals.filter((g) => (g.savedPaise || 0) > 0).length;
+  const completedGoals = userGoals.filter(
+    (g) => (g.targetPaise || 0) > 0 && (g.savedPaise || 0) >= g.targetPaise
+  ).length;
   return {
     completed_tasks: completedTasks,
     completed_sessions: completedSessions.length,
+    total_focus_minutes: totalFocusMinutes,
+    long_focus_sessions: longFocusSessions,
     completed_topics: completedTopics,
+    completed_revisions: completedRevisions,
     streak_days: Math.max(profile.currentStreak, profile.longestStreak),
+    active_days: activeDaySet.size,
+    habit_checkins: habitCheckins,
+    paid_bills: paidBills,
+    funded_goals: fundedGoals,
+    completed_goals: completedGoals,
     night_owl_sessions: nightOwlSessions,
     early_bird_sessions: earlyBirdSessions,
     total_xp: profile.totalXP
@@ -6197,12 +7368,14 @@ function buildUserAchievements(db, userId, profile, timezone) {
   return ACHIEVEMENT_CATALOG.map((def) => {
     const val = metrics[def.metric] || 0;
     const unlocked = unlockedSet.has(def.id) || val >= def.requirement;
-    const progress = unlocked ? 100 : Math.min(99, Math.round(val / Math.max(1, def.requirement) * 100));
+    const progress = Math.max(0, Math.floor(val));
     return {
       id: def.id,
       title: def.title,
       description: def.description,
       icon: def.icon,
+      category: def.category,
+      rarity: def.rarity,
       requirement: def.requirement,
       rewardXP: def.rewardXP,
       unlocked,
@@ -6424,6 +7597,8 @@ function awardAuthoritativeXP(db, userId, req) {
         title: def.title,
         description: def.description,
         icon: def.icon,
+        category: def.category,
+        rarity: def.rarity,
         requirement: def.requirement,
         rewardXP: def.rewardXP,
         unlocked: true,

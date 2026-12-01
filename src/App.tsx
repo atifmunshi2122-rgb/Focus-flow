@@ -58,6 +58,7 @@ const TaskManager = lazyWithRetry(() => import('./components/tasks/TaskManager.t
 const HabitTrackerView = lazyWithRetry(() => import('./components/focus/HabitTrackerView.tsx').then((m) => ({ default: m.HabitTrackerView })));
 const FitnessHubView = lazyWithRetry(() => import('./components/fitness/FitnessHubView.tsx').then((m) => ({ default: m.FitnessHubView })));
 const FinanceOverview = lazyWithRetry(() => import('./components/finance/FinanceOverview.tsx').then((m) => ({ default: m.FinanceOverview })));
+const MonthlyAllowanceView = lazyWithRetry(() => import('./components/finance/MonthlyAllowanceView.tsx').then((m) => ({ default: m.MonthlyAllowanceView })));
 const BillsTracker = lazyWithRetry(() => import('./components/finance/BillsTracker.tsx').then((m) => ({ default: m.BillsTracker })));
 const TransactionsLedger = lazyWithRetry(() => import('./components/finance/TransactionsLedger.tsx').then((m) => ({ default: m.TransactionsLedger })));
 const EnvelopeBudgetManager = lazyWithRetry(() => import('./components/finance/EnvelopeBudgetManager.tsx').then((m) => ({ default: m.EnvelopeBudgetManager })));
@@ -84,6 +85,7 @@ const DataRecoveryCenter = lazyWithRetry(() => import('./components/settings/Dat
 const SheetHubView = lazyWithRetry(() => import('./components/sheets-hub/SheetHubView.tsx').then((m) => ({ default: m.SheetHubView })));
 const CareerOsView = lazyWithRetry(() => import('./components/career/CareerOsView.tsx').then((m) => ({ default: m.CareerOsView })));
 import {
+  Banknote,
   Briefcase,
   Check,
   Eye,
@@ -146,6 +148,7 @@ const MOBILE_MORE_SECTIONS: Array<{ title: string; items: MobileMoreItem[] }> = 
   {
     title: 'Wealth & Finance',
     items: [
+      { id: 'allowance', label: 'Monthly Allowance', shortLabel: 'Allowance', icon: Banknote, badge: 'New' },
       { id: 'vaults', label: 'Couple Vaults', shortLabel: 'Vaults', icon: Heart, badge: 'New' },
       { id: 'transactions', label: 'Transactions', shortLabel: 'Ledger', icon: ReceiptText },
       { id: 'bills', label: 'Bills & Payments', shortLabel: 'Bills', icon: CreditCard },
@@ -383,7 +386,7 @@ const MainContent: React.FC = () => {
 
   // 5-Minute Idle Privacy Auto-Blur when viewing Finance tabs
   useEffect(() => {
-    const isFinanceTab = ['finance', 'transactions', 'bills', 'envelopes', 'subscriptions', 'vaults'].includes(
+    const isFinanceTab = ['finance', 'allowance', 'transactions', 'bills', 'envelopes', 'subscriptions', 'vaults'].includes(
       currentTab
     );
     if (!isFinanceTab || privacyBlur) return;
@@ -655,7 +658,7 @@ const MainContent: React.FC = () => {
         {/* Viewport Content Area (scales back cleanly without breaking fixed mobile nav/sheets) */}
         <main
           data-privacy-finance={
-            ['finance', 'transactions', 'bills', 'envelopes', 'subscriptions', 'vaults'].includes(currentTab)
+            ['finance', 'allowance', 'transactions', 'bills', 'envelopes', 'subscriptions', 'vaults'].includes(currentTab)
               ? 'true'
               : undefined
           }
@@ -757,6 +760,10 @@ const MainContent: React.FC = () => {
 
                   {currentTab === 'finance' && (
                     <FinanceOverview onOpenQuickAction={(type, date) => handleOpenQuickAction(type, date, 'finance')} />
+                  )}
+
+                  {currentTab === 'allowance' && (
+                    <MonthlyAllowanceView onOpenQuickAction={(type, date) => handleOpenQuickAction(type, date, 'finance')} />
                   )}
 
                   {currentTab === 'transactions' && <TransactionsLedger />}

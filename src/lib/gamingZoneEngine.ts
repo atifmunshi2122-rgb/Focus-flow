@@ -134,6 +134,8 @@ export const ARCADE_THEMES: Record<ArcadeThemeId, ArcadeThemeMeta> = {
   },
 };
 
+export type ShopItemRarity = 'common' | 'rare' | 'epic' | 'legendary';
+
 export interface ArcadeShopItem {
   id: string;
   title: string;
@@ -141,6 +143,8 @@ export interface ArcadeShopItem {
   description: string;
   costTickets: number;
   kind: 'theme' | 'title' | 'consumable';
+  rarity: ShopItemRarity;
+  previewHex?: string;
   themeId?: ArcadeThemeId;
   titleText?: string;
   consumableReward?: 'tokens_3' | 'freeze_1';
@@ -151,9 +155,11 @@ export const ARCADE_SHOP_ITEMS: ArcadeShopItem[] = [
     id: 'theme_synthwave_gold',
     title: 'Synthwave Gold Cabinet',
     emoji: '🌅',
-    description: 'Golden sunset arcade glow & amber cabinet trim.',
+    description: 'Golden sunset arcade trim & warm amber cabinet chrome.',
     costTickets: 80,
     kind: 'theme',
+    rarity: 'rare',
+    previewHex: '#f59e0b',
     themeId: 'synthwave_gold',
   },
   {
@@ -163,15 +169,19 @@ export const ARCADE_SHOP_ITEMS: ArcadeShopItem[] = [
     description: 'Terminal-green phosphor cabinet styling.',
     costTickets: 90,
     kind: 'theme',
+    rarity: 'rare',
+    previewHex: '#10b981',
     themeId: 'emerald_matrix',
   },
   {
     id: 'theme_sakura_retro',
     title: 'Sakura Retro Cabinet',
     emoji: '🌸',
-    description: 'Soft rose-neon Japanese arcade aesthetic.',
+    description: 'Soft rose-violet Japanese arcade aesthetic.',
     costTickets: 100,
     kind: 'theme',
+    rarity: 'epic',
+    previewHex: '#ec4899',
     themeId: 'sakura_retro',
   },
   {
@@ -181,6 +191,8 @@ export const ARCADE_SHOP_ITEMS: ArcadeShopItem[] = [
     description: 'Equip the "Binary Samurai" badge in Gaming Zone.',
     costTickets: 60,
     kind: 'title',
+    rarity: 'rare',
+    previewHex: '#8b5cf6',
     titleText: 'Binary Samurai',
   },
   {
@@ -190,30 +202,37 @@ export const ARCADE_SHOP_ITEMS: ArcadeShopItem[] = [
     description: 'Equip the "Focus Grandmaster" badge in Gaming Zone.',
     costTickets: 140,
     kind: 'title',
+    rarity: 'legendary',
+    previewHex: '#f59e0b',
     titleText: 'Focus Grandmaster',
   },
   {
     id: 'pack_tokens_3',
-    title: 'Arcade Token Pack (+3 🪙)',
+    title: 'Arcade Token Pack (+3 Tokens)',
     emoji: '🪙',
     description: 'Convert 40 tickets into 3 extra playable Arcade Tokens.',
     costTickets: 40,
     kind: 'consumable',
+    rarity: 'common',
+    previewHex: '#38bdf8',
     consumableReward: 'tokens_3',
   },
   {
     id: 'pack_freeze_1',
-    title: 'Bonus Streak Shield (+1 ❄️)',
+    title: 'Bonus Streak Shield (+1 Shield)',
     emoji: '❄️',
     description: 'Bank an extra Streak Shield token in your Gaming Vault.',
     costTickets: 110,
     kind: 'consumable',
+    rarity: 'epic',
+    previewHex: '#6366f1',
     consumableReward: 'freeze_1',
   },
 ];
 
 export interface GamingZoneStore {
   highScores: Partial<Record<ArcadeGameId, number>>;
+  dailyHighScores?: Record<string, Partial<Record<ArcadeGameId, number>>>;
   gamesPlayed: number;
   ticketsBalance: number;
   ticketsEarnedThisWeek: number;
@@ -251,6 +270,7 @@ export function getLocalDateKey(date: Date = new Date()): string {
 function defaultStore(): GamingZoneStore {
   return {
     highScores: {},
+    dailyHighScores: {},
     gamesPlayed: 0,
     ticketsBalance: 35,
     ticketsEarnedThisWeek: 0,
@@ -280,6 +300,10 @@ export function loadGamingZoneStore(uid?: string | null): GamingZoneStore {
       ...defaultStore(),
       ...parsed,
       highScores: parsed.highScores && typeof parsed.highScores === 'object' ? parsed.highScores : {},
+      dailyHighScores:
+        parsed.dailyHighScores && typeof parsed.dailyHighScores === 'object'
+          ? parsed.dailyHighScores
+          : {},
       ownedShopIds: Array.isArray(parsed.ownedShopIds) ? parsed.ownedShopIds : ['theme_cyber_neon'],
       claimedChallengeDates: Array.isArray(parsed.claimedChallengeDates) ? parsed.claimedChallengeDates : [],
       claimedBossWeeks: Array.isArray(parsed.claimedBossWeeks) ? parsed.claimedBossWeeks : [],
@@ -309,10 +333,16 @@ export function computeArcadeTokenBalance(params: {
   topics: StudyTopic[];
   store: GamingZoneStore;
 }) {
-  const completedSessions = params.focusSessions.filter((s) => s.completed !== false).length;
-  const completedTasks = params.tasks.filter((t) => t.status === 'completed').length;
+  const completedSessions = params.focusSessions.filter(
+    (s) =>
+      (s.mode === 'work' || !s.mode) &&
+      (s.status === 'completed' || (s as unknown as { completed?: boolean }).completed === true)
+  ).length;
+  const completedTasks = params.tasks.filter(
+    (t) => !t.deletedAt && t.status === 'completed'
+  ).length;
   const masteredTopics = params.topics.filter(
-    (t) => t.theory && t.practice && t.pyq
+    (t) => !t.deletedAt && t.theory && t.practice && t.pyq
   ).length;
   const earnedFromWork = completedSessions * 2 + completedTasks * 1 + masteredTopics * 1;
   const totalEarned = earnedFromWork + params.store.bonusTokens;
@@ -413,20 +443,23 @@ export function computeWeeklyBossState(params: {
 
   const focusMinutes = params.focusSessions
     .filter((s) => {
-      if (s.completed === false) return false;
+      if (s.mode && s.mode !== 'work') return false;
+      if (s.status !== 'completed' && (s as unknown as { completed?: boolean }).completed !== true) {
+        return false;
+      }
       const ts = new Date(s.endedAt || s.startedAt || 0).getTime();
       return Number.isFinite(ts) && ts >= weekStartMs;
     })
     .reduce((acc, s) => acc + Math.max(0, Number(s.durationMinutes || 0)), 0);
 
   const tasksDone = params.tasks.filter((t) => {
-    if (t.status !== 'completed') return false;
+    if (t.deletedAt || t.status !== 'completed') return false;
     const ts = new Date(t.completedAt || t.updatedAt || 0).getTime();
     return Number.isFinite(ts) && ts >= weekStartMs;
   }).length;
 
   const topicsMastered = params.topics.filter((t) => {
-    if (!(t.theory && t.practice && t.pyq)) return false;
+    if (t.deletedAt || !(t.theory && t.practice && t.pyq)) return false;
     const ts = new Date(t.updatedAt || t.createdAt || 0).getTime();
     return Number.isFinite(ts) && ts >= weekStartMs;
   }).length;

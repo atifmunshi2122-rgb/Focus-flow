@@ -101,6 +101,7 @@ export type NavTab =
   | 'avatar_studio'
   | 'avatar_qa'
   | 'finance'
+  | 'allowance'
   | 'transactions'
   | 'bills'
   | 'envelopes'
@@ -132,6 +133,7 @@ export const VALID_NAV_TABS: readonly NavTab[] = [
   'avatar_studio',
   ...(import.meta.env?.DEV ? (['avatar_qa'] as const) : []),
   'finance',
+  'allowance',
   'transactions',
   'bills',
   'envelopes',
@@ -3480,6 +3482,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       avatar_studio: '3D Avatar Studio',
       avatar_qa: 'Avatar Visual QA (Dev)',
       finance: 'Finance Overview',
+      allowance: 'Monthly Allowance',
       transactions: 'Transactions Ledger',
       bills: 'Bills & Subscriptions',
       envelopes: 'Cash Envelope Allocator',

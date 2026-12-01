@@ -413,6 +413,7 @@ export const firestoreService = {
       const nonUserSettingsIds = new Set([
         'categories',
         'savings_goals',
+        'monthly_allowance',
         'study_meta',
         'study_import_sources',
         'study_import_history',
