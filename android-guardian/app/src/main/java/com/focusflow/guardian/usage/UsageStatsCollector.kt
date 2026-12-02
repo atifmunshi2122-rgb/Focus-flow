@@ -32,7 +32,7 @@ data class PackageMetadata(
     val category: UsageCategory
 )
 
-interface UsageDataProvider {
+fun interface UsageDataProvider {
     fun collectDailySummary(deviceId: String, date: LocalDate = LocalDate.now()): DailyUsageSummary?
 }
 

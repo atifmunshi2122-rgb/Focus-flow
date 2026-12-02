@@ -8,7 +8,7 @@ import android.os.Process
 import android.provider.Settings
 import com.focusflow.guardian.model.UsageAccessStatus
 
-interface UsageAccessVerifier {
+fun interface UsageAccessVerifier {
     fun checkUsageAccess(): UsageAccessStatus
 }
 

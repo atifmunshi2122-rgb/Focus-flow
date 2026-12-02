@@ -38,8 +38,6 @@ jobs:
 
       - name: Setup Gradle & cache
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-root-directory: android-guardian
 
       - name: Verify Gradle Wrapper
         working-directory: android-guardian
