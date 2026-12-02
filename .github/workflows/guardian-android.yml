@@ -1,0 +1,127 @@
+name: Guardian Android CI
+
+'on':
+  push:
+    branches: [ main, feat/guardian-android-companion ]
+    paths:
+      - 'android-guardian/**'
+      - '.github/workflows/guardian-android.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'android-guardian/**'
+      - '.github/workflows/guardian-android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  detect-android-project:
+    name: Detect Android Project
+    runs-on: ubuntu-latest
+    outputs:
+      present: ${{ steps.check.outputs.present }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check for android-guardian/gradlew
+        id: check
+        run: |
+          if [ -f android-guardian/gradlew ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            echo "Detected android-guardian/gradlew."
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "Android sources are not present in this branch; Android build will be skipped."
+          fi
+
+  android-project-absent-notice:
+    name: Android Build Skipped (No Sources)
+    needs: detect-android-project
+    if: ${{ needs.detect-android-project.outputs.present != 'true' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Explain skipped Android build
+        run: |
+          echo "Android sources (android-guardian/gradlew) are not present in this branch. Skipping Android CI build safely."
+
+  android-build-and-test:
+    name: Android Unit Tests, Lint & Debug APK
+    needs: detect-android-project
+    if: ${{ needs.detect-android-project.outputs.present == 'true' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools platforms;android-35 build-tools;35.0.0
+
+      - name: Setup Gradle & cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Verify Gradle Wrapper
+        working-directory: android-guardian
+        run: ./gradlew --version
+
+      - name: Configure optional Firebase google-services.json & processDebugGoogleServices
+        id: firebase_config
+        working-directory: android-guardian
+        env:
+          GS_B64: ${{ secrets.FOCUSFLOW_GUARDIAN_GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -n "${GS_B64:-}" ]; then
+            printf '%s' "$GS_B64" | base64 --decode > app/google-services.json
+            ./gradlew :app:processDebugGoogleServices --no-daemon
+            grep -q "focus-flow-by-atif" app/build/generated/res/processDebugGoogleServices/debug/values/values.xml
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+            echo "Firebase Google Services processed for focus-flow-by-atif."
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "Optional secret FOCUSFLOW_GUARDIAN_GOOGLE_SERVICES_JSON_BASE64 not set; running unconfigured public CI build."
+          fi
+
+      - name: Run Android Unit Tests
+        working-directory: android-guardian
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
+
+      - name: Run Android Lint
+        working-directory: android-guardian
+        run: ./gradlew :app:lintDebug --no-daemon
+
+      - name: Build Debug APK
+        working-directory: android-guardian
+        run: ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Upload Configured Debug APK Artifact
+        if: steps.firebase_config.outputs.configured == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: focusflow-guardian-android-debug-configured-apk
+          path: android-guardian/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Upload Unconfigured Public Debug APK Artifact
+        if: steps.firebase_config.outputs.configured != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: focusflow-guardian-android-debug-unconfigured-apk
+          path: android-guardian/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Clean up decoded google-services.json
+        if: always()
+        run: rm -f android-guardian/app/google-services.json
