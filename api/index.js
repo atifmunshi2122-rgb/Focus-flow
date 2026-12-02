@@ -17707,6 +17707,7 @@ function createGuardianMemoryStore() {
     devices: /* @__PURE__ */ new Map(),
     dailyUsage: /* @__PURE__ */ new Map(),
     liveSessions: /* @__PURE__ */ new Map(),
+    screenshots: /* @__PURE__ */ new Map(),
     auditEvents: []
   };
 }
@@ -18750,7 +18751,12 @@ async function deleteDeviceUsageHistory(store, actor, deviceId, now = /* @__PURE
     return { deletedCount: keysToDelete.length, deviceId: dev.id };
   });
 }
-var VALID_LIVE_TYPES = /* @__PURE__ */ new Set(["screen_share", "camera_view"]);
+var VALID_LIVE_TYPES = /* @__PURE__ */ new Set([
+  "screen_share",
+  "camera_view",
+  "microphone_audio",
+  "screenshot"
+]);
 var ACTIVE_LIVE_STATUSES = /* @__PURE__ */ new Set([
   "requested",
   "accepted",
@@ -19101,6 +19107,7 @@ async function clearFamilyLiveSessionHistory(store, actor, familyId, now = /* @_
     }
     for (const id of toDelete) {
       store.liveSessions.delete(id);
+      store.screenshots.delete(id);
     }
     const audit = appendAudit(
       store,
@@ -19114,6 +19121,142 @@ async function clearFamilyLiveSessionHistory(store, actor, familyId, now = /* @_
     );
     await mirrorToFirestore("guardianAuditEvents", audit.id, audit);
     return { deletedCount: toDelete.length };
+  });
+}
+var SCREENSHOT_TTL_MS = 5 * 6e4;
+var MAX_SCREENSHOT_BASE64_LEN = 28e5;
+function purgeExpiredScreenshots(store, now) {
+  const nowMs = now.getTime();
+  for (const [id, shot] of store.screenshots.entries()) {
+    const dev = store.devices.get(shot.deviceId);
+    if (!dev || dev.status === "revoked" || Date.parse(shot.expiresAt) <= nowMs) {
+      store.screenshots.delete(id);
+    }
+  }
+}
+async function submitLiveScreenshot(store, deviceActor, input) {
+  return withStoreLock(store, async () => {
+    const now = input.now || /* @__PURE__ */ new Date();
+    expireStaleLiveSessions(store, now);
+    purgeExpiredScreenshots(store, now);
+    const session = store.liveSessions.get(input.sessionId);
+    if (!session) {
+      throw new GuardianServiceError("Screenshot session not found.", 404, "LIVE_SESSION_NOT_FOUND");
+    }
+    verifyCompanionDeviceAccess(store, deviceActor, session.deviceId, input.deviceSessionSecret);
+    if (session.sessionType !== "screenshot") {
+      throw new GuardianServiceError("Session is not a screenshot request.", 400, "INVALID_LIVE_SESSION_TYPE");
+    }
+    if (session.status !== "accepted") {
+      throw new GuardianServiceError(
+        `Screenshot upload rejected while session is "${session.status}".`,
+        409,
+        "SCREENSHOT_ALREADY_CONSUMED_OR_INVALID"
+      );
+    }
+    const nowIso = now.toISOString();
+    if (input.captureBlocked) {
+      session.status = "capture_blocked";
+      session.endedAt = nowIso;
+      session.terminationReason = (input.blockReason || "flag_secure_or_protected").slice(0, 64);
+      const audit2 = appendAudit(
+        store,
+        {
+          familyId: session.familyId,
+          actorUid: deviceActor.uid,
+          action: "screenshot_capture_blocked",
+          targetId: session.sessionId,
+          summary: `Screenshot blocked by OS/FLAG_SECURE on "${session.deviceNickname}"`
+        },
+        now
+      );
+      await Promise.all([
+        mirrorToFirestore("guardianLiveSessions", session.sessionId, session),
+        mirrorToFirestore("guardianAuditEvents", audit2.id, audit2)
+      ]);
+      return { session, delivered: false };
+    }
+    const mimeType = input.mimeType === "image/jpeg" ? "image/jpeg" : input.mimeType === "image/png" ? "image/png" : null;
+    if (!mimeType) {
+      throw new GuardianServiceError("Unsupported screenshot mimeType (expected image/png or image/jpeg).", 400, "INVALID_SCREENSHOT_MIME");
+    }
+    const cleanB64 = String(input.imageBase64 || "").trim();
+    if (!cleanB64 || cleanB64.length > MAX_SCREENSHOT_BASE64_LEN || !/^[A-Za-z0-9+/=]+$/.test(cleanB64)) {
+      throw new GuardianServiceError("Invalid or oversized screenshot payload.", 400, "INVALID_SCREENSHOT_PAYLOAD");
+    }
+    const shot = {
+      sessionId: session.sessionId,
+      familyId: session.familyId,
+      deviceId: session.deviceId,
+      deviceNickname: session.deviceNickname,
+      mimeType,
+      imageBase64: cleanB64,
+      capturedAt: nowIso,
+      expiresAt: new Date(now.getTime() + SCREENSHOT_TTL_MS).toISOString()
+    };
+    store.screenshots.set(session.sessionId, shot);
+    session.status = "ended";
+    session.connectedAt = nowIso;
+    session.endedAt = nowIso;
+    session.terminationReason = "screenshot_delivered";
+    const audit = appendAudit(
+      store,
+      {
+        familyId: session.familyId,
+        actorUid: deviceActor.uid,
+        action: "screenshot_delivered",
+        targetId: session.sessionId,
+        summary: `One-shot screenshot delivered from "${session.deviceNickname}" (ephemeral, not persisted)`
+      },
+      now
+    );
+    await Promise.all([
+      mirrorToFirestore("guardianLiveSessions", session.sessionId, session),
+      mirrorToFirestore("guardianAuditEvents", audit.id, audit)
+    ]);
+    return { session, delivered: true };
+  });
+}
+function getLiveScreenshot(store, actor, sessionId, now = /* @__PURE__ */ new Date()) {
+  purgeExpiredScreenshots(store, now);
+  const session = store.liveSessions.get(sessionId);
+  if (!session) {
+    throw new GuardianServiceError("Screenshot session not found.", 404, "LIVE_SESSION_NOT_FOUND");
+  }
+  requireGuardianOrOwner(store, session.familyId, actor.uid);
+  const shot = store.screenshots.get(sessionId);
+  if (!shot) {
+    throw new GuardianServiceError("Screenshot has expired, been cleared, or not yet delivered.", 404, "SCREENSHOT_NOT_AVAILABLE");
+  }
+  return { screenshot: shot };
+}
+async function clearLiveScreenshot(store, actor, sessionId, now = /* @__PURE__ */ new Date()) {
+  return withStoreLock(store, async () => {
+    const session = store.liveSessions.get(sessionId);
+    if (!session) {
+      throw new GuardianServiceError("Screenshot session not found.", 404, "LIVE_SESSION_NOT_FOUND");
+    }
+    const { membership } = requireActiveMembership(store, session.familyId, actor.uid);
+    const isGuardian = membership.role === "owner" || membership.role === "guardian";
+    if (!isGuardian && session.deviceOwnerUid !== actor.uid) {
+      throw new GuardianServiceError("Unauthorized to clear this screenshot.", 403, "FORBIDDEN");
+    }
+    const existed = store.screenshots.delete(sessionId);
+    if (existed) {
+      const audit = appendAudit(
+        store,
+        {
+          familyId: session.familyId,
+          actorUid: actor.uid,
+          action: "screenshot_cleared",
+          targetId: sessionId,
+          summary: `Cleared ephemeral screenshot for "${session.deviceNickname}"`
+        },
+        now
+      );
+      await mirrorToFirestore("guardianAuditEvents", audit.id, audit);
+    }
+    return { cleared: existed };
   });
 }
 
@@ -19467,6 +19610,46 @@ guardianRouter.delete("/guardian/families/:familyId/live-sessions", async (req, 
       defaultGuardianStore,
       toActor(req),
       String(req.params.familyId || "")
+    );
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.post("/guardian/live-sessions/:sessionId/screenshot", async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const result = await submitLiveScreenshot(defaultGuardianStore, toActor(req), {
+      sessionId: String(req.params.sessionId || ""),
+      deviceSessionSecret: String(body.deviceSessionSecret || ""),
+      captureBlocked: body.captureBlocked === true,
+      blockReason: typeof body.blockReason === "string" ? body.blockReason : void 0,
+      mimeType: typeof body.mimeType === "string" ? body.mimeType : void 0,
+      imageBase64: typeof body.imageBase64 === "string" ? body.imageBase64 : void 0
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.get("/guardian/live-sessions/:sessionId/screenshot", (req, res) => {
+  try {
+    const result = getLiveScreenshot(
+      defaultGuardianStore,
+      toActor(req),
+      String(req.params.sessionId || "")
+    );
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.delete("/guardian/live-sessions/:sessionId/screenshot", async (req, res) => {
+  try {
+    const result = await clearLiveScreenshot(
+      defaultGuardianStore,
+      toActor(req),
+      String(req.params.sessionId || "")
     );
     res.status(200).json(result);
   } catch (err) {

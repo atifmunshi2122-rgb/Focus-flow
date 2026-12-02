@@ -25,7 +25,9 @@ import com.focusflow.guardian.live.LiveSessionController
 import com.focusflow.guardian.live.LiveSessionInfo
 import com.focusflow.guardian.live.LiveSessionStatus
 import com.focusflow.guardian.live.LiveSessionType
+import com.focusflow.guardian.live.MicrophoneSessionBridge
 import com.focusflow.guardian.live.ScreenShareSessionManager
+import com.focusflow.guardian.live.ScreenshotSessionBridge
 import com.focusflow.guardian.model.ConnectionState
 import com.focusflow.guardian.model.DailyUsageSummary
 import com.focusflow.guardian.model.DeviceCredentials
@@ -75,12 +77,17 @@ class MainActivity : ComponentActivity() {
     private var scannedPairingState by mutableStateOf<ParsedPairingInput?>(null)
     private var incomingLiveRequestState by mutableStateOf<LiveSessionInfo?>(null)
     private var activeLiveSessionState by mutableStateOf<LiveSessionInfo?>(null)
+    private var activeMicSessionState by mutableStateOf<LiveSessionInfo?>(null)
+    private var micMutedState by mutableStateOf(true)
     private var hasCameraPermState by mutableStateOf(false)
+    private var hasAudioPermState by mutableStateOf(false)
     private var bannerMessage by mutableStateOf<String?>(null)
     private var isBusyState by mutableStateOf(false)
 
     private var pendingScreenShareSession: LiveSessionInfo? = null
+    private var pendingScreenshotSession: LiveSessionInfo? = null
     private var pendingCameraSession: LiveSessionInfo? = null
+    private var pendingMicSession: LiveSessionInfo? = null
 
     private val screenCaptureLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -108,6 +115,37 @@ class MainActivity : ComponentActivity() {
         if (granted && session != null) {
             acceptAndStartCamera(session)
         } else if (session != null) {
+            reportLivePermissionDenied(session)
+        }
+    }
+
+    private val audioPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasAudioPermState = granted
+        val session = pendingMicSession
+        pendingMicSession = null
+        if (granted && session != null) {
+            acceptAndStartMicrophone(session)
+        } else if (session != null) {
+            reportLivePermissionDenied(session)
+        }
+    }
+
+    private val screenshotCaptureLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val session = pendingScreenshotSession
+        pendingScreenshotSession = null
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null && session != null) {
+            if (!liveController.consumeScreenshotProjectionToken(session.sessionId)) {
+                bannerMessage = "Screenshot projection token already consumed."
+                return@registerForActivityResult
+            }
+            acceptAndRunOneShotScreenshot(session, data)
+        } else if (session != null) {
+            liveController.completeScreenshotSession()
             reportLivePermissionDenied(session)
         }
     }
@@ -165,7 +203,10 @@ class MainActivity : ComponentActivity() {
                     scannedPairingInput = scannedPairingState,
                     incomingLiveRequest = incomingLiveRequestState,
                     activeLiveSession = activeLiveSessionState,
+                    activeMicrophoneSession = activeMicSessionState,
+                    isMicrophoneMuted = micMutedState,
                     hasCameraPermission = hasCameraPermState,
+                    hasAudioPermission = hasAudioPermState,
                     statusBannerMessage = bannerMessage,
                     isBusy = isBusyState,
                     onSignInWithEmail = ::handleEmailSignIn,
@@ -180,6 +221,8 @@ class MainActivity : ComponentActivity() {
                     onRejectLiveRequest = ::handleRejectLiveRequest,
                     onSwitchLiveCamera = ::handleSwitchLiveCamera,
                     onStopLiveSession = ::handleStopLiveSession,
+                    onToggleMicrophoneMute = ::handleToggleMicrophoneMute,
+                    onStopMicrophoneSession = ::handleStopMicrophoneSession,
                     onDeleteUsageData = ::handleDeleteUsageData,
                     onRevokeAndDisconnect = ::handleRevokeAndDisconnect
                 )
@@ -203,6 +246,8 @@ class MainActivity : ComponentActivity() {
         firebaseConfiguredState = authManager.isFirebaseConfigured
         currentUserState = authManager.currentUser()
         hasCameraPermState = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        hasAudioPermState = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
 
         val creds = store.loadCredentials()
@@ -244,17 +289,30 @@ class MainActivity : ComponentActivity() {
                             liveController.canAcceptIncomingRequest(it, creds.revoked)
                     }
                     incomingLiveRequestState = requested
-                    val active = res.data.firstOrNull {
-                        it.status == LiveSessionStatus.ACCEPTED ||
-                            it.status == LiveSessionStatus.CONNECTING ||
-                            it.status == LiveSessionStatus.LIVE
+                    val activeVideo = res.data.firstOrNull {
+                        (it.sessionType == LiveSessionType.SCREEN_SHARE || it.sessionType == LiveSessionType.CAMERA_VIEW) &&
+                            (it.status == LiveSessionStatus.ACCEPTED ||
+                                it.status == LiveSessionStatus.CONNECTING ||
+                                it.status == LiveSessionStatus.LIVE)
                     }
-                    if (active == null && activeLiveSessionState != null) {
+                    if (activeVideo == null && activeLiveSessionState != null) {
                         ScreenShareSessionManager.requestStop(applicationContext)
                         CameraSessionBridge.requestStop(applicationContext)
                         liveController.terminateActiveSession(LiveSessionController.TerminationTrigger.GUARDIAN_ENDED)
                     }
-                    activeLiveSessionState = active
+                    activeLiveSessionState = activeVideo
+
+                    val activeMic = res.data.firstOrNull {
+                        it.sessionType == LiveSessionType.MICROPHONE_AUDIO &&
+                            (it.status == LiveSessionStatus.ACCEPTED ||
+                                it.status == LiveSessionStatus.CONNECTING ||
+                                it.status == LiveSessionStatus.LIVE)
+                    }
+                    if (activeMic == null && activeMicSessionState != null) {
+                        MicrophoneSessionBridge.requestStop(applicationContext)
+                        liveController.terminateMicrophoneSession(LiveSessionController.TerminationTrigger.GUARDIAN_ENDED)
+                    }
+                    activeMicSessionState = activeMic
                 }
                 else -> {}
             }
@@ -262,22 +320,112 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleAcceptLiveRequest(session: LiveSessionInfo) {
-        if (session.sessionType == LiveSessionType.SCREEN_SHARE) {
-            if (!liveController.beginScreenShareConsent(session)) {
-                bannerMessage = "Unable to start screen-share consent."
-                return
+        when (session.sessionType) {
+            LiveSessionType.SCREEN_SHARE -> {
+                if (!liveController.beginScreenShareConsent(session)) {
+                    bannerMessage = "Unable to start screen-share consent."
+                    return
+                }
+                pendingScreenShareSession = session
+                val projectionMgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                screenCaptureLauncher.launch(projectionMgr.createScreenCaptureIntent())
             }
-            pendingScreenShareSession = session
-            val projectionMgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            screenCaptureLauncher.launch(projectionMgr.createScreenCaptureIntent())
-        } else {
-            if (hasCameraPermState) {
-                acceptAndStartCamera(session)
-            } else {
-                pendingCameraSession = session
-                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            LiveSessionType.CAMERA_VIEW -> {
+                if (hasCameraPermState) {
+                    acceptAndStartCamera(session)
+                } else {
+                    pendingCameraSession = session
+                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                }
+            }
+            LiveSessionType.MICROPHONE_AUDIO -> {
+                if (hasAudioPermState) {
+                    acceptAndStartMicrophone(session)
+                } else {
+                    pendingMicSession = session
+                    audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            }
+            LiveSessionType.SCREENSHOT -> {
+                if (!liveController.beginScreenshotConsent(session)) {
+                    bannerMessage = "Unable to start screenshot consent."
+                    return
+                }
+                pendingScreenshotSession = session
+                val projectionMgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                screenshotCaptureLauncher.launch(projectionMgr.createScreenCaptureIntent())
             }
         }
+    }
+
+    private fun acceptAndStartMicrophone(session: LiveSessionInfo) {
+        if (!liveController.beginMicrophoneSession(session, hasAudioPermState)) {
+            bannerMessage = "Microphone permission and foreground visibility are required."
+            return
+        }
+        val creds = store.loadCredentials() ?: return
+        isBusyState = true
+        lifecycleScope.launch {
+            val token = authManager.getIdToken(false)
+            if (token.isNullOrBlank()) {
+                bannerMessage = "Sign-in required to accept microphone session."
+                isBusyState = false
+                return@launch
+            }
+            when (val res = api.respondLiveSession(token, creds, session.sessionId, "accept")) {
+                is ApiResult.Success -> {
+                    val (updated, ice) = res.data
+                    incomingLiveRequestState = null
+                    activeMicSessionState = updated
+                    micMutedState = false
+                    MicrophoneSessionBridge.stageStart(applicationContext, updated, ice)
+                    bannerMessage = "Live microphone session started."
+                }
+                is ApiResult.HttpError -> bannerMessage = "Unable to accept: ${res.message}"
+                is ApiResult.NetworkError -> bannerMessage = "Network error: ${res.message}"
+            }
+            isBusyState = false
+        }
+    }
+
+    private fun acceptAndRunOneShotScreenshot(session: LiveSessionInfo, projectionData: Intent) {
+        val creds = store.loadCredentials() ?: return
+        isBusyState = true
+        lifecycleScope.launch {
+            val token = authManager.getIdToken(false)
+            if (token.isNullOrBlank()) {
+                bannerMessage = "Sign-in required to deliver screenshot."
+                isBusyState = false
+                return@launch
+            }
+            when (val res = api.respondLiveSession(token, creds, session.sessionId, "accept")) {
+                is ApiResult.Success -> {
+                    incomingLiveRequestState = null
+                    ScreenshotSessionBridge.stageOneShot(applicationContext, res.data.first, projectionData)
+                    liveController.completeScreenshotSession()
+                    bannerMessage = "Capturing approved one-shot screenshot..."
+                }
+                is ApiResult.HttpError -> bannerMessage = "Unable to accept: ${res.message}"
+                is ApiResult.NetworkError -> bannerMessage = "Network error: ${res.message}"
+            }
+            isBusyState = false
+        }
+    }
+
+    private fun handleToggleMicrophoneMute() {
+        val nextMuted = !micMutedState
+        if (liveController.setMicrophoneMuted(nextMuted)) {
+            micMutedState = nextMuted
+            MicrophoneSessionBridge.setMuted(nextMuted)
+        }
+    }
+
+    private fun handleStopMicrophoneSession() {
+        MicrophoneSessionBridge.requestStop(applicationContext)
+        liveController.terminateMicrophoneSession(LiveSessionController.TerminationTrigger.USER_STOPPED)
+        activeMicSessionState = null
+        micMutedState = true
+        bannerMessage = "Microphone sharing stopped."
     }
 
     private fun acceptAndStartScreenShare(session: LiveSessionInfo, projectionData: Intent) {

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Activity, Monitor, ShieldAlert, Video, VideoOff } from 'lucide-react';
+import { Activity, Mic, MicOff, Monitor, ShieldAlert, Video, VideoOff } from 'lucide-react';
 import {
   guardianLiveApi,
   type GuardianIceServerDto,
@@ -14,6 +14,32 @@ interface GuardianLivePlayerProps {
   onEndSession: () => void;
 }
 
+function mapStatusLabel(status: GuardianLiveSessionDto['status'], isAudioMuted: boolean): string {
+  switch (status) {
+    case 'requested':
+      return 'Waiting for Device Approval';
+    case 'permission_required':
+      return 'Permission Required';
+    case 'rejected':
+      return 'Rejected';
+    case 'accepted':
+    case 'connecting':
+      return 'Connecting';
+    case 'live':
+      return isAudioMuted ? 'Muted' : 'Active';
+    case 'capture_blocked':
+      return 'Capture Blocked';
+    case 'ended':
+      return 'Ended';
+    case 'expired':
+      return 'Expired';
+    case 'revoked':
+      return 'Revoked';
+    default:
+      return 'Failed';
+  }
+}
+
 export const GuardianLivePlayer: React.FC<GuardianLivePlayerProps> = ({
   session,
   iceServers,
@@ -21,17 +47,25 @@ export const GuardianLivePlayer: React.FC<GuardianLivePlayerProps> = ({
   onEndSession,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const seenSignalsRef = useRef<Set<string>>(new Set());
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
   const remoteDescSetRef = useRef(false);
 
-  const [hasVideoTrack, setHasVideoTrack] = useState(false);
+  const isAudioSession = session.sessionType === 'microphone_audio';
+  const [hasMediaTrack, setHasMediaTrack] = useState(false);
+  const [viewerMuted, setViewerMuted] = useState(false);
   const [iceState, setIceState] = useState<string>('new');
   const [elapsedSec, setElapsedSec] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Track session duration only while live
+  useEffect(() => {
+    if (audioRef.current) {
+      audioRef.current.muted = viewerMuted;
+    }
+  }, [viewerMuted]);
+
   useEffect(() => {
     if (session.status !== 'live' && session.status !== 'connecting') {
       setElapsedSec(0);
@@ -44,13 +78,12 @@ export const GuardianLivePlayer: React.FC<GuardianLivePlayerProps> = ({
     return () => window.clearInterval(timer);
   }, [session.status, session.connectedAt, session.acceptedAt, session.requestedAt]);
 
-  // Manage WebRTC PeerConnection & signaling poll
   useEffect(() => {
     let cancelled = false;
     seenSignalsRef.current = new Set();
     pendingIceRef.current = [];
     remoteDescSetRef.current = false;
-    setHasVideoTrack(false);
+    setHasMediaTrack(false);
     setErrorMsg(null);
 
     if (typeof RTCPeerConnection === 'undefined') {
@@ -63,10 +96,15 @@ export const GuardianLivePlayer: React.FC<GuardianLivePlayerProps> = ({
 
     pc.ontrack = (ev) => {
       const stream = ev.streams?.[0] || new MediaStream([ev.track]);
-      if (videoRef.current) {
+      if (isAudioSession || ev.track.kind === 'audio') {
+        if (audioRef.current) {
+          audioRef.current.srcObject = stream;
+          audioRef.current.muted = viewerMuted;
+        }
+      } else if (videoRef.current) {
         videoRef.current.srcObject = stream;
       }
-      setHasVideoTrack(true);
+      setHasMediaTrack(true);
     };
 
     pc.onicecandidate = (ev) => {
@@ -107,6 +145,7 @@ export const GuardianLivePlayer: React.FC<GuardianLivePlayerProps> = ({
           res.session.status === 'expired' ||
           res.session.status === 'revoked' ||
           res.session.status === 'permission_required' ||
+          res.session.status === 'capture_blocked' ||
           res.session.status === 'failed'
         ) {
           return;
@@ -157,9 +196,8 @@ export const GuardianLivePlayer: React.FC<GuardianLivePlayerProps> = ({
         pc.close();
       } catch {}
       pcRef.current = null;
-      if (videoRef.current) {
-        videoRef.current.srcObject = null;
-      }
+      if (videoRef.current) videoRef.current.srcObject = null;
+      if (audioRef.current) audioRef.current.srcObject = null;
     };
   }, [session.sessionId]);
 
@@ -173,20 +211,30 @@ export const GuardianLivePlayer: React.FC<GuardianLivePlayerProps> = ({
     session.status === 'expired' ||
     session.status === 'revoked' ||
     session.status === 'permission_required' ||
+    session.status === 'capture_blocked' ||
     session.status === 'failed';
+
+  const statusText = mapStatusLabel(session.status, isAudioSession && viewerMuted);
 
   return (
     <ThemeCard variant="elevated" className="p-5 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
-          {session.sessionType === 'screen_share' ? (
+          {isAudioSession ? (
+            viewerMuted ? <MicOff className="w-5 h-5 text-amber-400" /> : <Mic className="w-5 h-5 text-emerald-400" />
+          ) : session.sessionType === 'screen_share' ? (
             <Monitor className="w-5 h-5 text-emerald-400" />
           ) : (
             <Video className="w-5 h-5 text-emerald-400" />
           )}
           <div>
             <h3 className="text-sm font-bold text-[var(--ff-text-primary)]">
-              {session.sessionType === 'screen_share' ? 'Live Screen Share' : 'Live Camera View'} — {session.deviceNickname}
+              {isAudioSession
+                ? 'Live Microphone'
+                : session.sessionType === 'screen_share'
+                  ? 'Live Screen Share'
+                  : 'Live Camera View'}{' '}
+              — {session.deviceNickname}
             </h3>
             <p className="text-[11px] text-[var(--ff-text-muted)]">
               Session {session.sessionId} · Duration {durationStr} · WebRTC {iceState}
@@ -195,12 +243,17 @@ export const GuardianLivePlayer: React.FC<GuardianLivePlayerProps> = ({
         </div>
 
         <div className="flex items-center gap-2">
-          <ThemeBadge tone={session.status === 'live' ? 'success' : isTerminated ? 'danger' : 'warning'}>
-            {session.status.replace(/_/g, ' ').toUpperCase()}
+          <ThemeBadge tone={session.status === 'live' ? (isAudioSession && viewerMuted ? 'warning' : 'success') : isTerminated ? 'danger' : 'warning'}>
+            {statusText}
           </ThemeBadge>
+          {isAudioSession && !isTerminated && (
+            <ThemeButton size="sm" variant="secondary" onClick={() => setViewerMuted((m) => !m)}>
+              {viewerMuted ? 'Unmute' : 'Mute'}
+            </ThemeButton>
+          )}
           {!isTerminated && (
             <ThemeButton size="sm" variant="danger" onClick={onEndSession}>
-              End Session
+              {isAudioSession ? 'End Audio Session' : 'End Session'}
             </ThemeButton>
           )}
         </div>
@@ -213,44 +266,68 @@ export const GuardianLivePlayer: React.FC<GuardianLivePlayerProps> = ({
         </div>
       )}
 
-      {/* Never show a fake video player before a real WebRTC track arrives */}
-      <div className="relative overflow-hidden rounded-xl border border-[var(--ff-border-subtle)] bg-black/80 min-h-[260px] flex items-center justify-center">
-        <video
-          ref={videoRef}
-          autoPlay
-          playsInline
-          muted
-          className={`w-full max-h-[520px] object-contain ${hasVideoTrack ? 'block' : 'hidden'}`}
-        />
+      {isAudioSession ? (
+        <div className="rounded-xl border border-[var(--ff-border-subtle)] bg-black/50 p-5 text-center space-y-2">
+          <audio ref={audioRef} autoPlay className="hidden" />
+          {hasMediaTrack && !isTerminated ? (
+            <>
+              <Mic className={`w-8 h-8 mx-auto ${viewerMuted ? 'text-amber-400' : 'text-emerald-400 animate-pulse'}`} />
+              <p className="text-sm font-semibold text-[var(--ff-text-primary)]">
+                {viewerMuted ? 'Microphone Stream Muted (Viewer)' : 'Live Microphone Audio Active'}
+              </p>
+              <p className="text-xs text-[var(--ff-text-muted)]">
+                Encrypted WebRTC audio-only stream (DTLS-SRTP). Zero audio is recorded or stored.
+              </p>
+            </>
+          ) : (
+            <>
+              <Activity className="w-8 h-8 mx-auto text-amber-400" />
+              <p className="text-sm font-semibold text-[var(--ff-text-primary)]">{statusText}</p>
+              <p className="text-xs text-[var(--ff-text-muted)]">
+                {isTerminated
+                  ? `Reason: ${session.terminationReason || 'closed'}`
+                  : 'Waiting for explicit microphone approval and WebRTC audio track from Android device.'}
+              </p>
+            </>
+          )}
+        </div>
+      ) : (
+        <div className="relative overflow-hidden rounded-xl border border-[var(--ff-border-subtle)] bg-black/80 min-h-[260px] flex items-center justify-center">
+          <video
+            ref={videoRef}
+            autoPlay
+            playsInline
+            muted
+            className={`w-full max-h-[520px] object-contain ${hasMediaTrack ? 'block' : 'hidden'}`}
+          />
 
-        {!hasVideoTrack && (
-          <div className="p-6 text-center space-y-2">
-            {isTerminated ? (
-              <>
-                <VideoOff className="w-8 h-8 mx-auto text-rose-400" />
-                <p className="text-sm font-semibold text-[var(--ff-text-primary)]">
-                  Session {session.status.replace(/_/g, ' ')}
-                </p>
-                <p className="text-xs text-[var(--ff-text-muted)]">
-                  Reason: {session.terminationReason || 'closed'}
-                </p>
-              </>
-            ) : (
-              <>
-                <Activity className="w-8 h-8 mx-auto text-amber-400 animate-pulse" />
-                <p className="text-sm font-semibold text-[var(--ff-text-primary)]">
-                  {session.status === 'requested'
-                    ? 'Waiting for explicit approval on Android device...'
-                    : 'Negotiating encrypted WebRTC video stream...'}
-                </p>
-                <p className="text-xs text-[var(--ff-text-muted)]">
-                  No video is displayed until the Android companion grants permission and sends a real WebRTC track.
-                </p>
-              </>
-            )}
-          </div>
-        )}
-      </div>
+          {!hasMediaTrack && (
+            <div className="p-6 text-center space-y-2">
+              {isTerminated ? (
+                <>
+                  <VideoOff className="w-8 h-8 mx-auto text-rose-400" />
+                  <p className="text-sm font-semibold text-[var(--ff-text-primary)]">{statusText}</p>
+                  <p className="text-xs text-[var(--ff-text-muted)]">
+                    Reason: {session.terminationReason || 'closed'}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <Activity className="w-8 h-8 mx-auto text-amber-400 animate-pulse" />
+                  <p className="text-sm font-semibold text-[var(--ff-text-primary)]">
+                    {session.status === 'requested'
+                      ? 'Waiting for explicit approval on Android device...'
+                      : 'Negotiating encrypted WebRTC video stream...'}
+                  </p>
+                  <p className="text-xs text-[var(--ff-text-muted)]">
+                    No video is displayed until the Android companion grants permission and sends a real WebRTC track.
+                  </p>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </ThemeCard>
   );
 };

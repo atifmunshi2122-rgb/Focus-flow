@@ -5,6 +5,7 @@ import {
   approveDevicePairing,
   cancelPairingSession,
   clearFamilyLiveSessionHistory,
+  clearLiveScreenshot,
   createDevicePairingSession,
   createFamilyInvitation,
   createGuardianFamily,
@@ -14,6 +15,7 @@ import {
   endLiveSession,
   getFamilyUsageInsights,
   getGuardianWorkspaceSnapshot,
+  getLiveScreenshot,
   getLiveSessionDetails,
   GuardianServiceError,
   heartbeatLiveSession,
@@ -26,6 +28,7 @@ import {
   respondToFamilyInvitation,
   respondToLiveSession,
   revokeGuardianDevice,
+  submitLiveScreenshot,
   syncDeviceUsageSummaries,
   transferFamilyOwnership,
   type ActorIdentity,
@@ -420,6 +423,49 @@ guardianRouter.delete('/guardian/families/:familyId/live-sessions', async (req: 
       defaultGuardianStore,
       toActor(req),
       String(req.params.familyId || '')
+    );
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+
+guardianRouter.post('/guardian/live-sessions/:sessionId/screenshot', async (req: Request, res: Response) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const result = await submitLiveScreenshot(defaultGuardianStore, toActor(req), {
+      sessionId: String(req.params.sessionId || ''),
+      deviceSessionSecret: String(body.deviceSessionSecret || ''),
+      captureBlocked: body.captureBlocked === true,
+      blockReason: typeof body.blockReason === 'string' ? body.blockReason : undefined,
+      mimeType: typeof body.mimeType === 'string' ? body.mimeType : undefined,
+      imageBase64: typeof body.imageBase64 === 'string' ? body.imageBase64 : undefined,
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+
+guardianRouter.get('/guardian/live-sessions/:sessionId/screenshot', (req: Request, res: Response) => {
+  try {
+    const result = getLiveScreenshot(
+      defaultGuardianStore,
+      toActor(req),
+      String(req.params.sessionId || '')
+    );
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+
+guardianRouter.delete('/guardian/live-sessions/:sessionId/screenshot', async (req: Request, res: Response) => {
+  try {
+    const result = await clearLiveScreenshot(
+      defaultGuardianStore,
+      toActor(req),
+      String(req.params.sessionId || '')
     );
     res.status(200).json(result);
   } catch (err) {

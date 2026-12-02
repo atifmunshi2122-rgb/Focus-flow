@@ -19,6 +19,8 @@ object ScreenShareForegroundNotification {
     const val CHANNEL_ID = "focusflow_guardian_live_view"
     const val NOTIFICATION_ID_SCREEN = 3301
     const val NOTIFICATION_ID_CAMERA = 3302
+    const val NOTIFICATION_ID_MICROPHONE = 3303
+    const val NOTIFICATION_ID_SCREENSHOT = 3304
     const val ACTION_STOP_LIVE_SHARE = "com.focusflow.guardian.ACTION_STOP_LIVE_SHARE"
 
     fun ensureChannel(context: Context) {
@@ -58,15 +60,21 @@ object ScreenShareForegroundNotification {
 
         val stopPendingIntent = PendingIntent.getService(
             context,
-            if (sessionType == LiveSessionType.SCREEN_SHARE) 201 else 202,
+            when (sessionType) {
+                LiveSessionType.SCREEN_SHARE -> 201
+                LiveSessionType.CAMERA_VIEW -> 202
+                LiveSessionType.MICROPHONE_AUDIO -> 203
+                LiveSessionType.SCREENSHOT -> 204
+            },
             stopServiceIntent.apply { action = ACTION_STOP_LIVE_SHARE },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val title = if (sessionType == LiveSessionType.SCREEN_SHARE) {
-            "Screen sharing active"
-        } else {
-            "Camera sharing active"
+        val title = when (sessionType) {
+            LiveSessionType.SCREEN_SHARE -> "Screen sharing active"
+            LiveSessionType.CAMERA_VIEW -> "Camera sharing active"
+            LiveSessionType.MICROPHONE_AUDIO -> "Microphone sharing active"
+            LiveSessionType.SCREENSHOT -> "Capturing approved screenshot"
         }
         val text = "Streaming to $requesterName via FocusFlow Guardian. Tap Stop to end immediately."
 

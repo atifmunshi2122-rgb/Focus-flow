@@ -1,9 +1,10 @@
 package com.focusflow.guardian.live
 
 /**
- * Pure Kotlin state & policy controller for Live Screen Share and Live Camera View.
- * Enforces explicit per-session consent, single-use MediaProjection tokens,
- * foreground-only camera start, and immediate teardown on stop/lock/revocation.
+ * Pure Kotlin state & policy controller for Live Screen Share, Live Camera View,
+ * Live Microphone Audio, and On-Demand Screenshot.
+ * Enforces explicit per-session consent, independent camera/mic authorization,
+ * single-use MediaProjection tokens, foreground-only capture start, and immediate teardown.
  */
 class LiveSessionController {
 
@@ -15,16 +16,36 @@ class LiveSessionController {
         PERMISSION_REVOKED("permission_revoked"),
         DEVICE_REVOKED("device_revoked"),
         WEBRTC_FAILED("webrtc_failed"),
-        PROCESS_CLEANUP("process_cleanup")
+        PROCESS_CLEANUP("process_cleanup"),
+        CAPTURE_BLOCKED("flag_secure_or_protected")
     }
 
     var activeSession: LiveSessionInfo? = null
         private set
 
+    var activeMicrophoneSession: LiveSessionInfo? = null
+        private set
+
+    var activeScreenshotSession: LiveSessionInfo? = null
+        private set
+
     var hasConsentedCurrentSession: Boolean = false
         private set
 
+    var hasConsentedMicrophoneSession: Boolean = false
+        private set
+
+    var hasConsentedScreenshotSession: Boolean = false
+        private set
+
     var hasConsumedProjectionToken: Boolean = false
+        private set
+
+    var hasConsumedScreenshotToken: Boolean = false
+        private set
+
+    // Default microphone state: OFF (muted) until explicitly started/unmuted
+    var isMicrophoneMuted: Boolean = true
         private set
 
     var currentCameraFacing: CameraFacing = CameraFacing.BACK
@@ -40,11 +61,20 @@ class LiveSessionController {
     fun canAcceptIncomingRequest(session: LiveSessionInfo, isDeviceRevoked: Boolean): Boolean {
         if (isDeviceRevoked) return false
         if (session.status != LiveSessionStatus.REQUESTED) return false
-        val current = activeSession
-        if (current != null && current.sessionId != session.sessionId && current.status.isActive()) {
-            return false
+        return when (session.sessionType) {
+            LiveSessionType.MICROPHONE_AUDIO -> {
+                val curMic = activeMicrophoneSession
+                curMic == null || curMic.sessionId == session.sessionId || !curMic.status.isActive()
+            }
+            LiveSessionType.SCREENSHOT -> {
+                val curShot = activeScreenshotSession
+                curShot == null || curShot.sessionId == session.sessionId || !curShot.status.isActive()
+            }
+            LiveSessionType.SCREEN_SHARE, LiveSessionType.CAMERA_VIEW -> {
+                val current = activeSession
+                current == null || current.sessionId == session.sessionId || !current.status.isActive()
+            }
         }
-        return true
     }
 
     fun beginScreenShareConsent(session: LiveSessionInfo): Boolean {
@@ -73,7 +103,49 @@ class LiveSessionController {
         activeSession = session
         hasConsentedCurrentSession = true
         currentCameraFacing = session.cameraFacing
+        // Camera never auto-enables microphone
         return true
+    }
+
+    fun beginMicrophoneSession(session: LiveSessionInfo, hasAudioPermission: Boolean): Boolean {
+        if (session.sessionType != LiveSessionType.MICROPHONE_AUDIO) return false
+        if (!hasAudioPermission || !isForegroundActivityVisible) return false
+        activeMicrophoneSession = session
+        hasConsentedMicrophoneSession = true
+        isMicrophoneMuted = false
+        return true
+    }
+
+    fun setMicrophoneMuted(muted: Boolean): Boolean {
+        if (activeMicrophoneSession == null || !hasConsentedMicrophoneSession) {
+            isMicrophoneMuted = true
+            return false
+        }
+        isMicrophoneMuted = muted
+        return true
+    }
+
+    fun beginScreenshotConsent(session: LiveSessionInfo): Boolean {
+        if (session.sessionType != LiveSessionType.SCREENSHOT) return false
+        activeScreenshotSession = session
+        hasConsentedScreenshotSession = true
+        hasConsumedScreenshotToken = false
+        return true
+    }
+
+    fun consumeScreenshotProjectionToken(sessionId: String): Boolean {
+        val current = activeScreenshotSession ?: return false
+        if (current.sessionId != sessionId || !hasConsentedScreenshotSession || hasConsumedScreenshotToken) {
+            return false
+        }
+        hasConsumedScreenshotToken = true
+        return true
+    }
+
+    fun completeScreenshotSession() {
+        activeScreenshotSession = null
+        hasConsentedScreenshotSession = false
+        hasConsumedScreenshotToken = false
     }
 
     fun switchCameraFacing(): CameraFacing? {
@@ -90,6 +162,14 @@ class LiveSessionController {
         activeSession = null
         hasConsentedCurrentSession = false
         hasConsumedProjectionToken = false
+        return endedId
+    }
+
+    fun terminateMicrophoneSession(trigger: TerminationTrigger): String? {
+        val endedId = activeMicrophoneSession?.sessionId
+        activeMicrophoneSession = null
+        hasConsentedMicrophoneSession = false
+        isMicrophoneMuted = true
         return endedId
     }
 }

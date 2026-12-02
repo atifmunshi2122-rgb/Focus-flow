@@ -117,6 +117,16 @@ interface GuardianApiGateway {
         sessionId: String,
         reason: String
     ): ApiResult<Unit> = ApiResult.Success(Unit)
+
+    suspend fun submitScreenshot(
+        firebaseIdToken: String,
+        credentials: DeviceCredentials,
+        sessionId: String,
+        captureBlocked: Boolean,
+        blockReason: String?,
+        mimeType: String?,
+        imageBase64: String?
+    ): ApiResult<Unit> = ApiResult.Success(Unit)
 }
 
 class HttpGuardianApiClient(
@@ -322,6 +332,25 @@ class HttpGuardianApiClient(
             put("reason", reason)
         }
         return executeJson("POST", "/api/guardian/live-sessions/$sessionId/end", firebaseIdToken, body) { }
+    }
+
+    override suspend fun submitScreenshot(
+        firebaseIdToken: String,
+        credentials: DeviceCredentials,
+        sessionId: String,
+        captureBlocked: Boolean,
+        blockReason: String?,
+        mimeType: String?,
+        imageBase64: String?
+    ): ApiResult<Unit> {
+        val body = JSONObject().apply {
+            put("deviceSessionSecret", credentials.deviceSessionSecret)
+            put("captureBlocked", captureBlocked)
+            if (!blockReason.isNullOrBlank()) put("blockReason", blockReason)
+            if (!mimeType.isNullOrBlank()) put("mimeType", mimeType)
+            if (!imageBase64.isNullOrBlank()) put("imageBase64", imageBase64)
+        }
+        return executeJson("POST", "/api/guardian/live-sessions/$sessionId/screenshot", firebaseIdToken, body) { }
     }
 
     private fun parseLiveSession(obj: JSONObject): LiveSessionInfo? {

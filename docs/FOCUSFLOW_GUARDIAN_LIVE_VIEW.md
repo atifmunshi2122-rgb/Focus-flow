@@ -63,3 +63,17 @@ During browser testing, a Guardian created a pairing session with `targetPlatfor
 - `POST /api/guardian/live-sessions/:sessionId/heartbeat` — Keepalive while `connecting`/`live` (auto-expires stale sessions).
 - `POST /api/guardian/live-sessions/:sessionId/end` — Immediate termination by Guardian or Device user (`ended` / `revoked` / `failed`).
 - `DELETE /api/guardian/families/:familyId/live-sessions` — Clear historical live-session metadata (owner/guardian only).
+- `POST /api/guardian/live-sessions/:sessionId/screenshot` — Single-use upload of an approved one-shot screenshot (or `capture_blocked` status for `FLAG_SECURE` / protected content).
+- `GET /api/guardian/live-sessions/:sessionId/screenshot` — Retrieve ephemeral screenshot (5-minute TTL, in-memory only, never persisted to Firestore).
+- `DELETE /api/guardian/live-sessions/:sessionId/screenshot` — Clear ephemeral screenshot immediately.
+
+## 6. Stage 3.3 Addendum: Live Microphone & On-Demand Screenshot
+
+- **`microphone_audio` (`GuardianMicrophoneService`)**: `FOREGROUND_SERVICE_MICROPHONE`, runtime `RECORD_AUDIO`, foreground-only start (Android 14+ compliant), independent from `camera_view` (default OFF, separate consent), persistent `"Microphone sharing active"` notification with Stop action, viewer Mute/Unmute, zero audio recording.
+- **`screenshot` (`GuardianScreenshotService`)**: One-shot `MediaProjection` + `ImageReader` (`FOREGROUND_SERVICE_MEDIA_PROJECTION`), requires explicit per-request approval + fresh Android screen-capture consent, respects `FLAG_SECURE` (`capture_blocked`), immediately releases `VirtualDisplay`, `ImageReader`, and `MediaProjection`.
+
+### Verification Classification
+- **Implemented**: Android WebRTC (`ScreenCapturerAndroid`, `Camera2Capturer`, `JavaAudioDeviceModule` audio, `ImageReader` one-shot screenshot), PWA 4-card Live View (`GuardianLiveView`, `GuardianLivePlayer`, `GuardianLiveSessionControls`, `GuardianLiveSessionHistory`), backend signaling & ephemeral screenshot endpoints, Firestore rules.
+- **Build Verified**: `npm run typecheck` & `npm run build` (PWA + serverless bundle).
+- **Integration Tested**: `test/guardian_stage3_3.test.ts`, `test/guardian_stage3_3_addendum.test.ts`, `npm run test:all-rules`, and `npm test`.
+- **Physical-Device Verified**: Pending (no physical Android device / `adb` attached in this environment).

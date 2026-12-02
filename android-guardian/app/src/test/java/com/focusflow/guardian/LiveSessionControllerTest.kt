@@ -77,4 +77,56 @@ class LiveSessionControllerTest {
         val req = sampleSession("glive_revoked", LiveSessionType.SCREEN_SHARE)
         assertFalse(controller.canAcceptIncomingRequest(req, isDeviceRevoked = true))
     }
+
+    @Test
+    fun `microphone defaults OFF, requires foreground and permission, and is independent of camera`() {
+        val controller = LiveSessionController()
+        assertTrue(controller.isMicrophoneMuted)
+
+        val cam = sampleSession("glive_cam", LiveSessionType.CAMERA_VIEW)
+        val mic = sampleSession("glive_mic", LiveSessionType.MICROPHONE_AUDIO)
+
+        // Camera alone does not enable microphone
+        controller.setForegroundVisibility(true)
+        assertTrue(controller.beginCameraSession(cam, hasCameraPermission = true))
+        assertNull(controller.activeMicrophoneSession)
+        assertTrue(controller.isMicrophoneMuted)
+
+        // Background microphone start is rejected (Android 14+ while-in-use)
+        controller.setForegroundVisibility(false)
+        assertFalse(controller.beginMicrophoneSession(mic, hasAudioPermission = true))
+
+        // Foreground without permission is rejected
+        controller.setForegroundVisibility(true)
+        assertFalse(controller.beginMicrophoneSession(mic, hasAudioPermission = false))
+
+        // Separately approved microphone runs alongside camera and mutes/stops independently
+        assertTrue(controller.canAcceptIncomingRequest(mic, isDeviceRevoked = false))
+        assertTrue(controller.beginMicrophoneSession(mic, hasAudioPermission = true))
+        assertFalse(controller.isMicrophoneMuted)
+
+        assertTrue(controller.setMicrophoneMuted(true))
+        assertTrue(controller.isMicrophoneMuted)
+
+        controller.terminateMicrophoneSession(LiveSessionController.TerminationTrigger.PERMISSION_REVOKED)
+        assertNull(controller.activeMicrophoneSession)
+        assertTrue(controller.isMicrophoneMuted)
+        // Camera session remains unaffected until stopped separately
+        assertEquals("glive_cam", controller.activeSession?.sessionId)
+    }
+
+    @Test
+    fun `screenshot enforces single-use projection token and cleanup`() {
+        val controller = LiveSessionController()
+        val shot = sampleSession("glive_shot_1", LiveSessionType.SCREENSHOT)
+
+        assertTrue(controller.canAcceptIncomingRequest(shot, isDeviceRevoked = false))
+        assertTrue(controller.beginScreenshotConsent(shot))
+        assertTrue(controller.consumeScreenshotProjectionToken("glive_shot_1"))
+        assertFalse(controller.consumeScreenshotProjectionToken("glive_shot_1"))
+
+        controller.completeScreenshotSession()
+        assertNull(controller.activeScreenshotSession)
+        assertFalse(controller.hasConsentedScreenshotSession)
+    }
 }

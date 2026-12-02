@@ -1,6 +1,8 @@
 package com.focusflow.guardian.live
 
 import android.content.Context
+import org.webrtc.AudioSource
+import org.webrtc.AudioTrack
 import org.webrtc.DataChannel
 import org.webrtc.DefaultVideoDecoderFactory
 import org.webrtc.DefaultVideoEncoderFactory
@@ -20,18 +22,19 @@ import org.webrtc.VideoCapturer
 import org.webrtc.VideoSink
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
+import org.webrtc.audio.JavaAudioDeviceModule
 
 /**
- * Video-only WebRTC peer client for Guardian Live View (Screen Share & Camera View).
- * Handles DTLS-SRTP transport, SDP offer/answer, ICE candidate exchange, adaptive bitrate,
- * and complete deterministic resource disposal.
+ * WebRTC peer client for Guardian Live View (Screen Share, Camera View, and Microphone Audio).
+ * Microphone AudioDeviceModule is only initialized when enableAudioCapture = true.
  */
 class WebRtcLivePeerClient(
     private val context: Context,
     iceServers: List<IceServerConfig>,
     private val onLocalOfferSdp: (String) -> Unit,
     private val onLocalIceCandidate: (String) -> Unit,
-    private val onConnectionStateChanged: (PeerConnection.PeerConnectionState) -> Unit
+    private val onConnectionStateChanged: (PeerConnection.PeerConnectionState) -> Unit,
+    enableAudioCapture: Boolean = false
 ) {
     val eglBase: EglBase = EglBase.create()
     private val factory: PeerConnectionFactory
@@ -41,6 +44,9 @@ class WebRtcLivePeerClient(
     private var videoTrack: VideoTrack? = null
     private var videoCapturer: VideoCapturer? = null
     private var videoSender: RtpSender? = null
+    private var audioDeviceModule: JavaAudioDeviceModule? = null
+    private var audioSource: AudioSource? = null
+    private var audioTrack: AudioTrack? = null
     private val pendingRemoteIce = mutableListOf<IceCandidate>()
     private var hasRemoteDescription = false
     private var disposed = false
@@ -50,10 +56,18 @@ class WebRtcLivePeerClient(
             PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
                 .createInitializationOptions()
         )
-        factory = PeerConnectionFactory.builder()
+        val factoryBuilder = PeerConnectionFactory.builder()
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true))
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(eglBase.eglBaseContext))
-            .createPeerConnectionFactory()
+        if (enableAudioCapture) {
+            val adm = JavaAudioDeviceModule.builder(context.applicationContext)
+                .setUseHardwareAcousticEchoCanceler(true)
+                .setUseHardwareNoiseSuppressor(true)
+                .createAudioDeviceModule()
+            audioDeviceModule = adm
+            factoryBuilder.setAudioDeviceModule(adm)
+        }
+        factory = factoryBuilder.createPeerConnectionFactory()
 
         val rtcServers = iceServers.map { cfg ->
             val builder = PeerConnection.IceServer.builder(cfg.urls)
@@ -175,6 +189,23 @@ class WebRtcLivePeerClient(
         )
     }
 
+    fun startAudioCapture(enabled: Boolean = true) {
+        if (disposed) return
+        val audioConstraints = MediaConstraints().apply {
+            mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
+            mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
+        }
+        audioSource = factory.createAudioSource(audioConstraints)
+        audioTrack = factory.createAudioTrack("guardian_audio_0", audioSource).apply {
+            setEnabled(enabled)
+        }
+        peerConnection?.addTrack(audioTrack, listOf("guardian_audio_stream"))
+    }
+
+    fun setAudioEnabled(enabled: Boolean) {
+        audioTrack?.setEnabled(enabled)
+    }
+
     fun addRemoteIceCandidate(sdpMid: String, sdpMLineIndex: Int, candidateSdp: String) {
         val candidate = IceCandidate(sdpMid, sdpMLineIndex, candidateSdp)
         val pc = peerConnection ?: return
@@ -207,6 +238,18 @@ class WebRtcLivePeerClient(
             surfaceHelper?.dispose()
         } catch (_: Exception) {}
         surfaceHelper = null
+        try {
+            audioTrack?.dispose()
+        } catch (_: Exception) {}
+        audioTrack = null
+        try {
+            audioSource?.dispose()
+        } catch (_: Exception) {}
+        audioSource = null
+        try {
+            audioDeviceModule?.release()
+        } catch (_: Exception) {}
+        audioDeviceModule = null
         try {
             peerConnection?.close()
             peerConnection?.dispose()

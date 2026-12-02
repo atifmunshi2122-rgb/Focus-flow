@@ -61,7 +61,10 @@ fun GuardianAppScreen(
     scannedPairingInput: ParsedPairingInput?,
     incomingLiveRequest: LiveSessionInfo?,
     activeLiveSession: LiveSessionInfo?,
+    activeMicrophoneSession: LiveSessionInfo?,
+    isMicrophoneMuted: Boolean,
     hasCameraPermission: Boolean,
+    hasAudioPermission: Boolean,
     statusBannerMessage: String?,
     isBusy: Boolean,
     onSignInWithEmail: (email: String, password: String) -> Unit,
@@ -76,6 +79,8 @@ fun GuardianAppScreen(
     onRejectLiveRequest: (LiveSessionInfo) -> Unit,
     onSwitchLiveCamera: () -> Unit,
     onStopLiveSession: () -> Unit,
+    onToggleMicrophoneMute: () -> Unit,
+    onStopMicrophoneSession: () -> Unit,
     onDeleteUsageData: () -> Unit,
     onRevokeAndDisconnect: () -> Unit
 ) {
@@ -136,13 +141,18 @@ fun GuardianAppScreen(
                     LiveViewSectionCard(
                         incomingRequest = incomingLiveRequest,
                         activeSession = activeLiveSession,
+                        activeMicrophoneSession = activeMicrophoneSession,
+                        isMicrophoneMuted = isMicrophoneMuted,
                         hasCameraPermission = hasCameraPermission,
+                        hasAudioPermission = hasAudioPermission,
                         isBusy = isBusy,
                         onCheckRequests = onCheckLiveRequests,
                         onAccept = onAcceptLiveRequest,
                         onReject = onRejectLiveRequest,
                         onSwitchCamera = onSwitchLiveCamera,
-                        onStop = onStopLiveSession
+                        onStop = onStopLiveSession,
+                        onToggleMicMute = onToggleMicrophoneMute,
+                        onStopMic = onStopMicrophoneSession
                     )
 
                     PermissionCard(
@@ -604,20 +614,25 @@ private fun PrivacyControlsCard(
 private fun LiveViewSectionCard(
     incomingRequest: LiveSessionInfo?,
     activeSession: LiveSessionInfo?,
+    activeMicrophoneSession: LiveSessionInfo?,
+    isMicrophoneMuted: Boolean,
     hasCameraPermission: Boolean,
+    hasAudioPermission: Boolean,
     isBusy: Boolean,
     onCheckRequests: () -> Unit,
     onAccept: (LiveSessionInfo) -> Unit,
     onReject: (LiveSessionInfo) -> Unit,
     onSwitchCamera: () -> Unit,
-    onStop: () -> Unit
+    onStop: () -> Unit,
+    onToggleMicMute: () -> Unit,
+    onStopMic: () -> Unit
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = FocusSlateCard),
         border = BorderStroke(
             1.dp,
             when {
-                activeSession != null -> FocusEmerald.copy(alpha = 0.6f)
+                activeSession != null || activeMicrophoneSession != null -> FocusEmerald.copy(alpha = 0.6f)
                 incomingRequest != null -> FocusAmber.copy(alpha = 0.7f)
                 else -> FocusSlateBorder
             }
@@ -629,9 +644,34 @@ private fun LiveViewSectionCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Live View (Screen & Camera)", color = FocusTextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text("Live View (Screen, Camera, Mic & Screenshot)", color = FocusTextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 OutlinedButton(onClick = onCheckRequests, enabled = !isBusy) {
                     Text("Check")
+                }
+            }
+
+            if (activeMicrophoneSession != null) {
+                Text(
+                    text = if (isMicrophoneMuted) {
+                        "Microphone session connected (MUTED) -> ${activeMicrophoneSession.requesterName}"
+                    } else {
+                        "Microphone sharing ACTIVE -> ${activeMicrophoneSession.requesterName}"
+                    },
+                    color = if (isMicrophoneMuted) FocusAmber else FocusEmerald,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(onClick = onToggleMicMute, modifier = Modifier.weight(1f)) {
+                        Text(if (isMicrophoneMuted) "Unmute Mic" else "Mute Mic")
+                    }
+                    Button(
+                        onClick = onStopMic,
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = FocusRose)
+                    ) {
+                        Text("Stop Mic", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
 
@@ -647,7 +687,7 @@ private fun LiveViewSectionCard(
                     fontSize = 13.sp
                 )
                 Text(
-                    text = "Video-only WebRTC stream (DTLS-SRTP). No audio or hidden recording.",
+                    text = "Video-only WebRTC stream (DTLS-SRTP). Microphone requires separate explicit approval.",
                     color = FocusTextMuted,
                     fontSize = 12.sp
                 )
@@ -663,7 +703,15 @@ private fun LiveViewSectionCard(
                 ) {
                     Text("Stop Sharing", color = Color.White, fontWeight = FontWeight.Bold)
                 }
-            } else if (incomingRequest != null) {
+            }
+
+            if (incomingRequest != null) {
+                val permDetail = when (incomingRequest.sessionType) {
+                    LiveSessionType.CAMERA_VIEW -> "Camera: ${incomingRequest.cameraFacing.wireValue} · Permission: ${if (hasCameraPermission) "Granted" else "Will prompt"}"
+                    LiveSessionType.MICROPHONE_AUDIO -> "Microphone Audio · Permission: ${if (hasAudioPermission) "Granted" else "Will prompt"}"
+                    LiveSessionType.SCREEN_SHARE -> "Requires explicit Android screen-capture consent dialog."
+                    LiveSessionType.SCREENSHOT -> "One-shot screenshot · Requires explicit Android screen-capture consent."
+                }
                 Text(
                     text = "Incoming ${incomingRequest.sessionType.displayName} Request",
                     color = FocusAmber,
@@ -674,11 +722,7 @@ private fun LiveViewSectionCard(
                     text = "Requested by: ${incomingRequest.requesterName}\n" +
                         "Device: ${incomingRequest.deviceNickname}\n" +
                         "Time: ${incomingRequest.requestedAt}\n" +
-                        if (incomingRequest.sessionType == LiveSessionType.CAMERA_VIEW) {
-                            "Camera: ${incomingRequest.cameraFacing.wireValue} · Permission: ${if (hasCameraPermission) "Granted" else "Will prompt"}"
-                        } else {
-                            "Requires explicit Android screen-capture consent dialog."
-                        },
+                        permDetail,
                     color = FocusTextPrimary,
                     fontSize = 12.sp
                 )
@@ -699,9 +743,9 @@ private fun LiveViewSectionCard(
                         Text("Reject", color = FocusRose)
                     }
                 }
-            } else {
+            } else if (activeSession == null && activeMicrophoneSession == null) {
                 Text(
-                    text = "No incoming Live View requests. Screen sharing and camera view always require your explicit per-session approval.",
+                    text = "No incoming Live View requests. Screen, camera, microphone, and screenshot each require separate explicit approval.",
                     color = FocusTextMuted,
                     fontSize = 12.sp
                 )

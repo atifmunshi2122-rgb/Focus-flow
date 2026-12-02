@@ -1,6 +1,10 @@
 import { auth } from './firebase.ts';
 
-export type GuardianLiveSessionType = 'screen_share' | 'camera_view';
+export type GuardianLiveSessionType =
+  | 'screen_share'
+  | 'camera_view'
+  | 'microphone_audio'
+  | 'screenshot';
 export type GuardianLiveSessionStatus =
   | 'requested'
   | 'accepted'
@@ -8,10 +12,22 @@ export type GuardianLiveSessionStatus =
   | 'permission_required'
   | 'connecting'
   | 'live'
+  | 'capture_blocked'
   | 'ended'
   | 'expired'
   | 'failed'
   | 'revoked';
+
+export interface GuardianEphemeralScreenshotDto {
+  sessionId: string;
+  familyId: string;
+  deviceId: string;
+  deviceNickname: string;
+  mimeType: 'image/png' | 'image/jpeg';
+  imageBase64: string;
+  capturedAt: string;
+  expiresAt: string;
+}
 
 export interface GuardianLiveSignalMessageDto {
   id: string;
@@ -125,6 +141,17 @@ export const guardianLiveApi = {
   clearHistory: (familyId: string) =>
     liveFetch<{ deletedCount: number }>(
       `/families/${encodeURIComponent(familyId)}/live-sessions`,
+      { method: 'DELETE' }
+    ),
+
+  getScreenshot: (sessionId: string) =>
+    liveFetch<{ screenshot: GuardianEphemeralScreenshotDto }>(
+      `/live-sessions/${encodeURIComponent(sessionId)}/screenshot`
+    ),
+
+  clearScreenshot: (sessionId: string) =>
+    liveFetch<{ cleared: boolean }>(
+      `/live-sessions/${encodeURIComponent(sessionId)}/screenshot`,
       { method: 'DELETE' }
     ),
 };

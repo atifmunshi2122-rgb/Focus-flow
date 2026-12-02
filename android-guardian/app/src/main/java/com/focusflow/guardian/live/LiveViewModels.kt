@@ -2,7 +2,9 @@ package com.focusflow.guardian.live
 
 enum class LiveSessionType(val wireValue: String, val displayName: String) {
     SCREEN_SHARE("screen_share", "Live Screen Share"),
-    CAMERA_VIEW("camera_view", "Live Camera View");
+    CAMERA_VIEW("camera_view", "Live Camera View"),
+    MICROPHONE_AUDIO("microphone_audio", "Live Microphone"),
+    SCREENSHOT("screenshot", "On-Demand Screenshot");
 
     companion object {
         fun fromWire(value: String): LiveSessionType? = entries.firstOrNull { it.wireValue == value }
@@ -16,6 +18,7 @@ enum class LiveSessionStatus(val wireValue: String) {
     PERMISSION_REQUIRED("permission_required"),
     CONNECTING("connecting"),
     LIVE("live"),
+    CAPTURE_BLOCKED("capture_blocked"),
     ENDED("ended"),
     EXPIRED("expired"),
     FAILED("failed"),
