@@ -7,7 +7,9 @@ import { resetFirebaseAdminForTests } from '../server/firebaseAdmin.ts';
 import {
   createFirestoreGuardianRepository,
   createMemoryScreenshotObjectStore,
+  formatDateInTimezone,
 } from '../server/guardianFirestoreRepo.ts';
+import { cronGuardianCleanupRouter } from '../server/routes/cronGuardianCleanupRoutes.ts';
 import { guardianRouter } from '../server/routes/guardianRoutes.ts';
 import {
   approveDevicePairing,
@@ -405,5 +407,61 @@ test('Route smoke tests: unknown route returns 404 API route not found & authent
     process.env.NODE_ENV = prevNodeEnv;
     if (prevVercel !== undefined) process.env.VERCEL = prevVercel;
     await new Promise<void>((resolve, reject) => authedServer.close((err) => (err ? reject(err) : resolve())));
+  }
+});
+
+test('Timezone date formatting handles Asia/Kolkata, UTC, America/New_York around midnight and invalid timezones', () => {
+  // 2026-12-02T20:00:00Z:
+  // - Asia/Kolkata (+05:30): 2026-12-03 01:30 -> 2026-12-03
+  // - UTC: 2026-12-02 20:00 -> 2026-12-02
+  // - America/New_York (-05:00): 2026-12-02 15:00 -> 2026-12-02
+  const t1 = new Date('2026-12-02T20:00:00Z');
+  assert.equal(formatDateInTimezone(t1, 'Asia/Kolkata'), '2026-12-03');
+  assert.equal(formatDateInTimezone(t1, 'UTC'), '2026-12-02');
+  assert.equal(formatDateInTimezone(t1, 'America/New_York'), '2026-12-02');
+
+  // 2026-12-03T03:00:00Z:
+  // - Asia/Kolkata (+05:30): 2026-12-03 08:30 -> 2026-12-03
+  // - UTC: 2026-12-03 03:00 -> 2026-12-03
+  // - America/New_York (-05:00): 2026-12-02 22:00 -> 2026-12-02
+  const t2 = new Date('2026-12-03T03:00:00Z');
+  assert.equal(formatDateInTimezone(t2, 'Asia/Kolkata'), '2026-12-03');
+  assert.equal(formatDateInTimezone(t2, 'UTC'), '2026-12-03');
+  assert.equal(formatDateInTimezone(t2, 'America/New_York'), '2026-12-02');
+
+  // Invalid / missing timezone safely falls back to UTC
+  assert.equal(formatDateInTimezone(t2, 'Invalid/Timezone_XYZ'), '2026-12-03');
+  assert.equal(formatDateInTimezone(t2, undefined), '2026-12-03');
+});
+
+test('Guardian cleanup cron endpoint requires CRON_SECRET and rejects unauthorized callers', async () => {
+  const prevCronSecret = process.env.CRON_SECRET;
+  const prevNodeEnv = process.env.NODE_ENV;
+  process.env.CRON_SECRET = 'test_guardian_cron_secret_333';
+  process.env.NODE_ENV = 'test';
+
+  const app = express();
+  app.use('/api', cronGuardianCleanupRouter);
+  const server = app.listen(0);
+  await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  const url = `http://127.0.0.1:${port}/api/cron/guardian-cleanup`;
+
+  try {
+    const unauthRes = await fetch(url);
+    assert.equal(unauthRes.status, 401);
+
+    const wrongRes = await fetch(url, { headers: { Authorization: 'Bearer wrong_secret' } });
+    assert.equal(wrongRes.status, 401);
+
+    const okRes = await fetch(url, { headers: { Authorization: 'Bearer test_guardian_cron_secret_333' } });
+    assert.equal(okRes.status, 200);
+    const body = (await okRes.json()) as { success?: boolean };
+    assert.equal(body.success, true);
+  } finally {
+    if (prevCronSecret !== undefined) process.env.CRON_SECRET = prevCronSecret;
+    else delete process.env.CRON_SECRET;
+    process.env.NODE_ENV = prevNodeEnv;
+    await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
   }
 });

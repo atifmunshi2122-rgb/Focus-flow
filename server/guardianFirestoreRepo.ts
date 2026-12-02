@@ -102,8 +102,21 @@ export function createFirebaseStorageObjectStore(bucketName?: string): Screensho
       try {
         const file = getBucket().file(objectPath);
         await file.delete({ ignoreNotFound: true });
-      } catch (err) {
-        console.error('[Guardian] Failed to delete ephemeral screenshot object:', err);
+      } catch (err: any) {
+        const code = err?.code ?? err?.status;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (code === 404 || /no such object|not found/i.test(msg)) {
+          return;
+        }
+        console.error('[Guardian] Failed to delete ephemeral screenshot object:', {
+          objectPath,
+          code: code ?? 'UNKNOWN',
+        });
+        throw new GuardianServiceError(
+          'Failed to delete ephemeral screenshot object from private storage.',
+          503,
+          'GUARDIAN_STORAGE_DELETE_ERROR'
+        );
       }
     },
 
@@ -178,6 +191,7 @@ export interface GuardianRepository {
   submitScreenshot(actor: ActorIdentity, input: { sessionId: string; deviceSessionSecret: string; captureBlocked?: boolean; blockReason?: string; mimeType?: 'image/png' | 'image/jpeg'; imageBase64?: string; now?: Date }): Promise<{ session: GuardianLiveSession; delivered: boolean }>;
   getScreenshot(actor: ActorIdentity, sessionId: string, now?: Date): Promise<{ screenshot: GuardianEphemeralScreenshot; signedUrl?: string | null }>;
   clearScreenshot(actor: ActorIdentity, sessionId: string, now?: Date): Promise<{ cleared: boolean }>;
+  cleanupExpiredScreenshots?(options?: { batchSize?: number; maxBatches?: number; now?: Date }): Promise<{ scanned: number; deletedObjects: number; deletedMetadata: number; failedCount: number; hasMore: boolean }>;
 }
 
 const PAIRING_TTL_MS = 10 * 60_000;
@@ -185,10 +199,25 @@ const INVITATION_TTL_MS = 48 * 60 * 60_000;
 const LIVE_REQUEST_TTL_MS = 2 * 60_000;
 const LIVE_HEARTBEAT_STALE_MS = 30_000;
 const LIVE_MAX_SIGNAL_PAYLOAD_LEN = 32_768;
+const MAX_SIGNALS_PER_SESSION = 64;
 const SCREENSHOT_TTL_MS = 5 * 60_000;
 const MAX_SCREENSHOT_BASE64_LEN = 2_800_000;
 const MAX_DAILY_FOREGROUND_MS = 24 * 60 * 60 * 1000;
 const DATE_STR_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+export function formatDateInTimezone(date: Date, timeZone?: string): string {
+  const tz = (timeZone || '').trim() || 'UTC';
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(date);
+  } catch {
+    return date.toISOString().slice(0, 10);
+  }
+}
 
 const VALID_PLATFORMS: ReadonlySet<GuardianPlatform> = new Set(['pwa', 'android', 'ios', 'windows']);
 const VALID_USAGE_ACCESS_STATUSES: ReadonlySet<GuardianUsageAccessStatus> = new Set([
@@ -617,7 +646,7 @@ export function createFirestoreGuardianRepository(
         }
         const invDocRef = matchSnap.docs[0].ref;
 
-        return await db.runTransaction(async (tx) => {
+        const txResult = await db.runTransaction(async (tx) => {
           const invSnap = await tx.get(invDocRef);
           if (!invSnap.exists) {
             throw new GuardianServiceError('Invitation not found or invalid token.', 404, 'INVITATION_NOT_FOUND');
@@ -631,7 +660,7 @@ export function createFirestoreGuardianRepository(
           }
           if (Date.parse(inv.expiresAt) <= now.getTime()) {
             tx.update(invDocRef, { status: 'expired' });
-            throw new GuardianServiceError('This invitation has expired.', 410, 'INVITATION_EXPIRED');
+            return { expired: true as const };
           }
           if (input.action === 'reject') {
             const updatedInv: GuardianInvitation = { ...inv, status: 'rejected', respondedAt: nowIso };
@@ -641,7 +670,7 @@ export function createFirestoreGuardianRepository(
             );
             tx.set(invDocRef, updatedInv);
             tx.set(col.audits().doc(audit.id), audit);
-            return { status: 'rejected' as const, familyId: inv.familyId, role: inv.targetRole };
+            return { expired: false as const, result: { status: 'rejected' as const, familyId: inv.familyId, role: inv.targetRole } };
           }
 
           const famSnap = await tx.get(col.families().doc(inv.familyId));
@@ -683,8 +712,13 @@ export function createFirestoreGuardianRepository(
           tx.set(memRef, membership);
           tx.set(invDocRef, updatedInv);
           tx.set(col.audits().doc(audit.id), audit);
-          return { status: 'accepted' as const, familyId: family.id, role: inv.targetRole };
+          return { expired: false as const, result: { status: 'accepted' as const, familyId: family.id, role: inv.targetRole } };
         });
+
+        if (txResult.expired) {
+          throw new GuardianServiceError('This invitation has expired.', 410, 'INVITATION_EXPIRED');
+        }
+        return txResult.result;
       } catch (err) {
         mapPersistenceError(err, 'respondToInvitation');
       }
@@ -886,7 +920,7 @@ export function createFirestoreGuardianRepository(
         const deviceSessionSecret = crypto.randomBytes(32).toString('base64url');
         const deviceId = `gdev_${now.getTime().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
 
-        return await db.runTransaction(async (tx) => {
+        const txResult = await db.runTransaction(async (tx) => {
           const pairSnap = await tx.get(pairDocRef);
           if (!pairSnap.exists) {
             throw new GuardianServiceError('Invalid pairing token or manual pairing code.', 404, 'PAIRING_NOT_FOUND');
@@ -897,7 +931,7 @@ export function createFirestoreGuardianRepository(
           }
           if (Date.parse(session.expiresAt) <= now.getTime()) {
             tx.update(pairDocRef, { status: 'expired' });
-            throw new GuardianServiceError('Pairing session has expired. Ask the guardian to generate a new code.', 410, 'PAIRING_EXPIRED');
+            return { expired: true as const };
           }
           if (session.targetPlatform !== input.platform) {
             throw new GuardianServiceError(`Pairing session expects "${session.targetPlatform}" but device reported "${input.platform}".`, 400, 'PLATFORM_MISMATCH');
@@ -937,8 +971,13 @@ export function createFirestoreGuardianRepository(
           tx.update(pairDocRef, { status: 'approved', approvedAt: nowIso, approvedByUid: actor.uid, deviceId });
           tx.set(col.devices().doc(deviceId), device);
           tx.set(col.audits().doc(audit.id), audit);
-          return { device: sanitizeDevice(device), deviceSessionSecret };
+          return { expired: false as const, result: { device: sanitizeDevice(device), deviceSessionSecret } };
         });
+
+        if (txResult.expired) {
+          throw new GuardianServiceError('Pairing session has expired. Ask the guardian to generate a new code.', 410, 'PAIRING_EXPIRED');
+        }
+        return txResult.result;
       } catch (err) {
         mapPersistenceError(err, 'approvePairing');
       }
@@ -1149,13 +1188,43 @@ export function createFirestoreGuardianRepository(
         const visibleIds = new Set(
           input.deviceId ? allDevices.filter((d) => d.id === input.deviceId).map((d) => d.id) : allDevices.map((d) => d.id)
         );
-        const todayDateStr = now.toISOString().slice(0, 10);
-        const yesterdayDateStr = new Date(now.getTime() - 86_400_000).toISOString().slice(0, 10);
-        const minDateStr = new Date(now.getTime() - (days - 1) * 86_400_000).toISOString().slice(0, 10);
 
-        const dailySeries = usageSnap.docs
+        const allUsageRecords = usageSnap.docs
           .map((d) => d.data() as GuardianDeviceUsageDaily)
-          .filter((u) => visibleIds.has(u.deviceId) && u.dateStr >= minDateStr)
+          .filter((u) => visibleIds.has(u.deviceId));
+
+        // Determine each device's local timezone from its latest synced record (safe fallback to UTC)
+        const deviceTzMap = new Map<string, string>();
+        const latestSyncPerDevice = new Map<string, string>();
+        for (const rec of allUsageRecords) {
+          const prevSync = latestSyncPerDevice.get(rec.deviceId) || '';
+          if (rec.timezone && rec.syncedAt >= prevSync) {
+            latestSyncPerDevice.set(rec.deviceId, rec.syncedAt);
+            deviceTzMap.set(rec.deviceId, rec.timezone);
+          }
+        }
+
+        const yesterdayInstant = new Date(now.getTime() - 86_400_000);
+        const minInstant = new Date(now.getTime() - (days - 1) * 86_400_000);
+        const deviceWindow = new Map<string, { today: string; yesterday: string; minDate: string }>();
+        for (const devId of visibleIds) {
+          const tz = deviceTzMap.get(devId) || 'UTC';
+          deviceWindow.set(devId, {
+            today: formatDateInTimezone(now, tz),
+            yesterday: formatDateInTimezone(yesterdayInstant, tz),
+            minDate: formatDateInTimezone(minInstant, tz),
+          });
+        }
+
+        const primaryDeviceId = input.deviceId || allDevices[0]?.id;
+        const primaryTz = (primaryDeviceId && deviceTzMap.get(primaryDeviceId)) || 'UTC';
+        const todayDateStr = formatDateInTimezone(now, primaryTz);
+
+        const dailySeries = allUsageRecords
+          .filter((u) => {
+            const win = deviceWindow.get(u.deviceId);
+            return win ? u.dateStr >= win.minDate : u.dateStr >= formatDateInTimezone(minInstant, 'UTC');
+          })
           .sort((a, b) => a.dateStr.localeCompare(b.dateStr));
 
         let todayTotalMs = 0;
@@ -1164,8 +1233,13 @@ export function createFirestoreGuardianRepository(
         const appMap = new Map<string, { packageName: string; appName: string; category: GuardianUsageCategory; foregroundMs: number }>();
 
         for (const rec of dailySeries) {
-          if (rec.dateStr === todayDateStr) todayTotalMs += rec.totalForegroundMs;
-          if (rec.dateStr === yesterdayDateStr) previousDayTotalMs += rec.totalForegroundMs;
+          const win = deviceWindow.get(rec.deviceId) || {
+            today: todayDateStr,
+            yesterday: formatDateInTimezone(yesterdayInstant, primaryTz),
+            minDate: formatDateInTimezone(minInstant, primaryTz),
+          };
+          if (rec.dateStr === win.today) todayTotalMs += rec.totalForegroundMs;
+          if (rec.dateStr === win.yesterday) previousDayTotalMs += rec.totalForegroundMs;
           if (!lastSyncAt || rec.syncedAt > lastSyncAt) lastSyncAt = rec.syncedAt;
           for (const app of rec.apps) {
             const existing = appMap.get(app.packageName);
@@ -1272,7 +1346,6 @@ export function createFirestoreGuardianRepository(
           for (const d of shotSnap.docs) {
             const meta = d.data() as ScreenshotObjectMetadata;
             paths.push({ sessionId: meta.sessionId, objectPath: meta.objectPath });
-            tx.delete(d.ref);
           }
           const next: GuardianDevice = { ...dev, status: 'revoked', revokedAt: nowIso, revokedByUid: actor.uid };
           tx.set(devRef, next);
@@ -1284,7 +1357,20 @@ export function createFirestoreGuardianRepository(
           return { updatedDev: next, screenshotPaths: paths };
         });
 
-        await Promise.all(screenshotPaths.map((p) => objectStore.deleteObject(p.objectPath)));
+        // Delete screenshot object FIRST, then metadata only for confirmed deletions (leaves failed ones for retry cleanup)
+        await Promise.all(
+          screenshotPaths.map(async (p) => {
+            try {
+              await objectStore.deleteObject(p.objectPath);
+              await col.screenshots().doc(p.sessionId).delete();
+            } catch (delErr) {
+              console.error('[Guardian] Deferred screenshot cleanup after device revocation:', {
+                sessionId: p.sessionId,
+                code: delErr instanceof GuardianServiceError ? delErr.code : 'UNKNOWN',
+              });
+            }
+          })
+        );
         return { revoked: true as const, deviceId: updatedDev.id };
       } catch (err) {
         mapPersistenceError(err, 'revokeDevice');
@@ -1442,7 +1528,7 @@ export function createFirestoreGuardianRepository(
       try {
         const now = input.now || new Date();
         const nowIso = now.toISOString();
-        const session = await db.runTransaction(async (tx) => {
+        const txResult = await db.runTransaction(async (tx) => {
           const sessionRef = col.liveSessions().doc(input.sessionId);
           const snap = await tx.get(sessionRef);
           if (!snap.exists) {
@@ -1453,7 +1539,7 @@ export function createFirestoreGuardianRepository(
           const dev = validateDeviceAuth(devSnap.exists ? (devSnap.data() as GuardianDevice) : undefined, actor.uid, input.deviceSessionSecret);
           if (applyLiveSessionExpiry(s, now)) {
             tx.set(sessionRef, s);
-            throw new GuardianServiceError('Live View request has already expired.', 410, 'LIVE_SESSION_EXPIRED');
+            return { expired: true as const, session: s };
           }
           if (s.status !== 'requested' && s.status !== 'permission_required') {
             throw new GuardianServiceError(`Cannot respond while session is "${s.status}".`, 409, 'INVALID_SESSION_STATE');
@@ -1478,8 +1564,21 @@ export function createFirestoreGuardianRepository(
             now
           );
           tx.set(col.audits().doc(audit.id), audit);
-          return s;
+          return { expired: false as const, session: s };
         });
+
+        if (txResult.expired) {
+          throw new GuardianServiceError('Live View request has already expired.', 410, 'LIVE_SESSION_EXPIRED');
+        }
+        const session = txResult.session;
+        if (session.status === 'rejected') {
+          const sigSnap = await col.liveSessions().doc(session.sessionId).collection('signals').get();
+          if (!sigSnap.empty) {
+            const batch = db.batch();
+            for (const d of sigSnap.docs) batch.delete(d.ref);
+            await batch.commit();
+          }
+        }
         session.signals = await loadSessionSignals(session.sessionId);
         return { session, iceServers: createEphemeralTurnCredentials(actor.uid, now) };
       } catch (err) {
@@ -1499,16 +1598,19 @@ export function createFirestoreGuardianRepository(
         const nowIso = now.toISOString();
         const msgId = `gsig_${now.getTime()}_${crypto.randomBytes(4).toString('hex')}`;
 
-        const { session, message } = await db.runTransaction(async (tx) => {
+        const txResult = await db.runTransaction(async (tx) => {
           const sessionRef = col.liveSessions().doc(input.sessionId);
           const snap = await tx.get(sessionRef);
           if (!snap.exists) {
             throw new GuardianServiceError('Live View session not found.', 404, 'LIVE_SESSION_NOT_FOUND');
           }
-          const s = snap.data() as GuardianLiveSession;
-          if (TERMINAL_LIVE_STATUSES.has(s.status) || applyLiveSessionExpiry(s, now)) {
+          const s = snap.data() as GuardianLiveSession & { signalCount?: number };
+          if (TERMINAL_LIVE_STATUSES.has(s.status)) {
+            return { ended: true as const, session: s };
+          }
+          if (applyLiveSessionExpiry(s, now)) {
             tx.set(sessionRef, s);
-            throw new GuardianServiceError('Cannot signal on an ended or expired Live View session.', 409, 'LIVE_SESSION_ENDED');
+            return { ended: true as const, session: s };
           }
           const { membership } = await requireMembershipTx(tx, s.familyId, actor.uid);
           const isGuardian = membership.role === 'owner' || membership.role === 'guardian';
@@ -1520,11 +1622,22 @@ export function createFirestoreGuardianRepository(
           } else if (!isGuardian) {
             throw new GuardianServiceError('Only an authorized guardian or paired device can exchange signaling.', 403, 'FORBIDDEN');
           }
+          const currentCount = typeof s.signalCount === 'number' ? s.signalCount : 0;
+          if (currentCount >= MAX_SIGNALS_PER_SESSION) {
+            throw new GuardianServiceError(
+              `Maximum signaling messages (${MAX_SIGNALS_PER_SESSION}) reached for this session.`,
+              429,
+              'SIGNAL_LIMIT_EXCEEDED'
+            );
+          }
+          const sessionUpdates: Record<string, unknown> = { signalCount: currentCount + 1 };
           if (s.status === 'accepted' && (input.kind === 'offer' || input.kind === 'answer')) {
             s.status = 'connecting';
             s.lastHeartbeatAt = nowIso;
-            tx.update(sessionRef, { status: 'connecting', lastHeartbeatAt: nowIso });
+            sessionUpdates.status = 'connecting';
+            sessionUpdates.lastHeartbeatAt = nowIso;
           }
+          tx.update(sessionRef, sessionUpdates);
           const msg: GuardianLiveSignalMessage = {
             id: msgId,
             senderRole,
@@ -1534,9 +1647,21 @@ export function createFirestoreGuardianRepository(
           };
           // Store each signaling message independently so concurrent offer/answer/ICE writes NEVER overwrite each other
           tx.set(sessionRef.collection('signals').doc(msgId), msg);
-          return { session: s, message: msg };
+          return { ended: false as const, session: s, message: msg };
         });
 
+        if (txResult.ended) {
+          throw new GuardianServiceError('Cannot signal on an ended or expired Live View session.', 409, 'LIVE_SESSION_ENDED');
+        }
+        const session = txResult.session;
+        if (TERMINAL_LIVE_STATUSES.has(session.status)) {
+          const sigSnap = await col.liveSessions().doc(session.sessionId).collection('signals').get();
+          for (const chunk of chunkArray(sigSnap.docs, 400)) {
+            const batch = db.batch();
+            for (const d of chunk) batch.delete(d.ref);
+            await batch.commit();
+          }
+        }
         session.signals = await loadSessionSignals(session.sessionId);
         return { session };
       } catch (err) {
@@ -1577,6 +1702,14 @@ export function createFirestoreGuardianRepository(
           tx.set(sessionRef, s);
           return s;
         });
+        if (TERMINAL_LIVE_STATUSES.has(session.status)) {
+          const sigSnap = await col.liveSessions().doc(session.sessionId).collection('signals').get();
+          for (const chunk of chunkArray(sigSnap.docs, 400)) {
+            const batch = db.batch();
+            for (const d of chunk) batch.delete(d.ref);
+            await batch.commit();
+          }
+        }
         session.signals = await loadSessionSignals(session.sessionId);
         return { session };
       } catch (err) {
@@ -1616,6 +1749,14 @@ export function createFirestoreGuardianRepository(
           }
           return s;
         });
+        if (TERMINAL_LIVE_STATUSES.has(session.status)) {
+          const sigSnap = await col.liveSessions().doc(session.sessionId).collection('signals').get();
+          for (const chunk of chunkArray(sigSnap.docs, 400)) {
+            const batch = db.batch();
+            for (const d of chunk) batch.delete(d.ref);
+            await batch.commit();
+          }
+        }
         session.signals = await loadSessionSignals(session.sessionId);
         return { session };
       } catch (err) {
@@ -1713,21 +1854,25 @@ export function createFirestoreGuardianRepository(
       }
       const buffer = Buffer.from(cleanB64, 'base64');
       const ext = mimeType === 'image/png' ? 'png' : 'jpg';
-      const objectPath = `guardian-ephemeral-screenshots/${preSession.familyId}/${preSession.deviceId}/${preSession.sessionId}.${ext}`;
+      const attemptId = crypto.randomBytes(8).toString('hex');
+      const objectPath = `guardian-ephemeral-screenshots/${preSession.familyId}/${preSession.deviceId}/${preSession.sessionId}_${attemptId}.${ext}`;
 
-      // 1. Upload binary to private object storage FIRST; failed upload never marks session delivered
+      // 1. Upload binary to a unique per-attempt private object path FIRST; failed upload never marks session delivered
       await objectStore.putObject(objectPath, buffer, mimeType);
 
       // 2. Commit metadata-only document in Firestore transaction (NEVER store imageBase64 in Firestore!)
       try {
         const session = await db.runTransaction(async (tx) => {
           const ref = col.liveSessions().doc(input.sessionId);
-          const snap = await tx.get(ref);
+          const shotRef = col.screenshots().doc(input.sessionId);
+          const [snap, shotSnap] = await Promise.all([tx.get(ref), tx.get(shotRef)]);
           if (!snap.exists) {
             throw new GuardianServiceError('Screenshot session not found.', 404, 'LIVE_SESSION_NOT_FOUND');
           }
           const s = snap.data() as GuardianLiveSession;
-          if (s.status !== 'accepted') {
+          const devSnap = await tx.get(col.devices().doc(s.deviceId));
+          validateDeviceAuth(devSnap.exists ? (devSnap.data() as GuardianDevice) : undefined, actor.uid, input.deviceSessionSecret);
+          if (s.status !== 'accepted' || shotSnap.exists) {
             throw new GuardianServiceError(`Screenshot upload rejected while session is "${s.status}".`, 409, 'SCREENSHOT_ALREADY_CONSUMED_OR_INVALID');
           }
           const metadata: ScreenshotObjectMetadata = {
@@ -1745,7 +1890,7 @@ export function createFirestoreGuardianRepository(
           s.connectedAt = nowIso;
           s.endedAt = nowIso;
           s.terminationReason = 'screenshot_delivered';
-          tx.set(col.screenshots().doc(s.sessionId), metadata);
+          tx.set(shotRef, metadata);
           tx.set(ref, s);
           const audit = makeAudit(
             { familyId: s.familyId, actorUid: actor.uid, action: 'screenshot_delivered', targetId: s.sessionId, summary: `One-shot screenshot delivered from "${s.deviceNickname}" (ephemeral, private object storage)` },
@@ -1756,7 +1901,8 @@ export function createFirestoreGuardianRepository(
         });
         return { session, delivered: true };
       } catch (err) {
-        await objectStore.deleteObject(objectPath);
+        // Delete ONLY this losing attempt's unique objectPath; never touch the winning request's object
+        await objectStore.deleteObject(objectPath).catch(() => {});
         mapPersistenceError(err, 'submitScreenshot');
       }
     },
@@ -1783,7 +1929,16 @@ export function createFirestoreGuardianRepository(
         const devSnap = await col.devices().doc(meta.deviceId).get();
         const dev = devSnap.exists ? (devSnap.data() as GuardianDevice) : undefined;
         if (!dev || dev.status === 'revoked' || Date.parse(meta.expiresAt) <= now.getTime()) {
-          await Promise.all([objectStore.deleteObject(meta.objectPath), shotRef.delete()]);
+          // Delete object FIRST; keep metadata for cron retry if object deletion fails, while still denying access
+          try {
+            await objectStore.deleteObject(meta.objectPath);
+            await shotRef.delete();
+          } catch (delErr) {
+            console.error('[Guardian] Deferred expired screenshot metadata removal after storage delete error:', {
+              sessionId,
+              code: delErr instanceof GuardianServiceError ? delErr.code : 'UNKNOWN',
+            });
+          }
           throw new GuardianServiceError('Screenshot has expired, been cleared, or device was revoked.', 404, 'SCREENSHOT_NOT_AVAILABLE');
         }
 
@@ -1834,6 +1989,7 @@ export function createFirestoreGuardianRepository(
           return { cleared: false };
         }
         const meta = shotSnap.data() as ScreenshotObjectMetadata;
+        // Propagate real deletion errors; never delete metadata if object remains in bucket
         await objectStore.deleteObject(meta.objectPath);
         await shotRef.delete();
         const audit = makeAudit(
@@ -1844,6 +2000,77 @@ export function createFirestoreGuardianRepository(
         return { cleared: true };
       } catch (err) {
         mapPersistenceError(err, 'clearScreenshot');
+      }
+    },
+
+    async cleanupExpiredScreenshots(options = {}) {
+      const batchSize = Math.max(1, Math.min(200, options.batchSize ?? 50));
+      const maxBatches = Math.max(1, Math.min(20, options.maxBatches ?? 10));
+      const now = options.now ?? new Date();
+      const nowIso = now.toISOString();
+
+      let scanned = 0;
+      let deletedObjects = 0;
+      let deletedMetadata = 0;
+      let failedCount = 0;
+      let hasMore = false;
+      let lastDoc: FirebaseFirestore.QueryDocumentSnapshot | null = null;
+
+      try {
+        for (let b = 0; b < maxBatches; b++) {
+          let query = col
+            .screenshots()
+            .where('expiresAt', '<=', nowIso)
+            .orderBy('expiresAt', 'asc')
+            .limit(batchSize);
+          if (lastDoc) {
+            query = query.startAfter(lastDoc);
+          }
+          const snap = await query.get();
+          if (snap.empty) {
+            hasMore = false;
+            break;
+          }
+          scanned += snap.docs.length;
+          lastDoc = snap.docs[snap.docs.length - 1];
+          hasMore = snap.docs.length === batchSize;
+
+          for (const docSnap of snap.docs) {
+            const meta = docSnap.data() as ScreenshotObjectMetadata & { cleanupAttempts?: number };
+            try {
+              await objectStore.deleteObject(meta.objectPath);
+              deletedObjects++;
+              await docSnap.ref.delete();
+              deletedMetadata++;
+            } catch (err) {
+              failedCount++;
+              const nextAttempts = (typeof meta.cleanupAttempts === 'number' ? meta.cleanupAttempts : 0) + 1;
+              const errCode = err instanceof GuardianServiceError ? err.code : 'GUARDIAN_STORAGE_DELETE_ERROR';
+              await docSnap.ref
+                .set(
+                  {
+                    cleanupAttempts: nextAttempts,
+                    lastCleanupAttemptAt: nowIso,
+                    lastCleanupErrorCode: errCode,
+                  },
+                  { merge: true }
+                )
+                .catch(() => {});
+            }
+          }
+          if (!hasMore) break;
+        }
+
+        console.info('[GuardianCleanup] Completed expired screenshot sweep', {
+          scanned,
+          deletedObjects,
+          deletedMetadata,
+          failedCount,
+          hasMore,
+        });
+        return { scanned, deletedObjects, deletedMetadata, failedCount, hasMore };
+      } catch (err) {
+        mapPersistenceError(err, 'cleanupExpiredScreenshots');
       }
     },
   };

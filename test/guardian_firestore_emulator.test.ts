@@ -329,6 +329,339 @@ test('Emulator 3: Screenshots store metadata-only in Firestore, support >1MiB pa
   );
 });
 
+test('Emulator 4: Concurrent screenshot uploads race safely — exactly one succeeds and winning image stays retrievable', { skip: skipReason }, async () => {
+  const db = getEmulatorFirestore();
+  const objectStore = createMemoryScreenshotObjectStore();
+  const repoA = createFirestoreGuardianRepository(db, objectStore);
+  const repoB = createFirestoreGuardianRepository(db, objectStore);
+  const t0 = new Date('2026-12-02T21:00:00Z');
+
+  const { family } = await repoA.createFamily(OWNER, { name: 'Race Family', now: t0 });
+  const inv = await repoA.createInvitation(OWNER, { familyId: family.id, inviteeEmail: CHILD.email, targetRole: 'child', now: t0 });
+  await repoB.respondToInvitation(CHILD, { inviteToken: inv.inviteToken, action: 'accept', now: t0 });
+  const pairing = await repoA.createPairingSession(OWNER, {
+    familyId: family.id,
+    deviceNickname: 'Race Android',
+    targetPlatform: 'android',
+    consentConfirmed: true,
+    now: t0,
+  });
+  const paired = await repoB.approvePairing(CHILD, {
+    pairingToken: pairing.pairingToken,
+    devicePublicId: 'android_emu_race_01',
+    platform: 'android',
+    osVersion: 'Android 15',
+    consentAccepted: true,
+    now: t0,
+  });
+  await repoA.recordHeartbeat(CHILD, {
+    deviceId: paired.device.id,
+    deviceSessionSecret: paired.deviceSessionSecret,
+    usageAccessStatus: 'granted',
+    now: t0,
+  });
+
+  const { session } = await repoA.createLiveSession(OWNER, {
+    familyId: family.id,
+    deviceId: paired.device.id,
+    sessionType: 'screenshot',
+    now: t0,
+  });
+  await repoB.respondToLiveSession(CHILD, {
+    sessionId: session.sessionId,
+    deviceSessionSecret: paired.deviceSessionSecret,
+    action: 'accept',
+    now: t0,
+  });
+
+  const imgA = Buffer.from('winner-A-image-bytes').toString('base64');
+  const imgB = Buffer.from('winner-B-image-bytes').toString('base64');
+
+  const results = await Promise.allSettled([
+    repoA.submitScreenshot(CHILD, {
+      sessionId: session.sessionId,
+      deviceSessionSecret: paired.deviceSessionSecret,
+      mimeType: 'image/png',
+      imageBase64: imgA,
+      now: t0,
+    }),
+    repoB.submitScreenshot(CHILD, {
+      sessionId: session.sessionId,
+      deviceSessionSecret: paired.deviceSessionSecret,
+      mimeType: 'image/png',
+      imageBase64: imgB,
+      now: t0,
+    }),
+  ]);
+
+  const fulfilled = results.filter((r) => r.status === 'fulfilled');
+  const rejected = results.filter((r) => r.status === 'rejected');
+  assert.equal(fulfilled.length, 1);
+  assert.equal(rejected.length, 1);
+
+  // Winning image must still exist and be retrievable (losing attempt did NOT delete it)
+  const retrieved = await repoA.getScreenshot(OWNER, session.sessionId, t0);
+  assert.ok(retrieved.screenshot.imageBase64 === imgA || retrieved.screenshot.imageBase64 === imgB);
+});
+
+test('Emulator 5: Storage deletion failure preserves metadata for safe retry & succeeds on recovery / 404', { skip: skipReason }, async () => {
+  const db = getEmulatorFirestore();
+  const backingStore = createMemoryScreenshotObjectStore();
+  let failDeleteMode: 'none' | 'permission_denied' | 'network' = 'none';
+
+  const flakyStore: ScreenshotObjectStore = {
+    putObject: (p, b, c) => backingStore.putObject(p, b, c),
+    getObject: (p) => backingStore.getObject(p),
+    deleteObject: async (p) => {
+      if (failDeleteMode === 'permission_denied') {
+        throw new GuardianServiceError('Permission denied deleting object', 503, 'GUARDIAN_STORAGE_DELETE_ERROR');
+      }
+      if (failDeleteMode === 'network') {
+        throw new GuardianServiceError('Network failure deleting object', 503, 'GUARDIAN_STORAGE_DELETE_ERROR');
+      }
+      return backingStore.deleteObject(p);
+    },
+  };
+
+  const repo = createFirestoreGuardianRepository(db, flakyStore);
+  const t0 = new Date('2026-12-02T21:10:00Z');
+  const { family } = await repo.createFamily(OWNER, { name: 'Cleanup Retry Family', now: t0 });
+  const inv = await repo.createInvitation(OWNER, { familyId: family.id, inviteeEmail: CHILD.email, targetRole: 'child', now: t0 });
+  await repo.respondToInvitation(CHILD, { inviteToken: inv.inviteToken, action: 'accept', now: t0 });
+  const pairing = await repo.createPairingSession(OWNER, {
+    familyId: family.id,
+    deviceNickname: 'Cleanup Android',
+    targetPlatform: 'android',
+    consentConfirmed: true,
+    now: t0,
+  });
+  const paired = await repo.approvePairing(CHILD, {
+    pairingToken: pairing.pairingToken,
+    devicePublicId: 'android_emu_clean_01',
+    platform: 'android',
+    osVersion: 'Android 15',
+    consentAccepted: true,
+    now: t0,
+  });
+  await repo.recordHeartbeat(CHILD, {
+    deviceId: paired.device.id,
+    deviceSessionSecret: paired.deviceSessionSecret,
+    usageAccessStatus: 'granted',
+    now: t0,
+  });
+
+  const { session } = await repo.createLiveSession(OWNER, {
+    familyId: family.id,
+    deviceId: paired.device.id,
+    sessionType: 'screenshot',
+    now: t0,
+  });
+  await repo.respondToLiveSession(CHILD, {
+    sessionId: session.sessionId,
+    deviceSessionSecret: paired.deviceSessionSecret,
+    action: 'accept',
+    now: t0,
+  });
+  await repo.submitScreenshot(CHILD, {
+    sessionId: session.sessionId,
+    deviceSessionSecret: paired.deviceSessionSecret,
+    mimeType: 'image/png',
+    imageBase64: 'iVBORw0KGgo=',
+    now: t0,
+  });
+
+  // 1. Permission denied on manual clear propagates error and preserves metadata
+  failDeleteMode = 'permission_denied';
+  await assert.rejects(
+    () => repo.clearScreenshot(OWNER, session.sessionId, t0),
+    (err: unknown) => err instanceof GuardianServiceError && err.code === 'GUARDIAN_STORAGE_DELETE_ERROR'
+  );
+  assert.equal((await db.collection('guardianLiveScreenshots').doc(session.sessionId).get()).exists, true);
+
+  // 2. Network failure during scheduled cleanup preserves metadata & increments cleanupAttempts
+  failDeleteMode = 'network';
+  const afterExpiry = new Date(t0.getTime() + 6 * 60_000);
+  const failedSweep = await repo.cleanupExpiredScreenshots!({ now: afterExpiry });
+  assert.ok(failedSweep.failedCount >= 1);
+  const retryDoc = await db.collection('guardianLiveScreenshots').doc(session.sessionId).get();
+  assert.equal(retryDoc.exists, true);
+  assert.equal(retryDoc.data()!.cleanupAttempts, 1);
+
+  // 3. Recovery retry deletes object & metadata cleanly (and is idempotent on repeat)
+  failDeleteMode = 'none';
+  const okSweep = await repo.cleanupExpiredScreenshots!({ now: afterExpiry });
+  assert.ok(okSweep.deletedMetadata >= 1);
+  assert.equal((await db.collection('guardianLiveScreenshots').doc(session.sessionId).get()).exists, false);
+
+  const idempotentSweep = await repo.cleanupExpiredScreenshots!({ now: afterExpiry });
+  assert.equal(idempotentSweep.failedCount, 0);
+});
+
+test('Emulator 6: Timezone-aware screen time aggregation handles Asia/Kolkata, UTC, and America/New_York around midnight', { skip: skipReason }, async () => {
+  const db = getEmulatorFirestore();
+  const repo = createFirestoreGuardianRepository(db, createMemoryScreenshotObjectStore());
+  const tSync = new Date('2026-12-02T20:00:00Z'); // IST: 2026-12-03, UTC: 2026-12-02, NY: 2026-12-02
+
+  const { family } = await repo.createFamily(OWNER, { name: 'Timezone Family', now: tSync });
+  const inv = await repo.createInvitation(OWNER, { familyId: family.id, inviteeEmail: CHILD.email, targetRole: 'child', now: tSync });
+  await repo.respondToInvitation(CHILD, { inviteToken: inv.inviteToken, action: 'accept', now: tSync });
+
+  // Pair device in Asia/Kolkata
+  const pIst = await repo.createPairingSession(OWNER, {
+    familyId: family.id,
+    deviceNickname: 'IST Phone',
+    targetPlatform: 'android',
+    consentConfirmed: true,
+    now: tSync,
+  });
+  const dIst = await repo.approvePairing(CHILD, {
+    pairingToken: pIst.pairingToken,
+    devicePublicId: 'android_tz_ist',
+    platform: 'android',
+    osVersion: 'Android 15',
+    consentAccepted: true,
+    now: tSync,
+  });
+  await repo.syncUsageSummaries(CHILD, {
+    deviceId: dIst.device.id,
+    deviceSessionSecret: dIst.deviceSessionSecret,
+    usageAccessStatus: 'granted',
+    summaries: [
+      { dateStr: '2026-12-02', timezone: 'Asia/Kolkata', totalForegroundMs: 1_000_000 },
+      { dateStr: '2026-12-03', timezone: 'Asia/Kolkata', totalForegroundMs: 500_000 },
+    ],
+    now: tSync,
+  });
+
+  // At 2026-12-02T20:00:00Z, IST local date is 2026-12-03 (500_000) and yesterday is 2026-12-02 (1_000_000)
+  const insightsIst = await repo.getUsageInsights(OWNER, { familyId: family.id, deviceId: dIst.device.id, now: tSync });
+  assert.equal(insightsIst.todayDateStr, '2026-12-03');
+  assert.equal(insightsIst.todayTotalMs, 500_000);
+  assert.equal(insightsIst.previousDayTotalMs, 1_000_000);
+
+  // Pair device in America/New_York (-05:00)
+  const pNy = await repo.createPairingSession(OWNER, {
+    familyId: family.id,
+    deviceNickname: 'NY Phone',
+    targetPlatform: 'android',
+    consentConfirmed: true,
+    now: tSync,
+  });
+  const dNy = await repo.approvePairing(CHILD, {
+    pairingToken: pNy.pairingToken,
+    devicePublicId: 'android_tz_ny',
+    platform: 'android',
+    osVersion: 'Android 15',
+    consentAccepted: true,
+    now: tSync,
+  });
+  await repo.syncUsageSummaries(CHILD, {
+    deviceId: dNy.device.id,
+    deviceSessionSecret: dNy.deviceSessionSecret,
+    usageAccessStatus: 'granted',
+    summaries: [
+      { dateStr: '2026-12-01', timezone: 'America/New_York', totalForegroundMs: 2_000_000 },
+      { dateStr: '2026-12-02', timezone: 'America/New_York', totalForegroundMs: 750_000 },
+    ],
+    now: tSync,
+  });
+
+  // At 2026-12-03T03:00:00Z, UTC is 2026-12-03, but NY is still 2026-12-02 (22:00)
+  const tNyLate = new Date('2026-12-03T03:00:00Z');
+  const insightsNy = await repo.getUsageInsights(OWNER, { familyId: family.id, deviceId: dNy.device.id, now: tNyLate });
+  assert.equal(insightsNy.todayDateStr, '2026-12-02');
+  assert.equal(insightsNy.todayTotalMs, 750_000);
+  assert.equal(insightsNy.previousDayTotalMs, 2_000_000);
+});
+
+test('Emulator 7: Signaling bounds, committed expiry transitions, and terminal session signal cleanup', { skip: skipReason }, async () => {
+  const db = getEmulatorFirestore();
+  const repo = createFirestoreGuardianRepository(db, createMemoryScreenshotObjectStore());
+  const t0 = new Date('2026-12-02T22:00:00Z');
+
+  const { family } = await repo.createFamily(OWNER, { name: 'Signal Bounds Family', now: t0 });
+  const inv = await repo.createInvitation(OWNER, { familyId: family.id, inviteeEmail: CHILD.email, targetRole: 'child', now: t0 });
+  await repo.respondToInvitation(CHILD, { inviteToken: inv.inviteToken, action: 'accept', now: t0 });
+  const pairing = await repo.createPairingSession(OWNER, {
+    familyId: family.id,
+    deviceNickname: 'Sig Android',
+    targetPlatform: 'android',
+    consentConfirmed: true,
+    now: t0,
+  });
+  const paired = await repo.approvePairing(CHILD, {
+    pairingToken: pairing.pairingToken,
+    devicePublicId: 'android_emu_sig_01',
+    platform: 'android',
+    osVersion: 'Android 15',
+    consentAccepted: true,
+    now: t0,
+  });
+  await repo.recordHeartbeat(CHILD, {
+    deviceId: paired.device.id,
+    deviceSessionSecret: paired.deviceSessionSecret,
+    usageAccessStatus: 'granted',
+    now: t0,
+  });
+
+  // 1. Expired session transaction commits 'expired' BEFORE throwing
+  const { session: expSess } = await repo.createLiveSession(OWNER, {
+    familyId: family.id,
+    deviceId: paired.device.id,
+    sessionType: 'screen_share',
+    now: t0,
+  });
+  const afterReqExpiry = new Date(t0.getTime() + 3 * 60_000);
+  await assert.rejects(
+    () =>
+      repo.respondToLiveSession(CHILD, {
+        sessionId: expSess.sessionId,
+        deviceSessionSecret: paired.deviceSessionSecret,
+        action: 'accept',
+        now: afterReqExpiry,
+      }),
+    (err: unknown) => err instanceof GuardianServiceError && err.code === 'LIVE_SESSION_EXPIRED'
+  );
+  const persistedExp = await db.collection('guardianLiveSessions').doc(expSess.sessionId).get();
+  assert.equal(persistedExp.data()!.status, 'expired');
+
+  // 2. Signal flooding is capped at 64 messages & terminal end cleans up signal docs
+  const { session: floodSess } = await repo.createLiveSession(OWNER, {
+    familyId: family.id,
+    deviceId: paired.device.id,
+    sessionType: 'camera_view',
+    now: afterReqExpiry,
+  });
+  await repo.respondToLiveSession(CHILD, {
+    sessionId: floodSess.sessionId,
+    deviceSessionSecret: paired.deviceSessionSecret,
+    action: 'accept',
+    now: afterReqExpiry,
+  });
+  for (let i = 0; i < 64; i++) {
+    await repo.postLiveSessionSignal(OWNER, {
+      sessionId: floodSess.sessionId,
+      kind: 'ice_candidate',
+      payload: `ice-${i}`,
+      now: new Date(afterReqExpiry.getTime() + i * 10),
+    });
+  }
+  await assert.rejects(
+    () =>
+      repo.postLiveSessionSignal(OWNER, {
+        sessionId: floodSess.sessionId,
+        kind: 'ice_candidate',
+        payload: 'ice-overflow',
+        now: new Date(afterReqExpiry.getTime() + 700),
+      }),
+    (err: unknown) => err instanceof GuardianServiceError && err.code === 'SIGNAL_LIMIT_EXCEEDED'
+  );
+
+  await repo.endLiveSession(OWNER, { sessionId: floodSess.sessionId, now: new Date(afterReqExpiry.getTime() + 1000) });
+  const leftoverSignals = await db.collection('guardianLiveSessions').doc(floodSess.sessionId).collection('signals').get();
+  assert.equal(leftoverSignals.size, 0);
+});
+
 test.after(async () => {
   const app = getApps().find((a) => a.name === 'guardian_emu_test_app');
   if (app) await deleteApp(app).catch(() => {});

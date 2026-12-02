@@ -311,6 +311,12 @@ const liveSessionRequestRateLimit = rateLimiter({
   message: 'Too many Live View session requests. Please wait a minute.',
 });
 
+const signalingRateLimit = rateLimiter({
+  windowMs: 60_000,
+  maxRequests: 120,
+  message: 'Too many WebRTC signaling messages. Please slow down.',
+});
+
 guardianRouter.post('/guardian/live-sessions', liveSessionRequestRateLimit, async (req: Request, res: Response) => {
   try {
     const repo = resolveGuardianRepository();
@@ -371,7 +377,7 @@ guardianRouter.post('/guardian/live-sessions/:sessionId/respond', async (req: Re
   }
 });
 
-guardianRouter.post('/guardian/live-sessions/:sessionId/signal', async (req: Request, res: Response) => {
+guardianRouter.post('/guardian/live-sessions/:sessionId/signal', signalingRateLimit, async (req: Request, res: Response) => {
   try {
     const repo = resolveGuardianRepository();
     const body = req.body && typeof req.body === 'object' ? req.body : {};

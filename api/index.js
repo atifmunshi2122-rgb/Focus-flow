@@ -5926,7 +5926,7 @@ import express from "express";
 // server/routes.ts
 init_db();
 init_vaultBackendService();
-import { Router as Router7 } from "express";
+import { Router as Router8 } from "express";
 
 // src/features/gamification/xp-calculator.ts
 var BASE_XP_PER_LEVEL = 500;
@@ -12349,7 +12349,7 @@ async function pullPublicSpreadsheetTabs(input, fetchImpl = fetch) {
 }
 
 // server/routes.ts
-import crypto12 from "crypto";
+import crypto13 from "crypto";
 
 // server/firebaseAdmin.ts
 import { getApps, initializeApp, cert, applicationDefault, deleteApp } from "firebase-admin/app";
@@ -17000,758 +17000,15 @@ var handleCron = async (req, res) => {
 cronNotificationRouter.get("/cron/notifications", handleCron);
 cronNotificationRouter.post("/cron/notifications", handleCron);
 
-// server/routes/wellbeingConnect.ts
-import crypto9 from "crypto";
-import fs7 from "fs";
-import path6 from "path";
+// server/routes/cronGuardianCleanupRoutes.ts
+import crypto11 from "node:crypto";
 import { Router as Router5 } from "express";
-var CODES_COL = "wellbeing_connect_codes";
-var TOKENS_COL = "wellbeing_device_tokens";
-var LOCAL_FALLBACK_FILE = path6.resolve(process.cwd(), "data", "wellbeing_connect_store.json");
-var RESERVED_CODES = /* @__PURE__ */ new Set([
-  "123456",
-  "000000",
-  "111111",
-  "ABCDEF",
-  "PASSWORD",
-  "ADMIN1",
-  "FOCUSFLOW",
-  "TEST12"
-]);
-var memCodes = /* @__PURE__ */ new Map();
-var memOwnerToCode = /* @__PURE__ */ new Map();
-var memTokens = /* @__PURE__ */ new Map();
-var memDailySummaries = /* @__PURE__ */ new Map();
-var memSettings = /* @__PURE__ */ new Map();
-var memFocusStates = /* @__PURE__ */ new Map();
-var localStoreLoaded = false;
-var testMemoryOnly = false;
-var firestoreQuotaCooldownUntilMs = 0;
-function isFirestoreQuotaOrUnavailableError(err) {
-  if (!err) return false;
-  const code = err?.code;
-  if (code === 8 || code === "8" || code === "resource-exhausted" || code === "unavailable") {
-    return true;
-  }
-  const msg = err instanceof Error ? err.message : String(err);
-  return /RESOURCE_EXHAUSTED|Quota exceeded|UNAVAILABLE|DEADLINE_EXCEEDED/i.test(msg);
-}
-function shouldUseFirestore() {
-  if (!hasServiceAccountCredentials()) return false;
-  if (Date.now() < firestoreQuotaCooldownUntilMs) return false;
-  return true;
-}
-function markFirestoreQuotaExhausted(err) {
-  if (isFirestoreQuotaOrUnavailableError(err)) {
-    firestoreQuotaCooldownUntilMs = Date.now() + 5 * 6e4;
-  }
-}
-function ensureLocalStoreLoaded() {
-  if (localStoreLoaded || testMemoryOnly) return;
-  localStoreLoaded = true;
-  try {
-    if (!fs7.existsSync(LOCAL_FALLBACK_FILE)) return;
-    const raw = JSON.parse(fs7.readFileSync(LOCAL_FALLBACK_FILE, "utf8"));
-    if (Array.isArray(raw?.codes)) {
-      for (const rec of raw.codes) {
-        if (rec?.code && rec?.ownerUid) {
-          memCodes.set(rec.code, rec);
-          memOwnerToCode.set(rec.ownerUid, rec.code);
-        }
-      }
-    }
-    if (Array.isArray(raw?.tokens)) {
-      for (const rec of raw.tokens) {
-        if (rec?.tokenHash) memTokens.set(rec.tokenHash, rec);
-      }
-    }
-  } catch {
-  }
-}
-function persistLocalStore() {
-  if (testMemoryOnly) return;
-  try {
-    fs7.mkdirSync(path6.dirname(LOCAL_FALLBACK_FILE), { recursive: true });
-    fs7.writeFileSync(
-      LOCAL_FALLBACK_FILE,
-      JSON.stringify(
-        {
-          codes: Array.from(memCodes.values()),
-          tokens: Array.from(memTokens.values()),
-          updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-        },
-        null,
-        2
-      ),
-      "utf8"
-    );
-  } catch {
-  }
-}
-function normalizeConnectionCode(raw) {
-  if (typeof raw !== "string") {
-    return { ok: false, error: "Connection code must be a string." };
-  }
-  const cleaned = raw.trim().toUpperCase().replace(/[^A-Z0-9-]/g, "").replace(/-+/g, "-").replace(/^-|-$/g, "");
-  if (cleaned.length < 6 || cleaned.length > 20) {
-    return { ok: false, error: "Code must be 6 to 20 characters (letters, numbers, or hyphens)." };
-  }
-  const alnumCount = cleaned.replace(/-/g, "").length;
-  if (alnumCount < 4) {
-    return { ok: false, error: "Code must include at least 4 letters or numbers." };
-  }
-  if (RESERVED_CODES.has(cleaned.replace(/-/g, ""))) {
-    return { ok: false, error: "That code is too common. Please choose a more unique custom code." };
-  }
-  return { ok: true, code: cleaned };
-}
-function generateRandomConnectionCode() {
-  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const bytes = crypto9.randomBytes(8);
-  let raw = "";
-  for (let i = 0; i < 8; i++) {
-    raw += alphabet[bytes[i] % alphabet.length];
-  }
-  return `FF-${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
-}
-function hashDeviceToken(token) {
-  return crypto9.createHash("sha256").update(`ff_wb_dev_tok:${token}`).digest("hex");
-}
-function getAuthUser(req) {
-  const auth = req.auth;
-  if (!auth?.userId || auth.userId.startsWith("usr_guest") || auth.userId.startsWith("gst_")) {
-    return null;
-  }
-  return {
-    uid: auth.userId,
-    email: auth.email || "",
-    name: auth.name || auth.email || "FocusFlow User"
-  };
-}
-function sanitizeIncomingDomains(rawDomains) {
-  if (!Array.isArray(rawDomains)) return [];
-  return rawDomains.slice(0, 200).filter((d) => Boolean(d && typeof d === "object" && typeof d.domain === "string")).map((d) => {
-    const domain = String(d.domain).trim().toLowerCase().slice(0, 253);
-    const seconds = Math.max(0, Math.min(86400, Math.round(Number(d.seconds) || 0)));
-    const visits = Math.max(0, Math.min(1e4, Math.round(Number(d.visits) || 0)));
-    const category = typeof d.category === "string" ? d.category.slice(0, 32) : "neutral";
-    const hourlyRaw = d.hourlySeconds && typeof d.hourlySeconds === "object" ? d.hourlySeconds : {};
-    const hourlySeconds = {};
-    for (const [h, v] of Object.entries(hourlyRaw)) {
-      const hn = Number(h);
-      if (Number.isInteger(hn) && hn >= 0 && hn <= 23) {
-        hourlySeconds[String(hn)] = Math.max(0, Math.min(3600, Math.round(Number(v) || 0)));
-      }
-    }
-    return { domain, seconds, visits, category, hourlySeconds };
-  });
-}
-function mergeDomainLists(existing, incoming) {
-  const map = /* @__PURE__ */ new Map();
-  for (const item of existing) {
-    if (typeof item.domain === "string") map.set(item.domain, { ...item });
-  }
-  for (const inc of incoming) {
-    const dom = String(inc.domain || "");
-    if (!dom) continue;
-    const prev = map.get(dom);
-    if (!prev) {
-      map.set(dom, { ...inc });
-    } else {
-      const mergedHourly = {
-        ...prev.hourlySeconds || {}
-      };
-      for (const [h, v] of Object.entries(inc.hourlySeconds || {})) {
-        mergedHourly[h] = Math.max(mergedHourly[h] || 0, Number(v) || 0);
-      }
-      map.set(dom, {
-        ...prev,
-        seconds: Math.max(Number(prev.seconds || 0), Number(inc.seconds || 0)),
-        visits: Math.max(Number(prev.visits || 0), Number(inc.visits || 0)),
-        category: inc.category || prev.category,
-        hourlySeconds: mergedHourly
-      });
-    }
-  }
-  return Array.from(map.values()).sort((a, b) => Number(b.seconds || 0) - Number(a.seconds || 0)).slice(0, 200);
-}
-function getOrCreateOwnerCodeLocal(owner) {
-  ensureLocalStoreLoaded();
-  let code = memOwnerToCode.get(owner.uid);
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  if (!code) {
-    code = generateRandomConnectionCode();
-    memOwnerToCode.set(owner.uid, code);
-    memCodes.set(code, {
-      code,
-      ownerUid: owner.uid,
-      ownerEmail: owner.email,
-      ownerName: owner.name,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-      active: true
-    });
-    persistLocalStore();
-  }
-  const devices = Array.from(memTokens.values()).filter((t) => t.ownerUid === owner.uid && !t.revoked).map((t) => ({
-    deviceId: t.deviceId,
-    deviceLabel: t.deviceLabel,
-    lastSyncAt: t.lastSyncAt,
-    createdAt: t.createdAt
-  }));
-  return { code, updatedAt: memCodes.get(code)?.updatedAt || nowIso, devices };
-}
-async function getOrCreateOwnerCode(owner) {
-  if (!shouldUseFirestore()) {
-    return getOrCreateOwnerCodeLocal(owner);
-  }
-  try {
-    const db = getAdminFirestore();
-    const ownerDocRef = db.doc(`users/${owner.uid}/digitalWellbeing/connectCode`);
-    const ownerSnap = await ownerDocRef.get();
-    let code = ownerSnap.exists ? String(ownerSnap.data()?.code || "") : "";
-    let updatedAt = ownerSnap.exists ? String(ownerSnap.data()?.updatedAt || "") : "";
-    if (!code) {
-      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-      code = generateRandomConnectionCode();
-      updatedAt = nowIso;
-      await db.runTransaction(async (tx) => {
-        const codeRef = db.doc(`${CODES_COL}/${code}`);
-        tx.set(codeRef, {
-          code,
-          ownerUid: owner.uid,
-          ownerEmail: owner.email,
-          ownerName: owner.name,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-          active: true
-        });
-        tx.set(ownerDocRef, { userId: owner.uid, schemaVersion: 2, code, updatedAt: nowIso }, { merge: true });
-      });
-    }
-    const tokSnap = await db.collection(TOKENS_COL).where("ownerUid", "==", owner.uid).where("revoked", "==", false).limit(20).get();
-    const devices = tokSnap.docs.map((d) => {
-      const data = d.data();
-      return {
-        deviceId: String(data.deviceId || d.id),
-        deviceLabel: String(data.deviceLabel || "Linked Browser"),
-        lastSyncAt: data.lastSyncAt ? String(data.lastSyncAt) : null,
-        createdAt: String(data.createdAt || "")
-      };
-    });
-    return { code, updatedAt, devices };
-  } catch (err) {
-    if (isFirestoreQuotaOrUnavailableError(err)) {
-      markFirestoreQuotaExhausted(err);
-      return getOrCreateOwnerCodeLocal(owner);
-    }
-    throw err;
-  }
-}
-function setOwnerConnectionCodeLocal(owner, desiredCode) {
-  ensureLocalStoreLoaded();
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  const existing = memCodes.get(desiredCode);
-  if (existing && existing.ownerUid !== owner.uid) {
-    return { ok: false, status: 409, error: `Code "${desiredCode}" is already taken. Try a different custom code.` };
-  }
-  const prevCode = memOwnerToCode.get(owner.uid);
-  if (prevCode && prevCode !== desiredCode) {
-    memCodes.delete(prevCode);
-  }
-  memOwnerToCode.set(owner.uid, desiredCode);
-  memCodes.set(desiredCode, {
-    code: desiredCode,
-    ownerUid: owner.uid,
-    ownerEmail: owner.email,
-    ownerName: owner.name,
-    createdAt: existing?.createdAt || nowIso,
-    updatedAt: nowIso,
-    active: true
-  });
-  persistLocalStore();
-  return { ok: true, code: desiredCode, updatedAt: nowIso };
-}
-async function setOwnerConnectionCode(owner, desiredCode) {
-  if (!shouldUseFirestore()) {
-    return setOwnerConnectionCodeLocal(owner, desiredCode);
-  }
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  const db = getAdminFirestore();
-  const ownerDocRef = db.doc(`users/${owner.uid}/digitalWellbeing/connectCode`);
-  const nextCodeRef = db.doc(`${CODES_COL}/${desiredCode}`);
-  try {
-    await db.runTransaction(async (tx) => {
-      const [ownerSnap, nextSnap] = await Promise.all([tx.get(ownerDocRef), tx.get(nextCodeRef)]);
-      if (nextSnap.exists && nextSnap.data()?.ownerUid !== owner.uid) {
-        throw new Error("CODE_TAKEN");
-      }
-      const prevCode = ownerSnap.exists ? String(ownerSnap.data()?.code || "") : "";
-      if (prevCode && prevCode !== desiredCode) {
-        tx.delete(db.doc(`${CODES_COL}/${prevCode}`));
-      }
-      tx.set(nextCodeRef, {
-        code: desiredCode,
-        ownerUid: owner.uid,
-        ownerEmail: owner.email,
-        ownerName: owner.name,
-        createdAt: nextSnap.exists ? nextSnap.data()?.createdAt || nowIso : nowIso,
-        updatedAt: nowIso,
-        active: true
-      });
-      tx.set(ownerDocRef, { userId: owner.uid, schemaVersion: 2, code: desiredCode, updatedAt: nowIso }, { merge: true });
-    });
-    return { ok: true, code: desiredCode, updatedAt: nowIso };
-  } catch (err) {
-    if (err instanceof Error && err.message === "CODE_TAKEN") {
-      return { ok: false, status: 409, error: `Code "${desiredCode}" is already taken. Try a different custom code.` };
-    }
-    if (isFirestoreQuotaOrUnavailableError(err)) {
-      markFirestoreQuotaExhausted(err);
-      return setOwnerConnectionCodeLocal(owner, desiredCode);
-    }
-    throw err;
-  }
-}
-function revokeOwnerDeviceLocal(ownerUid, deviceId) {
-  ensureLocalStoreLoaded();
-  let count = 0;
-  for (const [k, rec] of memTokens.entries()) {
-    if (rec.ownerUid === ownerUid && rec.deviceId === deviceId && !rec.revoked) {
-      memTokens.set(k, { ...rec, revoked: true });
-      count++;
-    }
-  }
-  if (count > 0) persistLocalStore();
-  return count;
-}
-async function revokeOwnerDevice(ownerUid, deviceId) {
-  if (!shouldUseFirestore()) {
-    return revokeOwnerDeviceLocal(ownerUid, deviceId);
-  }
-  try {
-    const db = getAdminFirestore();
-    const snap = await db.collection(TOKENS_COL).where("ownerUid", "==", ownerUid).where("deviceId", "==", deviceId).get();
-    let count = 0;
-    for (const d of snap.docs) {
-      await d.ref.update({ revoked: true });
-      count++;
-    }
-    return count;
-  } catch (err) {
-    if (isFirestoreQuotaOrUnavailableError(err)) {
-      markFirestoreQuotaExhausted(err);
-      return revokeOwnerDeviceLocal(ownerUid, deviceId);
-    }
-    throw err;
-  }
-}
-async function redeemConnectionCode(params) {
-  const norm = normalizeConnectionCode(params.rawCode);
-  if (!norm.ok || !norm.code) {
-    return { ok: false, status: 400, error: norm.error || "Invalid connection code." };
-  }
-  const code = norm.code;
-  const cleanDeviceId = String(params.deviceId || "").trim().slice(0, 64) || `ext_${Date.now().toString(36)}`;
-  const cleanLabel = String(params.deviceLabel || "Chrome Extension").trim().slice(0, 64);
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  let codeDoc = null;
-  let useLocal = !shouldUseFirestore();
-  if (!useLocal) {
-    try {
-      const db = getAdminFirestore();
-      const snap = await db.doc(`${CODES_COL}/${code}`).get();
-      if (snap.exists) {
-        codeDoc = snap.data();
-      }
-    } catch (err) {
-      if (isFirestoreQuotaOrUnavailableError(err)) {
-        markFirestoreQuotaExhausted(err);
-        useLocal = true;
-      } else {
-        throw err;
-      }
-    }
-  }
-  if (useLocal || !codeDoc) {
-    ensureLocalStoreLoaded();
-    codeDoc = memCodes.get(code) || codeDoc;
-  }
-  if (!codeDoc || !codeDoc.active || !codeDoc.ownerUid) {
-    return { ok: false, status: 404, error: "Connection code not found. Double-check the code in FocusFlow." };
-  }
-  const deviceToken = crypto9.randomBytes(32).toString("base64url");
-  const tokenHash = hashDeviceToken(deviceToken);
-  const tokenRecord = {
-    tokenHash,
-    ownerUid: codeDoc.ownerUid,
-    deviceId: cleanDeviceId,
-    deviceLabel: cleanLabel,
-    codeUsed: code,
-    createdAt: nowIso,
-    lastSyncAt: null,
-    revoked: false
-  };
-  if (useLocal) {
-    memTokens.set(tokenHash, tokenRecord);
-    persistLocalStore();
-  } else {
-    try {
-      const db = getAdminFirestore();
-      await db.doc(`${TOKENS_COL}/${tokenHash}`).set(tokenRecord);
-    } catch (err) {
-      if (isFirestoreQuotaOrUnavailableError(err)) {
-        markFirestoreQuotaExhausted(err);
-        memTokens.set(tokenHash, tokenRecord);
-        persistLocalStore();
-      } else {
-        throw err;
-      }
-    }
-  }
-  return {
-    ok: true,
-    deviceToken,
-    ownerName: codeDoc.ownerName || "FocusFlow User",
-    code
-  };
-}
-function getEffectiveLiveFocusState(raw) {
-  if (!raw || typeof raw !== "object") return null;
-  const s = raw;
-  const updatedAtMs = Number(s.updatedAtMs || 0);
-  const stale = updatedAtMs > 0 && Date.now() - updatedAtMs > 3 * 60 * 60 * 1e3;
-  return {
-    isRunning: stale ? false : Boolean(s.isRunning),
-    isBreak: stale ? false : Boolean(s.isBreak),
-    subjectCode: typeof s.subjectCode === "string" ? s.subjectCode.slice(0, 64) : null,
-    secondsLeft: Math.max(0, Math.round(Number(s.secondsLeft || 0))),
-    updatedAt: typeof s.updatedAt === "string" ? s.updatedAt : (/* @__PURE__ */ new Date()).toISOString(),
-    updatedAtMs
-  };
-}
-async function setOwnerLiveFocusState(ownerUid, patch) {
-  const nowMs = Date.now();
-  const state = {
-    isRunning: Boolean(patch.isRunning),
-    isBreak: Boolean(patch.isBreak),
-    subjectCode: typeof patch.subjectCode === "string" && patch.subjectCode.trim() ? patch.subjectCode.trim().slice(0, 64) : null,
-    secondsLeft: Math.max(0, Math.round(Number(patch.secondsLeft || 0))),
-    updatedAt: new Date(nowMs).toISOString(),
-    updatedAtMs: nowMs
-  };
-  memFocusStates.set(ownerUid, state);
-  if (shouldUseFirestore()) {
-    try {
-      const db = getAdminFirestore();
-      await db.doc(`users/${ownerUid}/digitalWellbeing/settings`).set(
-        { userId: ownerUid, schemaVersion: 2, liveFocusState: state, updatedAt: state.updatedAt },
-        { merge: true }
-      );
-    } catch (err) {
-      markFirestoreQuotaExhausted(err);
-    }
-  }
-  return state;
-}
-async function getOwnerConnectSummary(ownerUid, dateStr) {
-  ensureLocalStoreLoaded();
-  const dayKey = `${ownerUid}:${dateStr}`;
-  const localDoc = memDailySummaries.get(dayKey);
-  let localSnap = localDoc?.extensionSnapshot || null;
-  let liveFocusState = getEffectiveLiveFocusState(memFocusStates.get(ownerUid));
-  if (shouldUseFirestore()) {
-    try {
-      const db = getAdminFirestore();
-      const [daySnap, settingsSnap] = await Promise.all([
-        db.doc(`users/${ownerUid}/digitalWellbeing/dailySummaries/days/${dateStr}`).get(),
-        db.doc(`users/${ownerUid}/digitalWellbeing/settings`).get()
-      ]);
-      const cloudSnap = daySnap.exists ? daySnap.data()?.extensionSnapshot || null : null;
-      if (cloudSnap) {
-        const cloudDomains = Array.isArray(cloudSnap.domains) ? cloudSnap.domains : [];
-        const localDomains = Array.isArray(localSnap?.domains) ? localSnap.domains : [];
-        const merged = mergeDomainLists(cloudDomains, localDomains);
-        localSnap = {
-          ...cloudSnap,
-          ...localSnap || {},
-          domains: merged,
-          idleSeconds: Math.max(Number(cloudSnap.idleSeconds || 0), Number(localSnap?.idleSeconds || 0))
-        };
-      }
-      if (!liveFocusState && settingsSnap.exists) {
-        liveFocusState = getEffectiveLiveFocusState(settingsSnap.data()?.liveFocusState);
-      }
-    } catch (err) {
-      markFirestoreQuotaExhausted(err);
-    }
-  }
-  return {
-    dateStr,
-    extensionSnapshot: localSnap,
-    liveFocusState
-  };
-}
-function syncWithDeviceTokenLocal(tokenHash, dateStr, incomingDomains, idleSeconds, shieldEnabled, syncedAt) {
-  ensureLocalStoreLoaded();
-  const rec = memTokens.get(tokenHash);
-  if (!rec || rec.revoked) {
-    return { ok: false, status: 401, error: "Device disconnected or token revoked." };
-  }
-  const dayKey = `${rec.ownerUid}:${dateStr}`;
-  const prevDoc = memDailySummaries.get(dayKey);
-  const prevDomains = Array.isArray(prevDoc?.extensionSnapshot?.domains) ? (prevDoc?.extensionSnapshot).domains : [];
-  const mergedDomains = mergeDomainLists(prevDomains, incomingDomains);
-  memDailySummaries.set(dayKey, {
-    userId: rec.ownerUid,
-    schemaVersion: 2,
-    dateStr,
-    extensionSnapshot: {
-      dateStr,
-      syncedAt,
-      domains: mergedDomains,
-      idleSeconds,
-      extensionVersion: "2.0.0",
-      shieldEnabled,
-      deviceId: rec.deviceId
-    },
-    deviceId: rec.deviceId,
-    updatedAt: syncedAt
-  });
-  memTokens.set(tokenHash, { ...rec, lastSyncAt: syncedAt });
-  persistLocalStore();
-  const settings = memSettings.get(rec.ownerUid) || {};
-  return {
-    ok: true,
-    syncedAt,
-    blockerConfig: settings.blockerConfig,
-    customRules: settings.customRules,
-    liveFocusState: getEffectiveLiveFocusState(memFocusStates.get(rec.ownerUid) || settings.liveFocusState)
-  };
-}
-async function syncWithDeviceToken(params) {
-  if (!params.deviceToken || params.deviceToken.length < 20) {
-    return { ok: false, status: 401, error: "Missing or invalid device token." };
-  }
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(params.dateStr || "")) {
-    return { ok: false, status: 400, error: "Invalid dateStr (expected YYYY-MM-DD)." };
-  }
-  const tokenHash = hashDeviceToken(params.deviceToken);
-  const syncedAt = (/* @__PURE__ */ new Date()).toISOString();
-  const incomingDomains = sanitizeIncomingDomains(params.domains);
-  const idleSeconds = Math.max(0, Math.min(86400, Math.round(Number(params.idleSeconds) || 0)));
-  if (!shouldUseFirestore()) {
-    return syncWithDeviceTokenLocal(tokenHash, params.dateStr, incomingDomains, idleSeconds, Boolean(params.shieldEnabled), syncedAt);
-  }
-  try {
-    const db = getAdminFirestore();
-    const tokRef = db.doc(`${TOKENS_COL}/${tokenHash}`);
-    const tokSnap = await tokRef.get();
-    if (!tokSnap.exists) {
-      ensureLocalStoreLoaded();
-      if (memTokens.has(tokenHash)) {
-        return syncWithDeviceTokenLocal(tokenHash, params.dateStr, incomingDomains, idleSeconds, Boolean(params.shieldEnabled), syncedAt);
-      }
-      return { ok: false, status: 401, error: "Invalid device token." };
-    }
-    const rec = tokSnap.data();
-    if (rec.revoked || !rec.ownerUid) {
-      return { ok: false, status: 401, error: "Device has been disconnected from FocusFlow." };
-    }
-    const dayRef = db.doc(`users/${rec.ownerUid}/digitalWellbeing/dailySummaries/days/${params.dateStr}`);
-    const settingsRef = db.doc(`users/${rec.ownerUid}/digitalWellbeing/settings`);
-    const [daySnap, settingsSnap] = await Promise.all([dayRef.get(), settingsRef.get()]);
-    const prevDomains = daySnap.exists && Array.isArray(daySnap.data()?.extensionSnapshot?.domains) ? daySnap.data()?.extensionSnapshot?.domains : [];
-    const mergedDomains = mergeDomainLists(prevDomains, incomingDomains);
-    await dayRef.set(
-      {
-        userId: rec.ownerUid,
-        schemaVersion: 2,
-        dateStr: params.dateStr,
-        extensionSnapshot: {
-          dateStr: params.dateStr,
-          syncedAt,
-          domains: mergedDomains,
-          idleSeconds: Math.max(Number(daySnap.data()?.extensionSnapshot?.idleSeconds || 0), idleSeconds),
-          extensionVersion: "2.0.0",
-          shieldEnabled: Boolean(params.shieldEnabled),
-          deviceId: rec.deviceId
-        },
-        deviceId: rec.deviceId,
-        updatedAt: syncedAt
-      },
-      { merge: true }
-    );
-    await tokRef.update({ lastSyncAt: syncedAt }).catch(() => {
-    });
-    const settingsData = settingsSnap.exists ? settingsSnap.data() : null;
-    const liveFocusState = getEffectiveLiveFocusState(
-      memFocusStates.get(rec.ownerUid) || settingsData?.liveFocusState
-    );
-    return {
-      ok: true,
-      syncedAt,
-      blockerConfig: settingsData?.blockerConfig,
-      customRules: settingsData?.customRules,
-      liveFocusState
-    };
-  } catch (err) {
-    if (isFirestoreQuotaOrUnavailableError(err)) {
-      markFirestoreQuotaExhausted(err);
-      return syncWithDeviceTokenLocal(tokenHash, params.dateStr, incomingDomains, idleSeconds, Boolean(params.shieldEnabled), syncedAt);
-    }
-    throw err;
-  }
-}
-var wellbeingConnectPublicRouter = Router5();
-wellbeingConnectPublicRouter.post(
-  "/wellbeing/connect/redeem",
-  rateLimiter({ windowMs: 6e4, maxRequests: 20, message: "Too many code attempts. Please wait a minute." }),
-  async (req, res) => {
-    try {
-      const body = req.body && typeof req.body === "object" ? req.body : {};
-      const result = await redeemConnectionCode({
-        rawCode: body.code,
-        deviceId: typeof body.deviceId === "string" ? body.deviceId : "",
-        deviceLabel: typeof body.deviceLabel === "string" ? body.deviceLabel : "Chrome Extension"
-      });
-      if (!result.ok) {
-        res.status(result.status).json({ ok: false, error: result.error });
-        return;
-      }
-      res.status(200).json(result);
-    } catch (err) {
-      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Redeem failed." });
-    }
-  }
-);
-wellbeingConnectPublicRouter.post(
-  "/wellbeing/connect/sync",
-  rateLimiter({ windowMs: 6e4, maxRequests: 60 }),
-  async (req, res) => {
-    try {
-      const deviceToken = String(req.headers["x-wellbeing-device-token"] || "").trim();
-      const body = req.body && typeof req.body === "object" ? req.body : {};
-      const result = await syncWithDeviceToken({
-        deviceToken,
-        dateStr: String(body.dateStr || ""),
-        domains: body.domains,
-        idleSeconds: Number(body.idleSeconds || 0),
-        shieldEnabled: Boolean(body.shieldEnabled),
-        deviceId: typeof body.deviceId === "string" ? body.deviceId : void 0
-      });
-      if (!result.ok) {
-        res.status(result.status).json({ ok: false, error: result.error });
-        return;
-      }
-      res.status(200).json(result);
-    } catch (err) {
-      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Sync failed." });
-    }
-  }
-);
-var wellbeingConnectOwnerRouter = Router5();
-wellbeingConnectOwnerRouter.get("/wellbeing/connect-code", async (req, res) => {
-  const owner = getAuthUser(req);
-  if (!owner) {
-    res.status(401).json({ ok: false, error: "Sign in with Google to manage your Extension Connection Code." });
-    return;
-  }
-  try {
-    const info = await getOrCreateOwnerCode(owner);
-    res.status(200).json({ ok: true, ...info });
-  } catch (err) {
-    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Failed to load code." });
-  }
-});
-wellbeingConnectOwnerRouter.post("/wellbeing/connect-code", async (req, res) => {
-  const owner = getAuthUser(req);
-  if (!owner) {
-    res.status(401).json({ ok: false, error: "Sign in with Google to customize your Extension Connection Code." });
-    return;
-  }
-  try {
-    const body = req.body && typeof req.body === "object" ? req.body : {};
-    let nextCode;
-    if (body.regenerate) {
-      nextCode = generateRandomConnectionCode();
-    } else {
-      const norm = normalizeConnectionCode(body.customCode);
-      if (!norm.ok || !norm.code) {
-        res.status(400).json({ ok: false, error: norm.error || "Invalid custom code." });
-        return;
-      }
-      nextCode = norm.code;
-    }
-    const result = await setOwnerConnectionCode(owner, nextCode);
-    if (!result.ok) {
-      res.status(result.status).json({ ok: false, error: result.error });
-      return;
-    }
-    res.status(200).json(result);
-  } catch (err) {
-    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Failed to save code." });
-  }
-});
-wellbeingConnectOwnerRouter.delete("/wellbeing/connect-code/devices/:deviceId", async (req, res) => {
-  const owner = getAuthUser(req);
-  if (!owner) {
-    res.status(401).json({ ok: false, error: "Unauthorized" });
-    return;
-  }
-  try {
-    const revokedCount = await revokeOwnerDevice(owner.uid, String(req.params.deviceId || ""));
-    res.status(200).json({ ok: true, revokedCount });
-  } catch (err) {
-    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Failed to revoke device." });
-  }
-});
-wellbeingConnectOwnerRouter.post("/wellbeing/connect/focus-state", async (req, res) => {
-  const owner = getAuthUser(req);
-  if (!owner) {
-    res.status(401).json({ ok: false, error: "Unauthorized" });
-    return;
-  }
-  try {
-    const body = req.body && typeof req.body === "object" ? req.body : {};
-    const liveFocusState = await setOwnerLiveFocusState(owner.uid, {
-      isRunning: Boolean(body.isRunning),
-      isBreak: Boolean(body.isBreak),
-      subjectCode: typeof body.subjectCode === "string" ? body.subjectCode : null,
-      secondsLeft: Number(body.secondsLeft || 0)
-    });
-    res.status(200).json({ ok: true, liveFocusState });
-  } catch (err) {
-    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Failed to update live focus state." });
-  }
-});
-wellbeingConnectOwnerRouter.get("/wellbeing/connect/summary", async (req, res) => {
-  const owner = getAuthUser(req);
-  if (!owner) {
-    res.status(401).json({ ok: false, error: "Unauthorized" });
-    return;
-  }
-  const dateStr = String(req.query.dateStr || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10));
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
-    res.status(400).json({ ok: false, error: "Invalid dateStr (expected YYYY-MM-DD)." });
-    return;
-  }
-  try {
-    const summary = await getOwnerConnectSummary(owner.uid, dateStr);
-    res.status(200).json({ ok: true, ...summary });
-  } catch (err) {
-    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Failed to load summary." });
-  }
-});
-
-// server/routes/guardianRoutes.ts
-import { Router as Router6 } from "express";
 
 // server/guardianFirestoreRepo.ts
-import crypto11 from "crypto";
+import crypto10 from "crypto";
 
 // server/guardianService.ts
-import crypto10 from "crypto";
+import crypto9 from "crypto";
 function createGuardianMemoryStore() {
   return {
     families: /* @__PURE__ */ new Map(),
@@ -17775,19 +17032,19 @@ var GuardianServiceError = class extends Error {
   }
 };
 function hashGuardianToken(raw) {
-  return crypto10.createHash("sha256").update(raw.trim(), "utf8").digest("hex");
+  return crypto9.createHash("sha256").update(raw.trim(), "utf8").digest("hex");
 }
 function timingSafeEqualHex(a, b) {
   if (!a || !b || a.length !== b.length) return false;
   try {
-    return crypto10.timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
+    return crypto9.timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
   } catch {
     return false;
   }
 }
 function generateManualPairingCode() {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const bytes = crypto10.randomBytes(8);
+  const bytes = crypto9.randomBytes(8);
   let out = "";
   for (let i = 0; i < 8; i++) {
     out += alphabet[bytes[i] % alphabet.length];
@@ -17840,7 +17097,7 @@ async function withStoreLock(store, fn) {
 }
 function appendAudit(store, entry, now) {
   const ev = {
-    id: `gaud_${now.getTime()}_${crypto10.randomBytes(4).toString("hex")}`,
+    id: `gaud_${now.getTime()}_${crypto9.randomBytes(4).toString("hex")}`,
     ...entry,
     createdAt: now.toISOString()
   };
@@ -17934,7 +17191,7 @@ async function createGuardianFamily(store, actor, input) {
   return withStoreLock(store, async () => {
     const now = input.now || /* @__PURE__ */ new Date();
     const nowIso = now.toISOString();
-    const familyId = `gfam_${now.getTime().toString(36)}_${crypto10.randomBytes(4).toString("hex")}`;
+    const familyId = `gfam_${now.getTime().toString(36)}_${crypto9.randomBytes(4).toString("hex")}`;
     const family = {
       id: familyId,
       name,
@@ -17988,8 +17245,8 @@ async function createFamilyInvitation(store, actor, input) {
     const { family } = requireGuardianOrOwner(store, input.familyId, actor.uid);
     const now = input.now || /* @__PURE__ */ new Date();
     const nowIso = now.toISOString();
-    const rawToken = crypto10.randomBytes(24).toString("hex");
-    const invId = `ginv_${now.getTime().toString(36)}_${crypto10.randomBytes(4).toString("hex")}`;
+    const rawToken = crypto9.randomBytes(24).toString("hex");
+    const invId = `ginv_${now.getTime().toString(36)}_${crypto9.randomBytes(4).toString("hex")}`;
     const invitation = {
       id: invId,
       familyId: family.id,
@@ -18283,9 +17540,9 @@ async function createDevicePairingSession(store, actor, input) {
     const { family } = requireGuardianOrOwner(store, input.familyId, actor.uid);
     const now = input.now || /* @__PURE__ */ new Date();
     const nowIso = now.toISOString();
-    const rawToken = crypto10.randomBytes(24).toString("hex");
+    const rawToken = crypto9.randomBytes(24).toString("hex");
     const manualCode = generateManualPairingCode();
-    const sessionId = `gpair_${now.getTime().toString(36)}_${crypto10.randomBytes(4).toString("hex")}`;
+    const sessionId = `gpair_${now.getTime().toString(36)}_${crypto9.randomBytes(4).toString("hex")}`;
     const session = {
       id: sessionId,
       familyId: family.id,
@@ -18404,8 +17661,8 @@ async function approveDevicePairing(store, deviceActor, input) {
         "DEVICE_ACTOR_NOT_IN_FAMILY"
       );
     }
-    const deviceId = `gdev_${now.getTime().toString(36)}_${crypto10.randomBytes(4).toString("hex")}`;
-    const rawSessionSecret = crypto10.randomBytes(32).toString("hex");
+    const deviceId = `gdev_${now.getTime().toString(36)}_${crypto9.randomBytes(4).toString("hex")}`;
+    const rawSessionSecret = crypto9.randomBytes(32).toString("hex");
     session.status = "approved";
     session.approvedAt = nowIso;
     session.approvedByUid = deviceActor.uid;
@@ -18874,7 +18131,7 @@ function createEphemeralTurnCredentials(subjectUid, now = /* @__PURE__ */ new Da
     const ttlSeconds = 15 * 60;
     const expiry = Math.floor(now.getTime() / 1e3) + ttlSeconds;
     const username = `${expiry}:${subjectUid.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32) || "guardian"}`;
-    const credential = crypto10.createHmac("sha1", turnSecret).update(username).digest("base64");
+    const credential = crypto9.createHmac("sha1", turnSecret).update(username).digest("base64");
     servers.push({
       urls: turnUrl.split(",").map((u) => u.trim()).filter(Boolean),
       username,
@@ -18947,7 +18204,7 @@ async function createLiveSession(store, actor, input) {
         );
       }
     }
-    const sessionId = `glive_${now.getTime().toString(36)}_${crypto10.randomBytes(8).toString("hex")}`;
+    const sessionId = `glive_${now.getTime().toString(36)}_${crypto9.randomBytes(8).toString("hex")}`;
     const session = {
       sessionId,
       familyId: dev.familyId,
@@ -19117,7 +18374,7 @@ async function postLiveSessionSignal(store, actor, input) {
       throw new GuardianServiceError("Invalid signaling kind.", 400, "INVALID_SIGNAL_KIND");
     }
     const msg = {
-      id: `sig_${now.getTime().toString(36)}_${crypto10.randomBytes(4).toString("hex")}`,
+      id: `sig_${now.getTime().toString(36)}_${crypto9.randomBytes(4).toString("hex")}`,
       senderRole: role,
       kind: input.kind,
       payload,
@@ -19427,7 +18684,20 @@ function createFirebaseStorageObjectStore(bucketName) {
         const file = getBucket().file(objectPath);
         await file.delete({ ignoreNotFound: true });
       } catch (err) {
-        console.error("[Guardian] Failed to delete ephemeral screenshot object:", err);
+        const code = err?.code ?? err?.status;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (code === 404 || /no such object|not found/i.test(msg)) {
+          return;
+        }
+        console.error("[Guardian] Failed to delete ephemeral screenshot object:", {
+          objectPath,
+          code: code ?? "UNKNOWN"
+        });
+        throw new GuardianServiceError(
+          "Failed to delete ephemeral screenshot object from private storage.",
+          503,
+          "GUARDIAN_STORAGE_DELETE_ERROR"
+        );
       }
     },
     async getSignedDownloadUrl(objectPath, expiresMs) {
@@ -19449,10 +18719,24 @@ var INVITATION_TTL_MS2 = 48 * 60 * 6e4;
 var LIVE_REQUEST_TTL_MS2 = 2 * 6e4;
 var LIVE_HEARTBEAT_STALE_MS = 3e4;
 var LIVE_MAX_SIGNAL_PAYLOAD_LEN = 32768;
+var MAX_SIGNALS_PER_SESSION = 64;
 var SCREENSHOT_TTL_MS2 = 5 * 6e4;
 var MAX_SCREENSHOT_BASE64_LEN2 = 28e5;
 var MAX_DAILY_FOREGROUND_MS2 = 24 * 60 * 60 * 1e3;
 var DATE_STR_RE2 = /^\d{4}-\d{2}-\d{2}$/;
+function formatDateInTimezone2(date, timeZone) {
+  const tz = (timeZone || "").trim() || "UTC";
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: tz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit"
+    }).format(date);
+  } catch {
+    return date.toISOString().slice(0, 10);
+  }
+}
 var VALID_PLATFORMS2 = /* @__PURE__ */ new Set(["pwa", "android", "ios", "windows"]);
 var VALID_USAGE_ACCESS_STATUSES2 = /* @__PURE__ */ new Set([
   "granted",
@@ -19490,7 +18774,7 @@ var ACTIVE_LIVE_STATUSES2 = /* @__PURE__ */ new Set([
 var TERMINAL_LIVE_STATUSES = /* @__PURE__ */ new Set(["rejected", "ended", "expired", "failed", "revoked"]);
 function generateManualPairingCode2() {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const bytes = crypto11.randomBytes(8);
+  const bytes = crypto10.randomBytes(8);
   let out = "";
   for (let i = 0; i < 8; i++) out += alphabet[bytes[i] % alphabet.length];
   return `FG-${out.slice(0, 4)}-${out.slice(4, 8)}`;
@@ -19512,7 +18796,7 @@ function sanitizePairing(p) {
 }
 function makeAudit(entry, now) {
   return {
-    id: `gaud_${now.getTime()}_${crypto11.randomBytes(4).toString("hex")}`,
+    id: `gaud_${now.getTime()}_${crypto10.randomBytes(4).toString("hex")}`,
     ...entry,
     createdAt: now.toISOString()
   };
@@ -19696,7 +18980,7 @@ function createFirestoreGuardianRepository(db, objectStore) {
       try {
         const now = input.now || /* @__PURE__ */ new Date();
         const nowIso = now.toISOString();
-        const familyId = `gfam_${now.getTime().toString(36)}_${crypto11.randomBytes(4).toString("hex")}`;
+        const familyId = `gfam_${now.getTime().toString(36)}_${crypto10.randomBytes(4).toString("hex")}`;
         const family = {
           id: familyId,
           name,
@@ -19745,8 +19029,8 @@ function createFirestoreGuardianRepository(db, objectStore) {
       try {
         const now = input.now || /* @__PURE__ */ new Date();
         const nowIso = now.toISOString();
-        const rawToken = crypto11.randomBytes(24).toString("base64url");
-        const invId = `ginv_${now.getTime().toString(36)}_${crypto11.randomBytes(4).toString("hex")}`;
+        const rawToken = crypto10.randomBytes(24).toString("base64url");
+        const invId = `ginv_${now.getTime().toString(36)}_${crypto10.randomBytes(4).toString("hex")}`;
         const invitation = await db.runTransaction(async (tx) => {
           const { family } = await requireGuardianOrOwnerTx(tx, input.familyId, actor.uid);
           const existingSnap = await tx.get(
@@ -19808,7 +19092,7 @@ function createFirestoreGuardianRepository(db, objectStore) {
           throw new GuardianServiceError("Invitation not found or invalid token.", 404, "INVITATION_NOT_FOUND");
         }
         const invDocRef = matchSnap.docs[0].ref;
-        return await db.runTransaction(async (tx) => {
+        const txResult = await db.runTransaction(async (tx) => {
           const invSnap = await tx.get(invDocRef);
           if (!invSnap.exists) {
             throw new GuardianServiceError("Invitation not found or invalid token.", 404, "INVITATION_NOT_FOUND");
@@ -19822,7 +19106,7 @@ function createFirestoreGuardianRepository(db, objectStore) {
           }
           if (Date.parse(inv.expiresAt) <= now.getTime()) {
             tx.update(invDocRef, { status: "expired" });
-            throw new GuardianServiceError("This invitation has expired.", 410, "INVITATION_EXPIRED");
+            return { expired: true };
           }
           if (input.action === "reject") {
             const updatedInv2 = { ...inv, status: "rejected", respondedAt: nowIso };
@@ -19832,7 +19116,7 @@ function createFirestoreGuardianRepository(db, objectStore) {
             );
             tx.set(invDocRef, updatedInv2);
             tx.set(col.audits().doc(audit2.id), audit2);
-            return { status: "rejected", familyId: inv.familyId, role: inv.targetRole };
+            return { expired: false, result: { status: "rejected", familyId: inv.familyId, role: inv.targetRole } };
           }
           const famSnap = await tx.get(col.families().doc(inv.familyId));
           if (!famSnap.exists) {
@@ -19868,8 +19152,12 @@ function createFirestoreGuardianRepository(db, objectStore) {
           tx.set(memRef, membership);
           tx.set(invDocRef, updatedInv);
           tx.set(col.audits().doc(audit.id), audit);
-          return { status: "accepted", familyId: family.id, role: inv.targetRole };
+          return { expired: false, result: { status: "accepted", familyId: family.id, role: inv.targetRole } };
         });
+        if (txResult.expired) {
+          throw new GuardianServiceError("This invitation has expired.", 410, "INVITATION_EXPIRED");
+        }
+        return txResult.result;
       } catch (err) {
         mapPersistenceError(err, "respondToInvitation");
       }
@@ -20004,9 +19292,9 @@ function createFirestoreGuardianRepository(db, objectStore) {
       try {
         const now = input.now || /* @__PURE__ */ new Date();
         const nowIso = now.toISOString();
-        const rawPairingToken = crypto11.randomBytes(24).toString("base64url");
+        const rawPairingToken = crypto10.randomBytes(24).toString("base64url");
         const manualCode = generateManualPairingCode2();
-        const sessionId = `gpair_${now.getTime().toString(36)}_${crypto11.randomBytes(4).toString("hex")}`;
+        const sessionId = `gpair_${now.getTime().toString(36)}_${crypto10.randomBytes(4).toString("hex")}`;
         const session = await db.runTransaction(async (tx) => {
           await requireGuardianOrOwnerTx(tx, input.familyId, actor.uid);
           const s = {
@@ -20059,9 +19347,9 @@ function createFirestoreGuardianRepository(db, objectStore) {
           throw new GuardianServiceError("Invalid pairing token or manual pairing code.", 404, "PAIRING_NOT_FOUND");
         }
         const pairDocRef = matchSnap.docs[0].ref;
-        const deviceSessionSecret = crypto11.randomBytes(32).toString("base64url");
-        const deviceId = `gdev_${now.getTime().toString(36)}_${crypto11.randomBytes(4).toString("hex")}`;
-        return await db.runTransaction(async (tx) => {
+        const deviceSessionSecret = crypto10.randomBytes(32).toString("base64url");
+        const deviceId = `gdev_${now.getTime().toString(36)}_${crypto10.randomBytes(4).toString("hex")}`;
+        const txResult = await db.runTransaction(async (tx) => {
           const pairSnap = await tx.get(pairDocRef);
           if (!pairSnap.exists) {
             throw new GuardianServiceError("Invalid pairing token or manual pairing code.", 404, "PAIRING_NOT_FOUND");
@@ -20072,7 +19360,7 @@ function createFirestoreGuardianRepository(db, objectStore) {
           }
           if (Date.parse(session.expiresAt) <= now.getTime()) {
             tx.update(pairDocRef, { status: "expired" });
-            throw new GuardianServiceError("Pairing session has expired. Ask the guardian to generate a new code.", 410, "PAIRING_EXPIRED");
+            return { expired: true };
           }
           if (session.targetPlatform !== input.platform) {
             throw new GuardianServiceError(`Pairing session expects "${session.targetPlatform}" but device reported "${input.platform}".`, 400, "PLATFORM_MISMATCH");
@@ -20109,8 +19397,12 @@ function createFirestoreGuardianRepository(db, objectStore) {
           tx.update(pairDocRef, { status: "approved", approvedAt: nowIso, approvedByUid: actor.uid, deviceId });
           tx.set(col.devices().doc(deviceId), device);
           tx.set(col.audits().doc(audit.id), audit);
-          return { device: sanitizeDevice(device), deviceSessionSecret };
+          return { expired: false, result: { device: sanitizeDevice(device), deviceSessionSecret } };
         });
+        if (txResult.expired) {
+          throw new GuardianServiceError("Pairing session has expired. Ask the guardian to generate a new code.", 410, "PAIRING_EXPIRED");
+        }
+        return txResult.result;
       } catch (err) {
         mapPersistenceError(err, "approvePairing");
       }
@@ -20300,17 +19592,46 @@ function createFirestoreGuardianRepository(db, objectStore) {
         const visibleIds = new Set(
           input.deviceId ? allDevices.filter((d) => d.id === input.deviceId).map((d) => d.id) : allDevices.map((d) => d.id)
         );
-        const todayDateStr = now.toISOString().slice(0, 10);
-        const yesterdayDateStr = new Date(now.getTime() - 864e5).toISOString().slice(0, 10);
-        const minDateStr = new Date(now.getTime() - (days - 1) * 864e5).toISOString().slice(0, 10);
-        const dailySeries = usageSnap.docs.map((d) => d.data()).filter((u) => visibleIds.has(u.deviceId) && u.dateStr >= minDateStr).sort((a, b) => a.dateStr.localeCompare(b.dateStr));
+        const allUsageRecords = usageSnap.docs.map((d) => d.data()).filter((u) => visibleIds.has(u.deviceId));
+        const deviceTzMap = /* @__PURE__ */ new Map();
+        const latestSyncPerDevice = /* @__PURE__ */ new Map();
+        for (const rec of allUsageRecords) {
+          const prevSync = latestSyncPerDevice.get(rec.deviceId) || "";
+          if (rec.timezone && rec.syncedAt >= prevSync) {
+            latestSyncPerDevice.set(rec.deviceId, rec.syncedAt);
+            deviceTzMap.set(rec.deviceId, rec.timezone);
+          }
+        }
+        const yesterdayInstant = new Date(now.getTime() - 864e5);
+        const minInstant = new Date(now.getTime() - (days - 1) * 864e5);
+        const deviceWindow = /* @__PURE__ */ new Map();
+        for (const devId of visibleIds) {
+          const tz = deviceTzMap.get(devId) || "UTC";
+          deviceWindow.set(devId, {
+            today: formatDateInTimezone2(now, tz),
+            yesterday: formatDateInTimezone2(yesterdayInstant, tz),
+            minDate: formatDateInTimezone2(minInstant, tz)
+          });
+        }
+        const primaryDeviceId = input.deviceId || allDevices[0]?.id;
+        const primaryTz = primaryDeviceId && deviceTzMap.get(primaryDeviceId) || "UTC";
+        const todayDateStr = formatDateInTimezone2(now, primaryTz);
+        const dailySeries = allUsageRecords.filter((u) => {
+          const win = deviceWindow.get(u.deviceId);
+          return win ? u.dateStr >= win.minDate : u.dateStr >= formatDateInTimezone2(minInstant, "UTC");
+        }).sort((a, b) => a.dateStr.localeCompare(b.dateStr));
         let todayTotalMs = 0;
         let previousDayTotalMs = 0;
         let lastSyncAt = null;
         const appMap = /* @__PURE__ */ new Map();
         for (const rec of dailySeries) {
-          if (rec.dateStr === todayDateStr) todayTotalMs += rec.totalForegroundMs;
-          if (rec.dateStr === yesterdayDateStr) previousDayTotalMs += rec.totalForegroundMs;
+          const win = deviceWindow.get(rec.deviceId) || {
+            today: todayDateStr,
+            yesterday: formatDateInTimezone2(yesterdayInstant, primaryTz),
+            minDate: formatDateInTimezone2(minInstant, primaryTz)
+          };
+          if (rec.dateStr === win.today) todayTotalMs += rec.totalForegroundMs;
+          if (rec.dateStr === win.yesterday) previousDayTotalMs += rec.totalForegroundMs;
           if (!lastSyncAt || rec.syncedAt > lastSyncAt) lastSyncAt = rec.syncedAt;
           for (const app2 of rec.apps) {
             const existing = appMap.get(app2.packageName);
@@ -20409,7 +19730,6 @@ function createFirestoreGuardianRepository(db, objectStore) {
           for (const d of shotSnap.docs) {
             const meta = d.data();
             paths.push({ sessionId: meta.sessionId, objectPath: meta.objectPath });
-            tx.delete(d.ref);
           }
           const next = { ...dev, status: "revoked", revokedAt: nowIso, revokedByUid: actor.uid };
           tx.set(devRef, next);
@@ -20420,7 +19740,19 @@ function createFirestoreGuardianRepository(db, objectStore) {
           tx.set(col.audits().doc(audit.id), audit);
           return { updatedDev: next, screenshotPaths: paths };
         });
-        await Promise.all(screenshotPaths.map((p) => objectStore.deleteObject(p.objectPath)));
+        await Promise.all(
+          screenshotPaths.map(async (p) => {
+            try {
+              await objectStore.deleteObject(p.objectPath);
+              await col.screenshots().doc(p.sessionId).delete();
+            } catch (delErr) {
+              console.error("[Guardian] Deferred screenshot cleanup after device revocation:", {
+                sessionId: p.sessionId,
+                code: delErr instanceof GuardianServiceError ? delErr.code : "UNKNOWN"
+              });
+            }
+          })
+        );
         return { revoked: true, deviceId: updatedDev.id };
       } catch (err) {
         mapPersistenceError(err, "revokeDevice");
@@ -20430,7 +19762,7 @@ function createFirestoreGuardianRepository(db, objectStore) {
       try {
         const now = input.now || /* @__PURE__ */ new Date();
         const nowIso = now.toISOString();
-        const sessionId = `gliv_${now.getTime().toString(36)}_${crypto11.randomBytes(4).toString("hex")}`;
+        const sessionId = `gliv_${now.getTime().toString(36)}_${crypto10.randomBytes(4).toString("hex")}`;
         const session = await db.runTransaction(async (tx) => {
           await requireGuardianOrOwnerTx(tx, input.familyId, actor.uid);
           const devSnap = await tx.get(col.devices().doc(input.deviceId));
@@ -20572,7 +19904,7 @@ function createFirestoreGuardianRepository(db, objectStore) {
       try {
         const now = input.now || /* @__PURE__ */ new Date();
         const nowIso = now.toISOString();
-        const session = await db.runTransaction(async (tx) => {
+        const txResult = await db.runTransaction(async (tx) => {
           const sessionRef = col.liveSessions().doc(input.sessionId);
           const snap = await tx.get(sessionRef);
           if (!snap.exists) {
@@ -20583,7 +19915,7 @@ function createFirestoreGuardianRepository(db, objectStore) {
           const dev = validateDeviceAuth(devSnap.exists ? devSnap.data() : void 0, actor.uid, input.deviceSessionSecret);
           if (applyLiveSessionExpiry(s, now)) {
             tx.set(sessionRef, s);
-            throw new GuardianServiceError("Live View request has already expired.", 410, "LIVE_SESSION_EXPIRED");
+            return { expired: true, session: s };
           }
           if (s.status !== "requested" && s.status !== "permission_required") {
             throw new GuardianServiceError(`Cannot respond while session is "${s.status}".`, 409, "INVALID_SESSION_STATE");
@@ -20608,8 +19940,20 @@ function createFirestoreGuardianRepository(db, objectStore) {
             now
           );
           tx.set(col.audits().doc(audit.id), audit);
-          return s;
+          return { expired: false, session: s };
         });
+        if (txResult.expired) {
+          throw new GuardianServiceError("Live View request has already expired.", 410, "LIVE_SESSION_EXPIRED");
+        }
+        const session = txResult.session;
+        if (session.status === "rejected") {
+          const sigSnap = await col.liveSessions().doc(session.sessionId).collection("signals").get();
+          if (!sigSnap.empty) {
+            const batch = db.batch();
+            for (const d of sigSnap.docs) batch.delete(d.ref);
+            await batch.commit();
+          }
+        }
         session.signals = await loadSessionSignals(session.sessionId);
         return { session, iceServers: createEphemeralTurnCredentials(actor.uid, now) };
       } catch (err) {
@@ -20626,17 +19970,20 @@ function createFirestoreGuardianRepository(db, objectStore) {
       try {
         const now = input.now || /* @__PURE__ */ new Date();
         const nowIso = now.toISOString();
-        const msgId = `gsig_${now.getTime()}_${crypto11.randomBytes(4).toString("hex")}`;
-        const { session, message } = await db.runTransaction(async (tx) => {
+        const msgId = `gsig_${now.getTime()}_${crypto10.randomBytes(4).toString("hex")}`;
+        const txResult = await db.runTransaction(async (tx) => {
           const sessionRef = col.liveSessions().doc(input.sessionId);
           const snap = await tx.get(sessionRef);
           if (!snap.exists) {
             throw new GuardianServiceError("Live View session not found.", 404, "LIVE_SESSION_NOT_FOUND");
           }
           const s = snap.data();
-          if (TERMINAL_LIVE_STATUSES.has(s.status) || applyLiveSessionExpiry(s, now)) {
+          if (TERMINAL_LIVE_STATUSES.has(s.status)) {
+            return { ended: true, session: s };
+          }
+          if (applyLiveSessionExpiry(s, now)) {
             tx.set(sessionRef, s);
-            throw new GuardianServiceError("Cannot signal on an ended or expired Live View session.", 409, "LIVE_SESSION_ENDED");
+            return { ended: true, session: s };
           }
           const { membership } = await requireMembershipTx(tx, s.familyId, actor.uid);
           const isGuardian = membership.role === "owner" || membership.role === "guardian";
@@ -20648,11 +19995,22 @@ function createFirestoreGuardianRepository(db, objectStore) {
           } else if (!isGuardian) {
             throw new GuardianServiceError("Only an authorized guardian or paired device can exchange signaling.", 403, "FORBIDDEN");
           }
+          const currentCount = typeof s.signalCount === "number" ? s.signalCount : 0;
+          if (currentCount >= MAX_SIGNALS_PER_SESSION) {
+            throw new GuardianServiceError(
+              `Maximum signaling messages (${MAX_SIGNALS_PER_SESSION}) reached for this session.`,
+              429,
+              "SIGNAL_LIMIT_EXCEEDED"
+            );
+          }
+          const sessionUpdates = { signalCount: currentCount + 1 };
           if (s.status === "accepted" && (input.kind === "offer" || input.kind === "answer")) {
             s.status = "connecting";
             s.lastHeartbeatAt = nowIso;
-            tx.update(sessionRef, { status: "connecting", lastHeartbeatAt: nowIso });
+            sessionUpdates.status = "connecting";
+            sessionUpdates.lastHeartbeatAt = nowIso;
           }
+          tx.update(sessionRef, sessionUpdates);
           const msg = {
             id: msgId,
             senderRole,
@@ -20661,8 +20019,20 @@ function createFirestoreGuardianRepository(db, objectStore) {
             createdAt: nowIso
           };
           tx.set(sessionRef.collection("signals").doc(msgId), msg);
-          return { session: s, message: msg };
+          return { ended: false, session: s, message: msg };
         });
+        if (txResult.ended) {
+          throw new GuardianServiceError("Cannot signal on an ended or expired Live View session.", 409, "LIVE_SESSION_ENDED");
+        }
+        const session = txResult.session;
+        if (TERMINAL_LIVE_STATUSES.has(session.status)) {
+          const sigSnap = await col.liveSessions().doc(session.sessionId).collection("signals").get();
+          for (const chunk of chunkArray(sigSnap.docs, 400)) {
+            const batch = db.batch();
+            for (const d of chunk) batch.delete(d.ref);
+            await batch.commit();
+          }
+        }
         session.signals = await loadSessionSignals(session.sessionId);
         return { session };
       } catch (err) {
@@ -20702,6 +20072,14 @@ function createFirestoreGuardianRepository(db, objectStore) {
           tx.set(sessionRef, s);
           return s;
         });
+        if (TERMINAL_LIVE_STATUSES.has(session.status)) {
+          const sigSnap = await col.liveSessions().doc(session.sessionId).collection("signals").get();
+          for (const chunk of chunkArray(sigSnap.docs, 400)) {
+            const batch = db.batch();
+            for (const d of chunk) batch.delete(d.ref);
+            await batch.commit();
+          }
+        }
         session.signals = await loadSessionSignals(session.sessionId);
         return { session };
       } catch (err) {
@@ -20740,6 +20118,14 @@ function createFirestoreGuardianRepository(db, objectStore) {
           }
           return s;
         });
+        if (TERMINAL_LIVE_STATUSES.has(session.status)) {
+          const sigSnap = await col.liveSessions().doc(session.sessionId).collection("signals").get();
+          for (const chunk of chunkArray(sigSnap.docs, 400)) {
+            const batch = db.batch();
+            for (const d of chunk) batch.delete(d.ref);
+            await batch.commit();
+          }
+        }
         session.signals = await loadSessionSignals(session.sessionId);
         return { session };
       } catch (err) {
@@ -20830,17 +20216,21 @@ function createFirestoreGuardianRepository(db, objectStore) {
       }
       const buffer = Buffer.from(cleanB64, "base64");
       const ext = mimeType === "image/png" ? "png" : "jpg";
-      const objectPath = `guardian-ephemeral-screenshots/${preSession.familyId}/${preSession.deviceId}/${preSession.sessionId}.${ext}`;
+      const attemptId = crypto10.randomBytes(8).toString("hex");
+      const objectPath = `guardian-ephemeral-screenshots/${preSession.familyId}/${preSession.deviceId}/${preSession.sessionId}_${attemptId}.${ext}`;
       await objectStore.putObject(objectPath, buffer, mimeType);
       try {
         const session = await db.runTransaction(async (tx) => {
           const ref = col.liveSessions().doc(input.sessionId);
-          const snap = await tx.get(ref);
+          const shotRef = col.screenshots().doc(input.sessionId);
+          const [snap, shotSnap] = await Promise.all([tx.get(ref), tx.get(shotRef)]);
           if (!snap.exists) {
             throw new GuardianServiceError("Screenshot session not found.", 404, "LIVE_SESSION_NOT_FOUND");
           }
           const s = snap.data();
-          if (s.status !== "accepted") {
+          const devSnap = await tx.get(col.devices().doc(s.deviceId));
+          validateDeviceAuth(devSnap.exists ? devSnap.data() : void 0, actor.uid, input.deviceSessionSecret);
+          if (s.status !== "accepted" || shotSnap.exists) {
             throw new GuardianServiceError(`Screenshot upload rejected while session is "${s.status}".`, 409, "SCREENSHOT_ALREADY_CONSUMED_OR_INVALID");
           }
           const metadata = {
@@ -20858,7 +20248,7 @@ function createFirestoreGuardianRepository(db, objectStore) {
           s.connectedAt = nowIso;
           s.endedAt = nowIso;
           s.terminationReason = "screenshot_delivered";
-          tx.set(col.screenshots().doc(s.sessionId), metadata);
+          tx.set(shotRef, metadata);
           tx.set(ref, s);
           const audit = makeAudit(
             { familyId: s.familyId, actorUid: actor.uid, action: "screenshot_delivered", targetId: s.sessionId, summary: `One-shot screenshot delivered from "${s.deviceNickname}" (ephemeral, private object storage)` },
@@ -20869,7 +20259,8 @@ function createFirestoreGuardianRepository(db, objectStore) {
         });
         return { session, delivered: true };
       } catch (err) {
-        await objectStore.deleteObject(objectPath);
+        await objectStore.deleteObject(objectPath).catch(() => {
+        });
         mapPersistenceError(err, "submitScreenshot");
       }
     },
@@ -20895,7 +20286,15 @@ function createFirestoreGuardianRepository(db, objectStore) {
         const devSnap = await col.devices().doc(meta.deviceId).get();
         const dev = devSnap.exists ? devSnap.data() : void 0;
         if (!dev || dev.status === "revoked" || Date.parse(meta.expiresAt) <= now.getTime()) {
-          await Promise.all([objectStore.deleteObject(meta.objectPath), shotRef.delete()]);
+          try {
+            await objectStore.deleteObject(meta.objectPath);
+            await shotRef.delete();
+          } catch (delErr) {
+            console.error("[Guardian] Deferred expired screenshot metadata removal after storage delete error:", {
+              sessionId,
+              code: delErr instanceof GuardianServiceError ? delErr.code : "UNKNOWN"
+            });
+          }
           throw new GuardianServiceError("Screenshot has expired, been cleared, or device was revoked.", 404, "SCREENSHOT_NOT_AVAILABLE");
         }
         const obj = await objectStore.getObject(meta.objectPath);
@@ -20951,6 +20350,67 @@ function createFirestoreGuardianRepository(db, objectStore) {
         return { cleared: true };
       } catch (err) {
         mapPersistenceError(err, "clearScreenshot");
+      }
+    },
+    async cleanupExpiredScreenshots(options = {}) {
+      const batchSize = Math.max(1, Math.min(200, options.batchSize ?? 50));
+      const maxBatches = Math.max(1, Math.min(20, options.maxBatches ?? 10));
+      const now = options.now ?? /* @__PURE__ */ new Date();
+      const nowIso = now.toISOString();
+      let scanned = 0;
+      let deletedObjects = 0;
+      let deletedMetadata = 0;
+      let failedCount = 0;
+      let hasMore = false;
+      let lastDoc = null;
+      try {
+        for (let b = 0; b < maxBatches; b++) {
+          let query = col.screenshots().where("expiresAt", "<=", nowIso).orderBy("expiresAt", "asc").limit(batchSize);
+          if (lastDoc) {
+            query = query.startAfter(lastDoc);
+          }
+          const snap = await query.get();
+          if (snap.empty) {
+            hasMore = false;
+            break;
+          }
+          scanned += snap.docs.length;
+          lastDoc = snap.docs[snap.docs.length - 1];
+          hasMore = snap.docs.length === batchSize;
+          for (const docSnap of snap.docs) {
+            const meta = docSnap.data();
+            try {
+              await objectStore.deleteObject(meta.objectPath);
+              deletedObjects++;
+              await docSnap.ref.delete();
+              deletedMetadata++;
+            } catch (err) {
+              failedCount++;
+              const nextAttempts = (typeof meta.cleanupAttempts === "number" ? meta.cleanupAttempts : 0) + 1;
+              const errCode = err instanceof GuardianServiceError ? err.code : "GUARDIAN_STORAGE_DELETE_ERROR";
+              await docSnap.ref.set(
+                {
+                  cleanupAttempts: nextAttempts,
+                  lastCleanupAttemptAt: nowIso,
+                  lastCleanupErrorCode: errCode
+                },
+                { merge: true }
+              ).catch(() => {
+              });
+            }
+          }
+          if (!hasMore) break;
+        }
+        console.info("[GuardianCleanup] Completed expired screenshot sweep", {
+          scanned,
+          deletedObjects,
+          deletedMetadata,
+          failedCount,
+          hasMore
+        });
+        return { scanned, deletedObjects, deletedMetadata, failedCount, hasMore };
+      } catch (err) {
+        mapPersistenceError(err, "cleanupExpiredScreenshots");
       }
     }
   };
@@ -21038,8 +20498,816 @@ function resolveGuardianRepository() {
   return createMemoryGuardianRepository(defaultGuardianStore);
 }
 
+// server/routes/cronGuardianCleanupRoutes.ts
+var cronGuardianCleanupRouter = Router5();
+function safeSecretEqual2(candidate, expected) {
+  if (!candidate || !expected) return false;
+  const candidateDigest = crypto11.createHash("sha256").update(candidate, "utf8").digest();
+  const expectedDigest = crypto11.createHash("sha256").update(expected, "utf8").digest();
+  return crypto11.timingSafeEqual(candidateDigest, expectedDigest);
+}
+function verifyCronSecret2(req, res) {
+  const expectedSecret = process.env.CRON_SECRET?.trim();
+  if (!expectedSecret && process.env.NODE_ENV === "test") {
+    return true;
+  }
+  if (!expectedSecret) {
+    res.status(500).json({ error: "CRON_SECRET is not configured on the server" });
+    return false;
+  }
+  const authHeader = req.headers.authorization;
+  const cronHeader = req.headers["x-cron-secret"];
+  const bearerToken = typeof authHeader === "string" && authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  const bearerMatch = bearerToken ? safeSecretEqual2(bearerToken, expectedSecret) : false;
+  const headerSecret = typeof cronHeader === "string" ? cronHeader.trim() : "";
+  const headerMatch = headerSecret ? safeSecretEqual2(headerSecret, expectedSecret) : false;
+  if (!bearerMatch && !headerMatch) {
+    res.status(401).json({ error: "Unauthorized: Invalid or missing CRON_SECRET" });
+    return false;
+  }
+  return true;
+}
+var handleCleanupCron = async (req, res) => {
+  if (!verifyCronSecret2(req, res)) return;
+  try {
+    const repo = resolveGuardianRepository();
+    if (!repo.cleanupExpiredScreenshots) {
+      res.status(200).json({
+        success: true,
+        timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+        scanned: 0,
+        deletedObjects: 0,
+        deletedMetadata: 0,
+        failedCount: 0,
+        hasMore: false
+      });
+      return;
+    }
+    const result = await repo.cleanupExpiredScreenshots();
+    res.status(200).json({
+      success: true,
+      timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+      ...result
+    });
+  } catch (err) {
+    if (err instanceof GuardianServiceError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
+    console.error("[GuardianCleanupCron] Execution failed");
+    res.status(500).json({ error: "Guardian screenshot cleanup failed" });
+  }
+};
+cronGuardianCleanupRouter.get("/cron/guardian-cleanup", handleCleanupCron);
+cronGuardianCleanupRouter.post("/cron/guardian-cleanup", handleCleanupCron);
+
+// server/routes/wellbeingConnect.ts
+import crypto12 from "crypto";
+import fs7 from "fs";
+import path6 from "path";
+import { Router as Router6 } from "express";
+var CODES_COL = "wellbeing_connect_codes";
+var TOKENS_COL = "wellbeing_device_tokens";
+var LOCAL_FALLBACK_FILE = path6.resolve(process.cwd(), "data", "wellbeing_connect_store.json");
+var RESERVED_CODES = /* @__PURE__ */ new Set([
+  "123456",
+  "000000",
+  "111111",
+  "ABCDEF",
+  "PASSWORD",
+  "ADMIN1",
+  "FOCUSFLOW",
+  "TEST12"
+]);
+var memCodes = /* @__PURE__ */ new Map();
+var memOwnerToCode = /* @__PURE__ */ new Map();
+var memTokens = /* @__PURE__ */ new Map();
+var memDailySummaries = /* @__PURE__ */ new Map();
+var memSettings = /* @__PURE__ */ new Map();
+var memFocusStates = /* @__PURE__ */ new Map();
+var localStoreLoaded = false;
+var testMemoryOnly = false;
+var firestoreQuotaCooldownUntilMs = 0;
+function isFirestoreQuotaOrUnavailableError(err) {
+  if (!err) return false;
+  const code = err?.code;
+  if (code === 8 || code === "8" || code === "resource-exhausted" || code === "unavailable") {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return /RESOURCE_EXHAUSTED|Quota exceeded|UNAVAILABLE|DEADLINE_EXCEEDED/i.test(msg);
+}
+function shouldUseFirestore() {
+  if (!hasServiceAccountCredentials()) return false;
+  if (Date.now() < firestoreQuotaCooldownUntilMs) return false;
+  return true;
+}
+function markFirestoreQuotaExhausted(err) {
+  if (isFirestoreQuotaOrUnavailableError(err)) {
+    firestoreQuotaCooldownUntilMs = Date.now() + 5 * 6e4;
+  }
+}
+function ensureLocalStoreLoaded() {
+  if (localStoreLoaded || testMemoryOnly) return;
+  localStoreLoaded = true;
+  try {
+    if (!fs7.existsSync(LOCAL_FALLBACK_FILE)) return;
+    const raw = JSON.parse(fs7.readFileSync(LOCAL_FALLBACK_FILE, "utf8"));
+    if (Array.isArray(raw?.codes)) {
+      for (const rec of raw.codes) {
+        if (rec?.code && rec?.ownerUid) {
+          memCodes.set(rec.code, rec);
+          memOwnerToCode.set(rec.ownerUid, rec.code);
+        }
+      }
+    }
+    if (Array.isArray(raw?.tokens)) {
+      for (const rec of raw.tokens) {
+        if (rec?.tokenHash) memTokens.set(rec.tokenHash, rec);
+      }
+    }
+  } catch {
+  }
+}
+function persistLocalStore() {
+  if (testMemoryOnly) return;
+  try {
+    fs7.mkdirSync(path6.dirname(LOCAL_FALLBACK_FILE), { recursive: true });
+    fs7.writeFileSync(
+      LOCAL_FALLBACK_FILE,
+      JSON.stringify(
+        {
+          codes: Array.from(memCodes.values()),
+          tokens: Array.from(memTokens.values()),
+          updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+        },
+        null,
+        2
+      ),
+      "utf8"
+    );
+  } catch {
+  }
+}
+function normalizeConnectionCode(raw) {
+  if (typeof raw !== "string") {
+    return { ok: false, error: "Connection code must be a string." };
+  }
+  const cleaned = raw.trim().toUpperCase().replace(/[^A-Z0-9-]/g, "").replace(/-+/g, "-").replace(/^-|-$/g, "");
+  if (cleaned.length < 6 || cleaned.length > 20) {
+    return { ok: false, error: "Code must be 6 to 20 characters (letters, numbers, or hyphens)." };
+  }
+  const alnumCount = cleaned.replace(/-/g, "").length;
+  if (alnumCount < 4) {
+    return { ok: false, error: "Code must include at least 4 letters or numbers." };
+  }
+  if (RESERVED_CODES.has(cleaned.replace(/-/g, ""))) {
+    return { ok: false, error: "That code is too common. Please choose a more unique custom code." };
+  }
+  return { ok: true, code: cleaned };
+}
+function generateRandomConnectionCode() {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = crypto12.randomBytes(8);
+  let raw = "";
+  for (let i = 0; i < 8; i++) {
+    raw += alphabet[bytes[i] % alphabet.length];
+  }
+  return `FF-${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
+}
+function hashDeviceToken(token) {
+  return crypto12.createHash("sha256").update(`ff_wb_dev_tok:${token}`).digest("hex");
+}
+function getAuthUser(req) {
+  const auth = req.auth;
+  if (!auth?.userId || auth.userId.startsWith("usr_guest") || auth.userId.startsWith("gst_")) {
+    return null;
+  }
+  return {
+    uid: auth.userId,
+    email: auth.email || "",
+    name: auth.name || auth.email || "FocusFlow User"
+  };
+}
+function sanitizeIncomingDomains(rawDomains) {
+  if (!Array.isArray(rawDomains)) return [];
+  return rawDomains.slice(0, 200).filter((d) => Boolean(d && typeof d === "object" && typeof d.domain === "string")).map((d) => {
+    const domain = String(d.domain).trim().toLowerCase().slice(0, 253);
+    const seconds = Math.max(0, Math.min(86400, Math.round(Number(d.seconds) || 0)));
+    const visits = Math.max(0, Math.min(1e4, Math.round(Number(d.visits) || 0)));
+    const category = typeof d.category === "string" ? d.category.slice(0, 32) : "neutral";
+    const hourlyRaw = d.hourlySeconds && typeof d.hourlySeconds === "object" ? d.hourlySeconds : {};
+    const hourlySeconds = {};
+    for (const [h, v] of Object.entries(hourlyRaw)) {
+      const hn = Number(h);
+      if (Number.isInteger(hn) && hn >= 0 && hn <= 23) {
+        hourlySeconds[String(hn)] = Math.max(0, Math.min(3600, Math.round(Number(v) || 0)));
+      }
+    }
+    return { domain, seconds, visits, category, hourlySeconds };
+  });
+}
+function mergeDomainLists(existing, incoming) {
+  const map = /* @__PURE__ */ new Map();
+  for (const item of existing) {
+    if (typeof item.domain === "string") map.set(item.domain, { ...item });
+  }
+  for (const inc of incoming) {
+    const dom = String(inc.domain || "");
+    if (!dom) continue;
+    const prev = map.get(dom);
+    if (!prev) {
+      map.set(dom, { ...inc });
+    } else {
+      const mergedHourly = {
+        ...prev.hourlySeconds || {}
+      };
+      for (const [h, v] of Object.entries(inc.hourlySeconds || {})) {
+        mergedHourly[h] = Math.max(mergedHourly[h] || 0, Number(v) || 0);
+      }
+      map.set(dom, {
+        ...prev,
+        seconds: Math.max(Number(prev.seconds || 0), Number(inc.seconds || 0)),
+        visits: Math.max(Number(prev.visits || 0), Number(inc.visits || 0)),
+        category: inc.category || prev.category,
+        hourlySeconds: mergedHourly
+      });
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => Number(b.seconds || 0) - Number(a.seconds || 0)).slice(0, 200);
+}
+function getOrCreateOwnerCodeLocal(owner) {
+  ensureLocalStoreLoaded();
+  let code = memOwnerToCode.get(owner.uid);
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  if (!code) {
+    code = generateRandomConnectionCode();
+    memOwnerToCode.set(owner.uid, code);
+    memCodes.set(code, {
+      code,
+      ownerUid: owner.uid,
+      ownerEmail: owner.email,
+      ownerName: owner.name,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      active: true
+    });
+    persistLocalStore();
+  }
+  const devices = Array.from(memTokens.values()).filter((t) => t.ownerUid === owner.uid && !t.revoked).map((t) => ({
+    deviceId: t.deviceId,
+    deviceLabel: t.deviceLabel,
+    lastSyncAt: t.lastSyncAt,
+    createdAt: t.createdAt
+  }));
+  return { code, updatedAt: memCodes.get(code)?.updatedAt || nowIso, devices };
+}
+async function getOrCreateOwnerCode(owner) {
+  if (!shouldUseFirestore()) {
+    return getOrCreateOwnerCodeLocal(owner);
+  }
+  try {
+    const db = getAdminFirestore();
+    const ownerDocRef = db.doc(`users/${owner.uid}/digitalWellbeing/connectCode`);
+    const ownerSnap = await ownerDocRef.get();
+    let code = ownerSnap.exists ? String(ownerSnap.data()?.code || "") : "";
+    let updatedAt = ownerSnap.exists ? String(ownerSnap.data()?.updatedAt || "") : "";
+    if (!code) {
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      code = generateRandomConnectionCode();
+      updatedAt = nowIso;
+      await db.runTransaction(async (tx) => {
+        const codeRef = db.doc(`${CODES_COL}/${code}`);
+        tx.set(codeRef, {
+          code,
+          ownerUid: owner.uid,
+          ownerEmail: owner.email,
+          ownerName: owner.name,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          active: true
+        });
+        tx.set(ownerDocRef, { userId: owner.uid, schemaVersion: 2, code, updatedAt: nowIso }, { merge: true });
+      });
+    }
+    const tokSnap = await db.collection(TOKENS_COL).where("ownerUid", "==", owner.uid).where("revoked", "==", false).limit(20).get();
+    const devices = tokSnap.docs.map((d) => {
+      const data = d.data();
+      return {
+        deviceId: String(data.deviceId || d.id),
+        deviceLabel: String(data.deviceLabel || "Linked Browser"),
+        lastSyncAt: data.lastSyncAt ? String(data.lastSyncAt) : null,
+        createdAt: String(data.createdAt || "")
+      };
+    });
+    return { code, updatedAt, devices };
+  } catch (err) {
+    if (isFirestoreQuotaOrUnavailableError(err)) {
+      markFirestoreQuotaExhausted(err);
+      return getOrCreateOwnerCodeLocal(owner);
+    }
+    throw err;
+  }
+}
+function setOwnerConnectionCodeLocal(owner, desiredCode) {
+  ensureLocalStoreLoaded();
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const existing = memCodes.get(desiredCode);
+  if (existing && existing.ownerUid !== owner.uid) {
+    return { ok: false, status: 409, error: `Code "${desiredCode}" is already taken. Try a different custom code.` };
+  }
+  const prevCode = memOwnerToCode.get(owner.uid);
+  if (prevCode && prevCode !== desiredCode) {
+    memCodes.delete(prevCode);
+  }
+  memOwnerToCode.set(owner.uid, desiredCode);
+  memCodes.set(desiredCode, {
+    code: desiredCode,
+    ownerUid: owner.uid,
+    ownerEmail: owner.email,
+    ownerName: owner.name,
+    createdAt: existing?.createdAt || nowIso,
+    updatedAt: nowIso,
+    active: true
+  });
+  persistLocalStore();
+  return { ok: true, code: desiredCode, updatedAt: nowIso };
+}
+async function setOwnerConnectionCode(owner, desiredCode) {
+  if (!shouldUseFirestore()) {
+    return setOwnerConnectionCodeLocal(owner, desiredCode);
+  }
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const db = getAdminFirestore();
+  const ownerDocRef = db.doc(`users/${owner.uid}/digitalWellbeing/connectCode`);
+  const nextCodeRef = db.doc(`${CODES_COL}/${desiredCode}`);
+  try {
+    await db.runTransaction(async (tx) => {
+      const [ownerSnap, nextSnap] = await Promise.all([tx.get(ownerDocRef), tx.get(nextCodeRef)]);
+      if (nextSnap.exists && nextSnap.data()?.ownerUid !== owner.uid) {
+        throw new Error("CODE_TAKEN");
+      }
+      const prevCode = ownerSnap.exists ? String(ownerSnap.data()?.code || "") : "";
+      if (prevCode && prevCode !== desiredCode) {
+        tx.delete(db.doc(`${CODES_COL}/${prevCode}`));
+      }
+      tx.set(nextCodeRef, {
+        code: desiredCode,
+        ownerUid: owner.uid,
+        ownerEmail: owner.email,
+        ownerName: owner.name,
+        createdAt: nextSnap.exists ? nextSnap.data()?.createdAt || nowIso : nowIso,
+        updatedAt: nowIso,
+        active: true
+      });
+      tx.set(ownerDocRef, { userId: owner.uid, schemaVersion: 2, code: desiredCode, updatedAt: nowIso }, { merge: true });
+    });
+    return { ok: true, code: desiredCode, updatedAt: nowIso };
+  } catch (err) {
+    if (err instanceof Error && err.message === "CODE_TAKEN") {
+      return { ok: false, status: 409, error: `Code "${desiredCode}" is already taken. Try a different custom code.` };
+    }
+    if (isFirestoreQuotaOrUnavailableError(err)) {
+      markFirestoreQuotaExhausted(err);
+      return setOwnerConnectionCodeLocal(owner, desiredCode);
+    }
+    throw err;
+  }
+}
+function revokeOwnerDeviceLocal(ownerUid, deviceId) {
+  ensureLocalStoreLoaded();
+  let count = 0;
+  for (const [k, rec] of memTokens.entries()) {
+    if (rec.ownerUid === ownerUid && rec.deviceId === deviceId && !rec.revoked) {
+      memTokens.set(k, { ...rec, revoked: true });
+      count++;
+    }
+  }
+  if (count > 0) persistLocalStore();
+  return count;
+}
+async function revokeOwnerDevice(ownerUid, deviceId) {
+  if (!shouldUseFirestore()) {
+    return revokeOwnerDeviceLocal(ownerUid, deviceId);
+  }
+  try {
+    const db = getAdminFirestore();
+    const snap = await db.collection(TOKENS_COL).where("ownerUid", "==", ownerUid).where("deviceId", "==", deviceId).get();
+    let count = 0;
+    for (const d of snap.docs) {
+      await d.ref.update({ revoked: true });
+      count++;
+    }
+    return count;
+  } catch (err) {
+    if (isFirestoreQuotaOrUnavailableError(err)) {
+      markFirestoreQuotaExhausted(err);
+      return revokeOwnerDeviceLocal(ownerUid, deviceId);
+    }
+    throw err;
+  }
+}
+async function redeemConnectionCode(params) {
+  const norm = normalizeConnectionCode(params.rawCode);
+  if (!norm.ok || !norm.code) {
+    return { ok: false, status: 400, error: norm.error || "Invalid connection code." };
+  }
+  const code = norm.code;
+  const cleanDeviceId = String(params.deviceId || "").trim().slice(0, 64) || `ext_${Date.now().toString(36)}`;
+  const cleanLabel = String(params.deviceLabel || "Chrome Extension").trim().slice(0, 64);
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  let codeDoc = null;
+  let useLocal = !shouldUseFirestore();
+  if (!useLocal) {
+    try {
+      const db = getAdminFirestore();
+      const snap = await db.doc(`${CODES_COL}/${code}`).get();
+      if (snap.exists) {
+        codeDoc = snap.data();
+      }
+    } catch (err) {
+      if (isFirestoreQuotaOrUnavailableError(err)) {
+        markFirestoreQuotaExhausted(err);
+        useLocal = true;
+      } else {
+        throw err;
+      }
+    }
+  }
+  if (useLocal || !codeDoc) {
+    ensureLocalStoreLoaded();
+    codeDoc = memCodes.get(code) || codeDoc;
+  }
+  if (!codeDoc || !codeDoc.active || !codeDoc.ownerUid) {
+    return { ok: false, status: 404, error: "Connection code not found. Double-check the code in FocusFlow." };
+  }
+  const deviceToken = crypto12.randomBytes(32).toString("base64url");
+  const tokenHash = hashDeviceToken(deviceToken);
+  const tokenRecord = {
+    tokenHash,
+    ownerUid: codeDoc.ownerUid,
+    deviceId: cleanDeviceId,
+    deviceLabel: cleanLabel,
+    codeUsed: code,
+    createdAt: nowIso,
+    lastSyncAt: null,
+    revoked: false
+  };
+  if (useLocal) {
+    memTokens.set(tokenHash, tokenRecord);
+    persistLocalStore();
+  } else {
+    try {
+      const db = getAdminFirestore();
+      await db.doc(`${TOKENS_COL}/${tokenHash}`).set(tokenRecord);
+    } catch (err) {
+      if (isFirestoreQuotaOrUnavailableError(err)) {
+        markFirestoreQuotaExhausted(err);
+        memTokens.set(tokenHash, tokenRecord);
+        persistLocalStore();
+      } else {
+        throw err;
+      }
+    }
+  }
+  return {
+    ok: true,
+    deviceToken,
+    ownerName: codeDoc.ownerName || "FocusFlow User",
+    code
+  };
+}
+function getEffectiveLiveFocusState(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const s = raw;
+  const updatedAtMs = Number(s.updatedAtMs || 0);
+  const stale = updatedAtMs > 0 && Date.now() - updatedAtMs > 3 * 60 * 60 * 1e3;
+  return {
+    isRunning: stale ? false : Boolean(s.isRunning),
+    isBreak: stale ? false : Boolean(s.isBreak),
+    subjectCode: typeof s.subjectCode === "string" ? s.subjectCode.slice(0, 64) : null,
+    secondsLeft: Math.max(0, Math.round(Number(s.secondsLeft || 0))),
+    updatedAt: typeof s.updatedAt === "string" ? s.updatedAt : (/* @__PURE__ */ new Date()).toISOString(),
+    updatedAtMs
+  };
+}
+async function setOwnerLiveFocusState(ownerUid, patch) {
+  const nowMs = Date.now();
+  const state = {
+    isRunning: Boolean(patch.isRunning),
+    isBreak: Boolean(patch.isBreak),
+    subjectCode: typeof patch.subjectCode === "string" && patch.subjectCode.trim() ? patch.subjectCode.trim().slice(0, 64) : null,
+    secondsLeft: Math.max(0, Math.round(Number(patch.secondsLeft || 0))),
+    updatedAt: new Date(nowMs).toISOString(),
+    updatedAtMs: nowMs
+  };
+  memFocusStates.set(ownerUid, state);
+  if (shouldUseFirestore()) {
+    try {
+      const db = getAdminFirestore();
+      await db.doc(`users/${ownerUid}/digitalWellbeing/settings`).set(
+        { userId: ownerUid, schemaVersion: 2, liveFocusState: state, updatedAt: state.updatedAt },
+        { merge: true }
+      );
+    } catch (err) {
+      markFirestoreQuotaExhausted(err);
+    }
+  }
+  return state;
+}
+async function getOwnerConnectSummary(ownerUid, dateStr) {
+  ensureLocalStoreLoaded();
+  const dayKey = `${ownerUid}:${dateStr}`;
+  const localDoc = memDailySummaries.get(dayKey);
+  let localSnap = localDoc?.extensionSnapshot || null;
+  let liveFocusState = getEffectiveLiveFocusState(memFocusStates.get(ownerUid));
+  if (shouldUseFirestore()) {
+    try {
+      const db = getAdminFirestore();
+      const [daySnap, settingsSnap] = await Promise.all([
+        db.doc(`users/${ownerUid}/digitalWellbeing/dailySummaries/days/${dateStr}`).get(),
+        db.doc(`users/${ownerUid}/digitalWellbeing/settings`).get()
+      ]);
+      const cloudSnap = daySnap.exists ? daySnap.data()?.extensionSnapshot || null : null;
+      if (cloudSnap) {
+        const cloudDomains = Array.isArray(cloudSnap.domains) ? cloudSnap.domains : [];
+        const localDomains = Array.isArray(localSnap?.domains) ? localSnap.domains : [];
+        const merged = mergeDomainLists(cloudDomains, localDomains);
+        localSnap = {
+          ...cloudSnap,
+          ...localSnap || {},
+          domains: merged,
+          idleSeconds: Math.max(Number(cloudSnap.idleSeconds || 0), Number(localSnap?.idleSeconds || 0))
+        };
+      }
+      if (!liveFocusState && settingsSnap.exists) {
+        liveFocusState = getEffectiveLiveFocusState(settingsSnap.data()?.liveFocusState);
+      }
+    } catch (err) {
+      markFirestoreQuotaExhausted(err);
+    }
+  }
+  return {
+    dateStr,
+    extensionSnapshot: localSnap,
+    liveFocusState
+  };
+}
+function syncWithDeviceTokenLocal(tokenHash, dateStr, incomingDomains, idleSeconds, shieldEnabled, syncedAt) {
+  ensureLocalStoreLoaded();
+  const rec = memTokens.get(tokenHash);
+  if (!rec || rec.revoked) {
+    return { ok: false, status: 401, error: "Device disconnected or token revoked." };
+  }
+  const dayKey = `${rec.ownerUid}:${dateStr}`;
+  const prevDoc = memDailySummaries.get(dayKey);
+  const prevDomains = Array.isArray(prevDoc?.extensionSnapshot?.domains) ? (prevDoc?.extensionSnapshot).domains : [];
+  const mergedDomains = mergeDomainLists(prevDomains, incomingDomains);
+  memDailySummaries.set(dayKey, {
+    userId: rec.ownerUid,
+    schemaVersion: 2,
+    dateStr,
+    extensionSnapshot: {
+      dateStr,
+      syncedAt,
+      domains: mergedDomains,
+      idleSeconds,
+      extensionVersion: "2.0.0",
+      shieldEnabled,
+      deviceId: rec.deviceId
+    },
+    deviceId: rec.deviceId,
+    updatedAt: syncedAt
+  });
+  memTokens.set(tokenHash, { ...rec, lastSyncAt: syncedAt });
+  persistLocalStore();
+  const settings = memSettings.get(rec.ownerUid) || {};
+  return {
+    ok: true,
+    syncedAt,
+    blockerConfig: settings.blockerConfig,
+    customRules: settings.customRules,
+    liveFocusState: getEffectiveLiveFocusState(memFocusStates.get(rec.ownerUid) || settings.liveFocusState)
+  };
+}
+async function syncWithDeviceToken(params) {
+  if (!params.deviceToken || params.deviceToken.length < 20) {
+    return { ok: false, status: 401, error: "Missing or invalid device token." };
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(params.dateStr || "")) {
+    return { ok: false, status: 400, error: "Invalid dateStr (expected YYYY-MM-DD)." };
+  }
+  const tokenHash = hashDeviceToken(params.deviceToken);
+  const syncedAt = (/* @__PURE__ */ new Date()).toISOString();
+  const incomingDomains = sanitizeIncomingDomains(params.domains);
+  const idleSeconds = Math.max(0, Math.min(86400, Math.round(Number(params.idleSeconds) || 0)));
+  if (!shouldUseFirestore()) {
+    return syncWithDeviceTokenLocal(tokenHash, params.dateStr, incomingDomains, idleSeconds, Boolean(params.shieldEnabled), syncedAt);
+  }
+  try {
+    const db = getAdminFirestore();
+    const tokRef = db.doc(`${TOKENS_COL}/${tokenHash}`);
+    const tokSnap = await tokRef.get();
+    if (!tokSnap.exists) {
+      ensureLocalStoreLoaded();
+      if (memTokens.has(tokenHash)) {
+        return syncWithDeviceTokenLocal(tokenHash, params.dateStr, incomingDomains, idleSeconds, Boolean(params.shieldEnabled), syncedAt);
+      }
+      return { ok: false, status: 401, error: "Invalid device token." };
+    }
+    const rec = tokSnap.data();
+    if (rec.revoked || !rec.ownerUid) {
+      return { ok: false, status: 401, error: "Device has been disconnected from FocusFlow." };
+    }
+    const dayRef = db.doc(`users/${rec.ownerUid}/digitalWellbeing/dailySummaries/days/${params.dateStr}`);
+    const settingsRef = db.doc(`users/${rec.ownerUid}/digitalWellbeing/settings`);
+    const [daySnap, settingsSnap] = await Promise.all([dayRef.get(), settingsRef.get()]);
+    const prevDomains = daySnap.exists && Array.isArray(daySnap.data()?.extensionSnapshot?.domains) ? daySnap.data()?.extensionSnapshot?.domains : [];
+    const mergedDomains = mergeDomainLists(prevDomains, incomingDomains);
+    await dayRef.set(
+      {
+        userId: rec.ownerUid,
+        schemaVersion: 2,
+        dateStr: params.dateStr,
+        extensionSnapshot: {
+          dateStr: params.dateStr,
+          syncedAt,
+          domains: mergedDomains,
+          idleSeconds: Math.max(Number(daySnap.data()?.extensionSnapshot?.idleSeconds || 0), idleSeconds),
+          extensionVersion: "2.0.0",
+          shieldEnabled: Boolean(params.shieldEnabled),
+          deviceId: rec.deviceId
+        },
+        deviceId: rec.deviceId,
+        updatedAt: syncedAt
+      },
+      { merge: true }
+    );
+    await tokRef.update({ lastSyncAt: syncedAt }).catch(() => {
+    });
+    const settingsData = settingsSnap.exists ? settingsSnap.data() : null;
+    const liveFocusState = getEffectiveLiveFocusState(
+      memFocusStates.get(rec.ownerUid) || settingsData?.liveFocusState
+    );
+    return {
+      ok: true,
+      syncedAt,
+      blockerConfig: settingsData?.blockerConfig,
+      customRules: settingsData?.customRules,
+      liveFocusState
+    };
+  } catch (err) {
+    if (isFirestoreQuotaOrUnavailableError(err)) {
+      markFirestoreQuotaExhausted(err);
+      return syncWithDeviceTokenLocal(tokenHash, params.dateStr, incomingDomains, idleSeconds, Boolean(params.shieldEnabled), syncedAt);
+    }
+    throw err;
+  }
+}
+var wellbeingConnectPublicRouter = Router6();
+wellbeingConnectPublicRouter.post(
+  "/wellbeing/connect/redeem",
+  rateLimiter({ windowMs: 6e4, maxRequests: 20, message: "Too many code attempts. Please wait a minute." }),
+  async (req, res) => {
+    try {
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const result = await redeemConnectionCode({
+        rawCode: body.code,
+        deviceId: typeof body.deviceId === "string" ? body.deviceId : "",
+        deviceLabel: typeof body.deviceLabel === "string" ? body.deviceLabel : "Chrome Extension"
+      });
+      if (!result.ok) {
+        res.status(result.status).json({ ok: false, error: result.error });
+        return;
+      }
+      res.status(200).json(result);
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Redeem failed." });
+    }
+  }
+);
+wellbeingConnectPublicRouter.post(
+  "/wellbeing/connect/sync",
+  rateLimiter({ windowMs: 6e4, maxRequests: 60 }),
+  async (req, res) => {
+    try {
+      const deviceToken = String(req.headers["x-wellbeing-device-token"] || "").trim();
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const result = await syncWithDeviceToken({
+        deviceToken,
+        dateStr: String(body.dateStr || ""),
+        domains: body.domains,
+        idleSeconds: Number(body.idleSeconds || 0),
+        shieldEnabled: Boolean(body.shieldEnabled),
+        deviceId: typeof body.deviceId === "string" ? body.deviceId : void 0
+      });
+      if (!result.ok) {
+        res.status(result.status).json({ ok: false, error: result.error });
+        return;
+      }
+      res.status(200).json(result);
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Sync failed." });
+    }
+  }
+);
+var wellbeingConnectOwnerRouter = Router6();
+wellbeingConnectOwnerRouter.get("/wellbeing/connect-code", async (req, res) => {
+  const owner = getAuthUser(req);
+  if (!owner) {
+    res.status(401).json({ ok: false, error: "Sign in with Google to manage your Extension Connection Code." });
+    return;
+  }
+  try {
+    const info = await getOrCreateOwnerCode(owner);
+    res.status(200).json({ ok: true, ...info });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Failed to load code." });
+  }
+});
+wellbeingConnectOwnerRouter.post("/wellbeing/connect-code", async (req, res) => {
+  const owner = getAuthUser(req);
+  if (!owner) {
+    res.status(401).json({ ok: false, error: "Sign in with Google to customize your Extension Connection Code." });
+    return;
+  }
+  try {
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    let nextCode;
+    if (body.regenerate) {
+      nextCode = generateRandomConnectionCode();
+    } else {
+      const norm = normalizeConnectionCode(body.customCode);
+      if (!norm.ok || !norm.code) {
+        res.status(400).json({ ok: false, error: norm.error || "Invalid custom code." });
+        return;
+      }
+      nextCode = norm.code;
+    }
+    const result = await setOwnerConnectionCode(owner, nextCode);
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, error: result.error });
+      return;
+    }
+    res.status(200).json(result);
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Failed to save code." });
+  }
+});
+wellbeingConnectOwnerRouter.delete("/wellbeing/connect-code/devices/:deviceId", async (req, res) => {
+  const owner = getAuthUser(req);
+  if (!owner) {
+    res.status(401).json({ ok: false, error: "Unauthorized" });
+    return;
+  }
+  try {
+    const revokedCount = await revokeOwnerDevice(owner.uid, String(req.params.deviceId || ""));
+    res.status(200).json({ ok: true, revokedCount });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Failed to revoke device." });
+  }
+});
+wellbeingConnectOwnerRouter.post("/wellbeing/connect/focus-state", async (req, res) => {
+  const owner = getAuthUser(req);
+  if (!owner) {
+    res.status(401).json({ ok: false, error: "Unauthorized" });
+    return;
+  }
+  try {
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const liveFocusState = await setOwnerLiveFocusState(owner.uid, {
+      isRunning: Boolean(body.isRunning),
+      isBreak: Boolean(body.isBreak),
+      subjectCode: typeof body.subjectCode === "string" ? body.subjectCode : null,
+      secondsLeft: Number(body.secondsLeft || 0)
+    });
+    res.status(200).json({ ok: true, liveFocusState });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Failed to update live focus state." });
+  }
+});
+wellbeingConnectOwnerRouter.get("/wellbeing/connect/summary", async (req, res) => {
+  const owner = getAuthUser(req);
+  if (!owner) {
+    res.status(401).json({ ok: false, error: "Unauthorized" });
+    return;
+  }
+  const dateStr = String(req.query.dateStr || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    res.status(400).json({ ok: false, error: "Invalid dateStr (expected YYYY-MM-DD)." });
+    return;
+  }
+  try {
+    const summary = await getOwnerConnectSummary(owner.uid, dateStr);
+    res.status(200).json({ ok: true, ...summary });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : "Failed to load summary." });
+  }
+});
+
 // server/routes/guardianRoutes.ts
-var guardianRouter = Router6();
+import { Router as Router7 } from "express";
+var guardianRouter = Router7();
 function requireAuthenticatedUser(req, res, next) {
   const auth = req.auth;
   if (!auth || auth.isGuest || auth.userId.startsWith("gst_")) {
@@ -21309,6 +21577,11 @@ var liveSessionRequestRateLimit = rateLimiter({
   maxRequests: 20,
   message: "Too many Live View session requests. Please wait a minute."
 });
+var signalingRateLimit = rateLimiter({
+  windowMs: 6e4,
+  maxRequests: 120,
+  message: "Too many WebRTC signaling messages. Please slow down."
+});
 guardianRouter.post("/guardian/live-sessions", liveSessionRequestRateLimit, async (req, res) => {
   try {
     const repo = resolveGuardianRepository();
@@ -21363,7 +21636,7 @@ guardianRouter.post("/guardian/live-sessions/:sessionId/respond", async (req, re
     handleGuardianError(res, err);
   }
 });
-guardianRouter.post("/guardian/live-sessions/:sessionId/signal", async (req, res) => {
+guardianRouter.post("/guardian/live-sessions/:sessionId/signal", signalingRateLimit, async (req, res) => {
   try {
     const repo = resolveGuardianRepository();
     const body = req.body && typeof req.body === "object" ? req.body : {};
@@ -21463,9 +21736,10 @@ guardianRouter.delete("/guardian/live-sessions/:sessionId/screenshot", async (re
 });
 
 // server/routes.ts
-var apiRouter = Router7();
+var apiRouter = Router8();
 apiRouter.use(googleCalendarOAuthCallbackRouter);
 apiRouter.use(cronNotificationRouter);
+apiRouter.use(cronGuardianCleanupRouter);
 apiRouter.use(wellbeingConnectPublicRouter);
 apiRouter.use(requireUserContext);
 apiRouter.use(rateLimiter({ maxRequests: 300, windowMs: 6e4 }));
@@ -25303,7 +25577,7 @@ apiRouter.post("/skill-nodes", async (req, res) => {
   const status = allowedStatuses.includes(body.status) ? body.status : "available";
   const tier = typeof body.tier === "number" && body.tier >= 1 && body.tier <= 10 ? Math.floor(body.tier) : 1;
   const xpPoints = typeof body.xpPoints === "number" && body.xpPoints >= 0 ? Math.floor(body.xpPoints) : 10;
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sn_${Date.now()}_${crypto12.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sn_${Date.now()}_${crypto13.randomBytes(6).toString("hex")}`;
   const node = {
     id: recordId,
     userId: auth.userId,
@@ -25411,7 +25685,7 @@ apiRouter.post("/whiteboard", async (req, res) => {
     });
     return;
   }
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `wb_${Date.now()}_${crypto12.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `wb_${Date.now()}_${crypto13.randomBytes(6).toString("hex")}`;
   const drawing = {
     id: recordId,
     userId: auth.userId,
@@ -25515,7 +25789,7 @@ apiRouter.post("/exam-simulations", async (req, res) => {
   const totalDurationMinutes = typeof body.totalDurationMinutes === "number" && body.totalDurationMinutes > 0 ? Math.min(body.totalDurationMinutes, 1440) : 180;
   const allowedStatuses = ["idle", "running", "paused", "completed", "in_progress"];
   const status = allowedStatuses.includes(body.status) ? body.status : "idle";
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sim_${Date.now()}_${crypto12.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sim_${Date.now()}_${crypto13.randomBytes(6).toString("hex")}`;
   const sim = {
     id: recordId,
     title,
@@ -25618,7 +25892,7 @@ apiRouter.post("/decisions", async (req, res) => {
   const allowedCategories = ["career", "academic", "financial", "personal", "health"];
   const category = allowedCategories.includes(body.category) ? body.category : "personal";
   const confidenceScore = typeof body.confidenceScore === "number" && body.confidenceScore >= 1 && body.confidenceScore <= 10 ? Math.floor(body.confidenceScore) : 5;
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `dec_${Date.now()}_${crypto12.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `dec_${Date.now()}_${crypto13.randomBytes(6).toString("hex")}`;
   const decision = {
     id: recordId,
     userId: auth.userId,
@@ -25724,7 +25998,7 @@ apiRouter.post("/doomscroll-tax", async (req, res) => {
     res.status(400).json({ error: "minutes is required and must be a positive number" });
     return;
   }
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `tax_${Date.now()}_${crypto12.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `tax_${Date.now()}_${crypto13.randomBytes(6).toString("hex")}`;
   const log = {
     id: recordId,
     userId: auth.userId,
@@ -25886,7 +26160,7 @@ apiRouter.post("/time-capsules", async (req, res) => {
   }
   const serverToday = getTrustedServerToday();
   const isUnlocked = isTimeCapsuleUnlockedOnServer({ unlockDate }, serverToday);
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `cap_${Date.now()}_${crypto12.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `cap_${Date.now()}_${crypto13.randomBytes(6).toString("hex")}`;
   const capsule = {
     id: recordId,
     userId: auth.userId,
@@ -26040,7 +26314,7 @@ apiRouter.post("/life-milestones", async (req, res) => {
   const category = allowedCategories.includes(body.category) ? body.category : "personal";
   const age = typeof body.age === "number" && body.age >= 0 && body.age <= 120 ? Math.floor(body.age) : 25;
   const weekIndex = typeof body.weekIndex === "number" && body.weekIndex >= 0 ? Math.floor(body.weekIndex) : age * 52;
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `m_${Date.now()}_${crypto12.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `m_${Date.now()}_${crypto13.randomBytes(6).toString("hex")}`;
   const milestone = {
     id: recordId,
     weekIndex,

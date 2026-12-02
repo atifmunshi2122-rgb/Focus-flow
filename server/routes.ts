@@ -100,6 +100,7 @@ import { googleCalendarOAuthCallbackRouter } from './routes/googleCalendarOAuthC
 import { googleCalendarRouter } from './routes/googleCalendarRoutes.js';
 import { pushRouter } from './routes/pushRoutes.js';
 import { cronNotificationRouter } from './routes/cronNotificationRoutes.js';
+import { cronGuardianCleanupRouter } from './routes/cronGuardianCleanupRoutes.js';
 import {
   wellbeingConnectOwnerRouter,
   wellbeingConnectPublicRouter,
@@ -112,6 +113,7 @@ export const apiRouter = Router();
 // Specialized system / callback routes mounted before requireUserContext
 apiRouter.use(googleCalendarOAuthCallbackRouter);
 apiRouter.use(cronNotificationRouter);
+apiRouter.use(cronGuardianCleanupRouter);
 apiRouter.use(wellbeingConnectPublicRouter);
 
 // Enforce authenticated token verification (or isolated guest session in non-strict dev/demo mode)
