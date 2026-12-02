@@ -611,6 +611,7 @@ private fun PrivacyControlsCard(
     }
 }
 
+@Composable
 private fun LiveViewSectionCard(
     incomingRequest: LiveSessionInfo?,
     activeSession: LiveSessionInfo?,
