@@ -17824,8 +17824,139 @@ async function mirrorToFirestore(collection, docId, data) {
     const db = getAdminFirestore();
     await db.collection(collection).doc(docId).set(data, { merge: true });
   } catch (err) {
-    console.warn(`[Guardian] Firestore mirror skipped for ${collection}/${docId}:`, err);
+    console.error(`[Guardian] Firestore mirror failed for ${collection}/${docId}:`, err);
+    if (process.env.NODE_ENV === "production") {
+      throw new GuardianServiceError(
+        `Guardian persistence error while writing ${collection}.`,
+        503,
+        "GUARDIAN_PERSISTENCE_ERROR"
+      );
+    }
   }
+}
+async function deleteFromFirestore(collection, docId) {
+  if (!hasServiceAccountCredentials()) return;
+  try {
+    const db = getAdminFirestore();
+    await db.collection(collection).doc(docId).delete();
+  } catch (err) {
+    console.error(`[Guardian] Firestore delete failed for ${collection}/${docId}:`, err);
+    if (process.env.NODE_ENV === "production") {
+      throw new GuardianServiceError(
+        `Guardian persistence error while deleting ${collection}.`,
+        503,
+        "GUARDIAN_PERSISTENCE_ERROR"
+      );
+    }
+  }
+}
+var hydrationState = /* @__PURE__ */ new WeakMap();
+async function hydrateGuardianStoreFromFirestore(store, dbOverride, now = /* @__PURE__ */ new Date()) {
+  if (!dbOverride && !hasServiceAccountCredentials()) return;
+  const db = dbOverride || getAdminFirestore();
+  const auditCol = db.collection("guardianAuditEvents");
+  const [
+    familiesSnap,
+    membershipsSnap,
+    invitationsSnap,
+    pairingSnap,
+    devicesSnap,
+    usageSnap,
+    liveSnap,
+    screenshotsSnap,
+    auditSnap
+  ] = await Promise.all([
+    db.collection("guardianFamilies").get(),
+    db.collection("guardianMemberships").get(),
+    db.collection("guardianInvitations").get(),
+    db.collection("guardianPairingSessions").get(),
+    db.collection("guardianDevices").get(),
+    db.collection("guardianDeviceUsageDaily").get(),
+    db.collection("guardianLiveSessions").get(),
+    db.collection("guardianLiveScreenshots").get(),
+    auditCol.orderBy ? auditCol.orderBy("createdAt", "desc").limit(500).get() : auditCol.get()
+  ]);
+  await withStoreLock(store, () => {
+    store.families.clear();
+    for (const doc of familiesSnap.docs) {
+      const val = doc.data();
+      if (val && (val.id || doc.id)) store.families.set(val.id || doc.id, val);
+    }
+    store.memberships.clear();
+    for (const doc of membershipsSnap.docs) {
+      const val = doc.data();
+      if (val && (val.id || doc.id)) store.memberships.set(val.id || doc.id, val);
+    }
+    store.invitations.clear();
+    for (const doc of invitationsSnap.docs) {
+      const val = doc.data();
+      if (val && (val.id || doc.id)) store.invitations.set(val.id || doc.id, val);
+    }
+    store.pairingSessions.clear();
+    for (const doc of pairingSnap.docs) {
+      const val = doc.data();
+      if (val && (val.id || doc.id)) store.pairingSessions.set(val.id || doc.id, val);
+    }
+    store.devices.clear();
+    for (const doc of devicesSnap.docs) {
+      const val = doc.data();
+      if (val && (val.id || doc.id)) store.devices.set(val.id || doc.id, val);
+    }
+    store.dailyUsage.clear();
+    for (const doc of usageSnap.docs) {
+      const val = doc.data();
+      if (val && (val.id || doc.id)) store.dailyUsage.set(val.id || doc.id, val);
+    }
+    store.liveSessions.clear();
+    for (const doc of liveSnap.docs) {
+      const val = doc.data();
+      if (val && (val.sessionId || doc.id)) store.liveSessions.set(val.sessionId || doc.id, val);
+    }
+    const nowMs = now.getTime();
+    store.screenshots.clear();
+    for (const doc of screenshotsSnap.docs) {
+      const val = doc.data();
+      const sid = val?.sessionId || doc.id;
+      const dev = val?.deviceId ? store.devices.get(val.deviceId) : void 0;
+      if (!val || !sid || !dev || dev.status === "revoked" || Date.parse(val.expiresAt) <= nowMs) {
+        if (!dbOverride) {
+          void deleteFromFirestore("guardianLiveScreenshots", sid).catch(() => {
+          });
+        }
+        continue;
+      }
+      store.screenshots.set(sid, val);
+    }
+    const audits = auditSnap.docs.map((d) => d.data()).filter((a) => Boolean(a && a.id && a.createdAt)).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).slice(0, 500);
+    store.auditEvents.splice(0, store.auditEvents.length, ...audits);
+  });
+}
+async function ensureGuardianStoreHydrated(store, options = {}) {
+  if (store !== defaultGuardianStore || !hasServiceAccountCredentials()) return;
+  const maxAgeMs = options.maxAgeMs ?? 1500;
+  const current = hydrationState.get(store) || { lastHydratedAt: 0, inFlight: null };
+  const nowMs = Date.now();
+  if (!options.force && current.lastHydratedAt > 0 && nowMs - current.lastHydratedAt < maxAgeMs) {
+    return;
+  }
+  if (current.inFlight) {
+    return current.inFlight;
+  }
+  const promise = hydrateGuardianStoreFromFirestore(store).then(() => {
+    hydrationState.set(store, { lastHydratedAt: Date.now(), inFlight: null });
+  }).catch((err) => {
+    hydrationState.set(store, { lastHydratedAt: current.lastHydratedAt, inFlight: null });
+    console.error("[Guardian] Failed to hydrate store from Firestore:", err);
+    if (process.env.NODE_ENV === "production") {
+      throw new GuardianServiceError(
+        "Guardian persistence error: unable to load state from Firestore.",
+        503,
+        "GUARDIAN_PERSISTENCE_ERROR"
+      );
+    }
+  });
+  hydrationState.set(store, { lastHydratedAt: current.lastHydratedAt, inFlight: promise });
+  return promise;
 }
 async function createGuardianFamily(store, actor, input) {
   const name = (input.name || "").trim().slice(0, 64);
@@ -19108,6 +19239,10 @@ async function clearFamilyLiveSessionHistory(store, actor, familyId, now = /* @_
     for (const id of toDelete) {
       store.liveSessions.delete(id);
       store.screenshots.delete(id);
+      void deleteFromFirestore("guardianLiveSessions", id).catch(() => {
+      });
+      void deleteFromFirestore("guardianLiveScreenshots", id).catch(() => {
+      });
     }
     const audit = appendAudit(
       store,
@@ -19131,6 +19266,8 @@ function purgeExpiredScreenshots(store, now) {
     const dev = store.devices.get(shot.deviceId);
     if (!dev || dev.status === "revoked" || Date.parse(shot.expiresAt) <= nowMs) {
       store.screenshots.delete(id);
+      void deleteFromFirestore("guardianLiveScreenshots", id).catch(() => {
+      });
     }
   }
 }
@@ -19212,6 +19349,7 @@ async function submitLiveScreenshot(store, deviceActor, input) {
     );
     await Promise.all([
       mirrorToFirestore("guardianLiveSessions", session.sessionId, session),
+      mirrorToFirestore("guardianLiveScreenshots", session.sessionId, shot),
       mirrorToFirestore("guardianAuditEvents", audit.id, audit)
     ]);
     return { session, delivered: true };
@@ -19254,7 +19392,10 @@ async function clearLiveScreenshot(store, actor, sessionId, now = /* @__PURE__ *
         },
         now
       );
-      await mirrorToFirestore("guardianAuditEvents", audit.id, audit);
+      await Promise.all([
+        deleteFromFirestore("guardianLiveScreenshots", sessionId),
+        mirrorToFirestore("guardianAuditEvents", audit.id, audit)
+      ]);
     }
     return { cleared: existed };
   });
@@ -19292,6 +19433,14 @@ function handleGuardianError(res, err) {
   });
 }
 guardianRouter.use("/guardian", requireAuthenticatedUser);
+guardianRouter.use("/guardian", async (_req, res, next) => {
+  try {
+    await ensureGuardianStoreHydrated(defaultGuardianStore);
+    next();
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
 var pairingRateLimit = rateLimiter({
   windowMs: 6e4,
   maxRequests: 25,

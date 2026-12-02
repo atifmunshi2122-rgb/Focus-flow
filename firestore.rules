@@ -3461,5 +3461,10 @@ service cloud.firestore {
         );
       allow write: if false;
     }
+
+    // Ephemeral one-shot screenshots are written/read/deleted exclusively by the backend Admin SDK with a 5-minute TTL.
+    match /guardianLiveScreenshots/{sessionId} {
+      allow read, write: if false;
+    }
   }
 }

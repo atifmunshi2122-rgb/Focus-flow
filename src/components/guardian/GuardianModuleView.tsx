@@ -218,8 +218,8 @@ export const GuardianModuleView: React.FC = () => {
           <GuardianEmptyState
             icon={AppWindow}
             title="No App Restriction Policies Active"
-            badgeText="Stage 4 Policy Engine"
-            description="App limits, bedtime schedules, and temporary exceptions are enforced only through supported OS APIs on paired native companions."
+            badgeText="Stage 4 Foundation (Policy Engine Pending)"
+            description="App limits, bedtime schedules, and enforcement rules are not active yet. Once Stage 4 Policy Engine is implemented, policies created here will sync to paired Android companions and report whether each rule is synced, enforced, or unsupported by the device OS."
           />
         );
 

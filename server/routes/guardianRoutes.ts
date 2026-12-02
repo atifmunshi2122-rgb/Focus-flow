@@ -13,6 +13,7 @@ import {
   defaultGuardianStore,
   deleteDeviceUsageHistory,
   endLiveSession,
+  ensureGuardianStoreHydrated,
   getFamilyUsageInsights,
   getGuardianWorkspaceSnapshot,
   getLiveScreenshot,
@@ -69,6 +70,14 @@ function handleGuardianError(res: Response, err: unknown): void {
 }
 
 guardianRouter.use('/guardian', requireAuthenticatedUser);
+guardianRouter.use('/guardian', async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    await ensureGuardianStoreHydrated(defaultGuardianStore);
+    next();
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
 
 const pairingRateLimit = rateLimiter({
   windowMs: 60_000,

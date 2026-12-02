@@ -237,8 +237,27 @@ export const GuardianLiveView: React.FC<GuardianLiveViewProps> = ({ families }) 
       </ThemeCard>
 
       {error && (
-        <ThemeCard variant="inset" className="border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-300">
-          {error}
+        <ThemeCard
+          variant="inset"
+          className="border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="space-y-1">
+            <p className="font-medium text-rose-300">{error}</p>
+            {error.toLowerCase().includes('api route not found') && (
+              <p className="text-[11px] text-rose-300/80">
+                The Guardian Live View backend route is unavailable on this server instance. Restart the local dev server or ensure the latest backend build is deployed.
+              </p>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <ThemeButton size="sm" variant="secondary" onClick={() => void loadSessions()}>
+              <RefreshCw className="w-3.5 h-3.5 mr-1" />
+              Retry
+            </ThemeButton>
+            <ThemeButton size="sm" variant="ghost" onClick={() => setError(null)}>
+              Dismiss
+            </ThemeButton>
+          </div>
         </ThemeCard>
       )}
 

@@ -383,8 +383,182 @@ async function mirrorToFirestore(collection: string, docId: string, data: unknow
     const db = getAdminFirestore();
     await db.collection(collection).doc(docId).set(data as Record<string, unknown>, { merge: true });
   } catch (err) {
-    console.warn(`[Guardian] Firestore mirror skipped for ${collection}/${docId}:`, err);
+    console.error(`[Guardian] Firestore mirror failed for ${collection}/${docId}:`, err);
+    if (process.env.NODE_ENV === 'production') {
+      throw new GuardianServiceError(
+        `Guardian persistence error while writing ${collection}.`,
+        503,
+        'GUARDIAN_PERSISTENCE_ERROR'
+      );
+    }
   }
+}
+
+async function deleteFromFirestore(collection: string, docId: string): Promise<void> {
+  if (!hasServiceAccountCredentials()) return;
+  try {
+    const db = getAdminFirestore();
+    await db.collection(collection).doc(docId).delete();
+  } catch (err) {
+    console.error(`[Guardian] Firestore delete failed for ${collection}/${docId}:`, err);
+    if (process.env.NODE_ENV === 'production') {
+      throw new GuardianServiceError(
+        `Guardian persistence error while deleting ${collection}.`,
+        503,
+        'GUARDIAN_PERSISTENCE_ERROR'
+      );
+    }
+  }
+}
+
+export interface FirestoreLikeDoc {
+  id: string;
+  data: () => Record<string, unknown>;
+}
+
+export interface FirestoreLikeCollection {
+  get: () => Promise<{ docs: FirestoreLikeDoc[] }>;
+  orderBy?: (field: string, dir?: 'asc' | 'desc') => { limit: (n: number) => { get: () => Promise<{ docs: FirestoreLikeDoc[] }> } };
+}
+
+export interface FirestoreLike {
+  collection: (name: string) => FirestoreLikeCollection;
+}
+
+const hydrationState = new WeakMap<
+  GuardianMemoryStore,
+  { lastHydratedAt: number; inFlight: Promise<void> | null }
+>();
+
+export async function hydrateGuardianStoreFromFirestore(
+  store: GuardianMemoryStore,
+  dbOverride?: FirestoreLike,
+  now: Date = new Date()
+): Promise<void> {
+  if (!dbOverride && !hasServiceAccountCredentials()) return;
+  const db = dbOverride || (getAdminFirestore() as unknown as FirestoreLike);
+
+  const auditCol = db.collection('guardianAuditEvents');
+  const [
+    familiesSnap,
+    membershipsSnap,
+    invitationsSnap,
+    pairingSnap,
+    devicesSnap,
+    usageSnap,
+    liveSnap,
+    screenshotsSnap,
+    auditSnap,
+  ] = await Promise.all([
+    db.collection('guardianFamilies').get(),
+    db.collection('guardianMemberships').get(),
+    db.collection('guardianInvitations').get(),
+    db.collection('guardianPairingSessions').get(),
+    db.collection('guardianDevices').get(),
+    db.collection('guardianDeviceUsageDaily').get(),
+    db.collection('guardianLiveSessions').get(),
+    db.collection('guardianLiveScreenshots').get(),
+    auditCol.orderBy ? auditCol.orderBy('createdAt', 'desc').limit(500).get() : auditCol.get(),
+  ]);
+
+  await withStoreLock(store, () => {
+    store.families.clear();
+    for (const doc of familiesSnap.docs) {
+      const val = doc.data() as unknown as GuardianFamily;
+      if (val && (val.id || doc.id)) store.families.set(val.id || doc.id, val);
+    }
+
+    store.memberships.clear();
+    for (const doc of membershipsSnap.docs) {
+      const val = doc.data() as unknown as GuardianMembership;
+      if (val && (val.id || doc.id)) store.memberships.set(val.id || doc.id, val);
+    }
+
+    store.invitations.clear();
+    for (const doc of invitationsSnap.docs) {
+      const val = doc.data() as unknown as GuardianInvitation;
+      if (val && (val.id || doc.id)) store.invitations.set(val.id || doc.id, val);
+    }
+
+    store.pairingSessions.clear();
+    for (const doc of pairingSnap.docs) {
+      const val = doc.data() as unknown as GuardianPairingSession;
+      if (val && (val.id || doc.id)) store.pairingSessions.set(val.id || doc.id, val);
+    }
+
+    store.devices.clear();
+    for (const doc of devicesSnap.docs) {
+      const val = doc.data() as unknown as GuardianDevice;
+      if (val && (val.id || doc.id)) store.devices.set(val.id || doc.id, val);
+    }
+
+    store.dailyUsage.clear();
+    for (const doc of usageSnap.docs) {
+      const val = doc.data() as unknown as GuardianDeviceUsageDaily;
+      if (val && (val.id || doc.id)) store.dailyUsage.set(val.id || doc.id, val);
+    }
+
+    store.liveSessions.clear();
+    for (const doc of liveSnap.docs) {
+      const val = doc.data() as unknown as GuardianLiveSession;
+      if (val && (val.sessionId || doc.id)) store.liveSessions.set(val.sessionId || doc.id, val);
+    }
+
+    const nowMs = now.getTime();
+    store.screenshots.clear();
+    for (const doc of screenshotsSnap.docs) {
+      const val = doc.data() as unknown as GuardianEphemeralScreenshot;
+      const sid = val?.sessionId || doc.id;
+      const dev = val?.deviceId ? store.devices.get(val.deviceId) : undefined;
+      if (!val || !sid || !dev || dev.status === 'revoked' || Date.parse(val.expiresAt) <= nowMs) {
+        if (!dbOverride) {
+          void deleteFromFirestore('guardianLiveScreenshots', sid).catch(() => {});
+        }
+        continue;
+      }
+      store.screenshots.set(sid, val);
+    }
+
+    const audits = auditSnap.docs
+      .map((d) => d.data() as unknown as GuardianAuditEvent)
+      .filter((a) => Boolean(a && a.id && a.createdAt))
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+      .slice(0, 500);
+    store.auditEvents.splice(0, store.auditEvents.length, ...audits);
+  });
+}
+
+export async function ensureGuardianStoreHydrated(
+  store: GuardianMemoryStore,
+  options: { force?: boolean; maxAgeMs?: number } = {}
+): Promise<void> {
+  if (store !== defaultGuardianStore || !hasServiceAccountCredentials()) return;
+  const maxAgeMs = options.maxAgeMs ?? 1500;
+  const current = hydrationState.get(store) || { lastHydratedAt: 0, inFlight: null };
+  const nowMs = Date.now();
+  if (!options.force && current.lastHydratedAt > 0 && nowMs - current.lastHydratedAt < maxAgeMs) {
+    return;
+  }
+  if (current.inFlight) {
+    return current.inFlight;
+  }
+  const promise = hydrateGuardianStoreFromFirestore(store)
+    .then(() => {
+      hydrationState.set(store, { lastHydratedAt: Date.now(), inFlight: null });
+    })
+    .catch((err) => {
+      hydrationState.set(store, { lastHydratedAt: current.lastHydratedAt, inFlight: null });
+      console.error('[Guardian] Failed to hydrate store from Firestore:', err);
+      if (process.env.NODE_ENV === 'production') {
+        throw new GuardianServiceError(
+          'Guardian persistence error: unable to load state from Firestore.',
+          503,
+          'GUARDIAN_PERSISTENCE_ERROR'
+        );
+      }
+    });
+  hydrationState.set(store, { lastHydratedAt: current.lastHydratedAt, inFlight: promise });
+  return promise;
 }
 
 export async function createGuardianFamily(
@@ -2155,6 +2329,8 @@ export async function clearFamilyLiveSessionHistory(
     for (const id of toDelete) {
       store.liveSessions.delete(id);
       store.screenshots.delete(id);
+      void deleteFromFirestore('guardianLiveSessions', id).catch(() => {});
+      void deleteFromFirestore('guardianLiveScreenshots', id).catch(() => {});
     }
 
     const audit = appendAudit(
@@ -2181,6 +2357,7 @@ function purgeExpiredScreenshots(store: GuardianMemoryStore, now: Date): void {
     const dev = store.devices.get(shot.deviceId);
     if (!dev || dev.status === 'revoked' || Date.parse(shot.expiresAt) <= nowMs) {
       store.screenshots.delete(id);
+      void deleteFromFirestore('guardianLiveScreenshots', id).catch(() => {});
     }
   }
 }
@@ -2285,6 +2462,7 @@ export async function submitLiveScreenshot(
 
     await Promise.all([
       mirrorToFirestore('guardianLiveSessions', session.sessionId, session),
+      mirrorToFirestore('guardianLiveScreenshots', session.sessionId, shot),
       mirrorToFirestore('guardianAuditEvents', audit.id, audit),
     ]);
     return { session, delivered: true };
@@ -2341,7 +2519,10 @@ export async function clearLiveScreenshot(
         },
         now
       );
-      await mirrorToFirestore('guardianAuditEvents', audit.id, audit);
+      await Promise.all([
+        deleteFromFirestore('guardianLiveScreenshots', sessionId),
+        mirrorToFirestore('guardianAuditEvents', audit.id, audit),
+      ]);
     }
     return { cleared: existed };
   });
