@@ -61,7 +61,13 @@ const handleCleanupCron = async (req: Request, res: Response) => {
       });
       return;
     }
-    const result = await repo.cleanupExpiredScreenshots();
+    const sessionId =
+      typeof req.query.sessionId === 'string' && req.query.sessionId.trim()
+        ? req.query.sessionId.trim()
+        : req.body && typeof req.body === 'object' && typeof req.body.sessionId === 'string' && req.body.sessionId.trim()
+          ? req.body.sessionId.trim()
+          : undefined;
+    const result = await repo.cleanupExpiredScreenshots({ sessionId });
     res.status(200).json({
       success: true,
       timestamp: new Date().toISOString(),

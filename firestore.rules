@@ -3466,5 +3466,10 @@ service cloud.firestore {
     match /guardianLiveScreenshots/{sessionId} {
       allow read, write: if false;
     }
+
+    // Screenshot upload cleanup intents/outbox records are managed exclusively by the backend Admin SDK.
+    match /guardianScreenshotCleanupIntents/{intentId} {
+      allow read, write: if false;
+    }
   }
 }

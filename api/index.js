@@ -18701,11 +18701,14 @@ function createFirebaseStorageObjectStore(bucketName) {
       }
     },
     async getSignedDownloadUrl(objectPath, expiresMs) {
+      if (!Number.isFinite(expiresMs) || expiresMs <= 0) {
+        return null;
+      }
       try {
         const file = getBucket().file(objectPath);
         const [url] = await file.getSignedUrl({
           action: "read",
-          expires: Date.now() + Math.min(Math.max(expiresMs, 5e3), 6e4)
+          expires: Date.now() + Math.min(expiresMs, 6e4)
         });
         return url;
       } catch {
@@ -18815,6 +18818,49 @@ function chunkArray(items, size) {
   for (let i = 0; i < items.length; i += size) chunks.push(items.slice(i, i + size));
   return chunks;
 }
+async function scheduleScreenshotCleanupTask(input) {
+  const queuePath = process.env.CLOUD_TASKS_QUEUE_PATH?.trim();
+  const targetUrl = process.env.GUARDIAN_CLEANUP_TARGET_URL?.trim();
+  const cronSecret = process.env.CRON_SECRET?.trim();
+  if (!queuePath || !targetUrl || !cronSecret) return;
+  try {
+    const app2 = getFirebaseAdminApp();
+    const credential = app2.options.credential;
+    if (!credential) return;
+    const tokenRes = await credential.getAccessToken();
+    const accessToken = tokenRes?.access_token;
+    if (!accessToken) return;
+    const res = await fetch(`https://cloudtasks.googleapis.com/v2/${queuePath}/tasks`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        task: {
+          scheduleTime: input.expiresAt,
+          httpRequest: {
+            httpMethod: "POST",
+            url: targetUrl,
+            headers: {
+              "Content-Type": "application/json",
+              "x-cron-secret": cronSecret
+            },
+            body: Buffer.from(JSON.stringify({ sessionId: input.sessionId })).toString("base64")
+          }
+        }
+      })
+    });
+    if (!res.ok) {
+      console.warn("[GuardianCleanup] Cloud Tasks enqueue returned non-OK status:", res.status);
+    }
+  } catch (err) {
+    console.warn("[GuardianCleanup] Cloud Tasks scheduling skipped; backup sweep remains active:", {
+      sessionId: input.sessionId,
+      message: err instanceof Error ? err.message : "UNKNOWN"
+    });
+  }
+}
 function createFirestoreGuardianRepository(db, objectStore) {
   const col = {
     families: () => db.collection("guardianFamilies"),
@@ -18825,6 +18871,7 @@ function createFirestoreGuardianRepository(db, objectStore) {
     usage: () => db.collection("guardianDeviceUsageDaily"),
     liveSessions: () => db.collection("guardianLiveSessions"),
     screenshots: () => db.collection("guardianLiveScreenshots"),
+    cleanupIntents: () => db.collection("guardianScreenshotCleanupIntents"),
     audits: () => db.collection("guardianAuditEvents")
   };
   async function requireMembershipTx(tx, familyId, uid) {
@@ -20218,7 +20265,31 @@ function createFirestoreGuardianRepository(db, objectStore) {
       const ext = mimeType === "image/png" ? "png" : "jpg";
       const attemptId = crypto10.randomBytes(8).toString("hex");
       const objectPath = `guardian-ephemeral-screenshots/${preSession.familyId}/${preSession.deviceId}/${preSession.sessionId}_${attemptId}.${ext}`;
-      await objectStore.putObject(objectPath, buffer, mimeType);
+      const intentId = `gsci_${preSession.sessionId}_${attemptId}`;
+      const intentRef = col.cleanupIntents().doc(intentId);
+      try {
+        await intentRef.set({
+          id: intentId,
+          sessionId: preSession.sessionId,
+          familyId: preSession.familyId,
+          deviceId: preSession.deviceId,
+          objectPath,
+          status: "pending_upload",
+          createdAt: nowIso,
+          retryAfter: new Date(now.getTime() + 6e4).toISOString(),
+          attempts: 0
+        });
+      } catch (intentErr) {
+        mapPersistenceError(intentErr, "submitScreenshot.registerCleanupIntent");
+      }
+      try {
+        await objectStore.putObject(objectPath, buffer, mimeType);
+      } catch (uploadErr) {
+        await intentRef.set({ status: "cleanup_pending", retryAfter: nowIso, lastErrorCode: "UPLOAD_FAILED" }, { merge: true }).catch(() => {
+        });
+        throw uploadErr;
+      }
+      const expiresAtIso = new Date(now.getTime() + SCREENSHOT_TTL_MS2).toISOString();
       try {
         const session = await db.runTransaction(async (tx) => {
           const ref = col.liveSessions().doc(input.sessionId);
@@ -20242,7 +20313,7 @@ function createFirestoreGuardianRepository(db, objectStore) {
             mimeType,
             byteLength: buffer.byteLength,
             capturedAt: nowIso,
-            expiresAt: new Date(now.getTime() + SCREENSHOT_TTL_MS2).toISOString()
+            expiresAt: expiresAtIso
           };
           s.status = "ended";
           s.connectedAt = nowIso;
@@ -20250,6 +20321,7 @@ function createFirestoreGuardianRepository(db, objectStore) {
           s.terminationReason = "screenshot_delivered";
           tx.set(shotRef, metadata);
           tx.set(ref, s);
+          tx.delete(intentRef);
           const audit = makeAudit(
             { familyId: s.familyId, actorUid: actor.uid, action: "screenshot_delivered", targetId: s.sessionId, summary: `One-shot screenshot delivered from "${s.deviceNickname}" (ephemeral, private object storage)` },
             now
@@ -20257,10 +20329,32 @@ function createFirestoreGuardianRepository(db, objectStore) {
           tx.set(col.audits().doc(audit.id), audit);
           return s;
         });
+        void scheduleScreenshotCleanupTask({ sessionId: session.sessionId, expiresAt: expiresAtIso });
         return { session, delivered: true };
       } catch (err) {
-        await objectStore.deleteObject(objectPath).catch(() => {
-        });
+        try {
+          await objectStore.deleteObject(objectPath);
+          await intentRef.delete().catch(() => {
+          });
+        } catch (delErr) {
+          const errCode = delErr instanceof GuardianServiceError ? delErr.code : "GUARDIAN_STORAGE_DELETE_ERROR";
+          console.error("[GuardianCleanup] Failed immediate orphan deletion; retaining cleanup intent for retry:", {
+            intentId,
+            sessionId: input.sessionId,
+            code: errCode
+          });
+          await intentRef.set(
+            {
+              status: "cleanup_pending",
+              retryAfter: nowIso,
+              attempts: 1,
+              lastErrorCode: errCode,
+              lastAttemptAt: nowIso
+            },
+            { merge: true }
+          ).catch(() => {
+          });
+        }
         mapPersistenceError(err, "submitScreenshot");
       }
     },
@@ -20302,7 +20396,8 @@ function createFirestoreGuardianRepository(db, objectStore) {
           await shotRef.delete();
           throw new GuardianServiceError("Screenshot binary is no longer available.", 404, "SCREENSHOT_NOT_AVAILABLE");
         }
-        const signedUrl = objectStore.getSignedDownloadUrl ? await objectStore.getSignedDownloadUrl(meta.objectPath, Math.max(5e3, Date.parse(meta.expiresAt) - now.getTime())) : null;
+        const remainingMs = Date.parse(meta.expiresAt) - now.getTime();
+        const signedUrl = remainingMs > 0 && objectStore.getSignedDownloadUrl ? await objectStore.getSignedDownloadUrl(meta.objectPath, Math.min(remainingMs, 6e4)) : null;
         return {
           screenshot: {
             sessionId: meta.sessionId,
@@ -20362,8 +20457,37 @@ function createFirestoreGuardianRepository(db, objectStore) {
       let deletedMetadata = 0;
       let failedCount = 0;
       let hasMore = false;
-      let lastDoc = null;
       try {
+        if (options.sessionId) {
+          const docSnap = await col.screenshots().doc(options.sessionId).get();
+          if (docSnap.exists) {
+            const meta = docSnap.data();
+            if (Date.parse(meta.expiresAt) <= now.getTime()) {
+              scanned++;
+              try {
+                await objectStore.deleteObject(meta.objectPath);
+                deletedObjects++;
+                await docSnap.ref.delete();
+                deletedMetadata++;
+              } catch (err) {
+                failedCount++;
+                const nextAttempts = (typeof meta.cleanupAttempts === "number" ? meta.cleanupAttempts : 0) + 1;
+                const errCode = err instanceof GuardianServiceError ? err.code : "GUARDIAN_STORAGE_DELETE_ERROR";
+                await docSnap.ref.set({ cleanupAttempts: nextAttempts, lastCleanupAttemptAt: nowIso, lastCleanupErrorCode: errCode }, { merge: true }).catch(() => {
+                });
+              }
+            }
+          }
+          console.info("[GuardianCleanup] Completed targeted screenshot cleanup", {
+            sessionId: options.sessionId,
+            scanned,
+            deletedObjects,
+            deletedMetadata,
+            failedCount
+          });
+          return { scanned, deletedObjects, deletedMetadata, failedCount, hasMore: false };
+        }
+        let lastDoc = null;
         for (let b = 0; b < maxBatches; b++) {
           let query = col.screenshots().where("expiresAt", "<=", nowIso).orderBy("expiresAt", "asc").limit(batchSize);
           if (lastDoc) {
@@ -20400,6 +20524,50 @@ function createFirestoreGuardianRepository(db, objectStore) {
             }
           }
           if (!hasMore) break;
+        }
+        let lastIntentDoc = null;
+        for (let b = 0; b < maxBatches; b++) {
+          let intentQuery = col.cleanupIntents().where("retryAfter", "<=", nowIso).orderBy("retryAfter", "asc").limit(batchSize);
+          if (lastIntentDoc) {
+            intentQuery = intentQuery.startAfter(lastIntentDoc);
+          }
+          const intentSnap = await intentQuery.get();
+          if (intentSnap.empty) break;
+          scanned += intentSnap.docs.length;
+          lastIntentDoc = intentSnap.docs[intentSnap.docs.length - 1];
+          if (intentSnap.docs.length === batchSize) hasMore = true;
+          for (const intentDoc of intentSnap.docs) {
+            const intent = intentDoc.data();
+            try {
+              const activeShotSnap = await col.screenshots().doc(intent.sessionId).get();
+              if (activeShotSnap.exists) {
+                const activeMeta = activeShotSnap.data();
+                if (activeMeta.objectPath === intent.objectPath && Date.parse(activeMeta.expiresAt) > now.getTime()) {
+                  await intentDoc.ref.delete();
+                  continue;
+                }
+              }
+              await objectStore.deleteObject(intent.objectPath);
+              deletedObjects++;
+              await intentDoc.ref.delete();
+              deletedMetadata++;
+            } catch (err) {
+              failedCount++;
+              const nextAttempts = (typeof intent.attempts === "number" ? intent.attempts : 0) + 1;
+              const errCode = err instanceof GuardianServiceError ? err.code : "GUARDIAN_STORAGE_DELETE_ERROR";
+              await intentDoc.ref.set(
+                {
+                  status: "cleanup_pending",
+                  attempts: nextAttempts,
+                  lastAttemptAt: nowIso,
+                  lastErrorCode: errCode
+                },
+                { merge: true }
+              ).catch(() => {
+              });
+            }
+          }
+          if (intentSnap.docs.length < batchSize) break;
         }
         console.info("[GuardianCleanup] Completed expired screenshot sweep", {
           scanned,
@@ -20543,7 +20711,8 @@ var handleCleanupCron = async (req, res) => {
       });
       return;
     }
-    const result = await repo.cleanupExpiredScreenshots();
+    const sessionId = typeof req.query.sessionId === "string" && req.query.sessionId.trim() ? req.query.sessionId.trim() : req.body && typeof req.body === "object" && typeof req.body.sessionId === "string" && req.body.sessionId.trim() ? req.body.sessionId.trim() : void 0;
+    const result = await repo.cleanupExpiredScreenshots({ sessionId });
     res.status(200).json({
       success: true,
       timestamp: (/* @__PURE__ */ new Date()).toISOString(),

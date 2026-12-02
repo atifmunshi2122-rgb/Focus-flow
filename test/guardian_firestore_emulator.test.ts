@@ -662,6 +662,252 @@ test('Emulator 7: Signaling bounds, committed expiry transitions, and terminal s
   assert.equal(leftoverSignals.size, 0);
 });
 
+test('Emulator 8: Cleanup intent outbox prevents orphaned objects on transaction + delete failure and recovers on retry', { skip: skipReason }, async () => {
+  const db = getEmulatorFirestore();
+  const backingStore = createMemoryScreenshotObjectStore();
+  let failDelete = false;
+  const uploadedPaths: string[] = [];
+
+  const trackedStore: ScreenshotObjectStore = {
+    putObject: async (p, b, c) => {
+      uploadedPaths.push(p);
+      return backingStore.putObject(p, b, c);
+    },
+    getObject: (p) => backingStore.getObject(p),
+    deleteObject: async (p) => {
+      if (failDelete) {
+        throw new GuardianServiceError('Simulated delete outage', 503, 'GUARDIAN_STORAGE_DELETE_ERROR');
+      }
+      return backingStore.deleteObject(p);
+    },
+  };
+
+  const repo = createFirestoreGuardianRepository(db, trackedStore);
+  const t0 = new Date('2026-12-02T22:30:00Z');
+  const { family } = await repo.createFamily(OWNER, { name: 'Orphan Intent Family', now: t0 });
+  const inv = await repo.createInvitation(OWNER, { familyId: family.id, inviteeEmail: CHILD.email, targetRole: 'child', now: t0 });
+  await repo.respondToInvitation(CHILD, { inviteToken: inv.inviteToken, action: 'accept', now: t0 });
+  const pairing = await repo.createPairingSession(OWNER, {
+    familyId: family.id,
+    deviceNickname: 'Orphan Android',
+    targetPlatform: 'android',
+    consentConfirmed: true,
+    now: t0,
+  });
+  const paired = await repo.approvePairing(CHILD, {
+    pairingToken: pairing.pairingToken,
+    devicePublicId: 'android_emu_orphan_01',
+    platform: 'android',
+    osVersion: 'Android 15',
+    consentAccepted: true,
+    now: t0,
+  });
+  await repo.recordHeartbeat(CHILD, {
+    deviceId: paired.device.id,
+    deviceSessionSecret: paired.deviceSessionSecret,
+    usageAccessStatus: 'granted',
+    now: t0,
+  });
+
+  // 1. Successful upload removes cleanup intent atomically
+  const { session: okSess } = await repo.createLiveSession(OWNER, {
+    familyId: family.id,
+    deviceId: paired.device.id,
+    sessionType: 'screenshot',
+    now: t0,
+  });
+  await repo.respondToLiveSession(CHILD, {
+    sessionId: okSess.sessionId,
+    deviceSessionSecret: paired.deviceSessionSecret,
+    action: 'accept',
+    now: t0,
+  });
+  await repo.submitScreenshot(CHILD, {
+    sessionId: okSess.sessionId,
+    deviceSessionSecret: paired.deviceSessionSecret,
+    mimeType: 'image/png',
+    imageBase64: 'iVBORw0KGgo=',
+    now: t0,
+  });
+  const okIntents = await db.collection('guardianScreenshotCleanupIntents').where('sessionId', '==', okSess.sessionId).get();
+  assert.equal(okIntents.size, 0);
+
+  // 2. Simulate losing race where session is consumed between pre-check & transaction AND immediate deleteObject fails
+  const { session: raceSess } = await repo.createLiveSession(OWNER, {
+    familyId: family.id,
+    deviceId: paired.device.id,
+    sessionType: 'screenshot',
+    now: t0,
+  });
+  await repo.respondToLiveSession(CHILD, {
+    sessionId: raceSess.sessionId,
+    deviceSessionSecret: paired.deviceSessionSecret,
+    action: 'accept',
+    now: t0,
+  });
+  // First mark screenshot metadata doc as already present inside Firestore so the next submit fails in transaction
+  await db.collection('guardianLiveScreenshots').doc(raceSess.sessionId).set({
+    sessionId: raceSess.sessionId,
+    familyId: family.id,
+    deviceId: paired.device.id,
+    deviceNickname: 'Orphan Android',
+    objectPath: 'guardian-ephemeral-screenshots/existing-winner.png',
+    mimeType: 'image/png',
+    byteLength: 8,
+    capturedAt: t0.toISOString(),
+    expiresAt: new Date(t0.getTime() + 5 * 60_000).toISOString(),
+  });
+
+  failDelete = true;
+  const beforeLen = uploadedPaths.length;
+  await assert.rejects(
+    () =>
+      repo.submitScreenshot(CHILD, {
+        sessionId: raceSess.sessionId,
+        deviceSessionSecret: paired.deviceSessionSecret,
+        mimeType: 'image/png',
+        imageBase64: Buffer.from('orphaned-bytes').toString('base64'),
+        now: t0,
+      }),
+    (err: unknown) => err instanceof GuardianServiceError && err.code === 'SCREENSHOT_ALREADY_CONSUMED_OR_INVALID'
+  );
+  const orphanPath = uploadedPaths[beforeLen];
+  assert.ok(orphanPath);
+  // Orphan object still exists in storage, and cleanup intent is retained for retry
+  assert.ok(await backingStore.getObject(orphanPath));
+  const retainedIntents = await db.collection('guardianScreenshotCleanupIntents').where('sessionId', '==', raceSess.sessionId).get();
+  assert.equal(retainedIntents.size, 1);
+  assert.equal(retainedIntents.docs[0].data().status, 'cleanup_pending');
+
+  // 3. Recovery sweep deletes the orphaned object AND removes the cleanup intent
+  failDelete = false;
+  const sweep = await repo.cleanupExpiredScreenshots!({ now: new Date(t0.getTime() + 1000) });
+  assert.ok(sweep.deletedObjects >= 1);
+  assert.equal(await backingStore.getObject(orphanPath), null);
+  const afterIntents = await db.collection('guardianScreenshotCleanupIntents').where('sessionId', '==', raceSess.sessionId).get();
+  assert.equal(afterIntents.size, 0);
+});
+
+test('Emulator 9: Signed URL expiry never exceeds screenshot TTL and rejects at/after expiry, revoked device, and unauthorized member', { skip: skipReason }, async () => {
+  const db = getEmulatorFirestore();
+  const backingStore = createMemoryScreenshotObjectStore();
+  let lastRequestedTtlMs: number | null = null;
+  let signedUrlCalls = 0;
+
+  const signedStore: ScreenshotObjectStore = {
+    putObject: (p, b, c) => backingStore.putObject(p, b, c),
+    getObject: (p) => backingStore.getObject(p),
+    deleteObject: (p) => backingStore.deleteObject(p),
+    getSignedDownloadUrl: async (objectPath, expiresMs) => {
+      signedUrlCalls++;
+      lastRequestedTtlMs = expiresMs;
+      if (expiresMs <= 0) return null;
+      return `https://signed.example/${encodeURIComponent(objectPath)}?ttl=${expiresMs}`;
+    },
+  };
+
+  const repo = createFirestoreGuardianRepository(db, signedStore);
+  const t0 = new Date('2026-12-02T23:00:00Z');
+  const { family } = await repo.createFamily(OWNER, { name: 'Signed URL Family', now: t0 });
+  const inv = await repo.createInvitation(OWNER, { familyId: family.id, inviteeEmail: CHILD.email, targetRole: 'child', now: t0 });
+  await repo.respondToInvitation(CHILD, { inviteToken: inv.inviteToken, action: 'accept', now: t0 });
+  const pairing = await repo.createPairingSession(OWNER, {
+    familyId: family.id,
+    deviceNickname: 'Signed Android',
+    targetPlatform: 'android',
+    consentConfirmed: true,
+    now: t0,
+  });
+  const paired = await repo.approvePairing(CHILD, {
+    pairingToken: pairing.pairingToken,
+    devicePublicId: 'android_emu_signed_01',
+    platform: 'android',
+    osVersion: 'Android 15',
+    consentAccepted: true,
+    now: t0,
+  });
+  await repo.recordHeartbeat(CHILD, {
+    deviceId: paired.device.id,
+    deviceSessionSecret: paired.deviceSessionSecret,
+    usageAccessStatus: 'granted',
+    now: t0,
+  });
+
+  const { session } = await repo.createLiveSession(OWNER, {
+    familyId: family.id,
+    deviceId: paired.device.id,
+    sessionType: 'screenshot',
+    now: t0,
+  });
+  await repo.respondToLiveSession(CHILD, {
+    sessionId: session.sessionId,
+    deviceSessionSecret: paired.deviceSessionSecret,
+    action: 'accept',
+    now: t0,
+  });
+  await repo.submitScreenshot(CHILD, {
+    sessionId: session.sessionId,
+    deviceSessionSecret: paired.deviceSessionSecret,
+    mimeType: 'image/png',
+    imageBase64: 'iVBORw0KGgo=',
+    now: t0,
+  });
+
+  const expiresAtMs = t0.getTime() + 5 * 60_000;
+
+  // 1. One second before expiry: signed URL TTL must be <= 1000ms (NEVER clamped up to 5000ms!)
+  const oneSecBefore = new Date(expiresAtMs - 1000);
+  const resBefore = await repo.getScreenshot(OWNER, session.sessionId, oneSecBefore);
+  assert.equal(lastRequestedTtlMs, 1000);
+  assert.ok(resBefore.signedUrl?.includes('ttl=1000'));
+
+  // 2. Unauthorized family member (child) and outsider (TENANT_B) never trigger signed URL generation
+  const callsBeforeUnauth = signedUrlCalls;
+  await assert.rejects(() => repo.getScreenshot(CHILD, session.sessionId, oneSecBefore), (e: any) => e.statusCode === 403);
+  await assert.rejects(() => repo.getScreenshot(TENANT_B, session.sessionId, oneSecBefore), (e: any) => e.statusCode === 403);
+  assert.equal(signedUrlCalls, callsBeforeUnauth);
+
+  // 3. Exactly at expiry: rejected without generating signed URL
+  const exactExpiry = new Date(expiresAtMs);
+  await assert.rejects(
+    () => repo.getScreenshot(OWNER, session.sessionId, exactExpiry),
+    (e: unknown) => e instanceof GuardianServiceError && e.code === 'SCREENSHOT_NOT_AVAILABLE'
+  );
+  assert.equal(signedUrlCalls, callsBeforeUnauth);
+
+  // 4. One second after expiry: rejected
+  const oneSecAfter = new Date(expiresAtMs + 1000);
+  await assert.rejects(
+    () => repo.getScreenshot(OWNER, session.sessionId, oneSecAfter),
+    (e: unknown) => e instanceof GuardianServiceError && e.code === 'SCREENSHOT_NOT_AVAILABLE'
+  );
+
+  // 5. Targeted cleanup by sessionId (Cloud Tasks path) & duplicate invocation idempotency
+  const { session: targetedSess } = await repo.createLiveSession(OWNER, {
+    familyId: family.id,
+    deviceId: paired.device.id,
+    sessionType: 'screenshot',
+    now: t0,
+  });
+  await repo.respondToLiveSession(CHILD, {
+    sessionId: targetedSess.sessionId,
+    deviceSessionSecret: paired.deviceSessionSecret,
+    action: 'accept',
+    now: t0,
+  });
+  await repo.submitScreenshot(CHILD, {
+    sessionId: targetedSess.sessionId,
+    deviceSessionSecret: paired.deviceSessionSecret,
+    mimeType: 'image/png',
+    imageBase64: 'iVBORw0KGgo=',
+    now: t0,
+  });
+  const targetedRes = await repo.cleanupExpiredScreenshots!({ sessionId: targetedSess.sessionId, now: exactExpiry });
+  assert.equal(targetedRes.deletedMetadata, 1);
+  const dupRes = await repo.cleanupExpiredScreenshots!({ sessionId: targetedSess.sessionId, now: exactExpiry });
+  assert.equal(dupRes.deletedMetadata, 0);
+});
+
 test.after(async () => {
   const app = getApps().find((a) => a.name === 'guardian_emu_test_app');
   if (app) await deleteApp(app).catch(() => {});

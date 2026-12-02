@@ -86,9 +86,15 @@ jobs:
           if [ -n "${GS_B64:-}" ]; then
             printf '%s' "$GS_B64" | base64 --decode > app/google-services.json
             ./gradlew :app:processDebugGoogleServices --no-daemon
-            grep -q "focus-flow-by-atif" app/build/generated/res/processDebugGoogleServices/debug/values/values.xml
+            GENERATED_VALUES=$(find app/build/generated -type f -name 'values.xml' | head -n 1 || true)
+            if [ -z "$GENERATED_VALUES" ] || [ ! -f "$GENERATED_VALUES" ]; then
+              echo "Error: Google Services generated values.xml not found under app/build/generated."
+              exit 1
+            fi
+            grep -q "focus-flow-by-atif" "$GENERATED_VALUES"
+            grep -q "com.focusflow.guardian" app/google-services.json
             echo "configured=true" >> "$GITHUB_OUTPUT"
-            echo "Firebase Google Services processed for focus-flow-by-atif."
+            echo "Firebase Google Services processed for focus-flow-by-atif ($GENERATED_VALUES)."
           else
             echo "configured=false" >> "$GITHUB_OUTPUT"
             echo "Optional secret FOCUSFLOW_GUARDIAN_GOOGLE_SERVICES_JSON_BASE64 not set; running unconfigured public CI build."
