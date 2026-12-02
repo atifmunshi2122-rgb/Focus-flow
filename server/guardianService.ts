@@ -377,14 +377,33 @@ function requireGuardianOrOwner(
   return { family, membership };
 }
 
+function isProductionRuntime(): boolean {
+  if (process.env.FIRESTORE_EMULATOR_HOST) return false;
+  return (
+    process.env.NODE_ENV === 'production' ||
+    process.env.VERCEL === '1' ||
+    process.env.VERCEL_ENV === 'production' ||
+    process.env.VERCEL_ENV === 'preview'
+  );
+}
+
 async function mirrorToFirestore(collection: string, docId: string, data: unknown): Promise<void> {
-  if (!hasServiceAccountCredentials()) return;
+  if (!hasServiceAccountCredentials()) {
+    if (isProductionRuntime()) {
+      throw new GuardianServiceError(
+        'Guardian requires valid Firebase Admin service account credentials in production.',
+        503,
+        'GUARDIAN_FIREBASE_NOT_CONFIGURED'
+      );
+    }
+    return;
+  }
   try {
     const db = getAdminFirestore();
     await db.collection(collection).doc(docId).set(data as Record<string, unknown>, { merge: true });
   } catch (err) {
     console.error(`[Guardian] Firestore mirror failed for ${collection}/${docId}:`, err);
-    if (process.env.NODE_ENV === 'production') {
+    if (isProductionRuntime()) {
       throw new GuardianServiceError(
         `Guardian persistence error while writing ${collection}.`,
         503,
@@ -395,13 +414,22 @@ async function mirrorToFirestore(collection: string, docId: string, data: unknow
 }
 
 async function deleteFromFirestore(collection: string, docId: string): Promise<void> {
-  if (!hasServiceAccountCredentials()) return;
+  if (!hasServiceAccountCredentials()) {
+    if (isProductionRuntime()) {
+      throw new GuardianServiceError(
+        'Guardian requires valid Firebase Admin service account credentials in production.',
+        503,
+        'GUARDIAN_FIREBASE_NOT_CONFIGURED'
+      );
+    }
+    return;
+  }
   try {
     const db = getAdminFirestore();
     await db.collection(collection).doc(docId).delete();
   } catch (err) {
     console.error(`[Guardian] Firestore delete failed for ${collection}/${docId}:`, err);
-    if (process.env.NODE_ENV === 'production') {
+    if (isProductionRuntime()) {
       throw new GuardianServiceError(
         `Guardian persistence error while deleting ${collection}.`,
         503,
@@ -532,7 +560,17 @@ export async function ensureGuardianStoreHydrated(
   store: GuardianMemoryStore,
   options: { force?: boolean; maxAgeMs?: number } = {}
 ): Promise<void> {
-  if (store !== defaultGuardianStore || !hasServiceAccountCredentials()) return;
+  if (!hasServiceAccountCredentials()) {
+    if (isProductionRuntime()) {
+      throw new GuardianServiceError(
+        'Guardian requires valid Firebase Admin service account credentials in production.',
+        503,
+        'GUARDIAN_FIREBASE_NOT_CONFIGURED'
+      );
+    }
+    return;
+  }
+  if (store !== defaultGuardianStore) return;
   const maxAgeMs = options.maxAgeMs ?? 1500;
   const current = hydrationState.get(store) || { lastHydratedAt: 0, inFlight: null };
   const nowMs = Date.now();

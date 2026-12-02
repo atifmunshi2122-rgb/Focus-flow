@@ -1,0 +1,335 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { initializeApp, deleteApp, getApps } from 'firebase-admin/app';
+import { getFirestore, type Firestore } from 'firebase-admin/firestore';
+import {
+  createFirestoreGuardianRepository,
+  createMemoryScreenshotObjectStore,
+  type ScreenshotObjectStore,
+} from '../server/guardianFirestoreRepo.ts';
+import { GuardianServiceError } from '../server/guardianService.ts';
+
+const EMULATOR_HOST = process.env.FIRESTORE_EMULATOR_HOST;
+const skipReason = EMULATOR_HOST ? false : 'FIRESTORE_EMULATOR_HOST not set (run via npm run test:all-rules)';
+
+const OWNER = { uid: 'uid_emu_owner', name: 'Atif', email: 'emu_owner@example.com' };
+const CHILD = { uid: 'uid_emu_child', name: 'Aarav', email: 'emu_child@example.com' };
+const TENANT_B = { uid: 'uid_emu_other', name: 'Other', email: 'emu_other@example.com' };
+
+function getEmulatorFirestore(): Firestore {
+  const name = 'guardian_emu_test_app';
+  const existing = getApps().find((a) => a.name === name);
+  const app = existing || initializeApp({ projectId: 'focus-flow-by-atif' }, name);
+  const db = getFirestore(app);
+  try {
+    db.settings({ ignoreUndefinedProperties: true });
+  } catch {
+    // Already configured
+  }
+  return db;
+}
+
+test('Emulator 1: Two independent FirestoreGuardianRepository instances share authoritative Firestore state', { skip: skipReason }, async () => {
+  const db = getEmulatorFirestore();
+  const objectStore = createMemoryScreenshotObjectStore();
+  const repoA = createFirestoreGuardianRepository(db, objectStore);
+  const repoB = createFirestoreGuardianRepository(db, objectStore);
+  const t0 = new Date('2026-12-02T20:00:00Z');
+
+  const { family } = await repoA.createFamily(OWNER, { name: 'Multi-Instance Family', now: t0 });
+
+  // Instance B (separate cold instance) immediately sees the family
+  const workspaceB = await repoB.getWorkspaceSnapshot(OWNER, t0);
+  assert.ok(workspaceB.families.some((f) => f.family.id === family.id));
+
+  // Instance A invites child; Instance B accepts
+  const inv = await repoA.createInvitation(OWNER, {
+    familyId: family.id,
+    inviteeEmail: CHILD.email,
+    targetRole: 'child',
+    now: t0,
+  });
+  const acc = await repoB.respondToInvitation(CHILD, {
+    inviteToken: inv.inviteToken,
+    action: 'accept',
+    now: t0,
+  });
+  assert.equal(acc.status, 'accepted');
+
+  // Instance A creates pairing; Instance B approves Android device
+  const pairing = await repoA.createPairingSession(OWNER, {
+    familyId: family.id,
+    deviceNickname: 'Real Pixel 9',
+    targetPlatform: 'android',
+    consentConfirmed: true,
+    now: t0,
+  });
+  const paired = await repoB.approvePairing(CHILD, {
+    manualCode: pairing.manualCode,
+    devicePublicId: 'android_emu_pixel9_01',
+    platform: 'android',
+    osVersion: 'Android 15',
+    consentAccepted: true,
+    now: t0,
+  });
+
+  // Concurrent heartbeats from both instances succeed cleanly
+  await Promise.all([
+    repoA.recordHeartbeat(CHILD, {
+      deviceId: paired.device.id,
+      deviceSessionSecret: paired.deviceSessionSecret,
+      usageAccessStatus: 'granted',
+      now: t0,
+    }),
+    repoB.recordHeartbeat(CHILD, {
+      deviceId: paired.device.id,
+      deviceSessionSecret: paired.deviceSessionSecret,
+      osVersion: 'Android 15 QPR1',
+      now: new Date(t0.getTime() + 500),
+    }),
+  ]);
+
+  const wsA = await repoA.getWorkspaceSnapshot(OWNER, new Date(t0.getTime() + 1000));
+  const famA = wsA.families.find((f) => f.family.id === family.id)!;
+  assert.equal(famA.devices[0].status, 'connected');
+  assert.equal(famA.devices[0].usageAccessStatus, 'granted');
+});
+
+test('Emulator 2: Concurrent WebRTC signaling writes never overwrite each other & usage sync is idempotent', { skip: skipReason }, async () => {
+  const db = getEmulatorFirestore();
+  const objectStore = createMemoryScreenshotObjectStore();
+  const repoA = createFirestoreGuardianRepository(db, objectStore);
+  const repoB = createFirestoreGuardianRepository(db, objectStore);
+  const t0 = new Date('2026-12-02T20:05:00Z');
+
+  const { family } = await repoA.createFamily(OWNER, { name: 'Concurrency Family', now: t0 });
+  const inv = await repoA.createInvitation(OWNER, { familyId: family.id, inviteeEmail: CHILD.email, targetRole: 'child', now: t0 });
+  await repoB.respondToInvitation(CHILD, { inviteToken: inv.inviteToken, action: 'accept', now: t0 });
+  const pairing = await repoA.createPairingSession(OWNER, {
+    familyId: family.id,
+    deviceNickname: 'Concurrent Android',
+    targetPlatform: 'android',
+    consentConfirmed: true,
+    now: t0,
+  });
+  const paired = await repoB.approvePairing(CHILD, {
+    pairingToken: pairing.pairingToken,
+    devicePublicId: 'android_emu_conc_01',
+    platform: 'android',
+    osVersion: 'Android 14',
+    consentAccepted: true,
+    now: t0,
+  });
+  await repoA.recordHeartbeat(CHILD, {
+    deviceId: paired.device.id,
+    deviceSessionSecret: paired.deviceSessionSecret,
+    usageAccessStatus: 'granted',
+    now: t0,
+  });
+
+  // Concurrent usage sync with identical idempotencyKey
+  const usagePayload = {
+    deviceId: paired.device.id,
+    deviceSessionSecret: paired.deviceSessionSecret,
+    usageAccessStatus: 'granted' as const,
+    summaries: [
+      {
+        dateStr: '2026-12-02',
+        timezone: 'Asia/Kolkata',
+        totalForegroundMs: 1_800_000,
+        idempotencyKey: 'idem_conc_2026_12_02',
+        apps: [{ packageName: 'org.wikipedia', appName: 'Wikipedia', foregroundMs: 1_800_000, category: 'education' as const }],
+      },
+    ],
+    now: t0,
+  };
+  const [sync1, sync2] = await Promise.all([
+    repoA.syncUsageSummaries(CHILD, usagePayload),
+    repoB.syncUsageSummaries(CHILD, usagePayload),
+  ]);
+  assert.equal(sync1.syncedCount + sync2.syncedCount, 1);
+  assert.equal(sync1.deduplicatedCount + sync2.deduplicatedCount, 1);
+
+  // Live session + concurrent signaling (offer + answer + 3 ICE candidates across two instances)
+  const { session } = await repoA.createLiveSession(OWNER, {
+    familyId: family.id,
+    deviceId: paired.device.id,
+    sessionType: 'screen_share',
+    now: t0,
+  });
+  await repoB.respondToLiveSession(CHILD, {
+    sessionId: session.sessionId,
+    deviceSessionSecret: paired.deviceSessionSecret,
+    action: 'accept',
+    now: t0,
+  });
+
+  await Promise.all([
+    repoA.postLiveSessionSignal(OWNER, { sessionId: session.sessionId, kind: 'offer', payload: 'sdp-offer', now: t0 }),
+    repoB.postLiveSessionSignal(CHILD, { sessionId: session.sessionId, deviceSessionSecret: paired.deviceSessionSecret, kind: 'answer', payload: 'sdp-answer', now: new Date(t0.getTime() + 10) }),
+    repoA.postLiveSessionSignal(OWNER, { sessionId: session.sessionId, kind: 'ice_candidate', payload: 'ice-1', now: new Date(t0.getTime() + 20) }),
+    repoB.postLiveSessionSignal(CHILD, { sessionId: session.sessionId, deviceSessionSecret: paired.deviceSessionSecret, kind: 'ice_candidate', payload: 'ice-2', now: new Date(t0.getTime() + 30) }),
+    repoA.postLiveSessionSignal(OWNER, { sessionId: session.sessionId, kind: 'ice_candidate', payload: 'ice-3', now: new Date(t0.getTime() + 40) }),
+  ]);
+
+  const details = await repoB.getLiveSessionDetails(OWNER, { sessionId: session.sessionId, now: t0 });
+  assert.equal(details.session.signals.length, 5);
+  const payloads = details.session.signals.map((s) => s.payload).sort();
+  assert.deepEqual(payloads, ['ice-1', 'ice-2', 'ice-3', 'sdp-answer', 'sdp-offer']);
+});
+
+test('Emulator 3: Screenshots store metadata-only in Firestore, support >1MiB payloads, handle upload failure, expiry, revocation & tenant isolation', { skip: skipReason }, async () => {
+  const db = getEmulatorFirestore();
+  const objectStore = createMemoryScreenshotObjectStore();
+  const repo = createFirestoreGuardianRepository(db, objectStore);
+  const t0 = new Date('2026-12-02T20:10:00Z');
+
+  const { family } = await repo.createFamily(OWNER, { name: 'Screenshot Family', now: t0 });
+  const inv = await repo.createInvitation(OWNER, { familyId: family.id, inviteeEmail: CHILD.email, targetRole: 'child', now: t0 });
+  await repo.respondToInvitation(CHILD, { inviteToken: inv.inviteToken, action: 'accept', now: t0 });
+  const pairing = await repo.createPairingSession(OWNER, {
+    familyId: family.id,
+    deviceNickname: 'Shot Android',
+    targetPlatform: 'android',
+    consentConfirmed: true,
+    now: t0,
+  });
+  const paired = await repo.approvePairing(CHILD, {
+    pairingToken: pairing.pairingToken,
+    devicePublicId: 'android_emu_shot_01',
+    platform: 'android',
+    osVersion: 'Android 15',
+    consentAccepted: true,
+    now: t0,
+  });
+  await repo.recordHeartbeat(CHILD, {
+    deviceId: paired.device.id,
+    deviceSessionSecret: paired.deviceSessionSecret,
+    usageAccessStatus: 'granted',
+    now: t0,
+  });
+
+  // 1. Screenshot larger than Firestore's 1 MiB document limit (~1.2 MB binary = 1.6M base64 chars)
+  const largeBuffer = Buffer.alloc(1_200_000, 0xab);
+  const largeB64 = largeBuffer.toString('base64');
+  const { session: largeShotSession } = await repo.createLiveSession(OWNER, {
+    familyId: family.id,
+    deviceId: paired.device.id,
+    sessionType: 'screenshot',
+    now: t0,
+  });
+  await repo.respondToLiveSession(CHILD, {
+    sessionId: largeShotSession.sessionId,
+    deviceSessionSecret: paired.deviceSessionSecret,
+    action: 'accept',
+    now: t0,
+  });
+  const delivered = await repo.submitScreenshot(CHILD, {
+    sessionId: largeShotSession.sessionId,
+    deviceSessionSecret: paired.deviceSessionSecret,
+    mimeType: 'image/jpeg',
+    imageBase64: largeB64,
+    now: t0,
+  });
+  assert.equal(delivered.delivered, true);
+
+  // Verify Firestore doc has metadata ONLY and zero imageBase64
+  const rawShotDoc = await db.collection('guardianLiveScreenshots').doc(largeShotSession.sessionId).get();
+  assert.equal(rawShotDoc.exists, true);
+  const rawData = rawShotDoc.data()!;
+  assert.equal(rawData.imageBase64, undefined);
+  assert.ok(typeof rawData.objectPath === 'string' && rawData.objectPath.includes(largeShotSession.sessionId));
+  assert.equal(rawData.byteLength, 1_200_000);
+
+  // Tenant isolation & child-role rejection on screenshot read
+  await assert.rejects(
+    () => repo.getScreenshot(TENANT_B, largeShotSession.sessionId, t0),
+    (err: unknown) => err instanceof GuardianServiceError && err.statusCode === 403
+  );
+  await assert.rejects(
+    () => repo.getScreenshot(CHILD, largeShotSession.sessionId, t0),
+    (err: unknown) => err instanceof GuardianServiceError && err.statusCode === 403
+  );
+
+  // Owner can read the >1MiB screenshot from private object store
+  const fetched = await repo.getScreenshot(OWNER, largeShotSession.sessionId, t0);
+  assert.equal(fetched.screenshot.imageBase64.length, largeB64.length);
+
+  // 2. Expiry deletes both object storage binary and Firestore metadata
+  const afterExpiry = new Date(t0.getTime() + 6 * 60_000);
+  await assert.rejects(
+    () => repo.getScreenshot(OWNER, largeShotSession.sessionId, afterExpiry),
+    (err: unknown) => err instanceof GuardianServiceError && err.code === 'SCREENSHOT_NOT_AVAILABLE'
+  );
+  const postExpiryDoc = await db.collection('guardianLiveScreenshots').doc(largeShotSession.sessionId).get();
+  assert.equal(postExpiryDoc.exists, false);
+  assert.equal(await objectStore.getObject(String(rawData.objectPath)), null);
+
+  // 3. Upload failure never marks session delivered or writes metadata
+  const failingStore: ScreenshotObjectStore = {
+    putObject: async () => {
+      throw new GuardianServiceError('Simulated storage outage', 503, 'GUARDIAN_STORAGE_ERROR');
+    },
+    getObject: async () => null,
+    deleteObject: async () => {},
+  };
+  const failingRepo = createFirestoreGuardianRepository(db, failingStore);
+  const { session: failShot } = await failingRepo.createLiveSession(OWNER, {
+    familyId: family.id,
+    deviceId: paired.device.id,
+    sessionType: 'screenshot',
+    now: t0,
+  });
+  await failingRepo.respondToLiveSession(CHILD, {
+    sessionId: failShot.sessionId,
+    deviceSessionSecret: paired.deviceSessionSecret,
+    action: 'accept',
+    now: t0,
+  });
+  await assert.rejects(
+    () =>
+      failingRepo.submitScreenshot(CHILD, {
+        sessionId: failShot.sessionId,
+        deviceSessionSecret: paired.deviceSessionSecret,
+        mimeType: 'image/png',
+        imageBase64: 'iVBORw0KGgo=',
+        now: t0,
+      }),
+    (err: unknown) => err instanceof GuardianServiceError && err.code === 'GUARDIAN_STORAGE_ERROR'
+  );
+  const failedSessDoc = await db.collection('guardianLiveSessions').doc(failShot.sessionId).get();
+  assert.equal(failedSessDoc.data()!.status, 'accepted');
+  const failedShotDoc = await db.collection('guardianLiveScreenshots').doc(failShot.sessionId).get();
+  assert.equal(failedShotDoc.exists, false);
+
+  // 4. Revoked device deletes active screenshot object & metadata and rejects access
+  const { session: revShot } = await repo.createLiveSession(OWNER, {
+    familyId: family.id,
+    deviceId: paired.device.id,
+    sessionType: 'screenshot',
+    now: t0,
+  });
+  await repo.respondToLiveSession(CHILD, {
+    sessionId: revShot.sessionId,
+    deviceSessionSecret: paired.deviceSessionSecret,
+    action: 'accept',
+    now: t0,
+  });
+  await repo.submitScreenshot(CHILD, {
+    sessionId: revShot.sessionId,
+    deviceSessionSecret: paired.deviceSessionSecret,
+    mimeType: 'image/png',
+    imageBase64: 'iVBORw0KGgo=',
+    now: t0,
+  });
+  await repo.revokeDevice(OWNER, paired.device.id, t0);
+  await assert.rejects(
+    () => repo.getScreenshot(OWNER, revShot.sessionId, t0),
+    (err: unknown) => err instanceof GuardianServiceError && err.code === 'SCREENSHOT_NOT_AVAILABLE'
+  );
+});
+
+test.after(async () => {
+  const app = getApps().find((a) => a.name === 'guardian_emu_test_app');
+  if (app) await deleteApp(app).catch(() => {});
+});

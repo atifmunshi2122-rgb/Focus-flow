@@ -2,6 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
+import express from 'express';
+import { resetFirebaseAdminForTests } from '../server/firebaseAdmin.ts';
+import {
+  createFirestoreGuardianRepository,
+  createMemoryScreenshotObjectStore,
+} from '../server/guardianFirestoreRepo.ts';
+import { guardianRouter } from '../server/routes/guardianRoutes.ts';
 import {
   approveDevicePairing,
   createDevicePairingSession,
@@ -267,4 +274,136 @@ test('Live View rejects PWA/browser devices with PLATFORM_MISMATCH', async () =>
       }),
     (err: unknown) => err instanceof GuardianServiceError && err.code === 'UNSUPPORTED_PLATFORM_FOR_LIVE_VIEW'
   );
+});
+
+test('Production Firebase fail-closed: missing or invalid credentials return HTTP 503 GUARDIAN_FIREBASE_NOT_CONFIGURED', async () => {
+  const prevNodeEnv = process.env.NODE_ENV;
+  const prevSaJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+  const prevSaKey = process.env.FIREBASE_SERVICE_ACCOUNT_KEY;
+  const prevGac = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+  const prevEmu = process.env.FIRESTORE_EMULATOR_HOST;
+
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    (req as any).auth = { userId: OWNER.uid, name: OWNER.name, email: OWNER.email, isGuest: false };
+    next();
+  });
+  app.use('/api', guardianRouter);
+  const server = app.listen(0);
+  await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    process.env.NODE_ENV = 'production';
+    delete process.env.FIRESTORE_EMULATOR_HOST;
+    delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+    delete process.env.FIREBASE_SERVICE_ACCOUNT_KEY;
+    delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
+    resetFirebaseAdminForTests();
+
+    // 1. Missing credentials
+    const missingRes = await fetch(`${baseUrl}/api/guardian/workspace`);
+    const missingBody = (await missingRes.json()) as { code?: string };
+    assert.equal(missingRes.status, 503);
+    assert.equal(missingBody.code, 'GUARDIAN_FIREBASE_NOT_CONFIGURED');
+
+    // 2. Invalid/malformed credentials
+    process.env.FIREBASE_SERVICE_ACCOUNT_JSON = '{"invalid_json": true}';
+    process.env.GOOGLE_APPLICATION_CREDENTIALS = '/nonexistent/path/to/creds.json';
+    resetFirebaseAdminForTests();
+
+    const invalidRes = await fetch(`${baseUrl}/api/guardian/families`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Should Fail Closed' }),
+    });
+    const invalidBody = (await invalidRes.json()) as { code?: string };
+    assert.equal(invalidRes.status, 503);
+    assert.equal(invalidBody.code, 'GUARDIAN_FIREBASE_NOT_CONFIGURED');
+  } finally {
+    process.env.NODE_ENV = prevNodeEnv;
+    if (prevSaJson !== undefined) process.env.FIREBASE_SERVICE_ACCOUNT_JSON = prevSaJson;
+    else delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+    if (prevSaKey !== undefined) process.env.FIREBASE_SERVICE_ACCOUNT_KEY = prevSaKey;
+    else delete process.env.FIREBASE_SERVICE_ACCOUNT_KEY;
+    if (prevGac !== undefined) process.env.GOOGLE_APPLICATION_CREDENTIALS = prevGac;
+    else delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
+    if (prevEmu !== undefined) process.env.FIRESTORE_EMULATOR_HOST = prevEmu;
+    else delete process.env.FIRESTORE_EMULATOR_HOST;
+    resetFirebaseAdminForTests();
+    await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+  }
+});
+
+test('Firestore persistence failure maps to HTTP 503 GUARDIAN_PERSISTENCE_ERROR', async () => {
+  const brokenQuery = {
+    where: () => brokenQuery,
+    get: async () => {
+      throw new Error('Simulated Firestore connection timeout');
+    },
+  };
+  const brokenDb = {
+    collection: () => brokenQuery,
+  } as any;
+  const repo = createFirestoreGuardianRepository(brokenDb, createMemoryScreenshotObjectStore());
+  await assert.rejects(
+    () => repo.getWorkspaceSnapshot(OWNER),
+    (err: unknown) =>
+      err instanceof GuardianServiceError &&
+      err.statusCode === 503 &&
+      err.code === 'GUARDIAN_PERSISTENCE_ERROR'
+  );
+});
+
+test('Route smoke tests: unknown route returns 404 API route not found & authenticated local dev route returns 200', async () => {
+  const server = serverlessApp.listen(0);
+  await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const unknownRes = await fetch(`${baseUrl}/api/nonexistent-route`);
+    const unknownBody = (await unknownRes.json()) as { error?: string };
+    assert.equal(unknownRes.status, 404);
+    assert.equal(unknownBody.error, 'API route not found');
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+  }
+
+  // Authenticated requests through guardianRouter + 404 catch-all
+  const prevNodeEnv = process.env.NODE_ENV;
+  const prevVercel = process.env.VERCEL;
+  process.env.NODE_ENV = 'test';
+  delete process.env.VERCEL;
+
+  const authedApp = express();
+  authedApp.use(express.json());
+  authedApp.use((req, _res, next) => {
+    (req as any).auth = { userId: OWNER.uid, name: OWNER.name, email: OWNER.email, isGuest: false };
+    next();
+  });
+  authedApp.use('/api', guardianRouter);
+  authedApp.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API route not found' });
+  });
+  const authedServer = authedApp.listen(0);
+  await once(authedServer, 'listening');
+  const authedPort = (authedServer.address() as AddressInfo).port;
+  try {
+    const res = await fetch(`http://127.0.0.1:${authedPort}/api/guardian/workspace`);
+    assert.equal(res.status, 200);
+    const data = (await res.json()) as { families: unknown[] };
+    assert.ok(Array.isArray(data.families));
+
+    const unknownGuardianRes = await fetch(`http://127.0.0.1:${authedPort}/api/guardian/nonexistent-route`);
+    const unknownGuardianBody = (await unknownGuardianRes.json()) as { error?: string };
+    assert.equal(unknownGuardianRes.status, 404);
+    assert.equal(unknownGuardianBody.error, 'API route not found');
+  } finally {
+    process.env.NODE_ENV = prevNodeEnv;
+    if (prevVercel !== undefined) process.env.VERCEL = prevVercel;
+    await new Promise<void>((resolve, reject) => authedServer.close((err) => (err ? reject(err) : resolve())));
+  }
 });

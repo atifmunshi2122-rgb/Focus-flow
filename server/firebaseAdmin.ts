@@ -2,6 +2,7 @@ import { getApps, initializeApp, cert, applicationDefault, deleteApp, type App, 
 import { getFirestore, type Firestore } from 'firebase-admin/firestore';
 import { getMessaging, type Messaging } from 'firebase-admin/messaging';
 import type { Auth } from 'firebase-admin/auth';
+import type { Storage } from 'firebase-admin/storage';
 import { createRequire } from 'module';
 import fs from 'fs';
 import path from 'path';
@@ -161,8 +162,13 @@ export function getFirebaseAdminApp(): App {
   }
 
   // 2. Fall back to Application Default Credentials (ADC) ONLY where supported (GCP / Cloud Run / App Engine / explicit GOOGLE_APPLICATION_CREDENTIALS)
+  const gacPath = process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim();
+  const hasValidGacFile = Boolean(gacPath && fs.existsSync(gacPath));
+  if (gacPath && !hasValidGacFile) {
+    console.warn('[FirebaseAdmin] GOOGLE_APPLICATION_CREDENTIALS points to a missing file.');
+  }
   const isGcpRuntime = Boolean(
-    process.env.GOOGLE_APPLICATION_CREDENTIALS ||
+    hasValidGacFile ||
     process.env.K_SERVICE ||
     process.env.GAE_SERVICE ||
     process.env.FUNCTION_NAME
@@ -170,10 +176,32 @@ export function getFirebaseAdminApp(): App {
 
   if (!credential && isGcpRuntime) {
     try {
-      credential = applicationDefault();
-      source = 'adc';
-    } catch {
+      if (hasValidGacFile && gacPath) {
+        const gacObj = JSON.parse(fs.readFileSync(gacPath, 'utf8'));
+        if (!gacObj || typeof gacObj !== 'object' || Array.isArray(gacObj)) {
+          throw new Error('Invalid ADC JSON');
+        }
+        if (gacObj.type === 'service_account') {
+          const validated = parseAndValidateServiceAccount(gacObj, projectId);
+          if (validated) {
+            credential = cert(validated.credentialObj);
+            source = 'adc';
+            clientEmail = validated.metadata.clientEmail;
+          }
+        } else {
+          credential = applicationDefault();
+          source = 'adc';
+        }
+      } else {
+        credential = applicationDefault();
+        source = 'adc';
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('[FIREBASE_CREDENTIAL_PROJECT_MISMATCH]')) {
+        throw err;
+      }
       // In local dev/emulator or environments without GCP metadata, fall back to project_id_only
+      console.warn('[FirebaseAdmin] Failed to load Application Default Credentials.');
       source = 'project_id_only';
     }
   } else if (!credential) {
@@ -187,8 +215,10 @@ export function getFirebaseAdminApp(): App {
     source,
   };
 
+  const storageBucket = resolveServerFirebaseStorageBucket();
   const appOptions: AppOptions = {
     projectId,
+    ...(storageBucket ? { storageBucket } : {}),
     ...(credential ? { credential } : {}),
   };
 
@@ -216,6 +246,39 @@ export function getAdminFirestore(): Firestore {
 export function getAdminMessaging(): Messaging {
   const app = getFirebaseAdminApp();
   return getMessaging(app);
+}
+
+/**
+ * Resolves the Firebase Storage bucket name from environment or firebase-applet-config.json.
+ */
+export function resolveServerFirebaseStorageBucket(): string | null {
+  const envBucket =
+    process.env.GUARDIAN_SCREENSHOT_BUCKET?.trim() ||
+    process.env.FIREBASE_STORAGE_BUCKET?.trim() ||
+    process.env.VITE_FIREBASE_STORAGE_BUCKET?.trim();
+  if (envBucket) return envBucket;
+  try {
+    const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(configPath)) {
+      const cfg = JSON.parse(fs.readFileSync(configPath, 'utf8')) as { storageBucket?: string };
+      if (typeof cfg.storageBucket === 'string' && cfg.storageBucket.trim()) {
+        return cfg.storageBucket.trim();
+      }
+    }
+  } catch {
+    // Ignore malformed optional config
+  }
+  return null;
+}
+
+/**
+ * Returns Firebase Admin Storage instance (lazy-loaded).
+ */
+export function getAdminStorage(): Storage {
+  const app = getFirebaseAdminApp();
+  const req = createRequire(import.meta.url);
+  const { getStorage } = req('firebase-admin/storage') as typeof import('firebase-admin/storage');
+  return getStorage(app);
 }
 
 /**
