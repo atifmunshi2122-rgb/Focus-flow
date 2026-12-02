@@ -17,8 +17,42 @@ permissions:
   contents: read
 
 jobs:
+  detect-android-project:
+    name: Detect Android Project
+    runs-on: ubuntu-latest
+    outputs:
+      present: ${{ steps.check.outputs.present }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check for android-guardian/gradlew
+        id: check
+        run: |
+          if [ -f android-guardian/gradlew ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            echo "Detected android-guardian/gradlew."
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "Android sources are not present in this branch; Android build will be skipped."
+          fi
+
+  android-project-absent-notice:
+    name: Android Build Skipped (No Sources)
+    needs: detect-android-project
+    if: ${{ needs.detect-android-project.outputs.present != 'true' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Explain skipped Android build
+        run: |
+          echo "Android sources (android-guardian/gradlew) are not present in this branch. Skipping Android CI build safely."
+
   android-build-and-test:
     name: Android Unit Tests, Lint & Debug APK
+    needs: detect-android-project
+    if: ${{ needs.detect-android-project.outputs.present == 'true' }}
     runs-on: ubuntu-latest
 
     steps:
