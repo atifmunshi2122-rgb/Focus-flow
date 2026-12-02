@@ -15,6 +15,7 @@ import {
 import { useApp } from '../../context/AppContext.tsx';
 import {
   guardianApi,
+  type GuardianFamilyUsageResponse,
   type GuardianWorkspaceResponse,
 } from '../../lib/guardianApi.ts';
 import { ThemeBadge, ThemeButton, ThemeCard } from '../ui/ThemePrimitives.tsx';
@@ -23,11 +24,13 @@ import {
   detectPwaRuntimeSignals,
   GUARDIAN_SECTIONS,
 } from './capabilityRegistry.ts';
+import { GuardianAppInsightsView } from './GuardianAppInsightsView.tsx';
 import { GuardianDevicesView } from './GuardianDevicesView.tsx';
 import { GuardianEmptyState } from './GuardianEmptyState.tsx';
 import { GuardianFamilyView } from './GuardianFamilyView.tsx';
 import { GuardianNavigation } from './GuardianNavigation.tsx';
 import { GuardianOverview } from './GuardianOverview.tsx';
+import { GuardianScreenTimeView } from './GuardianScreenTimeView.tsx';
 import type {
   GuardianDeviceRecord,
   GuardianFamilyMemberRecord,
@@ -46,6 +49,11 @@ export const GuardianModuleView: React.FC = () => {
   });
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [selectedFamilyId, setSelectedFamilyId] = useState<string>('');
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
+  const [usageData, setUsageData] = useState<GuardianFamilyUsageResponse | null>(null);
+  const [usageLoading, setUsageLoading] = useState(false);
+  const [usageError, setUsageError] = useState<string | null>(null);
 
   const loadWorkspace = useCallback(async () => {
     if (!isSignedIn) {
@@ -68,6 +76,34 @@ export const GuardianModuleView: React.FC = () => {
   useEffect(() => {
     void loadWorkspace();
   }, [loadWorkspace]);
+
+  const activeFamilyId = selectedFamilyId || workspace.families[0]?.family.id || '';
+
+  const loadUsage = useCallback(async () => {
+    if (!isSignedIn || !activeFamilyId) {
+      setUsageData(null);
+      return;
+    }
+    setUsageLoading(true);
+    setUsageError(null);
+    try {
+      const data = await guardianApi.getFamilyUsage(activeFamilyId, {
+        deviceId: selectedDeviceId || undefined,
+        days: 7,
+      });
+      setUsageData(data);
+    } catch (err) {
+      setUsageError(err instanceof Error ? err.message : 'Unable to load usage insights.');
+    } finally {
+      setUsageLoading(false);
+    }
+  }, [isSignedIn, activeFamilyId, selectedDeviceId]);
+
+  useEffect(() => {
+    if (activeSection === 'screen_time' || activeSection === 'app_insights') {
+      void loadUsage();
+    }
+  }, [activeSection, loadUsage]);
 
   const registry = useMemo(
     () => buildGuardianCapabilityRegistry(detectPwaRuntimeSignals()),
@@ -147,21 +183,29 @@ export const GuardianModuleView: React.FC = () => {
 
       case 'screen_time':
         return (
-          <GuardianEmptyState
-            icon={Clock}
-            title="No Screen Time Data Available"
-            badgeText="Native Companion Required (Stage 3+)"
-            description="Screen-time totals and charts require an authorized native companion (Android UsageStatsManager, iOS DeviceActivity, or Windows companion). The PWA never invents placeholder statistics."
+          <GuardianScreenTimeView
+            families={workspace.families}
+            selectedFamilyId={activeFamilyId}
+            onSelectFamilyId={(id) => {
+              setSelectedFamilyId(id);
+              setSelectedDeviceId('');
+            }}
+            selectedDeviceId={selectedDeviceId}
+            onSelectDeviceId={setSelectedDeviceId}
+            usage={usageData}
+            loading={usageLoading}
+            error={usageError}
+            onRefresh={() => void loadUsage()}
           />
         );
 
       case 'app_insights':
         return (
-          <GuardianEmptyState
-            icon={Activity}
-            title="No App Insights Collected"
-            badgeText="Unsupported in Browser"
-            description="Web browsers cannot inspect other installed native applications. Connect a paired native companion app in Stage 3+ to view per-app usage rankings."
+          <GuardianAppInsightsView
+            families={workspace.families}
+            usage={usageData}
+            loading={usageLoading}
+            onRefresh={() => void loadUsage()}
           />
         );
 

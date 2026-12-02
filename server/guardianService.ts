@@ -76,6 +76,41 @@ export interface GuardianPairingSession {
   deviceId?: string;
 }
 
+export type GuardianUsageAccessStatus = 'granted' | 'denied' | 'unknown' | 'unsupported';
+export type GuardianUsageCategory =
+  | 'productivity'
+  | 'social'
+  | 'video'
+  | 'games'
+  | 'education'
+  | 'communication'
+  | 'other'
+  | 'unknown';
+
+export interface GuardianAppUsageSummary {
+  packageName: string;
+  appName: string;
+  foregroundMs: number;
+  category: GuardianUsageCategory;
+  lastUsedAt: string | null;
+}
+
+export interface GuardianDeviceUsageDaily {
+  id: string; // `${deviceId}_${dateStr}`
+  familyId: string;
+  deviceId: string;
+  ownerUid: string;
+  dateStr: string; // YYYY-MM-DD
+  timezone: string;
+  totalForegroundMs: number;
+  firstObservedAt: string | null;
+  lastObservedAt: string | null;
+  apps: GuardianAppUsageSummary[];
+  idempotencyKey: string;
+  aggregatedAt: string;
+  syncedAt: string;
+}
+
 export interface GuardianDevice {
   id: string;
   familyId: string;
@@ -92,6 +127,12 @@ export interface GuardianDevice {
   revokedAt?: string;
   revokedByUid?: string;
   deviceSessionHash: string; // SHA-256 of device session secret
+  usageAccessStatus?: GuardianUsageAccessStatus;
+  usageAccessCheckedAt?: string | null;
+  lastUsageSyncAt?: string | null;
+  capabilities?: string[];
+  appVersion?: string;
+  sdkInt?: number;
 }
 
 export interface GuardianAuditEvent {
@@ -110,6 +151,7 @@ export interface GuardianMemoryStore {
   invitations: Map<string, GuardianInvitation>;
   pairingSessions: Map<string, GuardianPairingSession>;
   devices: Map<string, GuardianDevice>;
+  dailyUsage: Map<string, GuardianDeviceUsageDaily>;
   auditEvents: GuardianAuditEvent[];
 }
 
@@ -120,6 +162,7 @@ export function createGuardianMemoryStore(): GuardianMemoryStore {
     invitations: new Map(),
     pairingSessions: new Map(),
     devices: new Map(),
+    dailyUsage: new Map(),
     auditEvents: [],
   };
 }
@@ -165,6 +208,29 @@ function normalizeManualCode(code: string): string {
 }
 
 const VALID_PLATFORMS: ReadonlySet<GuardianPlatform> = new Set(['pwa', 'android', 'ios', 'windows']);
+const VALID_USAGE_ACCESS_STATUSES: ReadonlySet<GuardianUsageAccessStatus> = new Set([
+  'granted',
+  'denied',
+  'unknown',
+  'unsupported',
+]);
+const VALID_USAGE_CATEGORIES: ReadonlySet<GuardianUsageCategory> = new Set([
+  'productivity',
+  'social',
+  'video',
+  'games',
+  'education',
+  'communication',
+  'other',
+  'unknown',
+]);
+const VALID_CAPABILITIES: ReadonlySet<string> = new Set([
+  'usage_stats',
+  'workmanager_sync',
+  'keystore_storage',
+]);
+const MAX_DAILY_FOREGROUND_MS = 24 * 60 * 60 * 1000;
+const DATE_STR_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export interface ActorIdentity {
   uid: string;
@@ -921,32 +987,57 @@ export async function cancelPairingSession(
   });
 }
 
+function verifyCompanionDeviceAccess(
+  store: GuardianMemoryStore,
+  deviceActor: ActorIdentity,
+  deviceId: string,
+  deviceSessionSecret: string
+): GuardianDevice {
+  const dev = store.devices.get(deviceId);
+  if (!dev) {
+    throw new GuardianServiceError('Device not found.', 404, 'DEVICE_NOT_FOUND');
+  }
+  if (dev.status === 'revoked') {
+    throw new GuardianServiceError('Device has been revoked.', 403, 'DEVICE_REVOKED');
+  }
+  if (dev.ownerUid !== deviceActor.uid) {
+    throw new GuardianServiceError('Device ownership mismatch.', 403, 'DEVICE_OWNER_MISMATCH');
+  }
+  const family = store.families.get(dev.familyId);
+  const membership = store.memberships.get(`${dev.familyId}_${deviceActor.uid}`);
+  if (!family || !membership || membership.status !== 'active' || !family.memberUids.includes(deviceActor.uid)) {
+    throw new GuardianServiceError('Device owner is no longer an active member of this family.', 403, 'NOT_FAMILY_MEMBER');
+  }
+  const providedHash = hashGuardianToken(deviceSessionSecret || '');
+  if (!dev.deviceSessionHash || !timingSafeEqualHex(dev.deviceSessionHash, providedHash)) {
+    throw new GuardianServiceError('Invalid device session secret.', 401, 'INVALID_DEVICE_SECRET');
+  }
+  return dev;
+}
+
 export async function recordDeviceHeartbeat(
   store: GuardianMemoryStore,
   deviceActor: ActorIdentity,
-  input: { deviceId: string; deviceSessionSecret: string; osVersion?: string; now?: Date }
+  input: {
+    deviceId: string;
+    deviceSessionSecret: string;
+    osVersion?: string;
+    usageAccessStatus?: GuardianUsageAccessStatus;
+    now?: Date;
+  }
 ): Promise<{ device: Omit<GuardianDevice, 'deviceSessionHash'> }> {
   return withStoreLock(store, async () => {
-    const dev = store.devices.get(input.deviceId);
-    if (!dev) {
-      throw new GuardianServiceError('Device not found.', 404, 'DEVICE_NOT_FOUND');
-    }
-    if (dev.status === 'revoked') {
-      throw new GuardianServiceError('Device has been revoked and cannot send heartbeats.', 403, 'DEVICE_REVOKED');
-    }
-    if (dev.ownerUid !== deviceActor.uid) {
-      throw new GuardianServiceError('Device ownership mismatch.', 403, 'DEVICE_OWNER_MISMATCH');
-    }
-    const providedHash = hashGuardianToken(input.deviceSessionSecret || '');
-    if (!dev.deviceSessionHash || !timingSafeEqualHex(dev.deviceSessionHash, providedHash)) {
-      throw new GuardianServiceError('Invalid device session secret.', 401, 'INVALID_DEVICE_SECRET');
-    }
+    const dev = verifyCompanionDeviceAccess(store, deviceActor, input.deviceId, input.deviceSessionSecret);
 
     const now = input.now || new Date();
     dev.lastSeenAt = now.toISOString();
     dev.status = 'connected';
     if (input.osVersion && input.osVersion.trim()) {
       dev.osVersion = input.osVersion.trim().slice(0, 48);
+    }
+    if (input.usageAccessStatus && VALID_USAGE_ACCESS_STATUSES.has(input.usageAccessStatus)) {
+      dev.usageAccessStatus = input.usageAccessStatus;
+      dev.usageAccessCheckedAt = now.toISOString();
     }
 
     await mirrorToFirestore('guardianDevices', dev.id, dev);
@@ -1091,5 +1182,404 @@ export function getGuardianWorkspaceSnapshot(
     : [];
 
   return { families, incomingInvitations };
+}
+
+function sanitizeDailyUsageInput(
+  raw: {
+    dateStr: string;
+    timezone?: string;
+    totalForegroundMs: number;
+    firstObservedAt?: string | null;
+    lastObservedAt?: string | null;
+    apps?: Array<{
+      packageName: string;
+      appName?: string;
+      foregroundMs: number;
+      category?: GuardianUsageCategory;
+      lastUsedAt?: string | null;
+    }>;
+    idempotencyKey?: string;
+    aggregatedAt?: string;
+  },
+  dev: GuardianDevice,
+  now: Date
+): GuardianDeviceUsageDaily {
+  const dateStr = String(raw.dateStr || '').trim();
+  if (!DATE_STR_RE.test(dateStr)) {
+    throw new GuardianServiceError('Invalid dateStr format (expected YYYY-MM-DD).', 400, 'INVALID_USAGE_DATE');
+  }
+  const totalForegroundMs = Math.max(
+    0,
+    Math.min(MAX_DAILY_FOREGROUND_MS, Math.round(Number(raw.totalForegroundMs) || 0))
+  );
+  const timezone = String(raw.timezone || 'UTC').trim().slice(0, 64) || 'UTC';
+  const rawApps = Array.isArray(raw.apps) ? raw.apps.slice(0, 50) : [];
+  const apps: GuardianAppUsageSummary[] = rawApps
+    .map((app) => {
+      const packageName = String(app.packageName || '').trim().slice(0, 128);
+      if (!packageName) return null;
+      const appName = String(app.appName || packageName).trim().slice(0, 80) || packageName;
+      const foregroundMs = Math.max(0, Math.min(MAX_DAILY_FOREGROUND_MS, Math.round(Number(app.foregroundMs) || 0)));
+      const category = app.category && VALID_USAGE_CATEGORIES.has(app.category) ? app.category : 'unknown';
+      const lastUsedAt = app.lastUsedAt && !Number.isNaN(Date.parse(app.lastUsedAt)) ? String(app.lastUsedAt) : null;
+      return { packageName, appName, foregroundMs, category, lastUsedAt };
+    })
+    .filter((a): a is GuardianAppUsageSummary => a !== null && a.foregroundMs > 0)
+    .sort((a, b) => b.foregroundMs - a.foregroundMs);
+
+  const idempotencyKey =
+    String(raw.idempotencyKey || `${dev.id}:${dateStr}:${totalForegroundMs}:${apps.length}`)
+      .trim()
+      .slice(0, 128);
+
+  const firstObservedAt =
+    raw.firstObservedAt && !Number.isNaN(Date.parse(raw.firstObservedAt)) ? String(raw.firstObservedAt) : null;
+  const lastObservedAt =
+    raw.lastObservedAt && !Number.isNaN(Date.parse(raw.lastObservedAt)) ? String(raw.lastObservedAt) : null;
+  const aggregatedAt =
+    raw.aggregatedAt && !Number.isNaN(Date.parse(raw.aggregatedAt)) ? String(raw.aggregatedAt) : now.toISOString();
+
+  return {
+    id: `${dev.id}_${dateStr}`,
+    familyId: dev.familyId,
+    deviceId: dev.id,
+    ownerUid: dev.ownerUid,
+    dateStr,
+    timezone,
+    totalForegroundMs,
+    firstObservedAt,
+    lastObservedAt,
+    apps,
+    idempotencyKey,
+    aggregatedAt,
+    syncedAt: now.toISOString(),
+  };
+}
+
+export async function registerDeviceCapabilities(
+  store: GuardianMemoryStore,
+  deviceActor: ActorIdentity,
+  input: {
+    deviceId: string;
+    deviceSessionSecret: string;
+    usageAccessStatus: GuardianUsageAccessStatus;
+    capabilities?: string[];
+    osVersion?: string;
+    appVersion?: string;
+    sdkInt?: number;
+    now?: Date;
+  }
+): Promise<{ device: Omit<GuardianDevice, 'deviceSessionHash'> }> {
+  return withStoreLock(store, async () => {
+    const dev = verifyCompanionDeviceAccess(store, deviceActor, input.deviceId, input.deviceSessionSecret);
+    if (!VALID_USAGE_ACCESS_STATUSES.has(input.usageAccessStatus)) {
+      throw new GuardianServiceError('Invalid usageAccessStatus.', 400, 'INVALID_USAGE_ACCESS_STATUS');
+    }
+
+    const now = input.now || new Date();
+    const previousAccess = dev.usageAccessStatus;
+    dev.usageAccessStatus = input.usageAccessStatus;
+    dev.usageAccessCheckedAt = now.toISOString();
+    dev.lastSeenAt = now.toISOString();
+    dev.status = 'connected';
+
+    if (Array.isArray(input.capabilities)) {
+      dev.capabilities = Array.from(
+        new Set(input.capabilities.map((c) => String(c).trim()).filter((c) => VALID_CAPABILITIES.has(c)))
+      );
+    }
+    if (input.osVersion && input.osVersion.trim()) {
+      dev.osVersion = input.osVersion.trim().slice(0, 48);
+    }
+    if (input.appVersion && input.appVersion.trim()) {
+      dev.appVersion = input.appVersion.trim().slice(0, 32);
+    }
+    if (typeof input.sdkInt === 'number' && Number.isFinite(input.sdkInt) && input.sdkInt > 0) {
+      dev.sdkInt = Math.round(input.sdkInt);
+    }
+
+    const mirrors: Array<Promise<void>> = [mirrorToFirestore('guardianDevices', dev.id, dev)];
+    if (previousAccess !== dev.usageAccessStatus) {
+      const audit = appendAudit(
+        store,
+        {
+          familyId: dev.familyId,
+          actorUid: deviceActor.uid,
+          action: 'device_permission_updated',
+          targetId: dev.id,
+          summary: `Usage Access on "${dev.nickname}" is now ${dev.usageAccessStatus}`,
+        },
+        now
+      );
+      mirrors.push(mirrorToFirestore('guardianAuditEvents', audit.id, audit));
+    }
+
+    await Promise.all(mirrors);
+    const { deviceSessionHash: _s, ...safeDevice } = dev;
+    return { device: safeDevice };
+  });
+}
+
+export async function syncDeviceUsageSummaries(
+  store: GuardianMemoryStore,
+  deviceActor: ActorIdentity,
+  input: {
+    deviceId: string;
+    deviceSessionSecret: string;
+    usageAccessStatus: GuardianUsageAccessStatus;
+    summaries: Array<{
+      dateStr: string;
+      timezone?: string;
+      totalForegroundMs: number;
+      firstObservedAt?: string | null;
+      lastObservedAt?: string | null;
+      apps?: Array<{
+        packageName: string;
+        appName?: string;
+        foregroundMs: number;
+        category?: GuardianUsageCategory;
+        lastUsedAt?: string | null;
+      }>;
+      idempotencyKey?: string;
+      aggregatedAt?: string;
+    }>;
+    now?: Date;
+  }
+): Promise<{
+  device: Omit<GuardianDevice, 'deviceSessionHash'>;
+  syncedCount: number;
+  deduplicatedCount: number;
+  lastUsageSyncAt: string;
+}> {
+  return withStoreLock(store, async () => {
+    const dev = verifyCompanionDeviceAccess(store, deviceActor, input.deviceId, input.deviceSessionSecret);
+    if (!VALID_USAGE_ACCESS_STATUSES.has(input.usageAccessStatus)) {
+      throw new GuardianServiceError('Invalid usageAccessStatus.', 400, 'INVALID_USAGE_ACCESS_STATUS');
+    }
+    if (!Array.isArray(input.summaries) || input.summaries.length === 0 || input.summaries.length > 14) {
+      throw new GuardianServiceError(
+        'summaries must contain between 1 and 14 daily usage records.',
+        400,
+        'INVALID_USAGE_BATCH'
+      );
+    }
+    if (input.usageAccessStatus !== 'granted') {
+      throw new GuardianServiceError(
+        'Usage summaries cannot be synced while Usage Access permission is not granted.',
+        403,
+        'USAGE_PERMISSION_REQUIRED'
+      );
+    }
+
+    const now = input.now || new Date();
+    const mirrors: Array<Promise<void>> = [];
+    let syncedCount = 0;
+    let deduplicatedCount = 0;
+
+    for (const rawSummary of input.summaries) {
+      const record = sanitizeDailyUsageInput(rawSummary, dev, now);
+      const existing = store.dailyUsage.get(record.id);
+      if (existing && existing.idempotencyKey === record.idempotencyKey) {
+        deduplicatedCount += 1;
+        continue;
+      }
+      store.dailyUsage.set(record.id, record);
+      syncedCount += 1;
+      mirrors.push(mirrorToFirestore('guardianDeviceUsageDaily', record.id, record));
+    }
+
+    dev.usageAccessStatus = input.usageAccessStatus;
+    dev.usageAccessCheckedAt = now.toISOString();
+    dev.lastSeenAt = now.toISOString();
+    dev.lastUsageSyncAt = now.toISOString();
+    dev.status = 'connected';
+    mirrors.push(mirrorToFirestore('guardianDevices', dev.id, dev));
+
+    await Promise.all(mirrors);
+    const { deviceSessionHash: _s, ...safeDevice } = dev;
+    return {
+      device: safeDevice,
+      syncedCount,
+      deduplicatedCount,
+      lastUsageSyncAt: dev.lastUsageSyncAt,
+    };
+  });
+}
+
+export function getFamilyUsageInsights(
+  store: GuardianMemoryStore,
+  actor: ActorIdentity,
+  input: { familyId: string; deviceId?: string; days?: number; now?: Date }
+): {
+  familyId: string;
+  todayDateStr: string;
+  todayTotalMs: number;
+  previousDayTotalMs: number;
+  trendDeltaMs: number;
+  lastSyncAt: string | null;
+  dailySeries: GuardianDeviceUsageDaily[];
+  topApps: Array<{
+    packageName: string;
+    appName: string;
+    foregroundMs: number;
+    sharePercent: number;
+    category: GuardianUsageCategory;
+  }>;
+  devices: Array<Omit<GuardianDevice, 'deviceSessionHash'>>;
+} {
+  const { membership } = requireActiveMembership(store, input.familyId, actor.uid);
+  const isGuardian = membership.role === 'owner' || membership.role === 'guardian';
+  const now = input.now || new Date();
+  const days = Math.max(1, Math.min(30, Math.round(Number(input.days) || 7)));
+
+  const visibleDevices = Array.from(store.devices.values())
+    .filter((d) => d.familyId === input.familyId && (isGuardian || d.ownerUid === actor.uid))
+    .map(({ deviceSessionHash: _s, ...safe }) => {
+      if (safe.status === 'connected' && safe.lastSeenAt) {
+        const age = now.getTime() - Date.parse(safe.lastSeenAt);
+        if (age > 5 * 60_000) {
+          return { ...safe, status: 'offline' as const };
+        }
+      }
+      return safe;
+    });
+
+  if (input.deviceId && !visibleDevices.some((d) => d.id === input.deviceId)) {
+    throw new GuardianServiceError('Device not found in this family or access denied.', 403, 'DEVICE_ACCESS_DENIED');
+  }
+
+  const visibleDeviceIds = new Set(input.deviceId ? [input.deviceId] : visibleDevices.map((d) => d.id));
+  const cutoffMs = now.getTime() - days * 24 * 60 * 60 * 1000;
+
+  const dailySeries = Array.from(store.dailyUsage.values())
+    .filter(
+      (u) =>
+        u.familyId === input.familyId &&
+        visibleDeviceIds.has(u.deviceId) &&
+        Date.parse(`${u.dateStr}T23:59:59Z`) >= cutoffMs
+    )
+    .sort((a, b) => a.dateStr.localeCompare(b.dateStr));
+
+  const todayDateStr = now.toISOString().slice(0, 10);
+  const prevDateStr = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+  const todayTotalMs = dailySeries
+    .filter((d) => d.dateStr === todayDateStr)
+    .reduce((sum, d) => sum + d.totalForegroundMs, 0);
+  const previousDayTotalMs = dailySeries
+    .filter((d) => d.dateStr === prevDateStr)
+    .reduce((sum, d) => sum + d.totalForegroundMs, 0);
+
+  const appAgg = new Map<
+    string,
+    { packageName: string; appName: string; foregroundMs: number; category: GuardianUsageCategory }
+  >();
+  let windowTotalMs = 0;
+  let lastSyncAt: string | null = null;
+
+  for (const day of dailySeries) {
+    windowTotalMs += day.totalForegroundMs;
+    if (!lastSyncAt || day.syncedAt > lastSyncAt) {
+      lastSyncAt = day.syncedAt;
+    }
+    for (const app of day.apps) {
+      const existing = appAgg.get(app.packageName);
+      if (existing) {
+        existing.foregroundMs += app.foregroundMs;
+      } else {
+        appAgg.set(app.packageName, {
+          packageName: app.packageName,
+          appName: app.appName,
+          foregroundMs: app.foregroundMs,
+          category: app.category,
+        });
+      }
+    }
+  }
+
+  const topApps = Array.from(appAgg.values())
+    .sort((a, b) => b.foregroundMs - a.foregroundMs)
+    .slice(0, 20)
+    .map((app) => ({
+      ...app,
+      sharePercent: windowTotalMs > 0 ? Math.round((app.foregroundMs / windowTotalMs) * 1000) / 10 : 0,
+    }));
+
+  return {
+    familyId: input.familyId,
+    todayDateStr,
+    todayTotalMs,
+    previousDayTotalMs,
+    trendDeltaMs: todayTotalMs - previousDayTotalMs,
+    lastSyncAt,
+    dailySeries,
+    topApps,
+    devices: visibleDevices,
+  };
+}
+
+export async function deleteDeviceUsageHistory(
+  store: GuardianMemoryStore,
+  actor: ActorIdentity,
+  deviceId: string,
+  now: Date = new Date()
+): Promise<{ deletedCount: number; deviceId: string }> {
+  return withStoreLock(store, async () => {
+    const dev = store.devices.get(deviceId);
+    if (!dev) {
+      throw new GuardianServiceError('Device not found.', 404, 'DEVICE_NOT_FOUND');
+    }
+    const { membership } = requireActiveMembership(store, dev.familyId, actor.uid);
+    const canDelete =
+      dev.ownerUid === actor.uid || membership.role === 'owner' || membership.role === 'guardian';
+    if (!canDelete) {
+      throw new GuardianServiceError('Unauthorized to delete usage data for this device.', 403, 'FORBIDDEN');
+    }
+
+    const keysToDelete: string[] = [];
+    for (const [key, rec] of store.dailyUsage.entries()) {
+      if (rec.deviceId === deviceId && rec.familyId === dev.familyId) {
+        keysToDelete.push(key);
+      }
+    }
+    for (const key of keysToDelete) {
+      store.dailyUsage.delete(key);
+    }
+    dev.lastUsageSyncAt = null;
+
+    const audit = appendAudit(
+      store,
+      {
+        familyId: dev.familyId,
+        actorUid: actor.uid,
+        action: 'device_usage_deleted',
+        targetId: dev.id,
+        summary: `Deleted ${keysToDelete.length} daily usage records for "${dev.nickname}"`,
+      },
+      now
+    );
+
+    const ops: Array<Promise<void>> = [
+      mirrorToFirestore('guardianDevices', dev.id, dev),
+      mirrorToFirestore('guardianAuditEvents', audit.id, audit),
+    ];
+    if (hasServiceAccountCredentials()) {
+      const db = getAdminFirestore();
+      if (db) {
+        for (const key of keysToDelete) {
+          ops.push(
+            db
+              .collection('guardianDeviceUsageDaily')
+              .doc(key)
+              .delete()
+              .then(() => undefined)
+              .catch(() => undefined)
+          );
+        }
+      }
+    }
+    await Promise.all(ops);
+    return { deletedCount: keysToDelete.length, deviceId: dev.id };
+  });
 }
 

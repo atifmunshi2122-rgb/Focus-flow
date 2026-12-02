@@ -170,6 +170,22 @@ export const GuardianDevicesView: React.FC<GuardianDevicesViewProps> = ({
     }
   };
 
+  const handleDeleteUsage = async (deviceId: string) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const res = await guardianApi.deleteDeviceUsage(deviceId);
+      setSuccessMsg(`Deleted ${res.deletedCount} daily usage record(s) for device.`);
+      await onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete usage history.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (!isSignedIn) {
     return (
       <ThemeCard className="p-6">
@@ -350,23 +366,59 @@ export const GuardianDevicesView: React.FC<GuardianDevicesViewProps> = ({
                       </span>
                       <ThemeBadge tone={st.tone}>{st.label}</ThemeBadge>
                       <ThemeBadge tone="neutral">{d.platform.toUpperCase()} · {d.osVersion}</ThemeBadge>
+                      {d.platform === 'android' && d.usageAccessStatus && (
+                        <ThemeBadge
+                          tone={
+                            d.usageAccessStatus === 'granted'
+                              ? 'success'
+                              : d.usageAccessStatus === 'denied'
+                                ? 'warning'
+                                : 'neutral'
+                          }
+                        >
+                          Usage Access: {d.usageAccessStatus}
+                        </ThemeBadge>
+                      )}
                     </div>
                     <div className="text-[11px]" style={{ color: 'var(--ff-text-muted)' }}>
-                      Paired {new Date(d.pairedAt).toLocaleString()} · Last seen:{' '}
-                      {d.lastSeenAt ? new Date(d.lastSeenAt).toLocaleString() : 'No heartbeat received yet'}
+                      Paired {new Date(d.pairedAt).toLocaleString()} · Last heartbeat:{' '}
+                      {d.lastSeenAt ? new Date(d.lastSeenAt).toLocaleString() : 'Waiting for first heartbeat'}
+                      {d.platform === 'android' && (
+                        <>
+                          {' '}· Last usage sync:{' '}
+                          {d.lastUsageSyncAt ? new Date(d.lastUsageSyncAt).toLocaleString() : 'Waiting for first sync'}
+                        </>
+                      )}
                     </div>
+                    {d.capabilities && d.capabilities.length > 0 && (
+                      <div className="text-[10px]" style={{ color: 'var(--ff-text-muted)' }}>
+                        Capabilities: {d.capabilities.join(', ')}
+                      </div>
+                    )}
                   </div>
 
-                  {d.status !== 'revoked' && (
-                    <ThemeButton
-                      size="sm"
-                      variant="secondary"
-                      disabled={busy}
-                      onClick={() => void handleRevoke(d.id)}
-                    >
-                      <ShieldAlert className="w-3.5 h-3.5 mr-1" /> Revoke
-                    </ThemeButton>
-                  )}
+                  <div className="flex items-center gap-2">
+                    {d.platform === 'android' && d.lastUsageSyncAt && (
+                      <ThemeButton
+                        size="sm"
+                        variant="secondary"
+                        disabled={busy}
+                        onClick={() => void handleDeleteUsage(d.id)}
+                      >
+                        Clear Usage
+                      </ThemeButton>
+                    )}
+                    {d.status !== 'revoked' && (
+                      <ThemeButton
+                        size="sm"
+                        variant="secondary"
+                        disabled={busy}
+                        onClick={() => void handleRevoke(d.id)}
+                      >
+                        <ShieldAlert className="w-3.5 h-3.5 mr-1" /> Revoke
+                      </ThemeButton>
+                    )}
+                  </div>
                 </div>
               );
             })}

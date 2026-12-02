@@ -51,6 +51,59 @@ export interface GuardianPairingSessionDto {
   createdAt: string;
 }
 
+export type GuardianUsageAccessStatus = 'granted' | 'denied' | 'unknown' | 'unsupported';
+export type GuardianUsageCategory =
+  | 'productivity'
+  | 'social'
+  | 'video'
+  | 'games'
+  | 'education'
+  | 'communication'
+  | 'other'
+  | 'unknown';
+
+export interface GuardianAppUsageSummaryDto {
+  packageName: string;
+  appName: string;
+  foregroundMs: number;
+  category: GuardianUsageCategory;
+  lastUsedAt: string | null;
+}
+
+export interface GuardianDeviceUsageDailyDto {
+  id: string;
+  familyId: string;
+  deviceId: string;
+  ownerUid: string;
+  dateStr: string;
+  timezone: string;
+  totalForegroundMs: number;
+  firstObservedAt: string | null;
+  lastObservedAt: string | null;
+  apps: GuardianAppUsageSummaryDto[];
+  idempotencyKey: string;
+  aggregatedAt: string;
+  syncedAt: string;
+}
+
+export interface GuardianFamilyUsageResponse {
+  familyId: string;
+  todayDateStr: string;
+  todayTotalMs: number;
+  previousDayTotalMs: number;
+  trendDeltaMs: number;
+  lastSyncAt: string | null;
+  dailySeries: GuardianDeviceUsageDailyDto[];
+  topApps: Array<{
+    packageName: string;
+    appName: string;
+    foregroundMs: number;
+    sharePercent: number;
+    category: GuardianUsageCategory;
+  }>;
+  devices: GuardianDeviceDto[];
+}
+
 export interface GuardianDeviceDto {
   id: string;
   familyId: string;
@@ -65,6 +118,12 @@ export interface GuardianDeviceDto {
   pairedAt: string;
   lastSeenAt: string | null;
   revokedAt?: string;
+  usageAccessStatus?: GuardianUsageAccessStatus;
+  usageAccessCheckedAt?: string | null;
+  lastUsageSyncAt?: string | null;
+  capabilities?: string[];
+  appVersion?: string;
+  sdkInt?: number;
 }
 
 export interface GuardianAuditEventDto {
@@ -205,6 +264,22 @@ export const guardianApi = {
     guardianFetch<{ revoked: true; deviceId: string }>(
       `/devices/${encodeURIComponent(deviceId)}/revoke`,
       { method: 'POST' }
+    ),
+
+  getFamilyUsage: (familyId: string, options?: { deviceId?: string; days?: number }) => {
+    const params = new URLSearchParams();
+    if (options?.deviceId) params.set('deviceId', options.deviceId);
+    if (options?.days) params.set('days', String(options.days));
+    const qs = params.toString();
+    return guardianFetch<GuardianFamilyUsageResponse>(
+      `/families/${encodeURIComponent(familyId)}/usage${qs ? `?${qs}` : ''}`
+    );
+  },
+
+  deleteDeviceUsage: (deviceId: string) =>
+    guardianFetch<{ deletedCount: number; deviceId: string }>(
+      `/devices/${encodeURIComponent(deviceId)}/usage`,
+      { method: 'DELETE' }
     ),
 };
 

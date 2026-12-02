@@ -3431,5 +3431,20 @@ service cloud.firestore {
         && isGuardianFamilyGuardian(resource.data.familyId);
       allow write: if false;
     }
+
+    // Stage 3: Daily device usage telemetry (server-written, scoped read)
+    match /guardianDeviceUsageDaily/{usageId} {
+      allow read: if isSignedIn()
+        && ('familyId' in resource.data)
+        && (
+          isGuardianFamilyGuardian(resource.data.familyId)
+          || (
+            ('ownerUid' in resource.data)
+            && resource.data.ownerUid == request.auth.uid
+            && isGuardianFamilyMember(resource.data.familyId)
+          )
+        );
+      allow write: if false;
+    }
   }
 }

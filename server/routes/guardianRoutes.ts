@@ -8,13 +8,17 @@ import {
   createFamilyInvitation,
   createGuardianFamily,
   defaultGuardianStore,
+  deleteDeviceUsageHistory,
+  getFamilyUsageInsights,
   getGuardianWorkspaceSnapshot,
   GuardianServiceError,
   leaveGuardianFamily,
   recordDeviceHeartbeat,
+  registerDeviceCapabilities,
   removeFamilyMember,
   respondToFamilyInvitation,
   revokeGuardianDevice,
+  syncDeviceUsageSummaries,
   transferFamilyOwnership,
   type ActorIdentity,
 } from '../guardianService.js';
@@ -197,6 +201,12 @@ guardianRouter.post('/guardian/pairing-sessions/:sessionId/cancel', async (req: 
   }
 });
 
+const usageSyncRateLimit = rateLimiter({
+  windowMs: 60_000,
+  maxRequests: 60,
+  message: 'Too many Guardian usage sync requests. Please wait a minute.',
+});
+
 guardianRouter.post('/guardian/devices/:deviceId/heartbeat', async (req: Request, res: Response) => {
   try {
     const body = req.body && typeof req.body === 'object' ? req.body : {};
@@ -204,7 +214,69 @@ guardianRouter.post('/guardian/devices/:deviceId/heartbeat', async (req: Request
       deviceId: String(req.params.deviceId || ''),
       deviceSessionSecret: String(body.deviceSessionSecret || ''),
       osVersion: typeof body.osVersion === 'string' ? body.osVersion : undefined,
+      usageAccessStatus: typeof body.usageAccessStatus === 'string' ? (body.usageAccessStatus as any) : undefined,
     });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+
+guardianRouter.post('/guardian/devices/:deviceId/capabilities', usageSyncRateLimit, async (req: Request, res: Response) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const result = await registerDeviceCapabilities(defaultGuardianStore, toActor(req), {
+      deviceId: String(req.params.deviceId || ''),
+      deviceSessionSecret: String(body.deviceSessionSecret || ''),
+      usageAccessStatus: body.usageAccessStatus,
+      capabilities: Array.isArray(body.capabilities) ? body.capabilities : undefined,
+      osVersion: typeof body.osVersion === 'string' ? body.osVersion : undefined,
+      appVersion: typeof body.appVersion === 'string' ? body.appVersion : undefined,
+      sdkInt: typeof body.sdkInt === 'number' ? body.sdkInt : undefined,
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+
+guardianRouter.post('/guardian/devices/:deviceId/usage-sync', usageSyncRateLimit, async (req: Request, res: Response) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const result = await syncDeviceUsageSummaries(defaultGuardianStore, toActor(req), {
+      deviceId: String(req.params.deviceId || ''),
+      deviceSessionSecret: String(body.deviceSessionSecret || ''),
+      usageAccessStatus: body.usageAccessStatus,
+      summaries: Array.isArray(body.summaries) ? body.summaries : [],
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+
+guardianRouter.get('/guardian/families/:familyId/usage', (req: Request, res: Response) => {
+  try {
+    const daysRaw = req.query.days ? Number(req.query.days) : undefined;
+    const deviceId = typeof req.query.deviceId === 'string' && req.query.deviceId.trim() ? req.query.deviceId.trim() : undefined;
+    const result = getFamilyUsageInsights(defaultGuardianStore, toActor(req), {
+      familyId: String(req.params.familyId || ''),
+      deviceId,
+      days: daysRaw,
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+
+guardianRouter.delete('/guardian/devices/:deviceId/usage', async (req: Request, res: Response) => {
+  try {
+    const result = await deleteDeviceUsageHistory(
+      defaultGuardianStore,
+      toActor(req),
+      String(req.params.deviceId || '')
+    );
     res.status(200).json(result);
   } catch (err) {
     handleGuardianError(res, err);
