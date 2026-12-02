@@ -44,6 +44,7 @@ jobs:
         run: ./gradlew --version
 
       - name: Configure optional Firebase google-services.json & processDebugGoogleServices
+        id: firebase_config
         working-directory: android-guardian
         env:
           GS_B64: ${{ secrets.FOCUSFLOW_GUARDIAN_GOOGLE_SERVICES_JSON_BASE64 }}
@@ -51,7 +52,11 @@ jobs:
           if [ -n "${GS_B64:-}" ]; then
             printf '%s' "$GS_B64" | base64 --decode > app/google-services.json
             ./gradlew :app:processDebugGoogleServices --no-daemon
+            grep -q "focus-flow-by-atif" app/build/generated/res/processDebugGoogleServices/debug/values/values.xml
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+            echo "Firebase Google Services processed for focus-flow-by-atif."
           else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
             echo "Optional secret FOCUSFLOW_GUARDIAN_GOOGLE_SERVICES_JSON_BASE64 not set; running unconfigured public CI build."
           fi
 
@@ -67,10 +72,19 @@ jobs:
         working-directory: android-guardian
         run: ./gradlew :app:assembleDebug --no-daemon
 
-      - name: Upload Debug APK Artifact
+      - name: Upload Configured Debug APK Artifact
+        if: steps.firebase_config.outputs.configured == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: focusflow-guardian-android-debug-apk
+          name: focusflow-guardian-android-debug-configured-apk
+          path: android-guardian/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Upload Unconfigured Public Debug APK Artifact
+        if: steps.firebase_config.outputs.configured != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: focusflow-guardian-android-debug-unconfigured-apk
           path: android-guardian/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
