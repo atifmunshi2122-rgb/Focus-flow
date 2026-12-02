@@ -91,7 +91,7 @@ export const GuardianOverview: React.FC<GuardianOverviewProps> = ({
           <div className="text-[11px]" style={{ color: 'var(--ff-text-secondary)' }}>
             {familyMembers.length === 0
               ? 'No family members linked yet'
-              : 'Explicitly verified members'}
+              : `${familyMembers.length} verified member${familyMembers.length === 1 ? '' : 's'}`}
           </div>
         </ThemeCard>
 

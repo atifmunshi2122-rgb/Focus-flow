@@ -5926,7 +5926,7 @@ import express from "express";
 // server/routes.ts
 init_db();
 init_vaultBackendService();
-import { Router as Router6 } from "express";
+import { Router as Router7 } from "express";
 
 // src/features/gamification/xp-calculator.ts
 var BASE_XP_PER_LEVEL = 500;
@@ -12349,7 +12349,7 @@ async function pullPublicSpreadsheetTabs(input, fetchImpl = fetch) {
 }
 
 // server/routes.ts
-import crypto10 from "crypto";
+import crypto11 from "crypto";
 
 // server/firebaseAdmin.ts
 import { getApps, initializeApp, cert, applicationDefault, deleteApp } from "firebase-admin/app";
@@ -17693,8 +17693,942 @@ wellbeingConnectOwnerRouter.get("/wellbeing/connect/summary", async (req, res) =
   }
 });
 
+// server/routes/guardianRoutes.ts
+import { Router as Router6 } from "express";
+
+// server/guardianService.ts
+import crypto10 from "crypto";
+function createGuardianMemoryStore() {
+  return {
+    families: /* @__PURE__ */ new Map(),
+    memberships: /* @__PURE__ */ new Map(),
+    invitations: /* @__PURE__ */ new Map(),
+    pairingSessions: /* @__PURE__ */ new Map(),
+    devices: /* @__PURE__ */ new Map(),
+    auditEvents: []
+  };
+}
+var defaultGuardianStore = createGuardianMemoryStore();
+var GuardianServiceError = class extends Error {
+  constructor(message, statusCode = 400, code = "GUARDIAN_ERROR") {
+    super(message);
+    this.statusCode = statusCode;
+    this.code = code;
+    this.name = "GuardianServiceError";
+  }
+};
+function hashGuardianToken(raw) {
+  return crypto10.createHash("sha256").update(raw.trim(), "utf8").digest("hex");
+}
+function timingSafeEqualHex(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  try {
+    return crypto10.timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
+  } catch {
+    return false;
+  }
+}
+function generateManualPairingCode() {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = crypto10.randomBytes(8);
+  let out = "";
+  for (let i = 0; i < 8; i++) {
+    out += alphabet[bytes[i] % alphabet.length];
+  }
+  return `FG-${out.slice(0, 4)}-${out.slice(4, 8)}`;
+}
+function normalizeManualCode(code) {
+  return code.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+var VALID_PLATFORMS = /* @__PURE__ */ new Set(["pwa", "android", "ios", "windows"]);
+var PAIRING_TTL_MS = 10 * 6e4;
+var INVITATION_TTL_MS = 48 * 60 * 6e4;
+var storeLocks = /* @__PURE__ */ new WeakMap();
+async function withStoreLock(store, fn) {
+  const prev = storeLocks.get(store) || Promise.resolve();
+  let release;
+  const next = new Promise((res) => {
+    release = res;
+  });
+  storeLocks.set(store, prev.then(() => next));
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+function appendAudit(store, entry, now) {
+  const ev = {
+    id: `gaud_${now.getTime()}_${crypto10.randomBytes(4).toString("hex")}`,
+    ...entry,
+    createdAt: now.toISOString()
+  };
+  store.auditEvents.unshift(ev);
+  if (store.auditEvents.length > 500) {
+    store.auditEvents.length = 500;
+  }
+  return ev;
+}
+function requireActiveMembership(store, familyId, uid) {
+  const family = store.families.get(familyId);
+  if (!family) {
+    throw new GuardianServiceError("Family not found", 404, "FAMILY_NOT_FOUND");
+  }
+  const membership = store.memberships.get(`${familyId}_${uid}`);
+  if (!membership || membership.status !== "active" || !family.memberUids.includes(uid)) {
+    throw new GuardianServiceError("Unauthorized: Not an active member of this family", 403, "NOT_A_MEMBER");
+  }
+  return { family, membership };
+}
+function requireGuardianOrOwner(store, familyId, uid) {
+  const { family, membership } = requireActiveMembership(store, familyId, uid);
+  if (membership.role !== "owner" && membership.role !== "guardian") {
+    throw new GuardianServiceError(
+      "Forbidden: Only a Guardian or Owner can perform this action",
+      403,
+      "GUARDIAN_ROLE_REQUIRED"
+    );
+  }
+  return { family, membership };
+}
+async function mirrorToFirestore(collection, docId, data) {
+  if (!hasServiceAccountCredentials()) return;
+  try {
+    const db = getAdminFirestore();
+    await db.collection(collection).doc(docId).set(data, { merge: true });
+  } catch (err) {
+    console.warn(`[Guardian] Firestore mirror skipped for ${collection}/${docId}:`, err);
+  }
+}
+async function createGuardianFamily(store, actor, input) {
+  const name = (input.name || "").trim().slice(0, 64);
+  if (name.length < 2) {
+    throw new GuardianServiceError("Family name must be between 2 and 64 characters.", 400, "INVALID_FAMILY_NAME");
+  }
+  return withStoreLock(store, async () => {
+    const now = input.now || /* @__PURE__ */ new Date();
+    const nowIso = now.toISOString();
+    const familyId = `gfam_${now.getTime().toString(36)}_${crypto10.randomBytes(4).toString("hex")}`;
+    const family = {
+      id: familyId,
+      name,
+      ownerUid: actor.uid,
+      memberUids: [actor.uid],
+      guardianUids: [actor.uid],
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    const membership = {
+      id: `${familyId}_${actor.uid}`,
+      familyId,
+      userId: actor.uid,
+      displayName: (actor.name || "Guardian").slice(0, 80),
+      email: (actor.email || "").trim().toLowerCase(),
+      role: "owner",
+      status: "active",
+      joinedAt: nowIso,
+      updatedAt: nowIso
+    };
+    store.families.set(familyId, family);
+    store.memberships.set(membership.id, membership);
+    const audit = appendAudit(
+      store,
+      {
+        familyId,
+        actorUid: actor.uid,
+        action: "family_created",
+        targetId: familyId,
+        summary: `Created family "${name}" as Owner`
+      },
+      now
+    );
+    await Promise.all([
+      mirrorToFirestore("guardianFamilies", familyId, family),
+      mirrorToFirestore("guardianMemberships", membership.id, membership),
+      mirrorToFirestore("guardianAuditEvents", audit.id, audit)
+    ]);
+    return { family, membership };
+  });
+}
+async function createFamilyInvitation(store, actor, input) {
+  const email = (input.inviteeEmail || "").trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new GuardianServiceError("A valid invitee email address is required.", 400, "INVALID_EMAIL");
+  }
+  if (input.targetRole !== "guardian" && input.targetRole !== "child") {
+    throw new GuardianServiceError("Invalid target role. Only guardian or child invitations are allowed.", 400, "INVALID_ROLE");
+  }
+  return withStoreLock(store, async () => {
+    const { family } = requireGuardianOrOwner(store, input.familyId, actor.uid);
+    const now = input.now || /* @__PURE__ */ new Date();
+    const nowIso = now.toISOString();
+    const rawToken = crypto10.randomBytes(24).toString("hex");
+    const invId = `ginv_${now.getTime().toString(36)}_${crypto10.randomBytes(4).toString("hex")}`;
+    const invitation = {
+      id: invId,
+      familyId: family.id,
+      familyName: family.name,
+      inviterUid: actor.uid,
+      inviterName: (actor.name || "Guardian").slice(0, 80),
+      inviteeEmail: email,
+      targetRole: input.targetRole,
+      tokenHash: hashGuardianToken(rawToken),
+      status: "pending",
+      expiresAt: new Date(now.getTime() + INVITATION_TTL_MS).toISOString(),
+      createdAt: nowIso
+    };
+    store.invitations.set(invId, invitation);
+    const audit = appendAudit(
+      store,
+      {
+        familyId: family.id,
+        actorUid: actor.uid,
+        action: "invitation_created",
+        targetId: invId,
+        summary: `Invited ${email} as ${input.targetRole}`
+      },
+      now
+    );
+    await Promise.all([
+      mirrorToFirestore("guardianInvitations", invId, invitation),
+      mirrorToFirestore("guardianAuditEvents", audit.id, audit)
+    ]);
+    const { tokenHash: _omit, ...safeInv } = invitation;
+    return { invitation: safeInv, inviteToken: rawToken };
+  });
+}
+async function respondToFamilyInvitation(store, actor, input) {
+  if (input.action !== "accept" && input.action !== "reject") {
+    throw new GuardianServiceError("Invalid invitation action.", 400, "INVALID_ACTION");
+  }
+  return withStoreLock(store, async () => {
+    const now = input.now || /* @__PURE__ */ new Date();
+    const nowIso = now.toISOString();
+    let inv;
+    if (input.inviteToken) {
+      const targetHash = hashGuardianToken(input.inviteToken);
+      for (const candidate of store.invitations.values()) {
+        if (timingSafeEqualHex(candidate.tokenHash, targetHash)) {
+          inv = candidate;
+          break;
+        }
+      }
+    } else if (input.invitationId) {
+      inv = store.invitations.get(input.invitationId);
+    }
+    if (!inv) {
+      throw new GuardianServiceError("Invitation not found or invalid token.", 404, "INVITATION_NOT_FOUND");
+    }
+    if (inv.status !== "pending") {
+      throw new GuardianServiceError(`Invitation has already been ${inv.status}.`, 409, "INVITATION_NOT_PENDING");
+    }
+    if (Date.parse(inv.expiresAt) <= now.getTime()) {
+      inv.status = "expired";
+      await mirrorToFirestore("guardianInvitations", inv.id, inv);
+      throw new GuardianServiceError("Invitation has expired.", 410, "INVITATION_EXPIRED");
+    }
+    const actorEmail = (actor.email || "").trim().toLowerCase();
+    if (!actorEmail || actorEmail !== inv.inviteeEmail) {
+      throw new GuardianServiceError("This invitation was issued for a different email address.", 403, "EMAIL_MISMATCH");
+    }
+    const family = store.families.get(inv.familyId);
+    if (!family) {
+      throw new GuardianServiceError("Target family no longer exists.", 404, "FAMILY_NOT_FOUND");
+    }
+    if (input.action === "reject") {
+      inv.status = "rejected";
+      inv.respondedAt = nowIso;
+      const audit2 = appendAudit(
+        store,
+        {
+          familyId: family.id,
+          actorUid: actor.uid,
+          action: "invitation_rejected",
+          targetId: inv.id,
+          summary: `${actorEmail} declined the invitation`
+        },
+        now
+      );
+      await Promise.all([
+        mirrorToFirestore("guardianInvitations", inv.id, inv),
+        mirrorToFirestore("guardianAuditEvents", audit2.id, audit2)
+      ]);
+      return { status: "rejected", familyId: family.id, role: inv.targetRole };
+    }
+    inv.status = "accepted";
+    inv.respondedAt = nowIso;
+    inv.acceptedByUid = actor.uid;
+    const assignedRole = inv.targetRole === "guardian" ? "guardian" : "child";
+    if (!family.memberUids.includes(actor.uid)) {
+      family.memberUids = [...family.memberUids, actor.uid];
+    }
+    if (assignedRole === "guardian" && !family.guardianUids.includes(actor.uid)) {
+      family.guardianUids = [...family.guardianUids, actor.uid];
+    }
+    family.updatedAt = nowIso;
+    const membership = {
+      id: `${family.id}_${actor.uid}`,
+      familyId: family.id,
+      userId: actor.uid,
+      displayName: (actor.name || actorEmail.split("@")[0] || "Member").slice(0, 80),
+      email: actorEmail,
+      role: assignedRole,
+      status: "active",
+      joinedAt: nowIso,
+      updatedAt: nowIso
+    };
+    store.memberships.set(membership.id, membership);
+    const audit = appendAudit(
+      store,
+      {
+        familyId: family.id,
+        actorUid: actor.uid,
+        action: "invitation_accepted",
+        targetId: inv.id,
+        summary: `${membership.displayName} joined as ${assignedRole}`
+      },
+      now
+    );
+    await Promise.all([
+      mirrorToFirestore("guardianFamilies", family.id, family),
+      mirrorToFirestore("guardianMemberships", membership.id, membership),
+      mirrorToFirestore("guardianInvitations", inv.id, inv),
+      mirrorToFirestore("guardianAuditEvents", audit.id, audit)
+    ]);
+    return { status: "accepted", familyId: family.id, role: assignedRole };
+  });
+}
+async function removeFamilyMember(store, actor, input) {
+  return withStoreLock(store, async () => {
+    const { family, membership: actorMem } = requireGuardianOrOwner(store, input.familyId, actor.uid);
+    if (input.targetUid === actor.uid) {
+      throw new GuardianServiceError("Use leaveFamily to leave the family yourself.", 400, "USE_LEAVE_FAMILY");
+    }
+    const targetMem = store.memberships.get(`${family.id}_${input.targetUid}`);
+    if (!targetMem || targetMem.status !== "active") {
+      throw new GuardianServiceError("Target member not found in family.", 404, "MEMBER_NOT_FOUND");
+    }
+    if (targetMem.role === "owner") {
+      throw new GuardianServiceError("Cannot remove the family Owner.", 403, "CANNOT_REMOVE_OWNER");
+    }
+    if (targetMem.role === "guardian" && actorMem.role !== "owner") {
+      throw new GuardianServiceError("Only the family Owner can remove another Guardian.", 403, "OWNER_REQUIRED");
+    }
+    const now = input.now || /* @__PURE__ */ new Date();
+    const nowIso = now.toISOString();
+    targetMem.status = "removed";
+    targetMem.updatedAt = nowIso;
+    family.memberUids = family.memberUids.filter((u) => u !== input.targetUid);
+    family.guardianUids = family.guardianUids.filter((u) => u !== input.targetUid);
+    family.updatedAt = nowIso;
+    for (const dev of store.devices.values()) {
+      if (dev.familyId === family.id && dev.ownerUid === input.targetUid && dev.status !== "revoked") {
+        dev.status = "revoked";
+        dev.revokedAt = nowIso;
+        dev.revokedByUid = actor.uid;
+        dev.deviceSessionHash = "";
+        await mirrorToFirestore("guardianDevices", dev.id, dev);
+      }
+    }
+    const audit = appendAudit(
+      store,
+      {
+        familyId: family.id,
+        actorUid: actor.uid,
+        action: "member_removed",
+        targetId: input.targetUid,
+        summary: `Removed ${targetMem.displayName} from family`
+      },
+      now
+    );
+    await Promise.all([
+      mirrorToFirestore("guardianFamilies", family.id, family),
+      mirrorToFirestore("guardianMemberships", targetMem.id, targetMem),
+      mirrorToFirestore("guardianAuditEvents", audit.id, audit)
+    ]);
+    return { removedUid: input.targetUid };
+  });
+}
+async function leaveGuardianFamily(store, actor, familyId, now = /* @__PURE__ */ new Date()) {
+  return withStoreLock(store, async () => {
+    const { family, membership } = requireActiveMembership(store, familyId, actor.uid);
+    if (membership.role === "owner" && family.memberUids.length > 1) {
+      throw new GuardianServiceError(
+        "Owner must transfer ownership to another Guardian before leaving.",
+        409,
+        "TRANSFER_OWNERSHIP_REQUIRED"
+      );
+    }
+    const nowIso = now.toISOString();
+    membership.status = "left";
+    membership.updatedAt = nowIso;
+    family.memberUids = family.memberUids.filter((u) => u !== actor.uid);
+    family.guardianUids = family.guardianUids.filter((u) => u !== actor.uid);
+    family.updatedAt = nowIso;
+    for (const dev of store.devices.values()) {
+      if (dev.familyId === family.id && dev.ownerUid === actor.uid && dev.status !== "revoked") {
+        dev.status = "revoked";
+        dev.revokedAt = nowIso;
+        dev.revokedByUid = actor.uid;
+        dev.deviceSessionHash = "";
+        await mirrorToFirestore("guardianDevices", dev.id, dev);
+      }
+    }
+    const audit = appendAudit(
+      store,
+      {
+        familyId: family.id,
+        actorUid: actor.uid,
+        action: "member_left",
+        targetId: actor.uid,
+        summary: `${membership.displayName} left the family`
+      },
+      now
+    );
+    await Promise.all([
+      mirrorToFirestore("guardianFamilies", family.id, family),
+      mirrorToFirestore("guardianMemberships", membership.id, membership),
+      mirrorToFirestore("guardianAuditEvents", audit.id, audit)
+    ]);
+    return { left: true };
+  });
+}
+async function transferFamilyOwnership(store, actor, input) {
+  return withStoreLock(store, async () => {
+    const { family, membership: actorMem } = requireActiveMembership(store, input.familyId, actor.uid);
+    if (actorMem.role !== "owner" || family.ownerUid !== actor.uid) {
+      throw new GuardianServiceError("Only the current Owner can transfer ownership.", 403, "OWNER_REQUIRED");
+    }
+    if (input.newOwnerUid === actor.uid) {
+      throw new GuardianServiceError("You are already the Owner.", 400, "ALREADY_OWNER");
+    }
+    const targetMem = store.memberships.get(`${family.id}_${input.newOwnerUid}`);
+    if (!targetMem || targetMem.status !== "active" || targetMem.role !== "guardian") {
+      throw new GuardianServiceError(
+        "Ownership can only be transferred to an active Parent/Guardian member.",
+        400,
+        "TARGET_MUST_BE_GUARDIAN"
+      );
+    }
+    const now = input.now || /* @__PURE__ */ new Date();
+    const nowIso = now.toISOString();
+    actorMem.role = "guardian";
+    actorMem.updatedAt = nowIso;
+    targetMem.role = "owner";
+    targetMem.updatedAt = nowIso;
+    family.ownerUid = input.newOwnerUid;
+    family.updatedAt = nowIso;
+    const audit = appendAudit(
+      store,
+      {
+        familyId: family.id,
+        actorUid: actor.uid,
+        action: "ownership_transferred",
+        targetId: input.newOwnerUid,
+        summary: `Transferred family ownership to ${targetMem.displayName}`
+      },
+      now
+    );
+    await Promise.all([
+      mirrorToFirestore("guardianFamilies", family.id, family),
+      mirrorToFirestore("guardianMemberships", actorMem.id, actorMem),
+      mirrorToFirestore("guardianMemberships", targetMem.id, targetMem),
+      mirrorToFirestore("guardianAuditEvents", audit.id, audit)
+    ]);
+    return { family };
+  });
+}
+async function createDevicePairingSession(store, actor, input) {
+  if (input.consentConfirmed !== true) {
+    throw new GuardianServiceError(
+      "Explicit consent acknowledgment is required before creating a device pairing token.",
+      400,
+      "CONSENT_REQUIRED"
+    );
+  }
+  const nickname = (input.deviceNickname || "").trim().slice(0, 48);
+  if (nickname.length < 2) {
+    throw new GuardianServiceError("Device nickname must be 2\u201348 characters.", 400, "INVALID_NICKNAME");
+  }
+  if (!VALID_PLATFORMS.has(input.targetPlatform)) {
+    throw new GuardianServiceError("Unsupported target platform.", 400, "INVALID_PLATFORM");
+  }
+  return withStoreLock(store, async () => {
+    const { family } = requireGuardianOrOwner(store, input.familyId, actor.uid);
+    const now = input.now || /* @__PURE__ */ new Date();
+    const nowIso = now.toISOString();
+    const rawToken = crypto10.randomBytes(24).toString("hex");
+    const manualCode = generateManualPairingCode();
+    const sessionId = `gpair_${now.getTime().toString(36)}_${crypto10.randomBytes(4).toString("hex")}`;
+    const session = {
+      id: sessionId,
+      familyId: family.id,
+      createdByUid: actor.uid,
+      deviceNickname: nickname,
+      targetPlatform: input.targetPlatform,
+      tokenHash: hashGuardianToken(rawToken),
+      manualCodeHash: hashGuardianToken(normalizeManualCode(manualCode)),
+      consentConfirmedByGuardian: true,
+      status: "pending",
+      expiresAt: new Date(now.getTime() + PAIRING_TTL_MS).toISOString(),
+      createdAt: nowIso
+    };
+    store.pairingSessions.set(sessionId, session);
+    const audit = appendAudit(
+      store,
+      {
+        familyId: family.id,
+        actorUid: actor.uid,
+        action: "pairing_session_created",
+        targetId: sessionId,
+        summary: `Created 10-minute pairing token for "${nickname}" (${input.targetPlatform})`
+      },
+      now
+    );
+    await Promise.all([
+      mirrorToFirestore("guardianPairingSessions", sessionId, session),
+      mirrorToFirestore("guardianAuditEvents", audit.id, audit)
+    ]);
+    const { tokenHash: _t, manualCodeHash: _m, ...safeSession } = session;
+    return { session: safeSession, pairingToken: rawToken, manualCode };
+  });
+}
+async function approveDevicePairing(store, deviceActor, input) {
+  if (input.consentAccepted !== true) {
+    throw new GuardianServiceError(
+      "Explicit device-holder consent is required to complete pairing.",
+      400,
+      "DEVICE_CONSENT_REQUIRED"
+    );
+  }
+  const devicePublicId = (input.devicePublicId || "").trim();
+  if (devicePublicId.length < 8 || devicePublicId.length > 128) {
+    throw new GuardianServiceError(
+      "A valid cryptographic/installation devicePublicId (8\u2013128 chars) is required.",
+      400,
+      "INVALID_DEVICE_PUBLIC_ID"
+    );
+  }
+  if (!VALID_PLATFORMS.has(input.platform)) {
+    throw new GuardianServiceError("Invalid platform.", 400, "INVALID_PLATFORM");
+  }
+  const osVersion = (input.osVersion || "").trim().slice(0, 48);
+  if (!osVersion) {
+    throw new GuardianServiceError("osVersion is required.", 400, "INVALID_OS_VERSION");
+  }
+  return withStoreLock(store, async () => {
+    const now = input.now || /* @__PURE__ */ new Date();
+    const nowIso = now.toISOString();
+    let session;
+    if (input.pairingToken) {
+      const h = hashGuardianToken(input.pairingToken);
+      for (const s of store.pairingSessions.values()) {
+        if (timingSafeEqualHex(s.tokenHash, h)) {
+          session = s;
+          break;
+        }
+      }
+    } else if (input.manualCode) {
+      const h = hashGuardianToken(normalizeManualCode(input.manualCode));
+      for (const s of store.pairingSessions.values()) {
+        if (timingSafeEqualHex(s.manualCodeHash, h)) {
+          session = s;
+          break;
+        }
+      }
+    }
+    if (!session) {
+      throw new GuardianServiceError("Invalid pairing token or code.", 404, "PAIRING_NOT_FOUND");
+    }
+    if (session.status !== "pending") {
+      throw new GuardianServiceError(
+        `Pairing token is single-use and already ${session.status}.`,
+        409,
+        "PAIRING_REPLAY_REJECTED"
+      );
+    }
+    if (Date.parse(session.expiresAt) <= now.getTime()) {
+      session.status = "expired";
+      await mirrorToFirestore("guardianPairingSessions", session.id, session);
+      throw new GuardianServiceError("Pairing token has expired.", 410, "PAIRING_EXPIRED");
+    }
+    const family = store.families.get(session.familyId);
+    if (!family) {
+      throw new GuardianServiceError("Target family not found.", 404, "FAMILY_NOT_FOUND");
+    }
+    const mem = store.memberships.get(`${family.id}_${deviceActor.uid}`);
+    if (!mem || mem.status !== "active" || !family.memberUids.includes(deviceActor.uid)) {
+      throw new GuardianServiceError(
+        "Device account must accept a Family Circle invitation before pairing.",
+        403,
+        "DEVICE_ACTOR_NOT_IN_FAMILY"
+      );
+    }
+    const deviceId = `gdev_${now.getTime().toString(36)}_${crypto10.randomBytes(4).toString("hex")}`;
+    const rawSessionSecret = crypto10.randomBytes(32).toString("hex");
+    session.status = "approved";
+    session.approvedAt = nowIso;
+    session.approvedByUid = deviceActor.uid;
+    session.deviceId = deviceId;
+    const device = {
+      id: deviceId,
+      familyId: family.id,
+      ownerUid: deviceActor.uid,
+      devicePublicId,
+      nickname: (input.deviceNickname || session.deviceNickname).trim().slice(0, 48),
+      platform: input.platform,
+      osVersion,
+      status: "paired",
+      // Never fabricate 'connected' until a real heartbeat arrives
+      consentAccepted: true,
+      consentAcceptedAt: nowIso,
+      pairedAt: nowIso,
+      lastSeenAt: null,
+      deviceSessionHash: hashGuardianToken(rawSessionSecret)
+    };
+    store.devices.set(deviceId, device);
+    const audit = appendAudit(
+      store,
+      {
+        familyId: family.id,
+        actorUid: deviceActor.uid,
+        action: "device_paired",
+        targetId: deviceId,
+        summary: `Paired device "${device.nickname}" (${device.platform} ${device.osVersion})`
+      },
+      now
+    );
+    await Promise.all([
+      mirrorToFirestore("guardianPairingSessions", session.id, session),
+      mirrorToFirestore("guardianDevices", deviceId, device),
+      mirrorToFirestore("guardianAuditEvents", audit.id, audit)
+    ]);
+    const { deviceSessionHash: _s, ...safeDevice } = device;
+    return { device: safeDevice, deviceSessionSecret: rawSessionSecret };
+  });
+}
+async function cancelPairingSession(store, actor, sessionId, now = /* @__PURE__ */ new Date()) {
+  return withStoreLock(store, async () => {
+    const session = store.pairingSessions.get(sessionId);
+    if (!session) {
+      throw new GuardianServiceError("Pairing session not found.", 404, "PAIRING_NOT_FOUND");
+    }
+    requireGuardianOrOwner(store, session.familyId, actor.uid);
+    if (session.status !== "pending") {
+      throw new GuardianServiceError(`Cannot cancel a ${session.status} pairing session.`, 409, "PAIRING_NOT_PENDING");
+    }
+    session.status = "cancelled";
+    const audit = appendAudit(
+      store,
+      {
+        familyId: session.familyId,
+        actorUid: actor.uid,
+        action: "pairing_cancelled",
+        targetId: session.id,
+        summary: `Cancelled pairing session for "${session.deviceNickname}"`
+      },
+      now
+    );
+    await Promise.all([
+      mirrorToFirestore("guardianPairingSessions", session.id, session),
+      mirrorToFirestore("guardianAuditEvents", audit.id, audit)
+    ]);
+    return { cancelled: true };
+  });
+}
+async function recordDeviceHeartbeat(store, deviceActor, input) {
+  return withStoreLock(store, async () => {
+    const dev = store.devices.get(input.deviceId);
+    if (!dev) {
+      throw new GuardianServiceError("Device not found.", 404, "DEVICE_NOT_FOUND");
+    }
+    if (dev.status === "revoked") {
+      throw new GuardianServiceError("Device has been revoked and cannot send heartbeats.", 403, "DEVICE_REVOKED");
+    }
+    if (dev.ownerUid !== deviceActor.uid) {
+      throw new GuardianServiceError("Device ownership mismatch.", 403, "DEVICE_OWNER_MISMATCH");
+    }
+    const providedHash = hashGuardianToken(input.deviceSessionSecret || "");
+    if (!dev.deviceSessionHash || !timingSafeEqualHex(dev.deviceSessionHash, providedHash)) {
+      throw new GuardianServiceError("Invalid device session secret.", 401, "INVALID_DEVICE_SECRET");
+    }
+    const now = input.now || /* @__PURE__ */ new Date();
+    dev.lastSeenAt = now.toISOString();
+    dev.status = "connected";
+    if (input.osVersion && input.osVersion.trim()) {
+      dev.osVersion = input.osVersion.trim().slice(0, 48);
+    }
+    await mirrorToFirestore("guardianDevices", dev.id, dev);
+    const { deviceSessionHash: _s, ...safeDevice } = dev;
+    return { device: safeDevice };
+  });
+}
+async function revokeGuardianDevice(store, actor, deviceId, now = /* @__PURE__ */ new Date()) {
+  return withStoreLock(store, async () => {
+    const dev = store.devices.get(deviceId);
+    if (!dev) {
+      throw new GuardianServiceError("Device not found.", 404, "DEVICE_NOT_FOUND");
+    }
+    const { membership } = requireActiveMembership(store, dev.familyId, actor.uid);
+    const isGuardian = membership.role === "owner" || membership.role === "guardian";
+    if (!isGuardian && dev.ownerUid !== actor.uid) {
+      throw new GuardianServiceError("Forbidden: Not authorized to revoke this device.", 403, "FORBIDDEN");
+    }
+    if (dev.status === "revoked") {
+      return { revoked: true, deviceId: dev.id };
+    }
+    const nowIso = now.toISOString();
+    dev.status = "revoked";
+    dev.revokedAt = nowIso;
+    dev.revokedByUid = actor.uid;
+    dev.deviceSessionHash = "";
+    const audit = appendAudit(
+      store,
+      {
+        familyId: dev.familyId,
+        actorUid: actor.uid,
+        action: "device_revoked",
+        targetId: dev.id,
+        summary: `Revoked device "${dev.nickname}" (${dev.platform})`
+      },
+      now
+    );
+    await Promise.all([
+      mirrorToFirestore("guardianDevices", dev.id, dev),
+      mirrorToFirestore("guardianAuditEvents", audit.id, audit)
+    ]);
+    return { revoked: true, deviceId: dev.id };
+  });
+}
+function getGuardianWorkspaceSnapshot(store, actor, now = /* @__PURE__ */ new Date()) {
+  const actorEmail = (actor.email || "").trim().toLowerCase();
+  const families = [];
+  for (const family of store.families.values()) {
+    const myMem = store.memberships.get(`${family.id}_${actor.uid}`);
+    if (!myMem || myMem.status !== "active" || !family.memberUids.includes(actor.uid)) {
+      continue;
+    }
+    const isGuardian = myMem.role === "owner" || myMem.role === "guardian";
+    const members = Array.from(store.memberships.values()).filter(
+      (m) => m.familyId === family.id && m.status === "active"
+    );
+    const devices = Array.from(store.devices.values()).filter((d) => d.familyId === family.id && (isGuardian || d.ownerUid === actor.uid)).map(({ deviceSessionHash: _s, ...safe }) => {
+      if (safe.status === "connected" && safe.lastSeenAt) {
+        const age = now.getTime() - Date.parse(safe.lastSeenAt);
+        if (age > 5 * 6e4) {
+          return { ...safe, status: "offline" };
+        }
+      }
+      return safe;
+    });
+    const pendingInvitations = isGuardian ? Array.from(store.invitations.values()).filter((i) => i.familyId === family.id && i.status === "pending" && Date.parse(i.expiresAt) > now.getTime()).map(({ tokenHash: _t, ...safe }) => safe) : [];
+    const pendingPairings = isGuardian ? Array.from(store.pairingSessions.values()).filter((p) => p.familyId === family.id && p.status === "pending" && Date.parse(p.expiresAt) > now.getTime()).map(({ tokenHash: _t, manualCodeHash: _m, ...safe }) => safe) : [];
+    const auditEvents = isGuardian ? store.auditEvents.filter((a) => a.familyId === family.id).slice(0, 50) : [];
+    families.push({
+      family,
+      myRole: myMem.role,
+      members,
+      devices,
+      pendingInvitations,
+      pendingPairings,
+      auditEvents
+    });
+  }
+  const incomingInvitations = actorEmail ? Array.from(store.invitations.values()).filter(
+    (i) => i.inviteeEmail === actorEmail && i.status === "pending" && Date.parse(i.expiresAt) > now.getTime()
+  ).map(({ tokenHash: _t, ...safe }) => safe) : [];
+  return { families, incomingInvitations };
+}
+
+// server/routes/guardianRoutes.ts
+var guardianRouter = Router6();
+function requireAuthenticatedUser(req, res, next) {
+  const auth = req.auth;
+  if (!auth || auth.isGuest || auth.userId.startsWith("gst_")) {
+    res.status(403).json({
+      error: "Guardian requires a signed-in FocusFlow account. Guest sessions are not permitted.",
+      code: "GUARDIAN_AUTH_REQUIRED"
+    });
+    return;
+  }
+  next();
+}
+function toActor(req) {
+  const auth = req.auth;
+  return {
+    uid: auth.userId,
+    name: auth.name || auth.email?.split("@")[0] || "FocusFlow User",
+    email: auth.email || ""
+  };
+}
+function handleGuardianError(res, err) {
+  if (err instanceof GuardianServiceError) {
+    res.status(err.statusCode).json({ error: err.message, code: err.code });
+    return;
+  }
+  res.status(500).json({
+    error: err instanceof Error ? err.message : "Guardian service error",
+    code: "INTERNAL_ERROR"
+  });
+}
+guardianRouter.use("/guardian", requireAuthenticatedUser);
+var pairingRateLimit = rateLimiter({
+  windowMs: 6e4,
+  maxRequests: 25,
+  message: "Too many Guardian pairing or invitation attempts. Please wait a minute."
+});
+guardianRouter.get("/guardian/workspace", (req, res) => {
+  try {
+    const snapshot = getGuardianWorkspaceSnapshot(defaultGuardianStore, toActor(req));
+    res.status(200).json(snapshot);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.post("/guardian/families", async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const result = await createGuardianFamily(defaultGuardianStore, toActor(req), {
+      name: String(body.name || "")
+    });
+    res.status(201).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.post("/guardian/families/:familyId/invitations", pairingRateLimit, async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const result = await createFamilyInvitation(defaultGuardianStore, toActor(req), {
+      familyId: String(req.params.familyId || ""),
+      inviteeEmail: String(body.inviteeEmail || ""),
+      targetRole: body.targetRole === "guardian" ? "guardian" : "child"
+    });
+    res.status(201).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.post("/guardian/invitations/respond", pairingRateLimit, async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const result = await respondToFamilyInvitation(defaultGuardianStore, toActor(req), {
+      inviteToken: typeof body.inviteToken === "string" ? body.inviteToken : void 0,
+      invitationId: typeof body.invitationId === "string" ? body.invitationId : void 0,
+      action: body.action === "reject" ? "reject" : "accept"
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.delete("/guardian/families/:familyId/members/:targetUid", async (req, res) => {
+  try {
+    const result = await removeFamilyMember(defaultGuardianStore, toActor(req), {
+      familyId: String(req.params.familyId || ""),
+      targetUid: String(req.params.targetUid || "")
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.post("/guardian/families/:familyId/leave", async (req, res) => {
+  try {
+    const result = await leaveGuardianFamily(
+      defaultGuardianStore,
+      toActor(req),
+      String(req.params.familyId || "")
+    );
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.post("/guardian/families/:familyId/transfer-ownership", async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const result = await transferFamilyOwnership(defaultGuardianStore, toActor(req), {
+      familyId: String(req.params.familyId || ""),
+      newOwnerUid: String(body.newOwnerUid || "")
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.post("/guardian/families/:familyId/pairing-sessions", pairingRateLimit, async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const result = await createDevicePairingSession(defaultGuardianStore, toActor(req), {
+      familyId: String(req.params.familyId || ""),
+      deviceNickname: String(body.deviceNickname || ""),
+      targetPlatform: body.targetPlatform,
+      consentConfirmed: body.consentConfirmed === true
+    });
+    res.status(201).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.post("/guardian/pairing/approve", pairingRateLimit, async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const result = await approveDevicePairing(defaultGuardianStore, toActor(req), {
+      pairingToken: typeof body.pairingToken === "string" ? body.pairingToken : void 0,
+      manualCode: typeof body.manualCode === "string" ? body.manualCode : void 0,
+      devicePublicId: String(body.devicePublicId || ""),
+      deviceNickname: typeof body.deviceNickname === "string" ? body.deviceNickname : void 0,
+      platform: body.platform,
+      osVersion: String(body.osVersion || ""),
+      consentAccepted: body.consentAccepted === true
+    });
+    res.status(201).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.post("/guardian/pairing-sessions/:sessionId/cancel", async (req, res) => {
+  try {
+    const result = await cancelPairingSession(
+      defaultGuardianStore,
+      toActor(req),
+      String(req.params.sessionId || "")
+    );
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.post("/guardian/devices/:deviceId/heartbeat", async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const result = await recordDeviceHeartbeat(defaultGuardianStore, toActor(req), {
+      deviceId: String(req.params.deviceId || ""),
+      deviceSessionSecret: String(body.deviceSessionSecret || ""),
+      osVersion: typeof body.osVersion === "string" ? body.osVersion : void 0
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.post("/guardian/devices/:deviceId/revoke", async (req, res) => {
+  try {
+    const result = await revokeGuardianDevice(
+      defaultGuardianStore,
+      toActor(req),
+      String(req.params.deviceId || "")
+    );
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+
 // server/routes.ts
-var apiRouter = Router6();
+var apiRouter = Router7();
 apiRouter.use(googleCalendarOAuthCallbackRouter);
 apiRouter.use(cronNotificationRouter);
 apiRouter.use(wellbeingConnectPublicRouter);
@@ -17703,6 +18637,7 @@ apiRouter.use(rateLimiter({ maxRequests: 300, windowMs: 6e4 }));
 apiRouter.use(googleCalendarRouter);
 apiRouter.use(pushRouter);
 apiRouter.use(wellbeingConnectOwnerRouter);
+apiRouter.use(guardianRouter);
 var getAuth = (req) => req.auth;
 var canAccess = (itemUserId, authUserId) => itemUserId === authUserId;
 apiRouter.get("/auth/me", (req, res) => {
@@ -21533,7 +22468,7 @@ apiRouter.post("/skill-nodes", async (req, res) => {
   const status = allowedStatuses.includes(body.status) ? body.status : "available";
   const tier = typeof body.tier === "number" && body.tier >= 1 && body.tier <= 10 ? Math.floor(body.tier) : 1;
   const xpPoints = typeof body.xpPoints === "number" && body.xpPoints >= 0 ? Math.floor(body.xpPoints) : 10;
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sn_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sn_${Date.now()}_${crypto11.randomBytes(6).toString("hex")}`;
   const node = {
     id: recordId,
     userId: auth.userId,
@@ -21641,7 +22576,7 @@ apiRouter.post("/whiteboard", async (req, res) => {
     });
     return;
   }
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `wb_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `wb_${Date.now()}_${crypto11.randomBytes(6).toString("hex")}`;
   const drawing = {
     id: recordId,
     userId: auth.userId,
@@ -21745,7 +22680,7 @@ apiRouter.post("/exam-simulations", async (req, res) => {
   const totalDurationMinutes = typeof body.totalDurationMinutes === "number" && body.totalDurationMinutes > 0 ? Math.min(body.totalDurationMinutes, 1440) : 180;
   const allowedStatuses = ["idle", "running", "paused", "completed", "in_progress"];
   const status = allowedStatuses.includes(body.status) ? body.status : "idle";
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sim_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sim_${Date.now()}_${crypto11.randomBytes(6).toString("hex")}`;
   const sim = {
     id: recordId,
     title,
@@ -21848,7 +22783,7 @@ apiRouter.post("/decisions", async (req, res) => {
   const allowedCategories = ["career", "academic", "financial", "personal", "health"];
   const category = allowedCategories.includes(body.category) ? body.category : "personal";
   const confidenceScore = typeof body.confidenceScore === "number" && body.confidenceScore >= 1 && body.confidenceScore <= 10 ? Math.floor(body.confidenceScore) : 5;
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `dec_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `dec_${Date.now()}_${crypto11.randomBytes(6).toString("hex")}`;
   const decision = {
     id: recordId,
     userId: auth.userId,
@@ -21954,7 +22889,7 @@ apiRouter.post("/doomscroll-tax", async (req, res) => {
     res.status(400).json({ error: "minutes is required and must be a positive number" });
     return;
   }
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `tax_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `tax_${Date.now()}_${crypto11.randomBytes(6).toString("hex")}`;
   const log = {
     id: recordId,
     userId: auth.userId,
@@ -22116,7 +23051,7 @@ apiRouter.post("/time-capsules", async (req, res) => {
   }
   const serverToday = getTrustedServerToday();
   const isUnlocked = isTimeCapsuleUnlockedOnServer({ unlockDate }, serverToday);
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `cap_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `cap_${Date.now()}_${crypto11.randomBytes(6).toString("hex")}`;
   const capsule = {
     id: recordId,
     userId: auth.userId,
@@ -22270,7 +23205,7 @@ apiRouter.post("/life-milestones", async (req, res) => {
   const category = allowedCategories.includes(body.category) ? body.category : "personal";
   const age = typeof body.age === "number" && body.age >= 0 && body.age <= 120 ? Math.floor(body.age) : 25;
   const weekIndex = typeof body.weekIndex === "number" && body.weekIndex >= 0 ? Math.floor(body.weekIndex) : age * 52;
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `m_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `m_${Date.now()}_${crypto11.randomBytes(6).toString("hex")}`;
   const milestone = {
     id: recordId,
     weekIndex,

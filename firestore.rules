@@ -3354,5 +3354,82 @@ service cloud.firestore {
     match /oauth_states/{stateId} {
       allow read, write: if false;
     }
+
+    // ==========================================
+    // FOCUSFLOW GUARDIAN (STAGE 2)
+    // ==========================================
+    // All writes go through authenticated server-side APIs (Admin SDK / transactions).
+    // Client reads are scoped strictly to verified family members, guardians, or invitees.
+
+    function isGuardianFamilyMember(familyId) {
+      return isSignedIn()
+        && isValidId(familyId)
+        && exists(/databases/$(database)/documents/guardianFamilies/$(familyId))
+        && ('memberUids' in get(/databases/$(database)/documents/guardianFamilies/$(familyId)).data)
+        && get(/databases/$(database)/documents/guardianFamilies/$(familyId)).data.memberUids is list
+        && (request.auth.uid in get(/databases/$(database)/documents/guardianFamilies/$(familyId)).data.memberUids);
+    }
+
+    function isGuardianFamilyGuardian(familyId) {
+      return isSignedIn()
+        && isValidId(familyId)
+        && exists(/databases/$(database)/documents/guardianFamilies/$(familyId))
+        && (
+          (
+            'guardianUids' in get(/databases/$(database)/documents/guardianFamilies/$(familyId)).data
+            && get(/databases/$(database)/documents/guardianFamilies/$(familyId)).data.guardianUids is list
+            && (request.auth.uid in get(/databases/$(database)/documents/guardianFamilies/$(familyId)).data.guardianUids)
+          )
+          || (
+            'ownerUid' in get(/databases/$(database)/documents/guardianFamilies/$(familyId)).data
+            && get(/databases/$(database)/documents/guardianFamilies/$(familyId)).data.ownerUid == request.auth.uid
+          )
+        );
+    }
+
+    match /guardianFamilies/{familyId} {
+      allow read: if isSignedIn()
+        && ('memberUids' in resource.data)
+        && resource.data.memberUids is list
+        && (request.auth.uid in resource.data.memberUids);
+      allow write: if false;
+    }
+
+    match /guardianMemberships/{membershipId} {
+      allow read: if isSignedIn() && (
+        resource.data.userId == request.auth.uid
+        || ('familyId' in resource.data && isGuardianFamilyGuardian(resource.data.familyId))
+      );
+      allow write: if false;
+    }
+
+    match /guardianInvitations/{invitationId} {
+      allow read: if isSignedIn() && (
+        ('familyId' in resource.data && isGuardianFamilyGuardian(resource.data.familyId))
+        || (request.auth.token.email != null && resource.data.inviteeEmail == request.auth.token.email)
+      );
+      allow write: if false;
+    }
+
+    match /guardianDevices/{deviceId} {
+      allow read: if isSignedIn()
+        && ('familyId' in resource.data)
+        && isGuardianFamilyMember(resource.data.familyId);
+      allow write: if false;
+    }
+
+    match /guardianPairingSessions/{sessionId} {
+      allow read: if isSignedIn()
+        && ('familyId' in resource.data)
+        && isGuardianFamilyGuardian(resource.data.familyId);
+      allow write: if false;
+    }
+
+    match /guardianAuditEvents/{eventId} {
+      allow read: if isSignedIn()
+        && ('familyId' in resource.data)
+        && isGuardianFamilyGuardian(resource.data.familyId);
+      allow write: if false;
+    }
   }
 }

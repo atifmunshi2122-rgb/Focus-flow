@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AppWindow,
@@ -8,18 +8,24 @@ import {
   Globe,
   Lock,
   MapPin,
+  RefreshCw,
   ShieldCheck,
-  Smartphone,
   Timer,
-  Users,
 } from 'lucide-react';
-import { ThemeBadge, ThemeCard } from '../ui/ThemePrimitives.tsx';
+import { useApp } from '../../context/AppContext.tsx';
+import {
+  guardianApi,
+  type GuardianWorkspaceResponse,
+} from '../../lib/guardianApi.ts';
+import { ThemeBadge, ThemeButton, ThemeCard } from '../ui/ThemePrimitives.tsx';
 import {
   buildGuardianCapabilityRegistry,
   detectPwaRuntimeSignals,
   GUARDIAN_SECTIONS,
 } from './capabilityRegistry.ts';
+import { GuardianDevicesView } from './GuardianDevicesView.tsx';
 import { GuardianEmptyState } from './GuardianEmptyState.tsx';
+import { GuardianFamilyView } from './GuardianFamilyView.tsx';
 import { GuardianNavigation } from './GuardianNavigation.tsx';
 import { GuardianOverview } from './GuardianOverview.tsx';
 import type {
@@ -29,15 +35,77 @@ import type {
 } from './types.ts';
 
 export const GuardianModuleView: React.FC = () => {
-  const [activeSection, setActiveSection] = useState<GuardianSectionId>('overview');
+  const { firebaseUser } = useApp();
+  const isSignedIn = Boolean(firebaseUser?.uid);
+  const currentUid = firebaseUser?.uid || '';
 
-  // Stage 1: zero-fabrication state (populated by Stage 2+ pairing & native sync)
-  const devices: GuardianDeviceRecord[] = [];
-  const familyMembers: GuardianFamilyMemberRecord[] = [];
+  const [activeSection, setActiveSection] = useState<GuardianSectionId>('overview');
+  const [workspace, setWorkspace] = useState<GuardianWorkspaceResponse>({
+    families: [],
+    incomingInvitations: [],
+  });
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const loadWorkspace = useCallback(async () => {
+    if (!isSignedIn) {
+      setWorkspace({ families: [], incomingInvitations: [] });
+      setLoadError(null);
+      return;
+    }
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const data = await guardianApi.getWorkspace();
+      setWorkspace(data);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Unable to load Guardian workspace.');
+    } finally {
+      setLoading(false);
+    }
+  }, [isSignedIn]);
+
+  useEffect(() => {
+    void loadWorkspace();
+  }, [loadWorkspace]);
 
   const registry = useMemo(
     () => buildGuardianCapabilityRegistry(detectPwaRuntimeSignals()),
     []
+  );
+
+  const devices: GuardianDeviceRecord[] = useMemo(
+    () =>
+      workspace.families.flatMap((f) =>
+        f.devices.map((d) => ({
+          id: d.id,
+          nickname: d.nickname,
+          platform: d.platform,
+          osVersion: d.osVersion,
+          online: d.status === 'connected',
+          lastSyncAt: d.lastSeenAt,
+        }))
+      ),
+    [workspace.families]
+  );
+
+  const familyMembers: GuardianFamilyMemberRecord[] = useMemo(
+    () =>
+      workspace.families.flatMap((f) =>
+        f.members.map((m) => ({
+          id: m.id,
+          displayName: m.displayName,
+          role: m.role === 'owner' || m.role === 'guardian' ? 'parent' : 'child',
+          linkedDevicesCount: f.devices.filter((d) => d.ownerUid === m.userId && d.status !== 'revoked').length,
+          verifiedAt: m.joinedAt,
+        }))
+      ),
+    [workspace.families]
+  );
+
+  const auditEvents = useMemo(
+    () => workspace.families.flatMap((f) => f.auditEvents).slice(0, 30),
+    [workspace.families]
   );
 
   const activeMeta = useMemo(
@@ -59,31 +127,21 @@ export const GuardianModuleView: React.FC = () => {
 
       case 'devices':
         return (
-          <GuardianEmptyState
-            icon={Smartphone}
-            title="No Devices Paired Yet"
-            badgeText="Device Registry · Stage 1 UI"
-            description="No Android, iOS, or Windows companion devices are registered to this account yet. Pairing tokens, QR registration, and session revocation will activate in Stage 2."
-            guidance={[
-              'Devices are identified by cryptographic device IDs, never by device name alone.',
-              'Every paired device displays transparent sync status and can be unlinked at any time.',
-              'Supported targets: Android Companion, iOS Companion, and Windows Companion.',
-            ]}
+          <GuardianDevicesView
+            isSignedIn={isSignedIn}
+            families={workspace.families}
+            onRefresh={loadWorkspace}
           />
         );
 
       case 'family':
         return (
-          <GuardianEmptyState
-            icon={Users}
-            title="Family Circle Is Empty"
-            badgeText="Consent-Based Roles"
-            description="Create a family group or manage personal devices with explicit pairing and consent. No user can view another person's device simply by knowing their email or device ID."
-            guidance={[
-              'Supports Parent/Guardian, Child/Member, and Personal device roles.',
-              'Financial data in FocusFlow Finance always remains strictly isolated from family members.',
-              'Backend invite acceptance and role authorization will be wired in Stage 2.',
-            ]}
+          <GuardianFamilyView
+            isSignedIn={isSignedIn}
+            currentUid={currentUid}
+            families={workspace.families}
+            incomingInvitations={workspace.incomingInvitations}
+            onRefresh={loadWorkspace}
           />
         );
 
@@ -92,13 +150,8 @@ export const GuardianModuleView: React.FC = () => {
           <GuardianEmptyState
             icon={Clock}
             title="No Screen Time Data Available"
-            badgeText="Native Companion Required"
+            badgeText="Native Companion Required (Stage 3+)"
             description="Screen-time totals and charts require an authorized native companion (Android UsageStatsManager, iOS DeviceActivity, or Windows companion). The PWA never invents placeholder statistics."
-            guidance={[
-              'Android: requires Usage Access onboarding.',
-              'iOS: requires FamilyControls & DeviceActivity entitlements.',
-              'Windows: distinguishes measured foreground usage from estimated usage.',
-            ]}
           />
         );
 
@@ -108,7 +161,7 @@ export const GuardianModuleView: React.FC = () => {
             icon={Activity}
             title="No App Insights Collected"
             badgeText="Unsupported in Browser"
-            description="Web browsers cannot inspect other installed native applications. Connect a paired native companion app to view per-app usage rankings and category breakdowns."
+            description="Web browsers cannot inspect other installed native applications. Connect a paired native companion app in Stage 3+ to view per-app usage rankings."
           />
         );
 
@@ -117,8 +170,8 @@ export const GuardianModuleView: React.FC = () => {
           <GuardianEmptyState
             icon={AppWindow}
             title="No App Restriction Policies Active"
-            badgeText="Platform-Authorized Policies"
-            description="App limits, bedtime schedules, and temporary exceptions are enforced only through supported OS APIs on paired native companions, distinguishing saved vs enforced status."
+            badgeText="Stage 4 Policy Engine"
+            description="App limits, bedtime schedules, and temporary exceptions are enforced only through supported OS APIs on paired native companions."
           />
         );
 
@@ -127,7 +180,7 @@ export const GuardianModuleView: React.FC = () => {
           <GuardianEmptyState
             icon={Globe}
             title="No Website Protection Policies Configured"
-            badgeText="Allowlist & Blocklist Policies"
+            badgeText="Stage 4 Policy Engine"
             description="Website allowlists, blocklists, and supported category filters sync to paired native companions once Stage 4 policy synchronization is enabled."
           />
         );
@@ -137,16 +190,8 @@ export const GuardianModuleView: React.FC = () => {
           <GuardianEmptyState
             icon={MapPin}
             title="Location Sharing Is Off"
-            badgeText={
-              registry.pwa.capabilities.find((c) => c.id === 'pwa_location')?.status === 'supported'
-                ? 'Browser Permission Granted'
-                : 'Permission Required'
-            }
+            badgeText="Stage 5 · Opt-In Only"
             description="Location sharing is strictly opt-in and never runs covertly. Stale coordinates are never shown as live location."
-            guidance={[
-              'Requires explicit user permission before collecting any location.',
-              'Paired native devices will also report battery level and permission status.',
-            ]}
           />
         );
 
@@ -155,7 +200,7 @@ export const GuardianModuleView: React.FC = () => {
           <GuardianEmptyState
             icon={Compass}
             title="No Safe Zones Configured"
-            badgeText="Native Geofencing"
+            badgeText="Stage 5 · Native Geofencing"
             description="Opt-in geofence entry and exit alerts require a paired Android or iOS companion with explicit location authorization."
           />
         );
@@ -165,28 +210,66 @@ export const GuardianModuleView: React.FC = () => {
           <GuardianEmptyState
             icon={Timer}
             title="Guardian Focus Mode Ready for Pairing"
-            badgeText="Study OS & Tasks Integration"
+            badgeText="Stage 4 · Study OS Integration"
             description="Focus Mode schedules will coordinate with your existing FocusFlow Study OS and Task Manager schedules across paired companion devices."
           />
         );
 
       case 'activity':
-        return (
+        return auditEvents.length === 0 ? (
           <GuardianEmptyState
             icon={Activity}
             title="Activity Timeline Is Empty"
             badgeText="Transparent Audit Log"
-            description="All device registrations, policy updates, permission changes, and pairing revocations will appear here chronologically once devices are connected."
+            description="All family creations, invitations, device registrations, and revocations appear here chronologically."
           />
+        ) : (
+          <ThemeCard className="p-5 space-y-3">
+            <h3 className="text-sm font-bold" style={{ color: 'var(--ff-text-primary)' }}>
+              Guardian Audit Timeline ({auditEvents.length})
+            </h3>
+            <div className="space-y-2">
+              {auditEvents.map((ev) => (
+                <div
+                  key={ev.id}
+                  className="p-3 rounded-xl border text-xs flex items-center justify-between gap-3"
+                  style={{ background: 'var(--ff-surface-subtle)', borderColor: 'var(--ff-border-color)' }}
+                >
+                  <div>
+                    <div className="font-semibold" style={{ color: 'var(--ff-text-primary)' }}>
+                      {ev.summary}
+                    </div>
+                    <div className="text-[10px]" style={{ color: 'var(--ff-text-muted)' }}>
+                      {ev.action} · {new Date(ev.createdAt).toLocaleString()}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </ThemeCard>
         );
 
       case 'alerts':
         return (
           <GuardianEmptyState
             icon={Bell}
-            title="No Guardian Alerts"
+            title={
+              workspace.incomingInvitations.length > 0
+                ? `${workspace.incomingInvitations.length} Pending Family Invitation(s)`
+                : 'No Guardian Alerts'
+            }
             badgeText="Web Push Integrated"
-            description="Device offline warnings, permission expiration notices, and safe-zone alerts will route through FocusFlow's existing notification & Web Push pipeline."
+            description={
+              workspace.incomingInvitations.length > 0
+                ? 'Open Family Circle to accept or decline your pending invitation.'
+                : 'Device offline warnings, permission expiration notices, and safe-zone alerts will route through FocusFlow Web Push.'
+            }
+            actionLabel={workspace.incomingInvitations.length > 0 ? 'View Invitations' : undefined}
+            onAction={
+              workspace.incomingInvitations.length > 0
+                ? () => setActiveSection('family')
+                : undefined
+            }
           />
         );
 
@@ -235,13 +318,25 @@ export const GuardianModuleView: React.FC = () => {
             <h1 className="text-xl sm:text-2xl font-bold" style={{ color: 'var(--ff-text-primary)' }}>
               {activeMeta.label}
             </h1>
-            <ThemeBadge tone="accent">Guardian</ThemeBadge>
+            <ThemeBadge tone="accent">Guardian · Stage 2</ThemeBadge>
           </div>
           <p className="text-xs sm:text-sm mt-0.5" style={{ color: 'var(--ff-text-secondary)' }}>
             {activeMeta.description}
           </p>
         </div>
+        {isSignedIn && (
+          <ThemeButton variant="secondary" size="sm" disabled={loading} onClick={() => void loadWorkspace()}>
+            <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
+            Refresh
+          </ThemeButton>
+        )}
       </div>
+
+      {loadError && (
+        <div className="px-4 py-3 rounded-xl border border-rose-500/40 bg-rose-500/10 text-xs text-rose-300">
+          {loadError}
+        </div>
+      )}
 
       <div className="flex flex-col lg:flex-row gap-5 items-start">
         <GuardianNavigation
@@ -255,4 +350,3 @@ export const GuardianModuleView: React.FC = () => {
 };
 
 export default GuardianModuleView;
-

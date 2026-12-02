@@ -104,6 +104,7 @@ import {
   wellbeingConnectOwnerRouter,
   wellbeingConnectPublicRouter,
 } from './routes/wellbeingConnect.js';
+import { guardianRouter } from './routes/guardianRoutes.js';
 import { getAdminFirestore, hasServiceAccountCredentials } from './firebaseAdmin.js';
 
 export const apiRouter = Router();
@@ -121,6 +122,7 @@ apiRouter.use(rateLimiter({ maxRequests: 300, windowMs: 60_000 }));
 apiRouter.use(googleCalendarRouter);
 apiRouter.use(pushRouter);
 apiRouter.use(wellbeingConnectOwnerRouter);
+apiRouter.use(guardianRouter);
 
 const getAuth = (req: Request) => (req as AuthenticatedRequest).auth;
 
