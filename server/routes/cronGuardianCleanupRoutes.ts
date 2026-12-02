@@ -68,10 +68,18 @@ const handleCleanupCron = async (req: Request, res: Response) => {
           ? req.body.sessionId.trim()
           : undefined;
     const result = await repo.cleanupExpiredScreenshots({ sessionId });
+    const schedulingOutbox =
+      !sessionId && repo.processPendingTaskSchedules
+        ? await repo.processPendingTaskSchedules().catch((err) => {
+            console.warn('[GuardianCleanupCron] Scheduling outbox sweep failed:', err instanceof Error ? err.message : 'UNKNOWN');
+            return null;
+          })
+        : null;
     res.status(200).json({
       success: true,
       timestamp: new Date().toISOString(),
       ...result,
+      ...(schedulingOutbox ? { schedulingOutbox } : {}),
     });
   } catch (err) {
     if (err instanceof GuardianServiceError) {

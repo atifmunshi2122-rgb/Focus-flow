@@ -195,6 +195,27 @@ export interface GuardianRepository {
   getScreenshot(actor: ActorIdentity, sessionId: string, now?: Date): Promise<{ screenshot: GuardianEphemeralScreenshot; signedUrl?: string | null }>;
   clearScreenshot(actor: ActorIdentity, sessionId: string, now?: Date): Promise<{ cleared: boolean }>;
   cleanupExpiredScreenshots?(options?: { batchSize?: number; maxBatches?: number; sessionId?: string; now?: Date }): Promise<{ scanned: number; deletedObjects: number; deletedMetadata: number; failedCount: number; hasMore: boolean }>;
+  processPendingTaskSchedules?(options?: { batchSize?: number; maxBatches?: number; sessionId?: string; now?: Date }): Promise<{ scanned: number; scheduled: number; alreadyExists: number; failed: number; expiredFallback: number }>;
+}
+
+export interface ScreenshotTaskScheduleResult {
+  scheduled: boolean;
+  taskName?: string;
+  alreadyExists?: boolean;
+  errorCode?: string;
+  errorMessage?: string;
+}
+
+export interface ScreenshotTaskScheduler {
+  isConfigured(): boolean;
+  scheduleCleanupTask(input: { sessionId: string; expiresAt: string }): Promise<ScreenshotTaskScheduleResult>;
+}
+
+const MAX_SCHEDULE_ATTEMPTS = 10;
+
+function computeScheduleBackoffMs(attempts: number): number {
+  const exp = Math.min(Math.max(attempts - 1, 0), 6);
+  return Math.min(5 * 60_000, 5_000 * Math.pow(2, exp));
 }
 
 const PAIRING_TTL_MS = 10 * 60_000;
@@ -309,55 +330,86 @@ function chunkArray<T>(items: T[], size: number): T[][] {
   return chunks;
 }
 
-async function scheduleScreenshotCleanupTask(input: { sessionId: string; expiresAt: string }): Promise<void> {
-  const queuePath = process.env.CLOUD_TASKS_QUEUE_PATH?.trim();
-  const targetUrl = process.env.GUARDIAN_CLEANUP_TARGET_URL?.trim();
-  const cronSecret = process.env.CRON_SECRET?.trim();
-  if (!queuePath || !targetUrl || !cronSecret) return;
+export function createCloudTasksScheduler(): ScreenshotTaskScheduler {
+  return {
+    isConfigured() {
+      return Boolean(
+        process.env.CLOUD_TASKS_QUEUE_PATH?.trim() &&
+          process.env.GUARDIAN_CLEANUP_TARGET_URL?.trim() &&
+          process.env.CRON_SECRET?.trim()
+      );
+    },
 
-  try {
-    const app = getFirebaseAdminApp();
-    const credential = app.options.credential;
-    if (!credential) return;
-    const tokenRes = await credential.getAccessToken();
-    const accessToken = tokenRes?.access_token;
-    if (!accessToken) return;
+    async scheduleCleanupTask(input) {
+      const queuePath = process.env.CLOUD_TASKS_QUEUE_PATH?.trim();
+      const targetUrl = process.env.GUARDIAN_CLEANUP_TARGET_URL?.trim();
+      const cronSecret = process.env.CRON_SECRET?.trim();
+      if (!queuePath || !targetUrl || !cronSecret) {
+        return { scheduled: false, errorCode: 'CLOUD_TASKS_NOT_CONFIGURED', errorMessage: 'Cloud Tasks env vars missing' };
+      }
+      const safeId = input.sessionId.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const taskName = `${queuePath}/tasks/gclean_${safeId}`;
 
-    const res = await fetch(`https://cloudtasks.googleapis.com/v2/${queuePath}/tasks`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        task: {
-          scheduleTime: input.expiresAt,
-          httpRequest: {
-            httpMethod: 'POST',
-            url: targetUrl,
-            headers: {
-              'Content-Type': 'application/json',
-              'x-cron-secret': cronSecret,
-            },
-            body: Buffer.from(JSON.stringify({ sessionId: input.sessionId })).toString('base64'),
+      try {
+        const app = getFirebaseAdminApp();
+        const credential = app.options.credential;
+        if (!credential) {
+          return { scheduled: false, errorCode: 'FIREBASE_CREDENTIAL_MISSING', errorMessage: 'Admin credential missing' };
+        }
+        const tokenRes = await credential.getAccessToken();
+        const accessToken = tokenRes?.access_token;
+        if (!accessToken) {
+          return { scheduled: false, errorCode: 'ACCESS_TOKEN_MISSING', errorMessage: 'Failed to acquire access token' };
+        }
+
+        const res = await fetch(`https://cloudtasks.googleapis.com/v2/${queuePath}/tasks`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
           },
-        },
-      }),
-    });
-    if (!res.ok) {
-      console.warn('[GuardianCleanup] Cloud Tasks enqueue returned non-OK status:', res.status);
-    }
-  } catch (err) {
-    console.warn('[GuardianCleanup] Cloud Tasks scheduling skipped; backup sweep remains active:', {
-      sessionId: input.sessionId,
-      message: err instanceof Error ? err.message : 'UNKNOWN',
-    });
-  }
+          body: JSON.stringify({
+            task: {
+              name: taskName,
+              scheduleTime: input.expiresAt,
+              httpRequest: {
+                httpMethod: 'POST',
+                url: targetUrl,
+                headers: {
+                  'Content-Type': 'application/json',
+                  'x-cron-secret': cronSecret,
+                },
+                body: Buffer.from(JSON.stringify({ sessionId: input.sessionId })).toString('base64'),
+              },
+            },
+          }),
+        });
+        if (res.status === 409) {
+          return { scheduled: true, alreadyExists: true, taskName };
+        }
+        if (!res.ok) {
+          return {
+            scheduled: false,
+            errorCode: `CLOUD_TASKS_HTTP_${res.status}`,
+            errorMessage: `Cloud Tasks returned HTTP ${res.status}`,
+          };
+        }
+        return { scheduled: true, taskName };
+      } catch (err) {
+        return {
+          scheduled: false,
+          errorCode: 'CLOUD_TASKS_NETWORK_ERROR',
+          errorMessage: (err instanceof Error ? err.message : 'Network error').slice(0, 200),
+        };
+      }
+    },
+  };
 }
 
 export function createFirestoreGuardianRepository(
   db: Firestore,
-  objectStore: ScreenshotObjectStore
+  objectStore: ScreenshotObjectStore,
+  taskScheduler: ScreenshotTaskScheduler = createCloudTasksScheduler()
 ): GuardianRepository {
   const col = {
     families: () => db.collection('guardianFamilies'),
@@ -369,8 +421,131 @@ export function createFirestoreGuardianRepository(
     liveSessions: () => db.collection('guardianLiveSessions'),
     screenshots: () => db.collection('guardianLiveScreenshots'),
     cleanupIntents: () => db.collection('guardianScreenshotCleanupIntents'),
+    taskSchedules: () => db.collection('guardianScreenshotTaskSchedules'),
     audits: () => db.collection('guardianAuditEvents'),
   };
+
+  async function processPendingTaskSchedulesImpl(
+    options: { batchSize?: number; maxBatches?: number; sessionId?: string; now?: Date } = {}
+  ): Promise<{ scanned: number; scheduled: number; alreadyExists: number; failed: number; expiredFallback: number }> {
+    if (!taskScheduler.isConfigured()) {
+      return { scanned: 0, scheduled: 0, alreadyExists: 0, failed: 0, expiredFallback: 0 };
+    }
+    const batchSize = Math.max(1, Math.min(100, options.batchSize ?? 25));
+    const maxBatches = Math.max(1, Math.min(10, options.maxBatches ?? 5));
+    const now = options.now ?? new Date();
+    const nowMs = now.getTime();
+    const nowIso = now.toISOString();
+
+    let scanned = 0;
+    let scheduled = 0;
+    let alreadyExists = 0;
+    let failed = 0;
+    let expiredFallback = 0;
+
+    async function dispatchDoc(docSnap: FirebaseFirestore.DocumentSnapshot): Promise<void> {
+      const data = docSnap.data() as {
+        sessionId: string;
+        expiresAt: string;
+        status: string;
+        attempts?: number;
+        nextRetryAt?: string;
+      } | undefined;
+      if (!data || data.status !== 'pending') return;
+      if (data.nextRetryAt && Date.parse(data.nextRetryAt) > nowMs) return;
+
+      scanned++;
+      if (Date.parse(data.expiresAt) <= nowMs) {
+        await docSnap.ref.set({ status: 'expired_fallback', updatedAt: nowIso }, { merge: true });
+        expiredFallback++;
+        return;
+      }
+
+      const prevAttempts = typeof data.attempts === 'number' ? data.attempts : 0;
+      const nextAttempts = prevAttempts + 1;
+      const res = await taskScheduler.scheduleCleanupTask({
+        sessionId: data.sessionId,
+        expiresAt: data.expiresAt,
+      });
+
+      if (res.scheduled) {
+        await docSnap.ref.set(
+          {
+            status: 'scheduled',
+            attempts: nextAttempts,
+            scheduledAt: nowIso,
+            updatedAt: nowIso,
+            taskName: res.taskName || null,
+            lastErrorCode: null,
+            lastErrorMessage: null,
+          },
+          { merge: true }
+        );
+        scheduled++;
+        if (res.alreadyExists) alreadyExists++;
+        return;
+      }
+
+      failed++;
+      if (nextAttempts >= MAX_SCHEDULE_ATTEMPTS) {
+        await docSnap.ref.set(
+          {
+            status: 'expired_fallback',
+            attempts: nextAttempts,
+            lastAttemptAt: nowIso,
+            updatedAt: nowIso,
+            lastErrorCode: res.errorCode || 'CLOUD_TASKS_ENQUEUE_FAILED',
+            lastErrorMessage: (res.errorMessage || 'Max retries reached').slice(0, 200),
+          },
+          { merge: true }
+        );
+        expiredFallback++;
+        return;
+      }
+
+      const backoffMs = computeScheduleBackoffMs(nextAttempts);
+      await docSnap.ref.set(
+        {
+          status: 'pending',
+          attempts: nextAttempts,
+          nextRetryAt: new Date(nowMs + backoffMs).toISOString(),
+          lastAttemptAt: nowIso,
+          updatedAt: nowIso,
+          lastErrorCode: res.errorCode || 'CLOUD_TASKS_ENQUEUE_FAILED',
+          lastErrorMessage: (res.errorMessage || 'Enqueue failed').slice(0, 200),
+        },
+        { merge: true }
+      );
+    }
+
+    if (options.sessionId) {
+      const singleSnap = await col.taskSchedules().doc(options.sessionId).get();
+      if (singleSnap.exists) {
+        await dispatchDoc(singleSnap);
+      }
+      return { scanned, scheduled, alreadyExists, failed, expiredFallback };
+    }
+
+    let lastDoc: FirebaseFirestore.QueryDocumentSnapshot | null = null;
+    for (let b = 0; b < maxBatches; b++) {
+      let query = col
+        .taskSchedules()
+        .where('status', '==', 'pending')
+        .where('nextRetryAt', '<=', nowIso)
+        .orderBy('nextRetryAt', 'asc')
+        .limit(batchSize);
+      if (lastDoc) query = query.startAfter(lastDoc);
+      const snap = await query.get();
+      if (snap.empty) break;
+      lastDoc = snap.docs[snap.docs.length - 1];
+      for (const d of snap.docs) {
+        await dispatchDoc(d);
+      }
+      if (snap.docs.length < batchSize) break;
+    }
+
+    return { scanned, scheduled, alreadyExists, failed, expiredFallback };
+  }
 
   async function requireMembershipTx(
     tx: Transaction,
@@ -1970,6 +2145,18 @@ export function createFirestoreGuardianRepository(
           tx.set(shotRef, metadata);
           tx.set(ref, s);
           tx.delete(intentRef);
+          if (taskScheduler.isConfigured()) {
+            tx.set(col.taskSchedules().doc(s.sessionId), {
+              sessionId: s.sessionId,
+              familyId: s.familyId,
+              expiresAt: expiresAtIso,
+              status: 'pending',
+              attempts: 0,
+              nextRetryAt: nowIso,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            });
+          }
           const audit = makeAudit(
             { familyId: s.familyId, actorUid: actor.uid, action: 'screenshot_delivered', targetId: s.sessionId, summary: `One-shot screenshot delivered from "${s.deviceNickname}" (ephemeral, private object storage)` },
             now
@@ -1978,8 +2165,15 @@ export function createFirestoreGuardianRepository(
           return s;
         });
 
-        // Schedule exact TTL deletion via Google Cloud Tasks when configured (non-blocking; 15-min schedule backs it up)
-        void scheduleScreenshotCleanupTask({ sessionId: session.sessionId, expiresAt: expiresAtIso });
+        // Attempt immediate scheduling from the durable outbox; failures stay in the outbox for bounded exponential backoff retry
+        if (taskScheduler.isConfigured()) {
+          await processPendingTaskSchedulesImpl({ sessionId: session.sessionId, now }).catch((schedErr) => {
+            console.warn('[GuardianCleanup] Immediate task outbox dispatch deferred:', {
+              sessionId: session.sessionId,
+              message: schedErr instanceof Error ? schedErr.message : 'UNKNOWN',
+            });
+          });
+        }
         return { session, delivered: true };
       } catch (err) {
         // Attempt immediate deletion of THIS attempt's unique object; if deletion fails, retain cleanup intent for retry
@@ -2179,6 +2373,7 @@ export function createFirestoreGuardianRepository(
               await objectStore.deleteObject(meta.objectPath);
               deletedObjects++;
               await docSnap.ref.delete();
+              await col.taskSchedules().doc(meta.sessionId).delete().catch(() => {});
               deletedMetadata++;
             } catch (err) {
               failedCount++;
@@ -2268,5 +2463,7 @@ export function createFirestoreGuardianRepository(
         mapPersistenceError(err, 'cleanupExpiredScreenshots');
       }
     },
+
+    processPendingTaskSchedules: processPendingTaskSchedulesImpl,
   };
 }

@@ -454,6 +454,9 @@ test('Guardian cleanup cron endpoint requires CRON_SECRET and rejects unauthoriz
     const wrongRes = await fetch(url, { headers: { Authorization: 'Bearer wrong_secret' } });
     assert.equal(wrongRes.status, 401);
 
+    const unauthTargetedRes = await fetch(`${url}?sessionId=gliv_target_1`, { method: 'POST' });
+    assert.equal(unauthTargetedRes.status, 401);
+
     const okRes = await fetch(url, { headers: { Authorization: 'Bearer test_guardian_cron_secret_333' } });
     assert.equal(okRes.status, 200);
     const body = (await okRes.json()) as { success?: boolean };

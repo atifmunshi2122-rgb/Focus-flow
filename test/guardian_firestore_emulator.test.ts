@@ -6,6 +6,7 @@ import {
   createFirestoreGuardianRepository,
   createMemoryScreenshotObjectStore,
   type ScreenshotObjectStore,
+  type ScreenshotTaskScheduler,
 } from '../server/guardianFirestoreRepo.ts';
 import { GuardianServiceError } from '../server/guardianService.ts';
 
@@ -906,6 +907,132 @@ test('Emulator 9: Signed URL expiry never exceeds screenshot TTL and rejects at/
   assert.equal(targetedRes.deletedMetadata, 1);
   const dupRes = await repo.cleanupExpiredScreenshots!({ sessionId: targetedSess.sessionId, now: exactExpiry });
   assert.equal(dupRes.deletedMetadata, 0);
+});
+
+test('Emulator 10: Durable Cloud Tasks scheduling outbox commits atomically, retries with backoff, and deduplicates safely', { skip: skipReason }, async () => {
+  const db = getEmulatorFirestore();
+  const backingStore = createMemoryScreenshotObjectStore();
+  let mode: 'ok' | 'fail' | 'already_exists' = 'ok';
+  const calls: Array<{ sessionId: string; expiresAt: string }> = [];
+
+  const mockScheduler: ScreenshotTaskScheduler = {
+    isConfigured: () => true,
+    scheduleCleanupTask: async (input) => {
+      calls.push(input);
+      if (mode === 'fail') {
+        return { scheduled: false, errorCode: 'CLOUD_TASKS_HTTP_503', errorMessage: 'Service unavailable' };
+      }
+      if (mode === 'already_exists') {
+        return { scheduled: true, alreadyExists: true, taskName: `projects/p/locations/l/queues/q/tasks/gclean_${input.sessionId}` };
+      }
+      return { scheduled: true, taskName: `projects/p/locations/l/queues/q/tasks/gclean_${input.sessionId}` };
+    },
+  };
+
+  const repo = createFirestoreGuardianRepository(db, backingStore, mockScheduler);
+  const t0 = new Date('2026-12-02T23:30:00Z');
+  const { family } = await repo.createFamily(OWNER, { name: 'Outbox Family', now: t0 });
+  const inv = await repo.createInvitation(OWNER, { familyId: family.id, inviteeEmail: CHILD.email, targetRole: 'child', now: t0 });
+  await repo.respondToInvitation(CHILD, { inviteToken: inv.inviteToken, action: 'accept', now: t0 });
+  const pairing = await repo.createPairingSession(OWNER, {
+    familyId: family.id,
+    deviceNickname: 'Outbox Android',
+    targetPlatform: 'android',
+    consentConfirmed: true,
+    now: t0,
+  });
+  const paired = await repo.approvePairing(CHILD, {
+    pairingToken: pairing.pairingToken,
+    devicePublicId: 'android_emu_outbox_01',
+    platform: 'android',
+    osVersion: 'Android 15',
+    consentAccepted: true,
+    now: t0,
+  });
+  await repo.recordHeartbeat(CHILD, {
+    deviceId: paired.device.id,
+    deviceSessionSecret: paired.deviceSessionSecret,
+    usageAccessStatus: 'granted',
+    now: t0,
+  });
+
+  // 1. Successful enqueue marks outbox item 'scheduled' without storing secrets
+  mode = 'ok';
+  const { session: okSess } = await repo.createLiveSession(OWNER, {
+    familyId: family.id,
+    deviceId: paired.device.id,
+    sessionType: 'screenshot',
+    now: t0,
+  });
+  await repo.respondToLiveSession(CHILD, {
+    sessionId: okSess.sessionId,
+    deviceSessionSecret: paired.deviceSessionSecret,
+    action: 'accept',
+    now: t0,
+  });
+  const okDelivered = await repo.submitScreenshot(CHILD, {
+    sessionId: okSess.sessionId,
+    deviceSessionSecret: paired.deviceSessionSecret,
+    mimeType: 'image/png',
+    imageBase64: 'iVBORw0KGgo=',
+    now: t0,
+  });
+  assert.equal(okDelivered.delivered, true);
+
+  const okScheduleDoc = await db.collection('guardianScreenshotTaskSchedules').doc(okSess.sessionId).get();
+  assert.equal(okScheduleDoc.exists, true);
+  assert.equal(okScheduleDoc.data()!.status, 'scheduled');
+  assert.equal(okScheduleDoc.data()!.attempts, 1);
+  assert.equal(okScheduleDoc.data()!.cronSecret, undefined);
+
+  // Duplicate sweep skips already-scheduled items
+  const callsBeforeDup = calls.length;
+  const dupSweep = await repo.processPendingTaskSchedules!({ now: new Date(t0.getTime() + 10_000) });
+  assert.equal(dupSweep.scheduled, 0);
+  assert.equal(calls.length, callsBeforeDup);
+
+  // 2. Failed enqueue retains 'pending' intent with backoff while screenshot delivery still succeeds
+  mode = 'fail';
+  const { session: failSess } = await repo.createLiveSession(OWNER, {
+    familyId: family.id,
+    deviceId: paired.device.id,
+    sessionType: 'screenshot',
+    now: t0,
+  });
+  await repo.respondToLiveSession(CHILD, {
+    sessionId: failSess.sessionId,
+    deviceSessionSecret: paired.deviceSessionSecret,
+    action: 'accept',
+    now: t0,
+  });
+  const failDelivered = await repo.submitScreenshot(CHILD, {
+    sessionId: failSess.sessionId,
+    deviceSessionSecret: paired.deviceSessionSecret,
+    mimeType: 'image/png',
+    imageBase64: 'iVBORw0KGgo=',
+    now: t0,
+  });
+  assert.equal(failDelivered.delivered, true);
+
+  const pendingDoc = await db.collection('guardianScreenshotTaskSchedules').doc(failSess.sessionId).get();
+  assert.equal(pendingDoc.exists, true);
+  assert.equal(pendingDoc.data()!.status, 'pending');
+  assert.equal(pendingDoc.data()!.attempts, 1);
+  assert.equal(pendingDoc.data()!.lastErrorCode, 'CLOUD_TASKS_HTTP_503');
+  assert.ok(Date.parse(pendingDoc.data()!.nextRetryAt) > t0.getTime());
+
+  // Calling retry before backoff window skips it safely
+  const earlyRetry = await repo.processPendingTaskSchedules!({ now: new Date(t0.getTime() + 1_000) });
+  assert.equal(earlyRetry.scheduled, 0);
+
+  // 3. Retry after backoff succeeds (including idempotent 409 alreadyExists)
+  mode = 'already_exists';
+  const retryResult = await repo.processPendingTaskSchedules!({ now: new Date(t0.getTime() + 10_000) });
+  assert.equal(retryResult.scheduled, 1);
+  assert.equal(retryResult.alreadyExists, 1);
+  const recoveredDoc = await db.collection('guardianScreenshotTaskSchedules').doc(failSess.sessionId).get();
+  assert.equal(recoveredDoc.data()!.status, 'scheduled');
+  assert.equal(recoveredDoc.data()!.attempts, 2);
 });
 
 test.after(async () => {

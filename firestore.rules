@@ -3471,5 +3471,10 @@ service cloud.firestore {
     match /guardianScreenshotCleanupIntents/{intentId} {
       allow read, write: if false;
     }
+
+    // Cloud Tasks screenshot cleanup scheduling outbox records are managed exclusively by the backend Admin SDK.
+    match /guardianScreenshotTaskSchedules/{sessionId} {
+      allow read, write: if false;
+    }
   }
 }
