@@ -35,6 +35,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.focusflow.guardian.auth.AuthUserSummary
+import com.focusflow.guardian.live.CameraFacing
+import com.focusflow.guardian.live.LiveSessionInfo
+import com.focusflow.guardian.live.LiveSessionType
 import com.focusflow.guardian.model.ConnectionState
 import com.focusflow.guardian.model.DailyUsageSummary
 import com.focusflow.guardian.model.DeviceCredentials
@@ -56,6 +59,9 @@ fun GuardianAppScreen(
     pendingQueueSize: Int,
     todaySummary: DailyUsageSummary?,
     scannedPairingInput: ParsedPairingInput?,
+    incomingLiveRequest: LiveSessionInfo?,
+    activeLiveSession: LiveSessionInfo?,
+    hasCameraPermission: Boolean,
     statusBannerMessage: String?,
     isBusy: Boolean,
     onSignInWithEmail: (email: String, password: String) -> Unit,
@@ -65,6 +71,11 @@ fun GuardianAppScreen(
     onPairDevice: (pairing: ParsedPairingInput, nickname: String, consentAccepted: Boolean) -> Unit,
     onOpenUsageAccessSettings: () -> Unit,
     onManualSync: () -> Unit,
+    onCheckLiveRequests: () -> Unit,
+    onAcceptLiveRequest: (LiveSessionInfo) -> Unit,
+    onRejectLiveRequest: (LiveSessionInfo) -> Unit,
+    onSwitchLiveCamera: () -> Unit,
+    onStopLiveSession: () -> Unit,
     onDeleteUsageData: () -> Unit,
     onRevokeAndDisconnect: () -> Unit
 ) {
@@ -121,6 +132,18 @@ fun GuardianAppScreen(
                     )
                 } else {
                     VisibleMonitoringBanner(nickname = credentials.deviceNickname)
+
+                    LiveViewSectionCard(
+                        incomingRequest = incomingLiveRequest,
+                        activeSession = activeLiveSession,
+                        hasCameraPermission = hasCameraPermission,
+                        isBusy = isBusy,
+                        onCheckRequests = onCheckLiveRequests,
+                        onAccept = onAcceptLiveRequest,
+                        onReject = onRejectLiveRequest,
+                        onSwitchCamera = onSwitchLiveCamera,
+                        onStop = onStopLiveSession
+                    )
 
                     PermissionCard(
                         status = usageAccessStatus,
@@ -573,6 +596,115 @@ private fun PrivacyControlsCard(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("Disconnect & Revoke Device", color = FocusRose)
+            }
+        }
+    }
+}
+
+private fun LiveViewSectionCard(
+    incomingRequest: LiveSessionInfo?,
+    activeSession: LiveSessionInfo?,
+    hasCameraPermission: Boolean,
+    isBusy: Boolean,
+    onCheckRequests: () -> Unit,
+    onAccept: (LiveSessionInfo) -> Unit,
+    onReject: (LiveSessionInfo) -> Unit,
+    onSwitchCamera: () -> Unit,
+    onStop: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = FocusSlateCard),
+        border = BorderStroke(
+            1.dp,
+            when {
+                activeSession != null -> FocusEmerald.copy(alpha = 0.6f)
+                incomingRequest != null -> FocusAmber.copy(alpha = 0.7f)
+                else -> FocusSlateBorder
+            }
+        )
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Live View (Screen & Camera)", color = FocusTextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                OutlinedButton(onClick = onCheckRequests, enabled = !isBusy) {
+                    Text("Check")
+                }
+            }
+
+            if (activeSession != null) {
+                Text(
+                    text = if (activeSession.sessionType == LiveSessionType.SCREEN_SHARE) {
+                        "Screen sharing active -> ${activeSession.requesterName}"
+                    } else {
+                        "Camera sharing active (${activeSession.cameraFacing.wireValue}) -> ${activeSession.requesterName}"
+                    },
+                    color = FocusEmerald,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp
+                )
+                Text(
+                    text = "Video-only WebRTC stream (DTLS-SRTP). No audio or hidden recording.",
+                    color = FocusTextMuted,
+                    fontSize = 12.sp
+                )
+                if (activeSession.sessionType == LiveSessionType.CAMERA_VIEW) {
+                    OutlinedButton(onClick = onSwitchCamera, modifier = Modifier.fillMaxWidth()) {
+                        Text("Switch Front / Back Camera")
+                    }
+                }
+                Button(
+                    onClick = onStop,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = FocusRose)
+                ) {
+                    Text("Stop Sharing", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            } else if (incomingRequest != null) {
+                Text(
+                    text = "Incoming ${incomingRequest.sessionType.displayName} Request",
+                    color = FocusAmber,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                )
+                Text(
+                    text = "Requested by: ${incomingRequest.requesterName}\n" +
+                        "Device: ${incomingRequest.deviceNickname}\n" +
+                        "Time: ${incomingRequest.requestedAt}\n" +
+                        if (incomingRequest.sessionType == LiveSessionType.CAMERA_VIEW) {
+                            "Camera: ${incomingRequest.cameraFacing.wireValue} · Permission: ${if (hasCameraPermission) "Granted" else "Will prompt"}"
+                        } else {
+                            "Requires explicit Android screen-capture consent dialog."
+                        },
+                    color = FocusTextPrimary,
+                    fontSize = 12.sp
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = { onAccept(incomingRequest) },
+                        enabled = !isBusy,
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = FocusEmerald)
+                    ) {
+                        Text("Accept & Share")
+                    }
+                    OutlinedButton(
+                        onClick = { onReject(incomingRequest) },
+                        enabled = !isBusy,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Reject", color = FocusRose)
+                    }
+                }
+            } else {
+                Text(
+                    text = "No incoming Live View requests. Screen sharing and camera view always require your explicit per-session approval.",
+                    color = FocusTextMuted,
+                    fontSize = 12.sp
+                )
             }
         }
     }

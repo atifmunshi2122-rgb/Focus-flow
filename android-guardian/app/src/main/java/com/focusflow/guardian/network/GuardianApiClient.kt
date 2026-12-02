@@ -1,5 +1,11 @@
 package com.focusflow.guardian.network
 
+import com.focusflow.guardian.live.CameraFacing
+import com.focusflow.guardian.live.IceServerConfig
+import com.focusflow.guardian.live.LiveSessionInfo
+import com.focusflow.guardian.live.LiveSessionStatus
+import com.focusflow.guardian.live.LiveSessionType
+import com.focusflow.guardian.live.LiveSignalMessage
 import com.focusflow.guardian.model.DailyUsageSummary
 import com.focusflow.guardian.model.DeviceCredentials
 import com.focusflow.guardian.model.UsageAccessStatus
@@ -70,6 +76,47 @@ interface GuardianApiGateway {
         firebaseIdToken: String,
         deviceId: String
     ): ApiResult<Int>
+
+    suspend fun listIncomingLiveSessions(
+        firebaseIdToken: String,
+        credentials: DeviceCredentials
+    ): ApiResult<List<LiveSessionInfo>> = ApiResult.Success(emptyList())
+
+    suspend fun getLiveSession(
+        firebaseIdToken: String,
+        credentials: DeviceCredentials,
+        sessionId: String
+    ): ApiResult<Pair<LiveSessionInfo, List<IceServerConfig>>> = ApiResult.NetworkError("not implemented")
+
+    suspend fun respondLiveSession(
+        firebaseIdToken: String,
+        credentials: DeviceCredentials,
+        sessionId: String,
+        action: String,
+        cameraFacing: CameraFacing? = null
+    ): ApiResult<Pair<LiveSessionInfo, List<IceServerConfig>>> = ApiResult.NetworkError("not implemented")
+
+    suspend fun postLiveSignal(
+        firebaseIdToken: String,
+        credentials: DeviceCredentials,
+        sessionId: String,
+        kind: String,
+        payload: String
+    ): ApiResult<Unit> = ApiResult.Success(Unit)
+
+    suspend fun heartbeatLiveSession(
+        firebaseIdToken: String,
+        credentials: DeviceCredentials,
+        sessionId: String,
+        markLive: Boolean
+    ): ApiResult<Unit> = ApiResult.Success(Unit)
+
+    suspend fun endLiveSession(
+        firebaseIdToken: String,
+        credentials: DeviceCredentials,
+        sessionId: String,
+        reason: String
+    ): ApiResult<Unit> = ApiResult.Success(Unit)
 }
 
 class HttpGuardianApiClient(
@@ -182,11 +229,163 @@ class HttpGuardianApiClient(
         }
     }
 
+    override suspend fun listIncomingLiveSessions(
+        firebaseIdToken: String,
+        credentials: DeviceCredentials
+    ): ApiResult<List<LiveSessionInfo>> {
+        val path = "/api/guardian/live-sessions?familyId=${credentials.familyId}&deviceId=${credentials.deviceId}"
+        return executeJson("GET", path, firebaseIdToken, null) { body ->
+            val arr = body.optJSONArray("sessions") ?: JSONArray()
+            val out = mutableListOf<LiveSessionInfo>()
+            for (i in 0 until arr.length()) {
+                parseLiveSession(arr.getJSONObject(i))?.let { out.add(it) }
+            }
+            out
+        }
+    }
+
+    override suspend fun getLiveSession(
+        firebaseIdToken: String,
+        credentials: DeviceCredentials,
+        sessionId: String
+    ): ApiResult<Pair<LiveSessionInfo, List<IceServerConfig>>> {
+        return executeJson(
+            method = "GET",
+            path = "/api/guardian/live-sessions/$sessionId",
+            firebaseIdToken = firebaseIdToken,
+            payload = null,
+            extraHeaders = mapOf("X-Guardian-Device-Secret" to credentials.deviceSessionSecret)
+        ) { body ->
+            val session = parseLiveSession(body.getJSONObject("session"))
+                ?: throw IOException("Invalid live session payload")
+            val ice = parseIceServers(body.optJSONArray("iceServers"))
+            session to ice
+        }
+    }
+
+    override suspend fun respondLiveSession(
+        firebaseIdToken: String,
+        credentials: DeviceCredentials,
+        sessionId: String,
+        action: String,
+        cameraFacing: CameraFacing?
+    ): ApiResult<Pair<LiveSessionInfo, List<IceServerConfig>>> {
+        val payload = JSONObject().apply {
+            put("deviceSessionSecret", credentials.deviceSessionSecret)
+            put("action", action)
+            if (cameraFacing != null) put("cameraFacing", cameraFacing.wireValue)
+        }
+        return executeJson("POST", "/api/guardian/live-sessions/$sessionId/respond", firebaseIdToken, payload) { body ->
+            val session = parseLiveSession(body.getJSONObject("session"))
+                ?: throw IOException("Invalid live session payload")
+            val ice = parseIceServers(body.optJSONArray("iceServers"))
+            session to ice
+        }
+    }
+
+    override suspend fun postLiveSignal(
+        firebaseIdToken: String,
+        credentials: DeviceCredentials,
+        sessionId: String,
+        kind: String,
+        payload: String
+    ): ApiResult<Unit> {
+        val body = JSONObject().apply {
+            put("deviceSessionSecret", credentials.deviceSessionSecret)
+            put("kind", kind)
+            put("payload", payload)
+        }
+        return executeJson("POST", "/api/guardian/live-sessions/$sessionId/signal", firebaseIdToken, body) { }
+    }
+
+    override suspend fun heartbeatLiveSession(
+        firebaseIdToken: String,
+        credentials: DeviceCredentials,
+        sessionId: String,
+        markLive: Boolean
+    ): ApiResult<Unit> {
+        val body = JSONObject().apply {
+            put("deviceSessionSecret", credentials.deviceSessionSecret)
+            put("markLive", markLive)
+        }
+        return executeJson("POST", "/api/guardian/live-sessions/$sessionId/heartbeat", firebaseIdToken, body) { }
+    }
+
+    override suspend fun endLiveSession(
+        firebaseIdToken: String,
+        credentials: DeviceCredentials,
+        sessionId: String,
+        reason: String
+    ): ApiResult<Unit> {
+        val body = JSONObject().apply {
+            put("deviceSessionSecret", credentials.deviceSessionSecret)
+            put("reason", reason)
+        }
+        return executeJson("POST", "/api/guardian/live-sessions/$sessionId/end", firebaseIdToken, body) { }
+    }
+
+    private fun parseLiveSession(obj: JSONObject): LiveSessionInfo? {
+        val type = LiveSessionType.fromWire(obj.optString("sessionType", "")) ?: return null
+        val signalsArr = obj.optJSONArray("signals") ?: JSONArray()
+        val signals = mutableListOf<LiveSignalMessage>()
+        for (i in 0 until signalsArr.length()) {
+            val s = signalsArr.getJSONObject(i)
+            signals.add(
+                LiveSignalMessage(
+                    id = s.optString("id", ""),
+                    senderRole = s.optString("senderRole", ""),
+                    kind = s.optString("kind", ""),
+                    payload = s.optString("payload", ""),
+                    createdAt = s.optString("createdAt", "")
+                )
+            )
+        }
+        return LiveSessionInfo(
+            sessionId = obj.getString("sessionId"),
+            familyId = obj.getString("familyId"),
+            deviceId = obj.getString("deviceId"),
+            requesterUid = obj.optString("requesterUid", ""),
+            requesterName = obj.optString("requesterName", "Guardian"),
+            deviceNickname = obj.optString("deviceNickname", "Android Device"),
+            sessionType = type,
+            cameraFacing = CameraFacing.fromWire(obj.optString("cameraFacing", "back")),
+            status = LiveSessionStatus.fromWire(obj.optString("status", "failed")),
+            requestedAt = obj.optString("requestedAt", ""),
+            expiresAt = obj.optString("expiresAt", ""),
+            signals = signals
+        )
+    }
+
+    private fun parseIceServers(arr: JSONArray?): List<IceServerConfig> {
+        if (arr == null) return listOf(IceServerConfig(listOf("stun:stun.l.google.com:19302")))
+        val out = mutableListOf<IceServerConfig>()
+        for (i in 0 until arr.length()) {
+            val item = arr.getJSONObject(i)
+            val urlsVal = item.opt("urls")
+            val urls = when (urlsVal) {
+                is JSONArray -> (0 until urlsVal.length()).map { urlsVal.getString(it) }
+                is String -> listOf(urlsVal)
+                else -> emptyList()
+            }
+            if (urls.isNotEmpty()) {
+                out.add(
+                    IceServerConfig(
+                        urls = urls,
+                        username = item.optString("username", "").takeIf { it.isNotBlank() },
+                        credential = item.optString("credential", "").takeIf { it.isNotBlank() }
+                    )
+                )
+            }
+        }
+        return out.ifEmpty { listOf(IceServerConfig(listOf("stun:stun.l.google.com:19302"))) }
+    }
+
     private suspend fun <T> executeJson(
         method: String,
         path: String,
         firebaseIdToken: String,
         payload: JSONObject?,
+        extraHeaders: Map<String, String> = emptyMap(),
         parse: (JSONObject) -> T
     ): ApiResult<T> = withContext(Dispatchers.IO) {
         try {
@@ -194,6 +393,7 @@ class HttpGuardianApiClient(
                 .url("$cleanBase$path")
                 .header("Authorization", "Bearer $firebaseIdToken")
                 .header("Accept", "application/json")
+            extraHeaders.forEach { (k, v) -> builder.header(k, v) }
 
             when (method) {
                 "POST" -> builder.post((payload ?: JSONObject()).toString().toRequestBody(jsonMediaType))

@@ -28,6 +28,7 @@ import { GuardianAppInsightsView } from './GuardianAppInsightsView.tsx';
 import { GuardianDevicesView } from './GuardianDevicesView.tsx';
 import { GuardianEmptyState } from './GuardianEmptyState.tsx';
 import { GuardianFamilyView } from './GuardianFamilyView.tsx';
+import { GuardianLiveView } from './GuardianLiveView.tsx';
 import { GuardianNavigation } from './GuardianNavigation.tsx';
 import { GuardianOverview } from './GuardianOverview.tsx';
 import { GuardianScreenTimeView } from './GuardianScreenTimeView.tsx';
@@ -208,6 +209,9 @@ export const GuardianModuleView: React.FC = () => {
             onRefresh={() => void loadUsage()}
           />
         );
+
+      case 'live_view':
+        return <GuardianLiveView families={workspace.families} />;
 
       case 'app_control':
         return (

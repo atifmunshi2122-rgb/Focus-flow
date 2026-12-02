@@ -20,6 +20,7 @@ test('Guardian module defines all 13 required sections', () => {
     'family',
     'screen_time',
     'app_insights',
+    'live_view',
     'app_control',
     'web_protection',
     'location',

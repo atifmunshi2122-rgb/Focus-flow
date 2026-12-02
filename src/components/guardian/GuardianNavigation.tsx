@@ -13,6 +13,7 @@ import {
   Smartphone,
   Timer,
   Users,
+  Video,
 } from 'lucide-react';
 import { GUARDIAN_SECTIONS } from './capabilityRegistry.ts';
 import type { GuardianSectionId } from './types.ts';
@@ -28,6 +29,7 @@ const SECTION_ICON: Record<GuardianSectionId, React.ComponentType<{ className?: 
   family: Users,
   screen_time: Clock,
   app_insights: Activity,
+  live_view: Video,
   app_control: AppWindow,
   web_protection: Globe,
   location: MapPin,

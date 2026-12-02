@@ -3446,5 +3446,20 @@ service cloud.firestore {
         );
       allow write: if false;
     }
+
+    // Stage 3.3: Guardian live session telemetry (server-written, scoped read)
+    match /guardianLiveSessions/{sessionId} {
+      allow read: if isSignedIn()
+        && ('familyId' in resource.data)
+        && (
+          isGuardianFamilyGuardian(resource.data.familyId)
+          || (
+            ('deviceOwnerUid' in resource.data)
+            && resource.data.deviceOwnerUid == request.auth.uid
+            && isGuardianFamilyMember(resource.data.familyId)
+          )
+        );
+      allow write: if false;
+    }
   }
 }

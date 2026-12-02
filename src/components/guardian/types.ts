@@ -4,6 +4,7 @@ export type GuardianSectionId =
   | 'family'
   | 'screen_time'
   | 'app_insights'
+  | 'live_view'
   | 'app_control'
   | 'web_protection'
   | 'location'

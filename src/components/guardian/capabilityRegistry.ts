@@ -41,6 +41,14 @@ export const GUARDIAN_SECTIONS: readonly GuardianSectionMeta[] = [
     requiredPlatforms: ['android', 'ios', 'windows'],
   },
   {
+    id: 'live_view',
+    label: 'Live View',
+    shortLabel: 'Live View',
+    description: 'Consent-first real-time WebRTC screen sharing and camera view from paired Android devices.',
+    requiresNativeCompanion: true,
+    requiredPlatforms: ['android'],
+  },
+  {
     id: 'app_control',
     label: 'App Control',
     shortLabel: 'App Control',

@@ -145,6 +145,55 @@ export interface GuardianAuditEvent {
   createdAt: string;
 }
 
+export type GuardianLiveSessionType = 'screen_share' | 'camera_view';
+export type GuardianLiveSessionStatus =
+  | 'requested'
+  | 'accepted'
+  | 'rejected'
+  | 'permission_required'
+  | 'connecting'
+  | 'live'
+  | 'ended'
+  | 'expired'
+  | 'failed'
+  | 'revoked';
+
+export interface GuardianLiveSignalMessage {
+  id: string;
+  senderRole: 'requester' | 'device';
+  kind: 'offer' | 'answer' | 'ice_candidate';
+  payload: string;
+  createdAt: string;
+}
+
+export interface GuardianLiveSession {
+  sessionId: string;
+  familyId: string;
+  deviceId: string;
+  requesterUid: string;
+  requesterName: string;
+  deviceOwnerUid: string;
+  deviceNickname: string;
+  sessionType: GuardianLiveSessionType;
+  cameraFacing?: 'front' | 'back';
+  status: GuardianLiveSessionStatus;
+  requestedAt: string;
+  acceptedAt?: string;
+  connectedAt?: string;
+  endedAt?: string;
+  expiresAt: string;
+  lastHeartbeatAt?: string;
+  terminationReason?: string;
+  consentVersion: string;
+  signals: GuardianLiveSignalMessage[];
+}
+
+export interface GuardianIceServer {
+  urls: string | string[];
+  username?: string;
+  credential?: string;
+}
+
 export interface GuardianMemoryStore {
   families: Map<string, GuardianFamily>;
   memberships: Map<string, GuardianMembership>;
@@ -152,6 +201,7 @@ export interface GuardianMemoryStore {
   pairingSessions: Map<string, GuardianPairingSession>;
   devices: Map<string, GuardianDevice>;
   dailyUsage: Map<string, GuardianDeviceUsageDaily>;
+  liveSessions: Map<string, GuardianLiveSession>;
   auditEvents: GuardianAuditEvent[];
 }
 
@@ -163,6 +213,7 @@ export function createGuardianMemoryStore(): GuardianMemoryStore {
     pairingSessions: new Map(),
     devices: new Map(),
     dailyUsage: new Map(),
+    liveSessions: new Map(),
     auditEvents: [],
   };
 }
@@ -885,6 +936,25 @@ export async function approveDevicePairing(
       throw new GuardianServiceError('Pairing token has expired.', 410, 'PAIRING_EXPIRED');
     }
 
+    // Phase 0 fix: never allow a PWA/browser form to approve an Android/iOS/Windows pairing session
+    if (session.targetPlatform !== input.platform) {
+      throw new GuardianServiceError(
+        `Platform mismatch: this pairing session was created for "${session.targetPlatform}", not "${input.platform}". Approve it from the ${session.targetPlatform} companion app.`,
+        400,
+        'PLATFORM_MISMATCH'
+      );
+    }
+    if (
+      input.platform === 'android' &&
+      /^(macintel|win32|win64|linux x86_64|iphone|ipad)$/i.test(osVersion)
+    ) {
+      throw new GuardianServiceError(
+        'Invalid platform context: desktop/browser OS identifier cannot register as Android.',
+        400,
+        'INVALID_PLATFORM_CONTEXT'
+      );
+    }
+
     const family = store.families.get(session.familyId);
     if (!family) {
       throw new GuardianServiceError('Target family not found.', 404, 'FAMILY_NOT_FOUND');
@@ -1072,6 +1142,16 @@ export async function revokeGuardianDevice(
     dev.revokedByUid = actor.uid;
     dev.deviceSessionHash = '';
 
+    const mirrors: Array<Promise<void>> = [mirrorToFirestore('guardianDevices', dev.id, dev)];
+    for (const live of store.liveSessions.values()) {
+      if (live.deviceId === dev.id && ACTIVE_LIVE_STATUSES.has(live.status)) {
+        live.status = 'revoked';
+        live.endedAt = nowIso;
+        live.terminationReason = 'device_revoked';
+        mirrors.push(mirrorToFirestore('guardianLiveSessions', live.sessionId, live));
+      }
+    }
+
     const audit = appendAudit(
       store,
       {
@@ -1084,10 +1164,8 @@ export async function revokeGuardianDevice(
       now
     );
 
-    await Promise.all([
-      mirrorToFirestore('guardianDevices', dev.id, dev),
-      mirrorToFirestore('guardianAuditEvents', audit.id, audit),
-    ]);
+    mirrors.push(mirrorToFirestore('guardianAuditEvents', audit.id, audit));
+    await Promise.all(mirrors);
     return { revoked: true, deviceId: dev.id };
   });
 }
@@ -1580,6 +1658,493 @@ export async function deleteDeviceUsageHistory(
     }
     await Promise.all(ops);
     return { deletedCount: keysToDelete.length, deviceId: dev.id };
+  });
+}
+
+// ==========================================
+// STAGE 3.3 — LIVE SCREEN SHARE & CAMERA VIEW
+// ==========================================
+
+const VALID_LIVE_TYPES: ReadonlySet<GuardianLiveSessionType> = new Set(['screen_share', 'camera_view']);
+const ACTIVE_LIVE_STATUSES: ReadonlySet<GuardianLiveSessionStatus> = new Set([
+  'requested',
+  'accepted',
+  'connecting',
+  'live',
+]);
+const LIVE_REQUEST_TTL_MS = 2 * 60_000; // 2 minutes for user to accept
+const LIVE_MAX_DURATION_MS = 30 * 60_000; // 30 minutes max active stream
+const LIVE_HEARTBEAT_TIMEOUT_MS = 90_000; // 90s keepalive timeout
+const LIVE_CONSENT_VERSION = 'v1-explicit-per-session';
+
+export function createEphemeralTurnCredentials(
+  subjectUid: string,
+  now: Date = new Date()
+): GuardianIceServer[] {
+  const servers: GuardianIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
+  const turnUrl = (process.env.TURN_URL || '').trim();
+  const turnSecret = (process.env.TURN_SECRET || '').trim();
+  if (turnUrl && turnSecret) {
+    const ttlSeconds = 15 * 60;
+    const expiry = Math.floor(now.getTime() / 1000) + ttlSeconds;
+    const username = `${expiry}:${subjectUid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'guardian'}`;
+    const credential = crypto.createHmac('sha1', turnSecret).update(username).digest('base64');
+    servers.push({
+      urls: turnUrl.split(',').map((u) => u.trim()).filter(Boolean),
+      username,
+      credential,
+    });
+  }
+  return servers;
+}
+
+function expireStaleLiveSessions(store: GuardianMemoryStore, now: Date): void {
+  const nowMs = now.getTime();
+  const nowIso = now.toISOString();
+  for (const session of store.liveSessions.values()) {
+    if (!ACTIVE_LIVE_STATUSES.has(session.status)) continue;
+    const dev = store.devices.get(session.deviceId);
+    if (!dev || dev.status === 'revoked') {
+      session.status = 'revoked';
+      session.endedAt = nowIso;
+      session.terminationReason = 'device_revoked';
+      continue;
+    }
+    if (Date.parse(session.expiresAt) <= nowMs) {
+      const wasRequested = session.status === 'requested';
+      session.status = 'expired';
+      session.endedAt = nowIso;
+      session.terminationReason = wasRequested ? 'request_expired' : 'max_duration_reached';
+      continue;
+    }
+    if (
+      (session.status === 'connecting' || session.status === 'live') &&
+      session.lastHeartbeatAt &&
+      nowMs - Date.parse(session.lastHeartbeatAt) > LIVE_HEARTBEAT_TIMEOUT_MS
+    ) {
+      session.status = 'expired';
+      session.endedAt = nowIso;
+      session.terminationReason = 'heartbeat_timeout';
+    }
+  }
+}
+
+export async function createLiveSession(
+  store: GuardianMemoryStore,
+  actor: ActorIdentity,
+  input: {
+    familyId: string;
+    deviceId: string;
+    sessionType: GuardianLiveSessionType;
+    cameraFacing?: 'front' | 'back';
+    now?: Date;
+  }
+): Promise<{ session: GuardianLiveSession; iceServers: GuardianIceServer[] }> {
+  if (!VALID_LIVE_TYPES.has(input.sessionType)) {
+    throw new GuardianServiceError('Invalid live sessionType.', 400, 'INVALID_LIVE_SESSION_TYPE');
+  }
+  return withStoreLock(store, async () => {
+    const now = input.now || new Date();
+    expireStaleLiveSessions(store, now);
+
+    requireGuardianOrOwner(store, input.familyId, actor.uid);
+    const dev = store.devices.get(input.deviceId);
+    if (!dev || dev.familyId !== input.familyId) {
+      throw new GuardianServiceError('Device not found in this family.', 404, 'DEVICE_NOT_FOUND');
+    }
+    if (dev.status === 'revoked') {
+      throw new GuardianServiceError('Revoked devices cannot host live sessions.', 403, 'DEVICE_REVOKED');
+    }
+    if (dev.platform !== 'android') {
+      throw new GuardianServiceError(
+        `Live View (${input.sessionType}) requires a paired Android companion, not "${dev.platform}".`,
+        400,
+        'UNSUPPORTED_PLATFORM_FOR_LIVE_VIEW'
+      );
+    }
+    if (dev.status !== 'connected' || !dev.lastSeenAt || now.getTime() - Date.parse(dev.lastSeenAt) > 5 * 60_000) {
+      throw new GuardianServiceError(
+        'Android device is offline or awaiting heartbeat. Open the companion app before requesting Live View.',
+        409,
+        'DEVICE_OFFLINE'
+      );
+    }
+
+    for (const existing of store.liveSessions.values()) {
+      if (
+        existing.deviceId === dev.id &&
+        existing.sessionType === input.sessionType &&
+        ACTIVE_LIVE_STATUSES.has(existing.status)
+      ) {
+        throw new GuardianServiceError(
+          `An active ${input.sessionType} session already exists for this device.`,
+          409,
+          'LIVE_SESSION_ALREADY_ACTIVE'
+        );
+      }
+    }
+
+    const sessionId = `glive_${now.getTime().toString(36)}_${crypto.randomBytes(8).toString('hex')}`;
+    const session: GuardianLiveSession = {
+      sessionId,
+      familyId: dev.familyId,
+      deviceId: dev.id,
+      requesterUid: actor.uid,
+      requesterName: (actor.name || actor.email || 'Guardian').slice(0, 64),
+      deviceOwnerUid: dev.ownerUid,
+      deviceNickname: dev.nickname,
+      sessionType: input.sessionType,
+      cameraFacing: input.sessionType === 'camera_view' ? (input.cameraFacing === 'front' ? 'front' : 'back') : undefined,
+      status: 'requested',
+      requestedAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + LIVE_REQUEST_TTL_MS).toISOString(),
+      consentVersion: LIVE_CONSENT_VERSION,
+      signals: [],
+    };
+    store.liveSessions.set(sessionId, session);
+
+    const audit = appendAudit(
+      store,
+      {
+        familyId: dev.familyId,
+        actorUid: actor.uid,
+        action: 'live_session_requested',
+        targetId: sessionId,
+        summary: `Requested ${input.sessionType} on "${dev.nickname}"`,
+      },
+      now
+    );
+
+    await Promise.all([
+      mirrorToFirestore('guardianLiveSessions', sessionId, session),
+      mirrorToFirestore('guardianAuditEvents', audit.id, audit),
+    ]);
+
+    return {
+      session,
+      iceServers: createEphemeralTurnCredentials(actor.uid, now),
+    };
+  });
+}
+
+export function listLiveSessions(
+  store: GuardianMemoryStore,
+  actor: ActorIdentity,
+  input: { familyId?: string; deviceId?: string; now?: Date } = {}
+): { sessions: GuardianLiveSession[] } {
+  const now = input.now || new Date();
+  expireStaleLiveSessions(store, now);
+
+  const sessions: GuardianLiveSession[] = [];
+  for (const s of store.liveSessions.values()) {
+    if (input.familyId && s.familyId !== input.familyId) continue;
+    if (input.deviceId && s.deviceId !== input.deviceId) continue;
+
+    const fam = store.families.get(s.familyId);
+    const mem = store.memberships.get(`${s.familyId}_${actor.uid}`);
+    if (!fam || !mem || mem.status !== 'active' || !fam.memberUids.includes(actor.uid)) {
+      continue;
+    }
+    const isGuardian = mem.role === 'owner' || mem.role === 'guardian';
+    if (!isGuardian && s.deviceOwnerUid !== actor.uid) {
+      continue;
+    }
+    sessions.push(s);
+  }
+
+  sessions.sort((a, b) => b.requestedAt.localeCompare(a.requestedAt));
+  return { sessions: sessions.slice(0, 50) };
+}
+
+function authorizeLiveSessionParticipant(
+  store: GuardianMemoryStore,
+  actor: ActorIdentity,
+  sessionId: string,
+  deviceSessionSecret?: string
+): { session: GuardianLiveSession; role: 'requester' | 'device' } {
+  const session = store.liveSessions.get(sessionId);
+  if (!session) {
+    throw new GuardianServiceError('Live session not found.', 404, 'LIVE_SESSION_NOT_FOUND');
+  }
+  const { membership } = requireActiveMembership(store, session.familyId, actor.uid);
+
+  if (deviceSessionSecret !== undefined) {
+    verifyCompanionDeviceAccess(store, actor, session.deviceId, deviceSessionSecret);
+    return { session, role: 'device' };
+  }
+
+  const isGuardian = membership.role === 'owner' || membership.role === 'guardian';
+  if (isGuardian) {
+    return { session, role: 'requester' };
+  }
+  if (session.deviceOwnerUid === actor.uid) {
+    return { session, role: 'device' };
+  }
+  throw new GuardianServiceError('Unauthorized to access this live session.', 403, 'LIVE_SESSION_FORBIDDEN');
+}
+
+export function getLiveSessionDetails(
+  store: GuardianMemoryStore,
+  actor: ActorIdentity,
+  input: { sessionId: string; deviceSessionSecret?: string; now?: Date }
+): { session: GuardianLiveSession; iceServers: GuardianIceServer[] } {
+  const now = input.now || new Date();
+  expireStaleLiveSessions(store, now);
+  const { session } = authorizeLiveSessionParticipant(store, actor, input.sessionId, input.deviceSessionSecret);
+  return {
+    session,
+    iceServers: createEphemeralTurnCredentials(actor.uid, now),
+  };
+}
+
+export async function respondToLiveSession(
+  store: GuardianMemoryStore,
+  deviceActor: ActorIdentity,
+  input: {
+    sessionId: string;
+    deviceSessionSecret: string;
+    action: 'accept' | 'reject' | 'permission_required';
+    cameraFacing?: 'front' | 'back';
+    now?: Date;
+  }
+): Promise<{ session: GuardianLiveSession; iceServers: GuardianIceServer[] }> {
+  return withStoreLock(store, async () => {
+    const now = input.now || new Date();
+    expireStaleLiveSessions(store, now);
+
+    const session = store.liveSessions.get(input.sessionId);
+    if (!session) {
+      throw new GuardianServiceError('Live session not found.', 404, 'LIVE_SESSION_NOT_FOUND');
+    }
+    verifyCompanionDeviceAccess(store, deviceActor, session.deviceId, input.deviceSessionSecret);
+
+    if (session.status !== 'requested') {
+      throw new GuardianServiceError(
+        `Cannot respond to live session in "${session.status}" state.`,
+        409,
+        'LIVE_SESSION_NOT_REQUESTED'
+      );
+    }
+
+    const nowIso = now.toISOString();
+    if (input.action === 'accept') {
+      session.status = 'accepted';
+      session.acceptedAt = nowIso;
+      session.lastHeartbeatAt = nowIso;
+      session.expiresAt = new Date(now.getTime() + LIVE_MAX_DURATION_MS).toISOString();
+      if (session.sessionType === 'camera_view' && input.cameraFacing) {
+        session.cameraFacing = input.cameraFacing === 'front' ? 'front' : 'back';
+      }
+    } else if (input.action === 'reject') {
+      session.status = 'rejected';
+      session.endedAt = nowIso;
+      session.terminationReason = 'device_user_rejected';
+    } else if (input.action === 'permission_required') {
+      session.status = 'permission_required';
+      session.endedAt = nowIso;
+      session.terminationReason = 'os_permission_denied';
+    } else {
+      throw new GuardianServiceError('Invalid response action.', 400, 'INVALID_LIVE_RESPONSE');
+    }
+
+    const audit = appendAudit(
+      store,
+      {
+        familyId: session.familyId,
+        actorUid: deviceActor.uid,
+        action: `live_session_${input.action}`,
+        targetId: session.sessionId,
+        summary: `Device "${session.deviceNickname}" ${input.action}ed ${session.sessionType}`,
+      },
+      now
+    );
+
+    await Promise.all([
+      mirrorToFirestore('guardianLiveSessions', session.sessionId, session),
+      mirrorToFirestore('guardianAuditEvents', audit.id, audit),
+    ]);
+
+    return {
+      session,
+      iceServers: createEphemeralTurnCredentials(deviceActor.uid, now),
+    };
+  });
+}
+
+export async function postLiveSessionSignal(
+  store: GuardianMemoryStore,
+  actor: ActorIdentity,
+  input: {
+    sessionId: string;
+    deviceSessionSecret?: string;
+    kind: 'offer' | 'answer' | 'ice_candidate';
+    payload: string;
+    now?: Date;
+  }
+): Promise<{ session: GuardianLiveSession }> {
+  return withStoreLock(store, async () => {
+    const now = input.now || new Date();
+    expireStaleLiveSessions(store, now);
+
+    const { session, role } = authorizeLiveSessionParticipant(
+      store,
+      actor,
+      input.sessionId,
+      input.deviceSessionSecret
+    );
+    if (!ACTIVE_LIVE_STATUSES.has(session.status) || session.status === 'requested') {
+      throw new GuardianServiceError(
+        `Signaling not allowed while session is "${session.status}".`,
+        409,
+        'LIVE_SIGNAL_NOT_ALLOWED'
+      );
+    }
+
+    const payload = String(input.payload || '');
+    if (!payload || payload.length > 32_768) {
+      throw new GuardianServiceError('Invalid signaling payload size.', 400, 'INVALID_SIGNAL_PAYLOAD');
+    }
+    if (input.kind !== 'offer' && input.kind !== 'answer' && input.kind !== 'ice_candidate') {
+      throw new GuardianServiceError('Invalid signaling kind.', 400, 'INVALID_SIGNAL_KIND');
+    }
+
+    const msg: GuardianLiveSignalMessage = {
+      id: `sig_${now.getTime().toString(36)}_${crypto.randomBytes(4).toString('hex')}`,
+      senderRole: role,
+      kind: input.kind,
+      payload,
+      createdAt: now.toISOString(),
+    };
+    session.signals.push(msg);
+    if (session.signals.length > 200) {
+      session.signals.splice(0, session.signals.length - 200);
+    }
+    if (session.status === 'accepted' && (input.kind === 'offer' || input.kind === 'answer')) {
+      session.status = 'connecting';
+    }
+    session.lastHeartbeatAt = now.toISOString();
+
+    await mirrorToFirestore('guardianLiveSessions', session.sessionId, session);
+    return { session };
+  });
+}
+
+export async function heartbeatLiveSession(
+  store: GuardianMemoryStore,
+  actor: ActorIdentity,
+  input: {
+    sessionId: string;
+    deviceSessionSecret?: string;
+    markLive?: boolean;
+    now?: Date;
+  }
+): Promise<{ session: GuardianLiveSession }> {
+  return withStoreLock(store, async () => {
+    const now = input.now || new Date();
+    expireStaleLiveSessions(store, now);
+
+    const { session } = authorizeLiveSessionParticipant(
+      store,
+      actor,
+      input.sessionId,
+      input.deviceSessionSecret
+    );
+    if (!ACTIVE_LIVE_STATUSES.has(session.status)) {
+      throw new GuardianServiceError(
+        `Heartbeat rejected: session is "${session.status}".`,
+        409,
+        'LIVE_SESSION_ENDED'
+      );
+    }
+    const nowIso = now.toISOString();
+    session.lastHeartbeatAt = nowIso;
+    if (input.markLive && (session.status === 'accepted' || session.status === 'connecting')) {
+      session.status = 'live';
+      if (!session.connectedAt) session.connectedAt = nowIso;
+    }
+
+    await mirrorToFirestore('guardianLiveSessions', session.sessionId, session);
+    return { session };
+  });
+}
+
+export async function endLiveSession(
+  store: GuardianMemoryStore,
+  actor: ActorIdentity,
+  input: {
+    sessionId: string;
+    deviceSessionSecret?: string;
+    reason?: string;
+    failed?: boolean;
+    now?: Date;
+  }
+): Promise<{ session: GuardianLiveSession }> {
+  return withStoreLock(store, async () => {
+    const now = input.now || new Date();
+    const { session } = authorizeLiveSessionParticipant(
+      store,
+      actor,
+      input.sessionId,
+      input.deviceSessionSecret
+    );
+    if (!ACTIVE_LIVE_STATUSES.has(session.status)) {
+      return { session };
+    }
+
+    session.status = input.failed ? 'failed' : 'ended';
+    session.endedAt = now.toISOString();
+    session.terminationReason = (input.reason || (input.failed ? 'webrtc_failed' : 'user_ended')).slice(0, 64);
+
+    const audit = appendAudit(
+      store,
+      {
+        familyId: session.familyId,
+        actorUid: actor.uid,
+        action: 'live_session_ended',
+        targetId: session.sessionId,
+        summary: `Ended ${session.sessionType} on "${session.deviceNickname}" (${session.terminationReason})`,
+      },
+      now
+    );
+
+    await Promise.all([
+      mirrorToFirestore('guardianLiveSessions', session.sessionId, session),
+      mirrorToFirestore('guardianAuditEvents', audit.id, audit),
+    ]);
+    return { session };
+  });
+}
+
+export async function clearFamilyLiveSessionHistory(
+  store: GuardianMemoryStore,
+  actor: ActorIdentity,
+  familyId: string,
+  now: Date = new Date()
+): Promise<{ deletedCount: number }> {
+  return withStoreLock(store, async () => {
+    requireGuardianOrOwner(store, familyId, actor.uid);
+    const toDelete: string[] = [];
+    for (const [id, s] of store.liveSessions.entries()) {
+      if (s.familyId === familyId && !ACTIVE_LIVE_STATUSES.has(s.status)) {
+        toDelete.push(id);
+      }
+    }
+    for (const id of toDelete) {
+      store.liveSessions.delete(id);
+    }
+
+    const audit = appendAudit(
+      store,
+      {
+        familyId,
+        actorUid: actor.uid,
+        action: 'live_session_history_cleared',
+        summary: `Cleared ${toDelete.length} historical Live View session metadata record(s)`,
+      },
+      now
+    );
+    await mirrorToFirestore('guardianAuditEvents', audit.id, audit);
+    return { deletedCount: toDelete.length };
   });
 }
 

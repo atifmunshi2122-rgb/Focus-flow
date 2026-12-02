@@ -4,19 +4,27 @@ import { rateLimiter } from '../security.js';
 import {
   approveDevicePairing,
   cancelPairingSession,
+  clearFamilyLiveSessionHistory,
   createDevicePairingSession,
   createFamilyInvitation,
   createGuardianFamily,
+  createLiveSession,
   defaultGuardianStore,
   deleteDeviceUsageHistory,
+  endLiveSession,
   getFamilyUsageInsights,
   getGuardianWorkspaceSnapshot,
+  getLiveSessionDetails,
   GuardianServiceError,
+  heartbeatLiveSession,
   leaveGuardianFamily,
+  listLiveSessions,
+  postLiveSessionSignal,
   recordDeviceHeartbeat,
   registerDeviceCapabilities,
   removeFamilyMember,
   respondToFamilyInvitation,
+  respondToLiveSession,
   revokeGuardianDevice,
   syncDeviceUsageSummaries,
   transferFamilyOwnership,
@@ -289,6 +297,129 @@ guardianRouter.post('/guardian/devices/:deviceId/revoke', async (req: Request, r
       defaultGuardianStore,
       toActor(req),
       String(req.params.deviceId || '')
+    );
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+
+// ==========================================
+// STAGE 3.3 — LIVE SCREEN SHARE & CAMERA VIEW
+// ==========================================
+
+const liveSessionRequestRateLimit = rateLimiter({
+  windowMs: 60_000,
+  maxRequests: 20,
+  message: 'Too many Live View session requests. Please wait a minute.',
+});
+
+guardianRouter.post('/guardian/live-sessions', liveSessionRequestRateLimit, async (req: Request, res: Response) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const result = await createLiveSession(defaultGuardianStore, toActor(req), {
+      familyId: String(body.familyId || ''),
+      deviceId: String(body.deviceId || ''),
+      sessionType: body.sessionType,
+      cameraFacing: body.cameraFacing === 'front' ? 'front' : body.cameraFacing === 'back' ? 'back' : undefined,
+    });
+    res.status(201).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+
+guardianRouter.get('/guardian/live-sessions', (req: Request, res: Response) => {
+  try {
+    const familyId = typeof req.query.familyId === 'string' && req.query.familyId.trim() ? req.query.familyId.trim() : undefined;
+    const deviceId = typeof req.query.deviceId === 'string' && req.query.deviceId.trim() ? req.query.deviceId.trim() : undefined;
+    const result = listLiveSessions(defaultGuardianStore, toActor(req), { familyId, deviceId });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+
+guardianRouter.get('/guardian/live-sessions/:sessionId', (req: Request, res: Response) => {
+  try {
+    const deviceSecretHeader = typeof req.headers['x-guardian-device-secret'] === 'string'
+      ? req.headers['x-guardian-device-secret']
+      : undefined;
+    const result = getLiveSessionDetails(defaultGuardianStore, toActor(req), {
+      sessionId: String(req.params.sessionId || ''),
+      deviceSessionSecret: deviceSecretHeader,
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+
+guardianRouter.post('/guardian/live-sessions/:sessionId/respond', async (req: Request, res: Response) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const result = await respondToLiveSession(defaultGuardianStore, toActor(req), {
+      sessionId: String(req.params.sessionId || ''),
+      deviceSessionSecret: String(body.deviceSessionSecret || ''),
+      action: body.action,
+      cameraFacing: body.cameraFacing === 'front' ? 'front' : body.cameraFacing === 'back' ? 'back' : undefined,
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+
+guardianRouter.post('/guardian/live-sessions/:sessionId/signal', async (req: Request, res: Response) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const result = await postLiveSessionSignal(defaultGuardianStore, toActor(req), {
+      sessionId: String(req.params.sessionId || ''),
+      deviceSessionSecret: typeof body.deviceSessionSecret === 'string' ? body.deviceSessionSecret : undefined,
+      kind: body.kind,
+      payload: String(body.payload || ''),
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+
+guardianRouter.post('/guardian/live-sessions/:sessionId/heartbeat', async (req: Request, res: Response) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const result = await heartbeatLiveSession(defaultGuardianStore, toActor(req), {
+      sessionId: String(req.params.sessionId || ''),
+      deviceSessionSecret: typeof body.deviceSessionSecret === 'string' ? body.deviceSessionSecret : undefined,
+      markLive: body.markLive === true,
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+
+guardianRouter.post('/guardian/live-sessions/:sessionId/end', async (req: Request, res: Response) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const result = await endLiveSession(defaultGuardianStore, toActor(req), {
+      sessionId: String(req.params.sessionId || ''),
+      deviceSessionSecret: typeof body.deviceSessionSecret === 'string' ? body.deviceSessionSecret : undefined,
+      reason: typeof body.reason === 'string' ? body.reason : undefined,
+      failed: body.failed === true,
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+
+guardianRouter.delete('/guardian/families/:familyId/live-sessions', async (req: Request, res: Response) => {
+  try {
+    const result = await clearFamilyLiveSessionHistory(
+      defaultGuardianStore,
+      toActor(req),
+      String(req.params.familyId || '')
     );
     res.status(200).json(result);
   } catch (err) {

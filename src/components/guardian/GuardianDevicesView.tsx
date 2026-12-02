@@ -303,12 +303,15 @@ export const GuardianDevicesView: React.FC<GuardianDevicesViewProps> = ({
         </ThemeCard>
       )}
 
-      {/* Pair This Browser / Second Device Approval */}
+      {/* Pair This Browser / Web PWA Approval */}
       <ThemeCard className="p-5 space-y-3">
         <div className="flex items-center gap-2 text-sm font-bold" style={{ color: 'var(--ff-text-primary)' }}>
           <Smartphone className="w-4 h-4" style={{ color: 'var(--ff-accent-text)' }} />
-          <span>Approve Pairing on This Device</span>
+          <span>Approve Web / PWA Pairing on This Browser</span>
         </div>
+        <p className="text-[11px]" style={{ color: 'var(--ff-text-muted)' }}>
+          This browser form only approves <strong>Web / PWA</strong> pairing sessions. Android Companion sessions must be scanned or entered inside the FocusFlow Guardian Android app.
+        </p>
         <form onSubmit={handleApproveCurrentDevice} className="space-y-3">
           <div className="flex flex-wrap gap-2">
             <input

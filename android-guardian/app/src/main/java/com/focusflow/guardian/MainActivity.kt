@@ -1,6 +1,11 @@
 package com.focusflow.guardian
 
+import android.Manifest
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -10,10 +15,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.focusflow.guardian.auth.AuthResult
 import com.focusflow.guardian.auth.AuthUserSummary
 import com.focusflow.guardian.auth.FirebaseAuthManager
+import com.focusflow.guardian.live.CameraSessionBridge
+import com.focusflow.guardian.live.LiveSessionController
+import com.focusflow.guardian.live.LiveSessionInfo
+import com.focusflow.guardian.live.LiveSessionStatus
+import com.focusflow.guardian.live.LiveSessionType
+import com.focusflow.guardian.live.ScreenShareSessionManager
 import com.focusflow.guardian.model.ConnectionState
 import com.focusflow.guardian.model.DailyUsageSummary
 import com.focusflow.guardian.model.DeviceCredentials
@@ -50,6 +62,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var api: HttpGuardianApiClient
     private lateinit var queue: PendingSyncQueue
     private lateinit var coordinator: UsageSyncCoordinator
+    private val liveController = LiveSessionController()
 
     private var firebaseConfiguredState by mutableStateOf(false)
     private var currentUserState by mutableStateOf<AuthUserSummary?>(null)
@@ -60,8 +73,44 @@ class MainActivity : ComponentActivity() {
     private var pendingSizeState by mutableIntStateOf(0)
     private var todaySummaryState by mutableStateOf<DailyUsageSummary?>(null)
     private var scannedPairingState by mutableStateOf<ParsedPairingInput?>(null)
+    private var incomingLiveRequestState by mutableStateOf<LiveSessionInfo?>(null)
+    private var activeLiveSessionState by mutableStateOf<LiveSessionInfo?>(null)
+    private var hasCameraPermState by mutableStateOf(false)
     private var bannerMessage by mutableStateOf<String?>(null)
     private var isBusyState by mutableStateOf(false)
+
+    private var pendingScreenShareSession: LiveSessionInfo? = null
+    private var pendingCameraSession: LiveSessionInfo? = null
+
+    private val screenCaptureLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val session = pendingScreenShareSession
+        pendingScreenShareSession = null
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null && session != null) {
+            if (!liveController.consumeProjectionConsentToken(session.sessionId)) {
+                bannerMessage = "MediaProjection consent token already consumed."
+                return@registerForActivityResult
+            }
+            acceptAndStartScreenShare(session, data)
+        } else if (session != null) {
+            reportLivePermissionDenied(session)
+        }
+    }
+
+    private val cameraPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasCameraPermState = granted
+        val session = pendingCameraSession
+        pendingCameraSession = null
+        if (granted && session != null) {
+            acceptAndStartCamera(session)
+        } else if (session != null) {
+            reportLivePermissionDenied(session)
+        }
+    }
 
     private val googleSignInLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -114,6 +163,9 @@ class MainActivity : ComponentActivity() {
                     pendingQueueSize = pendingSizeState,
                     todaySummary = todaySummaryState,
                     scannedPairingInput = scannedPairingState,
+                    incomingLiveRequest = incomingLiveRequestState,
+                    activeLiveSession = activeLiveSessionState,
+                    hasCameraPermission = hasCameraPermState,
                     statusBannerMessage = bannerMessage,
                     isBusy = isBusyState,
                     onSignInWithEmail = ::handleEmailSignIn,
@@ -123,6 +175,11 @@ class MainActivity : ComponentActivity() {
                     onPairDevice = ::handlePairDevice,
                     onOpenUsageAccessSettings = ::openUsageAccessSettings,
                     onManualSync = ::handleManualSync,
+                    onCheckLiveRequests = ::checkIncomingLiveRequests,
+                    onAcceptLiveRequest = ::handleAcceptLiveRequest,
+                    onRejectLiveRequest = ::handleRejectLiveRequest,
+                    onSwitchLiveCamera = ::handleSwitchLiveCamera,
+                    onStopLiveSession = ::handleStopLiveSession,
                     onDeleteUsageData = ::handleDeleteUsageData,
                     onRevokeAndDisconnect = ::handleRevokeAndDisconnect
                 )
@@ -132,12 +189,22 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        liveController.setForegroundVisibility(true)
         refreshLocalState()
+        checkIncomingLiveRequests()
+    }
+
+    override fun onPause() {
+        liveController.setForegroundVisibility(false)
+        super.onPause()
     }
 
     private fun refreshLocalState() {
         firebaseConfiguredState = authManager.isFirebaseConfigured
         currentUserState = authManager.currentUser()
+        hasCameraPermState = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+
         val creds = store.loadCredentials()
         val perm = accessChecker.checkUsageAccess()
         val meta = store.loadSyncMetadata()
@@ -163,6 +230,147 @@ class MainActivity : ComponentActivity() {
             !meta.lastSyncError.isNullOrBlank() -> ConnectionState.OFFLINE
             else -> ConnectionState.CONNECTED
         }
+    }
+
+    private fun checkIncomingLiveRequests() {
+        val creds = store.loadCredentials()
+        if (creds == null || creds.revoked) return
+        lifecycleScope.launch {
+            val token = authManager.getIdToken(false) ?: return@launch
+            when (val res = api.listIncomingLiveSessions(token, creds)) {
+                is ApiResult.Success -> {
+                    val requested = res.data.firstOrNull {
+                        it.status == LiveSessionStatus.REQUESTED &&
+                            liveController.canAcceptIncomingRequest(it, creds.revoked)
+                    }
+                    incomingLiveRequestState = requested
+                    val active = res.data.firstOrNull {
+                        it.status == LiveSessionStatus.ACCEPTED ||
+                            it.status == LiveSessionStatus.CONNECTING ||
+                            it.status == LiveSessionStatus.LIVE
+                    }
+                    if (active == null && activeLiveSessionState != null) {
+                        ScreenShareSessionManager.requestStop(applicationContext)
+                        CameraSessionBridge.requestStop(applicationContext)
+                        liveController.terminateActiveSession(LiveSessionController.TerminationTrigger.GUARDIAN_ENDED)
+                    }
+                    activeLiveSessionState = active
+                }
+                else -> {}
+            }
+        }
+    }
+
+    private fun handleAcceptLiveRequest(session: LiveSessionInfo) {
+        if (session.sessionType == LiveSessionType.SCREEN_SHARE) {
+            if (!liveController.beginScreenShareConsent(session)) {
+                bannerMessage = "Unable to start screen-share consent."
+                return
+            }
+            pendingScreenShareSession = session
+            val projectionMgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            screenCaptureLauncher.launch(projectionMgr.createScreenCaptureIntent())
+        } else {
+            if (hasCameraPermState) {
+                acceptAndStartCamera(session)
+            } else {
+                pendingCameraSession = session
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            }
+        }
+    }
+
+    private fun acceptAndStartScreenShare(session: LiveSessionInfo, projectionData: Intent) {
+        val creds = store.loadCredentials() ?: return
+        isBusyState = true
+        lifecycleScope.launch {
+            val token = authManager.getIdToken(false)
+            if (token.isNullOrBlank()) {
+                bannerMessage = "Sign-in required to accept Live View."
+                isBusyState = false
+                return@launch
+            }
+            when (val res = api.respondLiveSession(token, creds, session.sessionId, "accept")) {
+                is ApiResult.Success -> {
+                    val (updated, ice) = res.data
+                    incomingLiveRequestState = null
+                    activeLiveSessionState = updated
+                    ScreenShareSessionManager.stageStart(applicationContext, updated, ice, projectionData)
+                    bannerMessage = "Live screen sharing started."
+                }
+                is ApiResult.HttpError -> bannerMessage = "Unable to accept: ${res.message}"
+                is ApiResult.NetworkError -> bannerMessage = "Network error: ${res.message}"
+            }
+            isBusyState = false
+        }
+    }
+
+    private fun acceptAndStartCamera(session: LiveSessionInfo) {
+        if (!liveController.beginCameraSession(session, hasCameraPermState)) {
+            bannerMessage = "Camera permission and foreground app visibility are required."
+            return
+        }
+        val creds = store.loadCredentials() ?: return
+        isBusyState = true
+        lifecycleScope.launch {
+            val token = authManager.getIdToken(false)
+            if (token.isNullOrBlank()) {
+                bannerMessage = "Sign-in required to accept camera view."
+                isBusyState = false
+                return@launch
+            }
+            when (val res = api.respondLiveSession(token, creds, session.sessionId, "accept", session.cameraFacing)) {
+                is ApiResult.Success -> {
+                    val (updated, ice) = res.data
+                    incomingLiveRequestState = null
+                    activeLiveSessionState = updated
+                    CameraSessionBridge.stageStart(applicationContext, updated, ice)
+                    bannerMessage = "Live camera view started."
+                }
+                is ApiResult.HttpError -> bannerMessage = "Unable to accept: ${res.message}"
+                is ApiResult.NetworkError -> bannerMessage = "Network error: ${res.message}"
+            }
+            isBusyState = false
+        }
+    }
+
+    private fun handleRejectLiveRequest(session: LiveSessionInfo) {
+        val creds = store.loadCredentials() ?: return
+        isBusyState = true
+        lifecycleScope.launch {
+            val token = authManager.getIdToken(false) ?: return@launch
+            api.respondLiveSession(token, creds, session.sessionId, "reject")
+            incomingLiveRequestState = null
+            bannerMessage = "Live View request rejected."
+            isBusyState = false
+        }
+    }
+
+    private fun reportLivePermissionDenied(session: LiveSessionInfo) {
+        val creds = store.loadCredentials() ?: return
+        lifecycleScope.launch {
+            val token = authManager.getIdToken(false) ?: return@launch
+            api.respondLiveSession(token, creds, session.sessionId, "permission_required")
+            incomingLiveRequestState = null
+            bannerMessage = "Permission denied; Live View request closed."
+        }
+    }
+
+    private fun handleSwitchLiveCamera() {
+        val nextFacing = liveController.switchCameraFacing() ?: return
+        CameraSessionBridge.switchCamera { ok ->
+            runOnUiThread {
+                bannerMessage = if (ok) "Switched camera to ${nextFacing.wireValue}." else "Unable to switch camera."
+            }
+        }
+    }
+
+    private fun handleStopLiveSession() {
+        ScreenShareSessionManager.requestStop(applicationContext)
+        CameraSessionBridge.requestStop(applicationContext)
+        liveController.terminateActiveSession(LiveSessionController.TerminationTrigger.USER_STOPPED)
+        activeLiveSessionState = null
+        bannerMessage = "Live sharing stopped."
     }
 
     private fun handleEmailSignIn(email: String, password: String) {
@@ -199,6 +407,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleSignOut() {
+        handleStopLiveSession()
         UsageSyncWorker.cancelAllSync(applicationContext)
         store.clearCredentials()
         authManager.signOut()
@@ -290,6 +499,7 @@ class MainActivity : ComponentActivity() {
             )
             bannerMessage = report.message
             if (report.outcome == SyncOutcome.REVOKED) {
+                handleStopLiveSession()
                 UsageSyncWorker.cancelAllSync(applicationContext)
             }
             isBusyState = false
@@ -322,6 +532,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleRevokeAndDisconnect() {
+        handleStopLiveSession()
         val creds = store.loadCredentials()
         isBusyState = true
         lifecycleScope.launch {
