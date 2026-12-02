@@ -97,3 +97,17 @@ Aggregated daily records keyed deterministically as `${deviceId}_${dateStr}` (e.
 - **Exponential Backoff**: `BackoffPolicy.EXPONENTIAL` starting at 30 seconds for transient network/5xx errors.
 - **Offline Queue**: Failed sync payloads are stored in a bounded local pending-sync queue (max 30 daily snapshots) and replayed idempotently on next connection.
 - **Revocation Handling**: If the server returns `403 DEVICE_REVOKED`, the worker stops retrying, marks local state as `revoked`, and clears the pending queue.
+
+## 7. Firebase Android Setup & Real-Device Checklist (Stage 3.2)
+
+- **Firebase Project ID**: `focus-flow-by-atif`
+- **Release Application ID**: `com.focusflow.guardian`
+- **Debug Application ID**: `com.focusflow.guardian.debug`
+- **Local Config File (Git-ignored)**: `android-guardian/app/google-services.json`
+
+### Steps to Enable Native Auth on a Physical Device
+1. Open Firebase Console → Project `focus-flow-by-atif` → **Project settings** → **Add app** → **Android**.
+2. Register `com.focusflow.guardian.debug` (for debug builds) and `com.focusflow.guardian` (for release builds) with your keystore SHA-1 and SHA-256 fingerprints.
+3. Enable **Email/Password** and **Google** sign-in providers under **Authentication → Sign-in method** (matching the FocusFlow PWA identity).
+4. Download `google-services.json` and place it at `android-guardian/app/google-services.json` (excluded from Git via `android-guardian/.gitignore`).
+5. Connect a physical Android device (`adb devices -l`), build and install (`./gradlew :app:installDebug`), then verify QR pairing, Usage Access toggle, real `UsageStatsManager` sync, PWA Screen Time / App Insights, device revocation, and usage history deletion.
