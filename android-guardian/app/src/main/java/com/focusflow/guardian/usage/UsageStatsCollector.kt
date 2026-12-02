@@ -33,7 +33,7 @@ data class PackageMetadata(
 )
 
 fun interface UsageDataProvider {
-    fun collectDailySummary(deviceId: String, date: LocalDate = LocalDate.now()): DailyUsageSummary?
+    fun collectDailySummary(deviceId: String, date: LocalDate): DailyUsageSummary?
 }
 
 /**

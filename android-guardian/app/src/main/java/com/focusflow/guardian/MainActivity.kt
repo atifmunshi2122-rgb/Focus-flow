@@ -149,7 +149,7 @@ class MainActivity : ComponentActivity() {
         pendingSizeState = pending
 
         todaySummaryState = if (creds != null && !creds.revoked && perm == UsageAccessStatus.GRANTED) {
-            collector.collectDailySummary(creds.deviceId)
+            collector.collectDailySummary(creds.deviceId, java.time.LocalDate.now())
         } else {
             null
         }
