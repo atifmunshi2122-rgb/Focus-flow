@@ -43,17 +43,17 @@ jobs:
         working-directory: android-guardian
         run: ./gradlew --version
 
-      - name: Configure optional Firebase google-services.json
-        if: ${{ secrets.FOCUSFLOW_GUARDIAN_GOOGLE_SERVICES_JSON_BASE64 != '' }}
+      - name: Configure optional Firebase google-services.json & processDebugGoogleServices
+        working-directory: android-guardian
         env:
           GS_B64: ${{ secrets.FOCUSFLOW_GUARDIAN_GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
-          printf '%s' "$GS_B64" | base64 --decode > android-guardian/app/google-services.json
-
-      - name: Process Debug Google Services (when configured)
-        if: ${{ secrets.FOCUSFLOW_GUARDIAN_GOOGLE_SERVICES_JSON_BASE64 != '' }}
-        working-directory: android-guardian
-        run: ./gradlew :app:processDebugGoogleServices --no-daemon
+          if [ -n "${GS_B64:-}" ]; then
+            printf '%s' "$GS_B64" | base64 --decode > app/google-services.json
+            ./gradlew :app:processDebugGoogleServices --no-daemon
+          else
+            echo "Optional secret FOCUSFLOW_GUARDIAN_GOOGLE_SERVICES_JSON_BASE64 not set; running unconfigured public CI build."
+          fi
 
       - name: Run Android Unit Tests
         working-directory: android-guardian
