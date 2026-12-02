@@ -43,6 +43,18 @@ jobs:
         working-directory: android-guardian
         run: ./gradlew --version
 
+      - name: Configure optional Firebase google-services.json
+        if: ${{ secrets.FOCUSFLOW_GUARDIAN_GOOGLE_SERVICES_JSON_BASE64 != '' }}
+        env:
+          GS_B64: ${{ secrets.FOCUSFLOW_GUARDIAN_GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          printf '%s' "$GS_B64" | base64 --decode > android-guardian/app/google-services.json
+
+      - name: Process Debug Google Services (when configured)
+        if: ${{ secrets.FOCUSFLOW_GUARDIAN_GOOGLE_SERVICES_JSON_BASE64 != '' }}
+        working-directory: android-guardian
+        run: ./gradlew :app:processDebugGoogleServices --no-daemon
+
       - name: Run Android Unit Tests
         working-directory: android-guardian
         run: ./gradlew :app:testDebugUnitTest --no-daemon
@@ -61,3 +73,7 @@ jobs:
           name: focusflow-guardian-android-debug-apk
           path: android-guardian/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: Clean up decoded google-services.json
+        if: always()
+        run: rm -f android-guardian/app/google-services.json
