@@ -30,7 +30,8 @@ data class UsageSyncAck(
 interface GuardianApiGateway {
     suspend fun approvePairing(
         firebaseIdToken: String,
-        manualCode: String,
+        pairingToken: String?,
+        manualCode: String?,
         devicePublicId: String,
         deviceNickname: String,
         osVersion: String,
@@ -85,14 +86,16 @@ class HttpGuardianApiClient(
 
     override suspend fun approvePairing(
         firebaseIdToken: String,
-        manualCode: String,
+        pairingToken: String?,
+        manualCode: String?,
         devicePublicId: String,
         deviceNickname: String,
         osVersion: String,
         consentAccepted: Boolean
     ): ApiResult<DeviceCredentials> {
         val payload = JSONObject().apply {
-            put("manualCode", manualCode.trim())
+            if (!pairingToken.isNullOrBlank()) put("pairingToken", pairingToken.trim())
+            if (!manualCode.isNullOrBlank()) put("manualCode", manualCode.trim())
             put("devicePublicId", devicePublicId)
             put("deviceNickname", deviceNickname.trim())
             put("platform", "android")

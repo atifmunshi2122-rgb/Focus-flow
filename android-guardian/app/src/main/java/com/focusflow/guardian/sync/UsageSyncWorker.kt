@@ -13,6 +13,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.focusflow.guardian.BuildConfig
+import com.focusflow.guardian.auth.FirebaseAuthManager
 import com.focusflow.guardian.network.HttpGuardianApiClient
 import com.focusflow.guardian.security.EncryptedCredentialStore
 import com.focusflow.guardian.usage.AndroidUsageAccessChecker
@@ -26,10 +27,11 @@ class UsageSyncWorker(
 
     override suspend fun doWork(): Result {
         val store = EncryptedCredentialStore(applicationContext)
+        val authManager = FirebaseAuthManager(applicationContext)
         val accessChecker = AndroidUsageAccessChecker(applicationContext)
         val collector = AndroidUsageStatsCollector(applicationContext, accessChecker)
         val api = HttpGuardianApiClient(BuildConfig.GUARDIAN_API_BASE_URL)
-        val coordinator = UsageSyncCoordinator(store, accessChecker, collector, api)
+        val coordinator = UsageSyncCoordinator(store, authManager, accessChecker, collector, api)
 
         val report = coordinator.runSync(
             osVersion = "Android ${Build.VERSION.RELEASE}",

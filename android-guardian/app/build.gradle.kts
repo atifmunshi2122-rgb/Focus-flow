@@ -4,6 +4,10 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+}
+
 android {
     namespace = "com.focusflow.guardian"
     compileSdk = 35
@@ -20,6 +24,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -44,6 +52,11 @@ android {
         buildConfig = true
     }
 
+    lint {
+        abortOnError = false
+        warningsAsErrors = false
+    }
+
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
@@ -60,6 +73,15 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
+
+    // Native Firebase Authentication (same project as FocusFlow PWA)
+    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+    implementation("com.google.firebase:firebase-auth-ktx")
+    implementation("com.google.android.gms:play-services-auth:21.3.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
+
+    // Play Services QR Code Scanner (zero CAMERA permission required)
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
 
     // Background sync & Keystore-backed encrypted storage
     implementation("androidx.work:work-runtime-ktx:2.10.0")

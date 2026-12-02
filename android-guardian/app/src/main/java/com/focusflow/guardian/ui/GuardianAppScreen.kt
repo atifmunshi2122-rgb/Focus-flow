@@ -31,26 +31,38 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.focusflow.guardian.auth.AuthUserSummary
 import com.focusflow.guardian.model.ConnectionState
 import com.focusflow.guardian.model.DailyUsageSummary
 import com.focusflow.guardian.model.DeviceCredentials
 import com.focusflow.guardian.model.SyncMetadata
 import com.focusflow.guardian.model.UsageAccessStatus
+import com.focusflow.guardian.pairing.ParsedPairingInput
+import com.focusflow.guardian.pairing.PairingParseResult
+import com.focusflow.guardian.pairing.PairingQrParser
 import java.util.concurrent.TimeUnit
 
 @Composable
 fun GuardianAppScreen(
+    isFirebaseConfigured: Boolean,
+    currentUser: AuthUserSummary?,
     credentials: DeviceCredentials?,
     usageAccessStatus: UsageAccessStatus,
     connectionState: ConnectionState,
     syncMetadata: SyncMetadata,
     pendingQueueSize: Int,
     todaySummary: DailyUsageSummary?,
+    scannedPairingInput: ParsedPairingInput?,
     statusBannerMessage: String?,
     isBusy: Boolean,
-    onPairDevice: (manualCode: String, nickname: String, firebaseToken: String, consentAccepted: Boolean) -> Unit,
+    onSignInWithEmail: (email: String, password: String) -> Unit,
+    onSignInWithGoogle: () -> Unit,
+    onSignOut: () -> Unit,
+    onLaunchQrScanner: () -> Unit,
+    onPairDevice: (pairing: ParsedPairingInput, nickname: String, consentAccepted: Boolean) -> Unit,
     onOpenUsageAccessSettings: () -> Unit,
     onManualSync: () -> Unit,
     onDeleteUsageData: () -> Unit,
@@ -83,38 +95,55 @@ fun GuardianAppScreen(
                 }
             }
 
-            if (credentials == null || credentials.revoked) {
-                if (credentials?.revoked == true) {
-                    RevokedNoticeCard(onResetLocal = onRevokeAndDisconnect)
-                }
-                PrivacyAndPairingCard(
+            if (currentUser == null) {
+                AuthenticationCard(
+                    isFirebaseConfigured = isFirebaseConfigured,
                     isBusy = isBusy,
-                    onPairDevice = onPairDevice
+                    onSignInWithEmail = onSignInWithEmail,
+                    onSignInWithGoogle = onSignInWithGoogle
                 )
             } else {
-                VisibleMonitoringBanner(nickname = credentials.deviceNickname)
-
-                PermissionCard(
-                    status = usageAccessStatus,
-                    onOpenSettings = onOpenUsageAccessSettings
-                )
-
-                SyncStatusCard(
-                    credentials = credentials,
-                    connectionState = connectionState,
-                    syncMetadata = syncMetadata,
-                    pendingQueueSize = pendingQueueSize,
+                SignedInAccountCard(
+                    user = currentUser,
                     isBusy = isBusy,
-                    onManualSync = onManualSync
+                    onSignOut = onSignOut
                 )
 
-                UsagePreviewCard(todaySummary = todaySummary)
+                if (credentials == null || credentials.revoked) {
+                    if (credentials?.revoked == true) {
+                        RevokedNoticeCard(onResetLocal = onRevokeAndDisconnect)
+                    }
+                    PrivacyAndPairingCard(
+                        scannedPairingInput = scannedPairingInput,
+                        isBusy = isBusy,
+                        onLaunchQrScanner = onLaunchQrScanner,
+                        onPairDevice = onPairDevice
+                    )
+                } else {
+                    VisibleMonitoringBanner(nickname = credentials.deviceNickname)
 
-                PrivacyControlsCard(
-                    isBusy = isBusy,
-                    onDeleteUsageData = onDeleteUsageData,
-                    onRevokeAndDisconnect = onRevokeAndDisconnect
-                )
+                    PermissionCard(
+                        status = usageAccessStatus,
+                        onOpenSettings = onOpenUsageAccessSettings
+                    )
+
+                    SyncStatusCard(
+                        credentials = credentials,
+                        connectionState = connectionState,
+                        syncMetadata = syncMetadata,
+                        pendingQueueSize = pendingQueueSize,
+                        isBusy = isBusy,
+                        onManualSync = onManualSync
+                    )
+
+                    UsagePreviewCard(todaySummary = todaySummary)
+
+                    PrivacyControlsCard(
+                        isBusy = isBusy,
+                        onDeleteUsageData = onDeleteUsageData,
+                        onRevokeAndDisconnect = onRevokeAndDisconnect
+                    )
+                }
             }
         }
     }
@@ -155,6 +184,115 @@ private fun HeaderSection(connectionState: ConnectionState) {
                 .background(badgeColor.copy(alpha = 0.14f), RoundedCornerShape(999.dp))
                 .padding(horizontal = 12.dp, vertical = 6.dp)
         )
+    }
+}
+
+@Composable
+private fun AuthenticationCard(
+    isFirebaseConfigured: Boolean,
+    isBusy: Boolean,
+    onSignInWithEmail: (email: String, password: String) -> Unit,
+    onSignInWithGoogle: () -> Unit
+) {
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = FocusSlateCard),
+        border = BorderStroke(1.dp, FocusSlateBorder)
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Sign In to FocusFlow", color = FocusTextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            Text(
+                "Sign in with the same FocusFlow account used on the PWA dashboard.",
+                color = FocusTextMuted,
+                fontSize = 12.sp
+            )
+
+            if (!isFirebaseConfigured) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = FocusAmber.copy(alpha = 0.12f)),
+                    border = BorderStroke(1.dp, FocusAmber.copy(alpha = 0.4f))
+                ) {
+                    Text(
+                        text = "Firebase Android config missing: Place google-services.json for project \"focus-flow-by-atif\" in android-guardian/app/google-services.json and rebuild.",
+                        color = FocusAmber,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = email,
+                onValueChange = { email = it },
+                label = { Text("Email") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it },
+                label = { Text("Password") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Button(
+                onClick = { onSignInWithEmail(email, password) },
+                enabled = !isBusy && isFirebaseConfigured && email.isNotBlank() && password.isNotBlank(),
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = FocusEmerald)
+            ) {
+                Text(if (isBusy) "Signing In..." else "Sign In with Email")
+            }
+
+            OutlinedButton(
+                onClick = onSignInWithGoogle,
+                enabled = !isBusy && isFirebaseConfigured,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Continue with Google")
+            }
+        }
+    }
+}
+
+@Composable
+private fun SignedInAccountCard(
+    user: AuthUserSummary,
+    isBusy: Boolean,
+    onSignOut: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = FocusSlateCard),
+        border = BorderStroke(1.dp, FocusSlateBorder)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    text = user.displayName ?: "FocusFlow Account",
+                    color = FocusTextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp
+                )
+                Text(
+                    text = user.email ?: user.uid,
+                    color = FocusTextMuted,
+                    fontSize = 12.sp
+                )
+            }
+            OutlinedButton(onClick = onSignOut, enabled = !isBusy) {
+                Text("Sign Out")
+            }
+        }
     }
 }
 
@@ -202,33 +340,56 @@ private fun RevokedNoticeCard(onResetLocal: () -> Unit) {
 
 @Composable
 private fun PrivacyAndPairingCard(
+    scannedPairingInput: ParsedPairingInput?,
     isBusy: Boolean,
-    onPairDevice: (manualCode: String, nickname: String, firebaseToken: String, consentAccepted: Boolean) -> Unit
+    onLaunchQrScanner: () -> Unit,
+    onPairDevice: (pairing: ParsedPairingInput, nickname: String, consentAccepted: Boolean) -> Unit
 ) {
-    var manualCode by remember { mutableStateOf("") }
+    var manualCode by remember(scannedPairingInput) {
+        mutableStateOf(scannedPairingInput?.manualCode.orEmpty())
+    }
     var nickname by remember { mutableStateOf("My Android Phone") }
-    var firebaseToken by remember { mutableStateOf("") }
     var consentChecked by remember { mutableStateOf(false) }
+    var validationError by remember { mutableStateOf<String?>(null) }
 
     Card(
         colors = CardDefaults.cardColors(containerColor = FocusSlateCard),
         border = BorderStroke(1.dp, FocusSlateBorder)
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Privacy & Consent", color = FocusTextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            Text("Pair Device & Privacy Consent", color = FocusTextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
             Text(
                 "• Collected: Daily total screen time, per-app foreground duration, and app names.\n" +
                     "• Visible to: Your verified FocusFlow Family Circle Guardians/Owner.\n" +
                     "• Never collected: Messages, passwords, URLs, screenshots, mic, camera, or GPS.\n" +
-                    "• Control: You can pause Usage Access in Android Settings, delete synced usage history, or revoke this device at any time.",
+                    "• Control: Pause Usage Access in Android Settings, delete synced usage history, or revoke anytime.",
                 color = FocusTextMuted,
                 fontSize = 12.sp
             )
 
+            OutlinedButton(
+                onClick = onLaunchQrScanner,
+                enabled = !isBusy,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Scan Guardian QR Code")
+            }
+
+            if (scannedPairingInput?.pairingToken != null) {
+                Text(
+                    text = "QR pairing session scanned and ready for confirmation.",
+                    color = FocusEmerald,
+                    fontSize = 12.sp
+                )
+            }
+
             OutlinedTextField(
                 value = manualCode,
-                onValueChange = { manualCode = it },
-                label = { Text("Guardian Pairing Code (e.g. FG-XXXX-YYYY)") },
+                onValueChange = {
+                    manualCode = it
+                    validationError = null
+                },
+                label = { Text("Manual Pairing Code (e.g. FG-XXXX-YYYY)") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -239,13 +400,10 @@ private fun PrivacyAndPairingCard(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
-            OutlinedTextField(
-                value = firebaseToken,
-                onValueChange = { firebaseToken = it },
-                label = { Text("FocusFlow Account ID Token") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
+
+            if (validationError != null) {
+                Text(validationError!!, color = FocusRose, fontSize = 12.sp)
+            }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = consentChecked, onCheckedChange = { consentChecked = it })
@@ -257,12 +415,22 @@ private fun PrivacyAndPairingCard(
             }
 
             Button(
-                onClick = { onPairDevice(manualCode, nickname, firebaseToken, consentChecked) },
-                enabled = !isBusy && consentChecked && manualCode.isNotBlank() && firebaseToken.isNotBlank(),
+                onClick = {
+                    val parsed = if (scannedPairingInput?.pairingToken != null) {
+                        PairingParseResult.Valid(scannedPairingInput)
+                    } else {
+                        PairingQrParser.parseManualCode(manualCode)
+                    }
+                    when (parsed) {
+                        is PairingParseResult.Valid -> onPairDevice(parsed.input, nickname, consentChecked)
+                        is PairingParseResult.Invalid -> validationError = parsed.reason
+                    }
+                },
+                enabled = !isBusy && consentChecked && (scannedPairingInput?.pairingToken != null || manualCode.isNotBlank()),
                 modifier = Modifier.fillMaxWidth(),
                 colors = ButtonDefaults.buttonColors(containerColor = FocusEmerald)
             ) {
-                Text(if (isBusy) "Pairing..." else "Approve & Pair Device")
+                Text(if (isBusy) "Pairing..." else "Confirm & Pair Device")
             }
         }
     }

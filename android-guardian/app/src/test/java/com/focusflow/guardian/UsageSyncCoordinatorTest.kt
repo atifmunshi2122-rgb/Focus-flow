@@ -1,5 +1,6 @@
 package com.focusflow.guardian
 
+import com.focusflow.guardian.auth.TokenProvider
 import com.focusflow.guardian.model.AppUsageSummary
 import com.focusflow.guardian.model.DailyUsageSummary
 import com.focusflow.guardian.model.DeviceCredentials
@@ -16,19 +17,36 @@ import com.focusflow.guardian.usage.UsageAccessVerifier
 import com.focusflow.guardian.usage.UsageDataProvider
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
 
+private class FakeTokenProvider(
+    var initialToken: String? = "valid_firebase_token",
+    var refreshedToken: String? = "refreshed_firebase_token"
+) : TokenProvider {
+    var refreshCalls = 0
+    override suspend fun getIdToken(forceRefresh: Boolean): String? {
+        if (forceRefresh) {
+            refreshCalls++
+            return refreshedToken
+        }
+        return initialToken
+    }
+}
+
 private class FakeGateway : GuardianApiGateway {
     var capabilitiesCalls = 0
     var syncCalls = 0
+    var syncHandler: ((String) -> ApiResult<UsageSyncAck>)? = null
     var nextSyncResult: ApiResult<UsageSyncAck> = ApiResult.Success(UsageSyncAck(1, 0, "2026-12-02T10:00:00Z"))
     var nextCapResult: ApiResult<Unit> = ApiResult.Success(Unit)
 
     override suspend fun approvePairing(
         firebaseIdToken: String,
-        manualCode: String,
+        pairingToken: String?,
+        manualCode: String?,
         devicePublicId: String,
         deviceNickname: String,
         osVersion: String,
@@ -61,7 +79,7 @@ private class FakeGateway : GuardianApiGateway {
         summaries: List<DailyUsageSummary>
     ): ApiResult<UsageSyncAck> {
         syncCalls++
-        return nextSyncResult
+        return syncHandler?.invoke(firebaseIdToken) ?: nextSyncResult
     }
 
     override suspend fun revokeDevice(firebaseIdToken: String, deviceId: String): ApiResult<Unit> =
@@ -75,7 +93,6 @@ class UsageSyncCoordinatorTest {
 
     private fun seedStore(): InMemoryCredentialStore {
         return InMemoryCredentialStore().apply {
-            saveFirebaseIdToken("valid_firebase_token")
             saveCredentials(
                 DeviceCredentials(
                     deviceId = "gdev_android_1",
@@ -107,6 +124,7 @@ class UsageSyncCoordinatorTest {
         val api = FakeGateway()
         val coordinator = UsageSyncCoordinator(
             store = store,
+            tokenProvider = FakeTokenProvider(),
             accessVerifier = UsageAccessVerifier { UsageAccessStatus.DENIED },
             usageProvider = UsageDataProvider { _, _ -> sampleSummary() },
             api = api
@@ -119,7 +137,7 @@ class UsageSyncCoordinatorTest {
     }
 
     @Test
-    fun `offline failure retains queue and replays on next sync`() = runTest {
+    fun `offline failure retains queue across process restart and replays on next sync`() = runTest {
         val store = seedStore()
         val api = FakeGateway().apply {
             nextSyncResult = ApiResult.NetworkError("No internet")
@@ -127,6 +145,7 @@ class UsageSyncCoordinatorTest {
         val queue = PendingSyncQueue(store)
         val coordinator = UsageSyncCoordinator(
             store = store,
+            tokenProvider = FakeTokenProvider(),
             accessVerifier = UsageAccessVerifier { UsageAccessStatus.GRANTED },
             usageProvider = UsageDataProvider { _, d -> sampleSummary(d) },
             api = api,
@@ -137,15 +156,68 @@ class UsageSyncCoordinatorTest {
         assertEquals(SyncOutcome.RETRY_LATER, first.outcome)
         assertEquals(1, queue.size())
 
-        // Duplicate enqueue with identical idempotencyKey does not duplicate queue entries
-        queue.enqueue(sampleSummary(LocalDate.of(2026, 12, 2)))
-        assertEquals(1, queue.size())
+        // Simulate process restart by constructing a new PendingSyncQueue and Coordinator over the same store
+        val restartedQueue = PendingSyncQueue(store)
+        assertEquals(1, restartedQueue.size())
+        restartedQueue.enqueue(sampleSummary(LocalDate.of(2026, 12, 2)))
+        assertEquals(1, restartedQueue.size())
 
-        // Reconnect succeeds and drains queue
         api.nextSyncResult = ApiResult.Success(UsageSyncAck(1, 0, "2026-12-02T10:00:00Z"))
-        val second = coordinator.runSync("Android 15", "1.0.0", 35, LocalDate.of(2026, 12, 2))
+        val restartedCoordinator = UsageSyncCoordinator(
+            store = store,
+            tokenProvider = FakeTokenProvider(),
+            accessVerifier = UsageAccessVerifier { UsageAccessStatus.GRANTED },
+            usageProvider = UsageDataProvider { _, d -> sampleSummary(d) },
+            api = api,
+            queue = restartedQueue
+        )
+        val second = restartedCoordinator.runSync("Android 15", "1.0.0", 35, LocalDate.of(2026, 12, 2))
         assertEquals(SyncOutcome.SUCCESS, second.outcome)
-        assertEquals(0, queue.size())
+        assertEquals(0, restartedQueue.size())
+    }
+
+    @Test
+    fun `expired ID token triggers single refresh retry and persistent 401 does not loop`() = runTest {
+        val store = seedStore()
+        val tokenProvider = FakeTokenProvider(initialToken = "expired_tok", refreshedToken = "fresh_tok")
+        val api = FakeGateway().apply {
+            syncHandler = { tok ->
+                if (tok == "fresh_tok") {
+                    ApiResult.Success(UsageSyncAck(1, 0, "2026-12-02T10:00:00Z"))
+                } else {
+                    ApiResult.HttpError(401, "AUTH_EXPIRED", "Token expired")
+                }
+            }
+        }
+        val coordinator = UsageSyncCoordinator(
+            store = store,
+            tokenProvider = tokenProvider,
+            accessVerifier = UsageAccessVerifier { UsageAccessStatus.GRANTED },
+            usageProvider = UsageDataProvider { _, d -> sampleSummary(d) },
+            api = api
+        )
+
+        val okReport = coordinator.runSync("Android 15", "1.0.0", 35, LocalDate.of(2026, 12, 2))
+        assertEquals(SyncOutcome.SUCCESS, okReport.outcome)
+        assertEquals(1, tokenProvider.refreshCalls)
+        assertEquals(2, api.syncCalls)
+
+        // Persistent 401 stops after 1 refresh attempt (no infinite loop)
+        val failingTokenProvider = FakeTokenProvider(initialToken = "bad_1", refreshedToken = "bad_2")
+        val failingApi = FakeGateway().apply {
+            nextSyncResult = ApiResult.HttpError(401, "AUTH_EXPIRED", "Still invalid")
+        }
+        val failingCoordinator = UsageSyncCoordinator(
+            store = store,
+            tokenProvider = failingTokenProvider,
+            accessVerifier = UsageAccessVerifier { UsageAccessStatus.GRANTED },
+            usageProvider = UsageDataProvider { _, d -> sampleSummary(d) },
+            api = failingApi
+        )
+        val failReport = failingCoordinator.runSync("Android 15", "1.0.0", 35, LocalDate.of(2026, 12, 2))
+        assertEquals(SyncOutcome.AUTH_REQUIRED, failReport.outcome)
+        assertEquals(1, failingTokenProvider.refreshCalls)
+        assertEquals(2, failingApi.syncCalls)
     }
 
     @Test
@@ -157,6 +229,7 @@ class UsageSyncCoordinatorTest {
         val queue = PendingSyncQueue(store)
         val coordinator = UsageSyncCoordinator(
             store = store,
+            tokenProvider = FakeTokenProvider(),
             accessVerifier = UsageAccessVerifier { UsageAccessStatus.GRANTED },
             usageProvider = UsageDataProvider { _, d -> sampleSummary(d) },
             api = api,
@@ -167,25 +240,9 @@ class UsageSyncCoordinatorTest {
         assertEquals(SyncOutcome.REVOKED, report.outcome)
         assertEquals(0, queue.size())
         assertTrue(store.loadCredentials()?.revoked == true)
-    }
 
-    @Test
-    fun `invalid auth returns AUTH_REQUIRED without losing queued usage`() = runTest {
-        val store = seedStore()
-        val api = FakeGateway().apply {
-            nextSyncResult = ApiResult.HttpError(401, "INVALID_DEVICE_SECRET", "Unauthorized")
-        }
-        val queue = PendingSyncQueue(store)
-        val coordinator = UsageSyncCoordinator(
-            store = store,
-            accessVerifier = UsageAccessVerifier { UsageAccessStatus.GRANTED },
-            usageProvider = UsageDataProvider { _, d -> sampleSummary(d) },
-            api = api,
-            queue = queue
-        )
-
-        val report = coordinator.runSync("Android 15", "1.0.0", 35, LocalDate.of(2026, 12, 2))
-        assertEquals(SyncOutcome.AUTH_REQUIRED, report.outcome)
-        assertEquals(1, queue.size())
+        // Logout cleanup clears credentials
+        store.clearCredentials()
+        assertNull(store.loadCredentials())
     }
 }

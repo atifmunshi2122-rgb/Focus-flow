@@ -1,5 +1,6 @@
 package com.focusflow.guardian.sync
 
+import com.focusflow.guardian.auth.TokenProvider
 import com.focusflow.guardian.model.SyncMetadata
 import com.focusflow.guardian.model.UsageAccessStatus
 import com.focusflow.guardian.network.ApiResult
@@ -27,10 +28,12 @@ data class SyncReport(
 )
 
 /**
- * Coordinates permission checks, local aggregation, offline queuing, and idempotent upload.
+ * Coordinates permission checks, Firebase ID token retrieval (with single-retry refresh),
+ * local aggregation, offline queuing, and idempotent upload.
  */
 class UsageSyncCoordinator(
     private val store: CredentialStore,
+    private val tokenProvider: TokenProvider,
     private val accessVerifier: UsageAccessVerifier,
     private val usageProvider: UsageDataProvider,
     private val api: GuardianApiGateway,
@@ -50,12 +53,12 @@ class UsageSyncCoordinator(
             return SyncReport(SyncOutcome.REVOKED, message = "Device has been revoked.")
         }
 
-        val token = store.loadFirebaseIdToken()
-        if (token.isNullOrBlank()) {
+        val initialToken = tokenProvider.getIdToken(forceRefresh = false)
+        if (initialToken.isNullOrBlank()) {
             return SyncReport(
                 SyncOutcome.AUTH_REQUIRED,
                 pendingQueueSize = queue.size(),
-                message = "Firebase ID token required to authenticate sync."
+                message = "Sign in with your FocusFlow account to sync usage."
             )
         }
 
@@ -64,7 +67,11 @@ class UsageSyncCoordinator(
 
         // If Usage Access is not granted, report capability status and never fabricate usage.
         if (permStatus != UsageAccessStatus.GRANTED) {
-            return when (val capRes = api.registerCapabilities(token, creds, permStatus, osVersion, appVersion, sdkInt)) {
+            return when (
+                val capRes = executeWithSingleTokenRefresh(initialToken) { token ->
+                    api.registerCapabilities(token, creds, permStatus, osVersion, appVersion, sdkInt)
+                }
+            ) {
                 is ApiResult.Success -> {
                     store.saveSyncMetadata(
                         prevMeta.copy(lastPermissionStatus = permStatus, lastSyncError = null)
@@ -91,8 +98,11 @@ class UsageSyncCoordinator(
 
         val batch = queue.peekBatch(limit = 14)
         if (batch.isEmpty()) {
-            // Still send a heartbeat so connection status stays accurate.
-            return when (val hb = api.sendHeartbeat(token, creds, permStatus, osVersion)) {
+            return when (
+                val hb = executeWithSingleTokenRefresh(initialToken) { token ->
+                    api.sendHeartbeat(token, creds, permStatus, osVersion)
+                }
+            ) {
                 is ApiResult.Success -> {
                     store.saveSyncMetadata(prevMeta.copy(lastPermissionStatus = permStatus, lastSyncError = null))
                     SyncReport(SyncOutcome.SUCCESS, message = "Heartbeat sent; no new usage intervals.")
@@ -102,7 +112,11 @@ class UsageSyncCoordinator(
             }
         }
 
-        return when (val syncRes = api.syncUsageSummaries(token, creds, permStatus, batch)) {
+        return when (
+            val syncRes = executeWithSingleTokenRefresh(initialToken) { token ->
+                api.syncUsageSummaries(token, creds, permStatus, batch)
+            }
+        ) {
             is ApiResult.Success -> {
                 queue.removeAcked(batch.map { it.dateStr })
                 val syncedAt = syncRes.data.lastUsageSyncAt.ifBlank { prevMeta.lastSyncAt }
@@ -131,6 +145,24 @@ class UsageSyncCoordinator(
                 )
             }
         }
+    }
+
+    /**
+     * Retries at most once with forceRefresh=true on 401 (excluding INVALID_DEVICE_SECRET),
+     * preventing infinite refresh loops.
+     */
+    private suspend fun <T> executeWithSingleTokenRefresh(
+        initialToken: String,
+        call: suspend (String) -> ApiResult<T>
+    ): ApiResult<T> {
+        val first = call(initialToken)
+        if (first is ApiResult.HttpError && first.statusCode == 401 && first.code != "INVALID_DEVICE_SECRET") {
+            val refreshed = tokenProvider.getIdToken(forceRefresh = true)
+            if (!refreshed.isNullOrBlank() && refreshed != initialToken) {
+                return call(refreshed)
+            }
+        }
+        return first
     }
 
     private fun handleHttpFailure(

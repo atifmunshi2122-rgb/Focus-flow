@@ -22,7 +22,8 @@ data class RawUsageEvent(
 ) {
     enum class EventKind {
         FOREGROUND,
-        BACKGROUND
+        BACKGROUND,
+        SYSTEM_SHUTDOWN
     }
 }
 
@@ -88,6 +89,18 @@ object UsageStatsAggregator {
                         lastUsedMap[ev.packageName] = maxOf(lastUsedMap[ev.packageName] ?: 0L, ev.timestampMs)
                         lastObservedMs = maxOf(lastObservedMs ?: 0L, ev.timestampMs)
                     }
+                }
+                RawUsageEvent.EventKind.SYSTEM_SHUTDOWN -> {
+                    // Close all open foreground sessions at reboot/shutdown to prevent over-counting
+                    for ((pkg, start) in activeStarts) {
+                        if (ev.timestampMs >= start) {
+                            val delta = (ev.timestampMs - start).coerceAtMost(MAX_DAILY_MS)
+                            foregroundTotals[pkg] = (foregroundTotals[pkg] ?: 0L) + delta
+                            lastUsedMap[pkg] = maxOf(lastUsedMap[pkg] ?: 0L, ev.timestampMs)
+                            lastObservedMs = maxOf(lastObservedMs ?: 0L, ev.timestampMs)
+                        }
+                    }
+                    activeStarts.clear()
                 }
             }
         }
@@ -163,9 +176,12 @@ class AndroidUsageStatsCollector(
                 UsageEvents.Event.MOVE_TO_FOREGROUND -> RawUsageEvent.EventKind.FOREGROUND
                 UsageEvents.Event.ACTIVITY_PAUSED,
                 UsageEvents.Event.MOVE_TO_BACKGROUND -> RawUsageEvent.EventKind.BACKGROUND
+                UsageEvents.Event.DEVICE_SHUTDOWN -> RawUsageEvent.EventKind.SYSTEM_SHUTDOWN
                 else -> null
             }
-            if (kind != null && !event.packageName.isNullOrBlank()) {
+            if (kind == RawUsageEvent.EventKind.SYSTEM_SHUTDOWN) {
+                events.add(RawUsageEvent("android", kind, event.timeStamp))
+            } else if (kind != null && !event.packageName.isNullOrBlank()) {
                 events.add(RawUsageEvent(event.packageName, kind, event.timeStamp))
             }
         }

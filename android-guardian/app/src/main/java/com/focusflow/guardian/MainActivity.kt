@@ -1,14 +1,19 @@
 package com.focusflow.guardian
 
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
+import com.focusflow.guardian.auth.AuthResult
+import com.focusflow.guardian.auth.AuthUserSummary
+import com.focusflow.guardian.auth.FirebaseAuthManager
 import com.focusflow.guardian.model.ConnectionState
 import com.focusflow.guardian.model.DailyUsageSummary
 import com.focusflow.guardian.model.DeviceCredentials
@@ -16,6 +21,9 @@ import com.focusflow.guardian.model.SyncMetadata
 import com.focusflow.guardian.model.UsageAccessStatus
 import com.focusflow.guardian.network.ApiResult
 import com.focusflow.guardian.network.HttpGuardianApiClient
+import com.focusflow.guardian.pairing.ParsedPairingInput
+import com.focusflow.guardian.pairing.PairingParseResult
+import com.focusflow.guardian.pairing.PairingQrParser
 import com.focusflow.guardian.security.EncryptedCredentialStore
 import com.focusflow.guardian.sync.PendingSyncQueue
 import com.focusflow.guardian.sync.SyncOutcome
@@ -25,49 +33,93 @@ import com.focusflow.guardian.ui.GuardianAppScreen
 import com.focusflow.guardian.ui.GuardianTheme
 import com.focusflow.guardian.usage.AndroidUsageAccessChecker
 import com.focusflow.guardian.usage.AndroidUsageStatsCollector
+import com.google.android.gms.auth.api.signin.GoogleSignIn
+import com.google.android.gms.auth.api.signin.GoogleSignInOptions
+import com.google.android.gms.common.api.ApiException
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
     private lateinit var store: EncryptedCredentialStore
+    private lateinit var authManager: FirebaseAuthManager
     private lateinit var accessChecker: AndroidUsageAccessChecker
     private lateinit var collector: AndroidUsageStatsCollector
     private lateinit var api: HttpGuardianApiClient
     private lateinit var queue: PendingSyncQueue
     private lateinit var coordinator: UsageSyncCoordinator
 
+    private var firebaseConfiguredState by mutableStateOf(false)
+    private var currentUserState by mutableStateOf<AuthUserSummary?>(null)
     private var credentialsState by mutableStateOf<DeviceCredentials?>(null)
     private var permissionState by mutableStateOf(UsageAccessStatus.UNKNOWN)
     private var connectionState by mutableStateOf(ConnectionState.UNPAIRED)
     private var syncMetaState by mutableStateOf(SyncMetadata())
     private var pendingSizeState by mutableIntStateOf(0)
     private var todaySummaryState by mutableStateOf<DailyUsageSummary?>(null)
+    private var scannedPairingState by mutableStateOf<ParsedPairingInput?>(null)
     private var bannerMessage by mutableStateOf<String?>(null)
     private var isBusyState by mutableStateOf(false)
+
+    private val googleSignInLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val task = GoogleSignIn.getSignedInAccountFromIntent(result.data)
+        try {
+            val account = task.getResult(ApiException::class.java)
+            val idToken = account.idToken
+            if (idToken.isNullOrBlank()) {
+                bannerMessage = "Google Sign-In did not return an ID token. Ensure Web Client ID is configured in google-services.json."
+                isBusyState = false
+            } else {
+                lifecycleScope.launch {
+                    when (val authRes = authManager.signInWithGoogleIdToken(idToken)) {
+                        is AuthResult.Success -> bannerMessage = "Signed in as ${authRes.email ?: authRes.uid}."
+                        is AuthResult.Failure -> bannerMessage = authRes.message
+                    }
+                    isBusyState = false
+                    refreshLocalState()
+                }
+            }
+        } catch (e: ApiException) {
+            bannerMessage = "Google Sign-In failed (code ${e.statusCode})."
+            isBusyState = false
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         store = EncryptedCredentialStore(applicationContext)
+        authManager = FirebaseAuthManager(applicationContext)
         accessChecker = AndroidUsageAccessChecker(applicationContext)
         collector = AndroidUsageStatsCollector(applicationContext, accessChecker)
         api = HttpGuardianApiClient(BuildConfig.GUARDIAN_API_BASE_URL)
         queue = PendingSyncQueue(store)
-        coordinator = UsageSyncCoordinator(store, accessChecker, collector, api, queue)
+        coordinator = UsageSyncCoordinator(store, authManager, accessChecker, collector, api, queue)
 
         refreshLocalState()
 
         setContent {
             GuardianTheme {
                 GuardianAppScreen(
+                    isFirebaseConfigured = firebaseConfiguredState,
+                    currentUser = currentUserState,
                     credentials = credentialsState,
                     usageAccessStatus = permissionState,
                     connectionState = connectionState,
                     syncMetadata = syncMetaState,
                     pendingQueueSize = pendingSizeState,
                     todaySummary = todaySummaryState,
+                    scannedPairingInput = scannedPairingState,
                     statusBannerMessage = bannerMessage,
                     isBusy = isBusyState,
+                    onSignInWithEmail = ::handleEmailSignIn,
+                    onSignInWithGoogle = ::handleGoogleSignIn,
+                    onSignOut = ::handleSignOut,
+                    onLaunchQrScanner = ::launchQrScanner,
                     onPairDevice = ::handlePairDevice,
                     onOpenUsageAccessSettings = ::openUsageAccessSettings,
                     onManualSync = ::handleManualSync,
@@ -84,6 +136,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshLocalState() {
+        firebaseConfiguredState = authManager.isFirebaseConfigured
+        currentUserState = authManager.currentUser()
         val creds = store.loadCredentials()
         val perm = accessChecker.checkUsageAccess()
         val meta = store.loadSyncMetadata()
@@ -101,6 +155,7 @@ class MainActivity : ComponentActivity() {
         }
 
         connectionState = when {
+            currentUserState == null -> ConnectionState.AUTH_EXPIRED
             creds == null -> ConnectionState.UNPAIRED
             creds.revoked -> ConnectionState.REVOKED
             perm != UsageAccessStatus.GRANTED -> ConnectionState.PERMISSION_REQUIRED
@@ -110,10 +165,74 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun handleEmailSignIn(email: String, password: String) {
+        isBusyState = true
+        bannerMessage = null
+        lifecycleScope.launch {
+            when (val res = authManager.signInWithEmail(email, password)) {
+                is AuthResult.Success -> bannerMessage = "Signed in as ${res.email ?: res.uid}."
+                is AuthResult.Failure -> bannerMessage = res.message
+            }
+            isBusyState = false
+            refreshLocalState()
+        }
+    }
+
+    private fun handleGoogleSignIn() {
+        if (!authManager.isFirebaseConfigured) {
+            bannerMessage = "Add google-services.json before using Google Sign-In."
+            return
+        }
+        val clientIdRes = resources.getIdentifier("default_web_client_id", "string", packageName)
+        if (clientIdRes == 0) {
+            bannerMessage = "default_web_client_id not found. Re-download google-services.json with OAuth client configured."
+            return
+        }
+        isBusyState = true
+        val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+            .requestIdToken(getString(clientIdRes))
+            .requestEmail()
+            .build()
+        val client = GoogleSignIn.getClient(this, gso)
+        val intent: Intent = client.signInIntent
+        googleSignInLauncher.launch(intent)
+    }
+
+    private fun handleSignOut() {
+        UsageSyncWorker.cancelAllSync(applicationContext)
+        store.clearCredentials()
+        authManager.signOut()
+        scannedPairingState = null
+        bannerMessage = "Signed out and cleared local device credentials."
+        refreshLocalState()
+    }
+
+    private fun launchQrScanner() {
+        val options = GmsBarcodeScannerOptions.Builder()
+            .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+            .build()
+        val scanner = GmsBarcodeScanning.getClient(this, options)
+        scanner.startScan()
+            .addOnSuccessListener { barcode ->
+                val raw = barcode.rawValue.orEmpty()
+                when (val parsed = PairingQrParser.parseQrPayload(raw)) {
+                    is PairingParseResult.Valid -> {
+                        scannedPairingState = parsed.input
+                        bannerMessage = "QR code scanned. Review consent and tap Confirm & Pair Device."
+                    }
+                    is PairingParseResult.Invalid -> {
+                        bannerMessage = parsed.reason
+                    }
+                }
+            }
+            .addOnFailureListener { e ->
+                bannerMessage = e.localizedMessage ?: "QR scanner unavailable on this device. Enter manual code instead."
+            }
+    }
+
     private fun handlePairDevice(
-        manualCode: String,
+        pairing: ParsedPairingInput,
         nickname: String,
-        firebaseToken: String,
         consentAccepted: Boolean
     ) {
         if (!consentAccepted) {
@@ -123,11 +242,18 @@ class MainActivity : ComponentActivity() {
         isBusyState = true
         bannerMessage = null
         lifecycleScope.launch {
-            store.saveFirebaseIdToken(firebaseToken)
+            val token = authManager.getIdToken(forceRefresh = false)
+            if (token.isNullOrBlank()) {
+                bannerMessage = "Please sign in again before pairing."
+                isBusyState = false
+                refreshLocalState()
+                return@launch
+            }
             val publicId = store.getOrCreateDevicePublicId()
             val res = api.approvePairing(
-                firebaseIdToken = firebaseToken.trim(),
-                manualCode = manualCode.trim(),
+                firebaseIdToken = token,
+                pairingToken = pairing.pairingToken,
+                manualCode = pairing.manualCode,
                 devicePublicId = publicId,
                 deviceNickname = nickname.trim().ifBlank { Build.MODEL ?: "Android Device" },
                 osVersion = "Android ${Build.VERSION.RELEASE}",
@@ -136,15 +262,12 @@ class MainActivity : ComponentActivity() {
             when (res) {
                 is ApiResult.Success -> {
                     store.saveCredentials(res.data)
+                    scannedPairingState = null
                     UsageSyncWorker.schedulePeriodicSync(applicationContext)
                     bannerMessage = "Paired successfully as \"${res.data.deviceNickname}\"."
                 }
-                is ApiResult.HttpError -> {
-                    bannerMessage = "Pairing failed: ${res.message}"
-                }
-                is ApiResult.NetworkError -> {
-                    bannerMessage = "Network error: ${res.message}"
-                }
+                is ApiResult.HttpError -> bannerMessage = "Pairing failed: ${res.message}"
+                is ApiResult.NetworkError -> bannerMessage = "Network error: ${res.message}"
             }
             isBusyState = false
             refreshLocalState()
@@ -176,13 +299,14 @@ class MainActivity : ComponentActivity() {
 
     private fun handleDeleteUsageData() {
         val creds = store.loadCredentials() ?: return
-        val token = store.loadFirebaseIdToken()
-        if (token.isNullOrBlank()) {
-            bannerMessage = "Sign-in token required to delete remote usage data."
-            return
-        }
         isBusyState = true
         lifecycleScope.launch {
+            val token = authManager.getIdToken(forceRefresh = false)
+            if (token.isNullOrBlank()) {
+                bannerMessage = "Sign-in required to delete remote usage data."
+                isBusyState = false
+                return@launch
+            }
             when (val res = api.deleteUsageHistory(token, creds.deviceId)) {
                 is ApiResult.Success -> {
                     queue.clear()
@@ -199,14 +323,15 @@ class MainActivity : ComponentActivity() {
 
     private fun handleRevokeAndDisconnect() {
         val creds = store.loadCredentials()
-        val token = store.loadFirebaseIdToken()
         isBusyState = true
         lifecycleScope.launch {
+            val token = authManager.getIdToken(forceRefresh = false)
             if (creds != null && !creds.revoked && !token.isNullOrBlank()) {
                 api.revokeDevice(token, creds.deviceId)
             }
             UsageSyncWorker.cancelAllSync(applicationContext)
             store.clearCredentials()
+            scannedPairingState = null
             bannerMessage = "Device disconnected and local credentials cleared."
             isBusyState = false
             refreshLocalState()

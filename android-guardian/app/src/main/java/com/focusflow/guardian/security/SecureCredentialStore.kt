@@ -16,9 +16,6 @@ interface CredentialStore {
     fun markRevoked()
     fun clearCredentials()
 
-    fun saveFirebaseIdToken(token: String)
-    fun loadFirebaseIdToken(): String?
-
     fun saveSyncMetadata(meta: SyncMetadata)
     fun loadSyncMetadata(): SyncMetadata
 
@@ -107,12 +104,6 @@ class EncryptedCredentialStore(context: Context) : CredentialStore {
             .apply()
     }
 
-    override fun saveFirebaseIdToken(token: String) {
-        prefs.edit().putString(KEY_ID_TOKEN, token.trim()).apply()
-    }
-
-    override fun loadFirebaseIdToken(): String? = prefs.getString(KEY_ID_TOKEN, null)
-
     override fun saveSyncMetadata(meta: SyncMetadata) {
         prefs.edit()
             .putString(KEY_LAST_SYNC_AT, meta.lastSyncAt)
@@ -148,7 +139,6 @@ class EncryptedCredentialStore(context: Context) : CredentialStore {
         private const val KEY_CONSENT = "consent_accepted"
         private const val KEY_PAIRED_AT = "paired_at"
         private const val KEY_REVOKED = "revoked"
-        private const val KEY_ID_TOKEN = "firebase_id_token"
         private const val KEY_LAST_SYNC_AT = "last_sync_at"
         private const val KEY_LAST_SYNC_ERROR = "last_sync_error"
         private const val KEY_LAST_PERM_STATUS = "last_perm_status"
@@ -162,7 +152,6 @@ class EncryptedCredentialStore(context: Context) : CredentialStore {
 class InMemoryCredentialStore : CredentialStore {
     private var publicId = "android_test_device_01"
     private var creds: DeviceCredentials? = null
-    private var idToken: String? = null
     private var syncMeta = SyncMetadata()
     private var pendingQueueJson: String? = null
 
@@ -175,8 +164,6 @@ class InMemoryCredentialStore : CredentialStore {
         pendingQueueJson = null
         syncMeta = SyncMetadata()
     }
-    override fun saveFirebaseIdToken(token: String) { idToken = token }
-    override fun loadFirebaseIdToken(): String? = idToken
     override fun saveSyncMetadata(meta: SyncMetadata) { syncMeta = meta }
     override fun loadSyncMetadata(): SyncMetadata = syncMeta
     override fun savePendingQueueJson(json: String) { pendingQueueJson = json }

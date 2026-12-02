@@ -76,4 +76,29 @@ class UsageStatsAggregatorTest {
         assertNull(summary.firstObservedAt)
         assertNull(summary.lastObservedAt)
     }
+
+    @Test
+    fun `system shutdown closes open foreground session without overcounting`() {
+        val zone = ZoneId.of("UTC")
+        val date = LocalDate.of(2026, 12, 2)
+        val dayStart = date.atStartOfDay(zone).toInstant().toEpochMilli()
+
+        val events = listOf(
+            RawUsageEvent("com.example.study", RawUsageEvent.EventKind.FOREGROUND, dayStart + 100_000L),
+            RawUsageEvent("android", RawUsageEvent.EventKind.SYSTEM_SHUTDOWN, dayStart + 400_000L)
+        )
+
+        val summary = UsageStatsAggregator.aggregateDay(
+            deviceId = "gdev_1",
+            date = date,
+            zoneId = zone,
+            events = events,
+            metadataLookup = { PackageMetadata("Study App", UsageCategory.EDUCATION) },
+            windowEndMs = dayStart + 3_600_000L,
+            aggregatedAtMs = dayStart + 3_600_000L
+        )
+
+        assertEquals(300_000L, summary.totalForegroundMs)
+        assertEquals(1, summary.apps.size)
+    }
 }
