@@ -19,6 +19,7 @@ import android.os.IBinder
 import android.util.Base64
 import com.focusflow.guardian.BuildConfig
 import com.focusflow.guardian.auth.FirebaseAuthManager
+import com.focusflow.guardian.network.ApiResult
 import com.focusflow.guardian.network.HttpGuardianApiClient
 import com.focusflow.guardian.security.EncryptedCredentialStore
 import kotlinx.coroutines.CoroutineScope
@@ -130,30 +131,57 @@ class GuardianScreenshotService : Service() {
         imageReader = reader
 
         var handled = false
+        val timeoutRunnable = Runnable {
+            if (!handled) {
+                handled = true
+                reportBlockedAndStop(session.sessionId, "capture_timeout")
+            }
+        }
+        handler.postDelayed(timeoutRunnable, 12_000L)
+
         reader.setOnImageAvailableListener({ r ->
             if (handled) return@setOnImageAvailableListener
             val image = try {
                 r.acquireLatestImage()
             } catch (_: SecurityException) {
                 handled = true
+                handler.removeCallbacks(timeoutRunnable)
                 reportBlockedAndStop(session.sessionId, "flag_secure_or_protected")
                 return@setOnImageAvailableListener
             } ?: return@setOnImageAvailableListener
 
             handled = true
+            handler.removeCallbacks(timeoutRunnable)
             try {
                 val plane = image.planes[0]
                 val rowStride = plane.rowStride
-                val pixelStride = plane.pixelStride
-                val rowPadding = rowStride - pixelStride * width
-                val bitmap = Bitmap.createBitmap(
-                    width + rowPadding / pixelStride,
-                    height,
-                    Bitmap.Config.ARGB_8888
-                )
-                bitmap.copyPixelsFromBuffer(plane.buffer)
-                val cropped = Bitmap.createBitmap(bitmap, 0, 0, width, height)
-                bitmap.recycle()
+                val pixelStride = plane.pixelStride.coerceAtLeast(4)
+                val buffer = plane.buffer
+                val cropped = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                val rowBytes = width * pixelStride
+                if (rowStride == rowBytes && buffer.remaining() >= height * rowBytes) {
+                    cropped.copyPixelsFromBuffer(buffer)
+                } else {
+                    // Copy row-by-row to avoid BufferUnderflowException when final row omits trailing rowPadding
+                    val pixels = IntArray(width * height)
+                    val rowBuf = ByteArray(rowBytes)
+                    for (y in 0 until height) {
+                        val rowOffset = y * rowStride
+                        if (rowOffset + rowBytes > buffer.limit()) break
+                        buffer.position(rowOffset)
+                        buffer.get(rowBuf, 0, rowBytes)
+                        val pixelOffset = y * width
+                        for (x in 0 until width) {
+                            val bIdx = x * pixelStride
+                            val rCh = rowBuf[bIdx].toInt() and 0xFF
+                            val gCh = rowBuf[bIdx + 1].toInt() and 0xFF
+                            val bCh = rowBuf[bIdx + 2].toInt() and 0xFF
+                            val aCh = rowBuf[bIdx + 3].toInt() and 0xFF
+                            pixels[pixelOffset + x] = (aCh shl 24) or (rCh shl 16) or (gCh shl 8) or bCh
+                        }
+                    }
+                    cropped.setPixels(pixels, 0, width, 0, 0, width, height)
+                }
 
                 val out = ByteArrayOutputStream()
                 cropped.compress(Bitmap.CompressFormat.JPEG, 82, out)
@@ -191,9 +219,9 @@ class GuardianScreenshotService : Service() {
             val auth = FirebaseAuthManager(applicationContext)
             val api = HttpGuardianApiClient(BuildConfig.GUARDIAN_API_BASE_URL)
             val creds = store.loadCredentials()
-            val token = auth.getIdToken(false)
+            var token = auth.getIdToken(false)
             if (creds != null && !token.isNullOrBlank()) {
-                api.submitScreenshot(
+                var res = api.submitScreenshot(
                     firebaseIdToken = token,
                     credentials = creds,
                     sessionId = sessionId,
@@ -202,6 +230,31 @@ class GuardianScreenshotService : Service() {
                     mimeType = "image/jpeg",
                     imageBase64 = imageBase64
                 )
+                if (res !is ApiResult.Success) {
+                    token = auth.getIdToken(true)
+                    if (!token.isNullOrBlank()) {
+                        res = api.submitScreenshot(
+                            firebaseIdToken = token,
+                            credentials = creds,
+                            sessionId = sessionId,
+                            captureBlocked = false,
+                            blockReason = null,
+                            mimeType = "image/jpeg",
+                            imageBase64 = imageBase64
+                        )
+                    }
+                }
+                if (res !is ApiResult.Success && !token.isNullOrBlank()) {
+                    api.submitScreenshot(
+                        firebaseIdToken = token,
+                        credentials = creds,
+                        sessionId = sessionId,
+                        captureBlocked = true,
+                        blockReason = "screenshot_upload_failed",
+                        mimeType = null,
+                        imageBase64 = null
+                    )
+                }
             }
             stopSelf()
         }

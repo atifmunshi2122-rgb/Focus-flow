@@ -56,6 +56,7 @@ export const GuardianLivePlayer: React.FC<GuardianLivePlayerProps> = ({
   const isAudioSession = session.sessionType === 'microphone_audio';
   const [hasMediaTrack, setHasMediaTrack] = useState(false);
   const [viewerMuted, setViewerMuted] = useState(false);
+  const [audioBlockedByBrowser, setAudioBlockedByBrowser] = useState(false);
   const [iceState, setIceState] = useState<string>('new');
   const [elapsedSec, setElapsedSec] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -65,6 +66,18 @@ export const GuardianLivePlayer: React.FC<GuardianLivePlayerProps> = ({
       audioRef.current.muted = viewerMuted;
     }
   }, [viewerMuted]);
+
+  const attemptAudioPlay = () => {
+    const el = audioRef.current;
+    if (!el) return;
+    el.muted = viewerMuted;
+    const playPromise = el.play();
+    if (playPromise && typeof playPromise.then === 'function') {
+      playPromise
+        .then(() => setAudioBlockedByBrowser(false))
+        .catch(() => setAudioBlockedByBrowser(true));
+    }
+  };
 
   useEffect(() => {
     if (session.status !== 'live' && session.status !== 'connecting') {
@@ -100,6 +113,7 @@ export const GuardianLivePlayer: React.FC<GuardianLivePlayerProps> = ({
         if (audioRef.current) {
           audioRef.current.srcObject = stream;
           audioRef.current.muted = viewerMuted;
+          attemptAudioPlay();
         }
       } else if (videoRef.current) {
         videoRef.current.srcObject = stream;
@@ -266,9 +280,20 @@ export const GuardianLivePlayer: React.FC<GuardianLivePlayerProps> = ({
         </div>
       )}
 
+      {/* Always keep audio element mounted so any incoming WebRTC audio track can play */}
+      <audio ref={audioRef} autoPlay playsInline className="hidden" />
+
+      {audioBlockedByBrowser && !viewerMuted && !isTerminated && (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200 flex items-center justify-between gap-3">
+          <span>Browser autoplay blocked audio playback. Click to start hearing live microphone audio.</span>
+          <ThemeButton size="sm" variant="primary" onClick={attemptAudioPlay}>
+            Enable Audio
+          </ThemeButton>
+        </div>
+      )}
+
       {isAudioSession ? (
         <div className="rounded-xl border border-[var(--ff-border-subtle)] bg-black/50 p-5 text-center space-y-2">
-          <audio ref={audioRef} autoPlay className="hidden" />
           {hasMediaTrack && !isTerminated ? (
             <>
               <Mic className={`w-8 h-8 mx-auto ${viewerMuted ? 'text-amber-400' : 'text-emerald-400 animate-pulse'}`} />

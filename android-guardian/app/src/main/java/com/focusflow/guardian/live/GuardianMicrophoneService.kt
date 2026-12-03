@@ -155,7 +155,10 @@ class GuardianMicrophoneService : Service() {
                     stopAndReport("webrtc_failed")
                 }
             },
-            enableAudioCapture = true
+            enableAudioCapture = true,
+            onAudioCaptureError = { reason ->
+                stopAndReport(reason)
+            }
         )
         peerClient = client
 

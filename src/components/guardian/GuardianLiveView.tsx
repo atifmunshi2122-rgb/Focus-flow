@@ -83,7 +83,9 @@ export const GuardianLiveView: React.FC<GuardianLiveViewProps> = ({ families }) 
           setCapturedScreenshot(shotRes.screenshot);
           void loadSessions();
         }
-      } catch {}
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to retrieve screenshot.');
+      }
     }, 2000);
 
     return () => window.clearInterval(timer);

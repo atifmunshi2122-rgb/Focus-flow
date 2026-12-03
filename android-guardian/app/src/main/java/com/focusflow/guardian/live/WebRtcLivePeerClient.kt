@@ -34,7 +34,8 @@ class WebRtcLivePeerClient(
     private val onLocalOfferSdp: (String) -> Unit,
     private val onLocalIceCandidate: (String) -> Unit,
     private val onConnectionStateChanged: (PeerConnection.PeerConnectionState) -> Unit,
-    enableAudioCapture: Boolean = false
+    enableAudioCapture: Boolean = false,
+    private val onAudioCaptureError: ((String) -> Unit)? = null
 ) {
     val eglBase: EglBase = EglBase.create()
     private val factory: PeerConnectionFactory
@@ -63,7 +64,22 @@ class WebRtcLivePeerClient(
             val adm = JavaAudioDeviceModule.builder(context.applicationContext)
                 .setUseHardwareAcousticEchoCanceler(true)
                 .setUseHardwareNoiseSuppressor(true)
+                .setAudioRecordErrorCallback(object : JavaAudioDeviceModule.AudioRecordErrorCallback {
+                    override fun onWebRtcAudioRecordInitError(errorMessage: String?) {
+                        onAudioCaptureError?.invoke("audio_record_init_error")
+                    }
+                    override fun onWebRtcAudioRecordStartError(
+                        errorCode: JavaAudioDeviceModule.AudioRecordStartErrorCode?,
+                        errorMessage: String?
+                    ) {
+                        onAudioCaptureError?.invoke("audio_record_start_error")
+                    }
+                    override fun onWebRtcAudioRecordError(errorMessage: String?) {
+                        onAudioCaptureError?.invoke("audio_record_error")
+                    }
+                })
                 .createAudioDeviceModule()
+            adm.setMicrophoneMute(false)
             audioDeviceModule = adm
             factoryBuilder.setAudioDeviceModule(adm)
         }
