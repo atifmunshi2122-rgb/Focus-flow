@@ -23,6 +23,15 @@ android {
         buildConfigField("String", "GUARDIAN_API_BASE_URL", "\"https://focus-flow-by-atif.vercel.app\"")
     }
 
+    signingConfigs {
+        getByName("debug") {
+            val ciKeystorePath = System.getenv("GUARDIAN_DEBUG_KEYSTORE_PATH")
+            if (!ciKeystorePath.isNullOrBlank()) {
+                storeFile = file(ciKeystorePath)
+            }
+        }
+    }
+
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
