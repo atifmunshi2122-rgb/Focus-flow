@@ -1,0 +1,3 @@
+-keep class com.focusflow.guardian.model.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**

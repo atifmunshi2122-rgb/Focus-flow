@@ -5926,7 +5926,7 @@ import express from "express";
 // server/routes.ts
 init_db();
 init_vaultBackendService();
-import { Router as Router6 } from "express";
+import { Router as Router8 } from "express";
 
 // src/features/gamification/xp-calculator.ts
 var BASE_XP_PER_LEVEL = 500;
@@ -12349,12 +12349,13 @@ async function pullPublicSpreadsheetTabs(input, fetchImpl = fetch) {
 }
 
 // server/routes.ts
-import crypto10 from "crypto";
+import crypto13 from "crypto";
 
 // server/firebaseAdmin.ts
 import { getApps, initializeApp, cert, applicationDefault, deleteApp } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
 import { getMessaging } from "firebase-admin/messaging";
+import { createRequire } from "module";
 import fs5 from "fs";
 import path4 from "path";
 var initializedApp = null;
@@ -12459,14 +12460,41 @@ function getFirebaseAdminApp() {
       console.warn("[FirebaseAdmin] Failed to parse service account credential from environment. Verify valid JSON.");
     }
   }
+  const gacPath = process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim();
+  const hasValidGacFile = Boolean(gacPath && fs5.existsSync(gacPath));
+  if (gacPath && !hasValidGacFile) {
+    console.warn("[FirebaseAdmin] GOOGLE_APPLICATION_CREDENTIALS points to a missing file.");
+  }
   const isGcpRuntime = Boolean(
-    process.env.GOOGLE_APPLICATION_CREDENTIALS || process.env.K_SERVICE || process.env.GAE_SERVICE || process.env.FUNCTION_NAME
+    hasValidGacFile || process.env.K_SERVICE || process.env.GAE_SERVICE || process.env.FUNCTION_NAME
   );
   if (!credential && isGcpRuntime) {
     try {
-      credential = applicationDefault();
-      source = "adc";
-    } catch {
+      if (hasValidGacFile && gacPath) {
+        const gacObj = JSON.parse(fs5.readFileSync(gacPath, "utf8"));
+        if (!gacObj || typeof gacObj !== "object" || Array.isArray(gacObj)) {
+          throw new Error("Invalid ADC JSON");
+        }
+        if (gacObj.type === "service_account") {
+          const validated = parseAndValidateServiceAccount(gacObj, projectId);
+          if (validated) {
+            credential = cert(validated.credentialObj);
+            source = "adc";
+            clientEmail = validated.metadata.clientEmail;
+          }
+        } else {
+          credential = applicationDefault();
+          source = "adc";
+        }
+      } else {
+        credential = applicationDefault();
+        source = "adc";
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith("[FIREBASE_CREDENTIAL_PROJECT_MISMATCH]")) {
+        throw err;
+      }
+      console.warn("[FirebaseAdmin] Failed to load Application Default Credentials.");
       source = "project_id_only";
     }
   } else if (!credential) {
@@ -12478,8 +12506,10 @@ function getFirebaseAdminApp() {
     hasCredential: Boolean(credential),
     source
   };
+  const storageBucket = resolveServerFirebaseStorageBucket();
   const appOptions = {
     projectId,
+    ...storageBucket ? { storageBucket } : {},
     ...credential ? { credential } : {}
   };
   initializedApp = initializeApp(appOptions);
@@ -12497,6 +12527,27 @@ function getAdminFirestore() {
 function getAdminMessaging() {
   const app2 = getFirebaseAdminApp();
   return getMessaging(app2);
+}
+function resolveServerFirebaseStorageBucket() {
+  const envBucket = process.env.GUARDIAN_SCREENSHOT_BUCKET?.trim() || process.env.FIREBASE_STORAGE_BUCKET?.trim() || process.env.VITE_FIREBASE_STORAGE_BUCKET?.trim();
+  if (envBucket) return envBucket;
+  try {
+    const configPath = path4.resolve(process.cwd(), "firebase-applet-config.json");
+    if (fs5.existsSync(configPath)) {
+      const cfg = JSON.parse(fs5.readFileSync(configPath, "utf8"));
+      if (typeof cfg.storageBucket === "string" && cfg.storageBucket.trim()) {
+        return cfg.storageBucket.trim();
+      }
+    }
+  } catch {
+  }
+  return null;
+}
+function getAdminStorage() {
+  const app2 = getFirebaseAdminApp();
+  const req = createRequire(import.meta.url);
+  const { getStorage } = req("firebase-admin/storage");
+  return getStorage(app2);
 }
 function hasServiceAccountCredentials() {
   getFirebaseAdminApp();
@@ -16949,11 +17000,3899 @@ var handleCron = async (req, res) => {
 cronNotificationRouter.get("/cron/notifications", handleCron);
 cronNotificationRouter.post("/cron/notifications", handleCron);
 
-// server/routes/wellbeingConnect.ts
+// server/routes/cronGuardianCleanupRoutes.ts
+import crypto11 from "node:crypto";
+import { Router as Router5 } from "express";
+
+// server/guardianFirestoreRepo.ts
+import crypto10 from "crypto";
+
+// server/guardianService.ts
 import crypto9 from "crypto";
+function createGuardianMemoryStore() {
+  return {
+    families: /* @__PURE__ */ new Map(),
+    memberships: /* @__PURE__ */ new Map(),
+    invitations: /* @__PURE__ */ new Map(),
+    pairingSessions: /* @__PURE__ */ new Map(),
+    devices: /* @__PURE__ */ new Map(),
+    dailyUsage: /* @__PURE__ */ new Map(),
+    liveSessions: /* @__PURE__ */ new Map(),
+    screenshots: /* @__PURE__ */ new Map(),
+    auditEvents: []
+  };
+}
+var defaultGuardianStore = createGuardianMemoryStore();
+var GuardianServiceError = class extends Error {
+  constructor(message, statusCode = 400, code = "GUARDIAN_ERROR") {
+    super(message);
+    this.statusCode = statusCode;
+    this.code = code;
+    this.name = "GuardianServiceError";
+  }
+};
+function hashGuardianToken(raw) {
+  return crypto9.createHash("sha256").update(raw.trim(), "utf8").digest("hex");
+}
+function timingSafeEqualHex(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  try {
+    return crypto9.timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
+  } catch {
+    return false;
+  }
+}
+function generateManualPairingCode() {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = crypto9.randomBytes(8);
+  let out = "";
+  for (let i = 0; i < 8; i++) {
+    out += alphabet[bytes[i] % alphabet.length];
+  }
+  return `FG-${out.slice(0, 4)}-${out.slice(4, 8)}`;
+}
+function normalizeManualCode(code) {
+  return code.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+var VALID_PLATFORMS = /* @__PURE__ */ new Set(["pwa", "android", "ios", "windows"]);
+var VALID_USAGE_ACCESS_STATUSES = /* @__PURE__ */ new Set([
+  "granted",
+  "denied",
+  "unknown",
+  "unsupported"
+]);
+var VALID_USAGE_CATEGORIES = /* @__PURE__ */ new Set([
+  "productivity",
+  "social",
+  "video",
+  "games",
+  "education",
+  "communication",
+  "other",
+  "unknown"
+]);
+var VALID_CAPABILITIES = /* @__PURE__ */ new Set([
+  "usage_stats",
+  "workmanager_sync",
+  "keystore_storage"
+]);
+var MAX_DAILY_FOREGROUND_MS = 24 * 60 * 60 * 1e3;
+var DATE_STR_RE = /^\d{4}-\d{2}-\d{2}$/;
+var PAIRING_TTL_MS = 10 * 6e4;
+var INVITATION_TTL_MS = 48 * 60 * 6e4;
+var storeLocks = /* @__PURE__ */ new WeakMap();
+async function withStoreLock(store, fn) {
+  const prev = storeLocks.get(store) || Promise.resolve();
+  let release;
+  const next = new Promise((res) => {
+    release = res;
+  });
+  storeLocks.set(store, prev.then(() => next));
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+function appendAudit(store, entry, now) {
+  const ev = {
+    id: `gaud_${now.getTime()}_${crypto9.randomBytes(4).toString("hex")}`,
+    ...entry,
+    createdAt: now.toISOString()
+  };
+  store.auditEvents.unshift(ev);
+  if (store.auditEvents.length > 500) {
+    store.auditEvents.length = 500;
+  }
+  return ev;
+}
+function requireActiveMembership(store, familyId, uid) {
+  const family = store.families.get(familyId);
+  if (!family) {
+    throw new GuardianServiceError("Family not found", 404, "FAMILY_NOT_FOUND");
+  }
+  const membership = store.memberships.get(`${familyId}_${uid}`);
+  if (!membership || membership.status !== "active" || !family.memberUids.includes(uid)) {
+    throw new GuardianServiceError("Unauthorized: Not an active member of this family", 403, "NOT_A_MEMBER");
+  }
+  return { family, membership };
+}
+function requireGuardianOrOwner(store, familyId, uid) {
+  const { family, membership } = requireActiveMembership(store, familyId, uid);
+  if (membership.role !== "owner" && membership.role !== "guardian") {
+    throw new GuardianServiceError(
+      "Forbidden: Only a Guardian or Owner can perform this action",
+      403,
+      "GUARDIAN_ROLE_REQUIRED"
+    );
+  }
+  return { family, membership };
+}
+function isProductionRuntime() {
+  if (process.env.FIRESTORE_EMULATOR_HOST) return false;
+  return process.env.NODE_ENV === "production" || process.env.VERCEL === "1" || process.env.VERCEL_ENV === "production" || process.env.VERCEL_ENV === "preview";
+}
+async function mirrorToFirestore(collection, docId, data) {
+  if (!hasServiceAccountCredentials()) {
+    if (isProductionRuntime()) {
+      throw new GuardianServiceError(
+        "Guardian requires valid Firebase Admin service account credentials in production.",
+        503,
+        "GUARDIAN_FIREBASE_NOT_CONFIGURED"
+      );
+    }
+    return;
+  }
+  try {
+    const db = getAdminFirestore();
+    await db.collection(collection).doc(docId).set(data, { merge: true });
+  } catch (err) {
+    console.error(`[Guardian] Firestore mirror failed for ${collection}/${docId}:`, err);
+    if (isProductionRuntime()) {
+      throw new GuardianServiceError(
+        `Guardian persistence error while writing ${collection}.`,
+        503,
+        "GUARDIAN_PERSISTENCE_ERROR"
+      );
+    }
+  }
+}
+async function deleteFromFirestore(collection, docId) {
+  if (!hasServiceAccountCredentials()) {
+    if (isProductionRuntime()) {
+      throw new GuardianServiceError(
+        "Guardian requires valid Firebase Admin service account credentials in production.",
+        503,
+        "GUARDIAN_FIREBASE_NOT_CONFIGURED"
+      );
+    }
+    return;
+  }
+  try {
+    const db = getAdminFirestore();
+    await db.collection(collection).doc(docId).delete();
+  } catch (err) {
+    console.error(`[Guardian] Firestore delete failed for ${collection}/${docId}:`, err);
+    if (isProductionRuntime()) {
+      throw new GuardianServiceError(
+        `Guardian persistence error while deleting ${collection}.`,
+        503,
+        "GUARDIAN_PERSISTENCE_ERROR"
+      );
+    }
+  }
+}
+async function createGuardianFamily(store, actor, input) {
+  const name = (input.name || "").trim().slice(0, 64);
+  if (name.length < 2) {
+    throw new GuardianServiceError("Family name must be between 2 and 64 characters.", 400, "INVALID_FAMILY_NAME");
+  }
+  return withStoreLock(store, async () => {
+    const now = input.now || /* @__PURE__ */ new Date();
+    const nowIso = now.toISOString();
+    const familyId = `gfam_${now.getTime().toString(36)}_${crypto9.randomBytes(4).toString("hex")}`;
+    const family = {
+      id: familyId,
+      name,
+      ownerUid: actor.uid,
+      memberUids: [actor.uid],
+      guardianUids: [actor.uid],
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    const membership = {
+      id: `${familyId}_${actor.uid}`,
+      familyId,
+      userId: actor.uid,
+      displayName: (actor.name || "Guardian").slice(0, 80),
+      email: (actor.email || "").trim().toLowerCase(),
+      role: "owner",
+      status: "active",
+      joinedAt: nowIso,
+      updatedAt: nowIso
+    };
+    store.families.set(familyId, family);
+    store.memberships.set(membership.id, membership);
+    const audit = appendAudit(
+      store,
+      {
+        familyId,
+        actorUid: actor.uid,
+        action: "family_created",
+        targetId: familyId,
+        summary: `Created family "${name}" as Owner`
+      },
+      now
+    );
+    await Promise.all([
+      mirrorToFirestore("guardianFamilies", familyId, family),
+      mirrorToFirestore("guardianMemberships", membership.id, membership),
+      mirrorToFirestore("guardianAuditEvents", audit.id, audit)
+    ]);
+    return { family, membership };
+  });
+}
+async function createFamilyInvitation(store, actor, input) {
+  const email = (input.inviteeEmail || "").trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new GuardianServiceError("A valid invitee email address is required.", 400, "INVALID_EMAIL");
+  }
+  if (input.targetRole !== "guardian" && input.targetRole !== "child") {
+    throw new GuardianServiceError("Invalid target role. Only guardian or child invitations are allowed.", 400, "INVALID_ROLE");
+  }
+  return withStoreLock(store, async () => {
+    const { family } = requireGuardianOrOwner(store, input.familyId, actor.uid);
+    const now = input.now || /* @__PURE__ */ new Date();
+    const nowIso = now.toISOString();
+    const rawToken = crypto9.randomBytes(24).toString("hex");
+    const invId = `ginv_${now.getTime().toString(36)}_${crypto9.randomBytes(4).toString("hex")}`;
+    const invitation = {
+      id: invId,
+      familyId: family.id,
+      familyName: family.name,
+      inviterUid: actor.uid,
+      inviterName: (actor.name || "Guardian").slice(0, 80),
+      inviteeEmail: email,
+      targetRole: input.targetRole,
+      tokenHash: hashGuardianToken(rawToken),
+      status: "pending",
+      expiresAt: new Date(now.getTime() + INVITATION_TTL_MS).toISOString(),
+      createdAt: nowIso
+    };
+    store.invitations.set(invId, invitation);
+    const audit = appendAudit(
+      store,
+      {
+        familyId: family.id,
+        actorUid: actor.uid,
+        action: "invitation_created",
+        targetId: invId,
+        summary: `Invited ${email} as ${input.targetRole}`
+      },
+      now
+    );
+    await Promise.all([
+      mirrorToFirestore("guardianInvitations", invId, invitation),
+      mirrorToFirestore("guardianAuditEvents", audit.id, audit)
+    ]);
+    const { tokenHash: _omit, ...safeInv } = invitation;
+    return { invitation: safeInv, inviteToken: rawToken };
+  });
+}
+async function respondToFamilyInvitation(store, actor, input) {
+  if (input.action !== "accept" && input.action !== "reject") {
+    throw new GuardianServiceError("Invalid invitation action.", 400, "INVALID_ACTION");
+  }
+  return withStoreLock(store, async () => {
+    const now = input.now || /* @__PURE__ */ new Date();
+    const nowIso = now.toISOString();
+    let inv;
+    if (input.inviteToken) {
+      const targetHash = hashGuardianToken(input.inviteToken);
+      for (const candidate of store.invitations.values()) {
+        if (timingSafeEqualHex(candidate.tokenHash, targetHash)) {
+          inv = candidate;
+          break;
+        }
+      }
+    } else if (input.invitationId) {
+      inv = store.invitations.get(input.invitationId);
+    }
+    if (!inv) {
+      throw new GuardianServiceError("Invitation not found or invalid token.", 404, "INVITATION_NOT_FOUND");
+    }
+    if (inv.status !== "pending") {
+      throw new GuardianServiceError(`Invitation has already been ${inv.status}.`, 409, "INVITATION_NOT_PENDING");
+    }
+    if (Date.parse(inv.expiresAt) <= now.getTime()) {
+      inv.status = "expired";
+      await mirrorToFirestore("guardianInvitations", inv.id, inv);
+      throw new GuardianServiceError("Invitation has expired.", 410, "INVITATION_EXPIRED");
+    }
+    const actorEmail = (actor.email || "").trim().toLowerCase();
+    if (!actorEmail || actorEmail !== inv.inviteeEmail) {
+      throw new GuardianServiceError("This invitation was issued for a different email address.", 403, "EMAIL_MISMATCH");
+    }
+    const family = store.families.get(inv.familyId);
+    if (!family) {
+      throw new GuardianServiceError("Target family no longer exists.", 404, "FAMILY_NOT_FOUND");
+    }
+    if (input.action === "reject") {
+      inv.status = "rejected";
+      inv.respondedAt = nowIso;
+      const audit2 = appendAudit(
+        store,
+        {
+          familyId: family.id,
+          actorUid: actor.uid,
+          action: "invitation_rejected",
+          targetId: inv.id,
+          summary: `${actorEmail} declined the invitation`
+        },
+        now
+      );
+      await Promise.all([
+        mirrorToFirestore("guardianInvitations", inv.id, inv),
+        mirrorToFirestore("guardianAuditEvents", audit2.id, audit2)
+      ]);
+      return { status: "rejected", familyId: family.id, role: inv.targetRole };
+    }
+    inv.status = "accepted";
+    inv.respondedAt = nowIso;
+    inv.acceptedByUid = actor.uid;
+    const assignedRole = inv.targetRole === "guardian" ? "guardian" : "child";
+    if (!family.memberUids.includes(actor.uid)) {
+      family.memberUids = [...family.memberUids, actor.uid];
+    }
+    if (assignedRole === "guardian" && !family.guardianUids.includes(actor.uid)) {
+      family.guardianUids = [...family.guardianUids, actor.uid];
+    }
+    family.updatedAt = nowIso;
+    const membership = {
+      id: `${family.id}_${actor.uid}`,
+      familyId: family.id,
+      userId: actor.uid,
+      displayName: (actor.name || actorEmail.split("@")[0] || "Member").slice(0, 80),
+      email: actorEmail,
+      role: assignedRole,
+      status: "active",
+      joinedAt: nowIso,
+      updatedAt: nowIso
+    };
+    store.memberships.set(membership.id, membership);
+    const audit = appendAudit(
+      store,
+      {
+        familyId: family.id,
+        actorUid: actor.uid,
+        action: "invitation_accepted",
+        targetId: inv.id,
+        summary: `${membership.displayName} joined as ${assignedRole}`
+      },
+      now
+    );
+    await Promise.all([
+      mirrorToFirestore("guardianFamilies", family.id, family),
+      mirrorToFirestore("guardianMemberships", membership.id, membership),
+      mirrorToFirestore("guardianInvitations", inv.id, inv),
+      mirrorToFirestore("guardianAuditEvents", audit.id, audit)
+    ]);
+    return { status: "accepted", familyId: family.id, role: assignedRole };
+  });
+}
+async function removeFamilyMember(store, actor, input) {
+  return withStoreLock(store, async () => {
+    const { family, membership: actorMem } = requireGuardianOrOwner(store, input.familyId, actor.uid);
+    if (input.targetUid === actor.uid) {
+      throw new GuardianServiceError("Use leaveFamily to leave the family yourself.", 400, "USE_LEAVE_FAMILY");
+    }
+    const targetMem = store.memberships.get(`${family.id}_${input.targetUid}`);
+    if (!targetMem || targetMem.status !== "active") {
+      throw new GuardianServiceError("Target member not found in family.", 404, "MEMBER_NOT_FOUND");
+    }
+    if (targetMem.role === "owner") {
+      throw new GuardianServiceError("Cannot remove the family Owner.", 403, "CANNOT_REMOVE_OWNER");
+    }
+    if (targetMem.role === "guardian" && actorMem.role !== "owner") {
+      throw new GuardianServiceError("Only the family Owner can remove another Guardian.", 403, "OWNER_REQUIRED");
+    }
+    const now = input.now || /* @__PURE__ */ new Date();
+    const nowIso = now.toISOString();
+    targetMem.status = "removed";
+    targetMem.updatedAt = nowIso;
+    family.memberUids = family.memberUids.filter((u) => u !== input.targetUid);
+    family.guardianUids = family.guardianUids.filter((u) => u !== input.targetUid);
+    family.updatedAt = nowIso;
+    for (const dev of store.devices.values()) {
+      if (dev.familyId === family.id && dev.ownerUid === input.targetUid && dev.status !== "revoked") {
+        dev.status = "revoked";
+        dev.revokedAt = nowIso;
+        dev.revokedByUid = actor.uid;
+        dev.deviceSessionHash = "";
+        await mirrorToFirestore("guardianDevices", dev.id, dev);
+      }
+    }
+    const audit = appendAudit(
+      store,
+      {
+        familyId: family.id,
+        actorUid: actor.uid,
+        action: "member_removed",
+        targetId: input.targetUid,
+        summary: `Removed ${targetMem.displayName} from family`
+      },
+      now
+    );
+    await Promise.all([
+      mirrorToFirestore("guardianFamilies", family.id, family),
+      mirrorToFirestore("guardianMemberships", targetMem.id, targetMem),
+      mirrorToFirestore("guardianAuditEvents", audit.id, audit)
+    ]);
+    return { removedUid: input.targetUid };
+  });
+}
+async function leaveGuardianFamily(store, actor, familyId, now = /* @__PURE__ */ new Date()) {
+  return withStoreLock(store, async () => {
+    const { family, membership } = requireActiveMembership(store, familyId, actor.uid);
+    if (membership.role === "owner" && family.memberUids.length > 1) {
+      throw new GuardianServiceError(
+        "Owner must transfer ownership to another Guardian before leaving.",
+        409,
+        "TRANSFER_OWNERSHIP_REQUIRED"
+      );
+    }
+    const nowIso = now.toISOString();
+    membership.status = "left";
+    membership.updatedAt = nowIso;
+    family.memberUids = family.memberUids.filter((u) => u !== actor.uid);
+    family.guardianUids = family.guardianUids.filter((u) => u !== actor.uid);
+    family.updatedAt = nowIso;
+    for (const dev of store.devices.values()) {
+      if (dev.familyId === family.id && dev.ownerUid === actor.uid && dev.status !== "revoked") {
+        dev.status = "revoked";
+        dev.revokedAt = nowIso;
+        dev.revokedByUid = actor.uid;
+        dev.deviceSessionHash = "";
+        await mirrorToFirestore("guardianDevices", dev.id, dev);
+      }
+    }
+    const audit = appendAudit(
+      store,
+      {
+        familyId: family.id,
+        actorUid: actor.uid,
+        action: "member_left",
+        targetId: actor.uid,
+        summary: `${membership.displayName} left the family`
+      },
+      now
+    );
+    await Promise.all([
+      mirrorToFirestore("guardianFamilies", family.id, family),
+      mirrorToFirestore("guardianMemberships", membership.id, membership),
+      mirrorToFirestore("guardianAuditEvents", audit.id, audit)
+    ]);
+    return { left: true };
+  });
+}
+async function transferFamilyOwnership(store, actor, input) {
+  return withStoreLock(store, async () => {
+    const { family, membership: actorMem } = requireActiveMembership(store, input.familyId, actor.uid);
+    if (actorMem.role !== "owner" || family.ownerUid !== actor.uid) {
+      throw new GuardianServiceError("Only the current Owner can transfer ownership.", 403, "OWNER_REQUIRED");
+    }
+    if (input.newOwnerUid === actor.uid) {
+      throw new GuardianServiceError("You are already the Owner.", 400, "ALREADY_OWNER");
+    }
+    const targetMem = store.memberships.get(`${family.id}_${input.newOwnerUid}`);
+    if (!targetMem || targetMem.status !== "active" || targetMem.role !== "guardian") {
+      throw new GuardianServiceError(
+        "Ownership can only be transferred to an active Parent/Guardian member.",
+        400,
+        "TARGET_MUST_BE_GUARDIAN"
+      );
+    }
+    const now = input.now || /* @__PURE__ */ new Date();
+    const nowIso = now.toISOString();
+    actorMem.role = "guardian";
+    actorMem.updatedAt = nowIso;
+    targetMem.role = "owner";
+    targetMem.updatedAt = nowIso;
+    family.ownerUid = input.newOwnerUid;
+    family.updatedAt = nowIso;
+    const audit = appendAudit(
+      store,
+      {
+        familyId: family.id,
+        actorUid: actor.uid,
+        action: "ownership_transferred",
+        targetId: input.newOwnerUid,
+        summary: `Transferred family ownership to ${targetMem.displayName}`
+      },
+      now
+    );
+    await Promise.all([
+      mirrorToFirestore("guardianFamilies", family.id, family),
+      mirrorToFirestore("guardianMemberships", actorMem.id, actorMem),
+      mirrorToFirestore("guardianMemberships", targetMem.id, targetMem),
+      mirrorToFirestore("guardianAuditEvents", audit.id, audit)
+    ]);
+    return { family };
+  });
+}
+async function createDevicePairingSession(store, actor, input) {
+  if (input.consentConfirmed !== true) {
+    throw new GuardianServiceError(
+      "Explicit consent acknowledgment is required before creating a device pairing token.",
+      400,
+      "CONSENT_REQUIRED"
+    );
+  }
+  const nickname = (input.deviceNickname || "").trim().slice(0, 48);
+  if (nickname.length < 2) {
+    throw new GuardianServiceError("Device nickname must be 2\u201348 characters.", 400, "INVALID_NICKNAME");
+  }
+  if (!VALID_PLATFORMS.has(input.targetPlatform)) {
+    throw new GuardianServiceError("Unsupported target platform.", 400, "INVALID_PLATFORM");
+  }
+  return withStoreLock(store, async () => {
+    const { family } = requireGuardianOrOwner(store, input.familyId, actor.uid);
+    const now = input.now || /* @__PURE__ */ new Date();
+    const nowIso = now.toISOString();
+    const rawToken = crypto9.randomBytes(24).toString("hex");
+    const manualCode = generateManualPairingCode();
+    const sessionId = `gpair_${now.getTime().toString(36)}_${crypto9.randomBytes(4).toString("hex")}`;
+    const session = {
+      id: sessionId,
+      familyId: family.id,
+      createdByUid: actor.uid,
+      deviceNickname: nickname,
+      targetPlatform: input.targetPlatform,
+      tokenHash: hashGuardianToken(rawToken),
+      manualCodeHash: hashGuardianToken(normalizeManualCode(manualCode)),
+      consentConfirmedByGuardian: true,
+      status: "pending",
+      expiresAt: new Date(now.getTime() + PAIRING_TTL_MS).toISOString(),
+      createdAt: nowIso
+    };
+    store.pairingSessions.set(sessionId, session);
+    const audit = appendAudit(
+      store,
+      {
+        familyId: family.id,
+        actorUid: actor.uid,
+        action: "pairing_session_created",
+        targetId: sessionId,
+        summary: `Created 10-minute pairing token for "${nickname}" (${input.targetPlatform})`
+      },
+      now
+    );
+    await Promise.all([
+      mirrorToFirestore("guardianPairingSessions", sessionId, session),
+      mirrorToFirestore("guardianAuditEvents", audit.id, audit)
+    ]);
+    const { tokenHash: _t, manualCodeHash: _m, ...safeSession } = session;
+    return { session: safeSession, pairingToken: rawToken, manualCode };
+  });
+}
+async function approveDevicePairing(store, deviceActor, input) {
+  if (input.consentAccepted !== true) {
+    throw new GuardianServiceError(
+      "Explicit device-holder consent is required to complete pairing.",
+      400,
+      "DEVICE_CONSENT_REQUIRED"
+    );
+  }
+  const devicePublicId = (input.devicePublicId || "").trim();
+  if (devicePublicId.length < 8 || devicePublicId.length > 128) {
+    throw new GuardianServiceError(
+      "A valid cryptographic/installation devicePublicId (8\u2013128 chars) is required.",
+      400,
+      "INVALID_DEVICE_PUBLIC_ID"
+    );
+  }
+  if (!VALID_PLATFORMS.has(input.platform)) {
+    throw new GuardianServiceError("Invalid platform.", 400, "INVALID_PLATFORM");
+  }
+  const osVersion = (input.osVersion || "").trim().slice(0, 48);
+  if (!osVersion) {
+    throw new GuardianServiceError("osVersion is required.", 400, "INVALID_OS_VERSION");
+  }
+  return withStoreLock(store, async () => {
+    const now = input.now || /* @__PURE__ */ new Date();
+    const nowIso = now.toISOString();
+    let session;
+    if (input.pairingToken) {
+      const h = hashGuardianToken(input.pairingToken);
+      for (const s of store.pairingSessions.values()) {
+        if (timingSafeEqualHex(s.tokenHash, h)) {
+          session = s;
+          break;
+        }
+      }
+    } else if (input.manualCode) {
+      const h = hashGuardianToken(normalizeManualCode(input.manualCode));
+      for (const s of store.pairingSessions.values()) {
+        if (timingSafeEqualHex(s.manualCodeHash, h)) {
+          session = s;
+          break;
+        }
+      }
+    }
+    if (!session) {
+      throw new GuardianServiceError("Invalid pairing token or code.", 404, "PAIRING_NOT_FOUND");
+    }
+    if (session.status !== "pending") {
+      throw new GuardianServiceError(
+        `Pairing token is single-use and already ${session.status}.`,
+        409,
+        "PAIRING_REPLAY_REJECTED"
+      );
+    }
+    if (Date.parse(session.expiresAt) <= now.getTime()) {
+      session.status = "expired";
+      await mirrorToFirestore("guardianPairingSessions", session.id, session);
+      throw new GuardianServiceError("Pairing token has expired.", 410, "PAIRING_EXPIRED");
+    }
+    if (session.targetPlatform !== input.platform) {
+      throw new GuardianServiceError(
+        `Platform mismatch: this pairing session was created for "${session.targetPlatform}", not "${input.platform}". Approve it from the ${session.targetPlatform} companion app.`,
+        400,
+        "PLATFORM_MISMATCH"
+      );
+    }
+    if (input.platform === "android" && /^(macintel|win32|win64|linux x86_64|iphone|ipad)$/i.test(osVersion)) {
+      throw new GuardianServiceError(
+        "Invalid platform context: desktop/browser OS identifier cannot register as Android.",
+        400,
+        "INVALID_PLATFORM_CONTEXT"
+      );
+    }
+    const family = store.families.get(session.familyId);
+    if (!family) {
+      throw new GuardianServiceError("Target family not found.", 404, "FAMILY_NOT_FOUND");
+    }
+    const mem = store.memberships.get(`${family.id}_${deviceActor.uid}`);
+    if (!mem || mem.status !== "active" || !family.memberUids.includes(deviceActor.uid)) {
+      throw new GuardianServiceError(
+        "Device account must accept a Family Circle invitation before pairing.",
+        403,
+        "DEVICE_ACTOR_NOT_IN_FAMILY"
+      );
+    }
+    const deviceId = `gdev_${now.getTime().toString(36)}_${crypto9.randomBytes(4).toString("hex")}`;
+    const rawSessionSecret = crypto9.randomBytes(32).toString("hex");
+    session.status = "approved";
+    session.approvedAt = nowIso;
+    session.approvedByUid = deviceActor.uid;
+    session.deviceId = deviceId;
+    const device = {
+      id: deviceId,
+      familyId: family.id,
+      ownerUid: deviceActor.uid,
+      devicePublicId,
+      nickname: (input.deviceNickname || session.deviceNickname).trim().slice(0, 48),
+      platform: input.platform,
+      osVersion,
+      status: "paired",
+      // Never fabricate 'connected' until a real heartbeat arrives
+      consentAccepted: true,
+      consentAcceptedAt: nowIso,
+      pairedAt: nowIso,
+      lastSeenAt: null,
+      deviceSessionHash: hashGuardianToken(rawSessionSecret)
+    };
+    store.devices.set(deviceId, device);
+    const audit = appendAudit(
+      store,
+      {
+        familyId: family.id,
+        actorUid: deviceActor.uid,
+        action: "device_paired",
+        targetId: deviceId,
+        summary: `Paired device "${device.nickname}" (${device.platform} ${device.osVersion})`
+      },
+      now
+    );
+    await Promise.all([
+      mirrorToFirestore("guardianPairingSessions", session.id, session),
+      mirrorToFirestore("guardianDevices", deviceId, device),
+      mirrorToFirestore("guardianAuditEvents", audit.id, audit)
+    ]);
+    const { deviceSessionHash: _s, ...safeDevice } = device;
+    return { device: safeDevice, deviceSessionSecret: rawSessionSecret };
+  });
+}
+async function cancelPairingSession(store, actor, sessionId, now = /* @__PURE__ */ new Date()) {
+  return withStoreLock(store, async () => {
+    const session = store.pairingSessions.get(sessionId);
+    if (!session) {
+      throw new GuardianServiceError("Pairing session not found.", 404, "PAIRING_NOT_FOUND");
+    }
+    requireGuardianOrOwner(store, session.familyId, actor.uid);
+    if (session.status !== "pending") {
+      throw new GuardianServiceError(`Cannot cancel a ${session.status} pairing session.`, 409, "PAIRING_NOT_PENDING");
+    }
+    session.status = "cancelled";
+    const audit = appendAudit(
+      store,
+      {
+        familyId: session.familyId,
+        actorUid: actor.uid,
+        action: "pairing_cancelled",
+        targetId: session.id,
+        summary: `Cancelled pairing session for "${session.deviceNickname}"`
+      },
+      now
+    );
+    await Promise.all([
+      mirrorToFirestore("guardianPairingSessions", session.id, session),
+      mirrorToFirestore("guardianAuditEvents", audit.id, audit)
+    ]);
+    return { cancelled: true };
+  });
+}
+function verifyCompanionDeviceAccess(store, deviceActor, deviceId, deviceSessionSecret) {
+  const dev = store.devices.get(deviceId);
+  if (!dev) {
+    throw new GuardianServiceError("Device not found.", 404, "DEVICE_NOT_FOUND");
+  }
+  if (dev.status === "revoked") {
+    throw new GuardianServiceError("Device has been revoked.", 403, "DEVICE_REVOKED");
+  }
+  if (dev.ownerUid !== deviceActor.uid) {
+    throw new GuardianServiceError("Device ownership mismatch.", 403, "DEVICE_OWNER_MISMATCH");
+  }
+  const family = store.families.get(dev.familyId);
+  const membership = store.memberships.get(`${dev.familyId}_${deviceActor.uid}`);
+  if (!family || !membership || membership.status !== "active" || !family.memberUids.includes(deviceActor.uid)) {
+    throw new GuardianServiceError("Device owner is no longer an active member of this family.", 403, "NOT_FAMILY_MEMBER");
+  }
+  const providedHash = hashGuardianToken(deviceSessionSecret || "");
+  if (!dev.deviceSessionHash || !timingSafeEqualHex(dev.deviceSessionHash, providedHash)) {
+    throw new GuardianServiceError("Invalid device session secret.", 401, "INVALID_DEVICE_SECRET");
+  }
+  return dev;
+}
+async function recordDeviceHeartbeat(store, deviceActor, input) {
+  return withStoreLock(store, async () => {
+    const dev = verifyCompanionDeviceAccess(store, deviceActor, input.deviceId, input.deviceSessionSecret);
+    const now = input.now || /* @__PURE__ */ new Date();
+    dev.lastSeenAt = now.toISOString();
+    dev.status = "connected";
+    if (input.osVersion && input.osVersion.trim()) {
+      dev.osVersion = input.osVersion.trim().slice(0, 48);
+    }
+    if (input.usageAccessStatus && VALID_USAGE_ACCESS_STATUSES.has(input.usageAccessStatus)) {
+      dev.usageAccessStatus = input.usageAccessStatus;
+      dev.usageAccessCheckedAt = now.toISOString();
+    }
+    await mirrorToFirestore("guardianDevices", dev.id, dev);
+    const { deviceSessionHash: _s, ...safeDevice } = dev;
+    return { device: safeDevice };
+  });
+}
+async function revokeGuardianDevice(store, actor, deviceId, now = /* @__PURE__ */ new Date()) {
+  return withStoreLock(store, async () => {
+    const dev = store.devices.get(deviceId);
+    if (!dev) {
+      throw new GuardianServiceError("Device not found.", 404, "DEVICE_NOT_FOUND");
+    }
+    const { membership } = requireActiveMembership(store, dev.familyId, actor.uid);
+    const isGuardian = membership.role === "owner" || membership.role === "guardian";
+    if (!isGuardian && dev.ownerUid !== actor.uid) {
+      throw new GuardianServiceError("Forbidden: Not authorized to revoke this device.", 403, "FORBIDDEN");
+    }
+    if (dev.status === "revoked") {
+      return { revoked: true, deviceId: dev.id };
+    }
+    const nowIso = now.toISOString();
+    dev.status = "revoked";
+    dev.revokedAt = nowIso;
+    dev.revokedByUid = actor.uid;
+    dev.deviceSessionHash = "";
+    const mirrors = [mirrorToFirestore("guardianDevices", dev.id, dev)];
+    for (const live of store.liveSessions.values()) {
+      if (live.deviceId === dev.id && ACTIVE_LIVE_STATUSES.has(live.status)) {
+        live.status = "revoked";
+        live.endedAt = nowIso;
+        live.terminationReason = "device_revoked";
+        mirrors.push(mirrorToFirestore("guardianLiveSessions", live.sessionId, live));
+      }
+    }
+    const audit = appendAudit(
+      store,
+      {
+        familyId: dev.familyId,
+        actorUid: actor.uid,
+        action: "device_revoked",
+        targetId: dev.id,
+        summary: `Revoked device "${dev.nickname}" (${dev.platform})`
+      },
+      now
+    );
+    mirrors.push(mirrorToFirestore("guardianAuditEvents", audit.id, audit));
+    await Promise.all(mirrors);
+    return { revoked: true, deviceId: dev.id };
+  });
+}
+function getGuardianWorkspaceSnapshot(store, actor, now = /* @__PURE__ */ new Date()) {
+  const actorEmail = (actor.email || "").trim().toLowerCase();
+  const families = [];
+  for (const family of store.families.values()) {
+    const myMem = store.memberships.get(`${family.id}_${actor.uid}`);
+    if (!myMem || myMem.status !== "active" || !family.memberUids.includes(actor.uid)) {
+      continue;
+    }
+    const isGuardian = myMem.role === "owner" || myMem.role === "guardian";
+    const members = Array.from(store.memberships.values()).filter(
+      (m) => m.familyId === family.id && m.status === "active"
+    );
+    const devices = Array.from(store.devices.values()).filter((d) => d.familyId === family.id && (isGuardian || d.ownerUid === actor.uid)).map(({ deviceSessionHash: _s, ...safe }) => {
+      if (safe.status === "connected" && safe.lastSeenAt) {
+        const age = now.getTime() - Date.parse(safe.lastSeenAt);
+        if (age > 5 * 6e4) {
+          return { ...safe, status: "offline" };
+        }
+      }
+      return safe;
+    });
+    const pendingInvitations = isGuardian ? Array.from(store.invitations.values()).filter((i) => i.familyId === family.id && i.status === "pending" && Date.parse(i.expiresAt) > now.getTime()).map(({ tokenHash: _t, ...safe }) => safe) : [];
+    const pendingPairings = isGuardian ? Array.from(store.pairingSessions.values()).filter((p) => p.familyId === family.id && p.status === "pending" && Date.parse(p.expiresAt) > now.getTime()).map(({ tokenHash: _t, manualCodeHash: _m, ...safe }) => safe) : [];
+    const auditEvents = isGuardian ? store.auditEvents.filter((a) => a.familyId === family.id).slice(0, 50) : [];
+    families.push({
+      family,
+      myRole: myMem.role,
+      members,
+      devices,
+      pendingInvitations,
+      pendingPairings,
+      auditEvents
+    });
+  }
+  const incomingInvitations = actorEmail ? Array.from(store.invitations.values()).filter(
+    (i) => i.inviteeEmail === actorEmail && i.status === "pending" && Date.parse(i.expiresAt) > now.getTime()
+  ).map(({ tokenHash: _t, ...safe }) => safe) : [];
+  return { families, incomingInvitations };
+}
+function sanitizeDailyUsageInput(raw, dev, now) {
+  const dateStr = String(raw.dateStr || "").trim();
+  if (!DATE_STR_RE.test(dateStr)) {
+    throw new GuardianServiceError("Invalid dateStr format (expected YYYY-MM-DD).", 400, "INVALID_USAGE_DATE");
+  }
+  const totalForegroundMs = Math.max(
+    0,
+    Math.min(MAX_DAILY_FOREGROUND_MS, Math.round(Number(raw.totalForegroundMs) || 0))
+  );
+  const timezone = String(raw.timezone || "UTC").trim().slice(0, 64) || "UTC";
+  const rawApps = Array.isArray(raw.apps) ? raw.apps.slice(0, 50) : [];
+  const apps = rawApps.map((app2) => {
+    const packageName = String(app2.packageName || "").trim().slice(0, 128);
+    if (!packageName) return null;
+    const appName = String(app2.appName || packageName).trim().slice(0, 80) || packageName;
+    const foregroundMs = Math.max(0, Math.min(MAX_DAILY_FOREGROUND_MS, Math.round(Number(app2.foregroundMs) || 0)));
+    const category = app2.category && VALID_USAGE_CATEGORIES.has(app2.category) ? app2.category : "unknown";
+    const lastUsedAt = app2.lastUsedAt && !Number.isNaN(Date.parse(app2.lastUsedAt)) ? String(app2.lastUsedAt) : null;
+    return { packageName, appName, foregroundMs, category, lastUsedAt };
+  }).filter((a) => a !== null && a.foregroundMs > 0).sort((a, b) => b.foregroundMs - a.foregroundMs);
+  const idempotencyKey = String(raw.idempotencyKey || `${dev.id}:${dateStr}:${totalForegroundMs}:${apps.length}`).trim().slice(0, 128);
+  const firstObservedAt = raw.firstObservedAt && !Number.isNaN(Date.parse(raw.firstObservedAt)) ? String(raw.firstObservedAt) : null;
+  const lastObservedAt = raw.lastObservedAt && !Number.isNaN(Date.parse(raw.lastObservedAt)) ? String(raw.lastObservedAt) : null;
+  const aggregatedAt = raw.aggregatedAt && !Number.isNaN(Date.parse(raw.aggregatedAt)) ? String(raw.aggregatedAt) : now.toISOString();
+  return {
+    id: `${dev.id}_${dateStr}`,
+    familyId: dev.familyId,
+    deviceId: dev.id,
+    ownerUid: dev.ownerUid,
+    dateStr,
+    timezone,
+    totalForegroundMs,
+    firstObservedAt,
+    lastObservedAt,
+    apps,
+    idempotencyKey,
+    aggregatedAt,
+    syncedAt: now.toISOString()
+  };
+}
+async function registerDeviceCapabilities(store, deviceActor, input) {
+  return withStoreLock(store, async () => {
+    const dev = verifyCompanionDeviceAccess(store, deviceActor, input.deviceId, input.deviceSessionSecret);
+    if (!VALID_USAGE_ACCESS_STATUSES.has(input.usageAccessStatus)) {
+      throw new GuardianServiceError("Invalid usageAccessStatus.", 400, "INVALID_USAGE_ACCESS_STATUS");
+    }
+    const now = input.now || /* @__PURE__ */ new Date();
+    const previousAccess = dev.usageAccessStatus;
+    dev.usageAccessStatus = input.usageAccessStatus;
+    dev.usageAccessCheckedAt = now.toISOString();
+    dev.lastSeenAt = now.toISOString();
+    dev.status = "connected";
+    if (Array.isArray(input.capabilities)) {
+      dev.capabilities = Array.from(
+        new Set(input.capabilities.map((c) => String(c).trim()).filter((c) => VALID_CAPABILITIES.has(c)))
+      );
+    }
+    if (input.osVersion && input.osVersion.trim()) {
+      dev.osVersion = input.osVersion.trim().slice(0, 48);
+    }
+    if (input.appVersion && input.appVersion.trim()) {
+      dev.appVersion = input.appVersion.trim().slice(0, 32);
+    }
+    if (typeof input.sdkInt === "number" && Number.isFinite(input.sdkInt) && input.sdkInt > 0) {
+      dev.sdkInt = Math.round(input.sdkInt);
+    }
+    const mirrors = [mirrorToFirestore("guardianDevices", dev.id, dev)];
+    if (previousAccess !== dev.usageAccessStatus) {
+      const audit = appendAudit(
+        store,
+        {
+          familyId: dev.familyId,
+          actorUid: deviceActor.uid,
+          action: "device_permission_updated",
+          targetId: dev.id,
+          summary: `Usage Access on "${dev.nickname}" is now ${dev.usageAccessStatus}`
+        },
+        now
+      );
+      mirrors.push(mirrorToFirestore("guardianAuditEvents", audit.id, audit));
+    }
+    await Promise.all(mirrors);
+    const { deviceSessionHash: _s, ...safeDevice } = dev;
+    return { device: safeDevice };
+  });
+}
+async function syncDeviceUsageSummaries(store, deviceActor, input) {
+  return withStoreLock(store, async () => {
+    const dev = verifyCompanionDeviceAccess(store, deviceActor, input.deviceId, input.deviceSessionSecret);
+    if (!VALID_USAGE_ACCESS_STATUSES.has(input.usageAccessStatus)) {
+      throw new GuardianServiceError("Invalid usageAccessStatus.", 400, "INVALID_USAGE_ACCESS_STATUS");
+    }
+    if (!Array.isArray(input.summaries) || input.summaries.length === 0 || input.summaries.length > 14) {
+      throw new GuardianServiceError(
+        "summaries must contain between 1 and 14 daily usage records.",
+        400,
+        "INVALID_USAGE_BATCH"
+      );
+    }
+    if (input.usageAccessStatus !== "granted") {
+      throw new GuardianServiceError(
+        "Usage summaries cannot be synced while Usage Access permission is not granted.",
+        403,
+        "USAGE_PERMISSION_REQUIRED"
+      );
+    }
+    const now = input.now || /* @__PURE__ */ new Date();
+    const mirrors = [];
+    let syncedCount = 0;
+    let deduplicatedCount = 0;
+    for (const rawSummary of input.summaries) {
+      const record = sanitizeDailyUsageInput(rawSummary, dev, now);
+      const existing = store.dailyUsage.get(record.id);
+      if (existing && existing.idempotencyKey === record.idempotencyKey) {
+        deduplicatedCount += 1;
+        continue;
+      }
+      store.dailyUsage.set(record.id, record);
+      syncedCount += 1;
+      mirrors.push(mirrorToFirestore("guardianDeviceUsageDaily", record.id, record));
+    }
+    dev.usageAccessStatus = input.usageAccessStatus;
+    dev.usageAccessCheckedAt = now.toISOString();
+    dev.lastSeenAt = now.toISOString();
+    dev.lastUsageSyncAt = now.toISOString();
+    dev.status = "connected";
+    mirrors.push(mirrorToFirestore("guardianDevices", dev.id, dev));
+    await Promise.all(mirrors);
+    const { deviceSessionHash: _s, ...safeDevice } = dev;
+    return {
+      device: safeDevice,
+      syncedCount,
+      deduplicatedCount,
+      lastUsageSyncAt: dev.lastUsageSyncAt
+    };
+  });
+}
+function getFamilyUsageInsights(store, actor, input) {
+  const { membership } = requireActiveMembership(store, input.familyId, actor.uid);
+  const isGuardian = membership.role === "owner" || membership.role === "guardian";
+  const now = input.now || /* @__PURE__ */ new Date();
+  const days = Math.max(1, Math.min(30, Math.round(Number(input.days) || 7)));
+  const visibleDevices = Array.from(store.devices.values()).filter((d) => d.familyId === input.familyId && (isGuardian || d.ownerUid === actor.uid)).map(({ deviceSessionHash: _s, ...safe }) => {
+    if (safe.status === "connected" && safe.lastSeenAt) {
+      const age = now.getTime() - Date.parse(safe.lastSeenAt);
+      if (age > 5 * 6e4) {
+        return { ...safe, status: "offline" };
+      }
+    }
+    return safe;
+  });
+  if (input.deviceId && !visibleDevices.some((d) => d.id === input.deviceId)) {
+    throw new GuardianServiceError("Device not found in this family or access denied.", 403, "DEVICE_ACCESS_DENIED");
+  }
+  const visibleDeviceIds = new Set(input.deviceId ? [input.deviceId] : visibleDevices.map((d) => d.id));
+  const cutoffMs = now.getTime() - days * 24 * 60 * 60 * 1e3;
+  const dailySeries = Array.from(store.dailyUsage.values()).filter(
+    (u) => u.familyId === input.familyId && visibleDeviceIds.has(u.deviceId) && Date.parse(`${u.dateStr}T23:59:59Z`) >= cutoffMs
+  ).sort((a, b) => a.dateStr.localeCompare(b.dateStr));
+  const todayDateStr = now.toISOString().slice(0, 10);
+  const prevDateStr = new Date(now.getTime() - 24 * 60 * 60 * 1e3).toISOString().slice(0, 10);
+  const todayTotalMs = dailySeries.filter((d) => d.dateStr === todayDateStr).reduce((sum, d) => sum + d.totalForegroundMs, 0);
+  const previousDayTotalMs = dailySeries.filter((d) => d.dateStr === prevDateStr).reduce((sum, d) => sum + d.totalForegroundMs, 0);
+  const appAgg = /* @__PURE__ */ new Map();
+  let windowTotalMs = 0;
+  let lastSyncAt = null;
+  for (const day of dailySeries) {
+    windowTotalMs += day.totalForegroundMs;
+    if (!lastSyncAt || day.syncedAt > lastSyncAt) {
+      lastSyncAt = day.syncedAt;
+    }
+    for (const app2 of day.apps) {
+      const existing = appAgg.get(app2.packageName);
+      if (existing) {
+        existing.foregroundMs += app2.foregroundMs;
+      } else {
+        appAgg.set(app2.packageName, {
+          packageName: app2.packageName,
+          appName: app2.appName,
+          foregroundMs: app2.foregroundMs,
+          category: app2.category
+        });
+      }
+    }
+  }
+  const topApps = Array.from(appAgg.values()).sort((a, b) => b.foregroundMs - a.foregroundMs).slice(0, 20).map((app2) => ({
+    ...app2,
+    sharePercent: windowTotalMs > 0 ? Math.round(app2.foregroundMs / windowTotalMs * 1e3) / 10 : 0
+  }));
+  return {
+    familyId: input.familyId,
+    todayDateStr,
+    todayTotalMs,
+    previousDayTotalMs,
+    trendDeltaMs: todayTotalMs - previousDayTotalMs,
+    lastSyncAt,
+    dailySeries,
+    topApps,
+    devices: visibleDevices
+  };
+}
+async function deleteDeviceUsageHistory(store, actor, deviceId, now = /* @__PURE__ */ new Date()) {
+  return withStoreLock(store, async () => {
+    const dev = store.devices.get(deviceId);
+    if (!dev) {
+      throw new GuardianServiceError("Device not found.", 404, "DEVICE_NOT_FOUND");
+    }
+    const { membership } = requireActiveMembership(store, dev.familyId, actor.uid);
+    const canDelete = dev.ownerUid === actor.uid || membership.role === "owner" || membership.role === "guardian";
+    if (!canDelete) {
+      throw new GuardianServiceError("Unauthorized to delete usage data for this device.", 403, "FORBIDDEN");
+    }
+    const keysToDelete = [];
+    for (const [key, rec] of store.dailyUsage.entries()) {
+      if (rec.deviceId === deviceId && rec.familyId === dev.familyId) {
+        keysToDelete.push(key);
+      }
+    }
+    for (const key of keysToDelete) {
+      store.dailyUsage.delete(key);
+    }
+    dev.lastUsageSyncAt = null;
+    const audit = appendAudit(
+      store,
+      {
+        familyId: dev.familyId,
+        actorUid: actor.uid,
+        action: "device_usage_deleted",
+        targetId: dev.id,
+        summary: `Deleted ${keysToDelete.length} daily usage records for "${dev.nickname}"`
+      },
+      now
+    );
+    const ops = [
+      mirrorToFirestore("guardianDevices", dev.id, dev),
+      mirrorToFirestore("guardianAuditEvents", audit.id, audit)
+    ];
+    if (hasServiceAccountCredentials()) {
+      const db = getAdminFirestore();
+      if (db) {
+        for (const key of keysToDelete) {
+          ops.push(
+            db.collection("guardianDeviceUsageDaily").doc(key).delete().then(() => void 0).catch(() => void 0)
+          );
+        }
+      }
+    }
+    await Promise.all(ops);
+    return { deletedCount: keysToDelete.length, deviceId: dev.id };
+  });
+}
+var VALID_LIVE_TYPES = /* @__PURE__ */ new Set([
+  "screen_share",
+  "camera_view",
+  "microphone_audio",
+  "screenshot"
+]);
+var ACTIVE_LIVE_STATUSES = /* @__PURE__ */ new Set([
+  "requested",
+  "accepted",
+  "connecting",
+  "live"
+]);
+var LIVE_REQUEST_TTL_MS = 2 * 6e4;
+var LIVE_MAX_DURATION_MS = 30 * 6e4;
+var LIVE_HEARTBEAT_TIMEOUT_MS = 9e4;
+var LIVE_CONSENT_VERSION = "v1-explicit-per-session";
+function createEphemeralTurnCredentials(subjectUid, now = /* @__PURE__ */ new Date()) {
+  const servers = [{ urls: "stun:stun.l.google.com:19302" }];
+  const turnUrl = (process.env.TURN_URL || "").trim();
+  const turnSecret = (process.env.TURN_SECRET || "").trim();
+  if (turnUrl && turnSecret) {
+    const ttlSeconds = 15 * 60;
+    const expiry = Math.floor(now.getTime() / 1e3) + ttlSeconds;
+    const username = `${expiry}:${subjectUid.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32) || "guardian"}`;
+    const credential = crypto9.createHmac("sha1", turnSecret).update(username).digest("base64");
+    servers.push({
+      urls: turnUrl.split(",").map((u) => u.trim()).filter(Boolean),
+      username,
+      credential
+    });
+  }
+  return servers;
+}
+function expireStaleLiveSessions(store, now) {
+  const nowMs = now.getTime();
+  const nowIso = now.toISOString();
+  for (const session of store.liveSessions.values()) {
+    if (!ACTIVE_LIVE_STATUSES.has(session.status)) continue;
+    const dev = store.devices.get(session.deviceId);
+    if (!dev || dev.status === "revoked") {
+      session.status = "revoked";
+      session.endedAt = nowIso;
+      session.terminationReason = "device_revoked";
+      continue;
+    }
+    if (Date.parse(session.expiresAt) <= nowMs) {
+      const wasRequested = session.status === "requested";
+      session.status = "expired";
+      session.endedAt = nowIso;
+      session.terminationReason = wasRequested ? "request_expired" : "max_duration_reached";
+      continue;
+    }
+    if ((session.status === "connecting" || session.status === "live") && session.lastHeartbeatAt && nowMs - Date.parse(session.lastHeartbeatAt) > LIVE_HEARTBEAT_TIMEOUT_MS) {
+      session.status = "expired";
+      session.endedAt = nowIso;
+      session.terminationReason = "heartbeat_timeout";
+    }
+  }
+}
+async function createLiveSession(store, actor, input) {
+  if (!VALID_LIVE_TYPES.has(input.sessionType)) {
+    throw new GuardianServiceError("Invalid live sessionType.", 400, "INVALID_LIVE_SESSION_TYPE");
+  }
+  return withStoreLock(store, async () => {
+    const now = input.now || /* @__PURE__ */ new Date();
+    expireStaleLiveSessions(store, now);
+    requireGuardianOrOwner(store, input.familyId, actor.uid);
+    const dev = store.devices.get(input.deviceId);
+    if (!dev || dev.familyId !== input.familyId) {
+      throw new GuardianServiceError("Device not found in this family.", 404, "DEVICE_NOT_FOUND");
+    }
+    if (dev.status === "revoked") {
+      throw new GuardianServiceError("Revoked devices cannot host live sessions.", 403, "DEVICE_REVOKED");
+    }
+    if (dev.platform !== "android") {
+      throw new GuardianServiceError(
+        `Live View (${input.sessionType}) requires a paired Android companion, not "${dev.platform}".`,
+        400,
+        "UNSUPPORTED_PLATFORM_FOR_LIVE_VIEW"
+      );
+    }
+    if (dev.status !== "connected" || !dev.lastSeenAt || now.getTime() - Date.parse(dev.lastSeenAt) > 5 * 6e4) {
+      throw new GuardianServiceError(
+        "Android device is offline or awaiting heartbeat. Open the companion app before requesting Live View.",
+        409,
+        "DEVICE_OFFLINE"
+      );
+    }
+    for (const existing of store.liveSessions.values()) {
+      if (existing.deviceId === dev.id && existing.sessionType === input.sessionType && ACTIVE_LIVE_STATUSES.has(existing.status)) {
+        throw new GuardianServiceError(
+          `An active ${input.sessionType} session already exists for this device.`,
+          409,
+          "LIVE_SESSION_ALREADY_ACTIVE"
+        );
+      }
+    }
+    const sessionId = `glive_${now.getTime().toString(36)}_${crypto9.randomBytes(8).toString("hex")}`;
+    const session = {
+      sessionId,
+      familyId: dev.familyId,
+      deviceId: dev.id,
+      requesterUid: actor.uid,
+      requesterName: (actor.name || actor.email || "Guardian").slice(0, 64),
+      deviceOwnerUid: dev.ownerUid,
+      deviceNickname: dev.nickname,
+      sessionType: input.sessionType,
+      cameraFacing: input.sessionType === "camera_view" ? input.cameraFacing === "front" ? "front" : "back" : void 0,
+      status: "requested",
+      requestedAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + LIVE_REQUEST_TTL_MS).toISOString(),
+      consentVersion: LIVE_CONSENT_VERSION,
+      signals: []
+    };
+    store.liveSessions.set(sessionId, session);
+    const audit = appendAudit(
+      store,
+      {
+        familyId: dev.familyId,
+        actorUid: actor.uid,
+        action: "live_session_requested",
+        targetId: sessionId,
+        summary: `Requested ${input.sessionType} on "${dev.nickname}"`
+      },
+      now
+    );
+    await Promise.all([
+      mirrorToFirestore("guardianLiveSessions", sessionId, session),
+      mirrorToFirestore("guardianAuditEvents", audit.id, audit)
+    ]);
+    return {
+      session,
+      iceServers: createEphemeralTurnCredentials(actor.uid, now)
+    };
+  });
+}
+function listLiveSessions(store, actor, input = {}) {
+  const now = input.now || /* @__PURE__ */ new Date();
+  expireStaleLiveSessions(store, now);
+  const sessions = [];
+  for (const s of store.liveSessions.values()) {
+    if (input.familyId && s.familyId !== input.familyId) continue;
+    if (input.deviceId && s.deviceId !== input.deviceId) continue;
+    const fam = store.families.get(s.familyId);
+    const mem = store.memberships.get(`${s.familyId}_${actor.uid}`);
+    if (!fam || !mem || mem.status !== "active" || !fam.memberUids.includes(actor.uid)) {
+      continue;
+    }
+    const isGuardian = mem.role === "owner" || mem.role === "guardian";
+    if (!isGuardian && s.deviceOwnerUid !== actor.uid) {
+      continue;
+    }
+    sessions.push(s);
+  }
+  sessions.sort((a, b) => b.requestedAt.localeCompare(a.requestedAt));
+  return { sessions: sessions.slice(0, 50) };
+}
+function authorizeLiveSessionParticipant(store, actor, sessionId, deviceSessionSecret) {
+  const session = store.liveSessions.get(sessionId);
+  if (!session) {
+    throw new GuardianServiceError("Live session not found.", 404, "LIVE_SESSION_NOT_FOUND");
+  }
+  const { membership } = requireActiveMembership(store, session.familyId, actor.uid);
+  if (deviceSessionSecret !== void 0) {
+    verifyCompanionDeviceAccess(store, actor, session.deviceId, deviceSessionSecret);
+    return { session, role: "device" };
+  }
+  const isGuardian = membership.role === "owner" || membership.role === "guardian";
+  if (isGuardian) {
+    return { session, role: "requester" };
+  }
+  if (session.deviceOwnerUid === actor.uid) {
+    return { session, role: "device" };
+  }
+  throw new GuardianServiceError("Unauthorized to access this live session.", 403, "LIVE_SESSION_FORBIDDEN");
+}
+function getLiveSessionDetails(store, actor, input) {
+  const now = input.now || /* @__PURE__ */ new Date();
+  expireStaleLiveSessions(store, now);
+  const { session } = authorizeLiveSessionParticipant(store, actor, input.sessionId, input.deviceSessionSecret);
+  return {
+    session,
+    iceServers: createEphemeralTurnCredentials(actor.uid, now)
+  };
+}
+async function respondToLiveSession(store, deviceActor, input) {
+  return withStoreLock(store, async () => {
+    const now = input.now || /* @__PURE__ */ new Date();
+    expireStaleLiveSessions(store, now);
+    const session = store.liveSessions.get(input.sessionId);
+    if (!session) {
+      throw new GuardianServiceError("Live session not found.", 404, "LIVE_SESSION_NOT_FOUND");
+    }
+    verifyCompanionDeviceAccess(store, deviceActor, session.deviceId, input.deviceSessionSecret);
+    if (session.status !== "requested") {
+      throw new GuardianServiceError(
+        `Cannot respond to live session in "${session.status}" state.`,
+        409,
+        "LIVE_SESSION_NOT_REQUESTED"
+      );
+    }
+    const nowIso = now.toISOString();
+    if (input.action === "accept") {
+      session.status = "accepted";
+      session.acceptedAt = nowIso;
+      session.lastHeartbeatAt = nowIso;
+      session.expiresAt = new Date(now.getTime() + LIVE_MAX_DURATION_MS).toISOString();
+      if (session.sessionType === "camera_view" && input.cameraFacing) {
+        session.cameraFacing = input.cameraFacing === "front" ? "front" : "back";
+      }
+    } else if (input.action === "reject") {
+      session.status = "rejected";
+      session.endedAt = nowIso;
+      session.terminationReason = "device_user_rejected";
+    } else if (input.action === "permission_required") {
+      session.status = "permission_required";
+      session.endedAt = nowIso;
+      session.terminationReason = "os_permission_denied";
+    } else {
+      throw new GuardianServiceError("Invalid response action.", 400, "INVALID_LIVE_RESPONSE");
+    }
+    const audit = appendAudit(
+      store,
+      {
+        familyId: session.familyId,
+        actorUid: deviceActor.uid,
+        action: `live_session_${input.action}`,
+        targetId: session.sessionId,
+        summary: `Device "${session.deviceNickname}" ${input.action}ed ${session.sessionType}`
+      },
+      now
+    );
+    await Promise.all([
+      mirrorToFirestore("guardianLiveSessions", session.sessionId, session),
+      mirrorToFirestore("guardianAuditEvents", audit.id, audit)
+    ]);
+    return {
+      session,
+      iceServers: createEphemeralTurnCredentials(deviceActor.uid, now)
+    };
+  });
+}
+async function postLiveSessionSignal(store, actor, input) {
+  return withStoreLock(store, async () => {
+    const now = input.now || /* @__PURE__ */ new Date();
+    expireStaleLiveSessions(store, now);
+    const { session, role } = authorizeLiveSessionParticipant(
+      store,
+      actor,
+      input.sessionId,
+      input.deviceSessionSecret
+    );
+    if (!ACTIVE_LIVE_STATUSES.has(session.status) || session.status === "requested") {
+      throw new GuardianServiceError(
+        `Signaling not allowed while session is "${session.status}".`,
+        409,
+        "LIVE_SIGNAL_NOT_ALLOWED"
+      );
+    }
+    const payload = String(input.payload || "");
+    if (!payload || payload.length > 32768) {
+      throw new GuardianServiceError("Invalid signaling payload size.", 400, "INVALID_SIGNAL_PAYLOAD");
+    }
+    if (input.kind !== "offer" && input.kind !== "answer" && input.kind !== "ice_candidate") {
+      throw new GuardianServiceError("Invalid signaling kind.", 400, "INVALID_SIGNAL_KIND");
+    }
+    const msg = {
+      id: `sig_${now.getTime().toString(36)}_${crypto9.randomBytes(4).toString("hex")}`,
+      senderRole: role,
+      kind: input.kind,
+      payload,
+      createdAt: now.toISOString()
+    };
+    session.signals.push(msg);
+    if (session.signals.length > 200) {
+      session.signals.splice(0, session.signals.length - 200);
+    }
+    if (session.status === "accepted" && (input.kind === "offer" || input.kind === "answer")) {
+      session.status = "connecting";
+    }
+    session.lastHeartbeatAt = now.toISOString();
+    await mirrorToFirestore("guardianLiveSessions", session.sessionId, session);
+    return { session };
+  });
+}
+async function heartbeatLiveSession(store, actor, input) {
+  return withStoreLock(store, async () => {
+    const now = input.now || /* @__PURE__ */ new Date();
+    expireStaleLiveSessions(store, now);
+    const { session } = authorizeLiveSessionParticipant(
+      store,
+      actor,
+      input.sessionId,
+      input.deviceSessionSecret
+    );
+    if (!ACTIVE_LIVE_STATUSES.has(session.status)) {
+      throw new GuardianServiceError(
+        `Heartbeat rejected: session is "${session.status}".`,
+        409,
+        "LIVE_SESSION_ENDED"
+      );
+    }
+    const nowIso = now.toISOString();
+    session.lastHeartbeatAt = nowIso;
+    if (input.markLive && (session.status === "accepted" || session.status === "connecting")) {
+      session.status = "live";
+      if (!session.connectedAt) session.connectedAt = nowIso;
+    }
+    await mirrorToFirestore("guardianLiveSessions", session.sessionId, session);
+    return { session };
+  });
+}
+async function endLiveSession(store, actor, input) {
+  return withStoreLock(store, async () => {
+    const now = input.now || /* @__PURE__ */ new Date();
+    const { session } = authorizeLiveSessionParticipant(
+      store,
+      actor,
+      input.sessionId,
+      input.deviceSessionSecret
+    );
+    if (!ACTIVE_LIVE_STATUSES.has(session.status)) {
+      return { session };
+    }
+    session.status = input.failed ? "failed" : "ended";
+    session.endedAt = now.toISOString();
+    session.terminationReason = (input.reason || (input.failed ? "webrtc_failed" : "user_ended")).slice(0, 64);
+    const audit = appendAudit(
+      store,
+      {
+        familyId: session.familyId,
+        actorUid: actor.uid,
+        action: "live_session_ended",
+        targetId: session.sessionId,
+        summary: `Ended ${session.sessionType} on "${session.deviceNickname}" (${session.terminationReason})`
+      },
+      now
+    );
+    await Promise.all([
+      mirrorToFirestore("guardianLiveSessions", session.sessionId, session),
+      mirrorToFirestore("guardianAuditEvents", audit.id, audit)
+    ]);
+    return { session };
+  });
+}
+async function clearFamilyLiveSessionHistory(store, actor, familyId, now = /* @__PURE__ */ new Date()) {
+  return withStoreLock(store, async () => {
+    requireGuardianOrOwner(store, familyId, actor.uid);
+    const toDelete = [];
+    for (const [id, s] of store.liveSessions.entries()) {
+      if (s.familyId === familyId && !ACTIVE_LIVE_STATUSES.has(s.status)) {
+        toDelete.push(id);
+      }
+    }
+    for (const id of toDelete) {
+      store.liveSessions.delete(id);
+      store.screenshots.delete(id);
+      void deleteFromFirestore("guardianLiveSessions", id).catch(() => {
+      });
+      void deleteFromFirestore("guardianLiveScreenshots", id).catch(() => {
+      });
+    }
+    const audit = appendAudit(
+      store,
+      {
+        familyId,
+        actorUid: actor.uid,
+        action: "live_session_history_cleared",
+        summary: `Cleared ${toDelete.length} historical Live View session metadata record(s)`
+      },
+      now
+    );
+    await mirrorToFirestore("guardianAuditEvents", audit.id, audit);
+    return { deletedCount: toDelete.length };
+  });
+}
+var SCREENSHOT_TTL_MS = 5 * 6e4;
+var MAX_SCREENSHOT_BASE64_LEN = 28e5;
+function purgeExpiredScreenshots(store, now) {
+  const nowMs = now.getTime();
+  for (const [id, shot] of store.screenshots.entries()) {
+    const dev = store.devices.get(shot.deviceId);
+    if (!dev || dev.status === "revoked" || Date.parse(shot.expiresAt) <= nowMs) {
+      store.screenshots.delete(id);
+      void deleteFromFirestore("guardianLiveScreenshots", id).catch(() => {
+      });
+    }
+  }
+}
+async function submitLiveScreenshot(store, deviceActor, input) {
+  return withStoreLock(store, async () => {
+    const now = input.now || /* @__PURE__ */ new Date();
+    expireStaleLiveSessions(store, now);
+    purgeExpiredScreenshots(store, now);
+    const session = store.liveSessions.get(input.sessionId);
+    if (!session) {
+      throw new GuardianServiceError("Screenshot session not found.", 404, "LIVE_SESSION_NOT_FOUND");
+    }
+    verifyCompanionDeviceAccess(store, deviceActor, session.deviceId, input.deviceSessionSecret);
+    if (session.sessionType !== "screenshot") {
+      throw new GuardianServiceError("Session is not a screenshot request.", 400, "INVALID_LIVE_SESSION_TYPE");
+    }
+    if (session.status !== "accepted") {
+      throw new GuardianServiceError(
+        `Screenshot upload rejected while session is "${session.status}".`,
+        409,
+        "SCREENSHOT_ALREADY_CONSUMED_OR_INVALID"
+      );
+    }
+    const nowIso = now.toISOString();
+    if (input.captureBlocked) {
+      session.status = "capture_blocked";
+      session.endedAt = nowIso;
+      session.terminationReason = (input.blockReason || "flag_secure_or_protected").slice(0, 64);
+      const audit2 = appendAudit(
+        store,
+        {
+          familyId: session.familyId,
+          actorUid: deviceActor.uid,
+          action: "screenshot_capture_blocked",
+          targetId: session.sessionId,
+          summary: `Screenshot blocked by OS/FLAG_SECURE on "${session.deviceNickname}"`
+        },
+        now
+      );
+      await Promise.all([
+        mirrorToFirestore("guardianLiveSessions", session.sessionId, session),
+        mirrorToFirestore("guardianAuditEvents", audit2.id, audit2)
+      ]);
+      return { session, delivered: false };
+    }
+    const mimeType = input.mimeType === "image/jpeg" ? "image/jpeg" : input.mimeType === "image/png" ? "image/png" : null;
+    if (!mimeType) {
+      throw new GuardianServiceError("Unsupported screenshot mimeType (expected image/png or image/jpeg).", 400, "INVALID_SCREENSHOT_MIME");
+    }
+    const cleanB64 = String(input.imageBase64 || "").trim();
+    if (!cleanB64 || cleanB64.length > MAX_SCREENSHOT_BASE64_LEN || !/^[A-Za-z0-9+/=]+$/.test(cleanB64)) {
+      throw new GuardianServiceError("Invalid or oversized screenshot payload.", 400, "INVALID_SCREENSHOT_PAYLOAD");
+    }
+    const shot = {
+      sessionId: session.sessionId,
+      familyId: session.familyId,
+      deviceId: session.deviceId,
+      deviceNickname: session.deviceNickname,
+      mimeType,
+      imageBase64: cleanB64,
+      capturedAt: nowIso,
+      expiresAt: new Date(now.getTime() + SCREENSHOT_TTL_MS).toISOString()
+    };
+    store.screenshots.set(session.sessionId, shot);
+    session.status = "ended";
+    session.connectedAt = nowIso;
+    session.endedAt = nowIso;
+    session.terminationReason = "screenshot_delivered";
+    const audit = appendAudit(
+      store,
+      {
+        familyId: session.familyId,
+        actorUid: deviceActor.uid,
+        action: "screenshot_delivered",
+        targetId: session.sessionId,
+        summary: `One-shot screenshot delivered from "${session.deviceNickname}" (ephemeral, not persisted)`
+      },
+      now
+    );
+    await Promise.all([
+      mirrorToFirestore("guardianLiveSessions", session.sessionId, session),
+      mirrorToFirestore("guardianLiveScreenshots", session.sessionId, shot),
+      mirrorToFirestore("guardianAuditEvents", audit.id, audit)
+    ]);
+    return { session, delivered: true };
+  });
+}
+function getLiveScreenshot(store, actor, sessionId, now = /* @__PURE__ */ new Date()) {
+  purgeExpiredScreenshots(store, now);
+  const session = store.liveSessions.get(sessionId);
+  if (!session) {
+    throw new GuardianServiceError("Screenshot session not found.", 404, "LIVE_SESSION_NOT_FOUND");
+  }
+  requireGuardianOrOwner(store, session.familyId, actor.uid);
+  const shot = store.screenshots.get(sessionId);
+  if (!shot) {
+    throw new GuardianServiceError("Screenshot has expired, been cleared, or not yet delivered.", 404, "SCREENSHOT_NOT_AVAILABLE");
+  }
+  return { screenshot: shot };
+}
+async function clearLiveScreenshot(store, actor, sessionId, now = /* @__PURE__ */ new Date()) {
+  return withStoreLock(store, async () => {
+    const session = store.liveSessions.get(sessionId);
+    if (!session) {
+      throw new GuardianServiceError("Screenshot session not found.", 404, "LIVE_SESSION_NOT_FOUND");
+    }
+    const { membership } = requireActiveMembership(store, session.familyId, actor.uid);
+    const isGuardian = membership.role === "owner" || membership.role === "guardian";
+    if (!isGuardian && session.deviceOwnerUid !== actor.uid) {
+      throw new GuardianServiceError("Unauthorized to clear this screenshot.", 403, "FORBIDDEN");
+    }
+    const existed = store.screenshots.delete(sessionId);
+    if (existed) {
+      const audit = appendAudit(
+        store,
+        {
+          familyId: session.familyId,
+          actorUid: actor.uid,
+          action: "screenshot_cleared",
+          targetId: sessionId,
+          summary: `Cleared ephemeral screenshot for "${session.deviceNickname}"`
+        },
+        now
+      );
+      await Promise.all([
+        deleteFromFirestore("guardianLiveScreenshots", sessionId),
+        mirrorToFirestore("guardianAuditEvents", audit.id, audit)
+      ]);
+    }
+    return { cleared: existed };
+  });
+}
+
+// server/guardianFirestoreRepo.ts
+function createFirebaseStorageObjectStore(bucketName) {
+  const resolvedBucket = bucketName || resolveServerFirebaseStorageBucket();
+  if (!resolvedBucket) {
+    throw new GuardianServiceError(
+      "Guardian screenshot storage bucket is not configured. Set FIREBASE_STORAGE_BUCKET or GUARDIAN_SCREENSHOT_BUCKET.",
+      503,
+      "GUARDIAN_STORAGE_NOT_CONFIGURED"
+    );
+  }
+  const getBucket = () => getAdminStorage().bucket(resolvedBucket);
+  return {
+    async putObject(objectPath, buffer, contentType) {
+      try {
+        const file = getBucket().file(objectPath);
+        await file.save(buffer, {
+          contentType,
+          resumable: false,
+          metadata: {
+            cacheControl: "no-store, private"
+          }
+        });
+      } catch (err) {
+        if (err instanceof GuardianServiceError) throw err;
+        console.error("[Guardian] Failed to upload ephemeral screenshot object:", err);
+        throw new GuardianServiceError(
+          "Unable to store ephemeral screenshot in private object storage.",
+          503,
+          "GUARDIAN_STORAGE_ERROR"
+        );
+      }
+    },
+    async getObject(objectPath) {
+      try {
+        const file = getBucket().file(objectPath);
+        const [exists] = await file.exists();
+        if (!exists) return null;
+        const [buffer] = await file.download();
+        const [meta] = await file.getMetadata().catch(() => [{ contentType: "image/jpeg" }]);
+        return {
+          buffer,
+          contentType: meta?.contentType || "image/jpeg"
+        };
+      } catch (err) {
+        if (err instanceof GuardianServiceError) throw err;
+        console.error("[Guardian] Failed to download ephemeral screenshot object:", err);
+        throw new GuardianServiceError(
+          "Unable to retrieve ephemeral screenshot from private object storage.",
+          503,
+          "GUARDIAN_STORAGE_ERROR"
+        );
+      }
+    },
+    async deleteObject(objectPath) {
+      try {
+        const file = getBucket().file(objectPath);
+        await file.delete({ ignoreNotFound: true });
+      } catch (err) {
+        const code = err?.code ?? err?.status;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (code === 404 || /no such object|not found/i.test(msg)) {
+          return;
+        }
+        console.error("[Guardian] Failed to delete ephemeral screenshot object:", {
+          objectPath,
+          code: code ?? "UNKNOWN"
+        });
+        throw new GuardianServiceError(
+          "Failed to delete ephemeral screenshot object from private storage.",
+          503,
+          "GUARDIAN_STORAGE_DELETE_ERROR"
+        );
+      }
+    },
+    async getSignedDownloadUrl(objectPath, expiresMs) {
+      if (!Number.isFinite(expiresMs) || expiresMs <= 0) {
+        return null;
+      }
+      try {
+        const file = getBucket().file(objectPath);
+        const [url] = await file.getSignedUrl({
+          action: "read",
+          expires: Date.now() + Math.min(expiresMs, 6e4)
+        });
+        return url;
+      } catch {
+        return null;
+      }
+    }
+  };
+}
+var MAX_SCHEDULE_ATTEMPTS = 10;
+function computeScheduleBackoffMs(attempts) {
+  const exp = Math.min(Math.max(attempts - 1, 0), 6);
+  return Math.min(5 * 6e4, 5e3 * Math.pow(2, exp));
+}
+var PAIRING_TTL_MS2 = 10 * 6e4;
+var INVITATION_TTL_MS2 = 48 * 60 * 6e4;
+var LIVE_REQUEST_TTL_MS2 = 2 * 6e4;
+var LIVE_HEARTBEAT_STALE_MS = 3e4;
+var LIVE_MAX_SIGNAL_PAYLOAD_LEN = 32768;
+var MAX_SIGNALS_PER_SESSION = 64;
+var SCREENSHOT_TTL_MS2 = 5 * 6e4;
+var MAX_SCREENSHOT_BASE64_LEN2 = 28e5;
+var MAX_DAILY_FOREGROUND_MS2 = 24 * 60 * 60 * 1e3;
+var DATE_STR_RE2 = /^\d{4}-\d{2}-\d{2}$/;
+function formatDateInTimezone2(date, timeZone) {
+  const tz = (timeZone || "").trim() || "UTC";
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: tz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit"
+    }).format(date);
+  } catch {
+    return date.toISOString().slice(0, 10);
+  }
+}
+var VALID_PLATFORMS2 = /* @__PURE__ */ new Set(["pwa", "android", "ios", "windows"]);
+var VALID_USAGE_ACCESS_STATUSES2 = /* @__PURE__ */ new Set([
+  "granted",
+  "denied",
+  "unknown",
+  "unsupported"
+]);
+var VALID_USAGE_CATEGORIES2 = /* @__PURE__ */ new Set([
+  "productivity",
+  "social",
+  "video",
+  "games",
+  "education",
+  "communication",
+  "other",
+  "unknown"
+]);
+var VALID_CAPABILITIES2 = /* @__PURE__ */ new Set([
+  "usage_stats",
+  "workmanager_sync",
+  "keystore_storage",
+  "live_screen",
+  "live_camera",
+  "live_microphone",
+  "live_screenshot"
+]);
+var ACTIVE_LIVE_STATUSES2 = /* @__PURE__ */ new Set([
+  "requested",
+  "accepted",
+  "permission_required",
+  "connecting",
+  "live",
+  "capture_blocked"
+]);
+var TERMINAL_LIVE_STATUSES = /* @__PURE__ */ new Set(["rejected", "ended", "expired", "failed", "revoked"]);
+function generateManualPairingCode2() {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = crypto10.randomBytes(8);
+  let out = "";
+  for (let i = 0; i < 8; i++) out += alphabet[bytes[i] % alphabet.length];
+  return `FG-${out.slice(0, 4)}-${out.slice(4, 8)}`;
+}
+function normalizeManualCode2(code) {
+  return code.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+function sanitizeDevice(d) {
+  const { deviceSessionHash: _secret, ...safe } = d;
+  return safe;
+}
+function sanitizeInvitation(inv) {
+  const { tokenHash: _hash, ...safe } = inv;
+  return safe;
+}
+function sanitizePairing(p) {
+  const { tokenHash: _th, manualCodeHash: _mh, ...safe } = p;
+  return safe;
+}
+function makeAudit(entry, now) {
+  return {
+    id: `gaud_${now.getTime()}_${crypto10.randomBytes(4).toString("hex")}`,
+    ...entry,
+    createdAt: now.toISOString()
+  };
+}
+function mapPersistenceError(err, context) {
+  if (err instanceof GuardianServiceError) throw err;
+  console.error(`[Guardian] Firestore persistence error during ${context}:`, err);
+  throw new GuardianServiceError(
+    `Guardian persistence error during ${context}.`,
+    503,
+    "GUARDIAN_PERSISTENCE_ERROR"
+  );
+}
+function chunkArray(items, size) {
+  const chunks = [];
+  for (let i = 0; i < items.length; i += size) chunks.push(items.slice(i, i + size));
+  return chunks;
+}
+function createCloudTasksScheduler() {
+  return {
+    isConfigured() {
+      return Boolean(
+        process.env.CLOUD_TASKS_QUEUE_PATH?.trim() && process.env.GUARDIAN_CLEANUP_TARGET_URL?.trim() && process.env.CRON_SECRET?.trim()
+      );
+    },
+    async scheduleCleanupTask(input) {
+      const queuePath = process.env.CLOUD_TASKS_QUEUE_PATH?.trim();
+      const targetUrl = process.env.GUARDIAN_CLEANUP_TARGET_URL?.trim();
+      const cronSecret = process.env.CRON_SECRET?.trim();
+      if (!queuePath || !targetUrl || !cronSecret) {
+        return { scheduled: false, errorCode: "CLOUD_TASKS_NOT_CONFIGURED", errorMessage: "Cloud Tasks env vars missing" };
+      }
+      const safeId = input.sessionId.replace(/[^a-zA-Z0-9_-]/g, "_");
+      const taskName = `${queuePath}/tasks/gclean_${safeId}`;
+      try {
+        const app2 = getFirebaseAdminApp();
+        const credential = app2.options.credential;
+        if (!credential) {
+          return { scheduled: false, errorCode: "FIREBASE_CREDENTIAL_MISSING", errorMessage: "Admin credential missing" };
+        }
+        const tokenRes = await credential.getAccessToken();
+        const accessToken = tokenRes?.access_token;
+        if (!accessToken) {
+          return { scheduled: false, errorCode: "ACCESS_TOKEN_MISSING", errorMessage: "Failed to acquire access token" };
+        }
+        const res = await fetch(`https://cloudtasks.googleapis.com/v2/${queuePath}/tasks`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            task: {
+              name: taskName,
+              scheduleTime: input.expiresAt,
+              httpRequest: {
+                httpMethod: "POST",
+                url: targetUrl,
+                headers: {
+                  "Content-Type": "application/json",
+                  "x-cron-secret": cronSecret
+                },
+                body: Buffer.from(JSON.stringify({ sessionId: input.sessionId })).toString("base64")
+              }
+            }
+          })
+        });
+        if (res.status === 409) {
+          return { scheduled: true, alreadyExists: true, taskName };
+        }
+        if (!res.ok) {
+          return {
+            scheduled: false,
+            errorCode: `CLOUD_TASKS_HTTP_${res.status}`,
+            errorMessage: `Cloud Tasks returned HTTP ${res.status}`
+          };
+        }
+        return { scheduled: true, taskName };
+      } catch (err) {
+        return {
+          scheduled: false,
+          errorCode: "CLOUD_TASKS_NETWORK_ERROR",
+          errorMessage: (err instanceof Error ? err.message : "Network error").slice(0, 200)
+        };
+      }
+    }
+  };
+}
+function createFirestoreGuardianRepository(db, objectStore, taskScheduler = createCloudTasksScheduler()) {
+  const col = {
+    families: () => db.collection("guardianFamilies"),
+    memberships: () => db.collection("guardianMemberships"),
+    invitations: () => db.collection("guardianInvitations"),
+    pairings: () => db.collection("guardianPairingSessions"),
+    devices: () => db.collection("guardianDevices"),
+    usage: () => db.collection("guardianDeviceUsageDaily"),
+    liveSessions: () => db.collection("guardianLiveSessions"),
+    screenshots: () => db.collection("guardianLiveScreenshots"),
+    cleanupIntents: () => db.collection("guardianScreenshotCleanupIntents"),
+    taskSchedules: () => db.collection("guardianScreenshotTaskSchedules"),
+    audits: () => db.collection("guardianAuditEvents")
+  };
+  async function processPendingTaskSchedulesImpl(options = {}) {
+    if (!taskScheduler.isConfigured()) {
+      return { scanned: 0, scheduled: 0, alreadyExists: 0, failed: 0, expiredFallback: 0 };
+    }
+    const batchSize = Math.max(1, Math.min(100, options.batchSize ?? 25));
+    const maxBatches = Math.max(1, Math.min(10, options.maxBatches ?? 5));
+    const now = options.now ?? /* @__PURE__ */ new Date();
+    const nowMs = now.getTime();
+    const nowIso = now.toISOString();
+    let scanned = 0;
+    let scheduled = 0;
+    let alreadyExists = 0;
+    let failed = 0;
+    let expiredFallback = 0;
+    async function dispatchDoc(docSnap) {
+      const data = docSnap.data();
+      if (!data || data.status !== "pending") return;
+      if (data.nextRetryAt && Date.parse(data.nextRetryAt) > nowMs) return;
+      scanned++;
+      if (Date.parse(data.expiresAt) <= nowMs) {
+        await docSnap.ref.set({ status: "expired_fallback", updatedAt: nowIso }, { merge: true });
+        expiredFallback++;
+        return;
+      }
+      const prevAttempts = typeof data.attempts === "number" ? data.attempts : 0;
+      const nextAttempts = prevAttempts + 1;
+      const res = await taskScheduler.scheduleCleanupTask({
+        sessionId: data.sessionId,
+        expiresAt: data.expiresAt
+      });
+      if (res.scheduled) {
+        await docSnap.ref.set(
+          {
+            status: "scheduled",
+            attempts: nextAttempts,
+            scheduledAt: nowIso,
+            updatedAt: nowIso,
+            taskName: res.taskName || null,
+            lastErrorCode: null,
+            lastErrorMessage: null
+          },
+          { merge: true }
+        );
+        scheduled++;
+        if (res.alreadyExists) alreadyExists++;
+        return;
+      }
+      failed++;
+      if (nextAttempts >= MAX_SCHEDULE_ATTEMPTS) {
+        await docSnap.ref.set(
+          {
+            status: "expired_fallback",
+            attempts: nextAttempts,
+            lastAttemptAt: nowIso,
+            updatedAt: nowIso,
+            lastErrorCode: res.errorCode || "CLOUD_TASKS_ENQUEUE_FAILED",
+            lastErrorMessage: (res.errorMessage || "Max retries reached").slice(0, 200)
+          },
+          { merge: true }
+        );
+        expiredFallback++;
+        return;
+      }
+      const backoffMs = computeScheduleBackoffMs(nextAttempts);
+      await docSnap.ref.set(
+        {
+          status: "pending",
+          attempts: nextAttempts,
+          nextRetryAt: new Date(nowMs + backoffMs).toISOString(),
+          lastAttemptAt: nowIso,
+          updatedAt: nowIso,
+          lastErrorCode: res.errorCode || "CLOUD_TASKS_ENQUEUE_FAILED",
+          lastErrorMessage: (res.errorMessage || "Enqueue failed").slice(0, 200)
+        },
+        { merge: true }
+      );
+    }
+    if (options.sessionId) {
+      const singleSnap = await col.taskSchedules().doc(options.sessionId).get();
+      if (singleSnap.exists) {
+        await dispatchDoc(singleSnap);
+      }
+      return { scanned, scheduled, alreadyExists, failed, expiredFallback };
+    }
+    let lastDoc = null;
+    for (let b = 0; b < maxBatches; b++) {
+      let query = col.taskSchedules().where("status", "==", "pending").where("nextRetryAt", "<=", nowIso).orderBy("nextRetryAt", "asc").limit(batchSize);
+      if (lastDoc) query = query.startAfter(lastDoc);
+      const snap = await query.get();
+      if (snap.empty) break;
+      lastDoc = snap.docs[snap.docs.length - 1];
+      for (const d of snap.docs) {
+        await dispatchDoc(d);
+      }
+      if (snap.docs.length < batchSize) break;
+    }
+    return { scanned, scheduled, alreadyExists, failed, expiredFallback };
+  }
+  async function requireMembershipTx(tx, familyId, uid) {
+    const famSnap = await tx.get(col.families().doc(familyId));
+    if (!famSnap.exists) {
+      throw new GuardianServiceError("Family Circle not found.", 404, "FAMILY_NOT_FOUND");
+    }
+    const family = famSnap.data();
+    const memSnap = await tx.get(col.memberships().doc(`${familyId}_${uid}`));
+    const membership = memSnap.exists ? memSnap.data() : void 0;
+    if (!membership || membership.status !== "active") {
+      throw new GuardianServiceError("You are not an active member of this Family Circle.", 403, "FORBIDDEN");
+    }
+    return { family, membership };
+  }
+  async function requireGuardianOrOwnerTx(tx, familyId, uid) {
+    const res = await requireMembershipTx(tx, familyId, uid);
+    if (res.membership.role !== "owner" && res.membership.role !== "guardian") {
+      throw new GuardianServiceError("Only an Owner or Guardian can perform this action.", 403, "FORBIDDEN_ROLE");
+    }
+    return res;
+  }
+  async function requireMembershipDirect(familyId, uid) {
+    const [famSnap, memSnap] = await Promise.all([
+      col.families().doc(familyId).get(),
+      col.memberships().doc(`${familyId}_${uid}`).get()
+    ]);
+    if (!famSnap.exists) {
+      throw new GuardianServiceError("Family Circle not found.", 404, "FAMILY_NOT_FOUND");
+    }
+    const family = famSnap.data();
+    const membership = memSnap.exists ? memSnap.data() : void 0;
+    if (!membership || membership.status !== "active") {
+      throw new GuardianServiceError("You are not an active member of this Family Circle.", 403, "FORBIDDEN");
+    }
+    return { family, membership };
+  }
+  async function loadSessionSignals(sessionId) {
+    const snap = await col.liveSessions().doc(sessionId).collection("signals").orderBy("createdAt", "asc").get();
+    return snap.docs.map((d) => d.data());
+  }
+  function applyLiveSessionExpiry(session, now) {
+    const nowMs = now.getTime();
+    if (session.status === "requested" && Date.parse(session.expiresAt) <= nowMs) {
+      session.status = "expired";
+      session.endedAt = now.toISOString();
+      session.terminationReason = "request_timeout";
+      return true;
+    }
+    if ((session.status === "accepted" || session.status === "permission_required" || session.status === "connecting" || session.status === "live" || session.status === "capture_blocked") && session.lastHeartbeatAt && nowMs - Date.parse(session.lastHeartbeatAt) > LIVE_HEARTBEAT_STALE_MS) {
+      session.status = "ended";
+      session.endedAt = now.toISOString();
+      session.terminationReason = "heartbeat_timeout";
+      return true;
+    }
+    return false;
+  }
+  function validateDeviceAuth(device, actorUid, secret) {
+    if (!device) {
+      throw new GuardianServiceError("Device not found.", 404, "DEVICE_NOT_FOUND");
+    }
+    if (device.status === "revoked") {
+      throw new GuardianServiceError("Device access has been revoked.", 403, "DEVICE_REVOKED");
+    }
+    if (device.ownerUid !== actorUid) {
+      throw new GuardianServiceError("Authenticated account does not own this device.", 403, "DEVICE_OWNER_MISMATCH");
+    }
+    if (!secret || hashGuardianToken(secret) !== device.deviceSessionHash) {
+      throw new GuardianServiceError("Invalid device session credential.", 401, "INVALID_DEVICE_SECRET");
+    }
+    return device;
+  }
+  return {
+    async getWorkspaceSnapshot(actor, now = /* @__PURE__ */ new Date()) {
+      try {
+        const nowMs = now.getTime();
+        const actorEmail = (actor.email || "").trim().toLowerCase();
+        const [familiesSnap, incomingInvSnap] = await Promise.all([
+          col.families().where("memberUids", "array-contains", actor.uid).get(),
+          actorEmail ? col.invitations().where("inviteeEmail", "==", actorEmail).where("status", "==", "pending").get() : Promise.resolve({ docs: [] })
+        ]);
+        const families = familiesSnap.docs.map((d) => d.data());
+        const familyIds = families.map((f) => f.id);
+        const membershipsByFam = /* @__PURE__ */ new Map();
+        const devicesByFam = /* @__PURE__ */ new Map();
+        const pairingsByFam = /* @__PURE__ */ new Map();
+        const invitesByFam = /* @__PURE__ */ new Map();
+        const auditsByFam = /* @__PURE__ */ new Map();
+        for (const chunk of chunkArray(familyIds, 10)) {
+          const [memSnap, devSnap, pairSnap, invSnap, audSnap] = await Promise.all([
+            col.memberships().where("familyId", "in", chunk).where("status", "==", "active").get(),
+            col.devices().where("familyId", "in", chunk).get(),
+            col.pairings().where("familyId", "in", chunk).where("status", "==", "pending").get(),
+            col.invitations().where("familyId", "in", chunk).where("status", "==", "pending").get(),
+            col.audits().where("familyId", "in", chunk).get()
+          ]);
+          for (const d of memSnap.docs) {
+            const m = d.data();
+            membershipsByFam.set(m.familyId, [...membershipsByFam.get(m.familyId) || [], m]);
+          }
+          for (const d of devSnap.docs) {
+            const dev = d.data();
+            devicesByFam.set(dev.familyId, [...devicesByFam.get(dev.familyId) || [], dev]);
+          }
+          for (const d of pairSnap.docs) {
+            const p = d.data();
+            if (Date.parse(p.expiresAt) > nowMs) {
+              pairingsByFam.set(p.familyId, [...pairingsByFam.get(p.familyId) || [], p]);
+            }
+          }
+          for (const d of invSnap.docs) {
+            const inv = d.data();
+            if (Date.parse(inv.expiresAt) > nowMs) {
+              invitesByFam.set(inv.familyId, [...invitesByFam.get(inv.familyId) || [], inv]);
+            }
+          }
+          for (const d of audSnap.docs) {
+            const a = d.data();
+            auditsByFam.set(a.familyId, [...auditsByFam.get(a.familyId) || [], a]);
+          }
+        }
+        const resultFamilies = [];
+        for (const family of families) {
+          const members = membershipsByFam.get(family.id) || [];
+          const myMem = members.find((m) => m.userId === actor.uid);
+          if (!myMem) continue;
+          const isGuardian = myMem.role === "owner" || myMem.role === "guardian";
+          const devices = (devicesByFam.get(family.id) || []).filter((d) => isGuardian || d.ownerUid === actor.uid).map(sanitizeDevice);
+          const pendingInvitations = isGuardian ? (invitesByFam.get(family.id) || []).map(sanitizeInvitation) : [];
+          const pendingPairings = isGuardian ? (pairingsByFam.get(family.id) || []).map(sanitizePairing) : [];
+          const auditEvents = (auditsByFam.get(family.id) || []).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).slice(0, 40);
+          resultFamilies.push({
+            family,
+            myRole: myMem.role,
+            members,
+            devices,
+            pendingInvitations,
+            pendingPairings,
+            auditEvents
+          });
+        }
+        const incomingInvitations = incomingInvSnap.docs.map((d) => d.data()).filter((inv) => inv.status === "pending" && Date.parse(inv.expiresAt) > nowMs).map(sanitizeInvitation);
+        return { families: resultFamilies, incomingInvitations };
+      } catch (err) {
+        mapPersistenceError(err, "getWorkspaceSnapshot");
+      }
+    },
+    async createFamily(actor, input) {
+      const name = (input.name || "").trim().slice(0, 64);
+      if (name.length < 2) {
+        throw new GuardianServiceError("Family name must be between 2 and 64 characters.", 400, "INVALID_FAMILY_NAME");
+      }
+      try {
+        const now = input.now || /* @__PURE__ */ new Date();
+        const nowIso = now.toISOString();
+        const familyId = `gfam_${now.getTime().toString(36)}_${crypto10.randomBytes(4).toString("hex")}`;
+        const family = {
+          id: familyId,
+          name,
+          ownerUid: actor.uid,
+          memberUids: [actor.uid],
+          guardianUids: [actor.uid],
+          createdAt: nowIso,
+          updatedAt: nowIso
+        };
+        const membership = {
+          id: `${familyId}_${actor.uid}`,
+          familyId,
+          userId: actor.uid,
+          displayName: (actor.name || actor.email || "Owner").slice(0, 80),
+          email: (actor.email || "").toLowerCase(),
+          role: "owner",
+          status: "active",
+          joinedAt: nowIso,
+          updatedAt: nowIso
+        };
+        const audit = makeAudit(
+          { familyId, actorUid: actor.uid, action: "family_created", targetId: familyId, summary: `Created Family Circle "${name}"` },
+          now
+        );
+        const batch = db.batch();
+        batch.set(col.families().doc(familyId), family);
+        batch.set(col.memberships().doc(membership.id), membership);
+        batch.set(col.audits().doc(audit.id), audit);
+        await batch.commit();
+        return { family, membership };
+      } catch (err) {
+        mapPersistenceError(err, "createFamily");
+      }
+    },
+    async createInvitation(actor, input) {
+      const inviteeEmail = (input.inviteeEmail || "").trim().toLowerCase();
+      if (!inviteeEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(inviteeEmail)) {
+        throw new GuardianServiceError("Please enter a valid email address.", 400, "INVALID_EMAIL");
+      }
+      if (input.targetRole !== "guardian" && input.targetRole !== "child") {
+        throw new GuardianServiceError('Invitations can only assign the "guardian" or "child" role.', 400, "INVALID_ROLE");
+      }
+      if (actor.email && inviteeEmail === actor.email.toLowerCase()) {
+        throw new GuardianServiceError("You cannot invite your own account.", 400, "SELF_INVITE_NOT_ALLOWED");
+      }
+      try {
+        const now = input.now || /* @__PURE__ */ new Date();
+        const nowIso = now.toISOString();
+        const rawToken = crypto10.randomBytes(24).toString("base64url");
+        const invId = `ginv_${now.getTime().toString(36)}_${crypto10.randomBytes(4).toString("hex")}`;
+        const invitation = await db.runTransaction(async (tx) => {
+          const { family } = await requireGuardianOrOwnerTx(tx, input.familyId, actor.uid);
+          const existingSnap = await tx.get(
+            col.invitations().where("familyId", "==", input.familyId).where("inviteeEmail", "==", inviteeEmail).where("status", "==", "pending")
+          );
+          for (const d of existingSnap.docs) {
+            const existing = d.data();
+            if (Date.parse(existing.expiresAt) > now.getTime()) {
+              throw new GuardianServiceError(`A pending invitation already exists for ${inviteeEmail}.`, 409, "INVITATION_ALREADY_PENDING");
+            }
+          }
+          const inv = {
+            id: invId,
+            familyId: input.familyId,
+            familyName: family.name,
+            inviterUid: actor.uid,
+            inviterName: (actor.name || actor.email || "Guardian").slice(0, 80),
+            inviteeEmail,
+            targetRole: input.targetRole,
+            tokenHash: hashGuardianToken(rawToken),
+            status: "pending",
+            expiresAt: new Date(now.getTime() + INVITATION_TTL_MS2).toISOString(),
+            createdAt: nowIso
+          };
+          const audit = makeAudit(
+            {
+              familyId: input.familyId,
+              actorUid: actor.uid,
+              action: "invitation_created",
+              targetId: invId,
+              summary: `Invited ${inviteeEmail} as ${input.targetRole}`
+            },
+            now
+          );
+          tx.set(col.invitations().doc(invId), inv);
+          tx.set(col.audits().doc(audit.id), audit);
+          return inv;
+        });
+        return { invitation: sanitizeInvitation(invitation), inviteToken: rawToken };
+      } catch (err) {
+        mapPersistenceError(err, "createInvitation");
+      }
+    },
+    async respondToInvitation(actor, input) {
+      const token = (input.inviteToken || "").trim();
+      if (!token) {
+        throw new GuardianServiceError("Invitation token is required.", 400, "MISSING_INVITE_TOKEN");
+      }
+      const actorEmail = (actor.email || "").trim().toLowerCase();
+      if (!actorEmail) {
+        throw new GuardianServiceError("Signed-in account email is required to respond to invitations.", 400, "EMAIL_REQUIRED");
+      }
+      try {
+        const now = input.now || /* @__PURE__ */ new Date();
+        const nowIso = now.toISOString();
+        const tokenHash = hashGuardianToken(token);
+        const matchSnap = await col.invitations().where("tokenHash", "==", tokenHash).limit(1).get();
+        if (matchSnap.empty) {
+          throw new GuardianServiceError("Invitation not found or invalid token.", 404, "INVITATION_NOT_FOUND");
+        }
+        const invDocRef = matchSnap.docs[0].ref;
+        const txResult = await db.runTransaction(async (tx) => {
+          const invSnap = await tx.get(invDocRef);
+          if (!invSnap.exists) {
+            throw new GuardianServiceError("Invitation not found or invalid token.", 404, "INVITATION_NOT_FOUND");
+          }
+          const inv = invSnap.data();
+          if (inv.inviteeEmail !== actorEmail) {
+            throw new GuardianServiceError("This invitation was issued to a different email address.", 403, "INVITATION_EMAIL_MISMATCH");
+          }
+          if (inv.status !== "pending") {
+            throw new GuardianServiceError(`Invitation has already been ${inv.status}.`, 409, "INVITATION_NOT_PENDING");
+          }
+          if (Date.parse(inv.expiresAt) <= now.getTime()) {
+            tx.update(invDocRef, { status: "expired" });
+            return { expired: true };
+          }
+          if (input.action === "reject") {
+            const updatedInv2 = { ...inv, status: "rejected", respondedAt: nowIso };
+            const audit2 = makeAudit(
+              { familyId: inv.familyId, actorUid: actor.uid, action: "invitation_rejected", targetId: inv.id, summary: `${actorEmail} declined the family invitation` },
+              now
+            );
+            tx.set(invDocRef, updatedInv2);
+            tx.set(col.audits().doc(audit2.id), audit2);
+            return { expired: false, result: { status: "rejected", familyId: inv.familyId, role: inv.targetRole } };
+          }
+          const famSnap = await tx.get(col.families().doc(inv.familyId));
+          if (!famSnap.exists) {
+            throw new GuardianServiceError("Target Family Circle no longer exists.", 404, "FAMILY_NOT_FOUND");
+          }
+          const family = famSnap.data();
+          const memRef = col.memberships().doc(`${family.id}_${actor.uid}`);
+          const existingMemSnap = await tx.get(memRef);
+          const existingMem = existingMemSnap.exists ? existingMemSnap.data() : void 0;
+          if (existingMem && existingMem.status === "active") {
+            throw new GuardianServiceError("You are already an active member of this Family Circle.", 409, "ALREADY_MEMBER");
+          }
+          const updatedInv = { ...inv, status: "accepted", respondedAt: nowIso, acceptedByUid: actor.uid };
+          const membership = {
+            id: `${family.id}_${actor.uid}`,
+            familyId: family.id,
+            userId: actor.uid,
+            displayName: (actor.name || actorEmail.split("@")[0] || "Member").slice(0, 80),
+            email: actorEmail,
+            role: inv.targetRole,
+            status: "active",
+            joinedAt: nowIso,
+            updatedAt: nowIso
+          };
+          const memberUids = family.memberUids.includes(actor.uid) ? family.memberUids : [...family.memberUids, actor.uid];
+          const guardianUids = inv.targetRole === "guardian" && !family.guardianUids.includes(actor.uid) ? [...family.guardianUids, actor.uid] : family.guardianUids;
+          const updatedFamily = { ...family, memberUids, guardianUids, updatedAt: nowIso };
+          const audit = makeAudit(
+            { familyId: family.id, actorUid: actor.uid, action: "invitation_accepted", targetId: inv.id, summary: `${actorEmail} joined as ${inv.targetRole}` },
+            now
+          );
+          tx.set(col.families().doc(family.id), updatedFamily);
+          tx.set(memRef, membership);
+          tx.set(invDocRef, updatedInv);
+          tx.set(col.audits().doc(audit.id), audit);
+          return { expired: false, result: { status: "accepted", familyId: family.id, role: inv.targetRole } };
+        });
+        if (txResult.expired) {
+          throw new GuardianServiceError("This invitation has expired.", 410, "INVITATION_EXPIRED");
+        }
+        return txResult.result;
+      } catch (err) {
+        mapPersistenceError(err, "respondToInvitation");
+      }
+    },
+    async removeMember(actor, input) {
+      if (input.targetUid === actor.uid) {
+        throw new GuardianServiceError("Use leaveFamily to leave a Family Circle.", 400, "USE_LEAVE_FAMILY");
+      }
+      try {
+        const now = input.now || /* @__PURE__ */ new Date();
+        const nowIso = now.toISOString();
+        await db.runTransaction(async (tx) => {
+          const { family, membership: actorMem } = await requireGuardianOrOwnerTx(tx, input.familyId, actor.uid);
+          const targetMemRef = col.memberships().doc(`${input.familyId}_${input.targetUid}`);
+          const targetMemSnap = await tx.get(targetMemRef);
+          const targetMem = targetMemSnap.exists ? targetMemSnap.data() : void 0;
+          if (!targetMem || targetMem.status !== "active") {
+            throw new GuardianServiceError("Member not found in this Family Circle.", 404, "MEMBER_NOT_FOUND");
+          }
+          if (targetMem.role === "owner") {
+            throw new GuardianServiceError("Cannot remove the Family Circle owner. Transfer ownership first.", 403, "CANNOT_REMOVE_OWNER");
+          }
+          if (targetMem.role === "guardian" && actorMem.role !== "owner") {
+            throw new GuardianServiceError("Only the Family Circle owner can remove another guardian.", 403, "ONLY_OWNER_CAN_REMOVE_GUARDIAN");
+          }
+          const devSnap = await tx.get(col.devices().where("familyId", "==", input.familyId).where("ownerUid", "==", input.targetUid));
+          for (const d of devSnap.docs) {
+            const dev = d.data();
+            if (dev.status !== "revoked") {
+              tx.update(d.ref, { status: "revoked", revokedAt: nowIso, revokedByUid: actor.uid });
+            }
+          }
+          tx.update(targetMemRef, { status: "removed", updatedAt: nowIso });
+          tx.update(col.families().doc(family.id), {
+            memberUids: family.memberUids.filter((u) => u !== input.targetUid),
+            guardianUids: family.guardianUids.filter((u) => u !== input.targetUid),
+            updatedAt: nowIso
+          });
+          const audit = makeAudit(
+            { familyId: family.id, actorUid: actor.uid, action: "member_removed", targetId: input.targetUid, summary: `Removed ${targetMem.displayName} (${targetMem.role}) from Family Circle` },
+            now
+          );
+          tx.set(col.audits().doc(audit.id), audit);
+        });
+        return { removedUid: input.targetUid };
+      } catch (err) {
+        mapPersistenceError(err, "removeMember");
+      }
+    },
+    async leaveFamily(actor, input) {
+      try {
+        const now = input.now || /* @__PURE__ */ new Date();
+        const nowIso = now.toISOString();
+        await db.runTransaction(async (tx) => {
+          const { family, membership } = await requireMembershipTx(tx, input.familyId, actor.uid);
+          if (membership.role === "owner" && family.memberUids.length > 1) {
+            throw new GuardianServiceError("Owner must transfer ownership before leaving a Family Circle with other members.", 409, "OWNER_TRANSFER_REQUIRED");
+          }
+          const devSnap = await tx.get(col.devices().where("familyId", "==", input.familyId).where("ownerUid", "==", actor.uid));
+          for (const d of devSnap.docs) {
+            const dev = d.data();
+            if (dev.status !== "revoked") {
+              tx.update(d.ref, { status: "revoked", revokedAt: nowIso, revokedByUid: actor.uid });
+            }
+          }
+          tx.update(col.memberships().doc(membership.id), { status: "left", updatedAt: nowIso });
+          tx.update(col.families().doc(family.id), {
+            memberUids: family.memberUids.filter((u) => u !== actor.uid),
+            guardianUids: family.guardianUids.filter((u) => u !== actor.uid),
+            updatedAt: nowIso
+          });
+          const audit = makeAudit(
+            { familyId: family.id, actorUid: actor.uid, action: "member_left", targetId: actor.uid, summary: `${membership.displayName} left the Family Circle` },
+            now
+          );
+          tx.set(col.audits().doc(audit.id), audit);
+        });
+        return { left: true };
+      } catch (err) {
+        mapPersistenceError(err, "leaveFamily");
+      }
+    },
+    async transferOwnership(actor, input) {
+      if (input.newOwnerUid === actor.uid) {
+        throw new GuardianServiceError("You are already the Family Circle owner.", 400, "ALREADY_OWNER");
+      }
+      try {
+        const now = input.now || /* @__PURE__ */ new Date();
+        const nowIso = now.toISOString();
+        const updatedFamily = await db.runTransaction(async (tx) => {
+          const { family, membership: actorMem } = await requireMembershipTx(tx, input.familyId, actor.uid);
+          if (actorMem.role !== "owner" || family.ownerUid !== actor.uid) {
+            throw new GuardianServiceError("Only the current Family Circle owner can transfer ownership.", 403, "FORBIDDEN_OWNER_ONLY");
+          }
+          const targetRef = col.memberships().doc(`${input.familyId}_${input.newOwnerUid}`);
+          const targetSnap = await tx.get(targetRef);
+          const targetMem = targetSnap.exists ? targetSnap.data() : void 0;
+          if (!targetMem || targetMem.status !== "active") {
+            throw new GuardianServiceError("Target member is not an active member of this Family Circle.", 404, "MEMBER_NOT_FOUND");
+          }
+          if (targetMem.role === "child") {
+            throw new GuardianServiceError("Cannot transfer ownership to a child account. Invite or promote an adult guardian.", 400, "INVALID_OWNER_TARGET");
+          }
+          const guardianUids = family.guardianUids.includes(input.newOwnerUid) ? family.guardianUids : [...family.guardianUids, input.newOwnerUid];
+          const nextFam = { ...family, ownerUid: input.newOwnerUid, guardianUids, updatedAt: nowIso };
+          tx.set(col.families().doc(family.id), nextFam);
+          tx.update(col.memberships().doc(actorMem.id), { role: "guardian", updatedAt: nowIso });
+          tx.update(targetRef, { role: "owner", updatedAt: nowIso });
+          const audit = makeAudit(
+            { familyId: family.id, actorUid: actor.uid, action: "ownership_transferred", targetId: input.newOwnerUid, summary: `Transferred Family Circle ownership to ${targetMem.displayName}` },
+            now
+          );
+          tx.set(col.audits().doc(audit.id), audit);
+          return nextFam;
+        });
+        return { family: updatedFamily };
+      } catch (err) {
+        mapPersistenceError(err, "transferOwnership");
+      }
+    },
+    async createPairingSession(actor, input) {
+      if (!input.consentConfirmed) {
+        throw new GuardianServiceError("Guardian consent confirmation is required to create a pairing session.", 400, "CONSENT_REQUIRED");
+      }
+      const nickname = (input.deviceNickname || "").trim().slice(0, 64);
+      if (nickname.length < 2) {
+        throw new GuardianServiceError("Device nickname must be between 2 and 64 characters.", 400, "INVALID_DEVICE_NICKNAME");
+      }
+      if (!VALID_PLATFORMS2.has(input.targetPlatform)) {
+        throw new GuardianServiceError("Invalid target device platform.", 400, "INVALID_PLATFORM");
+      }
+      try {
+        const now = input.now || /* @__PURE__ */ new Date();
+        const nowIso = now.toISOString();
+        const rawPairingToken = crypto10.randomBytes(24).toString("base64url");
+        const manualCode = generateManualPairingCode2();
+        const sessionId = `gpair_${now.getTime().toString(36)}_${crypto10.randomBytes(4).toString("hex")}`;
+        const session = await db.runTransaction(async (tx) => {
+          await requireGuardianOrOwnerTx(tx, input.familyId, actor.uid);
+          const s = {
+            id: sessionId,
+            familyId: input.familyId,
+            createdByUid: actor.uid,
+            deviceNickname: nickname,
+            targetPlatform: input.targetPlatform,
+            tokenHash: hashGuardianToken(rawPairingToken),
+            manualCodeHash: hashGuardianToken(normalizeManualCode2(manualCode)),
+            consentConfirmedByGuardian: true,
+            status: "pending",
+            expiresAt: new Date(now.getTime() + PAIRING_TTL_MS2).toISOString(),
+            createdAt: nowIso
+          };
+          const audit = makeAudit(
+            { familyId: input.familyId, actorUid: actor.uid, action: "pairing_session_created", targetId: sessionId, summary: `Created short-lived pairing session for "${nickname}" (${input.targetPlatform})` },
+            now
+          );
+          tx.set(col.pairings().doc(sessionId), s);
+          tx.set(col.audits().doc(audit.id), audit);
+          return s;
+        });
+        return { session: sanitizePairing(session), pairingToken: rawPairingToken, manualCode };
+      } catch (err) {
+        mapPersistenceError(err, "createPairingSession");
+      }
+    },
+    async approvePairing(actor, input) {
+      if (!input.consentAccepted) {
+        throw new GuardianServiceError("Explicit consent on the device is required before pairing.", 400, "DEVICE_CONSENT_REQUIRED");
+      }
+      const devicePublicId = (input.devicePublicId || "").trim().slice(0, 128);
+      if (devicePublicId.length < 8) {
+        throw new GuardianServiceError("A valid device installation ID is required.", 400, "INVALID_DEVICE_PUBLIC_ID");
+      }
+      if (!VALID_PLATFORMS2.has(input.platform)) {
+        throw new GuardianServiceError("Invalid device platform.", 400, "INVALID_PLATFORM");
+      }
+      const rawToken = input.pairingToken?.trim();
+      const rawManual = input.manualCode ? normalizeManualCode2(input.manualCode) : "";
+      if (!rawToken && !rawManual) {
+        throw new GuardianServiceError("A pairing token or manual pairing code is required.", 400, "MISSING_PAIRING_SECRET");
+      }
+      try {
+        const now = input.now || /* @__PURE__ */ new Date();
+        const nowIso = now.toISOString();
+        const matchSnap = rawToken ? await col.pairings().where("tokenHash", "==", hashGuardianToken(rawToken)).limit(1).get() : await col.pairings().where("manualCodeHash", "==", hashGuardianToken(rawManual)).limit(1).get();
+        if (matchSnap.empty) {
+          throw new GuardianServiceError("Invalid pairing token or manual pairing code.", 404, "PAIRING_NOT_FOUND");
+        }
+        const pairDocRef = matchSnap.docs[0].ref;
+        const deviceSessionSecret = crypto10.randomBytes(32).toString("base64url");
+        const deviceId = `gdev_${now.getTime().toString(36)}_${crypto10.randomBytes(4).toString("hex")}`;
+        const txResult = await db.runTransaction(async (tx) => {
+          const pairSnap = await tx.get(pairDocRef);
+          if (!pairSnap.exists) {
+            throw new GuardianServiceError("Invalid pairing token or manual pairing code.", 404, "PAIRING_NOT_FOUND");
+          }
+          const session = pairSnap.data();
+          if (session.status !== "pending") {
+            throw new GuardianServiceError(`Pairing session has already been ${session.status}.`, 409, "PAIRING_ALREADY_CONSUMED");
+          }
+          if (Date.parse(session.expiresAt) <= now.getTime()) {
+            tx.update(pairDocRef, { status: "expired" });
+            return { expired: true };
+          }
+          if (session.targetPlatform !== input.platform) {
+            throw new GuardianServiceError(`Pairing session expects "${session.targetPlatform}" but device reported "${input.platform}".`, 400, "PLATFORM_MISMATCH");
+          }
+          const { family } = await requireMembershipTx(tx, session.familyId, actor.uid);
+          const existingDevSnap = await tx.get(
+            col.devices().where("familyId", "==", family.id).where("devicePublicId", "==", devicePublicId)
+          );
+          for (const d of existingDevSnap.docs) {
+            const dev = d.data();
+            if (dev.ownerUid === actor.uid && dev.status !== "revoked") {
+              tx.update(d.ref, { status: "revoked", revokedAt: nowIso, revokedByUid: actor.uid });
+            }
+          }
+          const device = {
+            id: deviceId,
+            familyId: family.id,
+            ownerUid: actor.uid,
+            devicePublicId,
+            nickname: (input.deviceNickname || session.deviceNickname).trim().slice(0, 64),
+            platform: input.platform,
+            osVersion: (input.osVersion || "Unknown OS").trim().slice(0, 64),
+            status: "paired",
+            consentAccepted: true,
+            consentAcceptedAt: nowIso,
+            pairedAt: nowIso,
+            lastSeenAt: null,
+            deviceSessionHash: hashGuardianToken(deviceSessionSecret)
+          };
+          const audit = makeAudit(
+            { familyId: family.id, actorUid: actor.uid, action: "device_paired", targetId: deviceId, summary: `Paired device "${device.nickname}" (${device.platform}) with explicit consent` },
+            now
+          );
+          tx.update(pairDocRef, { status: "approved", approvedAt: nowIso, approvedByUid: actor.uid, deviceId });
+          tx.set(col.devices().doc(deviceId), device);
+          tx.set(col.audits().doc(audit.id), audit);
+          return { expired: false, result: { device: sanitizeDevice(device), deviceSessionSecret } };
+        });
+        if (txResult.expired) {
+          throw new GuardianServiceError("Pairing session has expired. Ask the guardian to generate a new code.", 410, "PAIRING_EXPIRED");
+        }
+        return txResult.result;
+      } catch (err) {
+        mapPersistenceError(err, "approvePairing");
+      }
+    },
+    async cancelPairing(actor, sessionId, now = /* @__PURE__ */ new Date()) {
+      try {
+        await db.runTransaction(async (tx) => {
+          const pairRef = col.pairings().doc(sessionId);
+          const pairSnap = await tx.get(pairRef);
+          if (!pairSnap.exists) {
+            throw new GuardianServiceError("Pairing session not found.", 404, "PAIRING_NOT_FOUND");
+          }
+          const session = pairSnap.data();
+          await requireGuardianOrOwnerTx(tx, session.familyId, actor.uid);
+          if (session.status !== "pending") {
+            throw new GuardianServiceError(`Cannot cancel a pairing session that is already ${session.status}.`, 409, "PAIRING_NOT_PENDING");
+          }
+          tx.update(pairRef, { status: "cancelled" });
+          const audit = makeAudit(
+            { familyId: session.familyId, actorUid: actor.uid, action: "pairing_cancelled", targetId: session.id, summary: `Cancelled pairing session for "${session.deviceNickname}"` },
+            now
+          );
+          tx.set(col.audits().doc(audit.id), audit);
+        });
+        return { cancelled: true };
+      } catch (err) {
+        mapPersistenceError(err, "cancelPairing");
+      }
+    },
+    async recordHeartbeat(actor, input) {
+      try {
+        const now = input.now || /* @__PURE__ */ new Date();
+        const nowIso = now.toISOString();
+        const updated = await db.runTransaction(async (tx) => {
+          const devRef = col.devices().doc(input.deviceId);
+          const devSnap = await tx.get(devRef);
+          const dev = validateDeviceAuth(devSnap.exists ? devSnap.data() : void 0, actor.uid, input.deviceSessionSecret);
+          const next = {
+            ...dev,
+            status: "connected",
+            lastSeenAt: nowIso,
+            ...input.osVersion ? { osVersion: input.osVersion.trim().slice(0, 64) } : {},
+            ...input.usageAccessStatus && VALID_USAGE_ACCESS_STATUSES2.has(input.usageAccessStatus) ? { usageAccessStatus: input.usageAccessStatus, usageAccessCheckedAt: nowIso } : {}
+          };
+          tx.set(devRef, next);
+          return next;
+        });
+        return { device: sanitizeDevice(updated) };
+      } catch (err) {
+        mapPersistenceError(err, "recordHeartbeat");
+      }
+    },
+    async registerCapabilities(actor, input) {
+      if (!VALID_USAGE_ACCESS_STATUSES2.has(input.usageAccessStatus)) {
+        throw new GuardianServiceError("Invalid usageAccessStatus value.", 400, "INVALID_USAGE_ACCESS_STATUS");
+      }
+      try {
+        const now = input.now || /* @__PURE__ */ new Date();
+        const nowIso = now.toISOString();
+        const cleanCapabilities = Array.from(
+          new Set((input.capabilities || []).filter((c) => typeof c === "string" && VALID_CAPABILITIES2.has(c)))
+        );
+        const updated = await db.runTransaction(async (tx) => {
+          const devRef = col.devices().doc(input.deviceId);
+          const devSnap = await tx.get(devRef);
+          const dev = validateDeviceAuth(devSnap.exists ? devSnap.data() : void 0, actor.uid, input.deviceSessionSecret);
+          const prevStatus = dev.usageAccessStatus;
+          const next = {
+            ...dev,
+            status: "connected",
+            lastSeenAt: nowIso,
+            usageAccessStatus: input.usageAccessStatus,
+            usageAccessCheckedAt: nowIso,
+            capabilities: cleanCapabilities,
+            ...input.appVersion ? { appVersion: input.appVersion.trim().slice(0, 32) } : {},
+            ...input.osVersion ? { osVersion: input.osVersion.trim().slice(0, 64) } : {},
+            ...typeof input.sdkInt === "number" && Number.isFinite(input.sdkInt) ? { sdkInt: Math.floor(input.sdkInt) } : {}
+          };
+          tx.set(devRef, next);
+          if (prevStatus !== input.usageAccessStatus) {
+            const audit = makeAudit(
+              { familyId: dev.familyId, actorUid: actor.uid, action: "usage_access_status_changed", targetId: dev.id, summary: `Device "${dev.nickname}" Usage Access status: ${input.usageAccessStatus}` },
+              now
+            );
+            tx.set(col.audits().doc(audit.id), audit);
+          }
+          return next;
+        });
+        return { device: sanitizeDevice(updated) };
+      } catch (err) {
+        mapPersistenceError(err, "registerCapabilities");
+      }
+    },
+    async syncUsageSummaries(actor, input) {
+      if (!VALID_USAGE_ACCESS_STATUSES2.has(input.usageAccessStatus)) {
+        throw new GuardianServiceError("Invalid usageAccessStatus value.", 400, "INVALID_USAGE_ACCESS_STATUS");
+      }
+      if (!Array.isArray(input.summaries) || input.summaries.length === 0 || input.summaries.length > 31) {
+        throw new GuardianServiceError("summaries must contain between 1 and 31 daily records.", 400, "INVALID_USAGE_BATCH");
+      }
+      try {
+        const now = input.now || /* @__PURE__ */ new Date();
+        const nowIso = now.toISOString();
+        return await db.runTransaction(async (tx) => {
+          const devRef = col.devices().doc(input.deviceId);
+          const devSnap = await tx.get(devRef);
+          const dev = validateDeviceAuth(devSnap.exists ? devSnap.data() : void 0, actor.uid, input.deviceSessionSecret);
+          const syncedDates = [];
+          const skippedDuplicates = [];
+          const summaryDocsToWrite = [];
+          const existingSnaps = await Promise.all(
+            input.summaries.map(async (raw) => {
+              if (!DATE_STR_RE2.test(raw.dateStr || "")) {
+                throw new GuardianServiceError(`Invalid dateStr "${raw.dateStr}". Expected YYYY-MM-DD.`, 400, "INVALID_DATE_STR");
+              }
+              const docId = `${dev.id}_${raw.dateStr}`;
+              const snap = await tx.get(col.usage().doc(docId));
+              return { raw, docId, snap };
+            })
+          );
+          for (const { raw, docId, snap } of existingSnaps) {
+            const totalForegroundMs = Math.max(0, Math.min(MAX_DAILY_FOREGROUND_MS2, Math.floor(Number(raw.totalForegroundMs) || 0)));
+            const idempotencyKey = (raw.idempotencyKey || `${dev.id}:${raw.dateStr}:${totalForegroundMs}`).slice(0, 128);
+            if (snap.exists && snap.data().idempotencyKey === idempotencyKey) {
+              skippedDuplicates.push(raw.dateStr);
+              continue;
+            }
+            const apps = Array.isArray(raw.apps) ? raw.apps.filter((a) => a && typeof a.packageName === "string" && a.packageName.trim().length > 0).slice(0, 60).map((a) => ({
+              packageName: a.packageName.trim().slice(0, 160),
+              appName: (a.appName || a.packageName).trim().slice(0, 80),
+              foregroundMs: Math.max(0, Math.min(MAX_DAILY_FOREGROUND_MS2, Math.floor(Number(a.foregroundMs) || 0))),
+              category: VALID_USAGE_CATEGORIES2.has(a.category || "unknown") ? a.category : "unknown",
+              lastUsedAt: typeof a.lastUsedAt === "string" ? a.lastUsedAt : null
+            })) : [];
+            const record = {
+              id: docId,
+              familyId: dev.familyId,
+              deviceId: dev.id,
+              ownerUid: dev.ownerUid,
+              dateStr: raw.dateStr,
+              timezone: (raw.timezone || "UTC").slice(0, 64),
+              totalForegroundMs,
+              firstObservedAt: raw.firstObservedAt || null,
+              lastObservedAt: raw.lastObservedAt || null,
+              apps,
+              idempotencyKey,
+              aggregatedAt: raw.aggregatedAt || nowIso,
+              syncedAt: nowIso
+            };
+            summaryDocsToWrite.push({ docId, record });
+            syncedDates.push(raw.dateStr);
+          }
+          for (const item of summaryDocsToWrite) {
+            tx.set(col.usage().doc(item.docId), item.record);
+          }
+          const nextDev = {
+            ...dev,
+            status: "connected",
+            lastSeenAt: nowIso,
+            usageAccessStatus: input.usageAccessStatus,
+            usageAccessCheckedAt: nowIso,
+            lastUsageSyncAt: nowIso
+          };
+          tx.set(devRef, nextDev);
+          return {
+            device: sanitizeDevice(nextDev),
+            syncedCount: syncedDates.length,
+            deduplicatedCount: skippedDuplicates.length,
+            lastUsageSyncAt: nowIso
+          };
+        });
+      } catch (err) {
+        mapPersistenceError(err, "syncUsageSummaries");
+      }
+    },
+    async getUsageInsights(actor, input) {
+      try {
+        const now = input.now || /* @__PURE__ */ new Date();
+        const days = Math.max(1, Math.min(30, input.days || 7));
+        const { membership } = await requireMembershipDirect(input.familyId, actor.uid);
+        const isGuardian = membership.role === "owner" || membership.role === "guardian";
+        const [devSnap, usageSnap] = await Promise.all([
+          col.devices().where("familyId", "==", input.familyId).get(),
+          col.usage().where("familyId", "==", input.familyId).get()
+        ]);
+        const allDevices = devSnap.docs.map((d) => d.data()).filter((d) => isGuardian || d.ownerUid === actor.uid);
+        const visibleIds = new Set(
+          input.deviceId ? allDevices.filter((d) => d.id === input.deviceId).map((d) => d.id) : allDevices.map((d) => d.id)
+        );
+        const allUsageRecords = usageSnap.docs.map((d) => d.data()).filter((u) => visibleIds.has(u.deviceId));
+        const deviceTzMap = /* @__PURE__ */ new Map();
+        const latestSyncPerDevice = /* @__PURE__ */ new Map();
+        for (const rec of allUsageRecords) {
+          const prevSync = latestSyncPerDevice.get(rec.deviceId) || "";
+          if (rec.timezone && rec.syncedAt >= prevSync) {
+            latestSyncPerDevice.set(rec.deviceId, rec.syncedAt);
+            deviceTzMap.set(rec.deviceId, rec.timezone);
+          }
+        }
+        const yesterdayInstant = new Date(now.getTime() - 864e5);
+        const minInstant = new Date(now.getTime() - (days - 1) * 864e5);
+        const deviceWindow = /* @__PURE__ */ new Map();
+        for (const devId of visibleIds) {
+          const tz = deviceTzMap.get(devId) || "UTC";
+          deviceWindow.set(devId, {
+            today: formatDateInTimezone2(now, tz),
+            yesterday: formatDateInTimezone2(yesterdayInstant, tz),
+            minDate: formatDateInTimezone2(minInstant, tz)
+          });
+        }
+        const primaryDeviceId = input.deviceId || allDevices[0]?.id;
+        const primaryTz = primaryDeviceId && deviceTzMap.get(primaryDeviceId) || "UTC";
+        const todayDateStr = formatDateInTimezone2(now, primaryTz);
+        const dailySeries = allUsageRecords.filter((u) => {
+          const win = deviceWindow.get(u.deviceId);
+          return win ? u.dateStr >= win.minDate : u.dateStr >= formatDateInTimezone2(minInstant, "UTC");
+        }).sort((a, b) => a.dateStr.localeCompare(b.dateStr));
+        let todayTotalMs = 0;
+        let previousDayTotalMs = 0;
+        let lastSyncAt = null;
+        const appMap = /* @__PURE__ */ new Map();
+        for (const rec of dailySeries) {
+          const win = deviceWindow.get(rec.deviceId) || {
+            today: todayDateStr,
+            yesterday: formatDateInTimezone2(yesterdayInstant, primaryTz),
+            minDate: formatDateInTimezone2(minInstant, primaryTz)
+          };
+          if (rec.dateStr === win.today) todayTotalMs += rec.totalForegroundMs;
+          if (rec.dateStr === win.yesterday) previousDayTotalMs += rec.totalForegroundMs;
+          if (!lastSyncAt || rec.syncedAt > lastSyncAt) lastSyncAt = rec.syncedAt;
+          for (const app2 of rec.apps) {
+            const existing = appMap.get(app2.packageName);
+            if (existing) {
+              existing.foregroundMs += app2.foregroundMs;
+            } else {
+              appMap.set(app2.packageName, { ...app2 });
+            }
+          }
+        }
+        const totalWindowMs = Array.from(appMap.values()).reduce((sum, a) => sum + a.foregroundMs, 0);
+        const topApps = Array.from(appMap.values()).sort((a, b) => b.foregroundMs - a.foregroundMs).slice(0, 15).map((a) => ({
+          ...a,
+          sharePercent: totalWindowMs > 0 ? Math.round(a.foregroundMs / totalWindowMs * 100) : 0
+        }));
+        return {
+          familyId: input.familyId,
+          todayDateStr,
+          todayTotalMs,
+          previousDayTotalMs,
+          trendDeltaMs: todayTotalMs - previousDayTotalMs,
+          lastSyncAt,
+          dailySeries,
+          topApps,
+          devices: allDevices.map(sanitizeDevice)
+        };
+      } catch (err) {
+        mapPersistenceError(err, "getUsageInsights");
+      }
+    },
+    async deleteUsageHistory(actor, deviceId, now = /* @__PURE__ */ new Date()) {
+      try {
+        const devSnap = await col.devices().doc(deviceId).get();
+        if (!devSnap.exists) {
+          throw new GuardianServiceError("Device not found.", 404, "DEVICE_NOT_FOUND");
+        }
+        const dev = devSnap.data();
+        const { membership } = await requireMembershipDirect(dev.familyId, actor.uid);
+        const isGuardian = membership.role === "owner" || membership.role === "guardian";
+        if (!isGuardian && dev.ownerUid !== actor.uid) {
+          throw new GuardianServiceError("You do not have permission to delete usage history for this device.", 403, "FORBIDDEN");
+        }
+        const snap = await col.usage().where("deviceId", "==", deviceId).get();
+        let deletedCount = 0;
+        for (const chunk of chunkArray(snap.docs, 400)) {
+          const batch = db.batch();
+          for (const d of chunk) {
+            batch.delete(d.ref);
+            deletedCount++;
+          }
+          await batch.commit();
+        }
+        const audit = makeAudit(
+          {
+            familyId: dev.familyId,
+            actorUid: actor.uid,
+            action: "usage_history_deleted",
+            targetId: deviceId,
+            summary: `Deleted ${deletedCount} usage record(s) for device "${dev.nickname}"`
+          },
+          now
+        );
+        await col.audits().doc(audit.id).set(audit);
+        return { deletedCount };
+      } catch (err) {
+        mapPersistenceError(err, "deleteUsageHistory");
+      }
+    },
+    async revokeDevice(actor, deviceId, now = /* @__PURE__ */ new Date()) {
+      try {
+        const nowIso = now.toISOString();
+        const { updatedDev, screenshotPaths } = await db.runTransaction(async (tx) => {
+          const devRef = col.devices().doc(deviceId);
+          const devSnap = await tx.get(devRef);
+          if (!devSnap.exists) {
+            throw new GuardianServiceError("Device not found.", 404, "DEVICE_NOT_FOUND");
+          }
+          const dev = devSnap.data();
+          const { membership } = await requireMembershipTx(tx, dev.familyId, actor.uid);
+          const isGuardian = membership.role === "owner" || membership.role === "guardian";
+          if (!isGuardian && dev.ownerUid !== actor.uid) {
+            throw new GuardianServiceError("You do not have permission to revoke this device.", 403, "FORBIDDEN");
+          }
+          if (dev.status === "revoked") {
+            throw new GuardianServiceError("Device is already revoked.", 409, "DEVICE_ALREADY_REVOKED");
+          }
+          const liveSnap = await tx.get(col.liveSessions().where("deviceId", "==", dev.id));
+          const shotSnap = await tx.get(col.screenshots().where("deviceId", "==", dev.id));
+          const paths = [];
+          for (const d of liveSnap.docs) {
+            const live = d.data();
+            if (ACTIVE_LIVE_STATUSES2.has(live.status)) {
+              tx.update(d.ref, { status: "revoked", endedAt: nowIso, terminationReason: "device_revoked" });
+            }
+          }
+          for (const d of shotSnap.docs) {
+            const meta = d.data();
+            paths.push({ sessionId: meta.sessionId, objectPath: meta.objectPath });
+          }
+          const next = { ...dev, status: "revoked", revokedAt: nowIso, revokedByUid: actor.uid };
+          tx.set(devRef, next);
+          const audit = makeAudit(
+            { familyId: dev.familyId, actorUid: actor.uid, action: "device_revoked", targetId: dev.id, summary: `Revoked device "${dev.nickname}" (${dev.platform})` },
+            now
+          );
+          tx.set(col.audits().doc(audit.id), audit);
+          return { updatedDev: next, screenshotPaths: paths };
+        });
+        await Promise.all(
+          screenshotPaths.map(async (p) => {
+            try {
+              await objectStore.deleteObject(p.objectPath);
+              await col.screenshots().doc(p.sessionId).delete();
+            } catch (delErr) {
+              console.error("[Guardian] Deferred screenshot cleanup after device revocation:", {
+                sessionId: p.sessionId,
+                code: delErr instanceof GuardianServiceError ? delErr.code : "UNKNOWN"
+              });
+            }
+          })
+        );
+        return { revoked: true, deviceId: updatedDev.id };
+      } catch (err) {
+        mapPersistenceError(err, "revokeDevice");
+      }
+    },
+    async createLiveSession(actor, input) {
+      try {
+        const now = input.now || /* @__PURE__ */ new Date();
+        const nowIso = now.toISOString();
+        const sessionId = `gliv_${now.getTime().toString(36)}_${crypto10.randomBytes(4).toString("hex")}`;
+        const session = await db.runTransaction(async (tx) => {
+          await requireGuardianOrOwnerTx(tx, input.familyId, actor.uid);
+          const devSnap = await tx.get(col.devices().doc(input.deviceId));
+          const dev = devSnap.exists ? devSnap.data() : void 0;
+          if (!dev || dev.familyId !== input.familyId) {
+            throw new GuardianServiceError("Device not found in this family.", 404, "DEVICE_NOT_FOUND");
+          }
+          if (dev.status === "revoked") {
+            throw new GuardianServiceError("Revoked devices cannot host live sessions.", 403, "DEVICE_REVOKED");
+          }
+          if (dev.platform !== "android") {
+            throw new GuardianServiceError(
+              `Live View (${input.sessionType}) requires a paired Android companion, not "${dev.platform}".`,
+              400,
+              "UNSUPPORTED_PLATFORM_FOR_LIVE_VIEW"
+            );
+          }
+          if (dev.status !== "connected" || !dev.lastSeenAt || now.getTime() - Date.parse(dev.lastSeenAt) > 5 * 6e4) {
+            throw new GuardianServiceError("Android companion is offline. Open FocusFlow Guardian on the device first.", 409, "DEVICE_OFFLINE");
+          }
+          if (input.sessionType !== "screenshot") {
+            const existingSnap = await tx.get(col.liveSessions().where("deviceId", "==", dev.id));
+            const isMic = input.sessionType === "microphone_audio";
+            for (const d of existingSnap.docs) {
+              const existing = d.data();
+              if (!ACTIVE_LIVE_STATUSES2.has(existing.status)) continue;
+              if (applyLiveSessionExpiry(existing, now)) {
+                tx.set(d.ref, existing);
+                continue;
+              }
+              if (existing.sessionType === "screenshot") continue;
+              const existingIsMic = existing.sessionType === "microphone_audio";
+              if (isMic === existingIsMic) {
+                throw new GuardianServiceError(
+                  `A ${isMic ? "live microphone" : "live video"} session is already active for "${dev.nickname}".`,
+                  409,
+                  "LIVE_SESSION_ALREADY_ACTIVE"
+                );
+              }
+            }
+          }
+          const created = {
+            sessionId,
+            familyId: input.familyId,
+            deviceId: dev.id,
+            requesterUid: actor.uid,
+            requesterName: (actor.name || actor.email || "Guardian").slice(0, 80),
+            deviceOwnerUid: dev.ownerUid,
+            deviceNickname: dev.nickname,
+            sessionType: input.sessionType,
+            ...input.sessionType === "camera_view" ? { cameraFacing: input.cameraFacing || "back" } : {},
+            status: "requested",
+            requestedAt: nowIso,
+            expiresAt: new Date(now.getTime() + LIVE_REQUEST_TTL_MS2).toISOString(),
+            consentVersion: "stage3_3_v1",
+            signals: []
+          };
+          const audit = makeAudit(
+            { familyId: input.familyId, actorUid: actor.uid, action: "live_session_requested", targetId: sessionId, summary: `Requested ${input.sessionType} on "${dev.nickname}"` },
+            now
+          );
+          tx.set(col.liveSessions().doc(sessionId), created);
+          tx.set(col.audits().doc(audit.id), audit);
+          return created;
+        });
+        return { session, iceServers: createEphemeralTurnCredentials(actor.uid, now) };
+      } catch (err) {
+        mapPersistenceError(err, "createLiveSession");
+      }
+    },
+    async listLiveSessions(actor, input) {
+      try {
+        const now = input.now || /* @__PURE__ */ new Date();
+        const sessions = [];
+        if (input.familyId) {
+          const { membership } = await requireMembershipDirect(input.familyId, actor.uid);
+          const isGuardian = membership.role === "owner" || membership.role === "guardian";
+          const snap = await col.liveSessions().where("familyId", "==", input.familyId).get();
+          for (const d of snap.docs) {
+            const s = d.data();
+            if (!isGuardian && s.deviceOwnerUid !== actor.uid) continue;
+            if (input.deviceId && s.deviceId !== input.deviceId) continue;
+            if (applyLiveSessionExpiry(s, now)) await d.ref.set(s);
+            if (!input.includeHistory && !ACTIVE_LIVE_STATUSES2.has(s.status)) continue;
+            s.signals = await loadSessionSignals(s.sessionId);
+            sessions.push(s);
+          }
+        } else {
+          const famsSnap = await col.families().where("memberUids", "array-contains", actor.uid).get();
+          for (const famDoc of famsSnap.docs) {
+            const famId = famDoc.id;
+            const memSnap = await col.memberships().doc(`${famId}_${actor.uid}`).get();
+            const mem = memSnap.exists ? memSnap.data() : void 0;
+            if (!mem || mem.status !== "active") continue;
+            const isGuardian = mem.role === "owner" || mem.role === "guardian";
+            const snap = await col.liveSessions().where("familyId", "==", famId).get();
+            for (const d of snap.docs) {
+              const s = d.data();
+              if (!isGuardian && s.deviceOwnerUid !== actor.uid) continue;
+              if (input.deviceId && s.deviceId !== input.deviceId) continue;
+              if (applyLiveSessionExpiry(s, now)) await d.ref.set(s);
+              if (!input.includeHistory && !ACTIVE_LIVE_STATUSES2.has(s.status)) continue;
+              s.signals = await loadSessionSignals(s.sessionId);
+              sessions.push(s);
+            }
+          }
+        }
+        sessions.sort((a, b) => Date.parse(b.requestedAt) - Date.parse(a.requestedAt));
+        return { sessions };
+      } catch (err) {
+        mapPersistenceError(err, "listLiveSessions");
+      }
+    },
+    async getLiveSessionDetails(actor, input) {
+      try {
+        const now = input.now || /* @__PURE__ */ new Date();
+        const sessionRef = col.liveSessions().doc(input.sessionId);
+        const snap = await sessionRef.get();
+        if (!snap.exists) {
+          throw new GuardianServiceError("Live View session not found.", 404, "LIVE_SESSION_NOT_FOUND");
+        }
+        const session = snap.data();
+        const { membership } = await requireMembershipDirect(session.familyId, actor.uid);
+        const isGuardian = membership.role === "owner" || membership.role === "guardian";
+        if (!isGuardian) {
+          const devSnap = await col.devices().doc(session.deviceId).get();
+          validateDeviceAuth(devSnap.exists ? devSnap.data() : void 0, actor.uid, input.deviceSessionSecret || "");
+        }
+        if (applyLiveSessionExpiry(session, now)) {
+          await sessionRef.set(session);
+        }
+        session.signals = await loadSessionSignals(session.sessionId);
+        return { session, iceServers: createEphemeralTurnCredentials(actor.uid, now) };
+      } catch (err) {
+        mapPersistenceError(err, "getLiveSessionDetails");
+      }
+    },
+    async respondToLiveSession(actor, input) {
+      try {
+        const now = input.now || /* @__PURE__ */ new Date();
+        const nowIso = now.toISOString();
+        const txResult = await db.runTransaction(async (tx) => {
+          const sessionRef = col.liveSessions().doc(input.sessionId);
+          const snap = await tx.get(sessionRef);
+          if (!snap.exists) {
+            throw new GuardianServiceError("Live View session not found.", 404, "LIVE_SESSION_NOT_FOUND");
+          }
+          const s = snap.data();
+          const devSnap = await tx.get(col.devices().doc(s.deviceId));
+          const dev = validateDeviceAuth(devSnap.exists ? devSnap.data() : void 0, actor.uid, input.deviceSessionSecret);
+          if (applyLiveSessionExpiry(s, now)) {
+            tx.set(sessionRef, s);
+            return { expired: true, session: s };
+          }
+          if (s.status !== "requested" && s.status !== "permission_required") {
+            throw new GuardianServiceError(`Cannot respond while session is "${s.status}".`, 409, "INVALID_SESSION_STATE");
+          }
+          if (input.action === "reject") {
+            s.status = "rejected";
+            s.endedAt = nowIso;
+            s.terminationReason = "device_rejected";
+          } else if (input.action === "permission_required") {
+            s.status = "permission_required";
+            s.lastHeartbeatAt = nowIso;
+          } else {
+            s.status = "accepted";
+            s.acceptedAt = nowIso;
+            s.lastHeartbeatAt = nowIso;
+            if (s.sessionType === "camera_view" && input.cameraFacing) s.cameraFacing = input.cameraFacing;
+          }
+          tx.set(sessionRef, s);
+          tx.update(col.devices().doc(dev.id), { lastSeenAt: nowIso, status: "connected" });
+          const audit = makeAudit(
+            { familyId: s.familyId, actorUid: actor.uid, action: `live_session_${input.action}`, targetId: s.sessionId, summary: `Device "${s.deviceNickname}" ${input.action}ed ${s.sessionType}` },
+            now
+          );
+          tx.set(col.audits().doc(audit.id), audit);
+          return { expired: false, session: s };
+        });
+        if (txResult.expired) {
+          throw new GuardianServiceError("Live View request has already expired.", 410, "LIVE_SESSION_EXPIRED");
+        }
+        const session = txResult.session;
+        if (session.status === "rejected") {
+          const sigSnap = await col.liveSessions().doc(session.sessionId).collection("signals").get();
+          if (!sigSnap.empty) {
+            const batch = db.batch();
+            for (const d of sigSnap.docs) batch.delete(d.ref);
+            await batch.commit();
+          }
+        }
+        session.signals = await loadSessionSignals(session.sessionId);
+        return { session, iceServers: createEphemeralTurnCredentials(actor.uid, now) };
+      } catch (err) {
+        mapPersistenceError(err, "respondToLiveSession");
+      }
+    },
+    async postLiveSessionSignal(actor, input) {
+      if (!input.payload || input.payload.length > LIVE_MAX_SIGNAL_PAYLOAD_LEN) {
+        throw new GuardianServiceError("Invalid or oversized signaling payload.", 400, "INVALID_SIGNAL_PAYLOAD");
+      }
+      if (input.kind !== "offer" && input.kind !== "answer" && input.kind !== "ice_candidate") {
+        throw new GuardianServiceError("Invalid signaling message kind.", 400, "INVALID_SIGNAL_KIND");
+      }
+      try {
+        const now = input.now || /* @__PURE__ */ new Date();
+        const nowIso = now.toISOString();
+        const msgId = `gsig_${now.getTime()}_${crypto10.randomBytes(4).toString("hex")}`;
+        const txResult = await db.runTransaction(async (tx) => {
+          const sessionRef = col.liveSessions().doc(input.sessionId);
+          const snap = await tx.get(sessionRef);
+          if (!snap.exists) {
+            throw new GuardianServiceError("Live View session not found.", 404, "LIVE_SESSION_NOT_FOUND");
+          }
+          const s = snap.data();
+          if (TERMINAL_LIVE_STATUSES.has(s.status)) {
+            return { ended: true, session: s };
+          }
+          if (applyLiveSessionExpiry(s, now)) {
+            tx.set(sessionRef, s);
+            return { ended: true, session: s };
+          }
+          const { membership } = await requireMembershipTx(tx, s.familyId, actor.uid);
+          const isGuardian = membership.role === "owner" || membership.role === "guardian";
+          let senderRole = "requester";
+          if (input.deviceSessionSecret) {
+            const devSnap = await tx.get(col.devices().doc(s.deviceId));
+            validateDeviceAuth(devSnap.exists ? devSnap.data() : void 0, actor.uid, input.deviceSessionSecret);
+            senderRole = "device";
+          } else if (!isGuardian) {
+            throw new GuardianServiceError("Only an authorized guardian or paired device can exchange signaling.", 403, "FORBIDDEN");
+          }
+          const currentCount = typeof s.signalCount === "number" ? s.signalCount : 0;
+          if (currentCount >= MAX_SIGNALS_PER_SESSION) {
+            throw new GuardianServiceError(
+              `Maximum signaling messages (${MAX_SIGNALS_PER_SESSION}) reached for this session.`,
+              429,
+              "SIGNAL_LIMIT_EXCEEDED"
+            );
+          }
+          const sessionUpdates = { signalCount: currentCount + 1 };
+          if (s.status === "accepted" && (input.kind === "offer" || input.kind === "answer")) {
+            s.status = "connecting";
+            s.lastHeartbeatAt = nowIso;
+            sessionUpdates.status = "connecting";
+            sessionUpdates.lastHeartbeatAt = nowIso;
+          }
+          tx.update(sessionRef, sessionUpdates);
+          const msg = {
+            id: msgId,
+            senderRole,
+            kind: input.kind,
+            payload: input.payload,
+            createdAt: nowIso
+          };
+          tx.set(sessionRef.collection("signals").doc(msgId), msg);
+          return { ended: false, session: s, message: msg };
+        });
+        if (txResult.ended) {
+          throw new GuardianServiceError("Cannot signal on an ended or expired Live View session.", 409, "LIVE_SESSION_ENDED");
+        }
+        const session = txResult.session;
+        if (TERMINAL_LIVE_STATUSES.has(session.status)) {
+          const sigSnap = await col.liveSessions().doc(session.sessionId).collection("signals").get();
+          for (const chunk of chunkArray(sigSnap.docs, 400)) {
+            const batch = db.batch();
+            for (const d of chunk) batch.delete(d.ref);
+            await batch.commit();
+          }
+        }
+        session.signals = await loadSessionSignals(session.sessionId);
+        return { session };
+      } catch (err) {
+        mapPersistenceError(err, "postLiveSessionSignal");
+      }
+    },
+    async heartbeatLiveSession(actor, input) {
+      try {
+        const now = input.now || /* @__PURE__ */ new Date();
+        const nowIso = now.toISOString();
+        const session = await db.runTransaction(async (tx) => {
+          const sessionRef = col.liveSessions().doc(input.sessionId);
+          const snap = await tx.get(sessionRef);
+          if (!snap.exists) {
+            throw new GuardianServiceError("Live View session not found.", 404, "LIVE_SESSION_NOT_FOUND");
+          }
+          const s = snap.data();
+          const { membership } = await requireMembershipTx(tx, s.familyId, actor.uid);
+          const isGuardian = membership.role === "owner" || membership.role === "guardian";
+          if (input.deviceSessionSecret) {
+            const devSnap = await tx.get(col.devices().doc(s.deviceId));
+            const dev = validateDeviceAuth(devSnap.exists ? devSnap.data() : void 0, actor.uid, input.deviceSessionSecret);
+            tx.update(col.devices().doc(dev.id), { lastSeenAt: nowIso, status: "connected" });
+          } else if (!isGuardian) {
+            throw new GuardianServiceError("Unauthorized to heartbeat this Live View session.", 403, "FORBIDDEN");
+          }
+          if (TERMINAL_LIVE_STATUSES.has(s.status)) {
+            throw new GuardianServiceError("Live View session has already ended.", 409, "LIVE_SESSION_ENDED");
+          }
+          s.lastHeartbeatAt = nowIso;
+          if (input.markLive) {
+            s.status = "live";
+            if (!s.connectedAt) s.connectedAt = nowIso;
+          } else if (s.status === "accepted") {
+            s.status = "connecting";
+          }
+          tx.set(sessionRef, s);
+          return s;
+        });
+        if (TERMINAL_LIVE_STATUSES.has(session.status)) {
+          const sigSnap = await col.liveSessions().doc(session.sessionId).collection("signals").get();
+          for (const chunk of chunkArray(sigSnap.docs, 400)) {
+            const batch = db.batch();
+            for (const d of chunk) batch.delete(d.ref);
+            await batch.commit();
+          }
+        }
+        session.signals = await loadSessionSignals(session.sessionId);
+        return { session };
+      } catch (err) {
+        mapPersistenceError(err, "heartbeatLiveSession");
+      }
+    },
+    async endLiveSession(actor, input) {
+      try {
+        const now = input.now || /* @__PURE__ */ new Date();
+        const nowIso = now.toISOString();
+        const session = await db.runTransaction(async (tx) => {
+          const sessionRef = col.liveSessions().doc(input.sessionId);
+          const snap = await tx.get(sessionRef);
+          if (!snap.exists) {
+            throw new GuardianServiceError("Live View session not found.", 404, "LIVE_SESSION_NOT_FOUND");
+          }
+          const s = snap.data();
+          const { membership } = await requireMembershipTx(tx, s.familyId, actor.uid);
+          const isGuardian = membership.role === "owner" || membership.role === "guardian";
+          if (input.deviceSessionSecret) {
+            const devSnap = await tx.get(col.devices().doc(s.deviceId));
+            validateDeviceAuth(devSnap.exists ? devSnap.data() : void 0, actor.uid, input.deviceSessionSecret);
+          } else if (!isGuardian) {
+            throw new GuardianServiceError("Unauthorized to end this Live View session.", 403, "FORBIDDEN");
+          }
+          if (!TERMINAL_LIVE_STATUSES.has(s.status)) {
+            s.status = input.failed ? "failed" : "ended";
+            s.endedAt = nowIso;
+            s.terminationReason = (input.reason || (input.deviceSessionSecret ? "device_stopped" : "guardian_ended")).slice(0, 120);
+            tx.set(sessionRef, s);
+            const audit = makeAudit(
+              { familyId: s.familyId, actorUid: actor.uid, action: "live_session_ended", targetId: s.sessionId, summary: `Ended ${s.sessionType} on "${s.deviceNickname}" (${s.terminationReason})` },
+              now
+            );
+            tx.set(col.audits().doc(audit.id), audit);
+          }
+          return s;
+        });
+        if (TERMINAL_LIVE_STATUSES.has(session.status)) {
+          const sigSnap = await col.liveSessions().doc(session.sessionId).collection("signals").get();
+          for (const chunk of chunkArray(sigSnap.docs, 400)) {
+            const batch = db.batch();
+            for (const d of chunk) batch.delete(d.ref);
+            await batch.commit();
+          }
+        }
+        session.signals = await loadSessionSignals(session.sessionId);
+        return { session };
+      } catch (err) {
+        mapPersistenceError(err, "endLiveSession");
+      }
+    },
+    async clearLiveSessionHistory(actor, familyId, now = /* @__PURE__ */ new Date()) {
+      try {
+        const { membership } = await requireMembershipDirect(familyId, actor.uid);
+        if (membership.role !== "owner" && membership.role !== "guardian") {
+          throw new GuardianServiceError("Only an Owner or Guardian can clear Live View history.", 403, "FORBIDDEN_ROLE");
+        }
+        const snap = await col.liveSessions().where("familyId", "==", familyId).get();
+        const toDelete = snap.docs.filter((d) => !ACTIVE_LIVE_STATUSES2.has(d.data().status));
+        let deletedCount = 0;
+        for (const chunk of chunkArray(toDelete, 200)) {
+          const batch = db.batch();
+          for (const d of chunk) {
+            const s = d.data();
+            const sigSnap = await d.ref.collection("signals").get();
+            for (const sig of sigSnap.docs) batch.delete(sig.ref);
+            const shotSnap = await col.screenshots().doc(s.sessionId).get();
+            if (shotSnap.exists) {
+              const meta = shotSnap.data();
+              await objectStore.deleteObject(meta.objectPath);
+              batch.delete(shotSnap.ref);
+            }
+            batch.delete(d.ref);
+            deletedCount++;
+          }
+          await batch.commit();
+        }
+        const audit = makeAudit(
+          { familyId, actorUid: actor.uid, action: "live_session_history_cleared", summary: `Cleared ${deletedCount} historical Live View session metadata record(s)` },
+          now
+        );
+        await col.audits().doc(audit.id).set(audit);
+        return { deletedCount };
+      } catch (err) {
+        mapPersistenceError(err, "clearLiveSessionHistory");
+      }
+    },
+    async submitScreenshot(actor, input) {
+      const now = input.now || /* @__PURE__ */ new Date();
+      const nowIso = now.toISOString();
+      const preSessionSnap = await col.liveSessions().doc(input.sessionId).get();
+      if (!preSessionSnap.exists) {
+        throw new GuardianServiceError("Screenshot session not found.", 404, "LIVE_SESSION_NOT_FOUND");
+      }
+      const preSession = preSessionSnap.data();
+      if (preSession.sessionType !== "screenshot") {
+        throw new GuardianServiceError("Session is not a one-shot screenshot request.", 400, "INVALID_SESSION_TYPE");
+      }
+      const preDevSnap = await col.devices().doc(preSession.deviceId).get();
+      validateDeviceAuth(preDevSnap.exists ? preDevSnap.data() : void 0, actor.uid, input.deviceSessionSecret);
+      if (preSession.status !== "accepted") {
+        throw new GuardianServiceError(`Screenshot upload rejected while session is "${preSession.status}".`, 409, "SCREENSHOT_ALREADY_CONSUMED_OR_INVALID");
+      }
+      if (input.captureBlocked) {
+        const session = await db.runTransaction(async (tx) => {
+          const ref = col.liveSessions().doc(input.sessionId);
+          const snap = await tx.get(ref);
+          const s = snap.data();
+          if (s.status !== "accepted") {
+            throw new GuardianServiceError(`Screenshot upload rejected while session is "${s.status}".`, 409, "SCREENSHOT_ALREADY_CONSUMED_OR_INVALID");
+          }
+          s.status = "capture_blocked";
+          s.endedAt = nowIso;
+          s.terminationReason = (input.blockReason || "flag_secure_protected").slice(0, 120);
+          tx.set(ref, s);
+          const audit = makeAudit(
+            { familyId: s.familyId, actorUid: actor.uid, action: "screenshot_blocked", targetId: s.sessionId, summary: `Screenshot blocked on "${s.deviceNickname}" (${s.terminationReason})` },
+            now
+          );
+          tx.set(col.audits().doc(audit.id), audit);
+          return s;
+        });
+        return { session, delivered: false };
+      }
+      const mimeType = input.mimeType === "image/png" ? "image/png" : input.mimeType === "image/jpeg" ? "image/jpeg" : null;
+      if (!mimeType) {
+        throw new GuardianServiceError("Screenshot mimeType must be image/png or image/jpeg.", 400, "INVALID_SCREENSHOT_MIME");
+      }
+      const rawB64 = (input.imageBase64 || "").trim();
+      const cleanB64 = rawB64.replace(/^data:image\/(png|jpeg);base64,/i, "");
+      if (!cleanB64 || cleanB64.length > MAX_SCREENSHOT_BASE64_LEN2 || !/^[A-Za-z0-9+/=]+$/.test(cleanB64)) {
+        throw new GuardianServiceError("Invalid or oversized screenshot payload.", 400, "INVALID_SCREENSHOT_PAYLOAD");
+      }
+      const buffer = Buffer.from(cleanB64, "base64");
+      const ext = mimeType === "image/png" ? "png" : "jpg";
+      const attemptId = crypto10.randomBytes(8).toString("hex");
+      const objectPath = `guardian-ephemeral-screenshots/${preSession.familyId}/${preSession.deviceId}/${preSession.sessionId}_${attemptId}.${ext}`;
+      const intentId = `gsci_${preSession.sessionId}_${attemptId}`;
+      const intentRef = col.cleanupIntents().doc(intentId);
+      try {
+        await intentRef.set({
+          id: intentId,
+          sessionId: preSession.sessionId,
+          familyId: preSession.familyId,
+          deviceId: preSession.deviceId,
+          objectPath,
+          status: "pending_upload",
+          createdAt: nowIso,
+          retryAfter: new Date(now.getTime() + 6e4).toISOString(),
+          attempts: 0
+        });
+      } catch (intentErr) {
+        mapPersistenceError(intentErr, "submitScreenshot.registerCleanupIntent");
+      }
+      try {
+        await objectStore.putObject(objectPath, buffer, mimeType);
+      } catch (uploadErr) {
+        await intentRef.set({ status: "cleanup_pending", retryAfter: nowIso, lastErrorCode: "UPLOAD_FAILED" }, { merge: true }).catch(() => {
+        });
+        throw uploadErr;
+      }
+      const expiresAtIso = new Date(now.getTime() + SCREENSHOT_TTL_MS2).toISOString();
+      try {
+        const session = await db.runTransaction(async (tx) => {
+          const ref = col.liveSessions().doc(input.sessionId);
+          const shotRef = col.screenshots().doc(input.sessionId);
+          const [snap, shotSnap] = await Promise.all([tx.get(ref), tx.get(shotRef)]);
+          if (!snap.exists) {
+            throw new GuardianServiceError("Screenshot session not found.", 404, "LIVE_SESSION_NOT_FOUND");
+          }
+          const s = snap.data();
+          const devSnap = await tx.get(col.devices().doc(s.deviceId));
+          validateDeviceAuth(devSnap.exists ? devSnap.data() : void 0, actor.uid, input.deviceSessionSecret);
+          if (s.status !== "accepted" || shotSnap.exists) {
+            throw new GuardianServiceError(`Screenshot upload rejected while session is "${s.status}".`, 409, "SCREENSHOT_ALREADY_CONSUMED_OR_INVALID");
+          }
+          const metadata = {
+            sessionId: s.sessionId,
+            familyId: s.familyId,
+            deviceId: s.deviceId,
+            deviceNickname: s.deviceNickname,
+            objectPath,
+            mimeType,
+            byteLength: buffer.byteLength,
+            capturedAt: nowIso,
+            expiresAt: expiresAtIso
+          };
+          s.status = "ended";
+          s.connectedAt = nowIso;
+          s.endedAt = nowIso;
+          s.terminationReason = "screenshot_delivered";
+          tx.set(shotRef, metadata);
+          tx.set(ref, s);
+          tx.delete(intentRef);
+          if (taskScheduler.isConfigured()) {
+            tx.set(col.taskSchedules().doc(s.sessionId), {
+              sessionId: s.sessionId,
+              familyId: s.familyId,
+              expiresAt: expiresAtIso,
+              status: "pending",
+              attempts: 0,
+              nextRetryAt: nowIso,
+              createdAt: nowIso,
+              updatedAt: nowIso
+            });
+          }
+          const audit = makeAudit(
+            { familyId: s.familyId, actorUid: actor.uid, action: "screenshot_delivered", targetId: s.sessionId, summary: `One-shot screenshot delivered from "${s.deviceNickname}" (ephemeral, private object storage)` },
+            now
+          );
+          tx.set(col.audits().doc(audit.id), audit);
+          return s;
+        });
+        if (taskScheduler.isConfigured()) {
+          await processPendingTaskSchedulesImpl({ sessionId: session.sessionId, now }).catch((schedErr) => {
+            console.warn("[GuardianCleanup] Immediate task outbox dispatch deferred:", {
+              sessionId: session.sessionId,
+              message: schedErr instanceof Error ? schedErr.message : "UNKNOWN"
+            });
+          });
+        }
+        return { session, delivered: true };
+      } catch (err) {
+        try {
+          await objectStore.deleteObject(objectPath);
+          await intentRef.delete().catch(() => {
+          });
+        } catch (delErr) {
+          const errCode = delErr instanceof GuardianServiceError ? delErr.code : "GUARDIAN_STORAGE_DELETE_ERROR";
+          console.error("[GuardianCleanup] Failed immediate orphan deletion; retaining cleanup intent for retry:", {
+            intentId,
+            sessionId: input.sessionId,
+            code: errCode
+          });
+          await intentRef.set(
+            {
+              status: "cleanup_pending",
+              retryAfter: nowIso,
+              attempts: 1,
+              lastErrorCode: errCode,
+              lastAttemptAt: nowIso
+            },
+            { merge: true }
+          ).catch(() => {
+          });
+        }
+        mapPersistenceError(err, "submitScreenshot");
+      }
+    },
+    async getScreenshot(actor, sessionId, now = /* @__PURE__ */ new Date()) {
+      try {
+        const shotRef = col.screenshots().doc(sessionId);
+        const [sessionSnap, shotSnap] = await Promise.all([
+          col.liveSessions().doc(sessionId).get(),
+          shotRef.get()
+        ]);
+        if (!sessionSnap.exists) {
+          throw new GuardianServiceError("Screenshot session not found.", 404, "LIVE_SESSION_NOT_FOUND");
+        }
+        const session = sessionSnap.data();
+        const { membership } = await requireMembershipDirect(session.familyId, actor.uid);
+        if (membership.role !== "owner" && membership.role !== "guardian") {
+          throw new GuardianServiceError("Only an Owner or Guardian can view screenshots.", 403, "FORBIDDEN_ROLE");
+        }
+        if (!shotSnap.exists) {
+          throw new GuardianServiceError("Screenshot has expired, been cleared, or not yet delivered.", 404, "SCREENSHOT_NOT_AVAILABLE");
+        }
+        const meta = shotSnap.data();
+        const devSnap = await col.devices().doc(meta.deviceId).get();
+        const dev = devSnap.exists ? devSnap.data() : void 0;
+        if (!dev || dev.status === "revoked" || Date.parse(meta.expiresAt) <= now.getTime()) {
+          try {
+            await objectStore.deleteObject(meta.objectPath);
+            await shotRef.delete();
+          } catch (delErr) {
+            console.error("[Guardian] Deferred expired screenshot metadata removal after storage delete error:", {
+              sessionId,
+              code: delErr instanceof GuardianServiceError ? delErr.code : "UNKNOWN"
+            });
+          }
+          throw new GuardianServiceError("Screenshot has expired, been cleared, or device was revoked.", 404, "SCREENSHOT_NOT_AVAILABLE");
+        }
+        const obj = await objectStore.getObject(meta.objectPath);
+        if (!obj) {
+          await shotRef.delete();
+          throw new GuardianServiceError("Screenshot binary is no longer available.", 404, "SCREENSHOT_NOT_AVAILABLE");
+        }
+        const remainingMs = Date.parse(meta.expiresAt) - now.getTime();
+        const signedUrl = remainingMs > 0 && objectStore.getSignedDownloadUrl ? await objectStore.getSignedDownloadUrl(meta.objectPath, Math.min(remainingMs, 6e4)) : null;
+        return {
+          screenshot: {
+            sessionId: meta.sessionId,
+            familyId: meta.familyId,
+            deviceId: meta.deviceId,
+            deviceNickname: meta.deviceNickname,
+            mimeType: meta.mimeType,
+            imageBase64: obj.buffer.toString("base64"),
+            capturedAt: meta.capturedAt,
+            expiresAt: meta.expiresAt
+          },
+          signedUrl
+        };
+      } catch (err) {
+        mapPersistenceError(err, "getScreenshot");
+      }
+    },
+    async clearScreenshot(actor, sessionId, now = /* @__PURE__ */ new Date()) {
+      try {
+        const shotRef = col.screenshots().doc(sessionId);
+        const [sessionSnap, shotSnap] = await Promise.all([
+          col.liveSessions().doc(sessionId).get(),
+          shotRef.get()
+        ]);
+        if (!sessionSnap.exists) {
+          throw new GuardianServiceError("Screenshot session not found.", 404, "LIVE_SESSION_NOT_FOUND");
+        }
+        const session = sessionSnap.data();
+        const { membership } = await requireMembershipDirect(session.familyId, actor.uid);
+        const isGuardian = membership.role === "owner" || membership.role === "guardian";
+        if (!isGuardian && session.deviceOwnerUid !== actor.uid) {
+          throw new GuardianServiceError("Unauthorized to clear this screenshot.", 403, "FORBIDDEN");
+        }
+        if (!shotSnap.exists) {
+          return { cleared: false };
+        }
+        const meta = shotSnap.data();
+        await objectStore.deleteObject(meta.objectPath);
+        await shotRef.delete();
+        const audit = makeAudit(
+          { familyId: session.familyId, actorUid: actor.uid, action: "screenshot_cleared", targetId: sessionId, summary: `Cleared ephemeral screenshot for "${session.deviceNickname}"` },
+          now
+        );
+        await col.audits().doc(audit.id).set(audit);
+        return { cleared: true };
+      } catch (err) {
+        mapPersistenceError(err, "clearScreenshot");
+      }
+    },
+    async cleanupExpiredScreenshots(options = {}) {
+      const batchSize = Math.max(1, Math.min(200, options.batchSize ?? 50));
+      const maxBatches = Math.max(1, Math.min(20, options.maxBatches ?? 10));
+      const now = options.now ?? /* @__PURE__ */ new Date();
+      const nowIso = now.toISOString();
+      let scanned = 0;
+      let deletedObjects = 0;
+      let deletedMetadata = 0;
+      let failedCount = 0;
+      let hasMore = false;
+      try {
+        if (options.sessionId) {
+          const docSnap = await col.screenshots().doc(options.sessionId).get();
+          if (docSnap.exists) {
+            const meta = docSnap.data();
+            if (Date.parse(meta.expiresAt) <= now.getTime()) {
+              scanned++;
+              try {
+                await objectStore.deleteObject(meta.objectPath);
+                deletedObjects++;
+                await docSnap.ref.delete();
+                deletedMetadata++;
+              } catch (err) {
+                failedCount++;
+                const nextAttempts = (typeof meta.cleanupAttempts === "number" ? meta.cleanupAttempts : 0) + 1;
+                const errCode = err instanceof GuardianServiceError ? err.code : "GUARDIAN_STORAGE_DELETE_ERROR";
+                await docSnap.ref.set({ cleanupAttempts: nextAttempts, lastCleanupAttemptAt: nowIso, lastCleanupErrorCode: errCode }, { merge: true }).catch(() => {
+                });
+              }
+            }
+          }
+          console.info("[GuardianCleanup] Completed targeted screenshot cleanup", {
+            sessionId: options.sessionId,
+            scanned,
+            deletedObjects,
+            deletedMetadata,
+            failedCount
+          });
+          return { scanned, deletedObjects, deletedMetadata, failedCount, hasMore: false };
+        }
+        let lastDoc = null;
+        for (let b = 0; b < maxBatches; b++) {
+          let query = col.screenshots().where("expiresAt", "<=", nowIso).orderBy("expiresAt", "asc").limit(batchSize);
+          if (lastDoc) {
+            query = query.startAfter(lastDoc);
+          }
+          const snap = await query.get();
+          if (snap.empty) {
+            hasMore = false;
+            break;
+          }
+          scanned += snap.docs.length;
+          lastDoc = snap.docs[snap.docs.length - 1];
+          hasMore = snap.docs.length === batchSize;
+          for (const docSnap of snap.docs) {
+            const meta = docSnap.data();
+            try {
+              await objectStore.deleteObject(meta.objectPath);
+              deletedObjects++;
+              await docSnap.ref.delete();
+              await col.taskSchedules().doc(meta.sessionId).delete().catch(() => {
+              });
+              deletedMetadata++;
+            } catch (err) {
+              failedCount++;
+              const nextAttempts = (typeof meta.cleanupAttempts === "number" ? meta.cleanupAttempts : 0) + 1;
+              const errCode = err instanceof GuardianServiceError ? err.code : "GUARDIAN_STORAGE_DELETE_ERROR";
+              await docSnap.ref.set(
+                {
+                  cleanupAttempts: nextAttempts,
+                  lastCleanupAttemptAt: nowIso,
+                  lastCleanupErrorCode: errCode
+                },
+                { merge: true }
+              ).catch(() => {
+              });
+            }
+          }
+          if (!hasMore) break;
+        }
+        let lastIntentDoc = null;
+        for (let b = 0; b < maxBatches; b++) {
+          let intentQuery = col.cleanupIntents().where("retryAfter", "<=", nowIso).orderBy("retryAfter", "asc").limit(batchSize);
+          if (lastIntentDoc) {
+            intentQuery = intentQuery.startAfter(lastIntentDoc);
+          }
+          const intentSnap = await intentQuery.get();
+          if (intentSnap.empty) break;
+          scanned += intentSnap.docs.length;
+          lastIntentDoc = intentSnap.docs[intentSnap.docs.length - 1];
+          if (intentSnap.docs.length === batchSize) hasMore = true;
+          for (const intentDoc of intentSnap.docs) {
+            const intent = intentDoc.data();
+            try {
+              const activeShotSnap = await col.screenshots().doc(intent.sessionId).get();
+              if (activeShotSnap.exists) {
+                const activeMeta = activeShotSnap.data();
+                if (activeMeta.objectPath === intent.objectPath && Date.parse(activeMeta.expiresAt) > now.getTime()) {
+                  await intentDoc.ref.delete();
+                  continue;
+                }
+              }
+              await objectStore.deleteObject(intent.objectPath);
+              deletedObjects++;
+              await intentDoc.ref.delete();
+              deletedMetadata++;
+            } catch (err) {
+              failedCount++;
+              const nextAttempts = (typeof intent.attempts === "number" ? intent.attempts : 0) + 1;
+              const errCode = err instanceof GuardianServiceError ? err.code : "GUARDIAN_STORAGE_DELETE_ERROR";
+              await intentDoc.ref.set(
+                {
+                  status: "cleanup_pending",
+                  attempts: nextAttempts,
+                  lastAttemptAt: nowIso,
+                  lastErrorCode: errCode
+                },
+                { merge: true }
+              ).catch(() => {
+              });
+            }
+          }
+          if (intentSnap.docs.length < batchSize) break;
+        }
+        console.info("[GuardianCleanup] Completed expired screenshot sweep", {
+          scanned,
+          deletedObjects,
+          deletedMetadata,
+          failedCount,
+          hasMore
+        });
+        return { scanned, deletedObjects, deletedMetadata, failedCount, hasMore };
+      } catch (err) {
+        mapPersistenceError(err, "cleanupExpiredScreenshots");
+      }
+    },
+    processPendingTaskSchedules: processPendingTaskSchedulesImpl
+  };
+}
+
+// server/guardianRuntime.ts
+function isGuardianProductionMode() {
+  if (process.env.FIRESTORE_EMULATOR_HOST) return false;
+  return process.env.NODE_ENV === "production" || process.env.VERCEL === "1" || process.env.VERCEL_ENV === "production" || process.env.VERCEL_ENV === "preview";
+}
+function assertGuardianDurableBackendReady() {
+  if (!isGuardianProductionMode()) return;
+  if (!hasServiceAccountCredentials()) {
+    throw new GuardianServiceError(
+      "Guardian requires valid Firebase Admin service account credentials in production.",
+      503,
+      "GUARDIAN_FIREBASE_NOT_CONFIGURED"
+    );
+  }
+}
+function createMemoryGuardianRepository(store = defaultGuardianStore) {
+  return {
+    getWorkspaceSnapshot: async (actor, now) => getGuardianWorkspaceSnapshot(store, actor, now),
+    createFamily: async (actor, input) => createGuardianFamily(store, actor, input),
+    createInvitation: async (actor, input) => createFamilyInvitation(store, actor, input),
+    respondToInvitation: async (actor, input) => respondToFamilyInvitation(store, actor, input),
+    removeMember: async (actor, input) => removeFamilyMember(store, actor, input),
+    leaveFamily: async (actor, input) => leaveGuardianFamily(store, actor, input.familyId, input.now),
+    transferOwnership: async (actor, input) => transferFamilyOwnership(store, actor, input),
+    createPairingSession: async (actor, input) => createDevicePairingSession(store, actor, input),
+    approvePairing: async (actor, input) => approveDevicePairing(store, actor, input),
+    cancelPairing: async (actor, sessionId, now) => cancelPairingSession(store, actor, sessionId, now),
+    recordHeartbeat: async (actor, input) => recordDeviceHeartbeat(store, actor, input),
+    registerCapabilities: async (actor, input) => registerDeviceCapabilities(store, actor, input),
+    syncUsageSummaries: async (actor, input) => syncDeviceUsageSummaries(store, actor, input),
+    getUsageInsights: async (actor, input) => getFamilyUsageInsights(store, actor, input),
+    deleteUsageHistory: async (actor, deviceId, now) => deleteDeviceUsageHistory(store, actor, deviceId, now),
+    revokeDevice: async (actor, deviceId, now) => revokeGuardianDevice(store, actor, deviceId, now),
+    createLiveSession: async (actor, input) => createLiveSession(store, actor, input),
+    listLiveSessions: async (actor, input) => listLiveSessions(store, actor, input),
+    getLiveSessionDetails: async (actor, input) => getLiveSessionDetails(store, actor, input),
+    respondToLiveSession: async (actor, input) => respondToLiveSession(store, actor, input),
+    postLiveSessionSignal: async (actor, input) => postLiveSessionSignal(store, actor, input),
+    heartbeatLiveSession: async (actor, input) => heartbeatLiveSession(store, actor, input),
+    endLiveSession: async (actor, input) => endLiveSession(store, actor, input),
+    clearLiveSessionHistory: async (actor, familyId, now) => clearFamilyLiveSessionHistory(store, actor, familyId, now),
+    submitScreenshot: async (actor, input) => submitLiveScreenshot(store, actor, input),
+    getScreenshot: async (actor, sessionId, now) => ({ screenshot: getLiveScreenshot(store, actor, sessionId, now).screenshot }),
+    clearScreenshot: async (actor, sessionId, now) => clearLiveScreenshot(store, actor, sessionId, now)
+  };
+}
+function createUnconfiguredStorageObjectStore() {
+  const err = () => new GuardianServiceError(
+    "Guardian screenshot storage bucket is not configured. Set FIREBASE_STORAGE_BUCKET or GUARDIAN_SCREENSHOT_BUCKET.",
+    503,
+    "GUARDIAN_STORAGE_NOT_CONFIGURED"
+  );
+  return {
+    putObject: async () => {
+      throw err();
+    },
+    getObject: async () => {
+      throw err();
+    },
+    deleteObject: async () => {
+    }
+  };
+}
+function resolveGuardianRepository() {
+  assertGuardianDurableBackendReady();
+  const useFirestore = isGuardianProductionMode() || Boolean(process.env.FIRESTORE_EMULATOR_HOST) || hasServiceAccountCredentials();
+  if (useFirestore) {
+    const db = getAdminFirestore();
+    const bucket = resolveServerFirebaseStorageBucket();
+    const objectStore = bucket ? createFirebaseStorageObjectStore(bucket) : createUnconfiguredStorageObjectStore();
+    return createFirestoreGuardianRepository(db, objectStore);
+  }
+  if (process.env.GUARDIAN_ALLOW_MEMORY_STORE === "false") {
+    throw new GuardianServiceError(
+      "Guardian memory fallback is disabled and Firebase credentials are not configured.",
+      503,
+      "GUARDIAN_FIREBASE_NOT_CONFIGURED"
+    );
+  }
+  return createMemoryGuardianRepository(defaultGuardianStore);
+}
+
+// server/routes/cronGuardianCleanupRoutes.ts
+var cronGuardianCleanupRouter = Router5();
+function safeSecretEqual2(candidate, expected) {
+  if (!candidate || !expected) return false;
+  const candidateDigest = crypto11.createHash("sha256").update(candidate, "utf8").digest();
+  const expectedDigest = crypto11.createHash("sha256").update(expected, "utf8").digest();
+  return crypto11.timingSafeEqual(candidateDigest, expectedDigest);
+}
+function verifyCronSecret2(req, res) {
+  const expectedSecret = process.env.CRON_SECRET?.trim();
+  if (!expectedSecret && process.env.NODE_ENV === "test") {
+    return true;
+  }
+  if (!expectedSecret) {
+    res.status(500).json({ error: "CRON_SECRET is not configured on the server" });
+    return false;
+  }
+  const authHeader = req.headers.authorization;
+  const cronHeader = req.headers["x-cron-secret"];
+  const bearerToken = typeof authHeader === "string" && authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  const bearerMatch = bearerToken ? safeSecretEqual2(bearerToken, expectedSecret) : false;
+  const headerSecret = typeof cronHeader === "string" ? cronHeader.trim() : "";
+  const headerMatch = headerSecret ? safeSecretEqual2(headerSecret, expectedSecret) : false;
+  if (!bearerMatch && !headerMatch) {
+    res.status(401).json({ error: "Unauthorized: Invalid or missing CRON_SECRET" });
+    return false;
+  }
+  return true;
+}
+var handleCleanupCron = async (req, res) => {
+  if (!verifyCronSecret2(req, res)) return;
+  try {
+    const repo = resolveGuardianRepository();
+    if (!repo.cleanupExpiredScreenshots) {
+      res.status(200).json({
+        success: true,
+        timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+        scanned: 0,
+        deletedObjects: 0,
+        deletedMetadata: 0,
+        failedCount: 0,
+        hasMore: false
+      });
+      return;
+    }
+    const sessionId = typeof req.query.sessionId === "string" && req.query.sessionId.trim() ? req.query.sessionId.trim() : req.body && typeof req.body === "object" && typeof req.body.sessionId === "string" && req.body.sessionId.trim() ? req.body.sessionId.trim() : void 0;
+    const result = await repo.cleanupExpiredScreenshots({ sessionId });
+    const schedulingOutbox = !sessionId && repo.processPendingTaskSchedules ? await repo.processPendingTaskSchedules().catch((err) => {
+      console.warn("[GuardianCleanupCron] Scheduling outbox sweep failed:", err instanceof Error ? err.message : "UNKNOWN");
+      return null;
+    }) : null;
+    res.status(200).json({
+      success: true,
+      timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+      ...result,
+      ...schedulingOutbox ? { schedulingOutbox } : {}
+    });
+  } catch (err) {
+    if (err instanceof GuardianServiceError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
+    console.error("[GuardianCleanupCron] Execution failed");
+    res.status(500).json({ error: "Guardian screenshot cleanup failed" });
+  }
+};
+cronGuardianCleanupRouter.get("/cron/guardian-cleanup", handleCleanupCron);
+cronGuardianCleanupRouter.post("/cron/guardian-cleanup", handleCleanupCron);
+
+// server/routes/wellbeingConnect.ts
+import crypto12 from "crypto";
 import fs7 from "fs";
 import path6 from "path";
-import { Router as Router5 } from "express";
+import { Router as Router6 } from "express";
 var CODES_COL = "wellbeing_connect_codes";
 var TOKENS_COL = "wellbeing_device_tokens";
 var LOCAL_FALLBACK_FILE = path6.resolve(process.cwd(), "data", "wellbeing_connect_store.json");
@@ -17056,7 +20995,7 @@ function normalizeConnectionCode(raw) {
 }
 function generateRandomConnectionCode() {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const bytes = crypto9.randomBytes(8);
+  const bytes = crypto12.randomBytes(8);
   let raw = "";
   for (let i = 0; i < 8; i++) {
     raw += alphabet[bytes[i] % alphabet.length];
@@ -17064,7 +21003,7 @@ function generateRandomConnectionCode() {
   return `FF-${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
 }
 function hashDeviceToken(token) {
-  return crypto9.createHash("sha256").update(`ff_wb_dev_tok:${token}`).digest("hex");
+  return crypto12.createHash("sha256").update(`ff_wb_dev_tok:${token}`).digest("hex");
 }
 function getAuthUser(req) {
   const auth = req.auth;
@@ -17329,7 +21268,7 @@ async function redeemConnectionCode(params) {
   if (!codeDoc || !codeDoc.active || !codeDoc.ownerUid) {
     return { ok: false, status: 404, error: "Connection code not found. Double-check the code in FocusFlow." };
   }
-  const deviceToken = crypto9.randomBytes(32).toString("base64url");
+  const deviceToken = crypto12.randomBytes(32).toString("base64url");
   const tokenHash = hashDeviceToken(deviceToken);
   const tokenRecord = {
     tokenHash,
@@ -17552,7 +21491,7 @@ async function syncWithDeviceToken(params) {
     throw err;
   }
 }
-var wellbeingConnectPublicRouter = Router5();
+var wellbeingConnectPublicRouter = Router6();
 wellbeingConnectPublicRouter.post(
   "/wellbeing/connect/redeem",
   rateLimiter({ windowMs: 6e4, maxRequests: 20, message: "Too many code attempts. Please wait a minute." }),
@@ -17599,7 +21538,7 @@ wellbeingConnectPublicRouter.post(
     }
   }
 );
-var wellbeingConnectOwnerRouter = Router5();
+var wellbeingConnectOwnerRouter = Router6();
 wellbeingConnectOwnerRouter.get("/wellbeing/connect-code", async (req, res) => {
   const owner = getAuthUser(req);
   if (!owner) {
@@ -17693,16 +21632,448 @@ wellbeingConnectOwnerRouter.get("/wellbeing/connect/summary", async (req, res) =
   }
 });
 
+// server/routes/guardianRoutes.ts
+import { Router as Router7 } from "express";
+var guardianRouter = Router7();
+function requireAuthenticatedUser(req, res, next) {
+  const auth = req.auth;
+  if (!auth || auth.isGuest || auth.userId.startsWith("gst_")) {
+    res.status(403).json({
+      error: "Guardian requires a signed-in FocusFlow account. Guest sessions are not permitted.",
+      code: "GUARDIAN_AUTH_REQUIRED"
+    });
+    return;
+  }
+  next();
+}
+function toActor(req) {
+  const auth = req.auth;
+  return {
+    uid: auth.userId,
+    name: auth.name || auth.email?.split("@")[0] || "FocusFlow User",
+    email: auth.email || ""
+  };
+}
+function handleGuardianError(res, err) {
+  if (err instanceof GuardianServiceError) {
+    res.status(err.statusCode).json({ error: err.message, code: err.code });
+    return;
+  }
+  res.status(500).json({
+    error: err instanceof Error ? err.message : "Guardian service error",
+    code: "INTERNAL_ERROR"
+  });
+}
+guardianRouter.use("/guardian", requireAuthenticatedUser);
+guardianRouter.use("/guardian", (_req, res, next) => {
+  try {
+    assertGuardianDurableBackendReady();
+    next();
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+var pairingRateLimit = rateLimiter({
+  windowMs: 6e4,
+  maxRequests: 25,
+  message: "Too many Guardian pairing or invitation attempts. Please wait a minute."
+});
+guardianRouter.get("/guardian/workspace", async (req, res) => {
+  try {
+    const repo = resolveGuardianRepository();
+    const snapshot = await repo.getWorkspaceSnapshot(toActor(req));
+    res.status(200).json(snapshot);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.post("/guardian/families", async (req, res) => {
+  try {
+    const repo = resolveGuardianRepository();
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const result = await repo.createFamily(toActor(req), {
+      name: String(body.name || "")
+    });
+    res.status(201).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.post("/guardian/families/:familyId/invitations", pairingRateLimit, async (req, res) => {
+  try {
+    const repo = resolveGuardianRepository();
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const result = await repo.createInvitation(toActor(req), {
+      familyId: String(req.params.familyId || ""),
+      inviteeEmail: String(body.inviteeEmail || ""),
+      targetRole: body.targetRole === "guardian" ? "guardian" : "child"
+    });
+    res.status(201).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.post("/guardian/invitations/respond", pairingRateLimit, async (req, res) => {
+  try {
+    const repo = resolveGuardianRepository();
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const result = await repo.respondToInvitation(toActor(req), {
+      inviteToken: typeof body.inviteToken === "string" ? body.inviteToken : "",
+      action: body.action === "reject" ? "reject" : "accept"
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.delete("/guardian/families/:familyId/members/:targetUid", async (req, res) => {
+  try {
+    const repo = resolveGuardianRepository();
+    const result = await repo.removeMember(toActor(req), {
+      familyId: String(req.params.familyId || ""),
+      targetUid: String(req.params.targetUid || "")
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.post("/guardian/families/:familyId/leave", async (req, res) => {
+  try {
+    const repo = resolveGuardianRepository();
+    const result = await repo.leaveFamily(toActor(req), {
+      familyId: String(req.params.familyId || "")
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.post("/guardian/families/:familyId/transfer-ownership", async (req, res) => {
+  try {
+    const repo = resolveGuardianRepository();
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const result = await repo.transferOwnership(toActor(req), {
+      familyId: String(req.params.familyId || ""),
+      newOwnerUid: String(body.newOwnerUid || "")
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.post("/guardian/families/:familyId/pairing-sessions", pairingRateLimit, async (req, res) => {
+  try {
+    const repo = resolveGuardianRepository();
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const result = await repo.createPairingSession(toActor(req), {
+      familyId: String(req.params.familyId || ""),
+      deviceNickname: String(body.deviceNickname || ""),
+      targetPlatform: body.targetPlatform,
+      consentConfirmed: body.consentConfirmed === true
+    });
+    res.status(201).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.post("/guardian/pairing/approve", pairingRateLimit, async (req, res) => {
+  try {
+    const repo = resolveGuardianRepository();
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const result = await repo.approvePairing(toActor(req), {
+      pairingToken: typeof body.pairingToken === "string" ? body.pairingToken : void 0,
+      manualCode: typeof body.manualCode === "string" ? body.manualCode : void 0,
+      devicePublicId: String(body.devicePublicId || ""),
+      deviceNickname: typeof body.deviceNickname === "string" ? body.deviceNickname : void 0,
+      platform: body.platform,
+      osVersion: String(body.osVersion || ""),
+      consentAccepted: body.consentAccepted === true
+    });
+    res.status(201).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.post("/guardian/pairing-sessions/:sessionId/cancel", async (req, res) => {
+  try {
+    const repo = resolveGuardianRepository();
+    const result = await repo.cancelPairing(
+      toActor(req),
+      String(req.params.sessionId || "")
+    );
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+var usageSyncRateLimit = rateLimiter({
+  windowMs: 6e4,
+  maxRequests: 60,
+  message: "Too many Guardian usage sync requests. Please wait a minute."
+});
+guardianRouter.post("/guardian/devices/:deviceId/heartbeat", async (req, res) => {
+  try {
+    const repo = resolveGuardianRepository();
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const result = await repo.recordHeartbeat(toActor(req), {
+      deviceId: String(req.params.deviceId || ""),
+      deviceSessionSecret: String(body.deviceSessionSecret || ""),
+      osVersion: typeof body.osVersion === "string" ? body.osVersion : void 0,
+      usageAccessStatus: typeof body.usageAccessStatus === "string" ? body.usageAccessStatus : void 0
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.post("/guardian/devices/:deviceId/capabilities", usageSyncRateLimit, async (req, res) => {
+  try {
+    const repo = resolveGuardianRepository();
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const result = await repo.registerCapabilities(toActor(req), {
+      deviceId: String(req.params.deviceId || ""),
+      deviceSessionSecret: String(body.deviceSessionSecret || ""),
+      usageAccessStatus: body.usageAccessStatus,
+      capabilities: Array.isArray(body.capabilities) ? body.capabilities : [],
+      osVersion: typeof body.osVersion === "string" ? body.osVersion : void 0,
+      appVersion: typeof body.appVersion === "string" ? body.appVersion : void 0,
+      sdkInt: typeof body.sdkInt === "number" ? body.sdkInt : void 0
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.post("/guardian/devices/:deviceId/usage-sync", usageSyncRateLimit, async (req, res) => {
+  try {
+    const repo = resolveGuardianRepository();
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const result = await repo.syncUsageSummaries(toActor(req), {
+      deviceId: String(req.params.deviceId || ""),
+      deviceSessionSecret: String(body.deviceSessionSecret || ""),
+      usageAccessStatus: body.usageAccessStatus,
+      summaries: Array.isArray(body.summaries) ? body.summaries : []
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.get("/guardian/families/:familyId/usage", async (req, res) => {
+  try {
+    const repo = resolveGuardianRepository();
+    const daysRaw = req.query.days ? Number(req.query.days) : void 0;
+    const deviceId = typeof req.query.deviceId === "string" && req.query.deviceId.trim() ? req.query.deviceId.trim() : void 0;
+    const result = await repo.getUsageInsights(toActor(req), {
+      familyId: String(req.params.familyId || ""),
+      deviceId,
+      days: daysRaw
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.delete("/guardian/devices/:deviceId/usage", async (req, res) => {
+  try {
+    const repo = resolveGuardianRepository();
+    const result = await repo.deleteUsageHistory(
+      toActor(req),
+      String(req.params.deviceId || "")
+    );
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.post("/guardian/devices/:deviceId/revoke", async (req, res) => {
+  try {
+    const repo = resolveGuardianRepository();
+    const result = await repo.revokeDevice(
+      toActor(req),
+      String(req.params.deviceId || "")
+    );
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+var liveSessionRequestRateLimit = rateLimiter({
+  windowMs: 6e4,
+  maxRequests: 20,
+  message: "Too many Live View session requests. Please wait a minute."
+});
+var signalingRateLimit = rateLimiter({
+  windowMs: 6e4,
+  maxRequests: 120,
+  message: "Too many WebRTC signaling messages. Please slow down."
+});
+guardianRouter.post("/guardian/live-sessions", liveSessionRequestRateLimit, async (req, res) => {
+  try {
+    const repo = resolveGuardianRepository();
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const result = await repo.createLiveSession(toActor(req), {
+      familyId: String(body.familyId || ""),
+      deviceId: String(body.deviceId || ""),
+      sessionType: body.sessionType,
+      cameraFacing: body.cameraFacing === "front" ? "front" : body.cameraFacing === "back" ? "back" : void 0
+    });
+    res.status(201).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.get("/guardian/live-sessions", async (req, res) => {
+  try {
+    const repo = resolveGuardianRepository();
+    const familyId = typeof req.query.familyId === "string" && req.query.familyId.trim() ? req.query.familyId.trim() : void 0;
+    const deviceId = typeof req.query.deviceId === "string" && req.query.deviceId.trim() ? req.query.deviceId.trim() : void 0;
+    const result = await repo.listLiveSessions(toActor(req), { familyId, deviceId });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.get("/guardian/live-sessions/:sessionId", async (req, res) => {
+  try {
+    const repo = resolveGuardianRepository();
+    const deviceSecretHeader = typeof req.headers["x-guardian-device-secret"] === "string" ? req.headers["x-guardian-device-secret"] : void 0;
+    const result = await repo.getLiveSessionDetails(toActor(req), {
+      sessionId: String(req.params.sessionId || ""),
+      deviceSessionSecret: deviceSecretHeader
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.post("/guardian/live-sessions/:sessionId/respond", async (req, res) => {
+  try {
+    const repo = resolveGuardianRepository();
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const result = await repo.respondToLiveSession(toActor(req), {
+      sessionId: String(req.params.sessionId || ""),
+      deviceSessionSecret: String(body.deviceSessionSecret || ""),
+      action: body.action,
+      cameraFacing: body.cameraFacing === "front" ? "front" : body.cameraFacing === "back" ? "back" : void 0
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.post("/guardian/live-sessions/:sessionId/signal", signalingRateLimit, async (req, res) => {
+  try {
+    const repo = resolveGuardianRepository();
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const result = await repo.postLiveSessionSignal(toActor(req), {
+      sessionId: String(req.params.sessionId || ""),
+      deviceSessionSecret: typeof body.deviceSessionSecret === "string" ? body.deviceSessionSecret : void 0,
+      kind: body.kind,
+      payload: String(body.payload || "")
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.post("/guardian/live-sessions/:sessionId/heartbeat", async (req, res) => {
+  try {
+    const repo = resolveGuardianRepository();
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const result = await repo.heartbeatLiveSession(toActor(req), {
+      sessionId: String(req.params.sessionId || ""),
+      deviceSessionSecret: typeof body.deviceSessionSecret === "string" ? body.deviceSessionSecret : void 0,
+      markLive: body.markLive === true
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.post("/guardian/live-sessions/:sessionId/end", async (req, res) => {
+  try {
+    const repo = resolveGuardianRepository();
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const result = await repo.endLiveSession(toActor(req), {
+      sessionId: String(req.params.sessionId || ""),
+      deviceSessionSecret: typeof body.deviceSessionSecret === "string" ? body.deviceSessionSecret : void 0,
+      reason: typeof body.reason === "string" ? body.reason : void 0,
+      failed: body.failed === true
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.delete("/guardian/families/:familyId/live-sessions", async (req, res) => {
+  try {
+    const repo = resolveGuardianRepository();
+    const result = await repo.clearLiveSessionHistory(
+      toActor(req),
+      String(req.params.familyId || "")
+    );
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.post("/guardian/live-sessions/:sessionId/screenshot", async (req, res) => {
+  try {
+    const repo = resolveGuardianRepository();
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const result = await repo.submitScreenshot(toActor(req), {
+      sessionId: String(req.params.sessionId || ""),
+      deviceSessionSecret: String(body.deviceSessionSecret || ""),
+      captureBlocked: body.captureBlocked === true,
+      blockReason: typeof body.blockReason === "string" ? body.blockReason : void 0,
+      mimeType: typeof body.mimeType === "string" ? body.mimeType : void 0,
+      imageBase64: typeof body.imageBase64 === "string" ? body.imageBase64 : void 0
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.get("/guardian/live-sessions/:sessionId/screenshot", async (req, res) => {
+  try {
+    const repo = resolveGuardianRepository();
+    const result = await repo.getScreenshot(
+      toActor(req),
+      String(req.params.sessionId || "")
+    );
+    res.setHeader("Cache-Control", "no-store, private");
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+guardianRouter.delete("/guardian/live-sessions/:sessionId/screenshot", async (req, res) => {
+  try {
+    const repo = resolveGuardianRepository();
+    const result = await repo.clearScreenshot(
+      toActor(req),
+      String(req.params.sessionId || "")
+    );
+    res.status(200).json(result);
+  } catch (err) {
+    handleGuardianError(res, err);
+  }
+});
+
 // server/routes.ts
-var apiRouter = Router6();
+var apiRouter = Router8();
 apiRouter.use(googleCalendarOAuthCallbackRouter);
 apiRouter.use(cronNotificationRouter);
+apiRouter.use(cronGuardianCleanupRouter);
 apiRouter.use(wellbeingConnectPublicRouter);
 apiRouter.use(requireUserContext);
 apiRouter.use(rateLimiter({ maxRequests: 300, windowMs: 6e4 }));
 apiRouter.use(googleCalendarRouter);
 apiRouter.use(pushRouter);
 apiRouter.use(wellbeingConnectOwnerRouter);
+apiRouter.use(guardianRouter);
 var getAuth = (req) => req.auth;
 var canAccess = (itemUserId, authUserId) => itemUserId === authUserId;
 apiRouter.get("/auth/me", (req, res) => {
@@ -21533,7 +25904,7 @@ apiRouter.post("/skill-nodes", async (req, res) => {
   const status = allowedStatuses.includes(body.status) ? body.status : "available";
   const tier = typeof body.tier === "number" && body.tier >= 1 && body.tier <= 10 ? Math.floor(body.tier) : 1;
   const xpPoints = typeof body.xpPoints === "number" && body.xpPoints >= 0 ? Math.floor(body.xpPoints) : 10;
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sn_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sn_${Date.now()}_${crypto13.randomBytes(6).toString("hex")}`;
   const node = {
     id: recordId,
     userId: auth.userId,
@@ -21641,7 +26012,7 @@ apiRouter.post("/whiteboard", async (req, res) => {
     });
     return;
   }
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `wb_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `wb_${Date.now()}_${crypto13.randomBytes(6).toString("hex")}`;
   const drawing = {
     id: recordId,
     userId: auth.userId,
@@ -21745,7 +26116,7 @@ apiRouter.post("/exam-simulations", async (req, res) => {
   const totalDurationMinutes = typeof body.totalDurationMinutes === "number" && body.totalDurationMinutes > 0 ? Math.min(body.totalDurationMinutes, 1440) : 180;
   const allowedStatuses = ["idle", "running", "paused", "completed", "in_progress"];
   const status = allowedStatuses.includes(body.status) ? body.status : "idle";
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sim_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sim_${Date.now()}_${crypto13.randomBytes(6).toString("hex")}`;
   const sim = {
     id: recordId,
     title,
@@ -21848,7 +26219,7 @@ apiRouter.post("/decisions", async (req, res) => {
   const allowedCategories = ["career", "academic", "financial", "personal", "health"];
   const category = allowedCategories.includes(body.category) ? body.category : "personal";
   const confidenceScore = typeof body.confidenceScore === "number" && body.confidenceScore >= 1 && body.confidenceScore <= 10 ? Math.floor(body.confidenceScore) : 5;
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `dec_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `dec_${Date.now()}_${crypto13.randomBytes(6).toString("hex")}`;
   const decision = {
     id: recordId,
     userId: auth.userId,
@@ -21954,7 +26325,7 @@ apiRouter.post("/doomscroll-tax", async (req, res) => {
     res.status(400).json({ error: "minutes is required and must be a positive number" });
     return;
   }
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `tax_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `tax_${Date.now()}_${crypto13.randomBytes(6).toString("hex")}`;
   const log = {
     id: recordId,
     userId: auth.userId,
@@ -22116,7 +26487,7 @@ apiRouter.post("/time-capsules", async (req, res) => {
   }
   const serverToday = getTrustedServerToday();
   const isUnlocked = isTimeCapsuleUnlockedOnServer({ unlockDate }, serverToday);
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `cap_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `cap_${Date.now()}_${crypto13.randomBytes(6).toString("hex")}`;
   const capsule = {
     id: recordId,
     userId: auth.userId,
@@ -22270,7 +26641,7 @@ apiRouter.post("/life-milestones", async (req, res) => {
   const category = allowedCategories.includes(body.category) ? body.category : "personal";
   const age = typeof body.age === "number" && body.age >= 0 && body.age <= 120 ? Math.floor(body.age) : 25;
   const weekIndex = typeof body.weekIndex === "number" && body.weekIndex >= 0 ? Math.floor(body.weekIndex) : age * 52;
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `m_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `m_${Date.now()}_${crypto13.randomBytes(6).toString("hex")}`;
   const milestone = {
     id: recordId,
     weekIndex,

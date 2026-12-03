@@ -54,11 +54,10 @@ function updatePomodoroCountdownUI() {
 
   if (focusBadge) {
     if (s.focusRunning && !s.isBreak && liveSecs > 0) {
-      const prefix = s.focusSubject ? `Focus · ${s.focusSubject}` : 'Focus';
-      focusBadge.textContent = `${prefix} · ${clockStr}`;
+      focusBadge.textContent = 'Focus';
       focusBadge.className = 'pill active';
     } else if (s.isBreak && liveSecs > 0) {
-      focusBadge.textContent = `Break · ${clockStr}`;
+      focusBadge.textContent = 'Break';
       focusBadge.className = 'pill active';
     } else if (!s.trackingEnabled) {
       focusBadge.textContent = 'Paused';

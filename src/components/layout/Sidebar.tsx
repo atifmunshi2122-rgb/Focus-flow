@@ -127,6 +127,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
     { id: 'clock', label: 'Real Clock', icon: Clock, section: 'Focus & Productivity' },
     { id: 'wellbeing', label: 'Digital Wellbeing', icon: ShieldCheck, section: 'Focus & Productivity', tag: '2.0' },
+    { id: 'guardian', label: 'FocusFlow Guardian', icon: ShieldAlert, section: 'Focus & Productivity', tag: 'New' },
     { id: 'timeblocks', label: 'Time Blocks', icon: Clock, section: 'Focus & Productivity' },
     { id: 'tasks', label: 'Tasks', icon: CheckSquare, section: 'Focus & Productivity' },
     { id: 'habits', label: 'Habits & Streaks', icon: Flame, section: 'Focus & Productivity' },

@@ -222,7 +222,7 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
   const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
   const [dailyLimitModalOpen, setDailyLimitModalOpen] = useState(false);
   const [dailyLimitDraft, setDailyLimitDraft] = useState('');
-  const [dailyRolloverDraft, setDailyRolloverDraft] = useState(false);
+  const [dailyOverspendModeDraft, setDailyOverspendModeDraft] = useState<'next_day' | 'monthly_pool' | 'none'>('next_day');
   const [savingDailyLimit, setSavingDailyLimit] = useState(false);
 
   const uid = firebaseUser?.uid || user?.id || 'usr_guest';
@@ -260,9 +260,19 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
   const handleOpenDailyLimitModal = useCallback(() => {
     const currentPaise = settings?.dailySpendingLimitPaise || 0;
     setDailyLimitDraft(currentPaise > 0 ? String(Math.round(currentPaise / 100)) : '');
-    setDailyRolloverDraft(settings?.dailyLimitRolloverEnabled ?? true);
+    const resolvedMode:
+      | 'next_day'
+      | 'monthly_pool'
+      | 'none' =
+      settings?.dailyLimitOverspendMode ??
+      ((settings?.dailyLimitRolloverEnabled ?? true) ? 'next_day' : 'none');
+    setDailyOverspendModeDraft(resolvedMode);
     setDailyLimitModalOpen(true);
-  }, [settings?.dailySpendingLimitPaise, settings?.dailyLimitRolloverEnabled]);
+  }, [
+    settings?.dailySpendingLimitPaise,
+    settings?.dailyLimitOverspendMode,
+    settings?.dailyLimitRolloverEnabled,
+  ]);
 
   const handleSaveDailyLimit = async (overrideRupees?: number) => {
     setSavingDailyLimit(true);
@@ -271,7 +281,8 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
       const paise = Number.isFinite(raw) && raw > 0 ? toPaise(String(raw)) : 0;
       await updateSettings({
         dailySpendingLimitPaise: paise,
-        dailyLimitRolloverEnabled: dailyRolloverDraft,
+        dailyLimitOverspendMode: dailyOverspendModeDraft,
+        dailyLimitRolloverEnabled: dailyOverspendModeDraft === 'next_day',
       });
       setDailyLimitModalOpen(false);
     } finally {
@@ -356,20 +367,34 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
   );
   const dailyAllowanceTodayPaise =
     monthlyCapPaise > 0 ? Math.round(startOfDayRemainingPaise / daysRemaining) : 0;
-  const dailyRolloverEnabled = settings?.dailyLimitRolloverEnabled ?? true;
+  const dailyOverspendMode: 'next_day' | 'monthly_pool' | 'none' =
+    settings?.dailyLimitOverspendMode ??
+    ((settings?.dailyLimitRolloverEnabled ?? true) ? 'next_day' : 'none');
   const priorDaysThisMonth = Math.max(0, currentDay - 1);
   const priorVariableSpentPaise = Math.max(
     0,
     (data?.variableExpensesPaise || 0) - todayVariableSpentPaise
   );
-  const dailyRolloverPaise =
-    dailyRolloverEnabled && configuredDailyLimitPaise > 0 && priorDaysThisMonth > 0
-      ? configuredDailyLimitPaise * priorDaysThisMonth - priorVariableSpentPaise
+  const monthlyPoolStartOfDayPaise =
+    monthlyCapPaise > 0
+      ? startOfDayRemainingPaise
+      : Math.max(0, configuredDailyLimitPaise * daysInMonth - priorVariableSpentPaise);
+  const monthlyPoolDailyPaise =
+    monthlyCapPaise > 0 || configuredDailyLimitPaise > 0
+      ? Math.round(monthlyPoolStartOfDayPaise / daysRemaining)
       : 0;
+  const dailyRolloverPaise =
+    dailyOverspendMode === 'next_day' && configuredDailyLimitPaise > 0 && priorDaysThisMonth > 0
+      ? configuredDailyLimitPaise * priorDaysThisMonth - priorVariableSpentPaise
+      : dailyOverspendMode === 'monthly_pool' && configuredDailyLimitPaise > 0 && priorDaysThisMonth > 0
+        ? monthlyPoolDailyPaise - configuredDailyLimitPaise
+        : 0;
   const rawEffectiveDailyLimitPaise =
-    configuredDailyLimitPaise > 0
-      ? configuredDailyLimitPaise + dailyRolloverPaise
-      : dailyAllowanceTodayPaise;
+    dailyOverspendMode === 'monthly_pool' && (monthlyCapPaise > 0 || configuredDailyLimitPaise > 0)
+      ? monthlyPoolDailyPaise
+      : configuredDailyLimitPaise > 0
+        ? configuredDailyLimitPaise + (dailyOverspendMode === 'next_day' ? dailyRolloverPaise : 0)
+        : dailyAllowanceTodayPaise;
   const effectiveDailyLimitPaise = Math.max(0, rawEffectiveDailyLimitPaise);
   const hasDailyBudget =
     configuredDailyLimitPaise > 0 || effectiveDailyLimitPaise > 0 || monthlyCapPaise > 0;
@@ -1333,13 +1358,18 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
                           </span>
                           {dailyRolloverPaise !== 0 && (
                             <span
-                              title="Carry-over from earlier days this month"
+                              title={
+                                dailyOverspendMode === 'monthly_pool'
+                                  ? `Spread evenly across ${daysRemaining} remaining days this month`
+                                  : 'Carry-over from earlier days this month'
+                              }
                               className={`text-[10px] font-semibold ${
                                 dailyRolloverPaise < 0 ? 'text-rose-400' : 'text-emerald-400'
                               }`}
                             >
                               ({dailyRolloverPaise > 0 ? '+' : '-'}
-                              {formatCurrency(Math.abs(dailyRolloverPaise), currency, { compact: true })})
+                              {formatCurrency(Math.abs(dailyRolloverPaise), currency, { compact: true })}
+                              {dailyOverspendMode === 'monthly_pool' ? '/d' : ''})
                             </span>
                           )}
                         </span>
@@ -1809,13 +1839,18 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
                         </span>
                         {dailyRolloverPaise !== 0 && (
                           <span
-                            title="Carry-over from earlier days this month"
+                            title={
+                              dailyOverspendMode === 'monthly_pool'
+                                ? `Spread evenly across ${daysRemaining} remaining days this month`
+                                : 'Carry-over from earlier days this month'
+                            }
                             className={`text-[10px] font-mono font-semibold ${
                               dailyRolloverPaise < 0 ? 'text-rose-400' : 'text-emerald-400'
                             }`}
                           >
                             ({dailyRolloverPaise > 0 ? '+' : '-'}
-                            {formatCurrency(Math.abs(dailyRolloverPaise), currency, { compact: true })} carry-over)
+                            {formatCurrency(Math.abs(dailyRolloverPaise), currency, { compact: true })}{' '}
+                            {dailyOverspendMode === 'monthly_pool' ? `spread · ${daysRemaining}d` : 'carry-over'})
                           </span>
                         )}
                       </>
@@ -2473,18 +2508,52 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
               </button>
             </div>
 
-            <label className="flex items-start gap-2.5 p-2.5 rounded-xl bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={dailyRolloverDraft}
-                onChange={(e) => setDailyRolloverDraft(e.target.checked)}
-                className="mt-0.5 rounded border-[var(--ff-border-color)] text-[var(--ff-accent)]"
-              />
-              <span className="text-xs text-[var(--ff-text-secondary)] leading-snug">
-                <strong className="block text-[var(--ff-text-primary)]">Two-way daily rollover</strong>
-                Unspent limit adds to tomorrow; overspending deducts from tomorrow&apos;s limit.
+            <div className="space-y-2">
+              <span className="block text-xs font-semibold text-[var(--ff-text-secondary)]">
+                When daily limit is exceeded or unspent
               </span>
-            </label>
+              {([
+                {
+                  id: 'next_day' as const,
+                  title: 'Cut from Next Day (Two-way rollover)',
+                  desc: 'Overspending deducts directly from tomorrow’s limit; unspent adds to tomorrow.',
+                },
+                {
+                  id: 'monthly_pool' as const,
+                  title: 'Cut from Monthly Total (Spread evenly)',
+                  desc: 'Deducts from total remaining monthly money and spreads evenly across remaining days.',
+                },
+                {
+                  id: 'none' as const,
+                  title: 'Fixed Daily Only (No carry-over)',
+                  desc: 'Resets to the exact same daily limit every morning.',
+                },
+              ]).map((opt) => {
+                const active = dailyOverspendModeDraft === opt.id;
+                return (
+                  <label
+                    key={opt.id}
+                    className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-[var(--ff-accent-soft)] border-[var(--ff-accent-border)]'
+                        : 'bg-[var(--ff-surface-subtle)] border-[var(--ff-border-color)] hover:border-[var(--ff-accent-border)]'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="daily-overspend-mode"
+                      checked={active}
+                      onChange={() => setDailyOverspendModeDraft(opt.id)}
+                      className="mt-0.5 text-[var(--ff-accent)]"
+                    />
+                    <span className="text-xs text-[var(--ff-text-secondary)] leading-snug">
+                      <strong className="block text-[var(--ff-text-primary)]">{opt.title}</strong>
+                      {opt.desc}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
 
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--ff-border-color)]">
               <ThemeButton

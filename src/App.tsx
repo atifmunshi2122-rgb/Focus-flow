@@ -76,6 +76,7 @@ const AvatarQAView = import.meta.env.DEV
   : null;
 import { ExtensionGoogleAuthView } from './components/focus/ExtensionGoogleAuthView.tsx';
 const DigitalWellbeingModuleView = lazyWithRetry(() => import('./components/focus/DigitalWellbeingModuleView.tsx').then((m) => ({ default: m.DigitalWellbeingModuleView })));
+const GuardianModuleView = lazyWithRetry(() => import('./components/guardian/GuardianModuleView.tsx').then((m) => ({ default: m.GuardianModuleView })));
 const AnalyticsReportsView = lazyWithRetry(() => import('./components/analytics/AnalyticsReportsView.tsx').then((m) => ({ default: m.AnalyticsReportsView })));
 const ExportCenterView = lazyWithRetry(() => import('./components/export/ExportCenterView.tsx').then((m) => ({ default: m.ExportCenterView })));
 const ProductivityCalendar = lazyWithRetry(() => import('./components/calendar/ProductivityCalendar.tsx').then((m) => ({ default: m.ProductivityCalendar })));
@@ -135,6 +136,7 @@ const MOBILE_MORE_SECTIONS: Array<{ title: string; items: MobileMoreItem[] }> = 
       { id: 'calendar', label: 'Calendar', shortLabel: 'Calendar', icon: Calendar },
       { id: 'clock', label: 'Real Clock', shortLabel: 'Clock', icon: Clock },
       { id: 'wellbeing', label: 'Digital Wellbeing', shortLabel: 'Wellbeing', icon: ShieldCheck, badge: '2.0' },
+      { id: 'guardian', label: 'FocusFlow Guardian', shortLabel: 'Guardian', icon: ShieldAlert, badge: 'New' },
       { id: 'timeblocks', label: 'Time Blocks', shortLabel: 'Blocks', icon: Clock },
       { id: 'planner', label: 'Smart Planner', shortLabel: 'Planner', icon: Calendar, badge: 'Auto' },
       { id: 'fitness', label: 'Fitness & Health', shortLabel: 'Fitness', icon: Dumbbell, badge: 'New' },
@@ -800,6 +802,8 @@ const MainContent: React.FC = () => {
                   {currentTab === 'sheet_hub' && <SheetHubView />}
 
                   {currentTab === 'career' && <CareerOsView />}
+
+                  {currentTab === 'guardian' && <GuardianModuleView />}
                 </MotionPage>
               </AnimatePresence>
             </Suspense>

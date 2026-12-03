@@ -77,18 +77,36 @@ jobs:
         working-directory: android-guardian
         run: ./gradlew --version
 
-      - name: Configure optional Firebase google-services.json & processDebugGoogleServices
+      - name: Configure optional Firebase google-services.json & debug keystore
         id: firebase_config
         working-directory: android-guardian
         env:
           GS_B64: ${{ secrets.FOCUSFLOW_GUARDIAN_GOOGLE_SERVICES_JSON_BASE64 }}
+          DEBUG_KEYSTORE_B64: ${{ secrets.FOCUSFLOW_GUARDIAN_DEBUG_KEYSTORE_BASE64 }}
         run: |
+          if [ -n "${DEBUG_KEYSTORE_B64:-}" ]; then
+            mkdir -p "$HOME/.android"
+            printf '%s' "$DEBUG_KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > "$HOME/.android/debug.keystore"
+            if [ -n "${ANDROID_USER_HOME:-}" ]; then
+              mkdir -p "$ANDROID_USER_HOME"
+              cp "$HOME/.android/debug.keystore" "$ANDROID_USER_HOME/debug.keystore"
+            fi
+            echo "debug_keystore_path=$HOME/.android/debug.keystore" >> "$GITHUB_OUTPUT"
+            echo "Restored registered debug keystore for CI APK signing (ANDROID_USER_HOME=${ANDROID_USER_HOME:-unset})."
+            keytool -list -v -keystore "$HOME/.android/debug.keystore" -alias androiddebugkey -storepass android -keypass android | grep -E "SHA1:|SHA256:" || true
+          fi
           if [ -n "${GS_B64:-}" ]; then
             printf '%s' "$GS_B64" | base64 --decode > app/google-services.json
             ./gradlew :app:processDebugGoogleServices --no-daemon
-            grep -q "focus-flow-by-atif" app/build/generated/res/processDebugGoogleServices/debug/values/values.xml
+            GENERATED_VALUES=$(find app/build/generated -type f -name 'values.xml' | head -n 1 || true)
+            if [ -z "$GENERATED_VALUES" ] || [ ! -f "$GENERATED_VALUES" ]; then
+              echo "Error: Google Services generated values.xml not found under app/build/generated."
+              exit 1
+            fi
+            grep -q "focus-flow-by-atif" "$GENERATED_VALUES"
+            grep -q "com.focusflow.guardian" app/google-services.json
             echo "configured=true" >> "$GITHUB_OUTPUT"
-            echo "Firebase Google Services processed for focus-flow-by-atif."
+            echo "Firebase Google Services processed for focus-flow-by-atif ($GENERATED_VALUES)."
           else
             echo "configured=false" >> "$GITHUB_OUTPUT"
             echo "Optional secret FOCUSFLOW_GUARDIAN_GOOGLE_SERVICES_JSON_BASE64 not set; running unconfigured public CI build."
@@ -104,7 +122,22 @@ jobs:
 
       - name: Build Debug APK
         working-directory: android-guardian
+        env:
+          GUARDIAN_DEBUG_KEYSTORE_PATH: ${{ steps.firebase_config.outputs.debug_keystore_path }}
         run: ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Verify Debug APK Signing Certificate
+        working-directory: android-guardian
+        run: |
+          APK_PATH=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)
+          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
+            echo "Error: Debug APK not found under app/build/outputs/apk/debug."
+            exit 1
+          fi
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$APK_PATH"
+          if [ "${{ steps.firebase_config.outputs.configured }}" = "true" ]; then
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$APK_PATH" | grep -qi "09a3b100a58890ae3d92bc0f86319159cef4a363"
+          fi
 
       - name: Upload Configured Debug APK Artifact
         if: steps.firebase_config.outputs.configured == 'true'
@@ -122,6 +155,6 @@ jobs:
           path: android-guardian/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
-      - name: Clean up decoded google-services.json
+      - name: Clean up decoded google-services.json and debug keystore
         if: always()
-        run: rm -f android-guardian/app/google-services.json
+        run: rm -f android-guardian/app/google-services.json "$HOME/.android/debug.keystore" "${ANDROID_USER_HOME:-$HOME/.android}/debug.keystore"

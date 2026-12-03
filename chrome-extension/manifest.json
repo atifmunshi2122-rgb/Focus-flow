@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "FocusFlow Digital Wellbeing Companion",
-  "version": "2.0.0",
-  "description": "Digital Wellbeing 2.0 — 100% offline, zero-AI browser tracker and Focus Shield for FocusFlow & Finance.",
+  "version": "3.0.0",
+  "description": "Digital Wellbeing 3.0 — 100% offline, zero-AI browser tracker, live Pomodoro sync, and Focus Shield for FocusFlow & Finance.",
   "permissions": [
     "tabs",
     "storage",

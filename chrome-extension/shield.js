@@ -511,7 +511,7 @@
     }
 
     const note = document.createElement('div');
-    note.textContent = 'FocusFlow Digital Wellbeing 2.0 · Browser Shield';
+    note.textContent = 'FocusFlow Digital Wellbeing 3.0 · Browser Shield';
     note.style.cssText = 'margin-top:16px;font-size:10px;color:#64748b;';
 
     card.appendChild(badge);

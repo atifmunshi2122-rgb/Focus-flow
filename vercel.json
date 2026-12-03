@@ -1,11 +1,18 @@
 {
+  "$schema": "https://openapi.vercel.sh/vercel.json",
   "version": 2,
-  "crons": [
-    {
+  "schedules": {
+    "notifications": {
+      "schedule": "0 8 * * *",
       "path": "/api/cron/notifications",
-      "schedule": "0 8 * * *"
+      "requestMethod": "GET"
+    },
+    "guardian-cleanup": {
+      "schedule": "*/15 * * * *",
+      "path": "/api/cron/guardian-cleanup",
+      "requestMethod": "GET"
     }
-  ],
+  },
   "rewrites": [
     {
       "source": "/api/(.*)",

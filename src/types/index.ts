@@ -74,6 +74,7 @@ export interface UserSettings {
   monthlyBudgetPaise?: number;
   dailySpendingLimitPaise?: number;
   dailyLimitRolloverEnabled?: boolean;
+  dailyLimitOverspendMode?: 'next_day' | 'monthly_pool' | 'none';
   weeklySpendingLimitPaise?: number;
   categoryBudgets?: Record<string, number>;
   studyRoomCustomization?: RoomCustomization;
