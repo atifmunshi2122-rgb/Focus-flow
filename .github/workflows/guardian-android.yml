@@ -118,6 +118,19 @@ jobs:
         working-directory: android-guardian
         run: ./gradlew :app:assembleDebug --no-daemon
 
+      - name: Verify Debug APK Signing Certificate
+        working-directory: android-guardian
+        run: |
+          APK_PATH=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)
+          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
+            echo "Error: Debug APK not found under app/build/outputs/apk/debug."
+            exit 1
+          fi
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$APK_PATH"
+          if [ "${{ steps.firebase_config.outputs.configured }}" = "true" ]; then
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$APK_PATH" | grep -qi "09a3b100a58890ae3d92bc0f86319159cef4a363"
+          fi
+
       - name: Upload Configured Debug APK Artifact
         if: steps.firebase_config.outputs.configured == 'true'
         uses: actions/upload-artifact@v4
