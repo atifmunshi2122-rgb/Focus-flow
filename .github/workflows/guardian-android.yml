@@ -86,8 +86,13 @@ jobs:
         run: |
           if [ -n "${DEBUG_KEYSTORE_B64:-}" ]; then
             mkdir -p "$HOME/.android"
-            printf '%s' "$DEBUG_KEYSTORE_B64" | base64 --decode > "$HOME/.android/debug.keystore"
-            echo "Restored registered debug keystore for CI APK signing."
+            printf '%s' "$DEBUG_KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > "$HOME/.android/debug.keystore"
+            if [ -n "${ANDROID_USER_HOME:-}" ]; then
+              mkdir -p "$ANDROID_USER_HOME"
+              cp "$HOME/.android/debug.keystore" "$ANDROID_USER_HOME/debug.keystore"
+            fi
+            echo "Restored registered debug keystore for CI APK signing (ANDROID_USER_HOME=${ANDROID_USER_HOME:-unset})."
+            keytool -list -v -keystore "$HOME/.android/debug.keystore" -alias androiddebugkey -storepass android -keypass android | grep -E "SHA1:|SHA256:" || true
           fi
           if [ -n "${GS_B64:-}" ]; then
             printf '%s' "$GS_B64" | base64 --decode > app/google-services.json
@@ -149,4 +154,4 @@ jobs:
 
       - name: Clean up decoded google-services.json and debug keystore
         if: always()
-        run: rm -f android-guardian/app/google-services.json "$HOME/.android/debug.keystore"
+        run: rm -f android-guardian/app/google-services.json "$HOME/.android/debug.keystore" "${ANDROID_USER_HOME:-$HOME/.android}/debug.keystore"
