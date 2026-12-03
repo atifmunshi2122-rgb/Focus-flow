@@ -125,7 +125,7 @@
     if (raw.type !== 'FF_WB_GOOGLE_AUTH_SESSION' && hasForbiddenKeys(p, 0)) return;
 
     if (raw.type === 'FF_WB_HANDSHAKE_INIT') {
-      postToApp('FF_WB_HANDSHAKE_ACK', { version: '2.0.0', connected: true }, raw.messageId);
+      postToApp('FF_WB_HANDSHAKE_ACK', { version: '3.0.0', connected: true }, raw.messageId);
       pushSnapshotToApp(raw.messageId);
     } else if (raw.type === 'FF_WB_FOCUS_STATE') {
       safeSendMessage({
@@ -210,7 +210,7 @@
   if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
     chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       if (msg && msg.type === 'FF_EXT_TRIGGER_PAIR') {
-        postToApp('FF_WB_HANDSHAKE_ACK', { version: '2.0.0', connected: true });
+        postToApp('FF_WB_HANDSHAKE_ACK', { version: '3.0.0', connected: true });
         pushSnapshotToApp();
         sendResponse({ ok: true });
         return true;
@@ -220,7 +220,7 @@
   }
 
   // Initial handshake announce + periodic sync every 20s while visible
-  postToApp('FF_WB_HANDSHAKE_ACK', { version: '2.0.0', connected: true });
+  postToApp('FF_WB_HANDSHAKE_ACK', { version: '3.0.0', connected: true });
   pushSnapshotToApp();
   setInterval(() => {
     if (document.visibilityState === 'visible') pushSnapshotToApp();

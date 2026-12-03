@@ -686,7 +686,7 @@ async function syncSnapshotToFirestoreDirectUnlocked() {
     syncedAt,
     domains: mergedDomains,
     idleSeconds: mergedIdleSeconds,
-    extensionVersion: '2.0.0',
+    extensionVersion: '3.0.0',
     shieldEnabled: Boolean(store.shieldEnabled),
     deviceId: store.deviceId,
   };
@@ -1279,7 +1279,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         domains,
         recentDays,
         idleSeconds: store.idleByDate[requestedDate] || 0,
-        extensionVersion: '2.0.0',
+        extensionVersion: '3.0.0',
         shieldEnabled: store.shieldEnabled,
         focusRunning: isExpired ? false : store.focusRunning,
         isBreak: isExpired ? false : store.isBreak,
