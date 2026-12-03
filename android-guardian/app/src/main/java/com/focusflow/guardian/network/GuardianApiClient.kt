@@ -34,6 +34,10 @@ data class UsageSyncAck(
 )
 
 interface GuardianApiGateway {
+    suspend fun verifyWorkspaceAccess(
+        firebaseIdToken: String
+    ): ApiResult<Unit> = ApiResult.Success(Unit)
+
     suspend fun approvePairing(
         firebaseIdToken: String,
         pairingToken: String?,
@@ -140,6 +144,12 @@ class HttpGuardianApiClient(
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val cleanBase = baseUrl.trimEnd('/')
+
+    override suspend fun verifyWorkspaceAccess(
+        firebaseIdToken: String
+    ): ApiResult<Unit> {
+        return executeJson("GET", "/api/guardian/workspace", firebaseIdToken, null) { }
+    }
 
     override suspend fun approvePairing(
         firebaseIdToken: String,

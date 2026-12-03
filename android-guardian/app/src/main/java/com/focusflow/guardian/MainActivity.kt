@@ -163,7 +163,7 @@ class MainActivity : ComponentActivity() {
             } else {
                 lifecycleScope.launch {
                     when (val authRes = authManager.signInWithGoogleIdToken(idToken)) {
-                        is AuthResult.Success -> bannerMessage = "Signed in as ${authRes.email ?: authRes.uid}."
+                        is AuthResult.Success -> completeBackendSessionVerification(authRes.email ?: authRes.uid)
                         is AuthResult.Failure -> bannerMessage = authRes.message
                     }
                     isBusyState = false
@@ -171,7 +171,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         } catch (e: ApiException) {
-            bannerMessage = "Google Sign-In failed (code ${e.statusCode})."
+            bannerMessage = FirebaseAuthManager.mapGoogleSignInStatusCode(e.statusCode)
             isBusyState = false
         }
     }
@@ -281,8 +281,13 @@ class MainActivity : ComponentActivity() {
         val creds = store.loadCredentials()
         if (creds == null || creds.revoked) return
         lifecycleScope.launch {
-            val token = authManager.getIdToken(false) ?: return@launch
-            when (val res = api.listIncomingLiveSessions(token, creds)) {
+            var token = authManager.getIdToken(false) ?: return@launch
+            var res = api.listIncomingLiveSessions(token, creds)
+            if (res is ApiResult.HttpError && res.statusCode == 401) {
+                token = authManager.getIdToken(true) ?: return@launch
+                res = api.listIncomingLiveSessions(token, creds)
+            }
+            when (res) {
                 is ApiResult.Success -> {
                     val requested = res.data.firstOrNull {
                         it.status == LiveSessionStatus.REQUESTED &&
@@ -521,12 +526,44 @@ class MainActivity : ComponentActivity() {
         bannerMessage = "Live sharing stopped."
     }
 
+    private suspend fun completeBackendSessionVerification(accountLabel: String) {
+        val token = authManager.getIdToken(forceRefresh = true)
+        if (token.isNullOrBlank()) {
+            authManager.signOut()
+            bannerMessage = "Signed in to Firebase, but failed to retrieve an ID token. Please try again."
+            return
+        }
+        when (val verify = api.verifyWorkspaceAccess(token)) {
+            is ApiResult.Success -> {
+                bannerMessage = "Signed in and verified as $accountLabel."
+            }
+            is ApiResult.HttpError -> {
+                when (verify.statusCode) {
+                    401 -> {
+                        authManager.signOut()
+                        bannerMessage = "Session token rejected by FocusFlow (401: ${verify.message}). Please sign in again."
+                    }
+                    403 -> {
+                        authManager.signOut()
+                        bannerMessage = "This account is not authorized for Guardian access (403: ${verify.message})."
+                    }
+                    else -> {
+                        bannerMessage = "Signed in to Firebase ($accountLabel), but Guardian backend returned ${verify.statusCode}: ${verify.message}"
+                    }
+                }
+            }
+            is ApiResult.NetworkError -> {
+                bannerMessage = "Signed in ($accountLabel), but backend verification is unreachable: ${verify.message}"
+            }
+        }
+    }
+
     private fun handleEmailSignIn(email: String, password: String) {
         isBusyState = true
         bannerMessage = null
         lifecycleScope.launch {
             when (val res = authManager.signInWithEmail(email, password)) {
-                is AuthResult.Success -> bannerMessage = "Signed in as ${res.email ?: res.uid}."
+                is AuthResult.Success -> completeBackendSessionVerification(res.email ?: res.uid)
                 is AuthResult.Failure -> bannerMessage = res.message
             }
             isBusyState = false
@@ -545,13 +582,19 @@ class MainActivity : ComponentActivity() {
             return
         }
         isBusyState = true
-        val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
-            .requestIdToken(getString(clientIdRes))
-            .requestEmail()
-            .build()
-        val client = GoogleSignIn.getClient(this, gso)
-        val intent: Intent = client.signInIntent
-        googleSignInLauncher.launch(intent)
+        bannerMessage = null
+        try {
+            val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                .requestIdToken(getString(clientIdRes))
+                .requestEmail()
+                .build()
+            val client = GoogleSignIn.getClient(this, gso)
+            val intent: Intent = client.signInIntent
+            googleSignInLauncher.launch(intent)
+        } catch (e: Exception) {
+            isBusyState = false
+            bannerMessage = e.localizedMessage ?: "Unable to launch Google Sign-In on this device."
+        }
     }
 
     private fun handleSignOut() {
