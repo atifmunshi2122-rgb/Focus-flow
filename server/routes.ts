@@ -162,6 +162,7 @@ apiRouter.put('/settings', async (req: Request, res: Response, next: NextFunctio
     monthlyBudgetPaise,
     dailySpendingLimitPaise,
     dailyLimitRolloverEnabled,
+    dailyLimitOverspendMode,
     categoryBudgets,
     dashboardLayout,
     notificationPrefs,
@@ -316,6 +317,18 @@ apiRouter.put('/settings', async (req: Request, res: Response, next: NextFunctio
       return;
     }
     (settings as unknown as Record<string, unknown>).dailyLimitRolloverEnabled = dailyLimitRolloverEnabled;
+  }
+
+  if (dailyLimitOverspendMode !== undefined) {
+    if (
+      dailyLimitOverspendMode !== 'next_day' &&
+      dailyLimitOverspendMode !== 'monthly_pool' &&
+      dailyLimitOverspendMode !== 'none'
+    ) {
+      res.status(400).json({ error: 'dailyLimitOverspendMode must be next_day, monthly_pool, or none' });
+      return;
+    }
+    (settings as unknown as Record<string, unknown>).dailyLimitOverspendMode = dailyLimitOverspendMode;
   }
 
   if (categoryBudgets !== undefined) {
