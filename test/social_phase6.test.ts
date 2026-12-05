@@ -22,8 +22,8 @@ function makeSocialDb(): DatabaseSchema {
         dueDate: null,
         estimatedPomodoros: 1,
         completedPomodoros: 1,
-        createdAt: '2026-11-26T00:00:00Z',
-        updatedAt: '2026-11-26T00:00:00Z',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
       },
     ],
     focusSessions: [

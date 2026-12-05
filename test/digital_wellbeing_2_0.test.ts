@@ -384,12 +384,12 @@ test('Failure Simulation: Offline queue retains unconfirmed writes with backoff,
 // 5. EXTENSION STATIC AUDIT — MANIFEST V3 & ZERO-innerHTML SAFE DOM
 // ============================================================================
 
-test('Extension Audit: manifest.json v2.0.0 validity, icons, and zero innerHTML / wildcard postMessage', () => {
+test('Extension Audit: manifest.json v3.0.0 validity, icons, and zero innerHTML / wildcard postMessage', () => {
   const extDir = path.resolve(process.cwd(), 'chrome-extension');
   const manifest = JSON.parse(fs.readFileSync(path.join(extDir, 'manifest.json'), 'utf8'));
 
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, '2.0.0');
+  assert.equal(manifest.version, '3.0.0');
   assert.ok(manifest.icons['16'] && manifest.icons['32'] && manifest.icons['48'] && manifest.icons['128']);
   for (const iconPath of Object.values(manifest.icons) as string[]) {
     assert.equal(fs.existsSync(path.join(extDir, iconPath)), true, `Missing icon ${iconPath}`);
