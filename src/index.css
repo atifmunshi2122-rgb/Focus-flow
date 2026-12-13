@@ -252,3 +252,30 @@ html:not(.dark) .ff-grain-overlay {
     animation: none;
   }
 }
+
+html[data-reduced-motion='true'] *,
+html[data-reduced-motion='true'] *::before,
+html[data-reduced-motion='true'] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+html[data-high-contrast='true'] {
+  --ff-border-color: color-mix(in oklab, var(--ff-text-primary) 35%, transparent);
+  --ff-border-strong: color-mix(in oklab, var(--ff-text-primary) 60%, transparent);
+  --ff-text-muted: color-mix(in oklab, var(--ff-text-primary) 78%, transparent);
+}
+
+html[data-touch-friendly='true'] button,
+html[data-touch-friendly='true'] a[role='button'],
+html[data-touch-friendly='true'] input[type='checkbox'],
+html[data-touch-friendly='true'] select {
+  min-height: 44px;
+}
+
+html[data-enhanced-focus='true'] :focus-visible {
+  outline: 2px solid var(--ff-accent) !important;
+  outline-offset: 2px !important;
+}

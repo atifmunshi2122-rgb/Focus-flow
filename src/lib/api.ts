@@ -2646,7 +2646,13 @@ export const api = {
   getStudyPlanTasks: (planId?: string) =>
     withPrimaryRead(
       (uid) => firestoreService.getStudyPlanTasks(uid, planId),
-      () => request<StudyPlanTask[]>(`/study/plan-tasks${planId ? `?planId=${encodeURIComponent(planId)}` : ''}`).catch(() => []),
+      async () => {
+        if (!auth.currentUser) {
+          const local = readGuestStore<StudyPlanTask[]>('study_plan_tasks', []);
+          return local.filter((t) => !t.deletedAt && (!planId || t.planId === planId));
+        }
+        return request<StudyPlanTask[]>(`/study/plan-tasks${planId ? `?planId=${encodeURIComponent(planId)}` : ''}`).catch(() => []);
+      },
       planId ? `study_plantasks_${planId}` : 'study_plantasks_all',
       180 * 1000
     ),
@@ -2654,11 +2660,38 @@ export const api = {
   saveStudyPlanTask: (task: Partial<StudyPlanTask>) =>
     withPrimaryWrite(
       (uid) => firestoreService.saveStudyPlanTask(uid, task),
-      () =>
-        request<StudyPlanTask>('/study/plan-tasks', {
+      async () => {
+        if (!auth.currentUser) {
+          const list = readGuestStore<StudyPlanTask[]>('study_plan_tasks', []);
+          const nowIso = new Date().toISOString();
+          const saved = {
+            id: task.id || `plantask_${Date.now()}`,
+            userId: getOrCreateGuestSessionId(),
+            planId: task.planId || '',
+            subjectId: task.subjectId || null,
+            topicId: task.topicId || null,
+            title: task.title || 'Task',
+            description: task.description || '',
+            scheduledDate: task.scheduledDate || getTodayDateString(),
+            startTime: task.startTime || null,
+            endTime: task.endTime || null,
+            estimatedMinutes: task.estimatedMinutes || 30,
+            status: task.status || 'todo',
+            priority: task.priority || 'medium',
+            createdAt: task.createdAt || nowIso,
+            updatedAt: nowIso,
+          } as StudyPlanTask;
+          const idx = list.findIndex((x) => x.id === saved.id);
+          if (idx >= 0) list[idx] = saved;
+          else list.push(saved);
+          writeGuestStore('study_plan_tasks', list);
+          return saved;
+        }
+        return request<StudyPlanTask>('/study/plan-tasks', {
           method: 'POST',
           body: JSON.stringify(task),
-        }).catch(() => task as StudyPlanTask),
+        }).catch(() => task as StudyPlanTask);
+      },
       {
         operationType: 'save_study_plan_task',
         payload: task as Record<string, unknown>,
@@ -2769,17 +2802,50 @@ export const api = {
   getStudyExams: () =>
     withPrimaryRead(
       (uid) => firestoreService.getStudyExams(uid),
-      () => request<StudyExam[]>('/study/exams').catch(() => [])
+      async () => {
+        if (!auth.currentUser) {
+          return readGuestStore<StudyExam[]>('study_exams', []).filter((e) => !e.deletedAt);
+        }
+        return request<StudyExam[]>('/study/exams').catch(() => []);
+      }
     ),
 
   saveStudyExam: (exam: Partial<StudyExam>) =>
     withPrimaryWrite(
       (uid) => firestoreService.saveStudyExam(uid, exam),
-      () =>
-        request<StudyExam>('/study/exams', {
+      async () => {
+        if (!auth.currentUser) {
+          const list = readGuestStore<StudyExam[]>('study_exams', []);
+          const nowIso = new Date().toISOString();
+          const saved = {
+            id: exam.id || `exam_${Date.now()}`,
+            userId: getOrCreateGuestSessionId(),
+            title: exam.title || 'Exam',
+            examType: exam.examType || 'midterm',
+            subjectIds: exam.subjectIds || [],
+            examDate: exam.examDate || getTodayDateString(),
+            startTime: exam.startTime || null,
+            durationMinutes: exam.durationMinutes || 60,
+            totalMarks: exam.totalMarks || 100,
+            obtainedMarks: exam.obtainedMarks ?? null,
+            syllabusTopicIds: exam.syllabusTopicIds || [],
+            preparationStatus: exam.preparationStatus || 'preparing',
+            resultStatus: exam.resultStatus || 'pending',
+            notes: exam.notes || '',
+            createdAt: exam.createdAt || nowIso,
+            updatedAt: nowIso,
+          } as StudyExam;
+          const idx = list.findIndex((x) => x.id === saved.id);
+          if (idx >= 0) list[idx] = saved;
+          else list.push(saved);
+          writeGuestStore('study_exams', list);
+          return saved;
+        }
+        return request<StudyExam>('/study/exams', {
           method: 'POST',
           body: JSON.stringify(exam),
-        }).catch(() => exam as StudyExam),
+        }).catch(() => exam as StudyExam);
+      },
       {
         operationType: 'save_study_exam',
         payload: exam as Record<string, unknown>,

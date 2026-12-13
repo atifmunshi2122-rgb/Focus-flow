@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { Laptop, Plus, ShieldAlert, Trash2 } from 'lucide-react';
+import { Camera, Eye, Laptop, Plus, ShieldAlert, Trash2, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { formatCurrency, toPaise } from '../../lib/currency.ts';
 import { DEFAULT_TIMEZONE, getTodayDateString } from '../../lib/dateTime.ts';
 import { useUidScopedState } from '../../lib/useUidScopedState.ts';
+import { compressReceiptImage } from '../../lib/receiptPhotoHelper.ts';
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput } from '../ui/ThemePrimitives.tsx';
 
 export interface GadgetWarrantyItem {
@@ -13,6 +14,7 @@ export interface GadgetWarrantyItem {
   purchaseDate: string;
   warrantyUntil: string;
   usesCount?: number;
+  receiptDataUrl?: string;
 }
 
 export function computeGadgetMetrics(item: GadgetWarrantyItem, todayStr: string) {
@@ -42,6 +44,28 @@ export const GadgetWarrantyCard: React.FC = () => {
   const [price, setPrice] = useState('');
   const [purchaseDate, setPurchaseDate] = useState(todayStr);
   const [warrantyUntil, setWarrantyUntil] = useState('');
+  const [receiptDataUrl, setReceiptDataUrl] = useState<string | undefined>(undefined);
+  const [previewReceipt, setPreviewReceipt] = useState<{ name: string; url: string } | null>(null);
+
+  const handleReceiptPick = async (e: React.ChangeEvent<HTMLInputElement>, targetGadgetId?: string) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const dataUrl = await compressReceiptImage(file);
+      if (targetGadgetId) {
+        setGadgets((prev) =>
+          prev.map((x) => (x.id === targetGadgetId ? { ...x, receiptDataUrl: dataUrl } : x))
+        );
+        showToast('Receipt photo attached', 'success');
+      } else {
+        setReceiptDataUrl(dataUrl);
+        showToast('Receipt photo ready to attach', 'success');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not attach receipt', 'error');
+    }
+  };
 
   const handleAdd = (e: React.FormEvent) => {
     e.preventDefault();
@@ -57,12 +81,14 @@ export const GadgetWarrantyCard: React.FC = () => {
         pricePaise: toPaise(rupees),
         purchaseDate: purchaseDate || todayStr,
         warrantyUntil: warrantyUntil || '',
+        receiptDataUrl,
       },
       ...prev,
     ]);
     setName('');
     setPrice('');
     setWarrantyUntil('');
+    setReceiptDataUrl(undefined);
     showToast('Added gadget to Cost-Per-Use & Warranty Tracker', 'success');
   };
 
@@ -115,6 +141,23 @@ export const GadgetWarrantyCard: React.FC = () => {
         </ThemeButton>
       </form>
 
+      <div className="flex items-center gap-2 text-[11px] text-[var(--ff-text-muted)]">
+        <label className="cursor-pointer inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[var(--ff-border-color)] hover:bg-[var(--ff-surface-hover)] text-[var(--ff-text-secondary)]">
+          <Camera className="w-3.5 h-3.5" />
+          {receiptDataUrl ? 'Receipt Attached (Replace)' : 'Attach Bill / Receipt Photo'}
+          <input type="file" accept="image/*" className="hidden" onChange={(e) => void handleReceiptPick(e)} />
+        </label>
+        {receiptDataUrl && (
+          <button
+            type="button"
+            onClick={() => setReceiptDataUrl(undefined)}
+            className="text-rose-400 hover:underline cursor-pointer"
+          >
+            Clear photo
+          </button>
+        )}
+      </div>
+
       {gadgets.length === 0 ? (
         <p className="text-xs text-[var(--ff-text-muted)] text-center py-3">
           Add your laptop, phone, or headphones to see daily cost-per-use and warranty alerts.
@@ -156,10 +199,38 @@ export const GadgetWarrantyCard: React.FC = () => {
                       {expired ? 'Warranty Expired' : `${m.warrantyDaysLeft}d warranty left`}
                     </span>
                   )}
+                  {g.receiptDataUrl ? (
+                    <button
+                      type="button"
+                      onClick={() => setPreviewReceipt({ name: g.name, url: g.receiptDataUrl! })}
+                      className="cursor-pointer inline-flex items-center gap-1 text-sky-400 hover:underline font-medium"
+                    >
+                      <Eye className="w-3 h-3" /> View Bill
+                    </button>
+                  ) : (
+                    <label className="cursor-pointer inline-flex items-center gap-1 text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)]">
+                      <Camera className="w-3 h-3" /> Attach Bill
+                      <input type="file" accept="image/*" className="hidden" onChange={(e) => void handleReceiptPick(e, g.id)} />
+                    </label>
+                  )}
                 </div>
               </div>
             );
           })}
+        </div>
+      )}
+
+      {previewReceipt && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4" onClick={() => setPreviewReceipt(null)}>
+          <div className="bg-[var(--ff-surface-elevated)] border border-[var(--ff-border-color)] rounded-2xl p-4 max-w-lg w-full space-y-3" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <h4 className="text-sm font-bold text-[var(--ff-text-primary)]">Receipt — {previewReceipt.name}</h4>
+              <button type="button" onClick={() => setPreviewReceipt(null)} className="cursor-pointer p-1 text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)]">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <img src={previewReceipt.url} alt={`Receipt for ${previewReceipt.name}`} className="w-full max-h-[65vh] object-contain rounded-xl bg-black/20" />
+          </div>
         </div>
       )}
     </ThemeCard>

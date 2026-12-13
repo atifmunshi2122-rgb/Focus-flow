@@ -1508,7 +1508,7 @@ export const StudyView: React.FC = () => {
                 <ThemeBadge tone="warning">Bookmarks Filter</ThemeBadge>
               )}
             </div>
-            <p className="text-xs text-[var(--ff-text-muted)] truncate">
+            <p className="text-xs text-[var(--ff-text-muted)] leading-snug">
               Syllabus mastery, spaced repetition &amp; mistake diagnostics
             </p>
           </div>
@@ -2372,7 +2372,7 @@ export const StudyView: React.FC = () => {
             )}
             {!loading && visibleSubjects.length === 0 && activeTopics.length === 0 && (
               <div className="col-span-full p-8 text-center text-xs text-[var(--ff-text-muted)] border border-dashed border-[var(--ff-border-color)] rounded-2xl">
-                No study subjects found. Click &quot;+ Add Subject&quot; above to create one.
+                No study subjects found. Click &quot;+ New Subject&quot; above to create one.
               </div>
             )}
             {(visibleSubjects.length > 0

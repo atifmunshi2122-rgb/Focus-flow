@@ -56,6 +56,11 @@ import {
 import { ThemeBadge } from '../ui/ThemePrimitives.tsx';
 import { getTodayDateString } from '../../lib/dateTime.ts';
 import { buildRaycastSmartHits } from '../../lib/raycastCommands.ts';
+import {
+  clearGuestSampleData,
+  isGuestSampleDataLoaded,
+  loadGuestSampleData,
+} from '../../lib/guestSampleData.ts';
 
 interface CommandCenterProps {
   onOpenQuickAction: (initialType?: 'task' | 'expense' | 'income' | 'bill' | 'habit' | 'envelope' | 'goal') => void;
@@ -92,6 +97,8 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
     setFullScreenFocus,
     triggerRefresh,
     showToast,
+    firebaseUser,
+    settings,
   } = useApp();
 
   const { isDisabled, profile } = useMotionPreferences();
@@ -162,8 +169,8 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
   }, [commandCenterOpen]);
 
   const raycastHits = useMemo<UniversalSearchHit[]>(
-    () =>
-      buildRaycastSmartHits({
+    () => {
+      const smart = buildRaycastSmartHits({
         query,
         closePalette: () => setCommandCenterOpen(false),
         openCinemaZen: () => setFullScreenFocus(true),
@@ -176,7 +183,40 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
           void applyThemeConfig({ ...themeConfig, styleId: styleId as any }, null);
         },
         isDarkMode: theme === 'dark',
-      }),
+      });
+      if (!firebaseUser) {
+        const loaded = isGuestSampleDataLoaded();
+        const label = loaded ? 'Clear Sample Data (Guest Mode)' : 'Load Sample Data (Guest Mode)';
+        const q = query.trim().toLowerCase();
+        if (!q || 'sample data guest demo load clear'.includes(q) || label.toLowerCase().includes(q)) {
+          smart.push({
+            id: 'guest_sample_data_toggle',
+            filterGroup: 'actions',
+            groupLabel: 'Quick Actions',
+            title: label,
+            subtitle: loaded
+              ? 'Remove local demo tasks, habits, and finance seed records'
+              : 'Populate local Dashboard, Tasks, Habits & Finance sample data',
+            iconName: 'Sparkles',
+            badge: 'Guest',
+            badgeTone: 'accent',
+            score: q ? 700 : 120,
+            run: () => {
+              if (loaded) {
+                clearGuestSampleData();
+                showToast('Sample data cleared', 'info');
+              } else {
+                loadGuestSampleData(settings?.timezone);
+                showToast('Sample data loaded in Guest (Local) workspace', 'success');
+              }
+              setCommandCenterOpen(false);
+              triggerRefresh();
+            },
+          });
+        }
+      }
+      return smart;
+    },
     [
       query,
       setCommandCenterOpen,
@@ -189,6 +229,8 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
       applyThemeConfig,
       themeConfig,
       theme,
+      firebaseUser,
+      settings?.timezone,
     ]
   );
 

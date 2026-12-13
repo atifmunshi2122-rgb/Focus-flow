@@ -20,6 +20,10 @@ const LAYERS: Array<{ id: AmbientLayerId; label: string }> = [
   { id: 'lofi', label: 'Lo-Fi Pad' },
   { id: 'ocean', label: 'Ocean' },
   { id: 'drone', label: 'Focus Drone' },
+  { id: 'brownNoise', label: 'Brown Noise' },
+  { id: 'pinkNoise', label: 'Pink Noise' },
+  { id: 'vinyl', label: 'Vinyl Crackle' },
+  { id: 'binaural40hz', label: '40Hz Binaural' },
 ];
 
 export const AmbientMixerPopover: React.FC = () => {

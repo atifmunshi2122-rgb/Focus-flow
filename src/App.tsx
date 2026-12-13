@@ -28,6 +28,8 @@ import { UnifiedDashboard } from './components/dashboard/UnifiedDashboard.tsx';
 import { PomodoroTimer } from './components/focus/PomodoroTimer.tsx';
 import { getStyleDefinition } from './theme/stylesRegistry.ts';
 import { ThemeButton } from './components/ui/ThemePrimitives.tsx';
+import { prefetchCoreRoutesOnIdle } from './lib/routePrefetcher.ts';
+import { applyAccessibilityPrefsToDom, loadAccessibilityPrefs } from './lib/accessibilityPreferences.ts';
 import { MotionPage } from './components/ui/MotionPrimitives.tsx';
 import { MOTION_EASING, MOTION_DURATION, getIntensityFactor, getThemeMotionProfile } from './theme/motionTokens.ts';
 import { haptics } from './lib/haptics.ts';
@@ -617,6 +619,62 @@ const MainContent: React.FC = () => {
     };
   }, [mobileMoreOpen, mobileOpen]);
 
+  const mainRef = React.useRef<HTMLElement | null>(null);
+
+  // Reset scroll position when switching views/tabs
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+    if (mainRef.current) {
+      mainRef.current.scrollTop = 0;
+    }
+  }, [currentTab]);
+
+  // Apply persisted accessibility preferences & idle-prefetch core route chunks
+  useEffect(() => {
+    applyAccessibilityPrefsToDom(loadAccessibilityPrefs());
+    return prefetchCoreRoutesOnIdle();
+  }, []);
+
+  // PWA Service Worker Update Banner detection
+  const [waitingSw, setWaitingSw] = useState<ServiceWorker | null>(null);
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+    let refreshing = false;
+    const onControllerChange = () => {
+      if (refreshing) return;
+      refreshing = true;
+      window.location.reload();
+    };
+    navigator.serviceWorker.addEventListener('controllerchange', onControllerChange);
+
+    let cleanupReg: (() => void) | undefined;
+    void navigator.serviceWorker.getRegistration().then((reg) => {
+      if (!reg) return;
+      if (reg.waiting) {
+        setWaitingSw(reg.waiting);
+      }
+      const onUpdateFound = () => {
+        const installing = reg.installing;
+        if (!installing) return;
+        const onStateChange = () => {
+          if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+            setWaitingSw(installing);
+          }
+        };
+        installing.addEventListener('statechange', onStateChange);
+      };
+      reg.addEventListener('updatefound', onUpdateFound);
+      cleanupReg = () => reg.removeEventListener('updatefound', onUpdateFound);
+    });
+
+    return () => {
+      navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
+      cleanupReg?.();
+    };
+  }, []);
+
   const previewStyleName = previewThemeConfig
     ? getStyleDefinition(previewThemeConfig.styleId).name
     : '';
@@ -657,12 +715,13 @@ const MainContent: React.FC = () => {
 
         {/* Viewport Content Area (scales back cleanly without breaking fixed mobile nav/sheets) */}
         <main
+          ref={mainRef}
           data-privacy-finance={
             ['finance', 'allowance', 'transactions', 'bills', 'envelopes', 'subscriptions', 'vaults'].includes(currentTab)
               ? 'true'
               : undefined
           }
-          className={`ff-viewport-shell flex-1 px-3 py-3.5 sm:p-6 lg:p-8 w-full max-w-[1920px] mx-auto min-w-0 pb-[calc(7.5rem+env(safe-area-inset-bottom))] lg:pb-8 ${mobileMoreOpen ? 'ff-depth-scaled' : ''}`}
+          className={`ff-viewport-shell flex-1 px-3 py-3.5 sm:p-6 lg:p-8 w-full max-w-[1920px] mx-auto min-w-0 pb-[calc(7.5rem+env(safe-area-inset-bottom))] lg:pb-20 ${mobileMoreOpen ? 'ff-depth-scaled' : ''}`}
           style={{ paddingBottom: isFullAppPreview ? '8.5rem' : undefined }}
         >
           {!isAuthenticated && Boolean(user) && !guestBannerDismissed && (
@@ -1219,6 +1278,36 @@ const MainContent: React.FC = () => {
 
       {/* Notification Toast Container */}
       <ToastContainer />
+
+      {/* PWA Update Available Banner */}
+      {waitingSw && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-4 right-4 z-[60] flex items-center gap-3 px-4 py-3 rounded-2xl border border-[var(--ff-accent-border)] bg-[var(--ff-surface-elevated)] shadow-2xl text-xs"
+        >
+          <span className="font-semibold text-[var(--ff-text-primary)]">
+            New version available
+          </span>
+          <ThemeButton
+            variant="primary"
+            size="xs"
+            onClick={() => {
+              waitingSw.postMessage({ type: 'SKIP_WAITING' });
+            }}
+          >
+            Refresh
+          </ThemeButton>
+          <button
+            type="button"
+            onClick={() => setWaitingSw(null)}
+            aria-label="Dismiss update banner"
+            className="p-1 text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)] cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
     </div>
     </MotionConfig>
   );

@@ -94,26 +94,47 @@ export const NinetyDayGoalRoadmapCard: React.FC = () => {
       </div>
 
       <form onSubmit={handleAdd} className="grid grid-cols-1 sm:grid-cols-5 gap-2">
-        <ThemeInput
-          placeholder="Goal (e.g., 150 DSA Problems)"
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          className="text-xs sm:col-span-2"
-        />
-        <ThemeInput
-          type="number"
-          min="1"
-          placeholder="Target"
-          value={target}
-          onChange={(e) => setTarget(e.target.value)}
-          className="text-xs"
-        />
-        <ThemeInput
-          placeholder="Unit (problems, ₹, km)"
-          value={unit}
-          onChange={(e) => setUnit(e.target.value)}
-          className="text-xs"
-        />
+        <div className="sm:col-span-2">
+          <label htmlFor="roadmap-goal-title" className="sr-only">
+            90-Day Goal Title
+          </label>
+          <ThemeInput
+            id="roadmap-goal-title"
+            aria-label="90-Day Goal Title"
+            placeholder="Goal (e.g., 150 DSA Problems)"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            className="text-xs"
+          />
+        </div>
+        <div>
+          <label htmlFor="roadmap-goal-target" className="sr-only">
+            90-Day Goal Target Value
+          </label>
+          <ThemeInput
+            id="roadmap-goal-target"
+            aria-label="90-Day Goal Target Value"
+            type="number"
+            min="1"
+            placeholder="Target"
+            value={target}
+            onChange={(e) => setTarget(e.target.value)}
+            className="text-xs"
+          />
+        </div>
+        <div>
+          <label htmlFor="roadmap-goal-unit" className="sr-only">
+            90-Day Goal Unit
+          </label>
+          <ThemeInput
+            id="roadmap-goal-unit"
+            aria-label="90-Day Goal Unit"
+            placeholder="Unit (problems, ₹, km)"
+            value={unit}
+            onChange={(e) => setUnit(e.target.value)}
+            className="text-xs"
+          />
+        </div>
         <ThemeButton type="submit" variant="primary" size="sm" className="justify-center">
           <Plus className="w-3.5 h-3.5" /> Add Goal
         </ThemeButton>

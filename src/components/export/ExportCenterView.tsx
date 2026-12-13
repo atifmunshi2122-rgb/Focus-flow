@@ -915,7 +915,7 @@ export const ExportCenterView: React.FC = () => {
                     key={p.id}
                     type="button"
                     onClick={() => setDatePreset(p.id)}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all border ${
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-all border ${
                       isSelected
                         ? 'bg-[var(--ff-accent)] text-white border-[var(--ff-accent)] shadow-xs'
                         : 'bg-[var(--ff-surface-muted)] text-[var(--ff-text-secondary)] border-transparent hover:text-[var(--ff-text-primary)]'

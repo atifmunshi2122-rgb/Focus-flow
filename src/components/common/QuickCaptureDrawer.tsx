@@ -12,6 +12,7 @@ import { api } from '../../lib/api.ts';
 import { getTodayDateString, DEFAULT_TIMEZONE } from '../../lib/dateTime.ts';
 import { resolveCategoryByKeywordRules } from '../../lib/csvExpenseImporter.ts';
 import { triggerMicroConfetti } from '../../lib/microConfetti.ts';
+import { parseQuickCommand } from '../../lib/quickCommandParser.ts';
 
 interface ScratchNote {
   id: string;
@@ -40,6 +41,59 @@ export const QuickCaptureDrawer: React.FC<QuickCaptureDrawerProps> = ({ isOpen, 
   const [draft, setDraft] = useState('');
   const [expenseAmt, setExpenseAmt] = useState('');
   const [saving, setSaving] = useState(false);
+
+  const parsedCommand = React.useMemo(
+    () => parseQuickCommand(draft, settings?.timezone || DEFAULT_TIMEZONE),
+    [draft, settings?.timezone]
+  );
+
+  const handleExecuteParsedCommand = async () => {
+    if (!parsedCommand || saving) return;
+    setSaving(true);
+    try {
+      if (parsedCommand.kind === 'expense') {
+        const cats = await api.getCategories().catch(() => []);
+        const lookup = parsedCommand.categoryHint
+          ? `${parsedCommand.categoryHint} ${parsedCommand.description}`
+          : parsedCommand.description;
+        const resolved = resolveCategoryByKeywordRules(lookup, cats);
+        await api.createExpense({
+          type: 'variable',
+          categoryId: resolved.id,
+          amountPaise: parsedCommand.amountPaise,
+          date: parsedCommand.date,
+          description: parsedCommand.description,
+          paymentMethod: parsedCommand.paymentMethod,
+          notes: parsedCommand.source === 'upi_sms' ? 'Parsed from UPI SMS' : 'Logged via Quick Shorthand',
+        });
+        showToast(`Logged ₹${parsedCommand.amountRupees} (${parsedCommand.description})`, 'success');
+      } else if (parsedCommand.kind === 'income') {
+        await api.createIncome({
+          source: parsedCommand.sourceName,
+          amountPaise: parsedCommand.amountPaise,
+          date: parsedCommand.date,
+          notes: parsedCommand.source === 'upi_sms' ? 'Parsed from UPI SMS' : 'Logged via Quick Shorthand',
+        });
+        showToast(`Logged +₹${parsedCommand.amountRupees} (${parsedCommand.sourceName})`, 'success');
+      } else {
+        await api.createTask({
+          title: parsedCommand.title,
+          description: 'Created via Quick Capture shorthand (t:)',
+          priority: parsedCommand.priority,
+          estimatedPomodoros: 1,
+          dueDate: parsedCommand.dueDate,
+        });
+        triggerMicroConfetti({ particleCount: 22 });
+        showToast(`Created Task: "${parsedCommand.title}"`, 'success');
+      }
+      setDraft('');
+      triggerRefresh();
+    } catch {
+      showToast('Could not save smart entry right now', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
 
   useEffect(() => {
     try {
@@ -179,10 +233,37 @@ export const QuickCaptureDrawer: React.FC<QuickCaptureDrawerProps> = ({ isOpen, 
             rows={3}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            placeholder="Jot down an idea, formula, link, task, or quick expense..."
+            placeholder="Try: -180 food biryani, +5000 allowance, t: DBMS lab tomorrow 10am !high, or paste a UPI/Bank SMS..."
             className="w-full rounded-xl bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] p-3 text-xs text-[var(--ff-text-primary)] placeholder:text-[var(--ff-text-muted)] focus:outline-none focus:border-[var(--ff-accent)] resize-none"
             autoFocus
           />
+
+          {parsedCommand && (
+            <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-2.5 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-[11px] font-bold text-emerald-300 truncate">
+                  {parsedCommand.kind === 'expense'
+                    ? `Expense: ₹${parsedCommand.amountRupees} · ${parsedCommand.description}`
+                    : parsedCommand.kind === 'income'
+                      ? `Income: +₹${parsedCommand.amountRupees} · ${parsedCommand.sourceName}`
+                      : `Task: ${parsedCommand.title}`}
+                </p>
+                <p className="text-[10px] text-emerald-200/80">
+                  {parsedCommand.kind === 'task'
+                    ? `Due ${parsedCommand.dueDate} · Priority ${parsedCommand.priority.toUpperCase()}`
+                    : `${parsedCommand.date} · ${parsedCommand.source === 'upi_sms' ? 'UPI SMS Detected' : 'Shorthand Detected'}`}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleExecuteParsedCommand()}
+                className="cursor-pointer shrink-0 px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-extrabold"
+              >
+                Add Now
+              </button>
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center gap-2">
             <button

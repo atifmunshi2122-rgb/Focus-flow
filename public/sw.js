@@ -25,7 +25,12 @@ self.addEventListener('install', (event) => {
         console.warn('[SW] Shell precache partial failure:', err);
       })
   );
-  self.skipWaiting();
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', (event) => {

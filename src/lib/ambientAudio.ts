@@ -1,5 +1,14 @@
 export type AmbientPreset = 'off' | 'rain' | 'drone' | 'ocean' | 'cafe';
-export type AmbientLayerId = 'rain' | 'cafe' | 'lofi' | 'ocean' | 'drone';
+export type AmbientLayerId =
+  | 'rain'
+  | 'cafe'
+  | 'lofi'
+  | 'ocean'
+  | 'drone'
+  | 'brownNoise'
+  | 'pinkNoise'
+  | 'vinyl'
+  | 'binaural40hz';
 export type AmbientMixerState = Record<AmbientLayerId, number>;
 
 export interface AmbientMixerPreset {
@@ -15,31 +24,41 @@ export const DEFAULT_MIXER_STATE: AmbientMixerState = {
   lofi: 0,
   ocean: 0,
   drone: 0,
+  brownNoise: 0,
+  pinkNoise: 0,
+  vinyl: 0,
+  binaural40hz: 0,
 };
 
 export const BUILT_IN_MIXER_PRESETS: AmbientMixerPreset[] = [
   {
     id: 'monsoon_study',
     name: 'Monsoon Study',
-    layers: { rain: 0.45, cafe: 0, lofi: 0.30, ocean: 0, drone: 0 },
+    layers: { ...DEFAULT_MIXER_STATE, rain: 0.45, lofi: 0.30, vinyl: 0.12 },
     builtIn: true,
   },
   {
     id: 'night_coder',
     name: 'Night Coder',
-    layers: { rain: 0.25, cafe: 0, lofi: 0.40, ocean: 0, drone: 0.18 },
+    layers: { ...DEFAULT_MIXER_STATE, rain: 0.25, lofi: 0.40, drone: 0.18 },
     builtIn: true,
   },
   {
     id: 'cafe_focus',
     name: 'Cafe Focus',
-    layers: { rain: 0, cafe: 0.45, lofi: 0.25, ocean: 0, drone: 0 },
+    layers: { ...DEFAULT_MIXER_STATE, cafe: 0.45, lofi: 0.25 },
     builtIn: true,
   },
   {
     id: 'deep_ocean',
     name: 'Deep Ocean',
-    layers: { rain: 0, cafe: 0, lofi: 0, ocean: 0.45, drone: 0.22 },
+    layers: { ...DEFAULT_MIXER_STATE, ocean: 0.45, drone: 0.22 },
+    builtIn: true,
+  },
+  {
+    id: 'gamma_40hz_focus',
+    name: 'Gamma 40Hz Study',
+    layers: { ...DEFAULT_MIXER_STATE, brownNoise: 0.35, binaural40hz: 0.25, vinyl: 0.10 },
     builtIn: true,
   },
 ];
@@ -298,6 +317,103 @@ function startSingleLayerNode(
         osc.disconnect();
       });
     }
+  } else if (layer === 'brownNoise') {
+    const source = ctx.createBufferSource();
+    source.buffer = createNoiseBuffer(ctx, 5);
+    source.loop = true;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(280, ctx.currentTime);
+    source.connect(filter);
+    filter.connect(masterGain);
+    source.start();
+    stoppers.push(() => {
+      source.stop();
+      source.disconnect();
+    });
+  } else if (layer === 'pinkNoise') {
+    const sampleRate = ctx.sampleRate;
+    const frameCount = sampleRate * 4;
+    const buffer = ctx.createBuffer(1, frameCount, sampleRate);
+    const data = buffer.getChannelData(0);
+    let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+    for (let i = 0; i < frameCount; i++) {
+      const white = Math.random() * 2 - 1;
+      b0 = 0.99886 * b0 + white * 0.0555179;
+      b1 = 0.99332 * b1 + white * 0.0750759;
+      b2 = 0.96900 * b2 + white * 0.1538520;
+      b3 = 0.86650 * b3 + white * 0.3104856;
+      b4 = 0.55000 * b4 + white * 0.5329522;
+      b5 = -0.7616 * b5 - white * 0.0168980;
+      data[i] = Math.max(-1, Math.min(1, (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11));
+      b6 = white * 0.115926;
+    }
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.loop = true;
+    source.connect(masterGain);
+    source.start();
+    stoppers.push(() => {
+      source.stop();
+      source.disconnect();
+    });
+  } else if (layer === 'vinyl') {
+    const sampleRate = ctx.sampleRate;
+    const frameCount = sampleRate * 4;
+    const buffer = ctx.createBuffer(1, frameCount, sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < frameCount; i++) {
+      const pop = Math.random() < 0.0018 ? (Math.random() * 2 - 1) * 0.75 : 0;
+      const hiss = (Math.random() * 2 - 1) * 0.035;
+      data[i] = pop + hiss;
+    }
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.loop = true;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(2200, ctx.currentTime);
+    filter.Q.setValueAtTime(0.8, ctx.currentTime);
+    source.connect(filter);
+    filter.connect(masterGain);
+    source.start();
+    stoppers.push(() => {
+      source.stop();
+      source.disconnect();
+    });
+  } else if (layer === 'binaural40hz') {
+    const oscGain = ctx.createGain();
+    oscGain.gain.setValueAtTime(0.14, ctx.currentTime);
+    oscGain.connect(masterGain);
+
+    const oscL = ctx.createOscillator();
+    const oscR = ctx.createOscillator();
+    oscL.type = 'sine';
+    oscR.type = 'sine';
+    oscL.frequency.setValueAtTime(200, ctx.currentTime);
+    oscR.frequency.setValueAtTime(240, ctx.currentTime); // 40Hz Gamma beat
+
+    if (typeof ctx.createStereoPanner === 'function') {
+      const panL = ctx.createStereoPanner();
+      const panR = ctx.createStereoPanner();
+      panL.pan.setValueAtTime(-0.85, ctx.currentTime);
+      panR.pan.setValueAtTime(0.85, ctx.currentTime);
+      oscL.connect(panL);
+      panL.connect(oscGain);
+      oscR.connect(panR);
+      panR.connect(oscGain);
+    } else {
+      oscL.connect(oscGain);
+      oscR.connect(oscGain);
+    }
+    oscL.start();
+    oscR.start();
+    stoppers.push(() => {
+      oscL.stop();
+      oscR.stop();
+      oscL.disconnect();
+      oscR.disconnect();
+    });
   }
 
   return {
@@ -319,6 +435,22 @@ export function stopAmbientMixer(): void {
   });
   activeMixerLayers.clear();
   mixerState = { ...DEFAULT_MIXER_STATE };
+}
+
+export function fadeOutAndStopAmbientMixer(fadeMs = 600): void {
+  if (!sharedCtx || activeMixerLayers.size === 0) {
+    stopAmbientMixer();
+    return;
+  }
+  const endTime = sharedCtx.currentTime + Math.max(0.1, fadeMs / 1000);
+  activeMixerLayers.forEach((node) => {
+    try {
+      node.masterGain.gain.exponentialRampToValueAtTime(0.0001, endTime);
+    } catch {
+      // ignore
+    }
+  });
+  setTimeout(() => stopAmbientMixer(), fadeMs + 50);
 }
 
 export function getAmbientMixerState(): AmbientMixerState {

@@ -39,8 +39,11 @@ import {
   ArrowUpDown,
   Filter,
   FileSpreadsheet,
+  Camera,
 } from 'lucide-react';
 import { UniversalSheetImportModal } from '../common/UniversalSheetImportModal.tsx';
+import { useUidScopedState } from '../../lib/useUidScopedState.ts';
+import { compressReceiptImage } from '../../lib/receiptPhotoHelper.ts';
 
 interface UnifiedTransaction {
   id: string;
@@ -55,7 +58,27 @@ interface UnifiedTransaction {
 }
 
 export const TransactionsLedger: React.FC = () => {
-  const { currency, settings, refreshKey, showToast, triggerRefresh, confirmAction, setCurrentTab } = useApp();
+  const { user, firebaseUser, currency, settings, refreshKey, showToast, triggerRefresh, confirmAction, setCurrentTab } = useApp();
+  const uid = firebaseUser?.uid || user?.id || 'usr_guest';
+  const [receiptsByTxId, setReceiptsByTxId] = useUidScopedState<Record<string, string>>(
+    'ff_tx_receipts_v1_',
+    uid,
+    () => ({})
+  );
+  const [previewReceiptTx, setPreviewReceiptTx] = useState<{ name: string; id: string; url: string } | null>(null);
+
+  const handleAttachTxReceipt = async (txId: string, e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const dataUrl = await compressReceiptImage(file);
+      setReceiptsByTxId((prev) => ({ ...prev, [txId]: dataUrl }));
+      showToast('Receipt photo attached to transaction', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not attach receipt', 'error');
+    }
+  };
   const { isDisabled, intensity } = useMotionPreferences();
   const factor = getIntensityFactor(intensity);
   const cachedTx = clientDataCache.getTransactions();
@@ -636,6 +659,26 @@ export const TransactionsLedger: React.FC = () => {
                         </div>
 
                         <div className="flex items-center gap-1">
+                          {receiptsByTxId[t.id] ? (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewReceiptTx({ id: t.id, name: t.name, url: receiptsByTxId[t.id] })}
+                              className="min-w-[36px] min-h-[36px] flex items-center justify-center p-2 rounded-lg text-sky-400 hover:bg-[var(--ff-surface-subtle)] transition-colors cursor-pointer"
+                              title="View Receipt Photo"
+                              aria-label={`View receipt for ${t.name}`}
+                            >
+                              <Camera className="w-4 h-4" />
+                            </button>
+                          ) : (
+                            <label
+                              className="min-w-[36px] min-h-[36px] flex items-center justify-center p-2 rounded-lg text-[var(--ff-text-muted)] hover:text-[var(--ff-accent-text)] hover:bg-[var(--ff-surface-subtle)] transition-colors cursor-pointer"
+                              title="Attach Receipt Photo"
+                              aria-label={`Attach receipt for ${t.name}`}
+                            >
+                              <Camera className="w-4 h-4" />
+                              <input type="file" accept="image/*" className="hidden" onChange={(e) => void handleAttachTxReceipt(t.id, e)} />
+                            </label>
+                          )}
                           <button
                             type="button"
                             onClick={() => setSelectedTxForDetails(t)}
@@ -744,6 +787,26 @@ export const TransactionsLedger: React.FC = () => {
                           </div>
                         </div>
                         <div className="flex items-center gap-1">
+                          {receiptsByTxId[t.id] ? (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewReceiptTx({ id: t.id, name: t.name, url: receiptsByTxId[t.id] })}
+                              className="min-w-[36px] min-h-[36px] flex items-center justify-center p-2 rounded-lg text-sky-400 hover:bg-[var(--ff-surface-subtle)] transition-colors cursor-pointer"
+                              title="View Receipt Photo"
+                              aria-label={`View receipt for ${t.name}`}
+                            >
+                              <Camera className="w-4 h-4" />
+                            </button>
+                          ) : (
+                            <label
+                              className="min-w-[36px] min-h-[36px] flex items-center justify-center p-2 rounded-lg text-[var(--ff-text-muted)] hover:text-[var(--ff-accent-text)] hover:bg-[var(--ff-surface-subtle)] transition-colors cursor-pointer"
+                              title="Attach Receipt Photo"
+                              aria-label={`Attach receipt for ${t.name}`}
+                            >
+                              <Camera className="w-4 h-4" />
+                              <input type="file" accept="image/*" className="hidden" onChange={(e) => void handleAttachTxReceipt(t.id, e)} />
+                            </label>
+                          )}
                           <button
                             type="button"
                             onClick={() => setSelectedTxForDetails(t)}
@@ -1070,6 +1133,43 @@ export const TransactionsLedger: React.FC = () => {
         target="transactions"
         onImported={() => loadTransactions()}
       />
+
+      {previewReceiptTx && (
+        <ThemeModal
+          isOpen={true}
+          onClose={() => setPreviewReceiptTx(null)}
+          title={`Receipt — ${previewReceiptTx.name}`}
+        >
+          <div className="space-y-3">
+            <img
+              src={previewReceiptTx.url}
+              alt={`Receipt for ${previewReceiptTx.name}`}
+              className="w-full max-h-[60vh] object-contain rounded-xl bg-black/20"
+            />
+            <div className="flex items-center justify-between">
+              <ThemeButton
+                type="button"
+                variant="danger"
+                size="sm"
+                onClick={() => {
+                  setReceiptsByTxId((prev) => {
+                    const next = { ...prev };
+                    delete next[previewReceiptTx.id];
+                    return next;
+                  });
+                  setPreviewReceiptTx(null);
+                  showToast('Receipt photo removed', 'info');
+                }}
+              >
+                Remove Photo
+              </ThemeButton>
+              <ThemeButton type="button" variant="secondary" size="sm" onClick={() => setPreviewReceiptTx(null)}>
+                Close
+              </ThemeButton>
+            </div>
+          </div>
+        </ThemeModal>
+      )}
     </div>
   );
 };

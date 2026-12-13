@@ -19,6 +19,7 @@ import {
   ChevronLeft,
   ChevronRight,
   FileSpreadsheet,
+  Sparkles,
 } from 'lucide-react';
 import { UniversalSheetImportModal } from '../common/UniversalSheetImportModal.tsx';
 
@@ -55,6 +56,86 @@ export const EnvelopeBudgetManager: React.FC = () => {
   const [transferAmount, setTransferAmount] = useState('');
   const [savingEnvelope, setSavingEnvelope] = useState(false);
   const [transferring, setTransferring] = useState(false);
+
+  // Allowance Auto-Split Blueprint modal state (50 / 30 / 20 default)
+  const [blueprintOpen, setBlueprintOpen] = useState(false);
+  const [blueprintAmount, setBlueprintAmount] = useState('10000');
+  const [needsPct, setNeedsPct] = useState(50);
+  const [wantsPct, setWantsPct] = useState(30);
+  const [savingsPct, setSavingsPct] = useState(20);
+  const [applyingBlueprint, setApplyingBlueprint] = useState(false);
+
+  const handleApplyBlueprint = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const totalRupees = Number(blueprintAmount);
+    if (!Number.isFinite(totalRupees) || totalRupees <= 0) {
+      showToast('Enter a valid allowance / income amount', 'error');
+      return;
+    }
+    const pctSum = needsPct + wantsPct + savingsPct;
+    if (pctSum !== 100) {
+      showToast(`Blueprint ratios must add up to 100% (currently ${pctSum}%)`, 'error');
+      return;
+    }
+    setApplyingBlueprint(true);
+    try {
+      const totalPaise = toPaise(totalRupees);
+      const needsPaise = Math.round((totalPaise * needsPct) / 100);
+      const wantsPaise = Math.round((totalPaise * wantsPct) / 100);
+      const savingsPaise = Math.max(0, totalPaise - needsPaise - wantsPaise);
+
+      const upsertEnvelope = async (name: string, allocatedPaise: number, color: string) => {
+        if (allocatedPaise <= 0) return;
+        const existing = envelopes.find((env) => env.name.toLowerCase() === name.toLowerCase());
+        if (existing) {
+          await api.updateEnvelope(existing.id, {
+            allocatedPaise: existing.allocatedPaise + allocatedPaise,
+          });
+        } else {
+          await api.createEnvelope({
+            name,
+            allocatedPaise,
+            monthKey: selectedMonth,
+            color,
+          });
+        }
+      };
+
+      await Promise.all([
+        upsertEnvelope('Needs (Essentials)', needsPaise, '#0ea5e9'),
+        upsertEnvelope('Wants (Lifestyle)', wantsPaise, '#f59e0b'),
+      ]);
+
+      if (savingsPaise > 0) {
+        const goals = await api.getSavingsGoals().catch(() => []);
+        const vaultGoal = goals.find((g) => /vault|emergency|blueprint/i.test(g.title));
+        if (vaultGoal) {
+          await api.updateSavingsGoal(vaultGoal.id, {
+            savedPaise: vaultGoal.savedPaise + savingsPaise,
+          });
+        } else {
+          await api.createSavingsGoal({
+            title: 'Vault & Emergency Blueprint',
+            targetPaise: Math.max(savingsPaise * 5, toPaise(50000)),
+            savedPaise: savingsPaise,
+            targetDate: `${selectedMonth}-28`,
+            color: '#10b981',
+          });
+        }
+      }
+
+      setBlueprintOpen(false);
+      triggerRefresh();
+      showToast(
+        `Applied ${needsPct}/${wantsPct}/${savingsPct} Blueprint for ${formatCurrency(totalPaise, currency)}`,
+        'success'
+      );
+    } catch {
+      showToast('Could not apply Auto-Split Blueprint right now', 'error');
+    } finally {
+      setApplyingBlueprint(false);
+    }
+  };
 
   useEffect(() => {
     let isMounted = true;
@@ -327,6 +408,11 @@ export const EnvelopeBudgetManager: React.FC = () => {
               Transfer Funds
             </ThemeButton>
           )}
+
+          <ThemeButton variant="secondary" size="sm" onClick={() => setBlueprintOpen(true)} title="Auto-split allowance across Needs, Wants & Vaults">
+            <Sparkles className="w-4 h-4 mr-1.5 text-amber-400" />
+            Auto-Split
+          </ThemeButton>
 
           <ThemeButton variant="secondary" size="sm" onClick={() => setSheetImportOpen(true)} title="Import envelope budgets from Google Sheet or CSV">
             <FileSpreadsheet className="w-4 h-4 mr-1.5 text-emerald-500" />
@@ -754,6 +840,79 @@ export const EnvelopeBudgetManager: React.FC = () => {
         onClose={() => setSheetImportOpen(false)}
         target="envelopes"
       />
+
+      {blueprintOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
+          <form
+            onSubmit={handleApplyBlueprint}
+            className="w-full max-w-md rounded-2xl bg-[var(--ff-card-bg)] border ff-divider shadow-2xl overflow-hidden"
+          >
+            <div className="p-4 border-b ff-divider flex items-center justify-between">
+              <h2 className="text-base font-bold text-[var(--ff-text-primary)] flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-amber-400" />
+                Allowance Auto-Split Blueprint
+              </h2>
+              <button
+                type="button"
+                onClick={() => setBlueprintOpen(false)}
+                className="text-xs text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)] cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+            <div className="p-4 space-y-3">
+              <p className="text-xs text-[var(--ff-text-muted)]">
+                Automatically allocate monthly allowance or income into <strong>Needs</strong> &amp; <strong>Wants</strong> envelopes for <span className="font-mono">{selectedMonth}</span> plus your <strong>Vault / Emergency</strong> goal.
+              </p>
+              <div>
+                <label className="block text-xs font-semibold text-[var(--ff-text-secondary)] mb-1">
+                  Allowance / Income Amount ({currency})
+                </label>
+                <ThemeInput
+                  type="number"
+                  min="1"
+                  step="1"
+                  value={blueprintAmount}
+                  onChange={(e) => setBlueprintAmount(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="block text-[11px] font-semibold text-sky-400 mb-1">Needs (%)</label>
+                  <ThemeInput type="number" min="0" max="100" value={needsPct} onChange={(e) => setNeedsPct(Number(e.target.value) || 0)} />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-amber-400 mb-1">Wants (%)</label>
+                  <ThemeInput type="number" min="0" max="100" value={wantsPct} onChange={(e) => setWantsPct(Number(e.target.value) || 0)} />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-emerald-400 mb-1">Vault (%)</label>
+                  <ThemeInput type="number" min="0" max="100" value={savingsPct} onChange={(e) => setSavingsPct(Number(e.target.value) || 0)} />
+                </div>
+              </div>
+              <div className="flex items-center justify-between text-[11px] text-[var(--ff-text-muted)] pt-1">
+                <span>Total: <strong className={needsPct + wantsPct + savingsPct === 100 ? 'text-emerald-400' : 'text-rose-400'}>{needsPct + wantsPct + savingsPct}%</strong></span>
+                <button
+                  type="button"
+                  onClick={() => { setNeedsPct(50); setWantsPct(30); setSavingsPct(20); }}
+                  className="text-[var(--ff-accent-text)] hover:underline cursor-pointer"
+                >
+                  Reset 50/30/20
+                </button>
+              </div>
+            </div>
+            <div className="p-4 border-t ff-divider flex justify-end gap-2">
+              <ThemeButton type="button" variant="ghost" size="sm" onClick={() => setBlueprintOpen(false)} disabled={applyingBlueprint}>
+                Cancel
+              </ThemeButton>
+              <ThemeButton type="submit" variant="primary" size="sm" loading={applyingBlueprint} loadingText="Allocating...">
+                Apply Blueprint
+              </ThemeButton>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

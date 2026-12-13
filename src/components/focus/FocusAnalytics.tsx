@@ -451,9 +451,9 @@ export const FocusAnalytics: React.FC = () => {
           />
         </div>
         <div>
-          <div className="flex items-center justify-between text-xs mb-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs mb-1.5">
             <span className="font-semibold text-[var(--ff-text-secondary)]">Weekly Deep Work Target</span>
-            <span className="font-mono font-bold text-[var(--ff-text-primary)]">
+            <span className="font-mono font-bold text-[var(--ff-text-primary)] whitespace-nowrap">
               {weeklyMinutes} / {weeklyGoalMin}m ({weeklyPct}%)
             </span>
           </div>

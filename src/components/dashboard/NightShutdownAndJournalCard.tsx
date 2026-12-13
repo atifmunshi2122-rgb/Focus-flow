@@ -242,24 +242,45 @@ export const NightShutdownAndJournalCard: React.FC = () => {
 
         {/* Right: 30s 3-Line Journal */}
         <form onSubmit={handleSaveJournal} className="space-y-2.5 ff-sensitive">
-          <ThemeInput
-            placeholder="1. Today's Win (e.g., Finished 3 Graph problems)"
-            value={win}
-            onChange={(e) => setWin(e.target.value)}
-            className="text-xs"
-          />
-          <ThemeInput
-            placeholder="2. Main Blocker (e.g., Phone distractions after lunch)"
-            value={blocker}
-            onChange={(e) => setBlocker(e.target.value)}
-            className="text-xs"
-          />
-          <ThemeInput
-            placeholder="3. Tomorrow's #1 Locked Priority"
-            value={tomorrowTopGoal}
-            onChange={(e) => setTomorrowTopGoal(e.target.value)}
-            className="text-xs"
-          />
+          <div>
+            <label htmlFor="night-journal-win" className="sr-only">
+              Today&apos;s Win
+            </label>
+            <ThemeInput
+              id="night-journal-win"
+              aria-label="Today's Win"
+              placeholder="1. Today's Win (e.g., Finished 3 Graph problems)"
+              value={win}
+              onChange={(e) => setWin(e.target.value)}
+              className="text-xs"
+            />
+          </div>
+          <div>
+            <label htmlFor="night-journal-blocker" className="sr-only">
+              Main Blocker
+            </label>
+            <ThemeInput
+              id="night-journal-blocker"
+              aria-label="Main Blocker"
+              placeholder="2. Main Blocker (e.g., Phone distractions after lunch)"
+              value={blocker}
+              onChange={(e) => setBlocker(e.target.value)}
+              className="text-xs"
+            />
+          </div>
+          <div>
+            <label htmlFor="night-journal-priority" className="sr-only">
+              Tomorrow&apos;s #1 Locked Priority
+            </label>
+            <ThemeInput
+              id="night-journal-priority"
+              aria-label="Tomorrow's #1 Locked Priority"
+              placeholder="3. Tomorrow's #1 Locked Priority"
+              value={tomorrowTopGoal}
+              onChange={(e) => setTomorrowTopGoal(e.target.value)}
+              className="text-xs"
+            />
+          </div>
 
           <div className="flex items-center justify-between gap-2 pt-1">
             <div className="flex items-center gap-1.5 text-xs">

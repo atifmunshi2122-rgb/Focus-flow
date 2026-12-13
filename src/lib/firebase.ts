@@ -13,6 +13,9 @@ import {
 } from 'firebase/auth';
 import {
   getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   doc,
   getDocFromServer,
   Firestore,
@@ -43,8 +46,23 @@ export const activeFirebaseConfig = configResolution.config || {
 // Initialize Firebase App
 export const app = getApps().length === 0 ? initializeApp(activeFirebaseConfig) : getApp();
 
-// CRITICAL: Initialize Firestore with the specific database ID from config
-export const db: Firestore = getFirestore(app, activeFirebaseConfig.firestoreDatabaseId);
+// CRITICAL: Initialize Firestore with persistent IndexedDB local cache + specific database ID from config
+function createFirestoreInstance(): Firestore {
+  if (typeof window !== 'undefined' && typeof indexedDB !== 'undefined') {
+    try {
+      return initializeFirestore(
+        app,
+        { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) },
+        activeFirebaseConfig.firestoreDatabaseId
+      );
+    } catch {
+      // Fallback if Firestore instance was already initialized (e.g. HMR)
+    }
+  }
+  return getFirestore(app, activeFirebaseConfig.firestoreDatabaseId);
+}
+
+export const db: Firestore = createFirestoreInstance();
 
 export const auth = getAuth(app);
 

@@ -245,36 +245,69 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
     fetchSummary('custom', customStart, customEnd);
   };
 
+  const [moreFinanceOpen, setMoreFinanceOpen] = useState(false);
+
   return (
     <div className="flex flex-col" style={{ gap: 'var(--ff-section-gap)' }}>
       {/* Finance Workspace Sub-Navigation */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-w-0">
-        <ThemeSegmentedControl<FinanceSubTab>
-          ariaLabel="Finance sections"
-          value={subTab}
-          onChange={setSubTab}
-          wrap
-          options={[
-            { id: 'overview', label: 'Overview & Budgets' },
-            { id: 'daily', label: 'Daily Tracker' },
-            { id: 'calendar', label: 'Calendar' },
-            { id: 'income', label: 'Income' },
-            { id: 'expenses', label: 'Expenses' },
-            { id: 'savings', label: 'Savings Goals' },
-            { id: 'debt_splits', label: 'Debt & Splits' },
-            { id: 'vaults', label: 'Joint Vaults' },
-            { id: 'sandbox', label: 'What-If Sandbox' },
-            { id: 'inflation', label: 'Inflation Goals' },
-            { id: 'emergency', label: 'Emergency Sheet' },
-            { id: 'reports', label: 'Reports' },
-          ]}
-        />
-        <div className="flex items-center gap-2">
-          <ThemeButton variant="secondary" size="sm" onClick={() => setCurrentTab('calendar')}>
-            <Calendar className="w-3.5 h-3.5" /> Financial Calendar
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <ThemeSegmentedControl<FinanceSubTab>
+            ariaLabel="Finance sections"
+            value={subTab}
+            onChange={setSubTab}
+            wrap
+            options={[
+              { id: 'overview', label: 'Overview & Budgets' },
+              { id: 'daily', label: 'Daily Tracker' },
+              { id: 'income', label: 'Income' },
+              { id: 'expenses', label: 'Expenses' },
+              { id: 'savings', label: 'Savings Goals' },
+              { id: 'debt_splits', label: 'Debt & Splits' },
+            ]}
+          />
+          <div className="relative">
+            <ThemeButton
+              variant={(['calendar', 'vaults', 'sandbox', 'inflation', 'emergency', 'reports'] as FinanceSubTab[]).includes(subTab) ? 'primary' : 'secondary'}
+              size="sm"
+              onClick={() => setMoreFinanceOpen((v) => !v)}
+              aria-expanded={moreFinanceOpen}
+            >
+              <span>More</span>
+            </ThemeButton>
+            {moreFinanceOpen && (
+              <div className="absolute left-0 top-full mt-1.5 w-48 rounded-xl bg-[var(--ff-surface-elevated)] border border-[var(--ff-border-color)] shadow-xl p-1.5 z-40 space-y-1">
+                {(
+                  [
+                    { id: 'calendar', label: 'Calendar' },
+                    { id: 'vaults', label: 'Joint Vaults' },
+                    { id: 'sandbox', label: 'What-If Sandbox' },
+                    { id: 'inflation', label: 'Inflation Goals' },
+                    { id: 'emergency', label: 'Emergency Sheet' },
+                    { id: 'reports', label: 'Reports' },
+                  ] as Array<{ id: FinanceSubTab; label: string }>
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => { setSubTab(item.id); setMoreFinanceOpen(false); }}
+                    className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold ${
+                      subTab === item.id ? 'bg-[var(--ff-accent-soft)] text-[var(--ff-accent-text)]' : 'text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <ThemeButton variant="secondary" size="sm" onClick={() => setCurrentTab('calendar')} className="whitespace-nowrap">
+            <Calendar className="w-3.5 h-3.5 shrink-0" /> Financial Calendar
           </ThemeButton>
-          <ThemeButton variant="secondary" size="sm" onClick={() => setTrashModalOpen(true)}>
-            <Trash2 className="w-3.5 h-3.5" /> Trash Bin
+          <ThemeButton variant="secondary" size="sm" onClick={() => setTrashModalOpen(true)} className="whitespace-nowrap">
+            <Trash2 className="w-3.5 h-3.5 shrink-0" /> Trash Bin
           </ThemeButton>
         </div>
       </div>
@@ -313,6 +346,7 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
           ariaLabel="Financial date range filter"
           value={filter}
           onChange={handleFilterChange}
+          wrap
           options={[
             { id: 'today', label: 'Today' },
             { id: 'this_week', label: 'This Week' },
@@ -459,9 +493,9 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
                   format={(paise) => formatCurrency(Math.round(paise), currency)}
                 />
               </div>
-              <div className="flex items-center justify-between text-[11px] text-[var(--ff-text-muted)] mt-1">
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] text-[var(--ff-text-muted)] mt-1">
                 <span>Salary, freelance &amp; investments</span>
-                <span className="text-[10px] font-semibold text-[var(--ff-accent-text)]">Click to inspect</span>
+                <span className="text-[10px] font-semibold text-[var(--ff-accent-text)] whitespace-nowrap shrink-0">Click to inspect</span>
               </div>
             </ThemeCard>
           </MotionStaggerItem>
@@ -508,8 +542,8 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
                   format={(paise) => formatCurrency(Math.round(paise), currency)}
                 />
               </div>
-              <div className="flex items-center justify-between gap-2 mt-1 text-[11px] text-[var(--ff-text-muted)]">
-                <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 mt-1 text-[11px] text-[var(--ff-text-muted)]">
+                <div className="flex flex-wrap items-center gap-x-1.5 whitespace-nowrap">
                   <span>
                     Fixed: {formatCurrency(summary.fixedExpensesPaise, currency, { compact: true })}
                   </span>
@@ -518,7 +552,7 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
                     Var: {formatCurrency(summary.variableExpensesPaise, currency, { compact: true })}
                   </span>
                 </div>
-                <span className="text-[10px] font-semibold text-[var(--ff-accent-text)]">Click to inspect</span>
+                <span className="text-[10px] font-semibold text-[var(--ff-accent-text)] whitespace-nowrap shrink-0">Click to inspect</span>
               </div>
             </ThemeCard>
           </MotionStaggerItem>

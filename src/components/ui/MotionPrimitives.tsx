@@ -17,18 +17,39 @@ import {
   getThemeMotionProfile,
 } from '../../theme/motionTokens.ts';
 import { Check, AlertCircle } from 'lucide-react';
+import { applyAccessibilityPrefsToDom, loadAccessibilityPrefs } from '../../lib/accessibilityPreferences.ts';
 
 export function useMotionPreferences() {
   const { effectiveThemeConfig } = useApp();
   const osReduced = Boolean(useReducedMotion());
+  const [userReducedOverride, setUserReducedOverride] = useState<boolean>(() => {
+    const prefs = loadAccessibilityPrefs();
+    applyAccessibilityPrefsToDom(prefs);
+    return prefs.reducedMotionOverride;
+  });
+
+  useEffect(() => {
+    const onA11yChanged = (e: Event) => {
+      const detail = (e as CustomEvent<{ reducedMotionOverride?: boolean }>).detail;
+      if (detail && typeof detail.reducedMotionOverride === 'boolean') {
+        setUserReducedOverride(detail.reducedMotionOverride);
+      } else {
+        setUserReducedOverride(loadAccessibilityPrefs().reducedMotionOverride);
+      }
+    };
+    window.addEventListener('ff:a11y-changed', onA11yChanged);
+    return () => window.removeEventListener('ff:a11y-changed', onA11yChanged);
+  }, []);
+
   const intensity = effectiveThemeConfig.animationIntensity;
-  const isDisabled = osReduced || intensity === 'none';
+  const isDisabled = osReduced || userReducedOverride || intensity === 'none';
   const styleId = effectiveThemeConfig.styleId;
   const profile = getThemeMotionProfile(styleId, intensity, isDisabled);
 
   return {
     intensity,
     osReduced,
+    userReducedOverride,
     isDisabled,
     styleId,
     profile,

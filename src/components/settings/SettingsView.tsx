@@ -17,6 +17,12 @@ import {
   ThemeSelect,
 } from '../ui/ThemePrimitives.tsx';
 import { useMotionPreferences } from '../ui/MotionPrimitives.tsx';
+import {
+  applyAccessibilityPrefsToDom,
+  loadAccessibilityPrefs,
+  saveAccessibilityPrefs,
+  type AccessibilityPreferences,
+} from '../../lib/accessibilityPreferences.ts';
 import { MOTION_DURATION, getIntensityFactor } from '../../theme/motionTokens.ts';
 import {
   playClickSound,
@@ -338,7 +344,18 @@ export const SettingsView: React.FC = () => {
     }
   };
 
-  const { isDisabled, intensity, profile } = useMotionPreferences();
+  const { isDisabled, intensity, profile, osReduced } = useMotionPreferences();
+  const [a11yPrefs, setA11yPrefs] = useState<AccessibilityPreferences>(() => {
+    const loaded = loadAccessibilityPrefs();
+    applyAccessibilityPrefsToDom(loaded);
+    return loaded;
+  });
+
+  const toggleA11yPref = (key: keyof AccessibilityPreferences) => {
+    const next: AccessibilityPreferences = { ...a11yPrefs, [key]: !a11yPrefs[key] };
+    setA11yPrefs(next);
+    saveAccessibilityPrefs(next);
+  };
   const factor = getIntensityFactor(intensity);
 
   // Sync state from settings prop
@@ -480,7 +497,15 @@ export const SettingsView: React.FC = () => {
 
         <div className="flex items-center gap-3 shrink-0">
           {/* Quick theme mode toggle */}
-          <ThemeButton variant="secondary" size="sm" onClick={toggleTheme} title="Toggle Dark/Light Mode">
+          <ThemeButton
+            variant="secondary"
+            size="sm"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              toggleTheme();
+            }}
+            aria-label="Toggle Dark or Light Mode"
+          >
             {theme === 'dark' ? (
               <>
                 <Sun className="w-3.5 h-3.5" style={{ color: 'var(--ff-warning)' }} />
@@ -651,11 +676,11 @@ export const SettingsView: React.FC = () => {
                 )}
                 <div className="relative z-10 flex items-center gap-2.5 min-w-0 pr-1">
                   <Icon className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{cat.label}</span>
+                  <span className="leading-snug">{cat.label}</span>
                 </div>
                 {cat.badge && (
                   <span
-                    className={`relative z-10 px-1.5 py-0.5 rounded text-[10px] font-mono shrink-0 font-bold ${
+                    className={`relative z-10 px-1.5 py-0.5 rounded text-[10px] font-mono shrink-0 whitespace-nowrap font-bold ${
                       isActive
                         ? 'bg-black/20 text-white'
                         : 'bg-[var(--ff-surface-card)] text-[var(--ff-text-muted)] border border-[var(--ff-border-color)]'
@@ -1749,33 +1774,59 @@ export const SettingsView: React.FC = () => {
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                    <div className="p-3.5 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-subtle)] space-y-1">
-                      <span className="font-bold text-[var(--ff-text-primary)] block">Reduced-Motion Compliance</span>
-                      <span className="text-[11px] text-[var(--ff-text-muted)] block">
-                        Respects OS <code>prefers-reduced-motion</code> setting, disabling transforms and spring physics.
-                      </span>
-                    </div>
-
-                    <div className="p-3.5 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-subtle)] space-y-1">
-                      <span className="font-bold text-[var(--ff-text-primary)] block">WCAG 2.1 AA Contrast</span>
-                      <span className="text-[11px] text-[var(--ff-text-muted)] block">
-                        All 19 design styles enforce a minimum 4.5:1 text contrast ratio (averaging 7:1+).
-                      </span>
-                    </div>
-
-                    <div className="p-3.5 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-subtle)] space-y-1">
-                      <span className="font-bold text-[var(--ff-text-primary)] block">Mobile Touch Ergonomics</span>
-                      <span className="text-[11px] text-[var(--ff-text-muted)] block">
-                        All buttons and interactive targets maintain a minimum bounding box of &ge; 44&times;44px.
-                      </span>
-                    </div>
-
-                    <div className="p-3.5 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-subtle)] space-y-1">
-                      <span className="font-bold text-[var(--ff-text-primary)] block">High-Contrast Focus Rings</span>
-                      <span className="text-[11px] text-[var(--ff-text-muted)] block">
-                        Accessible <code>:focus-visible</code> indicators ensure full keyboard-only navigation.
-                      </span>
-                    </div>
+                    {(
+                      [
+                        {
+                          key: 'reducedMotionOverride',
+                          title: 'Reduced-Motion Mode',
+                          desc: `Disables transforms & spring physics (OS prefers-reduced-motion: ${osReduced ? 'ON' : 'OFF'}).`,
+                        },
+                        {
+                          key: 'highContrastMode',
+                          title: 'High Contrast Mode',
+                          desc: 'Boosts border visibility, text contrast, and surface separation across Dark & Light themes.',
+                        },
+                        {
+                          key: 'touchFriendlyTargets',
+                          title: 'Touch-Friendly Target Density',
+                          desc: 'Enforces >= 44x44px interactive hit targets and extra spacing across controls.',
+                        },
+                        {
+                          key: 'enhancedFocusRings',
+                          title: 'High-Contrast Focus Rings',
+                          desc: 'Always-visible :focus-visible outlines for full keyboard-only navigation.',
+                        },
+                      ] as Array<{ key: keyof AccessibilityPreferences; title: string; desc: string }>
+                    ).map((item) => {
+                      const enabled = a11yPrefs[item.key];
+                      return (
+                        <button
+                          key={item.key}
+                          type="button"
+                          role="switch"
+                          aria-checked={enabled}
+                          onClick={() => toggleA11yPref(item.key)}
+                          className={`text-left p-3.5 rounded-xl border transition-colors cursor-pointer flex items-start justify-between gap-3 min-h-[44px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ff-accent)] ${
+                            enabled
+                              ? 'border-[var(--ff-accent-border)] bg-[var(--ff-accent-soft)]/50'
+                              : 'border-[var(--ff-border-color)] bg-[var(--ff-surface-subtle)] hover:bg-[var(--ff-surface-hover)]'
+                          }`}
+                        >
+                          <div className="space-y-1">
+                            <span className="font-bold text-[var(--ff-text-primary)] block">{item.title}</span>
+                            <span className="text-[11px] text-[var(--ff-text-muted)] block">{item.desc}</span>
+                          </div>
+                          <span
+                            aria-hidden="true"
+                            className={`shrink-0 mt-0.5 w-10 h-6 rounded-full p-0.5 transition-colors flex items-center ${
+                              enabled ? 'bg-[var(--ff-accent)] justify-end' : 'bg-[var(--ff-border-strong)] justify-start'
+                            }`}
+                          >
+                            <span className="w-5 h-5 rounded-full bg-white shadow-xs" />
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </ThemeCard>
               </motion.div>

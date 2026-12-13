@@ -1,6 +1,7 @@
 import { api } from './api.ts';
 import { resolveCategoryByKeywordRules } from './csvExpenseImporter.ts';
 import { getTodayDateString } from './dateTime.ts';
+import { parseQuickCommand } from './quickCommandParser.ts';
 import { BUILT_IN_MIXER_PRESETS, setAmbientMixerLayers, stopAmbientMixer } from './ambientAudio.ts';
 import { isTactileSfxEnabled, playTactileSfx, setTactileSfxEnabled } from './tactileAudio.ts';
 import { triggerMicroConfetti } from './microConfetti.ts';
@@ -63,6 +64,118 @@ export function buildRaycastSmartHits(params: {
   const trimmed = query.trim();
   const normalizedCmd = trimmed.replace(/^>\s*/, '').trim();
   const hits: UniversalSearchHit[] = [];
+
+  // 0. Shorthand & Bank/UPI SMS Parser (-180 food biryani, +5000 allowance, t: DBMS lab tomorrow 10am !high, or UPI SMS)
+  const parsedQuick = parseQuickCommand(trimmed);
+  if (parsedQuick) {
+    if (parsedQuick.kind === 'expense') {
+      hits.push({
+        id: 'raycast_smart_expense',
+        filterGroup: 'actions',
+        groupLabel: parsedQuick.source === 'upi_sms' ? 'UPI SMS Parser' : 'Shorthand Quick-Add',
+        title: `Log Expense: ₹${parsedQuick.amountRupees} — ${parsedQuick.description}`,
+        subtitle: `${parsedQuick.categoryHint ? `${parsedQuick.categoryHint} · ` : ''}${parsedQuick.date} · ${parsedQuick.paymentMethod.toUpperCase()}`,
+        iconName: 'Wallet',
+        badge: parsedQuick.source === 'upi_sms' ? 'UPI SMS' : 'Expense',
+        badgeTone: 'warning',
+        score: 1020,
+        run: () => {
+          haptics.success();
+          playTactileSfx('pop');
+          closePalette();
+          void api
+            .getCategories()
+            .catch(() => [])
+            .then((cats) => {
+              const lookup = parsedQuick.categoryHint
+                ? `${parsedQuick.categoryHint} ${parsedQuick.description}`
+                : parsedQuick.description;
+              const resolved = resolveCategoryByKeywordRules(lookup, cats);
+              return api.createExpense({
+                type: 'variable',
+                categoryId: resolved.id,
+                amountPaise: parsedQuick.amountPaise,
+                date: parsedQuick.date,
+                description: parsedQuick.description,
+                paymentMethod: parsedQuick.paymentMethod,
+                notes:
+                  parsedQuick.source === 'upi_sms'
+                    ? 'Parsed from UPI/Bank SMS via ⌘K'
+                    : 'Logged via ⌘K Shorthand',
+              });
+            })
+            .then(() => {
+              triggerRefresh();
+              showToast(`Logged ₹${parsedQuick.amountRupees} (${parsedQuick.description})`, 'success');
+            })
+            .catch(() => showToast('Could not log expense', 'error'));
+        },
+      });
+    } else if (parsedQuick.kind === 'income') {
+      hits.push({
+        id: 'raycast_smart_income',
+        filterGroup: 'actions',
+        groupLabel: parsedQuick.source === 'upi_sms' ? 'UPI SMS Parser' : 'Shorthand Quick-Add',
+        title: `Log Income: +₹${parsedQuick.amountRupees} — ${parsedQuick.sourceName}`,
+        subtitle: `${parsedQuick.date} · Instant Credit`,
+        iconName: 'Wallet',
+        badge: parsedQuick.source === 'upi_sms' ? 'UPI Credit' : 'Income',
+        badgeTone: 'success',
+        score: 1020,
+        run: () => {
+          haptics.success();
+          playTactileSfx('pop');
+          closePalette();
+          void api
+            .createIncome({
+              source: parsedQuick.sourceName,
+              amountPaise: parsedQuick.amountPaise,
+              date: parsedQuick.date,
+              notes:
+                parsedQuick.source === 'upi_sms'
+                  ? 'Parsed from UPI/Bank SMS via ⌘K'
+                  : 'Logged via ⌘K Shorthand',
+            })
+            .then(() => {
+              triggerRefresh();
+              showToast(`Logged +₹${parsedQuick.amountRupees} (${parsedQuick.sourceName})`, 'success');
+            })
+            .catch(() => showToast('Could not log income', 'error'));
+        },
+      });
+    } else if (parsedQuick.kind === 'task') {
+      hits.push({
+        id: 'raycast_smart_task',
+        filterGroup: 'actions',
+        groupLabel: 'Shorthand Quick-Add',
+        title: `Create Task: "${parsedQuick.title}"`,
+        subtitle: `Due ${parsedQuick.dueDate} · Priority ${parsedQuick.priority.toUpperCase()}`,
+        iconName: 'CheckSquare',
+        badge: 't: Task',
+        badgeTone: 'success',
+        score: 1020,
+        run: () => {
+          haptics.success();
+          playTactileSfx('pop');
+          closePalette();
+          void api
+            .createTask({
+              title: parsedQuick.title,
+              description: 'Created via ⌘K Shorthand (t:)',
+              priority: parsedQuick.priority,
+              estimatedPomodoros: 1,
+              dueDate: parsedQuick.dueDate,
+            })
+            .then(() => {
+              triggerMicroConfetti({ particleCount: 24 });
+              triggerRefresh();
+              showToast(`Task created: "${parsedQuick.title}"`, 'success');
+            })
+            .catch(() => showToast('Could not create task', 'error'));
+        },
+      });
+    }
+  }
 
   // 1. Live Inline Calculator (= 1450 * 1.18 or 2500 / 12)
   const calcResult = evalSafeArithmetic(trimmed);

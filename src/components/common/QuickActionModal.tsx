@@ -823,7 +823,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
       <div className="space-y-4">
         {/* Action Type Selector Tabs */}
         {!showConfirmStep && (
-          <div className="flex items-center gap-1.5 p-1 rounded-xl bg-[var(--ff-surface-muted)] overflow-x-auto no-scrollbar">
+          <div className="flex flex-wrap items-center gap-1.5 p-1.5 rounded-xl bg-[var(--ff-surface-muted)]">
             {availableTabs.map((tab) => {
               const Icon = tab.icon;
               const isActive = activeType === tab.id;
@@ -832,13 +832,13 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
                   key={tab.id}
                   type="button"
                   onClick={() => handleTabChange(tab.id as QuickActionType)}
-                  className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 text-xs font-bold rounded-lg transition-all whitespace-nowrap ${
+                  className={`flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-bold rounded-lg transition-all whitespace-nowrap min-h-[38px] ${
                     isActive
                       ? 'bg-[var(--ff-surface-card)] text-[var(--ff-accent-text)] shadow-sm border border-[var(--ff-border-color)]'
                       : 'text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)]'
                   }`}
                 >
-                  <Icon className="w-4 h-4" />
+                  <Icon className="w-4 h-4 shrink-0" />
                   <span>{tab.label}</span>
                 </button>
               );

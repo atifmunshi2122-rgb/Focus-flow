@@ -222,12 +222,12 @@ export const DecisionJournal: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           {/* Tab Filter */}
-          <div className="flex rounded-xl bg-[var(--ff-surface-muted)] p-0.5 border border-[var(--ff-border)]">
+          <div className="flex flex-wrap rounded-xl bg-[var(--ff-surface-muted)] p-0.5 border border-[var(--ff-border)]">
             <button
               onClick={() => setActiveTab('all')}
-              className={`px-3 py-1 text-xs rounded-lg font-medium transition-all ${
+              className={`px-3 py-1 text-xs rounded-lg font-medium transition-all whitespace-nowrap shrink-0 ${
                 activeTab === 'all'
                   ? 'bg-[var(--ff-accent)] text-white shadow-sm'
                   : 'text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)]'
@@ -237,7 +237,7 @@ export const DecisionJournal: React.FC = () => {
             </button>
             <button
               onClick={() => setActiveTab('pending')}
-              className={`px-3 py-1 text-xs rounded-lg font-medium transition-all ${
+              className={`px-3 py-1 text-xs rounded-lg font-medium transition-all whitespace-nowrap shrink-0 ${
                 activeTab === 'pending'
                   ? 'bg-[var(--ff-accent)] text-white shadow-sm'
                   : 'text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)]'
@@ -247,7 +247,7 @@ export const DecisionJournal: React.FC = () => {
             </button>
             <button
               onClick={() => setActiveTab('reviewed')}
-              className={`px-3 py-1 text-xs rounded-lg font-medium transition-all ${
+              className={`px-3 py-1 text-xs rounded-lg font-medium transition-all whitespace-nowrap shrink-0 ${
                 activeTab === 'reviewed'
                   ? 'bg-[var(--ff-accent)] text-white shadow-sm'
                   : 'text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)]'
@@ -257,7 +257,7 @@ export const DecisionJournal: React.FC = () => {
             </button>
           </div>
 
-          <ThemeButton variant="primary" size="sm" onClick={() => setIsAddModalOpen(true)}>
+          <ThemeButton variant="primary" size="sm" onClick={() => setIsAddModalOpen(true)} className="whitespace-nowrap shrink-0">
             <Plus className="w-3.5 h-3.5 mr-1" />
             Log Decision
           </ThemeButton>

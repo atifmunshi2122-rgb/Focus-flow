@@ -19,9 +19,11 @@ import {
   Edit2,
   GripVertical,
   BookOpen,
+  CalendarPlus,
   FileSpreadsheet,
 } from 'lucide-react';
 import { UniversalSheetImportModal } from '../common/UniversalSheetImportModal.tsx';
+import { filterTimetableEventsForDate, parseIcsTimetable } from '../../lib/icsTimetableParser.ts';
 
 const CATEGORY_COLORS: Record<string, string> = {
   Focus: '#6366f1',
@@ -53,6 +55,47 @@ export const DailyTimeBlockPlanner: React.FC = () => {
   const [formEndTime, setFormEndTime] = useState('10:00');
   const [formTaskId, setFormTaskId] = useState('');
   const [formNotes, setFormNotes] = useState('');
+  const [importingIcs, setImportingIcs] = useState(false);
+
+  const handleIcsUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setImportingIcs(true);
+    try {
+      const text = await file.text();
+      const allEvents = parseIcsTimetable(text);
+      const dayEvents = filterTimetableEventsForDate(allEvents, selectedDate);
+      if (dayEvents.length === 0) {
+        showToast(`Parsed ${allEvents.length} timetable events, 0 scheduled on ${selectedDate}`, 'info');
+        return;
+      }
+      let created = 0;
+      const toMinutes = (hhmm: string): number => {
+        const [h, m] = hhmm.split(':').map(Number);
+        return (Number.isFinite(h) ? h : 9) * 60 + (Number.isFinite(m) ? m : 0);
+      };
+      for (const ev of dayEvents) {
+        const startMinute = toMinutes(ev.startTime);
+        const endMinute = Math.max(startMinute + 30, toMinutes(ev.endTime));
+        await api.createTimeBlock({
+          title: ev.location ? `${ev.title} (${ev.location})` : ev.title,
+          date: selectedDate,
+          startMinute,
+          endMinute,
+          category: 'Learning',
+          notes: 'Imported from College Timetable (.ics)',
+        });
+        created++;
+      }
+      triggerRefresh();
+      showToast(`Imported ${created} class/lab block${created === 1 ? '' : 's'} for ${selectedDate}`, 'success');
+    } catch {
+      showToast('Could not parse .ics timetable file', 'error');
+    } finally {
+      setImportingIcs(false);
+    }
+  };
 
   const timelineScrollRef = React.useRef<HTMLDivElement>(null);
   const currentHourRef = React.useRef<HTMLDivElement>(null);
@@ -293,6 +336,12 @@ export const DailyTimeBlockPlanner: React.FC = () => {
               <span>Now</span>
             </ThemeButton>
           )}
+
+          <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border ff-divider bg-[var(--ff-card-bg)] hover:bg-[var(--ff-surface-hover)] text-xs font-semibold text-[var(--ff-text-primary)]" title="Import recurring college timetable (.ics)">
+            <CalendarPlus className="w-4 h-4 text-sky-400" />
+            {importingIcs ? 'Importing...' : 'Import .ics'}
+            <input type="file" accept=".ics,text/calendar" className="hidden" onChange={(e) => void handleIcsUpload(e)} />
+          </label>
 
           <ThemeButton variant="secondary" size="sm" onClick={() => setSheetImportOpen(true)} title="Import timetable or routine from Google Sheet / CSV">
             <FileSpreadsheet className="w-4 h-4 mr-1.5 text-emerald-500" />

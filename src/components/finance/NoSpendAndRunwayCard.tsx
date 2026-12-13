@@ -46,8 +46,18 @@ export const NoSpendAndRunwayCard: React.FC<NoSpendAndRunwayCardProps> = ({
     [availableBalancePaise, expenses, bills, subscriptions, todayStr]
   );
 
-  const runwayTone =
-    runway.status === 'healthy' ? 'success' : runway.status === 'caution' ? 'warning' : 'danger';
+  const isZeroDataOnboarding =
+    runway.availableBalancePaise === 0 &&
+    runway.upcomingBillsPaise === 0 &&
+    runway.effectiveDailyBurnPaise === 0;
+
+  const runwayTone = isZeroDataOnboarding
+    ? 'neutral'
+    : runway.status === 'healthy'
+    ? 'success'
+    : runway.status === 'caution'
+    ? 'warning'
+    : 'danger';
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -119,14 +129,16 @@ export const NoSpendAndRunwayCard: React.FC<NoSpendAndRunwayCardProps> = ({
           <div className="flex items-center gap-2">
             <div
               className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
-                runway.status === 'healthy'
+                isZeroDataOnboarding
+                  ? 'bg-[var(--ff-surface-subtle)] text-[var(--ff-accent-text)]'
+                  : runway.status === 'healthy'
                   ? 'bg-emerald-500/15 text-emerald-400'
                   : runway.status === 'caution'
                   ? 'bg-amber-500/15 text-amber-400'
                   : 'bg-rose-500/15 text-rose-400'
               }`}
             >
-              {runway.status === 'critical' ? (
+              {!isZeroDataOnboarding && runway.status === 'critical' ? (
                 <ShieldAlert className="w-4 h-4" />
               ) : (
                 <ShieldCheck className="w-4 h-4" />
@@ -143,10 +155,24 @@ export const NoSpendAndRunwayCard: React.FC<NoSpendAndRunwayCardProps> = ({
           </div>
 
           <ThemeBadge tone={runwayTone}>
-            {runway.runwayDays === null ? 'Safe 90+ days' : `${runway.runwayDays} days left`}
+            {isZeroDataOnboarding
+              ? 'Setup Needed'
+              : runway.runwayDays === null
+              ? 'Safe 90+ days'
+              : `${runway.runwayDays} days left`}
           </ThemeBadge>
         </div>
 
+        {isZeroDataOnboarding ? (
+          <div className="p-4 rounded-xl bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] space-y-1.5">
+            <span className="text-xs font-bold text-[var(--ff-text-primary)] block">
+              Add a starting balance or recurring bill to forecast runway
+            </span>
+            <p className="text-[11px] text-[var(--ff-text-muted)] leading-relaxed">
+              Once you log an income/allowance or recurring bill, FocusFlow will calculate your daily burn rate and safe-until date automatically.
+            </p>
+          </div>
+        ) : (
         <div className="p-3.5 rounded-xl bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] flex flex-wrap items-center justify-between gap-3">
           <div>
             <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--ff-text-muted)] block">
@@ -165,6 +191,7 @@ export const NoSpendAndRunwayCard: React.FC<NoSpendAndRunwayCardProps> = ({
             </span>
           </div>
         </div>
+        )}
 
         <div className="grid grid-cols-3 gap-2 text-[11px]">
           <div className="p-2.5 rounded-xl bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)]">

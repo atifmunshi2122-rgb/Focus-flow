@@ -7,10 +7,17 @@ import {
   Code2,
   FileText,
   Plus,
+  RefreshCw,
   RotateCcw,
   Trash2,
   Trophy,
 } from 'lucide-react';
+import {
+  fetchCodeforcesLiveStats,
+  fetchLeetCodeLiveStats,
+  type CodeforcesSyncStats,
+  type LeetCodeSyncStats,
+} from '../../lib/codingProfileSync.ts';
 import { useApp } from '../../context/AppContext.tsx';
 import { DEFAULT_TIMEZONE, getTodayDateString } from '../../lib/dateTime.ts';
 import {
@@ -58,6 +65,50 @@ export const CareerOsView: React.FC = () => {
   const [dsaTitle, setDsaTitle] = useState('');
   const [dsaDiff, setDsaDiff] = useState<DsaDifficulty>('Medium');
   const [dsaPattern, setDsaPattern] = useState('');
+
+  // Live Codeforces & LeetCode sync state
+  const [codingProfiles, setCodingProfiles] = useUidScopedState<{
+    cfHandle: string;
+    lcUsername: string;
+    cfStats: CodeforcesSyncStats | null;
+    lcStats: LeetCodeSyncStats | null;
+  }>('ff_coding_profiles_v1_', uid, () => ({
+    cfHandle: '',
+    lcUsername: '',
+    cfStats: null,
+    lcStats: null,
+  }));
+  const [syncingCoding, setSyncingCoding] = useState(false);
+
+  const handleSyncCodingProfiles = async () => {
+    const cf = codingProfiles.cfHandle.trim();
+    const lc = codingProfiles.lcUsername.trim();
+    if (!cf && !lc) {
+      showToast('Enter a Codeforces handle or LeetCode username first', 'info');
+      return;
+    }
+    setSyncingCoding(true);
+    try {
+      const [cfRes, lcRes] = await Promise.allSettled([
+        cf ? fetchCodeforcesLiveStats(cf) : Promise.resolve(null),
+        lc ? fetchLeetCodeLiveStats(lc) : Promise.resolve(null),
+      ]);
+      const nextCf = cfRes.status === 'fulfilled' && cfRes.value ? cfRes.value : codingProfiles.cfStats;
+      const nextLc = lcRes.status === 'fulfilled' && lcRes.value ? lcRes.value : codingProfiles.lcStats;
+      setCodingProfiles((prev) => ({ ...prev, cfStats: nextCf, lcStats: nextLc }));
+
+      const errors: string[] = [];
+      if (cf && cfRes.status === 'rejected') errors.push(`CF: ${cfRes.reason instanceof Error ? cfRes.reason.message : 'failed'}`);
+      if (lc && lcRes.status === 'rejected') errors.push(`LC: ${lcRes.reason instanceof Error ? lcRes.reason.message : 'failed'}`);
+      if (errors.length > 0) {
+        showToast(errors.join(' · '), 'error');
+      } else {
+        showToast('Synced live coding profile stats!', 'success');
+      }
+    } finally {
+      setSyncingCoding(false);
+    }
+  };
 
   const stats = useMemo(() => computeCareerStats(store, timeZone), [store, timeZone]);
 
@@ -365,6 +416,74 @@ export const CareerOsView: React.FC = () => {
         </div>
       ) : (
         <div className="space-y-4">
+          {/* Live Codeforces & LeetCode Profile Sync */}
+          <ThemeCard className="space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-[var(--ff-text-primary)] flex items-center gap-1.5">
+                  <Code2 className="w-4 h-4 text-sky-400" />
+                  Live Codeforces &amp; LeetCode Sync
+                </h3>
+                <p className="text-[11px] text-[var(--ff-text-muted)]">
+                  Auto-sync rating, solved count, and problem streak from public APIs
+                </p>
+              </div>
+              <ThemeButton
+                type="button"
+                variant="secondary"
+                size="sm"
+                loading={syncingCoding}
+                loadingText="Syncing..."
+                onClick={() => void handleSyncCodingProfiles()}
+              >
+                <RefreshCw className="w-3.5 h-3.5 mr-1" /> Sync Live
+              </ThemeButton>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <ThemeInput
+                placeholder="Codeforces handle (e.g., tourist)"
+                value={codingProfiles.cfHandle}
+                onChange={(e) => setCodingProfiles((prev) => ({ ...prev, cfHandle: e.target.value }))}
+                className="text-xs"
+              />
+              <ThemeInput
+                placeholder="LeetCode username"
+                value={codingProfiles.lcUsername}
+                onChange={(e) => setCodingProfiles((prev) => ({ ...prev, lcUsername: e.target.value }))}
+                className="text-xs"
+              />
+            </div>
+
+            {(codingProfiles.cfStats || codingProfiles.lcStats) && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                {codingProfiles.cfStats && (
+                  <div className="p-3 rounded-xl bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] text-xs space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-[var(--ff-text-primary)]">CF: {codingProfiles.cfStats.handle}</span>
+                      <ThemeBadge tone="accent">{codingProfiles.cfStats.rank}</ThemeBadge>
+                    </div>
+                    <p className="text-[11px] text-[var(--ff-text-secondary)]">
+                      Rating <strong className="font-mono">{codingProfiles.cfStats.rating ?? '—'}</strong> (Max {codingProfiles.cfStats.maxRating ?? '—'}) · {codingProfiles.cfStats.uniqueSolvedRecent} recent AC · {codingProfiles.cfStats.streakDays}d streak
+                    </p>
+                  </div>
+                )}
+                {codingProfiles.lcStats && (
+                  <div className="p-3 rounded-xl bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] text-xs space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-[var(--ff-text-primary)]">LC: {codingProfiles.lcStats.username}</span>
+                      <ThemeBadge tone="success">{codingProfiles.lcStats.totalSolved} Solved</ThemeBadge>
+                    </div>
+                    <p className="text-[11px] text-[var(--ff-text-secondary)]">
+                      Easy {codingProfiles.lcStats.easySolved} · Med {codingProfiles.lcStats.mediumSolved} · Hard {codingProfiles.lcStats.hardSolved}
+                      {codingProfiles.lcStats.ranking ? ` · Rank #${codingProfiles.lcStats.ranking.toLocaleString()}` : ''}
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
+          </ThemeCard>
+
           {/* Add DSA Problem + Topic Filter */}
           <ThemeCard className="space-y-3">
             <form onSubmit={handleAddDsa} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">

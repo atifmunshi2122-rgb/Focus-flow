@@ -1113,7 +1113,7 @@ export const PomodoroTimer: React.FC = () => {
             >
               Focus Guard: {focusGuardEnabled ? 'ON' : 'OFF'}
             </button>
-            <div className="flex items-center gap-2 font-mono">
+            <div className="flex items-center gap-2 font-mono whitespace-nowrap">
               <span className="text-[var(--ff-text-muted)]">Switches: {tabSwitchCount}</span>
               <span
                 className={`font-bold ${
@@ -1143,7 +1143,7 @@ export const PomodoroTimer: React.FC = () => {
       {/* Preset Selector Strip */}
       {timerEngine === 'pomodoro' && (
         <div className="relative z-10 w-full mb-3 flex flex-wrap items-center justify-between gap-1.5 px-1">
-          <div className="flex items-center gap-1.5 overflow-x-auto py-1 max-w-[85%] no-scrollbar">
+          <div className="flex flex-wrap items-center gap-1.5 py-1 flex-1 min-w-0">
             {presets.slice(0, 6).map((p) => {
               const isSelected = activePresetId === p.id;
               return (

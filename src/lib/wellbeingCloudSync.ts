@@ -414,7 +414,10 @@ export async function pullWellbeingFromCloud(
     recordLastSyncSuccess(uid);
     return true;
   } catch (err) {
-    console.warn('[WellbeingCloud] Pull deferred:', err);
+    const code = (err as { code?: string })?.code;
+    if (code !== 'permission-denied') {
+      console.warn('[WellbeingCloud] Pull deferred:', err);
+    }
     return false;
   }
 }

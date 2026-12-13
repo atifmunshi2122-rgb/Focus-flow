@@ -88,6 +88,15 @@ export const HabitTrackerView: React.FC = () => {
   const [pendingWritebacksCount, setPendingWritebacksCount] = useState(0);
 
   const [habits, setHabits] = useState<Habit[]>([]);
+  const toggleTimersRef = React.useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
+  React.useEffect(() => {
+    const timers = toggleTimersRef.current;
+    return () => {
+      timers.forEach((t) => clearTimeout(t));
+      timers.clear();
+    };
+  }, []);
   const [loading, setLoading] = useState(true);
   const [filterCategory, setFilterCategory] = useState<string>('all');
   const [filterStatus, setFilterStatus] = useState<'all' | 'today' | 'completed' | 'pending'>('all');
@@ -272,28 +281,40 @@ export const HabitTrackerView: React.FC = () => {
       })
     );
 
-    try {
-      await api.toggleHabit(habitId, dateStr);
-      triggerRefresh();
-
-      // Phase 2: Two-way sync writeback to linked Google Sheet / Sheet Hub
-      if (targetHabit?.sourceSpreadsheetId) {
-        void syncHabitToggleToGoogleSheets(activeUserId, targetHabit, dateStr, willComplete)
-          .then((syncRes) => {
-            setPendingWritebacksCount(listPendingHabitWritebacks(activeUserId).length);
-            if (syncRes.status === 'queued') {
-              showToast(
-                `Saved locally. Reconnect Google Sheets to push ${targetHabit.title} (${dateStr}).`,
-                'info'
-              );
-            }
-          })
-          .catch((syncErr) => console.warn('[HabitTracker] Sheet sync warning:', syncErr));
-      }
-    } catch (err) {
-      console.error('Failed to toggle habit:', err);
-      await loadHabits(); // revert on failure
+    const toggleKey = `${habitId}:${dateStr}`;
+    const existingTimer = toggleTimersRef.current.get(toggleKey);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
     }
+
+    const timer = setTimeout(() => {
+      toggleTimersRef.current.delete(toggleKey);
+      void (async () => {
+        try {
+          await api.toggleHabit(habitId, dateStr);
+          triggerRefresh();
+
+          // Phase 2: Two-way sync writeback to linked Google Sheet / Sheet Hub
+          if (targetHabit?.sourceSpreadsheetId) {
+            void syncHabitToggleToGoogleSheets(activeUserId, targetHabit, dateStr, willComplete)
+              .then((syncRes) => {
+                setPendingWritebacksCount(listPendingHabitWritebacks(activeUserId).length);
+                if (syncRes.status === 'queued') {
+                  showToast(
+                    `Saved locally. Reconnect Google Sheets to push ${targetHabit.title} (${dateStr}).`,
+                    'info'
+                  );
+                }
+              })
+              .catch((syncErr) => console.warn('[HabitTracker] Sheet sync warning:', syncErr));
+          }
+        } catch (err) {
+          console.error('Failed to toggle habit:', err);
+          await loadHabits(); // revert on failure
+        }
+      })();
+    }, 550);
+    toggleTimersRef.current.set(toggleKey, timer);
   };
 
   const handleSyncHabitsSheet = async () => {

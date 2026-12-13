@@ -25,6 +25,7 @@ import {
   EyeOff,
   WifiOff,
   Keyboard,
+  SlidersHorizontal,
 } from 'lucide-react';
 
 interface HeaderProps {
@@ -70,6 +71,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
   const { isDisabled, profile } = useMotionPreferences();
   const activeStyle = getStyleDefinition(effectiveThemeConfig.styleId);
   const [isScrolled, setIsScrolled] = useState(false);
+  const [utilitiesOpen, setUtilitiesOpen] = useState(false);
 
   const isPaused = !isRunning && (
     timerEngine === 'stopwatch'
@@ -251,7 +253,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
 
       {/* Zone 3: Primary Action Cluster */}
       <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-        {!isOnline && (
+        {!isOnline ? (
           <span
             className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold border border-[var(--ff-warning)]/40 bg-[var(--ff-warning-soft)] text-[var(--ff-warning)]"
             style={{ borderRadius: 'var(--ff-radius-button)' }}
@@ -260,7 +262,15 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
             <WifiOff className="w-3 h-3" />
             <span className="hidden xs:inline sm:inline">Offline</span>
           </span>
-        )}
+        ) : !isAuthenticated ? (
+          <span
+            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold border border-[var(--ff-accent-border)] bg-[var(--ff-accent-soft)] text-[var(--ff-accent-text)] whitespace-nowrap"
+            style={{ borderRadius: 'var(--ff-radius-button)' }}
+            title="Guest Mode: data is stored locally in this browser. Sign in to sync with Cloud Firestore."
+          >
+            <span>Guest (Local)</span>
+          </span>
+        ) : null}
 
         {isOnline && offlineOutboxCount > 0 && (
           <button
@@ -283,67 +293,110 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
           whileTap={isDisabled ? undefined : { scale: profile.tapScale }}
           transition={profile.microSpring}
           onClick={() => setCommandCenterOpen(true)}
-          className="flex items-center justify-center gap-1.5 p-2 sm:px-2.5 sm:py-1.5 min-w-[38px] min-h-[38px] text-xs font-medium border border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)] transition-colors shrink-0"
+          className="flex items-center justify-center gap-2 px-2.5 py-1.5 min-w-[44px] min-h-[40px] text-xs font-medium border border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)] transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ff-accent)]"
           style={{ borderRadius: 'var(--ff-radius-button)' }}
           title="Open Command Center (Cmd/Ctrl + K)"
           aria-label="Open Command Center"
         >
           <Search className="w-3.5 h-3.5 shrink-0" />
           <span className="hidden 2xl:inline">Search</span>
-          <kbd className="hidden sm:inline text-[10px] font-bold px-1 py-0.2 rounded bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)]">
+          <kbd className="hidden sm:inline-flex items-center shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)]">
             ⌘K
           </kbd>
         </motion.button>
 
-        {/* Multi-Layer Ambient Sound Mixer (desktop/tablet header; mobile accessible in Focus Timer) */}
-        <div className="hidden sm:block">
+        {/* Secondary Utilities: Inline on xl+, compact overflow menu on sm..lg */}
+        <div className="hidden xl:flex items-center gap-1.5">
           <AmbientMixerPopover />
-        </div>
-
-        {/* 1-Click / Shift+H Privacy Blur (hidden on narrow phones to keep header clean) */}
-        <button
-          type="button"
-          onClick={togglePrivacyBlur}
-          className={`cursor-pointer hidden sm:flex items-center justify-center p-2 rounded-lg border transition-colors shrink-0 ${
-            privacyBlur
-              ? 'border-amber-400/60 bg-amber-500/15 text-amber-300'
-              : 'border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]'
-          }`}
-          style={{ borderRadius: 'var(--ff-radius-button)' }}
-          title={privacyBlur ? 'Disable Privacy Blur (Shift+H)' : 'Blur ₹ Balances & Notes (Shift+H)'}
-          aria-label={privacyBlur ? 'Disable Privacy Blur' : 'Enable Privacy Blur'}
-        >
-          {privacyBlur ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-        </button>
-
-        {/* Quick-Capture Scratchpad (Alt+N) */}
-        {onOpenQuickCapture && (
           <button
             type="button"
-            onClick={onOpenQuickCapture}
-            className="cursor-pointer hidden sm:flex items-center justify-center p-2 rounded-lg border border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)] transition-colors shrink-0"
+            onClick={togglePrivacyBlur}
+            className={`cursor-pointer flex items-center justify-center p-2 min-w-[38px] min-h-[38px] rounded-lg border transition-colors shrink-0 ${
+              privacyBlur
+                ? 'border-amber-400/60 bg-amber-500/15 text-amber-300'
+                : 'border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]'
+            }`}
             style={{ borderRadius: 'var(--ff-radius-button)' }}
-            title="Quick Capture Scratchpad (⌥N on Mac / Alt+N)"
-            aria-label="Open Quick Capture Scratchpad"
+            title={privacyBlur ? 'Disable Privacy Blur (Shift+H)' : 'Blur ₹ Balances & Notes (Shift+H)'}
+            aria-label={privacyBlur ? 'Disable Privacy Blur' : 'Enable Privacy Blur'}
           >
-            <NotebookPen className="w-3.5 h-3.5" />
+            {privacyBlur ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
           </button>
-        )}
+          {onOpenQuickCapture && (
+            <button
+              type="button"
+              onClick={onOpenQuickCapture}
+              className="cursor-pointer flex items-center justify-center p-2 min-w-[38px] min-h-[38px] rounded-lg border border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)] transition-colors shrink-0"
+              style={{ borderRadius: 'var(--ff-radius-button)' }}
+              title="Quick Capture Scratchpad (⌥N on Mac / Alt+N)"
+              aria-label="Open Quick Capture Scratchpad"
+            >
+              <NotebookPen className="w-3.5 h-3.5" />
+            </button>
+          )}
+          <motion.button
+            type="button"
+            whileHover={isDisabled ? undefined : { y: profile.hoverLiftPx * 0.5 }}
+            whileTap={isDisabled ? undefined : { scale: profile.tapScale }}
+            transition={profile.microSpring}
+            onClick={() => setKeyboardShortcutsGuideOpen(true)}
+            className="flex items-center justify-center p-2 min-w-[38px] min-h-[38px] rounded-lg border border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)] transition-colors shrink-0"
+            style={{ borderRadius: 'var(--ff-radius-button)' }}
+            title="Keyboard Shortcuts Cheat-Sheet (?)"
+            aria-label="Keyboard Shortcuts Guide"
+          >
+            <Keyboard className="w-3.5 h-3.5" />
+          </motion.button>
+        </div>
 
-        {/* Keyboard Shortcuts Cheat-Sheet Trigger */}
-        <motion.button
-          type="button"
-          whileHover={isDisabled ? undefined : { y: profile.hoverLiftPx * 0.5 }}
-          whileTap={isDisabled ? undefined : { scale: profile.tapScale }}
-          transition={profile.microSpring}
-          onClick={() => setKeyboardShortcutsGuideOpen(true)}
-          className="hidden sm:flex items-center justify-center p-2 rounded-lg border border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)] transition-colors shrink-0"
-          style={{ borderRadius: 'var(--ff-radius-button)' }}
-          title="Keyboard Shortcuts Cheat-Sheet (?)"
-          aria-label="Keyboard Shortcuts Guide"
-        >
-          <Keyboard className="w-3.5 h-3.5" />
-        </motion.button>
+        {/* Compact Overflow Utilities Menu (< xl) to prevent header title truncation */}
+        <div className="relative xl:hidden hidden sm:block shrink-0">
+          <button
+            type="button"
+            onClick={() => setUtilitiesOpen((v) => !v)}
+            aria-expanded={utilitiesOpen}
+            aria-label="Workspace utilities menu"
+            title="Audio Mixer, Privacy Blur, Scratchpad & Shortcuts"
+            className="flex items-center justify-center p-2 min-w-[38px] min-h-[38px] rounded-lg border border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)] transition-colors"
+            style={{ borderRadius: 'var(--ff-radius-button)' }}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+          </button>
+          {utilitiesOpen && (
+            <div className="absolute right-0 top-full mt-2 w-56 rounded-xl bg-[var(--ff-surface-elevated)] border border-[var(--ff-border-color)] shadow-2xl p-2 z-50 space-y-1">
+              <div className="px-2 py-1 flex items-center justify-between text-xs text-[var(--ff-text-secondary)]">
+                <span>Ambient Mixer</span>
+                <AmbientMixerPopover />
+              </div>
+              <button
+                type="button"
+                onClick={() => { togglePrivacyBlur(); setUtilitiesOpen(false); }}
+                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]"
+              >
+                {privacyBlur ? <EyeOff className="w-3.5 h-3.5 text-amber-400" /> : <Eye className="w-3.5 h-3.5" />}
+                <span>{privacyBlur ? 'Disable Privacy Blur' : 'Privacy Blur (Shift+H)'}</span>
+              </button>
+              {onOpenQuickCapture && (
+                <button
+                  type="button"
+                  onClick={() => { onOpenQuickCapture(); setUtilitiesOpen(false); }}
+                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]"
+                >
+                  <NotebookPen className="w-3.5 h-3.5" />
+                  <span>Quick Scratchpad (Alt+N)</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => { setKeyboardShortcutsGuideOpen(true); setUtilitiesOpen(false); }}
+                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]"
+              >
+                <Keyboard className="w-3.5 h-3.5" />
+                <span>Keyboard Shortcuts (?)</span>
+              </button>
+            </div>
+          )}
+        </div>
 
         {/* Rule-Based Notifications Bell */}
         <NotificationCenter />

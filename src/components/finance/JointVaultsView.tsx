@@ -1045,10 +1045,38 @@ export const JointVaultsView: React.FC = () => {
 
       {/* Milestones Progress Tracker */}
       <ThemeCard className="p-4 space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-amber-500" />
             <span className="text-xs font-bold text-[var(--ff-text-primary)]">Savings Milestones</span>
+            {(() => {
+              const contribMonths = new Map<string, Set<string>>();
+              for (const act of recentActivity || []) {
+                if (act.type === 'contribution_added' && act.timestamp && act.actorUid) {
+                  const mk = act.timestamp.slice(0, 7);
+                  if (!contribMonths.has(mk)) contribMonths.set(mk, new Set());
+                  contribMonths.get(mk)!.add(act.actorUid);
+                }
+              }
+              const dualMonths = Array.from(contribMonths.entries())
+                .filter(([, uids]) => uids.size >= Math.min(2, Math.max(1, vault.memberUids.length)))
+                .map(([mk]) => mk)
+                .sort()
+                .reverse();
+              let streak = 0;
+              const now = new Date();
+              for (let i = 0; i < 24; i++) {
+                const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
+                const mk = d.toISOString().slice(0, 7);
+                if (dualMonths.includes(mk)) streak++;
+                else if (i > 0) break;
+              }
+              return (
+                <ThemeBadge tone={streak > 0 ? 'success' : 'neutral'}>
+                  🔥 {streak}mo Couple Streak
+                </ThemeBadge>
+              );
+            })()}
           </div>
           <span className="text-[11px] text-[var(--ff-text-muted)]">
             {milestones.filter((m) => m.achieved).length} of 4 Milestones Unlocked

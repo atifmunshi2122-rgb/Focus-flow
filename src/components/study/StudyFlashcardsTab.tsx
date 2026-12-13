@@ -4,6 +4,7 @@ import { api } from '../../lib/api.ts';
 import { getTodayDateString } from '../../lib/dateTime.ts';
 import { StudyFlashcard, StudySubject } from '../../types/study.ts';
 import { ThemeCard, ThemeButton } from '../ui/ThemePrimitives.tsx';
+import { BUILT_IN_STUDY_FORMULAS, formatLatexMathText } from '../../lib/mathFormulaRenderer.ts';
 import {
   Sparkles,
   Plus,
@@ -41,6 +42,7 @@ export const StudyFlashcardsTab: React.FC<StudyFlashcardsTabProps> = ({
   const [starredOnly, setStarredOnly] = useState(false);
   const [reviewing, setReviewing] = useState(false);
   const [importingCsv, setImportingCsv] = useState(false);
+  const [showFormulaSheet, setShowFormulaSheet] = useState(false);
   const csvInputRef = useRef<HTMLInputElement | null>(null);
 
   const nowIso = new Date().toISOString();
@@ -272,12 +274,53 @@ export const StudyFlashcardsTab: React.FC<StudyFlashcardsTabProps> = ({
             <Download className="w-3.5 h-3.5 mr-1" />
             Export
           </ThemeButton>
+          <ThemeButton
+            variant="secondary"
+            size="sm"
+            onClick={() => setShowFormulaSheet((v) => !v)}
+            title="Toggle built-in Math / COA / DSA Formula Sheet"
+          >
+            fx Formulas
+          </ThemeButton>
           <ThemeButton variant="primary" size="sm" onClick={onOpenAddFlashcard}>
             <Plus className="w-4 h-4 mr-1.5" />
             Add Flashcard
           </ThemeButton>
         </div>
       </div>
+
+      {showFormulaSheet && (
+        <ThemeCard className="p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--ff-accent-text)]">
+              Formula Reference Sheet (LaTeX Rendered)
+            </h3>
+            <button
+              type="button"
+              onClick={() => setShowFormulaSheet(false)}
+              className="text-xs text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)] cursor-pointer"
+            >
+              Hide
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {BUILT_IN_STUDY_FORMULAS.map((f) => (
+              <div
+                key={f.title}
+                className="p-3 rounded-xl bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] space-y-1"
+              >
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="font-bold text-[var(--ff-text-secondary)]">{f.title}</span>
+                  <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 font-semibold">{f.topic}</span>
+                </div>
+                <p className="text-xs font-mono text-[var(--ff-text-primary)] break-words">
+                  {formatLatexMathText(f.latex)}
+                </p>
+              </div>
+            ))}
+          </div>
+        </ThemeCard>
+      )}
 
       {/* Main Flashcard Studio */}
       {activeCards.length === 0 ? (
@@ -374,13 +417,13 @@ export const StudyFlashcardsTab: React.FC<StudyFlashcardsTabProps> = ({
                 {!flipped ? (
                   <div className="space-y-3 py-6">
                     <h3 className="text-lg sm:text-xl font-bold text-[var(--ff-text-primary)] text-center leading-snug">
-                      {currentCard.question}
+                      {formatLatexMathText(currentCard.question)}
                     </h3>
                   </div>
                 ) : (
                   <div className="space-y-4 py-4">
                     <div className="p-4 rounded-2xl bg-[var(--ff-surface-muted)] text-sm sm:text-base font-medium text-[var(--ff-text-primary)] text-center leading-relaxed">
-                      {currentCard.answer}
+                      {formatLatexMathText(currentCard.answer)}
                     </div>
                   </div>
                 )}

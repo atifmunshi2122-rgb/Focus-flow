@@ -83,6 +83,11 @@ import {
   Users,
 } from 'lucide-react';
 import { haptics } from '../../lib/haptics.ts';
+import {
+  clearGuestSampleData,
+  isGuestSampleDataLoaded,
+  loadGuestSampleData,
+} from '../../lib/guestSampleData.ts';
 import { NextBestActionBar } from './NextBestActionBar.tsx';
 import { WORKSPACE_MODE_PRESETS, type WorkspaceModeId } from '../../lib/nextActionEngine.ts';
 import { FocusReceiptModal } from './FocusReceiptModal.tsx';
@@ -139,6 +144,7 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
     googleSpreadsheetId,
     createOrConnectSpreadsheet,
     syncStatus,
+    showToast,
   } = useApp();
 
   const { profile } = useMotionPreferences();
@@ -908,7 +914,7 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
                 {data?.pendingTasksCount || 0} open tasks ·{' '}
                 {data?.todayFocusMinutes || 0}m focused today ·{' '}
                 {prioritiesSnapshot.overdueItems.length > 0
-                  ? `${prioritiesSnapshot.overdueItems.length} overdue items`
+                  ? `${prioritiesSnapshot.overdueItems.length} overdue ${prioritiesSnapshot.overdueItems.length === 1 ? 'item' : 'items'}`
                   : 'All deadlines on track'}
               </p>
             </div>
@@ -1033,17 +1039,6 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
                     </span>
                   </ThemeButton>
                 )}
-
-                <ThemeButton variant="primary" size="sm" onClick={handleStartQuickFocus}>
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                  <span>
-                    {isRunning
-                      ? 'View Active Timer'
-                      : isPaused
-                      ? 'Resume Focus Session'
-                      : 'Launch 25m Focus'}
-                  </span>
-                </ThemeButton>
               </div>
             </div>
           </ThemeCard>
@@ -1281,7 +1276,7 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
                   <div className="flex items-start justify-between gap-2.5 min-w-0">
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
-                        <span className="text-xs font-medium text-[var(--ff-text-muted)] block leading-snug break-words">
+                        <span className="text-xs font-medium text-[var(--ff-text-muted)] whitespace-nowrap leading-snug">
                           {hasDailyBudget ? 'Daily Safe-to-Spend' : 'Bills Pending'}
                         </span>
                         <button
@@ -1289,7 +1284,7 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
                           onClick={handleOpenDailyLimitModal}
                           title="Edit Daily Spending Limit"
                           aria-label="Edit Daily Spending Limit"
-                          className="p-0.5 rounded text-[var(--ff-text-muted)] hover:text-[var(--ff-accent-text)] hover:bg-[var(--ff-surface-subtle)] transition-colors cursor-pointer"
+                          className="p-0.5 rounded shrink-0 text-[var(--ff-text-muted)] hover:text-[var(--ff-accent-text)] hover:bg-[var(--ff-surface-subtle)] transition-colors cursor-pointer"
                         >
                           <Pencil className="w-3 h-3" />
                         </button>
@@ -2118,9 +2113,38 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
           </div>
         )}
 
+        {/* Top-Down Hierarchy: Primary Greeting & Command Bar first (H1) */}
+        {renderWidgetBody('clock_greeting')}
+
+        {/* Guest Mode Sample Data Bar (100% local, never merged into Firestore) */}
+        {!firebaseUser && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-[var(--ff-accent-border)] bg-[var(--ff-accent-soft)]/35 text-xs">
+            <span className="text-[var(--ff-text-secondary)]">
+              <strong className="text-[var(--ff-text-primary)]">Guest (Local) Workspace:</strong>{' '}
+              Explore charts and workflows with local sample data, or sign in with Google to sync.
+            </span>
+            <ThemeButton
+              variant={isGuestSampleDataLoaded() ? 'secondary' : 'primary'}
+              size="xs"
+              onClick={() => {
+                if (isGuestSampleDataLoaded()) {
+                  clearGuestSampleData();
+                  showToast('Sample data cleared', 'info');
+                } else {
+                  loadGuestSampleData(settings?.timezone);
+                  showToast('Sample data loaded across Dashboard, Tasks, Habits & Finance', 'success');
+                }
+                triggerRefresh();
+              }}
+            >
+              {isGuestSampleDataLoaded() ? 'Clear Sample Data' : 'Load Sample Data'}
+            </ThemeButton>
+          </div>
+        )}
+
         {/* Subtab Switcher & Today's Focus Receipt Bar */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-2 rounded-2xl bg-[var(--ff-surface-card)] border border-[var(--ff-border-color)] min-w-0">
-          <div className="flex items-center gap-1.5 p-1 rounded-xl bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] overflow-x-auto no-scrollbar max-w-full min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] max-w-full min-w-0">
             {[
               { id: 'overview', label: 'Overview', icon: Sparkles },
               { id: 'decisions', label: 'Decision Journal', icon: Brain },
@@ -2409,7 +2433,7 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
 
         {/* Balanced 12-Column Responsive Widget Grid */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-          {visibleWidgets.map((id) => (
+          {visibleWidgets.filter((id) => id !== 'clock_greeting').map((id) => (
             <div
               key={id}
               draggable={customizeMode}

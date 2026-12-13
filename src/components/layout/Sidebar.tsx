@@ -2,6 +2,14 @@ import React from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useApp, NavTab } from '../../context/AppContext.tsx';
 import { getStyleDefinition } from '../../theme/stylesRegistry.ts';
+import {
+  WORKSPACE_MODES,
+  isTabVisibleInWorkspaceMode,
+  loadWorkspaceMode,
+  saveWorkspaceMode,
+  type WorkspaceModeId,
+} from '../../lib/workspaceModes.ts';
+import { prefetchRouteChunk } from '../../lib/routePrefetcher.ts';
 import { useMotionPreferences } from '../ui/MotionPrimitives.tsx';
 import {
   MOTION_DURATION,
@@ -85,13 +93,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
     toggleFavoriteTab,
   } = useApp();
 
+  const uid = firebaseUser?.uid || user?.id || 'usr_guest';
+  const [workspaceMode, setWorkspaceMode] = React.useState<WorkspaceModeId>(() => loadWorkspaceMode(uid));
+  React.useEffect(() => {
+    setWorkspaceMode(loadWorkspaceMode(uid));
+  }, [uid]);
+
+  const handleWorkspaceModeChange = (modeId: WorkspaceModeId) => {
+    setWorkspaceMode(modeId);
+    saveWorkspaceMode(uid, modeId);
+  };
+
   const [hoveredTab, setHoveredTab] = React.useState<NavTab | null>(null);
   const [collapsedSections, setCollapsedSections] = React.useState<Record<string, boolean>>(() => {
     try {
       const raw = localStorage.getItem('ff_sidebar_collapsed_sections_v1');
-      return raw ? JSON.parse(raw) : { 'System & Intelligence': true, 'Data & Integrations': true };
+      return raw
+        ? JSON.parse(raw)
+        : { 'Gamification & Worlds': true, 'System & Intelligence': true, 'Data & Integrations': true };
     } catch {
-      return { 'System & Intelligence': true, 'Data & Integrations': true };
+      return { 'Gamification & Worlds': true, 'System & Intelligence': true, 'Data & Integrations': true };
     }
   });
   const toggleSection = (section: string) => {
@@ -133,12 +154,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'fitness', label: 'Fitness & Health', icon: Dumbbell, section: 'Focus & Productivity', tag: 'New' },
     { id: 'study', label: 'Study OS', icon: GraduationCap, section: 'Focus & Productivity' },
     { id: 'career', label: 'Career & DSA OS', icon: Briefcase, section: 'Focus & Productivity', tag: 'New' },
-    { id: 'leaderboard', label: 'Leaderboard', icon: Trophy, section: 'Focus & Productivity', tag: 'Live' },
-    { id: 'gamification', label: 'Study RPG', icon: Trophy, section: 'Focus & Productivity', tag: 'XP' },
-    { id: 'social', label: 'Social & Squads', icon: Users, section: 'Focus & Productivity', tag: 'New' },
     { id: 'planner', label: 'Smart Planner', icon: Calendar, section: 'Focus & Productivity', tag: 'Auto' },
-    { id: 'my_home', label: 'My Home', icon: Home, section: 'Focus & Productivity', tag: '3D' },
-  { id: 'avatar_studio', label: 'Avatar Studio', icon: Sparkles, section: 'Focus & Productivity', tag: '3D' },
+    { id: 'leaderboard', label: 'Leaderboard', icon: Trophy, section: 'Gamification & Worlds', tag: 'Live' },
+    { id: 'gamification', label: 'Study RPG', icon: Trophy, section: 'Gamification & Worlds', tag: 'XP' },
+    { id: 'social', label: 'Social & Squads', icon: Users, section: 'Gamification & Worlds', tag: 'New' },
+    { id: 'my_home', label: 'My Home', icon: Home, section: 'Gamification & Worlds', tag: '3D' },
+    { id: 'avatar_studio', label: 'Avatar Studio', icon: Sparkles, section: 'Gamification & Worlds', tag: '3D' },
     { id: 'finance', label: 'Finance Overview', icon: Wallet, section: 'Wealth & Finance' },
     { id: 'allowance', label: 'Monthly Allowance', icon: Banknote, section: 'Wealth & Finance', tag: 'New' },
     { id: 'vaults', label: 'Couple Vaults', icon: Heart, section: 'Wealth & Finance', tag: 'New' },
@@ -178,13 +199,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Sidebar Container */}
       <aside
-        className={`ff-sidebar fixed lg:sticky top-0 left-0 z-50 h-[100dvh] flex flex-col select-none transition-[transform,width] duration-300 ease-out w-64 ${
-          collapsed ? 'lg:w-20' : 'lg:w-64'
+        className={`ff-sidebar fixed lg:sticky top-0 left-0 z-50 h-[100dvh] flex flex-col select-none transition-[transform,width] duration-300 ease-out w-72 ${
+          collapsed ? 'lg:w-20' : 'lg:w-72'
         } ${mobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}
       >
         {/* Top Header / Brand */}
         <div
-          className="flex items-center justify-between min-h-[4rem] px-4 border-b shrink-0 pt-[env(safe-area-inset-top)] lg:pt-0"
+          className={`flex items-center justify-between min-h-[4rem] border-b shrink-0 pt-[env(safe-area-inset-top)] lg:pt-0 ${
+            isExpanded ? 'px-4' : 'flex-col gap-1.5 py-2.5 px-2'
+          }`}
           style={{ borderColor: 'var(--ff-border-color)' }}
         >
           <div className="flex items-center gap-3 overflow-hidden">
@@ -220,7 +243,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             type="button"
             onClick={() => setCollapsed(!collapsed)}
-            className="hidden lg:flex items-center justify-center w-7 h-7 rounded-lg text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)] transition-colors"
+            className="hidden lg:flex items-center justify-center w-9 h-9 rounded-lg text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)] transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ff-accent)]"
             title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             aria-label="Toggle sidebar collapse"
           >
@@ -299,6 +322,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {/* Nav Items List */}
         <nav aria-label="Primary Sidebar" className="flex-1 px-3 py-3 space-y-1 overflow-y-auto scrollbar-thin">
+          {/* 1-Click Workspace Mode Switcher */}
+          {isExpanded && (
+            <div className="mb-2.5 pb-2 border-b border-[var(--ff-border-color)]/60">
+              <div className="px-1.5 mb-1 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-[var(--ff-text-muted)]">
+                <span>Workspace Mode</span>
+                <span className="text-[var(--ff-accent-text)]">{WORKSPACE_MODES.find((m) => m.id === workspaceMode)?.shortLabel}</span>
+              </div>
+              <div className="flex flex-wrap gap-1 px-1">
+                {WORKSPACE_MODES.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => handleWorkspaceModeChange(m.id)}
+                    title={m.description}
+                    className={`cursor-pointer px-2 py-0.5 rounded-md text-[10px] font-bold border transition ${
+                      workspaceMode === m.id
+                        ? 'bg-[var(--ff-accent-soft)] border-[var(--ff-accent)] text-[var(--ff-accent-text)]'
+                        : 'bg-[var(--ff-surface-muted)]/60 border-[var(--ff-border-color)] text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)]'
+                    }`}
+                  >
+                    {m.shortLabel}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Pinned Favorites Quick Dock */}
           {isExpanded && favoriteTabs.length > 0 && (
             <div className="mb-3 pb-2.5 border-b border-[var(--ff-border-color)]/60">
@@ -320,14 +370,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         key={`pin-${fav.id}`}
                         type="button"
                         onClick={() => handleNavClick(fav.id)}
-                        className={`cursor-pointer inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition ${
+                        className={`cursor-pointer inline-flex items-center gap-1.5 px-2.5 py-1 min-h-[44px] lg:min-h-[30px] rounded-lg text-[11px] font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ff-accent)] ${
                           active
                             ? 'bg-[var(--ff-accent-soft)] border-[var(--ff-accent)] text-[var(--ff-accent-text)]'
                             : 'bg-[var(--ff-surface-muted)]/70 border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] hover:border-[var(--ff-border-strong)]'
                         }`}
                       >
                         <FavIcon className="w-3 h-3 shrink-0" />
-                        <span className="truncate max-w-[92px]">{fav.label}</span>
+                        <span className="whitespace-nowrap">{fav.label}</span>
                       </button>
                     );
                   })}
@@ -336,11 +386,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
 
           {(() => {
-            const activeSection = navItems.find((n) => n.id === currentTab)?.section;
-            return navItems.map((item, index) => {
+            const visibleItems = navItems.filter(
+              (n) => isTabVisibleInWorkspaceMode(n.id, workspaceMode) || n.id === currentTab
+            );
+            const activeSection = visibleItems.find((n) => n.id === currentTab)?.section;
+            return visibleItems.map((item, index) => {
             const Icon = item.icon;
             const isActive = currentTab === item.id;
-            const isFirstOfSection = index === 0 || navItems[index - 1].section !== item.section;
+            const isFirstOfSection = index === 0 || visibleItems[index - 1].section !== item.section;
             const isSectionCollapsed =
               isExpanded && Boolean(collapsedSections[item.section]) && activeSection !== item.section;
 
@@ -372,12 +425,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
                 {!isSectionCollapsed && (
 
-                <motion.div
+                <div
                   data-active={isActive ? 'true' : 'false'}
-                  onMouseEnter={() => setHoveredTab(item.id)}
+                  onMouseEnter={() => {
+                    setHoveredTab(item.id);
+                    prefetchRouteChunk(item.id);
+                  }}
                   onMouseLeave={() => setHoveredTab(null)}
-                  whileHover={isDisabled ? undefined : { x: !isExpanded || isActive ? 0 : 2 }}
-                  transition={{ duration: MOTION_DURATION.micro, ease: MOTION_EASING.standard }}
                   className="ff-sidebar-item group relative w-full flex items-center text-sm font-medium transition-colors hover:bg-[var(--ff-surface-hover)]"
                   style={{
                     borderRadius: 'var(--ff-radius-button)',
@@ -409,33 +463,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     </motion.div>
                   )}
 
-                  {/* Left Accent Bar on Active Tab */}
+                  {/* Scoped Active Highlight & Left Accent Bar (strictly inside button bounds) */}
                   {isActive && (
-                    <motion.span
-                      layoutId="sidebar-active-indicator"
+                    <span
                       aria-hidden="true"
-                      className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r-full z-20 pointer-events-none"
-                      style={{
-                        backgroundColor: 'var(--ff-accent)',
-                        boxShadow: '0 0 8px var(--ff-accent-border)',
-                      }}
-                    />
-                  )}
-
-                  {/* Active Surface Pill */}
-                  {isActive && (
-                    <motion.span
-                      layoutId="sidebar-active-pill"
-                      aria-hidden="true"
-                      transition={getSpringTransition(intensity, isDisabled)}
-                      className="absolute inset-0 pointer-events-none z-0"
+                      className="absolute inset-0 pointer-events-none z-0 overflow-hidden"
                       style={{
                         borderRadius: 'var(--ff-radius-button)',
                         background: 'color-mix(in oklab, var(--ff-accent) 15%, var(--ff-surface-card))',
                         border: '1px solid var(--ff-accent-border)',
                         boxShadow: '0 1px 3px rgba(0, 0, 0, 0.05)',
                       }}
-                    />
+                    >
+                      <span
+                        className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r-full"
+                        style={{
+                          backgroundColor: 'var(--ff-accent)',
+                        }}
+                      />
+                    </span>
                   )}
 
                   <motion.button
@@ -444,10 +490,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     data-nav-id={item.id}
                     data-active={isActive ? 'true' : 'false'}
                     onClick={() => handleNavClick(item.id)}
+                    onFocus={() => prefetchRouteChunk(item.id)}
                     whileTap={isDisabled ? undefined : { scale: 0.98 }}
                     transition={{ duration: MOTION_DURATION.micro, ease: MOTION_EASING.standard }}
                     className={`group relative z-10 flex-1 min-w-0 flex items-center gap-2.5 py-2 text-left rounded-[inherit] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ff-accent)] ${
-                      isExpanded ? 'pl-2.5 pr-1.5' : 'px-2.5'
+                      isExpanded ? 'pl-2.5 pr-1.5' : 'justify-center px-1.5'
                     }`}
                     title={!isExpanded ? item.label : undefined}
                   >
@@ -519,7 +566,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         e.stopPropagation();
                         toggleFavoriteTab(item.id);
                       }}
-                      className={`relative z-10 mr-2.5 p-1 rounded hover:bg-[var(--ff-surface-hover)] transition-opacity focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ff-accent)] ${
+                      className={`relative z-10 mr-1.5 min-w-[44px] min-h-[44px] lg:min-w-[28px] lg:min-h-[28px] flex items-center justify-center rounded hover:bg-[var(--ff-surface-hover)] transition-opacity focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ff-accent)] ${
                         favoriteTabs.includes(item.id)
                           ? 'opacity-100 text-amber-400'
                           : 'opacity-0 group-hover:opacity-60 text-[var(--ff-text-muted)] hover:text-amber-400'
@@ -535,7 +582,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       <Star className={`w-3 h-3 ${favoriteTabs.includes(item.id) ? 'fill-amber-400' : ''}`} />
                     </button>
                   )}
-                </motion.div>
+                </div>
                 )}
               </React.Fragment>
             );

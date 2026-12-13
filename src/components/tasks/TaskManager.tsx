@@ -973,21 +973,20 @@ export const TaskManager: React.FC = () => {
     );
   };
 
+  const [moreViewsOpen, setMoreViewsOpen] = useState(false);
+  const [moreActionsOpen, setMoreActionsOpen] = useState(false);
+
   return (
     <div className="flex flex-col" style={{ gap: 'var(--ff-section-gap)' }}>
       {/* View Switcher & Primary Toolbar */}
       <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3 min-w-0">
-        <div className="flex items-center gap-1.5 overflow-x-auto sm:flex-wrap no-scrollbar max-w-full pb-1 sm:pb-0">
+        <div className="flex flex-wrap items-center gap-1.5 max-w-full">
           {(
             [
               { id: 'list', label: 'List', icon: List },
-              { id: 'important', label: `Important${importantCount > 0 ? ` (${importantCount})` : ''}`, icon: Star },
-              { id: 'kanban', label: 'Kanban', icon: Columns },
-              { id: 'eisenhower', label: 'Matrix', icon: LayoutGrid },
               { id: 'today', label: 'Today', icon: Clock },
               { id: 'upcoming', label: 'Upcoming', icon: Calendar },
-              { id: 'timeline', label: 'Timeline', icon: CalendarDays },
-              { id: 'calendar', label: 'Calendar', icon: CalendarDays },
+              { id: 'kanban', label: 'Kanban', icon: Columns },
               { id: 'completed', label: 'Completed', icon: History },
             ] as const
           ).map((v) => {
@@ -998,73 +997,115 @@ export const TaskManager: React.FC = () => {
                 key={v.id}
                 type="button"
                 onClick={() => setViewMode(v.id)}
-                className="relative inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border transition-colors whitespace-nowrap shrink-0"
+                className="relative inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] text-xs font-semibold border transition-colors whitespace-nowrap shrink-0"
                 style={{
                   borderRadius: 'var(--ff-radius-button)',
                   borderColor: active ? 'var(--ff-accent-border)' : 'var(--ff-border-color)',
-                  background: active ? 'transparent' : 'var(--ff-surface-subtle)',
+                  background: active ? 'var(--ff-accent-soft)' : 'var(--ff-surface-subtle)',
                   color: active ? 'var(--ff-accent-text)' : 'var(--ff-text-secondary)',
                 }}
               >
-                {active && (
-                  <motion.span
-                    layoutId="task-view-pill"
-                    transition={profile.spring}
-                    className="absolute inset-0 pointer-events-none"
-                    style={{
-                      borderRadius: 'var(--ff-radius-button)',
-                      background: 'var(--ff-accent-soft)',
-                    }}
-                  />
-                )}
-                <span className="relative z-10 inline-flex items-center gap-1.5">
-                  <Icon className="w-3.5 h-3.5" />
-                  <span>{v.label}</span>
-                </span>
+                <Icon className="w-3.5 h-3.5" />
+                <span>{v.label}</span>
               </button>
             );
           })}
+
+          <div className="relative">
+            <ThemeButton
+              variant={(['important', 'eisenhower', 'timeline', 'calendar'] as TaskViewMode[]).includes(viewMode) ? 'primary' : 'secondary'}
+              size="sm"
+              onClick={() => setMoreViewsOpen((v) => !v)}
+              aria-expanded={moreViewsOpen}
+            >
+              <span>More Views</span>
+            </ThemeButton>
+            {moreViewsOpen && (
+              <div className="absolute left-0 top-full mt-1.5 w-44 rounded-xl bg-[var(--ff-surface-elevated)] border border-[var(--ff-border-color)] shadow-xl p-1.5 z-40 space-y-1">
+                {(
+                  [
+                    { id: 'important', label: `Important${importantCount > 0 ? ` (${importantCount})` : ''}`, icon: Star },
+                    { id: 'eisenhower', label: 'Matrix', icon: LayoutGrid },
+                    { id: 'timeline', label: 'Timeline', icon: CalendarDays },
+                    { id: 'calendar', label: 'Calendar', icon: CalendarDays },
+                  ] as const
+                ).map((v) => {
+                  const Icon = v.icon;
+                  return (
+                    <button
+                      key={v.id}
+                      type="button"
+                      onClick={() => { setViewMode(v.id); setMoreViewsOpen(false); }}
+                      className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-semibold ${
+                        viewMode === v.id ? 'bg-[var(--ff-accent-soft)] text-[var(--ff-accent-text)]' : 'text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                      <span>{v.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <ThemeButton
-            variant={selectionMode ? 'primary' : 'secondary'}
-            size="sm"
-            onClick={() => {
-              setSelectionMode((prev) => !prev);
-              setSelectedIds([]);
-            }}
-          >
-            <CheckCheck className="w-3.5 h-3.5" />
-            <span>{selectionMode ? 'Cancel Select' : 'Bulk Select'}</span>
-          </ThemeButton>
-          <ThemeButton variant="secondary" size="sm" onClick={() => setTrashModalOpen(true)}>
-            <Trash2 className="w-3.5 h-3.5" />
-            <span>Trash</span>
-          </ThemeButton>
-          <ThemeButton
-            variant="secondary"
-            size="sm"
-            onClick={() => setSheetImportOpen(true)}
-            title="Import tasks from Google Sheet or CSV"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-500" />
-            <span>Import Sheet</span>
-          </ThemeButton>
-          <ThemeButton
-            variant="secondary"
-            size="sm"
-            onClick={() => setSyllabusModalOpen(true)}
-            className="flex items-center gap-1.5"
-            title="Convert Study Syllabus into Tasks"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-accent-indigo" />
-            <span>Syllabus to Task</span>
-          </ThemeButton>
-          <ThemeButton variant="secondary" size="sm" onClick={openCreateModal}>
+          <ThemeButton variant="primary" size="sm" onClick={openCreateModal}>
             <Plus className="w-3.5 h-3.5" />
             <span>Add Task</span>
           </ThemeButton>
+
+          <div className="relative">
+            <ThemeButton
+              variant="secondary"
+              size="sm"
+              onClick={() => setMoreActionsOpen((v) => !v)}
+              aria-expanded={moreActionsOpen}
+            >
+              <span>More</span>
+            </ThemeButton>
+            {moreActionsOpen && (
+              <div className="absolute right-0 top-full mt-1.5 w-48 rounded-xl bg-[var(--ff-surface-elevated)] border border-[var(--ff-border-color)] shadow-xl p-1.5 z-40 space-y-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectionMode((prev) => !prev);
+                    setSelectedIds([]);
+                    setMoreActionsOpen(false);
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]"
+                >
+                  <CheckCheck className="w-3.5 h-3.5" />
+                  <span>{selectionMode ? 'Cancel Select' : 'Bulk Select'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setTrashModalOpen(true); setMoreActionsOpen(false); }}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Trash</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setSheetImportOpen(true); setMoreActionsOpen(false); }}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-500" />
+                  <span>Import Sheet</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setSyllabusModalOpen(true); setMoreActionsOpen(false); }}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-accent-indigo" />
+                  <span>Syllabus to Task</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1555,12 +1596,7 @@ export const TaskManager: React.FC = () => {
           <EmptyStateIllustration
             icon={<CheckSquare className="w-7 h-7" />}
             title="No tasks match this view"
-            description="Create a task or adjust your filters to organize deep focus sprints."
-            action={
-              <ThemeButton variant="primary" size="sm" onClick={openCreateModal}>
-                <Plus className="w-4 h-4" /> Add Task
-              </ThemeButton>
-            }
+            description="Use + Add Task in the toolbar above or adjust your filters to organize deep focus sprints."
           />
         </ThemeCard>
       ) : (
