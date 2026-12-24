@@ -1230,7 +1230,7 @@ export class DatabaseService {
   }
 
   public clearWorkspace(targetUserId: string) {
-    const isTarget = (id: string) => id === targetUserId;
+    const isTarget = (id?: string) => id === targetUserId;
     this.db.tasks = this.db.tasks.filter((t) => !isTarget(t.userId));
     this.db.focusSessions = this.db.focusSessions.filter((s) => !isTarget(s.userId));
     this.db.recurringExpenses = this.db.recurringExpenses.filter((r) => !isTarget(r.userId));
@@ -1325,10 +1325,9 @@ export class DatabaseService {
       (r) => r.reporterId !== targetUserId && r.targetUserId !== targetUserId
     );
 
-    if (Array.isArray((this.db as { habits?: Array<{ userId?: string }> }).habits)) {
-      (this.db as { habits: Array<{ userId?: string }> }).habits = (
-        this.db as { habits: Array<{ userId?: string }> }
-      ).habits.filter((h) => h.userId !== targetUserId);
+    const dbWithHabits = this.db as DatabaseSchema & { habits?: Array<{ userId?: string }> };
+    if (Array.isArray(dbWithHabits.habits)) {
+      dbWithHabits.habits = dbWithHabits.habits.filter((h) => h.userId !== targetUserId);
     }
 
     this.save();
@@ -2477,10 +2476,9 @@ export class DatabaseService {
       auditLogs: (this.db.auditLogs || []).filter((l) => l.userId === userId),
     };
 
-    if (Array.isArray((this.db as { habits?: Array<{ userId?: string }> }).habits)) {
-      backup.habits = (this.db as { habits: Array<{ userId?: string }> }).habits.filter(
-        (h) => h.userId === userId
-      );
+    const dbWithHabits = this.db as DatabaseSchema & { habits?: Array<{ userId?: string }> };
+    if (Array.isArray(dbWithHabits.habits)) {
+      backup.habits = dbWithHabits.habits.filter((h) => h.userId === userId);
     }
 
     return backup;
@@ -2796,7 +2794,7 @@ export class DatabaseService {
       requireId = true
     ) => {
       if (Array.isArray(data[key])) {
-        const current = (this.db[key] || []) as T[];
+        const current = (this.db[key] || []) as unknown as T[];
         const preserved = current.filter((item) => item.userId !== userId);
         const restored: T[] = [];
         for (const item of data[key]) {
