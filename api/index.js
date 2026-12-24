@@ -23048,17 +23048,22 @@ function getServerGeminiKeys() {
     process.env.GEMINI_API_KEY_3
   ].map((k) => typeof k === "string" ? k.trim() : "").filter((k) => k.length > 0);
 }
-apiRouter.get("/son-gemini/status", asyncHandler(async (_req, res) => {
-  const keys = getServerGeminiKeys();
-  const model = (process.env.GEMINI_MODEL || "gemini-2.5-flash").trim();
-  res.json({
-    configured: keys.length > 0,
-    status: keys.length > 0 ? "CONFIGURED" : "NOT_CONFIGURED",
-    keySlotsConfigured: keys.length,
-    model
-  });
-}));
-apiRouter.post("/son-gemini/chat", asyncHandler(async (req, res) => {
+apiRouter.get("/son-gemini/status", async (_req, res, next) => {
+  try {
+    const keys = getServerGeminiKeys();
+    const model = (process.env.GEMINI_MODEL || "gemini-2.5-flash").trim();
+    res.json({
+      configured: keys.length > 0,
+      status: keys.length > 0 ? "CONFIGURED" : "NOT_CONFIGURED",
+      keySlotsConfigured: keys.length,
+      model
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+apiRouter.post("/son-gemini/chat", async (req, res, next) => {
+  try {
   const auth = getAuth(req);
   if (!auth?.userId) {
     res.status(401).json({ ok: false, status: "DISABLED", error: "Authentication required." });
@@ -23154,7 +23159,10 @@ apiRouter.post("/son-gemini/chat", asyncHandler(async (req, res) => {
     }
   }
   res.status(502).json({ ok: false, status: "ERROR", error: lastError });
-}));
+  } catch (err) {
+    next(err);
+  }
+});
 apiRouter.use((_req, res) => {
   res.status(404).json({ error: "API route not found" });
 });
