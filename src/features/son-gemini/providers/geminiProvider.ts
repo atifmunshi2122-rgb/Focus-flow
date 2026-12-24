@@ -175,9 +175,16 @@ export interface ProxyProviderStatusResponse {
  * Checks whether server-side GEMINI_API_KEY env vars are configured on the proxy.
  * Never returns any key values.
  */
-export async function fetchProxyProviderStatus(): Promise<ProxyProviderStatusResponse> {
+export async function fetchProxyProviderStatus(
+  getIdToken?: () => Promise<string | null>
+): Promise<ProxyProviderStatusResponse> {
   try {
-    const res = await fetch('/api/son-gemini/status', { method: 'GET' });
+    const headers: Record<string, string> = {};
+    if (getIdToken) {
+      const token = await getIdToken().catch(() => null);
+      if (token) headers.Authorization = `Bearer ${token}`;
+    }
+    const res = await fetch('/api/son-gemini/status', { method: 'GET', headers });
     if (!res.ok) {
       return { configured: false, status: 'NOT_CONFIGURED', keySlotsConfigured: 0, model: '' };
     }

@@ -85,13 +85,15 @@ export const SonGeminiDashboard: React.FC = () => {
 
   useEffect(() => {
     let active = true;
-    fetchProxyProviderStatus().then((s) => {
+    fetchProxyProviderStatus(
+      firebaseUser ? () => firebaseUser.getIdToken() : undefined
+    ).then((s) => {
       if (active) setProxyStatus(s);
     });
     return () => {
       active = false;
     };
-  }, []);
+  }, [firebaseUser]);
 
   // Cancel any in-flight work on account switch / logout / deactivation
   useEffect(() => {

@@ -104,7 +104,7 @@ export const SON_GEMINI_TOOL_REGISTRY: readonly SonGeminiToolDefinition[] = [
       properties: {
         title: { type: 'string', description: 'Task title.', required: true },
         description: { type: 'string', description: 'Optional task description.' },
-        priority: { type: 'string', description: 'Priority level.', enum: ['low', 'medium', 'high', 'urgent'] },
+        priority: { type: 'string', description: 'Priority level.', enum: ['low', 'medium', 'high'] },
         dueDate: { type: 'string', description: 'Optional YYYY-MM-DD due date.' },
       },
       required: ['title'],
@@ -119,8 +119,7 @@ export const SON_GEMINI_TOOL_REGISTRY: readonly SonGeminiToolDefinition[] = [
         priority:
           args.priority === 'low' ||
           args.priority === 'medium' ||
-          args.priority === 'high' ||
-          args.priority === 'urgent'
+          args.priority === 'high'
             ? args.priority
             : 'medium',
         dueDate: typeof args.dueDate === 'string' && args.dueDate.trim() ? args.dueDate.trim() : undefined,
@@ -614,7 +613,7 @@ export const SON_GEMINI_TOOL_REGISTRY: readonly SonGeminiToolDefinition[] = [
           summary: `Blocked by Memory Gatekeeper (${check.decision}).`,
         };
       }
-      savePersonalMemoryStore(nextStore, ctx.authenticatedUid);
+      savePersonalMemoryStore(ctx.authenticatedUid, nextStore);
       return {
         ok: true,
         toolName: 'personalMemory.createMemory',

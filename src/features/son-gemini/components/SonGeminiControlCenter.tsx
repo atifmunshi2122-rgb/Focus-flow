@@ -67,13 +67,15 @@ export const SonGeminiControlCenter: React.FC<SonGeminiControlCenterProps> = ({
 
   useEffect(() => {
     let active = true;
-    fetchProxyProviderStatus().then((s) => {
+    fetchProxyProviderStatus(
+      firebaseUser ? () => firebaseUser.getIdToken() : undefined
+    ).then((s) => {
       if (active) setProxyStatus(s);
     });
     return () => {
       active = false;
     };
-  }, []);
+  }, [firebaseUser]);
 
   useEffect(() => {
     const nextState = loadActivationState(uid);
