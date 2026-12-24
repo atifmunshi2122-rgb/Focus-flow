@@ -184,7 +184,11 @@ export async function fetchProxyProviderStatus(
       const token = await getIdToken().catch(() => null);
       if (token) headers.Authorization = `Bearer ${token}`;
     }
-    const res = await fetch('/api/son-gemini/status', { method: 'GET', headers });
+    const res = await fetch('/api/son-gemini/status', {
+      method: 'GET',
+      headers,
+      cache: 'no-store',
+    });
     if (!res.ok) {
       return { configured: false, status: 'NOT_CONFIGURED', keySlotsConfigured: 0, model: '' };
     }

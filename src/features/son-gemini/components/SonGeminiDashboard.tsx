@@ -84,10 +84,9 @@ export const SonGeminiDashboard: React.FC = () => {
   const isActive = activationState.activated && activationState.uid === uid;
 
   useEffect(() => {
+    if (!firebaseUser) return;
     let active = true;
-    fetchProxyProviderStatus(
-      firebaseUser ? () => firebaseUser.getIdToken() : undefined
-    ).then((s) => {
+    fetchProxyProviderStatus(() => firebaseUser.getIdToken()).then((s) => {
       if (active) setProxyStatus(s);
     });
     return () => {
