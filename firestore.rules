@@ -3354,5 +3354,56 @@ service cloud.firestore {
     match /oauth_states/{stateId} {
       allow read, write: if false;
     }
+
+    // ==========================================
+    // SON GEMINI AI (DEFAULT-OFF ACTIVATION)
+    // ==========================================
+    match /systemConfig/sonGeminiActivation {
+      allow read, write: if false;
+    }
+
+    match /users/{userId}/sonGeminiActivationProofs/{proofId} {
+      allow read: if false;
+      allow create: if request.auth != null
+        && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly(['submittedCode', 'uid', 'createdAt', 'schemaVersion'])
+        && request.resource.data.uid == userId
+        && request.resource.data.schemaVersion == 1
+        && request.resource.data.submittedCode is string
+        && request.resource.data.submittedCode.matches('^[0-9]{6}$')
+        && get(/databases/$(database)/documents/systemConfig/sonGeminiActivation).data.enabled == true
+        && request.resource.data.submittedCode == get(/databases/$(database)/documents/systemConfig/sonGeminiActivation).data.activationCode;
+      allow update: if false;
+      allow delete: if request.auth != null && request.auth.uid == userId;
+    }
+
+    match /users/{userId}/sonGeminiConfig/state {
+      allow read: if request.auth != null && request.auth.uid == userId;
+      allow create, update: if request.auth != null
+        && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly([
+          'activated',
+          'activatedAt',
+          'deactivatedAt',
+          'activationVersion',
+          'uid',
+          'updatedAt',
+          'proofId'
+        ])
+        && request.resource.data.uid == userId
+        && request.resource.data.activated is bool
+        && !('activationCode' in request.resource.data)
+        && !('submittedCode' in request.resource.data)
+        && (
+          request.resource.data.activated == false
+          || (
+            request.resource.data.activated == true
+            && request.resource.data.proofId is string
+            && request.resource.data.proofId.size() >= 8
+            && exists(/databases/$(database)/documents/users/$(userId)/sonGeminiActivationProofs/$(request.resource.data.proofId))
+          )
+        );
+      allow delete: if request.auth != null && request.auth.uid == userId;
+    }
   }
 }
