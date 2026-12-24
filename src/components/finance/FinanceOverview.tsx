@@ -25,6 +25,10 @@ import { getTodayDateString } from '../../lib/dateTime.ts';
 import { DebtPayoffAndSplitLedger } from './DebtPayoffAndSplitLedger.tsx';
 import { ImpulseCoolingWishlistCard } from './ImpulseCoolingWishlistCard.tsx';
 import { GadgetWarrantyCard } from './GadgetWarrantyCard.tsx';
+import { RefundIouTrackerCard } from './RefundIouTrackerCard.tsx';
+import { MultiAccountWalletCard } from './MultiAccountWalletCard.tsx';
+import { SipStepUpCalculatorCard } from './SipStepUpCalculatorCard.tsx';
+import { LocalRuleAutomationsCard } from '../settings/LocalRuleAutomationsCard.tsx';
 import type { Bill, ExpenseCategory, ExpenseTransaction, IncomeTransaction, SubscriptionPlan } from '../../types/index.ts';
 import {
   ThemeButton,
@@ -324,7 +328,11 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
         <BudgetSavingsManager showBudgets={false} showSavings={true} />
       ) : subTab === 'debt_splits' ? (
         <div className="space-y-6">
+          <MultiAccountWalletCard />
           <DebtPayoffAndSplitLedger />
+          <RefundIouTrackerCard />
+          <SipStepUpCalculatorCard />
+          <LocalRuleAutomationsCard />
           <ImpulseCoolingWishlistCard />
           <GadgetWarrantyCard />
         </div>

@@ -2,7 +2,8 @@ import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useApp } from '../../context/AppContext.tsx';
 import { api } from '../../lib/api.ts';
-import { SubscriptionPlan, ExpenseCategory } from '../../types/index.ts';
+import { SubscriptionPlan, ExpenseCategory, ExpenseTransaction } from '../../types/index.ts';
+import { detectPriceHikes } from '../../lib/priceHikeDetector.ts';
 import { DEFAULT_TIMEZONE, getTodayDateString } from '../../lib/dateTime.ts';
 import { formatCurrency, toPaise, toMajorCurrency } from '../../lib/currency.ts';
 import { useUidScopedState } from '../../lib/useUidScopedState.ts';
@@ -45,6 +46,7 @@ export const SubscriptionManager: React.FC = () => {
 
   const [subscriptions, setSubscriptions] = useState<SubscriptionPlan[]>([]);
   const [categories, setCategories] = useState<ExpenseCategory[]>([]);
+  const [expenses, setExpenses] = useState<ExpenseTransaction[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -78,11 +80,12 @@ export const SubscriptionManager: React.FC = () => {
     setLoading(true);
     setLoadError(null);
 
-    Promise.all([api.getSubscriptions(), api.getCategories()])
-      .then(([subs, cats]) => {
+    Promise.all([api.getSubscriptions(), api.getCategories(), api.getExpenses()])
+      .then(([subs, cats, exps]) => {
         if (!isMounted) return;
         setSubscriptions(Array.isArray(subs) ? subs : []);
         setCategories(Array.isArray(cats) ? cats : []);
+        setExpenses(Array.isArray(exps) ? exps : []);
       })
       .catch((err) => {
         if (!isMounted) return;
@@ -234,6 +237,10 @@ export const SubscriptionManager: React.FC = () => {
   const annualProjectedPaise = monthlyProjectedPaise * 12;
 
   const trialBombs = useMemo(() => findTrialBombSubscriptions(activeSubs, todayStr), [activeSubs, todayStr]);
+  const priceHikeAlerts = useMemo(
+    () => detectPriceHikes(activeSubs, expenses, todayStr, 10),
+    [activeSubs, expenses, todayStr]
+  );
   const unusedActiveSubs = useMemo(
     () => activeSubs.filter((s) => unusedSubIds.includes(s.id) || /unused|rarely/i.test(s.notes || '')),
     [activeSubs, unusedSubIds]
@@ -334,9 +341,29 @@ export const SubscriptionManager: React.FC = () => {
         </MotionStaggerItem>
       </MotionStaggerGrid>
 
-      {/* 48-Hour Free-Trial Bomb & Subscription Audit Alert */}
-      {(trialBombs.length > 0 || unusedActiveSubs.length > 0) && (
+      {/* 48-Hour Free-Trial Bomb, Price-Hike & Subscription Audit Alert */}
+      {(trialBombs.length > 0 || priceHikeAlerts.length > 0 || unusedActiveSubs.length > 0) && (
         <div className="space-y-2.5">
+          {priceHikeAlerts.length > 0 && (
+            <div className="p-4 rounded-xl border border-amber-500/45 bg-amber-500/12 flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+              <div className="text-xs space-y-1">
+                <p className="font-bold text-amber-300">
+                  Price-Hike Detector ({priceHikeAlerts.length} subscription{priceHikeAlerts.length === 1 ? '' : 's'} up &gt;10% vs 3-mo avg)
+                </p>
+                <div className="space-y-0.5 text-amber-200/90">
+                  {priceHikeAlerts.map((hike) => (
+                    <p key={hike.id}>
+                      <strong className="text-white">{hike.name}</strong>: avg{' '}
+                      <span className="font-mono">{formatCurrency(hike.previousAvgPaise, currency)}</span> →{' '}
+                      <span className="font-mono text-amber-300">{formatCurrency(hike.currentAmountPaise, currency)}</span>{' '}
+                      (+{hike.increasePct}%, +{formatCurrency(hike.annualizedExtraPaise, currency)}/yr)
+                    </p>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
           {trialBombs.length > 0 && (
             <div className="p-4 rounded-xl border border-rose-500/50 bg-rose-500/12 flex items-start gap-3">
               <AlertCircle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />

@@ -44,6 +44,8 @@ import {
 import { UniversalSheetImportModal } from '../common/UniversalSheetImportModal.tsx';
 import { useUidScopedState } from '../../lib/useUidScopedState.ts';
 import { compressReceiptImage } from '../../lib/receiptPhotoHelper.ts';
+import { scanTransactions } from '../../lib/transactionScanner.ts';
+import { AlertTriangle } from 'lucide-react';
 
 interface UnifiedTransaction {
   id: string;
@@ -411,8 +413,54 @@ export const TransactionsLedger: React.FC = () => {
   const startIndex = (currentDisplayPage - 1) * pageSize;
   const paginatedItems = filtered.slice(startIndex, startIndex + pageSize);
 
+  const currentMonthKey = useMemo(
+    () => getTodayDateString(settings?.timezone).slice(0, 7),
+    [settings?.timezone]
+  );
+  const scanReport = useMemo(
+    () => scanTransactions(transactions, currentMonthKey, 10_000),
+    [transactions, currentMonthKey]
+  );
+
   return (
     <div className="flex flex-col" style={{ gap: 'var(--ff-section-gap)' }}>
+      {/* Duplicate (24h) & Micro-Leak (< ₹100) Scanner Banner */}
+      {(scanReport.duplicates.length > 0 || scanReport.microLeakCount > 0) && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          {scanReport.duplicates.length > 0 && (
+            <div className="p-3 rounded-xl border border-amber-500/40 bg-amber-500/10 flex items-start gap-2.5 text-xs">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold text-amber-300">
+                  {scanReport.duplicates.length} Possible Duplicate{scanReport.duplicates.length === 1 ? '' : 's'} (24h)
+                </p>
+                <p className="text-amber-200/85 text-[11px] mt-0.5">
+                  Same amount + category:{' '}
+                  {scanReport.duplicates
+                    .slice(0, 2)
+                    .map((d) => `${d.category} (${formatCurrency(d.amountPaise, currency)})`)
+                    .join(', ')}
+                </p>
+              </div>
+            </div>
+          )}
+          {scanReport.microLeakCount > 0 && (
+            <div className="p-3 rounded-xl border border-indigo-500/35 bg-indigo-500/10 flex items-center justify-between gap-2 text-xs">
+              <div>
+                <p className="font-bold text-indigo-300">
+                  Monthly Micro-Leaks (&lt; {formatCurrency(scanReport.thresholdPaise, currency)})
+                </p>
+                <p className="text-indigo-200/80 text-[11px] mt-0.5">
+                  {scanReport.microLeakCount} small expense{scanReport.microLeakCount === 1 ? '' : 's'} in {currentMonthKey}
+                </p>
+              </div>
+              <span className="font-mono font-bold text-sm text-indigo-200 shrink-0">
+                {formatCurrency(scanReport.microLeakTotalPaise, currency)}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
       {/* Search & Filter Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="relative flex-1 max-w-md">

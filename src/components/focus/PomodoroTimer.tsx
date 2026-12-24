@@ -90,7 +90,17 @@ import {
   Check,
   Code2,
   ZapOff,
+  ShieldCheck,
+  QrCode,
 } from 'lucide-react';
+import {
+  computeUrgeResistedStats,
+  incrementUrgeResisted,
+  loadUrgeResistedState,
+  saveUrgeResistedState,
+} from '../../lib/urgeResistedStore.ts';
+import { OfflineQrBeamModal } from '../common/OfflineQrBeamModal.tsx';
+import { MinimumViableDayCard } from './MinimumViableDayCard.tsx';
 import {
   loadDistractionEvents,
   logDistractionEvent,
@@ -225,6 +235,22 @@ export const PomodoroTimer: React.FC = () => {
     const t = getTodayDateString(userTimezone);
     return loadDistractionEvents(firebaseUser?.uid).filter((e) => e.date === t).length;
   });
+  const urgeUid = firebaseUser?.uid || 'usr_guest';
+  const [urgeState, setUrgeState] = useState(() => loadUrgeResistedState(urgeUid));
+  const [qrBeamOpen, setQrBeamOpen] = useState(false);
+
+  const urgeStats = useMemo(
+    () => computeUrgeResistedStats(urgeState, getTodayDateString(userTimezone), todayDistractionsCount),
+    [urgeState, userTimezone, todayDistractionsCount]
+  );
+
+  const handleUrgeResisted = () => {
+    const todayStr = getTodayDateString(userTimezone);
+    const next = incrementUrgeResisted(urgeState, todayStr);
+    setUrgeState(next);
+    saveUrgeResistedState(urgeUid, next);
+    showToast(`Urge resisted! (${next.countsByDate[todayStr]} today)`, 'success');
+  };
 
   const handleLogDistraction = (reason: DistractionReason) => {
     const t = getTodayDateString(userTimezone);
@@ -1661,6 +1687,48 @@ export const PomodoroTimer: React.FC = () => {
         )}
       </div>
 
+      {/* Urge-Resisted Focus Counter & Offline QR Beam */}
+      <div className="relative z-10 flex flex-wrap items-center justify-center gap-2 mt-3">
+        <button
+          type="button"
+          onClick={handleUrgeResisted}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border border-emerald-500/35 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20 transition-colors"
+          title="Tap when you resist checking your phone or a distraction"
+        >
+          <ShieldCheck className="w-3.5 h-3.5" />
+          <span>+1 Urge Resisted</span>
+          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/20">
+            {urgeStats.todayCount}d · {urgeStats.weekCount}w · {urgeStats.selfControlScore}%
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setQrBeamOpen(true)}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border border-[var(--ff-border-color)] bg-[var(--ff-surface-subtle)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-muted)] transition-colors"
+          title="Beam current timer preset offline to your phone via QR"
+        >
+          <QrCode className="w-3.5 h-3.5" />
+          <span>QR Beam</span>
+        </button>
+      </div>
+
+      <OfflineQrBeamModal
+        isOpen={qrBeamOpen}
+        onClose={() => setQrBeamOpen(false)}
+        defaultType="timer_preset"
+        defaultTitle={`Focus Preset (${Math.max(1, Math.round(safeTotalDuration / 60))}m)`}
+        defaultBody={JSON.stringify(
+          {
+            mode: timerMode,
+            minutes: Math.max(1, Math.round(safeTotalDuration / 60)),
+            task: activeTask?.id || null,
+          },
+          null,
+          2
+        )}
+      />
+
       {/* Paused Interruption Notice */}
       {!isRunning && timeLeft < totalDuration && timeLeft > 0 && timerEngine !== 'stopwatch' && (
         <div className="relative z-10 mt-3 px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-xs text-amber-500 flex items-center gap-2">
@@ -1668,6 +1736,11 @@ export const PomodoroTimer: React.FC = () => {
           <span>Timer paused. Interruption duration is being tracked automatically.</span>
         </div>
       )}
+
+      {/* Low-Energy / Minimum Viable Day Mode */}
+      <div className="relative z-10 w-full mt-3">
+        <MinimumViableDayCard />
+      </div>
 
       {/* Mid-Session Distraction Counter Strip */}
       <div className="relative z-10 w-full mt-4 pt-3 border-t border-[var(--ff-border-color)] flex flex-col gap-2">

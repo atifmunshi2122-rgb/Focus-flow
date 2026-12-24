@@ -1877,7 +1877,9 @@ export const StudyView: React.FC = () => {
             </div>
             <div className="flex items-baseline gap-2">
               <span className="text-2xl font-bold font-mono tabular-nums text-[var(--ff-text-primary)]">
-                <AnimatedNumber value={progressSummary.dueRevisionsCount} />
+                <AnimatedNumber
+                  value={progressSummary.dueRevisionsCount + progressSummary.overdueRevisionsCount}
+                />
               </span>
               {progressSummary.overdueRevisionsCount > 0 && (
                 <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-400 tabular-nums">
@@ -1886,7 +1888,9 @@ export const StudyView: React.FC = () => {
               )}
             </div>
             <p className="text-[11px] text-[var(--ff-text-muted)] mt-2">
-              {progressSummary.overdueRevisionsCount > 0
+              {progressSummary.overdueRevisionsCount > 0 && progressSummary.dueRevisionsCount > 0
+                ? `${progressSummary.dueRevisionsCount} due today · ${progressSummary.overdueRevisionsCount} past scheduled retention window`
+                : progressSummary.overdueRevisionsCount > 0
                 ? `${progressSummary.overdueRevisionsCount} review${progressSummary.overdueRevisionsCount === 1 ? '' : 's'} past scheduled retention window`
                 : progressSummary.dueRevisionsCount > 0
                 ? `${progressSummary.dueRevisionsCount} review${progressSummary.dueRevisionsCount === 1 ? '' : 's'} due for optimal retention today`
