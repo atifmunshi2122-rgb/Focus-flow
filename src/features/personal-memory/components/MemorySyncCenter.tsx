@@ -16,6 +16,7 @@ import {
   loadMemorySparkUsage,
   saveMemorySparkUsage,
 } from '../gatekeeper/memoryUsageTracker.ts';
+import { analyzeMemoryStorage } from '../gatekeeper/memoryStorageOptimizer.ts';
 import { ThemeBadge, ThemeButton, ThemeCard } from '../../../components/ui/ThemePrimitives.tsx';
 
 interface MemorySyncCenterProps {
@@ -35,6 +36,7 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
   const [busy, setBusy] = useState(false);
   const [usage, setUsage] = useState(() => loadMemorySparkUsage(uid));
   const [auditLog, setAuditLog] = useState(() => loadGatekeeperAuditLog(uid));
+  const storageReport = analyzeMemoryStorage(store.memories, new Date().toISOString().slice(0, 10), 90);
 
   const persistUsage = (next: typeof usage) => {
     setUsage(next);
@@ -221,6 +223,23 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
           </p>
         </ThemeCard>
       </div>
+
+      <ThemeCard className="p-4 space-y-2 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-bold text-[var(--ff-text-primary)]">
+            Hybrid Storage Classification (90d Suggestion Rule — Manual Approval Only)
+          </span>
+          <ThemeBadge tone="info">
+            ~{storageReport.estimatedReductionPct}% archivable
+          </ThemeBadge>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono">
+          <div className="p-2 rounded-lg bg-[var(--ff-surface-muted)]/40">Active: <strong>{storageReport.activeCount}</strong></div>
+          <div className="p-2 rounded-lg bg-[var(--ff-surface-muted)]/40">Important: <strong>{storageReport.importantCount}</strong></div>
+          <div className="p-2 rounded-lg bg-amber-500/10 text-amber-300">Candidates: <strong>{storageReport.archiveCandidateCount}</strong></div>
+          <div className="p-2 rounded-lg bg-emerald-500/10 text-emerald-300">Archived: <strong>{storageReport.archivedCount}</strong></div>
+        </div>
+      </ThemeCard>
 
       <ThemeCard className="p-4 space-y-2 text-xs">
         <div className="flex items-center gap-2 font-bold text-[var(--ff-text-primary)]">
