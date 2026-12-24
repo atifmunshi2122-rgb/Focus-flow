@@ -59,7 +59,7 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
 
   const handleExportToDrive = async () => {
     if (!driveToken) {
-      showToast('Connect Google Drive first', 'warning');
+      showToast('Connect Google Drive first', 'info');
       return;
     }
     setBusy(true);

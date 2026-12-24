@@ -55,7 +55,6 @@ import {
   Dumbbell,
   BookOpen,
   Laptop,
-  Layers,
   Briefcase,
 } from 'lucide-react';
 

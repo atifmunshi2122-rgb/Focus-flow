@@ -37,7 +37,7 @@ export const OfflineFitnessStudioView: React.FC<OfflineFitnessStudioViewProps> =
 
   const handleReconcile = () => {
     if (!online) {
-      showToast('Still offline — sessions stay safely queued locally', 'warning');
+      showToast('Still offline — sessions stay safely queued locally', 'info');
       return;
     }
     const pendingKeys = store.queue.filter((q) => q.status === 'pending').map((q) => q.idempotencyKey);

@@ -121,7 +121,7 @@ export const PersonalMemoryOSView: React.FC = () => {
         conflict.kind === 'exact_duplicate'
           ? `Exact duplicate of "${conflict.existing.title}" detected`
           : `Conflict key matches "${conflict.existing.title}" — keeping both safely`,
-        'warning'
+        'info'
       );
     }
     const res = addPersonalMemory(
@@ -156,7 +156,7 @@ export const PersonalMemoryOSView: React.FC = () => {
     setInbContent('');
     showToast(
       res.isDuplicate ? 'Saved to Inbox (duplicate warning)' : 'Captured to Memory Inbox',
-      res.isDuplicate ? 'warning' : 'success'
+      res.isDuplicate ? 'info' : 'success'
     );
   };
 

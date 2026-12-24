@@ -129,7 +129,6 @@ import {
   Dumbbell,
   BookOpen,
   Laptop,
-  Layers,
 } from 'lucide-react';
 
 const PRIMARY_MOBILE_TABS: NavTab[] = ['dashboard', 'focus', 'tasks', 'finance'];
