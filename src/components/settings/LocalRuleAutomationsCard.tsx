@@ -81,7 +81,7 @@ export const LocalRuleAutomationsCard: React.FC = () => {
     <ThemeCard className="p-5 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-amber-500/15 text-amber-400">
+          <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-amber-500/15 text-amber-700 dark:text-amber-300">
             <Zap className="w-5 h-5" />
           </div>
           <div>
@@ -108,7 +108,7 @@ export const LocalRuleAutomationsCard: React.FC = () => {
         <select
           value={triggerType}
           onChange={(e) => setTriggerType(e.target.value as RuleTriggerType)}
-          className="h-10 rounded-xl px-3 text-xs bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+          className="h-10 rounded-xl px-3 text-xs ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
           aria-label="Trigger condition"
         >
           {Object.entries(TRIGGER_LABELS).map(([k, lbl]) => (
@@ -127,7 +127,7 @@ export const LocalRuleAutomationsCard: React.FC = () => {
         <select
           value={actionType}
           onChange={(e) => setActionType(e.target.value as RuleActionType)}
-          className="h-10 rounded-xl px-3 text-xs bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+          className="h-10 rounded-xl px-3 text-xs ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
           aria-label="Rule action"
         >
           {Object.entries(ACTION_LABELS).map(([k, lbl]) => (
@@ -178,7 +178,7 @@ export const LocalRuleAutomationsCard: React.FC = () => {
               <button
                 type="button"
                 onClick={() => handleDelete(rule.id)}
-                className="p-1.5 rounded-lg text-[var(--ff-text-muted)] hover:text-rose-400 hover:bg-rose-500/10"
+                className="p-1.5 rounded-lg text-[var(--ff-text-muted)] hover:text-rose-700 dark:text-rose-300 hover:bg-rose-500/10"
                 aria-label={`Delete ${rule.name}`}
               >
                 <Trash2 className="w-3.5 h-3.5" />

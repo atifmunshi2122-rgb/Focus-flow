@@ -155,7 +155,7 @@ export const OfflineQrBeamModal: React.FC<OfflineQrBeamModalProps> = ({
               <select
                 value={beamType}
                 onChange={(e) => setBeamType(e.target.value as QrBeamType)}
-                className="h-10 rounded-xl px-3 text-xs bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+                className="h-10 rounded-xl px-3 text-xs ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
                 aria-label="Beam payload type"
               >
                 <option value="timer_preset">Timer Preset</option>
@@ -174,11 +174,11 @@ export const OfflineQrBeamModal: React.FC<OfflineQrBeamModalProps> = ({
               onChange={(e) => setBody(e.target.value)}
               rows={3}
               placeholder="Paste task lines, timer preset JSON, or a short study note..."
-              className="w-full rounded-xl p-3 text-xs bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)] font-mono"
+              className="w-full rounded-xl p-3 text-xs ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)] font-mono"
             />
 
             {error && (
-              <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2">
+              <p className="text-xs text-rose-700 dark:text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2">
                 {error}
               </p>
             )}
@@ -194,7 +194,7 @@ export const OfflineQrBeamModal: React.FC<OfflineQrBeamModalProps> = ({
                   Zero Firestore quota used · <span className="font-mono">{payloadBytes} bytes</span>
                 </div>
                 <ThemeButton variant="secondary" size="sm" onClick={handleCopy}>
-                  {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copied ? <Check className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
                   <span>{copied ? 'Copied Beam Code' : 'Copy ffbeam:// Code'}</span>
                 </ThemeButton>
               </div>
@@ -207,13 +207,13 @@ export const OfflineQrBeamModal: React.FC<OfflineQrBeamModalProps> = ({
               onChange={(e) => setRawInput(e.target.value)}
               rows={4}
               placeholder="Paste scanned ffbeam://v1:... payload here"
-              className="w-full rounded-xl p-3 text-xs bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)] font-mono"
+              className="w-full rounded-xl p-3 text-xs ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)] font-mono"
             />
             <ThemeButton variant="primary" size="sm" onClick={handleDecode}>
               Decode Beam Payload
             </ThemeButton>
             {decodeError && (
-              <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2">
+              <p className="text-xs text-rose-700 dark:text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2">
                 {decodeError}
               </p>
             )}
@@ -221,7 +221,7 @@ export const OfflineQrBeamModal: React.FC<OfflineQrBeamModalProps> = ({
               <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 space-y-2 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-bold text-[var(--ff-text-primary)]">{decoded.title}</span>
-                  <span className="font-mono text-[10px] uppercase text-emerald-300">
+                  <span className="font-mono text-[10px] uppercase text-emerald-700 dark:text-emerald-300">
                     {decoded.type}
                   </span>
                 </div>

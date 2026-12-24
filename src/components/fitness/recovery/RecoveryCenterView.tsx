@@ -78,7 +78,7 @@ export const RecoveryCenterView: React.FC<RecoveryCenterViewProps> = ({ uid }) =
     <div className="space-y-4">
       <ThemeCard className="p-5 space-y-3">
         <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-rose-500/15 text-rose-400">
+          <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-rose-500/15 text-rose-700 dark:text-rose-300">
             <Heart className="w-5 h-5" />
           </div>
           <div>
@@ -96,7 +96,7 @@ export const RecoveryCenterView: React.FC<RecoveryCenterViewProps> = ({ uid }) =
         {/* Planned Rest-Day Planner */}
         <ThemeCard className="p-4 space-y-3">
           <h4 className="text-xs font-bold text-[var(--ff-text-primary)] flex items-center gap-2">
-            <Calendar className="w-4 h-4 text-emerald-400" />
+            <Calendar className="w-4 h-4 text-emerald-700 dark:text-emerald-300" />
             Rest-Day Planner (Zero Penalty)
           </h4>
           <div className="flex gap-2">
@@ -141,7 +141,7 @@ export const RecoveryCenterView: React.FC<RecoveryCenterViewProps> = ({ uid }) =
               <select
                 value={energy}
                 onChange={(e) => setEnergy(e.target.value as EnergyFeeling)}
-                className="h-9 rounded-lg px-2.5 bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+                className="h-9 rounded-lg px-2.5 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
                 aria-label="Energy feeling"
               >
                 <option value="low">Energy: Low / Tired</option>
@@ -151,7 +151,7 @@ export const RecoveryCenterView: React.FC<RecoveryCenterViewProps> = ({ uid }) =
               <select
                 value={muscleComfort}
                 onChange={(e) => setMuscleComfort(e.target.value as MuscleComfort)}
-                className="h-9 rounded-lg px-2.5 bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+                className="h-9 rounded-lg px-2.5 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
                 aria-label="Muscle comfort"
               >
                 <option value="sore">Muscles: Sore</option>
@@ -177,17 +177,17 @@ export const RecoveryCenterView: React.FC<RecoveryCenterViewProps> = ({ uid }) =
       {/* Relaxation Studio */}
       <ThemeCard className="p-4 space-y-3">
         <h4 className="text-xs font-bold text-[var(--ff-text-primary)] flex items-center gap-2">
-          <RotateCcw className="w-4 h-4 text-sky-400" />
+          <RotateCcw className="w-4 h-4 text-sky-700 dark:text-sky-300" />
           Relaxation &amp; Breathing Studio
         </h4>
         {activeRelax && (
           <div className="p-4 rounded-xl bg-sky-500/10 border border-sky-500/35 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <div className="text-xs font-bold text-sky-300">{activeRelax.title}</div>
+              <div className="text-xs font-bold text-sky-700 dark:text-sky-300">{activeRelax.title}</div>
               <div className="text-[11px] text-[var(--ff-text-secondary)]">{activeRelax.pattern}</div>
             </div>
             <div className="flex items-center gap-2">
-              <span className="text-2xl font-mono font-bold text-sky-300">{secLeft}s</span>
+              <span className="text-2xl font-mono font-bold text-sky-700 dark:text-sky-300">{secLeft}s</span>
               <ThemeButton variant="primary" size="sm" onClick={() => setRunning((v) => !v)}>
                 {running ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
               </ThemeButton>

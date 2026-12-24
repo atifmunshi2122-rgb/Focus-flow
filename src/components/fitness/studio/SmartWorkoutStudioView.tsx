@@ -109,7 +109,7 @@ export const SmartWorkoutStudioView: React.FC<SmartWorkoutStudioViewProps> = ({
       <ThemeCard className="p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-emerald-500/15 text-emerald-400">
+            <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
               <Sparkles className="w-5 h-5" />
             </div>
             <div>
@@ -163,7 +163,7 @@ export const SmartWorkoutStudioView: React.FC<SmartWorkoutStudioViewProps> = ({
                   onClick={() => toggleEquipment(eq.id)}
                   className={`px-3 py-1 rounded-full text-[11px] font-semibold border transition ${
                     active
-                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/45'
+                      ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-500/45'
                       : 'bg-transparent text-[var(--ff-text-muted)] border-[var(--ff-border-color)]'
                   }`}
                 >
@@ -181,7 +181,7 @@ export const SmartWorkoutStudioView: React.FC<SmartWorkoutStudioViewProps> = ({
             <select
               value={store.config.maxDurationMin}
               onChange={(e) => updateConfig({ maxDurationMin: Number(e.target.value) })}
-              className="h-8 rounded-lg px-2 bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)] font-mono"
+              className="h-8 rounded-lg px-2 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)] font-mono"
             >
               {[10, 15, 20, 30, 45, 60].map((m) => (
                 <option key={m} value={m}>
@@ -234,7 +234,7 @@ export const SmartWorkoutStudioView: React.FC<SmartWorkoutStudioViewProps> = ({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-sm font-bold text-[var(--ff-text-primary)]">{r.title}</span>
-                    <span className="text-[11px] font-mono text-emerald-400 inline-flex items-center gap-1">
+                    <span className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1">
                       <Clock className="w-3 h-3" /> {Math.ceil(sec / 60)}m
                     </span>
                   </div>
@@ -292,7 +292,7 @@ export const SmartWorkoutStudioView: React.FC<SmartWorkoutStudioViewProps> = ({
       {store.history.length > 0 && (
         <ThemeCard className="p-4 space-y-2">
           <div className="flex items-center gap-2 text-xs font-bold text-[var(--ff-text-primary)]">
-            <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+            <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-300" />
             <span>Recent Studio Sessions ({store.history.length})</span>
           </div>
           <div className="divide-y divide-[var(--ff-border-color)]/50 text-xs">

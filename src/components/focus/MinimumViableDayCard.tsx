@@ -50,7 +50,7 @@ export const MinimumViableDayCard: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <BatteryLow
-            className={`w-4 h-4 ${state.enabled ? 'text-amber-400' : 'text-[var(--ff-text-muted)]'}`}
+            className={`w-4 h-4 ${state.enabled ? 'text-amber-700 dark:text-amber-300' : 'text-[var(--ff-text-muted)]'}`}
           />
           <span className="text-xs font-bold text-[var(--ff-text-primary)]">
             Low-Energy / Minimum Viable Day
@@ -95,12 +95,12 @@ export const MinimumViableDayCard: React.FC = () => {
                   onClick={() => toggleGoal(key)}
                   className={`p-2.5 rounded-xl border text-left text-xs flex items-center gap-2 transition-colors ${
                     done
-                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
                       : 'bg-[var(--ff-surface-muted)]/40 border-[var(--ff-border-color)] text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-muted)]'
                   }`}
                 >
                   {done ? (
-                    <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+                    <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-700 dark:text-emerald-300" />
                   ) : (
                     <Circle className="w-4 h-4 shrink-0 text-[var(--ff-text-muted)]" />
                   )}
@@ -110,7 +110,7 @@ export const MinimumViableDayCard: React.FC = () => {
             })}
           </div>
           {progress.allDone && (
-            <div className="text-[11px] font-semibold text-emerald-400 inline-flex items-center gap-1.5">
+            <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5" />
               Streak saved for today! Rest up guilt-free.
             </div>

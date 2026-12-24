@@ -185,7 +185,7 @@ export const DeviceCommandCenter: React.FC = () => {
       <ThemeCard className="p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-sky-500/15 text-sky-400">
+            <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-sky-500/15 text-sky-700 dark:text-sky-300">
               <Laptop className="w-5 h-5" />
             </div>
             <div>
@@ -226,15 +226,15 @@ export const DeviceCommandCenter: React.FC = () => {
           </div>
           <div className="p-3 rounded-xl bg-[var(--ff-surface-muted)]/40 border border-[var(--ff-border-color)]">
             <div className="text-[10px] uppercase text-[var(--ff-text-muted)]">Active</div>
-            <div className="text-lg font-mono font-bold text-emerald-400">{kpis.active}</div>
+            <div className="text-lg font-mono font-bold text-emerald-700 dark:text-emerald-300">{kpis.active}</div>
           </div>
           <div className="p-3 rounded-xl bg-[var(--ff-surface-muted)]/40 border border-[var(--ff-border-color)]">
             <div className="text-[10px] uppercase text-[var(--ff-text-muted)]">Warranty ≤30d</div>
-            <div className="text-lg font-mono font-bold text-amber-400">{kpis.warrantyAlerts}</div>
+            <div className="text-lg font-mono font-bold text-amber-700 dark:text-amber-300">{kpis.warrantyAlerts}</div>
           </div>
           <div className="p-3 rounded-xl bg-[var(--ff-surface-muted)]/40 border border-[var(--ff-border-color)]">
             <div className="text-[10px] uppercase text-[var(--ff-text-muted)]">Repairs Logged</div>
-            <div className="text-lg font-mono font-bold text-sky-400">{store.repairs.length}</div>
+            <div className="text-lg font-mono font-bold text-sky-700 dark:text-sky-300">{store.repairs.length}</div>
           </div>
         </div>
       </ThemeCard>
@@ -270,7 +270,7 @@ export const DeviceCommandCenter: React.FC = () => {
             <select
               value={devCategory}
               onChange={(e) => setDevCategory(e.target.value as DeviceCategory)}
-              className="h-10 rounded-xl px-3 bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+              className="h-10 rounded-xl px-3 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
             >
               {DEVICE_CATEGORIES.map((c) => (
                 <option key={c.id} value={c.id}>{c.label}</option>
@@ -318,7 +318,7 @@ export const DeviceCommandCenter: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => persist({ ...store, devices: store.devices.filter((x) => x.id !== d.id) })}
-                      className="p-1.5 rounded-lg text-rose-400 hover:bg-rose-500/10"
+                      className="p-1.5 rounded-lg text-rose-700 dark:text-rose-300 hover:bg-rose-500/10"
                       aria-label={`Remove ${d.name}`}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -388,7 +388,7 @@ export const DeviceCommandCenter: React.FC = () => {
             <select
               value={swLicense}
               onChange={(e) => setSwLicense(e.target.value as LicenseType)}
-              className="h-10 rounded-xl px-3 bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+              className="h-10 rounded-xl px-3 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
             >
               <option value="free">Free</option>
               <option value="open_source">Open Source</option>
@@ -400,7 +400,7 @@ export const DeviceCommandCenter: React.FC = () => {
             <select
               value={swDeviceId}
               onChange={(e) => setSwDeviceId(e.target.value)}
-              className="h-10 rounded-xl px-3 bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+              className="h-10 rounded-xl px-3 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
             >
               <option value="">All / Unassigned</option>
               {store.devices.map((d) => (
@@ -430,7 +430,7 @@ export const DeviceCommandCenter: React.FC = () => {
             <select
               value={repDeviceId}
               onChange={(e) => setRepDeviceId(e.target.value)}
-              className="h-10 rounded-xl px-3 bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+              className="h-10 rounded-xl px-3 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
             >
               <option value="">Select device...</option>
               {store.devices.map((d) => (

@@ -94,7 +94,7 @@ export const ExerciseAcademyView: React.FC<ExerciseAcademyViewProps> = ({
             onClick={() => setOnlyBookmarked((v) => !v)}
             className={`px-3 py-1 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 ${
               onlyBookmarked
-                ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/40'
                 : 'text-[var(--ff-text-secondary)] border-[var(--ff-border-color)]'
             }`}
           >
@@ -116,7 +116,7 @@ export const ExerciseAcademyView: React.FC<ExerciseAcademyViewProps> = ({
           <select
             value={category}
             onChange={(e) => setCategory(e.target.value as AcademyCategory | 'all')}
-            className="h-10 rounded-xl px-3 text-xs bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+            className="h-10 rounded-xl px-3 text-xs ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
             aria-label="Filter by category"
           >
             <option value="all">All Categories</option>
@@ -129,7 +129,7 @@ export const ExerciseAcademyView: React.FC<ExerciseAcademyViewProps> = ({
           <select
             value={muscle}
             onChange={(e) => setMuscle(e.target.value as MuscleGroup | 'all')}
-            className="h-10 rounded-xl px-3 text-xs bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+            className="h-10 rounded-xl px-3 text-xs ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
             aria-label="Filter by muscle group"
           >
             <option value="all">All Muscle Groups</option>
@@ -163,7 +163,7 @@ export const ExerciseAcademyView: React.FC<ExerciseAcademyViewProps> = ({
                   <div className="text-xs font-bold text-[var(--ff-text-primary)] truncate">{ex.name}</div>
                   <div className="text-[10px] text-[var(--ff-text-muted)]">{ex.equipment}</div>
                 </div>
-                {saved && <BookmarkCheck className="w-4 h-4 text-amber-400 shrink-0" />}
+                {saved && <BookmarkCheck className="w-4 h-4 text-amber-700 dark:text-amber-300 shrink-0" />}
               </button>
             );
           })}
@@ -194,7 +194,7 @@ export const ExerciseAcademyView: React.FC<ExerciseAcademyViewProps> = ({
                 <div className="flex items-center gap-2">
                   <ThemeButton variant="secondary" size="sm" onClick={() => toggleBookmark(active.id)}>
                     {store.bookmarkedIds.includes(active.id) ? (
-                      <BookmarkCheck className="w-4 h-4 text-amber-400" />
+                      <BookmarkCheck className="w-4 h-4 text-amber-700 dark:text-amber-300" />
                     ) : (
                       <Bookmark className="w-4 h-4" />
                     )}
@@ -255,7 +255,7 @@ export const ExerciseAcademyView: React.FC<ExerciseAcademyViewProps> = ({
               </div>
 
               <div className="text-xs space-y-1">
-                <h5 className="font-bold text-amber-400">Common Form Mistakes</h5>
+                <h5 className="font-bold text-amber-700 dark:text-amber-300">Common Form Mistakes</h5>
                 <ul className="list-disc list-inside space-y-0.5 text-[var(--ff-text-secondary)]">
                   {active.commonMistakes.map((m, i) => (
                     <li key={i}>{m}</li>
@@ -274,7 +274,7 @@ export const ExerciseAcademyView: React.FC<ExerciseAcademyViewProps> = ({
                   value={store.notesByExerciseId[active.id] || ''}
                   onChange={(e) => updateNote(active.id, e.target.value)}
                   placeholder="Add personal cue or modification notes..."
-                  className="w-full rounded-xl p-2.5 text-xs bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+                  className="w-full rounded-xl p-2.5 text-xs ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
                 />
               </div>
             </ThemeCard>

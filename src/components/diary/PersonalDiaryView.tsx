@@ -387,7 +387,7 @@ export const PersonalDiaryView: React.FC = () => {
       <ThemeCard className="p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-indigo-500/15 text-indigo-400">
+            <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
               <BookOpen className="w-5 h-5" />
             </div>
             <div>
@@ -433,11 +433,11 @@ export const PersonalDiaryView: React.FC = () => {
           </div>
           <div className="p-3 rounded-xl bg-[var(--ff-surface-muted)]/40 border border-[var(--ff-border-color)]">
             <div className="text-[10px] uppercase text-[var(--ff-text-muted)]">Pinned</div>
-            <div className="text-lg font-mono font-bold text-amber-400">{stats.pinned}</div>
+            <div className="text-lg font-mono font-bold text-amber-700 dark:text-amber-300">{stats.pinned}</div>
           </div>
           <div className="p-3 rounded-xl bg-[var(--ff-surface-muted)]/40 border border-[var(--ff-border-color)]">
             <div className="text-[10px] uppercase text-[var(--ff-text-muted)]">Favourites</div>
-            <div className="text-lg font-mono font-bold text-rose-400">{stats.fav}</div>
+            <div className="text-lg font-mono font-bold text-rose-700 dark:text-rose-300">{stats.fav}</div>
           </div>
         </div>
       </ThemeCard>
@@ -470,11 +470,11 @@ export const PersonalDiaryView: React.FC = () => {
       {/* ON THIS DAY */}
       {activeTab === 'entries' && onThisDay.length > 0 && (
         <ThemeCard className="p-4 border border-amber-500/35 bg-amber-500/8 space-y-2">
-          <div className="text-xs font-bold text-amber-300">On This Day (Previous Years)</div>
+          <div className="text-xs font-bold text-amber-700 dark:text-amber-300">On This Day (Previous Years)</div>
           {onThisDay.slice(0, 2).map((e) => (
             <div key={e.id} className="text-xs flex items-center justify-between gap-2">
               <span className="font-semibold text-[var(--ff-text-primary)]">{e.title}</span>
-              <span className="font-mono text-[11px] text-amber-300">{e.entryDate}</span>
+              <span className="font-mono text-[11px] text-amber-700 dark:text-amber-300">{e.entryDate}</span>
             </div>
           ))}
         </ThemeCard>
@@ -513,7 +513,7 @@ export const PersonalDiaryView: React.FC = () => {
               <select
                 value={categoryFilter}
                 onChange={(e) => setCategoryFilter(e.target.value)}
-                className="h-9 rounded-lg px-2 text-xs bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+                className="h-9 rounded-lg px-2 text-xs ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
               >
                 <option value="all">All Categories</option>
                 {allCategories.map((c) => (
@@ -525,7 +525,7 @@ export const PersonalDiaryView: React.FC = () => {
               <select
                 value={sortMode}
                 onChange={(e) => setSortMode(e.target.value as DiarySortMode)}
-                className="h-9 rounded-lg px-2 text-xs bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+                className="h-9 rounded-lg px-2 text-xs ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
               >
                 <option value="newest">Newest First</option>
                 <option value="oldest">Oldest First</option>
@@ -537,7 +537,7 @@ export const PersonalDiaryView: React.FC = () => {
                 onClick={() => setOnlyFav((v) => !v)}
                 className={`px-2.5 h-9 rounded-lg text-xs border inline-flex items-center gap-1 ${
                   onlyFav
-                    ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                    ? 'bg-rose-500/20 text-rose-700 dark:text-rose-300 border-rose-500/40'
                     : 'text-[var(--ff-text-muted)] border-[var(--ff-border-color)]'
                 }`}
               >
@@ -569,7 +569,7 @@ export const PersonalDiaryView: React.FC = () => {
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
-                        {entry.isPinned && <Pin className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
+                        {entry.isPinned && <Pin className="w-3.5 h-3.5 text-amber-700 dark:text-amber-300 shrink-0" />}
                         <h3 className="text-sm font-bold text-[var(--ff-text-primary)] truncate">
                           {entry.title}
                         </h3>
@@ -629,7 +629,7 @@ export const PersonalDiaryView: React.FC = () => {
                                 ),
                               })
                             }
-                            className="p-1.5 rounded-lg hover:bg-[var(--ff-surface-muted)] text-amber-400"
+                            className="p-1.5 rounded-lg hover:bg-[var(--ff-surface-muted)] text-amber-700 dark:text-amber-300"
                             title="Pin"
                           >
                             <Pin className="w-3.5 h-3.5" />
@@ -644,7 +644,7 @@ export const PersonalDiaryView: React.FC = () => {
                                 ),
                               })
                             }
-                            className="p-1.5 rounded-lg hover:bg-[var(--ff-surface-muted)] text-rose-400"
+                            className="p-1.5 rounded-lg hover:bg-[var(--ff-surface-muted)] text-rose-700 dark:text-rose-300"
                             title="Favourite"
                           >
                             <Heart className={`w-3.5 h-3.5 ${entry.favourite ? 'fill-current' : ''}`} />
@@ -682,7 +682,7 @@ export const PersonalDiaryView: React.FC = () => {
                                 ),
                               });
                             }}
-                            className="p-1.5 rounded-lg hover:bg-rose-500/10 text-rose-400"
+                            className="p-1.5 rounded-lg hover:bg-rose-500/10 text-rose-700 dark:text-rose-300"
                             title="Delete"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -750,7 +750,7 @@ export const PersonalDiaryView: React.FC = () => {
           </div>
 
           {duplicateMatch && (
-            <div className="p-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs text-amber-300">
+            <div className="p-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs text-amber-700 dark:text-amber-300">
               Heads up: another entry with the same title already exists on {entryDate}.
             </div>
           )}
@@ -768,7 +768,7 @@ export const PersonalDiaryView: React.FC = () => {
               <select
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
-                className="h-10 rounded-xl px-3 bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+                className="h-10 rounded-xl px-3 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
               >
                 {allCategories.map((c) => (
                   <option key={c.id} value={c.name}>
@@ -815,7 +815,7 @@ export const PersonalDiaryView: React.FC = () => {
             <button type="button" onClick={() => insertFormat('1. ')} className="p-1.5 rounded hover:bg-white/10" title="Numbered List"><ListOrdered className="w-3.5 h-3.5" /></button>
             <button type="button" onClick={() => insertFormat('> ')} className="p-1.5 rounded hover:bg-white/10" title="Quote"><Quote className="w-3.5 h-3.5" /></button>
             <label className="ml-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--ff-surface-card)] border border-[var(--ff-border-color)] text-[11px] font-semibold cursor-pointer">
-              <ImagePlus className="w-3.5 h-3.5 text-emerald-400" />
+              <ImagePlus className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-300" />
               <span>Attach Photo</span>
               <input type="file" accept="image/jpeg,image/png,image/webp" onChange={handleAttachPhoto} className="hidden" />
             </label>
@@ -832,7 +832,7 @@ export const PersonalDiaryView: React.FC = () => {
               onChange={(e) => setContent(e.target.value)}
               rows={12}
               placeholder="Write freely about your day, memories, or thoughts..."
-              className="w-full rounded-xl p-4 text-sm leading-relaxed bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--ff-accent)]"
+              className="w-full rounded-xl p-4 text-sm leading-relaxed ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--ff-accent)]"
             />
           )}
 
@@ -857,7 +857,7 @@ export const PersonalDiaryView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setAttachments((prev) => prev.filter((a) => a.attachmentId !== att.attachmentId))}
-                      className="text-[11px] text-rose-400 hover:underline"
+                      className="text-[11px] text-rose-700 dark:text-rose-300 hover:underline"
                     >
                       Remove photo
                     </button>
@@ -901,7 +901,7 @@ export const PersonalDiaryView: React.FC = () => {
                     isSelected
                       ? 'bg-[var(--ff-accent)] text-white border-transparent'
                       : count > 0
-                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
                       : 'bg-[var(--ff-surface-muted)]/35 border-[var(--ff-border-color)] text-[var(--ff-text-secondary)]'
                   } ${isToday ? 'ring-2 ring-amber-400/70' : ''}`}
                 >
@@ -986,17 +986,17 @@ export const PersonalDiaryView: React.FC = () => {
               </ThemeButton>
             </div>
             <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-dashed border-[var(--ff-border-color)] text-xs font-semibold cursor-pointer hover:bg-[var(--ff-surface-muted)]">
-              <Upload className="w-4 h-4 text-emerald-400" />
+              <Upload className="w-4 h-4 text-emerald-700 dark:text-emerald-300" />
               <span>Restore from JSON Backup (Safe Merge)</span>
               <input type="file" accept="application/json" onChange={handleRestoreFile} className="hidden" />
             </label>
-            {restorePreviewMsg && <p className="text-xs text-emerald-400">{restorePreviewMsg}</p>}
+            {restorePreviewMsg && <p className="text-xs text-emerald-700 dark:text-emerald-300">{restorePreviewMsg}</p>}
           </ThemeCard>
 
           <ThemeCard className="p-5 space-y-3">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-bold text-[var(--ff-text-primary)] inline-flex items-center gap-2">
-                <Bell className="w-4 h-4 text-amber-400" />
+                <Bell className="w-4 h-4 text-amber-700 dark:text-amber-300" />
                 Private Diary Reminders
               </h3>
               <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer">

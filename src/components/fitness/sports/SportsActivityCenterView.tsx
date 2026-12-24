@@ -78,7 +78,7 @@ export const SportsActivityCenterView: React.FC<SportsActivityCenterViewProps> =
       <ThemeCard className="p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-amber-500/15 text-amber-400">
+            <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-amber-500/15 text-amber-700 dark:text-amber-300">
               <Trophy className="w-5 h-5" />
             </div>
             <div>
@@ -99,7 +99,7 @@ export const SportsActivityCenterView: React.FC<SportsActivityCenterViewProps> =
           <select
             value={sport}
             onChange={(e) => setSport(e.target.value as SportCategory)}
-            className="h-10 rounded-xl px-3 text-xs bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+            className="h-10 rounded-xl px-3 text-xs ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
             aria-label="Sport category"
           >
             {SPORT_CATEGORIES.map((s) => (
@@ -131,7 +131,7 @@ export const SportsActivityCenterView: React.FC<SportsActivityCenterViewProps> =
           <select
             value={sessionType}
             onChange={(e) => setSessionType(e.target.value as 'match' | 'practice')}
-            className="h-10 rounded-xl px-3 text-xs bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+            className="h-10 rounded-xl px-3 text-xs ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
             aria-label="Session type"
           >
             <option value="practice">Practice</option>
@@ -188,7 +188,7 @@ export const SportsActivityCenterView: React.FC<SportsActivityCenterViewProps> =
                 <button
                   type="button"
                   onClick={() => handleDelete(s.id)}
-                  className="p-1.5 rounded-lg text-[var(--ff-text-muted)] hover:text-rose-400 hover:bg-rose-500/10"
+                  className="p-1.5 rounded-lg text-[var(--ff-text-muted)] hover:text-rose-700 dark:text-rose-300 hover:bg-rose-500/10"
                   aria-label={`Delete ${s.activityName}`}
                 >
                   <Trash2 className="w-3.5 h-3.5" />

@@ -36,22 +36,22 @@ export const PreRestoreDiffModal: React.FC<PreRestoreDiffModalProps> = ({
             {/* Totals strip */}
             <div className="grid grid-cols-3 gap-2.5 text-center font-mono">
               <div className="p-2.5 rounded-xl bg-emerald-500/12 border border-emerald-500/30">
-                <div className="text-lg font-bold text-emerald-400">+{diff.totalAdded}</div>
-                <div className="text-[10px] uppercase text-emerald-300">Added</div>
+                <div className="text-lg font-bold text-emerald-700 dark:text-emerald-300">+{diff.totalAdded}</div>
+                <div className="text-[10px] uppercase text-emerald-700 dark:text-emerald-300">Added</div>
               </div>
               <div className="p-2.5 rounded-xl bg-amber-500/12 border border-amber-500/30">
-                <div className="text-lg font-bold text-amber-400">~{diff.totalEdited}</div>
-                <div className="text-[10px] uppercase text-amber-300">Edited</div>
+                <div className="text-lg font-bold text-amber-700 dark:text-amber-300">~{diff.totalEdited}</div>
+                <div className="text-[10px] uppercase text-amber-700 dark:text-amber-300">Edited</div>
               </div>
               <div className="p-2.5 rounded-xl bg-rose-500/12 border border-rose-500/30">
-                <div className="text-lg font-bold text-rose-400">-{diff.totalRemoved}</div>
-                <div className="text-[10px] uppercase text-rose-300">Removed</div>
+                <div className="text-lg font-bold text-rose-700 dark:text-rose-300">-{diff.totalRemoved}</div>
+                <div className="text-[10px] uppercase text-rose-700 dark:text-rose-300">Removed</div>
               </div>
             </div>
 
             {diff.totalRemoved > 0 && (
               <div className="p-3 rounded-xl border border-rose-500/40 bg-rose-500/10 flex items-start gap-2 text-xs text-rose-200">
-                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <AlertTriangle className="w-4 h-4 text-rose-700 dark:text-rose-300 shrink-0 mt-0.5" />
                 <span>
                   This operation will remove <strong>{diff.totalRemoved}</strong> local item
                   {diff.totalRemoved === 1 ? '' : 's'} not present in {sourceLabel}.

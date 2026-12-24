@@ -217,14 +217,14 @@ export const FitnessPassportView: React.FC<FitnessPassportViewProps> = ({
       <ThemeCard className="p-5 border border-amber-500/35 bg-gradient-to-br from-slate-900/90 via-indigo-950/50 to-slate-900/90 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">
-            <div className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.2em] text-amber-300">
+            <div className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.2em] text-amber-700 dark:text-amber-300">
               <BookOpen className="w-3.5 h-3.5" />
               <span>Official Digital Collectible</span>
             </div>
             <h2 className="text-xl font-black tracking-tight text-white">MY FITNESS PASSPORT</h2>
             <p className="text-xs text-slate-300">
               Holder: <strong className="text-white">{ownerName || 'FocusFlow Explorer'}</strong> · ID:{' '}
-              <span className="font-mono text-amber-300">{collection.passportId}</span>
+              <span className="font-mono text-amber-700 dark:text-amber-300">{collection.passportId}</span>
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -247,17 +247,17 @@ export const FitnessPassportView: React.FC<FitnessPassportViewProps> = ({
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
           <div className="p-3 rounded-xl bg-white/5 border border-white/10">
             <div className="text-[10px] uppercase text-slate-400">Collected</div>
-            <div className="text-lg font-mono font-bold text-amber-300">
+            <div className="text-lg font-mono font-bold text-amber-700 dark:text-amber-300">
               {unlockedList.length}/{STAMP_CATALOG.length}
             </div>
           </div>
           <div className="p-3 rounded-xl bg-white/5 border border-white/10">
             <div className="text-[10px] uppercase text-slate-400">Completion</div>
-            <div className="text-lg font-mono font-bold text-emerald-300">{completionPct}%</div>
+            <div className="text-lg font-mono font-bold text-emerald-700 dark:text-emerald-300">{completionPct}%</div>
           </div>
           <div className="p-3 rounded-xl bg-white/5 border border-white/10">
             <div className="text-[10px] uppercase text-slate-400">Activities Logged</div>
-            <div className="text-lg font-mono font-bold text-sky-300">
+            <div className="text-lg font-mono font-bold text-sky-700 dark:text-sky-300">
               {collection.activityHistory.length}
             </div>
           </div>
@@ -272,7 +272,7 @@ export const FitnessPassportView: React.FC<FitnessPassportViewProps> = ({
         {/* Showcase Favourites */}
         {favouriteStamps.length > 0 && (
           <div className="space-y-1.5 pt-1 border-t border-white/10">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300 inline-flex items-center gap-1">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-300 inline-flex items-center gap-1">
               <Star className="w-3 h-3 fill-current" /> Favourite Showcase
             </div>
             <div className="flex flex-wrap gap-2">
@@ -316,7 +316,7 @@ export const FitnessPassportView: React.FC<FitnessPassportViewProps> = ({
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value as 'all' | 'unlocked' | 'locked')}
-              className="h-9 rounded-lg px-2.5 bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+              className="h-9 rounded-lg px-2.5 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
               aria-label="Filter by unlock status"
             >
               <option value="all">All Status</option>
@@ -326,7 +326,7 @@ export const FitnessPassportView: React.FC<FitnessPassportViewProps> = ({
             <select
               value={rarityFilter}
               onChange={(e) => setRarityFilter(e.target.value as 'all' | StampRarity)}
-              className="h-9 rounded-lg px-2.5 bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+              className="h-9 rounded-lg px-2.5 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
               aria-label="Filter by rarity"
             >
               <option value="all">All Rarities</option>
@@ -397,7 +397,7 @@ export const FitnessPassportView: React.FC<FitnessPassportViewProps> = ({
               <select
                 value={customCat}
                 onChange={(e) => setCustomCat(e.target.value as StampCategory)}
-                className="h-10 rounded-xl px-3 text-xs bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+                className="h-10 rounded-xl px-3 text-xs ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
                 aria-label="Activity category"
               >
                 <option value="walking">Walking</option>
@@ -488,7 +488,7 @@ export const FitnessPassportView: React.FC<FitnessPassportViewProps> = ({
                   {selectedDef.unlockCondition}
                 </div>
                 {unlocked?.unlockedAt && (
-                  <div className="text-[11px] font-mono text-emerald-400">
+                  <div className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300">
                     Unlocked on {unlocked.unlockedAt.slice(0, 10)}
                   </div>
                 )}
@@ -507,7 +507,7 @@ export const FitnessPassportView: React.FC<FitnessPassportViewProps> = ({
                     );
                   }}
                 >
-                  <Star className={`w-3.5 h-3.5 ${isFav ? 'fill-current text-amber-400' : ''}`} />
+                  <Star className={`w-3.5 h-3.5 ${isFav ? 'fill-current text-amber-700 dark:text-amber-300' : ''}`} />
                   <span>{isFav ? 'Unpin from Showcase' : 'Pin to Showcase'}</span>
                 </ThemeButton>
               )}

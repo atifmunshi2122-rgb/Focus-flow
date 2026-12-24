@@ -132,7 +132,7 @@ export const MistakeMemoryView: React.FC = () => {
       <ThemeCard className="p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-amber-500/15 text-amber-400">
+            <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-amber-500/15 text-amber-700 dark:text-amber-300">
               <Brain className="w-5 h-5" />
             </div>
             <div>
@@ -152,15 +152,15 @@ export const MistakeMemoryView: React.FC = () => {
           </div>
           <div className="p-3 rounded-xl bg-[var(--ff-surface-muted)]/40 border border-[var(--ff-border-color)]">
             <div className="text-[10px] uppercase text-[var(--ff-text-muted)]">Repeated</div>
-            <div className="text-lg font-mono font-bold text-amber-400">{analytics.repeatedCount}</div>
+            <div className="text-lg font-mono font-bold text-amber-700 dark:text-amber-300">{analytics.repeatedCount}</div>
           </div>
           <div className="p-3 rounded-xl bg-[var(--ff-surface-muted)]/40 border border-[var(--ff-border-color)]">
             <div className="text-[10px] uppercase text-[var(--ff-text-muted)]">Learned</div>
-            <div className="text-lg font-mono font-bold text-emerald-400">{analytics.learnedCount}</div>
+            <div className="text-lg font-mono font-bold text-emerald-700 dark:text-emerald-300">{analytics.learnedCount}</div>
           </div>
           <div className="p-3 rounded-xl bg-[var(--ff-surface-muted)]/40 border border-[var(--ff-border-color)]">
             <div className="text-[10px] uppercase text-[var(--ff-text-muted)]">Missed Commitments</div>
-            <div className="text-lg font-mono font-bold text-sky-400">{analytics.missedCommitmentsCount}</div>
+            <div className="text-lg font-mono font-bold text-sky-700 dark:text-sky-300">{analytics.missedCommitmentsCount}</div>
           </div>
         </div>
       </ThemeCard>
@@ -196,7 +196,7 @@ export const MistakeMemoryView: React.FC = () => {
             <select
               value={sourceModule}
               onChange={(e) => setSourceModule(e.target.value as MistakeSourceModule)}
-              className="h-10 rounded-xl px-3 bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+              className="h-10 rounded-xl px-3 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
             >
               <option value="manual">Manual Entry</option>
               <option value="study_quiz">Study Quiz</option>
@@ -208,7 +208,7 @@ export const MistakeMemoryView: React.FC = () => {
             <select
               value={classification}
               onChange={(e) => setClassification(e.target.value as MistakeClassification)}
-              className="h-10 rounded-xl px-3 bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+              className="h-10 rounded-xl px-3 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
             >
               <option value="learning_mistake">Learning Mistake</option>
               <option value="missed_commitment">Missed Commitment</option>
@@ -253,7 +253,7 @@ export const MistakeMemoryView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => persist({ ...store, records: store.records.filter((x) => x.id !== r.id) })}
-                        className="p-1.5 rounded-lg text-rose-400 hover:bg-rose-500/10"
+                        className="p-1.5 rounded-lg text-rose-700 dark:text-rose-300 hover:bg-rose-500/10"
                         aria-label={`Delete ${r.title}`}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -262,8 +262,8 @@ export const MistakeMemoryView: React.FC = () => {
                   </div>
                   {(r.userAnswer || r.correctAnswer) && (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-2.5 rounded-lg bg-[var(--ff-surface-muted)]/40 font-mono text-[11px]">
-                      <div>Your Answer: <span className="text-amber-300">{r.userAnswer || 'Not recorded'}</span></div>
-                      <div>Correct Answer: <span className="text-emerald-300">{r.correctAnswer || 'Not provided'}</span></div>
+                      <div>Your Answer: <span className="text-amber-700 dark:text-amber-300">{r.userAnswer || 'Not recorded'}</span></div>
+                      <div>Correct Answer: <span className="text-emerald-700 dark:text-emerald-300">{r.correctAnswer || 'Not provided'}</span></div>
                     </div>
                   )}
                   <div className="text-[11px] text-[var(--ff-text-muted)]">Why: {r.reason}</div>
@@ -299,7 +299,7 @@ export const MistakeMemoryView: React.FC = () => {
       {tab === 'review' && (
         <div className="space-y-3">
           {dueRecords.length === 0 ? (
-            <ThemeCard className="p-8 text-center text-xs text-emerald-400">
+            <ThemeCard className="p-8 text-center text-xs text-emerald-700 dark:text-emerald-300">
               All scheduled mistake reviews are caught up!
             </ThemeCard>
           ) : (
@@ -322,7 +322,7 @@ export const MistakeMemoryView: React.FC = () => {
                     Recalled Correctly
                   </ThemeButton>
                   <ThemeButton variant="ghost" size="sm" onClick={() => handleReview(r.id, 'marked_learned')}>
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> Mark Learned
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-300" /> Mark Learned
                   </ThemeButton>
                 </div>
               </ThemeCard>

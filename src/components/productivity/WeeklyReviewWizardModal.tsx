@@ -81,7 +81,7 @@ export const WeeklyReviewWizardModal: React.FC<WeeklyReviewWizardModalProps> = (
                 Unfinished Tasks ({stats.unfinishedTasks.length})
               </h4>
               {stats.unfinishedTasks.length === 0 ? (
-                <p className="text-emerald-400">Clean slate! Zero unfinished tasks from last week.</p>
+                <p className="text-emerald-700 dark:text-emerald-300">Clean slate! Zero unfinished tasks from last week.</p>
               ) : (
                 <ul className="space-y-1.5 max-h-40 overflow-y-auto">
                   {stats.unfinishedTasks.map((t) => (
@@ -106,7 +106,7 @@ export const WeeklyReviewWizardModal: React.FC<WeeklyReviewWizardModalProps> = (
               <p className="text-sm font-mono font-bold text-[var(--ff-text-primary)]">
                 Spent {stats.budgetSpentLabel} / {stats.budgetLimitLabel}
               </p>
-              <p className={stats.overspent ? 'text-rose-400 font-semibold' : 'text-emerald-400 font-semibold'}>
+              <p className={stats.overspent ? 'text-rose-700 dark:text-rose-300 font-semibold' : 'text-emerald-700 dark:text-emerald-300 font-semibold'}>
                 {stats.overspent
                   ? 'You crossed your weekly/monthly budget target. Review micro-leaks and subscriptions.'
                   : 'Spending stayed within target this week!'}
@@ -119,7 +119,7 @@ export const WeeklyReviewWizardModal: React.FC<WeeklyReviewWizardModalProps> = (
               <h4 className="font-bold text-sm text-[var(--ff-text-primary)]">Weakest Study Subject</h4>
               {stats.weakSubjectName ? (
                 <>
-                  <p className="text-sm font-bold text-amber-300">
+                  <p className="text-sm font-bold text-amber-700 dark:text-amber-300">
                     {stats.weakSubjectName} ({stats.weakSubjectPct}% mastered)
                   </p>
                   <p className="text-[var(--ff-text-muted)]">
@@ -137,7 +137,7 @@ export const WeeklyReviewWizardModal: React.FC<WeeklyReviewWizardModalProps> = (
               <h4 className="font-bold text-sm text-[var(--ff-text-primary)]">Overdue Revisions</h4>
               <p
                 className={`text-2xl font-mono font-bold ${
-                  stats.overdueRevisionsCount > 0 ? 'text-rose-400' : 'text-emerald-400'
+                  stats.overdueRevisionsCount > 0 ? 'text-rose-700 dark:text-rose-300' : 'text-emerald-700 dark:text-emerald-300'
                 }`}
               >
                 {stats.overdueRevisionsCount}
@@ -152,7 +152,7 @@ export const WeeklyReviewWizardModal: React.FC<WeeklyReviewWizardModalProps> = (
 
           {step === 4 && (
             <div className="space-y-3">
-              <div className="flex items-center gap-2 text-emerald-400 font-bold text-sm">
+              <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-300 font-bold text-sm">
                 <CalendarCheck2 className="w-5 h-5" />
                 <span>Ready for Next Week</span>
               </div>

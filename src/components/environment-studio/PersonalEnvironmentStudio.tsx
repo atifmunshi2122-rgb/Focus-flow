@@ -148,7 +148,7 @@ export const PersonalEnvironmentStudio: React.FC = () => {
       <ThemeCard className={`p-5 bg-gradient-to-br ${BG_GRADIENTS[activeEnv?.backgroundStyle || 'glass_dark']} space-y-4`}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-indigo-500/20 text-indigo-300">
+            <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-indigo-500/20 text-indigo-700 dark:text-indigo-300">
               <Layers className="w-5 h-5" />
             </div>
             <div>
@@ -190,7 +190,7 @@ export const PersonalEnvironmentStudio: React.FC = () => {
             <select
               value={newCollection}
               onChange={(e) => setNewCollection(e.target.value)}
-              className="h-10 rounded-xl px-3 text-xs bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+              className="h-10 rounded-xl px-3 text-xs ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
             >
               {store.collections.map((c) => (
                 <option key={c} value={c}>{c}</option>
@@ -239,7 +239,7 @@ export const PersonalEnvironmentStudio: React.FC = () => {
                             ),
                           })
                         }
-                        className="p-1.5 rounded-lg text-amber-400 hover:bg-[var(--ff-surface-muted)]"
+                        className="p-1.5 rounded-lg text-amber-700 dark:text-amber-300 hover:bg-[var(--ff-surface-muted)]"
                         title="Favourite"
                       >
                         <Star className={`w-3.5 h-3.5 ${env.favourite ? 'fill-current' : ''}`} />
@@ -248,7 +248,7 @@ export const PersonalEnvironmentStudio: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => persist({ ...store, environments: store.environments.filter((x) => x.id !== env.id) })}
-                          className="p-1.5 rounded-lg text-rose-400 hover:bg-rose-500/10"
+                          className="p-1.5 rounded-lg text-rose-700 dark:text-rose-300 hover:bg-rose-500/10"
                           title="Delete"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -288,7 +288,7 @@ export const PersonalEnvironmentStudio: React.FC = () => {
                       className="p-1 rounded hover:bg-white/10"
                       title="Show / Hide"
                     >
-                      {w.hidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5 text-emerald-400" />}
+                      {w.hidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-300" />}
                     </button>
                   </div>
                 </div>
@@ -306,7 +306,7 @@ export const PersonalEnvironmentStudio: React.FC = () => {
               <select
                 value={activeEnv.backgroundStyle}
                 onChange={(e) => updateActiveEnv({ backgroundStyle: e.target.value as EnvironmentProfile['backgroundStyle'] })}
-                className="w-full h-10 rounded-xl px-3 bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+                className="w-full h-10 rounded-xl px-3 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
               >
                 <option value="glass_dark">Glass Dark</option>
                 <option value="aurora">Aurora Glow</option>
@@ -320,7 +320,7 @@ export const PersonalEnvironmentStudio: React.FC = () => {
               <select
                 value={activeEnv.ambientPreset}
                 onChange={(e) => updateActiveEnv({ ambientPreset: e.target.value as EnvironmentProfile['ambientPreset'] })}
-                className="w-full h-10 rounded-xl px-3 bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+                className="w-full h-10 rounded-xl px-3 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
               >
                 <option value="off">Off</option>
                 <option value="rain">Rain</option>

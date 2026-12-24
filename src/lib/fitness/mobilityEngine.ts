@@ -68,7 +68,7 @@ export const MOBILITY_TEMPLATES: MobilitySessionTemplate[] = [
   {
     id: 'mob_morning',
     category: 'morning_mobility',
-    title: '5-Min Morning Unwind',
+    title: '4-Min Morning Unwind',
     description: 'Gentle joint circles and spine waves to ease into the day.',
     steps: [
       { id: 'mm1', name: 'Shoulder Rolls', durationSec: 45, cue: 'Slow circles backward, then forward.' },
@@ -103,7 +103,7 @@ export const MOBILITY_TEMPLATES: MobilitySessionTemplate[] = [
   {
     id: 'mob_back',
     category: 'back_hip',
-    title: '5-Min Back & Hip Openers',
+    title: '3-Min Back & Hip Openers',
     description: 'Relieve sitting stiffness around hips and lower back.',
     steps: [
       { id: 'mb1', name: 'Seated Torso Twists', durationSec: 60, cue: 'Sit tall, exhale gently into each twist.' },
@@ -114,7 +114,7 @@ export const MOBILITY_TEMPLATES: MobilitySessionTemplate[] = [
   {
     id: 'mob_lower',
     category: 'lower_body',
-    title: '4-Min Lower Body Mobility',
+    title: '3-Min Lower Body Mobility',
     description: 'Easy ankle, calf, and hamstring movement.',
     steps: [
       { id: 'ml1', name: 'Ankle Circles', durationSec: 45, cue: 'Slow circles clockwise and counter-clockwise.' },
@@ -125,7 +125,7 @@ export const MOBILITY_TEMPLATES: MobilitySessionTemplate[] = [
   {
     id: 'mob_full',
     category: 'full_body_stretch',
-    title: '6-Min Full Body Stretch',
+    title: '4-Min Full Body Stretch',
     description: 'Head-to-toe comfortable stretch sequence.',
     steps: [
       { id: 'mf1', name: 'Arm Cross-Body Stretch', durationSec: 60, cue: 'Hold gently 30s per arm.' },

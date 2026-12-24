@@ -232,7 +232,7 @@ export const PersonalMemoryOSView: React.FC = () => {
       <ThemeCard className="p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-violet-500/15 text-violet-400">
+            <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-violet-500/15 text-violet-700 dark:text-violet-300">
               <BookmarkCheck className="w-5 h-5" />
             </div>
             <div>
@@ -252,19 +252,19 @@ export const PersonalMemoryOSView: React.FC = () => {
           </div>
           <div className="p-3 rounded-xl bg-[var(--ff-surface-muted)]/40 border border-[var(--ff-border-color)]">
             <div className="text-[10px] uppercase text-[var(--ff-text-muted)]">Lessons</div>
-            <div className="text-lg font-mono font-bold text-indigo-300">{insights.totalLessons}</div>
+            <div className="text-lg font-mono font-bold text-indigo-700 dark:text-indigo-300">{insights.totalLessons}</div>
           </div>
           <div className="p-3 rounded-xl bg-[var(--ff-surface-muted)]/40 border border-[var(--ff-border-color)]">
             <div className="text-[10px] uppercase text-[var(--ff-text-muted)]">Mistakes (Linked)</div>
-            <div className="text-lg font-mono font-bold text-amber-400">{linkedMistakeCount}</div>
+            <div className="text-lg font-mono font-bold text-amber-700 dark:text-amber-300">{linkedMistakeCount}</div>
           </div>
           <div className="p-3 rounded-xl bg-[var(--ff-surface-muted)]/40 border border-[var(--ff-border-color)]">
             <div className="text-[10px] uppercase text-[var(--ff-text-muted)]">Inbox</div>
-            <div className="text-lg font-mono font-bold text-sky-400">{insights.inboxPending}</div>
+            <div className="text-lg font-mono font-bold text-sky-700 dark:text-sky-300">{insights.inboxPending}</div>
           </div>
           <div className="p-3 rounded-xl bg-[var(--ff-surface-muted)]/40 border border-[var(--ff-border-color)]">
             <div className="text-[10px] uppercase text-[var(--ff-text-muted)]">Due Reviews</div>
-            <div className="text-lg font-mono font-bold text-emerald-400">{insights.dueToday}</div>
+            <div className="text-lg font-mono font-bold text-emerald-700 dark:text-emerald-300">{insights.dueToday}</div>
           </div>
         </div>
       </ThemeCard>
@@ -303,7 +303,7 @@ export const PersonalMemoryOSView: React.FC = () => {
             <select
               value={memCat}
               onChange={(e) => setMemCat(e.target.value)}
-              className="h-10 rounded-xl px-3 bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+              className="h-10 rounded-xl px-3 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
             >
               {allCategories.map((c) => (
                 <option key={c} value={c}>{c}</option>
@@ -312,7 +312,7 @@ export const PersonalMemoryOSView: React.FC = () => {
             <select
               value={memImportance}
               onChange={(e) => setMemImportance(e.target.value as MemoryImportance)}
-              className="h-10 rounded-xl px-3 bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+              className="h-10 rounded-xl px-3 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
             >
               <option value="low">Importance: Low</option>
               <option value="normal">Importance: Normal</option>
@@ -327,7 +327,7 @@ export const PersonalMemoryOSView: React.FC = () => {
               value={memContent}
               onChange={(e) => setMemContent(e.target.value)}
               placeholder="Write what you want to remember (never store passwords or tokens)..."
-              className="sm:col-span-2 lg:col-span-3 rounded-xl p-3 bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)] text-xs"
+              className="sm:col-span-2 lg:col-span-3 rounded-xl p-3 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)] text-xs"
             />
             <ThemeButton type="submit" variant="primary" size="sm">
               <Sparkles className="w-3.5 h-3.5" /> Save Memory Locally
@@ -354,7 +354,7 @@ export const PersonalMemoryOSView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => persist({ ...store, memories: store.memories.map((x) => (x.id === m.id ? { ...x, pinned: !x.pinned } : x)) })}
-                      className="p-1.5 rounded-lg text-amber-400 hover:bg-amber-500/10"
+                      className="p-1.5 rounded-lg text-amber-700 dark:text-amber-300 hover:bg-amber-500/10"
                       title="Pin"
                     >
                       <Pin className="w-3.5 h-3.5" />
@@ -455,7 +455,7 @@ export const PersonalMemoryOSView: React.FC = () => {
       {tab === 'review' && (
         <div className="space-y-2.5">
           {dueMemories.length === 0 ? (
-            <ThemeCard className="p-6 text-center text-xs text-emerald-400">No memories due today.</ThemeCard>
+            <ThemeCard className="p-6 text-center text-xs text-emerald-700 dark:text-emerald-300">No memories due today.</ThemeCard>
           ) : (
             dueMemories.map((m) => (
               <ThemeCard key={m.id} className="p-4 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -478,8 +478,8 @@ export const PersonalMemoryOSView: React.FC = () => {
         <ThemeCard className="p-5 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
           <div><div className="text-[var(--ff-text-muted)]">Total Active</div><div className="text-lg font-mono font-bold">{insights.totalMemories}</div></div>
           <div><div className="text-[var(--ff-text-muted)]">Pinned</div><div className="text-lg font-mono font-bold">{insights.pinned}</div></div>
-          <div><div className="text-[var(--ff-text-muted)]">Learned</div><div className="text-lg font-mono font-bold text-emerald-400">{insights.learned}</div></div>
-          <div><div className="text-[var(--ff-text-muted)]">Cleanup Candidates</div><div className="text-lg font-mono font-bold text-amber-400">{insights.cleanupCandidates}</div></div>
+          <div><div className="text-[var(--ff-text-muted)]">Learned</div><div className="text-lg font-mono font-bold text-emerald-700 dark:text-emerald-300">{insights.learned}</div></div>
+          <div><div className="text-[var(--ff-text-muted)]">Cleanup Candidates</div><div className="text-lg font-mono font-bold text-amber-700 dark:text-amber-300">{insights.cleanupCandidates}</div></div>
         </ThemeCard>
       )}
 
@@ -491,7 +491,7 @@ export const PersonalMemoryOSView: React.FC = () => {
               <span>{m.title}</span>
               <div className="flex gap-1.5">
                 <ThemeButton variant="secondary" size="sm" onClick={() => persist({ ...store, memories: store.memories.map((x) => (x.id === m.id ? { ...x, archived: false } : x)) })}>Restore</ThemeButton>
-                <button type="button" onClick={() => persist({ ...store, memories: store.memories.filter((x) => x.id !== m.id) })} className="p-1.5 rounded text-rose-400 hover:bg-rose-500/10" title="Delete permanently"><Trash2 className="w-3.5 h-3.5" /></button>
+                <button type="button" onClick={() => persist({ ...store, memories: store.memories.filter((x) => x.id !== m.id) })} className="p-1.5 rounded text-rose-700 dark:text-rose-300 hover:bg-rose-500/10" title="Delete permanently"><Trash2 className="w-3.5 h-3.5" /></button>
               </div>
             </div>
           ))}
@@ -510,7 +510,7 @@ export const PersonalMemoryOSView: React.FC = () => {
               <Download className="w-3.5 h-3.5" /> Export Backup JSON
             </ThemeButton>
             <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-dashed border-[var(--ff-border-color)] cursor-pointer font-semibold">
-              <Upload className="w-3.5 h-3.5 text-emerald-400" /> Restore JSON
+              <Upload className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-300" /> Restore JSON
               <input type="file" accept="application/json" onChange={handleRestore} className="hidden" />
             </label>
           </div>

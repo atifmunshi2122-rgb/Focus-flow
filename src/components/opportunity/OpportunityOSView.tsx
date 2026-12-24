@@ -176,7 +176,7 @@ export const OpportunityOSView: React.FC = () => {
       <ThemeCard className="p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-emerald-500/15 text-emerald-400">
+            <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
               <Compass className="w-5 h-5" />
             </div>
             <div>
@@ -217,15 +217,15 @@ export const OpportunityOSView: React.FC = () => {
           </div>
           <div className="p-3 rounded-xl bg-[var(--ff-surface-muted)]/40 border border-[var(--ff-border-color)]">
             <div className="text-[10px] uppercase text-[var(--ff-text-muted)]">Due ≤ 7 Days</div>
-            <div className="text-lg font-mono font-bold text-amber-400">{analytics.dueSoonCount}</div>
+            <div className="text-lg font-mono font-bold text-amber-700 dark:text-amber-300">{analytics.dueSoonCount}</div>
           </div>
           <div className="p-3 rounded-xl bg-[var(--ff-surface-muted)]/40 border border-[var(--ff-border-color)]">
             <div className="text-[10px] uppercase text-[var(--ff-text-muted)]">Needs Verification</div>
-            <div className="text-lg font-mono font-bold text-sky-400">{analytics.unverifiedCount}</div>
+            <div className="text-lg font-mono font-bold text-sky-700 dark:text-sky-300">{analytics.unverifiedCount}</div>
           </div>
           <div className="p-3 rounded-xl bg-[var(--ff-surface-muted)]/40 border border-[var(--ff-border-color)]">
             <div className="text-[10px] uppercase text-[var(--ff-text-muted)]">Applied</div>
-            <div className="text-lg font-mono font-bold text-emerald-400">{analytics.appliedCount}</div>
+            <div className="text-lg font-mono font-bold text-emerald-700 dark:text-emerald-300">{analytics.appliedCount}</div>
           </div>
         </div>
       </ThemeCard>
@@ -266,7 +266,7 @@ export const OpportunityOSView: React.FC = () => {
                 const meta = OPPORTUNITY_CATEGORIES.find((x) => x.id === c);
                 if (meta) setSubcategory(meta.subcategories[0]);
               }}
-              className="h-10 rounded-xl px-3 bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+              className="h-10 rounded-xl px-3 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
             >
               {OPPORTUNITY_CATEGORIES.map((c) => (
                 <option key={c.id} value={c.id}>{c.label}</option>
@@ -275,7 +275,7 @@ export const OpportunityOSView: React.FC = () => {
             <select
               value={subcategory}
               onChange={(e) => setSubcategory(e.target.value)}
-              className="h-10 rounded-xl px-3 bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+              className="h-10 rounded-xl px-3 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
             >
               {(OPPORTUNITY_CATEGORIES.find((x) => x.id === category)?.subcategories || []).map((sub) => (
                 <option key={sub} value={sub}>{sub}</option>
@@ -286,7 +286,7 @@ export const OpportunityOSView: React.FC = () => {
             <select
               value={verification}
               onChange={(e) => setVerification(e.target.value as VerificationStatus)}
-              className="h-10 rounded-xl px-3 bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+              className="h-10 rounded-xl px-3 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
             >
               <option value="needs_verification">Needs Verification</option>
               <option value="official_source">Official Source Available</option>
@@ -311,7 +311,7 @@ export const OpportunityOSView: React.FC = () => {
             <select
               value={catFilter}
               onChange={(e) => setCatFilter(e.target.value as 'all' | OpportunityCategory)}
-              className="h-10 rounded-xl px-3 text-xs bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+              className="h-10 rounded-xl px-3 text-xs ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
             >
               <option value="all">All Categories</option>
               {OPPORTUNITY_CATEGORIES.map((c) => (
@@ -352,7 +352,7 @@ export const OpportunityOSView: React.FC = () => {
                       <select
                         value={o.status}
                         onChange={(e) => handleStatusChange(o.id, e.target.value as OpportunityStatus)}
-                        className="h-8 rounded-lg px-2 text-[11px] bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+                        className="h-8 rounded-lg px-2 text-[11px] ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
                       >
                         {PIPELINE_STATUSES.map((st) => (
                           <option key={st.id} value={st.id}>{st.label}</option>
@@ -360,14 +360,14 @@ export const OpportunityOSView: React.FC = () => {
                       </select>
                       <div className="flex items-center gap-1.5">
                         {isSafeHttpUrl(o.officialWebsite) && (
-                          <a href={o.officialWebsite} target="_blank" rel="noopener noreferrer" className="p-1.5 rounded-lg text-sky-400 hover:bg-sky-500/10" title="Open Official Source">
+                          <a href={o.officialWebsite} target="_blank" rel="noopener noreferrer" className="p-1.5 rounded-lg text-sky-700 dark:text-sky-300 hover:bg-sky-500/10" title="Open Official Source">
                             <ExternalLink className="w-3.5 h-3.5" />
                           </a>
                         )}
                         <button
                           type="button"
                           onClick={() => persist({ ...store, opportunities: store.opportunities.filter((x) => x.id !== o.id) })}
-                          className="p-1.5 rounded-lg text-rose-400 hover:bg-rose-500/10"
+                          className="p-1.5 rounded-lg text-rose-700 dark:text-rose-300 hover:bg-rose-500/10"
                           aria-label={`Delete ${o.title}`}
                         >
                           <Trash2 className="w-3.5 h-3.5" />

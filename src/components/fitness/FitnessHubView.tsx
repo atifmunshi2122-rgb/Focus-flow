@@ -433,6 +433,7 @@ export const FitnessHubView: React.FC = () => {
             ariaLabel="Fitness Hub Sections"
             value={subTab}
             onChange={setSubTab}
+            wrap
             options={[
               { id: 'diet', label: 'Diet & ₹ Budget' },
               { id: 'home_workout', label: 'Home (No Gear)' },

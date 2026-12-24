@@ -30,7 +30,7 @@ export const SipStepUpCalculatorCard: React.FC = () => {
   return (
     <ThemeCard className="p-5 space-y-4">
       <div className="flex items-center gap-2.5">
-        <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-emerald-500/15 text-emerald-400">
+        <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
           <TrendingUp className="w-5 h-5" />
         </div>
         <div>
@@ -112,20 +112,20 @@ export const SipStepUpCalculatorCard: React.FC = () => {
           </div>
         </div>
         <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30">
-          <div className="text-[11px] text-emerald-300">Final Corpus (Pre-Tax)</div>
-          <div className="text-base font-mono font-bold text-emerald-300 mt-0.5">
+          <div className="text-[11px] text-emerald-700 dark:text-emerald-300">Final Corpus (Pre-Tax)</div>
+          <div className="text-base font-mono font-bold text-emerald-700 dark:text-emerald-300 mt-0.5">
             {formatInr(result.finalCorpus)}
           </div>
         </div>
         <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30">
-          <div className="text-[11px] text-amber-300">Est. LTCG Tax (12.5%)</div>
-          <div className="text-base font-mono font-bold text-amber-300 mt-0.5">
+          <div className="text-[11px] text-amber-700 dark:text-amber-300">Est. LTCG Tax (12.5%)</div>
+          <div className="text-base font-mono font-bold text-amber-700 dark:text-amber-300 mt-0.5">
             {formatInr(result.estimatedLtcgTax)}
           </div>
         </div>
         <div className="p-3 rounded-xl bg-indigo-500/10 border border-indigo-500/30">
-          <div className="text-[11px] text-indigo-300">Real Value (Post-Tax)</div>
-          <div className="text-base font-mono font-bold text-indigo-300 mt-0.5">
+          <div className="text-[11px] text-indigo-700 dark:text-indigo-300">Real Value (Post-Tax)</div>
+          <div className="text-base font-mono font-bold text-indigo-700 dark:text-indigo-300 mt-0.5">
             {formatInr(result.postTaxRealValue)}
           </div>
         </div>
@@ -157,8 +157,8 @@ export const SipStepUpCalculatorCard: React.FC = () => {
                   <td className="py-1.5 px-3 text-left font-bold">Yr {row.year}</td>
                   <td className="py-1.5 px-3">{formatInr(row.monthlySip)}</td>
                   <td className="py-1.5 px-3">{formatInr(row.totalInvested)}</td>
-                  <td className="py-1.5 px-3 text-emerald-400 font-semibold">{formatInr(row.corpus)}</td>
-                  <td className="py-1.5 px-3 text-indigo-300">{formatInr(row.realValue)}</td>
+                  <td className="py-1.5 px-3 text-emerald-700 dark:text-emerald-300 font-semibold">{formatInr(row.corpus)}</td>
+                  <td className="py-1.5 px-3 text-indigo-700 dark:text-indigo-300">{formatInr(row.realValue)}</td>
                 </tr>
               ))}
             </tbody>

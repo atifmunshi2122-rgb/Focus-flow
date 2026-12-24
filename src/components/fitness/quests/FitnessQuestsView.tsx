@@ -74,7 +74,7 @@ export const FitnessQuestsView: React.FC<FitnessQuestsViewProps> = ({
     <div className="space-y-4">
       <ThemeCard className="p-5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-amber-500/15 text-amber-400">
+          <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-amber-500/15 text-amber-700 dark:text-amber-300">
             <Award className="w-5 h-5" />
           </div>
           <div>
@@ -117,11 +117,11 @@ export const FitnessQuestsView: React.FC<FitnessQuestsViewProps> = ({
             </div>
 
             <div className="flex items-center justify-between text-[11px]">
-              <span className="font-mono text-amber-400">
+              <span className="font-mono text-amber-700 dark:text-amber-300">
                 +{quest.rewardTokens} Token · +{quest.rewardBossTickets} Tickets
               </span>
               {rewardClaimed ? (
-                <span className="inline-flex items-center gap-1 text-emerald-400 font-semibold">
+                <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300 font-semibold">
                   <CheckCircle2 className="w-3.5 h-3.5" /> Claimed
                 </span>
               ) : completed ? (

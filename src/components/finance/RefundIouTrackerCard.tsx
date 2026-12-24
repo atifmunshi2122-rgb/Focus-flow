@@ -132,7 +132,7 @@ export const RefundIouTrackerCard: React.FC = () => {
     <ThemeCard className="p-5 space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-emerald-500/15 text-emerald-400">
+          <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
             <ArrowDownLeft className="w-5 h-5" />
           </div>
           <div>
@@ -146,14 +146,14 @@ export const RefundIouTrackerCard: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="px-2.5 py-1 rounded-lg bg-amber-500/12 border border-amber-500/30 text-amber-300 font-mono font-semibold">
+          <span className="px-2.5 py-1 rounded-lg bg-amber-500/12 border border-amber-500/30 text-amber-700 dark:text-amber-300 font-mono font-semibold">
             Pending: {formatCurrency(summary.pendingPaise, currency)}
           </span>
-          <span className="px-2.5 py-1 rounded-lg bg-emerald-500/12 border border-emerald-500/30 text-emerald-300 font-mono font-semibold">
+          <span className="px-2.5 py-1 rounded-lg bg-emerald-500/12 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 font-mono font-semibold">
             Received: {formatCurrency(summary.receivedPaise, currency)}
           </span>
           {summary.overdueCount > 0 && (
-            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-300 font-semibold">
+            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-700 dark:text-rose-300 font-semibold">
               <AlertTriangle className="w-3.5 h-3.5" />
               {summary.overdueCount} overdue
             </span>
@@ -162,12 +162,12 @@ export const RefundIouTrackerCard: React.FC = () => {
       </div>
 
       {/* Quick Add Form */}
-      <form onSubmit={handleAdd} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+      <form onSubmit={handleAdd} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
         <ThemeInput
           placeholder="e.g. Amazon keyboard return"
           value={title}
           onChange={(e) => setTitle(e.target.value)}
-          className="lg:col-span-2"
+          className="sm:col-span-2"
         />
         <ThemeInput
           placeholder="From (Friend / Store)"
@@ -177,7 +177,7 @@ export const RefundIouTrackerCard: React.FC = () => {
         <select
           value={type}
           onChange={(e) => setType(e.target.value as RefundIouType)}
-          className="h-10 rounded-xl px-3 text-xs bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+          className="h-10 rounded-xl px-3 text-xs ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
           aria-label="Entry type"
         >
           <option value="refund">Return Refund</option>
@@ -188,24 +188,22 @@ export const RefundIouTrackerCard: React.FC = () => {
         <ThemeInput
           type="number"
           step="0.01"
-          min="1"
+          min="0.01"
           placeholder="Amount"
           value={amount}
           onChange={(e) => setAmount(e.target.value)}
         />
-        <div className="flex gap-2">
-          <ThemeInput
-            type="date"
-            value={expectedDate}
-            onChange={(e) => setExpectedDate(e.target.value)}
-            className="min-w-0 flex-1"
-            aria-label="Expected date"
-          />
-          <ThemeButton type="submit" variant="primary" size="sm" className="shrink-0">
-            <Plus className="w-4 h-4" />
-            <span className="hidden sm:inline">Add</span>
-          </ThemeButton>
-        </div>
+        <ThemeInput
+          type="date"
+          value={expectedDate}
+          onChange={(e) => setExpectedDate(e.target.value)}
+          className="min-w-[140px]"
+          aria-label="Expected date"
+        />
+        <ThemeButton type="submit" variant="primary" size="sm" className="sm:col-span-2">
+          <Plus className="w-4 h-4" />
+          <span>Add Pending Entry</span>
+        </ThemeButton>
       </form>
 
       {/* Filter Pills */}
@@ -276,7 +274,7 @@ export const RefundIouTrackerCard: React.FC = () => {
                   <span
                     className={`font-mono font-bold text-sm ${
                       item.status === 'received'
-                        ? 'text-emerald-400'
+                        ? 'text-emerald-700 dark:text-emerald-300'
                         : 'text-[var(--ff-text-primary)]'
                     }`}
                   >
@@ -290,7 +288,7 @@ export const RefundIouTrackerCard: React.FC = () => {
                   >
                     {item.status === 'pending' ? (
                       <>
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-300" />
                         <span>Received</span>
                       </>
                     ) : (
@@ -303,7 +301,7 @@ export const RefundIouTrackerCard: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => handleDelete(item.id)}
-                    className="p-1.5 rounded-lg text-[var(--ff-text-muted)] hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                    className="p-1.5 rounded-lg text-[var(--ff-text-muted)] hover:text-rose-700 dark:text-rose-300 hover:bg-rose-500/10 transition-colors"
                     aria-label={`Delete ${item.title}`}
                   >
                     <Trash2 className="w-3.5 h-3.5" />

@@ -58,7 +58,7 @@ export const OfflineFitnessStudioView: React.FC<OfflineFitnessStudioViewProps> =
           <div className="flex items-center gap-2.5">
             <div
               className={`w-9 h-9 rounded-xl flex items-center justify-center ${
-                online ? 'bg-emerald-500/15 text-emerald-400' : 'bg-amber-500/15 text-amber-400'
+                online ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
               }`}
             >
               {online ? <Wifi className="w-5 h-5" /> : <CloudOff className="w-5 h-5" />}
@@ -91,12 +91,12 @@ export const OfflineFitnessStudioView: React.FC<OfflineFitnessStudioViewProps> =
             </div>
           </div>
           <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30">
-            <div className="text-[10px] uppercase text-amber-300">Pending Queue</div>
-            <div className="text-lg font-mono font-bold text-amber-300">{stats.pending}</div>
+            <div className="text-[10px] uppercase text-amber-700 dark:text-amber-300">Pending Queue</div>
+            <div className="text-lg font-mono font-bold text-amber-700 dark:text-amber-300">{stats.pending}</div>
           </div>
           <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30">
-            <div className="text-[10px] uppercase text-emerald-300">Confirmed</div>
-            <div className="text-lg font-mono font-bold text-emerald-300">{stats.synced}</div>
+            <div className="text-[10px] uppercase text-emerald-700 dark:text-emerald-300">Confirmed</div>
+            <div className="text-lg font-mono font-bold text-emerald-700 dark:text-emerald-300">{stats.synced}</div>
           </div>
         </div>
 

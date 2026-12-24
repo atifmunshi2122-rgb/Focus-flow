@@ -40,6 +40,12 @@ function annualMultiplier(cycle: SubscriptionPlan['billingCycle']): number {
   return 12;
 }
 
+function lookbackDaysForCycle(cycle: SubscriptionPlan['billingCycle'], defaultDays: number): number {
+  if (cycle === 'yearly') return Math.max(defaultDays, 400);
+  if (cycle === 'quarterly') return Math.max(defaultDays, 200);
+  return defaultDays;
+}
+
 export function detectPriceHikes(
   subscriptions: SubscriptionPlan[],
   expenses: ExpenseTransaction[],
@@ -49,20 +55,24 @@ export function detectPriceHikes(
 ): PriceHikeAlert[] {
   const todayMs = new Date(`${todayStr}T12:00:00Z`).getTime();
   if (!Number.isFinite(todayMs)) return [];
-  const cutoffMs = todayMs - lookbackDays * 86400000;
 
-  const recentExpenses = expenses.filter((e) => {
-    if (e.deletedAt || !e.date) return false;
-    const ms = new Date(`${e.date.slice(0, 10)}T12:00:00Z`).getTime();
-    return Number.isFinite(ms) && ms >= cutoffMs && ms <= todayMs;
-  });
+  const datedExpenses = expenses
+    .filter((e) => !e.deletedAt && Boolean(e.date) && e.amountPaise > 0)
+    .map((e) => ({
+      expense: e,
+      ms: new Date(`${e.date.slice(0, 10)}T12:00:00Z`).getTime(),
+    }))
+    .filter((item) => Number.isFinite(item.ms) && item.ms <= todayMs);
 
   const alerts: PriceHikeAlert[] = [];
 
   for (const sub of subscriptions) {
     if (sub.deletedAt || sub.status !== 'active' || sub.amountPaise <= 0) continue;
 
-    const matching = recentExpenses.filter((e) => matchesSubscription(sub, e) && e.amountPaise > 0);
+    const cycleCutoffMs = todayMs - lookbackDaysForCycle(sub.billingCycle, lookbackDays) * 86400000;
+    const matching = datedExpenses
+      .filter((item) => item.ms >= cycleCutoffMs && matchesSubscription(sub, item.expense))
+      .map((item) => item.expense);
     if (matching.length === 0) continue;
 
     const totalPaise = matching.reduce((sum, e) => sum + e.amountPaise, 0);

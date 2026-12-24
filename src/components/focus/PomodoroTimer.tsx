@@ -239,6 +239,15 @@ export const PomodoroTimer: React.FC = () => {
   const [urgeState, setUrgeState] = useState(() => loadUrgeResistedState(urgeUid));
   const [qrBeamOpen, setQrBeamOpen] = useState(false);
 
+  // Reload UID-scoped urge & distraction counters when auth state or timezone resolves
+  useEffect(() => {
+    setUrgeState(loadUrgeResistedState(urgeUid));
+    const t = getTodayDateString(userTimezone);
+    setTodayDistractionsCount(
+      loadDistractionEvents(firebaseUser?.uid).filter((e) => e.date === t).length
+    );
+  }, [urgeUid, firebaseUser?.uid, userTimezone]);
+
   const urgeStats = useMemo(
     () => computeUrgeResistedStats(urgeState, getTodayDateString(userTimezone), todayDistractionsCount),
     [urgeState, userTimezone, todayDistractionsCount]
@@ -785,7 +794,8 @@ export const PomodoroTimer: React.FC = () => {
       showInterruptionsModal ||
       showStudyModal ||
       showManualLogModal ||
-      isTypingWarmupOpen;
+      isTypingWarmupOpen ||
+      qrBeamOpen;
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && fullScreenFocus && !anyModalOpen) {
@@ -852,6 +862,7 @@ export const PomodoroTimer: React.FC = () => {
     showStudyModal,
     showManualLogModal,
     isTypingWarmupOpen,
+    qrBeamOpen,
   ]);
 
   const handleModeSwitch = async (mode: TimerMode) => {
@@ -1713,21 +1724,7 @@ export const PomodoroTimer: React.FC = () => {
         </button>
       </div>
 
-      <OfflineQrBeamModal
-        isOpen={qrBeamOpen}
-        onClose={() => setQrBeamOpen(false)}
-        defaultType="timer_preset"
-        defaultTitle={`Focus Preset (${Math.max(1, Math.round(safeTotalDuration / 60))}m)`}
-        defaultBody={JSON.stringify(
-          {
-            mode: timerMode,
-            minutes: Math.max(1, Math.round(safeTotalDuration / 60)),
-            task: activeTask?.id || null,
-          },
-          null,
-          2
-        )}
-      />
+
 
       {/* Paused Interruption Notice */}
       {!isRunning && timeLeft < totalDuration && timeLeft > 0 && timerEngine !== 'stopwatch' && (
@@ -3132,6 +3129,52 @@ export const PomodoroTimer: React.FC = () => {
         onStartFocus={() => {
           setIsTypingWarmupOpen(false);
           startTimer();
+        }}
+      />
+
+      {/* Offline QR Beam Modal (mounted once outside timerBody to avoid fullscreen duplication) */}
+      <OfflineQrBeamModal
+        isOpen={qrBeamOpen}
+        onClose={() => setQrBeamOpen(false)}
+        defaultType="timer_preset"
+        defaultTitle={`Focus Preset (${Math.max(1, Math.round(safeTotalDuration / 60))}m)`}
+        defaultBody={JSON.stringify(
+          {
+            mode: timerMode,
+            minutes: Math.max(1, Math.round(safeTotalDuration / 60)),
+            task: activeTask?.id || null,
+          },
+          null,
+          2
+        )}
+        onApplyDecoded={(payload) => {
+          if (payload.type === 'timer_preset') {
+            try {
+              const parsed = JSON.parse(payload.body) as {
+                minutes?: number;
+                mode?: TimerMode;
+              };
+              const minsVal = Math.round(Number(parsed.minutes));
+              if (Number.isInteger(minsVal) && minsVal >= 1 && minsVal <= 180) {
+                if (
+                  parsed.mode === 'work' ||
+                  parsed.mode === 'short_break' ||
+                  parsed.mode === 'long_break'
+                ) {
+                  switchTimerMode(parsed.mode);
+                }
+                setCustomDuration(minsVal);
+                showToast(`Applied beamed ${minsVal}m timer preset!`, 'success');
+                return;
+              }
+            } catch {
+              // fall through to invalid preset toast
+            }
+            showToast('Beamed timer preset JSON is invalid (need minutes 1-180).', 'error');
+            return;
+          }
+          void navigator.clipboard?.writeText(payload.body).catch(() => {});
+          showToast(`Imported "${payload.title}" (copied to clipboard).`, 'info');
         }}
       />
     </>

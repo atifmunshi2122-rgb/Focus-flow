@@ -160,7 +160,7 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
         <ThemeCard className="p-5 space-y-3 text-xs">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-bold text-[var(--ff-text-primary)] inline-flex items-center gap-2">
-              <Cloud className="w-4 h-4 text-sky-400" />
+              <Cloud className="w-4 h-4 text-sky-700 dark:text-sky-300" />
               Google Drive Backup Bridge
             </h3>
             <ThemeBadge tone={driveToken ? 'success' : 'neutral'}>
@@ -186,7 +186,7 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
               </>
             )}
             <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-dashed border-[var(--ff-border-color)] font-semibold cursor-pointer">
-              <Upload className="w-3.5 h-3.5 text-emerald-400" /> Safe-Merge Import JSON
+              <Upload className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-300" /> Safe-Merge Import JSON
               <input type="file" accept="application/json" onChange={handleSafeMergeImportFile} className="hidden" />
             </label>
           </div>
@@ -199,7 +199,7 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
         <ThemeCard className="p-5 space-y-3 text-xs">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold text-[var(--ff-text-primary)] inline-flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-emerald-400" />
+              <ShieldCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-300" />
               Memory Gatekeeper &amp; Spark Estimates
             </h3>
             <ThemeBadge tone="info">Local Estimate</ThemeBadge>
@@ -215,7 +215,7 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
             </div>
             <div className="p-2.5 rounded-xl bg-[var(--ff-surface-muted)]/40">
               <div className="text-[10px] text-[var(--ff-text-muted)]">Drive Calls</div>
-              <div className="text-base font-bold text-sky-300">{usage.driveRequests}</div>
+              <div className="text-base font-bold text-sky-700 dark:text-sky-300">{usage.driveRequests}</div>
             </div>
           </div>
           <p className="text-[11px] text-[var(--ff-text-muted)]">
@@ -236,14 +236,14 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono">
           <div className="p-2 rounded-lg bg-[var(--ff-surface-muted)]/40">Active: <strong>{storageReport.activeCount}</strong></div>
           <div className="p-2 rounded-lg bg-[var(--ff-surface-muted)]/40">Important: <strong>{storageReport.importantCount}</strong></div>
-          <div className="p-2 rounded-lg bg-amber-500/10 text-amber-300">Candidates: <strong>{storageReport.archiveCandidateCount}</strong></div>
-          <div className="p-2 rounded-lg bg-emerald-500/10 text-emerald-300">Archived: <strong>{storageReport.archivedCount}</strong></div>
+          <div className="p-2 rounded-lg bg-amber-500/10 text-amber-700 dark:text-amber-300">Candidates: <strong>{storageReport.archiveCandidateCount}</strong></div>
+          <div className="p-2 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">Archived: <strong>{storageReport.archivedCount}</strong></div>
         </div>
       </ThemeCard>
 
       <ThemeCard className="p-4 space-y-2 text-xs">
         <div className="flex items-center gap-2 font-bold text-[var(--ff-text-primary)]">
-          <RefreshCw className="w-3.5 h-3.5 text-amber-400" />
+          <RefreshCw className="w-3.5 h-3.5 text-amber-700 dark:text-amber-300" />
           <span>Gatekeeper Audit Log ({auditLog.length})</span>
         </div>
         {auditLog.length === 0 ? (

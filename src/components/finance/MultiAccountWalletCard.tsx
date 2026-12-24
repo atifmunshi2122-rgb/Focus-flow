@@ -133,7 +133,7 @@ export const MultiAccountWalletCard: React.FC = () => {
     <ThemeCard className="p-5 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-sky-500/15 text-sky-400">
+          <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-sky-500/15 text-sky-700 dark:text-sky-300">
             <Wallet className="w-5 h-5" />
           </div>
           <div>
@@ -145,7 +145,7 @@ export const MultiAccountWalletCard: React.FC = () => {
             </p>
           </div>
         </div>
-        <span className="px-3 py-1 rounded-lg bg-sky-500/12 border border-sky-500/30 text-sky-300 font-mono text-xs font-bold">
+        <span className="px-3 py-1 rounded-lg bg-sky-500/12 border border-sky-500/30 text-sky-700 dark:text-sky-300 font-mono text-xs font-bold">
           Net Liquid: {formatCurrency(netLiquidityPaise, currency)}
         </span>
       </div>
@@ -193,7 +193,7 @@ export const MultiAccountWalletCard: React.FC = () => {
                   }}
                   className={`text-lg font-mono font-bold tabular-nums hover:underline ${
                     acc.type === 'credit_card' && acc.balancePaise > 0
-                      ? 'text-amber-400'
+                      ? 'text-amber-700 dark:text-amber-300'
                       : 'text-[var(--ff-text-primary)]'
                   }`}
                 >
@@ -214,7 +214,7 @@ export const MultiAccountWalletCard: React.FC = () => {
         <select
           value={fromId}
           onChange={(e) => setFromId(e.target.value)}
-          className="h-9 rounded-xl px-2.5 text-xs bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+          className="h-9 rounded-xl px-2.5 text-xs ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
           aria-label="From account"
         >
           {accounts.map((a) => (
@@ -226,7 +226,7 @@ export const MultiAccountWalletCard: React.FC = () => {
         <select
           value={toId}
           onChange={(e) => setToId(e.target.value)}
-          className="h-9 rounded-xl px-2.5 text-xs bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+          className="h-9 rounded-xl px-2.5 text-xs ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
           aria-label="To account"
         >
           {accounts.map((a) => (
@@ -269,7 +269,7 @@ export const MultiAccountWalletCard: React.FC = () => {
                   <strong>{accountName(t.fromAccountId)}</strong> →{' '}
                   <strong>{accountName(t.toAccountId)}</strong> · {t.note}
                 </span>
-                <span className="font-mono font-semibold text-sky-300 shrink-0">
+                <span className="font-mono font-semibold text-sky-700 dark:text-sky-300 shrink-0">
                   {formatCurrency(t.amountPaise, currency)}
                 </span>
               </div>

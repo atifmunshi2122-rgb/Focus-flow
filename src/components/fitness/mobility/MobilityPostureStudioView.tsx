@@ -91,12 +91,12 @@ export const MobilityPostureStudioView: React.FC<MobilityPostureStudioViewProps>
         <ThemeCard className="p-5 border border-sky-500/45 bg-sky-500/10 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div>
-              <span className="text-[10px] font-bold uppercase text-sky-300">{activeTpl.title}</span>
+              <span className="text-[10px] font-bold uppercase text-sky-700 dark:text-sky-300">{activeTpl.title}</span>
               <h4 className="text-base font-extrabold text-[var(--ff-text-primary)]">
                 {activeTpl.steps[stepIdx]?.name}
               </h4>
             </div>
-            <span className="text-3xl font-mono font-bold text-sky-300">{secLeft}s</span>
+            <span className="text-3xl font-mono font-bold text-sky-700 dark:text-sky-300">{secLeft}s</span>
           </div>
           <p className="text-xs text-[var(--ff-text-secondary)]">{activeTpl.steps[stepIdx]?.cue}</p>
           <div className="flex items-center gap-2">
@@ -122,7 +122,7 @@ export const MobilityPostureStudioView: React.FC<MobilityPostureStudioViewProps>
       <ThemeCard className="p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-sky-500/15 text-sky-400">
+            <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-sky-500/15 text-sky-700 dark:text-sky-300">
               <Wind className="w-5 h-5" />
             </div>
             <div>
@@ -176,7 +176,7 @@ export const MobilityPostureStudioView: React.FC<MobilityPostureStudioViewProps>
                 <div className="space-y-1">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold text-[var(--ff-text-primary)]">{tpl.title}</span>
-                    <span className="font-mono text-[10px] text-sky-400">{totalMin} min</span>
+                    <span className="font-mono text-[10px] text-sky-700 dark:text-sky-300">{totalMin} min</span>
                   </div>
                   <p className="text-[11px] text-[var(--ff-text-muted)]">{tpl.description}</p>
                 </div>
@@ -195,7 +195,7 @@ export const MobilityPostureStudioView: React.FC<MobilityPostureStudioViewProps>
         <ThemeCard className="p-4 space-y-3">
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-2 text-xs font-bold text-[var(--ff-text-primary)]">
-              <Bell className="w-4 h-4 text-amber-400" />
+              <Bell className="w-4 h-4 text-amber-700 dark:text-amber-300" />
               Desk-Break Reminder Preferences
             </span>
             <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer">
@@ -226,7 +226,7 @@ export const MobilityPostureStudioView: React.FC<MobilityPostureStudioViewProps>
                     settings: { ...store.settings, intervalMinutes: Number(e.target.value) || 50 },
                   })
                 }
-                className="w-full h-9 rounded-lg px-2.5 bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)] font-mono"
+                className="w-full h-9 rounded-lg px-2.5 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)] font-mono"
               />
             </label>
             <label className="inline-flex items-center gap-2 mt-5 text-[var(--ff-text-secondary)]">
@@ -250,7 +250,7 @@ export const MobilityPostureStudioView: React.FC<MobilityPostureStudioViewProps>
 
         <ThemeCard className="p-4 space-y-2.5">
           <h4 className="text-xs font-bold text-[var(--ff-text-primary)] flex items-center gap-2">
-            <RotateCcw className="w-4 h-4 text-emerald-400" />
+            <RotateCcw className="w-4 h-4 text-emerald-700 dark:text-emerald-300" />
             Workstation Ergonomic Awareness
           </h4>
           <ul className="space-y-1.5 text-[11px] text-[var(--ff-text-secondary)]">
@@ -266,7 +266,7 @@ export const MobilityPostureStudioView: React.FC<MobilityPostureStudioViewProps>
       {store.history.length > 0 && (
         <ThemeCard className="p-4 space-y-2">
           <div className="flex items-center gap-2 text-xs font-bold text-[var(--ff-text-primary)]">
-            <CheckCircle2 className="w-4 h-4 text-sky-400" />
+            <CheckCircle2 className="w-4 h-4 text-sky-700 dark:text-sky-300" />
             <span>Recent Mobility Sessions</span>
           </div>
           <div className="divide-y divide-[var(--ff-border-color)]/50 text-xs">
