@@ -59,6 +59,12 @@ const FocusAnalytics = lazyWithRetry(() => import('./components/focus/FocusAnaly
 const TaskManager = lazyWithRetry(() => import('./components/tasks/TaskManager.tsx').then((m) => ({ default: m.TaskManager })));
 const HabitTrackerView = lazyWithRetry(() => import('./components/focus/HabitTrackerView.tsx').then((m) => ({ default: m.HabitTrackerView })));
 const FitnessHubView = lazyWithRetry(() => import('./components/fitness/FitnessHubView.tsx').then((m) => ({ default: m.FitnessHubView })));
+const PersonalDiaryView = lazyWithRetry(() => import('./components/diary/PersonalDiaryView.tsx').then((m) => ({ default: m.PersonalDiaryView })));
+const DeviceCommandCenter = lazyWithRetry(() => import('./components/device-center/DeviceCommandCenter.tsx').then((m) => ({ default: m.DeviceCommandCenter })));
+const PersonalEnvironmentStudio = lazyWithRetry(() => import('./components/environment-studio/PersonalEnvironmentStudio.tsx').then((m) => ({ default: m.PersonalEnvironmentStudio })));
+const OpportunityOSView = lazyWithRetry(() => import('./components/opportunity/OpportunityOSView.tsx').then((m) => ({ default: m.OpportunityOSView })));
+const MistakeMemoryView = lazyWithRetry(() => import('./components/mistake-memory/MistakeMemoryView.tsx').then((m) => ({ default: m.MistakeMemoryView })));
+const PersonalMemoryOSView = lazyWithRetry(() => import('./features/personal-memory/components/PersonalMemoryOSView.tsx').then((m) => ({ default: m.PersonalMemoryOSView })));
 const FinanceOverview = lazyWithRetry(() => import('./components/finance/FinanceOverview.tsx').then((m) => ({ default: m.FinanceOverview })));
 const MonthlyAllowanceView = lazyWithRetry(() => import('./components/finance/MonthlyAllowanceView.tsx').then((m) => ({ default: m.MonthlyAllowanceView })));
 const BillsTracker = lazyWithRetry(() => import('./components/finance/BillsTracker.tsx').then((m) => ({ default: m.BillsTracker })));
@@ -106,6 +112,9 @@ import {
   ReceiptText,
   CreditCard,
   Layers,
+  Brain,
+  BookmarkCheck,
+  Compass,
   Repeat,
   Heart,
   BarChart3,
@@ -118,6 +127,9 @@ import {
   Sparkles,
   Home,
   Dumbbell,
+  BookOpen,
+  Laptop,
+  Layers,
 } from 'lucide-react';
 
 const PRIMARY_MOBILE_TABS: NavTab[] = ['dashboard', 'focus', 'tasks', 'finance'];
@@ -140,6 +152,12 @@ const MOBILE_MORE_SECTIONS: Array<{ title: string; items: MobileMoreItem[] }> = 
       { id: 'timeblocks', label: 'Time Blocks', shortLabel: 'Blocks', icon: Clock },
       { id: 'planner', label: 'Smart Planner', shortLabel: 'Planner', icon: Calendar, badge: 'Auto' },
       { id: 'fitness', label: 'Fitness & Health', shortLabel: 'Fitness', icon: Dumbbell, badge: 'New' },
+      { id: 'diary', label: 'Personal Diary', shortLabel: 'Diary', icon: BookOpen, badge: 'New' },
+      { id: 'device_center', label: 'Device Command Center', shortLabel: 'Devices', icon: Laptop, badge: 'New' },
+      { id: 'environment_studio', label: 'Environment Studio', shortLabel: 'Studio', icon: Layers, badge: 'New' },
+      { id: 'opportunity_os', label: 'Opportunity OS', shortLabel: 'Opportunities', icon: Compass, badge: 'New' },
+      { id: 'mistake_memory', label: 'Mistake Memory OS', shortLabel: 'Mistakes', icon: Brain, badge: 'New' },
+      { id: 'personal_memory', label: 'Personal Memory OS', shortLabel: 'Memory', icon: BookmarkCheck, badge: 'New' },
       { id: 'career', label: 'Career & DSA OS', shortLabel: 'Career', icon: Briefcase, badge: 'New' },
       { id: 'gamification', label: 'Study RPG', shortLabel: 'Study RPG', icon: Trophy, badge: 'XP' },
       { id: 'social', label: 'Social & Squads', shortLabel: 'Social', icon: Users, badge: 'New' },
@@ -816,6 +834,12 @@ const MainContent: React.FC = () => {
 
                   {currentTab === 'habits' && <HabitTrackerView />}
                   {currentTab === 'fitness' && <FitnessHubView />}
+                  {currentTab === 'diary' && <PersonalDiaryView />}
+                  {currentTab === 'device_center' && <DeviceCommandCenter />}
+                  {currentTab === 'environment_studio' && <PersonalEnvironmentStudio />}
+                  {currentTab === 'opportunity_os' && <OpportunityOSView />}
+                  {currentTab === 'mistake_memory' && <MistakeMemoryView />}
+                  {currentTab === 'personal_memory' && <PersonalMemoryOSView />}
 
                   {currentTab === 'finance' && (
                     <FinanceOverview onOpenQuickAction={(type, date) => handleOpenQuickAction(type, date, 'finance')} />

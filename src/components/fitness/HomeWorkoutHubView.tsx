@@ -18,7 +18,26 @@ import {
   TrendingUp,
   Utensils,
   FileSpreadsheet,
+  Sparkles,
+  BookOpen,
+  Wind,
+  Trophy,
+  Heart,
+  CloudOff,
 } from 'lucide-react';
+import { SmartWorkoutStudioView } from './studio/SmartWorkoutStudioView.tsx';
+import { ExerciseAcademyView } from './academy/ExerciseAcademyView.tsx';
+import { MobilityPostureStudioView } from './mobility/MobilityPostureStudioView.tsx';
+import { SportsActivityCenterView } from './sports/SportsActivityCenterView.tsx';
+import { FitnessQuestsView } from './quests/FitnessQuestsView.tsx';
+import { RecoveryCenterView } from './recovery/RecoveryCenterView.tsx';
+import { OfflineFitnessStudioView } from './offline/OfflineFitnessStudioView.tsx';
+import { FitnessPassportView } from './passport/FitnessPassportView.tsx';
+import {
+  evaluateActivityStampUnlocks,
+  getPassportCollection,
+  savePassportCollection,
+} from '../../lib/fitnessPassportEngine.ts';
 import { UniversalSheetImportModal } from '../common/UniversalSheetImportModal.tsx';
 import { useApp } from '../../context/AppContext.tsx';
 import {
@@ -52,7 +71,22 @@ import {
   WeeklySplitAndHeatmap,
 } from './HomeWorkoutExtras.tsx';
 
-type FitnessSubTab = 'workouts' | 'builder' | 'planner' | 'ladder' | 'challenges' | 'benchmark' | 'wellness';
+type FitnessSubTab =
+  | 'workouts'
+  | 'passport'
+  | 'studio'
+  | 'academy'
+  | 'mobility'
+  | 'sports'
+  | 'quests'
+  | 'recovery'
+  | 'offline'
+  | 'builder'
+  | 'planner'
+  | 'ladder'
+  | 'challenges'
+  | 'benchmark'
+  | 'wellness';
 
 export const HomeWorkoutHubView: React.FC = () => {
   const { user, firebaseUser, showToast } = useApp();
@@ -158,9 +192,27 @@ export const HomeWorkoutHubView: React.FC = () => {
         sessions: [entry, ...prev.sessions].slice(0, 120),
       }));
       creditWorkoutToGamingZone(activeUid, routine.tokenReward, routine.bossDmgTickets);
+      const passportRes = evaluateActivityStampUnlocks(
+        getPassportCollection(activeUid),
+        [
+          {
+            id: `hw_${entry.id}`,
+            title: routine.title,
+            category: 'home_workout',
+            dateKey: entry.dateKey,
+            durationMinutes: routine.durationMin,
+            source: 'home_workout',
+            recordedAt: entry.completedAt,
+          },
+        ],
+        store.customRoutines.length
+      );
+      savePassportCollection(activeUid, passportRes.collection);
       triggerMicroConfetti({ particleCount: 42 });
       showToast?.(
-        `${routine.title} logged! +${routine.tokenReward} Arcade Token & +${routine.bossDmgTickets} Boss Tickets`,
+        passportRes.newlyUnlocked.length > 0
+          ? `${routine.title} logged! Stamp unlocked: ${passportRes.newlyUnlocked[0].title}`
+          : `${routine.title} logged! +${routine.tokenReward} Arcade Token & +${routine.bossDmgTickets} Boss Tickets`,
         'success'
       );
     },
@@ -256,6 +308,14 @@ export const HomeWorkoutHubView: React.FC = () => {
         {(
           [
             { id: 'workouts', label: 'Guided Workouts', icon: Activity },
+            { id: 'passport', label: 'Fitness Passport', icon: Award },
+            { id: 'studio', label: 'Workout Studio', icon: Sparkles },
+            { id: 'academy', label: 'Exercise Academy', icon: BookOpen },
+            { id: 'mobility', label: 'Mobility Studio', icon: Wind },
+            { id: 'sports', label: 'Sports Center', icon: Trophy },
+            { id: 'quests', label: 'Fitness Quests', icon: Award },
+            { id: 'recovery', label: 'Recovery Center', icon: Heart },
+            { id: 'offline', label: 'Offline Studio', icon: CloudOff },
             { id: 'builder', label: 'Custom Builder', icon: Sliders },
             { id: 'planner', label: 'Weekly Split & Heatmap', icon: Calendar },
             { id: 'ladder', label: 'Calisthenics Ladder', icon: TrendingUp },
@@ -832,6 +892,55 @@ export const HomeWorkoutHubView: React.FC = () => {
           </div>
         </div>
       )}
+
+      {subTab === 'passport' && (
+        <FitnessPassportView
+          uid={activeUid}
+          ownerName={user?.name || firebaseUser?.displayName || 'FocusFlow Explorer'}
+          workoutStore={store}
+        />
+      )}
+
+      {subTab === 'studio' && (
+        <SmartWorkoutStudioView
+          uid={activeUid}
+          allRoutines={allRoutines}
+          onStartRoutine={(r) => setActiveRoutine(r)}
+        />
+      )}
+
+      {subTab === 'academy' && (
+        <ExerciseAcademyView
+          uid={activeUid}
+          onAddExerciseToCustom={(step) => {
+            const routine: HomeWorkoutRoutine = {
+              id: `custom_ac_${Date.now()}`,
+              title: `${step.name} Mini-Set`,
+              emoji: '📚',
+              durationMin: Math.max(1, Math.round((step.workSec + step.restSec) / 60)),
+              intensity: 'Beginner',
+              tagline: `Added from Exercise Academy`,
+              estCalories: 20,
+              tokenReward: 1,
+              bossDmgTickets: 10,
+              steps: [step],
+            };
+            persist((prev) => ({
+              ...prev,
+              customRoutines: [routine, ...prev.customRoutines],
+            }));
+            showToast?.(`Added "${step.name}" as a custom routine!`, 'success');
+          }}
+        />
+      )}
+
+      {subTab === 'mobility' && <MobilityPostureStudioView uid={activeUid} />}
+      {subTab === 'sports' && <SportsActivityCenterView uid={activeUid} />}
+      {subTab === 'quests' && (
+        <FitnessQuestsView uid={activeUid} workoutStore={store} streakDays={streakDays} />
+      )}
+      {subTab === 'recovery' && <RecoveryCenterView uid={activeUid} />}
+      {subTab === 'offline' && <OfflineFitnessStudioView uid={activeUid} />}
 
       {activeRoutine && (
         <GuidedWorkoutPlayer

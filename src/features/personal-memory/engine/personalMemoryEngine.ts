@@ -1,0 +1,478 @@
+/**
+ * Personal Memory OS 1.0 + 2.0 — Deterministic Local-First Engine (Zero AI)
+ * ZERO Firestore reads/writes during normal operations (Firebase Spark compliant).
+ */
+
+import type {
+  LessonMemoryItem,
+  MemoryImportance,
+  MemoryInboxItem,
+  MemoryRelationshipEdge,
+  MemoryTimelineEvent,
+  MemoryTimelineEventType,
+  PersonalMemoryItem,
+  PersonalMemoryStore,
+} from '../types/personalMemory.ts';
+
+const MEMORY_STORAGE_PREFIX = 'ff_personal_memory_os_v2_';
+const REVIEW_INTERVALS = [1, 3, 7, 14, 30];
+
+export const DEFAULT_MEMORY_CATEGORIES = [
+  'Personal Preferences',
+  'Important Information',
+  'Goals',
+  'Future Plans',
+  'Important Dates',
+  'Personal Rules',
+  'Ideas and Notes',
+];
+
+export function defaultPersonalMemoryStore(): PersonalMemoryStore {
+  return {
+    memories: [],
+    lessons: [],
+    inbox: [],
+    timeline: [],
+    relationships: [],
+    customCategories: [],
+    settings: {
+      automaticMistakeCapture: true,
+      personalMemoryReminders: true,
+      beforeYouStartEnabled: true,
+      popupFrequency: 'once_per_session',
+      quietStartHour: 23,
+      quietEndHour: 7,
+      dailyReminderLimit: 5,
+    },
+    lastBackupAt: null,
+    schemaVersion: 2,
+  };
+}
+
+export function loadPersonalMemoryStore(uid?: string | null): PersonalMemoryStore {
+  if (typeof window === 'undefined') return defaultPersonalMemoryStore();
+  try {
+    const raw = window.localStorage.getItem(`${MEMORY_STORAGE_PREFIX}${uid || 'usr_guest'}`);
+    if (!raw) return defaultPersonalMemoryStore();
+    const parsed = JSON.parse(raw) as Partial<PersonalMemoryStore>;
+    const defaults = defaultPersonalMemoryStore();
+    return {
+      memories: Array.isArray(parsed.memories) ? parsed.memories : [],
+      lessons: Array.isArray(parsed.lessons) ? parsed.lessons : [],
+      inbox: Array.isArray(parsed.inbox) ? parsed.inbox : [],
+      timeline: Array.isArray(parsed.timeline) ? parsed.timeline : [],
+      relationships: Array.isArray(parsed.relationships) ? parsed.relationships : [],
+      customCategories: Array.isArray(parsed.customCategories) ? parsed.customCategories : [],
+      settings: { ...defaults.settings, ...(parsed.settings || {}) },
+      lastBackupAt: typeof parsed.lastBackupAt === 'string' ? parsed.lastBackupAt : null,
+      schemaVersion: 2,
+    };
+  } catch {
+    return defaultPersonalMemoryStore();
+  }
+}
+
+export function savePersonalMemoryStore(
+  uid: string | null | undefined,
+  store: PersonalMemoryStore
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      `${MEMORY_STORAGE_PREFIX}${uid || 'usr_guest'}`,
+      JSON.stringify(store)
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+/** Deterministic normalized content fingerprint for exact duplicate detection. */
+export function computeContentFingerprint(title: string, content: string): string {
+  const norm = `${title.trim().toLowerCase()}|${content.trim().toLowerCase().replace(/\s+/g, ' ')}`;
+  return norm;
+}
+
+function addDaysYmd(ymd: string, days: number): string {
+  const d = new Date(`${ymd.slice(0, 10)}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+function appendTimeline(
+  timeline: MemoryTimelineEvent[],
+  ownerUid: string,
+  eventType: MemoryTimelineEventType,
+  title: string,
+  relatedId: string,
+  occurredAt: string
+): MemoryTimelineEvent[] {
+  const id = `tl_${eventType}_${relatedId}_${occurredAt.slice(0, 16)}`;
+  if (timeline.some((e) => e.id === id)) return timeline;
+  const ev: MemoryTimelineEvent = {
+    id,
+    ownerUid,
+    eventType,
+    title,
+    relatedId,
+    occurredAt,
+    dateKey: occurredAt.slice(0, 10),
+  };
+  return [ev, ...timeline].slice(0, 400);
+}
+
+/** Conflict check based ONLY on explicit user-defined conflictKey or exact fingerprint. */
+export function detectMemoryConflict(
+  memories: PersonalMemoryItem[],
+  candidate: { title: string; content: string; conflictKey?: string }
+): { kind: 'none' | 'exact_duplicate' | 'key_conflict'; existing: PersonalMemoryItem | null } {
+  const fp = computeContentFingerprint(candidate.title, candidate.content);
+  for (const m of memories) {
+    if (m.archived) continue;
+    if (computeContentFingerprint(m.title, m.content) === fp) {
+      return { kind: 'exact_duplicate', existing: m };
+    }
+    if (candidate.conflictKey && m.conflictKey && m.conflictKey === candidate.conflictKey) {
+      return { kind: 'key_conflict', existing: m };
+    }
+  }
+  return { kind: 'none', existing: null };
+}
+
+export function addPersonalMemory(
+  store: PersonalMemoryStore,
+  ownerUid: string,
+  input: {
+    title: string;
+    content: string;
+    category: string;
+    tags?: string[];
+    topicId?: string;
+    taskId?: string;
+    conflictKey?: string;
+    importance?: MemoryImportance;
+    source?: 'user_created' | 'inbox_classified';
+  },
+  todayStr: string
+): { store: PersonalMemoryStore; memory: PersonalMemoryItem } {
+  const now = new Date().toISOString();
+  const memory: PersonalMemoryItem = {
+    id: `mem_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    ownerUid,
+    conflictKey: input.conflictKey?.trim() || undefined,
+    title: input.title.trim() || 'Untitled Memory',
+    content: input.content.trim(),
+    category: input.category || 'Important Information',
+    tags: Array.from(new Set((input.tags || []).map((t) => t.trim()).filter(Boolean))),
+    topicId: input.topicId?.trim() || undefined,
+    taskId: input.taskId?.trim() || undefined,
+    importance: input.importance || 'normal',
+    pinned: false,
+    archived: false,
+    reminderEnabled: false,
+    reminderAt: null,
+    source: input.source || 'user_created',
+    version: 1,
+    versionHistory: [],
+    reviewIntervalDays: 1,
+    nextReviewAt: addDaysYmd(todayStr, 1),
+    reviewCount: 0,
+    status: 'active',
+    createdAt: now,
+    updatedAt: now,
+    schemaVersion: 1,
+  };
+  return {
+    memory,
+    store: {
+      ...store,
+      memories: [memory, ...store.memories],
+      timeline: appendTimeline(store.timeline, ownerUid, 'memory_created', memory.title, memory.id, now),
+    },
+  };
+}
+
+/** Safe update preserving previous version snapshot (never silently overwrites). */
+export function updatePersonalMemoryWithVersion(
+  store: PersonalMemoryStore,
+  ownerUid: string,
+  memoryId: string,
+  patch: { title: string; content: string }
+): PersonalMemoryStore {
+  const now = new Date().toISOString();
+  return {
+    ...store,
+    memories: store.memories.map((m) => {
+      if (m.id !== memoryId) return m;
+      const snapshot = { version: m.version, title: m.title, content: m.content, updatedAt: m.updatedAt };
+      return {
+        ...m,
+        title: patch.title.trim() || m.title,
+        content: patch.content.trim(),
+        version: m.version + 1,
+        versionHistory: [snapshot, ...m.versionHistory].slice(0, 10),
+        updatedAt: now,
+      };
+    }),
+    timeline: appendTimeline(store.timeline, ownerUid, 'memory_updated', patch.title, memoryId, now),
+  };
+}
+
+export function reviewPersonalMemory(
+  store: PersonalMemoryStore,
+  ownerUid: string,
+  memoryId: string,
+  action: 'learned' | 'needs_practice' | 'review_later',
+  todayStr: string
+): PersonalMemoryStore {
+  const now = new Date().toISOString();
+  let reviewedTitle = 'Memory';
+  const nextMemories = store.memories.map((m) => {
+    if (m.id !== memoryId) return m;
+    reviewedTitle = m.title;
+    if (action === 'learned') {
+      return { ...m, status: 'learned' as const, nextReviewAt: null, reviewCount: m.reviewCount + 1, updatedAt: now };
+    }
+    const nextIdx = REVIEW_INTERVALS.findIndex((d) => d > m.reviewIntervalDays);
+    const nextInterval =
+      action === 'needs_practice' ? 1 : nextIdx === -1 ? 30 : REVIEW_INTERVALS[nextIdx];
+    return {
+      ...m,
+      status: action === 'needs_practice' ? ('needs_practice' as const) : ('active' as const),
+      reviewIntervalDays: nextInterval,
+      nextReviewAt: addDaysYmd(todayStr, nextInterval),
+      reviewCount: m.reviewCount + 1,
+      updatedAt: now,
+    };
+  });
+  return {
+    ...store,
+    memories: nextMemories,
+    timeline: appendTimeline(
+      store.timeline,
+      ownerUid,
+      action === 'learned' ? 'memory_learned' : 'memory_reviewed',
+      reviewedTitle,
+      memoryId,
+      now
+    ),
+  };
+}
+
+export function captureToInbox(
+  store: PersonalMemoryStore,
+  ownerUid: string,
+  input: { title: string; content: string; tag?: string; sourceRef?: string }
+): { store: PersonalMemoryStore; item: MemoryInboxItem; isDuplicate: boolean } {
+  const fp = computeContentFingerprint(input.title, input.content);
+  const isDuplicate = store.inbox.some((i) => !i.archived && i.fingerprint === fp);
+  const now = new Date().toISOString();
+  const item: MemoryInboxItem = {
+    id: `inb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    ownerUid,
+    title: input.title.trim() || 'Quick Note',
+    content: input.content.trim(),
+    fingerprint: fp,
+    tag: input.tag?.trim() || undefined,
+    sourceRef: input.sourceRef?.trim() || undefined,
+    archived: false,
+    createdAt: now,
+  };
+  return {
+    item,
+    isDuplicate,
+    store: {
+      ...store,
+      inbox: [item, ...store.inbox],
+      timeline: appendTimeline(store.timeline, ownerUid, 'inbox_captured', item.title, item.id, now),
+    },
+  };
+}
+
+export function addLessonMemory(
+  store: PersonalMemoryStore,
+  ownerUid: string,
+  input: {
+    title: string;
+    whatHappened: string;
+    whatIWasTryingToDo?: string;
+    whatIShouldRemember: string;
+    nextAction?: string;
+    linkedMistakeId?: string | null;
+    topicId?: string;
+    tags?: string[];
+  }
+): { store: PersonalMemoryStore; lesson: LessonMemoryItem } {
+  const now = new Date().toISOString();
+  const lesson: LessonMemoryItem = {
+    id: `les_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    ownerUid,
+    linkedMistakeId: input.linkedMistakeId ?? null,
+    topicId: input.topicId?.trim() || undefined,
+    title: input.title.trim() || 'Untitled Lesson',
+    whatHappened: input.whatHappened.trim(),
+    whatIWasTryingToDo: (input.whatIWasTryingToDo || '').trim(),
+    whatIShouldRemember: input.whatIShouldRemember.trim(),
+    nextAction: (input.nextAction || '').trim(),
+    tags: input.tags || [],
+    important: false,
+    archived: false,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const nextEdges: MemoryRelationshipEdge[] = input.linkedMistakeId
+    ? [
+        {
+          id: `rel_${lesson.id}_${input.linkedMistakeId}`,
+          ownerUid,
+          fromId: lesson.id,
+          fromType: 'lesson',
+          toId: input.linkedMistakeId,
+          toType: 'mistake',
+          relation: 'learned_from',
+          createdAt: now,
+        },
+        ...store.relationships,
+      ]
+    : store.relationships;
+  return {
+    lesson,
+    store: {
+      ...store,
+      lessons: [lesson, ...store.lessons],
+      relationships: nextEdges,
+      timeline: appendTimeline(store.timeline, ownerUid, 'lesson_created', lesson.title, lesson.id, now),
+    },
+  };
+}
+
+/** Exact-ID Context Memory & Before You Start lookup (never fuzzy text matching). */
+export function lookupContextMemories(
+  store: PersonalMemoryStore,
+  context: { topicId?: string; taskId?: string; tag?: string }
+): {
+  memories: PersonalMemoryItem[];
+  lessons: LessonMemoryItem[];
+  dueReviewsCount: number;
+} {
+  if (!context.topicId && !context.taskId && !context.tag) {
+    return { memories: [], lessons: [], dueReviewsCount: 0 };
+  }
+  const memories = store.memories.filter((m) => {
+    if (m.archived) return false;
+    if (context.topicId && m.topicId === context.topicId) return true;
+    if (context.taskId && m.taskId === context.taskId) return true;
+    if (context.tag && m.tags.includes(context.tag)) return true;
+    return false;
+  });
+  const lessons = store.lessons.filter((l) => {
+    if (l.archived) return false;
+    if (context.topicId && l.topicId === context.topicId) return true;
+    if (context.tag && l.tags.includes(context.tag)) return true;
+    return false;
+  });
+  const dueReviewsCount = memories.filter((m) => m.status !== 'learned' && Boolean(m.nextReviewAt)).length;
+  return { memories, lessons, dueReviewsCount };
+}
+
+/** Real deterministic Insights — zero invented accuracy or psychological scores. */
+export function computeMemoryInsights(store: PersonalMemoryStore, todayStr: string) {
+  const activeMemories = store.memories.filter((m) => !m.archived);
+  const archivedMemories = store.memories.filter((m) => m.archived);
+  const dueToday = activeMemories.filter(
+    (m) => m.status !== 'learned' && m.nextReviewAt && m.nextReviewAt <= todayStr
+  ).length;
+  const learned = activeMemories.filter((m) => m.status === 'learned').length;
+  const pinned = activeMemories.filter((m) => m.pinned).length;
+  const inboxPending = store.inbox.filter((i) => !i.archived).length;
+  const cleanupCandidates =
+    store.inbox.filter((i) => i.archived).length +
+    archivedMemories.length;
+
+  return {
+    totalMemories: activeMemories.length,
+    archivedMemories: archivedMemories.length,
+    totalLessons: store.lessons.filter((l) => !l.archived).length,
+    dueToday,
+    learned,
+    pinned,
+    inboxPending,
+    relationshipsCount: store.relationships.length,
+    cleanupCandidates,
+  };
+}
+
+export function buildPersonalMemoryBackup(store: PersonalMemoryStore): Record<string, unknown> {
+  return {
+    format: 'focusflow-personal-memory-os-v2',
+    schemaVersion: 2,
+    exportedAt: new Date().toISOString(),
+    memories: store.memories.map(({ ownerUid: _u, ...rest }) => rest),
+    lessons: store.lessons.map(({ ownerUid: _u, ...rest }) => rest),
+    inbox: store.inbox.map(({ ownerUid: _u, ...rest }) => rest),
+    timeline: store.timeline.map(({ ownerUid: _u, ...rest }) => rest),
+    relationships: store.relationships.map(({ ownerUid: _u, ...rest }) => rest),
+    customCategories: store.customCategories,
+    settings: store.settings,
+  };
+}
+
+export function restorePersonalMemoryBackup(
+  current: PersonalMemoryStore,
+  ownerUid: string,
+  raw: unknown
+): {
+  ok: true;
+  addedMemories: number;
+  addedLessons: number;
+  skippedDuplicates: number;
+  store: PersonalMemoryStore;
+} | {
+  ok: false;
+  error: string;
+} {
+  if (!raw || typeof raw !== 'object') return { ok: false, error: 'Invalid JSON backup.' };
+  const parsed = raw as Partial<PersonalMemoryStore> & { format?: string };
+  if (parsed.format !== 'focusflow-personal-memory-os-v2' || !Array.isArray(parsed.memories)) {
+    return { ok: false, error: 'Unrecognized Personal Memory OS backup format.' };
+  }
+
+  const memIds = new Set(current.memories.map((m) => m.id));
+  const mergedMemories = [...current.memories];
+  let addedMemories = 0;
+  let skippedDuplicates = 0;
+
+  for (const m of parsed.memories) {
+    if (!m || !m.id) continue;
+    if (memIds.has(m.id)) {
+      skippedDuplicates += 1;
+      continue;
+    }
+    memIds.add(m.id);
+    mergedMemories.push({ ...m, ownerUid });
+    addedMemories += 1;
+  }
+
+  const lesIds = new Set(current.lessons.map((l) => l.id));
+  const mergedLessons = [...current.lessons];
+  let addedLessons = 0;
+  for (const l of Array.isArray(parsed.lessons) ? parsed.lessons : []) {
+    if (!l || !l.id || lesIds.has(l.id)) continue;
+    lesIds.add(l.id);
+    mergedLessons.push({ ...l, ownerUid });
+    addedLessons += 1;
+  }
+
+  return {
+    ok: true,
+    addedMemories,
+    addedLessons,
+    skippedDuplicates,
+    store: {
+      ...current,
+      memories: mergedMemories,
+      lessons: mergedLessons,
+      lastBackupAt: new Date().toISOString(),
+    },
+  };
+}
