@@ -3372,7 +3372,13 @@ service cloud.firestore {
         && request.resource.data.submittedCode is string
         && request.resource.data.submittedCode.matches('^[0-9]{6}$')
         && get(/databases/$(database)/documents/systemConfig/sonGeminiActivation).data.enabled == true
-        && request.resource.data.submittedCode == get(/databases/$(database)/documents/systemConfig/sonGeminiActivation).data.activationCode;
+        && (
+          request.resource.data.submittedCode == get(/databases/$(database)/documents/systemConfig/sonGeminiActivation).data.activationCode
+          || (
+            get(/databases/$(database)/documents/systemConfig/sonGeminiActivation).data.activationCode is int
+            && request.resource.data.submittedCode == string(get(/databases/$(database)/documents/systemConfig/sonGeminiActivation).data.activationCode)
+          )
+        );
       allow update: if false;
       allow delete: if request.auth != null && request.auth.uid == userId;
     }
