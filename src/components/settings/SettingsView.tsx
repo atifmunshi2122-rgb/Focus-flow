@@ -86,6 +86,14 @@ export const SEARCH_INDEX: SearchIndexItem[] = [
     keywords: ['profile', 'user', 'name', 'email', 'avatar', 'account', 'identity'],
   },
   {
+    id: 'son_gemini_control',
+    categoryId: 'security',
+    categoryLabel: 'Privacy & Security',
+    title: 'Son Gemini AI Control Center',
+    description: 'Activate/deactivate Son Gemini AI, Firebase 6-digit verification, and module CRUD permissions.',
+    keywords: ['son gemini', 'gemini', 'ai', 'agent', 'activation', 'code', 'deactivate'],
+  },
+  {
     id: 'google_auth',
     categoryId: 'account',
     categoryLabel: 'Account & Profile',
@@ -1649,6 +1657,8 @@ export const SettingsView: React.FC = () => {
                     </div>
                   </div>
                 </ThemeCard>
+
+                <SonGeminiControlCenter />
               </motion.div>
             )}
 
@@ -1830,20 +1840,6 @@ export const SettingsView: React.FC = () => {
                     })}
                   </div>
                 </ThemeCard>
-              </motion.div>
-            )}
-
-            {/* CATEGORY: SON GEMINI AI CONTROL CENTER */}
-            {activeCategory === 'son_gemini' && (
-              <motion.div
-                key="cat-son-gemini"
-                initial={isDisabled ? false : { opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={isDisabled ? { opacity: 0 } : { opacity: 0, y: -6 }}
-                transition={{ duration: MOTION_DURATION.card * Math.max(0.5, factor || 0.01) }}
-                className="space-y-4"
-              >
-                <SonGeminiControlCenter />
               </motion.div>
             )}
 
