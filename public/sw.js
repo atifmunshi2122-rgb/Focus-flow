@@ -105,8 +105,26 @@ self.addEventListener('fetch', (event) => {
         return fetch(request)
           .then((networkResponse) => {
             if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
-              const clone = networkResponse.clone();
-              caches.open(ASSETS_CACHE_NAME).then((cache) => cache.put(request, clone)).catch(() => undefined);
+              const contentType = (networkResponse.headers.get('content-type') || '').toLowerCase();
+              const isHtml = contentType.includes('text/html');
+              const isJsRequest =
+                url.pathname.endsWith('.js') ||
+                url.pathname.endsWith('.mjs') ||
+                request.destination === 'script';
+              const isCssRequest =
+                url.pathname.endsWith('.css') ||
+                request.destination === 'style';
+              const hasValidJsType =
+                !isJsRequest ||
+                contentType.includes('javascript') ||
+                contentType.includes('ecmascript');
+              const hasValidCssType =
+                !isCssRequest || contentType.includes('text/css');
+
+              if (!isHtml && hasValidJsType && hasValidCssType) {
+                const clone = networkResponse.clone();
+                caches.open(ASSETS_CACHE_NAME).then((cache) => cache.put(request, clone)).catch(() => undefined);
+              }
             }
             return networkResponse;
           })

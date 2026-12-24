@@ -181,12 +181,15 @@ export function securityHeaders(req: Request, res: Response, next: NextFunction)
   // Allow Firebase/Google Sign-In popups to communicate back to opener across origins
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
 
-  // Prevent clickjacking in production (while allowing AI Studio / Cloud Run preview frames and test suite expectations)
+  // Prevent clickjacking in production (aligned with vercel.json; allow AI Studio / Cloud Run preview frames)
   const host = String(req.headers.host || '');
   const isProdNonPreview = process.env.NODE_ENV === 'production' && !/\.run\.app(?::\d+)?$/i.test(host);
   if (isProdNonPreview) {
-    res.setHeader('X-Frame-Options', 'DENY');
-    res.setHeader('Content-Security-Policy', "frame-ancestors 'none'; base-uri 'self'; object-src 'none';");
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://accounts.google.com https://www.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https: wss:; frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://docs.google.com; frame-ancestors 'self';"
+    );
   } else {
     res.setHeader('Content-Security-Policy', "base-uri 'self'; object-src 'none';");
   }
@@ -399,7 +402,7 @@ export function corsHandler(req: Request, res: Response, next: NextFunction): vo
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     res.setHeader(
       'Access-Control-Allow-Headers',
-      'Content-Type, Authorization, x-demo-session, x-user-id, x-google-access-token, X-Wellbeing-Device-Token, X-CSRF-Token, X-Requested-With, Accept, Accept-Version'
+      'Content-Type, Authorization, x-demo-session, x-user-id, x-google-access-token, x-request-id, X-Wellbeing-Device-Token, X-CSRF-Token, X-Requested-With, Accept, Accept-Version'
     );
     res.setHeader('Access-Control-Max-Age', '86400');
   }

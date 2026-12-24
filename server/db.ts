@@ -566,6 +566,17 @@ export class DatabaseService {
     emergencyAssetProfiles: [],
     gamificationProfiles: [],
     xpTransactions: [],
+    friendships: [],
+    socialSquads: [],
+    squadMembers: [],
+    squadInvitations: [],
+    roomInvitations: [],
+    groupSessions: [],
+    studyChatMessages: [],
+    socialActivities: [],
+    socialNotifications: [],
+    userPrivacySettings: [],
+    userReports: [],
   };
 
   private writeQueue: Promise<void> = Promise.resolve();
@@ -759,7 +770,21 @@ export class DatabaseService {
         emergencyAssetProfiles: this.sanitizeAndQuarantineRecords<EmergencyAssetProfile>(parsed.emergencyAssetProfiles, 'emergencyAssetProfiles'),
         gamificationProfiles: Array.isArray(parsed.gamificationProfiles) ? parsed.gamificationProfiles : [],
         xpTransactions: Array.isArray(parsed.xpTransactions) ? parsed.xpTransactions : [],
-      };
+        friendships: Array.isArray(parsed.friendships) ? parsed.friendships : [],
+        socialSquads: Array.isArray(parsed.socialSquads) ? parsed.socialSquads : [],
+        squadMembers: Array.isArray(parsed.squadMembers) ? parsed.squadMembers : [],
+        squadInvitations: Array.isArray(parsed.squadInvitations) ? parsed.squadInvitations : [],
+        roomInvitations: Array.isArray(parsed.roomInvitations) ? parsed.roomInvitations : [],
+        groupSessions: Array.isArray(parsed.groupSessions) ? parsed.groupSessions : [],
+        studyChatMessages: Array.isArray(parsed.studyChatMessages) ? parsed.studyChatMessages : [],
+        socialActivities: Array.isArray(parsed.socialActivities) ? parsed.socialActivities : [],
+        socialNotifications: Array.isArray(parsed.socialNotifications) ? parsed.socialNotifications : [],
+        userPrivacySettings: Array.isArray(parsed.userPrivacySettings) ? parsed.userPrivacySettings : [],
+        userReports: Array.isArray(parsed.userReports) ? parsed.userReports : [],
+        ...(Array.isArray((parsed as { habits?: unknown[] }).habits)
+          ? { habits: (parsed as { habits: unknown[] }).habits }
+          : {}),
+      } as DatabaseSchema;
     } catch (err) {
       this.isCorrupted = true;
       const causeMsg = err instanceof Error ? err.message : String(err);
@@ -1222,6 +1247,90 @@ export class DatabaseService {
     this.db.studyRevisions = (this.db.studyRevisions || []).filter((r) => !isTarget(r.userId));
     this.db.studyMistakes = (this.db.studyMistakes || []).filter((m) => !isTarget(m.userId));
     this.db.studyTiers = (this.db.studyTiers || []).filter((st) => st.userId !== targetUserId);
+
+    // Joint Vaults
+    const preservedJointVaults = (this.db.jointVaults || []).filter(
+      (v) => v.createdBy !== targetUserId || v.memberUids.some((u) => u !== targetUserId)
+    );
+    const preservedVaultIds = new Set(preservedJointVaults.map((v) => v.id));
+    this.db.jointVaults = preservedJointVaults;
+    this.db.vaultMembers = (this.db.vaultMembers || []).filter((m) =>
+      m.vaultId ? preservedVaultIds.has(m.vaultId) : m.uid !== targetUserId
+    );
+    this.db.vaultInvitations = (this.db.vaultInvitations || []).filter((inv) =>
+      preservedVaultIds.has(inv.vaultId)
+    );
+    this.db.vaultContributions = (this.db.vaultContributions || []).filter((c) =>
+      preservedVaultIds.has(c.vaultId)
+    );
+    this.db.vaultExpenses = (this.db.vaultExpenses || []).filter((e) =>
+      preservedVaultIds.has(e.vaultId)
+    );
+    this.db.vaultSettlements = (this.db.vaultSettlements || []).filter((s) =>
+      preservedVaultIds.has(s.vaultId)
+    );
+    this.db.vaultActivities = (this.db.vaultActivities || []).filter((a) =>
+      preservedVaultIds.has(a.vaultId)
+    );
+
+    // v1.8 Feature Collections
+    this.db.skillNodes = (this.db.skillNodes || []).filter((n) => !isTarget(n.userId));
+    this.db.whiteboardDrawings = (this.db.whiteboardDrawings || []).filter((w) => !isTarget(w.userId));
+    this.db.examSimulations = (this.db.examSimulations || []).filter((e) => !isTarget(e.userId));
+    this.db.decisionEntries = (this.db.decisionEntries || []).filter((d) => !isTarget(d.userId));
+    this.db.doomscrollLogs = (this.db.doomscrollLogs || []).filter((d) => !isTarget(d.userId));
+    this.db.lifeMilestones = (this.db.lifeMilestones || []).filter((m) => !isTarget(m.userId));
+    this.db.timeCapsules = (this.db.timeCapsules || []).filter((c) => !isTarget(c.userId));
+    this.db.emergencyAssetProfiles = (this.db.emergencyAssetProfiles || []).filter(
+      (p) => !isTarget(p.userId)
+    );
+    this.db.gamificationProfiles = (this.db.gamificationProfiles || []).filter(
+      (g) => !isTarget(g.userId)
+    );
+    this.db.xpTransactions = (this.db.xpTransactions || []).filter((x) => !isTarget(x.userId));
+
+    // Social Collections
+    this.db.friendships = (this.db.friendships || []).filter(
+      (f) => f.requesterId !== targetUserId && f.recipientId !== targetUserId
+    );
+    const preservedSquads = (this.db.socialSquads || []).filter((s) => s.ownerId !== targetUserId);
+    const preservedSquadIds = new Set(preservedSquads.map((s) => s.id));
+    this.db.socialSquads = preservedSquads;
+    this.db.squadMembers = (this.db.squadMembers || []).filter(
+      (m) => preservedSquadIds.has(m.squadId) && m.userId !== targetUserId
+    );
+    this.db.squadInvitations = (this.db.squadInvitations || []).filter(
+      (inv) =>
+        preservedSquadIds.has(inv.squadId) &&
+        inv.senderId !== targetUserId &&
+        inv.recipientId !== targetUserId
+    );
+    this.db.roomInvitations = (this.db.roomInvitations || []).filter(
+      (inv) => inv.senderId !== targetUserId && inv.recipientId !== targetUserId
+    );
+    this.db.groupSessions = (this.db.groupSessions || []).filter((s) => s.hostId !== targetUserId);
+    this.db.studyChatMessages = (this.db.studyChatMessages || []).filter(
+      (m) => m.senderId !== targetUserId
+    );
+    this.db.socialActivities = (this.db.socialActivities || []).filter(
+      (a) => a.actorId !== targetUserId
+    );
+    this.db.socialNotifications = (this.db.socialNotifications || []).filter(
+      (n) => !isTarget(n.userId)
+    );
+    this.db.userPrivacySettings = (this.db.userPrivacySettings || []).filter(
+      (p) => p.userId !== targetUserId
+    );
+    this.db.userReports = (this.db.userReports || []).filter(
+      (r) => r.reporterId !== targetUserId && r.targetUserId !== targetUserId
+    );
+
+    if (Array.isArray((this.db as { habits?: Array<{ userId?: string }> }).habits)) {
+      (this.db as { habits: Array<{ userId?: string }> }).habits = (
+        this.db as { habits: Array<{ userId?: string }> }
+      ).habits.filter((h) => h.userId !== targetUserId);
+    }
+
     this.save();
   }
 
@@ -2295,7 +2404,14 @@ export class DatabaseService {
 
   // --- DATA RECOVERY & BACKUPS ---
   public exportUserData(userId: string): Record<string, unknown> {
-    const backup = {
+    const userVaults = (this.db.jointVaults || []).filter(
+      (v) => v.createdBy === userId || (Array.isArray(v.memberUids) && v.memberUids.includes(userId))
+    );
+    const userVaultIds = new Set(userVaults.map((v) => v.id));
+    const userSquads = (this.db.socialSquads || []).filter((s) => s.ownerId === userId);
+    const userSquadIds = new Set(userSquads.map((s) => s.id));
+
+    const backup: Record<string, unknown> = {
       version: '2.0.0',
       exportedAt: new Date().toISOString(),
       userId,
@@ -2317,8 +2433,56 @@ export class DatabaseService {
       studyRevisions: (this.db.studyRevisions || []).filter((r) => r.userId === userId),
       studyMistakes: (this.db.studyMistakes || []).filter((m) => m.userId === userId),
       studyTiers: (this.db.studyTiers || []).filter((st) => st.userId === userId),
+      jointVaults: userVaults,
+      vaultMembers: (this.db.vaultMembers || []).filter((m) =>
+        m.vaultId ? userVaultIds.has(m.vaultId) : m.uid === userId
+      ),
+      vaultInvitations: (this.db.vaultInvitations || []).filter((inv) => userVaultIds.has(inv.vaultId)),
+      vaultContributions: (this.db.vaultContributions || []).filter((c) => userVaultIds.has(c.vaultId)),
+      vaultExpenses: (this.db.vaultExpenses || []).filter((e) => userVaultIds.has(e.vaultId)),
+      vaultSettlements: (this.db.vaultSettlements || []).filter((s) => userVaultIds.has(s.vaultId)),
+      vaultActivities: (this.db.vaultActivities || []).filter((a) => userVaultIds.has(a.vaultId)),
+      skillNodes: (this.db.skillNodes || []).filter((n) => n.userId === userId),
+      whiteboardDrawings: (this.db.whiteboardDrawings || []).filter((w) => w.userId === userId),
+      examSimulations: (this.db.examSimulations || []).filter((e) => e.userId === userId),
+      decisionEntries: (this.db.decisionEntries || []).filter((d) => d.userId === userId),
+      doomscrollLogs: (this.db.doomscrollLogs || []).filter((d) => d.userId === userId),
+      lifeMilestones: (this.db.lifeMilestones || []).filter((m) => m.userId === userId),
+      timeCapsules: (this.db.timeCapsules || []).filter((c) => c.userId === userId),
+      emergencyAssetProfiles: (this.db.emergencyAssetProfiles || []).filter((p) => p.userId === userId),
+      gamificationProfiles: (this.db.gamificationProfiles || []).filter((g) => g.userId === userId),
+      xpTransactions: (this.db.xpTransactions || []).filter((x) => x.userId === userId),
+      friendships: (this.db.friendships || []).filter(
+        (f) => f.requesterId === userId || f.recipientId === userId
+      ),
+      socialSquads: userSquads,
+      squadMembers: (this.db.squadMembers || []).filter(
+        (m) => userSquadIds.has(m.squadId) || m.userId === userId
+      ),
+      squadInvitations: (this.db.squadInvitations || []).filter(
+        (inv) =>
+          userSquadIds.has(inv.squadId) || inv.senderId === userId || inv.recipientId === userId
+      ),
+      roomInvitations: (this.db.roomInvitations || []).filter(
+        (inv) => inv.senderId === userId || inv.recipientId === userId
+      ),
+      groupSessions: (this.db.groupSessions || []).filter((s) => s.hostId === userId),
+      studyChatMessages: (this.db.studyChatMessages || []).filter((m) => m.senderId === userId),
+      socialActivities: (this.db.socialActivities || []).filter((a) => a.actorId === userId),
+      socialNotifications: (this.db.socialNotifications || []).filter((n) => n.userId === userId),
+      userPrivacySettings: (this.db.userPrivacySettings || []).filter((p) => p.userId === userId),
+      userReports: (this.db.userReports || []).filter(
+        (r) => r.reporterId === userId || r.targetUserId === userId
+      ),
       auditLogs: (this.db.auditLogs || []).filter((l) => l.userId === userId),
     };
+
+    if (Array.isArray((this.db as { habits?: Array<{ userId?: string }> }).habits)) {
+      backup.habits = (this.db as { habits: Array<{ userId?: string }> }).habits.filter(
+        (h) => h.userId === userId
+      );
+    }
+
     return backup;
   }
 
@@ -2516,6 +2680,284 @@ export class DatabaseService {
         }
       }
       counts.studyTiers = (this.db.studyTiers || []).filter((st) => st.userId === userId).length;
+    }
+
+    // Joint Vaults
+    if (Array.isArray(data.jointVaults)) {
+      const preserved = (this.db.jointVaults || []).filter((v) => v.createdBy !== userId);
+      const restoredVaults: JointVault[] = [];
+      for (const item of data.jointVaults) {
+        if (item && item.id && item.name) {
+          const memberUids = Array.isArray(item.memberUids)
+            ? Array.from(new Set([...item.memberUids, userId]))
+            : [userId];
+          restoredVaults.push({ ...item, createdBy: userId, memberUids });
+        }
+      }
+      this.db.jointVaults = [...preserved, ...restoredVaults];
+      counts.jointVaults = restoredVaults.length;
+    }
+
+    const userVaultIds = new Set(
+      (this.db.jointVaults || [])
+        .filter((v) => v.createdBy === userId || (Array.isArray(v.memberUids) && v.memberUids.includes(userId)))
+        .map((v) => v.id)
+    );
+
+    if (Array.isArray(data.vaultMembers)) {
+      const preserved = (this.db.vaultMembers || []).filter((m) =>
+        m.vaultId ? !userVaultIds.has(m.vaultId) : m.uid !== userId
+      );
+      const restored: VaultMember[] = [];
+      for (const item of data.vaultMembers) {
+        if (item && item.uid && (!item.vaultId || userVaultIds.has(item.vaultId))) {
+          restored.push(item);
+        }
+      }
+      this.db.vaultMembers = [...preserved, ...restored];
+      counts.vaultMembers = restored.length;
+    }
+
+    if (Array.isArray(data.vaultInvitations)) {
+      const preserved = (this.db.vaultInvitations || []).filter((inv) => !userVaultIds.has(inv.vaultId));
+      const restored: VaultInvitation[] = [];
+      for (const item of data.vaultInvitations) {
+        if (item && item.id && item.vaultId && userVaultIds.has(item.vaultId)) {
+          restored.push(item);
+        }
+      }
+      this.db.vaultInvitations = [...preserved, ...restored];
+      counts.vaultInvitations = restored.length;
+    }
+
+    if (Array.isArray(data.vaultContributions)) {
+      const preserved = (this.db.vaultContributions || []).filter((c) => !userVaultIds.has(c.vaultId));
+      const restored: VaultContribution[] = [];
+      for (const item of data.vaultContributions) {
+        if (item && item.id && item.vaultId && userVaultIds.has(item.vaultId)) {
+          restored.push(item);
+        }
+      }
+      this.db.vaultContributions = [...preserved, ...restored];
+      counts.vaultContributions = restored.length;
+    }
+
+    if (Array.isArray(data.vaultExpenses)) {
+      const preserved = (this.db.vaultExpenses || []).filter((e) => !userVaultIds.has(e.vaultId));
+      const restored: VaultExpense[] = [];
+      for (const item of data.vaultExpenses) {
+        if (item && item.id && item.vaultId && userVaultIds.has(item.vaultId)) {
+          restored.push(item);
+        }
+      }
+      this.db.vaultExpenses = [...preserved, ...restored];
+      counts.vaultExpenses = restored.length;
+    }
+
+    if (Array.isArray(data.vaultSettlements)) {
+      const preserved = (this.db.vaultSettlements || []).filter((s) => !userVaultIds.has(s.vaultId));
+      const restored: VaultSettlement[] = [];
+      for (const item of data.vaultSettlements) {
+        if (item && item.id && item.vaultId && userVaultIds.has(item.vaultId)) {
+          restored.push(item);
+        }
+      }
+      this.db.vaultSettlements = [...preserved, ...restored];
+      counts.vaultSettlements = restored.length;
+    }
+
+    if (Array.isArray(data.vaultActivities)) {
+      const preserved = (this.db.vaultActivities || []).filter((a) => !userVaultIds.has(a.vaultId));
+      const restored: VaultActivity[] = [];
+      for (const item of data.vaultActivities) {
+        if (item && item.id && item.vaultId && userVaultIds.has(item.vaultId)) {
+          restored.push(item);
+        }
+      }
+      this.db.vaultActivities = [...preserved, ...restored];
+      counts.vaultActivities = restored.length;
+    }
+
+    // v1.8 Feature Collections
+    const restoreOwnedCollection = <T extends { userId?: string; id?: string }>(
+      key:
+        | 'skillNodes'
+        | 'whiteboardDrawings'
+        | 'examSimulations'
+        | 'decisionEntries'
+        | 'doomscrollLogs'
+        | 'lifeMilestones'
+        | 'timeCapsules'
+        | 'emergencyAssetProfiles'
+        | 'gamificationProfiles'
+        | 'xpTransactions'
+        | 'socialNotifications'
+        | 'userPrivacySettings',
+      requireId = true
+    ) => {
+      if (Array.isArray(data[key])) {
+        const current = (this.db[key] || []) as T[];
+        const preserved = current.filter((item) => item.userId !== userId);
+        const restored: T[] = [];
+        for (const item of data[key]) {
+          if (item && typeof item === 'object' && (!requireId || item.id)) {
+            restored.push({ ...item, userId });
+          }
+        }
+        (this.db as unknown as Record<string, unknown>)[key] = [...preserved, ...restored];
+        counts[key] = restored.length;
+      }
+    };
+
+    restoreOwnedCollection<SkillNode>('skillNodes');
+    restoreOwnedCollection<WhiteboardDrawing>('whiteboardDrawings');
+    restoreOwnedCollection<ExamSimulationState>('examSimulations');
+    restoreOwnedCollection<DecisionEntry>('decisionEntries');
+    restoreOwnedCollection<DoomscrollTaxEntry>('doomscrollLogs');
+    restoreOwnedCollection<LifeMilestone>('lifeMilestones');
+    restoreOwnedCollection<TimeCapsuleLetter>('timeCapsules');
+    restoreOwnedCollection<EmergencyAssetProfile>('emergencyAssetProfiles');
+    restoreOwnedCollection<UserGamificationProfile>('gamificationProfiles', false);
+    restoreOwnedCollection<XPTransaction>('xpTransactions');
+    restoreOwnedCollection<SocialNotification>('socialNotifications');
+    restoreOwnedCollection<UserPrivacySettings>('userPrivacySettings', false);
+
+    // Social Collections
+    if (Array.isArray(data.friendships)) {
+      const preserved = (this.db.friendships || []).filter(
+        (f) => f.requesterId !== userId && f.recipientId !== userId
+      );
+      const restored: Friendship[] = [];
+      for (const item of data.friendships) {
+        if (item && item.id && (item.requesterId === userId || item.recipientId === userId)) {
+          restored.push(item);
+        }
+      }
+      this.db.friendships = [...preserved, ...restored];
+      counts.friendships = restored.length;
+    }
+
+    if (Array.isArray(data.socialSquads)) {
+      const preserved = (this.db.socialSquads || []).filter((s) => s.ownerId !== userId);
+      const restored: SocialStudySquad[] = [];
+      for (const item of data.socialSquads) {
+        if (item && item.id && item.name) {
+          restored.push({ ...item, ownerId: userId });
+        }
+      }
+      this.db.socialSquads = [...preserved, ...restored];
+      counts.socialSquads = restored.length;
+    }
+
+    const userSquadIds = new Set(
+      (this.db.socialSquads || []).filter((s) => s.ownerId === userId).map((s) => s.id)
+    );
+
+    if (Array.isArray(data.squadMembers)) {
+      const preserved = (this.db.squadMembers || []).filter(
+        (m) => !userSquadIds.has(m.squadId) && m.userId !== userId
+      );
+      const restored: SquadMember[] = [];
+      for (const item of data.squadMembers) {
+        if (item && item.squadId && item.userId && (userSquadIds.has(item.squadId) || item.userId === userId)) {
+          restored.push(item);
+        }
+      }
+      this.db.squadMembers = [...preserved, ...restored];
+      counts.squadMembers = restored.length;
+    }
+
+    if (Array.isArray(data.squadInvitations)) {
+      const preserved = (this.db.squadInvitations || []).filter(
+        (inv) =>
+          !userSquadIds.has(inv.squadId) && inv.senderId !== userId && inv.recipientId !== userId
+      );
+      const restored: SquadInvitation[] = [];
+      for (const item of data.squadInvitations) {
+        if (
+          item &&
+          item.id &&
+          item.squadId &&
+          (userSquadIds.has(item.squadId) || item.senderId === userId || item.recipientId === userId)
+        ) {
+          restored.push(item);
+        }
+      }
+      this.db.squadInvitations = [...preserved, ...restored];
+      counts.squadInvitations = restored.length;
+    }
+
+    if (Array.isArray(data.roomInvitations)) {
+      const preserved = (this.db.roomInvitations || []).filter(
+        (inv) => inv.senderId !== userId && inv.recipientId !== userId
+      );
+      const restored: RoomInvitation[] = [];
+      for (const item of data.roomInvitations) {
+        if (item && item.id && (item.senderId === userId || item.recipientId === userId)) {
+          restored.push(item);
+        }
+      }
+      this.db.roomInvitations = [...preserved, ...restored];
+      counts.roomInvitations = restored.length;
+    }
+
+    if (Array.isArray(data.groupSessions)) {
+      const preserved = (this.db.groupSessions || []).filter((s) => s.hostId !== userId);
+      const restored: GroupStudySession[] = [];
+      for (const item of data.groupSessions) {
+        if (item && item.id) {
+          restored.push({ ...item, hostId: userId });
+        }
+      }
+      this.db.groupSessions = [...preserved, ...restored];
+      counts.groupSessions = restored.length;
+    }
+
+    if (Array.isArray(data.studyChatMessages)) {
+      const preserved = (this.db.studyChatMessages || []).filter((m) => m.senderId !== userId);
+      const restored: StudyChatMessage[] = [];
+      for (const item of data.studyChatMessages) {
+        if (item && item.id) {
+          restored.push({ ...item, senderId: userId });
+        }
+      }
+      this.db.studyChatMessages = [...preserved, ...restored];
+      counts.studyChatMessages = restored.length;
+    }
+
+    if (Array.isArray(data.socialActivities)) {
+      const preserved = (this.db.socialActivities || []).filter((a) => a.actorId !== userId);
+      const restored: SocialActivityEvent[] = [];
+      for (const item of data.socialActivities) {
+        if (item && item.id) {
+          restored.push({ ...item, actorId: userId });
+        }
+      }
+      this.db.socialActivities = [...preserved, ...restored];
+      counts.socialActivities = restored.length;
+    }
+
+    if (Array.isArray(data.userReports)) {
+      const preserved = (this.db.userReports || []).filter((r) => r.reporterId !== userId);
+      const restored: UserReport[] = [];
+      for (const item of data.userReports) {
+        if (item && item.id && item.targetUserId) {
+          restored.push({ ...item, reporterId: userId });
+        }
+      }
+      this.db.userReports = [...preserved, ...restored];
+      counts.userReports = restored.length;
+    }
+
+    if (Array.isArray(data.habits)) {
+      const existing = ((this.db as { habits?: Array<{ userId?: string }> }).habits || []).filter(
+        (h) => h.userId !== userId
+      );
+      const restored = data.habits
+        .filter((item: unknown) => item && typeof item === 'object')
+        .map((item: Record<string, unknown>) => ({ ...item, userId }));
+      (this.db as { habits?: Array<{ userId?: string }> }).habits = [...existing, ...restored];
+      counts.habits = restored.length;
     }
 
     this.recordAuditLog(userId, {

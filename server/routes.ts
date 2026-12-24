@@ -108,6 +108,12 @@ import { getAdminFirestore, hasServiceAccountCredentials } from './firebaseAdmin
 
 export const apiRouter = Router();
 
+const asyncHandler =
+  (fn: (req: Request, res: Response, next: NextFunction) => Promise<unknown>) =>
+  (req: Request, res: Response, next: NextFunction): void => {
+    Promise.resolve(fn(req, res, next)).catch(next);
+  };
+
 // Specialized system / callback routes mounted before requireUserContext
 apiRouter.use(googleCalendarOAuthCallbackRouter);
 apiRouter.use(cronNotificationRouter);
@@ -135,7 +141,7 @@ apiRouter.get('/auth/me', (req: Request, res: Response) => {
   res.json({ user, settings });
 });
 
-apiRouter.put('/settings', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.put('/settings', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const auth = getAuth(req);
   const { settings } = dbService.ensureUserWorkspace(auth.userId, auth);
 
@@ -411,9 +417,9 @@ apiRouter.put('/settings', async (req: Request, res: Response, next: NextFunctio
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.post('/reseed', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.post('/reseed', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   try {
     dbService.reseed(userId);
@@ -422,7 +428,7 @@ apiRouter.post('/reseed', async (req: Request, res: Response, next: NextFunction
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
 // ----------------------------------------------------
 // Unified Dashboard
@@ -590,7 +596,7 @@ apiRouter.get('/focus/sessions', (req: Request, res: Response) => {
   res.json(sessions);
 });
 
-apiRouter.post('/focus/sessions', async (req: Request, res: Response, _next: NextFunction) => {
+apiRouter.post('/focus/sessions', asyncHandler(async (req: Request, res: Response, _next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -783,9 +789,9 @@ apiRouter.post('/focus/sessions', async (req: Request, res: Response, _next: Nex
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.patch('/focus/sessions/:id', async (req: Request, res: Response) => {
+apiRouter.patch('/focus/sessions/:id', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const { id } = req.params;
   const db = dbService.getRaw();
@@ -894,7 +900,7 @@ apiRouter.patch('/focus/sessions/:id', async (req: Request, res: Response) => {
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
 apiRouter.get('/focus/stats', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
@@ -986,7 +992,7 @@ apiRouter.get('/tasks', (req: Request, res: Response) => {
   res.json(tasks);
 });
 
-apiRouter.post('/tasks', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.post('/tasks', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -1116,9 +1122,9 @@ apiRouter.post('/tasks', async (req: Request, res: Response, next: NextFunction)
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.put('/tasks/:id', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.put('/tasks/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const task = db.tasks.find((t) => t.id === req.params.id && t.userId === userId && !t.deletedAt);
@@ -1309,9 +1315,9 @@ apiRouter.put('/tasks/:id', async (req: Request, res: Response, next: NextFuncti
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.delete('/tasks/:id', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.delete('/tasks/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const task = db.tasks.find(
@@ -1331,7 +1337,7 @@ apiRouter.delete('/tasks/:id', async (req: Request, res: Response, next: NextFun
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
 // ----------------------------------------------------
 // Categories
@@ -1344,7 +1350,7 @@ apiRouter.get('/finance/categories', (req: Request, res: Response) => {
   res.json(categories);
 });
 
-apiRouter.post('/finance/categories', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.post('/finance/categories', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -1378,7 +1384,7 @@ apiRouter.post('/finance/categories', async (req: Request, res: Response, next: 
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
 // ----------------------------------------------------
 // Finance: Summary & Analytics with Filter
@@ -1537,7 +1543,7 @@ apiRouter.get('/finance/income', (req: Request, res: Response) => {
   res.json(incomes);
 });
 
-apiRouter.post('/finance/income', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.post('/finance/income', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -1595,9 +1601,9 @@ apiRouter.post('/finance/income', async (req: Request, res: Response, next: Next
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.put('/finance/income/:id', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.put('/finance/income/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const income = db.incomeTransactions.find(
@@ -1663,9 +1669,9 @@ apiRouter.put('/finance/income/:id', async (req: Request, res: Response, next: N
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.delete('/finance/income/:id', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.delete('/finance/income/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const income = db.incomeTransactions.find(
@@ -1684,7 +1690,7 @@ apiRouter.delete('/finance/income/:id', async (req: Request, res: Response, next
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
 // ----------------------------------------------------
 // Expenses (Variable & All)
@@ -1716,7 +1722,7 @@ apiRouter.get('/finance/expenses', (req: Request, res: Response) => {
   res.json(mapped);
 });
 
-apiRouter.post('/finance/expenses', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.post('/finance/expenses', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -1824,9 +1830,9 @@ apiRouter.post('/finance/expenses', async (req: Request, res: Response, next: Ne
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.put('/finance/expenses/:id', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.put('/finance/expenses/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const expense = db.expenseTransactions.find(
@@ -1935,9 +1941,9 @@ apiRouter.put('/finance/expenses/:id', async (req: Request, res: Response, next:
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.delete('/finance/expenses/:id', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.delete('/finance/expenses/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const expense = db.expenseTransactions.find(
@@ -1956,7 +1962,7 @@ apiRouter.delete('/finance/expenses/:id', async (req: Request, res: Response, ne
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
 // ----------------------------------------------------
 // Recurring Expenses (Fixed Expenses)
@@ -1974,7 +1980,7 @@ apiRouter.get('/finance/recurring', (req: Request, res: Response) => {
   res.json(recurring);
 });
 
-apiRouter.post('/finance/recurring', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.post('/finance/recurring', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -2074,9 +2080,9 @@ apiRouter.post('/finance/recurring', async (req: Request, res: Response, next: N
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.put('/finance/recurring/:id', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.put('/finance/recurring/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const rec = db.recurringExpenses.find((r) => r.id === req.params.id && r.userId === userId);
@@ -2168,9 +2174,9 @@ apiRouter.put('/finance/recurring/:id', async (req: Request, res: Response, next
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.delete('/finance/recurring/:id', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.delete('/finance/recurring/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const index = db.recurringExpenses.findIndex(
@@ -2189,7 +2195,7 @@ apiRouter.delete('/finance/recurring/:id', async (req: Request, res: Response, n
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
 // ----------------------------------------------------
 // Bills & Payment Tracker
@@ -2223,7 +2229,7 @@ apiRouter.get('/finance/bills', (req: Request, res: Response) => {
   res.json(mapped);
 });
 
-apiRouter.post('/finance/bills', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.post('/finance/bills', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -2321,9 +2327,9 @@ apiRouter.post('/finance/bills', async (req: Request, res: Response, next: NextF
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.post('/finance/bills/:id/pay', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.post('/finance/bills/:id/pay', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
   const { paidDate, paymentMethod, notes, idempotencyKey } = body;
@@ -2383,9 +2389,9 @@ apiRouter.post('/finance/bills/:id/pay', async (req: Request, res: Response, nex
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.post('/finance/bills/:id/undo', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.post('/finance/bills/:id/undo', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   try {
     const result = dbService.undoBillPayment(userId, req.params.id);
@@ -2407,9 +2413,9 @@ apiRouter.post('/finance/bills/:id/undo', async (req: Request, res: Response, ne
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.delete('/finance/bills/:id', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.delete('/finance/bills/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const bill = db.bills.find(
@@ -2436,7 +2442,7 @@ apiRouter.delete('/finance/bills/:id', async (req: Request, res: Response, next:
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
 apiRouter.get('/finance/payments-history', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
@@ -2459,7 +2465,7 @@ apiRouter.get('/finance/savings-goals', (req: Request, res: Response) => {
   res.json(goals);
 });
 
-apiRouter.post('/finance/savings-goals', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.post('/finance/savings-goals', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -2509,9 +2515,9 @@ apiRouter.post('/finance/savings-goals', async (req: Request, res: Response, nex
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.put('/finance/savings-goals/:id', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.put('/finance/savings-goals/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const goal = db.savingsGoals.find((g) => g.id === req.params.id && g.userId === userId);
@@ -2570,9 +2576,9 @@ apiRouter.put('/finance/savings-goals/:id', async (req: Request, res: Response, 
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.post('/finance/savings-goals/:id/contribute', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.post('/finance/savings-goals/:id/contribute', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const goal = db.savingsGoals.find((g) => g.id === req.params.id && g.userId === userId);
@@ -2598,9 +2604,9 @@ apiRouter.post('/finance/savings-goals/:id/contribute', async (req: Request, res
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.delete('/finance/savings-goals/:id', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.delete('/finance/savings-goals/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const idx = db.savingsGoals.findIndex(
@@ -2617,7 +2623,7 @@ apiRouter.delete('/finance/savings-goals/:id', async (req: Request, res: Respons
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
 // ----------------------------------------------------
 // Trash & Restore
@@ -2700,7 +2706,7 @@ apiRouter.get('/trash', (req: Request, res: Response) => {
   res.json(items);
 });
 
-apiRouter.post('/trash/:entityType/:id/restore', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.post('/trash/:entityType/:id/restore', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const { entityType, id } = req.params;
   const db = dbService.getRaw();
@@ -2774,9 +2780,9 @@ apiRouter.post('/trash/:entityType/:id/restore', async (req: Request, res: Respo
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.delete('/trash/:entityType/:id', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.delete('/trash/:entityType/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const { entityType, id } = req.params;
   const db = dbService.getRaw();
@@ -2848,7 +2854,7 @@ apiRouter.delete('/trash/:entityType/:id', async (req: Request, res: Response, n
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
 // ----------------------------------------------------
 // TIME BLOCKS
@@ -2860,7 +2866,7 @@ apiRouter.get('/time-blocks', (req: Request, res: Response) => {
   res.json(blocks);
 });
 
-apiRouter.post('/time-blocks', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.post('/time-blocks', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
     const body = req.body || {};
@@ -2887,9 +2893,9 @@ apiRouter.post('/time-blocks', async (req: Request, res: Response, next: NextFun
   } catch (err) {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.put('/time-blocks/:id', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.put('/time-blocks/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
     const { id } = req.params;
@@ -2908,9 +2914,9 @@ apiRouter.put('/time-blocks/:id', async (req: Request, res: Response, next: Next
   } catch (err) {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.delete('/time-blocks/:id', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.delete('/time-blocks/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
     const { id } = req.params;
@@ -2924,7 +2930,7 @@ apiRouter.delete('/time-blocks/:id', async (req: Request, res: Response, next: N
   } catch (err) {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
 // ----------------------------------------------------
 // ENVELOPE BUDGETING
@@ -2936,7 +2942,7 @@ apiRouter.get('/envelopes', (req: Request, res: Response) => {
   res.json(envelopes);
 });
 
-apiRouter.post('/envelopes', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.post('/envelopes', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
     const body = req.body || {};
@@ -2952,9 +2958,9 @@ apiRouter.post('/envelopes', async (req: Request, res: Response, next: NextFunct
   } catch (err) {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.put('/envelopes/:id', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.put('/envelopes/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
     const { id } = req.params;
@@ -2969,9 +2975,9 @@ apiRouter.put('/envelopes/:id', async (req: Request, res: Response, next: NextFu
   } catch (err) {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.delete('/envelopes/:id', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.delete('/envelopes/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
     const { id } = req.params;
@@ -2985,9 +2991,9 @@ apiRouter.delete('/envelopes/:id', async (req: Request, res: Response, next: Nex
   } catch (err) {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.post('/envelopes/transfer', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.post('/envelopes/transfer', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const { fromId, toId, amountPaise } = req.body || {};
   const parsedFromId = parseNonEmptyString(fromId, 128);
@@ -3012,7 +3018,7 @@ apiRouter.post('/envelopes/transfer', async (req: Request, res: Response, next: 
   } catch (err) {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
 // ----------------------------------------------------
 // SUBSCRIPTIONS
@@ -3023,7 +3029,7 @@ apiRouter.get('/subscriptions', (req: Request, res: Response) => {
   res.json(subs);
 });
 
-apiRouter.post('/subscriptions', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.post('/subscriptions', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
     const body = req.body || {};
@@ -3039,9 +3045,9 @@ apiRouter.post('/subscriptions', async (req: Request, res: Response, next: NextF
   } catch (err) {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.put('/subscriptions/:id', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.put('/subscriptions/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
     const { id } = req.params;
@@ -3056,9 +3062,9 @@ apiRouter.put('/subscriptions/:id', async (req: Request, res: Response, next: Ne
   } catch (err) {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.delete('/subscriptions/:id', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.delete('/subscriptions/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
     const { id } = req.params;
@@ -3072,12 +3078,12 @@ apiRouter.delete('/subscriptions/:id', async (req: Request, res: Response, next:
   } catch (err) {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
 // ----------------------------------------------------
 // WORKSPACE MANAGEMENT (CLEAN DATA)
 // ----------------------------------------------------
-apiRouter.post('/workspace/clear', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.post('/workspace/clear', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
     dbService.clearWorkspace(userId);
@@ -3086,7 +3092,7 @@ apiRouter.post('/workspace/clear', async (req: Request, res: Response, next: Nex
   } catch (err) {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
 // ----------------------------------------------------
 // STUDY MANAGEMENT (NEXTSTUDY INTEGRATION)
@@ -3097,7 +3103,7 @@ apiRouter.get('/study/tiers', (req: Request, res: Response) => {
   res.json(tiers);
 });
 
-apiRouter.post('/study/tiers', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.post('/study/tiers', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
   const name = parseNonEmptyString(body.name, 128);
@@ -3123,9 +3129,9 @@ apiRouter.post('/study/tiers', async (req: Request, res: Response, next: NextFun
     }
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.delete('/study/tiers/:id', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.delete('/study/tiers/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
     const success = dbService.deleteStudyTier(userId, req.params.id);
@@ -3138,9 +3144,9 @@ apiRouter.delete('/study/tiers/:id', async (req: Request, res: Response, next: N
   } catch (err) {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.delete('/study/all', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.delete('/study/all', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
     dbService.clearStudyData(userId);
@@ -3149,7 +3155,7 @@ apiRouter.delete('/study/all', async (req: Request, res: Response, next: NextFun
   } catch (err) {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
 apiRouter.get('/study/subjects', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
@@ -3157,7 +3163,7 @@ apiRouter.get('/study/subjects', (req: Request, res: Response) => {
   res.json(subjects);
 });
 
-apiRouter.post('/study/subjects', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.post('/study/subjects', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
   const code = parseNonEmptyString(body.code, 64);
@@ -3192,9 +3198,9 @@ apiRouter.post('/study/subjects', async (req: Request, res: Response, next: Next
   } catch (err) {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.delete('/study/subjects/:code', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.delete('/study/subjects/:code', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   try {
     const result = dbService.deleteStudySubject(userId, req.params.code);
@@ -3212,9 +3218,9 @@ apiRouter.delete('/study/subjects/:code', async (req: Request, res: Response, ne
   } catch (err) {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.post('/study/cleanup-overview-import', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.post('/study/cleanup-overview-import', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   try {
     const result = dbService.cleanupOverviewImportData(userId);
@@ -3223,9 +3229,9 @@ apiRouter.post('/study/cleanup-overview-import', async (req: Request, res: Respo
   } catch (err) {
     res.status(500).json({ error: 'Failed to clean overview data' });
   }
-});
+}));
 
-apiRouter.post('/study/undo-import-session', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.post('/study/undo-import-session', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const { sessionId, force } = (req.body && typeof req.body === 'object' ? req.body : {}) as { sessionId?: string; force?: boolean };
   if (!sessionId) {
@@ -3238,7 +3244,7 @@ apiRouter.post('/study/undo-import-session', async (req: Request, res: Response,
   } catch (err) {
     res.status(500).json({ error: 'Failed to undo import session' });
   }
-});
+}));
 
 apiRouter.get('/study/topics', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
@@ -3247,7 +3253,7 @@ apiRouter.get('/study/topics', (req: Request, res: Response) => {
   res.json(topics);
 });
 
-apiRouter.post('/study/topics', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.post('/study/topics', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
   const topicId = parseOptionalString(body.id, 128) || undefined;
@@ -3301,9 +3307,9 @@ apiRouter.post('/study/topics', async (req: Request, res: Response, next: NextFu
   } catch (err) {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.delete('/study/topics/:id', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.delete('/study/topics/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
     const success = dbService.deleteStudyTopic(userId, req.params.id);
@@ -3316,7 +3322,7 @@ apiRouter.delete('/study/topics/:id', async (req: Request, res: Response, next: 
   } catch (err) {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
 apiRouter.get('/study/revisions', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
@@ -3324,7 +3330,7 @@ apiRouter.get('/study/revisions', (req: Request, res: Response) => {
   res.json(revisions);
 });
 
-apiRouter.post('/study/revisions', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.post('/study/revisions', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
   const topicId = parseNonEmptyString(body.topicId, 128);
@@ -3369,9 +3375,9 @@ apiRouter.post('/study/revisions', async (req: Request, res: Response, next: Nex
   } catch (err) {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.post('/study/revisions/:id/recall', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.post('/study/revisions/:id/recall', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const difficulty = req.body.difficulty as 'easy' | 'medium' | 'hard';
   if (!difficulty || !['easy', 'medium', 'hard'].includes(difficulty)) {
@@ -3389,9 +3395,9 @@ apiRouter.post('/study/revisions/:id/recall', async (req: Request, res: Response
   } catch (err) {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.delete('/study/revisions/:id', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.delete('/study/revisions/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
     const success = dbService.deleteStudyRevision(userId, req.params.id);
@@ -3404,7 +3410,7 @@ apiRouter.delete('/study/revisions/:id', async (req: Request, res: Response, nex
   } catch (err) {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
 apiRouter.get('/study/mistakes', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
@@ -3412,7 +3418,7 @@ apiRouter.get('/study/mistakes', (req: Request, res: Response) => {
   res.json(mistakes);
 });
 
-apiRouter.post('/study/mistakes', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.post('/study/mistakes', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
   const subjectCode = parseNonEmptyString(body.subjectCode, 64);
@@ -3460,9 +3466,9 @@ apiRouter.post('/study/mistakes', async (req: Request, res: Response, next: Next
   } catch (err) {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.delete('/study/mistakes/:id', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.delete('/study/mistakes/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
     const success = dbService.deleteStudyMistake(userId, req.params.id);
@@ -3475,7 +3481,7 @@ apiRouter.delete('/study/mistakes/:id', async (req: Request, res: Response, next
   } catch (err) {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
 // ----------------------------------------------------
 // AUDIT LOGS
@@ -3497,7 +3503,7 @@ apiRouter.get('/sync/queue', (req: Request, res: Response) => {
   res.json(queue);
 });
 
-apiRouter.post('/sync/queue/enqueue', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.post('/sync/queue/enqueue', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const body = req.body || {};
   if (!body.entityType || !body.action || !body.sheetName) {
@@ -3511,9 +3517,9 @@ apiRouter.post('/sync/queue/enqueue', async (req: Request, res: Response, next: 
   } catch (err) {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.post('/sync/queue/:id/status', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.post('/sync/queue/:id/status', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const { id } = req.params;
   const { status, errorMessage, nextRetryAt, attempts } = req.body || {};
@@ -3537,7 +3543,7 @@ apiRouter.post('/sync/queue/:id/status', async (req: Request, res: Response, nex
   } catch (err) {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
 // ----------------------------------------------------
 // SECURE BACKEND GOOGLE SHEETS WORKER ENDPOINTS
@@ -3571,7 +3577,7 @@ function sendSheetsError(res: Response, err: unknown, fallbackMessage: string, d
   res.status(defaultStatus).json({ error: message });
 }
 
-apiRouter.post('/sheets/verify', async (req: Request, res: Response) => {
+apiRouter.post('/sheets/verify', asyncHandler(async (req: Request, res: Response) => {
   const accessToken = extractGoogleAccessToken(req);
   if (!accessToken) {
     res.status(401).json({ error: 'Google authorization token header is required.', code: 'SHEETS_AUTH_REQUIRED' });
@@ -3592,9 +3598,9 @@ apiRouter.post('/sheets/verify', async (req: Request, res: Response) => {
   } catch (err) {
     sendSheetsError(res, err, 'Spreadsheet verification failed.', 400);
   }
-});
+}));
 
-apiRouter.post('/sheets/create-workbook', async (req: Request, res: Response) => {
+apiRouter.post('/sheets/create-workbook', asyncHandler(async (req: Request, res: Response) => {
   const accessToken = extractGoogleAccessToken(req);
   if (!accessToken) {
     res.status(401).json({ error: 'Google authorization token header is required.', code: 'SHEETS_AUTH_REQUIRED' });
@@ -3606,9 +3612,9 @@ apiRouter.post('/sheets/create-workbook', async (req: Request, res: Response) =>
   } catch (err) {
     sendSheetsError(res, err, 'Workbook creation failed.');
   }
-});
+}));
 
-apiRouter.post('/sheets/sync', async (req: Request, res: Response) => {
+apiRouter.post('/sheets/sync', asyncHandler(async (req: Request, res: Response) => {
   const accessToken = extractGoogleAccessToken(req);
   if (!accessToken) {
     res.status(401).json({ error: 'Google authorization token header is required.', code: 'SHEETS_AUTH_REQUIRED' });
@@ -3626,9 +3632,9 @@ apiRouter.post('/sheets/sync', async (req: Request, res: Response) => {
   } catch (err) {
     sendSheetsError(res, err, 'Google Sheets sync failed.');
   }
-});
+}));
 
-apiRouter.post('/sheets/apply-formatting', async (req: Request, res: Response) => {
+apiRouter.post('/sheets/apply-formatting', asyncHandler(async (req: Request, res: Response) => {
   const accessToken = extractGoogleAccessToken(req);
   if (!accessToken) {
     res.status(401).json({ error: 'Google authorization token header is required.', code: 'SHEETS_AUTH_REQUIRED' });
@@ -3649,9 +3655,9 @@ apiRouter.post('/sheets/apply-formatting', async (req: Request, res: Response) =
   } catch (err) {
     sendSheetsError(res, err, 'Formatting update failed.');
   }
-});
+}));
 
-apiRouter.post('/sheets/historical-resync', async (req: Request, res: Response) => {
+apiRouter.post('/sheets/historical-resync', asyncHandler(async (req: Request, res: Response) => {
   const accessToken = extractGoogleAccessToken(req);
   if (!accessToken) {
     res.status(401).json({ error: 'Google authorization token header is required.', code: 'SHEETS_AUTH_REQUIRED' });
@@ -3676,9 +3682,9 @@ apiRouter.post('/sheets/historical-resync', async (req: Request, res: Response) 
   } catch (err) {
     sendSheetsError(res, err, 'Historical resync failed.');
   }
-});
+}));
 
-apiRouter.post('/sheets/flush-queue', async (req: Request, res: Response) => {
+apiRouter.post('/sheets/flush-queue', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const accessToken = extractGoogleAccessToken(req);
   if (!accessToken) {
@@ -3708,7 +3714,7 @@ apiRouter.post('/sheets/flush-queue', async (req: Request, res: Response) => {
   } catch (err) {
     sendSheetsError(res, err, 'Queue flush failed.');
   }
-});
+}));
 
 // ----------------------------------------------------
 // UNIVERSAL SHEET SYNC HUB — PHASE 1 READ-ONLY ENDPOINTS
@@ -3800,7 +3806,7 @@ function sendSheetHubError(res: Response, err: unknown, fallbackMessage: string)
   });
 }
 
-apiRouter.post('/sheet-hub/inspect', async (req: Request, res: Response) => {
+apiRouter.post('/sheet-hub/inspect', asyncHandler(async (req: Request, res: Response) => {
   const publicAccess = req.body?.publicAccess === true;
   const authCtx = getAuth(req);
   const accessToken = extractGoogleAccessToken(req);
@@ -3851,9 +3857,9 @@ apiRouter.post('/sheet-hub/inspect', async (req: Request, res: Response) => {
   } catch (err) {
     sendSheetHubError(res, err, 'Spreadsheet inspection failed.');
   }
-});
+}));
 
-apiRouter.post('/sheet-hub/pull', async (req: Request, res: Response) => {
+apiRouter.post('/sheet-hub/pull', asyncHandler(async (req: Request, res: Response) => {
   const publicAccess = req.body?.publicAccess === true;
   const authCtx = getAuth(req);
   const accessToken = extractGoogleAccessToken(req);
@@ -3903,9 +3909,9 @@ apiRouter.post('/sheet-hub/pull', async (req: Request, res: Response) => {
   } catch (err) {
     sendSheetHubError(res, err, 'Spreadsheet pull failed.');
   }
-});
+}));
 
-apiRouter.post('/sheet-hub/push-cells', async (req: Request, res: Response) => {
+apiRouter.post('/sheet-hub/push-cells', asyncHandler(async (req: Request, res: Response) => {
   const authCtx = getAuth(req);
   if (!authCtx || authCtx.isGuest) {
     res.status(401).json({
@@ -3950,9 +3956,9 @@ apiRouter.post('/sheet-hub/push-cells', async (req: Request, res: Response) => {
   } catch (err) {
     sendSheetHubError(res, err, 'Failed to push cell updates to Google Sheets.');
   }
-});
+}));
 
-apiRouter.post('/sheet-hub/drive-duplicate', async (req: Request, res: Response) => {
+apiRouter.post('/sheet-hub/drive-duplicate', asyncHandler(async (req: Request, res: Response) => {
   const authCtx = getAuth(req);
   if (!authCtx || authCtx.isGuest) {
     res.status(401).json({
@@ -4006,9 +4012,9 @@ apiRouter.post('/sheet-hub/drive-duplicate', async (req: Request, res: Response)
   } catch (err) {
     sendSheetHubError(res, err, 'Failed to duplicate spreadsheet in Google Drive.');
   }
-});
+}));
 
-apiRouter.post('/sheet-hub/drive-duplicate/reconcile', async (req: Request, res: Response) => {
+apiRouter.post('/sheet-hub/drive-duplicate/reconcile', asyncHandler(async (req: Request, res: Response) => {
   const authCtx = getAuth(req);
   if (!authCtx || authCtx.isGuest) {
     res.status(401).json({
@@ -4048,7 +4054,7 @@ apiRouter.post('/sheet-hub/drive-duplicate/reconcile', async (req: Request, res:
   } catch (err) {
     sendSheetHubError(res, err, 'Failed to reconcile operation.');
   }
-});
+}));
 
 async function verifyAppsScriptConnectionOwnership(
   userId: string,
@@ -4103,7 +4109,7 @@ async function verifyAppsScriptConnectionOwnership(
   return false;
 }
 
-apiRouter.post('/sheet-hub/apps-script-writeback', async (req: Request, res: Response) => {
+apiRouter.post('/sheet-hub/apps-script-writeback', asyncHandler(async (req: Request, res: Response) => {
   const authCtx = getAuth(req);
   if (!authCtx || authCtx.isGuest) {
     res.status(401).json({
@@ -4179,9 +4185,9 @@ apiRouter.post('/sheet-hub/apps-script-writeback', async (req: Request, res: Res
       code: 'APPS_SCRIPT_ERROR',
     });
   }
-});
+}));
 
-apiRouter.get('/sheet-hub/sample-semester3', async (_req: Request, res: Response) => {
+apiRouter.get('/sheet-hub/sample-semester3', asyncHandler(async (_req: Request, res: Response) => {
   try {
     const fs = await import('node:fs');
     const path = await import('node:path');
@@ -4245,7 +4251,7 @@ apiRouter.get('/sheet-hub/sample-semester3', async (_req: Request, res: Response
   } catch {
     res.status(500).json({ error: 'Failed to load sample workbook fixture', code: 'FIXTURE_LOAD_ERROR' });
   }
-});
+}));
 
 // ----------------------------------------------------
 // DATA RECOVERY & BACKUPS
@@ -4256,7 +4262,7 @@ apiRouter.get('/backup/export', (req: Request, res: Response) => {
   res.json(backup);
 });
 
-apiRouter.post('/backup/restore', async (req: Request, res: Response, next: NextFunction) => {
+apiRouter.post('/backup/restore', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const body = req.body;
   const result = dbService.restoreUserData(userId, body);
@@ -4270,7 +4276,7 @@ apiRouter.post('/backup/restore', async (req: Request, res: Response, next: Next
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
 // ----------------------------------------------------
 // JOINT VAULTS (COUPLE SHARED SAVINGS)
@@ -4281,7 +4287,7 @@ apiRouter.get('/joint-vaults', (req: Request, res: Response) => {
   res.json(vaults);
 });
 
-apiRouter.post('/joint-vaults', async (req: Request, res: Response) => {
+apiRouter.post('/joint-vaults', asyncHandler(async (req: Request, res: Response) => {
   const auth = getAuth(req);
   const body = req.body || {};
 
@@ -4316,7 +4322,7 @@ apiRouter.post('/joint-vaults', async (req: Request, res: Response) => {
     const msg = err instanceof Error ? err.message : 'Failed to create joint vault';
     res.status(400).json({ error: msg });
   }
-});
+}));
 
 apiRouter.get('/joint-vaults/:vaultId', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
@@ -4329,7 +4335,7 @@ apiRouter.get('/joint-vaults/:vaultId', (req: Request, res: Response) => {
   res.json(summary);
 });
 
-apiRouter.post('/joint-vaults/:vaultId/invitations', async (req: Request, res: Response) => {
+apiRouter.post('/joint-vaults/:vaultId/invitations', asyncHandler(async (req: Request, res: Response) => {
   const auth = getAuth(req);
   const { vaultId } = req.params;
   const body = req.body || {};
@@ -4348,9 +4354,9 @@ apiRouter.post('/joint-vaults/:vaultId/invitations', async (req: Request, res: R
     const msg = err instanceof Error ? err.message : 'Failed to create invitation';
     res.status(400).json({ error: msg });
   }
-});
+}));
 
-apiRouter.post('/joint-vaults/invitations/accept', async (req: Request, res: Response) => {
+apiRouter.post('/joint-vaults/invitations/accept', asyncHandler(async (req: Request, res: Response) => {
   const auth = getAuth(req);
   const { inviteCode } = req.body || {};
   if (!inviteCode || typeof inviteCode !== 'string') {
@@ -4376,9 +4382,9 @@ apiRouter.post('/joint-vaults/invitations/accept', async (req: Request, res: Res
     const msg = err instanceof Error ? err.message : 'Failed to accept invitation';
     res.status(status).json({ error: msg, code });
   }
-});
+}));
 
-apiRouter.post('/joint-vaults/invitations/reject', async (req: Request, res: Response) => {
+apiRouter.post('/joint-vaults/invitations/reject', asyncHandler(async (req: Request, res: Response) => {
   const auth = getAuth(req);
   const { inviteCode } = req.body || {};
   if (!inviteCode || typeof inviteCode !== 'string') {
@@ -4402,9 +4408,9 @@ apiRouter.post('/joint-vaults/invitations/reject', async (req: Request, res: Res
     const msg = err instanceof Error ? err.message : 'Failed to reject invitation';
     res.status(status).json({ error: msg, code });
   }
-});
+}));
 
-apiRouter.post('/joint-vaults/:vaultId/invitations/:inviteId/revoke', async (req: Request, res: Response) => {
+apiRouter.post('/joint-vaults/:vaultId/invitations/:inviteId/revoke', asyncHandler(async (req: Request, res: Response) => {
   const auth = getAuth(req);
   const { vaultId, inviteId } = req.params;
 
@@ -4423,9 +4429,9 @@ apiRouter.post('/joint-vaults/:vaultId/invitations/:inviteId/revoke', async (req
     const msg = err instanceof Error ? err.message : 'Failed to revoke invitation';
     res.status(status).json({ error: msg, code });
   }
-});
+}));
 
-apiRouter.post('/joint-vaults/:vaultId/contributions', async (req: Request, res: Response) => {
+apiRouter.post('/joint-vaults/:vaultId/contributions', asyncHandler(async (req: Request, res: Response) => {
   const auth = getAuth(req);
   const { vaultId } = req.params;
   const body = req.body || {};
@@ -4447,9 +4453,9 @@ apiRouter.post('/joint-vaults/:vaultId/contributions', async (req: Request, res:
     const msg = err instanceof Error ? err.message : 'Failed to add contribution';
     res.status(400).json({ error: msg });
   }
-});
+}));
 
-apiRouter.post('/joint-vaults/:vaultId/contributions/:id/reverse', async (req: Request, res: Response) => {
+apiRouter.post('/joint-vaults/:vaultId/contributions/:id/reverse', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const { vaultId, id } = req.params;
   const { reason } = req.body || {};
@@ -4463,9 +4469,9 @@ apiRouter.post('/joint-vaults/:vaultId/contributions/:id/reverse', async (req: R
     const msg = err instanceof Error ? err.message : 'Failed to reverse contribution';
     res.status(400).json({ error: msg });
   }
-});
+}));
 
-apiRouter.post('/joint-vaults/:vaultId/expenses', async (req: Request, res: Response) => {
+apiRouter.post('/joint-vaults/:vaultId/expenses', asyncHandler(async (req: Request, res: Response) => {
   const auth = getAuth(req);
   const { vaultId } = req.params;
   const body = req.body || {};
@@ -4489,9 +4495,9 @@ apiRouter.post('/joint-vaults/:vaultId/expenses', async (req: Request, res: Resp
     const msg = err instanceof Error ? err.message : 'Failed to add joint expense';
     res.status(400).json({ error: msg });
   }
-});
+}));
 
-apiRouter.post('/joint-vaults/:vaultId/expenses/:id/reverse', async (req: Request, res: Response) => {
+apiRouter.post('/joint-vaults/:vaultId/expenses/:id/reverse', asyncHandler(async (req: Request, res: Response) => {
   const auth = getAuth(req);
   const { vaultId, id } = req.params;
   const { reason } = req.body || {};
@@ -4514,9 +4520,9 @@ apiRouter.post('/joint-vaults/:vaultId/expenses/:id/reverse', async (req: Reques
     const msg = err instanceof Error ? err.message : 'Failed to reverse expense';
     res.status(status).json({ error: msg, code });
   }
-});
+}));
 
-apiRouter.post('/joint-vaults/:vaultId/settlements', async (req: Request, res: Response) => {
+apiRouter.post('/joint-vaults/:vaultId/settlements', asyncHandler(async (req: Request, res: Response) => {
   const auth = getAuth(req);
   const { vaultId } = req.params;
   const body = req.body || {};
@@ -4540,9 +4546,9 @@ apiRouter.post('/joint-vaults/:vaultId/settlements', async (req: Request, res: R
     const msg = err instanceof Error ? err.message : 'Failed to record settlement';
     res.status(400).json({ error: msg });
   }
-});
+}));
 
-apiRouter.patch('/joint-vaults/:vaultId/ratio', async (req: Request, res: Response) => {
+apiRouter.patch('/joint-vaults/:vaultId/ratio', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const { vaultId } = req.params;
   const { targetRatio } = req.body || {};
@@ -4556,9 +4562,9 @@ apiRouter.patch('/joint-vaults/:vaultId/ratio', async (req: Request, res: Respon
     const msg = err instanceof Error ? err.message : 'Failed to update target ratio';
     res.status(400).json({ error: msg });
   }
-});
+}));
 
-apiRouter.post('/joint-vaults/:vaultId/leave', async (req: Request, res: Response) => {
+apiRouter.post('/joint-vaults/:vaultId/leave', asyncHandler(async (req: Request, res: Response) => {
   const auth = getAuth(req);
   const { vaultId } = req.params;
 
@@ -4579,9 +4585,9 @@ apiRouter.post('/joint-vaults/:vaultId/leave', async (req: Request, res: Respons
     const msg = err instanceof Error ? err.message : 'Failed to leave vault';
     res.status(status).json({ error: msg, code });
   }
-});
+}));
 
-apiRouter.post('/joint-vaults/:vaultId/archive', async (req: Request, res: Response) => {
+apiRouter.post('/joint-vaults/:vaultId/archive', asyncHandler(async (req: Request, res: Response) => {
   const auth = getAuth(req);
   const { vaultId } = req.params;
 
@@ -4602,7 +4608,7 @@ apiRouter.post('/joint-vaults/:vaultId/archive', async (req: Request, res: Respo
     const msg = err instanceof Error ? err.message : 'Failed to archive vault';
     res.status(status).json({ error: msg, code });
   }
-});
+}));
 
 // ----------------------------------------------------
 // FocusFlow v1.8 Multi-Tenant Routes (Hardened)
@@ -4623,7 +4629,7 @@ function requireAuthUser(req: Request, res: Response) {
 // -------------------------------------------------------------
 // 1. Skill Tree Nodes
 // -------------------------------------------------------------
-apiRouter.get('/skill-nodes', async (req: Request, res: Response) => {
+apiRouter.get('/skill-nodes', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -4632,9 +4638,9 @@ apiRouter.get('/skill-nodes', async (req: Request, res: Response) => {
   } catch {
     res.status(500).json({ error: 'Failed to retrieve skill nodes' });
   }
-});
+}));
 
-apiRouter.get('/skill-nodes/:id', async (req: Request, res: Response) => {
+apiRouter.get('/skill-nodes/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -4651,9 +4657,9 @@ apiRouter.get('/skill-nodes/:id', async (req: Request, res: Response) => {
     }
     res.status(500).json({ error: 'Failed to retrieve skill node' });
   }
-});
+}));
 
-apiRouter.post('/skill-nodes', async (req: Request, res: Response) => {
+apiRouter.post('/skill-nodes', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   const body = req.body || {};
@@ -4697,9 +4703,9 @@ apiRouter.post('/skill-nodes', async (req: Request, res: Response) => {
     }
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.put('/skill-nodes/:id', async (req: Request, res: Response) => {
+apiRouter.put('/skill-nodes/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -4717,9 +4723,9 @@ apiRouter.put('/skill-nodes/:id', async (req: Request, res: Response) => {
     }
     res.status(500).json({ error: 'Failed to update skill node' });
   }
-});
+}));
 
-apiRouter.delete('/skill-nodes/:id', async (req: Request, res: Response) => {
+apiRouter.delete('/skill-nodes/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -4737,12 +4743,12 @@ apiRouter.delete('/skill-nodes/:id', async (req: Request, res: Response) => {
     }
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
 // -------------------------------------------------------------
 // 2. Whiteboard Rough-Work Drawings
 // -------------------------------------------------------------
-apiRouter.get('/whiteboard', async (req: Request, res: Response) => {
+apiRouter.get('/whiteboard', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -4751,9 +4757,9 @@ apiRouter.get('/whiteboard', async (req: Request, res: Response) => {
   } catch {
     res.status(500).json({ error: 'Failed to retrieve whiteboard drawings' });
   }
-});
+}));
 
-apiRouter.get('/whiteboard/:id', async (req: Request, res: Response) => {
+apiRouter.get('/whiteboard/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -4770,9 +4776,9 @@ apiRouter.get('/whiteboard/:id', async (req: Request, res: Response) => {
     }
     res.status(500).json({ error: 'Failed to retrieve whiteboard drawing' });
   }
-});
+}));
 
-apiRouter.post('/whiteboard', async (req: Request, res: Response) => {
+apiRouter.post('/whiteboard', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   const body = req.body || {};
@@ -4817,9 +4823,9 @@ apiRouter.post('/whiteboard', async (req: Request, res: Response) => {
     }
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.put('/whiteboard/:id', async (req: Request, res: Response) => {
+apiRouter.put('/whiteboard/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -4837,9 +4843,9 @@ apiRouter.put('/whiteboard/:id', async (req: Request, res: Response) => {
     }
     res.status(500).json({ error: 'Failed to update whiteboard drawing' });
   }
-});
+}));
 
-apiRouter.delete('/whiteboard/:id', async (req: Request, res: Response) => {
+apiRouter.delete('/whiteboard/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -4857,12 +4863,12 @@ apiRouter.delete('/whiteboard/:id', async (req: Request, res: Response) => {
     }
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
 // -------------------------------------------------------------
 // 3. Exam Hall Simulator Sessions
 // -------------------------------------------------------------
-apiRouter.get('/exam-simulations', async (req: Request, res: Response) => {
+apiRouter.get('/exam-simulations', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -4871,9 +4877,9 @@ apiRouter.get('/exam-simulations', async (req: Request, res: Response) => {
   } catch {
     res.status(500).json({ error: 'Failed to retrieve exam simulations' });
   }
-});
+}));
 
-apiRouter.get('/exam-simulations/:id', async (req: Request, res: Response) => {
+apiRouter.get('/exam-simulations/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -4890,9 +4896,9 @@ apiRouter.get('/exam-simulations/:id', async (req: Request, res: Response) => {
     }
     res.status(500).json({ error: 'Failed to retrieve exam simulation' });
   }
-});
+}));
 
-apiRouter.post('/exam-simulations', async (req: Request, res: Response) => {
+apiRouter.post('/exam-simulations', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   const body = req.body || {};
@@ -4933,9 +4939,9 @@ apiRouter.post('/exam-simulations', async (req: Request, res: Response) => {
     }
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.put('/exam-simulations/:id', async (req: Request, res: Response) => {
+apiRouter.put('/exam-simulations/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -4953,9 +4959,9 @@ apiRouter.put('/exam-simulations/:id', async (req: Request, res: Response) => {
     }
     res.status(500).json({ error: 'Failed to update exam simulation' });
   }
-});
+}));
 
-apiRouter.delete('/exam-simulations/:id', async (req: Request, res: Response) => {
+apiRouter.delete('/exam-simulations/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -4973,12 +4979,12 @@ apiRouter.delete('/exam-simulations/:id', async (req: Request, res: Response) =>
     }
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
 // -------------------------------------------------------------
 // 4. Decision Journal
 // -------------------------------------------------------------
-apiRouter.get('/decisions', async (req: Request, res: Response) => {
+apiRouter.get('/decisions', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -4987,9 +4993,9 @@ apiRouter.get('/decisions', async (req: Request, res: Response) => {
   } catch {
     res.status(500).json({ error: 'Failed to retrieve decision entries' });
   }
-});
+}));
 
-apiRouter.get('/decisions/:id', async (req: Request, res: Response) => {
+apiRouter.get('/decisions/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -5006,9 +5012,9 @@ apiRouter.get('/decisions/:id', async (req: Request, res: Response) => {
     }
     res.status(500).json({ error: 'Failed to retrieve decision entry' });
   }
-});
+}));
 
-apiRouter.post('/decisions', async (req: Request, res: Response) => {
+apiRouter.post('/decisions', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   const body = req.body || {};
@@ -5056,9 +5062,9 @@ apiRouter.post('/decisions', async (req: Request, res: Response) => {
     }
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.put('/decisions/:id', async (req: Request, res: Response) => {
+apiRouter.put('/decisions/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -5076,9 +5082,9 @@ apiRouter.put('/decisions/:id', async (req: Request, res: Response) => {
     }
     res.status(500).json({ error: 'Failed to update decision entry' });
   }
-});
+}));
 
-apiRouter.delete('/decisions/:id', async (req: Request, res: Response) => {
+apiRouter.delete('/decisions/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -5096,12 +5102,12 @@ apiRouter.delete('/decisions/:id', async (req: Request, res: Response) => {
     }
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
 // -------------------------------------------------------------
 // 5. Doomscroll Self-Tax Jar
 // -------------------------------------------------------------
-apiRouter.get('/doomscroll-tax', async (req: Request, res: Response) => {
+apiRouter.get('/doomscroll-tax', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -5110,9 +5116,9 @@ apiRouter.get('/doomscroll-tax', async (req: Request, res: Response) => {
   } catch {
     res.status(500).json({ error: 'Failed to retrieve doomscroll logs' });
   }
-});
+}));
 
-apiRouter.get('/doomscroll-tax/:id', async (req: Request, res: Response) => {
+apiRouter.get('/doomscroll-tax/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -5129,9 +5135,9 @@ apiRouter.get('/doomscroll-tax/:id', async (req: Request, res: Response) => {
     }
     res.status(500).json({ error: 'Failed to retrieve doomscroll log' });
   }
-});
+}));
 
-apiRouter.post('/doomscroll-tax', async (req: Request, res: Response) => {
+apiRouter.post('/doomscroll-tax', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   const body = req.body || {};
@@ -5171,9 +5177,9 @@ apiRouter.post('/doomscroll-tax', async (req: Request, res: Response) => {
     }
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.put('/doomscroll-tax/:id', async (req: Request, res: Response) => {
+apiRouter.put('/doomscroll-tax/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -5191,9 +5197,9 @@ apiRouter.put('/doomscroll-tax/:id', async (req: Request, res: Response) => {
     }
     res.status(500).json({ error: 'Failed to update doomscroll log' });
   }
-});
+}));
 
-apiRouter.delete('/doomscroll-tax/:id', async (req: Request, res: Response) => {
+apiRouter.delete('/doomscroll-tax/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -5211,9 +5217,9 @@ apiRouter.delete('/doomscroll-tax/:id', async (req: Request, res: Response) => {
     }
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.delete('/doomscroll-tax', async (req: Request, res: Response) => {
+apiRouter.delete('/doomscroll-tax', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -5223,7 +5229,7 @@ apiRouter.delete('/doomscroll-tax', async (req: Request, res: Response) => {
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
 // -------------------------------------------------------------
 // 6. Time Capsule Letters (Date-Restricted Reflections)
@@ -5264,7 +5270,7 @@ function sanitizeTimeCapsuleForResponse(capsule: TimeCapsuleLetter, serverToday:
   };
 }
 
-apiRouter.get('/time-capsules', async (req: Request, res: Response) => {
+apiRouter.get('/time-capsules', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -5275,9 +5281,9 @@ apiRouter.get('/time-capsules', async (req: Request, res: Response) => {
   } catch {
     res.status(500).json({ error: 'Failed to retrieve time capsules' });
   }
-});
+}));
 
-apiRouter.get('/time-capsules/:id', async (req: Request, res: Response) => {
+apiRouter.get('/time-capsules/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -5299,9 +5305,9 @@ apiRouter.get('/time-capsules/:id', async (req: Request, res: Response) => {
     }
     res.status(500).json({ error: 'Failed to retrieve time capsule' });
   }
-});
+}));
 
-apiRouter.post('/time-capsules', async (req: Request, res: Response) => {
+apiRouter.post('/time-capsules', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   const body = req.body || {};
@@ -5352,9 +5358,9 @@ apiRouter.post('/time-capsules', async (req: Request, res: Response) => {
     }
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.put('/time-capsules/:id', async (req: Request, res: Response) => {
+apiRouter.put('/time-capsules/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -5418,9 +5424,9 @@ apiRouter.put('/time-capsules/:id', async (req: Request, res: Response) => {
     }
     res.status(500).json({ error: 'Failed to update time capsule' });
   }
-});
+}));
 
-apiRouter.delete('/time-capsules/:id', async (req: Request, res: Response) => {
+apiRouter.delete('/time-capsules/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -5448,12 +5454,12 @@ apiRouter.delete('/time-capsules/:id', async (req: Request, res: Response) => {
     }
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
 // -------------------------------------------------------------
 // 7. Life Milestones (Life-in-Weeks Grid)
 // -------------------------------------------------------------
-apiRouter.get('/life-milestones', async (req: Request, res: Response) => {
+apiRouter.get('/life-milestones', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -5462,9 +5468,9 @@ apiRouter.get('/life-milestones', async (req: Request, res: Response) => {
   } catch {
     res.status(500).json({ error: 'Failed to retrieve life milestones' });
   }
-});
+}));
 
-apiRouter.get('/life-milestones/:id', async (req: Request, res: Response) => {
+apiRouter.get('/life-milestones/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -5481,9 +5487,9 @@ apiRouter.get('/life-milestones/:id', async (req: Request, res: Response) => {
     }
     res.status(500).json({ error: 'Failed to retrieve life milestone' });
   }
-});
+}));
 
-apiRouter.post('/life-milestones', async (req: Request, res: Response) => {
+apiRouter.post('/life-milestones', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   const body = req.body || {};
@@ -5521,9 +5527,9 @@ apiRouter.post('/life-milestones', async (req: Request, res: Response) => {
     }
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.put('/life-milestones/:id', async (req: Request, res: Response) => {
+apiRouter.put('/life-milestones/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -5541,9 +5547,9 @@ apiRouter.put('/life-milestones/:id', async (req: Request, res: Response) => {
     }
     res.status(500).json({ error: 'Failed to update life milestone' });
   }
-});
+}));
 
-apiRouter.delete('/life-milestones/:id', async (req: Request, res: Response) => {
+apiRouter.delete('/life-milestones/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -5561,7 +5567,7 @@ apiRouter.delete('/life-milestones/:id', async (req: Request, res: Response) => 
     }
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
 // -------------------------------------------------------------
 // 8. Emergency Profile & Asset Summary
@@ -5626,7 +5632,7 @@ function sanitizeEmergencyContact(raw: any, index: number): NomineeContactRecord
   };
 }
 
-apiRouter.get('/emergency-profile', async (req: Request, res: Response) => {
+apiRouter.get('/emergency-profile', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -5644,9 +5650,9 @@ apiRouter.get('/emergency-profile', async (req: Request, res: Response) => {
   } catch {
     res.status(500).json({ error: 'Failed to retrieve emergency profile' });
   }
-});
+}));
 
-apiRouter.post('/emergency-profile', async (req: Request, res: Response) => {
+apiRouter.post('/emergency-profile', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   const body = req.body || {};
@@ -5690,9 +5696,9 @@ apiRouter.post('/emergency-profile', async (req: Request, res: Response) => {
     }
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.put('/emergency-profile', async (req: Request, res: Response) => {
+apiRouter.put('/emergency-profile', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   const body = req.body || {};
@@ -5736,9 +5742,9 @@ apiRouter.put('/emergency-profile', async (req: Request, res: Response) => {
     }
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
-apiRouter.delete('/emergency-profile', async (req: Request, res: Response) => {
+apiRouter.delete('/emergency-profile', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -5748,7 +5754,7 @@ apiRouter.delete('/emergency-profile', async (req: Request, res: Response) => {
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
   }
-});
+}));
 
 // ----------------------------------------------------
 // Phase 5 — Authoritative Gamification & XP Endpoints
@@ -5763,7 +5769,7 @@ apiRouter.get('/gamification/profile', (req: Request, res: Response) => {
   }
 });
 
-apiRouter.post('/gamification/award', async (req: Request, res: Response) => {
+apiRouter.post('/gamification/award', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const { eventId, source, sourceId } = req.body || {};
 
@@ -5799,7 +5805,7 @@ apiRouter.post('/gamification/award', async (req: Request, res: Response) => {
   } catch {
     res.status(500).json({ error: 'Failed to award XP' });
   }
-});
+}));
 
 apiRouter.get('/gamification/leaderboard', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
@@ -5874,7 +5880,7 @@ apiRouter.get('/social/users/search', (req: Request, res: Response) => {
   res.json(socialService.searchSocialUsers(dbService.getRawDatabase(), userId, q, page, limit));
 });
 
-apiRouter.post('/social/friends/request', async (req: Request, res: Response) => {
+apiRouter.post('/social/friends/request', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   try {
     const f = socialService.sendFriendRequest(dbService.getRawDatabase(), userId, String(req.body?.recipientId || ''));
@@ -5883,9 +5889,9 @@ apiRouter.post('/social/friends/request', async (req: Request, res: Response) =>
   } catch (err: any) {
     res.status(400).json({ error: err?.message || 'Unable to send friend request' });
   }
-});
+}));
 
-apiRouter.post('/social/friends/:id/respond', async (req: Request, res: Response) => {
+apiRouter.post('/social/friends/:id/respond', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const action = req.body?.action;
   if (!['accept', 'reject', 'cancel', 'remove'].includes(action)) {
@@ -5899,9 +5905,9 @@ apiRouter.post('/social/friends/:id/respond', async (req: Request, res: Response
   } catch (err: any) {
     res.status(403).json({ error: err?.message || 'Unauthorized' });
   }
-});
+}));
 
-apiRouter.post('/social/users/:id/block', async (req: Request, res: Response) => {
+apiRouter.post('/social/users/:id/block', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   try {
     const blk = socialService.blockSocialUser(dbService.getRawDatabase(), userId, String(req.params.id));
@@ -5910,9 +5916,9 @@ apiRouter.post('/social/users/:id/block', async (req: Request, res: Response) =>
   } catch (err: any) {
     res.status(400).json({ error: err?.message || 'Unable to block user' });
   }
-});
+}));
 
-apiRouter.post('/social/users/:id/report', async (req: Request, res: Response) => {
+apiRouter.post('/social/users/:id/report', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   try {
     const rep = socialService.reportSocialUser(dbService.getRawDatabase(), userId, String(req.params.id), String(req.body?.reason || ''));
@@ -5921,9 +5927,9 @@ apiRouter.post('/social/users/:id/report', async (req: Request, res: Response) =
   } catch (err: any) {
     res.status(400).json({ error: err?.message || 'Unable to report user' });
   }
-});
+}));
 
-apiRouter.put('/social/privacy', async (req: Request, res: Response) => {
+apiRouter.put('/social/privacy', asyncHandler(async (req: Request, res: Response) => {
   try {
     const { userId } = getAuth(req);
     const next = socialService.updateUserPrivacy(dbService.getRawDatabase(), userId, req.body || {});
@@ -5932,9 +5938,9 @@ apiRouter.put('/social/privacy', async (req: Request, res: Response) => {
   } catch (err: any) {
     res.status(500).json({ error: err?.message || 'Failed to update privacy settings' });
   }
-});
+}));
 
-apiRouter.post('/social/squads', async (req: Request, res: Response) => {
+apiRouter.post('/social/squads', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   try {
     const squad = socialService.createSocialSquad(dbService.getRawDatabase(), userId, req.body || {});
@@ -5943,9 +5949,9 @@ apiRouter.post('/social/squads', async (req: Request, res: Response) => {
   } catch (err: any) {
     res.status(400).json({ error: err?.message || 'Unable to create squad' });
   }
-});
+}));
 
-apiRouter.post('/social/squads/:id/invite', async (req: Request, res: Response) => {
+apiRouter.post('/social/squads/:id/invite', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   try {
     const inv = socialService.inviteToSocialSquad(
@@ -5959,9 +5965,9 @@ apiRouter.post('/social/squads/:id/invite', async (req: Request, res: Response) 
   } catch (err: any) {
     res.status(403).json({ error: err?.message || 'Unable to invite to squad' });
   }
-});
+}));
 
-apiRouter.post('/social/squad-invitations/:id/respond', async (req: Request, res: Response) => {
+apiRouter.post('/social/squad-invitations/:id/respond', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const action = req.body?.action;
   if (action !== 'accept' && action !== 'reject') {
@@ -5975,9 +5981,9 @@ apiRouter.post('/social/squad-invitations/:id/respond', async (req: Request, res
   } catch (err: any) {
     res.status(403).json({ error: err?.message || 'Unable to respond to squad invitation' });
   }
-});
+}));
 
-apiRouter.post('/social/squads/:id/members', async (req: Request, res: Response) => {
+apiRouter.post('/social/squads/:id/members', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const { targetUserId, action } = req.body || {};
   if (!['remove', 'promote', 'demote', 'transfer_ownership', 'leave'].includes(action)) {
@@ -5997,9 +6003,9 @@ apiRouter.post('/social/squads/:id/members', async (req: Request, res: Response)
   } catch (err: any) {
     res.status(403).json({ error: err?.message || 'Unauthorized' });
   }
-});
+}));
 
-apiRouter.delete('/social/squads/:id', async (req: Request, res: Response) => {
+apiRouter.delete('/social/squads/:id', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   try {
     const deleted = socialService.deleteSocialSquad(dbService.getRawDatabase(), userId, String(req.params.id));
@@ -6008,7 +6014,7 @@ apiRouter.delete('/social/squads/:id', async (req: Request, res: Response) => {
   } catch (err: any) {
     res.status(403).json({ error: err?.message || 'Unauthorized' });
   }
-});
+}));
 
 apiRouter.get('/social/squads/:id/challenges', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
@@ -6020,7 +6026,7 @@ apiRouter.get('/social/squads/:id/challenges', (req: Request, res: Response) => 
   }
 });
 
-apiRouter.post('/social/room-invitations', async (req: Request, res: Response) => {
+apiRouter.post('/social/room-invitations', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   try {
     const inv = socialService.sendRoomInvitation(dbService.getRawDatabase(), userId, req.body || {});
@@ -6029,9 +6035,9 @@ apiRouter.post('/social/room-invitations', async (req: Request, res: Response) =
   } catch (err: any) {
     res.status(400).json({ error: err?.message || 'Unable to send room invite' });
   }
-});
+}));
 
-apiRouter.post('/social/room-invitations/:id/respond', async (req: Request, res: Response) => {
+apiRouter.post('/social/room-invitations/:id/respond', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const action = req.body?.action;
   if (action !== 'accept' && action !== 'reject') {
@@ -6045,9 +6051,9 @@ apiRouter.post('/social/room-invitations/:id/respond', async (req: Request, res:
   } catch (err: any) {
     res.status(400).json({ error: err?.message || 'Unable to respond to room invite' });
   }
-});
+}));
 
-apiRouter.post('/social/sessions', async (req: Request, res: Response) => {
+apiRouter.post('/social/sessions', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   try {
     const sess = socialService.createGroupStudySession(dbService.getRawDatabase(), userId, req.body || {});
@@ -6056,9 +6062,9 @@ apiRouter.post('/social/sessions', async (req: Request, res: Response) => {
   } catch (err: any) {
     res.status(400).json({ error: err?.message || 'Unable to create group session' });
   }
-});
+}));
 
-apiRouter.post('/social/sessions/:id/transition', async (req: Request, res: Response) => {
+apiRouter.post('/social/sessions/:id/transition', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const action = req.body?.action;
   if (!['start', 'pause', 'resume', 'end', 'join'].includes(action)) {
@@ -6072,7 +6078,7 @@ apiRouter.post('/social/sessions/:id/transition', async (req: Request, res: Resp
   } catch (err: any) {
     res.status(403).json({ error: err?.message || 'Unable to update session' });
   }
-});
+}));
 
 apiRouter.get('/social/chat', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
@@ -6089,7 +6095,7 @@ apiRouter.get('/social/chat', (req: Request, res: Response) => {
   }
 });
 
-apiRouter.post('/social/chat', async (req: Request, res: Response) => {
+apiRouter.post('/social/chat', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   try {
     const msg = socialService.sendChatMessage(dbService.getRawDatabase(), userId, req.body || {});
@@ -6099,9 +6105,9 @@ apiRouter.post('/social/chat', async (req: Request, res: Response) => {
     const status = String(err?.message || '').includes('Rate limit') ? 429 : 400;
     res.status(status).json({ error: err?.message || 'Unable to send message' });
   }
-});
+}));
 
-apiRouter.post('/social/chat/:id/react', async (req: Request, res: Response) => {
+apiRouter.post('/social/chat/:id/react', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   try {
     const msg = socialService.reactToChatMessage(dbService.getRawDatabase(), userId, String(req.params.id), String(req.body?.emoji || ''));
@@ -6110,9 +6116,9 @@ apiRouter.post('/social/chat/:id/react', async (req: Request, res: Response) => 
   } catch (err: any) {
     res.status(400).json({ error: err?.message || 'Unable to react' });
   }
-});
+}));
 
-apiRouter.delete('/social/chat/:id', async (req: Request, res: Response) => {
+apiRouter.delete('/social/chat/:id', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   try {
     const msg = socialService.deleteChatMessage(dbService.getRawDatabase(), userId, String(req.params.id));
@@ -6121,9 +6127,9 @@ apiRouter.delete('/social/chat/:id', async (req: Request, res: Response) => {
   } catch (err: any) {
     res.status(403).json({ error: err?.message || 'Unauthorized' });
   }
-});
+}));
 
-apiRouter.post('/social/notifications/:id/read', async (req: Request, res: Response) => {
+apiRouter.post('/social/notifications/:id/read', asyncHandler(async (req: Request, res: Response) => {
   try {
     const { userId } = getAuth(req);
     const db = dbService.getRawDatabase();
@@ -6136,7 +6142,7 @@ apiRouter.post('/social/notifications/:id/read', async (req: Request, res: Respo
   } catch (err: any) {
     res.status(500).json({ error: err?.message || 'Failed to mark notification read' });
   }
-});
+}));
 
 // ----------------------------------------------------
 // Habits API (supports local dev & guest fallback)
@@ -6148,7 +6154,7 @@ apiRouter.get('/habits', (req: Request, res: Response) => {
   res.json(list.filter((h: any) => h.userId === userId && !h.deletedAt));
 });
 
-apiRouter.post('/habits', async (req: Request, res: Response) => {
+apiRouter.post('/habits', asyncHandler(async (req: Request, res: Response) => {
   try {
     const { userId } = getAuth(req);
     const db = dbService.getRawDatabase() as any;
@@ -6210,7 +6216,7 @@ apiRouter.post('/habits', async (req: Request, res: Response) => {
   } catch (err: any) {
     res.status(500).json({ error: err?.message || 'Failed to create habit' });
   }
-});
+}));
 
 function validateAndApplyHabitUpdate(
   habit: Record<string, any>,
@@ -6297,7 +6303,7 @@ function validateAndApplyHabitUpdate(
   return { ok: true };
 }
 
-apiRouter.post('/habits/:id/toggle', async (req: Request, res: Response) => {
+apiRouter.post('/habits/:id/toggle', asyncHandler(async (req: Request, res: Response) => {
   try {
     const { userId } = getAuth(req);
     const db = dbService.getRawDatabase() as any;
@@ -6333,7 +6339,7 @@ apiRouter.post('/habits/:id/toggle', async (req: Request, res: Response) => {
   } catch (err: any) {
     res.status(500).json({ error: err?.message || 'Failed to toggle habit' });
   }
-});
+}));
 
 const handleUpdateHabit = async (req: Request, res: Response) => {
   try {
@@ -6360,7 +6366,7 @@ const handleUpdateHabit = async (req: Request, res: Response) => {
 apiRouter.put('/habits/:id', handleUpdateHabit);
 apiRouter.patch('/habits/:id', handleUpdateHabit);
 
-apiRouter.delete('/habits/:id', async (req: Request, res: Response) => {
+apiRouter.delete('/habits/:id', asyncHandler(async (req: Request, res: Response) => {
   try {
     const { userId } = getAuth(req);
     const db = dbService.getRawDatabase() as any;
@@ -6375,7 +6381,7 @@ apiRouter.delete('/habits/:id', async (req: Request, res: Response) => {
   } catch (err: any) {
     res.status(500).json({ error: err?.message || 'Failed to delete habit' });
   }
-});
+}));
 
 // ----------------------------------------------------
 // Final 404 handler for unmatched /api routes
