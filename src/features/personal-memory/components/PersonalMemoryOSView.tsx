@@ -35,6 +35,7 @@ import {
 } from '../engine/personalMemoryEngine.ts';
 import type { MemoryImportance, PersonalMemoryStore } from '../types/personalMemory.ts';
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput } from '../../../components/ui/ThemePrimitives.tsx';
+import { MemorySyncCenter } from './MemorySyncCenter.tsx';
 
 type MemoryTab =
   | 'overview'
@@ -46,7 +47,8 @@ type MemoryTab =
   | 'review'
   | 'insights'
   | 'archive'
-  | 'backup';
+  | 'backup'
+  | 'sync';
 
 export const PersonalMemoryOSView: React.FC = () => {
   const { user, firebaseUser, settings, showToast } = useApp();
@@ -280,6 +282,7 @@ export const PersonalMemoryOSView: React.FC = () => {
             { id: 'insights', label: 'Insights', icon: BarChart3 },
             { id: 'archive', label: 'Archive', icon: Archive },
             { id: 'backup', label: 'Backup', icon: Download },
+            { id: 'sync', label: 'Sync & Gatekeeper', icon: Sparkles },
           ] as const
         ).map((t) => {
           const Icon = t.icon;
@@ -493,6 +496,10 @@ export const PersonalMemoryOSView: React.FC = () => {
             </div>
           ))}
         </ThemeCard>
+      )}
+
+      {tab === 'sync' && (
+        <MemorySyncCenter uid={uid} store={store} onStoreUpdated={persist} />
       )}
 
       {tab === 'backup' && (
