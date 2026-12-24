@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   Bell,
+  Bot,
   CheckSquare,
   Database,
   DollarSign,
@@ -26,6 +27,7 @@ export type SettingsCategory =
   | 'notifications'
   | 'sync'
   | 'security'
+  | 'son_gemini'
   | 'backup'
   | 'accessibility'
   | 'about';
@@ -111,6 +113,15 @@ export const SETTINGS_CATEGORIES: CategoryMeta[] = [
     shortLabel: 'Security',
     description: 'Token validation, rate limiting, log sanitization, and audit.',
     icon: ShieldCheck,
+  },
+  {
+    id: 'son_gemini',
+    label: 'Son Gemini AI',
+    shortLabel: 'Gemini AI',
+    description: 'Default-OFF independent AI agent, Firebase activation, and CRUD permissions.',
+    icon: Bot,
+    badge: 'OFF',
+    badgeTone: 'neutral',
   },
   {
     id: 'backup',

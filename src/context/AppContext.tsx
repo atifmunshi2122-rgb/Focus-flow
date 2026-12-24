@@ -97,6 +97,7 @@ export type NavTab =
   | 'opportunity_os'
   | 'mistake_memory'
   | 'personal_memory'
+  | 'son_gemini'
   | 'study'
   | 'career'
   | 'leaderboard'
@@ -136,6 +137,8 @@ export const VALID_NAV_TABS: readonly NavTab[] = [
   'social',
   'planner',
   'my_home',
+  'personal_memory',
+  'son_gemini',
   'avatar_studio',
   ...(import.meta.env?.DEV ? (['avatar_qa'] as const) : []),
   'finance',
@@ -3484,6 +3487,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       opportunity_os: 'Opportunity OS',
       mistake_memory: 'Mistake Memory OS',
       personal_memory: 'Personal Memory OS',
+      son_gemini: 'Son Gemini AI',
       tasks: 'Task Manager',
       study: 'Study Management System',
       leaderboard: 'Study Leaderboard',

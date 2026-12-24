@@ -7,6 +7,7 @@ import { ThemeStudio } from './ThemeStudio.tsx';
 import { DataRecoveryCenter } from './DataRecoveryCenter.tsx';
 import { GoogleCalendarSettings } from './GoogleCalendarSettings.tsx';
 import { PushNotificationSettings } from './PushNotificationSettings.tsx';
+import { SonGeminiControlCenter } from '../../features/son-gemini/components/SonGeminiControlCenter.tsx';
 import { getTodayDateString } from '../../lib/dateTime.ts';
 import { detectEmbeddedIframe, getCurrentAppUrl } from '../../lib/authDiagnostics.ts';
 import {
@@ -1829,6 +1830,20 @@ export const SettingsView: React.FC = () => {
                     })}
                   </div>
                 </ThemeCard>
+              </motion.div>
+            )}
+
+            {/* CATEGORY: SON GEMINI AI CONTROL CENTER */}
+            {activeCategory === 'son_gemini' && (
+              <motion.div
+                key="cat-son-gemini"
+                initial={isDisabled ? false : { opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={isDisabled ? { opacity: 0 } : { opacity: 0, y: -6 }}
+                transition={{ duration: MOTION_DURATION.card * Math.max(0.5, factor || 0.01) }}
+                className="space-y-4"
+              >
+                <SonGeminiControlCenter />
               </motion.div>
             )}
 

@@ -65,6 +65,7 @@ const PersonalEnvironmentStudio = lazyWithRetry(() => import('./components/envir
 const OpportunityOSView = lazyWithRetry(() => import('./components/opportunity/OpportunityOSView.tsx').then((m) => ({ default: m.OpportunityOSView })));
 const MistakeMemoryView = lazyWithRetry(() => import('./components/mistake-memory/MistakeMemoryView.tsx').then((m) => ({ default: m.MistakeMemoryView })));
 const PersonalMemoryOSView = lazyWithRetry(() => import('./features/personal-memory/components/PersonalMemoryOSView.tsx').then((m) => ({ default: m.PersonalMemoryOSView })));
+const SonGeminiDashboard = lazyWithRetry(() => import('./features/son-gemini/components/SonGeminiDashboard.tsx').then((m) => ({ default: m.SonGeminiDashboard })));
 const FinanceOverview = lazyWithRetry(() => import('./components/finance/FinanceOverview.tsx').then((m) => ({ default: m.FinanceOverview })));
 const MonthlyAllowanceView = lazyWithRetry(() => import('./components/finance/MonthlyAllowanceView.tsx').then((m) => ({ default: m.MonthlyAllowanceView })));
 const BillsTracker = lazyWithRetry(() => import('./components/finance/BillsTracker.tsx').then((m) => ({ default: m.BillsTracker })));
@@ -839,6 +840,7 @@ const MainContent: React.FC = () => {
                   {currentTab === 'opportunity_os' && <OpportunityOSView />}
                   {currentTab === 'mistake_memory' && <MistakeMemoryView />}
                   {currentTab === 'personal_memory' && <PersonalMemoryOSView />}
+                  {currentTab === 'son_gemini' && <SonGeminiDashboard />}
 
                   {currentTab === 'finance' && (
                     <FinanceOverview onOpenQuickAction={(type, date) => handleOpenQuickAction(type, date, 'finance')} />

@@ -6384,6 +6384,176 @@ apiRouter.delete('/habits/:id', asyncHandler(async (req: Request, res: Response)
 }));
 
 // ----------------------------------------------------
+// Son Gemini AI — Server-Side Gemini Proxy (Key Rotation)
+// Reads ONLY server-side env vars (never exposed to browser):
+//   GEMINI_API_KEY, GEMINI_API_KEY_2, GEMINI_API_KEY_3
+//   Optional: GEMINI_MODEL (defaults to gemini-2.5-flash)
+// ----------------------------------------------------
+function getServerGeminiKeys(): string[] {
+  return [
+    process.env.GEMINI_API_KEY,
+    process.env.GEMINI_API_KEY_2,
+    process.env.GEMINI_API_KEY_3,
+  ]
+    .map((k) => (typeof k === 'string' ? k.trim() : ''))
+    .filter((k) => k.length > 0);
+}
+
+apiRouter.get('/son-gemini/status', asyncHandler(async (_req: Request, res: Response) => {
+  const keys = getServerGeminiKeys();
+  const model = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
+  res.json({
+    configured: keys.length > 0,
+    status: keys.length > 0 ? 'CONFIGURED' : 'NOT_CONFIGURED',
+    keySlotsConfigured: keys.length,
+    model,
+  });
+}));
+
+apiRouter.post('/son-gemini/chat', asyncHandler(async (req: Request, res: Response) => {
+  const auth = getAuth(req);
+  if (!auth?.userId) {
+    res.status(401).json({ ok: false, status: 'DISABLED', error: 'Authentication required.' });
+    return;
+  }
+
+  const keys = getServerGeminiKeys();
+  if (keys.length === 0) {
+    res.status(503).json({
+      ok: false,
+      status: 'NOT_CONFIGURED',
+      error:
+        'No server-side GEMINI_API_KEY configured. Add GEMINI_API_KEY (and optional GEMINI_API_KEY_2 / GEMINI_API_KEY_3) in Vercel Environment Variables.',
+    });
+    return;
+  }
+
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+    messages?: Array<{ role?: string; text?: string }>;
+    systemInstruction?: string;
+    tools?: Array<{ name: string; description: string; parameters?: unknown }>;
+  };
+
+  const messages = Array.isArray(body.messages) ? body.messages.slice(-20) : [];
+  if (messages.length === 0) {
+    res.status(400).json({ ok: false, status: 'ERROR', error: 'At least one message is required.' });
+    return;
+  }
+
+  const contents = messages
+    .filter((m) => m && typeof m.text === 'string' && m.text.trim().length > 0)
+    .map((m) => ({
+      role: m.role === 'model' ? 'model' : 'user',
+      parts: [{ text: String(m.text).slice(0, 8000) }],
+    }));
+
+  if (contents.length === 0) {
+    res.status(400).json({ ok: false, status: 'ERROR', error: 'Message text cannot be empty.' });
+    return;
+  }
+
+  const functionDeclarations = Array.isArray(body.tools)
+    ? body.tools
+        .filter((t) => t && typeof t.name === 'string' && typeof t.description === 'string')
+        .slice(0, 32)
+        .map((t) => ({
+          name: t.name.replace(/\./g, '_'),
+          description: t.description.slice(0, 500),
+          parameters: t.parameters,
+        }))
+    : [];
+
+  const model = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
+  const payload: Record<string, unknown> = { contents };
+  if (typeof body.systemInstruction === 'string' && body.systemInstruction.trim()) {
+    payload.systemInstruction = {
+      parts: [{ text: body.systemInstruction.trim().slice(0, 2000) }],
+    };
+  }
+  if (functionDeclarations.length > 0) {
+    payload.tools = [{ functionDeclarations }];
+  }
+
+  let lastError = 'Gemini request failed.';
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
+    try {
+      const upstream = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      if (upstream.status === 429 && i < keys.length - 1) {
+        lastError = `Key slot ${i + 1} hit rate/quota limit; rotated to next key.`;
+        continue;
+      }
+
+      const data = (await upstream.json().catch(() => ({}))) as {
+        candidates?: Array<{
+          content?: {
+            parts?: Array<{
+              text?: string;
+              functionCall?: { name?: string; args?: Record<string, unknown> };
+            }>;
+          };
+        }>;
+        usageMetadata?: {
+          promptTokenCount?: number;
+          candidatesTokenCount?: number;
+          totalTokenCount?: number;
+        };
+        error?: { message?: string };
+      };
+
+      if (!upstream.ok) {
+        lastError = data?.error?.message || `Gemini API returned HTTP ${upstream.status}.`;
+        if ((upstream.status === 403 || upstream.status === 400) && i < keys.length - 1) {
+          continue;
+        }
+        res.status(upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502).json({
+          ok: false,
+          status: 'ERROR',
+          error: lastError,
+        });
+        return;
+      }
+
+      const parts = data?.candidates?.[0]?.content?.parts ?? [];
+      const textParts = parts.filter((p) => typeof p.text === 'string').map((p) => p.text as string);
+      const toolCalls = parts
+        .filter((p) => p.functionCall && typeof p.functionCall.name === 'string')
+        .map((p, idx) => ({
+          id: `tc_${Date.now()}_${idx}`,
+          name: String(p.functionCall!.name).replace(/_/g, '.'),
+          args: p.functionCall!.args ?? {},
+        }));
+
+      res.json({
+        ok: true,
+        status: 'AVAILABLE',
+        text: textParts.join('\n').trim() || undefined,
+        toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+        usage: data?.usageMetadata
+          ? {
+              promptTokens: data.usageMetadata.promptTokenCount,
+              completionTokens: data.usageMetadata.candidatesTokenCount,
+              totalTokens: data.usageMetadata.totalTokenCount,
+            }
+          : undefined,
+      });
+      return;
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : 'Network error calling Gemini.';
+      if (i < keys.length - 1) continue;
+    }
+  }
+
+  res.status(502).json({ ok: false, status: 'ERROR', error: lastError });
+}));
+
+// ----------------------------------------------------
 // Final 404 handler for unmatched /api routes
 // ----------------------------------------------------
 apiRouter.use((_req: Request, res: Response) => {
