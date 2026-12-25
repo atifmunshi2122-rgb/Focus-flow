@@ -9,6 +9,12 @@ import { getTodayDateString } from '../../lib/dateTime.ts';
 import { clientDataCache } from '../../lib/dataCache.ts';
 import { SmartSyllabusTaskModal } from '../study/SmartSyllabusTaskModal.tsx';
 import { syncStudyProgressFromTask } from '../../lib/study/studyTaskIntegration.ts';
+import { recordVerifiedHunterProgressionEvent } from '../../features/gamification/hunterSystemEngine.ts';
+import { buildStableProgressionEventId } from '../../features/gamification/progressionEvents.ts';
+import {
+  loadGameModeSettings,
+  shouldAwardGameEvent,
+} from '../../features/gamification/gameMode/gameModeStore.ts';
 import {
   ThemeBadge,
   ThemeButton,
@@ -389,6 +395,24 @@ export const TaskManager: React.FC = () => {
               );
             }
           });
+        const ownerUid = updated.userId || user?.id || 'usr_guest';
+        const gmDecision = shouldAwardGameEvent(loadGameModeSettings(ownerUid));
+        if (gmDecision.recordState) {
+          recordVerifiedHunterProgressionEvent({
+            eventId: buildStableProgressionEventId('TASK_COMPLETED', ownerUid, updated.id),
+            ownerUid,
+            eventType: 'TASK_COMPLETED',
+            sourceModule: 'tasks',
+            sourceRecordId: updated.id,
+            occurredAt: updated.completedAt || updated.updatedAt || new Date().toISOString(),
+            evidence: {
+              title: updated.title,
+              timezone: settings?.timezone,
+              verified: true,
+            },
+            schemaVersion: 1,
+          });
+        }
       }
       // If task is linked to study syllabus, sync progress
       if (

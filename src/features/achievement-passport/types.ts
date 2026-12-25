@@ -36,7 +36,7 @@ export const DEFAULT_PASSPORT_VISIBILITY: PassportVisibility = {
 export interface PublicMilestone {
   id: string;
   title: string;
-  occurredAtMonth: string; // YYYY-MM only
+  occurredAtMonth?: string; // YYYY-MM only, omitted when historical date was not recorded
 }
 
 export interface PublicAchievement {
@@ -44,7 +44,7 @@ export interface PublicAchievement {
   title: string;
   description?: string;
   rarity: PassportRarity;
-  unlockedAtMonth: string; // YYYY-MM only
+  unlockedAtMonth?: string; // YYYY-MM only, omitted when historical date was not recorded
 }
 
 export interface AchievementPassportSnapshot {
@@ -61,8 +61,11 @@ export interface AchievementPassportSnapshot {
   totalFocusSessions?: number;
   totalFocusMinutes?: number;
   completedQuestsCount?: number;
+  todayVerifiedPomodoros?: number;
   clearedDungeonsCount?: number;
   completedStudyTopicsCount?: number;
+  academicLevel?: number;
+  academicMilestones?: PublicMilestone[];
   habitConsistencyPct?: number;
   bestStreakDays?: number;
   achievements?: PublicAchievement[];
@@ -85,4 +88,10 @@ export interface PassportUpdateResponse {
 
 export interface PassportRevokeResponse {
   revoked: boolean;
+}
+
+export interface PassportStatusResponse {
+  active: boolean;
+  publishedAt?: string;
+  updatedAt?: string;
 }

@@ -172,6 +172,9 @@ export interface MigrationCheckpoint {
   startedAt: string;
   completedSources: MigrationSource[];
   pendingItems: UnifiedMemoryItem[];
+  committedIds?: string[];
+  failedSources?: Array<{ source: MigrationSource; error: string }>;
+  batchSize?: number;
   lastError?: string | null;
 }
 
@@ -199,6 +202,9 @@ export interface PersonalMemoryStore {
 // Migration source identifiers
 export type MigrationSource =
   | 'personal_memory_os'
+  | 'lesson_memory'
+  | 'memory_inbox'
+  | 'personal_diary'
   | 'mistake_memory'
   | 'decision_journal'
   | 'nightly_journal'
@@ -231,6 +237,14 @@ export interface MigrationRecordMetadata {
   originalSealedAt?: string;
   originalIsUnlocked?: boolean;
   originalIsSealed?: boolean;
+  attachmentRefs?: Array<{
+    attachmentId: string;
+    fileName: string;
+    mimeType: string;
+    sizeBytes: number;
+    uploadedAt: string;
+    caption?: string;
+  }>;
   [key: string]: unknown;
 }
 

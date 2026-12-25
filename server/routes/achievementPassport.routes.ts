@@ -84,14 +84,67 @@ async function defaultBuildOwnerSnapshot(
   return buildPublicPassportProjection(safeInput, visibility, new Date().toISOString(), 'owner-published');
 }
 
-function resolvePublicOrigin(req: Request): string {
+function normalizeConfiguredOrigin(raw: string | undefined): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const url = new URL(withProto);
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
+
+function isAllowedDynamicHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  if (lower === 'localhost' || lower === '127.0.0.1') return true;
+  if (lower.endsWith('.vercel.app') || lower.endsWith('.web.app') || lower.endsWith('.firebaseapp.com')) {
+    return true;
+  }
+  const extraHosts = (process.env.ALLOWED_PUBLIC_ORIGINS || '')
+    .split(',')
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
+  return extraHosts.includes(lower);
+}
+
+export function resolvePublicOrigin(req: Request): string {
+  const configuredOrigin =
+    normalizeConfiguredOrigin(process.env.APP_URL) ||
+    normalizeConfiguredOrigin(process.env.PUBLIC_APP_ORIGIN) ||
+    normalizeConfiguredOrigin(process.env.VERCEL_PROJECT_PRODUCTION_URL);
+  if (configuredOrigin) {
+    return configuredOrigin;
+  }
+
+  const rawHost = (req.get('host') || '').trim();
+  if (!rawHost || /[\s\\/@]/.test(rawHost)) {
+    throw new Error('Invalid host header for Achievement Passport URL.');
+  }
+
   const forwardedProto = req.headers['x-forwarded-proto'];
   const proto =
     typeof forwardedProto === 'string' && forwardedProto.trim()
       ? forwardedProto.split(',')[0].trim()
       : req.protocol || 'https';
-  const host = req.get('host') || 'localhost';
-  return `${proto}://${host}`;
+  if (proto !== 'https' && proto !== 'http') {
+    throw new Error('Invalid protocol for Achievement Passport URL.');
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(`${proto}://${rawHost}`);
+  } catch {
+    throw new Error('Invalid host header for Achievement Passport URL.');
+  }
+
+  if (!isAllowedDynamicHostname(parsed.hostname)) {
+    throw new Error('Untrusted host header for Achievement Passport URL.');
+  }
+  return parsed.origin;
 }
 
 /**
@@ -179,6 +232,15 @@ export function createAchievementPassportRouters(deps: AchievementPassportRouter
     const db = checkStorage(res);
     if (!db) return;
 
+    let shareOrigin: string;
+    try {
+      shareOrigin = resolvePublicOrigin(req);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Untrusted public origin.';
+      res.status(400).json({ error: msg });
+      return;
+    }
+
     let snapshot: AchievementPassportSnapshot;
     try {
       snapshot = await deps.buildOwnerSnapshot(
@@ -224,7 +286,7 @@ export function createAchievementPassportRouters(deps: AchievementPassportRouter
         });
       });
 
-      const shareUrl = `${resolvePublicOrigin(req)}/passport/${token}`;
+      const shareUrl = `${shareOrigin}/passport/${token}`;
       res.status(201).json({
         token,
         shareUrl,
@@ -235,6 +297,40 @@ export function createAchievementPassportRouters(deps: AchievementPassportRouter
       res.status(503).json({ error: 'Could not publish Achievement Passport.' });
     }
   };
+
+  ownerRouter.get(
+    '/achievement-passport/status',
+    deps.ownerAuthMiddleware,
+    async (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const owner = getAuthenticatedNonGuestOwner(req, res);
+      if (!owner) return;
+
+      const db = checkStorage(res);
+      if (!db) return;
+
+      try {
+        const ownerRef = db
+          .collection('users')
+          .doc(owner.uid)
+          .collection('privateSettings')
+          .doc('achievementPassport');
+        const snap = await ownerRef.get();
+        const data = snap.data() as
+          | { active?: boolean; tokenHash?: string | null; publishedAt?: string; updatedAt?: string }
+          | undefined;
+        const active = Boolean(snap.exists && data?.active === true && isValidPassportTokenHash(data?.tokenHash));
+
+        res.status(200).json({
+          active,
+          ...(typeof data?.publishedAt === 'string' ? { publishedAt: data.publishedAt } : {}),
+          ...(typeof data?.updatedAt === 'string' ? { updatedAt: data.updatedAt } : {}),
+        });
+      } catch {
+        res.status(503).json({ error: 'Could not check Achievement Passport status.' });
+      }
+    }
+  );
 
   ownerRouter.post(
     '/achievement-passport/publish',
@@ -265,7 +361,16 @@ export function createAchievementPassportRouters(deps: AchievementPassportRouter
       const db = checkStorage(res);
       if (!db) return;
 
-      let snapshot: AchievementPassportSnapshot;
+      let shareOrigin: string;
+    try {
+      shareOrigin = resolvePublicOrigin(req);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Untrusted public origin.';
+      res.status(400).json({ error: msg });
+      return;
+    }
+
+    let snapshot: AchievementPassportSnapshot;
       try {
         snapshot = await deps.buildOwnerSnapshot(
           owner.uid,

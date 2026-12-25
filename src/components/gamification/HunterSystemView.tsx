@@ -74,6 +74,7 @@ import {
   shouldTriggerEventAnimation,
 } from '../../features/gamification/worlds/worldMotion.ts';
 import { WorldHeroBanner } from './worlds/WorldHeroBanner.tsx';
+import { PROGRESSION_UPDATED_EVENT } from '../../features/gamification/progressionDispatcher.ts';
 
 function formatCountdownMmSs(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(totalSeconds));
@@ -138,6 +139,14 @@ export const HunterSystemView: React.FC = () => {
   useEffect(() => {
     setHunter(loadHunterState(uid, todayStr));
   }, [uid, todayStr, refreshKey]);
+
+  useEffect(() => {
+    const onProgressionUpdated = () => {
+      setHunter(loadHunterState(uid, todayStr));
+    };
+    window.addEventListener(PROGRESSION_UPDATED_EVENT, onProgressionUpdated);
+    return () => window.removeEventListener(PROGRESSION_UPDATED_EVENT, onProgressionUpdated);
+  }, [uid, todayStr]);
 
   // Live 1-second tick ONLY while Recovery Zone timer is actively running
   useEffect(() => {
@@ -766,6 +775,80 @@ export const HunterSystemView: React.FC = () => {
                 )}
               </div>
             </div>
+            {/* Academic Progression Layer (Synced via Verified Progression Events) */}
+            <div className="rounded-2xl border border-emerald-400/25 bg-slate-900/75 p-4 text-xs space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-mono text-[10px] uppercase tracking-widest text-emerald-300">
+                    Academic Progression Layer (Separate XP Pool)
+                  </div>
+                  <div className="text-sm font-bold text-white mt-0.5">
+                    Academic Lv.{hunter.academic?.academicLevel ?? 1} ·{' '}
+                    {(hunter.academic?.academicXp ?? 0).toLocaleString()} Academic XP
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <ThemeButton
+                    variant="secondary"
+                    size="xs"
+                    onClick={() => setCurrentTab('gamification')}
+                  >
+                    Open Study RPG Academic Progress →
+                  </ThemeButton>
+                  <ThemeButton
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => setCurrentTab('study')}
+                  >
+                    Practice in Study OS →
+                  </ThemeButton>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+                <div className="rounded-xl border border-white/10 bg-white/[0.03] p-2">
+                  <div className="text-[10px] text-slate-400">Topics Mastered</div>
+                  <div className="text-sm font-bold text-white tabular-nums">
+                    {hunter.academic?.completedTopicsCount ?? 0}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-white/10 bg-white/[0.03] p-2">
+                  <div className="text-[10px] text-slate-400">Revisions</div>
+                  <div className="text-sm font-bold text-white tabular-nums">
+                    {hunter.academic?.completedRevisionsCount ?? 0}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-white/10 bg-white/[0.03] p-2">
+                  <div className="text-[10px] text-slate-400">Goals Cleared</div>
+                  <div className="text-sm font-bold text-white tabular-nums">
+                    {hunter.academic?.completedGoalsCount ?? 0}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-white/10 bg-white/[0.03] p-2">
+                  <div className="text-[10px] text-slate-400">Subject Sessions</div>
+                  <div className="text-sm font-bold text-white tabular-nums">
+                    {hunter.academic?.studySessionsCount ?? 0}
+                  </div>
+                </div>
+              </div>
+
+              {hunter.academic?.unlockedMilestones && hunter.academic.unlockedMilestones.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {hunter.academic.unlockedMilestones.slice(0, 6).map((m) => (
+                    <span
+                      key={m.id}
+                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/25 bg-emerald-500/10 px-2 py-1 text-[11px] text-emerald-200"
+                    >
+                      <span>{m.title}</span>
+                      <span className="text-[9px] uppercase opacity-75">
+                        ({m.source === 'study_rpg' ? 'Study RPG' : 'Study OS'})
+                      </span>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-sky-400/25 bg-slate-900/70 px-4 py-3 text-xs">
               <div className="flex items-center gap-2.5 text-slate-200">
                 <QrCode className="h-4 w-4 text-sky-400 shrink-0" />

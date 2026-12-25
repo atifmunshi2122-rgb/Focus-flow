@@ -338,9 +338,10 @@ test('10-11. Interrupted migration resume & partial source failure isolation', a
   assert.equal(report.imported, 1);
 
   const committed = commitUnifiedMigrationToStore(store, uid, report, { persist: false });
-  // Both checkpointed item and nightly_journal item are safely committed
+  // Both checkpointed item and nightly_journal item are safely committed; checkpoint retained with lastError because 1 source failed
   assert.equal(committed.committedCount, 2);
-  assert.equal(committed.store.migrationCheckpoint, null);
+  assert.equal(committed.store.migrationCheckpoint?.pendingItems.length, 0);
+  assert.ok(committed.store.migrationCheckpoint?.lastError?.includes('Corrupted decision_journal payload'));
   assert.equal(committed.store.migrationLog?.[0].resumedFromCheckpoint, true);
 });
 
@@ -408,4 +409,299 @@ test('14-15. Backward compatibility with existing pages & unified search/filteri
   const searchHits = filterAndSearchUnifiedRecords(allDisplay, 'all', 'Graph traversal');
   assert.equal(searchHits.length, 1);
   assert.equal(searchHits[0].isImported, true);
+});
+
+import {
+  executeChunkedMigrationWithCheckpoint,
+  importCloudDecisionJournalWithConsent,
+  importCloudTimeCapsuleWithConsent,
+} from '../src/features/personal-memory/engine/migrationEngine.ts';
+import type { DiaryEntry } from '../src/types/diary.ts';
+import type { DecisionEntry, TimeCapsuleLetter } from '../src/types/features15.ts';
+
+test('16-18. Lesson Memory, Memory Inbox (deduped against classified PM), and Personal Diary (no base64/location leak)', async () => {
+  memLs.clear();
+  const uid = 'mig_u6';
+
+  let store = defaultPersonalMemoryStore();
+  store = addPersonalMemory(
+    store,
+    uid,
+    { title: 'Classified Note', content: 'Already promoted to Personal Memory', category: 'Lessons Learned' },
+    '2026-12-25'
+  ).store;
+  store = {
+    ...store,
+    lessons: [
+      {
+        id: 'les_1',
+        ownerUid: uid,
+        linkedMistakeId: 'mm_1',
+        topicId: 'dp',
+        title: 'Memoize overlapping subproblems',
+        whatHappened: 'Exponential recursion timed out',
+        whatIWasTryingToDo: 'Solve knapsack',
+        whatIShouldRemember: 'Cache (idx, cap) pairs',
+        nextAction: 'Write bottom-up table',
+        tags: ['algorithms'],
+        important: true,
+        archived: false,
+        createdAt: '2026-11-15T10:00:00Z',
+        updatedAt: '2026-11-15T10:00:00Z',
+      },
+    ],
+    inbox: [
+      {
+        id: 'inb_classified_dup',
+        ownerUid: uid,
+        title: 'Classified Note',
+        content: 'Already promoted to Personal Memory',
+        fingerprint: 'classified note|already promoted to personal memory',
+        archived: true,
+        createdAt: '2026-12-01T10:00:00Z',
+      },
+      {
+        id: 'inb_unclassified',
+        ownerUid: uid,
+        title: 'Unclassified Idea',
+        content: 'Review system design caching patterns',
+        fingerprint: 'unclassified idea|review system design caching patterns',
+        tag: 'architecture',
+        sourceRef: 'manual',
+        archived: false,
+        createdAt: '2026-12-05T10:00:00Z',
+      },
+    ],
+  };
+  savePersonalMemoryStore(uid, store);
+
+  // Seed Personal Diary entry with attachment & locationLabel + an unsaved draft
+  const diaryEntries: DiaryEntry[] = [
+    {
+      id: 'diary_1',
+      userId: uid,
+      title: 'Winter Library Session',
+      content: 'Studied distributed consensus for 3 hours.',
+      entryDate: '2026-12-18',
+      timezone: 'Asia/Kolkata',
+      tags: ['study', 'focus'],
+      category: 'College Life',
+      templateId: null,
+      attachments: [
+        {
+          attachmentId: 'att_1',
+          entryId: 'diary_1',
+          fileName: 'whiteboard.png',
+          mimeType: 'image/png',
+          sizeBytes: 2048,
+          dataUrl: 'data:image/png;base64,SUPER_LARGE_BASE64_DATA_SHOULD_NOT_DUPLICATE',
+          uploadedAt: '2026-12-18T18:00:00Z',
+          caption: 'Raft diagram',
+        },
+      ],
+      isPinned: false,
+      isArchived: false,
+      moodLabel: 'Focused',
+      energyLabel: 'High',
+      locationLabel: 'Private Home Address 123',
+      createdAt: '2026-12-18T18:00:00Z',
+      updatedAt: '2026-12-18T18:30:00Z',
+      deletedAt: null,
+      schemaVersion: 1,
+    },
+  ];
+  window.localStorage.setItem(
+    `ff_personal_diary_v1_${uid}`,
+    JSON.stringify({ entries: diaryEntries, customCategories: [], savedPrompts: [], schemaVersion: 1 })
+  );
+  window.localStorage.setItem(
+    `ff_personal_diary_draft_v1_${uid}`,
+    JSON.stringify({ editingId: null, title: 'Unsaved Draft', content: 'Should never migrate' })
+  );
+
+  const report = await migrateAllLegacyRecords(uid, store.unifiedMemories || [], undefined, {
+    existingPersonalMemories: store.memories,
+  });
+
+  // 1 PM + 1 Lesson + 1 Inbox (classified dup skipped!) + 1 Diary (draft ignored!) = 4 imported
+  assert.equal(report.imported, 4);
+  assert.equal(report.duplicatesSkipped, 1);
+
+  const diaryItem = report.migratedItems.find((i) => i.sourceModule === 'personal_diary');
+  assert.ok(diaryItem);
+  assert.equal(diaryItem?.originalCreatedAt, '2026-12-18T18:00:00Z');
+  assert.equal(diaryItem?.originalMetadata.attachmentRefs?.[0]?.attachmentId, 'att_1');
+  const serializedDiary = JSON.stringify(diaryItem);
+  assert.equal(serializedDiary.includes('SUPER_LARGE_BASE64_DATA'), false);
+  assert.equal(serializedDiary.includes('Private Home Address 123'), false);
+
+  const committed = executeChunkedMigrationWithCheckpoint({
+    store,
+    uid,
+    report,
+    batchSize: 2,
+    persist: false,
+  });
+  assert.equal(committed.completed, true);
+  assert.equal(committed.committedCount, 4);
+
+  const display = buildUnifiedDisplayRecords(committed.store);
+  assert.equal(filterAndSearchUnifiedRecords(display, 'lessons', '').length, 2); // 1 PM lesson + 1 LessonMemory
+  assert.equal(filterAndSearchUnifiedRecords(display, 'inbox', '').length, 1);
+  assert.equal(filterAndSearchUnifiedRecords(display, 'diary', '').length, 1);
+});
+
+test('19-20. Cloud Decision Journal & Time Capsule require explicit consent and protect sealed letters', async () => {
+  memLs.clear();
+  const uid = 'mig_u7';
+  let store = defaultPersonalMemoryStore();
+  let djCalls = 0;
+  let tcCalls = 0;
+
+  const cloudDecisions: DecisionEntry[] = [
+    {
+      id: 'dec_cloud_1',
+      userId: uid,
+      title: 'Cloud Architecture Decision',
+      category: 'career',
+      rationale: 'Keep Spark reads near zero',
+      expectedOutcome: 'Zero billing surprises',
+      confidenceScore: 9,
+      expectedReviewDate: '2027-02-01',
+      reviewIntervalDays: 30,
+      status: 'pending_review',
+      createdAt: '2026-12-01T00:00:00Z',
+    },
+  ];
+  const cloudCapsules: TimeCapsuleLetter[] = [
+    {
+      id: 'cap_cloud_unlocked',
+      userId: uid,
+      title: 'Unlocked Reflection',
+      content: 'We shipped cleanly.',
+      unlockDate: '2026-12-01',
+      isUnlocked: true,
+      isSealed: false,
+      sealedAt: '2026-06-01T00:00:00Z',
+      createdAt: '2026-06-01T00:00:00Z',
+    },
+    {
+      id: 'cap_cloud_sealed',
+      userId: uid,
+      title: 'Future 2030 Letter',
+      content: 'TOP SECRET SEALED CONTENT',
+      unlockDate: '2030-01-01',
+      isUnlocked: false,
+      isSealed: true,
+      sealedAt: '2026-12-01T00:00:00Z',
+      createdAt: '2026-12-01T00:00:00Z',
+    },
+  ];
+
+  // Denied without explicit consent
+  const djDenied = await importCloudDecisionJournalWithConsent({
+    store,
+    uid,
+    userConfirmedCloudRead: false,
+    fetchDecisionEntries: async () => {
+      djCalls += 1;
+      return cloudDecisions;
+    },
+  });
+  assert.equal(djDenied.ok, false);
+  assert.equal(djCalls, 0);
+
+  const tcDenied = await importCloudTimeCapsuleWithConsent({
+    store,
+    uid,
+    userConfirmedCloudRead: false,
+    fetchTimeCapsules: async () => {
+      tcCalls += 1;
+      return cloudCapsules;
+    },
+  });
+  assert.equal(tcDenied.ok, false);
+  assert.equal(tcCalls, 0);
+
+  // Approved
+  const djOk = await importCloudDecisionJournalWithConsent({
+    store,
+    uid,
+    userConfirmedCloudRead: true,
+    fetchDecisionEntries: async () => {
+      djCalls += 1;
+      return cloudDecisions;
+    },
+    persist: false,
+  });
+  assert.equal(djOk.ok, true);
+  assert.equal(djOk.importedCount, 1);
+  store = djOk.store;
+
+  const tcOk = await importCloudTimeCapsuleWithConsent({
+    store,
+    uid,
+    userConfirmedCloudRead: true,
+    fetchTimeCapsules: async () => {
+      tcCalls += 1;
+      return cloudCapsules;
+    },
+    persist: false,
+  });
+  assert.equal(tcOk.ok, true);
+  assert.equal(tcOk.importedCount, 1);
+  assert.equal(tcOk.skippedSealed, 1);
+  assert.equal(JSON.stringify(tcOk.store).includes('TOP SECRET SEALED CONTENT'), false);
+});
+
+test('21. Real chunked batch interruption persists checkpoint and resumes without duplicates', async () => {
+  memLs.clear();
+  const uid = 'mig_u8';
+  const decisions = Array.from({ length: 5 }, (_, idx) => ({
+    id: `dec_batch_${idx}`,
+    userId: uid,
+    title: `Decision ${idx}`,
+    category: 'academic' as const,
+    rationale: `Rationale ${idx}`,
+    expectedOutcome: `Outcome ${idx}`,
+    confidenceScore: 8,
+    expectedReviewDate: '2027-01-01',
+    reviewIntervalDays: 30,
+    status: 'pending_review' as const,
+    createdAt: `2026-12-0${idx + 1}T00:00:00Z`,
+  }));
+  window.localStorage.setItem(`focusflow_${uid}_decision_journal_v1`, JSON.stringify(decisions));
+
+  const store = defaultPersonalMemoryStore();
+  const report = await migrateAllLegacyRecords(uid, []);
+  assert.equal(report.imported, 5);
+
+  // Fail at batch index 1 (batchSize = 2 -> batch 0 commits 2, batch 1 fails leaving 3 pending)
+  const interrupted = executeChunkedMigrationWithCheckpoint({
+    store,
+    uid,
+    report,
+    batchSize: 2,
+    persist: false,
+    simulateBatchFailureAt: 1,
+  });
+  assert.equal(interrupted.completed, false);
+  assert.equal(interrupted.committedCount, 2);
+  assert.equal(interrupted.remainingPendingCount, 3);
+  assert.equal(interrupted.store.migrationCheckpoint?.pendingItems.length, 3);
+
+  // Resume from checkpoint
+  const resumed = executeChunkedMigrationWithCheckpoint({
+    store: interrupted.store,
+    uid,
+    report: { ...report, migratedItems: [] },
+    batchSize: 2,
+    persist: false,
+  });
+  assert.equal(resumed.completed, true);
+  assert.equal(resumed.committedCount, 3);
+  assert.equal(resumed.remainingPendingCount, 0);
+  assert.equal(resumed.store.unifiedMemories?.length, 5);
+  assert.equal(resumed.store.migrationCheckpoint, null);
+  assert.equal(resumed.store.migrationLog?.[0]?.resumedFromCheckpoint, true);
 });

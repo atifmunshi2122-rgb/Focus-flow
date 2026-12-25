@@ -24,6 +24,11 @@ import {
 import { useApp } from '../../context/AppContext.tsx';
 import { api } from '../../lib/api.ts';
 import { SystemQuestsSection } from './SystemQuestsSection.tsx';
+import {
+  crossReferenceStudyRpgAchievements,
+  loadHunterState,
+} from '../../features/gamification/hunterSystemEngine.ts';
+import { PROGRESSION_UPDATED_EVENT } from '../../features/gamification/progressionDispatcher.ts';
 import type { FocusSession, Task } from '../../types/index.ts';
 import type { StudyRevision, StudyTopic } from '../../types/study.ts';
 import type {
@@ -386,6 +391,8 @@ export const GamificationHubView: React.FC = () => {
       });
       setNotifications(syncedNotifs);
 
+      crossReferenceStudyRpgAchievements(currentUserId, computed.achievements, todayStr);
+
       try {
         localStorage.setItem(
           cacheKey,
@@ -557,6 +564,23 @@ export const GamificationHubView: React.FC = () => {
   useEffect(() => {
     void loadProfile();
   }, [loadProfile]);
+
+  useEffect(() => {
+    const onProgressionUpdated = () => {
+      void loadProfile();
+    };
+    window.addEventListener(PROGRESSION_UPDATED_EVENT, onProgressionUpdated);
+    return () => window.removeEventListener(PROGRESSION_UPDATED_EVENT, onProgressionUpdated);
+  }, [loadProfile]);
+
+  const hunterAcademicSummary = useMemo(() => {
+    const h = loadHunterState(currentUserId, todayStr);
+    return {
+      academicLevel: h.academic?.academicLevel ?? 1,
+      academicXp: h.academic?.academicXp ?? 0,
+      topicsCount: h.academic?.completedTopicsCount ?? 0,
+    };
+  }, [currentUserId, todayStr, refreshKey, achievements.length]);
 
   useEffect(() => {
     setLbPage(1);
@@ -888,14 +912,27 @@ export const GamificationHubView: React.FC = () => {
           })}
         </div>
 
-        <button
-          type="button"
-          onClick={() => setCurrentTab('leaderboard')}
-          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs ${VIRUS_UI.subtleButton}`}
-        >
-          <span>Open 3D Study Room</span>
-          <ArrowRight className="w-3.5 h-3.5" />
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setCurrentTab('hunter_system')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs ${VIRUS_UI.subtleButton}`}
+            title="View Hunter System Academic Profile (separate XP pool)"
+          >
+            <span>
+              Hunter Acad. Lv.{hunterAcademicSummary.academicLevel} ({hunterAcademicSummary.academicXp} AXP)
+            </span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setCurrentTab('leaderboard')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs ${VIRUS_UI.subtleButton}`}
+          >
+            <span>Open 3D Study Room</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
 
       {/* Section Stage */}

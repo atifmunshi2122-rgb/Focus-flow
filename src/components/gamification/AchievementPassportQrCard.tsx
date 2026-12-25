@@ -113,6 +113,12 @@ export function AchievementPassportQrCard({
   const [showPreview, setShowPreview] = useState(false);
   const [confirmPublishOpen, setConfirmPublishOpen] = useState(false);
   const [confirmRotateOpen, setConfirmRotateOpen] = useState(false);
+  const [confirmRevokeOpen, setConfirmRevokeOpen] = useState(false);
+  const [serverStatus, setServerStatus] = useState<{
+    checked: boolean;
+    active: boolean;
+    updatedAt?: string;
+  } | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [qrError, setQrError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -125,6 +131,10 @@ export function AchievementPassportQrCard({
     setStoredShare(loaded);
     setVisibility(nextVis);
     onVisibilityChange?.(nextVis);
+    setServerStatus(null);
+    setConfirmPublishOpen(false);
+    setConfirmRotateOpen(false);
+    setConfirmRevokeOpen(false);
     setErrorMsg(null);
   }, [uid, onVisibilityChange]);
 
@@ -169,6 +179,7 @@ export function AchievementPassportQrCard({
   };
 
   const handlePublish = async () => {
+    if (isBusy) return;
     setIsBusy(true);
     setErrorMsg(null);
     try {
@@ -181,10 +192,37 @@ export function AchievementPassportQrCard({
       };
       setStoredShare(next);
       saveLocalOwnerShare(uid, next);
+      setServerStatus({ checked: true, active: true, updatedAt: res.snapshot.publishedAt });
       setConfirmPublishOpen(false);
       onNotify?.('Achievement Passport published! Anyone with the QR link can view it.', 'success');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not publish Achievement Passport.';
+      setErrorMsg(msg);
+      onNotify?.(msg, 'error');
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleCheckStatus = async () => {
+    if (isBusy) return;
+    setIsBusy(true);
+    setErrorMsg(null);
+    try {
+      const status = await api.getAchievementPassportStatus();
+      setServerStatus({ checked: true, active: status.active, updatedAt: status.updatedAt });
+      if (!status.active && storedShare) {
+        setStoredShare(null);
+        saveLocalOwnerShare(uid, null);
+      }
+      onNotify?.(
+        status.active
+          ? 'An active public Passport exists on the server.'
+          : 'No active public Passport found on the server (Sharing Off).',
+        'info'
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not check Passport status.';
       setErrorMsg(msg);
       onNotify?.(msg, 'error');
     } finally {
@@ -216,6 +254,7 @@ export function AchievementPassportQrCard({
   };
 
   const handleRotate = async () => {
+    if (isBusy) return;
     setIsBusy(true);
     setErrorMsg(null);
     try {
@@ -228,8 +267,9 @@ export function AchievementPassportQrCard({
       };
       setStoredShare(next);
       saveLocalOwnerShare(uid, next);
+      setServerStatus({ checked: true, active: true, updatedAt: res.snapshot.publishedAt });
       setConfirmRotateOpen(false);
-      onNotify?.('QR link rotated. Your previous QR link is now invalid.', 'info');
+      onNotify?.('New QR generated. Your previous QR link no longer works.', 'info');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not rotate QR link.';
       setErrorMsg(msg);
@@ -240,13 +280,16 @@ export function AchievementPassportQrCard({
   };
 
   const handleRevoke = async () => {
+    if (isBusy) return;
     setIsBusy(true);
     setErrorMsg(null);
     try {
       await api.revokeAchievementPassport();
       setStoredShare(null);
       saveLocalOwnerShare(uid, null);
+      setServerStatus({ checked: true, active: false });
       setConfirmRotateOpen(false);
+      setConfirmRevokeOpen(false);
       onNotify?.('Achievement Passport revoked. Public link is now disabled.', 'info');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not revoke Achievement Passport.';
@@ -472,13 +515,41 @@ export function AchievementPassportQrCard({
                   <button
                     type="button"
                     disabled={isBusy}
-                    onClick={() => void handleRevoke()}
+                    onClick={() => {
+                      setConfirmRotateOpen(false);
+                      setConfirmRevokeOpen((v) => !v);
+                    }}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-rose-400/35 bg-rose-500/10 px-3.5 py-2 text-xs font-semibold text-rose-200 hover:bg-rose-500/20 disabled:opacity-50"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                     Revoke
                   </button>
                 </div>
+
+                {confirmRevokeOpen && (
+                  <div className="rounded-xl border border-rose-400/35 bg-rose-500/10 p-3 text-xs text-rose-100">
+                    <p className="font-semibold">
+                      Revoking immediately disables your public Passport URL and QR code.
+                    </p>
+                    <div className="mt-2 flex gap-2">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleRevoke()}
+                        className="rounded-lg bg-rose-500 px-3 py-1.5 font-bold text-white disabled:opacity-50"
+                      >
+                        Confirm Revoke
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRevokeOpen(false)}
+                        className="rounded-lg border border-white/20 px-3 py-1.5 text-slate-200"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {confirmRotateOpen && (
                   <div className="rounded-xl border border-amber-400/35 bg-amber-500/10 p-3 text-xs text-amber-100">
@@ -548,16 +619,81 @@ export function AchievementPassportQrCard({
                     </button>
                   </div>
                 </div>
+              ) : serverStatus?.active ? (
+                <div className="rounded-2xl border border-amber-400/35 bg-amber-500/10 p-4 text-xs space-y-3">
+                  <p className="text-amber-100">
+                    <strong>Active Passport detected on server</strong>
+                    {serverStatus.updatedAt
+                      ? ` (last updated ${new Date(serverStatus.updatedAt).toLocaleDateString()})`
+                      : ''}
+                    , but this browser does not have the local QR link. For security, the server stores only a one-way hash and cannot reconstruct the old token.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleRotate()}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-amber-300 disabled:opacity-50"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      {isBusy ? 'Recovering…' : 'Rotate & Recover QR'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => setConfirmRevokeOpen((v) => !v)}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-rose-400/35 bg-rose-500/10 px-3.5 py-2 text-xs font-semibold text-rose-200 hover:bg-rose-500/20 disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Revoke Public Passport
+                    </button>
+                  </div>
+                  {confirmRevokeOpen && (
+                    <div className="rounded-xl border border-rose-400/35 bg-rose-500/15 p-3 text-xs text-rose-100">
+                      <p className="font-semibold">
+                        Confirm revoking the active server Passport? Anyone with the old QR will lose access.
+                      </p>
+                      <div className="mt-2 flex gap-2">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleRevoke()}
+                          className="rounded-lg bg-rose-500 px-3 py-1.5 font-bold text-white disabled:opacity-50"
+                        >
+                          Confirm Revoke
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRevokeOpen(false)}
+                          className="rounded-lg border border-white/20 px-3 py-1.5 text-slate-200"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
               ) : (
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => setConfirmPublishOpen(true)}
-                  className="inline-flex items-center gap-2 rounded-xl bg-sky-400 px-4 py-2.5 text-xs font-bold text-slate-950 hover:bg-sky-300 disabled:opacity-50"
-                >
-                  <QrCode className="h-4 w-4" aria-hidden="true" />
-                  Create Public Achievement QR
-                </button>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => setConfirmPublishOpen(true)}
+                    className="inline-flex items-center gap-2 rounded-xl bg-sky-400 px-4 py-2.5 text-xs font-bold text-slate-950 hover:bg-sky-300 disabled:opacity-50"
+                  >
+                    <QrCode className="h-4 w-4" aria-hidden="true" />
+                    Create Public Achievement QR
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void handleCheckStatus()}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3.5 py-2.5 text-xs font-semibold text-slate-200 hover:bg-white/10 disabled:opacity-50"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                    Check Passport Status
+                  </button>
+                </div>
               )}
             </div>
           )}

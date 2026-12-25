@@ -16,6 +16,7 @@ import {
   Target,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
+import { clientDataCache } from '../../lib/dataCache.ts';
 import { DEFAULT_TIMEZONE, getTodayDateString } from '../../lib/dateTime.ts';
 import { ThemeBadge, ThemeCard } from '../ui/ThemePrimitives.tsx';
 import {
@@ -38,6 +39,7 @@ import {
   buildPublicPassportProjection,
   type PassportSourceInput,
 } from '../../features/achievement-passport/publicProjection.ts';
+import { computeVerifiedPassportMetrics } from '../../features/achievement-passport/passportMetrics.ts';
 import { AchievementPassportQrCard } from './AchievementPassportQrCard.tsx';
 
 const THEME_OPTIONS: Array<{ id: GameThemeId; label: string }> = [
@@ -58,10 +60,8 @@ const NEVER_INCLUDED_ITEMS = [
 export const AchievementPassportModuleView: React.FC = () => {
   const { user, firebaseUser, isAuthenticated, settings, showToast, setCurrentTab } = useApp();
   const uid = firebaseUser?.uid || user?.id || 'usr_guest';
-  const todayStr = useMemo(
-    () => getTodayDateString(settings?.timezone || DEFAULT_TIMEZONE),
-    [settings?.timezone]
-  );
+  const timezone = settings?.timezone || DEFAULT_TIMEZONE;
+  const todayStr = useMemo(() => getTodayDateString(timezone), [timezone]);
   const reducedMotion = Boolean(useReducedMotion());
 
   const gameMode = useMemo(() => loadGameModeSettings(uid), [uid]);
@@ -91,25 +91,47 @@ export const AchievementPassportModuleView: React.FC = () => {
     [hunter]
   );
 
+  // Use only already-cached application records — zero extra Firestore reads on mount.
+  const verifiedMetrics = useMemo(
+    () =>
+      computeVerifiedPassportMetrics({
+        hunter,
+        cachedFocusSessions: clientDataCache.getFocusSessions(),
+        cachedStudyTopics: clientDataCache.getStudyTopics(),
+        cachedHabits: clientDataCache.getHabits(),
+        timezone,
+        todayStr,
+      }),
+    [hunter, timezone, todayStr]
+  );
+
   const passportSource: PassportSourceInput = useMemo(() => {
     const clearedDungeons = hunter.dungeons.filter((d) => d.status === 'cleared');
-    const estimatedMinutes = hunter.totalPomodoros * 25;
     const unlockedBadges = titleEligibility
       .filter((t) => t.unlocked)
       .map((t) => ({
         id: `title_${t.id}`,
         title: t.label,
         description: t.requirement,
-        rarity: t.equipped ? ('epic' as const) : ('rare' as const),
+        rarity: t.rarity,
         unlocked: true,
-        unlockedAtMonth: todayStr.slice(0, 7),
+        ...(t.unlockedAt ? { unlockedAtMonth: t.unlockedAt.slice(0, 7) } : {}),
       }));
     const gateMilestones = clearedDungeons.slice(0, 20).map((d) => ({
       id: `gate_${d.id}`,
       title: d.title,
-      occurredAtMonth: (d.createdAt || todayStr).slice(0, 7),
+      ...(d.clearedAt ? { occurredAtMonth: d.clearedAt.slice(0, 7) } : {}),
       publishable: true,
     }));
+
+    const academicMilestones = (hunter.academic?.unlockedMilestones || [])
+      .slice(0, 20)
+      .map((m) => ({
+        id: m.id,
+        title: m.title,
+        ...(m.unlockedAt ? { occurredAtMonth: m.unlockedAt.slice(0, 7) } : {}),
+        publishable: true,
+      }));
 
     return {
       displayName: user?.name || firebaseUser?.displayName || 'FocusFlow Hunter',
@@ -120,17 +142,23 @@ export const AchievementPassportModuleView: React.FC = () => {
       level: hunter.level,
       xp: hunter.xp,
       xpToNextLevel: xpNeededForLevel(hunter.level),
-      totalFocusSessions: hunter.totalPomodoros,
-      totalFocusMinutes: estimatedMinutes,
+      totalFocusSessions: verifiedMetrics.totalFocusSessions,
+      totalFocusMinutes: verifiedMetrics.totalFocusMinutes,
+      completedQuestsCount: verifiedMetrics.completedQuestsCount,
+      todayVerifiedPomodoros: verifiedMetrics.todayVerifiedPomodoros,
       clearedDungeonsCount: clearedDungeons.length,
-      completedQuestsCount: hunter.dailyQuests.pomodorosDone,
+      completedStudyTopicsCount: verifiedMetrics.completedStudyTopicsCount,
+      academicLevel: hunter.academic?.academicLevel,
+      academicMilestones,
+      habitConsistencyPct: verifiedMetrics.habitConsistencyPct,
+      bestStreakDays: verifiedMetrics.bestStreakDays,
       achievements: unlockedBadges,
       timeline: gateMilestones,
     };
   }, [
     hunter,
     titleEligibility,
-    todayStr,
+    verifiedMetrics,
     user?.name,
     firebaseUser?.displayName,
     firebaseUser?.photoURL,
@@ -164,7 +192,6 @@ export const AchievementPassportModuleView: React.FC = () => {
       transition={reducedMotion ? { duration: 0 } : { duration: 0.24, ease: 'easeOut' }}
       className="space-y-6"
     >
-      {/* Header */}
       <ThemeCard className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-start gap-3">
           <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-sky-500/15 text-sky-400 shrink-0">
@@ -216,9 +243,7 @@ export const AchievementPassportModuleView: React.FC = () => {
         </div>
       </ThemeCard>
 
-      {/* Two-Column Layout */}
       <div className="grid gap-6 lg:grid-cols-[1.05fr_1fr] items-start">
-        {/* Left Column: Controls & QR Management */}
         <div>
           <AchievementPassportQrCard
             uid={uid}
@@ -229,7 +254,6 @@ export const AchievementPassportModuleView: React.FC = () => {
           />
         </div>
 
-        {/* Right Column: Live Public Passport Preview */}
         <div className="space-y-4">
           <div className="flex items-center justify-between px-1">
             <div className="flex items-center gap-2 text-xs font-semibold text-[var(--ff-text-primary)]">
@@ -248,7 +272,6 @@ export const AchievementPassportModuleView: React.FC = () => {
               backgroundImage: world.palette.heroGlow,
             }}
           >
-            {/* Trust & Theme Header */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/30 bg-emerald-500/10 px-3 py-1 text-[11px] font-semibold text-emerald-300">
                 <Shield className="w-3.5 h-3.5" />
@@ -261,13 +284,13 @@ export const AchievementPassportModuleView: React.FC = () => {
               )}
             </div>
 
-            {/* Identity & Rank */}
             <div className="flex items-center justify-between gap-4">
               <div className="flex items-center gap-3 min-w-0">
                 {previewSnapshot.avatarUrl ? (
                   <img
                     src={previewSnapshot.avatarUrl}
                     alt=""
+                    referrerPolicy="no-referrer"
                     className="w-12 h-12 rounded-2xl object-cover border border-white/20 shrink-0"
                   />
                 ) : (
@@ -295,7 +318,6 @@ export const AchievementPassportModuleView: React.FC = () => {
               )}
             </div>
 
-            {/* XP Progress */}
             {previewSnapshot.level !== undefined && previewSnapshot.xp !== undefined && (
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-[11px] font-mono text-slate-300">
@@ -313,57 +335,62 @@ export const AchievementPassportModuleView: React.FC = () => {
               </div>
             )}
 
-            {/* Stats Grid */}
             <div className="grid grid-cols-2 gap-2.5 text-xs">
-              {previewSnapshot.totalFocusSessions !== undefined && (
+              {liveVisibility.focusTotals && (
                 <div className="p-3 rounded-2xl border border-white/10 bg-white/[0.03]">
                   <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-slate-400">
                     <Clock className="w-3.5 h-3.5 text-sky-400" /> Focus
                   </div>
                   <div className="mt-1 font-bold text-white">
-                    {previewSnapshot.totalFocusSessions} sessions ·{' '}
-                    {previewSnapshot.totalFocusMinutes ?? 0}m
+                    {previewSnapshot.totalFocusSessions ?? 0} sessions ·{' '}
+                    {previewSnapshot.totalFocusMinutes !== undefined
+                      ? `${previewSnapshot.totalFocusMinutes}m`
+                      : 'Duration unavailable'}
                   </div>
                 </div>
               )}
 
-              {previewSnapshot.clearedDungeonsCount !== undefined && (
+              {liveVisibility.questTotals && (
                 <div className="p-3 rounded-2xl border border-white/10 bg-white/[0.03]">
                   <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-slate-400">
                     <Swords className="w-3.5 h-3.5 text-violet-400" /> Quests &amp; Gates
                   </div>
                   <div className="mt-1 font-bold text-white">
-                    {previewSnapshot.clearedDungeonsCount} gates ·{' '}
-                    {previewSnapshot.completedQuestsCount ?? 0} quests
+                    {previewSnapshot.clearedDungeonsCount ?? 0} gates ·{' '}
+                    {previewSnapshot.completedQuestsCount !== undefined
+                      ? `${previewSnapshot.completedQuestsCount} quests`
+                      : `${previewSnapshot.todayVerifiedPomodoros ?? 0} today`}
                   </div>
                 </div>
               )}
 
-              {previewSnapshot.completedStudyTopicsCount !== undefined && (
+              {liveVisibility.studyAggregate && (
                 <div className="p-3 rounded-2xl border border-white/10 bg-white/[0.03]">
                   <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-slate-400">
                     <BookOpen className="w-3.5 h-3.5 text-emerald-400" /> Study
                   </div>
                   <div className="mt-1 font-bold text-white">
-                    {previewSnapshot.completedStudyTopicsCount} topics
+                    {previewSnapshot.completedStudyTopicsCount !== undefined
+                      ? `${previewSnapshot.completedStudyTopicsCount} topics`
+                      : 'Unavailable (open Study OS to cache)'}
                   </div>
                 </div>
               )}
 
-              {previewSnapshot.habitConsistencyPct !== undefined && (
+              {liveVisibility.habitAggregate && (
                 <div className="p-3 rounded-2xl border border-white/10 bg-white/[0.03]">
                   <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-slate-400">
                     <Flame className="w-3.5 h-3.5 text-amber-400" /> Habits
                   </div>
                   <div className="mt-1 font-bold text-white">
-                    {previewSnapshot.habitConsistencyPct}% ·{' '}
-                    {previewSnapshot.bestStreakDays ?? 0}d best
+                    {previewSnapshot.habitConsistencyPct !== undefined
+                      ? `${previewSnapshot.habitConsistencyPct}% · ${previewSnapshot.bestStreakDays ?? 0}d best`
+                      : 'Unavailable (open Habits to cache)'}
                   </div>
                 </div>
               )}
             </div>
 
-            {/* Achievements */}
             {previewSnapshot.achievements && previewSnapshot.achievements.length > 0 && (
               <div className="space-y-2">
                 <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-300">
@@ -376,14 +403,13 @@ export const AchievementPassportModuleView: React.FC = () => {
                       key={ach.id}
                       className="rounded-xl border border-amber-400/25 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-200"
                     >
-                      {ach.title}
+                      {ach.title} ({ach.rarity} · {ach.unlockedAtMonth || 'Date not recorded'})
                     </span>
                   ))}
                 </div>
               </div>
             )}
 
-            {/* Timeline */}
             {previewSnapshot.timeline && previewSnapshot.timeline.length > 0 && (
               <div className="space-y-2">
                 <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-300">
@@ -399,7 +425,7 @@ export const AchievementPassportModuleView: React.FC = () => {
                       <span className="truncate text-slate-200">{ms.title}</span>
                       <span className="text-[10px] font-mono text-slate-400 shrink-0 ml-2 flex items-center gap-1">
                         <Calendar className="w-3 h-3" />
-                        {ms.occurredAtMonth || '—'}
+                        {ms.occurredAtMonth || 'Date not recorded'}
                       </span>
                     </div>
                   ))}
@@ -408,7 +434,6 @@ export const AchievementPassportModuleView: React.FC = () => {
             )}
           </section>
 
-          {/* Privacy Guarantee Box */}
           <ThemeCard className="p-4 space-y-2 text-xs">
             <div className="font-semibold text-[var(--ff-text-primary)] flex items-center gap-1.5">
               <Lock className="w-3.5 h-3.5 text-emerald-500" />

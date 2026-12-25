@@ -80,7 +80,11 @@ import {
   resolveColorMode,
   sanitizeThemeConfig,
 } from '../theme/themeEngine.ts';
-import { recordVerifiedFocusCompletion } from '../features/gamification/hunterSystemEngine.ts';
+import {
+  recordVerifiedFocusCompletion,
+  recordVerifiedHunterProgressionEvent,
+} from '../features/gamification/hunterSystemEngine.ts';
+import { buildStableProgressionEventId } from '../features/gamification/progressionEvents.ts';
 import {
   emitSystemToast,
   loadGameModeSettings,
@@ -107,9 +111,30 @@ function notifyHunterVerifiedFocusCompletion(params: {
     startedAt: params.session.startedAt,
     endedAt: params.session.endedAt || undefined,
     durationMinutes: params.session.durationMinutes,
+    actualDurationSeconds: params.session.actualDurationSeconds,
     label: params.label,
     timezone: params.timezone,
   });
+  if (res.awarded && params.session.subjectCode) {
+    const ownerUid = params.uid?.trim() || 'usr_guest';
+    recordVerifiedHunterProgressionEvent({
+      eventId: buildStableProgressionEventId('STUDY_SESSION_COMPLETED', ownerUid, params.session.id),
+      ownerUid,
+      eventType: 'STUDY_SESSION_COMPLETED',
+      sourceModule: 'focus_lab',
+      sourceRecordId: params.session.id,
+      occurredAt: params.session.endedAt || params.session.startedAt || new Date().toISOString(),
+      evidence: {
+        title: params.label,
+        subjectCode: params.session.subjectCode,
+        durationMinutes: params.session.durationMinutes,
+        actualDurationSeconds: params.session.actualDurationSeconds,
+        timezone: params.timezone,
+        verified: true,
+      },
+      schemaVersion: 1,
+    });
+  }
   if (
     res.awarded &&
     gmDecision.showUiToast &&

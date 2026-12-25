@@ -11,6 +11,11 @@ import {
   getZonedDateParts,
   parseDateString,
 } from '../../lib/dateTime.ts';
+import {
+  validateProgressionEvent,
+  type ConsumerDispatchResult,
+  type VerifiedProgressionEvent,
+} from './progressionEvents.ts';
 
 export type HunterRankCode = 'E' | 'D' | 'C' | 'B' | 'A' | 'S' | 'Monarch';
 
@@ -222,12 +227,46 @@ export interface SystemNotificationEntry {
   timestamp: string;
 }
 
+export interface HunterAcademicMilestone {
+  id: string;
+  title: string;
+  source: 'study_os' | 'study_rpg';
+  sourceId: string;
+  evidenceEventId?: string;
+  studyAchievementId?: string;
+  unlockedAt?: string; // Real ISO timestamp if recorded; omitted if unknown
+}
+
+export interface HunterAcademicProgression {
+  academicXp: number;
+  academicLevel: number;
+  completedTopicsCount: number;
+  completedRevisionsCount: number;
+  completedGoalsCount: number;
+  studySessionsCount: number;
+  completedTopicQuestsToday: number;
+  completedTopicQuestsDateStr: string;
+  unlockedMilestones: HunterAcademicMilestone[];
+  processedAcademicEventIds: string[];
+}
+
+export const HUNTER_ACADEMIC_REWARDS = {
+  topicCompleted: 25,
+  revisionCompleted: 15,
+  goalCompleted: 40,
+  studySessionCompleted: 15,
+  streakMilestone: 30,
+  academicLevelStepXp: 150,
+} as const;
+
 export interface HunterSystemState {
   uid: string;
   level: number;
   xp: number;
   coins: number;
   totalPomodoros: number;
+  verifiedFocusSeconds?: number;
+  totalCompletedQuests?: number;
   lateNightSessionCount: number;
   processedEventIds: string[];
   unspentStatPoints: number;
@@ -243,7 +282,9 @@ export interface HunterSystemState {
   penaltyZone: PenaltyZoneState;
   squadBoss: SquadBossState;
   unlockedTitles: string[];
+  titleUnlockDates?: Record<string, string>;
   equippedTitle: string;
+  academic?: HunterAcademicProgression;
   shopInventory: Record<ShopItemId, number>;
   notifications: SystemNotificationEntry[];
   updatedAt: string;
@@ -259,6 +300,7 @@ export interface VerifiedFocusCompletion {
   startedAt: string;
   endedAt?: string;
   durationMinutes?: number;
+  actualDurationSeconds?: number;
   label?: string;
   timezone?: string;
 }
@@ -291,9 +333,11 @@ export interface TitleEligibilityItem {
   id: string;
   label: string;
   requirement: string;
+  rarity: 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
   eligible: boolean;
   unlocked: boolean;
   equipped: boolean;
+  unlockedAt?: string;
   reason?: string;
 }
 
@@ -318,23 +362,31 @@ export interface RecoveryZoneCompleteResult {
   state: HunterSystemState;
 }
 
-export const HUNTER_TITLES: readonly { id: string; label: string; requirement: string }[] = [
-  { id: 'awakened_apprentice', label: 'Awakened Apprentice', requirement: 'Default Title' },
+export const HUNTER_TITLES: readonly {
+  id: string;
+  label: string;
+  requirement: string;
+  rarity: 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
+}[] = [
+  { id: 'awakened_apprentice', label: 'Awakened Apprentice', requirement: 'Default Title', rarity: 'common' },
   {
     id: 'midnight_grinder',
     label: 'Midnight Grinder',
     requirement: 'Complete 1+ verified focus session between 22:00 and 04:59',
+    rarity: 'rare',
   },
-  { id: 'bug_exorcist', label: 'Bug Exorcist', requirement: 'Resolve 1+ Study Mistake item' },
+  { id: 'bug_exorcist', label: 'Bug Exorcist', requirement: 'Resolve 1+ Study Mistake item', rarity: 'uncommon' },
   {
     id: 'monarch_of_focus',
     label: 'Monarch of Focus',
     requirement: 'Complete 10+ verified Pomodoro sessions',
+    rarity: 'epic',
   },
   {
     id: 'squad_vanguard',
     label: 'Squad Vanguard',
     requirement: 'Log 1+ hit in Local Practice Raid',
+    rarity: 'rare',
   },
 ] as const;
 
@@ -494,7 +546,20 @@ export function createDefaultHunterState(uid: string, todayStr = getTodayYmd()):
       hitLog: [],
     },
     unlockedTitles: ['Awakened Apprentice'],
+    titleUnlockDates: { awakened_apprentice: new Date().toISOString() },
     equippedTitle: 'Awakened Apprentice',
+    academic: {
+      academicXp: 0,
+      academicLevel: 1,
+      completedTopicsCount: 0,
+      completedRevisionsCount: 0,
+      completedGoalsCount: 0,
+      studySessionsCount: 0,
+      completedTopicQuestsToday: 0,
+      completedTopicQuestsDateStr: todayStr,
+      unlockedMilestones: [],
+      processedAcademicEventIds: [],
+    },
     shopInventory: {
       streak_freeze_scroll: 0,
       revision_elixir_2x: 0,
@@ -542,6 +607,14 @@ export function loadHunterState(uid: string | null | undefined, todayStr = getTo
       ...base,
       ...parsed,
       uid: safeUid,
+      verifiedFocusSeconds:
+        typeof parsed.verifiedFocusSeconds === 'number' && parsed.verifiedFocusSeconds >= 0
+          ? parsed.verifiedFocusSeconds
+          : undefined,
+      totalCompletedQuests:
+        typeof parsed.totalCompletedQuests === 'number' && parsed.totalCompletedQuests >= 0
+          ? parsed.totalCompletedQuests
+          : undefined,
       lateNightSessionCount:
         typeof parsed.lateNightSessionCount === 'number' && parsed.lateNightSessionCount >= 0
           ? parsed.lateNightSessionCount
@@ -561,10 +634,58 @@ export function loadHunterState(uid: string | null | undefined, todayStr = getTo
         Array.isArray(parsed.unlockedTitles) && parsed.unlockedTitles.length > 0
           ? parsed.unlockedTitles
           : base.unlockedTitles,
+      titleUnlockDates:
+        parsed.titleUnlockDates && typeof parsed.titleUnlockDates === 'object'
+          ? parsed.titleUnlockDates
+          : undefined,
       equippedTitle:
         typeof parsed.equippedTitle === 'string' && parsed.equippedTitle
           ? parsed.equippedTitle
           : base.equippedTitle,
+      academic: {
+        academicXp:
+          typeof parsed.academic?.academicXp === 'number' && parsed.academic.academicXp >= 0
+            ? parsed.academic.academicXp
+            : 0,
+        academicLevel:
+          typeof parsed.academic?.academicLevel === 'number' && parsed.academic.academicLevel >= 1
+            ? parsed.academic.academicLevel
+            : 1,
+        completedTopicsCount:
+          typeof parsed.academic?.completedTopicsCount === 'number' &&
+          parsed.academic.completedTopicsCount >= 0
+            ? parsed.academic.completedTopicsCount
+            : 0,
+        completedRevisionsCount:
+          typeof parsed.academic?.completedRevisionsCount === 'number' &&
+          parsed.academic.completedRevisionsCount >= 0
+            ? parsed.academic.completedRevisionsCount
+            : 0,
+        completedGoalsCount:
+          typeof parsed.academic?.completedGoalsCount === 'number' &&
+          parsed.academic.completedGoalsCount >= 0
+            ? parsed.academic.completedGoalsCount
+            : 0,
+        studySessionsCount:
+          typeof parsed.academic?.studySessionsCount === 'number' &&
+          parsed.academic.studySessionsCount >= 0
+            ? parsed.academic.studySessionsCount
+            : 0,
+        completedTopicQuestsToday:
+          parsed.academic?.completedTopicQuestsDateStr === todayStr &&
+          typeof parsed.academic?.completedTopicQuestsToday === 'number'
+            ? parsed.academic.completedTopicQuestsToday
+            : 0,
+        completedTopicQuestsDateStr: todayStr,
+        unlockedMilestones: Array.isArray(parsed.academic?.unlockedMilestones)
+          ? parsed.academic.unlockedMilestones.slice(0, 100)
+          : [],
+        processedAcademicEventIds: Array.isArray(parsed.academic?.processedAcademicEventIds)
+          ? parsed.academic.processedAcademicEventIds
+              .filter((x): x is string => typeof x === 'string')
+              .slice(0, HUNTER_PROCESSED_EVENT_LIMIT)
+          : [],
+      },
       shopInventory: { ...base.shopInventory, ...(parsed.shopInventory || {}) },
       dungeons: Array.isArray(parsed.dungeons) ? parsed.dungeons : base.dungeons,
       soldiers: Array.isArray(parsed.soldiers) ? parsed.soldiers : [],
@@ -821,9 +942,36 @@ export function recordVerifiedFocusCompletion(
     HUNTER_PROCESSED_EVENT_LIMIT
   );
 
+  const sessionSeconds =
+    typeof event.actualDurationSeconds === 'number' &&
+    Number.isFinite(event.actualDurationSeconds) &&
+    event.actualDurationSeconds > 0
+      ? Math.floor(event.actualDurationSeconds)
+      : typeof event.durationMinutes === 'number' &&
+        Number.isFinite(event.durationMinutes) &&
+        event.durationMinutes > 0
+      ? Math.floor(event.durationMinutes * 60)
+      : 0;
+
+  const nextTitleUnlockDates: Record<string, string> = {
+    ...(state.titleUnlockDates || {}),
+  };
+  if (lateNightIncrement > 0 && !nextTitleUnlockDates.midnight_grinder) {
+    nextTitleUnlockDates.midnight_grinder = nowIso;
+  }
+  if (nextPomodoros >= 10 && !nextTitleUnlockDates.monarch_of_focus) {
+    nextTitleUnlockDates.monarch_of_focus = nowIso;
+  }
+
   state = {
     ...state,
     totalPomodoros: nextPomodoros,
+    verifiedFocusSeconds:
+      (typeof state.verifiedFocusSeconds === 'number' ? state.verifiedFocusSeconds : 0) +
+      sessionSeconds,
+    totalCompletedQuests:
+      (typeof state.totalCompletedQuests === 'number' ? state.totalCompletedQuests : 0) +
+      (dailyPomodoroBonusAwarded ? 1 : 0),
     lateNightSessionCount: (state.lateNightSessionCount || 0) + lateNightIncrement,
     processedEventIds,
     coins: state.coins + 25,
@@ -832,6 +980,7 @@ export function recordVerifiedFocusCompletion(
     dungeons,
     weekendBoss,
     dailyQuests,
+    titleUnlockDates: nextTitleUnlockDates,
     updatedAt: nowIso,
   };
 
@@ -959,6 +1108,9 @@ export function syncAndClaimDailyQuests(
     ...state,
     coins: nextCoins,
     loot: nextLoot,
+    totalCompletedQuests:
+      (typeof state.totalCompletedQuests === 'number' ? state.totalCompletedQuests : 0) +
+      claimedRewards.length,
     dailyQuests: {
       ...state.dailyQuests,
       expensesLogged: expCount,
@@ -1188,6 +1340,8 @@ export function markDailyStretchQuest(
   const next: HunterSystemState = {
     ...state,
     stats: { ...state.stats, VIT: state.stats.VIT + 1 },
+    totalCompletedQuests:
+      (typeof state.totalCompletedQuests === 'number' ? state.totalCompletedQuests : 0) + 1,
     dailyQuests: {
       ...state.dailyQuests,
       breakStretched: true,
@@ -1491,9 +1645,11 @@ export function getTitleEligibility(
       id: t.id,
       label: t.label,
       requirement: t.requirement,
+      rarity: t.rarity,
       eligible,
       unlocked,
       equipped: state.equippedTitle === t.label,
+      unlockedAt: state.titleUnlockDates?.[t.id],
       reason: unlocked ? undefined : reason,
     };
   });
@@ -1522,9 +1678,14 @@ export function unlockAndEquipTitle(
   const unlocked = state.unlockedTitles.includes(match.label)
     ? state.unlockedTitles
     : [...state.unlockedTitles, match.label];
+  const nextUnlockDates = { ...(state.titleUnlockDates || {}) };
+  if (!nextUnlockDates[match.id]) {
+    nextUnlockDates[match.id] = new Date().toISOString();
+  }
   const next: HunterSystemState = {
     ...state,
     unlockedTitles: unlocked,
+    titleUnlockDates: nextUnlockDates,
     equippedTitle: match.label,
     updatedAt: new Date().toISOString(),
   };
@@ -1736,4 +1897,364 @@ export function buildExecutiveReplaySummary(params: {
     hunterRankLabel: `${rank.rank}-Rank (${rank.title})`,
     hunterLevel: hunter.level,
   };
+}
+
+function defaultAcademicBlock(todayStr: string): HunterAcademicProgression {
+  return {
+    academicXp: 0,
+    academicLevel: 1,
+    completedTopicsCount: 0,
+    completedRevisionsCount: 0,
+    completedGoalsCount: 0,
+    studySessionsCount: 0,
+    completedTopicQuestsToday: 0,
+    completedTopicQuestsDateStr: todayStr,
+    unlockedMilestones: [],
+    processedAcademicEventIds: [],
+  };
+}
+
+/**
+ * Consumes a validated shared progression event into Hunter System's Academic Progression
+ * or Verified Focus/Task paths with independent idempotency and strict UID isolation.
+ */
+export function recordVerifiedHunterProgressionEvent(
+  rawEvent: VerifiedProgressionEvent
+): ConsumerDispatchResult<HunterSystemState> {
+  const checked = validateProgressionEvent(rawEvent);
+  if (!checked.valid) {
+    return {
+      ok: false,
+      awarded: false,
+      duplicate: false,
+      reason: 'invalid_event',
+      error: checked.error,
+    };
+  }
+  const event = checked.event;
+  const tz = typeof event.evidence.timezone === 'string' ? event.evidence.timezone : DEFAULT_TIMEZONE;
+  const todayStr = formatDateInTimezone(new Date(event.occurredAt), tz);
+  let state = loadHunterState(event.ownerUid, todayStr);
+
+  // Enforce strict UID isolation (never allow User A's event to mutate User B's state)
+  if (state.uid !== event.ownerUid.trim()) {
+    return {
+      ok: false,
+      awarded: false,
+      duplicate: false,
+      reason: 'uid_mismatch',
+      error: 'Event ownerUid does not match Hunter profile UID.',
+    };
+  }
+
+  // Reopening a completed topic never grants negative or duplicate XP
+  if (event.eventType === 'STUDY_TOPIC_REOPENED') {
+    return {
+      ok: true,
+      awarded: false,
+      duplicate: false,
+      reason: 'topic_reopened_no_reward',
+      data: state,
+    };
+  }
+
+  // Verified focus sessions delegate to the canonical anti-exploit focus verifier
+  if (event.eventType === 'FOCUS_SESSION_COMPLETED') {
+    const focusRes = recordVerifiedFocusCompletion({
+      uid: event.ownerUid,
+      sessionId: event.sourceRecordId,
+      mode: String(event.evidence.mode || 'work'),
+      status: String(event.evidence.status || 'completed'),
+      endReason: String(event.evidence.endReason || 'completed'),
+      source: String(event.evidence.source || 'live_timer'),
+      startedAt: String(event.evidence.startedAt || event.occurredAt),
+      endedAt: event.occurredAt,
+      durationMinutes: Number(event.evidence.durationMinutes || 0),
+      actualDurationSeconds: Number(event.evidence.actualDurationSeconds || 0),
+      label: typeof event.evidence.title === 'string' ? event.evidence.title : 'Focus Dungeon',
+      timezone: tz,
+    });
+    return {
+      ok: true,
+      awarded: focusRes.awarded,
+      duplicate: focusRes.duplicate,
+      reason: focusRes.reason,
+      data: focusRes.state,
+    };
+  }
+
+  const academic: HunterAcademicProgression = {
+    ...defaultAcademicBlock(todayStr),
+    ...(state.academic || {}),
+  };
+
+  if (academic.processedAcademicEventIds.includes(event.eventId)) {
+    return {
+      ok: true,
+      awarded: false,
+      duplicate: true,
+      reason: 'already_processed_by_hunter',
+      data: state,
+    };
+  }
+
+  let xpDelta = 0;
+  let topicsDelta = 0;
+  let revisionsDelta = 0;
+  let goalsDelta = 0;
+  let studySessionsDelta = 0;
+  let topicQuestDelta = 0;
+  let milestoneToAdd: HunterAcademicMilestone | null = null;
+  let notificationTitle = '';
+  let notificationLine = '';
+
+  switch (event.eventType) {
+    case 'STUDY_TOPIC_COMPLETED': {
+      xpDelta = HUNTER_ACADEMIC_REWARDS.topicCompleted;
+      topicsDelta = 1;
+      topicQuestDelta = 1;
+      const nextTotal = academic.completedTopicsCount + 1;
+      const title = typeof event.evidence.title === 'string' ? event.evidence.title : 'Study Topic';
+      if ([1, 5, 10, 25, 50, 100].includes(nextTotal)) {
+        milestoneToAdd = {
+          id: `acad_topics_${nextTotal}`,
+          title: `Mastered ${nextTotal} Study Topic${nextTotal > 1 ? 's' : ''}`,
+          source: 'study_os',
+          sourceId: event.sourceRecordId,
+          evidenceEventId: event.eventId,
+          unlockedAt: event.occurredAt,
+        };
+      }
+      notificationTitle = '[Academic] Topic Mastered';
+      notificationLine = `"${title}" → +${xpDelta} Academic XP`;
+      break;
+    }
+    case 'STUDY_REVISION_COMPLETED': {
+      const rep = Number(event.evidence.repetition ?? 0);
+      const status = String(event.evidence.status || '');
+      if (rep <= 0 && status !== 'mastered') {
+        return {
+          ok: false,
+          awarded: false,
+          duplicate: false,
+          reason: 'missing_revision_evidence',
+          error: 'Revision completion requires positive repetition or mastered status.',
+        };
+      }
+      xpDelta = HUNTER_ACADEMIC_REWARDS.revisionCompleted;
+      revisionsDelta = 1;
+      const nextRevs = academic.completedRevisionsCount + 1;
+      if ([1, 5, 20, 50].includes(nextRevs)) {
+        milestoneToAdd = {
+          id: `acad_revisions_${nextRevs}`,
+          title: `Completed ${nextRevs} Spaced Revision${nextRevs > 1 ? 's' : ''}`,
+          source: 'study_os',
+          sourceId: event.sourceRecordId,
+          evidenceEventId: event.eventId,
+          unlockedAt: event.occurredAt,
+        };
+      }
+      notificationTitle = '[Academic] Revision Verified';
+      notificationLine = `+${xpDelta} Academic XP (Revision #${nextRevs})`;
+      break;
+    }
+    case 'STUDY_GOAL_COMPLETED': {
+      xpDelta = HUNTER_ACADEMIC_REWARDS.goalCompleted;
+      goalsDelta = 1;
+      const goalTitle = typeof event.evidence.title === 'string' ? event.evidence.title : 'Study Goal';
+      milestoneToAdd = {
+        id: `acad_goal_${event.sourceRecordId}`,
+        title: `Goal Achieved: ${goalTitle}`,
+        source: 'study_os',
+        sourceId: event.sourceRecordId,
+        evidenceEventId: event.eventId,
+        unlockedAt: event.occurredAt,
+      };
+      notificationTitle = '[Academic] Study Goal Achieved';
+      notificationLine = `"${goalTitle}" → +${xpDelta} Academic XP`;
+      break;
+    }
+    case 'STUDY_SESSION_COMPLETED': {
+      if (!event.evidence.subjectCode || Number(event.evidence.durationMinutes || 0) < 5) {
+        return {
+          ok: true,
+          awarded: false,
+          duplicate: false,
+          reason: 'insufficient_study_session_evidence',
+          data: state,
+        };
+      }
+      xpDelta = HUNTER_ACADEMIC_REWARDS.studySessionCompleted;
+      studySessionsDelta = 1;
+      notificationTitle = '[Academic] Subject Study Session';
+      notificationLine = `${String(event.evidence.subjectCode)} → +${xpDelta} Academic XP`;
+      break;
+    }
+    case 'STUDY_STREAK_MILESTONE': {
+      const days = Number(event.evidence.streakDays || 0);
+      if (days < 3) {
+        return {
+          ok: true,
+          awarded: false,
+          duplicate: false,
+          reason: 'streak_threshold_not_met',
+          data: state,
+        };
+      }
+      xpDelta = HUNTER_ACADEMIC_REWARDS.streakMilestone;
+      milestoneToAdd = {
+        id: `acad_streak_${days}`,
+        title: `${days}-Day Study Streak Milestone`,
+        source: 'study_rpg',
+        sourceId: event.sourceRecordId,
+        evidenceEventId: event.eventId,
+        unlockedAt: event.occurredAt,
+      };
+      notificationTitle = '[Academic] Study Streak Milestone';
+      notificationLine = `${days}-Day Streak → +${xpDelta} Academic XP`;
+      break;
+    }
+    case 'TASK_COMPLETED': {
+      const synced = syncAndClaimDailyQuests(
+        event.ownerUid,
+        {
+          verifiedTodayExpenseCount: state.dailyQuests.expensesLogged,
+          verifiedTodayCompletedTaskCount: state.dailyQuests.tasksCompleted + 1,
+        },
+        todayStr
+      );
+      state = {
+        ...synced.state,
+        academic: {
+          ...academic,
+          processedAcademicEventIds: [event.eventId, ...academic.processedAcademicEventIds].slice(
+            0,
+            HUNTER_PROCESSED_EVENT_LIMIT
+          ),
+        },
+      };
+      saveHunterState(state);
+      return {
+        ok: true,
+        awarded: synced.claimedRewards.length > 0,
+        duplicate: false,
+        data: state,
+      };
+    }
+    default:
+      return { ok: true, awarded: false, duplicate: false, reason: 'unhandled_event', data: state };
+  }
+
+  const nextAcademicXp = academic.academicXp + xpDelta;
+  const nextAcademicLevel = Math.max(
+    1,
+    1 + Math.floor(nextAcademicXp / HUNTER_ACADEMIC_REWARDS.academicLevelStepXp)
+  );
+  const existingMilestones = academic.unlockedMilestones;
+  const nextMilestones =
+    milestoneToAdd && !existingMilestones.some((m) => m.id === milestoneToAdd!.id)
+      ? [milestoneToAdd, ...existingMilestones].slice(0, 100)
+      : existingMilestones;
+
+  const nextAcademic: HunterAcademicProgression = {
+    academicXp: nextAcademicXp,
+    academicLevel: nextAcademicLevel,
+    completedTopicsCount: academic.completedTopicsCount + topicsDelta,
+    completedRevisionsCount: academic.completedRevisionsCount + revisionsDelta,
+    completedGoalsCount: academic.completedGoalsCount + goalsDelta,
+    studySessionsCount: academic.studySessionsCount + studySessionsDelta,
+    completedTopicQuestsToday:
+      (academic.completedTopicQuestsDateStr === todayStr ? academic.completedTopicQuestsToday : 0) +
+      topicQuestDelta,
+    completedTopicQuestsDateStr: todayStr,
+    unlockedMilestones: nextMilestones,
+    processedAcademicEventIds: [event.eventId, ...academic.processedAcademicEventIds].slice(
+      0,
+      HUNTER_PROCESSED_EVENT_LIMIT
+    ),
+  };
+
+  let notifications = state.notifications;
+  if (notificationTitle) {
+    notifications = pushNotification(state, {
+      kind: 'quest_complete',
+      title: notificationTitle,
+      lines: [notificationLine],
+    });
+  }
+
+  state = {
+    ...state,
+    academic: nextAcademic,
+    notifications,
+    updatedAt: new Date().toISOString(),
+  };
+  saveHunterState(state);
+  return {
+    ok: true,
+    awarded: xpDelta > 0,
+    duplicate: false,
+    data: state,
+  };
+}
+
+/**
+ * Safely cross-references unlocked Study RPG academic/streak achievements into Hunter's
+ * supporting academic milestones without granting duplicate XP, fabricating dates, or looping.
+ */
+export function crossReferenceStudyRpgAchievements(
+  uid: string | null | undefined,
+  studyAchievements: ReadonlyArray<{
+    id: string;
+    title: string;
+    category?: string;
+    unlocked: boolean;
+    unlockedAt?: number;
+  }>,
+  todayStr = getTodayYmd()
+): HunterSystemState {
+  const state = loadHunterState(uid, todayStr);
+  const academic: HunterAcademicProgression = {
+    ...defaultAcademicBlock(todayStr),
+    ...(state.academic || {}),
+  };
+
+  const existingIds = new Set(academic.unlockedMilestones.map((m) => m.id));
+  const additions: HunterAcademicMilestone[] = [];
+
+  for (const ach of studyAchievements) {
+    if (!ach || !ach.id || !ach.unlocked) continue;
+    if (ach.category !== 'academics' && ach.category !== 'streaks') continue;
+    const refId = `study_rpg_ach_${ach.id}`;
+    if (existingIds.has(refId)) continue;
+
+    // Preserve real unlock date when present; omit rather than inventing current date if absent.
+    const unlockedIso =
+      typeof ach.unlockedAt === 'number' && Number.isFinite(ach.unlockedAt) && ach.unlockedAt > 0
+        ? new Date(ach.unlockedAt).toISOString()
+        : undefined;
+
+    existingIds.add(refId);
+    additions.push({
+      id: refId,
+      title: ach.title,
+      source: 'study_rpg',
+      sourceId: ach.id,
+      studyAchievementId: ach.id,
+      ...(unlockedIso ? { unlockedAt: unlockedIso } : {}),
+    });
+  }
+
+  if (additions.length === 0) return state;
+
+  const next: HunterSystemState = {
+    ...state,
+    academic: {
+      ...academic,
+      unlockedMilestones: [...additions, ...academic.unlockedMilestones].slice(0, 100),
+    },
+    updatedAt: new Date().toISOString(),
+  };
+  saveHunterState(next);
+  return next;
 }

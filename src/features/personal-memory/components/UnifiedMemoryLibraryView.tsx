@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Eye, Search } from 'lucide-react';
+import { Eye, Paperclip, Search } from 'lucide-react';
 import {
   ThemeBadge,
   ThemeButton,
@@ -16,10 +16,13 @@ import type {
 
 export type UnifiedMemoryFilter =
   | 'all'
-  | 'study_mistakes'
   | 'personal'
-  | 'decisions'
+  | 'mistake_memory'
+  | 'study_mistakes'
   | 'lessons'
+  | 'inbox'
+  | 'diary'
+  | 'decisions'
   | 'journals'
   | 'imported';
 
@@ -28,6 +31,8 @@ export interface UnifiedLibraryDisplayRecord {
   title: string;
   content: string;
   category: string;
+  sourceModule: string;
+  sourceRecordId: string;
   sourceLabel: string;
   originalDate: string;
   tags: string[];
@@ -35,6 +40,7 @@ export interface UnifiedLibraryDisplayRecord {
   importance: string;
   isImported: boolean;
   resolved?: boolean;
+  attachmentCount: number;
   rawUnified?: UnifiedMemoryItem;
   rawNative?: PersonalMemoryItem;
 }
@@ -58,6 +64,8 @@ export function buildUnifiedDisplayRecords(
       title: m.title,
       content: m.content,
       category: m.category,
+      sourceModule: m.source,
+      sourceRecordId: m.id,
       sourceLabel: m.source.replace(/_/g, ' '),
       originalDate: m.createdAt,
       tags: m.tags || [],
@@ -65,16 +73,20 @@ export function buildUnifiedDisplayRecords(
       importance: m.importance,
       isImported: false,
       resolved: m.resolved || m.status === 'learned',
+      attachmentCount: 0,
       rawNative: m,
     });
   }
 
   for (const u of unified) {
+    const refs = u.originalMetadata?.attachmentRefs;
     items.push({
       id: u.id,
       title: u.originalTitle,
       content: u.originalContent,
       category: u.category,
+      sourceModule: u.sourceModule,
+      sourceRecordId: u.sourceRecordId,
       sourceLabel: u.sourceModule.replace(/_/g, ' '),
       originalDate: u.originalCreatedAt || u.createdAt,
       tags: u.tags || [],
@@ -82,6 +94,7 @@ export function buildUnifiedDisplayRecords(
       importance: u.importance,
       isImported: true,
       resolved: u.resolved,
+      attachmentCount: Array.isArray(refs) ? refs.length : 0,
       rawUnified: u,
     });
   }
@@ -96,26 +109,38 @@ export function filterAndSearchUnifiedRecords(
 ): UnifiedLibraryDisplayRecord[] {
   const q = query.trim().toLowerCase();
   return records.filter((rec) => {
+    const cat = rec.category.toLowerCase();
     if (filter === 'imported' && !rec.isImported) return false;
-    if (filter === 'study_mistakes') {
-      const cat = rec.category.toLowerCase();
-      if (!cat.includes('mistake')) return false;
-    } else if (filter === 'decisions') {
-      const cat = rec.category.toLowerCase();
-      if (!cat.includes('decision')) return false;
-    } else if (filter === 'lessons') {
-      const cat = rec.category.toLowerCase();
-      if (!cat.includes('lesson')) return false;
-    } else if (filter === 'journals') {
-      const cat = rec.category.toLowerCase();
-      if (!cat.includes('journal') && !cat.includes('reflection')) return false;
-    } else if (filter === 'personal') {
-      const cat = rec.category.toLowerCase();
-      if (cat.includes('mistake') || cat.includes('journal')) return false;
+    if (filter === 'mistake_memory' && rec.sourceModule !== 'mistake_memory') return false;
+    if (filter === 'study_mistakes' && !cat.includes('mistake')) return false;
+    if (filter === 'decisions' && !cat.includes('decision') && rec.sourceModule !== 'decision_journal') {
+      return false;
+    }
+    if (filter === 'lessons' && !cat.includes('lesson') && rec.sourceModule !== 'lesson_memory') {
+      return false;
+    }
+    if (filter === 'inbox' && rec.sourceModule !== 'memory_inbox') return false;
+    if (filter === 'diary' && rec.sourceModule !== 'personal_diary') return false;
+    if (
+      filter === 'journals' &&
+      !cat.includes('journal') &&
+      !cat.includes('reflection') &&
+      rec.sourceModule !== 'nightly_journal' &&
+      rec.sourceModule !== 'time_capsule'
+    ) {
+      return false;
+    }
+    if (
+      filter === 'personal' &&
+      (cat.includes('mistake') ||
+        rec.sourceModule === 'nightly_journal' ||
+        rec.sourceModule === 'personal_diary')
+    ) {
+      return false;
     }
 
     if (!q) return true;
-    const haystack = `${rec.title} ${rec.content} ${rec.category} ${rec.subjectId || ''} ${rec.tags.join(' ')} ${rec.sourceLabel}`.toLowerCase();
+    const haystack = `${rec.title} ${rec.content} ${rec.category} ${rec.subjectId || ''} ${rec.tags.join(' ')} ${rec.sourceLabel} ${rec.sourceRecordId}`.toLowerCase();
     return haystack.includes(q);
   });
 }
@@ -157,12 +182,15 @@ export const UnifiedMemoryLibraryView: React.FC<UnifiedMemoryLibraryViewProps> =
             aria-label="Filter unified memories"
           >
             <option value="all">All Memories ({allRecords.length})</option>
-            <option value="study_mistakes">Study Mistakes</option>
             <option value="personal">Personal Memories</option>
-            <option value="decisions">Decisions</option>
+            <option value="mistake_memory">Mistake Memories</option>
+            <option value="study_mistakes">Study &amp; Repeated Mistakes</option>
             <option value="lessons">Lessons Learned</option>
-            <option value="journals">Journals &amp; Reflections</option>
-            <option value="imported">Imported Memories</option>
+            <option value="inbox">Memory Inbox</option>
+            <option value="diary">Personal Diary</option>
+            <option value="decisions">Decisions</option>
+            <option value="journals">Nightly Journals &amp; Capsules</option>
+            <option value="imported">Imported Only</option>
           </ThemeSelect>
         </div>
       </div>
@@ -181,11 +209,13 @@ export const UnifiedMemoryLibraryView: React.FC<UnifiedMemoryLibraryViewProps> =
                     {rec.title}
                   </h4>
                   <div className="text-[10px] font-mono text-[var(--ff-text-muted)]">
-                    {rec.category} · {rec.sourceLabel} · {rec.originalDate.slice(0, 10)}
+                    {rec.category} · {rec.sourceLabel} · {rec.originalDate.slice(0, 10)} · {rec.sourceRecordId}
                   </div>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
-                  {rec.isImported && <ThemeBadge tone="info">Imported</ThemeBadge>}
+                  <ThemeBadge tone={rec.isImported ? 'info' : 'neutral'}>
+                    {rec.isImported ? 'Imported' : 'Native'}
+                  </ThemeBadge>
                   {rec.resolved && <ThemeBadge tone="success">Resolved</ThemeBadge>}
                   <ThemeButton
                     size="xs"
@@ -200,9 +230,15 @@ export const UnifiedMemoryLibraryView: React.FC<UnifiedMemoryLibraryViewProps> =
 
               <p className="text-[var(--ff-text-secondary)] line-clamp-3">{rec.content}</p>
 
-              {(rec.subjectId || rec.tags.length > 0) && (
+              {(rec.subjectId || rec.tags.length > 0 || rec.attachmentCount > 0) && (
                 <div className="flex flex-wrap gap-1 pt-1">
                   {rec.subjectId && <ThemeBadge tone="accent">{rec.subjectId}</ThemeBadge>}
+                  {rec.attachmentCount > 0 && (
+                    <ThemeBadge tone="warning">
+                      <Paperclip className="w-3 h-3 mr-0.5 inline" />
+                      {rec.attachmentCount} attachment ref(s)
+                    </ThemeBadge>
+                  )}
                   {rec.tags.slice(0, 4).map((tag) => (
                     <ThemeBadge key={tag} tone="neutral">
                       #{tag}
@@ -221,7 +257,7 @@ export const UnifiedMemoryLibraryView: React.FC<UnifiedMemoryLibraryViewProps> =
         title={selectedRecord?.title || 'Memory Details'}
         subtitle={
           selectedRecord
-            ? `Source: ${selectedRecord.sourceLabel} · Original Date: ${selectedRecord.originalDate.slice(0, 10)}`
+            ? `Source: ${selectedRecord.sourceLabel} (${selectedRecord.sourceRecordId}) · Original Date: ${selectedRecord.originalDate.slice(0, 10)}`
             : undefined
         }
         maxWidthClass="max-w-lg"
@@ -231,7 +267,9 @@ export const UnifiedMemoryLibraryView: React.FC<UnifiedMemoryLibraryViewProps> =
             <div className="flex flex-wrap gap-1.5">
               <ThemeBadge tone="accent">{selectedRecord.category}</ThemeBadge>
               <ThemeBadge tone="neutral">Importance: {selectedRecord.importance}</ThemeBadge>
-              {selectedRecord.isImported && <ThemeBadge tone="info">Migrated Record</ThemeBadge>}
+              <ThemeBadge tone={selectedRecord.isImported ? 'info' : 'neutral'}>
+                {selectedRecord.isImported ? 'Migrated Record' : 'Native Record'}
+              </ThemeBadge>
             </div>
 
             <div className="p-3 rounded-xl bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] whitespace-pre-wrap text-[var(--ff-text-primary)]">

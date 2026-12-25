@@ -3,31 +3,20 @@
 **Date**: 2026-12-25  
 **Test Suite**: `test/unified_memory_migration.test.ts`
 
-## 1. Automated Migration Tests
+## 1. Results
 
-Executed via:
-```bash
-node --import tsx --import ./test/test_bootstrap.ts --test test/unified_memory_migration.test.ts
-```
+- `test/unified_memory_migration.test.ts`: **10/10 tests passed, 0 failed, 0 skipped**.
+- Targeted related suites (`personal_memory_os.test.ts`, `personal_diary_os.test.ts`, `achievement_passport.test.ts`, `hunter_*.test.ts`): **49/49 passed, 0 failed**.
+- `npm run typecheck`: **PASS** (0 errors).
+- `npm run build`: **PASS** (`dist/` + `api/index.js` 942.9kb).
+- Full `npm test`: **1,339 tests across 244 suites — 1,296 passed, 0 failed, 43 skipped** (pre-existing Firestore-emulator-gated tests).
 
-Results: **7/7 tests passed, 0 failed, 0 skipped**
+## 2. Verified Scenarios
 
-| Test Block | Coverage | Result |
-|---|---|---|
-| `1-2` | Existing Personal Memory hydration & Mistake Memory recovery | PASS |
-| `3` | Legacy Study Mistake cloud import requires explicit user confirmation | PASS |
-| `4-6` | Journal & Time Capsule migration preserves original dates, content, and skips sealed letters | PASS |
-| `7-9` | UID isolation, duplicate detection, and repeated idempotent migration | PASS |
-| `10-11` | Interrupted migration resume (checkpoint) & partial source failure isolation | PASS |
-| `12-13` | Firebase Spark isolation (zero Firestore imports, reads, writes, or listeners) | PASS |
-| `14-15` | Backward compatibility (`verifyMigrationSafety`) & unified search/filtering | PASS |
+- Personal Memory, Lesson Memory, Memory Inbox (fingerprint dedup against classified PM), Personal Diary (metadata refs only, no base64/location/draft leaks), Mistake Memory, Decision Journal, Nightly Journal, and Time Capsule (sealed protection).
+- Explicit user consent required for Cloud Study Mistakes, Cloud Decision Journal, and Cloud Time Capsule.
+- Chunked batch interruption & checkpoint recovery without duplicates, UID isolation, zero Firestore references in `src/features/personal-memory/`, and Unified Library search/category filters.
 
-## 2. Full Regression Suite & Production Build
+## 3. Browser QA Status
 
-- **TypeScript & Build** (`npm run build`: `tsc --noEmit && vite build && esbuild server/serverless.ts ...`): **PASS** (exit code 0, `dist/` and `api/index.js` built cleanly).
-- **Full Test Suite** (`npm test`): **1,321 tests across 244 suites — 1,278 passed, 0 failed, 43 skipped** (pre-existing Firestore-emulator-gated tests).
-
-## 3. Known Limitations
-
-- `StudyMistake` records stored only in Firestore are not migrated automatically on startup to preserve Firebase Spark zero-read compliance; users import them on demand via the explicit "Import from Cloud" action.
-- Sealed Time Capsule letters (`isUnlocked === false`) are intentionally skipped until their unlock date arrives.
+- Interactive browser UI walkthrough was **NOT RUN** in this CLI session; all engine, projection, and component-filtering logic is verified via automated tests and production build.

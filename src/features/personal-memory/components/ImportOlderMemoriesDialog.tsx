@@ -5,6 +5,7 @@ import {
   Download,
   History,
   Loader2,
+  RotateCcw,
   ShieldCheck,
   XCircle,
 } from 'lucide-react';
@@ -16,12 +17,15 @@ import {
   ThemeModal,
 } from '../../../components/ui/ThemePrimitives.tsx';
 import { api } from '../../../lib/api.ts';
+import { clientDataCache } from '../../../lib/dataCache.ts';
 import { DEFAULT_TIMEZONE, getTodayDateString } from '../../../lib/dateTime.ts';
 import { loadMistakeMemoryStore } from '../../../lib/mistakeMemory/mistakeMemoryEngine.ts';
 import {
-  commitUnifiedMigrationToStore,
+  executeChunkedMigrationWithCheckpoint,
   getImportSummary,
+  importCloudDecisionJournalWithConsent,
   importCloudStudyMistakesWithConsent,
+  importCloudTimeCapsuleWithConsent,
   migrateAllLegacyRecords,
   verifyMigrationSafety,
 } from '../engine/migrationEngine.ts';
@@ -39,6 +43,9 @@ interface ImportOlderMemoriesDialogProps {
 
 const SOURCE_LABELS: Array<{ key: MigrationSource; label: string }> = [
   { key: 'personal_memory_os', label: 'Personal Memory OS (IndexedDB / Local)' },
+  { key: 'lesson_memory', label: 'Lesson Memory (Local)' },
+  { key: 'memory_inbox', label: 'Memory Inbox (Local)' },
+  { key: 'personal_diary', label: 'Personal Diary (Private Local)' },
   { key: 'mistake_memory', label: 'Mistake Memory (Local)' },
   { key: 'decision_journal', label: 'Decision Journal (Local)' },
   { key: 'nightly_journal', label: 'Nightly Shutdown Journal (Local)' },
@@ -59,7 +66,7 @@ export const ImportOlderMemoriesDialog: React.FC<ImportOlderMemoriesDialogProps>
   const [isOpen, setIsOpen] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [importing, setImporting] = useState(false);
-  const [cloudImporting, setCloudImporting] = useState(false);
+  const [cloudBusy, setCloudBusy] = useState<'study' | 'decision' | 'capsule' | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [previewReport, setPreviewReport] = useState<ImportReport | null>(null);
   const [finalReport, setFinalReport] = useState<{
@@ -67,8 +74,14 @@ export const ImportOlderMemoriesDialog: React.FC<ImportOlderMemoriesDialogProps>
     duplicatesSkipped: number;
     skipped: number;
     errors: number;
+    remainingPending: number;
   } | null>(null);
   const [safetyIssues, setSafetyIssues] = useState<string[]>([]);
+
+  const pendingCheckpointCount =
+    store.migrationCheckpoint?.ownerUid === uid
+      ? store.migrationCheckpoint.pendingItems.length
+      : 0;
 
   const handleOpenAndScan = useCallback(async () => {
     setIsOpen(true);
@@ -77,7 +90,12 @@ export const ImportOlderMemoriesDialog: React.FC<ImportOlderMemoriesDialogProps>
     setFinalReport(null);
     setSafetyIssues([]);
     try {
-      const report = await migrateAllLegacyRecords(uid, store.unifiedMemories || []);
+      const report = await migrateAllLegacyRecords(
+        uid,
+        store.unifiedMemories || [],
+        undefined,
+        { existingPersonalMemories: store.memories }
+      );
       const mmStore = loadMistakeMemoryStore(uid);
       const safety = verifyMigrationSafety(store, mmStore);
       setSafetyIssues(safety.issues);
@@ -108,31 +126,44 @@ export const ImportOlderMemoriesDialog: React.FC<ImportOlderMemoriesDialogProps>
   };
 
   const handleConfirmImport = () => {
-    if (!previewReport || !confirmed || importing) return;
+    if (!previewReport || (!confirmed && pendingCheckpointCount === 0) || importing) return;
     setImporting(true);
     try {
-      const res = commitUnifiedMigrationToStore(store, uid, previewReport, { persist: true });
+      const res = executeChunkedMigrationWithCheckpoint({
+        store,
+        uid,
+        report: previewReport,
+        batchSize: 25,
+        persist: true,
+      });
       onStoreUpdated(res.store);
       setFinalReport({
         committedCount: res.committedCount,
         duplicatesSkipped: previewReport.duplicatesSkipped,
         skipped: previewReport.skipped,
         errors: previewReport.errors.length,
+        remainingPending: res.remainingPendingCount,
       });
-      showToast(`Imported ${res.committedCount} legacy record(s) into Unified Library`, 'success');
+      showToast(
+        res.completed
+          ? `Imported ${res.committedCount} legacy record(s) into Unified Library`
+          : `Committed ${res.committedCount} record(s); ${res.remainingPendingCount} remaining in checkpoint`,
+        res.completed ? 'success' : 'info'
+      );
     } finally {
       setImporting(false);
     }
   };
 
   const handleCloudStudyMistakesImport = async () => {
-    if (cloudImporting) return;
-    setCloudImporting(true);
+    if (cloudBusy) return;
+    setCloudBusy('study');
     try {
       const res = await importCloudStudyMistakesWithConsent({
         store,
         uid,
         userConfirmedCloudRead: true,
+        cachedStudyMistakes: clientDataCache.getStudyMistakes(),
         fetchStudyMistakes: () => api.getStudyMistakes(),
         persist: true,
       });
@@ -142,30 +173,95 @@ export const ImportOlderMemoriesDialog: React.FC<ImportOlderMemoriesDialogProps>
       }
       onStoreUpdated(res.store);
       showToast(
-        `Imported ${res.importedCount} cloud Study Mistake(s) (${res.duplicatesSkipped} duplicate(s) skipped)`,
+        `Imported ${res.importedCount} Study Mistake(s) (${res.duplicatesSkipped} duplicate(s) skipped${
+          res.firestoreReadPerformed ? ', 1 cloud read' : ', from local cache'
+        })`,
         'success'
       );
     } finally {
-      setCloudImporting(false);
+      setCloudBusy(null);
+    }
+  };
+
+  const handleCloudDecisionImport = async () => {
+    if (cloudBusy) return;
+    setCloudBusy('decision');
+    try {
+      const res = await importCloudDecisionJournalWithConsent({
+        store,
+        uid,
+        userConfirmedCloudRead: true,
+        fetchDecisionEntries: () => api.getDecisionEntries(),
+        persist: true,
+      });
+      if (!res.ok) {
+        showToast(res.error || 'Cloud Decision Journal import failed', 'error');
+        return;
+      }
+      onStoreUpdated(res.store);
+      showToast(
+        `Imported ${res.importedCount} Cloud Decision(s) (${res.duplicatesSkipped} duplicate(s) skipped)`,
+        'success'
+      );
+    } finally {
+      setCloudBusy(null);
+    }
+  };
+
+  const handleCloudCapsuleImport = async () => {
+    if (cloudBusy) return;
+    setCloudBusy('capsule');
+    try {
+      const res = await importCloudTimeCapsuleWithConsent({
+        store,
+        uid,
+        userConfirmedCloudRead: true,
+        fetchTimeCapsules: () => api.getTimeCapsules(),
+        persist: true,
+      });
+      if (!res.ok) {
+        showToast(res.error || 'Cloud Time Capsule import failed', 'error');
+        return;
+      }
+      onStoreUpdated(res.store);
+      showToast(
+        `Imported ${res.importedCount} unlocked Time Capsule(s) (${res.skippedSealed} sealed/ineligible skipped)`,
+        'success'
+      );
+    } finally {
+      setCloudBusy(null);
     }
   };
 
   const summary = previewReport ? getImportSummary(previewReport) : null;
+  const totalPendingToCommit = (summary?.newRecords || 0) + pendingCheckpointCount;
 
   return (
     <>
       <ThemeButton variant="secondary" size="sm" onClick={() => void handleOpenAndScan()}>
-        <History className="w-3.5 h-3.5" /> Import Older Memories
+        <History className="w-3.5 h-3.5" />
+        {pendingCheckpointCount > 0 ? `Resume Import (${pendingCheckpointCount})` : 'Import Older Memories'}
       </ThemeButton>
 
       <ThemeModal
         isOpen={isOpen}
         onClose={handleClose}
         title="Import Older Memories"
-        subtitle="Unified Memory Migration — Local-first, idempotent, zero legacy deletion"
+        subtitle="Unified Memory Migration — Local-first, chunked & resumable, zero legacy deletion"
         maxWidthClass="max-w-xl"
       >
         <div className="space-y-4 text-xs">
+          {pendingCheckpointCount > 0 && !finalReport && (
+            <ThemeCard className="p-3 border-amber-500/40 bg-amber-500/10 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-amber-200">
+                <RotateCcw className="w-4 h-4 shrink-0" />
+                <span>
+                  Interrupted migration checkpoint found: <strong>{pendingCheckpointCount}</strong> pending record(s) ready to resume.
+                </span>
+              </div>
+            </ThemeCard>
+          )}
+
           {scanning && (
             <div className="flex items-center gap-2 py-6 justify-center text-[var(--ff-text-muted)]">
               <Loader2 className="w-4 h-4 animate-spin" />
@@ -183,7 +279,7 @@ export const ImportOlderMemoriesDialog: React.FC<ImportOlderMemoriesDialogProps>
                   </div>
                   <div>
                     <div className="text-[10px] text-[var(--ff-text-muted)]">New to Import</div>
-                    <div className="text-sm font-bold text-emerald-500">{summary.newRecords}</div>
+                    <div className="text-sm font-bold text-emerald-500">{totalPendingToCommit}</div>
                   </div>
                   <div>
                     <div className="text-[10px] text-[var(--ff-text-muted)]">Duplicates</div>
@@ -196,7 +292,7 @@ export const ImportOlderMemoriesDialog: React.FC<ImportOlderMemoriesDialogProps>
                 </div>
               </ThemeCard>
 
-              <div className="space-y-1.5">
+              <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
                 <div className="font-semibold text-[var(--ff-text-primary)]">Local Sources Breakdown</div>
                 {SOURCE_LABELS.map(({ key, label }) => {
                   const row = previewReport.sourceBreakdown[key];
@@ -223,23 +319,39 @@ export const ImportOlderMemoriesDialog: React.FC<ImportOlderMemoriesDialogProps>
               )}
 
               <div className="p-3 rounded-xl bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="font-semibold text-[var(--ff-text-primary)] flex items-center gap-1.5">
-                    <CloudDownload className="w-3.5 h-3.5 text-indigo-400" />
-                    Optional Cloud Study Mistakes (One-Time)
-                  </div>
+                <div className="font-semibold text-[var(--ff-text-primary)] flex items-center gap-1.5">
+                  <CloudDownload className="w-3.5 h-3.5 text-indigo-400" />
+                  Optional One-Time Cloud Imports (User-Confirmed)
+                </div>
+                <p className="text-[11px] text-[var(--ff-text-muted)]">
+                  Cloud-only records are never read automatically. Clicking any button below performs a single explicit read (or uses cache when available).
+                </p>
+                <div className="flex flex-wrap gap-2">
                   <ThemeButton
                     size="xs"
                     variant="secondary"
-                    disabled={cloudImporting}
+                    disabled={cloudBusy !== null}
                     onClick={() => void handleCloudStudyMistakesImport()}
                   >
-                    {cloudImporting ? 'Importing...' : 'Import from Cloud'}
+                    {cloudBusy === 'study' ? 'Importing…' : 'Import Study Mistakes from Cloud'}
+                  </ThemeButton>
+                  <ThemeButton
+                    size="xs"
+                    variant="secondary"
+                    disabled={cloudBusy !== null}
+                    onClick={() => void handleCloudDecisionImport()}
+                  >
+                    {cloudBusy === 'decision' ? 'Importing…' : 'Import Decision Journal from Cloud'}
+                  </ThemeButton>
+                  <ThemeButton
+                    size="xs"
+                    variant="secondary"
+                    disabled={cloudBusy !== null}
+                    onClick={() => void handleCloudCapsuleImport()}
+                  >
+                    {cloudBusy === 'capsule' ? 'Importing…' : 'Import Unlocked Time Capsules from Cloud'}
                   </ThemeButton>
                 </div>
-                <p className="text-[11px] text-[var(--ff-text-muted)]">
-                  Cloud-only Study Mistakes are never read automatically. Clicking &quot;Import from Cloud&quot; performs a single explicit Firestore read.
-                </p>
               </div>
 
               <div className="flex items-center justify-between gap-2 pt-1">
@@ -259,7 +371,7 @@ export const ImportOlderMemoriesDialog: React.FC<ImportOlderMemoriesDialogProps>
                   className="rounded accent-[var(--ff-accent)]"
                 />
                 <span className="text-[var(--ff-text-secondary)]">
-                  I confirm importing {summary.newRecords} eligible record(s) into my local Unified Memory Library.
+                  I confirm importing {totalPendingToCommit} eligible record(s) into my local Unified Memory Library.
                 </span>
               </label>
 
@@ -270,11 +382,15 @@ export const ImportOlderMemoriesDialog: React.FC<ImportOlderMemoriesDialogProps>
                 <ThemeButton
                   variant="primary"
                   size="sm"
-                  disabled={!confirmed || importing || summary.newRecords === 0}
+                  disabled={!confirmed || importing || totalPendingToCommit === 0}
                   onClick={handleConfirmImport}
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  {importing ? 'Importing...' : `Import ${summary.newRecords} Record(s)`}
+                  {importing
+                    ? 'Importing...'
+                    : pendingCheckpointCount > 0
+                    ? `Resume & Import ${totalPendingToCommit} Record(s)`
+                    : `Import ${totalPendingToCommit} Record(s)`}
                 </ThemeButton>
               </div>
             </>
@@ -284,7 +400,10 @@ export const ImportOlderMemoriesDialog: React.FC<ImportOlderMemoriesDialogProps>
             <div className="space-y-3">
               <ThemeCard className="p-4 border-emerald-500/40 bg-emerald-500/5 space-y-2">
                 <div className="font-bold text-sm text-emerald-500 flex items-center gap-1.5">
-                  <CheckCircle2 className="w-4 h-4" /> Migration Complete
+                  <CheckCircle2 className="w-4 h-4" />
+                  {finalReport.errors > 0 || finalReport.remainingPending > 0
+                    ? 'Migration Partially Completed'
+                    : 'Migration Complete'}
                 </div>
                 <div className="grid grid-cols-2 gap-2 text-xs">
                   <div>Imported: <strong>{finalReport.committedCount}</strong></div>

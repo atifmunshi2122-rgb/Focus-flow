@@ -4272,6 +4272,11 @@ export const api = {
     }),
 
   // Achievement Passport (Owner-Only Authenticated Controls)
+  getAchievementPassportStatus: async () =>
+    await request<import('../features/achievement-passport/types.ts').PassportStatusResponse>(
+      '/achievement-passport/status'
+    ),
+
   publishAchievementPassport: async (payload: {
     visibility: import('../features/achievement-passport/types.ts').PassportVisibility;
     source: import('../features/achievement-passport/publicProjection.ts').PassportSourceInput;

@@ -9,6 +9,7 @@ import {
   getStudySheetSyncState,
 } from '../../lib/sheetHub/sheetStudySyncService.ts';
 import { triggerStudyRoomEmote } from '../../lib/leaderboardService.ts';
+import { emitVerifiedProgressionEvent } from '../../features/gamification/progressionDispatcher.ts';
 import type { StudySheetSyncState } from '../../types/sheetHub.ts';
 import { StudyProgressDashboard } from './StudyProgressDashboard.tsx';
 import {
@@ -663,6 +664,46 @@ export const StudyView: React.FC = () => {
       const activeUserId = user?.id || auth.currentUser?.uid || 'usr_guest';
       const subject = subjects.find((s) => s.code === updated.subjectCode);
       if (wasCompleted !== isCompleted) {
+        if (isCompleted) {
+          void emitVerifiedProgressionEvent({
+            ownerUid: activeUserId,
+            eventType: 'STUDY_TOPIC_COMPLETED',
+            sourceModule: 'study_os',
+            sourceRecordId: updated.id,
+            occurredAt: updated.updatedAt,
+            evidence: {
+              title: updated.subtopic || updated.topic,
+              subjectCode: updated.subjectCode,
+              timezone: settings?.timezone,
+              verified: true,
+            },
+          }).then((report) => {
+            const xpRes = report.studyRpg.data;
+            if (xpRes?.awarded && xpRes.xpAdded > 0) {
+              showToast(
+                xpRes.leveledUp
+                  ? `+${xpRes.xpAdded} XP · Level Up to Lv.${xpRes.newLevel}! 🎉`
+                  : `+${xpRes.xpAdded} XP earned!`,
+                'success'
+              );
+            }
+            triggerRefresh();
+          });
+        } else {
+          void emitVerifiedProgressionEvent({
+            ownerUid: activeUserId,
+            eventType: 'STUDY_TOPIC_REOPENED',
+            sourceModule: 'study_os',
+            sourceRecordId: updated.id,
+            occurredAt: updated.updatedAt,
+            evidence: {
+              title: updated.subtopic || updated.topic,
+              subjectCode: updated.subjectCode,
+              timezone: settings?.timezone,
+              verified: true,
+            },
+          }).then(() => triggerRefresh());
+        }
         syncStudyTopicCompletionToGoogleSheets(activeUserId, updated, isCompleted, subject?.name)
           .then((res) => {
             if (res.status === 'synced' && res.cellRef) {
@@ -723,23 +764,45 @@ export const StudyView: React.FC = () => {
       if (nextDone && activeUserId && !activeUserId.startsWith('usr_guest')) {
         void triggerStudyRoomEmote({ uid: activeUserId, type: 'celebrate' });
       }
-      if (nextDone) {
-        void api
-          .awardXP({
-            eventId: `topic_${updated.id}`,
-            source: 'topic_completion',
-            sourceId: updated.id,
-          })
-          .then((xpRes) => {
-            if (xpRes?.awarded && xpRes.xpAdded > 0) {
-              showToast(
-                xpRes.leveledUp
-                  ? `+${xpRes.xpAdded} XP · Level Up to Lv.${xpRes.newLevel}! 🎉`
-                  : `+${xpRes.xpAdded} XP earned!`,
-                'success'
-              );
-            }
-          });
+      if (!isCurrentlyDone && nextDone) {
+        void emitVerifiedProgressionEvent({
+          ownerUid: activeUserId,
+          eventType: 'STUDY_TOPIC_COMPLETED',
+          sourceModule: 'study_os',
+          sourceRecordId: updated.id,
+          occurredAt: updated.updatedAt,
+          evidence: {
+            title: updated.subtopic || updated.topic,
+            subjectCode: updated.subjectCode,
+            timezone: settings?.timezone,
+            verified: true,
+          },
+        }).then((report) => {
+          const xpRes = report.studyRpg.data;
+          if (xpRes?.awarded && xpRes.xpAdded > 0) {
+            showToast(
+              xpRes.leveledUp
+                ? `+${xpRes.xpAdded} XP · Level Up to Lv.${xpRes.newLevel}! 🎉`
+                : `+${xpRes.xpAdded} XP earned!`,
+              'success'
+            );
+          }
+          triggerRefresh();
+        });
+      } else if (isCurrentlyDone && !nextDone) {
+        void emitVerifiedProgressionEvent({
+          ownerUid: activeUserId,
+          eventType: 'STUDY_TOPIC_REOPENED',
+          sourceModule: 'study_os',
+          sourceRecordId: updated.id,
+          occurredAt: updated.updatedAt,
+          evidence: {
+            title: updated.subtopic || updated.topic,
+            subjectCode: updated.subjectCode,
+            timezone: settings?.timezone,
+            verified: true,
+          },
+        }).then(() => triggerRefresh());
       }
       const subject = subjects.find((s) => s.code === updated.subjectCode);
       syncStudyTopicCompletionToGoogleSheets(activeUserId, updated, nextDone, subject?.name)
@@ -770,6 +833,22 @@ export const StudyView: React.FC = () => {
       const updated = await api.recordStudyRecall(revisionId, difficulty);
       if (updated) {
         setRevisions((prev) => prev.map((r) => (r.id === revisionId ? updated : r)));
+        const activeUserId = user?.id || auth.currentUser?.uid || 'usr_guest';
+        void emitVerifiedProgressionEvent({
+          ownerUid: activeUserId,
+          eventType: 'STUDY_REVISION_COMPLETED',
+          sourceModule: 'study_os',
+          sourceRecordId: updated.id,
+          occurredAt: updated.updatedAt || new Date().toISOString(),
+          evidence: {
+            title: updated.topicTitle || updated.subjectCode,
+            subjectCode: updated.subjectCode,
+            repetition: updated.repetition,
+            status: updated.status,
+            timezone: settings?.timezone,
+            verified: true,
+          },
+        }).then(() => triggerRefresh());
       } else {
         await loadData();
       }
@@ -1088,18 +1167,42 @@ export const StudyView: React.FC = () => {
   const handleToggleGoalMilestone = async (goalId: string, milestoneId: string) => {
     const goal = goals.find((g) => g.id === goalId);
     if (!goal) return;
+    const wasCompleted = computeStudyGoalProgress(goal).percentage >= 100 || goal.status === 'completed';
     const updatedMilestones = (goal.milestones || []).map((m) =>
       m.id === milestoneId ? { ...m, completed: !m.completed } : m
     );
-    const updated: StudyGoal = {
+    const candidate: StudyGoal = {
       ...goal,
       milestones: updatedMilestones,
       updatedAt: new Date().toISOString(),
+    };
+    const isNowCompleted =
+      computeStudyGoalProgress(candidate).percentage >= 100 || candidate.status === 'completed';
+    const updated: StudyGoal = {
+      ...candidate,
+      status: isNowCompleted ? 'completed' : goal.status === 'completed' ? 'active' : goal.status,
     };
     setGoals((prev) => prev.map((g) => (g.id === goalId ? updated : g)));
     try {
       await api.saveStudyGoal(updated);
       playStudyMilestoneSound(settings?.soundEnabled ?? true, settings?.soundVolume);
+      if (!wasCompleted && isNowCompleted) {
+        const activeUserId = user?.id || auth.currentUser?.uid || 'usr_guest';
+        void emitVerifiedProgressionEvent({
+          ownerUid: activeUserId,
+          eventType: 'STUDY_GOAL_COMPLETED',
+          sourceModule: 'study_os',
+          sourceRecordId: updated.id,
+          occurredAt: updated.updatedAt,
+          evidence: {
+            title: updated.title,
+            subjectCode: updated.subjectCode || undefined,
+            goalTarget: updated.targetValue,
+            timezone: settings?.timezone,
+            verified: true,
+          },
+        }).then(() => triggerRefresh());
+      }
     } catch (err) {
       setGoals((prev) => prev.map((g) => (g.id === goalId ? goal : g)));
     }
@@ -3460,8 +3563,31 @@ export const StudyView: React.FC = () => {
           onOpenAddGoal={() => setIsAddGoalOpen(true)}
           onToggleMilestone={handleToggleGoalMilestone}
           onUpdateGoal={async (updated) => {
+            const prevGoal = goals.find((g) => g.id === updated.id);
+            const wasDone =
+              Boolean(prevGoal) &&
+              (computeStudyGoalProgress(prevGoal!).percentage >= 100 || prevGoal!.status === 'completed');
             const saved = await api.saveStudyGoal(updated);
             setGoals((prev) => prev.map((g) => (g.id === saved.id ? saved : g)));
+            const isNowDone =
+              computeStudyGoalProgress(saved).percentage >= 100 || saved.status === 'completed';
+            if (!wasDone && isNowDone) {
+              const activeUserId = user?.id || auth.currentUser?.uid || 'usr_guest';
+              void emitVerifiedProgressionEvent({
+                ownerUid: activeUserId,
+                eventType: 'STUDY_GOAL_COMPLETED',
+                sourceModule: 'study_os',
+                sourceRecordId: saved.id,
+                occurredAt: saved.updatedAt || new Date().toISOString(),
+                evidence: {
+                  title: saved.title,
+                  subjectCode: saved.subjectCode || undefined,
+                  goalTarget: saved.targetValue,
+                  timezone: settings?.timezone,
+                  verified: true,
+                },
+              }).then(() => triggerRefresh());
+            }
           }}
           onDeleteGoal={handleDeleteGoal}
         />

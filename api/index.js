@@ -24268,8 +24268,12 @@ function projectMilestone(value) {
   const id = safeText(item.id, 64);
   const title = safeText(item.title, 64);
   const occurredAtMonth = safePassportMonth(item.occurredAt ?? item.occurredAtMonth);
-  if (!id || !title || !occurredAtMonth || item.publishable !== true) return void 0;
-  return { id, title, occurredAtMonth };
+  if (!id || !title || item.publishable !== true) return void 0;
+  return {
+    id,
+    title,
+    ...occurredAtMonth ? { occurredAtMonth } : {}
+  };
 }
 function projectAchievement(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return void 0;
@@ -24277,8 +24281,8 @@ function projectAchievement(value) {
   const id = safeText(item.id, 64);
   const title = safeText(item.title, 64);
   const unlockedAtMonth = safePassportMonth(item.unlockedAt ?? item.unlockedAtMonth);
-  const rarity = String(item.rarity);
-  if (!id || !title || !unlockedAtMonth || item.unlocked !== true || !VALID_RARITIES.has(rarity)) {
+  const rarity = VALID_RARITIES.has(String(item.rarity)) ? String(item.rarity) : "common";
+  if (!id || !title || item.unlocked !== true) {
     return void 0;
   }
   const description = safeText(item.description, MAX_PASSPORT_DESCRIPTION);
@@ -24287,7 +24291,7 @@ function projectAchievement(value) {
     title,
     ...description ? { description } : {},
     rarity,
-    unlockedAtMonth
+    ...unlockedAtMonth ? { unlockedAtMonth } : {}
   };
 }
 function validateVisibilityOptions(value) {
@@ -24352,13 +24356,20 @@ function buildPublicPassportProjection(source, visibility, publishedAt = (/* @__
   }
   if (visibility.questTotals) {
     const quests = safeCount(source.completedQuestsCount);
+    const todayPomos = safeCount(source.todayVerifiedPomodoros, 500);
     const dungeons = safeCount(source.clearedDungeonsCount);
     if (quests !== void 0) snapshot.completedQuestsCount = quests;
+    if (todayPomos !== void 0) snapshot.todayVerifiedPomodoros = todayPomos;
     if (dungeons !== void 0) snapshot.clearedDungeonsCount = dungeons;
   }
   if (visibility.studyAggregate) {
     const topics = safeCount(source.completedStudyTopicsCount);
+    const acadLevel = safeCount(source.academicLevel, 1e5);
     if (topics !== void 0) snapshot.completedStudyTopicsCount = topics;
+    if (acadLevel !== void 0) snapshot.academicLevel = acadLevel;
+    if (Array.isArray(source.academicMilestones)) {
+      snapshot.academicMilestones = source.academicMilestones.slice(0, MAX_PASSPORT_MILESTONES).map(projectMilestone).filter((value) => Boolean(value));
+    }
   }
   if (visibility.habitAggregate) {
     const consistency = safeCount(source.habitConsistencyPct, 100);
@@ -24404,11 +24415,52 @@ async function defaultBuildOwnerSnapshot(_uid, visibility, rawSource, fallbackDi
   } : { displayName: fallbackDisplayName };
   return buildPublicPassportProjection(safeInput, visibility, (/* @__PURE__ */ new Date()).toISOString(), "owner-published");
 }
+function normalizeConfiguredOrigin(raw) {
+  if (!raw || typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const url = new URL(withProto);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
+function isAllowedDynamicHostname(hostname) {
+  const lower = hostname.toLowerCase();
+  if (lower === "localhost" || lower === "127.0.0.1") return true;
+  if (lower.endsWith(".vercel.app") || lower.endsWith(".web.app") || lower.endsWith(".firebaseapp.com")) {
+    return true;
+  }
+  const extraHosts = (process.env.ALLOWED_PUBLIC_ORIGINS || "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
+  return extraHosts.includes(lower);
+}
 function resolvePublicOrigin(req) {
+  const configuredOrigin = normalizeConfiguredOrigin(process.env.APP_URL) || normalizeConfiguredOrigin(process.env.PUBLIC_APP_ORIGIN) || normalizeConfiguredOrigin(process.env.VERCEL_PROJECT_PRODUCTION_URL);
+  if (configuredOrigin) {
+    return configuredOrigin;
+  }
+  const rawHost = (req.get("host") || "").trim();
+  if (!rawHost || /[\s\\/@]/.test(rawHost)) {
+    throw new Error("Invalid host header for Achievement Passport URL.");
+  }
   const forwardedProto = req.headers["x-forwarded-proto"];
   const proto = typeof forwardedProto === "string" && forwardedProto.trim() ? forwardedProto.split(",")[0].trim() : req.protocol || "https";
-  const host = req.get("host") || "localhost";
-  return `${proto}://${host}`;
+  if (proto !== "https" && proto !== "http") {
+    throw new Error("Invalid protocol for Achievement Passport URL.");
+  }
+  let parsed;
+  try {
+    parsed = new URL(`${proto}://${rawHost}`);
+  } catch {
+    throw new Error("Invalid host header for Achievement Passport URL.");
+  }
+  if (!isAllowedDynamicHostname(parsed.hostname)) {
+    throw new Error("Untrusted host header for Achievement Passport URL.");
+  }
+  return parsed.origin;
 }
 function createAchievementPassportRouters(deps) {
   const publicRouter = Router7();
@@ -24469,6 +24521,14 @@ function createAchievementPassportRouters(deps) {
     }
     const db = checkStorage(res);
     if (!db) return;
+    let shareOrigin;
+    try {
+      shareOrigin = resolvePublicOrigin(req);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Untrusted public origin.";
+      res.status(400).json({ error: msg });
+      return;
+    }
     let snapshot;
     try {
       snapshot = await deps.buildOwnerSnapshot(
@@ -24507,7 +24567,7 @@ function createAchievementPassportRouters(deps) {
           updatedAt: nowIso
         });
       });
-      const shareUrl = `${resolvePublicOrigin(req)}/passport/${token}`;
+      const shareUrl = `${shareOrigin}/passport/${token}`;
       res.status(201).json({
         token,
         shareUrl,
@@ -24518,6 +24578,30 @@ function createAchievementPassportRouters(deps) {
       res.status(503).json({ error: "Could not publish Achievement Passport." });
     }
   };
+  ownerRouter.get(
+    "/achievement-passport/status",
+    deps.ownerAuthMiddleware,
+    async (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      const owner = getAuthenticatedNonGuestOwner(req, res);
+      if (!owner) return;
+      const db = checkStorage(res);
+      if (!db) return;
+      try {
+        const ownerRef = db.collection("users").doc(owner.uid).collection("privateSettings").doc("achievementPassport");
+        const snap = await ownerRef.get();
+        const data = snap.data();
+        const active = Boolean(snap.exists && data?.active === true && isValidPassportTokenHash(data?.tokenHash));
+        res.status(200).json({
+          active,
+          ...typeof data?.publishedAt === "string" ? { publishedAt: data.publishedAt } : {},
+          ...typeof data?.updatedAt === "string" ? { updatedAt: data.updatedAt } : {}
+        });
+      } catch {
+        res.status(503).json({ error: "Could not check Achievement Passport status." });
+      }
+    }
+  );
   ownerRouter.post(
     "/achievement-passport/publish",
     deps.ownerAuthMiddleware,
@@ -24541,6 +24625,14 @@ function createAchievementPassportRouters(deps) {
       }
       const db = checkStorage(res);
       if (!db) return;
+      let shareOrigin;
+      try {
+        shareOrigin = resolvePublicOrigin(req);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Untrusted public origin.";
+        res.status(400).json({ error: msg });
+        return;
+      }
       let snapshot;
       try {
         snapshot = await deps.buildOwnerSnapshot(

@@ -183,6 +183,13 @@ export function PublicAchievementPassportView({ token }: Props) {
       icon: <Sparkles className="h-4 w-4" aria-hidden="true" />,
     });
   }
+  if (snapshot.todayVerifiedPomodoros !== undefined) {
+    statItems.push({
+      label: 'Today Verified Focus',
+      value: `${snapshot.todayVerifiedPomodoros.toLocaleString()}`,
+      icon: <Target className="h-4 w-4" aria-hidden="true" />,
+    });
+  }
   if (snapshot.clearedDungeonsCount !== undefined) {
     statItems.push({
       label: 'Gates Cleared',
@@ -195,6 +202,13 @@ export function PublicAchievementPassportView({ token }: Props) {
       label: 'Study Topics',
       value: snapshot.completedStudyTopicsCount.toLocaleString(),
       icon: <BookOpen className="h-4 w-4" aria-hidden="true" />,
+    });
+  }
+  if (snapshot.academicLevel !== undefined) {
+    statItems.push({
+      label: 'Academic Level',
+      value: `Lv. ${snapshot.academicLevel}`,
+      icon: <Award className="h-4 w-4" aria-hidden="true" />,
     });
   }
   if (snapshot.bestStreakDays !== undefined) {
@@ -280,6 +294,7 @@ export function PublicAchievementPassportView({ token }: Props) {
                   alt={`${snapshot.displayName || 'FocusFlow player'} avatar`}
                   width={80}
                   height={80}
+                  referrerPolicy="no-referrer"
                   className="h-16 w-16 shrink-0 rounded-2xl border object-cover shadow-lg sm:h-20 sm:w-20"
                   style={{ borderColor: world.palette.borderActive }}
                 />
@@ -427,7 +442,7 @@ export function PublicAchievementPassportView({ token }: Props) {
                         {achievement.rarity}
                       </span>
                       <span className="text-[11px] text-slate-400">
-                        {achievement.unlockedAtMonth}
+                        {achievement.unlockedAtMonth || 'Date not recorded'}
                       </span>
                     </div>
                     <h3 className="mt-3 text-base font-bold text-white">{achievement.title}</h3>
@@ -439,6 +454,36 @@ export function PublicAchievementPassportView({ token }: Props) {
                   </motion.article>
                 );
               })}
+            </div>
+          </section>
+        )}
+
+        {/* Verified Academic Milestones */}
+        {snapshot.academicMilestones && snapshot.academicMilestones.length > 0 && (
+          <section aria-labelledby="passport-academic-milestones-heading" className="space-y-3">
+            <h2
+              id="passport-academic-milestones-heading"
+              className="text-xl font-bold tracking-tight text-white"
+            >
+              Verified Academic Milestones
+            </h2>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {snapshot.academicMilestones.map((m) => (
+                <div
+                  key={m.id}
+                  className="rounded-2xl border p-3.5 backdrop-blur-md"
+                  style={{
+                    background: world.palette.surfaceGlass,
+                    borderColor: world.palette.borderSubtle,
+                  }}
+                >
+                  <p className="font-semibold text-white text-sm">{m.title}</p>
+                  <p className="mt-1 inline-flex items-center gap-1.5 text-xs text-slate-400">
+                    <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
+                    {m.occurredAtMonth || 'Date not recorded'}
+                  </p>
+                </div>
+              ))}
             </div>
           </section>
         )}
@@ -473,7 +518,7 @@ export function PublicAchievementPassportView({ token }: Props) {
                   <p className="font-semibold text-white">{milestone.title}</p>
                   <p className="mt-1 inline-flex items-center gap-1.5 text-xs text-slate-400">
                     <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
-                    {milestone.occurredAtMonth}
+                    {milestone.occurredAtMonth || 'Date not recorded'}
                   </p>
                 </li>
               ))}

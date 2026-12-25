@@ -1,23 +1,22 @@
 /**
  * Unified Memory Migration Engine
  *
- * Handles deterministic, idempotent migration from all legacy FocusFlow memory sources
- * into the Unified Memory Library (`PersonalMemoryStore.unifiedMemories`).
+ * Handles deterministic, idempotent, resumable migration from all legacy FocusFlow
+ * memory sources into the Unified Memory Library (`PersonalMemoryStore.unifiedMemories`).
  *
  * Firebase Spark compliant:
  * - ZERO Firestore imports, reads, writes, or listeners in normal migration.
- * - Local sources only: Personal Memory OS (IndexedDB/localStorage), Mistake Memory,
- *   Decision Journal, Nightly Journal, and unlocked Time Capsule letters.
- * - Study Mistakes from Cloud/Firestore requires explicit user confirmation via
- *   `importCloudStudyMistakesWithConsent` and never executes automatically.
+ * - Local sources: Personal Memory OS, Lesson Memory, Memory Inbox, Personal Diary,
+ *   Mistake Memory, Decision Journal, Nightly Journal, and unlocked Time Capsule letters.
+ * - Cloud-only imports (Study Mistakes, Decision Journal, Time Capsule) require explicit
+ *   user confirmation and never run automatically on startup.
  *
  * Safety guarantees:
- * - Never deletes any legacy record after importing.
+ * - Never deletes or modifies any legacy source record.
+ * - Never duplicates base64 Diary attachment bytes into unified records.
+ * - Never exposes Diary locationLabel or sealed Time Capsule content.
  * - Never silently overwrites existing records.
- * - Preserves original dates, UIDs, sources, and metadata.
- * - Deterministic duplicate protection (sourceModule + sourceRecordId + ownerUid,
- *   plus content fingerprint fallback).
- * - Resumable after interruption via MigrationCheckpoint & MigrationLogEntry.
+ * - Supports chunked batching with durable MigrationCheckpoint recovery.
  */
 
 import type {
@@ -27,17 +26,23 @@ import type {
   LegacyNightlyJournalEntry,
   LegacyPersonalMemoryRecord,
   LegacyTimeCapsuleLetter,
+  LessonMemoryItem,
   MemoryImportance,
+  MemoryInboxItem,
   MigrationCheckpoint,
   MigrationDedupKey,
   MigrationLogEntry,
   MigrationSource,
   PersonalMemoryCategory,
+  PersonalMemoryItem,
   PersonalMemoryStore,
   UnifiedMemoryItem,
 } from '../types/personalMemory.ts';
 import type { MistakeMemoryStore } from '../../../types/mistakeMemory.ts';
 import type { StudyMistake } from '../../../types/study.ts';
+import type { DiaryEntry } from '../../../types/diary.ts';
+import type { DecisionEntry, TimeCapsuleLetter } from '../../../types/features15.ts';
+import { loadDiaryStore } from '../../../lib/diary/diaryEngine.ts';
 import {
   computeContentFingerprint,
   savePersonalMemoryStore,
@@ -49,10 +54,14 @@ const MISTAKE_MEMORY_PREFIX = 'ff_mistake_memory_v1_';
 const NIGHTLY_JOURNAL_PREFIX = 'ff_nightly_journal_v1_';
 const DECISION_JOURNAL_PREFIX = 'focusflow_';
 const TIME_CAPSULE_PREFIX = 'focusflow_';
+const CHECKPOINT_FALLBACK_PREFIX = 'ff_unified_migration_ckpt_v1_';
 
 function emptyBreakdown(): ImportReport['sourceBreakdown'] {
   return {
     personal_memory_os: { available: 0, newToImport: 0, duplicates: 0, skipped: 0 },
+    lesson_memory: { available: 0, newToImport: 0, duplicates: 0, skipped: 0 },
+    memory_inbox: { available: 0, newToImport: 0, duplicates: 0, skipped: 0 },
+    personal_diary: { available: 0, newToImport: 0, duplicates: 0, skipped: 0 },
     mistake_memory: { available: 0, newToImport: 0, duplicates: 0, skipped: 0 },
     decision_journal: { available: 0, newToImport: 0, duplicates: 0, skipped: 0 },
     nightly_journal: { available: 0, newToImport: 0, duplicates: 0, skipped: 0 },
@@ -67,6 +76,20 @@ function stableUnifiedId(sourceModule: MigrationSource, sourceRecordId: string, 
   const safeId = sourceRecordId.replace(/[^a-z0-9_-]/gi, '_');
   const safeUid = ownerUid.replace(/[^a-z0-9_-]/gi, '_');
   return `uni_${safeUid}_${safeMod}_${safeId}`;
+}
+
+async function loadPersonalMemoryStoreRaw(uid: string): Promise<PersonalMemoryStore | null> {
+  const idbRes = await readPersonalMemoryFromIndexedDb(uid);
+  if (idbRes.ok && idbRes.store) return idbRes.store;
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.localStorage.getItem(`${PERSONAL_MEMORY_PREFIX}${uid}`);
+      if (raw) return JSON.parse(raw) as PersonalMemoryStore;
+    } catch {
+      // ignore malformed localStorage
+    }
+  }
+  return null;
 }
 
 /**
@@ -130,6 +153,26 @@ export async function loadLegacyPersonalMemoryRecords(uid: string): Promise<Lega
     deduped.push(rec);
   }
   return deduped;
+}
+
+/** Reads LessonMemoryItem records from Personal Memory OS IndexedDB / localStorage. */
+export async function loadLegacyLessonMemoryRecords(uid: string): Promise<LessonMemoryItem[]> {
+  const store = await loadPersonalMemoryStoreRaw(uid);
+  if (!store || !Array.isArray(store.lessons)) return [];
+  return store.lessons.filter((l) => l && l.id && (!l.ownerUid || l.ownerUid === uid));
+}
+
+/** Reads MemoryInboxItem records from Personal Memory OS IndexedDB / localStorage. */
+export async function loadLegacyMemoryInboxRecords(uid: string): Promise<MemoryInboxItem[]> {
+  const store = await loadPersonalMemoryStoreRaw(uid);
+  if (!store || !Array.isArray(store.inbox)) return [];
+  return store.inbox.filter((i) => i && i.id && (!i.ownerUid || i.ownerUid === uid));
+}
+
+/** Reads completed DiaryEntry records from `ff_personal_diary_v1_<uid>` (never drafts). */
+export function loadLegacyDiaryEntries(uid: string): DiaryEntry[] {
+  const diaryStore = loadDiaryStore(uid);
+  return diaryStore.entries.filter((e) => e && e.id && (!e.userId || e.userId === uid));
 }
 
 /** Reads Mistake Memory records from `ff_mistake_memory_v1_<uid>`. */
@@ -219,6 +262,149 @@ export function migratePersonalMemoryRecord(
       archived: record.archived,
       pinned: record.pinned,
       occurrenceCount: record.occurrenceCount,
+    },
+    createdAt: now,
+    updatedAt: now,
+    schemaVersion: 1,
+  };
+}
+
+export function migrateLessonMemoryRecord(
+  lesson: LessonMemoryItem,
+  uid: string
+): UnifiedMemoryItem {
+  const now = new Date().toISOString();
+  const owner = lesson.ownerUid || uid;
+  const contentParts = [
+    lesson.whatHappened ? `What happened: ${lesson.whatHappened}` : '',
+    lesson.whatIWasTryingToDo ? `Attempted action: ${lesson.whatIWasTryingToDo}` : '',
+    lesson.whatIShouldRemember ? `Remember: ${lesson.whatIShouldRemember}` : '',
+    lesson.nextAction ? `Next action: ${lesson.nextAction}` : '',
+  ].filter(Boolean);
+
+  return {
+    id: stableUnifiedId('lesson_memory', lesson.id, owner),
+    ownerUid: owner,
+    originalTitle: lesson.title,
+    originalContent: contentParts.join(' | ') || lesson.whatIShouldRemember || lesson.title,
+    category: 'Lesson Learned',
+    originalCreatedAt: lesson.createdAt,
+    originalUpdatedAt: lesson.updatedAt,
+    subjectId: lesson.topicId,
+    sourceModule: 'lesson_memory',
+    sourceRecordId: lesson.id,
+    tags: Array.isArray(lesson.tags) ? lesson.tags : [],
+    importance: lesson.important ? 'high' : 'normal',
+    resolved: Boolean(lesson.archived),
+    migrationStatus: 'migrated',
+    originalMetadata: {
+      originalTitle: lesson.title,
+      originalCreatedAt: lesson.createdAt,
+      originalUpdatedAt: lesson.updatedAt,
+      originalSourceModule: 'lesson_memory',
+      originalSourceRecordId: lesson.id,
+      whatHappened: lesson.whatHappened,
+      whatIWasTryingToDo: lesson.whatIWasTryingToDo,
+      whatIShouldRemember: lesson.whatIShouldRemember,
+      nextAction: lesson.nextAction,
+      linkedMistakeId: lesson.linkedMistakeId ?? null,
+      topicId: lesson.topicId,
+      archived: lesson.archived,
+      important: lesson.important,
+    },
+    createdAt: now,
+    updatedAt: now,
+    schemaVersion: 1,
+  };
+}
+
+export function migrateMemoryInboxRecord(
+  item: MemoryInboxItem,
+  uid: string
+): UnifiedMemoryItem {
+  const now = new Date().toISOString();
+  const owner = item.ownerUid || uid;
+  return {
+    id: stableUnifiedId('memory_inbox', item.id, owner),
+    ownerUid: owner,
+    originalTitle: item.title,
+    originalContent: item.content,
+    category: 'Memory Inbox',
+    originalCreatedAt: item.createdAt,
+    originalUpdatedAt: item.createdAt,
+    sourceModule: 'memory_inbox',
+    sourceRecordId: item.id,
+    tags: item.tag ? [item.tag] : [],
+    importance: 'normal',
+    resolved: Boolean(item.archived),
+    migrationStatus: 'migrated',
+    originalMetadata: {
+      originalTitle: item.title,
+      originalContent: item.content,
+      originalCreatedAt: item.createdAt,
+      originalSourceModule: 'memory_inbox',
+      originalSourceRecordId: item.id,
+      fingerprint: item.fingerprint,
+      sourceRef: item.sourceRef,
+      archived: item.archived,
+    },
+    createdAt: now,
+    updatedAt: now,
+    schemaVersion: 1,
+  };
+}
+
+/**
+ * Converts a completed DiaryEntry into a private UnifiedMemoryItem.
+ * - Never duplicates base64 attachment `dataUrl` bytes (metadata refs only).
+ * - Never silently copies `locationLabel`.
+ */
+export function migrateDiaryEntry(
+  entry: DiaryEntry,
+  uid: string
+): UnifiedMemoryItem {
+  const now = new Date().toISOString();
+  const owner = entry.userId || uid;
+  const attachmentRefs = Array.isArray(entry.attachments)
+    ? entry.attachments.map((att) => ({
+        attachmentId: att.attachmentId,
+        fileName: att.fileName,
+        mimeType: att.mimeType,
+        sizeBytes: att.sizeBytes,
+        uploadedAt: att.uploadedAt,
+        ...(att.caption ? { caption: att.caption } : {}),
+      }))
+    : [];
+
+  return {
+    id: stableUnifiedId('personal_diary', entry.id, owner),
+    ownerUid: owner,
+    originalTitle: entry.title || `Diary — ${entry.entryDate}`,
+    originalContent: entry.content,
+    category: 'Personal Diary',
+    originalCreatedAt: entry.createdAt || entry.entryDate,
+    originalUpdatedAt: entry.updatedAt || entry.createdAt,
+    subjectId: entry.category,
+    sourceModule: 'personal_diary',
+    sourceRecordId: entry.id,
+    tags: Array.from(new Set([...(entry.tags || []), entry.category].filter(Boolean))),
+    importance: entry.isPinned || entry.favourite ? 'high' : 'normal',
+    resolved: Boolean(entry.isArchived || entry.deletedAt),
+    migrationStatus: 'migrated',
+    originalMetadata: {
+      originalTitle: entry.title,
+      originalCreatedAt: entry.createdAt,
+      originalUpdatedAt: entry.updatedAt,
+      originalCategory: entry.category,
+      originalSourceModule: 'personal_diary',
+      originalSourceRecordId: entry.id,
+      entryDate: entry.entryDate,
+      moodLabel: entry.moodLabel,
+      energyLabel: entry.energyLabel,
+      isArchived: entry.isArchived,
+      deletedAt: entry.deletedAt,
+      privateEntry: true,
+      ...(attachmentRefs.length > 0 ? { attachmentRefs } : {}),
     },
     createdAt: now,
     updatedAt: now,
@@ -389,7 +575,7 @@ export function migrateTimeCapsuleLetter(
   letter: LegacyTimeCapsuleLetter,
   uid: string
 ): UnifiedMemoryItem | null {
-  if (!letter.isUnlocked) return null;
+  if (!letter.isUnlocked || letter.isSealed) return null;
   const now = new Date().toISOString();
   const owner = letter.userId || uid;
   const titleLower = letter.title.toLowerCase();
@@ -489,12 +675,6 @@ export function generateDedupKey(item: UnifiedMemoryItem): MigrationDedupKey {
   };
 }
 
-/**
- * Deterministic duplicate check:
- * 1. Primary: exact (sourceModule + sourceRecordId + ownerUid) match.
- * 2. Fallback: exact (ownerUid + sourceModule + contentFingerprint) ONLY when sourceRecordId is absent.
- * Never merges two distinct sourceRecordIds from the same module just because text looks similar.
- */
 export function recordExistsInStore(
   store: UnifiedMemoryItem[],
   dedupKey: MigrationDedupKey,
@@ -521,9 +701,12 @@ export function recordExistsInStore(
 }
 
 export interface MigrationScanOptions {
-  /** Optional hook to simulate/handle per-source failures safely in tests or recovery. */
+  existingPersonalMemories?: PersonalMemoryItem[];
   customSourceLoaders?: Partial<{
     personal_memory_os: (uid: string) => Promise<LegacyPersonalMemoryRecord[]>;
+    lesson_memory: (uid: string) => Promise<LessonMemoryItem[]>;
+    memory_inbox: (uid: string) => Promise<MemoryInboxItem[]>;
+    personal_diary: (uid: string) => DiaryEntry[];
     mistake_memory: (uid: string) => LegacyMistakeRecord[];
     decision_journal: (uid: string) => LegacyDecisionJournalEntry[];
     nightly_journal: (uid: string) => LegacyNightlyJournalEntry[];
@@ -532,7 +715,7 @@ export interface MigrationScanOptions {
 }
 
 /**
- * Scans all local legacy sources and produces a deterministic dry-run preview or migration batch.
+ * Scans all 8 local legacy sources and produces a deterministic dry-run preview or migration batch.
  * Never mutates existing stores and performs ZERO Firestore operations.
  */
 export async function migrateAllLegacyRecords(
@@ -550,6 +733,12 @@ export async function migrateAllLegacyRecords(
   let duplicatesSkipped = 0;
   let skipped = 0;
   let totalAvailable = 0;
+
+  const existingPmFingerprints = new Set<string>(
+    (options?.existingPersonalMemories || [])
+      .filter((m) => !m.ownerUid || m.ownerUid === uid)
+      .map((m) => computeContentFingerprint(m.title, m.content))
+  );
 
   const tryAccept = (item: UnifiedMemoryItem, source: MigrationSource, rawId: string) => {
     const dedupKey = generateDedupKey(item);
@@ -619,11 +808,94 @@ export async function migrateAllLegacyRecords(
       }
     }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Source load failed';
-    errors.push(`Personal Memory OS source error: ${msg}`);
+    errors.push(`Personal Memory OS source error: ${err instanceof Error ? err.message : 'Source load failed'}`);
   }
 
-  // Phase 2: Mistake Memory
+  // Phase 2: Lesson Memory
+  try {
+    onProgress?.('lesson_memory', 0);
+    const lesLoader = options?.customSourceLoaders?.lesson_memory ?? loadLegacyLessonMemoryRecords;
+    const lessonRecords = await lesLoader(uid);
+    totalAvailable += lessonRecords.length;
+    breakdown.lesson_memory.available = lessonRecords.length;
+    onProgress?.('lesson_memory', lessonRecords.length);
+
+    for (const les of lessonRecords) {
+      try {
+        tryAccept(migrateLessonMemoryRecord(les, uid), 'lesson_memory', les.id);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unknown error';
+        errors.push(`Lesson Memory ${les?.id || 'unknown'}: ${msg}`);
+        skipped += 1;
+        breakdown.lesson_memory.skipped += 1;
+        details.push({ id: les?.id || 'unknown', sourceModule: 'lesson_memory', action: 'skipped_error', reason: msg });
+      }
+    }
+  } catch (err) {
+    errors.push(`Lesson Memory source error: ${err instanceof Error ? err.message : 'Source load failed'}`);
+  }
+
+  // Phase 3: Memory Inbox (avoids duplicating already-classified Personal Memories)
+  try {
+    onProgress?.('memory_inbox', 0);
+    const inbLoader = options?.customSourceLoaders?.memory_inbox ?? loadLegacyMemoryInboxRecords;
+    const inboxRecords = await inbLoader(uid);
+    totalAvailable += inboxRecords.length;
+    breakdown.memory_inbox.available = inboxRecords.length;
+    onProgress?.('memory_inbox', inboxRecords.length);
+
+    for (const inb of inboxRecords) {
+      try {
+        const fp = inb.fingerprint || computeContentFingerprint(inb.title, inb.content);
+        if (existingPmFingerprints.has(fp)) {
+          duplicatesSkipped += 1;
+          breakdown.memory_inbox.duplicates += 1;
+          details.push({
+            id: inb.id,
+            sourceModule: 'memory_inbox',
+            action: 'skipped_duplicate',
+            reason: 'Already classified into Personal Memory OS',
+          });
+          continue;
+        }
+        tryAccept(migrateMemoryInboxRecord(inb, uid), 'memory_inbox', inb.id);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unknown error';
+        errors.push(`Memory Inbox ${inb?.id || 'unknown'}: ${msg}`);
+        skipped += 1;
+        breakdown.memory_inbox.skipped += 1;
+        details.push({ id: inb?.id || 'unknown', sourceModule: 'memory_inbox', action: 'skipped_error', reason: msg });
+      }
+    }
+  } catch (err) {
+    errors.push(`Memory Inbox source error: ${err instanceof Error ? err.message : 'Source load failed'}`);
+  }
+
+  // Phase 4: Personal Diary (completed entries only, never drafts)
+  try {
+    onProgress?.('personal_diary', 0);
+    const diaryLoader = options?.customSourceLoaders?.personal_diary ?? loadLegacyDiaryEntries;
+    const diaryEntries = diaryLoader(uid);
+    totalAvailable += diaryEntries.length;
+    breakdown.personal_diary.available = diaryEntries.length;
+    onProgress?.('personal_diary', diaryEntries.length);
+
+    for (const entry of diaryEntries) {
+      try {
+        tryAccept(migrateDiaryEntry(entry, uid), 'personal_diary', entry.id);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unknown error';
+        errors.push(`Personal Diary ${entry?.id || 'unknown'}: ${msg}`);
+        skipped += 1;
+        breakdown.personal_diary.skipped += 1;
+        details.push({ id: entry?.id || 'unknown', sourceModule: 'personal_diary', action: 'skipped_error', reason: msg });
+      }
+    }
+  } catch (err) {
+    errors.push(`Personal Diary source error: ${err instanceof Error ? err.message : 'Source load failed'}`);
+  }
+
+  // Phase 5: Mistake Memory
   try {
     onProgress?.('mistake_memory', 0);
     const mmLoader = options?.customSourceLoaders?.mistake_memory ?? loadLegacyMistakeRecords;
@@ -655,11 +927,10 @@ export async function migrateAllLegacyRecords(
       }
     }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Source load failed';
-    errors.push(`Mistake Memory source error: ${msg}`);
+    errors.push(`Mistake Memory source error: ${err instanceof Error ? err.message : 'Source load failed'}`);
   }
 
-  // Phase 3: Decision Journal
+  // Phase 6: Decision Journal (local)
   try {
     onProgress?.('decision_journal', 0);
     const djLoader = options?.customSourceLoaders?.decision_journal ?? loadLegacyDecisionEntries;
@@ -680,11 +951,10 @@ export async function migrateAllLegacyRecords(
       }
     }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Source load failed';
-    errors.push(`Decision Journal source error: ${msg}`);
+    errors.push(`Decision Journal source error: ${err instanceof Error ? err.message : 'Source load failed'}`);
   }
 
-  // Phase 4: Nightly Journal
+  // Phase 7: Nightly Journal
   try {
     onProgress?.('nightly_journal', 0);
     const njLoader = options?.customSourceLoaders?.nightly_journal ?? loadLegacyNightlyJournalEntries;
@@ -717,11 +987,10 @@ export async function migrateAllLegacyRecords(
       }
     }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Source load failed';
-    errors.push(`Nightly Journal source error: ${msg}`);
+    errors.push(`Nightly Journal source error: ${err instanceof Error ? err.message : 'Source load failed'}`);
   }
 
-  // Phase 5: Time Capsule (unlocked letters only)
+  // Phase 8: Time Capsule (local unlocked letters only)
   try {
     onProgress?.('time_capsule', 0);
     const tcLoader = options?.customSourceLoaders?.time_capsule ?? loadLegacyTimeCapsuleLetters;
@@ -754,8 +1023,7 @@ export async function migrateAllLegacyRecords(
       }
     }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Source load failed';
-    errors.push(`Time Capsule source error: ${msg}`);
+    errors.push(`Time Capsule source error: ${err instanceof Error ? err.message : 'Source load failed'}`);
   }
 
   return {
@@ -771,76 +1039,41 @@ export async function migrateAllLegacyRecords(
   };
 }
 
-/**
- * Executes confirmed local migration, persists to `PersonalMemoryStore` (IndexedDB-first),
- * records a `MigrationLogEntry`, and clears any previous `MigrationCheckpoint`.
- * Supports resuming if `store.migrationCheckpoint` has pending items from an interrupted run.
- */
-export function commitUnifiedMigrationToStore(
-  store: PersonalMemoryStore,
-  uid: string,
-  report: ImportReport,
-  options?: { persist?: boolean; resumedFromCheckpoint?: boolean }
-): { store: PersonalMemoryStore; committedCount: number } {
-  const existingUnified = Array.isArray(store.unifiedMemories) ? store.unifiedMemories : [];
-  const checkpointPending =
-    store.migrationCheckpoint?.ownerUid === uid ? store.migrationCheckpoint.pendingItems : [];
-
-  const merged = [...existingUnified];
-  let committedCount = 0;
-
-  for (const candidate of [...checkpointPending, ...report.migratedItems]) {
-    if (candidate.ownerUid !== uid) continue;
-    const key = generateDedupKey(candidate);
-    if (recordExistsInStore(merged, key, candidate)) continue;
-    merged.push({ ...candidate, migrationStatus: 'migrated' });
-    committedCount += 1;
+function saveLightweightCheckpointFallback(uid: string, checkpoint: MigrationCheckpoint | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const key = `${CHECKPOINT_FALLBACK_PREFIX}${uid}`;
+    if (!checkpoint) {
+      window.localStorage.removeItem(key);
+    } else {
+      // Store compact metadata only (avoid writing huge payloads to localStorage)
+      window.localStorage.setItem(
+        key,
+        JSON.stringify({
+          ownerUid: checkpoint.ownerUid,
+          startedAt: checkpoint.startedAt,
+          pendingCount: checkpoint.pendingItems.length,
+          committedCount: checkpoint.committedIds?.length || 0,
+          lastError: checkpoint.lastError || null,
+        })
+      );
+    }
+  } catch {
+    // ignore quota errors
   }
-
-  const sourcesScanned = (Object.keys(report.sourceBreakdown) as MigrationSource[]).filter(
-    (s) => report.sourceBreakdown[s].available > 0
-  );
-
-  const logEntry: MigrationLogEntry = {
-    id: `mig_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    ownerUid: uid,
-    runAt: new Date().toISOString(),
-    sourcesScanned,
-    importedCount: committedCount,
-    duplicatesSkipped: report.duplicatesSkipped,
-    skippedCount: report.skipped,
-    errorCount: report.errors.length,
-    resumedFromCheckpoint: Boolean(options?.resumedFromCheckpoint || checkpointPending.length > 0),
-  };
-
-  const nextStore: PersonalMemoryStore = {
-    ...store,
-    unifiedMemories: merged,
-    migrationLog: [logEntry, ...(store.migrationLog || [])].slice(0, 50),
-    migrationCheckpoint: null,
-  };
-
-  if (options?.persist !== false) {
-    savePersonalMemoryStore(uid, nextStore);
-  }
-
-  return { store: nextStore, committedCount };
 }
 
-/**
- * Saves an interrupted migration checkpoint so the next run can safely resume
- * without duplicating already-committed items or losing pending items.
- */
 export function saveMigrationCheckpoint(
   store: PersonalMemoryStore,
   uid: string,
-  checkpoint: MigrationCheckpoint,
+  checkpoint: MigrationCheckpoint | null,
   persist = true
 ): PersonalMemoryStore {
   const nextStore: PersonalMemoryStore = {
     ...store,
     migrationCheckpoint: checkpoint,
   };
+  saveLightweightCheckpointFallback(uid, checkpoint);
   if (persist) {
     savePersonalMemoryStore(uid, nextStore);
   }
@@ -848,13 +1081,171 @@ export function saveMigrationCheckpoint(
 }
 
 /**
+ * Real chunked migration with durable checkpointing.
+ * - Commits eligible items in batches (`batchSize`, default 25).
+ * - Persists checkpoint after each batch; never clears checkpoint if any batch fails or items remain pending.
+ */
+export function executeChunkedMigrationWithCheckpoint(params: {
+  store: PersonalMemoryStore;
+  uid: string;
+  report: ImportReport;
+  batchSize?: number;
+  persist?: boolean;
+  onBatchCommitted?: (batchIndex: number, committedSoFar: number, total: number) => void;
+  simulateBatchFailureAt?: number;
+}): {
+  store: PersonalMemoryStore;
+  committedCount: number;
+  remainingPendingCount: number;
+  completed: boolean;
+  error?: string;
+} {
+  const batchSize = Math.max(1, params.batchSize ?? 25);
+  const persist = params.persist !== false;
+  const existingUnified = Array.isArray(params.store.unifiedMemories)
+    ? [...params.store.unifiedMemories]
+    : [];
+  const checkpointPending =
+    params.store.migrationCheckpoint?.ownerUid === params.uid
+      ? params.store.migrationCheckpoint.pendingItems
+      : [];
+  const resumed = checkpointPending.length > 0;
+
+  // Deduplicate pending queue
+  const queue: UnifiedMemoryItem[] = [];
+  const working = [...existingUnified];
+  for (const candidate of [...checkpointPending, ...params.report.migratedItems]) {
+    if (candidate.ownerUid !== params.uid) continue;
+    if (recordExistsInStore(working, generateDedupKey(candidate), candidate)) continue;
+    working.push(candidate);
+    queue.push({ ...candidate, migrationStatus: 'migrated' });
+  }
+
+  let currentStore: PersonalMemoryStore = {
+    ...params.store,
+    unifiedMemories: existingUnified,
+  };
+
+  let committedCount = 0;
+  const committedIds = [...(params.store.migrationCheckpoint?.committedIds || [])];
+  const startedAt = params.store.migrationCheckpoint?.startedAt || new Date().toISOString();
+
+  for (let offset = 0, batchIndex = 0; offset < queue.length; offset += batchSize, batchIndex += 1) {
+    if (params.simulateBatchFailureAt === batchIndex) {
+      const remaining = queue.slice(offset);
+      const checkpoint: MigrationCheckpoint = {
+        ownerUid: params.uid,
+        startedAt,
+        completedSources: [],
+        pendingItems: remaining,
+        committedIds,
+        batchSize,
+        lastError: `Interrupted at batch ${batchIndex}`,
+      };
+      currentStore = saveMigrationCheckpoint(currentStore, params.uid, checkpoint, persist);
+      return {
+        store: currentStore,
+        committedCount,
+        remainingPendingCount: remaining.length,
+        completed: false,
+        error: checkpoint.lastError || undefined,
+      };
+    }
+
+    const batch = queue.slice(offset, offset + batchSize);
+    const nextUnified = [...(currentStore.unifiedMemories || []), ...batch];
+    for (const item of batch) {
+      committedIds.push(item.id);
+    }
+    committedCount += batch.length;
+
+    const remaining = queue.slice(offset + batch.length);
+    const checkpoint: MigrationCheckpoint | null =
+      remaining.length > 0 || params.report.errors.length > 0
+        ? {
+            ownerUid: params.uid,
+            startedAt,
+            completedSources: [],
+            pendingItems: remaining,
+            committedIds,
+            batchSize,
+            lastError: params.report.errors.length > 0 ? params.report.errors[0] : null,
+          }
+        : null;
+
+    currentStore = {
+      ...currentStore,
+      unifiedMemories: nextUnified,
+      migrationCheckpoint: checkpoint,
+    };
+    saveLightweightCheckpointFallback(params.uid, checkpoint);
+    if (persist) {
+      savePersonalMemoryStore(params.uid, currentStore);
+    }
+    params.onBatchCommitted?.(batchIndex, committedCount, queue.length);
+  }
+
+  const sourcesScanned = (Object.keys(params.report.sourceBreakdown) as MigrationSource[]).filter(
+    (s) => params.report.sourceBreakdown[s].available > 0
+  );
+
+  const logEntry: MigrationLogEntry = {
+    id: `mig_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    ownerUid: params.uid,
+    runAt: new Date().toISOString(),
+    sourcesScanned,
+    importedCount: committedCount,
+    duplicatesSkipped: params.report.duplicatesSkipped,
+    skippedCount: params.report.skipped,
+    errorCount: params.report.errors.length,
+    resumedFromCheckpoint: resumed,
+  };
+
+  const finalCheckpoint =
+    params.report.errors.length > 0 ? currentStore.migrationCheckpoint ?? null : null;
+
+  currentStore = {
+    ...currentStore,
+    migrationLog: [logEntry, ...(currentStore.migrationLog || [])].slice(0, 50),
+    migrationCheckpoint: finalCheckpoint,
+  };
+  saveLightweightCheckpointFallback(params.uid, finalCheckpoint);
+  if (persist) {
+    savePersonalMemoryStore(params.uid, currentStore);
+  }
+
+  return {
+    store: currentStore,
+    committedCount,
+    remainingPendingCount: finalCheckpoint?.pendingItems.length || 0,
+    completed: params.report.errors.length === 0,
+  };
+}
+
+export function commitUnifiedMigrationToStore(
+  store: PersonalMemoryStore,
+  uid: string,
+  report: ImportReport,
+  options?: { persist?: boolean; resumedFromCheckpoint?: boolean; batchSize?: number }
+): { store: PersonalMemoryStore; committedCount: number } {
+  const res = executeChunkedMigrationWithCheckpoint({
+    store,
+    uid,
+    report,
+    batchSize: options?.batchSize ?? 25,
+    persist: options?.persist,
+  });
+  return { store: res.store, committedCount: res.committedCount };
+}
+
+/**
  * User-controlled one-time Cloud Study Mistakes import.
- * Never runs automatically. Caller must obtain explicit user confirmation before invoking.
  */
 export async function importCloudStudyMistakesWithConsent(params: {
   store: PersonalMemoryStore;
   uid: string;
   userConfirmedCloudRead: boolean;
+  cachedStudyMistakes?: StudyMistake[] | null;
   fetchStudyMistakes: () => Promise<StudyMistake[]>;
   persist?: boolean;
 }): Promise<{
@@ -863,6 +1254,7 @@ export async function importCloudStudyMistakesWithConsent(params: {
   importedCount: number;
   duplicatesSkipped: number;
   skipped: number;
+  firestoreReadPerformed: boolean;
   error?: string;
 }> {
   if (!params.userConfirmedCloudRead) {
@@ -872,12 +1264,16 @@ export async function importCloudStudyMistakesWithConsent(params: {
       importedCount: 0,
       duplicatesSkipped: 0,
       skipped: 0,
+      firestoreReadPerformed: false,
       error: 'Explicit user confirmation is required before reading cloud Study Mistakes.',
     };
   }
 
   try {
-    const cloudMistakes = await params.fetchStudyMistakes();
+    const usedCache = Array.isArray(params.cachedStudyMistakes) && params.cachedStudyMistakes.length > 0;
+    const cloudMistakes = usedCache
+      ? params.cachedStudyMistakes!
+      : await params.fetchStudyMistakes();
     const existingUnified = Array.isArray(params.store.unifiedMemories)
       ? [...params.store.unifiedMemories]
       : [];
@@ -905,7 +1301,7 @@ export async function importCloudStudyMistakesWithConsent(params: {
     }
 
     const logEntry: MigrationLogEntry = {
-      id: `mig_cloud_${Date.now()}`,
+      id: `mig_cloud_sm_${Date.now()}`,
       ownerUid: params.uid,
       runAt: new Date().toISOString(),
       sourcesScanned: ['study_mistakes_firestore'],
@@ -932,6 +1328,7 @@ export async function importCloudStudyMistakesWithConsent(params: {
       importedCount,
       duplicatesSkipped,
       skipped,
+      firestoreReadPerformed: !usedCache,
     };
   } catch (err) {
     return {
@@ -940,7 +1337,193 @@ export async function importCloudStudyMistakesWithConsent(params: {
       importedCount: 0,
       duplicatesSkipped: 0,
       skipped: 0,
+      firestoreReadPerformed: true,
       error: err instanceof Error ? err.message : 'Failed to import cloud study mistakes.',
+    };
+  }
+}
+
+/**
+ * User-controlled one-time Cloud Decision Journal import.
+ */
+export async function importCloudDecisionJournalWithConsent(params: {
+  store: PersonalMemoryStore;
+  uid: string;
+  userConfirmedCloudRead: boolean;
+  fetchDecisionEntries: () => Promise<DecisionEntry[]>;
+  persist?: boolean;
+}): Promise<{
+  ok: boolean;
+  store: PersonalMemoryStore;
+  importedCount: number;
+  duplicatesSkipped: number;
+  skipped: number;
+  error?: string;
+}> {
+  if (!params.userConfirmedCloudRead) {
+    return {
+      ok: false,
+      store: params.store,
+      importedCount: 0,
+      duplicatesSkipped: 0,
+      skipped: 0,
+      error: 'Explicit user confirmation is required before reading cloud Decision Journal.',
+    };
+  }
+
+  try {
+    const cloudEntries = await params.fetchDecisionEntries();
+    const existingUnified = Array.isArray(params.store.unifiedMemories)
+      ? [...params.store.unifiedMemories]
+      : [];
+
+    let importedCount = 0;
+    let duplicatesSkipped = 0;
+    let skipped = 0;
+
+    for (const entry of cloudEntries) {
+      if (!entry || !entry.id) {
+        skipped += 1;
+        continue;
+      }
+      if (entry.userId && entry.userId !== params.uid) {
+        skipped += 1;
+        continue;
+      }
+      const unified = migrateDecisionJournalEntry(entry as LegacyDecisionJournalEntry, params.uid);
+      if (recordExistsInStore(existingUnified, generateDedupKey(unified), unified)) {
+        duplicatesSkipped += 1;
+        continue;
+      }
+      existingUnified.push(unified);
+      importedCount += 1;
+    }
+
+    const logEntry: MigrationLogEntry = {
+      id: `mig_cloud_dj_${Date.now()}`,
+      ownerUid: params.uid,
+      runAt: new Date().toISOString(),
+      sourcesScanned: ['decision_journal'],
+      importedCount,
+      duplicatesSkipped,
+      skippedCount: skipped,
+      errorCount: 0,
+    };
+
+    const nextStore: PersonalMemoryStore = {
+      ...params.store,
+      unifiedMemories: existingUnified,
+      migrationLog: [logEntry, ...(params.store.migrationLog || [])].slice(0, 50),
+    };
+
+    if (params.persist !== false) {
+      savePersonalMemoryStore(params.uid, nextStore);
+    }
+
+    return { ok: true, store: nextStore, importedCount, duplicatesSkipped, skipped };
+  } catch (err) {
+    return {
+      ok: false,
+      store: params.store,
+      importedCount: 0,
+      duplicatesSkipped: 0,
+      skipped: 0,
+      error: err instanceof Error ? err.message : 'Failed to import cloud Decision Journal.',
+    };
+  }
+}
+
+/**
+ * User-controlled one-time Cloud Time Capsule import.
+ * Strictly imports unlocked letters only; never exposes or unlocks sealed letters.
+ */
+export async function importCloudTimeCapsuleWithConsent(params: {
+  store: PersonalMemoryStore;
+  uid: string;
+  userConfirmedCloudRead: boolean;
+  fetchTimeCapsules: () => Promise<TimeCapsuleLetter[]>;
+  persist?: boolean;
+}): Promise<{
+  ok: boolean;
+  store: PersonalMemoryStore;
+  importedCount: number;
+  duplicatesSkipped: number;
+  skippedSealed: number;
+  error?: string;
+}> {
+  if (!params.userConfirmedCloudRead) {
+    return {
+      ok: false,
+      store: params.store,
+      importedCount: 0,
+      duplicatesSkipped: 0,
+      skippedSealed: 0,
+      error: 'Explicit user confirmation is required before reading cloud Time Capsules.',
+    };
+  }
+
+  try {
+    const cloudLetters = await params.fetchTimeCapsules();
+    const existingUnified = Array.isArray(params.store.unifiedMemories)
+      ? [...params.store.unifiedMemories]
+      : [];
+
+    let importedCount = 0;
+    let duplicatesSkipped = 0;
+    let skippedSealed = 0;
+
+    for (const letter of cloudLetters) {
+      if (!letter || !letter.id) {
+        skippedSealed += 1;
+        continue;
+      }
+      if (letter.userId && letter.userId !== params.uid) {
+        skippedSealed += 1;
+        continue;
+      }
+      const unified = migrateTimeCapsuleLetter(letter as LegacyTimeCapsuleLetter, params.uid);
+      if (!unified) {
+        skippedSealed += 1;
+        continue;
+      }
+      if (recordExistsInStore(existingUnified, generateDedupKey(unified), unified)) {
+        duplicatesSkipped += 1;
+        continue;
+      }
+      existingUnified.push(unified);
+      importedCount += 1;
+    }
+
+    const logEntry: MigrationLogEntry = {
+      id: `mig_cloud_tc_${Date.now()}`,
+      ownerUid: params.uid,
+      runAt: new Date().toISOString(),
+      sourcesScanned: ['time_capsule'],
+      importedCount,
+      duplicatesSkipped,
+      skippedCount: skippedSealed,
+      errorCount: 0,
+    };
+
+    const nextStore: PersonalMemoryStore = {
+      ...params.store,
+      unifiedMemories: existingUnified,
+      migrationLog: [logEntry, ...(params.store.migrationLog || [])].slice(0, 50),
+    };
+
+    if (params.persist !== false) {
+      savePersonalMemoryStore(params.uid, nextStore);
+    }
+
+    return { ok: true, store: nextStore, importedCount, duplicatesSkipped, skippedSealed };
+  } catch (err) {
+    return {
+      ok: false,
+      store: params.store,
+      importedCount: 0,
+      duplicatesSkipped: 0,
+      skippedSealed: 0,
+      error: err instanceof Error ? err.message : 'Failed to import cloud Time Capsules.',
     };
   }
 }
@@ -965,9 +1548,6 @@ export function getImportSummary(report: ImportReport): {
   };
 }
 
-/**
- * Validates that existing Personal Memory OS and Mistake Memory stores remain intact.
- */
 export function verifyMigrationSafety(
   personalMemoryStore: PersonalMemoryStore,
   mistakeMemoryStore: MistakeMemoryStore

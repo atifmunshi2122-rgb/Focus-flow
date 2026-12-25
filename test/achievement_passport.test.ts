@@ -630,3 +630,348 @@ test('10. Static architecture checks: standalone public route, reduced motion, z
   const ownMountIdx = routesIndexSource.indexOf('apiRouter.use(achievementPassportOwnerRouter)');
   assert.ok(pubMountIdx > 0 && pubMountIdx < reqCtxIdx && reqCtxIdx < ownMountIdx);
 });
+
+import {
+  computeCompletedStudyTopicsCount,
+  computeHabitAggregateMetrics,
+  computeVerifiedFocusMinutesFromSessions,
+  computeVerifiedPassportMetrics,
+} from '../src/features/achievement-passport/passportMetrics.ts';
+import { resolvePublicOrigin } from '../server/routes/achievementPassport.routes.ts';
+import {
+  createDefaultHunterState,
+  getTitleEligibility,
+  recordVerifiedFocusCompletion,
+  syncAndClaimDailyQuests,
+  unlockAndEquipTitle,
+} from '../src/features/gamification/hunterSystemEngine.ts';
+import type { FocusSession, Habit } from '../src/types/index.ts';
+import type { StudyTopic } from '../src/types/study.ts';
+
+test('11. Verified Focus Minutes excludes breaks, manual logs, and interrupted sessions, and omits unrecorded legacy durations', () => {
+  const sessions: FocusSession[] = [
+    {
+      id: 's1',
+      mode: 'work',
+      status: 'completed',
+      endReason: 'completed',
+      source: 'live_timer',
+      durationMinutes: 25,
+      actualDurationSeconds: 1800, // 30m
+      startedAt: '2026-12-25T09:00:00Z',
+      completed: true,
+    } as unknown as FocusSession,
+    {
+      id: 's2_break',
+      mode: 'short_break',
+      status: 'completed',
+      endReason: 'completed',
+      source: 'live_timer',
+      durationMinutes: 5,
+      actualDurationSeconds: 300,
+      startedAt: '2026-12-25T09:30:00Z',
+      completed: true,
+    } as unknown as FocusSession,
+    {
+      id: 's3_manual',
+      mode: 'work',
+      status: 'completed',
+      endReason: 'completed',
+      source: 'manual_log',
+      durationMinutes: 60,
+      actualDurationSeconds: 3600,
+      startedAt: '2026-12-25T10:00:00Z',
+      completed: true,
+    } as unknown as FocusSession,
+    {
+      id: 's4_interrupted',
+      mode: 'work',
+      status: 'interrupted',
+      endReason: 'reset',
+      source: 'live_timer',
+      durationMinutes: 25,
+      actualDurationSeconds: 900,
+      startedAt: '2026-12-25T11:00:00Z',
+      completed: false,
+    } as unknown as FocusSession,
+  ];
+  assert.equal(computeVerifiedFocusMinutesFromSessions(sessions), 30);
+
+  // Legacy Hunter state with totalPomodoros > 0 and no recorded seconds or cached sessions -> undefined (never 25m estimate)
+  const legacyHunter = {
+    ...createDefaultHunterState('u_legacy', '2026-12-25'),
+    totalPomodoros: 12,
+    verifiedFocusSeconds: undefined,
+    totalCompletedQuests: undefined,
+  };
+  const metrics = computeVerifiedPassportMetrics({
+    hunter: legacyHunter,
+    cachedFocusSessions: null,
+    cachedStudyTopics: null,
+    cachedHabits: null,
+  });
+  assert.equal(metrics.totalFocusMinutes, undefined);
+  assert.equal(metrics.focusMinutesStatus, 'incomplete');
+  assert.equal(metrics.completedQuestsCount, undefined);
+});
+
+test('12. Hunter verified focus accumulation, quest counter, unlock dates & rarity preservation', () => {
+  const uid = 'u_passport_acc';
+  const prevWindow = globalThis.window;
+  const ls = new Map<string, string>();
+  Object.defineProperty(globalThis, 'window', {
+    value: {
+      localStorage: {
+        getItem: (k: string) => ls.get(k) ?? null,
+        setItem: (k: string, v: string) => void ls.set(k, v),
+        removeItem: (k: string) => void ls.delete(k),
+      },
+      dispatchEvent: () => true,
+    },
+    configurable: true,
+  });
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: globalThis.window.localStorage,
+    configurable: true,
+  });
+
+  try {
+    const res = recordVerifiedFocusCompletion({
+      uid,
+      sessionId: 'sess_real_40m',
+      mode: 'work',
+      status: 'completed',
+      endReason: 'completed',
+      source: 'live_timer',
+      startedAt: '2026-12-25T23:10:00+05:30',
+      endedAt: '2026-12-25T23:50:00+05:30',
+      durationMinutes: 40,
+      actualDurationSeconds: 2400,
+      timezone: 'Asia/Kolkata',
+    });
+    assert.equal(res.awarded, true);
+    assert.equal(res.state.verifiedFocusSeconds, 2400);
+    assert.ok(res.state.titleUnlockDates?.midnight_grinder);
+
+    const questRes = syncAndClaimDailyQuests(
+      uid,
+      { verifiedTodayExpenseCount: 1, verifiedTodayCompletedTaskCount: 1 },
+      '2026-12-25'
+    );
+    assert.equal(questRes.claimedRewards.length, 2);
+    assert.equal(questRes.state.totalCompletedQuests, 2);
+
+    const titles = getTitleEligibility(questRes.state);
+    const midnight = titles.find((t) => t.id === 'midnight_grinder');
+    assert.equal(midnight?.rarity, 'rare');
+    assert.ok(midnight?.unlockedAt);
+
+    // Preserves existing unlock date on subsequent equip
+    const firstDate = midnight!.unlockedAt!;
+    const equipRes = unlockAndEquipTitle(uid, 'midnight_grinder');
+    assert.equal(equipRes.state.titleUnlockDates?.midnight_grinder, firstDate);
+  } finally {
+    Object.defineProperty(globalThis, 'window', { value: prevWindow, configurable: true });
+  }
+});
+
+test('13. Study aggregate & Habit aggregate exclude deleted/archived/duplicate records and never fabricate missing data', () => {
+  const topics: StudyTopic[] = [
+    {
+      id: 't1',
+      userId: 'u1',
+      subjectCode: 'CS101',
+      unit: '1',
+      topic: 'Arrays',
+      subtopic: 'Two Pointers',
+      priority: 'High',
+      theory: true,
+      practice: true,
+      pyq: false,
+      revisionCount: 1,
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    },
+    {
+      id: 't1', // duplicate
+      userId: 'u1',
+      subjectCode: 'CS101',
+      unit: '1',
+      topic: 'Arrays',
+      subtopic: 'Two Pointers',
+      priority: 'High',
+      theory: true,
+      practice: true,
+      pyq: false,
+      revisionCount: 1,
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    },
+    {
+      id: 't2_incomplete',
+      userId: 'u1',
+      subjectCode: 'CS101',
+      unit: '2',
+      topic: 'Trees',
+      subtopic: 'BST',
+      priority: 'Medium',
+      theory: true,
+      practice: false,
+      pyq: false,
+      revisionCount: 0,
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    },
+    {
+      id: 't3_deleted',
+      userId: 'u1',
+      subjectCode: 'CS101',
+      unit: '3',
+      topic: 'Deleted',
+      subtopic: 'None',
+      priority: 'Low',
+      theory: true,
+      practice: true,
+      pyq: true,
+      revisionCount: 0,
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+      deletedAt: '2026-12-02T00:00:00Z',
+    },
+  ];
+  assert.equal(computeCompletedStudyTopicsCount(topics), 1);
+  assert.equal(computeCompletedStudyTopicsCount(null), undefined);
+
+  const emptyHabitAgg = computeHabitAggregateMetrics([], 'Asia/Kolkata', '2026-12-25');
+  assert.equal(emptyHabitAgg.habitConsistencyPct, undefined);
+
+  const habits: Habit[] = [
+    {
+      id: 'h1',
+      userId: 'u1',
+      title: 'Deep Work',
+      category: 'focus',
+      color: '#38bdf8',
+      frequency: 'daily',
+      targetDaysPerWeek: 7,
+      customDays: [0, 1, 2, 3, 4, 5, 6],
+      completedDates: ['2026-12-23', '2026-12-24', '2026-12-25'],
+      bestStreakDays: 3,
+      archived: false,
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-25T00:00:00Z',
+    },
+  ];
+  const habitAgg = computeHabitAggregateMetrics(habits, 'Asia/Kolkata', '2026-12-25');
+  assert.equal(habitAgg.bestStreakDays, 3);
+  assert.equal(habitAgg.habitConsistencyPct, 10); // 3 / 30 days
+});
+
+test('14. Historical achievements/milestones without recorded dates omit unlockedAtMonth/occurredAtMonth', () => {
+  const snapshot = buildPublicPassportProjection(
+    {
+      displayName: 'Legacy Hunter',
+      achievements: [
+        {
+          id: 'ach_legacy',
+          title: 'Awakened Apprentice',
+          rarity: 'common',
+          unlocked: true,
+        },
+      ],
+      timeline: [
+        {
+          id: 'gate_legacy',
+          title: 'First Gate',
+          publishable: true,
+        },
+      ],
+    },
+    DEFAULT_PASSPORT_VISIBILITY,
+    '2026-12-25T10:00:00Z',
+    'owner-published'
+  );
+  assert.equal(snapshot.achievements?.[0]?.unlockedAtMonth, undefined);
+  assert.equal(snapshot.timeline?.[0]?.occurredAtMonth, undefined);
+});
+
+test('15. Owner /status endpoint, cross-UID isolation, and origin host validation', async () => {
+  const storage = new InMemoryPassportFirestore();
+  const { publicRouter, ownerRouter } = createTestRouters(storage);
+
+  // Initially inactive
+  const statusOff = await invokeRouter(ownerRouter, {
+    method: 'GET',
+    url: '/achievement-passport/status',
+    auth: { userId: 'uid_rec_a' },
+  });
+  assert.equal(statusOff.status, 200);
+  assert.equal((statusOff.body as Record<string, unknown>)?.active, false);
+
+  // Publish as Owner A
+  const pubRes = await invokeRouter(ownerRouter, {
+    method: 'POST',
+    url: '/achievement-passport/publish',
+    auth: { userId: 'uid_rec_a' },
+    body: { visibility: DEFAULT_PASSPORT_VISIBILITY, source: { displayName: 'Owner A' } },
+  });
+  assert.equal(pubRes.status, 201);
+
+  // Status returns active: true without exposing raw token or tokenHash
+  const statusOn = await invokeRouter(ownerRouter, {
+    method: 'GET',
+    url: '/achievement-passport/status',
+    auth: { userId: 'uid_rec_a' },
+  });
+  assert.equal(statusOn.status, 200);
+  const onBody = statusOn.body as Record<string, unknown>;
+  assert.equal(onBody?.active, true);
+  assert.equal('token' in onBody, false);
+  assert.equal('tokenHash' in onBody, false);
+
+  // Owner B sees inactive (cross-UID isolation)
+  const statusB = await invokeRouter(ownerRouter, {
+    method: 'GET',
+    url: '/achievement-passport/status',
+    auth: { userId: 'uid_rec_b' },
+  });
+  assert.equal(statusB.status, 200);
+  assert.equal((statusB.body as Record<string, unknown>)?.active, false);
+
+  // Unauthenticated / guest rejected with 401
+  const statusGuest = await invokeRouter(ownerRouter, {
+    method: 'GET',
+    url: '/achievement-passport/status',
+    auth: { userId: 'usr_guest_1', isGuest: true },
+  });
+  assert.equal(statusGuest.status, 401);
+
+  // Untrusted Host header rejected by resolvePublicOrigin
+  assert.throws(() =>
+    resolvePublicOrigin({
+      headers: {},
+      protocol: 'https',
+      get: (h: string) => (h.toLowerCase() === 'host' ? 'evil-phishing.example.com' : undefined),
+    } as unknown as import('express').Request)
+  );
+  const okOrigin = resolvePublicOrigin({
+    headers: { 'x-forwarded-proto': 'https' },
+    protocol: 'https',
+    get: (h: string) => (h.toLowerCase() === 'host' ? 'focus-flow-by-atif.vercel.app' : undefined),
+  } as unknown as import('express').Request);
+  assert.equal(okOrigin, 'https://focus-flow-by-atif.vercel.app');
+
+  // Public view & module view use referrerPolicy="no-referrer"
+  const repoRoot = path.resolve(import.meta.dirname, '..');
+  const publicViewSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/components/gamification/PublicAchievementPassportView.tsx'),
+    'utf8'
+  );
+  const moduleViewSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/components/gamification/AchievementPassportModuleView.tsx'),
+    'utf8'
+  );
+  assert.ok(publicViewSrc.includes('referrerPolicy="no-referrer"'));
+  assert.ok(moduleViewSrc.includes('referrerPolicy="no-referrer"'));
+  void publicRouter;
+});

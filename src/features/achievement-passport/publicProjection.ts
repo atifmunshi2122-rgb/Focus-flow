@@ -34,8 +34,11 @@ export interface PassportSourceInput {
   totalFocusSessions?: unknown;
   totalFocusMinutes?: unknown;
   completedQuestsCount?: unknown;
+  todayVerifiedPomodoros?: unknown;
   clearedDungeonsCount?: unknown;
   completedStudyTopicsCount?: unknown;
+  academicLevel?: unknown;
+  academicMilestones?: unknown;
   habitConsistencyPct?: unknown;
   bestStreakDays?: unknown;
   achievements?: unknown;
@@ -89,8 +92,12 @@ function projectMilestone(value: unknown): PublicMilestone | undefined {
   const id = safeText(item.id, 64);
   const title = safeText(item.title, 64);
   const occurredAtMonth = safePassportMonth(item.occurredAt ?? item.occurredAtMonth);
-  if (!id || !title || !occurredAtMonth || item.publishable !== true) return undefined;
-  return { id, title, occurredAtMonth };
+  if (!id || !title || item.publishable !== true) return undefined;
+  return {
+    id,
+    title,
+    ...(occurredAtMonth ? { occurredAtMonth } : {}),
+  };
 }
 
 function projectAchievement(value: unknown): PublicAchievement | undefined {
@@ -99,8 +106,10 @@ function projectAchievement(value: unknown): PublicAchievement | undefined {
   const id = safeText(item.id, 64);
   const title = safeText(item.title, 64);
   const unlockedAtMonth = safePassportMonth(item.unlockedAt ?? item.unlockedAtMonth);
-  const rarity = String(item.rarity) as PassportRarity;
-  if (!id || !title || !unlockedAtMonth || item.unlocked !== true || !VALID_RARITIES.has(rarity)) {
+  const rarity = VALID_RARITIES.has(String(item.rarity) as PassportRarity)
+    ? (String(item.rarity) as PassportRarity)
+    : 'common';
+  if (!id || !title || item.unlocked !== true) {
     return undefined;
   }
   const description = safeText(item.description, MAX_PASSPORT_DESCRIPTION);
@@ -109,7 +118,7 @@ function projectAchievement(value: unknown): PublicAchievement | undefined {
     title,
     ...(description ? { description } : {}),
     rarity,
-    unlockedAtMonth,
+    ...(unlockedAtMonth ? { unlockedAtMonth } : {}),
   };
 }
 
@@ -190,13 +199,23 @@ export function buildPublicPassportProjection(
   }
   if (visibility.questTotals) {
     const quests = safeCount(source.completedQuestsCount);
+    const todayPomos = safeCount(source.todayVerifiedPomodoros, 500);
     const dungeons = safeCount(source.clearedDungeonsCount);
     if (quests !== undefined) snapshot.completedQuestsCount = quests;
+    if (todayPomos !== undefined) snapshot.todayVerifiedPomodoros = todayPomos;
     if (dungeons !== undefined) snapshot.clearedDungeonsCount = dungeons;
   }
   if (visibility.studyAggregate) {
     const topics = safeCount(source.completedStudyTopicsCount);
+    const acadLevel = safeCount(source.academicLevel, 100_000);
     if (topics !== undefined) snapshot.completedStudyTopicsCount = topics;
+    if (acadLevel !== undefined) snapshot.academicLevel = acadLevel;
+    if (Array.isArray(source.academicMilestones)) {
+      snapshot.academicMilestones = source.academicMilestones
+        .slice(0, MAX_PASSPORT_MILESTONES)
+        .map(projectMilestone)
+        .filter((value): value is PublicMilestone => Boolean(value));
+    }
   }
   if (visibility.habitAggregate) {
     const consistency = safeCount(source.habitConsistencyPct, 100);
