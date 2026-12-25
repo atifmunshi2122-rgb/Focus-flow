@@ -1,0 +1,129 @@
+/**
+ * FocusFlow Unified RPG — Read-Only Migration Preview (Phase 4)
+ *
+ * Strictly READ-ONLY: never writes to localStorage, IndexedDB, or Firestore.
+ * Preserves the authoritative Study RPG Level/XP baseline and detects overlaps
+ * across Study RPG, Hunter Combat, and Hunter Academic so balances are NEVER blindly summed.
+ */
+
+import type {
+  UnifiedBranchStats,
+  UnifiedMigrationPreview,
+  UnifiedMigrationSourceSnapshot,
+} from './unifiedRpgTypes.ts';
+import {
+  calculateUnifiedLevelProgress,
+  computeRetroactiveSkillPoints,
+  createDefaultUnifiedCharacterProgress,
+  resolveUnifiedRankStage,
+} from './unifiedRpgEngine.ts';
+
+function uniqueStrings(list: string[]): Set<string> {
+  return new Set(list.map((s) => s.trim()).filter(Boolean));
+}
+
+export function buildUnifiedMigrationPreview(
+  snapshot: UnifiedMigrationSourceSnapshot,
+  nowIso = new Date().toISOString()
+): UnifiedMigrationPreview {
+  const discrepancies: string[] = [];
+
+  const studyTopics = uniqueStrings(snapshot.studyRpg.completedTopicIds);
+  const hunterTopics = uniqueStrings(snapshot.hunterAcademic.completedTopicIds);
+  const mergedTopics = new Set([...studyTopics, ...hunterTopics]);
+  let overlappingTopicCount = 0;
+  for (const id of studyTopics) {
+    if (hunterTopics.has(id)) overlappingTopicCount += 1;
+  }
+
+  const studyGoals = uniqueStrings(snapshot.studyRpg.completedGoalIds);
+  const hunterGoals = uniqueStrings(snapshot.hunterAcademic.completedGoalIds);
+  const mergedGoals = new Set([...studyGoals, ...hunterGoals]);
+
+  const studyFocusIds = uniqueStrings(snapshot.studyRpg.completedFocusSessionIds);
+  const hunterFocusIds = uniqueStrings(snapshot.hunterCombat.completedFocusSessionIds);
+  const mergedFocusIds = new Set([...studyFocusIds, ...hunterFocusIds]);
+  let overlappingFocusSessionCount = 0;
+  for (const id of studyFocusIds) {
+    if (hunterFocusIds.has(id)) overlappingFocusSessionCount += 1;
+  }
+
+  const naiveSumXpWarning =
+    Math.max(0, Math.round(snapshot.studyRpg.totalXp)) +
+    Math.max(0, Math.round(snapshot.hunterCombat.exp)) +
+    Math.max(0, Math.round(snapshot.hunterAcademic.academicXp));
+
+  // Authoritative baseline = Study RPG totalXP (preserves Level 10 without double-counting)
+  const authoritativeBaselineXp = Math.max(0, Math.round(snapshot.studyRpg.totalXp));
+  const levelInfo = calculateUnifiedLevelProgress(authoritativeBaselineXp);
+  const authoritativeBaselineLevel = levelInfo.overallLevel;
+  const retroactiveSkillPoints = computeRetroactiveSkillPoints(authoritativeBaselineLevel);
+
+  const proposedBranchStats: UnifiedBranchStats = {
+    academic: {
+      topicsMastered: mergedTopics.size,
+      revisionsCompleted: Math.max(
+        snapshot.studyRpg.revisionCount,
+        snapshot.hunterAcademic.revisionsCompleted
+      ),
+      goalsCompleted: mergedGoals.size,
+      studySessionsCompleted: 0,
+    },
+    combat: {
+      verifiedFocusSessions: Math.max(
+        mergedFocusIds.size,
+        snapshot.hunterCombat.totalPomodoros
+      ),
+      verifiedFocusMinutes: Math.max(0, Math.round(snapshot.hunterCombat.verifiedFocusMinutes)),
+      tasksCompleted: uniqueStrings(snapshot.studyRpg.completedTaskIds).size,
+      habitsCompleted: 0,
+      streakMilestones: 0,
+    },
+  };
+
+  if (overlappingTopicCount > 0) {
+    discrepancies.push(
+      `Detected ${overlappingTopicCount} overlapping completed topic(s) between Study RPG and Hunter Academic — deduplicated.`
+    );
+  }
+  if (overlappingFocusSessionCount > 0) {
+    discrepancies.push(
+      `Detected ${overlappingFocusSessionCount} overlapping focus session(s) between Study RPG and Hunter Combat — deduplicated.`
+    );
+  }
+  if (snapshot.hunterCombat.exp > 0 || snapshot.hunterAcademic.academicXp > 0) {
+    discrepancies.push(
+      `Naive sum (${naiveSumXpWarning} XP) rejected to prevent double-counting. Preserving Study RPG baseline (${authoritativeBaselineXp} XP, Lv ${authoritativeBaselineLevel}).`
+    );
+  }
+  if (snapshot.studyRpg.level !== authoritativeBaselineLevel) {
+    discrepancies.push(
+      `Reported Study RPG level (${snapshot.studyRpg.level}) differs from formula level (${authoritativeBaselineLevel}) at ${authoritativeBaselineXp} XP.`
+    );
+  }
+
+  const draftState = {
+    ...createDefaultUnifiedCharacterProgress(snapshot.ownerUid),
+    overallXp: authoritativeBaselineXp,
+    overallLevel: authoritativeBaselineLevel,
+    skillPointsTotal: retroactiveSkillPoints,
+    branchStats: proposedBranchStats,
+  };
+  const rankResolution = resolveUnifiedRankStage(draftState);
+
+  return {
+    ownerUid: snapshot.ownerUid,
+    generatedAt: nowIso,
+    authoritativeBaselineXp,
+    authoritativeBaselineLevel,
+    naiveSumXpWarning,
+    overlappingTopicCount,
+    overlappingFocusSessionCount,
+    retroactiveSkillPoints,
+    proposedBranchStats,
+    proposedStageId: rankResolution.stage.id,
+    discrepancies,
+    requiresApproval: true,
+    writePerformed: false,
+  };
+}

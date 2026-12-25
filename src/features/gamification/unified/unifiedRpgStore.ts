@@ -1,0 +1,183 @@
+/**
+ * FocusFlow Unified RPG — UID-Scoped Local Store & Shadow Event Bridge (Phase 2B)
+ *
+ * - Zero Firestore reads/writes/listeners (Firebase Spark compliant).
+ * - Feature-flagged: `unifiedRpgEnabled` defaults to FALSE so existing Study RPG,
+ *   Hunter Combat, and Hunter Academic remain completely untouched until opted in.
+ */
+
+import type { VerifiedProgressionEvent } from '../progressionEvents.ts';
+import type {
+  UnifiedActivityEvent,
+  UnifiedApplyResult,
+  UnifiedCharacterProgress,
+} from './unifiedRpgTypes.ts';
+import {
+  applyUnifiedActivityOnce,
+  createDefaultUnifiedCharacterProgress,
+} from './unifiedRpgEngine.ts';
+
+const UNIFIED_RPG_STORAGE_PREFIX = 'ff_unified_rpg_v1_';
+export const UNIFIED_RPG_UPDATED_EVENT = 'ff-unified-rpg-updated';
+
+function storageKey(uid: string | null | undefined): string {
+  return `${UNIFIED_RPG_STORAGE_PREFIX}${uid?.trim() || 'usr_guest'}`;
+}
+
+export function loadUnifiedCharacterProgress(
+  uid: string | null | undefined
+): UnifiedCharacterProgress {
+  const safeUid = uid?.trim() || 'usr_guest';
+  if (typeof localStorage === 'undefined') {
+    return createDefaultUnifiedCharacterProgress(safeUid);
+  }
+  try {
+    const raw = localStorage.getItem(storageKey(safeUid));
+    if (!raw) return createDefaultUnifiedCharacterProgress(safeUid);
+    const parsed = JSON.parse(raw) as Partial<UnifiedCharacterProgress>;
+    if (!parsed || typeof parsed !== 'object' || parsed.schemaVersion !== 1) {
+      return createDefaultUnifiedCharacterProgress(safeUid);
+    }
+    const base = createDefaultUnifiedCharacterProgress(safeUid, {
+      unifiedRpgEnabled: Boolean(parsed.unifiedRpgEnabled),
+    });
+    return {
+      ...base,
+      ...parsed,
+      ownerUid: safeUid,
+      branchStats: {
+        academic: {
+          ...base.branchStats.academic,
+          ...(parsed.branchStats?.academic || {}),
+        },
+        combat: {
+          ...base.branchStats.combat,
+          ...(parsed.branchStats?.combat || {}),
+        },
+      },
+      completedTrialStageIds: Array.isArray(parsed.completedTrialStageIds)
+        ? parsed.completedTrialStageIds
+        : [],
+      lifetimeUniqueSourceKeys: Array.isArray(parsed.lifetimeUniqueSourceKeys)
+        ? parsed.lifetimeUniqueSourceKeys
+        : [],
+      processedEventIds: Array.isArray(parsed.processedEventIds)
+        ? parsed.processedEventIds
+        : [],
+      schemaVersion: 1,
+    };
+  } catch {
+    return createDefaultUnifiedCharacterProgress(safeUid);
+  }
+}
+
+export function saveUnifiedCharacterProgress(state: UnifiedCharacterProgress): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(storageKey(state.ownerUid), JSON.stringify(state));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent(UNIFIED_RPG_UPDATED_EVENT, {
+          detail: { uid: state.ownerUid, state },
+        })
+      );
+    }
+  } catch {
+    // ignore storage quota issues
+  }
+}
+
+export function setUnifiedRpgEnabled(
+  uid: string | null | undefined,
+  enabled: boolean
+): UnifiedCharacterProgress {
+  const current = loadUnifiedCharacterProgress(uid);
+  const next: UnifiedCharacterProgress = {
+    ...current,
+    unifiedRpgEnabled: Boolean(enabled),
+  };
+  saveUnifiedCharacterProgress(next);
+  return next;
+}
+
+/**
+ * Maps an existing VerifiedProgressionEvent to a canonical UnifiedActivityEvent
+ * with a deterministic `sourceKey` shared across live events, retries, and imports.
+ */
+export function mapVerifiedEventToUnifiedEvent(
+  event: VerifiedProgressionEvent
+): UnifiedActivityEvent | null {
+  const recordId = event.sourceRecordId.trim();
+  if (!recordId) return null;
+
+  const base = {
+    eventId: event.eventId,
+    ownerUid: event.ownerUid.trim() || 'usr_guest',
+    sourceRecordId: recordId,
+    occurredAt: event.occurredAt,
+    verified: event.evidence?.verified !== false,
+    metadata: {
+      durationMinutes:
+        typeof event.evidence?.durationMinutes === 'number'
+          ? event.evidence.durationMinutes
+          : undefined,
+      streakDays:
+        typeof event.evidence?.streakDays === 'number'
+          ? event.evidence.streakDays
+          : undefined,
+      title: typeof event.evidence?.title === 'string' ? event.evidence.title : undefined,
+      subjectCode:
+        typeof event.evidence?.subjectCode === 'string'
+          ? event.evidence.subjectCode
+          : undefined,
+    },
+  };
+
+  switch (event.eventType) {
+    case 'STUDY_TOPIC_COMPLETED':
+      return { ...base, type: 'STUDY_TOPIC_MASTERED', sourceKey: `topic:${recordId}` };
+    case 'STUDY_TOPIC_REOPENED':
+      return { ...base, type: 'STUDY_TOPIC_REOPENED', sourceKey: `topic_reopen:${recordId}:${event.occurredAt}` };
+    case 'STUDY_REVISION_COMPLETED': {
+      const rep = event.evidence?.repetition ?? 1;
+      return { ...base, type: 'STUDY_REVISION_COMPLETED', sourceKey: `revision:${recordId}:${String(rep)}` };
+    }
+    case 'STUDY_GOAL_COMPLETED':
+      return { ...base, type: 'STUDY_GOAL_COMPLETED', sourceKey: `goal:${recordId}` };
+    case 'STUDY_SESSION_COMPLETED':
+      return { ...base, type: 'VERIFIED_STUDY_SESSION_COMPLETED', sourceKey: `focus:${recordId}` };
+    case 'FOCUS_SESSION_COMPLETED':
+      return { ...base, type: 'VERIFIED_FOCUS_SESSION_COMPLETED', sourceKey: `focus:${recordId}` };
+    case 'TASK_COMPLETED':
+      return { ...base, type: 'TASK_COMPLETED', sourceKey: `task:${recordId}` };
+    case 'STUDY_STREAK_MILESTONE': {
+      const days = event.evidence?.streakDays ?? 0;
+      return { ...base, type: 'STREAK_MILESTONE_REACHED', sourceKey: `streak:${String(days)}` };
+    }
+    default:
+      return null;
+  }
+}
+
+/**
+ * Shadow-records a verified progression event into Unified RPG local state ONLY
+ * when `unifiedRpgEnabled` is true for that user. Strict no-op when disabled.
+ */
+export function recordUnifiedShadowEvent(
+  event: VerifiedProgressionEvent
+): UnifiedApplyResult | null {
+  const uid = event.ownerUid?.trim() || 'usr_guest';
+  const current = loadUnifiedCharacterProgress(uid);
+  if (!current.unifiedRpgEnabled) {
+    return null;
+  }
+  const unifiedEvent = mapVerifiedEventToUnifiedEvent(event);
+  if (!unifiedEvent) {
+    return null;
+  }
+  const result = applyUnifiedActivityOnce(current, unifiedEvent);
+  if (result.status === 'applied') {
+    saveUnifiedCharacterProgress(result.state);
+  }
+  return result;
+}

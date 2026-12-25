@@ -139,6 +139,44 @@ export async function hydratePersonalMemoryStore(
   return picked.store;
 }
 
+/**
+ * Persists Personal Memory store to IndexedDB and awaits completion.
+ * Only reports `{ ok: true }` after the IndexedDB write succeeds (or when
+ * IndexedDB is unavailable in non-browser tests, clearly notes fallback).
+ * Updates localStorage cache and emits the sync event only on success.
+ */
+export async function savePersonalMemoryStoreAsync(
+  uid: string | null | undefined,
+  store: PersonalMemoryStore
+): Promise<{ ok: true; store: PersonalMemoryStore } | { ok: false; error: string }> {
+  const safeUid = uid?.trim() || 'usr_guest';
+  const stamped: PersonalMemoryStore = {
+    ...store,
+    updatedAt: new Date().toISOString(),
+  };
+
+  const idbRes = await writePersonalMemoryToIndexedDb(safeUid, stamped);
+  if (!idbRes.ok) {
+    return { ok: false, error: idbRes.error };
+  }
+
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(
+        `${MEMORY_STORAGE_PREFIX}${safeUid}`,
+        JSON.stringify(stamped)
+      );
+      window.dispatchEvent(
+        new CustomEvent(PERSONAL_MEMORY_IDB_EVENT, { detail: { uid: safeUid, store: stamped } })
+      );
+    } catch {
+      // IndexedDB is authoritative; ignore localStorage quota error
+    }
+  }
+
+  return { ok: true, store: stamped };
+}
+
 export function savePersonalMemoryStore(
   uid: string | null | undefined,
   store: PersonalMemoryStore

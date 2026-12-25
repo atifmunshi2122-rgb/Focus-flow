@@ -9,8 +9,19 @@ interface TakeStudyQuizModalProps {
   onClose: () => void;
   onRecordAttempt: (
     quizId: string,
-    attempt: { score: number; totalQuestions: number; timeTakenSeconds: number }
+    attempt: {
+      score: number;
+      totalQuestions: number;
+      timeTakenSeconds: number;
+      attemptId?: string;
+      selectedAnswers?: Record<number, number>;
+      occurredAt?: string;
+    }
   ) => Promise<void>;
+}
+
+function makeQuizAttemptId(quizId: string): string {
+  return `att_${quizId}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
 export const TakeStudyQuizModal: React.FC<TakeStudyQuizModalProps> = ({
@@ -25,6 +36,7 @@ export const TakeStudyQuizModal: React.FC<TakeStudyQuizModalProps> = ({
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [attemptId, setAttemptId] = useState<string>('');
 
   useEffect(() => {
     if (isOpen && quiz) {
@@ -33,6 +45,7 @@ export const TakeStudyQuizModal: React.FC<TakeStudyQuizModalProps> = ({
       setSaveError(null);
       setStartTime(Date.now());
       setElapsedSeconds(0);
+      setAttemptId(makeQuizAttemptId(quiz.id));
     }
   }, [isOpen, quiz]);
 
@@ -69,10 +82,15 @@ export const TakeStudyQuizModal: React.FC<TakeStudyQuizModalProps> = ({
     setSaveError(null);
     setSubmitting(true);
     try {
+      const stableAttemptId = attemptId || makeQuizAttemptId(quiz.id);
+      if (!attemptId) setAttemptId(stableAttemptId);
       await onRecordAttempt(quiz.id, {
         score,
         totalQuestions: questions.length,
         timeTakenSeconds: elapsedSeconds,
+        attemptId: stableAttemptId,
+        selectedAnswers: { ...selectedAnswers },
+        occurredAt: new Date().toISOString(),
       });
       setSubmitted(true);
     } catch (err) {
@@ -228,6 +246,7 @@ export const TakeStudyQuizModal: React.FC<TakeStudyQuizModalProps> = ({
                 setSubmitted(false);
                 setStartTime(Date.now());
                 setElapsedSeconds(0);
+                setAttemptId(makeQuizAttemptId(quiz.id));
               }}
               className="flex items-center gap-1.5"
             >

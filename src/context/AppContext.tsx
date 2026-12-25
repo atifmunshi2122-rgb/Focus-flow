@@ -275,6 +275,7 @@ export const VALID_NAV_TABS: readonly NavTab[] = [
   'social',
   'planner',
   'my_home',
+  'mistake_memory',
   'personal_memory',
   'son_gemini',
   'avatar_studio',

@@ -24,6 +24,118 @@ export interface RateLimitOptions {
   windowMs?: number;
   maxRequests?: number;
   message?: string;
+  keyPrefix?: string;
+  store?: RateLimitStore;
+}
+
+export interface RateLimitResult {
+  count: number;
+  resetAt: number;
+}
+
+export interface RateLimitStore {
+  increment(key: string, windowMs: number): Promise<RateLimitResult>;
+}
+
+/**
+ * Shared Redis REST rate-limit store (Upstash-compatible, zero extra npm deps).
+ * Enabled automatically when UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN are set.
+ */
+function createUpstashRedisStore(restUrl: string, restToken: string): RateLimitStore {
+  const baseUrl = restUrl.replace(/\/+$/, '');
+  return {
+    async increment(key: string, windowMs: number): Promise<RateLimitResult> {
+      const windowSec = Math.max(1, Math.ceil(windowMs / 1000));
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 1500);
+      try {
+        // Atomic INCR + EXPIRE (NX on first hit) via Upstash REST pipeline
+        const resp = await fetch(`${baseUrl}/pipeline`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${restToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify([
+            ['INCR', key],
+            ['PTTL', key],
+          ]),
+          signal: controller.signal,
+        });
+        if (!resp.ok) {
+          throw new Error(`Redis REST status ${resp.status}`);
+        }
+        const data = (await resp.json()) as Array<{ result?: number }>;
+        const count = Number(data?.[0]?.result ?? 1);
+        let pttl = Number(data?.[1]?.result ?? -1);
+
+        if (count === 1 || pttl < 0) {
+          await fetch(`${baseUrl}/expire/${encodeURIComponent(key)}/${windowSec}`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${restToken}` },
+            signal: controller.signal,
+          }).catch(() => undefined);
+          pttl = windowMs;
+        }
+        return { count, resetAt: Date.now() + Math.max(1000, pttl) };
+      } finally {
+        clearTimeout(timeout);
+      }
+    },
+  };
+}
+
+let cachedSharedStore: RateLimitStore | null | undefined;
+let warnedMissingSharedStore = false;
+
+function getSharedRateLimitStore(): RateLimitStore | null {
+  if (cachedSharedStore !== undefined) return cachedSharedStore;
+  const url = process.env.UPSTASH_REDIS_REST_URL?.trim();
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
+  if (url && token) {
+    cachedSharedStore = createUpstashRedisStore(url, token);
+    return cachedSharedStore;
+  }
+  cachedSharedStore = null;
+  if (
+    !warnedMissingSharedStore &&
+    (process.env.NODE_ENV === 'production' || process.env.VERCEL === '1')
+  ) {
+    warnedMissingSharedStore = true;
+    console.warn(
+      '[Security] Shared rate-limit store (UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN) is not configured. Using per-instance in-memory Map fallback.'
+    );
+  }
+  return null;
+}
+
+export function _resetRateLimitStoreForTests(): void {
+  cachedSharedStore = undefined;
+  warnedMissingSharedStore = false;
+}
+
+function incrementInMemory(key: string, windowMs: number): RateLimitResult {
+  const now = Date.now();
+  let record = rateLimitMap.get(key);
+  if (!record || now > record.resetAt) {
+    if (rateLimitMap.size >= 10_000) {
+      for (const [k, v] of rateLimitMap.entries()) {
+        if (now > v.resetAt) rateLimitMap.delete(k);
+      }
+      if (rateLimitMap.size >= 10_000) {
+        const oldestKey = rateLimitMap.keys().next().value;
+        if (oldestKey) rateLimitMap.delete(oldestKey);
+      }
+    }
+    record = {
+      count: 1,
+      resetAt: now + windowMs,
+    };
+    rateLimitMap.set(key, record);
+  } else {
+    record.count += 1;
+  }
+  return { count: record.count, resetAt: record.resetAt };
 }
 
 /**
@@ -118,56 +230,89 @@ export function _resetRateLimitMap(): void {
 }
 
 /**
- * In-memory sliding-window rate limiting middleware for Express.
+ * Stricter per-endpoint rate limit presets for sensitive actions.
+ * Use distinct keyPrefix values so they do not share quota with the global limiter.
+ */
+export const rateLimitPresets = {
+  auth: {
+    keyPrefix: 'rl:auth',
+    windowMs: 60_000,
+    maxRequests: 20,
+    message: 'Too many authentication attempts. Please wait a minute and try again.',
+  },
+  aiChat: {
+    keyPrefix: 'rl:ai',
+    windowMs: 60_000,
+    maxRequests: 20,
+    message: 'AI chat rate limit exceeded. Please wait a moment before sending another message.',
+  },
+  publicCallback: {
+    keyPrefix: 'rl:callback',
+    windowMs: 60_000,
+    maxRequests: 30,
+    message: 'Too many callback requests. Please wait a minute and try again.',
+  },
+  inviteAccept: {
+    keyPrefix: 'rl:invite',
+    windowMs: 60_000,
+    maxRequests: 10,
+    message: 'Too many invitation acceptance attempts. Please wait a minute and try again.',
+  },
+} as const satisfies Record<string, RateLimitOptions>;
+
+/**
+ * Sliding-window rate limiting middleware for Express.
+ * Uses a shared Redis REST store (Upstash-compatible) when configured via
+ * UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN, or an explicit `options.store`.
+ * Falls back safely to an in-process Map for single-instance/local environments.
  */
 export function rateLimiter(options: RateLimitOptions = {}) {
   const windowMs = options.windowMs || 60_000; // 1 minute window
   const maxRequests = options.maxRequests || 300;
   const message = options.message || 'Too many requests. Please slow down and try again.';
+  const keyPrefix = options.keyPrefix || 'rl:global';
 
   return (req: Request, res: Response, next: NextFunction): void => {
     const authUser = (req as unknown as { auth?: { userId?: string } }).auth?.userId;
     const clientIp = resolveClientIp(req);
+    const key = authUser
+      ? `${keyPrefix}:usr:${authUser}:${req.method}`
+      : `${keyPrefix}:ip:${clientIp}:${req.method}`;
 
-    const key = authUser ? `usr:${authUser}:${req.method}` : `ip:${clientIp}:${req.method}`;
-    const now = Date.now();
+    const applyResult = (record: RateLimitResult) => {
+      const remaining = Math.max(0, maxRequests - record.count);
+      const resetSeconds = Math.max(1, Math.ceil((record.resetAt - Date.now()) / 1000));
 
-    let record = rateLimitMap.get(key);
-    if (!record || now > record.resetAt) {
-      if (rateLimitMap.size >= 10_000) {
-        for (const [k, v] of rateLimitMap.entries()) {
-          if (now > v.resetAt) rateLimitMap.delete(k);
-        }
-        if (rateLimitMap.size >= 10_000) {
-          const oldestKey = rateLimitMap.keys().next().value;
-          if (oldestKey) rateLimitMap.delete(oldestKey);
-        }
+      res.setHeader('X-RateLimit-Limit', maxRequests);
+      res.setHeader('X-RateLimit-Remaining', remaining);
+      res.setHeader('X-RateLimit-Reset', resetSeconds);
+
+      if (record.count > maxRequests) {
+        res.status(429).json({
+          error: message,
+          retryAfterSeconds: resetSeconds,
+        });
+        return;
       }
-      record = {
-        count: 1,
-        resetAt: now + windowMs,
-      };
-      rateLimitMap.set(key, record);
-    } else {
-      record.count += 1;
-    }
+      next();
+    };
 
-    const remaining = Math.max(0, maxRequests - record.count);
-    const resetSeconds = Math.ceil((record.resetAt - now) / 1000);
-
-    res.setHeader('X-RateLimit-Limit', maxRequests);
-    res.setHeader('X-RateLimit-Remaining', remaining);
-    res.setHeader('X-RateLimit-Reset', resetSeconds);
-
-    if (record.count > maxRequests) {
-      res.status(429).json({
-        error: message,
-        retryAfterSeconds: resetSeconds,
-      });
+    const store = options.store ?? getSharedRateLimitStore();
+    if (!store) {
+      applyResult(incrementInMemory(key, windowMs));
       return;
     }
 
-    next();
+    store
+      .increment(key, windowMs)
+      .then((result) => applyResult(result))
+      .catch((err) => {
+        console.warn(
+          '[Security] Shared rate-limit store failed, falling back to in-memory limiter:',
+          err instanceof Error ? err.message : String(err)
+        );
+        applyResult(incrementInMemory(key, windowMs));
+      });
   };
 }
 

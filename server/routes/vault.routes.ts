@@ -1,3 +1,4 @@
+import { rateLimiter, rateLimitPresets } from '../security.js';
 import {
   Router,
   asyncHandler,
@@ -176,7 +177,10 @@ vaultRouter.post('/joint-vaults/:vaultId/invitations', asyncHandler(async (req: 
   }
 }));
 
-vaultRouter.post('/joint-vaults/invitations/accept', asyncHandler(async (req: Request, res: Response) => {
+vaultRouter.post(
+  '/joint-vaults/invitations/accept',
+  rateLimiter(rateLimitPresets.inviteAccept),
+  asyncHandler(async (req: Request, res: Response) => {
   const auth = getAuth(req);
   const { inviteCode } = req.body || {};
   if (!inviteCode || typeof inviteCode !== 'string') {

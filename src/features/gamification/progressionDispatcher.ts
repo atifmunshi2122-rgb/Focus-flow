@@ -25,6 +25,7 @@ import {
   shouldAwardGameEvent,
   shouldTrackAcademicEvent,
 } from './gameMode/gameModeStore.ts';
+import { recordUnifiedShadowEvent } from './unified/unifiedRpgStore.ts';
 
 export const PROGRESSION_UPDATED_EVENT = 'ff-progression-updated';
 const RETRY_QUEUE_PREFIX = 'ff_progression_retry_queue_v1_';
@@ -204,6 +205,12 @@ export async function dispatchAndTrackProgressionEvent(
       hunterEligibleAtEmit,
       hunterOptionsAtEmit,
     });
+    // Optional feature-flagged shadow feed into Unified RPG core (strict no-op when disabled)
+    try {
+      recordUnifiedShadowEvent(event);
+    } catch {
+      // Never let shadow tracking affect live Study RPG or Hunter progression
+    }
     notifyProgressionUpdated({
       uid,
       eventType: event.eventType,

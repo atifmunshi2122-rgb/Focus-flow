@@ -1,3 +1,4 @@
+import { rateLimiter, rateLimitPresets } from '../security.js';
 import {
   Router,
   asyncHandler,
@@ -854,7 +855,10 @@ sonGeminiRouter.post('/son-gemini/test-connection', asyncHandler(async (req: Req
 // POST /son-gemini/chat — Strict deliberate provider routing
 // NEVER silently falls back from Gemini to FreeAI or vice versa.
 // ----------------------------------------------------
-sonGeminiRouter.post('/son-gemini/chat', asyncHandler(async (req: Request, res: Response) => {
+sonGeminiRouter.post(
+  '/son-gemini/chat',
+  rateLimiter(rateLimitPresets.aiChat),
+  asyncHandler(async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
   const auth = getAuth(req);
   if (!auth?.userId) {

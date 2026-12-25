@@ -9,6 +9,7 @@ import {
   getTopicTransition,
   isStudyTopicMastered,
   patchAndDispatchTopicFlag,
+  RetryableTopicProgressionError,
 } from '../src/features/gamification/topicProgressionBridge.ts';
 import { syncStudyProgressFromTask } from '../src/lib/study/studyTaskIntegration.ts';
 import {
@@ -312,4 +313,147 @@ test('5. patchAndDispatchTopicFlag validates topicId & single-flight retry guard
   assert.equal(r1.resolved, 1);
   assert.equal(r2.resolved, 1);
   assert.equal(getPendingProgressionRetries(uid).length, 0);
+});
+
+test('6. P0 Save Order: missing before state in cache and API throws retryable error WITHOUT saving', async () => {
+  let saveCalls = 0;
+  let fetchCalls = 0;
+  let dispatchCalls = 0;
+
+  await assert.rejects(
+    () =>
+      patchAndDispatchTopicFlag({
+        uid: 'uid_missing_before',
+        topicId: 't_missing_1',
+        flag: 'practice',
+        deps: {
+          getCachedStudyTopics: () => [],
+          getStudyTopics: async () => {
+            fetchCalls += 1;
+            return [];
+          },
+          saveStudyTopic: async () => {
+            saveCalls += 1;
+          },
+          dispatchTransition: async () => {
+            dispatchCalls += 1;
+            return { emitted: true as const, transition: 'completed' as const, report: null as never };
+          },
+        },
+      }),
+    (err: unknown) =>
+      err instanceof RetryableTopicProgressionError &&
+      err.retryable === true &&
+      err.code === 'MISSING_BEFORE_STATE'
+  );
+
+  assert.equal(fetchCalls, 1);
+  assert.equal(saveCalls, 0, 'saveStudyTopic MUST NOT run when before state is missing');
+  assert.equal(dispatchCalls, 0);
+});
+
+test('7. P0 Save Order: already soft-deleted topic is NOT saved and emits NO event', async () => {
+  let saveCalls = 0;
+  let dispatchCalls = 0;
+  const deletedTopic = makeTopic({
+    id: 't_already_deleted',
+    theory: true,
+    practice: false,
+    deletedAt: '2026-12-20T00:00:00.000Z',
+  });
+
+  const res = await patchAndDispatchTopicFlag({
+    uid: 'uid_deleted_topic',
+    topicId: deletedTopic.id,
+    flag: 'practice',
+    before: deletedTopic,
+    deps: {
+      saveStudyTopic: async () => {
+        saveCalls += 1;
+      },
+      dispatchTransition: async () => {
+        dispatchCalls += 1;
+        return { emitted: true as const, transition: 'completed' as const, report: null as never };
+      },
+    },
+  });
+
+  assert.equal(res.status, 'unchanged');
+  assert.equal(saveCalls, 0, 'saveStudyTopic MUST NOT run on a deleted topic');
+  assert.equal(dispatchCalls, 0);
+});
+
+test('8. P0 Save Order: repeating the same completion action emits progression event ONCE', async () => {
+  let currentTopic = makeTopic({ id: 't_repeat_once', theory: true, practice: false });
+  let saveCalls = 0;
+  let emittedCount = 0;
+
+  const deps = {
+    getCachedStudyTopics: () => [currentTopic],
+    getStudyTopics: async () => [currentTopic],
+    saveStudyTopic: async (patch: Partial<StudyTopic> & { id: string }) => {
+      saveCalls += 1;
+      currentTopic = { ...currentTopic, ...patch };
+    },
+    dispatchTransition: async (p: Parameters<typeof dispatchPersistedTopicTransition>[0]) => {
+      const transition = getTopicTransition(p.before, p.after);
+      if (transition === 'unchanged') {
+        return { emitted: false as const, transition, report: null };
+      }
+      emittedCount += 1;
+      return { emitted: true as const, transition, report: null as never };
+    },
+  };
+
+  const first = await patchAndDispatchTopicFlag({
+    uid: 'uid_repeat_once',
+    topicId: currentTopic.id,
+    flag: 'practice',
+    deps,
+  });
+  const second = await patchAndDispatchTopicFlag({
+    uid: 'uid_repeat_once',
+    topicId: currentTopic.id,
+    flag: 'practice',
+    deps,
+  });
+
+  assert.equal(first.status, 'dispatched');
+  assert.equal(first.transition, 'completed');
+  assert.equal(second.status, 'unchanged');
+  assert.equal(saveCalls, 2);
+  assert.equal(emittedCount, 1, 'Completion event must be sent exactly once');
+});
+
+test('9. P0 Save Order: event dispatch failure after successful save propagates after re-fetch', async () => {
+  const beforeTopic = makeTopic({ id: 't_dispatch_fail', theory: true, practice: false });
+  const events: string[] = [];
+  let persistedTopic = { ...beforeTopic };
+
+  await assert.rejects(
+    () =>
+      patchAndDispatchTopicFlag({
+        uid: 'uid_dispatch_fail',
+        topicId: beforeTopic.id,
+        flag: 'practice',
+        deps: {
+          getCachedStudyTopics: () => [beforeTopic],
+          saveStudyTopic: async (patch) => {
+            events.push('save');
+            persistedTopic = { ...persistedTopic, ...patch };
+          },
+          getStudyTopics: async () => {
+            events.push('refetch');
+            return [persistedTopic];
+          },
+          dispatchTransition: async (p) => {
+            events.push(`dispatch:${isStudyTopicMastered(p.after)}`);
+            throw new Error('Progression endpoint unavailable');
+          },
+        },
+      }),
+    /Progression endpoint unavailable/
+  );
+
+  assert.deepEqual(events, ['save', 'refetch', 'dispatch:true']);
 });

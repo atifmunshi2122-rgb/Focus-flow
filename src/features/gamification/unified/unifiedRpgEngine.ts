@@ -1,0 +1,476 @@
+/**
+ * FocusFlow Unified RPG — Pure Core Engine (Phase 2A)
+ *
+ * Implements the approved Option A XP curve:
+ * - Levels 1..10 match legacy `xp-calculator.ts` verbatim (`500 + (L-1) * 250`, Lv 10 = 13,500 XP)
+ * - Levels 11+ scale smoothly and gently (`2750 + (L-10) * 60` per level) so multi-year
+ *   progression through all 21 Rank stages remains challenging yet realistically achievable.
+ * - Infinite Level continues forever past Monarch III.
+ * - Zero destructive changes, zero Firestore calls, zero XP multipliers or demotions.
+ */
+
+import type {
+  UnifiedActivityEvent,
+  UnifiedActivityPolicy,
+  UnifiedApplyResult,
+  UnifiedCharacterProgress,
+  UnifiedLevelProgress,
+  UnifiedRankResolution,
+  UnifiedRankStageId,
+  UnifiedRankStageSpec,
+} from './unifiedRpgTypes.ts';
+
+const RECENT_EVENT_LIMIT = 500;
+const LEGACY_BASE_GAP = 500;
+const LEGACY_STEP_GAP = 250;
+const LEGACY_MAX_LEVEL = 10;
+const LV10_TO_11_GAP = 2750; // matches getXPForLevelGap(10) verbatim
+const POST_LV10_STEP_GAP = 60;
+
+/**
+ * Canonical 21-stage Rank ladder (7 tiers × 3 substages).
+ * Theme universes translate `defaultLabel` / artwork while preserving `id`.
+ */
+export const UNIFIED_RANK_STAGES: readonly UnifiedRankStageSpec[] = [
+  { id: 'E_MINUS', tierId: 'E', stageOrder: 1, substage: 1, defaultLabel: 'E−', minLevel: 1, minAcademicCount: 0, minCombatCount: 0, trialRequired: false },
+  { id: 'E', tierId: 'E', stageOrder: 2, substage: 2, defaultLabel: 'E', minLevel: 4, minAcademicCount: 2, minCombatCount: 2, trialRequired: false },
+  { id: 'E_PLUS', tierId: 'E', stageOrder: 3, substage: 3, defaultLabel: 'E+', minLevel: 8, minAcademicCount: 5, minCombatCount: 5, trialRequired: true },
+
+  { id: 'D_MINUS', tierId: 'D', stageOrder: 4, substage: 1, defaultLabel: 'D−', minLevel: 12, minAcademicCount: 10, minCombatCount: 10, trialRequired: false },
+  { id: 'D', tierId: 'D', stageOrder: 5, substage: 2, defaultLabel: 'D', minLevel: 18, minAcademicCount: 18, minCombatCount: 18, trialRequired: false },
+  { id: 'D_PLUS', tierId: 'D', stageOrder: 6, substage: 3, defaultLabel: 'D+', minLevel: 26, minAcademicCount: 28, minCombatCount: 28, trialRequired: true },
+
+  { id: 'C_MINUS', tierId: 'C', stageOrder: 7, substage: 1, defaultLabel: 'C−', minLevel: 35, minAcademicCount: 40, minCombatCount: 40, trialRequired: false },
+  { id: 'C', tierId: 'C', stageOrder: 8, substage: 2, defaultLabel: 'C', minLevel: 45, minAcademicCount: 55, minCombatCount: 55, trialRequired: false },
+  { id: 'C_PLUS', tierId: 'C', stageOrder: 9, substage: 3, defaultLabel: 'C+', minLevel: 55, minAcademicCount: 70, minCombatCount: 70, trialRequired: true },
+
+  { id: 'B_MINUS', tierId: 'B', stageOrder: 10, substage: 1, defaultLabel: 'B−', minLevel: 68, minAcademicCount: 90, minCombatCount: 90, trialRequired: false },
+  { id: 'B', tierId: 'B', stageOrder: 11, substage: 2, defaultLabel: 'B', minLevel: 82, minAcademicCount: 115, minCombatCount: 115, trialRequired: false },
+  { id: 'B_PLUS', tierId: 'B', stageOrder: 12, substage: 3, defaultLabel: 'B+', minLevel: 96, minAcademicCount: 140, minCombatCount: 140, trialRequired: true },
+
+  { id: 'A_MINUS', tierId: 'A', stageOrder: 13, substage: 1, defaultLabel: 'A−', minLevel: 112, minAcademicCount: 170, minCombatCount: 170, trialRequired: false },
+  { id: 'A', tierId: 'A', stageOrder: 14, substage: 2, defaultLabel: 'A', minLevel: 130, minAcademicCount: 205, minCombatCount: 205, trialRequired: false },
+  { id: 'A_PLUS', tierId: 'A', stageOrder: 15, substage: 3, defaultLabel: 'A+', minLevel: 150, minAcademicCount: 245, minCombatCount: 245, trialRequired: true },
+
+  { id: 'S_MINUS', tierId: 'S', stageOrder: 16, substage: 1, defaultLabel: 'S−', minLevel: 172, minAcademicCount: 290, minCombatCount: 290, trialRequired: false },
+  { id: 'S', tierId: 'S', stageOrder: 17, substage: 2, defaultLabel: 'S', minLevel: 196, minAcademicCount: 340, minCombatCount: 340, trialRequired: false },
+  { id: 'S_PLUS', tierId: 'S', stageOrder: 18, substage: 3, defaultLabel: 'S+', minLevel: 222, minAcademicCount: 400, minCombatCount: 400, trialRequired: true },
+
+  { id: 'MONARCH_I', tierId: 'MONARCH', stageOrder: 19, substage: 1, defaultLabel: 'Monarch I', minLevel: 251, minAcademicCount: 475, minCombatCount: 475, trialRequired: false },
+  { id: 'MONARCH_II', tierId: 'MONARCH', stageOrder: 20, substage: 2, defaultLabel: 'Monarch II', minLevel: 290, minAcademicCount: 560, minCombatCount: 560, trialRequired: false },
+  { id: 'MONARCH_III', tierId: 'MONARCH', stageOrder: 21, substage: 3, defaultLabel: 'Monarch III', minLevel: 335, minAcademicCount: 650, minCombatCount: 650, trialRequired: true },
+];
+
+export function getUnifiedXpForLevelGap(level: number): number {
+  const safeLevel = Math.max(1, Math.floor(Number.isFinite(level) ? level : 1));
+  if (safeLevel <= LEGACY_MAX_LEVEL) {
+    return LEGACY_BASE_GAP + (safeLevel - 1) * LEGACY_STEP_GAP;
+  }
+  return LV10_TO_11_GAP + (safeLevel - LEGACY_MAX_LEVEL) * POST_LV10_STEP_GAP;
+}
+
+export function getUnifiedTotalXpForLevel(level: number): number {
+  const safeLevel = Math.max(1, Math.floor(Number.isFinite(level) ? level : 1));
+  if (safeLevel <= 1) return 0;
+
+  if (safeLevel <= LEGACY_MAX_LEVEL) {
+    const n = safeLevel - 1;
+    return n * LEGACY_BASE_GAP + ((n * (n - 1)) / 2) * LEGACY_STEP_GAP;
+  }
+
+  // Exact cumulative XP to reach Level 10 = 13,500
+  const nLegacy = LEGACY_MAX_LEVEL - 1;
+  const xpAtLv10 = nLegacy * LEGACY_BASE_GAP + ((nLegacy * (nLegacy - 1)) / 2) * LEGACY_STEP_GAP;
+  // Add gap from 10 -> 11 (2,750) plus subsequent post-Lv10 linear steps
+  const stepsAfter10 = safeLevel - LEGACY_MAX_LEVEL; // >= 1
+  return (
+    xpAtLv10 +
+    stepsAfter10 * LV10_TO_11_GAP +
+    ((stepsAfter10 * (stepsAfter10 - 1)) / 2) * POST_LV10_STEP_GAP
+  );
+}
+
+export function calculateUnifiedLevelProgress(overallXp: number): UnifiedLevelProgress {
+  const safeXp = Math.max(0, Math.floor(Number.isFinite(overallXp) ? overallXp : 0));
+  let level = 1;
+  let remaining = safeXp;
+  while (remaining >= getUnifiedXpForLevelGap(level)) {
+    remaining -= getUnifiedXpForLevelGap(level);
+    level += 1;
+  }
+  const levelStartXp = getUnifiedTotalXpForLevel(level);
+  const levelXpRequired = getUnifiedXpForLevelGap(level);
+  const nextLevelXp = levelStartXp + levelXpRequired;
+  const currentLevelXp = safeXp - levelStartXp;
+  const progressPercent = Math.min(
+    100,
+    Math.max(0, Math.round((currentLevelXp / levelXpRequired) * 1000) / 10)
+  );
+  return {
+    overallXp: safeXp,
+    overallLevel: level,
+    levelStartXp,
+    nextLevelXp,
+    levelXpRequired,
+    currentLevelXp,
+    progressPercent,
+  };
+}
+
+export function computeRetroactiveSkillPoints(overallLevel: number): number {
+  const safeLevel = Math.max(1, Math.floor(Number.isFinite(overallLevel) ? overallLevel : 1));
+  return Math.floor(safeLevel / 2);
+}
+
+export function getAcademicContributionCount(state: UnifiedCharacterProgress): number {
+  const a = state.branchStats.academic;
+  return a.topicsMastered + a.goalsCompleted + a.revisionsCompleted + a.studySessionsCompleted;
+}
+
+export function getCombatContributionCount(state: UnifiedCharacterProgress): number {
+  const c = state.branchStats.combat;
+  return c.verifiedFocusSessions + Math.floor(c.tasksCompleted / 2) + c.streakMilestones;
+}
+
+/**
+ * Resolves the player's current 21-stage Rank strictly from Level + branch milestones + trials.
+ * Never demotes below an already-attained stage.
+ */
+export function resolveUnifiedRankStage(state: UnifiedCharacterProgress): UnifiedRankResolution {
+  const academicCount = getAcademicContributionCount(state);
+  const combatCount = getCombatContributionCount(state);
+  const trials = new Set(state.completedTrialStageIds);
+  const currentIdx = Math.max(
+    0,
+    UNIFIED_RANK_STAGES.findIndex((s) => s.id === state.currentStageId)
+  );
+
+  let highestIdx = currentIdx;
+  for (let i = currentIdx + 1; i < UNIFIED_RANK_STAGES.length; i++) {
+    const prev = UNIFIED_RANK_STAGES[i - 1];
+    const candidate = UNIFIED_RANK_STAGES[i];
+    const meetsStats =
+      state.overallLevel >= candidate.minLevel &&
+      academicCount >= candidate.minAcademicCount &&
+      combatCount >= candidate.minCombatCount;
+    const trialOk = !prev.trialRequired || trials.has(prev.id);
+    if (meetsStats && trialOk) {
+      highestIdx = i;
+    } else {
+      break;
+    }
+  }
+
+  const stage = UNIFIED_RANK_STAGES[highestIdx];
+  const nextStage = UNIFIED_RANK_STAGES[highestIdx + 1] ?? null;
+  const eligibleForNextTrial = Boolean(
+    nextStage &&
+      stage.trialRequired &&
+      !trials.has(stage.id) &&
+      state.overallLevel >= nextStage.minLevel &&
+      academicCount >= nextStage.minAcademicCount &&
+      combatCount >= nextStage.minCombatCount
+  );
+
+  const monarchIIIMinLevel = UNIFIED_RANK_STAGES[UNIFIED_RANK_STAGES.length - 1].minLevel;
+  const prestigeLevelOffset =
+    stage.id === 'MONARCH_III' ? Math.max(0, state.overallLevel - monarchIIIMinLevel) : 0;
+
+  return {
+    stage,
+    nextStage,
+    eligibleForNextTrial,
+    isMaxRankStage: stage.id === 'MONARCH_III',
+    prestigeLevelOffset,
+  };
+}
+
+export function createDefaultUnifiedCharacterProgress(
+  ownerUid: string,
+  options?: { unifiedRpgEnabled?: boolean }
+): UnifiedCharacterProgress {
+  return {
+    ownerUid: ownerUid.trim() || 'usr_guest',
+    unifiedRpgEnabled: Boolean(options?.unifiedRpgEnabled),
+    overallXp: 0,
+    overallLevel: 1,
+    currentStageId: 'E_MINUS',
+    completedTrialStageIds: [],
+    skillPointsTotal: 0,
+    skillPointsSpent: 0,
+    branchStats: {
+      academic: {
+        topicsMastered: 0,
+        revisionsCompleted: 0,
+        goalsCompleted: 0,
+        studySessionsCompleted: 0,
+      },
+      combat: {
+        verifiedFocusSessions: 0,
+        verifiedFocusMinutes: 0,
+        tasksCompleted: 0,
+        habitsCompleted: 0,
+        streakMilestones: 0,
+      },
+    },
+    questProgress: 0,
+    bossProgress: 0,
+    lifetimeUniqueSourceKeys: [],
+    processedEventIds: [],
+    lastEventAt: null,
+    schemaVersion: 1,
+  };
+}
+
+/**
+ * Central reward policy mapping a verified activity to one Overall XP award.
+ * Reopening a topic never grants negative or duplicate XP.
+ */
+export function resolveUnifiedActivityPolicy(event: UnifiedActivityEvent): UnifiedActivityPolicy | null {
+  switch (event.type) {
+    case 'STUDY_TOPIC_MASTERED':
+      return {
+        overallXp: 60,
+        academicDelta: 1,
+        combatDelta: 0,
+        questProgressDelta: 1,
+        bossProgressDelta: 1,
+        lifetimeUnique: true,
+      };
+    case 'STUDY_TOPIC_REOPENED':
+      return {
+        overallXp: 0,
+        academicDelta: 0,
+        combatDelta: 0,
+        questProgressDelta: 0,
+        bossProgressDelta: 0,
+        lifetimeUnique: false,
+      };
+    case 'STUDY_REVISION_COMPLETED':
+      return {
+        overallXp: 20,
+        academicDelta: 1,
+        combatDelta: 0,
+        questProgressDelta: 1,
+        bossProgressDelta: 1,
+        lifetimeUnique: true,
+      };
+    case 'STUDY_GOAL_COMPLETED':
+      return {
+        overallXp: 50,
+        academicDelta: 1,
+        combatDelta: 0,
+        questProgressDelta: 1,
+        bossProgressDelta: 2,
+        lifetimeUnique: true,
+      };
+    case 'VERIFIED_STUDY_SESSION_COMPLETED':
+    case 'VERIFIED_FOCUS_SESSION_COMPLETED': {
+      const mins = Math.max(0, Math.round(Number(event.metadata?.durationMinutes ?? 0)));
+      if (mins < 5) return null;
+      const xp = Math.max(4, Math.round(mins * 0.8));
+      const isStudy = event.type === 'VERIFIED_STUDY_SESSION_COMPLETED';
+      return {
+        overallXp: xp,
+        academicDelta: isStudy ? 1 : 0,
+        combatDelta: 1,
+        questProgressDelta: 1,
+        bossProgressDelta: 1,
+        lifetimeUnique: true,
+      };
+    }
+    case 'TASK_COMPLETED':
+      return {
+        overallXp: 10,
+        academicDelta: 0,
+        combatDelta: 1,
+        questProgressDelta: 1,
+        bossProgressDelta: 0,
+        lifetimeUnique: true,
+      };
+    case 'HABIT_COMPLETED':
+      return {
+        overallXp: 5,
+        academicDelta: 0,
+        combatDelta: 1,
+        questProgressDelta: 1,
+        bossProgressDelta: 0,
+        lifetimeUnique: true,
+      };
+    case 'STREAK_MILESTONE_REACHED':
+      return {
+        overallXp: 40,
+        academicDelta: 0,
+        combatDelta: 1,
+        questProgressDelta: 1,
+        bossProgressDelta: 2,
+        lifetimeUnique: true,
+      };
+    case 'ACHIEVEMENT_UNLOCKED':
+      return {
+        overallXp: 50,
+        academicDelta: 0,
+        combatDelta: 0,
+        questProgressDelta: 0,
+        bossProgressDelta: 1,
+        lifetimeUnique: true,
+      };
+    default:
+      return null;
+  }
+}
+
+/**
+ * Pure single-ledger idempotent progression reducer:
+ * One Real Activity -> One Verified Event -> One Overall XP Award -> All Relevant Counters.
+ */
+export function applyUnifiedActivityOnce(
+  state: UnifiedCharacterProgress,
+  event: UnifiedActivityEvent,
+  policyOverride?: UnifiedActivityPolicy
+): UnifiedApplyResult {
+  if (
+    !event.verified ||
+    !event.eventId.trim() ||
+    !event.sourceKey.trim() ||
+    event.ownerUid.trim() !== state.ownerUid
+  ) {
+    return {
+      status: 'ineligible',
+      reason: event.ownerUid.trim() !== state.ownerUid ? 'owner_mismatch' : 'unverified_or_invalid_event',
+      xpAwarded: 0,
+      levelsGained: 0,
+      skillPointsAwarded: 0,
+      state,
+    };
+  }
+
+  if (state.processedEventIds.includes(event.eventId)) {
+    return {
+      status: 'duplicate',
+      reason: 'duplicate_event_id',
+      xpAwarded: 0,
+      levelsGained: 0,
+      skillPointsAwarded: 0,
+      state,
+    };
+  }
+
+  const policy = policyOverride ?? resolveUnifiedActivityPolicy(event);
+  if (!policy) {
+    return {
+      status: 'ineligible',
+      reason: 'policy_ineligible',
+      xpAwarded: 0,
+      levelsGained: 0,
+      skillPointsAwarded: 0,
+      state,
+    };
+  }
+
+  if (policy.lifetimeUnique && state.lifetimeUniqueSourceKeys.includes(event.sourceKey)) {
+    return {
+      status: 'duplicate',
+      reason: 'duplicate_lifetime_source_key',
+      xpAwarded: 0,
+      levelsGained: 0,
+      skillPointsAwarded: 0,
+      state,
+    };
+  }
+
+  const nextOverallXp = state.overallXp + policy.overallXp;
+  const levelInfo = calculateUnifiedLevelProgress(nextOverallXp);
+  const levelsGained = Math.max(0, levelInfo.overallLevel - state.overallLevel);
+  const expectedSkillPoints = computeRetroactiveSkillPoints(levelInfo.overallLevel);
+  const skillPointsAwarded = Math.max(0, expectedSkillPoints - state.skillPointsTotal);
+
+  const academic = { ...state.branchStats.academic };
+  const combat = { ...state.branchStats.combat };
+
+  switch (event.type) {
+    case 'STUDY_TOPIC_MASTERED':
+      academic.topicsMastered += policy.academicDelta;
+      break;
+    case 'STUDY_REVISION_COMPLETED':
+      academic.revisionsCompleted += policy.academicDelta;
+      break;
+    case 'STUDY_GOAL_COMPLETED':
+      academic.goalsCompleted += policy.academicDelta;
+      break;
+    case 'VERIFIED_STUDY_SESSION_COMPLETED':
+      academic.studySessionsCompleted += policy.academicDelta;
+      combat.verifiedFocusSessions += policy.combatDelta;
+      combat.verifiedFocusMinutes += Math.max(0, Math.round(Number(event.metadata?.durationMinutes ?? 0)));
+      break;
+    case 'VERIFIED_FOCUS_SESSION_COMPLETED':
+      combat.verifiedFocusSessions += policy.combatDelta;
+      combat.verifiedFocusMinutes += Math.max(0, Math.round(Number(event.metadata?.durationMinutes ?? 0)));
+      break;
+    case 'TASK_COMPLETED':
+      combat.tasksCompleted += policy.combatDelta;
+      break;
+    case 'HABIT_COMPLETED':
+      combat.habitsCompleted += policy.combatDelta;
+      break;
+    case 'STREAK_MILESTONE_REACHED':
+      combat.streakMilestones += policy.combatDelta;
+      break;
+    default:
+      break;
+  }
+
+  const nextLifetimeKeys = policy.lifetimeUnique
+    ? [...state.lifetimeUniqueSourceKeys, event.sourceKey]
+    : state.lifetimeUniqueSourceKeys;
+
+  const nextProcessedIds = [event.eventId, ...state.processedEventIds].slice(0, RECENT_EVENT_LIMIT);
+
+  const provisional: UnifiedCharacterProgress = {
+    ...state,
+    overallXp: nextOverallXp,
+    overallLevel: levelInfo.overallLevel,
+    skillPointsTotal: state.skillPointsTotal + skillPointsAwarded,
+    branchStats: { academic, combat },
+    questProgress: state.questProgress + policy.questProgressDelta,
+    bossProgress: state.bossProgress + policy.bossProgressDelta,
+    lifetimeUniqueSourceKeys: nextLifetimeKeys,
+    processedEventIds: nextProcessedIds,
+    lastEventAt: event.occurredAt,
+  };
+
+  const rankResolution = resolveUnifiedRankStage(provisional);
+  const nextState: UnifiedCharacterProgress = {
+    ...provisional,
+    currentStageId: rankResolution.stage.id,
+  };
+
+  return {
+    status: 'applied',
+    xpAwarded: policy.overallXp,
+    levelsGained,
+    skillPointsAwarded,
+    state: nextState,
+  };
+}
+
+/**
+ * Unlocks a Promotion Trial completion without mutating XP or demoting rank.
+ */
+export function recordPromotionTrialCompletion(
+  state: UnifiedCharacterProgress,
+  stageId: UnifiedRankStageId
+): UnifiedCharacterProgress {
+  const completed = state.completedTrialStageIds.includes(stageId)
+    ? state.completedTrialStageIds
+    : [...state.completedTrialStageIds, stageId];
+  const updated: UnifiedCharacterProgress = {
+    ...state,
+    completedTrialStageIds: completed,
+  };
+  const resolved = resolveUnifiedRankStage(updated);
+  return {
+    ...updated,
+    currentStageId: resolved.stage.id,
+  };
+}

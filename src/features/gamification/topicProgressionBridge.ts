@@ -102,13 +102,39 @@ export interface PatchAndDispatchTopicFlagResult {
   error?: string;
 }
 
+export class RetryableTopicProgressionError extends Error {
+  readonly code: string;
+  readonly retryable = true;
+  readonly topicId: string;
+
+  constructor(code: string, topicId: string, message: string) {
+    super(message);
+    this.name = 'RetryableTopicProgressionError';
+    this.code = code;
+    this.topicId = topicId;
+  }
+}
+
+export interface PatchAndDispatchTopicFlagDeps {
+  getCachedStudyTopics?: () => StudyTopic[] | null | undefined;
+  getStudyTopics?: () => Promise<StudyTopic[]>;
+  saveStudyTopic?: (topic: Partial<StudyTopic> & { id: string }) => Promise<unknown>;
+  dispatchTransition?: typeof dispatchPersistedTopicTransition;
+}
+
 /**
  * Safely persists a single topic flag (`theory` or `practice`) and dispatches
  * `STUDY_TOPIC_COMPLETED` ONLY if the persisted change genuinely transitioned
  * the topic from incomplete -> mastered.
  *
- * Returns an explicit status so callers never mistake a missing before-state
- * or save failure for a successful progression dispatch.
+ * Strict save order:
+ * 1. Retrieve `before` state (caller -> cache -> API)
+ * 2. Check if already deleted (do NOT save if deleted)
+ * 3. If `before` state is missing, do NOT save; throw RetryableTopicProgressionError
+ * 4. Perform save
+ * 5. Re-fetch state after save
+ * 6. Verify transition from incomplete -> mastered
+ * 7. Dispatch progression event exactly once (never emit for duplicate completion)
  */
 export async function patchAndDispatchTopicFlag(params: {
   uid: string | null | undefined;
@@ -116,35 +142,58 @@ export async function patchAndDispatchTopicFlag(params: {
   flag: 'theory' | 'practice';
   before?: StudyTopic | null;
   timezone?: string;
+  deps?: PatchAndDispatchTopicFlagDeps;
 }): Promise<PatchAndDispatchTopicFlagResult> {
   const topicId = typeof params.topicId === 'string' ? params.topicId.trim() : '';
   if (!topicId) {
     return { status: 'invalid_topic', error: 'Missing topicId.' };
   }
 
+  const getCached = params.deps?.getCachedStudyTopics ?? (() => clientDataCache.getStudyTopics());
+  const fetchTopics = params.deps?.getStudyTopics ?? (() => api.getStudyTopics());
+  const saveTopic = params.deps?.saveStudyTopic ?? ((t) => api.saveStudyTopic(t));
+  const dispatchTransition = params.deps?.dispatchTransition ?? dispatchPersistedTopicTransition;
+
   const uid = params.uid?.trim() || 'usr_guest';
+
+  // Step 1: Retrieve 'before' state (caller -> cache -> API)
   let before: StudyTopic | undefined =
     params.before && params.before.id === topicId ? params.before : undefined;
 
   if (!before) {
-    const cached = clientDataCache.getStudyTopics();
+    const cached = getCached();
     before = Array.isArray(cached) ? cached.find((t) => t.id === topicId) : undefined;
   }
 
   if (!before) {
     try {
-      const all = await api.getStudyTopics();
+      const all = await fetchTopics();
       if (Array.isArray(all)) {
         before = all.find((t) => t.id === topicId);
       }
     } catch {
-      // Do not fabricate before-state if lookup fails
+      // Fall through to missing_before_state retryable error without saving
     }
   }
 
+  // Step 2: Check if already deleted — do NOT save
+  if (before?.deletedAt) {
+    return { status: 'unchanged', transition: 'unchanged' };
+  }
+
+  // Step 3: If 'before' state is missing, do NOT save; throw retryable error
+  if (!before) {
+    throw new RetryableTopicProgressionError(
+      'MISSING_BEFORE_STATE',
+      topicId,
+      `Cannot safely save study topic "${topicId}" because prior state is missing from cache and API. Refresh and retry.`
+    );
+  }
+
+  // Step 4: Perform save only after validating before-state
   const nowIso = new Date().toISOString();
   try {
-    await api.saveStudyTopic({
+    await saveTopic({
       id: topicId,
       [params.flag]: true,
       updatedAt: nowIso,
@@ -156,24 +205,32 @@ export async function patchAndDispatchTopicFlag(params: {
     };
   }
 
-  if (!before) {
-    return { status: 'missing_before_state' };
-  }
-  if (before.deletedAt) {
-    return { status: 'unchanged', transition: 'unchanged' };
-  }
-
-  const after: StudyTopic = {
+  // Step 5: Re-fetch authoritative state after save
+  let after: StudyTopic = {
     ...before,
     [params.flag]: true,
     updatedAt: nowIso,
   };
-  const res = await dispatchPersistedTopicTransition({
+  try {
+    const refreshedTopics = await fetchTopics();
+    if (Array.isArray(refreshedTopics)) {
+      const found = refreshedTopics.find((t) => t.id === topicId);
+      if (found) {
+        after = found;
+      }
+    }
+  } catch {
+    // If post-save re-fetch fails transiently, proceed with merged post-save state
+    // so verified progression is not silently dropped.
+  }
+
+  // Step 6 & 7: Verify transition and send progression event exactly once
+  const res = await dispatchTransition({
     uid,
     before,
     after,
     sourceModule: 'study_os',
-    occurredAt: nowIso,
+    occurredAt: after.updatedAt || nowIso,
     timezone: params.timezone,
   });
 

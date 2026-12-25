@@ -34,7 +34,7 @@ import {
   markMemoryResolved,
   restorePersonalMemoryBackup,
   reviewPersonalMemory,
-  savePersonalMemoryStore,
+  savePersonalMemoryStoreAsync,
   snoozeMemoryReminder,
 } from '../engine/personalMemoryEngine.ts';
 import {
@@ -70,6 +70,9 @@ export const PersonalMemoryOSView: React.FC = () => {
   );
 
   const [store, setStore] = useState<PersonalMemoryStore>(() => loadPersonalMemoryStore(uid));
+  const [isHydrating, setIsHydrating] = useState(true);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [pendingRetryStore, setPendingRetryStore] = useState<PersonalMemoryStore | null>(null);
   const [tab, setTab] = useState<MemoryTab>('overview');
   const [search, setSearch] = useState('');
 
@@ -97,23 +100,47 @@ export const PersonalMemoryOSView: React.FC = () => {
   const [ctxTag, setCtxTag] = useState('');
 
   useEffect(() => {
+    let cancelled = false;
+    setIsHydrating(true);
+    setSaveError(null);
+    setPendingRetryStore(null);
     setStore(loadPersonalMemoryStore(uid));
-    void hydratePersonalMemoryStore(uid).then((hydrated) => {
-      setStore(hydrated);
-    });
+    void hydratePersonalMemoryStore(uid)
+      .then((hydrated) => {
+        if (!cancelled) {
+          setStore(hydrated);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsHydrating(false);
+        }
+      });
     const onExternalUpdate = (e: Event) => {
       const detail = (e as CustomEvent<{ uid?: string; store?: PersonalMemoryStore }>).detail;
-      if (detail?.uid === uid && detail.store) {
+      if (!cancelled && detail?.uid === uid && detail.store) {
         setStore(detail.store);
       }
     };
     window.addEventListener(PERSONAL_MEMORY_IDB_EVENT, onExternalUpdate);
-    return () => window.removeEventListener(PERSONAL_MEMORY_IDB_EVENT, onExternalUpdate);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(PERSONAL_MEMORY_IDB_EVENT, onExternalUpdate);
+    };
   }, [uid]);
 
-  const persist = (next: PersonalMemoryStore) => {
-    setStore(next);
-    savePersonalMemoryStore(uid, next);
+  const persist = async (next: PersonalMemoryStore): Promise<boolean> => {
+    setSaveError(null);
+    setPendingRetryStore(null);
+    const res = await savePersonalMemoryStoreAsync(uid, next);
+    if (!res.ok) {
+      setSaveError(res.error || 'Failed to save Personal Memory to IndexedDB.');
+      setPendingRetryStore(next);
+      showToast('Failed to save memory locally. Please retry.', 'error');
+      return false;
+    }
+    setStore(res.store);
+    return true;
   };
 
   const linkedMistakeCount = useMemo(
@@ -127,8 +154,12 @@ export const PersonalMemoryOSView: React.FC = () => {
     [store.customCategories]
   );
 
-  const handleAddMemory = (e: React.FormEvent) => {
+  const handleAddMemory = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isHydrating) {
+      showToast('Still loading memories. Please wait a moment.', 'info');
+      return;
+    }
     if (!memTitle.trim() && !memContent.trim()) {
       showToast('Enter a memory title or content', 'error');
       return;
@@ -160,7 +191,8 @@ export const PersonalMemoryOSView: React.FC = () => {
       },
       todayStr
     );
-    persist(res.store);
+    const saved = await persist(res.store);
+    if (!saved) return;
     setMemTitle('');
     setMemContent('');
     setMemTopic('');
@@ -169,11 +201,13 @@ export const PersonalMemoryOSView: React.FC = () => {
     showToast('Memory saved locally (0 Firestore writes)', 'success');
   };
 
-  const handleInboxCapture = (e: React.FormEvent) => {
+  const handleInboxCapture = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isHydrating) return;
     if (!inbTitle.trim() && !inbContent.trim()) return;
     const res = captureToInbox(store, uid, { title: inbTitle, content: inbContent });
-    persist(res.store);
+    const saved = await persist(res.store);
+    if (!saved) return;
     setInbTitle('');
     setInbContent('');
     showToast(
@@ -182,8 +216,9 @@ export const PersonalMemoryOSView: React.FC = () => {
     );
   };
 
-  const handleAddLesson = (e: React.FormEvent) => {
+  const handleAddLesson = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isHydrating) return;
     if (!lesTitle.trim() || !lesRemember.trim()) {
       showToast('Enter a lesson title and what to remember', 'error');
       return;
@@ -194,7 +229,8 @@ export const PersonalMemoryOSView: React.FC = () => {
       whatIShouldRemember: lesRemember,
       topicId: lesTopic || undefined,
     });
-    persist(res.store);
+    const saved = await persist(res.store);
+    if (!saved) return;
     setLesTitle('');
     setLesHappened('');
     setLesRemember('');
@@ -263,6 +299,25 @@ export const PersonalMemoryOSView: React.FC = () => {
 
   return (
     <div className="space-y-5">
+      {isHydrating && (
+        <div className="p-3 rounded-xl border border-indigo-400/30 bg-indigo-500/10 text-xs text-indigo-200">
+          Loading local Personal Memory database...
+        </div>
+      )}
+      {saveError && (
+        <div className="p-3 rounded-xl border border-rose-500/40 bg-rose-500/10 text-xs text-rose-200 flex flex-wrap items-center justify-between gap-2">
+          <span>Save failed: {saveError}</span>
+          {pendingRetryStore && (
+            <ThemeButton
+              size="sm"
+              variant="danger"
+              onClick={() => void persist(pendingRetryStore)}
+            >
+              Retry Save
+            </ThemeButton>
+          )}
+        </div>
+      )}
       {activeReminder && (
         <ThemeCard className="p-4 border-amber-400/50 bg-amber-500/5 space-y-2 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">

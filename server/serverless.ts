@@ -3,7 +3,9 @@ import { apiRouter } from './routes.js';
 import { securityHeaders, corsHandler, errorHandler, configureTrustProxy } from './security.js';
 
 const app = express();
-configureTrustProxy(app, process.env.TRUST_PROXY || 'true');
+// Default strictly to 1 hop on Vercel (single edge proxy), or false elsewhere.
+// Never blindly trust all proxies ('true') when TRUST_PROXY is unset.
+configureTrustProxy(app, process.env.TRUST_PROXY ?? (process.env.VERCEL === '1' ? '1' : undefined));
 
 app.use(securityHeaders);
 app.use(corsHandler);

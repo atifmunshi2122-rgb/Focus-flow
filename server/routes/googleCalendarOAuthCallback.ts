@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { googleCalendarService } from '../integrations/googleCalendarService.js';
+import { rateLimiter, rateLimitPresets } from '../security.js';
 
 export const googleCalendarOAuthCallbackRouter = Router();
 
@@ -22,6 +23,7 @@ function serializeJsString(value: string): string {
  */
 googleCalendarOAuthCallbackRouter.get(
   '/integrations/google-calendar/oauth/callback',
+  rateLimiter(rateLimitPresets.publicCallback),
   async (req: Request, res: Response) => {
     const code = req.query.code as string;
     const state = req.query.state as string;

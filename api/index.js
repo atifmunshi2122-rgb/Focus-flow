@@ -9210,6 +9210,89 @@ var cleanupTimer = setInterval(() => {
 if (cleanupTimer.unref) {
   cleanupTimer.unref();
 }
+function createUpstashRedisStore(restUrl, restToken) {
+  const baseUrl = restUrl.replace(/\/+$/, "");
+  return {
+    async increment(key, windowMs) {
+      const windowSec = Math.max(1, Math.ceil(windowMs / 1e3));
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 1500);
+      try {
+        const resp = await fetch(`${baseUrl}/pipeline`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${restToken}`,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify([
+            ["INCR", key],
+            ["PTTL", key]
+          ]),
+          signal: controller.signal
+        });
+        if (!resp.ok) {
+          throw new Error(`Redis REST status ${resp.status}`);
+        }
+        const data = await resp.json();
+        const count = Number(data?.[0]?.result ?? 1);
+        let pttl = Number(data?.[1]?.result ?? -1);
+        if (count === 1 || pttl < 0) {
+          await fetch(`${baseUrl}/expire/${encodeURIComponent(key)}/${windowSec}`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${restToken}` },
+            signal: controller.signal
+          }).catch(() => void 0);
+          pttl = windowMs;
+        }
+        return { count, resetAt: Date.now() + Math.max(1e3, pttl) };
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+  };
+}
+var cachedSharedStore;
+var warnedMissingSharedStore = false;
+function getSharedRateLimitStore() {
+  if (cachedSharedStore !== void 0) return cachedSharedStore;
+  const url = process.env.UPSTASH_REDIS_REST_URL?.trim();
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
+  if (url && token) {
+    cachedSharedStore = createUpstashRedisStore(url, token);
+    return cachedSharedStore;
+  }
+  cachedSharedStore = null;
+  if (!warnedMissingSharedStore && (process.env.NODE_ENV === "production" || process.env.VERCEL === "1")) {
+    warnedMissingSharedStore = true;
+    console.warn(
+      "[Security] Shared rate-limit store (UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN) is not configured. Using per-instance in-memory Map fallback."
+    );
+  }
+  return null;
+}
+function incrementInMemory(key, windowMs) {
+  const now = Date.now();
+  let record = rateLimitMap.get(key);
+  if (!record || now > record.resetAt) {
+    if (rateLimitMap.size >= 1e4) {
+      for (const [k, v] of rateLimitMap.entries()) {
+        if (now > v.resetAt) rateLimitMap.delete(k);
+      }
+      if (rateLimitMap.size >= 1e4) {
+        const oldestKey = rateLimitMap.keys().next().value;
+        if (oldestKey) rateLimitMap.delete(oldestKey);
+      }
+    }
+    record = {
+      count: 1,
+      resetAt: now + windowMs
+    };
+    rateLimitMap.set(key, record);
+  } else {
+    record.count += 1;
+  }
+  return { count: record.count, resetAt: record.resetAt };
+}
 function configureTrustProxy(app2, trustProxyEnv) {
   if (!trustProxyEnv || trustProxyEnv.trim() === "" || trustProxyEnv === "false" || trustProxyEnv === "0") {
     app2.set("trust proxy", false);
@@ -9257,47 +9340,68 @@ function resolveClientIp(req) {
   }
   return rawIp;
 }
+var rateLimitPresets = {
+  auth: {
+    keyPrefix: "rl:auth",
+    windowMs: 6e4,
+    maxRequests: 20,
+    message: "Too many authentication attempts. Please wait a minute and try again."
+  },
+  aiChat: {
+    keyPrefix: "rl:ai",
+    windowMs: 6e4,
+    maxRequests: 20,
+    message: "AI chat rate limit exceeded. Please wait a moment before sending another message."
+  },
+  publicCallback: {
+    keyPrefix: "rl:callback",
+    windowMs: 6e4,
+    maxRequests: 30,
+    message: "Too many callback requests. Please wait a minute and try again."
+  },
+  inviteAccept: {
+    keyPrefix: "rl:invite",
+    windowMs: 6e4,
+    maxRequests: 10,
+    message: "Too many invitation acceptance attempts. Please wait a minute and try again."
+  }
+};
 function rateLimiter(options = {}) {
   const windowMs = options.windowMs || 6e4;
   const maxRequests = options.maxRequests || 300;
   const message = options.message || "Too many requests. Please slow down and try again.";
+  const keyPrefix = options.keyPrefix || "rl:global";
   return (req, res, next) => {
     const authUser = req.auth?.userId;
     const clientIp = resolveClientIp(req);
-    const key = authUser ? `usr:${authUser}:${req.method}` : `ip:${clientIp}:${req.method}`;
-    const now = Date.now();
-    let record = rateLimitMap.get(key);
-    if (!record || now > record.resetAt) {
-      if (rateLimitMap.size >= 1e4) {
-        for (const [k, v] of rateLimitMap.entries()) {
-          if (now > v.resetAt) rateLimitMap.delete(k);
-        }
-        if (rateLimitMap.size >= 1e4) {
-          const oldestKey = rateLimitMap.keys().next().value;
-          if (oldestKey) rateLimitMap.delete(oldestKey);
-        }
+    const key = authUser ? `${keyPrefix}:usr:${authUser}:${req.method}` : `${keyPrefix}:ip:${clientIp}:${req.method}`;
+    const applyResult = (record) => {
+      const remaining = Math.max(0, maxRequests - record.count);
+      const resetSeconds = Math.max(1, Math.ceil((record.resetAt - Date.now()) / 1e3));
+      res.setHeader("X-RateLimit-Limit", maxRequests);
+      res.setHeader("X-RateLimit-Remaining", remaining);
+      res.setHeader("X-RateLimit-Reset", resetSeconds);
+      if (record.count > maxRequests) {
+        res.status(429).json({
+          error: message,
+          retryAfterSeconds: resetSeconds
+        });
+        return;
       }
-      record = {
-        count: 1,
-        resetAt: now + windowMs
-      };
-      rateLimitMap.set(key, record);
-    } else {
-      record.count += 1;
-    }
-    const remaining = Math.max(0, maxRequests - record.count);
-    const resetSeconds = Math.ceil((record.resetAt - now) / 1e3);
-    res.setHeader("X-RateLimit-Limit", maxRequests);
-    res.setHeader("X-RateLimit-Remaining", remaining);
-    res.setHeader("X-RateLimit-Reset", resetSeconds);
-    if (record.count > maxRequests) {
-      res.status(429).json({
-        error: message,
-        retryAfterSeconds: resetSeconds
-      });
+      next();
+    };
+    const store = options.store ?? getSharedRateLimitStore();
+    if (!store) {
+      applyResult(incrementInMemory(key, windowMs));
       return;
     }
-    next();
+    store.increment(key, windowMs).then((result) => applyResult(result)).catch((err) => {
+      console.warn(
+        "[Security] Shared rate-limit store failed, falling back to in-memory limiter:",
+        err instanceof Error ? err.message : String(err)
+      );
+      applyResult(incrementInMemory(key, windowMs));
+    });
   };
 }
 function securityHeaders(req, res, next) {
@@ -16147,6 +16251,7 @@ function serializeJsString(value) {
 }
 googleCalendarOAuthCallbackRouter.get(
   "/integrations/google-calendar/oauth/callback",
+  rateLimiter(rateLimitPresets.publicCallback),
   async (req, res) => {
     const code = req.query.code;
     const state = req.query.state;
@@ -23773,32 +23878,36 @@ vaultRouter.post("/joint-vaults/:vaultId/invitations", asyncHandler(async (req, 
     res.status(400).json({ error: msg });
   }
 }));
-vaultRouter.post("/joint-vaults/invitations/accept", asyncHandler(async (req, res) => {
-  const auth = getAuth(req);
-  const { inviteCode } = req.body || {};
-  if (!inviteCode || typeof inviteCode !== "string") {
-    res.status(400).json({ error: "Invite code is required" });
-    return;
-  }
-  try {
-    const result = await vaultBackendService.acceptVaultInvitation(inviteCode, {
-      id: auth.userId,
-      email: auth.email,
-      name: auth.name,
-      isGuest: auth.isGuest
-    });
-    if (auth.isGuest) {
-      await dbService.flush();
+vaultRouter.post(
+  "/joint-vaults/invitations/accept",
+  rateLimiter(rateLimitPresets.inviteAccept),
+  asyncHandler(async (req, res) => {
+    const auth = getAuth(req);
+    const { inviteCode } = req.body || {};
+    if (!inviteCode || typeof inviteCode !== "string") {
+      res.status(400).json({ error: "Invite code is required" });
+      return;
     }
-    const summary = await vaultBackendService.getVaultSummary(result.vault.id, auth.userId);
-    res.json(summary || result);
-  } catch (err) {
-    const status = err?.status || 400;
-    const code = err?.code || (status === 503 ? "FIREBASE_ADMIN_NOT_CONFIGURED" : "VAULT_ERROR");
-    const msg = err instanceof Error ? err.message : "Failed to accept invitation";
-    res.status(status).json({ error: msg, code });
-  }
-}));
+    try {
+      const result = await vaultBackendService.acceptVaultInvitation(inviteCode, {
+        id: auth.userId,
+        email: auth.email,
+        name: auth.name,
+        isGuest: auth.isGuest
+      });
+      if (auth.isGuest) {
+        await dbService.flush();
+      }
+      const summary = await vaultBackendService.getVaultSummary(result.vault.id, auth.userId);
+      res.json(summary || result);
+    } catch (err) {
+      const status = err?.status || 400;
+      const code = err?.code || (status === 503 ? "FIREBASE_ADMIN_NOT_CONFIGURED" : "VAULT_ERROR");
+      const msg = err instanceof Error ? err.message : "Failed to accept invitation";
+      res.status(status).json({ error: msg, code });
+    }
+  })
+);
 vaultRouter.post("/joint-vaults/invitations/reject", asyncHandler(async (req, res) => {
   const auth = getAuth(req);
   const { inviteCode } = req.body || {};
@@ -24640,354 +24749,358 @@ sonGeminiRouter.post("/son-gemini/test-connection", asyncHandler(async (req, res
     });
   }
 }));
-sonGeminiRouter.post("/son-gemini/chat", asyncHandler(async (req, res) => {
-  res.setHeader("Cache-Control", "no-store");
-  const auth = getAuth(req);
-  if (!auth?.userId) {
-    res.status(401).json({ ok: false, status: "DISABLED", error: "Authentication required." });
-    return;
-  }
-  const body = req.body && typeof req.body === "object" ? req.body : {};
-  const requestedProviderRaw = typeof body.provider === "string" && body.provider.trim() ? body.provider.trim().toLowerCase() : getDefaultServerProvider();
-  const provider = requestedProviderRaw === "freeai" ? "freeai" : "gemini";
-  const keys = getServerGeminiKeys();
-  const freeai = getServerFreeAIConfig();
-  if (provider === "gemini" && keys.length === 0) {
-    res.status(503).json({
-      ok: false,
-      status: "NOT_CONFIGURED",
-      provider: "gemini",
-      error: "Google Gemini API key is not configured on the server. Add GEMINI_API_KEY in environment variables or switch provider to FreeAI in settings."
-    });
-    return;
-  }
-  if (provider === "freeai" && !freeai) {
-    res.status(503).json({
-      ok: false,
-      status: "NOT_CONFIGURED",
-      provider: "freeai",
-      error: "FreeAI API key is not configured on the server. Add FREEAI_API_KEY in environment variables or switch provider to Google Gemini in settings."
-    });
-    return;
-  }
-  const messages = Array.isArray(body.messages) ? body.messages.slice(-24) : [];
-  if (messages.length === 0) {
-    res.status(400).json({ ok: false, status: "ERROR", provider, error: "At least one message is required." });
-    return;
-  }
-  const rawTools = Array.isArray(body.tools) ? body.tools.filter((t) => t && typeof t.name === "string" && typeof t.description === "string").slice(0, 32) : [];
-  const { toSanitized, toOriginal } = buildToolSanitizationMaps(rawTools);
-  const functionDeclarations = rawTools.map((t) => ({
-    name: toSanitized.get(t.name.trim()) || t.name.trim(),
-    description: t.description.slice(0, 500),
-    parameters: sanitizeToolParameters(t.parameters)
-  }));
-  const budgetCheck = checkAndReserveGeminiBudget(auth.userId);
-  if (!budgetCheck.allowed) {
-    res.status(budgetCheck.statusCode ?? 429).json({
-      ok: false,
-      status: "ERROR",
-      provider,
-      error: budgetCheck.error || "AI usage limit reached."
-    });
-    return;
-  }
-  let tokensUsed = 0;
-  try {
-    if (provider === "gemini") {
-      const contents = messages.map((m) => {
-        if (!m || typeof m !== "object") return null;
-        if (m.role === "tool" && Array.isArray(m.toolResults) && m.toolResults.length > 0) {
-          return {
-            role: "user",
-            parts: m.toolResults.map((tr) => ({
-              functionResponse: {
-                name: toSanitized.get(String(tr.name || "").trim()) || String(tr.name || "").replace(/[^a-zA-Z0-9_-]/g, "__"),
-                response: { result: tr.result ?? null }
-              }
-            }))
-          };
-        }
-        if (m.role === "model" && Array.isArray(m.toolCalls) && m.toolCalls.length > 0) {
-          const parts = [];
-          if (typeof m.text === "string" && m.text.trim()) {
-            parts.push({ text: m.text.slice(0, 8e3) });
-          }
-          for (const tc of m.toolCalls) {
-            parts.push({
-              functionCall: {
-                name: toSanitized.get(String(tc.name || "").trim()) || String(tc.name || "").replace(/[^a-zA-Z0-9_-]/g, "__"),
-                args: tc.args && typeof tc.args === "object" ? tc.args : {}
-              }
-            });
-          }
-          return { role: "model", parts };
-        }
-        if (typeof m.text === "string" && m.text.trim().length > 0) {
-          return {
-            role: m.role === "model" ? "model" : "user",
-            parts: [{ text: String(m.text).slice(0, 8e3) }]
-          };
-        }
-        return null;
-      }).filter((c) => c !== null);
-      if (contents.length === 0) {
-        res.status(400).json({ ok: false, status: "ERROR", provider: "gemini", error: "Message text cannot be empty." });
-        return;
-      }
-      const model = getServerGeminiModel();
-      const payload = { contents };
-      if (typeof body.systemInstruction === "string" && body.systemInstruction.trim()) {
-        payload.systemInstruction = {
-          parts: [{ text: body.systemInstruction.trim().slice(0, 2e3) }]
-        };
-      }
-      if (functionDeclarations.length > 0) {
-        payload.tools = [{ functionDeclarations }];
-      }
-      let lastError = "Gemini request failed.";
-      for (let i = 0; i < keys.length; i++) {
-        const key = keys[i];
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-        try {
-          const upstream2 = await fetchWithBoundedRetry(
-            url,
-            {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                "x-goog-api-key": key
-              },
-              body: JSON.stringify(payload)
-            },
-            { maxRetries: 1 }
-          );
-          if (upstream2.status === 429 && i < keys.length - 1) {
-            lastError = `Key slot ${i + 1} hit rate/quota limit; rotated to next key.`;
-            continue;
-          }
-          const data2 = await upstream2.json().catch(() => ({}));
-          if (!upstream2.ok) {
-            lastError = mapHttpErrorToMessage("Gemini", upstream2.status, data2?.error?.message);
-            if ((upstream2.status === 403 || upstream2.status === 400) && i < keys.length - 1) {
-              continue;
-            }
-            res.status(upstream2.status >= 400 && upstream2.status < 600 ? upstream2.status : 502).json({
-              ok: false,
-              status: "ERROR",
-              provider: "gemini",
-              error: lastError
-            });
-            return;
-          }
-          tokensUsed = Number(data2?.usageMetadata?.totalTokenCount || 0);
-          const parts = data2?.candidates?.[0]?.content?.parts ?? [];
-          const textParts = parts.filter((p) => typeof p.text === "string").map((p) => p.text);
-          const toolCalls2 = parts.filter((p) => p.functionCall && typeof p.functionCall.name === "string").map((p, idx) => ({
-            id: `tc_${Date.now()}_${idx}`,
-            name: restoreOriginalToolName(String(p.functionCall.name), toOriginal),
-            args: p.functionCall.args ?? {}
-          }));
-          res.json({
-            ok: true,
-            status: "AVAILABLE",
-            provider: "gemini",
-            model: data2?.modelVersion || model,
-            text: textParts.join("\n").trim() || void 0,
-            toolCalls: toolCalls2.length > 0 ? toolCalls2 : void 0,
-            usage: data2?.usageMetadata ? {
-              promptTokens: data2.usageMetadata.promptTokenCount,
-              completionTokens: data2.usageMetadata.candidatesTokenCount,
-              totalTokens: data2.usageMetadata.totalTokenCount
-            } : void 0
-          });
-          return;
-        } catch (err) {
-          lastError = err instanceof Error ? err.message : "Network error calling Gemini.";
-          if (i < keys.length - 1) continue;
-        }
-      }
-      res.status(502).json({ ok: false, status: "ERROR", provider: "gemini", error: lastError });
+sonGeminiRouter.post(
+  "/son-gemini/chat",
+  rateLimiter(rateLimitPresets.aiChat),
+  asyncHandler(async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const auth = getAuth(req);
+    if (!auth?.userId) {
+      res.status(401).json({ ok: false, status: "DISABLED", error: "Authentication required." });
       return;
     }
-    const openAiMessages = [];
-    if (typeof body.systemInstruction === "string" && body.systemInstruction.trim()) {
-      openAiMessages.push({
-        role: "system",
-        content: body.systemInstruction.trim().slice(0, 2e3)
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const requestedProviderRaw = typeof body.provider === "string" && body.provider.trim() ? body.provider.trim().toLowerCase() : getDefaultServerProvider();
+    const provider = requestedProviderRaw === "freeai" ? "freeai" : "gemini";
+    const keys = getServerGeminiKeys();
+    const freeai = getServerFreeAIConfig();
+    if (provider === "gemini" && keys.length === 0) {
+      res.status(503).json({
+        ok: false,
+        status: "NOT_CONFIGURED",
+        provider: "gemini",
+        error: "Google Gemini API key is not configured on the server. Add GEMINI_API_KEY in environment variables or switch provider to FreeAI in settings."
       });
-    }
-    for (const m of messages) {
-      if (!m || typeof m !== "object") continue;
-      if (m.role === "tool" && Array.isArray(m.toolResults)) {
-        for (const tr of m.toolResults) {
-          openAiMessages.push({
-            role: "tool",
-            tool_call_id: String(tr.toolCallId || `tc_${Date.now()}`),
-            content: JSON.stringify(tr.result ?? null)
-          });
-        }
-      } else if (m.role === "model" && Array.isArray(m.toolCalls) && m.toolCalls.length > 0) {
-        openAiMessages.push({
-          role: "assistant",
-          content: typeof m.text === "string" && m.text.trim() ? m.text.slice(0, 8e3) : null,
-          tool_calls: m.toolCalls.map((tc, idx) => ({
-            id: String(tc.id || `tc_${idx}`),
-            type: "function",
-            function: {
-              name: toSanitized.get(String(tc.name || "").trim()) || String(tc.name || "").replace(/[^a-zA-Z0-9_-]/g, "__"),
-              arguments: JSON.stringify(tc.args && typeof tc.args === "object" ? tc.args : {})
-            }
-          }))
-        });
-      } else if (typeof m.text === "string" && m.text.trim().length > 0) {
-        openAiMessages.push({
-          role: m.role === "model" ? "assistant" : "user",
-          content: String(m.text).slice(0, 8e3)
-        });
-      }
-    }
-    if (openAiMessages.length === 0) {
-      res.status(400).json({ ok: false, status: "ERROR", provider: "freeai", error: "Message text cannot be empty." });
       return;
     }
-    const selectedModel = typeof body.model === "string" && body.model.trim() ? body.model.trim().slice(0, 120) : freeai.model;
-    const openAiPayload = {
-      model: selectedModel,
-      messages: openAiMessages
-    };
-    if (functionDeclarations.length > 0) {
-      openAiPayload.tools = functionDeclarations.map((fn) => ({
-        type: "function",
-        function: fn
-      }));
-      openAiPayload.tool_choice = "auto";
+    if (provider === "freeai" && !freeai) {
+      res.status(503).json({
+        ok: false,
+        status: "NOT_CONFIGURED",
+        provider: "freeai",
+        error: "FreeAI API key is not configured on the server. Add FREEAI_API_KEY in environment variables or switch provider to Google Gemini in settings."
+      });
+      return;
     }
-    if (typeof body.maxTokens === "number" && Number.isFinite(body.maxTokens) && body.maxTokens > 0) {
-      openAiPayload.max_tokens = Math.min(4096, Math.floor(body.maxTokens));
+    const messages = Array.isArray(body.messages) ? body.messages.slice(-24) : [];
+    if (messages.length === 0) {
+      res.status(400).json({ ok: false, status: "ERROR", provider, error: "At least one message is required." });
+      return;
     }
-    if (body.stream === true) {
-      openAiPayload.stream = true;
-    }
-    const upstream = await fetchWithBoundedRetry(`${freeai.baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${freeai.apiKey}`
-      },
-      body: JSON.stringify(openAiPayload)
-    });
-    if (!upstream.ok) {
-      const errData = await upstream.json().catch(() => ({}));
-      res.status(upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502).json({
+    const rawTools = Array.isArray(body.tools) ? body.tools.filter((t) => t && typeof t.name === "string" && typeof t.description === "string").slice(0, 32) : [];
+    const { toSanitized, toOriginal } = buildToolSanitizationMaps(rawTools);
+    const functionDeclarations = rawTools.map((t) => ({
+      name: toSanitized.get(t.name.trim()) || t.name.trim(),
+      description: t.description.slice(0, 500),
+      parameters: sanitizeToolParameters(t.parameters)
+    }));
+    const budgetCheck = checkAndReserveGeminiBudget(auth.userId);
+    if (!budgetCheck.allowed) {
+      res.status(budgetCheck.statusCode ?? 429).json({
         ok: false,
         status: "ERROR",
-        provider: "freeai",
-        error: mapHttpErrorToMessage("FreeAI", upstream.status, errData?.error?.message)
+        provider,
+        error: budgetCheck.error || "AI usage limit reached."
       });
       return;
     }
-    const contentType = (upstream.headers.get("content-type") || "").toLowerCase();
-    if (body.stream === true || contentType.includes("text/event-stream")) {
-      const sseText = await upstream.text();
-      const parsed = parseOpenAISsePayload(sseText, toOriginal);
-      tokensUsed = Number(parsed.usage?.totalTokens || 0);
-      if (!parsed.completed || parsed.error) {
-        res.status(502).json({
+    let tokensUsed = 0;
+    try {
+      if (provider === "gemini") {
+        const contents = messages.map((m) => {
+          if (!m || typeof m !== "object") return null;
+          if (m.role === "tool" && Array.isArray(m.toolResults) && m.toolResults.length > 0) {
+            return {
+              role: "user",
+              parts: m.toolResults.map((tr) => ({
+                functionResponse: {
+                  name: toSanitized.get(String(tr.name || "").trim()) || String(tr.name || "").replace(/[^a-zA-Z0-9_-]/g, "__"),
+                  response: { result: tr.result ?? null }
+                }
+              }))
+            };
+          }
+          if (m.role === "model" && Array.isArray(m.toolCalls) && m.toolCalls.length > 0) {
+            const parts = [];
+            if (typeof m.text === "string" && m.text.trim()) {
+              parts.push({ text: m.text.slice(0, 8e3) });
+            }
+            for (const tc of m.toolCalls) {
+              parts.push({
+                functionCall: {
+                  name: toSanitized.get(String(tc.name || "").trim()) || String(tc.name || "").replace(/[^a-zA-Z0-9_-]/g, "__"),
+                  args: tc.args && typeof tc.args === "object" ? tc.args : {}
+                }
+              });
+            }
+            return { role: "model", parts };
+          }
+          if (typeof m.text === "string" && m.text.trim().length > 0) {
+            return {
+              role: m.role === "model" ? "model" : "user",
+              parts: [{ text: String(m.text).slice(0, 8e3) }]
+            };
+          }
+          return null;
+        }).filter((c) => c !== null);
+        if (contents.length === 0) {
+          res.status(400).json({ ok: false, status: "ERROR", provider: "gemini", error: "Message text cannot be empty." });
+          return;
+        }
+        const model = getServerGeminiModel();
+        const payload = { contents };
+        if (typeof body.systemInstruction === "string" && body.systemInstruction.trim()) {
+          payload.systemInstruction = {
+            parts: [{ text: body.systemInstruction.trim().slice(0, 2e3) }]
+          };
+        }
+        if (functionDeclarations.length > 0) {
+          payload.tools = [{ functionDeclarations }];
+        }
+        let lastError = "Gemini request failed.";
+        for (let i = 0; i < keys.length; i++) {
+          const key = keys[i];
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+          try {
+            const upstream2 = await fetchWithBoundedRetry(
+              url,
+              {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  "x-goog-api-key": key
+                },
+                body: JSON.stringify(payload)
+              },
+              { maxRetries: 1 }
+            );
+            if (upstream2.status === 429 && i < keys.length - 1) {
+              lastError = `Key slot ${i + 1} hit rate/quota limit; rotated to next key.`;
+              continue;
+            }
+            const data2 = await upstream2.json().catch(() => ({}));
+            if (!upstream2.ok) {
+              lastError = mapHttpErrorToMessage("Gemini", upstream2.status, data2?.error?.message);
+              if ((upstream2.status === 403 || upstream2.status === 400) && i < keys.length - 1) {
+                continue;
+              }
+              res.status(upstream2.status >= 400 && upstream2.status < 600 ? upstream2.status : 502).json({
+                ok: false,
+                status: "ERROR",
+                provider: "gemini",
+                error: lastError
+              });
+              return;
+            }
+            tokensUsed = Number(data2?.usageMetadata?.totalTokenCount || 0);
+            const parts = data2?.candidates?.[0]?.content?.parts ?? [];
+            const textParts = parts.filter((p) => typeof p.text === "string").map((p) => p.text);
+            const toolCalls2 = parts.filter((p) => p.functionCall && typeof p.functionCall.name === "string").map((p, idx) => ({
+              id: `tc_${Date.now()}_${idx}`,
+              name: restoreOriginalToolName(String(p.functionCall.name), toOriginal),
+              args: p.functionCall.args ?? {}
+            }));
+            res.json({
+              ok: true,
+              status: "AVAILABLE",
+              provider: "gemini",
+              model: data2?.modelVersion || model,
+              text: textParts.join("\n").trim() || void 0,
+              toolCalls: toolCalls2.length > 0 ? toolCalls2 : void 0,
+              usage: data2?.usageMetadata ? {
+                promptTokens: data2.usageMetadata.promptTokenCount,
+                completionTokens: data2.usageMetadata.candidatesTokenCount,
+                totalTokens: data2.usageMetadata.totalTokenCount
+              } : void 0
+            });
+            return;
+          } catch (err) {
+            lastError = err instanceof Error ? err.message : "Network error calling Gemini.";
+            if (i < keys.length - 1) continue;
+          }
+        }
+        res.status(502).json({ ok: false, status: "ERROR", provider: "gemini", error: lastError });
+        return;
+      }
+      const openAiMessages = [];
+      if (typeof body.systemInstruction === "string" && body.systemInstruction.trim()) {
+        openAiMessages.push({
+          role: "system",
+          content: body.systemInstruction.trim().slice(0, 2e3)
+        });
+      }
+      for (const m of messages) {
+        if (!m || typeof m !== "object") continue;
+        if (m.role === "tool" && Array.isArray(m.toolResults)) {
+          for (const tr of m.toolResults) {
+            openAiMessages.push({
+              role: "tool",
+              tool_call_id: String(tr.toolCallId || `tc_${Date.now()}`),
+              content: JSON.stringify(tr.result ?? null)
+            });
+          }
+        } else if (m.role === "model" && Array.isArray(m.toolCalls) && m.toolCalls.length > 0) {
+          openAiMessages.push({
+            role: "assistant",
+            content: typeof m.text === "string" && m.text.trim() ? m.text.slice(0, 8e3) : null,
+            tool_calls: m.toolCalls.map((tc, idx) => ({
+              id: String(tc.id || `tc_${idx}`),
+              type: "function",
+              function: {
+                name: toSanitized.get(String(tc.name || "").trim()) || String(tc.name || "").replace(/[^a-zA-Z0-9_-]/g, "__"),
+                arguments: JSON.stringify(tc.args && typeof tc.args === "object" ? tc.args : {})
+              }
+            }))
+          });
+        } else if (typeof m.text === "string" && m.text.trim().length > 0) {
+          openAiMessages.push({
+            role: m.role === "model" ? "assistant" : "user",
+            content: String(m.text).slice(0, 8e3)
+          });
+        }
+      }
+      if (openAiMessages.length === 0) {
+        res.status(400).json({ ok: false, status: "ERROR", provider: "freeai", error: "Message text cannot be empty." });
+        return;
+      }
+      const selectedModel = typeof body.model === "string" && body.model.trim() ? body.model.trim().slice(0, 120) : freeai.model;
+      const openAiPayload = {
+        model: selectedModel,
+        messages: openAiMessages
+      };
+      if (functionDeclarations.length > 0) {
+        openAiPayload.tools = functionDeclarations.map((fn) => ({
+          type: "function",
+          function: fn
+        }));
+        openAiPayload.tool_choice = "auto";
+      }
+      if (typeof body.maxTokens === "number" && Number.isFinite(body.maxTokens) && body.maxTokens > 0) {
+        openAiPayload.max_tokens = Math.min(4096, Math.floor(body.maxTokens));
+      }
+      if (body.stream === true) {
+        openAiPayload.stream = true;
+      }
+      const upstream = await fetchWithBoundedRetry(`${freeai.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${freeai.apiKey}`
+        },
+        body: JSON.stringify(openAiPayload)
+      });
+      if (!upstream.ok) {
+        const errData = await upstream.json().catch(() => ({}));
+        res.status(upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502).json({
           ok: false,
           status: "ERROR",
           provider: "freeai",
-          model: parsed.model || selectedModel,
-          partialText: parsed.text || void 0,
-          error: parsed.error || "FreeAI stream was interrupted before completion."
+          error: mapHttpErrorToMessage("FreeAI", upstream.status, errData?.error?.message)
         });
         return;
       }
-      const malformedCall = parsed.toolCalls.find((tc) => tc.malformed);
-      if (malformedCall) {
-        res.status(502).json({
-          ok: false,
-          status: "ERROR",
+      const contentType = (upstream.headers.get("content-type") || "").toLowerCase();
+      if (body.stream === true || contentType.includes("text/event-stream")) {
+        const sseText = await upstream.text();
+        const parsed = parseOpenAISsePayload(sseText, toOriginal);
+        tokensUsed = Number(parsed.usage?.totalTokens || 0);
+        if (!parsed.completed || parsed.error) {
+          res.status(502).json({
+            ok: false,
+            status: "ERROR",
+            provider: "freeai",
+            model: parsed.model || selectedModel,
+            partialText: parsed.text || void 0,
+            error: parsed.error || "FreeAI stream was interrupted before completion."
+          });
+          return;
+        }
+        const malformedCall = parsed.toolCalls.find((tc) => tc.malformed);
+        if (malformedCall) {
+          res.status(502).json({
+            ok: false,
+            status: "ERROR",
+            provider: "freeai",
+            error: `FreeAI returned malformed JSON arguments for tool "${malformedCall.name}".`
+          });
+          return;
+        }
+        res.json({
+          ok: true,
+          status: "AVAILABLE",
           provider: "freeai",
-          error: `FreeAI returned malformed JSON arguments for tool "${malformedCall.name}".`
+          model: parsed.model || selectedModel,
+          text: parsed.text || void 0,
+          toolCalls: parsed.toolCalls.length > 0 ? parsed.toolCalls.map(({ id, name, args }) => ({ id, name, args })) : void 0,
+          usage: parsed.usage
         });
         return;
+      }
+      const data = await upstream.json().catch(() => ({}));
+      tokensUsed = Number(data?.usage?.total_tokens || 0);
+      const msg = data?.choices?.[0]?.message;
+      const toolCalls = [];
+      if (Array.isArray(msg?.tool_calls)) {
+        for (let idx = 0; idx < msg.tool_calls.length; idx++) {
+          const tc = msg.tool_calls[idx];
+          if (!tc?.function || typeof tc.function.name !== "string") continue;
+          const originalName = restoreOriginalToolName(tc.function.name.trim(), toOriginal);
+          let parsedArgs = {};
+          if (typeof tc.function.arguments === "string" && tc.function.arguments.trim()) {
+            try {
+              const rawArgs = JSON.parse(tc.function.arguments);
+              if (!rawArgs || typeof rawArgs !== "object" || Array.isArray(rawArgs)) {
+                res.status(502).json({
+                  ok: false,
+                  status: "ERROR",
+                  provider: "freeai",
+                  error: `FreeAI returned non-object tool arguments for "${originalName}".`
+                });
+                return;
+              }
+              parsedArgs = rawArgs;
+            } catch {
+              res.status(502).json({
+                ok: false,
+                status: "ERROR",
+                provider: "freeai",
+                error: `FreeAI returned malformed JSON arguments for "${originalName}".`
+              });
+              return;
+            }
+          }
+          toolCalls.push({
+            id: String(tc.id || `tc_${Date.now()}_${idx}`),
+            name: originalName,
+            args: parsedArgs
+          });
+        }
       }
       res.json({
         ok: true,
         status: "AVAILABLE",
         provider: "freeai",
-        model: parsed.model || selectedModel,
-        text: parsed.text || void 0,
-        toolCalls: parsed.toolCalls.length > 0 ? parsed.toolCalls.map(({ id, name, args }) => ({ id, name, args })) : void 0,
-        usage: parsed.usage
+        model: data?.model || selectedModel,
+        text: typeof msg?.content === "string" && msg.content.trim() ? msg.content.trim() : void 0,
+        toolCalls: toolCalls.length > 0 ? toolCalls : void 0,
+        usage: data?.usage ? {
+          promptTokens: data.usage.prompt_tokens,
+          completionTokens: data.usage.completion_tokens,
+          totalTokens: data.usage.total_tokens
+        } : void 0
       });
-      return;
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        status: "ERROR",
+        provider,
+        error: err instanceof Error ? err.message : `Network error calling ${provider}.`
+      });
+    } finally {
+      releaseGeminiConcurrency(auth.userId, tokensUsed);
     }
-    const data = await upstream.json().catch(() => ({}));
-    tokensUsed = Number(data?.usage?.total_tokens || 0);
-    const msg = data?.choices?.[0]?.message;
-    const toolCalls = [];
-    if (Array.isArray(msg?.tool_calls)) {
-      for (let idx = 0; idx < msg.tool_calls.length; idx++) {
-        const tc = msg.tool_calls[idx];
-        if (!tc?.function || typeof tc.function.name !== "string") continue;
-        const originalName = restoreOriginalToolName(tc.function.name.trim(), toOriginal);
-        let parsedArgs = {};
-        if (typeof tc.function.arguments === "string" && tc.function.arguments.trim()) {
-          try {
-            const rawArgs = JSON.parse(tc.function.arguments);
-            if (!rawArgs || typeof rawArgs !== "object" || Array.isArray(rawArgs)) {
-              res.status(502).json({
-                ok: false,
-                status: "ERROR",
-                provider: "freeai",
-                error: `FreeAI returned non-object tool arguments for "${originalName}".`
-              });
-              return;
-            }
-            parsedArgs = rawArgs;
-          } catch {
-            res.status(502).json({
-              ok: false,
-              status: "ERROR",
-              provider: "freeai",
-              error: `FreeAI returned malformed JSON arguments for "${originalName}".`
-            });
-            return;
-          }
-        }
-        toolCalls.push({
-          id: String(tc.id || `tc_${Date.now()}_${idx}`),
-          name: originalName,
-          args: parsedArgs
-        });
-      }
-    }
-    res.json({
-      ok: true,
-      status: "AVAILABLE",
-      provider: "freeai",
-      model: data?.model || selectedModel,
-      text: typeof msg?.content === "string" && msg.content.trim() ? msg.content.trim() : void 0,
-      toolCalls: toolCalls.length > 0 ? toolCalls : void 0,
-      usage: data?.usage ? {
-        promptTokens: data.usage.prompt_tokens,
-        completionTokens: data.usage.completion_tokens,
-        totalTokens: data.usage.total_tokens
-      } : void 0
-    });
-  } catch (err) {
-    res.status(502).json({
-      ok: false,
-      status: "ERROR",
-      provider,
-      error: err instanceof Error ? err.message : `Network error calling ${provider}.`
-    });
-  } finally {
-    releaseGeminiConcurrency(auth.userId, tokensUsed);
-  }
-}));
+  })
+);
 
 // server/routes/achievementPassport.routes.ts
 import { Router as Router7 } from "express";
@@ -25660,7 +25773,7 @@ apiRouter.use((_req, res) => {
 
 // server/serverless.ts
 var app = express();
-configureTrustProxy(app, process.env.TRUST_PROXY || "true");
+configureTrustProxy(app, process.env.TRUST_PROXY ?? (process.env.VERCEL === "1" ? "1" : void 0));
 app.use(securityHeaders);
 app.use(corsHandler);
 app.use(express.json({ limit: "5mb" }));

@@ -70,6 +70,7 @@ import { AddStudyNoteModal } from './AddStudyNoteModal.tsx';
 import { AddStudyResourceModal } from './AddStudyResourceModal.tsx';
 import { AddStudyFlashcardModal } from './AddStudyFlashcardModal.tsx';
 import { TakeStudyQuizModal } from './TakeStudyQuizModal.tsx';
+import { captureStudyQuizMistakesToMemories } from '../../lib/mistakeMemory/quizMistakeBridge.ts';
 import { ExportRestoreStudyModal } from './ExportRestoreStudyModal.tsx';
 import {
   isOverviewSubject,
@@ -1570,18 +1571,49 @@ export const StudyView: React.FC = () => {
   // Quiz Handlers
   const handleRecordQuizAttempt = async (
     quizId: string,
-    attempt: { score: number; totalQuestions: number; timeTakenSeconds: number }
+    attempt: {
+      score: number;
+      totalQuestions: number;
+      timeTakenSeconds: number;
+      attemptId?: string;
+      selectedAnswers?: Record<number, number>;
+      occurredAt?: string;
+    }
   ) => {
     try {
-      const updated = await api.recordStudyQuizAttempt(quizId, attempt);
+      const updated = await api.recordStudyQuizAttempt(quizId, {
+        score: attempt.score,
+        totalQuestions: attempt.totalQuestions,
+        timeTakenSeconds: attempt.timeTakenSeconds,
+      });
       if (updated) {
         setQuizzes((prev) => prev.map((q) => (q.id === quizId ? updated : q)));
       }
+
+      const quizForCapture = updated || quizzes.find((q) => q.id === quizId) || selectedQuizForAttempt;
+      if (quizForCapture && attempt.attemptId && attempt.selectedAnswers) {
+        const capRes = await captureStudyQuizMistakesToMemories({
+          uid: firebaseUser?.uid || user?.id || 'usr_guest',
+          quiz: quizForCapture,
+          attemptId: attempt.attemptId,
+          selectedAnswers: attempt.selectedAnswers,
+          occurredAt: attempt.occurredAt,
+          todayStr: getTodayDateString(settings?.timezone || DEFAULT_TIMEZONE),
+        });
+        if (capRes.personalMemorySaveError) {
+          showToast(
+            `Quiz saved, but Personal Memory failed to save: ${capRes.personalMemorySaveError}`,
+            'error'
+          );
+        }
+      }
+
       playStudyMilestoneSound(settings?.soundEnabled ?? true, settings?.soundVolume);
       showToast(`Quiz completed! Score: ${attempt.score}/${attempt.totalQuestions}`, 'success');
     } catch (err) {
       console.error(err);
       showToast('Failed to record attempt', 'error');
+      throw err;
     }
   };
 
