@@ -28,7 +28,13 @@ import { awardAuthoritativeXP } from '../server/gamificationService.ts';
 import type { DatabaseSchema } from '../server/db.ts';
 import { computeGamificationFromRealData } from '../src/features/gamification/firestoreGamification.ts';
 import { resolveWorldPresentation } from '../src/features/gamification/worlds/worldRegistry.ts';
-import { saveGameModeSettings } from '../src/features/gamification/gameMode/gameModeStore.ts';
+import {
+  createDefaultGameModeSettings,
+  isHunterAcademicEventType,
+  saveGameModeSettings,
+  shouldAwardGameEvent,
+  shouldTrackAcademicEvent,
+} from '../src/features/gamification/gameMode/gameModeStore.ts';
 import { buildPublicPassportProjection } from '../src/features/achievement-passport/publicProjection.ts';
 import { DEFAULT_PASSPORT_VISIBILITY } from '../src/features/achievement-passport/types.ts';
 import type { AwardXPRequest, AwardXPResponse } from '../src/features/gamification/types.ts';
@@ -715,4 +721,224 @@ test('19-22. Streak milestones, Study Skill Tree unlock evidence, durable retry 
   assert.ok(modalSrc.includes('Verified Source:'));
   const questsSrc = fs.readFileSync(path.join(repoRoot, 'src/components/gamification/SystemQuestsSection.tsx'), 'utf8');
   assert.ok(questsSrc.includes("setCurrentTab('study')"));
+});
+
+test('23. Academic Tracking policy matrix: independent from Game Mode & trackXpWhileOff, defaults stay OFF', () => {
+  const defaults = createDefaultGameModeSettings();
+  assert.equal(defaults.gameModeEnabled, false);
+  assert.equal(defaults.trackXpWhileOff, false);
+  assert.equal(defaults.academicTrackingEnabled, false);
+
+  assert.deepEqual(shouldAwardGameEvent(defaults), { recordState: false, showUiToast: false });
+  assert.deepEqual(shouldTrackAcademicEvent(defaults), {
+    recordAcademicStats: false,
+    awardAcademicXp: false,
+    recordCombatProgression: false,
+    showUiToast: false,
+    reason: 'academic_tracking_disabled',
+  });
+
+  // Independent Academic Tracking ON while Game Mode & trackXpWhileOff remain OFF
+  const academicOnly = { ...defaults, academicTrackingEnabled: true };
+  assert.deepEqual(shouldAwardGameEvent(academicOnly), { recordState: false, showUiToast: false });
+  assert.deepEqual(shouldTrackAcademicEvent(academicOnly), {
+    recordAcademicStats: true,
+    awardAcademicXp: false,
+    recordCombatProgression: false,
+    showUiToast: false,
+    reason: 'academic_tracking_only',
+  });
+
+  // trackXpWhileOff unchanged
+  const trackOff = { ...defaults, trackXpWhileOff: true };
+  assert.deepEqual(shouldAwardGameEvent(trackOff), { recordState: true, showUiToast: false });
+  assert.deepEqual(shouldTrackAcademicEvent(trackOff), {
+    recordAcademicStats: true,
+    awardAcademicXp: true,
+    recordCombatProgression: true,
+    showUiToast: false,
+    reason: 'track_xp_while_off',
+  });
+
+  // gameModeEnabled unchanged
+  const gmOn = { ...defaults, gameModeEnabled: true };
+  assert.deepEqual(shouldAwardGameEvent(gmOn), { recordState: true, showUiToast: true });
+  assert.deepEqual(shouldTrackAcademicEvent(gmOn), {
+    recordAcademicStats: true,
+    awardAcademicXp: true,
+    recordCombatProgression: true,
+    showUiToast: true,
+    reason: 'game_mode_enabled',
+  });
+
+  assert.equal(isHunterAcademicEventType('STUDY_TOPIC_COMPLETED'), true);
+  assert.equal(isHunterAcademicEventType('STUDY_TOPIC_REOPENED'), true);
+  assert.equal(isHunterAcademicEventType('STUDY_REVISION_COMPLETED'), true);
+  assert.equal(isHunterAcademicEventType('STUDY_GOAL_COMPLETED'), true);
+  assert.equal(isHunterAcademicEventType('STUDY_SESSION_COMPLETED'), true);
+  assert.equal(isHunterAcademicEventType('STUDY_STREAK_MILESTONE'), true);
+  assert.equal(isHunterAcademicEventType('TASK_COMPLETED'), false);
+  assert.equal(isHunterAcademicEventType('FOCUS_SESSION_COMPLETED'), false);
+});
+
+test('24. Authenticated user: academicTrackingEnabled records stats & milestones without optional Hunter XP, combat XP, or duplicates', async () => {
+  lsMap.clear();
+  const authUid = 'uid_acad_auth_1';
+  const offUid = 'uid_acad_off_1';
+
+  // Case A: default OFF -> Hunter skips academic stats
+  saveGameModeSettings(offUid, createDefaultGameModeSettings());
+  const mockOff = makeMockAwardXP();
+  const offReport = await emitVerifiedProgressionEvent({
+    ownerUid: offUid,
+    eventType: 'STUDY_TOPIC_COMPLETED',
+    sourceModule: 'study_os',
+    sourceRecordId: 'topic_off_1',
+    occurredAt: '2026-12-25T10:00:00.000Z',
+    evidence: { title: 'Graphs BFS', subjectCode: 'CS201', verified: true },
+    awardXPFn: mockOff.fn,
+  });
+  assert.equal(offReport.studyRpg.awarded, true);
+  assert.equal(offReport.hunter.ok, true);
+  assert.equal(offReport.hunter.awarded, false);
+  assert.equal(offReport.hunter.reason, 'academic_tracking_disabled');
+  assert.equal(loadHunterState(offUid, '2026-12-25').academic?.completedTopicsCount ?? 0, 0);
+
+  // Case B: Game Mode OFF, trackXpWhileOff OFF, academicTrackingEnabled ON
+  saveGameModeSettings(authUid, {
+    ...createDefaultGameModeSettings(),
+    academicTrackingEnabled: true,
+  });
+  const mockOn = makeMockAwardXP();
+  const firstReport = await emitVerifiedProgressionEvent({
+    ownerUid: authUid,
+    eventType: 'STUDY_TOPIC_COMPLETED',
+    sourceModule: 'study_os',
+    sourceRecordId: 'topic_acad_1',
+    occurredAt: '2026-12-25T11:00:00.000Z',
+    evidence: { title: 'Dijkstra', subjectCode: 'CS201', verified: true },
+    awardXPFn: mockOn.fn,
+  });
+  assert.equal(firstReport.studyRpg.awarded, true);
+  assert.equal(firstReport.hunter.ok, true);
+  assert.equal(firstReport.hunter.awarded, false);
+  assert.equal(firstReport.hunter.reason, 'academic_stats_recorded_no_xp');
+
+  const hunterAfter = loadHunterState(authUid, '2026-12-25');
+  assert.equal(hunterAfter.academic?.completedTopicsCount, 1);
+  assert.equal(hunterAfter.academic?.academicXp, 0);
+  assert.equal(hunterAfter.academic?.academicLevel, 1);
+  assert.equal(hunterAfter.academic?.unlockedMilestones.some((m) => m.id === 'acad_topics_1'), true);
+  assert.equal(hunterAfter.xp, 0);
+  assert.equal(hunterAfter.level, 1);
+  assert.equal(hunterAfter.coins, 0);
+  assert.equal(hunterAfter.totalPomodoros, 0);
+  assert.equal(hunterAfter.notifications.length, 0);
+
+  // Duplicate event must be rejected deterministically
+  const dupReport = await emitVerifiedProgressionEvent({
+    ownerUid: authUid,
+    eventType: 'STUDY_TOPIC_COMPLETED',
+    sourceModule: 'study_os',
+    sourceRecordId: 'topic_acad_1',
+    occurredAt: '2026-12-25T11:05:00.000Z',
+    evidence: { title: 'Dijkstra', subjectCode: 'CS201', verified: true },
+    awardXPFn: mockOn.fn,
+  });
+  assert.equal(dupReport.studyRpg.duplicate, true);
+  assert.equal(dupReport.hunter.duplicate, true);
+  assert.equal(loadHunterState(authUid, '2026-12-25').academic?.completedTopicsCount, 1);
+
+  // Reopening topic never grants negative or duplicate XP
+  const reopenReport = await emitVerifiedProgressionEvent({
+    ownerUid: authUid,
+    eventType: 'STUDY_TOPIC_REOPENED',
+    sourceModule: 'study_os',
+    sourceRecordId: 'topic_acad_1',
+    occurredAt: '2026-12-25T11:10:00.000Z',
+    evidence: { title: 'Dijkstra', subjectCode: 'CS201', verified: true },
+    awardXPFn: mockOn.fn,
+  });
+  assert.equal(reopenReport.hunter.awarded, false);
+  assert.equal(reopenReport.hunter.reason, 'topic_reopened_no_reward');
+  assert.equal(loadHunterState(authUid, '2026-12-25').academic?.academicXp, 0);
+
+  // Non-academic TASK_COMPLETED must NOT bypass Game Mode / trackXpWhileOff gating
+  const taskReport = await emitVerifiedProgressionEvent({
+    ownerUid: authUid,
+    eventType: 'TASK_COMPLETED',
+    sourceModule: 'tasks',
+    sourceRecordId: 'task_gated_1',
+    occurredAt: '2026-12-25T11:15:00.000Z',
+    evidence: { title: 'Read chapter', verified: true },
+    awardXPFn: mockOn.fn,
+  });
+  assert.equal(taskReport.hunter.ok, true);
+  assert.equal(taskReport.hunter.awarded, false);
+  assert.equal(taskReport.hunter.reason, 'game_mode_tracking_disabled');
+});
+
+test('25. Guest user isolation, Game Mode ON / trackXpWhileOff preservation, and unified owner UID contract', async () => {
+  lsMap.clear();
+  const guestUid = 'usr_guest';
+  const authUid = 'uid_separate_auth';
+  saveGameModeSettings(guestUid, {
+    ...createDefaultGameModeSettings(),
+    academicTrackingEnabled: true,
+  });
+  saveGameModeSettings(authUid, {
+    ...createDefaultGameModeSettings(),
+    trackXpWhileOff: true,
+  });
+
+  const guestMock = makeMockAwardXP();
+  const guestReport = await emitVerifiedProgressionEvent({
+    ownerUid: guestUid,
+    eventType: 'STUDY_TOPIC_COMPLETED',
+    sourceModule: 'study_os',
+    sourceRecordId: 'topic_guest_1',
+    occurredAt: '2026-12-25T12:00:00.000Z',
+    evidence: { title: 'Guest Topic', subjectCode: 'GEN101', verified: true },
+    awardXPFn: guestMock.fn,
+  });
+  assert.equal(guestReport.hunter.reason, 'academic_stats_recorded_no_xp');
+  assert.equal(loadHunterState(guestUid, '2026-12-25').academic?.completedTopicsCount, 1);
+  assert.equal(loadHunterState(guestUid, '2026-12-25').academic?.academicXp, 0);
+  // Authenticated user unaffected by guest event
+  assert.equal(loadHunterState(authUid, '2026-12-25').academic?.completedTopicsCount ?? 0, 0);
+
+  // trackXpWhileOff still awards Hunter Academic XP silently
+  const authMock = makeMockAwardXP();
+  const trackOffReport = await emitVerifiedProgressionEvent({
+    ownerUid: authUid,
+    eventType: 'STUDY_TOPIC_COMPLETED',
+    sourceModule: 'study_os',
+    sourceRecordId: 'topic_auth_trackoff',
+    occurredAt: '2026-12-25T12:10:00.000Z',
+    evidence: { title: 'Track Off Topic', subjectCode: 'CS401', verified: true },
+    awardXPFn: authMock.fn,
+  });
+  assert.equal(trackOffReport.hunter.awarded, true);
+  assert.equal(
+    loadHunterState(authUid, '2026-12-25').academic?.academicXp,
+    HUNTER_ACADEMIC_REWARDS.topicCompleted
+  );
+  assert.equal(loadHunterState(authUid, '2026-12-25').notifications.length, 0);
+
+  // Static contract check: all emitters & views preserve `firebaseUser?.uid || user?.id || 'usr_guest'`
+  const repoRoot = path.resolve(import.meta.dirname, '..');
+  const unifiedUidFiles = [
+    'src/components/gamification/HunterSystemView.tsx',
+    'src/components/gamification/GamificationHubView.tsx',
+    'src/components/tasks/TaskManager.tsx',
+    'src/components/study/StudyView.tsx',
+    'src/components/common/CommandCenter.tsx',
+  ];
+  for (const rel of unifiedUidFiles) {
+    const content = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+    assert.ok(
+      content.includes("firebaseUser?.uid || user?.id || 'usr_guest'"),
+      `${rel} must use consistent owner UID resolution: firebaseUser?.uid || user?.id || 'usr_guest'`
+    );
+  }
 });

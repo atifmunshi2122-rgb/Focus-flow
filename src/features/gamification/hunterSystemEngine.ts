@@ -1916,13 +1916,29 @@ function defaultAcademicBlock(todayStr: string): HunterAcademicProgression {
   };
 }
 
+export interface HunterEventProcessingOptions {
+  /**
+   * When false, records verified academic statistics & milestones ONLY
+   * without awarding optional Hunter Academic XP or advancing academic level.
+   * Defaults to true to preserve existing Game Mode / trackXpWhileOff behavior.
+   */
+  awardAcademicXp?: boolean;
+  /**
+   * When true, suppresses Hunter notification pushes (used for silent academic tracking).
+   */
+  suppressNotification?: boolean;
+}
+
 /**
  * Consumes a validated shared progression event into Hunter System's Academic Progression
  * or Verified Focus/Task paths with independent idempotency and strict UID isolation.
  */
 export function recordVerifiedHunterProgressionEvent(
-  rawEvent: VerifiedProgressionEvent
+  rawEvent: VerifiedProgressionEvent,
+  options?: HunterEventProcessingOptions
 ): ConsumerDispatchResult<HunterSystemState> {
+  const awardAcademicXp = options?.awardAcademicXp !== false;
+  const suppressNotification = options?.suppressNotification === true;
   const checked = validateProgressionEvent(rawEvent);
   if (!checked.valid) {
     return {
@@ -2147,7 +2163,8 @@ export function recordVerifiedHunterProgressionEvent(
       return { ok: true, awarded: false, duplicate: false, reason: 'unhandled_event', data: state };
   }
 
-  const nextAcademicXp = academic.academicXp + xpDelta;
+  const effectiveXpDelta = awardAcademicXp ? xpDelta : 0;
+  const nextAcademicXp = academic.academicXp + effectiveXpDelta;
   const nextAcademicLevel = Math.max(
     1,
     1 + Math.floor(nextAcademicXp / HUNTER_ACADEMIC_REWARDS.academicLevelStepXp)
@@ -2177,11 +2194,15 @@ export function recordVerifiedHunterProgressionEvent(
   };
 
   let notifications = state.notifications;
-  if (notificationTitle) {
+  if (notificationTitle && !suppressNotification) {
     notifications = pushNotification(state, {
       kind: 'quest_complete',
       title: notificationTitle,
-      lines: [notificationLine],
+      lines: [
+        awardAcademicXp
+          ? notificationLine
+          : 'Academic statistic recorded (optional Hunter XP disabled)',
+      ],
     });
   }
 
@@ -2194,8 +2215,9 @@ export function recordVerifiedHunterProgressionEvent(
   saveHunterState(state);
   return {
     ok: true,
-    awarded: xpDelta > 0,
+    awarded: effectiveXpDelta > 0,
     duplicate: false,
+    reason: awardAcademicXp ? undefined : 'academic_stats_recorded_no_xp',
     data: state,
   };
 }

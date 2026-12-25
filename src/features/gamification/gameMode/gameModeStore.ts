@@ -18,6 +18,13 @@ export interface GameModeSettings {
   activeTheme: GameThemeId;
   immersionLevel: GameImmersionLevel;
   trackXpWhileOff: boolean;
+  /**
+   * Independent Academic Tracking policy for Study RPG -> Hunter integration.
+   * Defaults to false (OFF). When enabled while Game Mode and trackXpWhileOff are OFF,
+   * verified academic events update Hunter academic statistics & milestones ONLY
+   * without enabling optional Hunter XP rewards, combat progression, or toasts.
+   */
+  academicTrackingEnabled?: boolean;
   soundEnabled: boolean;
   updatedAt: string;
 }
@@ -305,6 +312,7 @@ export function createDefaultGameModeSettings(): GameModeSettings {
     activeTheme: 'solo_leveling',
     immersionLevel: 'lite',
     trackXpWhileOff: false,
+    academicTrackingEnabled: false,
     soundEnabled: false,
     updatedAt: new Date(0).toISOString(),
   };
@@ -328,6 +336,7 @@ export function loadGameModeSettings(uid: string | null | undefined): GameModeSe
           : 'solo_leveling',
       immersionLevel: parsed.immersionLevel === 'full' ? 'full' : 'lite',
       trackXpWhileOff: parsed.trackXpWhileOff === true,
+      academicTrackingEnabled: parsed.academicTrackingEnabled === true,
       soundEnabled: parsed.soundEnabled === true,
       updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : defaults.updatedAt,
     };
@@ -386,6 +395,74 @@ export function resolveThemeRank(
     current,
     next,
     progressPct: Math.min(100, Math.round((done / span) * 100)),
+  };
+}
+
+export const HUNTER_ACADEMIC_EVENT_TYPES = new Set<string>([
+  'STUDY_TOPIC_COMPLETED',
+  'STUDY_TOPIC_REOPENED',
+  'STUDY_REVISION_COMPLETED',
+  'STUDY_GOAL_COMPLETED',
+  'STUDY_SESSION_COMPLETED',
+  'STUDY_STREAK_MILESTONE',
+]);
+
+export function isHunterAcademicEventType(eventType: string): boolean {
+  return HUNTER_ACADEMIC_EVENT_TYPES.has(eventType);
+}
+
+export interface AcademicTrackingDecision {
+  recordAcademicStats: boolean;
+  awardAcademicXp: boolean;
+  recordCombatProgression: boolean;
+  showUiToast: boolean;
+  reason:
+    | 'game_mode_enabled'
+    | 'track_xp_while_off'
+    | 'academic_tracking_only'
+    | 'academic_tracking_disabled';
+}
+
+/**
+ * Independent Academic Tracking policy for Study RPG -> Hunter integration.
+ * Keeps gameModeEnabled and trackXpWhileOff behavior unchanged for existing Hunter systems.
+ */
+export function shouldTrackAcademicEvent(
+  settings: GameModeSettings
+): AcademicTrackingDecision {
+  if (settings.gameModeEnabled) {
+    return {
+      recordAcademicStats: true,
+      awardAcademicXp: true,
+      recordCombatProgression: true,
+      showUiToast: true,
+      reason: 'game_mode_enabled',
+    };
+  }
+  if (settings.trackXpWhileOff) {
+    return {
+      recordAcademicStats: true,
+      awardAcademicXp: true,
+      recordCombatProgression: true,
+      showUiToast: false,
+      reason: 'track_xp_while_off',
+    };
+  }
+  if (settings.academicTrackingEnabled === true) {
+    return {
+      recordAcademicStats: true,
+      awardAcademicXp: false,
+      recordCombatProgression: false,
+      showUiToast: false,
+      reason: 'academic_tracking_only',
+    };
+  }
+  return {
+    recordAcademicStats: false,
+    awardAcademicXp: false,
+    recordCombatProgression: false,
+    showUiToast: false,
+    reason: 'academic_tracking_disabled',
   };
 }
 

@@ -39,7 +39,7 @@ import { buildStableProgressionEventId } from '../../features/gamification/progr
 import { isStudyRpgEventProcessed } from '../../features/gamification/studyRpgConsumer.ts';
 import {
   loadGameModeSettings,
-  shouldAwardGameEvent,
+  shouldTrackAcademicEvent,
 } from '../../features/gamification/gameMode/gameModeStore.ts';
 import { buildStudySkillTreesFromSyllabus } from '../../lib/skillTreeEngine.ts';
 import type { FocusSession, Task } from '../../types/index.ts';
@@ -436,7 +436,9 @@ export const GamificationHubView: React.FC = () => {
 
       const hunterBeforeStreak = loadHunterState(currentUserId, todayStr);
       const processedAcademicSet = new Set(hunterBeforeStreak.academic?.processedAcademicEventIds || []);
-      const shouldRecordHunter = shouldAwardGameEvent(loadGameModeSettings(currentUserId)).recordState;
+      const shouldRecordHunter = shouldTrackAcademicEvent(
+        loadGameModeSettings(currentUserId)
+      ).recordAcademicStats;
       for (const days of STUDY_STREAK_MILESTONES) {
         if (mergedProfile.currentStreak < days) continue;
         const streakEventId = buildStableProgressionEventId(

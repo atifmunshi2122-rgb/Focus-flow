@@ -101,6 +101,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
     setFullScreenFocus,
     triggerRefresh,
     showToast,
+    user,
     firebaseUser,
     settings,
   } = useApp();
@@ -232,13 +233,14 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
           badgeTone: 'accent',
           score: qGm ? 720 : 110,
           run: () => {
-            const current = loadGameModeSettings(firebaseUser?.uid);
+            const gmUid = firebaseUser?.uid || user?.id || 'usr_guest';
+            const current = loadGameModeSettings(gmUid);
             const next = {
               ...current,
               gameModeEnabled: !current.gameModeEnabled,
               hasCompletedSetup: true,
             };
-            saveGameModeSettings(firebaseUser?.uid, next);
+            saveGameModeSettings(gmUid, next);
             showToast(next.gameModeEnabled ? 'Game Mode ON' : 'Game Mode OFF', 'info');
             setCommandCenterOpen(false);
           },

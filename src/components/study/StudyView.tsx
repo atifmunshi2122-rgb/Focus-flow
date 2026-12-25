@@ -158,6 +158,7 @@ type StudySubTab =
 export const StudyView: React.FC = () => {
   const {
     user,
+    firebaseUser,
     settings,
     habits,
     refreshKey,
@@ -663,7 +664,7 @@ export const StudyView: React.FC = () => {
       showToast(`Updated ${flag.toUpperCase()} for "${existing.subtopic}"`, 'success');
 
       // Checkbox Write-Back Bridge to connected Google Sheets
-      const activeUserId = user?.id || auth.currentUser?.uid || 'usr_guest';
+      const activeUserId = firebaseUser?.uid || user?.id || 'usr_guest';
       const subject = subjects.find((s) => s.code === updated.subjectCode);
       if (wasCompleted !== isCompleted) {
         if (isCompleted) {
@@ -777,7 +778,7 @@ export const StudyView: React.FC = () => {
         'success'
       );
 
-      const activeUserId = user?.id || auth.currentUser?.uid || 'usr_guest';
+      const activeUserId = firebaseUser?.uid || user?.id || 'usr_guest';
       if (nextDone && activeUserId && !activeUserId.startsWith('usr_guest')) {
         void triggerStudyRoomEmote({ uid: activeUserId, type: 'celebrate' });
       }
@@ -865,7 +866,7 @@ export const StudyView: React.FC = () => {
       const updated = await api.recordStudyRecall(revisionId, difficulty);
       if (updated) {
         setRevisions((prev) => prev.map((r) => (r.id === revisionId ? updated : r)));
-        const activeUserId = user?.id || auth.currentUser?.uid || 'usr_guest';
+        const activeUserId = firebaseUser?.uid || user?.id || 'usr_guest';
         void emitVerifiedProgressionEvent({
           ownerUid: activeUserId,
           eventType: 'STUDY_REVISION_COMPLETED',
@@ -1219,7 +1220,7 @@ export const StudyView: React.FC = () => {
       await api.saveStudyGoal(updated);
       playStudyMilestoneSound(settings?.soundEnabled ?? true, settings?.soundVolume);
       if (!wasCompleted && isNowCompleted) {
-        const activeUserId = user?.id || auth.currentUser?.uid || 'usr_guest';
+        const activeUserId = firebaseUser?.uid || user?.id || 'usr_guest';
         void emitVerifiedProgressionEvent({
           ownerUid: activeUserId,
           eventType: 'STUDY_GOAL_COMPLETED',
@@ -3604,7 +3605,7 @@ export const StudyView: React.FC = () => {
             const isNowDone =
               computeStudyGoalProgress(saved).percentage >= 100 || saved.status === 'completed';
             if (!wasDone && isNowDone) {
-              const activeUserId = user?.id || auth.currentUser?.uid || 'usr_guest';
+              const activeUserId = firebaseUser?.uid || user?.id || 'usr_guest';
               void emitVerifiedProgressionEvent({
                 ownerUid: activeUserId,
                 eventType: 'STUDY_GOAL_COMPLETED',

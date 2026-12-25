@@ -20,8 +20,10 @@ import {
   type HunterSystemState,
 } from './hunterSystemEngine.ts';
 import {
+  isHunterAcademicEventType,
   loadGameModeSettings,
   shouldAwardGameEvent,
+  shouldTrackAcademicEvent,
 } from './gameMode/gameModeStore.ts';
 
 export const PROGRESSION_UPDATED_EVENT = 'ff-progression-updated';
@@ -133,12 +135,29 @@ export async function dispatchAndTrackProgressionEvent(
   awardXPFn?: (req: AwardXPRequest) => Promise<AwardXPResponse | null>
 ): Promise<ProgressionDispatchReport<AwardXPResponse, HunterSystemState>> {
   const uid = event.ownerUid?.trim() || 'usr_guest';
-  const gmDecision = shouldAwardGameEvent(loadGameModeSettings(uid));
+  const gmSettings = loadGameModeSettings(uid);
+  const gmDecision = shouldAwardGameEvent(gmSettings);
+  const academicDecision = shouldTrackAcademicEvent(gmSettings);
+  const isAcademicEvent = isHunterAcademicEventType(event.eventType);
   const resolvedAwardFn = awardXPFn ?? ((req: AwardXPRequest) => api.awardXP(req));
 
   const report = await dispatchVerifiedProgressionEvent<AwardXPResponse, HunterSystemState>(event, {
     studyRpgConsumer: (ev) => processStudyRpgProgressionEvent(ev, resolvedAwardFn),
     hunterConsumer: (ev) => {
+      if (isAcademicEvent) {
+        if (!academicDecision.recordAcademicStats) {
+          return {
+            ok: true,
+            awarded: false,
+            duplicate: false,
+            reason: academicDecision.reason,
+          };
+        }
+        return recordVerifiedHunterProgressionEvent(ev, {
+          awardAcademicXp: academicDecision.awardAcademicXp,
+          suppressNotification: !academicDecision.showUiToast,
+        });
+      }
       if (!gmDecision.recordState) {
         return {
           ok: true,

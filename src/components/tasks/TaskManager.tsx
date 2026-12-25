@@ -374,7 +374,7 @@ export const TaskManager: React.FC = () => {
         triggerMicroConfetti({ particleCount: 28 });
         setCelebratingTaskId(task.id);
         setTimeout(() => setCelebratingTaskId((curr) => (curr === task.id ? null : curr)), 1400);
-        const ownerUid = updated.userId || user?.id || 'usr_guest';
+        const ownerUid = activeUid;
         void emitVerifiedProgressionEvent({
           ownerUid,
           eventType: 'TASK_COMPLETED',
@@ -416,7 +416,7 @@ export const TaskManager: React.FC = () => {
               (t) => api.saveStudyTopic(t),
               (s) => api.saveStudySubject(s)
             );
-            const ownerUid = updated.userId || user?.id || 'usr_guest';
+            const ownerUid = activeUid;
             for (const masterTopicId of progressRes.updatedTopicIds) {
               const matchedTopic = allTopics.find((t) => t.id === masterTopicId);
               void emitVerifiedProgressionEvent({
@@ -478,7 +478,7 @@ export const TaskManager: React.FC = () => {
               (t) => api.saveStudyTopic(t),
               (s) => api.saveStudySubject(s)
             );
-            const ownerUid = task.userId || user?.id || 'usr_guest';
+            const ownerUid = activeUid;
             for (const masterTopicId of progressRes.updatedTopicIds) {
               const matchedTopic = allTopics.find((t) => t.id === masterTopicId);
               void emitVerifiedProgressionEvent({
