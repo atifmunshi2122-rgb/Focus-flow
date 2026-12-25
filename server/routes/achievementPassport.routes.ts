@@ -282,6 +282,7 @@ export function createAchievementPassportRouters(deps: AchievementPassportRouter
         tx.set(ownerRef, {
           active: true,
           tokenHash,
+          publishedAt: snapshot.publishedAt,
           updatedAt: nowIso,
         });
       });
@@ -361,16 +362,7 @@ export function createAchievementPassportRouters(deps: AchievementPassportRouter
       const db = checkStorage(res);
       if (!db) return;
 
-      let shareOrigin: string;
-    try {
-      shareOrigin = resolvePublicOrigin(req);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Untrusted public origin.';
-      res.status(400).json({ error: msg });
-      return;
-    }
-
-    let snapshot: AchievementPassportSnapshot;
+      let snapshot: AchievementPassportSnapshot;
       try {
         snapshot = await deps.buildOwnerSnapshot(
           owner.uid,
@@ -407,7 +399,7 @@ export function createAchievementPassportRouters(deps: AchievementPassportRouter
             publishedAt: snapshot.publishedAt,
             updatedAt: nowIso,
           });
-          tx.set(ownerRef, { updatedAt: nowIso }, { merge: true });
+          tx.set(ownerRef, { publishedAt: snapshot.publishedAt, updatedAt: nowIso }, { merge: true });
           return true;
         });
 

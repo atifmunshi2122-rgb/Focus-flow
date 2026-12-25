@@ -155,18 +155,70 @@ export async function loadLegacyPersonalMemoryRecords(uid: string): Promise<Lega
   return deduped;
 }
 
-/** Reads LessonMemoryItem records from Personal Memory OS IndexedDB / localStorage. */
+/** Reads LessonMemoryItem records from Personal Memory OS IndexedDB + localStorage fallback. */
 export async function loadLegacyLessonMemoryRecords(uid: string): Promise<LessonMemoryItem[]> {
-  const store = await loadPersonalMemoryStoreRaw(uid);
-  if (!store || !Array.isArray(store.lessons)) return [];
-  return store.lessons.filter((l) => l && l.id && (!l.ownerUid || l.ownerUid === uid));
+  const idbRes = await readPersonalMemoryFromIndexedDb(uid);
+  const idbLessons: LessonMemoryItem[] =
+    idbRes.ok && idbRes.store && Array.isArray(idbRes.store.lessons)
+      ? idbRes.store.lessons.filter((l) => l && l.id && (!l.ownerUid || l.ownerUid === uid))
+      : [];
+
+  let localLessons: LessonMemoryItem[] = [];
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.localStorage.getItem(`${PERSONAL_MEMORY_PREFIX}${uid}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { lessons?: LessonMemoryItem[] };
+        if (Array.isArray(parsed.lessons)) {
+          localLessons = parsed.lessons.filter((l) => l && l.id && (!l.ownerUid || l.ownerUid === uid));
+        }
+      }
+    } catch {
+      // ignore malformed localStorage
+    }
+  }
+
+  const seen = new Set<string>();
+  const deduped: LessonMemoryItem[] = [];
+  for (const item of [...idbLessons, ...localLessons]) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    deduped.push(item);
+  }
+  return deduped;
 }
 
-/** Reads MemoryInboxItem records from Personal Memory OS IndexedDB / localStorage. */
+/** Reads MemoryInboxItem records from Personal Memory OS IndexedDB + localStorage fallback. */
 export async function loadLegacyMemoryInboxRecords(uid: string): Promise<MemoryInboxItem[]> {
-  const store = await loadPersonalMemoryStoreRaw(uid);
-  if (!store || !Array.isArray(store.inbox)) return [];
-  return store.inbox.filter((i) => i && i.id && (!i.ownerUid || i.ownerUid === uid));
+  const idbRes = await readPersonalMemoryFromIndexedDb(uid);
+  const idbInbox: MemoryInboxItem[] =
+    idbRes.ok && idbRes.store && Array.isArray(idbRes.store.inbox)
+      ? idbRes.store.inbox.filter((i) => i && i.id && (!i.ownerUid || i.ownerUid === uid))
+      : [];
+
+  let localInbox: MemoryInboxItem[] = [];
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.localStorage.getItem(`${PERSONAL_MEMORY_PREFIX}${uid}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { inbox?: MemoryInboxItem[] };
+        if (Array.isArray(parsed.inbox)) {
+          localInbox = parsed.inbox.filter((i) => i && i.id && (!i.ownerUid || i.ownerUid === uid));
+        }
+      }
+    } catch {
+      // ignore malformed localStorage
+    }
+  }
+
+  const seen = new Set<string>();
+  const deduped: MemoryInboxItem[] = [];
+  for (const item of [...idbInbox, ...localInbox]) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    deduped.push(item);
+  }
+  return deduped;
 }
 
 /** Reads completed DiaryEntry records from `ff_personal_diary_v1_<uid>` (never drafts). */

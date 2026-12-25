@@ -177,7 +177,7 @@ gamificationRouter.post('/gamification/award', asyncHandler(async (req: Request,
   }
 }));
 
-gamificationRouter.get('/gamification/leaderboard', (req: Request, res: Response) => {
+gamificationRouter.get('/gamification/leaderboard', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const category = (typeof req.query.category === 'string'
     ? req.query.category
@@ -186,15 +186,21 @@ gamificationRouter.get('/gamification/leaderboard', (req: Request, res: Response
   const limit = Number(req.query.limit || 10);
 
   try {
-    const data = getPaginatedGamificationLeaderboard(dbService.getRawDatabase(), userId, {
+    const db = dbService.getRawDatabase();
+    await hydrateUserGamificationFromFirestore(db, userId);
+    const data = getPaginatedGamificationLeaderboard(db, userId, {
       category,
       page: Number.isFinite(page) ? page : 1,
       limit: Number.isFinite(limit) ? limit : 10,
     });
     res.json(data);
-  } catch {
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
     res.status(500).json({ error: 'Failed to load gamification leaderboard' });
   }
-});
+}));
 
 

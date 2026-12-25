@@ -67,7 +67,7 @@ export function buildUnifiedDisplayRecords(
       sourceModule: m.source,
       sourceRecordId: m.id,
       sourceLabel: m.source.replace(/_/g, ' '),
-      originalDate: m.createdAt,
+      originalDate: typeof m.createdAt === 'string' ? m.createdAt : '',
       tags: m.tags || [],
       subjectId: m.subjectId || m.topicId,
       importance: m.importance,
@@ -88,7 +88,12 @@ export function buildUnifiedDisplayRecords(
       sourceModule: u.sourceModule,
       sourceRecordId: u.sourceRecordId,
       sourceLabel: u.sourceModule.replace(/_/g, ' '),
-      originalDate: u.originalCreatedAt || u.createdAt,
+      originalDate:
+        typeof u.originalCreatedAt === 'string' && u.originalCreatedAt
+          ? u.originalCreatedAt
+          : typeof u.createdAt === 'string'
+            ? u.createdAt
+            : '',
       tags: u.tags || [],
       subjectId: u.subjectId,
       importance: u.importance,
@@ -209,7 +214,7 @@ export const UnifiedMemoryLibraryView: React.FC<UnifiedMemoryLibraryViewProps> =
                     {rec.title}
                   </h4>
                   <div className="text-[10px] font-mono text-[var(--ff-text-muted)]">
-                    {rec.category} · {rec.sourceLabel} · {rec.originalDate.slice(0, 10)} · {rec.sourceRecordId}
+                    {rec.category} · {rec.sourceLabel} · {(rec.originalDate || 'Unknown').slice(0, 10)} · {rec.sourceRecordId}
                   </div>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
@@ -257,7 +262,7 @@ export const UnifiedMemoryLibraryView: React.FC<UnifiedMemoryLibraryViewProps> =
         title={selectedRecord?.title || 'Memory Details'}
         subtitle={
           selectedRecord
-            ? `Source: ${selectedRecord.sourceLabel} (${selectedRecord.sourceRecordId}) · Original Date: ${selectedRecord.originalDate.slice(0, 10)}`
+            ? `Source: ${selectedRecord.sourceLabel} (${selectedRecord.sourceRecordId}) · Original Date: ${(selectedRecord.originalDate || 'Unknown').slice(0, 10)}`
             : undefined
         }
         maxWidthClass="max-w-lg"

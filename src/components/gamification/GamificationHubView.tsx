@@ -35,6 +35,12 @@ import {
   PROGRESSION_UPDATED_EVENT,
   retryPendingProgressionEvents,
 } from '../../features/gamification/progressionDispatcher.ts';
+import { buildStableProgressionEventId } from '../../features/gamification/progressionEvents.ts';
+import { isStudyRpgEventProcessed } from '../../features/gamification/studyRpgConsumer.ts';
+import {
+  loadGameModeSettings,
+  shouldAwardGameEvent,
+} from '../../features/gamification/gameMode/gameModeStore.ts';
 import { buildStudySkillTreesFromSyllabus } from '../../lib/skillTreeEngine.ts';
 import type { FocusSession, Task } from '../../types/index.ts';
 import type { StudyRevision, StudyTopic } from '../../types/study.ts';
@@ -430,10 +436,18 @@ export const GamificationHubView: React.FC = () => {
 
       const hunterBeforeStreak = loadHunterState(currentUserId, todayStr);
       const processedAcademicSet = new Set(hunterBeforeStreak.academic?.processedAcademicEventIds || []);
+      const shouldRecordHunter = shouldAwardGameEvent(loadGameModeSettings(currentUserId)).recordState;
       for (const days of STUDY_STREAK_MILESTONES) {
         if (mergedProfile.currentStreak < days) continue;
-        const streakEventId = `study_streak_milestone_${currentUserId}_${days}_${days}`;
-        if (processedAcademicSet.has(streakEventId)) continue;
+        const streakEventId = buildStableProgressionEventId(
+          'STUDY_STREAK_MILESTONE',
+          currentUserId,
+          String(days),
+          days
+        );
+        const studyRpgDone = isStudyRpgEventProcessed(currentUserId, streakEventId);
+        const hunterDone = !shouldRecordHunter || processedAcademicSet.has(streakEventId);
+        if (studyRpgDone && hunterDone) continue;
         const streakTx = mergedTxs.find((tx) => tx.id === `xp_streak_${days}`);
         const occurredIso =
           streakTx && Number.isFinite(streakTx.createdAt)
@@ -625,6 +639,8 @@ export const GamificationHubView: React.FC = () => {
     void loadProfile();
   }, [loadProfile]);
 
+  const [progressionVersion, setProgressionVersion] = useState(0);
+
   useEffect(() => {
     void retryPendingProgressionEvents(currentUserId);
   }, [currentUserId]);
@@ -632,6 +648,7 @@ export const GamificationHubView: React.FC = () => {
   useEffect(() => {
     const onProgressionUpdated = (e: Event) => {
       const detail = (e as CustomEvent<{ eventType?: string }>).detail;
+      setProgressionVersion((v) => v + 1);
       if (detail?.eventType === 'STUDY_STREAK_MILESTONE') return;
       void loadProfile();
     };
@@ -646,7 +663,7 @@ export const GamificationHubView: React.FC = () => {
       academicXp: h.academic?.academicXp ?? 0,
       topicsCount: h.academic?.completedTopicsCount ?? 0,
     };
-  }, [currentUserId, todayStr, refreshKey, achievements.length]);
+  }, [currentUserId, todayStr, refreshKey, progressionVersion]);
 
   useEffect(() => {
     setLbPage(1);

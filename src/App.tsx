@@ -43,6 +43,7 @@ import {
   loadGameModeSettings,
   type GameModeSettings,
 } from './features/gamification/gameMode/gameModeStore.ts';
+import { retryPendingProgressionEvents } from './features/gamification/progressionDispatcher.ts';
 
 // Resilient lazy loader: retries once after a short backoff on transient chunk/module fetch errors
 function lazyWithRetry<T extends React.ComponentType<any>>(
@@ -276,6 +277,18 @@ const MainContent: React.FC = () => {
     window.addEventListener(GAME_MODE_EVENT, onGm);
     return () => window.removeEventListener(GAME_MODE_EVENT, onGm);
   }, [firebaseUser?.uid]);
+
+  // Flush queued Study RPG / Hunter progression retries on app boot & network reconnect
+  useEffect(() => {
+    const activeUid = firebaseUser?.uid || user?.id;
+    if (!activeUid) return;
+    void retryPendingProgressionEvents(activeUid);
+    const onOnline = () => {
+      void retryPendingProgressionEvents(activeUid);
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [firebaseUser?.uid, user?.id]);
 
   const handleOpenQuickAction = (
     initialType?: QuickActionType | string,

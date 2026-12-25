@@ -234,7 +234,20 @@ export const ImportOlderMemoriesDialog: React.FC<ImportOlderMemoriesDialogProps>
   };
 
   const summary = previewReport ? getImportSummary(previewReport) : null;
-  const totalPendingToCommit = (summary?.newRecords || 0) + pendingCheckpointCount;
+  const totalPendingToCommit = useMemo(() => {
+    const uniqueKeys = new Set<string>();
+    const checkpointItems =
+      store.migrationCheckpoint?.ownerUid === uid
+        ? store.migrationCheckpoint.pendingItems
+        : [];
+    for (const item of checkpointItems) {
+      uniqueKeys.add(`${item.sourceModule}:${item.sourceRecordId || item.id}`);
+    }
+    for (const item of previewReport?.migratedItems || []) {
+      uniqueKeys.add(`${item.sourceModule}:${item.sourceRecordId || item.id}`);
+    }
+    return uniqueKeys.size;
+  }, [previewReport, store.migrationCheckpoint, uid]);
 
   return (
     <>

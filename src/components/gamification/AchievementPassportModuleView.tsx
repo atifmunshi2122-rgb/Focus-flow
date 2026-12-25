@@ -77,9 +77,15 @@ export const AchievementPassportModuleView: React.FC = () => {
     [hunter.totalPomodoros, skin.ranks]
   );
 
+  const resolvedMistakesCount = useMemo(() => {
+    const cachedMistakes = clientDataCache.getStudyMistakes();
+    if (!Array.isArray(cachedMistakes)) return 0;
+    return cachedMistakes.filter((m) => !m.deletedAt && Boolean(m.resolved)).length;
+  }, [uid]);
+
   const titleEligibility = useMemo(
-    () => getTitleEligibility(hunter, { resolvedMistakesCount: 0 }),
-    [hunter]
+    () => getTitleEligibility(hunter, { resolvedMistakesCount }),
+    [hunter, resolvedMistakesCount]
   );
 
   // Uses only already-cached application records — zero extra Firestore reads on mount.
@@ -158,16 +164,27 @@ export const AchievementPassportModuleView: React.FC = () => {
     rankInfo.current.title,
   ]);
 
-  const previewSnapshot = useMemo(
-    () =>
-      buildPublicPassportProjection(
-        passportSource,
-        liveVisibility,
-        new Date().toISOString(),
-        'owner-published'
-      ),
-    [passportSource, liveVisibility]
-  );
+  const { previewSnapshot, previewError } = useMemo(() => {
+    try {
+      return {
+        previewSnapshot: buildPublicPassportProjection(
+          passportSource,
+          liveVisibility,
+          new Date().toISOString(),
+          'owner-published'
+        ),
+        previewError: null as string | null,
+      };
+    } catch (err) {
+      return {
+        previewSnapshot: null,
+        previewError:
+          err instanceof Error
+            ? err.message
+            : 'Passport snapshot exceeded size limit. Hide a section to continue.',
+      };
+    }
+  }, [passportSource, liveVisibility]);
 
   return (
     <motion.div
@@ -354,33 +371,42 @@ export const AchievementPassportModuleView: React.FC = () => {
             />
 
             <div className="relative z-10">
-              <IdentityRevealPanel
-                snapshot={previewSnapshot}
-                reducedMotion={reducedMotion}
-                allow3DTilt={false}
-                compact
-                showUnavailableMetricsNotice
-                renderAvatar={(avatarUrl, displayName) => (
-                  <div
-                    className="relative shrink-0 rounded-2xl p-[2px]"
-                    style={{
-                      background: `linear-gradient(135deg, ${world.palette.primaryAccent}, ${world.palette.secondaryAccent})`,
-                    }}
-                  >
-                    <img
-                      src={avatarUrl}
-                      alt={`${displayName || 'FocusFlow hunter'} preview avatar`}
-                      width={52}
-                      height={52}
-                      referrerPolicy="no-referrer"
-                      className="h-12 w-12 rounded-[14px] bg-slate-950 object-cover"
-                    />
-                  </div>
-                )}
-              />
+              {previewSnapshot ? (
+                <IdentityRevealPanel
+                  snapshot={previewSnapshot}
+                  reducedMotion={reducedMotion}
+                  allow3DTilt={false}
+                  compact
+                  showUnavailableMetricsNotice
+                  renderAvatar={(avatarUrl, displayName) => (
+                    <div
+                      className="relative shrink-0 rounded-2xl p-[2px]"
+                      style={{
+                        background: `linear-gradient(135deg, ${world.palette.primaryAccent}, ${world.palette.secondaryAccent})`,
+                      }}
+                    >
+                      <img
+                        src={avatarUrl}
+                        alt={`${displayName || 'FocusFlow hunter'} preview avatar`}
+                        width={52}
+                        height={52}
+                        referrerPolicy="no-referrer"
+                        className="h-12 w-12 rounded-[14px] bg-slate-950 object-cover"
+                      />
+                    </div>
+                  )}
+                />
+              ) : (
+                <div
+                  role="alert"
+                  className="rounded-2xl border border-amber-400/35 bg-amber-500/10 p-4 text-xs text-amber-100"
+                >
+                  {previewError || 'Preview unavailable — snapshot exceeded the 25 KB public limit.'}
+                </div>
+              )}
             </div>
 
-            {previewSnapshot.themeId && (
+            {previewSnapshot?.themeId && (
               <p className="relative z-10 mt-3 text-right font-mono text-[10px] uppercase tracking-widest text-slate-400">
                 World Theme: {skin.name}
               </p>

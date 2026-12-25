@@ -222,41 +222,72 @@ export async function hydrateGamificationSourceFromFirestore(
     const userRef = adminDb.collection('users').doc(userId);
 
     if (source === 'topic_completion') {
-      if ((db.studyTopics || []).some((t) => t.id === sourceId && t.userId === userId)) {
+      db.studyTopics = db.studyTopics || [];
+      const existingIdx = db.studyTopics.findIndex((t) => t.id === sourceId && t.userId === userId);
+      const existing = existingIdx >= 0 ? db.studyTopics[existingIdx] : null;
+      if (existing && Boolean(existing.theory && existing.practice)) {
         return true;
       }
       const snap = await userRef.collection('study_topics').doc(sourceId).get();
-      if (!snap.exists) return false;
+      if (!snap.exists) return Boolean(existing);
       const raw = snap.data() as Partial<StudyTopic> | undefined;
       if (!raw || raw.deletedAt) return false;
-      db.studyTopics = db.studyTopics || [];
-      db.studyTopics.push({ ...(raw as StudyTopic), id: sourceId, userId });
+      const hydrated = { ...(raw as StudyTopic), id: sourceId, userId };
+      if (existingIdx >= 0) {
+        db.studyTopics[existingIdx] = hydrated;
+      } else {
+        db.studyTopics.push(hydrated);
+      }
       return true;
     }
 
     if (source === 'task_completion') {
-      if ((db.tasks || []).some((t) => t.id === sourceId && t.userId === userId)) {
+      db.tasks = db.tasks || [];
+      const existingIdx = db.tasks.findIndex((t) => t.id === sourceId && t.userId === userId);
+      const existing = existingIdx >= 0 ? db.tasks[existingIdx] : null;
+      const existingCompleted = Boolean(
+        existing &&
+          (existing.status === 'completed' ||
+            (existing as unknown as { completed?: boolean }).completed === true)
+      );
+      if (existingCompleted) {
         return true;
       }
       const snap = await userRef.collection('tasks').doc(sourceId).get();
-      if (!snap.exists) return false;
+      if (!snap.exists) return Boolean(existing);
       const raw = snap.data() as Partial<Task> | undefined;
       if (!raw || raw.deletedAt) return false;
-      db.tasks = db.tasks || [];
-      db.tasks.push({ ...(raw as Task), id: sourceId, userId });
+      const hydrated = { ...(raw as Task), id: sourceId, userId };
+      if (existingIdx >= 0) {
+        db.tasks[existingIdx] = hydrated;
+      } else {
+        db.tasks.push(hydrated);
+      }
       return true;
     }
 
     if (source === 'focus_session') {
-      if ((db.focusSessions || []).some((s) => s.id === sourceId && s.userId === userId)) {
+      db.focusSessions = db.focusSessions || [];
+      const existingIdx = db.focusSessions.findIndex((s) => s.id === sourceId && s.userId === userId);
+      const existing = existingIdx >= 0 ? db.focusSessions[existingIdx] : null;
+      const existingCompleted = Boolean(
+        existing &&
+          (existing.status === 'completed' ||
+            (existing as unknown as { completed?: boolean }).completed === true)
+      );
+      if (existingCompleted) {
         return true;
       }
       const snap = await userRef.collection('focus_sessions').doc(sourceId).get();
-      if (!snap.exists) return false;
+      if (!snap.exists) return Boolean(existing);
       const raw = snap.data() as (Partial<FocusSession> & { deletedAt?: unknown }) | undefined;
       if (!raw || raw.deletedAt) return false;
-      db.focusSessions = db.focusSessions || [];
-      db.focusSessions.push({ ...(raw as FocusSession), id: sourceId, userId });
+      const hydrated = { ...(raw as FocusSession), id: sourceId, userId };
+      if (existingIdx >= 0) {
+        db.focusSessions[existingIdx] = hydrated;
+      } else {
+        db.focusSessions.push(hydrated);
+      }
       return true;
     }
   } catch {

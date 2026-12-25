@@ -387,13 +387,21 @@ export function AchievementPassportQrCard({
           className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-mono text-[11px] font-bold ${
             storedShare
               ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
-              : 'border-white/15 bg-white/5 text-slate-300'
+              : serverStatus?.active
+                ? 'border-amber-400/45 bg-amber-500/15 text-amber-200'
+                : 'border-white/15 bg-white/5 text-slate-300'
           }`}
         >
           <span
-            className={`h-2 w-2 rounded-full ${storedShare ? 'bg-emerald-400' : 'bg-slate-400'}`}
+            className={`h-2 w-2 rounded-full ${
+              storedShare ? 'bg-emerald-400' : serverStatus?.active ? 'bg-amber-400' : 'bg-slate-400'
+            }`}
           />
-          {storedShare ? 'Published (Public)' : 'Sharing Off'}
+          {storedShare
+            ? 'Published (Public)'
+            : serverStatus?.active
+              ? 'Active (On Server)'
+              : 'Sharing Off'}
         </span>
       </div>
 

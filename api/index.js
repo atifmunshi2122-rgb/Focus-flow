@@ -21521,39 +21521,66 @@ async function hydrateGamificationSourceFromFirestore(db, userId, source, source
     const adminDb = getAdminFirestore();
     const userRef = adminDb.collection("users").doc(userId);
     if (source === "topic_completion") {
-      if ((db.studyTopics || []).some((t) => t.id === sourceId && t.userId === userId)) {
+      db.studyTopics = db.studyTopics || [];
+      const existingIdx = db.studyTopics.findIndex((t) => t.id === sourceId && t.userId === userId);
+      const existing = existingIdx >= 0 ? db.studyTopics[existingIdx] : null;
+      if (existing && Boolean(existing.theory && existing.practice)) {
         return true;
       }
       const snap = await userRef.collection("study_topics").doc(sourceId).get();
-      if (!snap.exists) return false;
+      if (!snap.exists) return Boolean(existing);
       const raw = snap.data();
       if (!raw || raw.deletedAt) return false;
-      db.studyTopics = db.studyTopics || [];
-      db.studyTopics.push({ ...raw, id: sourceId, userId });
+      const hydrated = { ...raw, id: sourceId, userId };
+      if (existingIdx >= 0) {
+        db.studyTopics[existingIdx] = hydrated;
+      } else {
+        db.studyTopics.push(hydrated);
+      }
       return true;
     }
     if (source === "task_completion") {
-      if ((db.tasks || []).some((t) => t.id === sourceId && t.userId === userId)) {
+      db.tasks = db.tasks || [];
+      const existingIdx = db.tasks.findIndex((t) => t.id === sourceId && t.userId === userId);
+      const existing = existingIdx >= 0 ? db.tasks[existingIdx] : null;
+      const existingCompleted = Boolean(
+        existing && (existing.status === "completed" || existing.completed === true)
+      );
+      if (existingCompleted) {
         return true;
       }
       const snap = await userRef.collection("tasks").doc(sourceId).get();
-      if (!snap.exists) return false;
+      if (!snap.exists) return Boolean(existing);
       const raw = snap.data();
       if (!raw || raw.deletedAt) return false;
-      db.tasks = db.tasks || [];
-      db.tasks.push({ ...raw, id: sourceId, userId });
+      const hydrated = { ...raw, id: sourceId, userId };
+      if (existingIdx >= 0) {
+        db.tasks[existingIdx] = hydrated;
+      } else {
+        db.tasks.push(hydrated);
+      }
       return true;
     }
     if (source === "focus_session") {
-      if ((db.focusSessions || []).some((s) => s.id === sourceId && s.userId === userId)) {
+      db.focusSessions = db.focusSessions || [];
+      const existingIdx = db.focusSessions.findIndex((s) => s.id === sourceId && s.userId === userId);
+      const existing = existingIdx >= 0 ? db.focusSessions[existingIdx] : null;
+      const existingCompleted = Boolean(
+        existing && (existing.status === "completed" || existing.completed === true)
+      );
+      if (existingCompleted) {
         return true;
       }
       const snap = await userRef.collection("focus_sessions").doc(sourceId).get();
-      if (!snap.exists) return false;
+      if (!snap.exists) return Boolean(existing);
       const raw = snap.data();
       if (!raw || raw.deletedAt) return false;
-      db.focusSessions = db.focusSessions || [];
-      db.focusSessions.push({ ...raw, id: sourceId, userId });
+      const hydrated = { ...raw, id: sourceId, userId };
+      if (existingIdx >= 0) {
+        db.focusSessions[existingIdx] = hydrated;
+      } else {
+        db.focusSessions.push(hydrated);
+      }
       return true;
     }
   } catch {
@@ -21622,22 +21649,28 @@ gamificationRouter.post("/gamification/award", asyncHandler(async (req, res) => 
     res.status(500).json({ error: "Failed to award XP" });
   }
 }));
-gamificationRouter.get("/gamification/leaderboard", (req, res) => {
+gamificationRouter.get("/gamification/leaderboard", asyncHandler(async (req, res) => {
   const { userId } = getAuth(req);
   const category = typeof req.query.category === "string" ? req.query.category : "all_time";
   const page = Number(req.query.page || 1);
   const limit = Number(req.query.limit || 10);
   try {
-    const data = getPaginatedGamificationLeaderboard(dbService.getRawDatabase(), userId, {
+    const db = dbService.getRawDatabase();
+    await hydrateUserGamificationFromFirestore(db, userId);
+    const data = getPaginatedGamificationLeaderboard(db, userId, {
       category,
       page: Number.isFinite(page) ? page : 1,
       limit: Number.isFinite(limit) ? limit : 10
     });
     res.json(data);
-  } catch {
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
     res.status(500).json({ error: "Failed to load gamification leaderboard" });
   }
-});
+}));
 
 // server/routes/study.routes.ts
 var studyRouter = Router6();
@@ -23971,6 +24004,8 @@ vaultRouter.post("/joint-vaults/:vaultId/archive", asyncHandler(async (req, res)
 
 // server/routes/sonGemini.routes.ts
 var sonGeminiRouter = Router6();
+var DEFAULT_FREEAI_BASE_URL = "https://www.freeai.com/api/v1";
+var DEFAULT_FREEAI_MODEL = "auto/chat:free";
 function getServerGeminiKeys() {
   return [
     process.env.GEMINI_API_KEY,
@@ -23979,6 +24014,14 @@ function getServerGeminiKeys() {
     process.env.GEMINI_API_KEY_4,
     process.env.GEMINI_API_KEY_5
   ].map((k) => typeof k === "string" ? k.trim() : "").filter((k) => k.length > 0);
+}
+function getServerFreeAIConfig() {
+  const apiKey = (process.env.FREEAI_API_KEY || "").trim();
+  if (!apiKey) return null;
+  const rawBase = (process.env.FREEAI_BASE_URL || DEFAULT_FREEAI_BASE_URL).trim();
+  const baseUrl = rawBase.replace(/\/+$/, "") || DEFAULT_FREEAI_BASE_URL;
+  const model = (process.env.FREEAI_MODEL || DEFAULT_FREEAI_MODEL).trim() || DEFAULT_FREEAI_MODEL;
+  return { apiKey, baseUrl, model };
 }
 var GEMINI_DAILY_REQUEST_LIMIT = Math.max(
   1,
@@ -24051,12 +24094,23 @@ function releaseGeminiConcurrency(userId, tokensUsed = 0) {
 }
 sonGeminiRouter.get("/son-gemini/status", asyncHandler(async (_req, res) => {
   const keys = getServerGeminiKeys();
-  const model = (process.env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
+  const freeai = getServerFreeAIConfig();
+  const geminiModel = (process.env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
+  const providersConfigured = [];
+  if (keys.length > 0) providersConfigured.push("gemini");
+  if (freeai) providersConfigured.push("freeai");
+  const configured = providersConfigured.length > 0;
+  const totalSlots = keys.length + (freeai ? 1 : 0);
+  const activeModel = keys.length > 0 ? geminiModel : freeai ? freeai.model : geminiModel;
   res.json({
-    configured: keys.length > 0,
-    status: keys.length > 0 ? "CONFIGURED" : "NOT_CONFIGURED",
-    keySlotsConfigured: keys.length,
-    model,
+    configured,
+    status: configured ? "CONFIGURED" : "NOT_CONFIGURED",
+    keySlotsConfigured: totalSlots,
+    geminiKeySlotsConfigured: keys.length,
+    freeaiConfigured: Boolean(freeai),
+    freeaiModel: freeai ? freeai.model : void 0,
+    providersConfigured,
+    model: activeModel,
     limits: {
       scope: "per_instance_best_effort",
       dailyRequestsPerUser: GEMINI_DAILY_REQUEST_LIMIT,
@@ -24072,11 +24126,12 @@ sonGeminiRouter.post("/son-gemini/chat", asyncHandler(async (req, res) => {
     return;
   }
   const keys = getServerGeminiKeys();
-  if (keys.length === 0) {
+  const freeai = getServerFreeAIConfig();
+  if (keys.length === 0 && !freeai) {
     res.status(503).json({
       ok: false,
       status: "NOT_CONFIGURED",
-      error: "No server-side GEMINI_API_KEY configured. Add GEMINI_API_KEY (and optional GEMINI_API_KEY_2 / GEMINI_API_KEY_3) in Vercel Environment Variables."
+      error: "No server-side AI key configured. Add FREEAI_API_KEY or GEMINI_API_KEY in Vercel Environment Variables."
     });
     return;
   }
@@ -24200,6 +24255,9 @@ sonGeminiRouter.post("/son-gemini/chat", asyncHandler(async (req, res) => {
           if ((upstream.status === 403 || upstream.status === 400) && i < keys.length - 1) {
             continue;
           }
+          if (freeai) {
+            break;
+          }
           res.status(upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502).json({
             ok: false,
             status: "ERROR",
@@ -24218,6 +24276,7 @@ sonGeminiRouter.post("/son-gemini/chat", asyncHandler(async (req, res) => {
         res.json({
           ok: true,
           status: "AVAILABLE",
+          provider: "gemini",
           text: textParts.join("\n").trim() || void 0,
           toolCalls: toolCalls.length > 0 ? toolCalls : void 0,
           usage: data?.usageMetadata ? {
@@ -24230,6 +24289,110 @@ sonGeminiRouter.post("/son-gemini/chat", asyncHandler(async (req, res) => {
       } catch (err) {
         lastError = err instanceof Error ? err.message : "Network error calling Gemini.";
         if (i < keys.length - 1) continue;
+      }
+    }
+    if (freeai) {
+      try {
+        const openAiMessages = [];
+        if (typeof body.systemInstruction === "string" && body.systemInstruction.trim()) {
+          openAiMessages.push({
+            role: "system",
+            content: body.systemInstruction.trim().slice(0, 2e3)
+          });
+        }
+        for (const m of messages) {
+          if (!m || typeof m !== "object") continue;
+          if (m.role === "tool" && Array.isArray(m.toolResults)) {
+            for (const tr of m.toolResults) {
+              openAiMessages.push({
+                role: "tool",
+                tool_call_id: String(tr.toolCallId || `tc_${Date.now()}`),
+                content: JSON.stringify(tr.result ?? null)
+              });
+            }
+          } else if (m.role === "model" && Array.isArray(m.toolCalls) && m.toolCalls.length > 0) {
+            openAiMessages.push({
+              role: "assistant",
+              content: typeof m.text === "string" && m.text.trim() ? m.text.slice(0, 8e3) : null,
+              tool_calls: m.toolCalls.map((tc, idx) => ({
+                id: String(tc.id || `tc_${idx}`),
+                type: "function",
+                function: {
+                  name: String(tc.name || "").replace(/\./g, "_"),
+                  arguments: JSON.stringify(tc.args && typeof tc.args === "object" ? tc.args : {})
+                }
+              }))
+            });
+          } else if (typeof m.text === "string" && m.text.trim().length > 0) {
+            openAiMessages.push({
+              role: m.role === "model" ? "assistant" : "user",
+              content: String(m.text).slice(0, 8e3)
+            });
+          }
+        }
+        const openAiPayload = {
+          model: freeai.model,
+          messages: openAiMessages
+        };
+        if (functionDeclarations.length > 0) {
+          openAiPayload.tools = functionDeclarations.map((fn) => ({
+            type: "function",
+            function: fn
+          }));
+        }
+        const upstream = await fetch(`${freeai.baseUrl}/chat/completions`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${freeai.apiKey}`
+          },
+          body: JSON.stringify(openAiPayload)
+        });
+        const data = await upstream.json().catch(() => ({}));
+        if (!upstream.ok) {
+          lastError = data?.error?.message || `FreeAI API returned HTTP ${upstream.status}.`;
+          res.status(upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502).json({
+            ok: false,
+            status: "ERROR",
+            error: lastError
+          });
+          return;
+        }
+        tokensUsed = Number(data?.usage?.total_tokens || 0);
+        const msg = data?.choices?.[0]?.message;
+        const toolCalls = Array.isArray(msg?.tool_calls) ? msg.tool_calls.filter((tc) => tc?.function && typeof tc.function.name === "string").map((tc, idx) => {
+          let parsedArgs = {};
+          if (typeof tc.function?.arguments === "string" && tc.function.arguments.trim()) {
+            try {
+              const rawArgs = JSON.parse(tc.function.arguments);
+              if (rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)) {
+                parsedArgs = rawArgs;
+              }
+            } catch {
+              parsedArgs = {};
+            }
+          }
+          return {
+            id: String(tc.id || `tc_${Date.now()}_${idx}`),
+            name: String(tc.function.name).replace(/_/g, "."),
+            args: parsedArgs
+          };
+        }) : [];
+        res.json({
+          ok: true,
+          status: "AVAILABLE",
+          provider: "freeai",
+          text: typeof msg?.content === "string" && msg.content.trim() ? msg.content.trim() : void 0,
+          toolCalls: toolCalls.length > 0 ? toolCalls : void 0,
+          usage: data?.usage ? {
+            promptTokens: data.usage.prompt_tokens,
+            completionTokens: data.usage.completion_tokens,
+            totalTokens: data.usage.total_tokens
+          } : void 0
+        });
+        return;
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : "Network error calling FreeAI.";
       }
     }
     res.status(502).json({ ok: false, status: "ERROR", error: lastError });
@@ -24612,6 +24775,7 @@ function createAchievementPassportRouters(deps) {
         tx.set(ownerRef, {
           active: true,
           tokenHash,
+          publishedAt: snapshot.publishedAt,
           updatedAt: nowIso
         });
       });
@@ -24673,14 +24837,6 @@ function createAchievementPassportRouters(deps) {
       }
       const db = checkStorage(res);
       if (!db) return;
-      let shareOrigin;
-      try {
-        shareOrigin = resolvePublicOrigin(req);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "Untrusted public origin.";
-        res.status(400).json({ error: msg });
-        return;
-      }
       let snapshot;
       try {
         snapshot = await deps.buildOwnerSnapshot(
@@ -24712,7 +24868,7 @@ function createAchievementPassportRouters(deps) {
             publishedAt: snapshot.publishedAt,
             updatedAt: nowIso
           });
-          tx.set(ownerRef, { updatedAt: nowIso }, { merge: true });
+          tx.set(ownerRef, { publishedAt: snapshot.publishedAt, updatedAt: nowIso }, { merge: true });
           return true;
         });
         if (!updated) {

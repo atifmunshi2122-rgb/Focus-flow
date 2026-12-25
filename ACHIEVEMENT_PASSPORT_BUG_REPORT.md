@@ -147,8 +147,8 @@
 
 ---
 
-## Verification Snapshot (Before Fixes)
+## Verification Snapshot (After Fixes)
+- **Status:** All 20 bugs resolved (#5, #8, #9, #11 were already resolved in the `IdentityRevealPanel` / `AchievementPassportQrCard` refactor and verified in code; the remaining 16 were patched directly).
 - `npm run typecheck` (`tsc --noEmit`) — **PASS** (`0` errors)
-- `test/achievement_passport.test.ts` — **15 / 15 PASS**
-- `test/study_rpg_hunter_integration.test.ts`, `test/unified_memory_migration.test.ts`, `test/hunter_integrity_acceptance.test.ts`, `test/hunter_system.test.ts`, `test/gamification_phase5.test.ts`, `test/personal_memory_os.test.ts` — **42 / 42 PASS**
-- Note: Existing unit tests pass because they do not currently cover the 20 edge cases documented above.
+- `test/achievement_passport.test.ts` + `test/study_rpg_hunter_integration.test.ts` + `test/unified_memory_migration.test.ts` + `test/hunter_integrity_acceptance.test.ts` + `test/hunter_system.test.ts` + `test/gamification_phase5.test.ts` + `test/personal_memory_os.test.ts` — **58 / 58 PASS** (`0` failed)
+- `npm run build` (Vite client + `esbuild` `api/index.js`) — **PASS** (`exit 0`)

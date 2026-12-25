@@ -408,7 +408,7 @@ export const SonGeminiDashboard: React.FC = () => {
                 isActive
                   ? proxyStatus.configured
                     ? 'Ask Son Gemini AI...'
-                    : 'Ask Son Gemini AI (add GEMINI_API_KEY on server)...'
+                    : 'Ask Son Gemini AI (add FREEAI_API_KEY or GEMINI_API_KEY on server)...'
                   : 'Deactivated — activate in Control Center first'
               }
               disabled={isRunning}

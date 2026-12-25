@@ -99,11 +99,17 @@ import type {
 export const sonGeminiRouter = Router();
 
 // ----------------------------------------------------
-// Son Gemini AI — Server-Side Gemini Proxy (Key Rotation)
+// Son Gemini AI — Server-Side AI Proxy (Gemini + FreeAI)
 // Reads ONLY server-side env vars (never exposed to browser):
 //   GEMINI_API_KEY .. GEMINI_API_KEY_5
 //   Optional: GEMINI_MODEL (defaults to gemini-3.5-flash-lite)
+//   FREEAI_API_KEY (OpenAI-compatible FreeAI fallback/primary when Gemini unset)
+//   Optional: FREEAI_BASE_URL (defaults to https://www.freeai.com/api/v1)
+//   Optional: FREEAI_MODEL (defaults to auto/chat:free)
 // ----------------------------------------------------
+const DEFAULT_FREEAI_BASE_URL = 'https://www.freeai.com/api/v1';
+const DEFAULT_FREEAI_MODEL = 'auto/chat:free';
+
 function getServerGeminiKeys(): string[] {
   return [
     process.env.GEMINI_API_KEY,
@@ -114,6 +120,15 @@ function getServerGeminiKeys(): string[] {
   ]
     .map((k) => (typeof k === 'string' ? k.trim() : ''))
     .filter((k) => k.length > 0);
+}
+
+function getServerFreeAIConfig(): { apiKey: string; baseUrl: string; model: string } | null {
+  const apiKey = (process.env.FREEAI_API_KEY || '').trim();
+  if (!apiKey) return null;
+  const rawBase = (process.env.FREEAI_BASE_URL || DEFAULT_FREEAI_BASE_URL).trim();
+  const baseUrl = rawBase.replace(/\/+$/, '') || DEFAULT_FREEAI_BASE_URL;
+  const model = (process.env.FREEAI_MODEL || DEFAULT_FREEAI_MODEL).trim() || DEFAULT_FREEAI_MODEL;
+  return { apiKey, baseUrl, model };
 }
 
 const GEMINI_DAILY_REQUEST_LIMIT = Math.max(
@@ -210,12 +225,25 @@ export function releaseGeminiConcurrency(userId: string, tokensUsed = 0): void {
 
 sonGeminiRouter.get('/son-gemini/status', asyncHandler(async (_req: Request, res: Response) => {
   const keys = getServerGeminiKeys();
-  const model = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
+  const freeai = getServerFreeAIConfig();
+  const geminiModel = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
+  const providersConfigured: string[] = [];
+  if (keys.length > 0) providersConfigured.push('gemini');
+  if (freeai) providersConfigured.push('freeai');
+  const configured = providersConfigured.length > 0;
+  const totalSlots = keys.length + (freeai ? 1 : 0);
+  const activeModel =
+    keys.length > 0 ? geminiModel : freeai ? freeai.model : geminiModel;
+
   res.json({
-    configured: keys.length > 0,
-    status: keys.length > 0 ? 'CONFIGURED' : 'NOT_CONFIGURED',
-    keySlotsConfigured: keys.length,
-    model,
+    configured,
+    status: configured ? 'CONFIGURED' : 'NOT_CONFIGURED',
+    keySlotsConfigured: totalSlots,
+    geminiKeySlotsConfigured: keys.length,
+    freeaiConfigured: Boolean(freeai),
+    freeaiModel: freeai ? freeai.model : undefined,
+    providersConfigured,
+    model: activeModel,
     limits: {
       scope: 'per_instance_best_effort',
       dailyRequestsPerUser: GEMINI_DAILY_REQUEST_LIMIT,
@@ -233,12 +261,13 @@ sonGeminiRouter.post('/son-gemini/chat', asyncHandler(async (req: Request, res: 
   }
 
   const keys = getServerGeminiKeys();
-  if (keys.length === 0) {
+  const freeai = getServerFreeAIConfig();
+  if (keys.length === 0 && !freeai) {
     res.status(503).json({
       ok: false,
       status: 'NOT_CONFIGURED',
       error:
-        'No server-side GEMINI_API_KEY configured. Add GEMINI_API_KEY (and optional GEMINI_API_KEY_2 / GEMINI_API_KEY_3) in Vercel Environment Variables.',
+        'No server-side AI key configured. Add FREEAI_API_KEY or GEMINI_API_KEY in Vercel Environment Variables.',
     });
     return;
   }
@@ -408,6 +437,9 @@ sonGeminiRouter.post('/son-gemini/chat', asyncHandler(async (req: Request, res: 
         if ((upstream.status === 403 || upstream.status === 400) && i < keys.length - 1) {
           continue;
         }
+        if (freeai) {
+          break;
+        }
         res.status(upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502).json({
           ok: false,
           status: 'ERROR',
@@ -430,6 +462,7 @@ sonGeminiRouter.post('/son-gemini/chat', asyncHandler(async (req: Request, res: 
       res.json({
         ok: true,
         status: 'AVAILABLE',
+        provider: 'gemini',
         text: textParts.join('\n').trim() || undefined,
         toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
         usage: data?.usageMetadata
@@ -444,6 +477,140 @@ sonGeminiRouter.post('/son-gemini/chat', asyncHandler(async (req: Request, res: 
     } catch (err) {
       lastError = err instanceof Error ? err.message : 'Network error calling Gemini.';
       if (i < keys.length - 1) continue;
+    }
+  }
+
+  // Fallback / Primary OpenAI-compatible FreeAI call
+  if (freeai) {
+    try {
+      const openAiMessages: Array<Record<string, unknown>> = [];
+      if (typeof body.systemInstruction === 'string' && body.systemInstruction.trim()) {
+        openAiMessages.push({
+          role: 'system',
+          content: body.systemInstruction.trim().slice(0, 2000),
+        });
+      }
+      for (const m of messages) {
+        if (!m || typeof m !== 'object') continue;
+        if (m.role === 'tool' && Array.isArray(m.toolResults)) {
+          for (const tr of m.toolResults) {
+            openAiMessages.push({
+              role: 'tool',
+              tool_call_id: String(tr.toolCallId || `tc_${Date.now()}`),
+              content: JSON.stringify(tr.result ?? null),
+            });
+          }
+        } else if (m.role === 'model' && Array.isArray(m.toolCalls) && m.toolCalls.length > 0) {
+          openAiMessages.push({
+            role: 'assistant',
+            content: typeof m.text === 'string' && m.text.trim() ? m.text.slice(0, 8000) : null,
+            tool_calls: m.toolCalls.map((tc, idx) => ({
+              id: String(tc.id || `tc_${idx}`),
+              type: 'function',
+              function: {
+                name: String(tc.name || '').replace(/\./g, '_'),
+                arguments: JSON.stringify(tc.args && typeof tc.args === 'object' ? tc.args : {}),
+              },
+            })),
+          });
+        } else if (typeof m.text === 'string' && m.text.trim().length > 0) {
+          openAiMessages.push({
+            role: m.role === 'model' ? 'assistant' : 'user',
+            content: String(m.text).slice(0, 8000),
+          });
+        }
+      }
+
+      const openAiPayload: Record<string, unknown> = {
+        model: freeai.model,
+        messages: openAiMessages,
+      };
+      if (functionDeclarations.length > 0) {
+        openAiPayload.tools = functionDeclarations.map((fn) => ({
+          type: 'function',
+          function: fn,
+        }));
+      }
+
+      const upstream = await fetch(`${freeai.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${freeai.apiKey}`,
+        },
+        body: JSON.stringify(openAiPayload),
+      });
+
+      const data = (await upstream.json().catch(() => ({}))) as {
+        choices?: Array<{
+          message?: {
+            content?: string | null;
+            tool_calls?: Array<{
+              id?: string;
+              function?: { name?: string; arguments?: string };
+            }>;
+          };
+        }>;
+        usage?: {
+          prompt_tokens?: number;
+          completion_tokens?: number;
+          total_tokens?: number;
+        };
+        error?: { message?: string };
+      };
+
+      if (!upstream.ok) {
+        lastError = data?.error?.message || `FreeAI API returned HTTP ${upstream.status}.`;
+        res.status(upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502).json({
+          ok: false,
+          status: 'ERROR',
+          error: lastError,
+        });
+        return;
+      }
+
+      tokensUsed = Number(data?.usage?.total_tokens || 0);
+      const msg = data?.choices?.[0]?.message;
+      const toolCalls = Array.isArray(msg?.tool_calls)
+        ? msg!.tool_calls
+            .filter((tc) => tc?.function && typeof tc.function.name === 'string')
+            .map((tc, idx) => {
+              let parsedArgs: Record<string, unknown> = {};
+              if (typeof tc.function?.arguments === 'string' && tc.function.arguments.trim()) {
+                try {
+                  const rawArgs = JSON.parse(tc.function.arguments);
+                  if (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
+                    parsedArgs = rawArgs as Record<string, unknown>;
+                  }
+                } catch {
+                  parsedArgs = {};
+                }
+              }
+              return {
+                id: String(tc.id || `tc_${Date.now()}_${idx}`),
+                name: String(tc.function!.name).replace(/_/g, '.'),
+                args: parsedArgs,
+              };
+            })
+        : [];
+
+      res.json({
+        ok: true,
+        status: 'AVAILABLE',
+        provider: 'freeai',
+        text: typeof msg?.content === 'string' && msg.content.trim() ? msg.content.trim() : undefined,
+        toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+        usage: data?.usage
+          ? {
+              promptTokens: data.usage.prompt_tokens,
+              completionTokens: data.usage.completion_tokens,
+              totalTokens: data.usage.total_tokens,
+            }
+          : undefined,
+      });
+      return;
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : 'Network error calling FreeAI.';
     }
   }
 
