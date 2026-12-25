@@ -1,166 +1,117 @@
-# FocusFlow & Finance
+<div align="center">
 
-> **Unified Executive Productivity, Study, Fitness, Personal Memory & Financial Management OS**  
-> *Release v1.8.0 — Deterministic local-first core with opt-in, default-OFF Son Gemini AI.*
+# ⚡ FocusFlow & Finance
 
-FocusFlow & Finance merges high-performance personal productivity management (Pomodoro timer, stopwatch, time-blocking, task trees, recurrence) with strict double-entry personal finance tracking (integer paise calculations, bills with atomic payment lifecycles, digital envelope budgeting, savings targets, and financial analytics).
+**All-in-One Executive Productivity, Study OS, Paise-Exact Personal Finance, Fitness 2.0, Personal Memory OS & Opt-In Solo Leveling Game Mode**
 
-Data is authoritatively persisted in **Cloud Firestore** and synchronized to a **23-Worksheet Executive Google Sheets Workbook** featuring native interactive charts, automated summary formulas, and custom conditional formatting.
+[![Live Demo](https://img.shields.io/badge/Live%20App-Vercel-000000?style=for-the-badge&logo=vercel&logoColor=white)](https://focus-flow-by-atif.vercel.app)
+[![React 19](https://img.shields.io/badge/React-19-61DAFB?style=for-the-badge&logo=react&logoColor=black)](https://react.dev)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org)
+[![Tailwind CSS v4](https://img.shields.io/badge/Tailwind%20CSS-v4-06B6D4?style=for-the-badge&logo=tailwindcss&logoColor=white)](https://tailwindcss.com)
+[![Firebase Spark](https://img.shields.io/badge/Firebase-Spark%20Ready-FFCA28?style=for-the-badge&logo=firebase&logoColor=black)](https://firebase.google.com)
+[![License: MIT](https://img.shields.io/badge/License-MIT-10B981?style=for-the-badge)](#license--support)
+
+[🚀 Open Live App](https://focus-flow-by-atif.vercel.app) · [🧠 Architecture](./SYSTEM_ARCHITECTURE.md) · [🤖 Son Gemini AI Report](./SON_GEMINI_AI_FINAL_REPORT.md) · [📋 Changelog](./CHANGELOG.md)
+
+</div>
 
 ---
 
-## Key Capabilities
+## ✨ What Makes FocusFlow Different
 
-### ⚡ Productivity Management
-- **Drift-Free Pomodoro & Stopwatch:** Millisecond-accurate monotonic countdown and stopwatch engines with customizable focus/break intervals and session tagging.
-- **Hierarchical Tasks & Checklists:** Task organization with nested checklists, priority states, tags, and non-destructive 30-day soft-delete restoration.
-- **Idempotent Recurring Workflows:** Period-keyed recurrence prevents duplicate tasks across days, weeks, and months.
-- **Productivity Analytics & Streaks:** Daily, weekly, and monthly focus metrics with continuous streak calculations tied to the user's local timezone (`Asia/Kolkata` default).
-- **Daily Time-Block Planner:** Visual hourly scheduling interface mapping tasks to energy levels throughout the day.
+- **100% Deterministic Core (Zero-AI Required):** Every focus timer, financial ledger, spaced-repetition curve, and gamification loop runs deterministically with zero external AI dependency.
+- **Zero-Drift Integer Paise Accounting:** All budgets, bills, envelopes, SIP calculators, and split ledgers use integer paise arithmetic ($1.00 = 100\text{ paise}$).
+- **Opt-In by Design:** Both **Game Mode** and **Son Gemini AI** start **OFF by default**, adding zero clutter or network overhead until explicitly enabled.
+- **Firebase Spark Compatible:** Built for the free Spark plan with UID-scoped Firestore rules, IndexedDB local-first caching, and Google Drive (`drive.file`) encrypted/versioned backups.
 
-### 💰 Financial Management
-- **Zero-Drift Integer Paise Arithmetic:** Eliminates IEEE 754 floating-point rounding errors by enforcing integer paise ($1.00 = 100\text{ paise}$) throughout all budgets and ledgers.
-- **Fixed vs. Variable Expense Segregation:** Categorization separating recurring fixed commitments (rent, utilities) from discretionary variable spending.
-- **Atomic Bill Payments & Audit Trail:** Single-transaction bill payments with non-destructive undo functionality and duplicate payment race-condition immunity.
-- **Envelope Budgeting:** Category spending limits with 90% and 100% capacity alerts and rollover tracking.
-- **Savings Goals:** Visual progress bars, milestone target tracking, and projected completion dates.
+---
 
-### 📊 Premium 23-Worksheet Google Sheets Integration
-- **23 Specialized Worksheets:** Complete workbook schema with dedicated executive, financial, and productivity dashboards.
-- **5 Native Interactive Charts:** Auto-generated Column, Line, Donut, and Area charts embedded directly into dashboards.
-- **Decoupled Synchronization:** Raw values and dynamic formulas (`=SUM(C2:C)`) sync via `values:batchUpdate` without erasing borders, conditional formatting, dropdowns, or charts.
-- **Durable Sync Queue:** Server-side queue with exponential backoff and jitter ($1\text{s}, 2\text{s}, 4\text{s}, \dots, 30\text{s}$) protecting against rate limits and transient network drops.
+## 🧩 Core Modules
 
-### 📚 Academic & Study Management (NextStudy OS)
-- **Syllabus & Topic Tracking:** Multi-tier academic management with theory, practice, and previous-year question (PYQ) progress toggles.
-- **Spaced Repetition Engine:** Ebbinghaus forgetting curve scheduling with automated interval progression and review categorization (Overdue, Due Today, Upcoming, Mastered).
-- **Active Mistake Log:** Systematic error tracking with categorized traps, root causes, and golden rules for exam preparation.
-- **Unified Productivity Integration:** Focus sessions and habits seamlessly link to study subjects and analytics.
+### ⚡ Focus, Productivity & Deep Work
+- **Drift-Free Pomodoro & Stopwatch:** Monotonic timer with `1-Click Deep Work Lockdown` (starts Focus Timer + Ambient Rain Sound + optional Game Mode Aura).
+- **`Cmd + K` Universal Command Center:** Jump to any of 20+ modules, run quick actions, toggle Game Mode, or search across tasks, bills, and study topics in milliseconds.
+- **Hierarchical Tasks, Habits & Time-Blocking:** Nested checklists, idempotent recurring tasks, timezone-safe streaks (`Asia/Kolkata` default), and 30-day Trash recovery.
+- **Digital Wellbeing 2.0 & Minimum Viable Day:** Distraction/doomscroll logging, Urge-Resisted counter, and low-energy day mode.
 
-### 🎨 Theme Studio & Ergonomics
-- **20 Handcrafted Design Presets:** Fully customizable themes (Liquid Glass, Cyberpunk, Neumorphism, Claymorphism, Aurora, Midnight Dark, etc.) with verified WCAG 2.1 AA text contrast in both Light and Dark modes.
-- **Fluid Responsive Layouts:** Optimized for screen sizes ranging from $360\text{px}$ mobile devices to $4\text{K}$ monitors with $\ge 44 \times 44\text{px}$ touch targets.
-- **Accessible Motion System:** Spring-physics animations adhering strictly to `prefers-reduced-motion` settings.
+### 💰 Wealth, Finance & 23-Tab Google Sheets Sync
+- **Ledgers, Bills & Envelopes:** Fixed vs. variable expenses, atomic bill payments with undo, multi-account wallet tracking, and 90%/100% envelope alerts.
+- **Smart Money Tools:** Subscription Price-Hike Detector, Duplicate & Micro-Leak Scanner, Refund & IOU Tracker, and Indian SIP + Step-Up Wealth Calculator.
+- **23-Worksheet Google Sheets Hub:** Automated `values:batchUpdate` sync with native interactive charts, formulas, and a durable exponential-backoff sync queue.
 
-### 🧠 Personal OS Suite (v1.8.0 — 100% Deterministic)
-- **Personal Memory OS & Hybrid Gatekeeper:** Unified Personal Memory, Lesson Memory, Smart Recall, Conflict Resolution, and 90-day Archive Classifier with Google Drive (`drive.file`) backup/restore and SHA-256 integrity checks.
-- **Mistake Memory OS:** Cross-module mistake capture, structured notes, repeated-mistake detection, and contextual review reminders.
-- **Fitness 2.0 & Fitness Passport:** Smart Workout Studio, Exercise Academy, Mobility & Posture Studio, Sports Activity Center, Fitness Quests, Recovery Center, Offline Studio, and SVG Activity Stamp Passport.
-- **Personal Diary OS, Device Command Center, Environment Studio & Opportunity OS:** Standalone UID-scoped productivity modules with full theme preservation.
-- **Deterministic Power Pack:** Multi-Account Wallet Ledger, SIP + Step-Up Calculator, Subscription Price-Hike Detector, Refund & IOU Tracker, Weekly Review Wizard, Minimum Viable Day mode, Offline QR Beam, and Pre-Restore Diff Preview.
+### 📚 Study OS, Career & Personal OS Suite
+- **Study OS:** Multi-tier syllabus tracker, Ebbinghaus spaced-repetition queue, Exam Hall Simulator, Mistake Notebook, and 2-column print-ready cheat sheets.
+- **Personal Memory OS & Mistake Memory OS:** Local-first memory & lesson vault with SHA-256 integrity Gatekeeper, 90-day archive classifier, and Google Drive backup/restore.
+- **Fitness 2.0 & Fitness Passport:** Smart Workout Studio, Exercise Academy, Mobility & Posture Studio, Sports Activity Center, Recovery Center, and SVG Activity Stamp Passport.
+- **Standalone Lifestyle Modules:** Personal Diary OS, Device Command Center, Personal Environment Studio, Opportunity OS, 3D My Home, and Avatar Studio.
+
+### ⚔️ Opt-In Game Mode (*Solo Leveling* Flagship + 5 Theme Skins)
+- **Default-OFF Zero-Overhead Toggle:** Header pill (`Game Mode: OFF`) opens a 2-step Awakening Setup modal (*Solo Leveling*, *Jujutsu Kaisen*, *Soulsborne*, *Cyberpunk Netrunner*, *Minimal RPG*; `Lite` or `Full Immersion`).
+- **Hunter Ranks & 5-Stat System:** `E-Rank` → `Monarch of Shadows` (`0` to `1000` Pomodoros), allocatable `STR / AGI / INT / VIT / LUK` attributes, and rank-colored Focus Edge Aura.
+- **Daily Quests, Penalty Zone & Co-op Squad Boss Raids:** 4 daily objectives (`Monarch's Aura` 2x XP), a **15-minute Penalty Zone Recovery Sprint** to rescue missed-day streaks, and a 60-Pomodoro shared Squad Boss HP raid.
+- **Loot Drops, Coin Shop, Shadow Legion & Sunday Replay:** Spend Coins on `Streak Freeze Scroll` & `2x Revision Elixir`, summon **Iron / Igris / Tank / Beru / Bellion**, equip flex titles (`Midnight Grinder`, `Bug Exorcist`), and browse your 5-slide **Sunday Executive Replay**.
 
 ### 🤖 Son Gemini AI (Opt-In, Default-OFF Agent)
-- **DEACTIVATED by Default:** Every account starts OFF with zero background calls or provider initialization until explicitly activated.
-- **Firebase 6-Digit Activation Gate:** Server-side Firestore Security Rules validation against private `systemConfig/sonGeminiActivation` (never stored in frontend code or client state).
-- **Server-Side Gemini Proxy:** Vercel/Express `/api/son-gemini/chat` & `/api/son-gemini/status` routes verify Firebase ID tokens, keep API keys strictly server-side (`GEMINI_API_KEY` through `GEMINI_API_KEY_5` with automatic 429/quota rotation), and default to `gemini-3.5-flash-lite` (override via `GEMINI_MODEL`).
-- **21 Typed CRUD Tools & Execution Guard:** Module-level read/create/update/delete permissions, confirmation gates for destructive/financial mutations, prompt-injection tagging (`UNTRUSTED_USER_DATA`), and exportable audit history.
+- **Firebase 6-Digit Activation Gate:** Server-side Firestore Security Rules check against unreadable `systemConfig/sonGeminiActivation` (zero secrets in frontend code).
+- **Server-Side Gemini Proxy:** `/api/son-gemini/chat` & `/api/son-gemini/status` verify Firebase ID tokens, rotate across up to **5 server-only API keys** (`GEMINI_API_KEY`–`GEMINI_API_KEY_5`) on quota/429 errors, and default to `gemini-3.5-flash-lite`.
+- **21 Typed CRUD Tools & Multi-Turn Loop:** Module-level read/create/update/delete permissions, confirmation prompts for destructive/financial writes, prompt-injection tagging, and exportable audit logs.
 
 ---
 
-## Tech Stack
+## 🛠️ Tech Stack
 
 | Layer | Technology |
 | :--- | :--- |
-| **Frontend Framework** | React 19, TypeScript 5, Vite 8, Rolldown Runtime |
-| **Styling & Icons** | Tailwind CSS v4, Lucide React Icons |
-| **Motion & Animation** | Motion (Framer Motion v12) |
-| **Database & Auth** | Google Cloud Firestore, Firebase Authentication |
-| **Backend & Proxy** | Node.js, Express 4, TypeScript, Google APIs Client |
-| **Spreadsheet Sync** | Google Sheets API v4 with Batch Value & Schema Updates |
-| **Testing** | Node.js Test Runner with `tsx`, 94 Automated Test Suites |
+| **Frontend** | React 19, TypeScript 5, Vite 8, Tailwind CSS v4, Motion (`motion/react`), Lucide Icons |
+| **3D & Visuals** | Three.js, `@react-three/fiber`, `@react-three/drei`, `qrcode` |
+| **Backend & Proxy** | Node.js 22, Express 4, Vercel Serverless (`api/index.js`) |
+| **Database & Auth** | Firebase Authentication, Cloud Firestore (Spark Plan), IndexedDB |
+| **Integrations** | Google Sheets API v4, Google Drive (`drive.file`), Google Calendar |
+| **Testing & CI** | Node.js Test Runner (`tsx`), Firebase Firestore Emulator, GitHub Actions CI |
 
 ---
 
-## Quick Start
+## 🚀 Quick Start
 
-### Prerequisites
-- **Node.js**: v20.x or higher
-- **npm**: v10.x or higher
-- **Firebase Project**: Firestore Database & Firebase Authentication enabled
+```bash
+git clone https://github.com/atifmunshi2122-rgb/Focus-flow.git
+cd Focus-flow
+npm install
+cp .env.example .env.local
+npm run dev
+```
 
-### Installation
-
-1. **Clone repository:**
-   ```bash
-   git clone https://github.com/atifmunshi2122-rgb/Focus-flow.git
-   cd Focus-flow
-   ```
-
-2. **Install dependencies:**
-   ```bash
-   npm install
-   ```
-
-3. **Configure environment variables:**
-   ```bash
-   cp .env.example .env.local
-   ```
-   Populate `.env.local` with your Firebase web configuration and server port:
-   ```env
-   PORT=3000
-   VITE_FIREBASE_API_KEY=your_api_key
-   VITE_FIREBASE_AUTH_DOMAIN=your_project.firebaseapp.com
-   VITE_FIREBASE_PROJECT_ID=your_project_id
-   VITE_FIREBASE_STORAGE_BUCKET=your_project.appspot.com
-   VITE_FIREBASE_MESSAGING_SENDER_ID=your_sender_id
-   VITE_FIREBASE_APP_ID=your_app_id
-   ```
-
-   Optional server-only variables for **Son Gemini AI** (never prefix with `VITE_`):
-   ```env
-   GEMINI_API_KEY=your_primary_key
-   GEMINI_API_KEY_2=optional_fallback_2
-   GEMINI_API_KEY_3=optional_fallback_3
-   GEMINI_API_KEY_4=optional_fallback_4
-   GEMINI_API_KEY_5=optional_fallback_5
-   GEMINI_MODEL=gemini-3.5-flash-lite
-   ```
-
-4. **Start development server:**
-   ```bash
-   npm run dev
-   ```
-   Open `http://localhost:3000` in your browser.
+### Environment Variables
+- **Client (`.env.local` / Vercel):** `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_STORAGE_BUCKET`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_APP_ID`.
+- **Server-only (Vercel Production, never `VITE_`):** `GEMINI_API_KEY` (primary), optional `GEMINI_API_KEY_2` through `GEMINI_API_KEY_5`, optional `GEMINI_MODEL` (default `gemini-3.5-flash-lite`).
 
 ---
 
-## Available Scripts
+## 📜 Scripts
 
-| Script | Command | Purpose |
-| :--- | :--- | :--- |
-| `npm run dev` | `tsx server.ts` | Start local backend server and Vite development environment |
-| `npm run test` | `node --import tsx --test test/**/*.test.ts` | Execute all 94 unit, financial, security, and integration tests |
-| `npm run lint` | `tsc --noEmit` | Validate TypeScript types across client and server |
-| `npm run validate` | `npm run lint && npm test` | Complete pre-commit lint and test pipeline |
-| `npm run build:prod` | `npm run clean && npm run build` | Clean dist and compile optimized production bundle |
-| `npm run preview` | `vite preview` | Locally preview the production build artifacts |
-
----
-
-## Production Deployment
-
-For full cloud deployment instructions (Vercel, Google Cloud Run, Firebase Hosting, Docker, NGINX), refer to:
-- [PRODUCTION_DEPLOYMENT_GUIDE.md](./PRODUCTION_DEPLOYMENT_GUIDE.md)
-- [FIREBASE_PRODUCTION_SETUP.md](./FIREBASE_PRODUCTION_SETUP.md)
-- [ENVIRONMENT_VARIABLES.md](./ENVIRONMENT_VARIABLES.md)
+| Command | Purpose |
+| :--- | :--- |
+| `npm run dev` | Start local Express + Vite dev server |
+| `npm run typecheck` | Run strict TypeScript check (`tsc --noEmit`) |
+| `npm test` | Run unit, financial, security, and integration test suites |
+| `npm run validate` | Run `typecheck` + `test` |
+| `npm run build` | Typecheck, build Vite client, and bundle Vercel serverless `api/index.js` |
 
 ---
 
-## Documentation Directory
+## 📚 Documentation
 
 | Document | Purpose |
 | :--- | :--- |
-| [CHANGELOG.md](./CHANGELOG.md) | Release history, bug fixes, and feature evolution |
-| [RELEASE_PROCESS.md](./RELEASE_PROCESS.md) | Release cadence, tagging protocol, and rollback runbooks |
-| [BACKUP_RECOVERY_GUIDE.md](./BACKUP_RECOVERY_GUIDE.md) | Firestore automated backups, recovery drills, and retention rules |
-| [MAINTENANCE_GUIDE.md](./MAINTENANCE_GUIDE.md) | Routine maintenance, dependency updates, and resource controls |
-| [DATABASE_MIGRATION_GUIDE.md](./DATABASE_MIGRATION_GUIDE.md) | Zero-downtime schema evolution and data backfill strategies |
-| [INCIDENT_RESPONSE_GUIDE.md](./INCIDENT_RESPONSE_GUIDE.md) | Triage protocols, failover actions, and post-mortem procedures |
-| [SYSTEM_ARCHITECTURE.md](./SYSTEM_ARCHITECTURE.md) | Complete architectural specifications and data flow diagrams |
-| [SON_GEMINI_AI_FINAL_REPORT.md](./SON_GEMINI_AI_FINAL_REPORT.md) | Son Gemini AI architecture, activation security, tool registry, and Spark compatibility |
+| [SYSTEM_ARCHITECTURE.md](./SYSTEM_ARCHITECTURE.md) | System architecture & data flows |
+| [SON_GEMINI_AI_FINAL_REPORT.md](./SON_GEMINI_AI_FINAL_REPORT.md) | Son Gemini AI architecture, activation security & Spark compatibility |
+| [PRODUCTION_DEPLOYMENT_GUIDE.md](./PRODUCTION_DEPLOYMENT_GUIDE.md) | Cloud deployment guide |
+| [BACKUP_RECOVERY_GUIDE.md](./BACKUP_RECOVERY_GUIDE.md) | Backup, recovery & retention procedures |
+| [SECURITY_CHECKLIST.md](./SECURITY_CHECKLIST.md) | Security controls & Firestore isolation |
+| [CHANGELOG.md](./CHANGELOG.md) | Release history & feature log |
 
 ---
 
 ## License & Support
 
-FocusFlow & Finance is licensed under the MIT License. For inquiries, technical audits, or security reports, please consult [SECURITY_CHECKLIST.md](./SECURITY_CHECKLIST.md).
+Licensed under the **MIT License**. Built by **Atif Munshi** — live at [focus-flow-by-atif.vercel.app](https://focus-flow-by-atif.vercel.app).
