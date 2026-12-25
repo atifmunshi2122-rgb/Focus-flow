@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { api } from '../../lib/api.ts';
+import { SystemQuestsSection } from './SystemQuestsSection.tsx';
 import type { FocusSession, Task } from '../../types/index.ts';
 import type { StudyRevision, StudyTopic } from '../../types/study.ts';
 import type {
@@ -1584,6 +1585,8 @@ export const GamificationHubView: React.FC = () => {
           saveVirusNotifications(currentUserId, []);
         }}
       />
+
+      <SystemQuestsSection />
 
       <PersonalizationModal
         open={personalizeOpen}

@@ -84,6 +84,7 @@ const GamificationHubView = lazyWithRetry(() => import('./components/gamificatio
 const HunterSystemView = lazyWithRetry(() => import('./components/gamification/HunterSystemView.tsx').then((m) => ({ default: m.HunterSystemView })));
 const SystemToastHost = lazyWithRetry(() => import('./features/gamification/gameMode/SystemToastHost.tsx').then((m) => ({ default: m.SystemToastHost })));
 const FocusAuraOverlay = lazyWithRetry(() => import('./features/gamification/gameMode/FocusAuraOverlay.tsx').then((m) => ({ default: m.FocusAuraOverlay })));
+const SystemQuestPopup = lazyWithRetry(() => import('./features/gamification/systemPopup/SystemQuestPopup.tsx').then((m) => ({ default: m.SystemQuestPopup })));
 const SocialHubView = lazyWithRetry(() => import('./components/social/SocialHubView.tsx').then((m) => ({ default: m.SocialHubView })));
 const SmartPlannerHubView = lazyWithRetry(() => import('./components/planner/SmartPlannerHubView.tsx').then((m) => ({ default: m.SmartPlannerHubView })));
 const MyHomeView = lazyWithRetry(() => import('./components/home/MyHomeView.tsx').then((m) => ({ default: m.MyHomeView })));
@@ -1326,6 +1327,9 @@ const MainContent: React.FC = () => {
 
       {/* Notification Toast Container */}
       <ToastContainer />
+      <Suspense fallback={null}>
+        <SystemQuestPopup />
+      </Suspense>
       {gameModeEnabled && (
         <Suspense fallback={null}>
           <SystemToastHost />

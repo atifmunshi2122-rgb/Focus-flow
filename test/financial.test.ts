@@ -23,6 +23,14 @@ test('Financial Calculations — Exact Integer Paise Conversion', () => {
   assert.equal(toPaise(0.01), 1);
   assert.equal(toPaise('0.01'), 1);
 
+  // Test unified half-up rounding parity between numbers and strings (>2 decimals)
+  assert.equal(toPaise(12.345), 1235);
+  assert.equal(toPaise('12.345'), 1235);
+  assert.equal(toPaise(12.344), 1234);
+  assert.equal(toPaise('12.344'), 1234);
+  assert.equal(toPaise(12.996), 1300);
+  assert.equal(toPaise('12.996'), 1300);
+
   // Test reverse conversion to major currency units
   assert.equal(fromPaise(10000), 100);
   assert.equal(fromPaise(1999), 19.99);

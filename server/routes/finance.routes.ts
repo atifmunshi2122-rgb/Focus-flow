@@ -1415,13 +1415,91 @@ financeRouter.post('/envelopes', asyncHandler(async (req: Request, res: Response
 financeRouter.put('/envelopes/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
-    const { id } = req.params;
-    const body = req.body || {};
-    if (body.allocatedPaise !== undefined && (!Number.isFinite(Number(body.allocatedPaise)) || Number(body.allocatedPaise) < 0)) {
-      res.status(400).json({ error: 'allocatedPaise must be a non-negative number' });
+    const id = parseNonEmptyString(req.params.id, 128);
+    if (!id) {
+      res.status(400).json({ error: 'Valid envelope id is required' });
       return;
     }
-    const env = dbService.saveEnvelope(userId, { ...body, id });
+    const body = req.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      res.status(400).json({ error: 'Invalid request body' });
+      return;
+    }
+
+    const allowedFields = new Set([
+      'name',
+      'categoryId',
+      'allocatedPaise',
+      'monthKey',
+      'color',
+      'notes',
+      'deletedAt',
+    ]);
+    const unknownFields = Object.keys(body).filter((k) => !allowedFields.has(k));
+    if (unknownFields.length > 0) {
+      res.status(400).json({ error: `Unknown field(s) in envelope update: ${unknownFields.join(', ')}` });
+      return;
+    }
+
+    const patch: Record<string, unknown> = { id };
+    if (body.name !== undefined) {
+      const name = parseNonEmptyString(body.name, 120);
+      if (!name) {
+        res.status(400).json({ error: 'Envelope name must be a non-empty string' });
+        return;
+      }
+      patch.name = name;
+    }
+    if (body.categoryId !== undefined) {
+      if (body.categoryId !== null && !parseNonEmptyString(body.categoryId, 128)) {
+        res.status(400).json({ error: 'Invalid categoryId' });
+        return;
+      }
+      patch.categoryId = body.categoryId;
+    }
+    if (body.allocatedPaise !== undefined) {
+      if (
+        typeof body.allocatedPaise !== 'number' ||
+        !Number.isInteger(body.allocatedPaise) ||
+        body.allocatedPaise < 0
+      ) {
+        res.status(400).json({ error: 'allocatedPaise must be a non-negative integer' });
+        return;
+      }
+      patch.allocatedPaise = body.allocatedPaise;
+    }
+    if (body.monthKey !== undefined) {
+      if (typeof body.monthKey !== 'string' || !/^\d{4}-\d{2}$/.test(body.monthKey.trim())) {
+        res.status(400).json({ error: 'monthKey must use YYYY-MM format' });
+        return;
+      }
+      patch.monthKey = body.monthKey.trim();
+    }
+    if (body.color !== undefined) {
+      const color = parseOptionalString(body.color, 32);
+      if (color === null && body.color !== null) {
+        res.status(400).json({ error: 'Invalid color' });
+        return;
+      }
+      patch.color = color ?? '#6366f1';
+    }
+    if (body.notes !== undefined) {
+      const notes = parseOptionalString(body.notes, 500);
+      if (notes === null && body.notes !== null) {
+        res.status(400).json({ error: 'Invalid notes' });
+        return;
+      }
+      patch.notes = notes ?? '';
+    }
+    if (body.deletedAt !== undefined) {
+      if (body.deletedAt !== null && !parseIsoDate(String(body.deletedAt).slice(0, 10))) {
+        res.status(400).json({ error: 'Invalid deletedAt' });
+        return;
+      }
+      patch.deletedAt = body.deletedAt;
+    }
+
+    const env = dbService.saveEnvelope(userId, patch);
     await dbService.flush();
     res.json(env);
   } catch (err) {
@@ -1502,13 +1580,132 @@ financeRouter.post('/subscriptions', asyncHandler(async (req: Request, res: Resp
 financeRouter.put('/subscriptions/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
-    const { id } = req.params;
-    const body = req.body || {};
-    if (body.amountPaise !== undefined && (!Number.isFinite(Number(body.amountPaise)) || Number(body.amountPaise) < 0)) {
-      res.status(400).json({ error: 'amountPaise must be a non-negative number' });
+    const id = parseNonEmptyString(req.params.id, 128);
+    if (!id) {
+      res.status(400).json({ error: 'Valid subscription id is required' });
       return;
     }
-    const sub = dbService.saveSubscription(userId, { ...body, id });
+    const body = req.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      res.status(400).json({ error: 'Invalid request body' });
+      return;
+    }
+
+    const allowedFields = new Set([
+      'name',
+      'amountPaise',
+      'categoryId',
+      'billingCycle',
+      'nextRenewalDate',
+      'reminderDays',
+      'autoRenew',
+      'status',
+      'websiteUrl',
+      'notes',
+      'deletedAt',
+    ]);
+    const unknownFields = Object.keys(body).filter((k) => !allowedFields.has(k));
+    if (unknownFields.length > 0) {
+      res.status(400).json({ error: `Unknown field(s) in subscription update: ${unknownFields.join(', ')}` });
+      return;
+    }
+
+    const patch: Record<string, unknown> = { id };
+    if (body.name !== undefined) {
+      const name = parseNonEmptyString(body.name, 120);
+      if (!name) {
+        res.status(400).json({ error: 'Subscription name must be a non-empty string' });
+        return;
+      }
+      patch.name = name;
+    }
+    if (body.amountPaise !== undefined) {
+      if (
+        typeof body.amountPaise !== 'number' ||
+        !Number.isInteger(body.amountPaise) ||
+        body.amountPaise < 0
+      ) {
+        res.status(400).json({ error: 'amountPaise must be a non-negative integer' });
+        return;
+      }
+      patch.amountPaise = body.amountPaise;
+    }
+    if (body.categoryId !== undefined) {
+      const categoryId = parseNonEmptyString(body.categoryId, 128);
+      if (!categoryId) {
+        res.status(400).json({ error: 'Invalid categoryId' });
+        return;
+      }
+      patch.categoryId = categoryId;
+    }
+    if (body.billingCycle !== undefined) {
+      const billingCycle = parseEnum(body.billingCycle, ['weekly', 'monthly', 'quarterly', 'yearly'] as const);
+      if (!billingCycle) {
+        res.status(400).json({ error: 'Invalid billingCycle' });
+        return;
+      }
+      patch.billingCycle = billingCycle;
+    }
+    if (body.nextRenewalDate !== undefined) {
+      const nextRenewalDate = parseIsoDate(body.nextRenewalDate);
+      if (!nextRenewalDate) {
+        res.status(400).json({ error: 'nextRenewalDate must be a valid YYYY-MM-DD calendar date' });
+        return;
+      }
+      patch.nextRenewalDate = nextRenewalDate;
+    }
+    if (body.reminderDays !== undefined) {
+      if (
+        typeof body.reminderDays !== 'number' ||
+        !Number.isInteger(body.reminderDays) ||
+        body.reminderDays < 0 ||
+        body.reminderDays > 365
+      ) {
+        res.status(400).json({ error: 'reminderDays must be an integer between 0 and 365' });
+        return;
+      }
+      patch.reminderDays = body.reminderDays;
+    }
+    if (body.autoRenew !== undefined) {
+      if (typeof body.autoRenew !== 'boolean') {
+        res.status(400).json({ error: 'autoRenew must be a boolean' });
+        return;
+      }
+      patch.autoRenew = body.autoRenew;
+    }
+    if (body.status !== undefined) {
+      const status = parseEnum(body.status, ['active', 'paused', 'cancelled'] as const);
+      if (!status) {
+        res.status(400).json({ error: 'Invalid subscription status' });
+        return;
+      }
+      patch.status = status;
+    }
+    if (body.websiteUrl !== undefined) {
+      const websiteUrl = parseOptionalString(body.websiteUrl, 500);
+      if (websiteUrl === null && body.websiteUrl !== null) {
+        res.status(400).json({ error: 'Invalid websiteUrl' });
+        return;
+      }
+      patch.websiteUrl = websiteUrl ?? '';
+    }
+    if (body.notes !== undefined) {
+      const notes = parseOptionalString(body.notes, 500);
+      if (notes === null && body.notes !== null) {
+        res.status(400).json({ error: 'Invalid notes' });
+        return;
+      }
+      patch.notes = notes ?? '';
+    }
+    if (body.deletedAt !== undefined) {
+      if (body.deletedAt !== null && !parseIsoDate(String(body.deletedAt).slice(0, 10))) {
+        res.status(400).json({ error: 'Invalid deletedAt' });
+        return;
+      }
+      patch.deletedAt = body.deletedAt;
+    }
+
+    const sub = dbService.saveSubscription(userId, patch);
     await dbService.flush();
     res.json(sub);
   } catch (err) {

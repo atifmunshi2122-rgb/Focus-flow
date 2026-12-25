@@ -9,6 +9,11 @@ import {
   awardAuthoritativeXP,
   getGamificationSnapshot,
   getPaginatedGamificationLeaderboard,
+} from './shared.js';
+import {
+  hydrateUserGamificationFromFirestore,
+  persistUserGamificationToFirestore,
+} from '../gamificationFirestoreStore.js';
   socialService,
   validateAndSanitizeAvatarConfig,
   buildDefaultStudyWorkspace,
@@ -101,15 +106,17 @@ export const gamificationRouter = Router();
 // ----------------------------------------------------
 // Phase 5 — Authoritative Gamification & XP Endpoints
 // ----------------------------------------------------
-gamificationRouter.get('/gamification/profile', (req: Request, res: Response) => {
+gamificationRouter.get('/gamification/profile', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   try {
-    const snapshot = getGamificationSnapshot(dbService.getRawDatabase(), userId);
+    const db = dbService.getRawDatabase();
+    await hydrateUserGamificationFromFirestore(db, userId);
+    const snapshot = getGamificationSnapshot(db, userId);
     res.json(snapshot);
   } catch {
     res.status(500).json({ error: 'Failed to load gamification profile' });
   }
-});
+}));
 
 gamificationRouter.post('/gamification/award', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
@@ -135,12 +142,15 @@ gamificationRouter.post('/gamification/award', asyncHandler(async (req: Request,
   }
 
   try {
-    const result = awardAuthoritativeXP(dbService.getRawDatabase(), userId, {
+    const db = dbService.getRawDatabase();
+    await hydrateUserGamificationFromFirestore(db, userId);
+    const result = awardAuthoritativeXP(db, userId, {
       eventId: eventId.trim(),
       source: source as XPSource,
       sourceId: sourceId.trim(),
     });
     if (result.awarded) {
+      await persistUserGamificationToFirestore(userId, result.profile, result.transactions);
       await dbService.save();
     }
     res.json(result);

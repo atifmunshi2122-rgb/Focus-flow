@@ -11,6 +11,7 @@ import {
 } from '../ui/MotionPrimitives.tsx';
 import { MOTION_DURATION, MOTION_EASING, getIntensityFactor } from '../../theme/motionTokens.ts';
 import { BarChart2, PieChart, Layers } from 'lucide-react';
+import { MoneyFlowSankeyCard } from './MoneyFlowSankeyCard.tsx';
 
 interface AnalyticsChartsProps {
   data: FinanceSummaryData;
@@ -37,6 +38,9 @@ export const AnalyticsCharts: React.FC<AnalyticsChartsProps> = ({ data }) => {
 
   return (
     <div className="flex flex-col" style={{ gap: 'var(--ff-section-gap)' }}>
+      {/* Interactive Money-Flow Sankey Diagram */}
+      <MoneyFlowSankeyCard data={data} />
+
       {/* 2-column comparison grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2" style={{ gap: 'var(--ff-grid-gap)' }}>
         {/* Income vs Expenses Bar Visualizer */}

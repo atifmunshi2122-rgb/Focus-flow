@@ -1,4 +1,4 @@
-import { CurrencyCode } from '../types/index.ts';
+import type { CurrencyCode } from '../types/index.ts';
 
 export const CURRENCY_SYMBOLS: Record<CurrencyCode, string> = {
   INR: '₹',
@@ -68,16 +68,15 @@ export function formatCurrency(
 
 /**
  * Converts user input (e.g. "1250.50" or 1250.5) to integer minor units (125050 paise)
- * using exact string parsing to eliminate IEEE-754 floating-point inaccuracies.
+ * using unified half-up rounding at the 3rd decimal place for both numbers and strings.
  */
 export function toPaise(amount: number | string): number {
   if (amount === null || amount === undefined) return 0;
 
   if (typeof amount === 'number') {
     if (!Number.isFinite(amount) || amount <= 0) return 0;
-    // Format to 2 decimal places as string first to prevent float multiplication errors (e.g. 19.99 * 100)
-    const fixedStr = amount.toFixed(2);
-    return parseStringToPaise(fixedStr);
+    if (amount >= MAX_SAFE_PAISE / 100) return MAX_SAFE_PAISE;
+    return parseStringToPaise(amount.toFixed(6));
   }
 
   return parseStringToPaise(String(amount));
@@ -93,8 +92,11 @@ function parseStringToPaise(str: string): number {
   const wholePart = parts[0] ? parseInt(parts[0], 10) : 0;
   if (!Number.isFinite(wholePart) || wholePart < 0) return 0;
 
-  const decimalPart = (parts[1] || '').slice(0, 2).padEnd(2, '0');
-  const fraction = parseInt(decimalPart, 10);
+  const rawDecimal = parts[1] || '';
+  const twoDigits = rawDecimal.slice(0, 2).padEnd(2, '0');
+  const thirdDigit = rawDecimal.length > 2 ? parseInt(rawDecimal[2], 10) : 0;
+  const roundUp = Number.isFinite(thirdDigit) && thirdDigit >= 5 ? 1 : 0;
+  const fraction = parseInt(twoDigits, 10) + roundUp;
 
   const totalPaise = wholePart * 100 + fraction;
   if (!Number.isFinite(totalPaise) || totalPaise < 0) return 0;

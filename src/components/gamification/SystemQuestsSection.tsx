@@ -1,0 +1,240 @@
+import React, { useEffect, useState } from 'react';
+import { Bell, CheckCircle2, Plus, Sparkles, Zap } from 'lucide-react';
+import { useApp } from '../../context/AppContext.tsx';
+import {
+  acceptQuest,
+  createPersonalQuest,
+  enqueueSystemNotification,
+  loadSystemPopupState,
+  recordQuestProgress,
+  SYSTEM_POPUP_EVENT,
+  updateSystemPopupPrefs,
+  type SystemPopupState,
+} from '../../features/gamification/systemPopup/systemPopupStore.ts';
+import { ThemeBadge, ThemeButton, ThemeCard } from '../ui/ThemePrimitives.tsx';
+
+export const SystemQuestsSection: React.FC = () => {
+  const { firebaseUser, showToast } = useApp();
+  const uid = firebaseUser?.uid ?? null;
+
+  const [state, setState] = useState<SystemPopupState>(() => loadSystemPopupState(uid));
+  const [title, setTitle] = useState('');
+  const [objectiveLabel, setObjectiveLabel] = useState('');
+  const [target, setTarget] = useState(1);
+
+  useEffect(() => {
+    setState(loadSystemPopupState(uid));
+    const onUpdate = (e: Event) => {
+      const detail = (e as CustomEvent<SystemPopupState>).detail;
+      if (detail && detail.uid === (uid?.trim() || 'usr_guest')) {
+        setState(detail);
+      }
+    };
+    window.addEventListener(SYSTEM_POPUP_EVENT, onUpdate);
+    return () => window.removeEventListener(SYSTEM_POPUP_EVENT, onUpdate);
+  }, [uid]);
+
+  const activeQuests = state.quests.filter((q) => q.status === 'active');
+  const availableQuests = state.quests.filter((q) => q.status === 'available');
+
+  const handleCreatePersonal = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim()) return;
+    const res = createPersonalQuest(uid, {
+      title,
+      description: `Personal quest: ${objectiveLabel.trim() || title.trim()}`,
+      objectiveLabel: objectiveLabel.trim() || title.trim(),
+      target,
+      rewardXP: 100,
+    });
+    setState(res.state);
+    if (res.created) {
+      setTitle('');
+      setObjectiveLabel('');
+      setTarget(1);
+    } else {
+      showToast('A quest with that title already exists.', 'info');
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <ThemeCard className="p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-base font-bold flex items-center gap-2">
+              <Zap className="h-4 w-4 text-cyan-700 dark:text-cyan-300" />
+              RPG System Quests & Notifications
+            </h3>
+            <p className="text-xs opacity-75">
+              Verified Level {state.level} ({state.totalXP} Quest XP) • Local-first IndexedDB queue
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <ThemeButton
+              size="sm"
+              variant="secondary"
+              onClick={() =>
+                setState(
+                  updateSystemPopupPrefs(uid, { soundMuted: !state.prefs.soundMuted })
+                )
+              }
+            >
+              {state.prefs.soundMuted ? 'Sound: Muted' : 'Sound: On'}
+            </ThemeButton>
+            <ThemeButton
+              size="sm"
+              variant="secondary"
+              onClick={() =>
+                setState(
+                  updateSystemPopupPrefs(uid, {
+                    animationsDisabled: !state.prefs.animationsDisabled,
+                  })
+                )
+              }
+            >
+              {state.prefs.animationsDisabled ? 'Animations: Off' : 'Animations: On'}
+            </ThemeButton>
+          </div>
+        </div>
+
+        <form onSubmit={handleCreatePersonal} className="grid gap-2 sm:grid-cols-4">
+          <input
+            type="text"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="New personal quest title..."
+            className="ff-input sm:col-span-2"
+          />
+          <input
+            type="text"
+            value={objectiveLabel}
+            onChange={(e) => setObjectiveLabel(e.target.value)}
+            placeholder="Objective (e.g. Solve 5 problems)"
+            className="ff-input"
+          />
+          <div className="flex gap-2">
+            <input
+              type="number"
+              min={1}
+              max={100}
+              value={target}
+              onChange={(e) => setTarget(Number(e.target.value) || 1)}
+              className="ff-input w-20"
+              aria-label="Target count"
+            />
+            <ThemeButton type="submit" variant="primary" disabled={!title.trim()}>
+              <Plus className="h-4 w-4" /> Create
+            </ThemeButton>
+          </div>
+        </form>
+      </ThemeCard>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <ThemeCard className="p-5 space-y-3">
+          <h4 className="text-sm font-semibold">Active Quests ({activeQuests.length})</h4>
+          {activeQuests.length === 0 ? (
+            <p className="text-xs opacity-70">
+              Accept an available quest to start tracking objectives.
+            </p>
+          ) : (
+            <div className="space-y-2 text-xs">
+              {activeQuests.map((q) => (
+                <div key={q.id} className="rounded-xl border border-current/10 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold">{q.title}</span>
+                    <ThemeBadge tone="info">+{q.rewardXP} XP</ThemeBadge>
+                  </div>
+                  {q.objectives.map((o) => (
+                    <div key={o.id} className="flex items-center justify-between opacity-80">
+                      <span>{o.label}</span>
+                      <span>
+                        {o.current}/{o.target}
+                      </span>
+                    </div>
+                  ))}
+                  <ThemeButton
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setState(recordQuestProgress(uid, q.id, 1))}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" /> Log +1 Verified Progress
+                  </ThemeButton>
+                </div>
+              ))}
+            </div>
+          )}
+        </ThemeCard>
+
+        <ThemeCard className="p-5 space-y-3">
+          <h4 className="text-sm font-semibold">Available Quests ({availableQuests.length})</h4>
+          <div className="space-y-2 text-xs">
+            {availableQuests.slice(0, 6).map((q) => (
+              <div key={q.id} className="flex items-center justify-between gap-2 rounded-xl border border-current/10 p-3">
+                <div>
+                  <div className="font-semibold">{q.title}</div>
+                  <div className="opacity-70">
+                    {q.cadence.toUpperCase()} • +{q.rewardXP} XP
+                  </div>
+                </div>
+                <div className="flex gap-1.5">
+                  <ThemeButton
+                    size="sm"
+                    variant="secondary"
+                    onClick={() =>
+                      setState(
+                        enqueueSystemNotification(uid, {
+                          dedupeKey: `preview_${q.id}_${Date.now()}`,
+                          kind: 'NEW_QUEST_AVAILABLE',
+                          title: q.title,
+                          description: q.description,
+                          questId: q.id,
+                          objectives: q.objectives,
+                          rewardXP: q.rewardXP,
+                          important: true,
+                        }).state
+                      )
+                    }
+                  >
+                    <Sparkles className="h-3.5 w-3.5" /> Popup
+                  </ThemeButton>
+                  <ThemeButton
+                    size="sm"
+                    variant="primary"
+                    onClick={() => setState(acceptQuest(uid, q.id).state)}
+                  >
+                    Accept
+                  </ThemeButton>
+                </div>
+              </div>
+            ))}
+          </div>
+        </ThemeCard>
+      </div>
+
+      <ThemeCard className="p-5 space-y-2">
+        <div className="flex items-center gap-2 text-sm font-semibold">
+          <Bell className="h-4 w-4 text-cyan-700 dark:text-cyan-300" />
+          System Notification Log ({state.history.length})
+        </div>
+        {state.history.length === 0 ? (
+          <p className="text-xs opacity-70">No System notifications recorded yet.</p>
+        ) : (
+          <div className="max-h-[220px] space-y-1.5 overflow-y-auto text-xs">
+            {state.history.slice(0, 15).map((h) => (
+              <div key={h.id} className="flex items-center justify-between rounded-lg border border-current/10 px-3 py-2">
+                <div>
+                  <span className="font-mono font-semibold text-cyan-700 dark:text-cyan-300">
+                    [{h.kind}]
+                  </span>{' '}
+                  {h.title}
+                </div>
+                <span className="opacity-65">{new Date(h.createdAt).toLocaleTimeString()}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </ThemeCard>
+    </div>
+  );
+};

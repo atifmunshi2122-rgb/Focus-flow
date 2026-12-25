@@ -45,8 +45,8 @@ flowchart TD
 - **Data Integrity:** Double-entry consistency via integer paise ($1\text{ INR} = 100\text{ paise}$).
 - **Security Boundaries:** Enforced via `firestore.rules` preventing cross-user data leakage and validating document schemas at the database engine level.
 
-### 2.2 Secondary Analytical Reporting Layer (Google Sheets)
-- **Role:** Read-only executive presentation, automated formulas, and data export.
+### 2.2 Secondary Analytical Reporting & SheetHub Layer (Google Sheets)
+- **Role:** User-authorized executive presentation, automated formulas, data export, and incremental SheetHub inspection/writeback (supporting distinct `spreadsheets.readonly`, `spreadsheets`, and `spreadsheets` + `drive.file` OAuth scope modes).
 - **Decoupled Architecture:** Schema formatting (`batchUpdate`) runs once during initialization to configure headers, banding, cell borders, number formats (`₹#,##0.00`), dropdowns, and 5 native charts. Routine sync invokes `values:batchUpdate`, preserving visual formatting completely.
 - **Non-Destructive Resync:** Historical rebuilds clear data cells only (`values:batchClear` on `A2:Z`) while keeping Row 1 headers and chart definitions untouched.
 
