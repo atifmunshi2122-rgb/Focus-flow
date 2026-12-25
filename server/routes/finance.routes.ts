@@ -1397,14 +1397,56 @@ financeRouter.get('/envelopes', (req: Request, res: Response) => {
 financeRouter.post('/envelopes', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
-    const body = req.body || {};
-    const name = parseNonEmptyString(body.name || body.categoryName, 120);
-    const allocatedPaise = Number(body.allocatedPaise ?? 0);
-    if (!name || !Number.isFinite(allocatedPaise) || allocatedPaise < 0) {
-      res.status(400).json({ error: 'Valid envelope name and non-negative allocatedPaise are required' });
+    const body = req.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      res.status(400).json({ error: 'Invalid request body' });
       return;
     }
-    const env = dbService.saveEnvelope(userId, body);
+    const allowedFields = new Set([
+      'name',
+      'categoryName',
+      'categoryId',
+      'allocatedPaise',
+      'monthKey',
+      'color',
+      'notes',
+    ]);
+    const unknownFields = Object.keys(body).filter((k) => !allowedFields.has(k));
+    if (unknownFields.length > 0) {
+      res.status(400).json({ error: `Unknown field(s) in envelope create: ${unknownFields.join(', ')}` });
+      return;
+    }
+    const name = parseNonEmptyString(body.name || body.categoryName, 120);
+    if (!name) {
+      res.status(400).json({ error: 'Valid envelope name is required' });
+      return;
+    }
+    const allocatedPaise = body.allocatedPaise ?? 0;
+    if (
+      typeof allocatedPaise !== 'number' ||
+      !Number.isSafeInteger(allocatedPaise) ||
+      allocatedPaise < 0 ||
+      allocatedPaise > 1_000_000_000_000
+    ) {
+      res.status(400).json({ error: 'allocatedPaise must be a non-negative safe integer within maximum bounds' });
+      return;
+    }
+    if (body.monthKey !== undefined && (typeof body.monthKey !== 'string' || !/^\d{4}-\d{2}$/.test(body.monthKey.trim()))) {
+      res.status(400).json({ error: 'monthKey must use YYYY-MM format' });
+      return;
+    }
+    if (body.categoryId !== undefined && body.categoryId !== null && !parseNonEmptyString(body.categoryId, 128)) {
+      res.status(400).json({ error: 'Invalid categoryId' });
+      return;
+    }
+    const env = dbService.saveEnvelope(userId, {
+      name,
+      categoryId: body.categoryId ?? null,
+      allocatedPaise,
+      monthKey: body.monthKey ? body.monthKey.trim() : undefined,
+      color: typeof body.color === 'string' ? body.color.trim().slice(0, 32) : '#6366f1',
+      notes: typeof body.notes === 'string' ? body.notes.trim().slice(0, 500) : '',
+    });
     await dbService.flush();
     res.status(201).json(env);
   } catch (err) {
@@ -1562,14 +1604,109 @@ financeRouter.get('/subscriptions', (req: Request, res: Response) => {
 financeRouter.post('/subscriptions', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
-    const body = req.body || {};
-    const name = parseNonEmptyString(body.name, 120);
-    const amountPaise = Number(body.amountPaise ?? 0);
-    if (!name || !Number.isFinite(amountPaise) || amountPaise < 0) {
-      res.status(400).json({ error: 'Valid subscription name and non-negative amountPaise are required' });
+    const body = req.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      res.status(400).json({ error: 'Invalid request body' });
       return;
     }
-    const sub = dbService.saveSubscription(userId, body);
+    const allowedFields = new Set([
+      'name',
+      'amountPaise',
+      'categoryId',
+      'billingCycle',
+      'nextRenewalDate',
+      'reminderDays',
+      'autoRenew',
+      'status',
+      'websiteUrl',
+      'notes',
+    ]);
+    const unknownFields = Object.keys(body).filter((k) => !allowedFields.has(k));
+    if (unknownFields.length > 0) {
+      res.status(400).json({ error: `Unknown field(s) in subscription create: ${unknownFields.join(', ')}` });
+      return;
+    }
+    const name = parseNonEmptyString(body.name, 120);
+    if (!name) {
+      res.status(400).json({ error: 'Valid subscription name is required' });
+      return;
+    }
+    const amountPaise = body.amountPaise ?? 0;
+    if (
+      typeof amountPaise !== 'number' ||
+      !Number.isSafeInteger(amountPaise) ||
+      amountPaise < 0 ||
+      amountPaise > 1_000_000_000_000
+    ) {
+      res.status(400).json({ error: 'amountPaise must be a non-negative safe integer within maximum bounds' });
+      return;
+    }
+    const billingCycle =
+      body.billingCycle !== undefined
+        ? parseEnum(body.billingCycle, ['monthly', 'quarterly', 'yearly'] as const)
+        : 'monthly';
+    if (!billingCycle) {
+      res.status(400).json({ error: 'Invalid billingCycle' });
+      return;
+    }
+    const nextRenewalDate =
+      body.nextRenewalDate !== undefined ? parseIsoDate(body.nextRenewalDate) : undefined;
+    if (body.nextRenewalDate !== undefined && !nextRenewalDate) {
+      res.status(400).json({ error: 'nextRenewalDate must be a valid YYYY-MM-DD calendar date' });
+      return;
+    }
+    const reminderDays = body.reminderDays !== undefined ? body.reminderDays : 3;
+    if (
+      typeof reminderDays !== 'number' ||
+      !Number.isInteger(reminderDays) ||
+      reminderDays < 0 ||
+      reminderDays > 365
+    ) {
+      res.status(400).json({ error: 'reminderDays must be an integer between 0 and 365' });
+      return;
+    }
+    if (body.autoRenew !== undefined && typeof body.autoRenew !== 'boolean') {
+      res.status(400).json({ error: 'autoRenew must be a boolean' });
+      return;
+    }
+    const status =
+      body.status !== undefined
+        ? parseEnum(body.status, ['active', 'paused', 'cancelled'] as const)
+        : 'active';
+    if (!status) {
+      res.status(400).json({ error: 'Invalid subscription status' });
+      return;
+    }
+    const categoryId =
+      body.categoryId !== undefined ? parseNonEmptyString(body.categoryId, 128) : 'cat_subscriptions';
+    if (!categoryId) {
+      res.status(400).json({ error: 'Invalid categoryId' });
+      return;
+    }
+    const websiteUrl =
+      body.websiteUrl !== undefined ? parseOptionalString(body.websiteUrl, 500) : '';
+    if (websiteUrl === null && body.websiteUrl !== null) {
+      res.status(400).json({ error: 'Invalid websiteUrl' });
+      return;
+    }
+    const notes = body.notes !== undefined ? parseOptionalString(body.notes, 500) : '';
+    if (notes === null && body.notes !== null) {
+      res.status(400).json({ error: 'Invalid notes' });
+      return;
+    }
+
+    const sub = dbService.saveSubscription(userId, {
+      name,
+      amountPaise,
+      categoryId,
+      billingCycle,
+      nextRenewalDate: nextRenewalDate ?? undefined,
+      reminderDays,
+      autoRenew: body.autoRenew !== false,
+      status,
+      websiteUrl: websiteUrl ?? '',
+      notes: notes ?? '',
+    });
     await dbService.flush();
     res.status(201).json(sub);
   } catch (err) {
@@ -1639,7 +1776,7 @@ financeRouter.put('/subscriptions/:id', asyncHandler(async (req: Request, res: R
       patch.categoryId = categoryId;
     }
     if (body.billingCycle !== undefined) {
-      const billingCycle = parseEnum(body.billingCycle, ['weekly', 'monthly', 'quarterly', 'yearly'] as const);
+      const billingCycle = parseEnum(body.billingCycle, ['monthly', 'quarterly', 'yearly'] as const);
       if (!billingCycle) {
         res.status(400).json({ error: 'Invalid billingCycle' });
         return;

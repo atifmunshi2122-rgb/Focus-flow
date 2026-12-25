@@ -199,10 +199,11 @@ export function releaseGeminiConcurrency(userId: string, tokensUsed = 0): void {
   }
 
   if (tokensUsed > 0 && Number.isFinite(tokensUsed)) {
+    const safeTokens = Math.min(Math.floor(tokensUsed), 2_000_000);
     const today = getUsageDateKey();
     const existing = geminiDailyUsage.get(userId);
     if (existing && existing.dateKey === today) {
-      existing.tokens += Math.floor(tokensUsed);
+      existing.tokens += safeTokens;
     }
   }
 }
@@ -216,6 +217,7 @@ sonGeminiRouter.get('/son-gemini/status', asyncHandler(async (_req: Request, res
     keySlotsConfigured: keys.length,
     model,
     limits: {
+      scope: 'per_instance_best_effort',
       dailyRequestsPerUser: GEMINI_DAILY_REQUEST_LIMIT,
       dailyTokensPerUser: GEMINI_DAILY_TOKEN_LIMIT,
       maxConcurrentPerUser: GEMINI_MAX_CONCURRENT_PER_USER,

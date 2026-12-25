@@ -584,7 +584,18 @@ var init_db = __esm({
           timeCapsules: [],
           emergencyAssetProfiles: [],
           gamificationProfiles: [],
-          xpTransactions: []
+          xpTransactions: [],
+          friendships: [],
+          socialSquads: [],
+          squadMembers: [],
+          squadInvitations: [],
+          roomInvitations: [],
+          groupSessions: [],
+          studyChatMessages: [],
+          socialActivities: [],
+          socialNotifications: [],
+          userPrivacySettings: [],
+          userReports: []
         };
         this.writeQueue = Promise.resolve();
         this.pendingWrites = [];
@@ -753,7 +764,19 @@ var init_db = __esm({
             timeCapsules: this.sanitizeAndQuarantineRecords(parsed.timeCapsules, "timeCapsules"),
             emergencyAssetProfiles: this.sanitizeAndQuarantineRecords(parsed.emergencyAssetProfiles, "emergencyAssetProfiles"),
             gamificationProfiles: Array.isArray(parsed.gamificationProfiles) ? parsed.gamificationProfiles : [],
-            xpTransactions: Array.isArray(parsed.xpTransactions) ? parsed.xpTransactions : []
+            xpTransactions: Array.isArray(parsed.xpTransactions) ? parsed.xpTransactions : [],
+            friendships: Array.isArray(parsed.friendships) ? parsed.friendships : [],
+            socialSquads: Array.isArray(parsed.socialSquads) ? parsed.socialSquads : [],
+            squadMembers: Array.isArray(parsed.squadMembers) ? parsed.squadMembers : [],
+            squadInvitations: Array.isArray(parsed.squadInvitations) ? parsed.squadInvitations : [],
+            roomInvitations: Array.isArray(parsed.roomInvitations) ? parsed.roomInvitations : [],
+            groupSessions: Array.isArray(parsed.groupSessions) ? parsed.groupSessions : [],
+            studyChatMessages: Array.isArray(parsed.studyChatMessages) ? parsed.studyChatMessages : [],
+            socialActivities: Array.isArray(parsed.socialActivities) ? parsed.socialActivities : [],
+            socialNotifications: Array.isArray(parsed.socialNotifications) ? parsed.socialNotifications : [],
+            userPrivacySettings: Array.isArray(parsed.userPrivacySettings) ? parsed.userPrivacySettings : [],
+            userReports: Array.isArray(parsed.userReports) ? parsed.userReports : [],
+            ...Array.isArray(parsed.habits) ? { habits: parsed.habits } : {}
           };
         } catch (err) {
           this.isCorrupted = true;
@@ -1177,6 +1200,78 @@ var init_db = __esm({
         this.db.studyRevisions = (this.db.studyRevisions || []).filter((r) => !isTarget(r.userId));
         this.db.studyMistakes = (this.db.studyMistakes || []).filter((m) => !isTarget(m.userId));
         this.db.studyTiers = (this.db.studyTiers || []).filter((st) => st.userId !== targetUserId);
+        const preservedJointVaults = (this.db.jointVaults || []).filter(
+          (v) => v.createdBy !== targetUserId || v.memberUids.some((u) => u !== targetUserId)
+        );
+        const preservedVaultIds = new Set(preservedJointVaults.map((v) => v.id));
+        this.db.jointVaults = preservedJointVaults;
+        this.db.vaultMembers = (this.db.vaultMembers || []).filter(
+          (m) => m.vaultId ? preservedVaultIds.has(m.vaultId) : m.uid !== targetUserId
+        );
+        this.db.vaultInvitations = (this.db.vaultInvitations || []).filter(
+          (inv) => preservedVaultIds.has(inv.vaultId)
+        );
+        this.db.vaultContributions = (this.db.vaultContributions || []).filter(
+          (c) => preservedVaultIds.has(c.vaultId)
+        );
+        this.db.vaultExpenses = (this.db.vaultExpenses || []).filter(
+          (e) => preservedVaultIds.has(e.vaultId)
+        );
+        this.db.vaultSettlements = (this.db.vaultSettlements || []).filter(
+          (s) => preservedVaultIds.has(s.vaultId)
+        );
+        this.db.vaultActivities = (this.db.vaultActivities || []).filter(
+          (a) => preservedVaultIds.has(a.vaultId)
+        );
+        this.db.skillNodes = (this.db.skillNodes || []).filter((n) => !isTarget(n.userId));
+        this.db.whiteboardDrawings = (this.db.whiteboardDrawings || []).filter((w) => !isTarget(w.userId));
+        this.db.examSimulations = (this.db.examSimulations || []).filter((e) => !isTarget(e.userId));
+        this.db.decisionEntries = (this.db.decisionEntries || []).filter((d) => !isTarget(d.userId));
+        this.db.doomscrollLogs = (this.db.doomscrollLogs || []).filter((d) => !isTarget(d.userId));
+        this.db.lifeMilestones = (this.db.lifeMilestones || []).filter((m) => !isTarget(m.userId));
+        this.db.timeCapsules = (this.db.timeCapsules || []).filter((c) => !isTarget(c.userId));
+        this.db.emergencyAssetProfiles = (this.db.emergencyAssetProfiles || []).filter(
+          (p) => !isTarget(p.userId)
+        );
+        this.db.gamificationProfiles = (this.db.gamificationProfiles || []).filter(
+          (g) => !isTarget(g.userId)
+        );
+        this.db.xpTransactions = (this.db.xpTransactions || []).filter((x) => !isTarget(x.userId));
+        this.db.friendships = (this.db.friendships || []).filter(
+          (f) => f.requesterId !== targetUserId && f.recipientId !== targetUserId
+        );
+        const preservedSquads = (this.db.socialSquads || []).filter((s) => s.ownerId !== targetUserId);
+        const preservedSquadIds = new Set(preservedSquads.map((s) => s.id));
+        this.db.socialSquads = preservedSquads;
+        this.db.squadMembers = (this.db.squadMembers || []).filter(
+          (m) => preservedSquadIds.has(m.squadId) && m.userId !== targetUserId
+        );
+        this.db.squadInvitations = (this.db.squadInvitations || []).filter(
+          (inv) => preservedSquadIds.has(inv.squadId) && inv.senderId !== targetUserId && inv.recipientId !== targetUserId
+        );
+        this.db.roomInvitations = (this.db.roomInvitations || []).filter(
+          (inv) => inv.senderId !== targetUserId && inv.recipientId !== targetUserId
+        );
+        this.db.groupSessions = (this.db.groupSessions || []).filter((s) => s.hostId !== targetUserId);
+        this.db.studyChatMessages = (this.db.studyChatMessages || []).filter(
+          (m) => m.senderId !== targetUserId
+        );
+        this.db.socialActivities = (this.db.socialActivities || []).filter(
+          (a) => a.actorId !== targetUserId
+        );
+        this.db.socialNotifications = (this.db.socialNotifications || []).filter(
+          (n) => !isTarget(n.userId)
+        );
+        this.db.userPrivacySettings = (this.db.userPrivacySettings || []).filter(
+          (p) => p.userId !== targetUserId
+        );
+        this.db.userReports = (this.db.userReports || []).filter(
+          (r) => r.reporterId !== targetUserId && r.targetUserId !== targetUserId
+        );
+        const dbWithHabits = this.db;
+        if (Array.isArray(dbWithHabits.habits)) {
+          dbWithHabits.habits = dbWithHabits.habits.filter((h) => h.userId !== targetUserId);
+        }
         this.save();
       }
       ensureBaseDefaults() {
@@ -2120,6 +2215,12 @@ var init_db = __esm({
       }
       // --- DATA RECOVERY & BACKUPS ---
       exportUserData(userId) {
+        const userVaults = (this.db.jointVaults || []).filter(
+          (v) => v.createdBy === userId || Array.isArray(v.memberUids) && v.memberUids.includes(userId)
+        );
+        const userVaultIds = new Set(userVaults.map((v) => v.id));
+        const userSquads = (this.db.socialSquads || []).filter((s) => s.ownerId === userId);
+        const userSquadIds = new Set(userSquads.map((s) => s.id));
         const backup = {
           version: "2.0.0",
           exportedAt: (/* @__PURE__ */ new Date()).toISOString(),
@@ -2142,8 +2243,52 @@ var init_db = __esm({
           studyRevisions: (this.db.studyRevisions || []).filter((r) => r.userId === userId),
           studyMistakes: (this.db.studyMistakes || []).filter((m) => m.userId === userId),
           studyTiers: (this.db.studyTiers || []).filter((st) => st.userId === userId),
+          jointVaults: userVaults,
+          vaultMembers: (this.db.vaultMembers || []).filter(
+            (m) => m.vaultId ? userVaultIds.has(m.vaultId) : m.uid === userId
+          ),
+          vaultInvitations: (this.db.vaultInvitations || []).filter((inv) => userVaultIds.has(inv.vaultId)),
+          vaultContributions: (this.db.vaultContributions || []).filter((c) => userVaultIds.has(c.vaultId)),
+          vaultExpenses: (this.db.vaultExpenses || []).filter((e) => userVaultIds.has(e.vaultId)),
+          vaultSettlements: (this.db.vaultSettlements || []).filter((s) => userVaultIds.has(s.vaultId)),
+          vaultActivities: (this.db.vaultActivities || []).filter((a) => userVaultIds.has(a.vaultId)),
+          skillNodes: (this.db.skillNodes || []).filter((n) => n.userId === userId),
+          whiteboardDrawings: (this.db.whiteboardDrawings || []).filter((w) => w.userId === userId),
+          examSimulations: (this.db.examSimulations || []).filter((e) => e.userId === userId),
+          decisionEntries: (this.db.decisionEntries || []).filter((d) => d.userId === userId),
+          doomscrollLogs: (this.db.doomscrollLogs || []).filter((d) => d.userId === userId),
+          lifeMilestones: (this.db.lifeMilestones || []).filter((m) => m.userId === userId),
+          timeCapsules: (this.db.timeCapsules || []).filter((c) => c.userId === userId),
+          emergencyAssetProfiles: (this.db.emergencyAssetProfiles || []).filter((p) => p.userId === userId),
+          gamificationProfiles: (this.db.gamificationProfiles || []).filter((g) => g.userId === userId),
+          xpTransactions: (this.db.xpTransactions || []).filter((x) => x.userId === userId),
+          friendships: (this.db.friendships || []).filter(
+            (f) => f.requesterId === userId || f.recipientId === userId
+          ),
+          socialSquads: userSquads,
+          squadMembers: (this.db.squadMembers || []).filter(
+            (m) => userSquadIds.has(m.squadId) || m.userId === userId
+          ),
+          squadInvitations: (this.db.squadInvitations || []).filter(
+            (inv) => userSquadIds.has(inv.squadId) || inv.senderId === userId || inv.recipientId === userId
+          ),
+          roomInvitations: (this.db.roomInvitations || []).filter(
+            (inv) => inv.senderId === userId || inv.recipientId === userId
+          ),
+          groupSessions: (this.db.groupSessions || []).filter((s) => s.hostId === userId),
+          studyChatMessages: (this.db.studyChatMessages || []).filter((m) => m.senderId === userId),
+          socialActivities: (this.db.socialActivities || []).filter((a) => a.actorId === userId),
+          socialNotifications: (this.db.socialNotifications || []).filter((n) => n.userId === userId),
+          userPrivacySettings: (this.db.userPrivacySettings || []).filter((p) => p.userId === userId),
+          userReports: (this.db.userReports || []).filter(
+            (r) => r.reporterId === userId || r.targetUserId === userId
+          ),
           auditLogs: (this.db.auditLogs || []).filter((l) => l.userId === userId)
         };
+        const dbWithHabits = this.db;
+        if (Array.isArray(dbWithHabits.habits)) {
+          backup.habits = dbWithHabits.habits.filter((h) => h.userId === userId);
+        }
         return backup;
       }
       restoreUserData(userId, data) {
@@ -2318,6 +2463,233 @@ var init_db = __esm({
             }
           }
           counts.studyTiers = (this.db.studyTiers || []).filter((st) => st.userId === userId).length;
+        }
+        if (Array.isArray(data.jointVaults)) {
+          const preserved = (this.db.jointVaults || []).filter((v) => v.createdBy !== userId);
+          const restoredVaults = [];
+          for (const item of data.jointVaults) {
+            if (item && item.id && item.name) {
+              const memberUids = Array.isArray(item.memberUids) ? Array.from(/* @__PURE__ */ new Set([...item.memberUids, userId])) : [userId];
+              restoredVaults.push({ ...item, createdBy: userId, memberUids });
+            }
+          }
+          this.db.jointVaults = [...preserved, ...restoredVaults];
+          counts.jointVaults = restoredVaults.length;
+        }
+        const userVaultIds = new Set(
+          (this.db.jointVaults || []).filter((v) => v.createdBy === userId || Array.isArray(v.memberUids) && v.memberUids.includes(userId)).map((v) => v.id)
+        );
+        if (Array.isArray(data.vaultMembers)) {
+          const preserved = (this.db.vaultMembers || []).filter(
+            (m) => m.vaultId ? !userVaultIds.has(m.vaultId) : m.uid !== userId
+          );
+          const restored = [];
+          for (const item of data.vaultMembers) {
+            if (item && item.uid && (!item.vaultId || userVaultIds.has(item.vaultId))) {
+              restored.push(item);
+            }
+          }
+          this.db.vaultMembers = [...preserved, ...restored];
+          counts.vaultMembers = restored.length;
+        }
+        if (Array.isArray(data.vaultInvitations)) {
+          const preserved = (this.db.vaultInvitations || []).filter((inv) => !userVaultIds.has(inv.vaultId));
+          const restored = [];
+          for (const item of data.vaultInvitations) {
+            if (item && item.id && item.vaultId && userVaultIds.has(item.vaultId)) {
+              restored.push(item);
+            }
+          }
+          this.db.vaultInvitations = [...preserved, ...restored];
+          counts.vaultInvitations = restored.length;
+        }
+        if (Array.isArray(data.vaultContributions)) {
+          const preserved = (this.db.vaultContributions || []).filter((c) => !userVaultIds.has(c.vaultId));
+          const restored = [];
+          for (const item of data.vaultContributions) {
+            if (item && item.id && item.vaultId && userVaultIds.has(item.vaultId)) {
+              restored.push(item);
+            }
+          }
+          this.db.vaultContributions = [...preserved, ...restored];
+          counts.vaultContributions = restored.length;
+        }
+        if (Array.isArray(data.vaultExpenses)) {
+          const preserved = (this.db.vaultExpenses || []).filter((e) => !userVaultIds.has(e.vaultId));
+          const restored = [];
+          for (const item of data.vaultExpenses) {
+            if (item && item.id && item.vaultId && userVaultIds.has(item.vaultId)) {
+              restored.push(item);
+            }
+          }
+          this.db.vaultExpenses = [...preserved, ...restored];
+          counts.vaultExpenses = restored.length;
+        }
+        if (Array.isArray(data.vaultSettlements)) {
+          const preserved = (this.db.vaultSettlements || []).filter((s) => !userVaultIds.has(s.vaultId));
+          const restored = [];
+          for (const item of data.vaultSettlements) {
+            if (item && item.id && item.vaultId && userVaultIds.has(item.vaultId)) {
+              restored.push(item);
+            }
+          }
+          this.db.vaultSettlements = [...preserved, ...restored];
+          counts.vaultSettlements = restored.length;
+        }
+        if (Array.isArray(data.vaultActivities)) {
+          const preserved = (this.db.vaultActivities || []).filter((a) => !userVaultIds.has(a.vaultId));
+          const restored = [];
+          for (const item of data.vaultActivities) {
+            if (item && item.id && item.vaultId && userVaultIds.has(item.vaultId)) {
+              restored.push(item);
+            }
+          }
+          this.db.vaultActivities = [...preserved, ...restored];
+          counts.vaultActivities = restored.length;
+        }
+        const restoreOwnedCollection = (key, requireId = true) => {
+          if (Array.isArray(data[key])) {
+            const current = this.db[key] || [];
+            const preserved = current.filter((item) => item.userId !== userId);
+            const restored = [];
+            for (const item of data[key]) {
+              if (item && typeof item === "object" && (!requireId || item.id)) {
+                restored.push({ ...item, userId });
+              }
+            }
+            this.db[key] = [...preserved, ...restored];
+            counts[key] = restored.length;
+          }
+        };
+        restoreOwnedCollection("skillNodes");
+        restoreOwnedCollection("whiteboardDrawings");
+        restoreOwnedCollection("examSimulations");
+        restoreOwnedCollection("decisionEntries");
+        restoreOwnedCollection("doomscrollLogs");
+        restoreOwnedCollection("lifeMilestones");
+        restoreOwnedCollection("timeCapsules");
+        restoreOwnedCollection("emergencyAssetProfiles");
+        restoreOwnedCollection("gamificationProfiles", false);
+        restoreOwnedCollection("xpTransactions");
+        restoreOwnedCollection("socialNotifications");
+        restoreOwnedCollection("userPrivacySettings", false);
+        if (Array.isArray(data.friendships)) {
+          const preserved = (this.db.friendships || []).filter(
+            (f) => f.requesterId !== userId && f.recipientId !== userId
+          );
+          const restored = [];
+          for (const item of data.friendships) {
+            if (item && item.id && (item.requesterId === userId || item.recipientId === userId)) {
+              restored.push(item);
+            }
+          }
+          this.db.friendships = [...preserved, ...restored];
+          counts.friendships = restored.length;
+        }
+        if (Array.isArray(data.socialSquads)) {
+          const preserved = (this.db.socialSquads || []).filter((s) => s.ownerId !== userId);
+          const restored = [];
+          for (const item of data.socialSquads) {
+            if (item && item.id && item.name) {
+              restored.push({ ...item, ownerId: userId });
+            }
+          }
+          this.db.socialSquads = [...preserved, ...restored];
+          counts.socialSquads = restored.length;
+        }
+        const userSquadIds = new Set(
+          (this.db.socialSquads || []).filter((s) => s.ownerId === userId).map((s) => s.id)
+        );
+        if (Array.isArray(data.squadMembers)) {
+          const preserved = (this.db.squadMembers || []).filter(
+            (m) => !userSquadIds.has(m.squadId) && m.userId !== userId
+          );
+          const restored = [];
+          for (const item of data.squadMembers) {
+            if (item && item.squadId && item.userId && (userSquadIds.has(item.squadId) || item.userId === userId)) {
+              restored.push(item);
+            }
+          }
+          this.db.squadMembers = [...preserved, ...restored];
+          counts.squadMembers = restored.length;
+        }
+        if (Array.isArray(data.squadInvitations)) {
+          const preserved = (this.db.squadInvitations || []).filter(
+            (inv) => !userSquadIds.has(inv.squadId) && inv.senderId !== userId && inv.recipientId !== userId
+          );
+          const restored = [];
+          for (const item of data.squadInvitations) {
+            if (item && item.id && item.squadId && (userSquadIds.has(item.squadId) || item.senderId === userId || item.recipientId === userId)) {
+              restored.push(item);
+            }
+          }
+          this.db.squadInvitations = [...preserved, ...restored];
+          counts.squadInvitations = restored.length;
+        }
+        if (Array.isArray(data.roomInvitations)) {
+          const preserved = (this.db.roomInvitations || []).filter(
+            (inv) => inv.senderId !== userId && inv.recipientId !== userId
+          );
+          const restored = [];
+          for (const item of data.roomInvitations) {
+            if (item && item.id && (item.senderId === userId || item.recipientId === userId)) {
+              restored.push(item);
+            }
+          }
+          this.db.roomInvitations = [...preserved, ...restored];
+          counts.roomInvitations = restored.length;
+        }
+        if (Array.isArray(data.groupSessions)) {
+          const preserved = (this.db.groupSessions || []).filter((s) => s.hostId !== userId);
+          const restored = [];
+          for (const item of data.groupSessions) {
+            if (item && item.id) {
+              restored.push({ ...item, hostId: userId });
+            }
+          }
+          this.db.groupSessions = [...preserved, ...restored];
+          counts.groupSessions = restored.length;
+        }
+        if (Array.isArray(data.studyChatMessages)) {
+          const preserved = (this.db.studyChatMessages || []).filter((m) => m.senderId !== userId);
+          const restored = [];
+          for (const item of data.studyChatMessages) {
+            if (item && item.id) {
+              restored.push({ ...item, senderId: userId });
+            }
+          }
+          this.db.studyChatMessages = [...preserved, ...restored];
+          counts.studyChatMessages = restored.length;
+        }
+        if (Array.isArray(data.socialActivities)) {
+          const preserved = (this.db.socialActivities || []).filter((a) => a.actorId !== userId);
+          const restored = [];
+          for (const item of data.socialActivities) {
+            if (item && item.id) {
+              restored.push({ ...item, actorId: userId });
+            }
+          }
+          this.db.socialActivities = [...preserved, ...restored];
+          counts.socialActivities = restored.length;
+        }
+        if (Array.isArray(data.userReports)) {
+          const preserved = (this.db.userReports || []).filter((r) => r.reporterId !== userId);
+          const restored = [];
+          for (const item of data.userReports) {
+            if (item && item.id && item.targetUserId) {
+              restored.push({ ...item, reporterId: userId });
+            }
+          }
+          this.db.userReports = [...preserved, ...restored];
+          counts.userReports = restored.length;
+        }
+        if (Array.isArray(data.habits)) {
+          const existing = (this.db.habits || []).filter(
+            (h) => h.userId !== userId
+          );
+          const restored = data.habits.filter((item) => item && typeof item === "object").map((item) => ({ ...item, userId }));
+          this.db.habits = [...existing, ...restored];
+          counts.habits = restored.length;
         }
         this.recordAuditLog(userId, {
           action: "backup_restore",
@@ -5923,7 +6295,7 @@ var init_localXlsxParser = __esm({
 // server/serverless.ts
 import express from "express";
 
-// server/routes.ts
+// server/routes/shared.ts
 init_db();
 init_vaultBackendService();
 import { Router as Router6 } from "express";
@@ -7711,6 +8083,35 @@ function getPaginatedGamificationLeaderboard(db, currentUserId, options = {}) {
   };
 }
 
+// server/socialService.ts
+var socialService_exports = {};
+__export(socialService_exports, {
+  blockSocialUser: () => blockSocialUser,
+  createGroupStudySession: () => createGroupStudySession,
+  createSocialSquad: () => createSocialSquad,
+  deleteChatMessage: () => deleteChatMessage,
+  deleteSocialSquad: () => deleteSocialSquad,
+  getChatMessages: () => getChatMessages,
+  getFriendsOverview: () => getFriendsOverview,
+  getSquadWeeklyChallenges: () => getSquadWeeklyChallenges,
+  getUserPrivacy: () => getUserPrivacy,
+  getUserSquadsOverview: () => getUserSquadsOverview,
+  inviteToSocialSquad: () => inviteToSocialSquad,
+  isBlockedBetween: () => isBlockedBetween,
+  manageSocialSquadMember: () => manageSocialSquadMember,
+  reactToChatMessage: () => reactToChatMessage,
+  reportSocialUser: () => reportSocialUser,
+  respondFriendRequest: () => respondFriendRequest,
+  respondRoomInvitation: () => respondRoomInvitation,
+  respondSquadInvitation: () => respondSquadInvitation,
+  searchSocialUsers: () => searchSocialUsers,
+  sendChatMessage: () => sendChatMessage,
+  sendFriendRequest: () => sendFriendRequest,
+  sendRoomInvitation: () => sendRoomInvitation,
+  transitionGroupStudySession: () => transitionGroupStudySession,
+  updateUserPrivacy: () => updateUserPrivacy
+});
+
 // src/features/social/types.ts
 var defaultUserPrivacySettings = {
   allowFriendRequests: true,
@@ -8784,6 +9185,9 @@ function validateAndSanitizeAvatarConfig(raw) {
   };
 }
 
+// src/data/studySeedData.ts
+init_dateTime();
+
 // server/auth.ts
 import crypto3 from "crypto";
 import fs3 from "fs";
@@ -8898,8 +9302,11 @@ function securityHeaders(req, res, next) {
   const host = String(req.headers.host || "");
   const isProdNonPreview = process.env.NODE_ENV === "production" && !/\.run\.app(?::\d+)?$/i.test(host);
   if (isProdNonPreview) {
-    res.setHeader("X-Frame-Options", "DENY");
-    res.setHeader("Content-Security-Policy", "frame-ancestors 'none'; base-uri 'self'; object-src 'none';");
+    res.setHeader("X-Frame-Options", "SAMEORIGIN");
+    res.setHeader(
+      "Content-Security-Policy",
+      "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://accounts.google.com https://www.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https: wss:; frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://docs.google.com; frame-ancestors 'self';"
+    );
   } else {
     res.setHeader("Content-Security-Policy", "base-uri 'self'; object-src 'none';");
   }
@@ -9030,7 +9437,7 @@ function corsHandler(req, res, next) {
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
     res.setHeader(
       "Access-Control-Allow-Headers",
-      "Content-Type, Authorization, x-demo-session, x-user-id, x-google-access-token, X-Wellbeing-Device-Token, X-CSRF-Token, X-Requested-With, Accept, Accept-Version"
+      "Content-Type, Authorization, x-demo-session, x-user-id, x-google-access-token, x-request-id, X-Wellbeing-Device-Token, X-CSRF-Token, X-Requested-With, Accept, Accept-Version"
     );
     res.setHeader("Access-Control-Max-Age", "86400");
   }
@@ -9377,7 +9784,7 @@ async function requireUserContext(req, res, next) {
   next();
 }
 
-// server/routes.ts
+// server/routes/shared.ts
 init_dateTime2();
 
 // server/validation.ts
@@ -12348,7 +12755,7 @@ async function pullPublicSpreadsheetTabs(input, fetchImpl = fetch) {
   };
 }
 
-// server/routes.ts
+// server/routes/shared.ts
 import crypto10 from "crypto";
 
 // server/firebaseAdmin.ts
@@ -17693,24 +18100,32 @@ wellbeingConnectOwnerRouter.get("/wellbeing/connect/summary", async (req, res) =
   }
 });
 
-// server/routes.ts
-var apiRouter = Router6();
-apiRouter.use(googleCalendarOAuthCallbackRouter);
-apiRouter.use(cronNotificationRouter);
-apiRouter.use(wellbeingConnectPublicRouter);
-apiRouter.use(requireUserContext);
-apiRouter.use(rateLimiter({ maxRequests: 300, windowMs: 6e4 }));
-apiRouter.use(googleCalendarRouter);
-apiRouter.use(pushRouter);
-apiRouter.use(wellbeingConnectOwnerRouter);
+// server/routes/shared.ts
+var asyncHandler = (fn) => (req, res, next) => {
+  Promise.resolve(fn(req, res, next)).catch(next);
+};
 var getAuth = (req) => req.auth;
 var canAccess = (itemUserId, authUserId) => itemUserId === authUserId;
-apiRouter.get("/auth/me", (req, res) => {
+function requireAuthUser(req, res) {
+  const auth = getAuth(req);
+  if (!auth || !auth.userId || auth.isGuest) {
+    res.status(401).json({
+      error: "Signed-in FocusFlow authentication is required for this resource.",
+      code: "AUTH_REQUIRED"
+    });
+    return null;
+  }
+  return auth;
+}
+
+// server/routes/auth.routes.ts
+var authRouter = Router6();
+authRouter.get("/auth/me", (req, res) => {
   const auth = getAuth(req);
   const { user, settings } = dbService.ensureUserWorkspace(auth.userId, auth);
   res.json({ user, settings });
 });
-apiRouter.put("/settings", async (req, res, next) => {
+authRouter.put("/settings", asyncHandler(async (req, res, next) => {
   const auth = getAuth(req);
   const { settings } = dbService.ensureUserWorkspace(auth.userId, auth);
   const body = req.body && typeof req.body === "object" ? req.body : {};
@@ -17952,8 +18367,8 @@ apiRouter.put("/settings", async (req, res, next) => {
   } catch {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.post("/reseed", async (req, res, next) => {
+}));
+authRouter.post("/reseed", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   try {
     dbService.reseed(userId);
@@ -17962,8 +18377,8 @@ apiRouter.post("/reseed", async (req, res, next) => {
   } catch {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.get("/dashboard", (req, res) => {
+}));
+authRouter.get("/dashboard", (req, res) => {
   const auth = getAuth(req);
   const userId = auth.userId;
   dbService.ensureUserWorkspace(userId, auth);
@@ -18063,13 +18478,413 @@ apiRouter.get("/dashboard", (req, res) => {
     recentTransactions
   });
 });
-apiRouter.get("/focus/sessions", (req, res) => {
+authRouter.get("/trash", (req, res) => {
+  const { userId } = getAuth(req);
+  const db = dbService.getRaw();
+  const items = [
+    ...db.tasks.filter((t) => t.userId === userId && t.deletedAt).map((t) => ({
+      id: t.id,
+      entityType: "task",
+      title: t.title,
+      subtitle: `Task \xB7 ${t.priority} priority`,
+      deletedAt: t.deletedAt
+    })),
+    ...db.incomeTransactions.filter((i) => i.userId === userId && i.deletedAt).map((i) => ({
+      id: i.id,
+      entityType: "income",
+      title: i.source,
+      subtitle: `Income \xB7 ${i.date}`,
+      amountPaise: i.amountPaise,
+      deletedAt: i.deletedAt
+    })),
+    ...db.expenseTransactions.filter((e) => e.userId === userId && e.deletedAt).map((e) => ({
+      id: e.id,
+      entityType: "expense",
+      title: e.description,
+      subtitle: `Expense \xB7 ${e.date}`,
+      amountPaise: e.amountPaise,
+      deletedAt: e.deletedAt
+    })),
+    ...db.bills.filter((b) => b.userId === userId && b.deletedAt).map((b) => ({
+      id: b.id,
+      entityType: "bill",
+      title: b.name,
+      subtitle: `Bill \xB7 Due ${b.dueDate}`,
+      amountPaise: b.amountPaise,
+      deletedAt: b.deletedAt
+    })),
+    ...(db.timeBlocks || []).filter((tb) => tb.userId === userId && tb.deletedAt).map((tb) => ({
+      id: tb.id,
+      entityType: "time_block",
+      title: tb.title,
+      subtitle: `Time Block \xB7 ${tb.date}`,
+      deletedAt: tb.deletedAt
+    })),
+    ...(db.envelopes || []).filter((env) => env.userId === userId && env.deletedAt).map((env) => ({
+      id: env.id,
+      entityType: "envelope",
+      title: env.name,
+      subtitle: `Envelope \xB7 ${env.monthKey}`,
+      amountPaise: env.allocatedPaise,
+      deletedAt: env.deletedAt
+    })),
+    ...(db.subscriptions || []).filter((s) => s.userId === userId && s.deletedAt).map((s) => ({
+      id: s.id,
+      entityType: "subscription",
+      title: s.name,
+      subtitle: `Subscription \xB7 ${s.billingCycle}`,
+      amountPaise: s.amountPaise,
+      deletedAt: s.deletedAt
+    }))
+  ].sort((a, b) => b.deletedAt.localeCompare(a.deletedAt));
+  res.json(items);
+});
+authRouter.post("/trash/:entityType/:id/restore", asyncHandler(async (req, res, next) => {
+  const { userId } = getAuth(req);
+  const { entityType, id } = req.params;
+  const db = dbService.getRaw();
+  if (entityType === "task") {
+    const item = db.tasks.find((t) => t.id === id && t.userId === userId && t.deletedAt);
+    if (!item) {
+      res.status(404).json({ error: "Trashed task not found" });
+      return;
+    }
+    item.deletedAt = null;
+    item.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+  } else if (entityType === "income") {
+    const item = db.incomeTransactions.find((i) => i.id === id && i.userId === userId && i.deletedAt);
+    if (!item) {
+      res.status(404).json({ error: "Trashed income not found" });
+      return;
+    }
+    item.deletedAt = null;
+  } else if (entityType === "expense") {
+    const item = db.expenseTransactions.find((e) => e.id === id && e.userId === userId && e.deletedAt);
+    if (!item) {
+      res.status(404).json({ error: "Trashed expense not found" });
+      return;
+    }
+    item.deletedAt = null;
+  } else if (entityType === "bill") {
+    const item = db.bills.find((b) => b.id === id && b.userId === userId && b.deletedAt);
+    if (!item) {
+      res.status(404).json({ error: "Trashed bill not found" });
+      return;
+    }
+    item.deletedAt = null;
+    for (const exp of db.expenseTransactions) {
+      if (exp.userId === userId && exp.billId === item.id && exp.deletedAt) {
+        exp.deletedAt = null;
+      }
+    }
+  } else if (entityType === "time_block") {
+    const item = (db.timeBlocks || []).find((tb) => tb.id === id && tb.userId === userId && tb.deletedAt);
+    if (!item) {
+      res.status(404).json({ error: "Trashed time block not found" });
+      return;
+    }
+    item.deletedAt = null;
+    item.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+  } else if (entityType === "envelope") {
+    const item = (db.envelopes || []).find((env) => env.id === id && env.userId === userId && env.deletedAt);
+    if (!item) {
+      res.status(404).json({ error: "Trashed envelope not found" });
+      return;
+    }
+    item.deletedAt = null;
+    item.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+  } else if (entityType === "subscription") {
+    const item = (db.subscriptions || []).find((sub) => sub.id === id && sub.userId === userId && sub.deletedAt);
+    if (!item) {
+      res.status(404).json({ error: "Trashed subscription not found" });
+      return;
+    }
+    item.deletedAt = null;
+    item.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+  } else {
+    res.status(400).json({ error: "Invalid entity type" });
+    return;
+  }
+  try {
+    await dbService.save();
+    res.json({ success: true });
+  } catch {
+    res.status(500).json({ error: "Database persistence failed" });
+  }
+}));
+authRouter.delete("/trash/:entityType/:id", asyncHandler(async (req, res, next) => {
+  const { userId } = getAuth(req);
+  const { entityType, id } = req.params;
+  const db = dbService.getRaw();
+  if (entityType === "task") {
+    const idx = db.tasks.findIndex((t) => t.id === id && t.userId === userId && t.deletedAt);
+    if (idx === -1) {
+      res.status(404).json({ error: "Trashed task not found" });
+      return;
+    }
+    db.tasks.splice(idx, 1);
+  } else if (entityType === "income") {
+    const idx = db.incomeTransactions.findIndex((i) => i.id === id && i.userId === userId && i.deletedAt);
+    if (idx === -1) {
+      res.status(404).json({ error: "Trashed income not found" });
+      return;
+    }
+    db.incomeTransactions.splice(idx, 1);
+  } else if (entityType === "expense") {
+    const idx = db.expenseTransactions.findIndex((e) => e.id === id && e.userId === userId && e.deletedAt);
+    if (idx === -1) {
+      res.status(404).json({ error: "Trashed expense not found" });
+      return;
+    }
+    db.expenseTransactions.splice(idx, 1);
+  } else if (entityType === "bill") {
+    const idx = db.bills.findIndex((b) => b.id === id && b.userId === userId && b.deletedAt);
+    if (idx === -1) {
+      res.status(404).json({ error: "Trashed bill not found" });
+      return;
+    }
+    const bill = db.bills[idx];
+    db.expenseTransactions = db.expenseTransactions.filter(
+      (e) => !(e.userId === userId && e.billId === bill.id)
+    );
+    db.paymentHistory = db.paymentHistory.filter(
+      (p) => !(p.userId === userId && p.billId === bill.id)
+    );
+    db.bills.splice(idx, 1);
+  } else if (entityType === "time_block") {
+    const idx = (db.timeBlocks || []).findIndex((tb) => tb.id === id && tb.userId === userId && tb.deletedAt);
+    if (idx === -1) {
+      res.status(404).json({ error: "Trashed time block not found" });
+      return;
+    }
+    db.timeBlocks.splice(idx, 1);
+  } else if (entityType === "envelope") {
+    const idx = (db.envelopes || []).findIndex((env) => env.id === id && env.userId === userId && env.deletedAt);
+    if (idx === -1) {
+      res.status(404).json({ error: "Trashed envelope not found" });
+      return;
+    }
+    db.envelopes.splice(idx, 1);
+  } else if (entityType === "subscription") {
+    const idx = (db.subscriptions || []).findIndex((sub) => sub.id === id && sub.userId === userId && sub.deletedAt);
+    if (idx === -1) {
+      res.status(404).json({ error: "Trashed subscription not found" });
+      return;
+    }
+    db.subscriptions.splice(idx, 1);
+  } else {
+    res.status(400).json({ error: "Invalid entity type" });
+    return;
+  }
+  try {
+    await dbService.save();
+    res.json({ success: true });
+  } catch {
+    res.status(500).json({ error: "Database persistence failed" });
+  }
+}));
+authRouter.post("/workspace/clear", asyncHandler(async (req, res, next) => {
+  try {
+    const { userId } = getAuth(req);
+    dbService.clearWorkspace(userId);
+    await dbService.flush();
+    res.json({ success: true, message: "All transactions, tasks, bills, and demo data cleared successfully" });
+  } catch (err) {
+    res.status(500).json({ error: "Database persistence failed" });
+  }
+}));
+authRouter.get("/audit-logs", (req, res) => {
+  const { userId } = getAuth(req);
+  const rawLimit = typeof req.query.limit === "string" ? parseInt(req.query.limit, 10) : 100;
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(500, rawLimit)) : 100;
+  const logs = dbService.getAuditLogs(userId, limit);
+  res.json(logs);
+});
+authRouter.get("/backup/export", (req, res) => {
+  const { userId } = getAuth(req);
+  const backup = dbService.exportUserData(userId);
+  res.json(backup);
+});
+authRouter.post("/backup/restore", asyncHandler(async (req, res, next) => {
+  const { userId } = getAuth(req);
+  const body = req.body;
+  const result = dbService.restoreUserData(userId, body);
+  if (!result.success) {
+    res.status(400).json(result);
+    return;
+  }
+  try {
+    await dbService.flush();
+    res.json(result);
+  } catch {
+    res.status(500).json({ error: "Database persistence failed" });
+  }
+}));
+function sanitizeMaskedAccount(raw, index) {
+  const institution = typeof raw?.institution === "string" ? raw.institution.trim().slice(0, 128) : "Financial Institution";
+  const nickname = typeof raw?.nickname === "string" ? raw.nickname.trim().slice(0, 128) : "Account";
+  const rawNum = typeof raw?.maskedNumber === "string" ? raw.maskedNumber.trim() : typeof raw?.accountNumber === "string" ? raw.accountNumber.trim() : "";
+  const digits = rawNum.replace(/\s+/g, "");
+  const last4 = digits.length > 4 ? digits.slice(-4) : digits || "\u2022\u2022\u2022\u2022";
+  const maskedNumber = last4.startsWith("\u2022\u2022\u2022\u2022") ? last4 : `\u2022\u2022\u2022\u2022 ${last4}`;
+  const validTypes = ["Savings", "Checking", "Fixed Deposit", "Demat/Brokerage", "Credit Card"];
+  const accountType = validTypes.includes(raw?.accountType) ? raw.accountType : "Savings";
+  const nomineeName = typeof raw?.nomineeName === "string" && raw.nomineeName.trim() ? raw.nomineeName.trim().slice(0, 128) : void 0;
+  const notes = typeof raw?.notes === "string" && raw.notes.trim() ? raw.notes.trim().slice(0, 500) : void 0;
+  return {
+    id: typeof raw?.id === "string" && raw.id ? raw.id.slice(0, 64) : `acc_${Date.now()}_${index}`,
+    institution,
+    nickname,
+    maskedNumber,
+    accountType,
+    nomineeName,
+    notes
+  };
+}
+function sanitizeInsurancePolicy(raw, index) {
+  const provider = typeof raw?.provider === "string" ? raw.provider.trim().slice(0, 128) : "Insurance Provider";
+  const rawNum = typeof raw?.policyNumber === "string" ? raw.policyNumber.trim() : typeof raw?.policyRef === "string" ? raw.policyRef.trim() : "";
+  const digits = rawNum.replace(/\s+/g, "");
+  const last4 = digits.length > 4 ? digits.slice(-4) : digits || "\u2022\u2022\u2022\u2022";
+  const policyNumber = last4.startsWith("\u2022\u2022\u2022\u2022") ? last4 : `\u2022\u2022\u2022\u2022 ${last4}`;
+  const policyType = typeof raw?.policyType === "string" && raw.policyType.trim() ? raw.policyType.trim().slice(0, 64) : "Health Insurance";
+  const coverageAmountPaise = typeof raw?.coverageAmountPaise === "number" && Number.isFinite(raw.coverageAmountPaise) && raw.coverageAmountPaise >= 0 ? Math.min(raw.coverageAmountPaise, 1e11) : 0;
+  const emergencyHelpline = typeof raw?.emergencyHelpline === "string" ? raw.emergencyHelpline.trim().slice(0, 64) : "";
+  const nomineeName = typeof raw?.nomineeName === "string" ? raw.nomineeName.trim().slice(0, 128) : "";
+  return {
+    id: typeof raw?.id === "string" && raw.id ? raw.id.slice(0, 64) : `pol_${Date.now()}_${index}`,
+    provider,
+    policyNumber,
+    policyType,
+    coverageAmountPaise,
+    emergencyHelpline,
+    nomineeName
+  };
+}
+function sanitizeEmergencyContact(raw, index) {
+  return {
+    id: typeof raw?.id === "string" && raw.id ? raw.id.slice(0, 64) : `c_${Date.now()}_${index}`,
+    name: typeof raw?.name === "string" ? raw.name.trim().slice(0, 128) : "Contact",
+    relationship: typeof raw?.relationship === "string" ? raw.relationship.trim().slice(0, 64) : "Next-of-Kin",
+    phone: typeof raw?.phone === "string" ? raw.phone.trim().slice(0, 32) : "",
+    email: typeof raw?.email === "string" && raw.email.trim() ? raw.email.trim().slice(0, 128) : void 0,
+    isPrimary: Boolean(raw?.isPrimary)
+  };
+}
+authRouter.get("/emergency-profile", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const profile = await v18StorageService.getEmergencyProfile(auth.userId);
+    res.json(
+      profile || {
+        id: `ep_${auth.userId}`,
+        userId: auth.userId,
+        accounts: [],
+        policies: [],
+        emergencyContacts: [],
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      }
+    );
+  } catch {
+    res.status(500).json({ error: "Failed to retrieve emergency profile" });
+  }
+}));
+authRouter.post("/emergency-profile", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  const body = req.body || {};
+  const rawAccounts = Array.isArray(body.accounts) ? body.accounts.slice(0, 50) : [];
+  const rawPolicies = Array.isArray(body.policies) ? body.policies.slice(0, 50) : [];
+  const rawContacts = Array.isArray(body.emergencyContacts) ? body.emergencyContacts.slice(0, 20) : Array.isArray(body.contacts) ? body.contacts.slice(0, 20) : [];
+  const sanitizedAccounts = rawAccounts.map(sanitizeMaskedAccount);
+  const sanitizedPolicies = rawPolicies.map(sanitizeInsurancePolicy);
+  const sanitizedContacts = rawContacts.map(sanitizeEmergencyContact);
+  const profile = {
+    id: `ep_${auth.userId}`,
+    userId: auth.userId,
+    fullName: typeof body.fullName === "string" && body.fullName.trim() ? body.fullName.trim().slice(0, 128) : void 0,
+    bloodGroup: typeof body.bloodGroup === "string" && body.bloodGroup.trim() ? body.bloodGroup.trim().slice(0, 16) : void 0,
+    primaryHospital: typeof body.primaryHospital === "string" && body.primaryHospital.trim() ? body.primaryHospital.trim().slice(0, 256) : void 0,
+    accounts: sanitizedAccounts,
+    policies: sanitizedPolicies,
+    emergencyContacts: sanitizedContacts,
+    contacts: sanitizedContacts,
+    importantDocumentLocations: typeof body.importantDocumentLocations === "string" && body.importantDocumentLocations.trim() ? body.importantDocumentLocations.trim().slice(0, 2e3) : void 0,
+    instructionsNote: typeof body.instructionsNote === "string" && body.instructionsNote.trim() ? body.instructionsNote.trim().slice(0, 2e3) : void 0,
+    notes: typeof body.notes === "string" && body.notes.trim() ? body.notes.trim().slice(0, 2e3) : void 0,
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  try {
+    const saved = await v18StorageService.saveEmergencyProfile(auth.userId, profile);
+    await dbService.flush();
+    res.status(201).json(saved);
+  } catch (err) {
+    if (err instanceof StorageOwnershipError) {
+      res.status(403).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: "Database persistence failed" });
+  }
+}));
+authRouter.put("/emergency-profile", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  const body = req.body || {};
+  const rawAccounts = Array.isArray(body.accounts) ? body.accounts.slice(0, 50) : [];
+  const rawPolicies = Array.isArray(body.policies) ? body.policies.slice(0, 50) : [];
+  const rawContacts = Array.isArray(body.emergencyContacts) ? body.emergencyContacts.slice(0, 20) : Array.isArray(body.contacts) ? body.contacts.slice(0, 20) : [];
+  const sanitizedAccounts = rawAccounts.map(sanitizeMaskedAccount);
+  const sanitizedPolicies = rawPolicies.map(sanitizeInsurancePolicy);
+  const sanitizedContacts = rawContacts.map(sanitizeEmergencyContact);
+  const profile = {
+    id: `ep_${auth.userId}`,
+    userId: auth.userId,
+    fullName: typeof body.fullName === "string" && body.fullName.trim() ? body.fullName.trim().slice(0, 128) : void 0,
+    bloodGroup: typeof body.bloodGroup === "string" && body.bloodGroup.trim() ? body.bloodGroup.trim().slice(0, 16) : void 0,
+    primaryHospital: typeof body.primaryHospital === "string" && body.primaryHospital.trim() ? body.primaryHospital.trim().slice(0, 256) : void 0,
+    accounts: sanitizedAccounts,
+    policies: sanitizedPolicies,
+    emergencyContacts: sanitizedContacts,
+    contacts: sanitizedContacts,
+    importantDocumentLocations: typeof body.importantDocumentLocations === "string" && body.importantDocumentLocations.trim() ? body.importantDocumentLocations.trim().slice(0, 2e3) : void 0,
+    instructionsNote: typeof body.instructionsNote === "string" && body.instructionsNote.trim() ? body.instructionsNote.trim().slice(0, 2e3) : void 0,
+    notes: typeof body.notes === "string" && body.notes.trim() ? body.notes.trim().slice(0, 2e3) : void 0,
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  try {
+    const saved = await v18StorageService.saveEmergencyProfile(auth.userId, profile);
+    await dbService.flush();
+    res.json(saved);
+  } catch (err) {
+    if (err instanceof StorageOwnershipError) {
+      res.status(403).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: "Database persistence failed" });
+  }
+}));
+authRouter.delete("/emergency-profile", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const success = await v18StorageService.deleteEmergencyProfile(auth.userId);
+    await dbService.flush();
+    res.json({ success });
+  } catch {
+    res.status(500).json({ error: "Database persistence failed" });
+  }
+}));
+
+// server/routes/focus.routes.ts
+var focusRouter = Router6();
+focusRouter.get("/focus/sessions", (req, res) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const sessions = db.focusSessions.filter((s) => s.userId === userId).sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   res.json(sessions);
 });
-apiRouter.post("/focus/sessions", async (req, res, _next) => {
+focusRouter.post("/focus/sessions", asyncHandler(async (req, res, _next) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const body = req.body && typeof req.body === "object" ? req.body : {};
@@ -18203,8 +19018,8 @@ apiRouter.post("/focus/sessions", async (req, res, _next) => {
   } catch {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.patch("/focus/sessions/:id", async (req, res) => {
+}));
+focusRouter.patch("/focus/sessions/:id", asyncHandler(async (req, res) => {
   const { userId } = getAuth(req);
   const { id } = req.params;
   const db = dbService.getRaw();
@@ -18301,8 +19116,8 @@ apiRouter.patch("/focus/sessions/:id", async (req, res) => {
   } catch {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.get("/focus/stats", (req, res) => {
+}));
+focusRouter.get("/focus/stats", (req, res) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const userSettings = db.userSettings.find((s) => s.userId === userId);
@@ -18363,7 +19178,7 @@ apiRouter.get("/focus/stats", (req, res) => {
     totalCompletedSessions
   });
 });
-apiRouter.get("/tasks", (req, res) => {
+focusRouter.get("/tasks", (req, res) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const tasks = db.tasks.filter((t) => t.userId === userId && !t.deletedAt).sort((a, b) => {
@@ -18374,7 +19189,7 @@ apiRouter.get("/tasks", (req, res) => {
   });
   res.json(tasks);
 });
-apiRouter.post("/tasks", async (req, res, next) => {
+focusRouter.post("/tasks", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const body = req.body && typeof req.body === "object" ? req.body : {};
@@ -18485,8 +19300,8 @@ apiRouter.post("/tasks", async (req, res, next) => {
   } catch {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.put("/tasks/:id", async (req, res, next) => {
+}));
+focusRouter.put("/tasks/:id", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const task = db.tasks.find((t) => t.id === req.params.id && t.userId === userId && !t.deletedAt);
@@ -18653,8 +19468,8 @@ apiRouter.put("/tasks/:id", async (req, res, next) => {
   } catch {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.delete("/tasks/:id", async (req, res, next) => {
+}));
+focusRouter.delete("/tasks/:id", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const task = db.tasks.find(
@@ -18672,15 +19487,406 @@ apiRouter.delete("/tasks/:id", async (req, res, next) => {
   } catch {
     res.status(500).json({ error: "Database persistence failed" });
   }
+}));
+focusRouter.get("/time-blocks", (req, res) => {
+  const { userId } = getAuth(req);
+  const date = typeof req.query.date === "string" ? req.query.date : void 0;
+  const blocks = dbService.getTimeBlocks(userId, date);
+  res.json(blocks);
 });
-apiRouter.get("/finance/categories", (req, res) => {
+focusRouter.post("/time-blocks", asyncHandler(async (req, res, next) => {
+  try {
+    const { userId } = getAuth(req);
+    const body = req.body || {};
+    const title = parseNonEmptyString(body.title, 200);
+    if (!title) {
+      res.status(400).json({ error: "Valid time block title is required" });
+      return;
+    }
+    if (body.date !== void 0 && (typeof body.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(body.date))) {
+      res.status(400).json({ error: "Invalid date (expected YYYY-MM-DD)" });
+      return;
+    }
+    if (body.startMinute !== void 0 || body.endMinute !== void 0) {
+      const startMinute = Number(body.startMinute);
+      const endMinute = Number(body.endMinute);
+      if (!Number.isFinite(startMinute) || !Number.isFinite(endMinute) || startMinute < 0 || endMinute <= startMinute || endMinute > 1440) {
+        res.status(400).json({ error: "startMinute and endMinute must satisfy 0 <= startMinute < endMinute <= 1440" });
+        return;
+      }
+    }
+    const block = dbService.saveTimeBlock(userId, { ...body, title });
+    await dbService.flush();
+    res.status(201).json(block);
+  } catch (err) {
+    res.status(500).json({ error: "Database persistence failed" });
+  }
+}));
+focusRouter.put("/time-blocks/:id", asyncHandler(async (req, res, next) => {
+  try {
+    const { userId } = getAuth(req);
+    const { id } = req.params;
+    const body = req.body || {};
+    if (body.title !== void 0 && !parseNonEmptyString(body.title, 200)) {
+      res.status(400).json({ error: "Invalid time block title" });
+      return;
+    }
+    if (body.date !== void 0 && (typeof body.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(body.date))) {
+      res.status(400).json({ error: "Invalid date (expected YYYY-MM-DD)" });
+      return;
+    }
+    const block = dbService.saveTimeBlock(userId, { ...body, id });
+    await dbService.flush();
+    res.json(block);
+  } catch (err) {
+    res.status(500).json({ error: "Database persistence failed" });
+  }
+}));
+focusRouter.delete("/time-blocks/:id", asyncHandler(async (req, res, next) => {
+  try {
+    const { userId } = getAuth(req);
+    const { id } = req.params;
+    const ok = dbService.deleteTimeBlock(userId, id);
+    if (!ok) {
+      res.status(404).json({ error: "Time block not found" });
+      return;
+    }
+    await dbService.flush();
+    res.json({ success: true, message: "Time block moved to trash" });
+  } catch (err) {
+    res.status(500).json({ error: "Database persistence failed" });
+  }
+}));
+focusRouter.get("/doomscroll-tax", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const logs = await v18StorageService.getDoomscrollLogs(auth.userId);
+    res.json(logs);
+  } catch {
+    res.status(500).json({ error: "Failed to retrieve doomscroll logs" });
+  }
+}));
+focusRouter.get("/doomscroll-tax/:id", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const log = await v18StorageService.getDoomscrollLog(auth.userId, req.params.id);
+    if (!log) {
+      res.status(404).json({ error: "Doomscroll log not found", code: "NOT_FOUND" });
+      return;
+    }
+    res.json(log);
+  } catch (err) {
+    if (err instanceof StorageOwnershipError) {
+      res.status(403).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: "Failed to retrieve doomscroll log" });
+  }
+}));
+focusRouter.post("/doomscroll-tax", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  const body = req.body || {};
+  const minutes = typeof body.minutes === "number" && body.minutes > 0 ? Math.floor(body.minutes) : 0;
+  if (minutes <= 0) {
+    res.status(400).json({ error: "minutes is required and must be a positive number" });
+    return;
+  }
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `tax_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
+  const log = {
+    id: recordId,
+    userId: auth.userId,
+    minutes,
+    durationMinutes: minutes,
+    distractionApp: typeof body.distractionApp === "string" ? body.distractionApp.slice(0, 64) : "Social Media",
+    platform: typeof body.platform === "string" ? body.platform.slice(0, 64) : void 0,
+    ratePerHour: typeof body.ratePerHour === "number" && body.ratePerHour >= 0 ? body.ratePerHour : 0,
+    amountTaxed: typeof body.amountTaxed === "number" && body.amountTaxed >= 0 ? body.amountTaxed : 0,
+    taxAmountPaise: typeof body.taxAmountPaise === "number" && body.taxAmountPaise >= 0 ? body.taxAmountPaise : void 0,
+    currency: typeof body.currency === "string" ? body.currency.slice(0, 8) : "\u20B9",
+    notes: typeof body.notes === "string" ? body.notes.slice(0, 500) : void 0,
+    reason: typeof body.reason === "string" ? body.reason.slice(0, 500) : void 0,
+    linkedSavingsGoalId: typeof body.linkedSavingsGoalId === "string" ? body.linkedSavingsGoalId.slice(0, 128) : void 0,
+    createdAt: typeof body.createdAt === "string" ? body.createdAt : (/* @__PURE__ */ new Date()).toISOString()
+  };
+  try {
+    const saved = await v18StorageService.saveDoomscrollLog(auth.userId, log);
+    await dbService.flush();
+    res.status(201).json(saved);
+  } catch (err) {
+    if (err instanceof StorageOwnershipError) {
+      res.status(403).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: "Database persistence failed" });
+  }
+}));
+focusRouter.put("/doomscroll-tax/:id", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const updated = await v18StorageService.updateDoomscrollLog(auth.userId, req.params.id, req.body || {});
+    await dbService.flush();
+    res.json(updated);
+  } catch (err) {
+    if (err instanceof StorageOwnershipError) {
+      res.status(403).json({ error: err.message, code: err.code });
+      return;
+    }
+    if (err instanceof StorageNotFoundError) {
+      res.status(404).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: "Failed to update doomscroll log" });
+  }
+}));
+focusRouter.delete("/doomscroll-tax/:id", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const success = await v18StorageService.deleteDoomscrollLog(auth.userId, req.params.id);
+    await dbService.flush();
+    if (!success) {
+      res.status(404).json({ error: "Doomscroll log not found", code: "NOT_FOUND" });
+      return;
+    }
+    res.json({ success: true });
+  } catch (err) {
+    if (err instanceof StorageOwnershipError) {
+      res.status(403).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: "Database persistence failed" });
+  }
+}));
+focusRouter.delete("/doomscroll-tax", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const success = await v18StorageService.clearDoomscrollLogs(auth.userId);
+    await dbService.flush();
+    res.json({ success });
+  } catch {
+    res.status(500).json({ error: "Database persistence failed" });
+  }
+}));
+focusRouter.get("/habits", (req, res) => {
+  const { userId } = getAuth(req);
+  const db = dbService.getRawDatabase();
+  const list = Array.isArray(db.habits) ? db.habits : [];
+  res.json(list.filter((h) => h.userId === userId && !h.deletedAt));
+});
+focusRouter.post("/habits", asyncHandler(async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const db = dbService.getRawDatabase();
+    if (!Array.isArray(db.habits)) db.habits = [];
+    const rawId = req.body?.id;
+    const safeId = typeof rawId === "string" && /^[a-zA-Z0-9_-]{3,80}$/.test(rawId.trim()) ? rawId.trim() : `hab_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const targetPerWeek = req.body?.targetPerWeek !== void 0 ? parsePositiveInt(req.body.targetPerWeek, 1, 7) : 7;
+    if (targetPerWeek === null) {
+      res.status(400).json({ error: "targetPerWeek must be an integer between 1 and 7" });
+      return;
+    }
+    const bestStreakDays = req.body?.bestStreakDays !== void 0 ? parseNonNegativeInt(req.body.bestStreakDays, 1e4) : 0;
+    if (bestStreakDays === null) {
+      res.status(400).json({ error: "bestStreakDays must be a non-negative integer" });
+      return;
+    }
+    let completedDates = [];
+    if (req.body?.completedDates !== void 0) {
+      if (!Array.isArray(req.body.completedDates)) {
+        res.status(400).json({ error: "completedDates must be an array of YYYY-MM-DD strings" });
+        return;
+      }
+      for (const d of req.body.completedDates) {
+        const parsed = parseIsoDate(d);
+        if (!parsed) {
+          res.status(400).json({ error: "completedDates entries must be valid YYYY-MM-DD dates" });
+          return;
+        }
+        completedDates.push(parsed);
+      }
+      completedDates = Array.from(new Set(completedDates)).sort();
+    }
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const created = {
+      id: safeId,
+      userId,
+      title: String(req.body?.title || "Daily Habit").trim().slice(0, 128) || "Daily Habit",
+      category: typeof req.body?.category === "string" && req.body.category.trim() ? req.body.category.trim().slice(0, 64) : "Study",
+      targetPerWeek,
+      completedDates,
+      bestStreakDays,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      deletedAt: null
+    };
+    db.habits.unshift(created);
+    await dbService.save();
+    res.status(201).json(created);
+  } catch (err) {
+    res.status(500).json({ error: err?.message || "Failed to create habit" });
+  }
+}));
+function validateAndApplyHabitUpdate(habit, rawBody) {
+  const body = rawBody && typeof rawBody === "object" ? rawBody : {};
+  if (body.title !== void 0) {
+    const title = parseNonEmptyString(body.title, 128);
+    if (!title) return { ok: false, error: "title must be a non-empty string up to 128 characters" };
+    habit.title = title;
+  }
+  if (body.category !== void 0) {
+    const category = parseNonEmptyString(body.category, 64);
+    if (!category) return { ok: false, error: "category must be a non-empty string up to 64 characters" };
+    habit.category = category;
+  }
+  if (body.frequency !== void 0) {
+    const freq = parseEnum(body.frequency, ALLOWED_HABIT_FREQUENCIES);
+    if (!freq) return { ok: false, error: "frequency must be daily, weekly, or custom" };
+    habit.frequency = freq;
+  }
+  if (body.targetPerWeek !== void 0) {
+    const target = parsePositiveInt(body.targetPerWeek, 1, 7);
+    if (target === null) return { ok: false, error: "targetPerWeek must be an integer between 1 and 7" };
+    habit.targetPerWeek = target;
+  }
+  if (body.scheduledDays !== void 0) {
+    if (!Array.isArray(body.scheduledDays)) {
+      return { ok: false, error: "scheduledDays must be an array of integers (0-6)" };
+    }
+    const normalizedDays = Array.from(
+      new Set(
+        body.scheduledDays.map((d) => Number(d)).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)
+      )
+    ).sort((a, b) => a - b);
+    if (normalizedDays.length !== body.scheduledDays.length) {
+      return { ok: false, error: "scheduledDays may only contain unique integers between 0 and 6" };
+    }
+    habit.scheduledDays = normalizedDays;
+  }
+  if (body.completedDates !== void 0) {
+    if (!Array.isArray(body.completedDates)) {
+      return { ok: false, error: "completedDates must be an array of YYYY-MM-DD strings" };
+    }
+    const validDates = [];
+    for (const d of body.completedDates) {
+      const parsed = parseIsoDate(d);
+      if (!parsed) return { ok: false, error: "completedDates entries must be valid YYYY-MM-DD dates" };
+      validDates.push(parsed);
+    }
+    habit.completedDates = Array.from(new Set(validDates)).sort();
+  }
+  if (body.bestStreakDays !== void 0) {
+    const streak = parseNonNegativeInt(body.bestStreakDays, 1e4);
+    if (streak === null) return { ok: false, error: "bestStreakDays must be a non-negative integer" };
+    habit.bestStreakDays = streak;
+  }
+  if (body.archived !== void 0) {
+    if (typeof body.archived !== "boolean") return { ok: false, error: "archived must be a boolean" };
+    habit.archived = body.archived;
+  }
+  for (const field of ["sourceSpreadsheetId", "sourceSheetId", "sourceRowId", "sourceMappingKey", "sourceLayout"]) {
+    if (body[field] !== void 0) {
+      if (body[field] === null) {
+        delete habit[field];
+      } else if (typeof body[field] === "string" && body[field].length <= 256) {
+        habit[field] = body[field].trim();
+      } else {
+        return { ok: false, error: `${field} must be a string up to 256 characters` };
+      }
+    }
+  }
+  habit.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+  return { ok: true };
+}
+focusRouter.post("/habits/:id/toggle", asyncHandler(async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const db = dbService.getRawDatabase();
+    const list = Array.isArray(db.habits) ? db.habits : [];
+    const habit = list.find((h) => h.id === req.params.id && h.userId === userId && !h.deletedAt);
+    if (!habit) {
+      res.status(404).json({ error: "Habit not found" });
+      return;
+    }
+    const userSettings = Array.isArray(db.userSettings) ? db.userSettings.find((s) => s.userId === userId) : void 0;
+    const tz = userSettings?.timezone || DEFAULT_TIMEZONE;
+    const rawDate = req.body?.dateStr ?? req.body?.date;
+    let dateStr;
+    if (rawDate !== void 0 && rawDate !== null && rawDate !== "") {
+      const parsedDate = parseIsoDate(rawDate);
+      if (!parsedDate) {
+        res.status(400).json({ error: "dateStr must be a valid YYYY-MM-DD date" });
+        return;
+      }
+      dateStr = parsedDate;
+    } else {
+      dateStr = getTodayDateString(tz);
+    }
+    const set = new Set(Array.isArray(habit.completedDates) ? habit.completedDates : []);
+    if (set.has(dateStr)) set.delete(dateStr);
+    else set.add(dateStr);
+    habit.completedDates = Array.from(set).sort();
+    habit.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    await dbService.save();
+    res.json(habit);
+  } catch (err) {
+    res.status(500).json({ error: err?.message || "Failed to toggle habit" });
+  }
+}));
+var handleUpdateHabit = async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const db = dbService.getRawDatabase();
+    const list = Array.isArray(db.habits) ? db.habits : [];
+    const habit = list.find((h) => h.id === req.params.id && h.userId === userId && !h.deletedAt);
+    if (!habit) {
+      res.status(404).json({ error: "Habit not found" });
+      return;
+    }
+    const applied = validateAndApplyHabitUpdate(habit, req.body);
+    if (!applied.ok) {
+      res.status(400).json({ error: applied.error });
+      return;
+    }
+    await dbService.save();
+    res.json(habit);
+  } catch (err) {
+    res.status(500).json({ error: err?.message || "Failed to update habit" });
+  }
+};
+focusRouter.put("/habits/:id", handleUpdateHabit);
+focusRouter.patch("/habits/:id", handleUpdateHabit);
+focusRouter.delete("/habits/:id", asyncHandler(async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const db = dbService.getRawDatabase();
+    const list = Array.isArray(db.habits) ? db.habits : [];
+    const habit = list.find((h) => h.id === req.params.id && h.userId === userId);
+    if (habit) {
+      habit.deletedAt = (/* @__PURE__ */ new Date()).toISOString();
+      habit.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+      await dbService.save();
+    }
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || "Failed to delete habit" });
+  }
+}));
+
+// server/routes/finance.routes.ts
+var financeRouter = Router6();
+financeRouter.get("/finance/categories", (req, res) => {
   const auth = getAuth(req);
   dbService.ensureUserWorkspace(auth.userId, auth);
   const db = dbService.getRaw();
   const categories = db.categories.filter((c) => c.userId === auth.userId || c.userId === "system");
   res.json(categories);
 });
-apiRouter.post("/finance/categories", async (req, res, next) => {
+financeRouter.post("/finance/categories", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const body = req.body && typeof req.body === "object" ? req.body : {};
@@ -18710,8 +19916,8 @@ apiRouter.post("/finance/categories", async (req, res, next) => {
   } catch {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.get("/finance/summary", (req, res) => {
+}));
+financeRouter.get("/finance/summary", (req, res) => {
   const auth = getAuth(req);
   const userId = auth.userId;
   dbService.ensureUserWorkspace(userId, auth);
@@ -18827,13 +20033,13 @@ apiRouter.get("/finance/summary", (req, res) => {
     monthlyTrend
   });
 });
-apiRouter.get("/finance/income", (req, res) => {
+financeRouter.get("/finance/income", (req, res) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const incomes = db.incomeTransactions.filter((inc) => inc.userId === userId && !inc.deletedAt).sort((a, b) => b.date.localeCompare(a.date));
   res.json(incomes);
 });
-apiRouter.post("/finance/income", async (req, res, next) => {
+financeRouter.post("/finance/income", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const body = req.body && typeof req.body === "object" ? req.body : {};
@@ -18881,8 +20087,8 @@ apiRouter.post("/finance/income", async (req, res, next) => {
   } catch {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.put("/finance/income/:id", async (req, res, next) => {
+}));
+financeRouter.put("/finance/income/:id", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const income = db.incomeTransactions.find(
@@ -18940,8 +20146,8 @@ apiRouter.put("/finance/income/:id", async (req, res, next) => {
   } catch {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.delete("/finance/income/:id", async (req, res, next) => {
+}));
+financeRouter.delete("/finance/income/:id", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const income = db.incomeTransactions.find(
@@ -18958,8 +20164,8 @@ apiRouter.delete("/finance/income/:id", async (req, res, next) => {
   } catch {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.get("/finance/expenses", (req, res) => {
+}));
+financeRouter.get("/finance/expenses", (req, res) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const typeFilter = req.query.type;
@@ -18978,7 +20184,7 @@ apiRouter.get("/finance/expenses", (req, res) => {
   })).sort((a, b) => b.date.localeCompare(a.date));
   res.json(mapped);
 });
-apiRouter.post("/finance/expenses", async (req, res, next) => {
+financeRouter.post("/finance/expenses", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const body = req.body && typeof req.body === "object" ? req.body : {};
@@ -19066,8 +20272,8 @@ apiRouter.post("/finance/expenses", async (req, res, next) => {
   } catch {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.put("/finance/expenses/:id", async (req, res, next) => {
+}));
+financeRouter.put("/finance/expenses/:id", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const expense = db.expenseTransactions.find(
@@ -19160,8 +20366,8 @@ apiRouter.put("/finance/expenses/:id", async (req, res, next) => {
   } catch {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.delete("/finance/expenses/:id", async (req, res, next) => {
+}));
+financeRouter.delete("/finance/expenses/:id", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const expense = db.expenseTransactions.find(
@@ -19178,8 +20384,8 @@ apiRouter.delete("/finance/expenses/:id", async (req, res, next) => {
   } catch {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.get("/finance/recurring", (req, res) => {
+}));
+financeRouter.get("/finance/recurring", (req, res) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const recurring = db.recurringExpenses.filter((r) => r.userId === userId).map((r) => ({
@@ -19188,7 +20394,7 @@ apiRouter.get("/finance/recurring", (req, res) => {
   })).sort((a, b) => a.dueDay - b.dueDay);
   res.json(recurring);
 });
-apiRouter.post("/finance/recurring", async (req, res, next) => {
+financeRouter.post("/finance/recurring", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const body = req.body && typeof req.body === "object" ? req.body : {};
@@ -19272,8 +20478,8 @@ apiRouter.post("/finance/recurring", async (req, res, next) => {
   } catch {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.put("/finance/recurring/:id", async (req, res, next) => {
+}));
+financeRouter.put("/finance/recurring/:id", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const rec = db.recurringExpenses.find((r) => r.id === req.params.id && r.userId === userId);
@@ -19355,8 +20561,8 @@ apiRouter.put("/finance/recurring/:id", async (req, res, next) => {
   } catch {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.delete("/finance/recurring/:id", async (req, res, next) => {
+}));
+financeRouter.delete("/finance/recurring/:id", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const index = db.recurringExpenses.findIndex(
@@ -19373,8 +20579,8 @@ apiRouter.delete("/finance/recurring/:id", async (req, res, next) => {
   } catch {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.get("/finance/bills", (req, res) => {
+}));
+financeRouter.get("/finance/bills", (req, res) => {
   const auth = getAuth(req);
   const userId = auth.userId;
   dbService.ensureUserWorkspace(userId, auth);
@@ -19396,7 +20602,7 @@ apiRouter.get("/finance/bills", (req, res) => {
   })).sort((a, b) => a.dueDate.localeCompare(b.dueDate));
   res.json(mapped);
 });
-apiRouter.post("/finance/bills", async (req, res, next) => {
+financeRouter.post("/finance/bills", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const body = req.body && typeof req.body === "object" ? req.body : {};
@@ -19480,8 +20686,8 @@ apiRouter.post("/finance/bills", async (req, res, next) => {
   } catch {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.post("/finance/bills/:id/pay", async (req, res, next) => {
+}));
+financeRouter.post("/finance/bills/:id/pay", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   const body = req.body && typeof req.body === "object" ? req.body : {};
   const { paidDate, paymentMethod, notes, idempotencyKey } = body;
@@ -19531,8 +20737,8 @@ apiRouter.post("/finance/bills/:id/pay", async (req, res, next) => {
   } catch {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.post("/finance/bills/:id/undo", async (req, res, next) => {
+}));
+financeRouter.post("/finance/bills/:id/undo", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   try {
     const result = dbService.undoBillPayment(userId, req.params.id);
@@ -19553,8 +20759,8 @@ apiRouter.post("/finance/bills/:id/undo", async (req, res, next) => {
   } catch {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.delete("/finance/bills/:id", async (req, res, next) => {
+}));
+financeRouter.delete("/finance/bills/:id", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const bill = db.bills.find(
@@ -19578,20 +20784,20 @@ apiRouter.delete("/finance/bills/:id", async (req, res, next) => {
   } catch {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.get("/finance/payments-history", (req, res) => {
+}));
+financeRouter.get("/finance/payments-history", (req, res) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const history = db.paymentHistory.filter((p) => p.userId === userId).sort((a, b) => b.paidDate.localeCompare(a.paidDate));
   res.json(history);
 });
-apiRouter.get("/finance/savings-goals", (req, res) => {
+financeRouter.get("/finance/savings-goals", (req, res) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const goals = db.savingsGoals.filter((g) => g.userId === userId).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   res.json(goals);
 });
-apiRouter.post("/finance/savings-goals", async (req, res, next) => {
+financeRouter.post("/finance/savings-goals", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const body = req.body && typeof req.body === "object" ? req.body : {};
@@ -19638,8 +20844,8 @@ apiRouter.post("/finance/savings-goals", async (req, res, next) => {
   } catch {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.put("/finance/savings-goals/:id", async (req, res, next) => {
+}));
+financeRouter.put("/finance/savings-goals/:id", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const goal = db.savingsGoals.find((g) => g.id === req.params.id && g.userId === userId);
@@ -19695,8 +20901,8 @@ apiRouter.put("/finance/savings-goals/:id", async (req, res, next) => {
   } catch {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.post("/finance/savings-goals/:id/contribute", async (req, res, next) => {
+}));
+financeRouter.post("/finance/savings-goals/:id/contribute", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const goal = db.savingsGoals.find((g) => g.id === req.params.id && g.userId === userId);
@@ -19722,8 +20928,8 @@ apiRouter.post("/finance/savings-goals/:id/contribute", async (req, res, next) =
   } catch {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.delete("/finance/savings-goals/:id", async (req, res, next) => {
+}));
+financeRouter.delete("/finance/savings-goals/:id", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const idx = db.savingsGoals.findIndex(
@@ -19740,321 +20946,155 @@ apiRouter.delete("/finance/savings-goals/:id", async (req, res, next) => {
   } catch {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.get("/trash", (req, res) => {
-  const { userId } = getAuth(req);
-  const db = dbService.getRaw();
-  const items = [
-    ...db.tasks.filter((t) => t.userId === userId && t.deletedAt).map((t) => ({
-      id: t.id,
-      entityType: "task",
-      title: t.title,
-      subtitle: `Task \xB7 ${t.priority} priority`,
-      deletedAt: t.deletedAt
-    })),
-    ...db.incomeTransactions.filter((i) => i.userId === userId && i.deletedAt).map((i) => ({
-      id: i.id,
-      entityType: "income",
-      title: i.source,
-      subtitle: `Income \xB7 ${i.date}`,
-      amountPaise: i.amountPaise,
-      deletedAt: i.deletedAt
-    })),
-    ...db.expenseTransactions.filter((e) => e.userId === userId && e.deletedAt).map((e) => ({
-      id: e.id,
-      entityType: "expense",
-      title: e.description,
-      subtitle: `Expense \xB7 ${e.date}`,
-      amountPaise: e.amountPaise,
-      deletedAt: e.deletedAt
-    })),
-    ...db.bills.filter((b) => b.userId === userId && b.deletedAt).map((b) => ({
-      id: b.id,
-      entityType: "bill",
-      title: b.name,
-      subtitle: `Bill \xB7 Due ${b.dueDate}`,
-      amountPaise: b.amountPaise,
-      deletedAt: b.deletedAt
-    })),
-    ...(db.timeBlocks || []).filter((tb) => tb.userId === userId && tb.deletedAt).map((tb) => ({
-      id: tb.id,
-      entityType: "time_block",
-      title: tb.title,
-      subtitle: `Time Block \xB7 ${tb.date}`,
-      deletedAt: tb.deletedAt
-    })),
-    ...(db.envelopes || []).filter((env) => env.userId === userId && env.deletedAt).map((env) => ({
-      id: env.id,
-      entityType: "envelope",
-      title: env.name,
-      subtitle: `Envelope \xB7 ${env.monthKey}`,
-      amountPaise: env.allocatedPaise,
-      deletedAt: env.deletedAt
-    })),
-    ...(db.subscriptions || []).filter((s) => s.userId === userId && s.deletedAt).map((s) => ({
-      id: s.id,
-      entityType: "subscription",
-      title: s.name,
-      subtitle: `Subscription \xB7 ${s.billingCycle}`,
-      amountPaise: s.amountPaise,
-      deletedAt: s.deletedAt
-    }))
-  ].sort((a, b) => b.deletedAt.localeCompare(a.deletedAt));
-  res.json(items);
-});
-apiRouter.post("/trash/:entityType/:id/restore", async (req, res, next) => {
-  const { userId } = getAuth(req);
-  const { entityType, id } = req.params;
-  const db = dbService.getRaw();
-  if (entityType === "task") {
-    const item = db.tasks.find((t) => t.id === id && t.userId === userId && t.deletedAt);
-    if (!item) {
-      res.status(404).json({ error: "Trashed task not found" });
-      return;
-    }
-    item.deletedAt = null;
-    item.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-  } else if (entityType === "income") {
-    const item = db.incomeTransactions.find((i) => i.id === id && i.userId === userId && i.deletedAt);
-    if (!item) {
-      res.status(404).json({ error: "Trashed income not found" });
-      return;
-    }
-    item.deletedAt = null;
-  } else if (entityType === "expense") {
-    const item = db.expenseTransactions.find((e) => e.id === id && e.userId === userId && e.deletedAt);
-    if (!item) {
-      res.status(404).json({ error: "Trashed expense not found" });
-      return;
-    }
-    item.deletedAt = null;
-  } else if (entityType === "bill") {
-    const item = db.bills.find((b) => b.id === id && b.userId === userId && b.deletedAt);
-    if (!item) {
-      res.status(404).json({ error: "Trashed bill not found" });
-      return;
-    }
-    item.deletedAt = null;
-    for (const exp of db.expenseTransactions) {
-      if (exp.userId === userId && exp.billId === item.id && exp.deletedAt) {
-        exp.deletedAt = null;
-      }
-    }
-  } else if (entityType === "time_block") {
-    const item = (db.timeBlocks || []).find((tb) => tb.id === id && tb.userId === userId && tb.deletedAt);
-    if (!item) {
-      res.status(404).json({ error: "Trashed time block not found" });
-      return;
-    }
-    item.deletedAt = null;
-    item.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-  } else if (entityType === "envelope") {
-    const item = (db.envelopes || []).find((env) => env.id === id && env.userId === userId && env.deletedAt);
-    if (!item) {
-      res.status(404).json({ error: "Trashed envelope not found" });
-      return;
-    }
-    item.deletedAt = null;
-    item.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-  } else if (entityType === "subscription") {
-    const item = (db.subscriptions || []).find((sub) => sub.id === id && sub.userId === userId && sub.deletedAt);
-    if (!item) {
-      res.status(404).json({ error: "Trashed subscription not found" });
-      return;
-    }
-    item.deletedAt = null;
-    item.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-  } else {
-    res.status(400).json({ error: "Invalid entity type" });
-    return;
-  }
-  try {
-    await dbService.save();
-    res.json({ success: true });
-  } catch {
-    res.status(500).json({ error: "Database persistence failed" });
-  }
-});
-apiRouter.delete("/trash/:entityType/:id", async (req, res, next) => {
-  const { userId } = getAuth(req);
-  const { entityType, id } = req.params;
-  const db = dbService.getRaw();
-  if (entityType === "task") {
-    const idx = db.tasks.findIndex((t) => t.id === id && t.userId === userId && t.deletedAt);
-    if (idx === -1) {
-      res.status(404).json({ error: "Trashed task not found" });
-      return;
-    }
-    db.tasks.splice(idx, 1);
-  } else if (entityType === "income") {
-    const idx = db.incomeTransactions.findIndex((i) => i.id === id && i.userId === userId && i.deletedAt);
-    if (idx === -1) {
-      res.status(404).json({ error: "Trashed income not found" });
-      return;
-    }
-    db.incomeTransactions.splice(idx, 1);
-  } else if (entityType === "expense") {
-    const idx = db.expenseTransactions.findIndex((e) => e.id === id && e.userId === userId && e.deletedAt);
-    if (idx === -1) {
-      res.status(404).json({ error: "Trashed expense not found" });
-      return;
-    }
-    db.expenseTransactions.splice(idx, 1);
-  } else if (entityType === "bill") {
-    const idx = db.bills.findIndex((b) => b.id === id && b.userId === userId && b.deletedAt);
-    if (idx === -1) {
-      res.status(404).json({ error: "Trashed bill not found" });
-      return;
-    }
-    const bill = db.bills[idx];
-    db.expenseTransactions = db.expenseTransactions.filter(
-      (e) => !(e.userId === userId && e.billId === bill.id)
-    );
-    db.paymentHistory = db.paymentHistory.filter(
-      (p) => !(p.userId === userId && p.billId === bill.id)
-    );
-    db.bills.splice(idx, 1);
-  } else if (entityType === "time_block") {
-    const idx = (db.timeBlocks || []).findIndex((tb) => tb.id === id && tb.userId === userId && tb.deletedAt);
-    if (idx === -1) {
-      res.status(404).json({ error: "Trashed time block not found" });
-      return;
-    }
-    db.timeBlocks.splice(idx, 1);
-  } else if (entityType === "envelope") {
-    const idx = (db.envelopes || []).findIndex((env) => env.id === id && env.userId === userId && env.deletedAt);
-    if (idx === -1) {
-      res.status(404).json({ error: "Trashed envelope not found" });
-      return;
-    }
-    db.envelopes.splice(idx, 1);
-  } else if (entityType === "subscription") {
-    const idx = (db.subscriptions || []).findIndex((sub) => sub.id === id && sub.userId === userId && sub.deletedAt);
-    if (idx === -1) {
-      res.status(404).json({ error: "Trashed subscription not found" });
-      return;
-    }
-    db.subscriptions.splice(idx, 1);
-  } else {
-    res.status(400).json({ error: "Invalid entity type" });
-    return;
-  }
-  try {
-    await dbService.save();
-    res.json({ success: true });
-  } catch {
-    res.status(500).json({ error: "Database persistence failed" });
-  }
-});
-apiRouter.get("/time-blocks", (req, res) => {
-  const { userId } = getAuth(req);
-  const date = typeof req.query.date === "string" ? req.query.date : void 0;
-  const blocks = dbService.getTimeBlocks(userId, date);
-  res.json(blocks);
-});
-apiRouter.post("/time-blocks", async (req, res, next) => {
-  try {
-    const { userId } = getAuth(req);
-    const body = req.body || {};
-    const title = parseNonEmptyString(body.title, 200);
-    if (!title) {
-      res.status(400).json({ error: "Valid time block title is required" });
-      return;
-    }
-    if (body.date !== void 0 && (typeof body.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(body.date))) {
-      res.status(400).json({ error: "Invalid date (expected YYYY-MM-DD)" });
-      return;
-    }
-    if (body.startMinute !== void 0 || body.endMinute !== void 0) {
-      const startMinute = Number(body.startMinute);
-      const endMinute = Number(body.endMinute);
-      if (!Number.isFinite(startMinute) || !Number.isFinite(endMinute) || startMinute < 0 || endMinute <= startMinute || endMinute > 1440) {
-        res.status(400).json({ error: "startMinute and endMinute must satisfy 0 <= startMinute < endMinute <= 1440" });
-        return;
-      }
-    }
-    const block = dbService.saveTimeBlock(userId, { ...body, title });
-    await dbService.flush();
-    res.status(201).json(block);
-  } catch (err) {
-    res.status(500).json({ error: "Database persistence failed" });
-  }
-});
-apiRouter.put("/time-blocks/:id", async (req, res, next) => {
-  try {
-    const { userId } = getAuth(req);
-    const { id } = req.params;
-    const body = req.body || {};
-    if (body.title !== void 0 && !parseNonEmptyString(body.title, 200)) {
-      res.status(400).json({ error: "Invalid time block title" });
-      return;
-    }
-    if (body.date !== void 0 && (typeof body.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(body.date))) {
-      res.status(400).json({ error: "Invalid date (expected YYYY-MM-DD)" });
-      return;
-    }
-    const block = dbService.saveTimeBlock(userId, { ...body, id });
-    await dbService.flush();
-    res.json(block);
-  } catch (err) {
-    res.status(500).json({ error: "Database persistence failed" });
-  }
-});
-apiRouter.delete("/time-blocks/:id", async (req, res, next) => {
-  try {
-    const { userId } = getAuth(req);
-    const { id } = req.params;
-    const ok = dbService.deleteTimeBlock(userId, id);
-    if (!ok) {
-      res.status(404).json({ error: "Time block not found" });
-      return;
-    }
-    await dbService.flush();
-    res.json({ success: true, message: "Time block moved to trash" });
-  } catch (err) {
-    res.status(500).json({ error: "Database persistence failed" });
-  }
-});
-apiRouter.get("/envelopes", (req, res) => {
+}));
+financeRouter.get("/envelopes", (req, res) => {
   const { userId } = getAuth(req);
   const monthKey = typeof req.query.monthKey === "string" ? req.query.monthKey : void 0;
   const envelopes = dbService.getEnvelopes(userId, monthKey);
   res.json(envelopes);
 });
-apiRouter.post("/envelopes", async (req, res, next) => {
+financeRouter.post("/envelopes", asyncHandler(async (req, res, next) => {
   try {
     const { userId } = getAuth(req);
-    const body = req.body || {};
-    const name = parseNonEmptyString(body.name || body.categoryName, 120);
-    const allocatedPaise = Number(body.allocatedPaise ?? 0);
-    if (!name || !Number.isFinite(allocatedPaise) || allocatedPaise < 0) {
-      res.status(400).json({ error: "Valid envelope name and non-negative allocatedPaise are required" });
+    const body = req.body;
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      res.status(400).json({ error: "Invalid request body" });
       return;
     }
-    const env = dbService.saveEnvelope(userId, body);
+    const allowedFields = /* @__PURE__ */ new Set([
+      "name",
+      "categoryName",
+      "categoryId",
+      "allocatedPaise",
+      "monthKey",
+      "color",
+      "notes"
+    ]);
+    const unknownFields = Object.keys(body).filter((k) => !allowedFields.has(k));
+    if (unknownFields.length > 0) {
+      res.status(400).json({ error: `Unknown field(s) in envelope create: ${unknownFields.join(", ")}` });
+      return;
+    }
+    const name = parseNonEmptyString(body.name || body.categoryName, 120);
+    if (!name) {
+      res.status(400).json({ error: "Valid envelope name is required" });
+      return;
+    }
+    const allocatedPaise = body.allocatedPaise ?? 0;
+    if (typeof allocatedPaise !== "number" || !Number.isSafeInteger(allocatedPaise) || allocatedPaise < 0 || allocatedPaise > 1e12) {
+      res.status(400).json({ error: "allocatedPaise must be a non-negative safe integer within maximum bounds" });
+      return;
+    }
+    if (body.monthKey !== void 0 && (typeof body.monthKey !== "string" || !/^\d{4}-\d{2}$/.test(body.monthKey.trim()))) {
+      res.status(400).json({ error: "monthKey must use YYYY-MM format" });
+      return;
+    }
+    if (body.categoryId !== void 0 && body.categoryId !== null && !parseNonEmptyString(body.categoryId, 128)) {
+      res.status(400).json({ error: "Invalid categoryId" });
+      return;
+    }
+    const env = dbService.saveEnvelope(userId, {
+      name,
+      categoryId: body.categoryId ?? null,
+      allocatedPaise,
+      monthKey: body.monthKey ? body.monthKey.trim() : void 0,
+      color: typeof body.color === "string" ? body.color.trim().slice(0, 32) : "#6366f1",
+      notes: typeof body.notes === "string" ? body.notes.trim().slice(0, 500) : ""
+    });
     await dbService.flush();
     res.status(201).json(env);
   } catch (err) {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.put("/envelopes/:id", async (req, res, next) => {
+}));
+financeRouter.put("/envelopes/:id", asyncHandler(async (req, res, next) => {
   try {
     const { userId } = getAuth(req);
-    const { id } = req.params;
-    const body = req.body || {};
-    if (body.allocatedPaise !== void 0 && (!Number.isFinite(Number(body.allocatedPaise)) || Number(body.allocatedPaise) < 0)) {
-      res.status(400).json({ error: "allocatedPaise must be a non-negative number" });
+    const id = parseNonEmptyString(req.params.id, 128);
+    if (!id) {
+      res.status(400).json({ error: "Valid envelope id is required" });
       return;
     }
-    const env = dbService.saveEnvelope(userId, { ...body, id });
+    const body = req.body;
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      res.status(400).json({ error: "Invalid request body" });
+      return;
+    }
+    const allowedFields = /* @__PURE__ */ new Set([
+      "name",
+      "categoryId",
+      "allocatedPaise",
+      "monthKey",
+      "color",
+      "notes",
+      "deletedAt"
+    ]);
+    const unknownFields = Object.keys(body).filter((k) => !allowedFields.has(k));
+    if (unknownFields.length > 0) {
+      res.status(400).json({ error: `Unknown field(s) in envelope update: ${unknownFields.join(", ")}` });
+      return;
+    }
+    const patch = { id };
+    if (body.name !== void 0) {
+      const name = parseNonEmptyString(body.name, 120);
+      if (!name) {
+        res.status(400).json({ error: "Envelope name must be a non-empty string" });
+        return;
+      }
+      patch.name = name;
+    }
+    if (body.categoryId !== void 0) {
+      if (body.categoryId !== null && !parseNonEmptyString(body.categoryId, 128)) {
+        res.status(400).json({ error: "Invalid categoryId" });
+        return;
+      }
+      patch.categoryId = body.categoryId;
+    }
+    if (body.allocatedPaise !== void 0) {
+      if (typeof body.allocatedPaise !== "number" || !Number.isInteger(body.allocatedPaise) || body.allocatedPaise < 0) {
+        res.status(400).json({ error: "allocatedPaise must be a non-negative integer" });
+        return;
+      }
+      patch.allocatedPaise = body.allocatedPaise;
+    }
+    if (body.monthKey !== void 0) {
+      if (typeof body.monthKey !== "string" || !/^\d{4}-\d{2}$/.test(body.monthKey.trim())) {
+        res.status(400).json({ error: "monthKey must use YYYY-MM format" });
+        return;
+      }
+      patch.monthKey = body.monthKey.trim();
+    }
+    if (body.color !== void 0) {
+      const color = parseOptionalString(body.color, 32);
+      if (color === null && body.color !== null) {
+        res.status(400).json({ error: "Invalid color" });
+        return;
+      }
+      patch.color = color ?? "#6366f1";
+    }
+    if (body.notes !== void 0) {
+      const notes = parseOptionalString(body.notes, 500);
+      if (notes === null && body.notes !== null) {
+        res.status(400).json({ error: "Invalid notes" });
+        return;
+      }
+      patch.notes = notes ?? "";
+    }
+    if (body.deletedAt !== void 0) {
+      if (body.deletedAt !== null && !parseIsoDate(String(body.deletedAt).slice(0, 10))) {
+        res.status(400).json({ error: "Invalid deletedAt" });
+        return;
+      }
+      patch.deletedAt = body.deletedAt;
+    }
+    const env = dbService.saveEnvelope(userId, patch);
     await dbService.flush();
     res.json(env);
   } catch (err) {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.delete("/envelopes/:id", async (req, res, next) => {
+}));
+financeRouter.delete("/envelopes/:id", asyncHandler(async (req, res, next) => {
   try {
     const { userId } = getAuth(req);
     const { id } = req.params;
@@ -20068,8 +21108,8 @@ apiRouter.delete("/envelopes/:id", async (req, res, next) => {
   } catch (err) {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.post("/envelopes/transfer", async (req, res, next) => {
+}));
+financeRouter.post("/envelopes/transfer", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   const { fromId, toId, amountPaise } = req.body || {};
   const parsedFromId = parseNonEmptyString(fromId, 128);
@@ -20094,46 +21134,228 @@ apiRouter.post("/envelopes/transfer", async (req, res, next) => {
   } catch (err) {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.get("/subscriptions", (req, res) => {
+}));
+financeRouter.get("/subscriptions", (req, res) => {
   const { userId } = getAuth(req);
   const subs = dbService.getSubscriptions(userId);
   res.json(subs);
 });
-apiRouter.post("/subscriptions", async (req, res, next) => {
+financeRouter.post("/subscriptions", asyncHandler(async (req, res, next) => {
   try {
     const { userId } = getAuth(req);
-    const body = req.body || {};
-    const name = parseNonEmptyString(body.name, 120);
-    const amountPaise = Number(body.amountPaise ?? 0);
-    if (!name || !Number.isFinite(amountPaise) || amountPaise < 0) {
-      res.status(400).json({ error: "Valid subscription name and non-negative amountPaise are required" });
+    const body = req.body;
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      res.status(400).json({ error: "Invalid request body" });
       return;
     }
-    const sub = dbService.saveSubscription(userId, body);
+    const allowedFields = /* @__PURE__ */ new Set([
+      "name",
+      "amountPaise",
+      "categoryId",
+      "billingCycle",
+      "nextRenewalDate",
+      "reminderDays",
+      "autoRenew",
+      "status",
+      "websiteUrl",
+      "notes"
+    ]);
+    const unknownFields = Object.keys(body).filter((k) => !allowedFields.has(k));
+    if (unknownFields.length > 0) {
+      res.status(400).json({ error: `Unknown field(s) in subscription create: ${unknownFields.join(", ")}` });
+      return;
+    }
+    const name = parseNonEmptyString(body.name, 120);
+    if (!name) {
+      res.status(400).json({ error: "Valid subscription name is required" });
+      return;
+    }
+    const amountPaise = body.amountPaise ?? 0;
+    if (typeof amountPaise !== "number" || !Number.isSafeInteger(amountPaise) || amountPaise < 0 || amountPaise > 1e12) {
+      res.status(400).json({ error: "amountPaise must be a non-negative safe integer within maximum bounds" });
+      return;
+    }
+    const billingCycle = body.billingCycle !== void 0 ? parseEnum(body.billingCycle, ["monthly", "quarterly", "yearly"]) : "monthly";
+    if (!billingCycle) {
+      res.status(400).json({ error: "Invalid billingCycle" });
+      return;
+    }
+    const nextRenewalDate = body.nextRenewalDate !== void 0 ? parseIsoDate(body.nextRenewalDate) : void 0;
+    if (body.nextRenewalDate !== void 0 && !nextRenewalDate) {
+      res.status(400).json({ error: "nextRenewalDate must be a valid YYYY-MM-DD calendar date" });
+      return;
+    }
+    const reminderDays = body.reminderDays !== void 0 ? body.reminderDays : 3;
+    if (typeof reminderDays !== "number" || !Number.isInteger(reminderDays) || reminderDays < 0 || reminderDays > 365) {
+      res.status(400).json({ error: "reminderDays must be an integer between 0 and 365" });
+      return;
+    }
+    if (body.autoRenew !== void 0 && typeof body.autoRenew !== "boolean") {
+      res.status(400).json({ error: "autoRenew must be a boolean" });
+      return;
+    }
+    const status = body.status !== void 0 ? parseEnum(body.status, ["active", "paused", "cancelled"]) : "active";
+    if (!status) {
+      res.status(400).json({ error: "Invalid subscription status" });
+      return;
+    }
+    const categoryId = body.categoryId !== void 0 ? parseNonEmptyString(body.categoryId, 128) : "cat_subscriptions";
+    if (!categoryId) {
+      res.status(400).json({ error: "Invalid categoryId" });
+      return;
+    }
+    const websiteUrl = body.websiteUrl !== void 0 ? parseOptionalString(body.websiteUrl, 500) : "";
+    if (websiteUrl === null && body.websiteUrl !== null) {
+      res.status(400).json({ error: "Invalid websiteUrl" });
+      return;
+    }
+    const notes = body.notes !== void 0 ? parseOptionalString(body.notes, 500) : "";
+    if (notes === null && body.notes !== null) {
+      res.status(400).json({ error: "Invalid notes" });
+      return;
+    }
+    const sub = dbService.saveSubscription(userId, {
+      name,
+      amountPaise,
+      categoryId,
+      billingCycle,
+      nextRenewalDate: nextRenewalDate ?? void 0,
+      reminderDays,
+      autoRenew: body.autoRenew !== false,
+      status,
+      websiteUrl: websiteUrl ?? "",
+      notes: notes ?? ""
+    });
     await dbService.flush();
     res.status(201).json(sub);
   } catch (err) {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.put("/subscriptions/:id", async (req, res, next) => {
+}));
+financeRouter.put("/subscriptions/:id", asyncHandler(async (req, res, next) => {
   try {
     const { userId } = getAuth(req);
-    const { id } = req.params;
-    const body = req.body || {};
-    if (body.amountPaise !== void 0 && (!Number.isFinite(Number(body.amountPaise)) || Number(body.amountPaise) < 0)) {
-      res.status(400).json({ error: "amountPaise must be a non-negative number" });
+    const id = parseNonEmptyString(req.params.id, 128);
+    if (!id) {
+      res.status(400).json({ error: "Valid subscription id is required" });
       return;
     }
-    const sub = dbService.saveSubscription(userId, { ...body, id });
+    const body = req.body;
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      res.status(400).json({ error: "Invalid request body" });
+      return;
+    }
+    const allowedFields = /* @__PURE__ */ new Set([
+      "name",
+      "amountPaise",
+      "categoryId",
+      "billingCycle",
+      "nextRenewalDate",
+      "reminderDays",
+      "autoRenew",
+      "status",
+      "websiteUrl",
+      "notes",
+      "deletedAt"
+    ]);
+    const unknownFields = Object.keys(body).filter((k) => !allowedFields.has(k));
+    if (unknownFields.length > 0) {
+      res.status(400).json({ error: `Unknown field(s) in subscription update: ${unknownFields.join(", ")}` });
+      return;
+    }
+    const patch = { id };
+    if (body.name !== void 0) {
+      const name = parseNonEmptyString(body.name, 120);
+      if (!name) {
+        res.status(400).json({ error: "Subscription name must be a non-empty string" });
+        return;
+      }
+      patch.name = name;
+    }
+    if (body.amountPaise !== void 0) {
+      if (typeof body.amountPaise !== "number" || !Number.isInteger(body.amountPaise) || body.amountPaise < 0) {
+        res.status(400).json({ error: "amountPaise must be a non-negative integer" });
+        return;
+      }
+      patch.amountPaise = body.amountPaise;
+    }
+    if (body.categoryId !== void 0) {
+      const categoryId = parseNonEmptyString(body.categoryId, 128);
+      if (!categoryId) {
+        res.status(400).json({ error: "Invalid categoryId" });
+        return;
+      }
+      patch.categoryId = categoryId;
+    }
+    if (body.billingCycle !== void 0) {
+      const billingCycle = parseEnum(body.billingCycle, ["monthly", "quarterly", "yearly"]);
+      if (!billingCycle) {
+        res.status(400).json({ error: "Invalid billingCycle" });
+        return;
+      }
+      patch.billingCycle = billingCycle;
+    }
+    if (body.nextRenewalDate !== void 0) {
+      const nextRenewalDate = parseIsoDate(body.nextRenewalDate);
+      if (!nextRenewalDate) {
+        res.status(400).json({ error: "nextRenewalDate must be a valid YYYY-MM-DD calendar date" });
+        return;
+      }
+      patch.nextRenewalDate = nextRenewalDate;
+    }
+    if (body.reminderDays !== void 0) {
+      if (typeof body.reminderDays !== "number" || !Number.isInteger(body.reminderDays) || body.reminderDays < 0 || body.reminderDays > 365) {
+        res.status(400).json({ error: "reminderDays must be an integer between 0 and 365" });
+        return;
+      }
+      patch.reminderDays = body.reminderDays;
+    }
+    if (body.autoRenew !== void 0) {
+      if (typeof body.autoRenew !== "boolean") {
+        res.status(400).json({ error: "autoRenew must be a boolean" });
+        return;
+      }
+      patch.autoRenew = body.autoRenew;
+    }
+    if (body.status !== void 0) {
+      const status = parseEnum(body.status, ["active", "paused", "cancelled"]);
+      if (!status) {
+        res.status(400).json({ error: "Invalid subscription status" });
+        return;
+      }
+      patch.status = status;
+    }
+    if (body.websiteUrl !== void 0) {
+      const websiteUrl = parseOptionalString(body.websiteUrl, 500);
+      if (websiteUrl === null && body.websiteUrl !== null) {
+        res.status(400).json({ error: "Invalid websiteUrl" });
+        return;
+      }
+      patch.websiteUrl = websiteUrl ?? "";
+    }
+    if (body.notes !== void 0) {
+      const notes = parseOptionalString(body.notes, 500);
+      if (notes === null && body.notes !== null) {
+        res.status(400).json({ error: "Invalid notes" });
+        return;
+      }
+      patch.notes = notes ?? "";
+    }
+    if (body.deletedAt !== void 0) {
+      if (body.deletedAt !== null && !parseIsoDate(String(body.deletedAt).slice(0, 10))) {
+        res.status(400).json({ error: "Invalid deletedAt" });
+        return;
+      }
+      patch.deletedAt = body.deletedAt;
+    }
+    const sub = dbService.saveSubscription(userId, patch);
     await dbService.flush();
     res.json(sub);
   } catch (err) {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.delete("/subscriptions/:id", async (req, res, next) => {
+}));
+financeRouter.delete("/subscriptions/:id", asyncHandler(async (req, res, next) => {
   try {
     const { userId } = getAuth(req);
     const { id } = req.params;
@@ -20147,23 +21369,236 @@ apiRouter.delete("/subscriptions/:id", async (req, res, next) => {
   } catch (err) {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.post("/workspace/clear", async (req, res, next) => {
+}));
+
+// server/gamificationFirestoreStore.ts
+function isDurableFirebaseUserId(userId) {
+  return Boolean(userId && !userId.startsWith("guest_") && userId !== "default_user");
+}
+function isProductionRuntime() {
+  return process.env.VERCEL === "1" || Boolean(process.env.VERCEL_ENV);
+}
+var GamificationPersistenceError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "GamificationPersistenceError";
+  }
+};
+async function hydrateUserGamificationFromFirestore(db, userId) {
+  if (!isDurableFirebaseUserId(userId)) return false;
+  if (!hasServiceAccountCredentials()) {
+    if (isProductionRuntime()) {
+      throw new GamificationPersistenceError(
+        "Firebase Admin credentials missing in production; refusing ephemeral JSON storage for authenticated XP."
+      );
+    }
+    return false;
+  }
   try {
-    const { userId } = getAuth(req);
-    dbService.clearWorkspace(userId);
-    await dbService.flush();
-    res.json({ success: true, message: "All transactions, tasks, bills, and demo data cleared successfully" });
+    const adminDb = getAdminFirestore();
+    const stateRef = adminDb.collection("users").doc(userId).collection("gamification").doc("state");
+    const stateSnap = await stateRef.get();
+    if (!stateSnap.exists) return true;
+    const data = stateSnap.data();
+    if (data?.profile && data.profile.userId === userId) {
+      db.gamificationProfiles = db.gamificationProfiles || [];
+      const idx = db.gamificationProfiles.findIndex((p) => p.userId === userId);
+      if (idx >= 0) {
+        const existing = db.gamificationProfiles[idx];
+        if ((data.profile.totalXP || 0) >= (existing.totalXP || 0)) {
+          db.gamificationProfiles[idx] = data.profile;
+        }
+      } else {
+        db.gamificationProfiles.push(data.profile);
+      }
+    }
+    if (Array.isArray(data?.recentEventIds) && data.recentEventIds.length > 0) {
+      db.xpTransactions = db.xpTransactions || [];
+      const existingIds = new Set(db.xpTransactions.map((t) => t.id));
+      for (const txId of data.recentEventIds) {
+        if (typeof txId === "string" && txId && !existingIds.has(txId)) {
+          db.xpTransactions.push({
+            id: txId,
+            userId,
+            source: "task_completion",
+            sourceId: txId,
+            amount: 0,
+            description: "Hydrated idempotency marker",
+            createdAt: Date.now()
+          });
+          existingIds.add(txId);
+        }
+      }
+    }
+    return true;
   } catch (err) {
-    res.status(500).json({ error: "Database persistence failed" });
+    if (err instanceof GamificationPersistenceError) throw err;
+    throw new GamificationPersistenceError(
+      `Failed to read authoritative XP state from Firestore: ${err instanceof Error ? err.message : "unknown error"}`
+    );
+  }
+}
+async function persistUserGamificationToFirestore(userId, profile, newTransactions) {
+  if (!isDurableFirebaseUserId(userId)) {
+    return { persisted: false, duplicateSkipped: false };
+  }
+  if (!hasServiceAccountCredentials()) {
+    if (isProductionRuntime()) {
+      throw new GamificationPersistenceError(
+        "Firebase Admin credentials missing in production; refusing ephemeral JSON write for authenticated XP."
+      );
+    }
+    return { persisted: false, duplicateSkipped: false };
+  }
+  if (profile.userId !== userId) {
+    throw new GamificationPersistenceError("Cross-user XP profile write rejected.");
+  }
+  const adminDb = getAdminFirestore();
+  const userRef = adminDb.collection("users").doc(userId);
+  const stateRef = userRef.collection("gamification").doc("state");
+  try {
+    return await adminDb.runTransaction(async (tx) => {
+      const stateSnap = await tx.get(stateRef);
+      const prevData = stateSnap.exists ? stateSnap.data() : void 0;
+      const prevRecentIds = Array.isArray(prevData?.recentEventIds) ? prevData.recentEventIds : [];
+      const prevSourceKeys = Array.isArray(prevData?.recentSourceKeys) ? prevData.recentSourceKeys : [];
+      const prevIdSet = new Set(prevRecentIds);
+      const prevSourceSet = new Set(prevSourceKeys);
+      const freshTransactions = [];
+      for (const item of newTransactions) {
+        if (item.userId !== userId) {
+          throw new GamificationPersistenceError("Cross-user XP event rejected.");
+        }
+        const sourceKey = `${item.source}:${item.sourceId}`;
+        if (prevIdSet.has(item.id) || prevSourceSet.has(sourceKey)) {
+          continue;
+        }
+        const evRef = userRef.collection("gamificationEvents").doc(item.id);
+        const evSnap = await tx.get(evRef);
+        if (evSnap.exists) {
+          prevIdSet.add(item.id);
+          continue;
+        }
+        freshTransactions.push(item);
+        prevIdSet.add(item.id);
+        prevSourceSet.add(sourceKey);
+      }
+      if (freshTransactions.length === 0) {
+        return { persisted: true, duplicateSkipped: true };
+      }
+      const existingXP = prevData?.profile?.totalXP || 0;
+      const mergedProfile = (profile.totalXP || 0) >= existingXP ? profile : prevData.profile;
+      const mergedRecentIds = Array.from(prevIdSet).slice(-250);
+      const mergedSourceKeys = Array.from(prevSourceSet).slice(-250);
+      tx.set(
+        stateRef,
+        {
+          profile: mergedProfile,
+          recentEventIds: mergedRecentIds,
+          recentSourceKeys: mergedSourceKeys,
+          updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+        },
+        { merge: true }
+      );
+      for (const item of freshTransactions) {
+        const evRef = userRef.collection("gamificationEvents").doc(item.id);
+        tx.set(evRef, item);
+      }
+      return { persisted: true, duplicateSkipped: false };
+    });
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) throw err;
+    throw new GamificationPersistenceError(
+      `Atomic Firestore XP transaction failed: ${err instanceof Error ? err.message : "unknown error"}`
+    );
+  }
+}
+
+// server/routes/gamification.routes.ts
+var gamificationRouter = Router6();
+gamificationRouter.get("/gamification/profile", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  try {
+    const db = dbService.getRawDatabase();
+    await hydrateUserGamificationFromFirestore(db, userId);
+    const snapshot = getGamificationSnapshot(db, userId);
+    res.json(snapshot);
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: "Failed to load gamification profile" });
+  }
+}));
+gamificationRouter.post("/gamification/award", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  const { eventId, source, sourceId } = req.body || {};
+  const allowedSources = [
+    "task_completion",
+    "focus_session",
+    "topic_completion",
+    "daily_goal",
+    "streak"
+  ];
+  if (typeof eventId !== "string" || !eventId.trim() || typeof sourceId !== "string" || !sourceId.trim() || typeof source !== "string" || !allowedSources.includes(source)) {
+    res.status(400).json({ error: "Invalid XP award request: eventId, source, and sourceId are required." });
+    return;
+  }
+  try {
+    const db = dbService.getRawDatabase();
+    await hydrateUserGamificationFromFirestore(db, userId);
+    const result = awardAuthoritativeXP(db, userId, {
+      eventId: eventId.trim(),
+      source,
+      sourceId: sourceId.trim()
+    });
+    if (result.awarded) {
+      const persisted = await persistUserGamificationToFirestore(
+        userId,
+        result.profile,
+        result.transactions
+      );
+      if (persisted.duplicateSkipped) {
+        res.json({ ...result, awarded: false, alreadyAwarded: true, xpAdded: 0 });
+        return;
+      }
+      await dbService.save();
+    }
+    res.json(result);
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: "Failed to award XP" });
+  }
+}));
+gamificationRouter.get("/gamification/leaderboard", (req, res) => {
+  const { userId } = getAuth(req);
+  const category = typeof req.query.category === "string" ? req.query.category : "all_time";
+  const page = Number(req.query.page || 1);
+  const limit = Number(req.query.limit || 10);
+  try {
+    const data = getPaginatedGamificationLeaderboard(dbService.getRawDatabase(), userId, {
+      category,
+      page: Number.isFinite(page) ? page : 1,
+      limit: Number.isFinite(limit) ? limit : 10
+    });
+    res.json(data);
+  } catch {
+    res.status(500).json({ error: "Failed to load gamification leaderboard" });
   }
 });
-apiRouter.get("/study/tiers", (req, res) => {
+
+// server/routes/study.routes.ts
+var studyRouter = Router6();
+studyRouter.get("/study/tiers", (req, res) => {
   const { userId } = getAuth(req);
   const tiers = dbService.getStudyTiers(userId);
   res.json(tiers);
 });
-apiRouter.post("/study/tiers", async (req, res, next) => {
+studyRouter.post("/study/tiers", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   const body = req.body && typeof req.body === "object" ? req.body : {};
   const name = parseNonEmptyString(body.name, 128);
@@ -20189,8 +21624,8 @@ apiRouter.post("/study/tiers", async (req, res, next) => {
     }
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.delete("/study/tiers/:id", async (req, res, next) => {
+}));
+studyRouter.delete("/study/tiers/:id", asyncHandler(async (req, res, next) => {
   try {
     const { userId } = getAuth(req);
     const success = dbService.deleteStudyTier(userId, req.params.id);
@@ -20203,8 +21638,8 @@ apiRouter.delete("/study/tiers/:id", async (req, res, next) => {
   } catch (err) {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.delete("/study/all", async (req, res, next) => {
+}));
+studyRouter.delete("/study/all", asyncHandler(async (req, res, next) => {
   try {
     const { userId } = getAuth(req);
     dbService.clearStudyData(userId);
@@ -20213,13 +21648,13 @@ apiRouter.delete("/study/all", async (req, res, next) => {
   } catch (err) {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.get("/study/subjects", (req, res) => {
+}));
+studyRouter.get("/study/subjects", (req, res) => {
   const { userId } = getAuth(req);
   const subjects = dbService.getStudySubjects(userId);
   res.json(subjects);
 });
-apiRouter.post("/study/subjects", async (req, res, next) => {
+studyRouter.post("/study/subjects", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   const body = req.body && typeof req.body === "object" ? req.body : {};
   const code = parseNonEmptyString(body.code, 64);
@@ -20253,8 +21688,8 @@ apiRouter.post("/study/subjects", async (req, res, next) => {
   } catch (err) {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.delete("/study/subjects/:code", async (req, res, next) => {
+}));
+studyRouter.delete("/study/subjects/:code", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   try {
     const result = dbService.deleteStudySubject(userId, req.params.code);
@@ -20272,8 +21707,8 @@ apiRouter.delete("/study/subjects/:code", async (req, res, next) => {
   } catch (err) {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.post("/study/cleanup-overview-import", async (req, res, next) => {
+}));
+studyRouter.post("/study/cleanup-overview-import", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   try {
     const result = dbService.cleanupOverviewImportData(userId);
@@ -20282,8 +21717,8 @@ apiRouter.post("/study/cleanup-overview-import", async (req, res, next) => {
   } catch (err) {
     res.status(500).json({ error: "Failed to clean overview data" });
   }
-});
-apiRouter.post("/study/undo-import-session", async (req, res, next) => {
+}));
+studyRouter.post("/study/undo-import-session", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   const { sessionId, force } = req.body && typeof req.body === "object" ? req.body : {};
   if (!sessionId) {
@@ -20296,14 +21731,14 @@ apiRouter.post("/study/undo-import-session", async (req, res, next) => {
   } catch (err) {
     res.status(500).json({ error: "Failed to undo import session" });
   }
-});
-apiRouter.get("/study/topics", (req, res) => {
+}));
+studyRouter.get("/study/topics", (req, res) => {
   const { userId } = getAuth(req);
   const subjectCode = typeof req.query.subjectCode === "string" ? req.query.subjectCode : void 0;
   const topics = dbService.getStudyTopics(userId, subjectCode);
   res.json(topics);
 });
-apiRouter.post("/study/topics", async (req, res, next) => {
+studyRouter.post("/study/topics", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   const body = req.body && typeof req.body === "object" ? req.body : {};
   const topicId = parseOptionalString(body.id, 128) || void 0;
@@ -20347,8 +21782,8 @@ apiRouter.post("/study/topics", async (req, res, next) => {
   } catch (err) {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.delete("/study/topics/:id", async (req, res, next) => {
+}));
+studyRouter.delete("/study/topics/:id", asyncHandler(async (req, res, next) => {
   try {
     const { userId } = getAuth(req);
     const success = dbService.deleteStudyTopic(userId, req.params.id);
@@ -20361,13 +21796,13 @@ apiRouter.delete("/study/topics/:id", async (req, res, next) => {
   } catch (err) {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.get("/study/revisions", (req, res) => {
+}));
+studyRouter.get("/study/revisions", (req, res) => {
   const { userId } = getAuth(req);
   const revisions = dbService.getStudyRevisions(userId);
   res.json(revisions);
 });
-apiRouter.post("/study/revisions", async (req, res, next) => {
+studyRouter.post("/study/revisions", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   const body = req.body && typeof req.body === "object" ? req.body : {};
   const topicId = parseNonEmptyString(body.topicId, 128);
@@ -20411,8 +21846,8 @@ apiRouter.post("/study/revisions", async (req, res, next) => {
   } catch (err) {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.post("/study/revisions/:id/recall", async (req, res, next) => {
+}));
+studyRouter.post("/study/revisions/:id/recall", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   const difficulty = req.body.difficulty;
   if (!difficulty || !["easy", "medium", "hard"].includes(difficulty)) {
@@ -20430,8 +21865,8 @@ apiRouter.post("/study/revisions/:id/recall", async (req, res, next) => {
   } catch (err) {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.delete("/study/revisions/:id", async (req, res, next) => {
+}));
+studyRouter.delete("/study/revisions/:id", asyncHandler(async (req, res, next) => {
   try {
     const { userId } = getAuth(req);
     const success = dbService.deleteStudyRevision(userId, req.params.id);
@@ -20444,13 +21879,13 @@ apiRouter.delete("/study/revisions/:id", async (req, res, next) => {
   } catch (err) {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.get("/study/mistakes", (req, res) => {
+}));
+studyRouter.get("/study/mistakes", (req, res) => {
   const { userId } = getAuth(req);
   const mistakes = dbService.getStudyMistakes(userId);
   res.json(mistakes);
 });
-apiRouter.post("/study/mistakes", async (req, res, next) => {
+studyRouter.post("/study/mistakes", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   const body = req.body && typeof req.body === "object" ? req.body : {};
   const subjectCode = parseNonEmptyString(body.subjectCode, 64);
@@ -20497,8 +21932,8 @@ apiRouter.post("/study/mistakes", async (req, res, next) => {
   } catch (err) {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.delete("/study/mistakes/:id", async (req, res, next) => {
+}));
+studyRouter.delete("/study/mistakes/:id", asyncHandler(async (req, res, next) => {
   try {
     const { userId } = getAuth(req);
     const success = dbService.deleteStudyMistake(userId, req.params.id);
@@ -20511,20 +21946,1033 @@ apiRouter.delete("/study/mistakes/:id", async (req, res, next) => {
   } catch (err) {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.get("/audit-logs", (req, res) => {
+}));
+studyRouter.get("/skill-nodes", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const nodes = await v18StorageService.getSkillNodes(auth.userId);
+    res.json(nodes);
+  } catch {
+    res.status(500).json({ error: "Failed to retrieve skill nodes" });
+  }
+}));
+studyRouter.get("/skill-nodes/:id", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const node = await v18StorageService.getSkillNode(auth.userId, req.params.id);
+    if (!node) {
+      res.status(404).json({ error: "Skill node not found", code: "NOT_FOUND" });
+      return;
+    }
+    res.json(node);
+  } catch (err) {
+    if (err instanceof StorageOwnershipError) {
+      res.status(403).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: "Failed to retrieve skill node" });
+  }
+}));
+studyRouter.post("/skill-nodes", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  const body = req.body || {};
+  const title = typeof body.title === "string" ? body.title.trim().slice(0, 128) : "";
+  if (!title) {
+    res.status(400).json({ error: "title is required and must be a non-empty string" });
+    return;
+  }
+  const allowedStatuses = ["locked", "available", "in_progress", "completed"];
+  const status = allowedStatuses.includes(body.status) ? body.status : "available";
+  const tier = typeof body.tier === "number" && body.tier >= 1 && body.tier <= 10 ? Math.floor(body.tier) : 1;
+  const xpPoints = typeof body.xpPoints === "number" && body.xpPoints >= 0 ? Math.floor(body.xpPoints) : 10;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sn_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
+  const node = {
+    id: recordId,
+    userId: auth.userId,
+    trackId: typeof body.trackId === "string" ? body.trackId.slice(0, 128) : "default",
+    title,
+    description: typeof body.description === "string" ? body.description.slice(0, 1e3) : "",
+    tier,
+    prerequisites: Array.isArray(body.prerequisites) ? body.prerequisites.filter((p) => typeof p === "string").slice(0, 20) : [],
+    status,
+    category: typeof body.category === "string" ? body.category.slice(0, 64) : "General",
+    xpPoints,
+    completedAt: body.completedAt ? String(body.completedAt) : null,
+    notes: typeof body.notes === "string" ? body.notes.slice(0, 2e3) : void 0,
+    icon: typeof body.icon === "string" ? body.icon.slice(0, 64) : void 0,
+    tags: Array.isArray(body.tags) ? body.tags.filter((t) => typeof t === "string").slice(0, 10) : void 0
+  };
+  try {
+    const saved = await v18StorageService.saveSkillNode(auth.userId, node);
+    await dbService.flush();
+    res.status(201).json(saved);
+  } catch (err) {
+    if (err instanceof StorageOwnershipError) {
+      res.status(403).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: "Database persistence failed" });
+  }
+}));
+studyRouter.put("/skill-nodes/:id", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const updated = await v18StorageService.updateSkillNode(auth.userId, req.params.id, req.body || {});
+    await dbService.flush();
+    res.json(updated);
+  } catch (err) {
+    if (err instanceof StorageOwnershipError) {
+      res.status(403).json({ error: err.message, code: err.code });
+      return;
+    }
+    if (err instanceof StorageNotFoundError) {
+      res.status(404).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: "Failed to update skill node" });
+  }
+}));
+studyRouter.delete("/skill-nodes/:id", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const success = await v18StorageService.deleteSkillNode(auth.userId, req.params.id);
+    await dbService.flush();
+    if (!success) {
+      res.status(404).json({ error: "Skill node not found", code: "NOT_FOUND" });
+      return;
+    }
+    res.json({ success: true });
+  } catch (err) {
+    if (err instanceof StorageOwnershipError) {
+      res.status(403).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: "Database persistence failed" });
+  }
+}));
+studyRouter.get("/whiteboard", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const drawings = await v18StorageService.getWhiteboardDrawings(auth.userId);
+    res.json(drawings);
+  } catch {
+    res.status(500).json({ error: "Failed to retrieve whiteboard drawings" });
+  }
+}));
+studyRouter.get("/whiteboard/:id", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const drawing = await v18StorageService.getWhiteboardDrawing(auth.userId, req.params.id);
+    if (!drawing) {
+      res.status(404).json({ error: "Whiteboard drawing not found", code: "NOT_FOUND" });
+      return;
+    }
+    res.json(drawing);
+  } catch (err) {
+    if (err instanceof StorageOwnershipError) {
+      res.status(403).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: "Failed to retrieve whiteboard drawing" });
+  }
+}));
+studyRouter.post("/whiteboard", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  const body = req.body || {};
+  const dataUrl = typeof body.dataUrl === "string" ? body.dataUrl.trim() : "";
+  const isDataUrl = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(dataUrl) && dataUrl.length <= 2 * 1024 * 1024;
+  if (!isDataUrl) {
+    res.status(400).json({
+      error: "Invalid whiteboard dataUrl: must be a valid base64 image data URL under 2MB",
+      code: "INVALID_PAYLOAD"
+    });
+    return;
+  }
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `wb_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
+  const drawing = {
+    id: recordId,
+    userId: auth.userId,
+    title: typeof body.title === "string" && body.title.trim() ? body.title.trim().slice(0, 128) : "Rough Sketch",
+    dataUrl,
+    sizeBytes: typeof body.sizeBytes === "number" && body.sizeBytes > 0 ? body.sizeBytes : dataUrl.length,
+    width: typeof body.width === "number" && body.width > 0 && body.width <= 4096 ? body.width : 800,
+    height: typeof body.height === "number" && body.height > 0 && body.height <= 4096 ? body.height : 600,
+    topicId: typeof body.topicId === "string" ? body.topicId.slice(0, 128) : void 0,
+    topicTitle: typeof body.topicTitle === "string" ? body.topicTitle.slice(0, 128) : void 0,
+    createdAt: typeof body.createdAt === "string" ? body.createdAt : (/* @__PURE__ */ new Date()).toISOString(),
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  try {
+    const saved = await v18StorageService.saveWhiteboardDrawing(auth.userId, drawing);
+    await dbService.flush();
+    res.status(201).json(saved);
+  } catch (err) {
+    if (err instanceof StorageOwnershipError) {
+      res.status(403).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: "Database persistence failed" });
+  }
+}));
+studyRouter.put("/whiteboard/:id", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const updated = await v18StorageService.updateWhiteboardDrawing(auth.userId, req.params.id, req.body || {});
+    await dbService.flush();
+    res.json(updated);
+  } catch (err) {
+    if (err instanceof StorageOwnershipError) {
+      res.status(403).json({ error: err.message, code: err.code });
+      return;
+    }
+    if (err instanceof StorageNotFoundError) {
+      res.status(404).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: "Failed to update whiteboard drawing" });
+  }
+}));
+studyRouter.delete("/whiteboard/:id", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const success = await v18StorageService.deleteWhiteboardDrawing(auth.userId, req.params.id);
+    await dbService.flush();
+    if (!success) {
+      res.status(404).json({ error: "Whiteboard drawing not found", code: "NOT_FOUND" });
+      return;
+    }
+    res.json({ success: true });
+  } catch (err) {
+    if (err instanceof StorageOwnershipError) {
+      res.status(403).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: "Database persistence failed" });
+  }
+}));
+studyRouter.get("/exam-simulations", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const sims = await v18StorageService.getExamSimulations(auth.userId);
+    res.json(sims);
+  } catch {
+    res.status(500).json({ error: "Failed to retrieve exam simulations" });
+  }
+}));
+studyRouter.get("/exam-simulations/:id", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const sim = await v18StorageService.getExamSimulation(auth.userId, req.params.id);
+    if (!sim) {
+      res.status(404).json({ error: "Exam simulation not found", code: "NOT_FOUND" });
+      return;
+    }
+    res.json(sim);
+  } catch (err) {
+    if (err instanceof StorageOwnershipError) {
+      res.status(403).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: "Failed to retrieve exam simulation" });
+  }
+}));
+studyRouter.post("/exam-simulations", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  const body = req.body || {};
+  const title = typeof body.title === "string" ? body.title.trim().slice(0, 128) : "";
+  if (!title) {
+    res.status(400).json({ error: "title is required and must be a non-empty string" });
+    return;
+  }
+  const totalDurationMinutes = typeof body.totalDurationMinutes === "number" && body.totalDurationMinutes > 0 ? Math.min(body.totalDurationMinutes, 1440) : 180;
+  const allowedStatuses = ["idle", "running", "paused", "completed", "in_progress"];
+  const status = allowedStatuses.includes(body.status) ? body.status : "idle";
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sim_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
+  const sim = {
+    id: recordId,
+    title,
+    totalDurationMinutes,
+    sections: Array.isArray(body.sections) ? body.sections.slice(0, 20) : [],
+    currentSectionIndex: typeof body.currentSectionIndex === "number" ? Math.max(0, body.currentSectionIndex) : 0,
+    status,
+    sectionElapsedSeconds: typeof body.sectionElapsedSeconds === "object" && body.sectionElapsedSeconds !== null ? body.sectionElapsedSeconds : {},
+    totalElapsedSeconds: typeof body.totalElapsedSeconds === "number" ? Math.max(0, body.totalElapsedSeconds) : 0,
+    startedAt: typeof body.startedAt === "string" ? body.startedAt : void 0,
+    completedAt: typeof body.completedAt === "string" ? body.completedAt : void 0
+  };
+  try {
+    const saved = await v18StorageService.saveExamSimulation(auth.userId, sim);
+    await dbService.flush();
+    res.status(201).json(saved);
+  } catch (err) {
+    if (err instanceof StorageOwnershipError) {
+      res.status(403).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: "Database persistence failed" });
+  }
+}));
+studyRouter.put("/exam-simulations/:id", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const updated = await v18StorageService.updateExamSimulation(auth.userId, req.params.id, req.body || {});
+    await dbService.flush();
+    res.json(updated);
+  } catch (err) {
+    if (err instanceof StorageOwnershipError) {
+      res.status(403).json({ error: err.message, code: err.code });
+      return;
+    }
+    if (err instanceof StorageNotFoundError) {
+      res.status(404).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: "Failed to update exam simulation" });
+  }
+}));
+studyRouter.delete("/exam-simulations/:id", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const success = await v18StorageService.deleteExamSimulation(auth.userId, req.params.id);
+    await dbService.flush();
+    if (!success) {
+      res.status(404).json({ error: "Exam simulation not found", code: "NOT_FOUND" });
+      return;
+    }
+    res.json({ success: true });
+  } catch (err) {
+    if (err instanceof StorageOwnershipError) {
+      res.status(403).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: "Database persistence failed" });
+  }
+}));
+studyRouter.get("/decisions", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const decisions = await v18StorageService.getDecisionEntries(auth.userId);
+    res.json(decisions);
+  } catch {
+    res.status(500).json({ error: "Failed to retrieve decision entries" });
+  }
+}));
+studyRouter.get("/decisions/:id", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const decision = await v18StorageService.getDecisionEntry(auth.userId, req.params.id);
+    if (!decision) {
+      res.status(404).json({ error: "Decision entry not found", code: "NOT_FOUND" });
+      return;
+    }
+    res.json(decision);
+  } catch (err) {
+    if (err instanceof StorageOwnershipError) {
+      res.status(403).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: "Failed to retrieve decision entry" });
+  }
+}));
+studyRouter.post("/decisions", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  const body = req.body || {};
+  const title = typeof body.title === "string" ? body.title.trim().slice(0, 256) : "";
+  if (!title) {
+    res.status(400).json({ error: "title is required and must be a non-empty string" });
+    return;
+  }
+  const allowedCategories = ["career", "academic", "financial", "personal", "health"];
+  const category = allowedCategories.includes(body.category) ? body.category : "personal";
+  const confidenceScore = typeof body.confidenceScore === "number" && body.confidenceScore >= 1 && body.confidenceScore <= 10 ? Math.floor(body.confidenceScore) : 5;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `dec_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
+  const decision = {
+    id: recordId,
+    userId: auth.userId,
+    title,
+    category,
+    rationale: typeof body.rationale === "string" ? body.rationale.slice(0, 2e3) : "",
+    expectedOutcome: typeof body.expectedOutcome === "string" ? body.expectedOutcome.slice(0, 2e3) : "",
+    confidenceScore,
+    expectedReviewDate: typeof body.expectedReviewDate === "string" ? body.expectedReviewDate.slice(0, 32) : getTodayDateString(DEFAULT_TIMEZONE),
+    reviewIntervalDays: typeof body.reviewIntervalDays === "number" ? body.reviewIntervalDays : 30,
+    status: body.status === "reviewed" ? "reviewed" : "pending_review",
+    actualOutcome: typeof body.actualOutcome === "string" ? body.actualOutcome.slice(0, 2e3) : void 0,
+    successRating: typeof body.successRating === "number" ? Math.max(1, Math.min(5, Math.floor(body.successRating))) : void 0,
+    reflection: typeof body.reflection === "string" ? body.reflection.slice(0, 2e3) : void 0,
+    lessonsLearned: typeof body.lessonsLearned === "string" ? body.lessonsLearned.slice(0, 2e3) : void 0,
+    createdAt: typeof body.createdAt === "string" ? body.createdAt : (/* @__PURE__ */ new Date()).toISOString(),
+    reviewedAt: typeof body.reviewedAt === "string" ? body.reviewedAt : void 0
+  };
+  try {
+    const saved = await v18StorageService.saveDecisionEntry(auth.userId, decision);
+    await dbService.flush();
+    res.status(201).json(saved);
+  } catch (err) {
+    if (err instanceof StorageOwnershipError) {
+      res.status(403).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: "Database persistence failed" });
+  }
+}));
+studyRouter.put("/decisions/:id", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const updated = await v18StorageService.updateDecisionEntry(auth.userId, req.params.id, req.body || {});
+    await dbService.flush();
+    res.json(updated);
+  } catch (err) {
+    if (err instanceof StorageOwnershipError) {
+      res.status(403).json({ error: err.message, code: err.code });
+      return;
+    }
+    if (err instanceof StorageNotFoundError) {
+      res.status(404).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: "Failed to update decision entry" });
+  }
+}));
+studyRouter.delete("/decisions/:id", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const success = await v18StorageService.deleteDecisionEntry(auth.userId, req.params.id);
+    await dbService.flush();
+    if (!success) {
+      res.status(404).json({ error: "Decision entry not found", code: "NOT_FOUND" });
+      return;
+    }
+    res.json({ success: true });
+  } catch (err) {
+    if (err instanceof StorageOwnershipError) {
+      res.status(403).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: "Database persistence failed" });
+  }
+}));
+function getTrustedServerToday() {
+  return getTodayDateString(DEFAULT_TIMEZONE);
+}
+function isTimeCapsuleUnlockedOnServer(capsule, serverToday) {
+  if (!capsule.unlockDate) return true;
+  return capsule.unlockDate <= serverToday;
+}
+function sanitizeTimeCapsuleForResponse(capsule, serverToday) {
+  const isUnlocked = isTimeCapsuleUnlockedOnServer(capsule, serverToday);
+  if (isUnlocked) {
+    return {
+      ...capsule,
+      isUnlocked: true,
+      isSealed: false,
+      openedAt: capsule.openedAt || (/* @__PURE__ */ new Date()).toISOString()
+    };
+  }
+  return {
+    id: capsule.id,
+    userId: capsule.userId,
+    title: capsule.title,
+    content: "",
+    // Redacted on server! Content never leaves server until unlock date
+    unlockDate: capsule.unlockDate,
+    isUnlocked: false,
+    isSealed: true,
+    sealedAt: capsule.sealedAt || capsule.createdAt,
+    createdAt: capsule.createdAt,
+    tags: capsule.tags
+  };
+}
+studyRouter.get("/time-capsules", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const serverToday = getTrustedServerToday();
+    const capsules = await v18StorageService.getTimeCapsules(auth.userId);
+    const sanitized = capsules.map((c) => sanitizeTimeCapsuleForResponse(c, serverToday));
+    res.json(sanitized);
+  } catch {
+    res.status(500).json({ error: "Failed to retrieve time capsules" });
+  }
+}));
+studyRouter.get("/time-capsules/:id", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const serverToday = getTrustedServerToday();
+    const capsule = await v18StorageService.getTimeCapsule(auth.userId, req.params.id);
+    if (!capsule) {
+      res.status(404).json({ error: "Time capsule not found", code: "NOT_FOUND" });
+      return;
+    }
+    if (capsule.userId !== auth.userId) {
+      res.status(403).json({ error: "Cross-user access forbidden", code: "FORBIDDEN" });
+      return;
+    }
+    res.json(sanitizeTimeCapsuleForResponse(capsule, serverToday));
+  } catch (err) {
+    if (err instanceof StorageOwnershipError) {
+      res.status(403).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: "Failed to retrieve time capsule" });
+  }
+}));
+studyRouter.post("/time-capsules", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  const body = req.body || {};
+  const title = typeof body.title === "string" ? body.title.trim().slice(0, 256) : "";
+  const content = typeof body.content === "string" ? body.content.trim().slice(0, 2e4) : "";
+  const rawUnlockDate = typeof body.unlockDate === "string" ? body.unlockDate.trim() : "";
+  if (!title || !content || !rawUnlockDate) {
+    res.status(400).json({ error: "title, content, and unlockDate are required" });
+    return;
+  }
+  const unlockDate = parseIsoDate(rawUnlockDate);
+  if (!unlockDate) {
+    res.status(400).json({ error: "unlockDate must be a valid YYYY-MM-DD date" });
+    return;
+  }
+  const serverToday = getTrustedServerToday();
+  const isUnlocked = isTimeCapsuleUnlockedOnServer({ unlockDate }, serverToday);
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `cap_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
+  const capsule = {
+    id: recordId,
+    userId: auth.userId,
+    title,
+    content,
+    // Stored safely in authoritative database
+    unlockDate,
+    isUnlocked,
+    isSealed: !isUnlocked,
+    sealedAt: typeof body.sealedAt === "string" ? body.sealedAt : (/* @__PURE__ */ new Date()).toISOString(),
+    createdAt: typeof body.createdAt === "string" ? body.createdAt : (/* @__PURE__ */ new Date()).toISOString(),
+    openedAt: isUnlocked ? typeof body.openedAt === "string" ? body.openedAt : (/* @__PURE__ */ new Date()).toISOString() : void 0,
+    tags: Array.isArray(body.tags) ? body.tags.filter((t) => typeof t === "string").slice(0, 10) : void 0
+  };
+  try {
+    const saved = await v18StorageService.saveTimeCapsule(auth.userId, capsule);
+    await dbService.flush();
+    res.status(201).json(sanitizeTimeCapsuleForResponse(saved, serverToday));
+  } catch (err) {
+    if (err instanceof StorageOwnershipError) {
+      res.status(403).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: "Database persistence failed" });
+  }
+}));
+studyRouter.put("/time-capsules/:id", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const serverToday = getTrustedServerToday();
+    const existing = await v18StorageService.getTimeCapsule(auth.userId, req.params.id);
+    if (!existing) {
+      res.status(404).json({ error: "Time capsule not found", code: "NOT_FOUND" });
+      return;
+    }
+    if (existing.userId !== auth.userId) {
+      res.status(403).json({ error: "Cross-user write forbidden", code: "FORBIDDEN" });
+      return;
+    }
+    const wasUnlocked = isTimeCapsuleUnlockedOnServer(existing, serverToday);
+    const body = req.body || {};
+    let effectiveUnlockDate = existing.unlockDate;
+    if (body.unlockDate !== void 0) {
+      const parsedUnlockDate = parseIsoDate(body.unlockDate);
+      if (!parsedUnlockDate) {
+        res.status(400).json({ error: "unlockDate must be a valid YYYY-MM-DD date" });
+        return;
+      }
+      if (!wasUnlocked && (parsedUnlockDate < existing.unlockDate || parsedUnlockDate <= serverToday)) {
+        res.status(403).json({
+          error: "Cannot shorten or bypass unlockDate on a sealed time capsule",
+          code: "CAPSULE_SEALED"
+        });
+        return;
+      }
+      effectiveUnlockDate = parsedUnlockDate;
+    }
+    const isUnlocked = wasUnlocked && isTimeCapsuleUnlockedOnServer({ unlockDate: effectiveUnlockDate }, serverToday);
+    const updates = {
+      unlockDate: effectiveUnlockDate,
+      isUnlocked,
+      isSealed: !isUnlocked
+    };
+    if (typeof body.title === "string") updates.title = body.title.trim().slice(0, 256);
+    if (Array.isArray(body.tags)) updates.tags = body.tags.filter((t) => typeof t === "string").slice(0, 10);
+    if (typeof body.content === "string" && body.content.trim()) {
+      updates.content = body.content.trim().slice(0, 2e4);
+    }
+    const updated = await v18StorageService.updateTimeCapsule(auth.userId, req.params.id, updates);
+    await dbService.flush();
+    res.json(sanitizeTimeCapsuleForResponse(updated, serverToday));
+  } catch (err) {
+    if (err instanceof StorageOwnershipError) {
+      res.status(403).json({ error: err.message, code: err.code });
+      return;
+    }
+    if (err instanceof StorageNotFoundError) {
+      res.status(404).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: "Failed to update time capsule" });
+  }
+}));
+studyRouter.delete("/time-capsules/:id", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const existing = await v18StorageService.getTimeCapsule(auth.userId, req.params.id);
+    if (!existing) {
+      res.status(404).json({ error: "Time capsule not found", code: "NOT_FOUND" });
+      return;
+    }
+    if (existing.userId !== auth.userId) {
+      res.status(403).json({ error: "Cross-user delete forbidden", code: "FORBIDDEN" });
+      return;
+    }
+    const success = await v18StorageService.deleteTimeCapsule(auth.userId, req.params.id);
+    await dbService.flush();
+    if (!success) {
+      res.status(404).json({ error: "Time capsule not found", code: "NOT_FOUND" });
+      return;
+    }
+    res.json({ success: true });
+  } catch (err) {
+    if (err instanceof StorageOwnershipError) {
+      res.status(403).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: "Database persistence failed" });
+  }
+}));
+studyRouter.get("/life-milestones", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const milestones = await v18StorageService.getLifeMilestones(auth.userId);
+    res.json(milestones);
+  } catch {
+    res.status(500).json({ error: "Failed to retrieve life milestones" });
+  }
+}));
+studyRouter.get("/life-milestones/:id", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const milestone = await v18StorageService.getLifeMilestone(auth.userId, req.params.id);
+    if (!milestone) {
+      res.status(404).json({ error: "Life milestone not found", code: "NOT_FOUND" });
+      return;
+    }
+    res.json(milestone);
+  } catch (err) {
+    if (err instanceof StorageOwnershipError) {
+      res.status(403).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: "Failed to retrieve life milestone" });
+  }
+}));
+studyRouter.post("/life-milestones", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  const body = req.body || {};
+  const label = typeof body.label === "string" ? body.label.trim().slice(0, 128) : "";
+  if (!label) {
+    res.status(400).json({ error: "label is required and must be a non-empty string" });
+    return;
+  }
+  const allowedCategories = ["education", "career", "personal", "health", "target"];
+  const category = allowedCategories.includes(body.category) ? body.category : "personal";
+  const age = typeof body.age === "number" && body.age >= 0 && body.age <= 120 ? Math.floor(body.age) : 25;
+  const weekIndex = typeof body.weekIndex === "number" && body.weekIndex >= 0 ? Math.floor(body.weekIndex) : age * 52;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `m_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
+  const milestone = {
+    id: recordId,
+    weekIndex,
+    age,
+    label,
+    title: typeof body.title === "string" ? body.title.trim().slice(0, 128) : label,
+    category,
+    date: typeof body.date === "string" ? body.date.slice(0, 32) : void 0,
+    color: typeof body.color === "string" ? body.color.slice(0, 32) : void 0
+  };
+  try {
+    const saved = await v18StorageService.saveLifeMilestone(auth.userId, milestone);
+    await dbService.flush();
+    res.status(201).json(saved);
+  } catch (err) {
+    if (err instanceof StorageOwnershipError) {
+      res.status(403).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: "Database persistence failed" });
+  }
+}));
+studyRouter.put("/life-milestones/:id", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const updated = await v18StorageService.updateLifeMilestone(auth.userId, req.params.id, req.body || {});
+    await dbService.flush();
+    res.json(updated);
+  } catch (err) {
+    if (err instanceof StorageOwnershipError) {
+      res.status(403).json({ error: err.message, code: err.code });
+      return;
+    }
+    if (err instanceof StorageNotFoundError) {
+      res.status(404).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: "Failed to update life milestone" });
+  }
+}));
+studyRouter.delete("/life-milestones/:id", asyncHandler(async (req, res) => {
+  const auth = requireAuthUser(req, res);
+  if (!auth) return;
+  try {
+    const success = await v18StorageService.deleteLifeMilestone(auth.userId, req.params.id);
+    await dbService.flush();
+    if (!success) {
+      res.status(404).json({ error: "Life milestone not found", code: "NOT_FOUND" });
+      return;
+    }
+    res.json({ success: true });
+  } catch (err) {
+    if (err instanceof StorageOwnershipError) {
+      res.status(403).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: "Database persistence failed" });
+  }
+}));
+
+// server/routes/social.routes.ts
+var socialRouter = Router6();
+socialRouter.get("/social/overview", (req, res) => {
   const { userId } = getAuth(req);
-  const rawLimit = typeof req.query.limit === "string" ? parseInt(req.query.limit, 10) : 100;
-  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(500, rawLimit)) : 100;
-  const logs = dbService.getAuditLogs(userId, limit);
-  res.json(logs);
+  const db = dbService.getRawDatabase();
+  const friends = socialService_exports.getFriendsOverview(db, userId);
+  const squads = socialService_exports.getUserSquadsOverview(db, userId);
+  const privacy = socialService_exports.getUserPrivacy(db, userId);
+  const acceptedFriendIds = new Set(friends.friends.map((f) => f.userId));
+  const mySquadIds = new Set(squads.squads.map((s) => s.id));
+  const roomInvitations = (db.roomInvitations || []).filter(
+    (r) => r.recipientId === userId && r.status === "pending" && r.expiresAt > Date.now()
+  );
+  const notifications = (db.socialNotifications || []).filter((n) => n.userId === userId).slice(0, 30);
+  const activities = (db.socialActivities || []).filter((a) => {
+    if (socialService_exports.isBlockedBetween(db, userId, a.actorId)) return false;
+    if (a.actorId === userId) return true;
+    if (a.visibility === "private") return false;
+    if (a.squadId) return mySquadIds.has(a.squadId);
+    return acceptedFriendIds.has(a.actorId);
+  }).slice(0, 30);
+  const activeSessions = (db.groupSessions || []).filter((s) => {
+    if (s.status !== "scheduled" && s.status !== "running" && s.status !== "paused") {
+      return false;
+    }
+    if (socialService_exports.isBlockedBetween(db, userId, s.hostId)) return false;
+    if (s.hostId === userId) return true;
+    if (Array.isArray(s.participantIds) && s.participantIds.includes(userId)) return true;
+    if (s.squadId) return mySquadIds.has(s.squadId);
+    return acceptedFriendIds.has(s.hostId);
+  });
+  res.json({
+    ...friends,
+    ...squads,
+    privacy,
+    roomInvitations,
+    notifications,
+    activities,
+    activeSessions
+  });
 });
-apiRouter.get("/sync/queue", (req, res) => {
+socialRouter.get("/social/users/search", (req, res) => {
+  const { userId } = getAuth(req);
+  const q = typeof req.query.q === "string" ? req.query.q : "";
+  const page = Number(req.query.page || 1);
+  const limit = Number(req.query.limit || 10);
+  res.json(socialService_exports.searchSocialUsers(dbService.getRawDatabase(), userId, q, page, limit));
+});
+socialRouter.post("/social/friends/request", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  try {
+    const f = socialService_exports.sendFriendRequest(dbService.getRawDatabase(), userId, String(req.body?.recipientId || ""));
+    await dbService.save();
+    res.json(f);
+  } catch (err) {
+    res.status(400).json({ error: err?.message || "Unable to send friend request" });
+  }
+}));
+socialRouter.post("/social/friends/:id/respond", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  const action = req.body?.action;
+  if (!["accept", "reject", "cancel", "remove"].includes(action)) {
+    res.status(400).json({ error: "Invalid friend response action" });
+    return;
+  }
+  try {
+    const f = socialService_exports.respondFriendRequest(dbService.getRawDatabase(), userId, String(req.params.id), action);
+    await dbService.save();
+    res.json(f);
+  } catch (err) {
+    res.status(403).json({ error: err?.message || "Unauthorized" });
+  }
+}));
+socialRouter.post("/social/users/:id/block", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  try {
+    const blk = socialService_exports.blockSocialUser(dbService.getRawDatabase(), userId, String(req.params.id));
+    await dbService.save();
+    res.json(blk);
+  } catch (err) {
+    res.status(400).json({ error: err?.message || "Unable to block user" });
+  }
+}));
+socialRouter.post("/social/users/:id/report", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  try {
+    const rep = socialService_exports.reportSocialUser(dbService.getRawDatabase(), userId, String(req.params.id), String(req.body?.reason || ""));
+    await dbService.save();
+    res.json(rep);
+  } catch (err) {
+    res.status(400).json({ error: err?.message || "Unable to report user" });
+  }
+}));
+socialRouter.put("/social/privacy", asyncHandler(async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const next = socialService_exports.updateUserPrivacy(dbService.getRawDatabase(), userId, req.body || {});
+    await dbService.save();
+    res.json(next);
+  } catch (err) {
+    res.status(500).json({ error: err?.message || "Failed to update privacy settings" });
+  }
+}));
+socialRouter.post("/social/squads", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  try {
+    const squad = socialService_exports.createSocialSquad(dbService.getRawDatabase(), userId, req.body || {});
+    await dbService.save();
+    res.json(squad);
+  } catch (err) {
+    res.status(400).json({ error: err?.message || "Unable to create squad" });
+  }
+}));
+socialRouter.post("/social/squads/:id/invite", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  try {
+    const inv = socialService_exports.inviteToSocialSquad(
+      dbService.getRawDatabase(),
+      userId,
+      String(req.params.id),
+      String(req.body?.recipientId || "")
+    );
+    await dbService.save();
+    res.json(inv);
+  } catch (err) {
+    res.status(403).json({ error: err?.message || "Unable to invite to squad" });
+  }
+}));
+socialRouter.post("/social/squad-invitations/:id/respond", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  const action = req.body?.action;
+  if (action !== "accept" && action !== "reject") {
+    res.status(400).json({ error: "Invalid action" });
+    return;
+  }
+  try {
+    const out = socialService_exports.respondSquadInvitation(dbService.getRawDatabase(), userId, String(req.params.id), action);
+    await dbService.save();
+    res.json(out);
+  } catch (err) {
+    res.status(403).json({ error: err?.message || "Unable to respond to squad invitation" });
+  }
+}));
+socialRouter.post("/social/squads/:id/members", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  const { targetUserId, action } = req.body || {};
+  if (!["remove", "promote", "demote", "transfer_ownership", "leave"].includes(action)) {
+    res.status(400).json({ error: "Invalid member action" });
+    return;
+  }
+  try {
+    const squad = socialService_exports.manageSocialSquadMember(
+      dbService.getRawDatabase(),
+      userId,
+      String(req.params.id),
+      String(targetUserId || userId),
+      action
+    );
+    await dbService.save();
+    res.json(squad);
+  } catch (err) {
+    res.status(403).json({ error: err?.message || "Unauthorized" });
+  }
+}));
+socialRouter.delete("/social/squads/:id", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  try {
+    const deleted = socialService_exports.deleteSocialSquad(dbService.getRawDatabase(), userId, String(req.params.id));
+    await dbService.save();
+    res.json({ success: deleted });
+  } catch (err) {
+    res.status(403).json({ error: err?.message || "Unauthorized" });
+  }
+}));
+socialRouter.get("/social/squads/:id/challenges", (req, res) => {
+  const { userId } = getAuth(req);
+  try {
+    const list = socialService_exports.getSquadWeeklyChallenges(dbService.getRawDatabase(), userId, String(req.params.id));
+    res.json({ challenges: list });
+  } catch (err) {
+    res.status(403).json({ error: err?.message || "Unauthorized" });
+  }
+});
+socialRouter.post("/social/room-invitations", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  try {
+    const inv = socialService_exports.sendRoomInvitation(dbService.getRawDatabase(), userId, req.body || {});
+    await dbService.save();
+    res.json(inv);
+  } catch (err) {
+    res.status(400).json({ error: err?.message || "Unable to send room invite" });
+  }
+}));
+socialRouter.post("/social/room-invitations/:id/respond", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  const action = req.body?.action;
+  if (action !== "accept" && action !== "reject") {
+    res.status(400).json({ error: "Invalid action" });
+    return;
+  }
+  try {
+    const inv = socialService_exports.respondRoomInvitation(dbService.getRawDatabase(), userId, String(req.params.id), action);
+    await dbService.save();
+    res.json(inv);
+  } catch (err) {
+    res.status(400).json({ error: err?.message || "Unable to respond to room invite" });
+  }
+}));
+socialRouter.post("/social/sessions", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  try {
+    const sess = socialService_exports.createGroupStudySession(dbService.getRawDatabase(), userId, req.body || {});
+    await dbService.save();
+    res.json(sess);
+  } catch (err) {
+    res.status(400).json({ error: err?.message || "Unable to create group session" });
+  }
+}));
+socialRouter.post("/social/sessions/:id/transition", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  const action = req.body?.action;
+  if (!["start", "pause", "resume", "end", "join"].includes(action)) {
+    res.status(400).json({ error: "Invalid session action" });
+    return;
+  }
+  try {
+    const sess = socialService_exports.transitionGroupStudySession(dbService.getRawDatabase(), userId, String(req.params.id), action);
+    await dbService.save();
+    res.json(sess);
+  } catch (err) {
+    res.status(403).json({ error: err?.message || "Unable to update session" });
+  }
+}));
+socialRouter.get("/social/chat", (req, res) => {
+  const { userId } = getAuth(req);
+  try {
+    const messages = socialService_exports.getChatMessages(dbService.getRawDatabase(), userId, {
+      squadId: typeof req.query.squadId === "string" ? req.query.squadId : void 0,
+      roomId: typeof req.query.roomId === "string" ? req.query.roomId : void 0,
+      limit: Number(req.query.limit || 25),
+      before: req.query.before ? Number(req.query.before) : void 0
+    });
+    res.json({ messages });
+  } catch (err) {
+    res.status(403).json({ error: err?.message || "Unauthorized" });
+  }
+});
+socialRouter.post("/social/chat", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  try {
+    const msg = socialService_exports.sendChatMessage(dbService.getRawDatabase(), userId, req.body || {});
+    await dbService.save();
+    res.json(msg);
+  } catch (err) {
+    const status = String(err?.message || "").includes("Rate limit") ? 429 : 400;
+    res.status(status).json({ error: err?.message || "Unable to send message" });
+  }
+}));
+socialRouter.post("/social/chat/:id/react", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  try {
+    const msg = socialService_exports.reactToChatMessage(dbService.getRawDatabase(), userId, String(req.params.id), String(req.body?.emoji || ""));
+    await dbService.save();
+    res.json(msg);
+  } catch (err) {
+    res.status(400).json({ error: err?.message || "Unable to react" });
+  }
+}));
+socialRouter.delete("/social/chat/:id", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  try {
+    const msg = socialService_exports.deleteChatMessage(dbService.getRawDatabase(), userId, String(req.params.id));
+    await dbService.save();
+    res.json(msg);
+  } catch (err) {
+    res.status(403).json({ error: err?.message || "Unauthorized" });
+  }
+}));
+socialRouter.post("/social/notifications/:id/read", asyncHandler(async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const db = dbService.getRawDatabase();
+    const n = (db.socialNotifications || []).find((x) => x.id === req.params.id && x.userId === userId);
+    if (n) {
+      n.read = true;
+      await dbService.save();
+    }
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || "Failed to mark notification read" });
+  }
+}));
+
+// server/routes/sheets.routes.ts
+var sheetsRouter = Router6();
+sheetsRouter.get("/sync/queue", (req, res) => {
   const { userId } = getAuth(req);
   const queue = dbService.getSyncQueue(userId);
   res.json(queue);
 });
-apiRouter.post("/sync/queue/enqueue", async (req, res, next) => {
+sheetsRouter.post("/sync/queue/enqueue", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   const body = req.body || {};
   if (!body.entityType || !body.action || !body.sheetName) {
@@ -20538,8 +22986,8 @@ apiRouter.post("/sync/queue/enqueue", async (req, res, next) => {
   } catch (err) {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
-apiRouter.post("/sync/queue/:id/status", async (req, res, next) => {
+}));
+sheetsRouter.post("/sync/queue/:id/status", asyncHandler(async (req, res, next) => {
   const { userId } = getAuth(req);
   const { id } = req.params;
   const { status, errorMessage, nextRetryAt, attempts } = req.body || {};
@@ -20563,7 +23011,7 @@ apiRouter.post("/sync/queue/:id/status", async (req, res, next) => {
   } catch (err) {
     res.status(500).json({ error: "Database persistence failed" });
   }
-});
+}));
 function extractGoogleAccessToken(req) {
   const raw = req.headers["x-google-access-token"];
   if (typeof raw === "string" && raw.trim().length > 10) {
@@ -20589,7 +23037,7 @@ function sendSheetsError(res, err, fallbackMessage, defaultStatus = 502) {
   }
   res.status(defaultStatus).json({ error: message });
 }
-apiRouter.post("/sheets/verify", async (req, res) => {
+sheetsRouter.post("/sheets/verify", asyncHandler(async (req, res) => {
   const accessToken = extractGoogleAccessToken(req);
   if (!accessToken) {
     res.status(401).json({ error: "Google authorization token header is required.", code: "SHEETS_AUTH_REQUIRED" });
@@ -20610,8 +23058,8 @@ apiRouter.post("/sheets/verify", async (req, res) => {
   } catch (err) {
     sendSheetsError(res, err, "Spreadsheet verification failed.", 400);
   }
-});
-apiRouter.post("/sheets/create-workbook", async (req, res) => {
+}));
+sheetsRouter.post("/sheets/create-workbook", asyncHandler(async (req, res) => {
   const accessToken = extractGoogleAccessToken(req);
   if (!accessToken) {
     res.status(401).json({ error: "Google authorization token header is required.", code: "SHEETS_AUTH_REQUIRED" });
@@ -20623,8 +23071,8 @@ apiRouter.post("/sheets/create-workbook", async (req, res) => {
   } catch (err) {
     sendSheetsError(res, err, "Workbook creation failed.");
   }
-});
-apiRouter.post("/sheets/sync", async (req, res) => {
+}));
+sheetsRouter.post("/sheets/sync", asyncHandler(async (req, res) => {
   const accessToken = extractGoogleAccessToken(req);
   if (!accessToken) {
     res.status(401).json({ error: "Google authorization token header is required.", code: "SHEETS_AUTH_REQUIRED" });
@@ -20642,8 +23090,8 @@ apiRouter.post("/sheets/sync", async (req, res) => {
   } catch (err) {
     sendSheetsError(res, err, "Google Sheets sync failed.");
   }
-});
-apiRouter.post("/sheets/apply-formatting", async (req, res) => {
+}));
+sheetsRouter.post("/sheets/apply-formatting", asyncHandler(async (req, res) => {
   const accessToken = extractGoogleAccessToken(req);
   if (!accessToken) {
     res.status(401).json({ error: "Google authorization token header is required.", code: "SHEETS_AUTH_REQUIRED" });
@@ -20664,8 +23112,8 @@ apiRouter.post("/sheets/apply-formatting", async (req, res) => {
   } catch (err) {
     sendSheetsError(res, err, "Formatting update failed.");
   }
-});
-apiRouter.post("/sheets/historical-resync", async (req, res) => {
+}));
+sheetsRouter.post("/sheets/historical-resync", asyncHandler(async (req, res) => {
   const accessToken = extractGoogleAccessToken(req);
   if (!accessToken) {
     res.status(401).json({ error: "Google authorization token header is required.", code: "SHEETS_AUTH_REQUIRED" });
@@ -20688,8 +23136,8 @@ apiRouter.post("/sheets/historical-resync", async (req, res) => {
   } catch (err) {
     sendSheetsError(res, err, "Historical resync failed.");
   }
-});
-apiRouter.post("/sheets/flush-queue", async (req, res) => {
+}));
+sheetsRouter.post("/sheets/flush-queue", asyncHandler(async (req, res) => {
   const { userId } = getAuth(req);
   const accessToken = extractGoogleAccessToken(req);
   if (!accessToken) {
@@ -20718,7 +23166,7 @@ apiRouter.post("/sheets/flush-queue", async (req, res) => {
   } catch (err) {
     sendSheetsError(res, err, "Queue flush failed.");
   }
-});
+}));
 function sendSheetHubError(res, err, fallbackMessage) {
   const sanitized = sanitizeForLogging(
     err instanceof Error ? { message: err.message, stack: err.stack } : { error: err }
@@ -20795,7 +23243,7 @@ function sendSheetHubError(res, err, fallbackMessage) {
     timestamp: (/* @__PURE__ */ new Date()).toISOString()
   });
 }
-apiRouter.post("/sheet-hub/inspect", async (req, res) => {
+sheetsRouter.post("/sheet-hub/inspect", asyncHandler(async (req, res) => {
   const publicAccess = req.body?.publicAccess === true;
   const authCtx = getAuth(req);
   const accessToken = extractGoogleAccessToken(req);
@@ -20834,8 +23282,8 @@ apiRouter.post("/sheet-hub/inspect", async (req, res) => {
   } catch (err) {
     sendSheetHubError(res, err, "Spreadsheet inspection failed.");
   }
-});
-apiRouter.post("/sheet-hub/pull", async (req, res) => {
+}));
+sheetsRouter.post("/sheet-hub/pull", asyncHandler(async (req, res) => {
   const publicAccess = req.body?.publicAccess === true;
   const authCtx = getAuth(req);
   const accessToken = extractGoogleAccessToken(req);
@@ -20877,8 +23325,8 @@ apiRouter.post("/sheet-hub/pull", async (req, res) => {
   } catch (err) {
     sendSheetHubError(res, err, "Spreadsheet pull failed.");
   }
-});
-apiRouter.post("/sheet-hub/push-cells", async (req, res) => {
+}));
+sheetsRouter.post("/sheet-hub/push-cells", asyncHandler(async (req, res) => {
   const authCtx = getAuth(req);
   if (!authCtx || authCtx.isGuest) {
     res.status(401).json({
@@ -20917,8 +23365,8 @@ apiRouter.post("/sheet-hub/push-cells", async (req, res) => {
   } catch (err) {
     sendSheetHubError(res, err, "Failed to push cell updates to Google Sheets.");
   }
-});
-apiRouter.post("/sheet-hub/drive-duplicate", async (req, res) => {
+}));
+sheetsRouter.post("/sheet-hub/drive-duplicate", asyncHandler(async (req, res) => {
   const authCtx = getAuth(req);
   if (!authCtx || authCtx.isGuest) {
     res.status(401).json({
@@ -20967,8 +23415,8 @@ apiRouter.post("/sheet-hub/drive-duplicate", async (req, res) => {
   } catch (err) {
     sendSheetHubError(res, err, "Failed to duplicate spreadsheet in Google Drive.");
   }
-});
-apiRouter.post("/sheet-hub/drive-duplicate/reconcile", async (req, res) => {
+}));
+sheetsRouter.post("/sheet-hub/drive-duplicate/reconcile", asyncHandler(async (req, res) => {
   const authCtx = getAuth(req);
   if (!authCtx || authCtx.isGuest) {
     res.status(401).json({
@@ -21005,7 +23453,7 @@ apiRouter.post("/sheet-hub/drive-duplicate/reconcile", async (req, res) => {
   } catch (err) {
     sendSheetHubError(res, err, "Failed to reconcile operation.");
   }
-});
+}));
 async function verifyAppsScriptConnectionOwnership(userId, connectionId, spreadsheetId) {
   const rawDb = dbService.getRawDatabase();
   const localConns = [
@@ -21039,7 +23487,7 @@ async function verifyAppsScriptConnectionOwnership(userId, connectionId, spreads
   }
   return false;
 }
-apiRouter.post("/sheet-hub/apps-script-writeback", async (req, res) => {
+sheetsRouter.post("/sheet-hub/apps-script-writeback", asyncHandler(async (req, res) => {
   const authCtx = getAuth(req);
   if (!authCtx || authCtx.isGuest) {
     res.status(401).json({
@@ -21106,8 +23554,8 @@ apiRouter.post("/sheet-hub/apps-script-writeback", async (req, res) => {
       code: "APPS_SCRIPT_ERROR"
     });
   }
-});
-apiRouter.get("/sheet-hub/sample-semester3", async (_req, res) => {
+}));
+sheetsRouter.get("/sheet-hub/sample-semester3", asyncHandler(async (_req, res) => {
   try {
     const fs8 = await import("node:fs");
     const path7 = await import("node:path");
@@ -21169,33 +23617,16 @@ apiRouter.get("/sheet-hub/sample-semester3", async (_req, res) => {
   } catch {
     res.status(500).json({ error: "Failed to load sample workbook fixture", code: "FIXTURE_LOAD_ERROR" });
   }
-});
-apiRouter.get("/backup/export", (req, res) => {
-  const { userId } = getAuth(req);
-  const backup = dbService.exportUserData(userId);
-  res.json(backup);
-});
-apiRouter.post("/backup/restore", async (req, res, next) => {
-  const { userId } = getAuth(req);
-  const body = req.body;
-  const result = dbService.restoreUserData(userId, body);
-  if (!result.success) {
-    res.status(400).json(result);
-    return;
-  }
-  try {
-    await dbService.flush();
-    res.json(result);
-  } catch {
-    res.status(500).json({ error: "Database persistence failed" });
-  }
-});
-apiRouter.get("/joint-vaults", (req, res) => {
+}));
+
+// server/routes/vault.routes.ts
+var vaultRouter = Router6();
+vaultRouter.get("/joint-vaults", (req, res) => {
   const { userId } = getAuth(req);
   const vaults = dbService.getJointVaultsForUser(userId);
   res.json(vaults);
 });
-apiRouter.post("/joint-vaults", async (req, res) => {
+vaultRouter.post("/joint-vaults", asyncHandler(async (req, res) => {
   const auth = getAuth(req);
   const body = req.body || {};
   if (!body.name || typeof body.name !== "string" || !body.name.trim()) {
@@ -21227,8 +23658,8 @@ apiRouter.post("/joint-vaults", async (req, res) => {
     const msg = err instanceof Error ? err.message : "Failed to create joint vault";
     res.status(400).json({ error: msg });
   }
-});
-apiRouter.get("/joint-vaults/:vaultId", (req, res) => {
+}));
+vaultRouter.get("/joint-vaults/:vaultId", (req, res) => {
   const { userId } = getAuth(req);
   const { vaultId } = req.params;
   const summary = dbService.getVaultSummary(vaultId, userId);
@@ -21238,7 +23669,7 @@ apiRouter.get("/joint-vaults/:vaultId", (req, res) => {
   }
   res.json(summary);
 });
-apiRouter.post("/joint-vaults/:vaultId/invitations", async (req, res) => {
+vaultRouter.post("/joint-vaults/:vaultId/invitations", asyncHandler(async (req, res) => {
   const auth = getAuth(req);
   const { vaultId } = req.params;
   const body = req.body || {};
@@ -21256,8 +23687,8 @@ apiRouter.post("/joint-vaults/:vaultId/invitations", async (req, res) => {
     const msg = err instanceof Error ? err.message : "Failed to create invitation";
     res.status(400).json({ error: msg });
   }
-});
-apiRouter.post("/joint-vaults/invitations/accept", async (req, res) => {
+}));
+vaultRouter.post("/joint-vaults/invitations/accept", asyncHandler(async (req, res) => {
   const auth = getAuth(req);
   const { inviteCode } = req.body || {};
   if (!inviteCode || typeof inviteCode !== "string") {
@@ -21282,8 +23713,8 @@ apiRouter.post("/joint-vaults/invitations/accept", async (req, res) => {
     const msg = err instanceof Error ? err.message : "Failed to accept invitation";
     res.status(status).json({ error: msg, code });
   }
-});
-apiRouter.post("/joint-vaults/invitations/reject", async (req, res) => {
+}));
+vaultRouter.post("/joint-vaults/invitations/reject", asyncHandler(async (req, res) => {
   const auth = getAuth(req);
   const { inviteCode } = req.body || {};
   if (!inviteCode || typeof inviteCode !== "string") {
@@ -21306,8 +23737,8 @@ apiRouter.post("/joint-vaults/invitations/reject", async (req, res) => {
     const msg = err instanceof Error ? err.message : "Failed to reject invitation";
     res.status(status).json({ error: msg, code });
   }
-});
-apiRouter.post("/joint-vaults/:vaultId/invitations/:inviteId/revoke", async (req, res) => {
+}));
+vaultRouter.post("/joint-vaults/:vaultId/invitations/:inviteId/revoke", asyncHandler(async (req, res) => {
   const auth = getAuth(req);
   const { vaultId, inviteId } = req.params;
   try {
@@ -21325,8 +23756,8 @@ apiRouter.post("/joint-vaults/:vaultId/invitations/:inviteId/revoke", async (req
     const msg = err instanceof Error ? err.message : "Failed to revoke invitation";
     res.status(status).json({ error: msg, code });
   }
-});
-apiRouter.post("/joint-vaults/:vaultId/contributions", async (req, res) => {
+}));
+vaultRouter.post("/joint-vaults/:vaultId/contributions", asyncHandler(async (req, res) => {
   const auth = getAuth(req);
   const { vaultId } = req.params;
   const body = req.body || {};
@@ -21347,8 +23778,8 @@ apiRouter.post("/joint-vaults/:vaultId/contributions", async (req, res) => {
     const msg = err instanceof Error ? err.message : "Failed to add contribution";
     res.status(400).json({ error: msg });
   }
-});
-apiRouter.post("/joint-vaults/:vaultId/contributions/:id/reverse", async (req, res) => {
+}));
+vaultRouter.post("/joint-vaults/:vaultId/contributions/:id/reverse", asyncHandler(async (req, res) => {
   const { userId } = getAuth(req);
   const { vaultId, id } = req.params;
   const { reason } = req.body || {};
@@ -21361,8 +23792,8 @@ apiRouter.post("/joint-vaults/:vaultId/contributions/:id/reverse", async (req, r
     const msg = err instanceof Error ? err.message : "Failed to reverse contribution";
     res.status(400).json({ error: msg });
   }
-});
-apiRouter.post("/joint-vaults/:vaultId/expenses", async (req, res) => {
+}));
+vaultRouter.post("/joint-vaults/:vaultId/expenses", asyncHandler(async (req, res) => {
   const auth = getAuth(req);
   const { vaultId } = req.params;
   const body = req.body || {};
@@ -21385,8 +23816,8 @@ apiRouter.post("/joint-vaults/:vaultId/expenses", async (req, res) => {
     const msg = err instanceof Error ? err.message : "Failed to add joint expense";
     res.status(400).json({ error: msg });
   }
-});
-apiRouter.post("/joint-vaults/:vaultId/expenses/:id/reverse", async (req, res) => {
+}));
+vaultRouter.post("/joint-vaults/:vaultId/expenses/:id/reverse", asyncHandler(async (req, res) => {
   const auth = getAuth(req);
   const { vaultId, id } = req.params;
   const { reason } = req.body || {};
@@ -21408,8 +23839,8 @@ apiRouter.post("/joint-vaults/:vaultId/expenses/:id/reverse", async (req, res) =
     const msg = err instanceof Error ? err.message : "Failed to reverse expense";
     res.status(status).json({ error: msg, code });
   }
-});
-apiRouter.post("/joint-vaults/:vaultId/settlements", async (req, res) => {
+}));
+vaultRouter.post("/joint-vaults/:vaultId/settlements", asyncHandler(async (req, res) => {
   const auth = getAuth(req);
   const { vaultId } = req.params;
   const body = req.body || {};
@@ -21432,8 +23863,8 @@ apiRouter.post("/joint-vaults/:vaultId/settlements", async (req, res) => {
     const msg = err instanceof Error ? err.message : "Failed to record settlement";
     res.status(400).json({ error: msg });
   }
-});
-apiRouter.patch("/joint-vaults/:vaultId/ratio", async (req, res) => {
+}));
+vaultRouter.patch("/joint-vaults/:vaultId/ratio", asyncHandler(async (req, res) => {
   const { userId } = getAuth(req);
   const { vaultId } = req.params;
   const { targetRatio } = req.body || {};
@@ -21446,8 +23877,8 @@ apiRouter.patch("/joint-vaults/:vaultId/ratio", async (req, res) => {
     const msg = err instanceof Error ? err.message : "Failed to update target ratio";
     res.status(400).json({ error: msg });
   }
-});
-apiRouter.post("/joint-vaults/:vaultId/leave", async (req, res) => {
+}));
+vaultRouter.post("/joint-vaults/:vaultId/leave", asyncHandler(async (req, res) => {
   const auth = getAuth(req);
   const { vaultId } = req.params;
   try {
@@ -21467,8 +23898,8 @@ apiRouter.post("/joint-vaults/:vaultId/leave", async (req, res) => {
     const msg = err instanceof Error ? err.message : "Failed to leave vault";
     res.status(status).json({ error: msg, code });
   }
-});
-apiRouter.post("/joint-vaults/:vaultId/archive", async (req, res) => {
+}));
+vaultRouter.post("/joint-vaults/:vaultId/archive", asyncHandler(async (req, res) => {
   const auth = getAuth(req);
   const { vaultId } = req.params;
   try {
@@ -21488,1559 +23919,10 @@ apiRouter.post("/joint-vaults/:vaultId/archive", async (req, res) => {
     const msg = err instanceof Error ? err.message : "Failed to archive vault";
     res.status(status).json({ error: msg, code });
   }
-});
-function requireAuthUser(req, res) {
-  const auth = getAuth(req);
-  if (!auth || !auth.userId || auth.isGuest) {
-    res.status(401).json({
-      error: "Signed-in FocusFlow authentication is required for this resource.",
-      code: "AUTH_REQUIRED"
-    });
-    return null;
-  }
-  return auth;
-}
-apiRouter.get("/skill-nodes", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const nodes = await v18StorageService.getSkillNodes(auth.userId);
-    res.json(nodes);
-  } catch {
-    res.status(500).json({ error: "Failed to retrieve skill nodes" });
-  }
-});
-apiRouter.get("/skill-nodes/:id", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const node = await v18StorageService.getSkillNode(auth.userId, req.params.id);
-    if (!node) {
-      res.status(404).json({ error: "Skill node not found", code: "NOT_FOUND" });
-      return;
-    }
-    res.json(node);
-  } catch (err) {
-    if (err instanceof StorageOwnershipError) {
-      res.status(403).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: "Failed to retrieve skill node" });
-  }
-});
-apiRouter.post("/skill-nodes", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  const body = req.body || {};
-  const title = typeof body.title === "string" ? body.title.trim().slice(0, 128) : "";
-  if (!title) {
-    res.status(400).json({ error: "title is required and must be a non-empty string" });
-    return;
-  }
-  const allowedStatuses = ["locked", "available", "in_progress", "completed"];
-  const status = allowedStatuses.includes(body.status) ? body.status : "available";
-  const tier = typeof body.tier === "number" && body.tier >= 1 && body.tier <= 10 ? Math.floor(body.tier) : 1;
-  const xpPoints = typeof body.xpPoints === "number" && body.xpPoints >= 0 ? Math.floor(body.xpPoints) : 10;
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sn_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
-  const node = {
-    id: recordId,
-    userId: auth.userId,
-    trackId: typeof body.trackId === "string" ? body.trackId.slice(0, 128) : "default",
-    title,
-    description: typeof body.description === "string" ? body.description.slice(0, 1e3) : "",
-    tier,
-    prerequisites: Array.isArray(body.prerequisites) ? body.prerequisites.filter((p) => typeof p === "string").slice(0, 20) : [],
-    status,
-    category: typeof body.category === "string" ? body.category.slice(0, 64) : "General",
-    xpPoints,
-    completedAt: body.completedAt ? String(body.completedAt) : null,
-    notes: typeof body.notes === "string" ? body.notes.slice(0, 2e3) : void 0,
-    icon: typeof body.icon === "string" ? body.icon.slice(0, 64) : void 0,
-    tags: Array.isArray(body.tags) ? body.tags.filter((t) => typeof t === "string").slice(0, 10) : void 0
-  };
-  try {
-    const saved = await v18StorageService.saveSkillNode(auth.userId, node);
-    await dbService.flush();
-    res.status(201).json(saved);
-  } catch (err) {
-    if (err instanceof StorageOwnershipError) {
-      res.status(403).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: "Database persistence failed" });
-  }
-});
-apiRouter.put("/skill-nodes/:id", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const updated = await v18StorageService.updateSkillNode(auth.userId, req.params.id, req.body || {});
-    await dbService.flush();
-    res.json(updated);
-  } catch (err) {
-    if (err instanceof StorageOwnershipError) {
-      res.status(403).json({ error: err.message, code: err.code });
-      return;
-    }
-    if (err instanceof StorageNotFoundError) {
-      res.status(404).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: "Failed to update skill node" });
-  }
-});
-apiRouter.delete("/skill-nodes/:id", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const success = await v18StorageService.deleteSkillNode(auth.userId, req.params.id);
-    await dbService.flush();
-    if (!success) {
-      res.status(404).json({ error: "Skill node not found", code: "NOT_FOUND" });
-      return;
-    }
-    res.json({ success: true });
-  } catch (err) {
-    if (err instanceof StorageOwnershipError) {
-      res.status(403).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: "Database persistence failed" });
-  }
-});
-apiRouter.get("/whiteboard", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const drawings = await v18StorageService.getWhiteboardDrawings(auth.userId);
-    res.json(drawings);
-  } catch {
-    res.status(500).json({ error: "Failed to retrieve whiteboard drawings" });
-  }
-});
-apiRouter.get("/whiteboard/:id", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const drawing = await v18StorageService.getWhiteboardDrawing(auth.userId, req.params.id);
-    if (!drawing) {
-      res.status(404).json({ error: "Whiteboard drawing not found", code: "NOT_FOUND" });
-      return;
-    }
-    res.json(drawing);
-  } catch (err) {
-    if (err instanceof StorageOwnershipError) {
-      res.status(403).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: "Failed to retrieve whiteboard drawing" });
-  }
-});
-apiRouter.post("/whiteboard", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  const body = req.body || {};
-  const dataUrl = typeof body.dataUrl === "string" ? body.dataUrl.trim() : "";
-  const isDataUrl = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(dataUrl) && dataUrl.length <= 2 * 1024 * 1024;
-  if (!isDataUrl) {
-    res.status(400).json({
-      error: "Invalid whiteboard dataUrl: must be a valid base64 image data URL under 2MB",
-      code: "INVALID_PAYLOAD"
-    });
-    return;
-  }
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `wb_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
-  const drawing = {
-    id: recordId,
-    userId: auth.userId,
-    title: typeof body.title === "string" && body.title.trim() ? body.title.trim().slice(0, 128) : "Rough Sketch",
-    dataUrl,
-    sizeBytes: typeof body.sizeBytes === "number" && body.sizeBytes > 0 ? body.sizeBytes : dataUrl.length,
-    width: typeof body.width === "number" && body.width > 0 && body.width <= 4096 ? body.width : 800,
-    height: typeof body.height === "number" && body.height > 0 && body.height <= 4096 ? body.height : 600,
-    topicId: typeof body.topicId === "string" ? body.topicId.slice(0, 128) : void 0,
-    topicTitle: typeof body.topicTitle === "string" ? body.topicTitle.slice(0, 128) : void 0,
-    createdAt: typeof body.createdAt === "string" ? body.createdAt : (/* @__PURE__ */ new Date()).toISOString(),
-    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-  };
-  try {
-    const saved = await v18StorageService.saveWhiteboardDrawing(auth.userId, drawing);
-    await dbService.flush();
-    res.status(201).json(saved);
-  } catch (err) {
-    if (err instanceof StorageOwnershipError) {
-      res.status(403).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: "Database persistence failed" });
-  }
-});
-apiRouter.put("/whiteboard/:id", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const updated = await v18StorageService.updateWhiteboardDrawing(auth.userId, req.params.id, req.body || {});
-    await dbService.flush();
-    res.json(updated);
-  } catch (err) {
-    if (err instanceof StorageOwnershipError) {
-      res.status(403).json({ error: err.message, code: err.code });
-      return;
-    }
-    if (err instanceof StorageNotFoundError) {
-      res.status(404).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: "Failed to update whiteboard drawing" });
-  }
-});
-apiRouter.delete("/whiteboard/:id", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const success = await v18StorageService.deleteWhiteboardDrawing(auth.userId, req.params.id);
-    await dbService.flush();
-    if (!success) {
-      res.status(404).json({ error: "Whiteboard drawing not found", code: "NOT_FOUND" });
-      return;
-    }
-    res.json({ success: true });
-  } catch (err) {
-    if (err instanceof StorageOwnershipError) {
-      res.status(403).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: "Database persistence failed" });
-  }
-});
-apiRouter.get("/exam-simulations", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const sims = await v18StorageService.getExamSimulations(auth.userId);
-    res.json(sims);
-  } catch {
-    res.status(500).json({ error: "Failed to retrieve exam simulations" });
-  }
-});
-apiRouter.get("/exam-simulations/:id", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const sim = await v18StorageService.getExamSimulation(auth.userId, req.params.id);
-    if (!sim) {
-      res.status(404).json({ error: "Exam simulation not found", code: "NOT_FOUND" });
-      return;
-    }
-    res.json(sim);
-  } catch (err) {
-    if (err instanceof StorageOwnershipError) {
-      res.status(403).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: "Failed to retrieve exam simulation" });
-  }
-});
-apiRouter.post("/exam-simulations", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  const body = req.body || {};
-  const title = typeof body.title === "string" ? body.title.trim().slice(0, 128) : "";
-  if (!title) {
-    res.status(400).json({ error: "title is required and must be a non-empty string" });
-    return;
-  }
-  const totalDurationMinutes = typeof body.totalDurationMinutes === "number" && body.totalDurationMinutes > 0 ? Math.min(body.totalDurationMinutes, 1440) : 180;
-  const allowedStatuses = ["idle", "running", "paused", "completed", "in_progress"];
-  const status = allowedStatuses.includes(body.status) ? body.status : "idle";
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sim_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
-  const sim = {
-    id: recordId,
-    title,
-    totalDurationMinutes,
-    sections: Array.isArray(body.sections) ? body.sections.slice(0, 20) : [],
-    currentSectionIndex: typeof body.currentSectionIndex === "number" ? Math.max(0, body.currentSectionIndex) : 0,
-    status,
-    sectionElapsedSeconds: typeof body.sectionElapsedSeconds === "object" && body.sectionElapsedSeconds !== null ? body.sectionElapsedSeconds : {},
-    totalElapsedSeconds: typeof body.totalElapsedSeconds === "number" ? Math.max(0, body.totalElapsedSeconds) : 0,
-    startedAt: typeof body.startedAt === "string" ? body.startedAt : void 0,
-    completedAt: typeof body.completedAt === "string" ? body.completedAt : void 0
-  };
-  try {
-    const saved = await v18StorageService.saveExamSimulation(auth.userId, sim);
-    await dbService.flush();
-    res.status(201).json(saved);
-  } catch (err) {
-    if (err instanceof StorageOwnershipError) {
-      res.status(403).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: "Database persistence failed" });
-  }
-});
-apiRouter.put("/exam-simulations/:id", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const updated = await v18StorageService.updateExamSimulation(auth.userId, req.params.id, req.body || {});
-    await dbService.flush();
-    res.json(updated);
-  } catch (err) {
-    if (err instanceof StorageOwnershipError) {
-      res.status(403).json({ error: err.message, code: err.code });
-      return;
-    }
-    if (err instanceof StorageNotFoundError) {
-      res.status(404).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: "Failed to update exam simulation" });
-  }
-});
-apiRouter.delete("/exam-simulations/:id", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const success = await v18StorageService.deleteExamSimulation(auth.userId, req.params.id);
-    await dbService.flush();
-    if (!success) {
-      res.status(404).json({ error: "Exam simulation not found", code: "NOT_FOUND" });
-      return;
-    }
-    res.json({ success: true });
-  } catch (err) {
-    if (err instanceof StorageOwnershipError) {
-      res.status(403).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: "Database persistence failed" });
-  }
-});
-apiRouter.get("/decisions", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const decisions = await v18StorageService.getDecisionEntries(auth.userId);
-    res.json(decisions);
-  } catch {
-    res.status(500).json({ error: "Failed to retrieve decision entries" });
-  }
-});
-apiRouter.get("/decisions/:id", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const decision = await v18StorageService.getDecisionEntry(auth.userId, req.params.id);
-    if (!decision) {
-      res.status(404).json({ error: "Decision entry not found", code: "NOT_FOUND" });
-      return;
-    }
-    res.json(decision);
-  } catch (err) {
-    if (err instanceof StorageOwnershipError) {
-      res.status(403).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: "Failed to retrieve decision entry" });
-  }
-});
-apiRouter.post("/decisions", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  const body = req.body || {};
-  const title = typeof body.title === "string" ? body.title.trim().slice(0, 256) : "";
-  if (!title) {
-    res.status(400).json({ error: "title is required and must be a non-empty string" });
-    return;
-  }
-  const allowedCategories = ["career", "academic", "financial", "personal", "health"];
-  const category = allowedCategories.includes(body.category) ? body.category : "personal";
-  const confidenceScore = typeof body.confidenceScore === "number" && body.confidenceScore >= 1 && body.confidenceScore <= 10 ? Math.floor(body.confidenceScore) : 5;
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `dec_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
-  const decision = {
-    id: recordId,
-    userId: auth.userId,
-    title,
-    category,
-    rationale: typeof body.rationale === "string" ? body.rationale.slice(0, 2e3) : "",
-    expectedOutcome: typeof body.expectedOutcome === "string" ? body.expectedOutcome.slice(0, 2e3) : "",
-    confidenceScore,
-    expectedReviewDate: typeof body.expectedReviewDate === "string" ? body.expectedReviewDate.slice(0, 32) : getTodayDateString(DEFAULT_TIMEZONE),
-    reviewIntervalDays: typeof body.reviewIntervalDays === "number" ? body.reviewIntervalDays : 30,
-    status: body.status === "reviewed" ? "reviewed" : "pending_review",
-    actualOutcome: typeof body.actualOutcome === "string" ? body.actualOutcome.slice(0, 2e3) : void 0,
-    successRating: typeof body.successRating === "number" ? Math.max(1, Math.min(5, Math.floor(body.successRating))) : void 0,
-    reflection: typeof body.reflection === "string" ? body.reflection.slice(0, 2e3) : void 0,
-    lessonsLearned: typeof body.lessonsLearned === "string" ? body.lessonsLearned.slice(0, 2e3) : void 0,
-    createdAt: typeof body.createdAt === "string" ? body.createdAt : (/* @__PURE__ */ new Date()).toISOString(),
-    reviewedAt: typeof body.reviewedAt === "string" ? body.reviewedAt : void 0
-  };
-  try {
-    const saved = await v18StorageService.saveDecisionEntry(auth.userId, decision);
-    await dbService.flush();
-    res.status(201).json(saved);
-  } catch (err) {
-    if (err instanceof StorageOwnershipError) {
-      res.status(403).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: "Database persistence failed" });
-  }
-});
-apiRouter.put("/decisions/:id", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const updated = await v18StorageService.updateDecisionEntry(auth.userId, req.params.id, req.body || {});
-    await dbService.flush();
-    res.json(updated);
-  } catch (err) {
-    if (err instanceof StorageOwnershipError) {
-      res.status(403).json({ error: err.message, code: err.code });
-      return;
-    }
-    if (err instanceof StorageNotFoundError) {
-      res.status(404).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: "Failed to update decision entry" });
-  }
-});
-apiRouter.delete("/decisions/:id", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const success = await v18StorageService.deleteDecisionEntry(auth.userId, req.params.id);
-    await dbService.flush();
-    if (!success) {
-      res.status(404).json({ error: "Decision entry not found", code: "NOT_FOUND" });
-      return;
-    }
-    res.json({ success: true });
-  } catch (err) {
-    if (err instanceof StorageOwnershipError) {
-      res.status(403).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: "Database persistence failed" });
-  }
-});
-apiRouter.get("/doomscroll-tax", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const logs = await v18StorageService.getDoomscrollLogs(auth.userId);
-    res.json(logs);
-  } catch {
-    res.status(500).json({ error: "Failed to retrieve doomscroll logs" });
-  }
-});
-apiRouter.get("/doomscroll-tax/:id", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const log = await v18StorageService.getDoomscrollLog(auth.userId, req.params.id);
-    if (!log) {
-      res.status(404).json({ error: "Doomscroll log not found", code: "NOT_FOUND" });
-      return;
-    }
-    res.json(log);
-  } catch (err) {
-    if (err instanceof StorageOwnershipError) {
-      res.status(403).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: "Failed to retrieve doomscroll log" });
-  }
-});
-apiRouter.post("/doomscroll-tax", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  const body = req.body || {};
-  const minutes = typeof body.minutes === "number" && body.minutes > 0 ? Math.floor(body.minutes) : 0;
-  if (minutes <= 0) {
-    res.status(400).json({ error: "minutes is required and must be a positive number" });
-    return;
-  }
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `tax_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
-  const log = {
-    id: recordId,
-    userId: auth.userId,
-    minutes,
-    durationMinutes: minutes,
-    distractionApp: typeof body.distractionApp === "string" ? body.distractionApp.slice(0, 64) : "Social Media",
-    platform: typeof body.platform === "string" ? body.platform.slice(0, 64) : void 0,
-    ratePerHour: typeof body.ratePerHour === "number" && body.ratePerHour >= 0 ? body.ratePerHour : 0,
-    amountTaxed: typeof body.amountTaxed === "number" && body.amountTaxed >= 0 ? body.amountTaxed : 0,
-    taxAmountPaise: typeof body.taxAmountPaise === "number" && body.taxAmountPaise >= 0 ? body.taxAmountPaise : void 0,
-    currency: typeof body.currency === "string" ? body.currency.slice(0, 8) : "\u20B9",
-    notes: typeof body.notes === "string" ? body.notes.slice(0, 500) : void 0,
-    reason: typeof body.reason === "string" ? body.reason.slice(0, 500) : void 0,
-    linkedSavingsGoalId: typeof body.linkedSavingsGoalId === "string" ? body.linkedSavingsGoalId.slice(0, 128) : void 0,
-    createdAt: typeof body.createdAt === "string" ? body.createdAt : (/* @__PURE__ */ new Date()).toISOString()
-  };
-  try {
-    const saved = await v18StorageService.saveDoomscrollLog(auth.userId, log);
-    await dbService.flush();
-    res.status(201).json(saved);
-  } catch (err) {
-    if (err instanceof StorageOwnershipError) {
-      res.status(403).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: "Database persistence failed" });
-  }
-});
-apiRouter.put("/doomscroll-tax/:id", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const updated = await v18StorageService.updateDoomscrollLog(auth.userId, req.params.id, req.body || {});
-    await dbService.flush();
-    res.json(updated);
-  } catch (err) {
-    if (err instanceof StorageOwnershipError) {
-      res.status(403).json({ error: err.message, code: err.code });
-      return;
-    }
-    if (err instanceof StorageNotFoundError) {
-      res.status(404).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: "Failed to update doomscroll log" });
-  }
-});
-apiRouter.delete("/doomscroll-tax/:id", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const success = await v18StorageService.deleteDoomscrollLog(auth.userId, req.params.id);
-    await dbService.flush();
-    if (!success) {
-      res.status(404).json({ error: "Doomscroll log not found", code: "NOT_FOUND" });
-      return;
-    }
-    res.json({ success: true });
-  } catch (err) {
-    if (err instanceof StorageOwnershipError) {
-      res.status(403).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: "Database persistence failed" });
-  }
-});
-apiRouter.delete("/doomscroll-tax", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const success = await v18StorageService.clearDoomscrollLogs(auth.userId);
-    await dbService.flush();
-    res.json({ success });
-  } catch {
-    res.status(500).json({ error: "Database persistence failed" });
-  }
-});
-function getTrustedServerToday() {
-  return getTodayDateString(DEFAULT_TIMEZONE);
-}
-function isTimeCapsuleUnlockedOnServer(capsule, serverToday) {
-  if (!capsule.unlockDate) return true;
-  return capsule.unlockDate <= serverToday;
-}
-function sanitizeTimeCapsuleForResponse(capsule, serverToday) {
-  const isUnlocked = isTimeCapsuleUnlockedOnServer(capsule, serverToday);
-  if (isUnlocked) {
-    return {
-      ...capsule,
-      isUnlocked: true,
-      isSealed: false,
-      openedAt: capsule.openedAt || (/* @__PURE__ */ new Date()).toISOString()
-    };
-  }
-  return {
-    id: capsule.id,
-    userId: capsule.userId,
-    title: capsule.title,
-    content: "",
-    // Redacted on server! Content never leaves server until unlock date
-    unlockDate: capsule.unlockDate,
-    isUnlocked: false,
-    isSealed: true,
-    sealedAt: capsule.sealedAt || capsule.createdAt,
-    createdAt: capsule.createdAt,
-    tags: capsule.tags
-  };
-}
-apiRouter.get("/time-capsules", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const serverToday = getTrustedServerToday();
-    const capsules = await v18StorageService.getTimeCapsules(auth.userId);
-    const sanitized = capsules.map((c) => sanitizeTimeCapsuleForResponse(c, serverToday));
-    res.json(sanitized);
-  } catch {
-    res.status(500).json({ error: "Failed to retrieve time capsules" });
-  }
-});
-apiRouter.get("/time-capsules/:id", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const serverToday = getTrustedServerToday();
-    const capsule = await v18StorageService.getTimeCapsule(auth.userId, req.params.id);
-    if (!capsule) {
-      res.status(404).json({ error: "Time capsule not found", code: "NOT_FOUND" });
-      return;
-    }
-    if (capsule.userId !== auth.userId) {
-      res.status(403).json({ error: "Cross-user access forbidden", code: "FORBIDDEN" });
-      return;
-    }
-    res.json(sanitizeTimeCapsuleForResponse(capsule, serverToday));
-  } catch (err) {
-    if (err instanceof StorageOwnershipError) {
-      res.status(403).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: "Failed to retrieve time capsule" });
-  }
-});
-apiRouter.post("/time-capsules", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  const body = req.body || {};
-  const title = typeof body.title === "string" ? body.title.trim().slice(0, 256) : "";
-  const content = typeof body.content === "string" ? body.content.trim().slice(0, 2e4) : "";
-  const rawUnlockDate = typeof body.unlockDate === "string" ? body.unlockDate.trim() : "";
-  if (!title || !content || !rawUnlockDate) {
-    res.status(400).json({ error: "title, content, and unlockDate are required" });
-    return;
-  }
-  const unlockDate = parseIsoDate(rawUnlockDate);
-  if (!unlockDate) {
-    res.status(400).json({ error: "unlockDate must be a valid YYYY-MM-DD date" });
-    return;
-  }
-  const serverToday = getTrustedServerToday();
-  const isUnlocked = isTimeCapsuleUnlockedOnServer({ unlockDate }, serverToday);
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `cap_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
-  const capsule = {
-    id: recordId,
-    userId: auth.userId,
-    title,
-    content,
-    // Stored safely in authoritative database
-    unlockDate,
-    isUnlocked,
-    isSealed: !isUnlocked,
-    sealedAt: typeof body.sealedAt === "string" ? body.sealedAt : (/* @__PURE__ */ new Date()).toISOString(),
-    createdAt: typeof body.createdAt === "string" ? body.createdAt : (/* @__PURE__ */ new Date()).toISOString(),
-    openedAt: isUnlocked ? typeof body.openedAt === "string" ? body.openedAt : (/* @__PURE__ */ new Date()).toISOString() : void 0,
-    tags: Array.isArray(body.tags) ? body.tags.filter((t) => typeof t === "string").slice(0, 10) : void 0
-  };
-  try {
-    const saved = await v18StorageService.saveTimeCapsule(auth.userId, capsule);
-    await dbService.flush();
-    res.status(201).json(sanitizeTimeCapsuleForResponse(saved, serverToday));
-  } catch (err) {
-    if (err instanceof StorageOwnershipError) {
-      res.status(403).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: "Database persistence failed" });
-  }
-});
-apiRouter.put("/time-capsules/:id", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const serverToday = getTrustedServerToday();
-    const existing = await v18StorageService.getTimeCapsule(auth.userId, req.params.id);
-    if (!existing) {
-      res.status(404).json({ error: "Time capsule not found", code: "NOT_FOUND" });
-      return;
-    }
-    if (existing.userId !== auth.userId) {
-      res.status(403).json({ error: "Cross-user write forbidden", code: "FORBIDDEN" });
-      return;
-    }
-    const wasUnlocked = isTimeCapsuleUnlockedOnServer(existing, serverToday);
-    const body = req.body || {};
-    let effectiveUnlockDate = existing.unlockDate;
-    if (body.unlockDate !== void 0) {
-      const parsedUnlockDate = parseIsoDate(body.unlockDate);
-      if (!parsedUnlockDate) {
-        res.status(400).json({ error: "unlockDate must be a valid YYYY-MM-DD date" });
-        return;
-      }
-      if (!wasUnlocked && (parsedUnlockDate < existing.unlockDate || parsedUnlockDate <= serverToday)) {
-        res.status(403).json({
-          error: "Cannot shorten or bypass unlockDate on a sealed time capsule",
-          code: "CAPSULE_SEALED"
-        });
-        return;
-      }
-      effectiveUnlockDate = parsedUnlockDate;
-    }
-    const isUnlocked = wasUnlocked && isTimeCapsuleUnlockedOnServer({ unlockDate: effectiveUnlockDate }, serverToday);
-    const updates = {
-      unlockDate: effectiveUnlockDate,
-      isUnlocked,
-      isSealed: !isUnlocked
-    };
-    if (typeof body.title === "string") updates.title = body.title.trim().slice(0, 256);
-    if (Array.isArray(body.tags)) updates.tags = body.tags.filter((t) => typeof t === "string").slice(0, 10);
-    if (typeof body.content === "string" && body.content.trim()) {
-      updates.content = body.content.trim().slice(0, 2e4);
-    }
-    const updated = await v18StorageService.updateTimeCapsule(auth.userId, req.params.id, updates);
-    await dbService.flush();
-    res.json(sanitizeTimeCapsuleForResponse(updated, serverToday));
-  } catch (err) {
-    if (err instanceof StorageOwnershipError) {
-      res.status(403).json({ error: err.message, code: err.code });
-      return;
-    }
-    if (err instanceof StorageNotFoundError) {
-      res.status(404).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: "Failed to update time capsule" });
-  }
-});
-apiRouter.delete("/time-capsules/:id", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const existing = await v18StorageService.getTimeCapsule(auth.userId, req.params.id);
-    if (!existing) {
-      res.status(404).json({ error: "Time capsule not found", code: "NOT_FOUND" });
-      return;
-    }
-    if (existing.userId !== auth.userId) {
-      res.status(403).json({ error: "Cross-user delete forbidden", code: "FORBIDDEN" });
-      return;
-    }
-    const success = await v18StorageService.deleteTimeCapsule(auth.userId, req.params.id);
-    await dbService.flush();
-    if (!success) {
-      res.status(404).json({ error: "Time capsule not found", code: "NOT_FOUND" });
-      return;
-    }
-    res.json({ success: true });
-  } catch (err) {
-    if (err instanceof StorageOwnershipError) {
-      res.status(403).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: "Database persistence failed" });
-  }
-});
-apiRouter.get("/life-milestones", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const milestones = await v18StorageService.getLifeMilestones(auth.userId);
-    res.json(milestones);
-  } catch {
-    res.status(500).json({ error: "Failed to retrieve life milestones" });
-  }
-});
-apiRouter.get("/life-milestones/:id", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const milestone = await v18StorageService.getLifeMilestone(auth.userId, req.params.id);
-    if (!milestone) {
-      res.status(404).json({ error: "Life milestone not found", code: "NOT_FOUND" });
-      return;
-    }
-    res.json(milestone);
-  } catch (err) {
-    if (err instanceof StorageOwnershipError) {
-      res.status(403).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: "Failed to retrieve life milestone" });
-  }
-});
-apiRouter.post("/life-milestones", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  const body = req.body || {};
-  const label = typeof body.label === "string" ? body.label.trim().slice(0, 128) : "";
-  if (!label) {
-    res.status(400).json({ error: "label is required and must be a non-empty string" });
-    return;
-  }
-  const allowedCategories = ["education", "career", "personal", "health", "target"];
-  const category = allowedCategories.includes(body.category) ? body.category : "personal";
-  const age = typeof body.age === "number" && body.age >= 0 && body.age <= 120 ? Math.floor(body.age) : 25;
-  const weekIndex = typeof body.weekIndex === "number" && body.weekIndex >= 0 ? Math.floor(body.weekIndex) : age * 52;
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `m_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
-  const milestone = {
-    id: recordId,
-    weekIndex,
-    age,
-    label,
-    title: typeof body.title === "string" ? body.title.trim().slice(0, 128) : label,
-    category,
-    date: typeof body.date === "string" ? body.date.slice(0, 32) : void 0,
-    color: typeof body.color === "string" ? body.color.slice(0, 32) : void 0
-  };
-  try {
-    const saved = await v18StorageService.saveLifeMilestone(auth.userId, milestone);
-    await dbService.flush();
-    res.status(201).json(saved);
-  } catch (err) {
-    if (err instanceof StorageOwnershipError) {
-      res.status(403).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: "Database persistence failed" });
-  }
-});
-apiRouter.put("/life-milestones/:id", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const updated = await v18StorageService.updateLifeMilestone(auth.userId, req.params.id, req.body || {});
-    await dbService.flush();
-    res.json(updated);
-  } catch (err) {
-    if (err instanceof StorageOwnershipError) {
-      res.status(403).json({ error: err.message, code: err.code });
-      return;
-    }
-    if (err instanceof StorageNotFoundError) {
-      res.status(404).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: "Failed to update life milestone" });
-  }
-});
-apiRouter.delete("/life-milestones/:id", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const success = await v18StorageService.deleteLifeMilestone(auth.userId, req.params.id);
-    await dbService.flush();
-    if (!success) {
-      res.status(404).json({ error: "Life milestone not found", code: "NOT_FOUND" });
-      return;
-    }
-    res.json({ success: true });
-  } catch (err) {
-    if (err instanceof StorageOwnershipError) {
-      res.status(403).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: "Database persistence failed" });
-  }
-});
-function sanitizeMaskedAccount(raw, index) {
-  const institution = typeof raw?.institution === "string" ? raw.institution.trim().slice(0, 128) : "Financial Institution";
-  const nickname = typeof raw?.nickname === "string" ? raw.nickname.trim().slice(0, 128) : "Account";
-  const rawNum = typeof raw?.maskedNumber === "string" ? raw.maskedNumber.trim() : typeof raw?.accountNumber === "string" ? raw.accountNumber.trim() : "";
-  const digits = rawNum.replace(/\s+/g, "");
-  const last4 = digits.length > 4 ? digits.slice(-4) : digits || "\u2022\u2022\u2022\u2022";
-  const maskedNumber = last4.startsWith("\u2022\u2022\u2022\u2022") ? last4 : `\u2022\u2022\u2022\u2022 ${last4}`;
-  const validTypes = ["Savings", "Checking", "Fixed Deposit", "Demat/Brokerage", "Credit Card"];
-  const accountType = validTypes.includes(raw?.accountType) ? raw.accountType : "Savings";
-  const nomineeName = typeof raw?.nomineeName === "string" && raw.nomineeName.trim() ? raw.nomineeName.trim().slice(0, 128) : void 0;
-  const notes = typeof raw?.notes === "string" && raw.notes.trim() ? raw.notes.trim().slice(0, 500) : void 0;
-  return {
-    id: typeof raw?.id === "string" && raw.id ? raw.id.slice(0, 64) : `acc_${Date.now()}_${index}`,
-    institution,
-    nickname,
-    maskedNumber,
-    accountType,
-    nomineeName,
-    notes
-  };
-}
-function sanitizeInsurancePolicy(raw, index) {
-  const provider = typeof raw?.provider === "string" ? raw.provider.trim().slice(0, 128) : "Insurance Provider";
-  const rawNum = typeof raw?.policyNumber === "string" ? raw.policyNumber.trim() : typeof raw?.policyRef === "string" ? raw.policyRef.trim() : "";
-  const digits = rawNum.replace(/\s+/g, "");
-  const last4 = digits.length > 4 ? digits.slice(-4) : digits || "\u2022\u2022\u2022\u2022";
-  const policyNumber = last4.startsWith("\u2022\u2022\u2022\u2022") ? last4 : `\u2022\u2022\u2022\u2022 ${last4}`;
-  const policyType = typeof raw?.policyType === "string" && raw.policyType.trim() ? raw.policyType.trim().slice(0, 64) : "Health Insurance";
-  const coverageAmountPaise = typeof raw?.coverageAmountPaise === "number" && Number.isFinite(raw.coverageAmountPaise) && raw.coverageAmountPaise >= 0 ? Math.min(raw.coverageAmountPaise, 1e11) : 0;
-  const emergencyHelpline = typeof raw?.emergencyHelpline === "string" ? raw.emergencyHelpline.trim().slice(0, 64) : "";
-  const nomineeName = typeof raw?.nomineeName === "string" ? raw.nomineeName.trim().slice(0, 128) : "";
-  return {
-    id: typeof raw?.id === "string" && raw.id ? raw.id.slice(0, 64) : `pol_${Date.now()}_${index}`,
-    provider,
-    policyNumber,
-    policyType,
-    coverageAmountPaise,
-    emergencyHelpline,
-    nomineeName
-  };
-}
-function sanitizeEmergencyContact(raw, index) {
-  return {
-    id: typeof raw?.id === "string" && raw.id ? raw.id.slice(0, 64) : `c_${Date.now()}_${index}`,
-    name: typeof raw?.name === "string" ? raw.name.trim().slice(0, 128) : "Contact",
-    relationship: typeof raw?.relationship === "string" ? raw.relationship.trim().slice(0, 64) : "Next-of-Kin",
-    phone: typeof raw?.phone === "string" ? raw.phone.trim().slice(0, 32) : "",
-    email: typeof raw?.email === "string" && raw.email.trim() ? raw.email.trim().slice(0, 128) : void 0,
-    isPrimary: Boolean(raw?.isPrimary)
-  };
-}
-apiRouter.get("/emergency-profile", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const profile = await v18StorageService.getEmergencyProfile(auth.userId);
-    res.json(
-      profile || {
-        id: `ep_${auth.userId}`,
-        userId: auth.userId,
-        accounts: [],
-        policies: [],
-        emergencyContacts: [],
-        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-      }
-    );
-  } catch {
-    res.status(500).json({ error: "Failed to retrieve emergency profile" });
-  }
-});
-apiRouter.post("/emergency-profile", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  const body = req.body || {};
-  const rawAccounts = Array.isArray(body.accounts) ? body.accounts.slice(0, 50) : [];
-  const rawPolicies = Array.isArray(body.policies) ? body.policies.slice(0, 50) : [];
-  const rawContacts = Array.isArray(body.emergencyContacts) ? body.emergencyContacts.slice(0, 20) : Array.isArray(body.contacts) ? body.contacts.slice(0, 20) : [];
-  const sanitizedAccounts = rawAccounts.map(sanitizeMaskedAccount);
-  const sanitizedPolicies = rawPolicies.map(sanitizeInsurancePolicy);
-  const sanitizedContacts = rawContacts.map(sanitizeEmergencyContact);
-  const profile = {
-    id: `ep_${auth.userId}`,
-    userId: auth.userId,
-    fullName: typeof body.fullName === "string" && body.fullName.trim() ? body.fullName.trim().slice(0, 128) : void 0,
-    bloodGroup: typeof body.bloodGroup === "string" && body.bloodGroup.trim() ? body.bloodGroup.trim().slice(0, 16) : void 0,
-    primaryHospital: typeof body.primaryHospital === "string" && body.primaryHospital.trim() ? body.primaryHospital.trim().slice(0, 256) : void 0,
-    accounts: sanitizedAccounts,
-    policies: sanitizedPolicies,
-    emergencyContacts: sanitizedContacts,
-    contacts: sanitizedContacts,
-    importantDocumentLocations: typeof body.importantDocumentLocations === "string" && body.importantDocumentLocations.trim() ? body.importantDocumentLocations.trim().slice(0, 2e3) : void 0,
-    instructionsNote: typeof body.instructionsNote === "string" && body.instructionsNote.trim() ? body.instructionsNote.trim().slice(0, 2e3) : void 0,
-    notes: typeof body.notes === "string" && body.notes.trim() ? body.notes.trim().slice(0, 2e3) : void 0,
-    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-  };
-  try {
-    const saved = await v18StorageService.saveEmergencyProfile(auth.userId, profile);
-    await dbService.flush();
-    res.status(201).json(saved);
-  } catch (err) {
-    if (err instanceof StorageOwnershipError) {
-      res.status(403).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: "Database persistence failed" });
-  }
-});
-apiRouter.put("/emergency-profile", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  const body = req.body || {};
-  const rawAccounts = Array.isArray(body.accounts) ? body.accounts.slice(0, 50) : [];
-  const rawPolicies = Array.isArray(body.policies) ? body.policies.slice(0, 50) : [];
-  const rawContacts = Array.isArray(body.emergencyContacts) ? body.emergencyContacts.slice(0, 20) : Array.isArray(body.contacts) ? body.contacts.slice(0, 20) : [];
-  const sanitizedAccounts = rawAccounts.map(sanitizeMaskedAccount);
-  const sanitizedPolicies = rawPolicies.map(sanitizeInsurancePolicy);
-  const sanitizedContacts = rawContacts.map(sanitizeEmergencyContact);
-  const profile = {
-    id: `ep_${auth.userId}`,
-    userId: auth.userId,
-    fullName: typeof body.fullName === "string" && body.fullName.trim() ? body.fullName.trim().slice(0, 128) : void 0,
-    bloodGroup: typeof body.bloodGroup === "string" && body.bloodGroup.trim() ? body.bloodGroup.trim().slice(0, 16) : void 0,
-    primaryHospital: typeof body.primaryHospital === "string" && body.primaryHospital.trim() ? body.primaryHospital.trim().slice(0, 256) : void 0,
-    accounts: sanitizedAccounts,
-    policies: sanitizedPolicies,
-    emergencyContacts: sanitizedContacts,
-    contacts: sanitizedContacts,
-    importantDocumentLocations: typeof body.importantDocumentLocations === "string" && body.importantDocumentLocations.trim() ? body.importantDocumentLocations.trim().slice(0, 2e3) : void 0,
-    instructionsNote: typeof body.instructionsNote === "string" && body.instructionsNote.trim() ? body.instructionsNote.trim().slice(0, 2e3) : void 0,
-    notes: typeof body.notes === "string" && body.notes.trim() ? body.notes.trim().slice(0, 2e3) : void 0,
-    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-  };
-  try {
-    const saved = await v18StorageService.saveEmergencyProfile(auth.userId, profile);
-    await dbService.flush();
-    res.json(saved);
-  } catch (err) {
-    if (err instanceof StorageOwnershipError) {
-      res.status(403).json({ error: err.message, code: err.code });
-      return;
-    }
-    res.status(500).json({ error: "Database persistence failed" });
-  }
-});
-apiRouter.delete("/emergency-profile", async (req, res) => {
-  const auth = requireAuthUser(req, res);
-  if (!auth) return;
-  try {
-    const success = await v18StorageService.deleteEmergencyProfile(auth.userId);
-    await dbService.flush();
-    res.json({ success });
-  } catch {
-    res.status(500).json({ error: "Database persistence failed" });
-  }
-});
-apiRouter.get("/gamification/profile", (req, res) => {
-  const { userId } = getAuth(req);
-  try {
-    const snapshot = getGamificationSnapshot(dbService.getRawDatabase(), userId);
-    res.json(snapshot);
-  } catch {
-    res.status(500).json({ error: "Failed to load gamification profile" });
-  }
-});
-apiRouter.post("/gamification/award", async (req, res) => {
-  const { userId } = getAuth(req);
-  const { eventId, source, sourceId } = req.body || {};
-  const allowedSources = [
-    "task_completion",
-    "focus_session",
-    "topic_completion",
-    "daily_goal",
-    "streak"
-  ];
-  if (typeof eventId !== "string" || !eventId.trim() || typeof sourceId !== "string" || !sourceId.trim() || typeof source !== "string" || !allowedSources.includes(source)) {
-    res.status(400).json({ error: "Invalid XP award request: eventId, source, and sourceId are required." });
-    return;
-  }
-  try {
-    const result = awardAuthoritativeXP(dbService.getRawDatabase(), userId, {
-      eventId: eventId.trim(),
-      source,
-      sourceId: sourceId.trim()
-    });
-    if (result.awarded) {
-      await dbService.save();
-    }
-    res.json(result);
-  } catch {
-    res.status(500).json({ error: "Failed to award XP" });
-  }
-});
-apiRouter.get("/gamification/leaderboard", (req, res) => {
-  const { userId } = getAuth(req);
-  const category = typeof req.query.category === "string" ? req.query.category : "all_time";
-  const page = Number(req.query.page || 1);
-  const limit = Number(req.query.limit || 10);
-  try {
-    const data = getPaginatedGamificationLeaderboard(dbService.getRawDatabase(), userId, {
-      category,
-      page: Number.isFinite(page) ? page : 1,
-      limit: Number.isFinite(limit) ? limit : 10
-    });
-    res.json(data);
-  } catch {
-    res.status(500).json({ error: "Failed to load gamification leaderboard" });
-  }
-});
-apiRouter.get("/social/overview", (req, res) => {
-  const { userId } = getAuth(req);
-  const db = dbService.getRawDatabase();
-  const friends = getFriendsOverview(db, userId);
-  const squads = getUserSquadsOverview(db, userId);
-  const privacy = getUserPrivacy(db, userId);
-  const acceptedFriendIds = new Set(friends.friends.map((f) => f.userId));
-  const mySquadIds = new Set(squads.squads.map((s) => s.id));
-  const roomInvitations = (db.roomInvitations || []).filter(
-    (r) => r.recipientId === userId && r.status === "pending" && r.expiresAt > Date.now()
-  );
-  const notifications = (db.socialNotifications || []).filter((n) => n.userId === userId).slice(0, 30);
-  const activities = (db.socialActivities || []).filter((a) => {
-    if (isBlockedBetween(db, userId, a.actorId)) return false;
-    if (a.actorId === userId) return true;
-    if (a.visibility === "private") return false;
-    if (a.squadId) return mySquadIds.has(a.squadId);
-    return acceptedFriendIds.has(a.actorId);
-  }).slice(0, 30);
-  const activeSessions = (db.groupSessions || []).filter((s) => {
-    if (s.status !== "scheduled" && s.status !== "running" && s.status !== "paused") {
-      return false;
-    }
-    if (isBlockedBetween(db, userId, s.hostId)) return false;
-    if (s.hostId === userId) return true;
-    if (Array.isArray(s.participantIds) && s.participantIds.includes(userId)) return true;
-    if (s.squadId) return mySquadIds.has(s.squadId);
-    return acceptedFriendIds.has(s.hostId);
-  });
-  res.json({
-    ...friends,
-    ...squads,
-    privacy,
-    roomInvitations,
-    notifications,
-    activities,
-    activeSessions
-  });
-});
-apiRouter.get("/social/users/search", (req, res) => {
-  const { userId } = getAuth(req);
-  const q = typeof req.query.q === "string" ? req.query.q : "";
-  const page = Number(req.query.page || 1);
-  const limit = Number(req.query.limit || 10);
-  res.json(searchSocialUsers(dbService.getRawDatabase(), userId, q, page, limit));
-});
-apiRouter.post("/social/friends/request", async (req, res) => {
-  const { userId } = getAuth(req);
-  try {
-    const f = sendFriendRequest(dbService.getRawDatabase(), userId, String(req.body?.recipientId || ""));
-    await dbService.save();
-    res.json(f);
-  } catch (err) {
-    res.status(400).json({ error: err?.message || "Unable to send friend request" });
-  }
-});
-apiRouter.post("/social/friends/:id/respond", async (req, res) => {
-  const { userId } = getAuth(req);
-  const action = req.body?.action;
-  if (!["accept", "reject", "cancel", "remove"].includes(action)) {
-    res.status(400).json({ error: "Invalid friend response action" });
-    return;
-  }
-  try {
-    const f = respondFriendRequest(dbService.getRawDatabase(), userId, String(req.params.id), action);
-    await dbService.save();
-    res.json(f);
-  } catch (err) {
-    res.status(403).json({ error: err?.message || "Unauthorized" });
-  }
-});
-apiRouter.post("/social/users/:id/block", async (req, res) => {
-  const { userId } = getAuth(req);
-  try {
-    const blk = blockSocialUser(dbService.getRawDatabase(), userId, String(req.params.id));
-    await dbService.save();
-    res.json(blk);
-  } catch (err) {
-    res.status(400).json({ error: err?.message || "Unable to block user" });
-  }
-});
-apiRouter.post("/social/users/:id/report", async (req, res) => {
-  const { userId } = getAuth(req);
-  try {
-    const rep = reportSocialUser(dbService.getRawDatabase(), userId, String(req.params.id), String(req.body?.reason || ""));
-    await dbService.save();
-    res.json(rep);
-  } catch (err) {
-    res.status(400).json({ error: err?.message || "Unable to report user" });
-  }
-});
-apiRouter.put("/social/privacy", async (req, res) => {
-  try {
-    const { userId } = getAuth(req);
-    const next = updateUserPrivacy(dbService.getRawDatabase(), userId, req.body || {});
-    await dbService.save();
-    res.json(next);
-  } catch (err) {
-    res.status(500).json({ error: err?.message || "Failed to update privacy settings" });
-  }
-});
-apiRouter.post("/social/squads", async (req, res) => {
-  const { userId } = getAuth(req);
-  try {
-    const squad = createSocialSquad(dbService.getRawDatabase(), userId, req.body || {});
-    await dbService.save();
-    res.json(squad);
-  } catch (err) {
-    res.status(400).json({ error: err?.message || "Unable to create squad" });
-  }
-});
-apiRouter.post("/social/squads/:id/invite", async (req, res) => {
-  const { userId } = getAuth(req);
-  try {
-    const inv = inviteToSocialSquad(
-      dbService.getRawDatabase(),
-      userId,
-      String(req.params.id),
-      String(req.body?.recipientId || "")
-    );
-    await dbService.save();
-    res.json(inv);
-  } catch (err) {
-    res.status(403).json({ error: err?.message || "Unable to invite to squad" });
-  }
-});
-apiRouter.post("/social/squad-invitations/:id/respond", async (req, res) => {
-  const { userId } = getAuth(req);
-  const action = req.body?.action;
-  if (action !== "accept" && action !== "reject") {
-    res.status(400).json({ error: "Invalid action" });
-    return;
-  }
-  try {
-    const out = respondSquadInvitation(dbService.getRawDatabase(), userId, String(req.params.id), action);
-    await dbService.save();
-    res.json(out);
-  } catch (err) {
-    res.status(403).json({ error: err?.message || "Unable to respond to squad invitation" });
-  }
-});
-apiRouter.post("/social/squads/:id/members", async (req, res) => {
-  const { userId } = getAuth(req);
-  const { targetUserId, action } = req.body || {};
-  if (!["remove", "promote", "demote", "transfer_ownership", "leave"].includes(action)) {
-    res.status(400).json({ error: "Invalid member action" });
-    return;
-  }
-  try {
-    const squad = manageSocialSquadMember(
-      dbService.getRawDatabase(),
-      userId,
-      String(req.params.id),
-      String(targetUserId || userId),
-      action
-    );
-    await dbService.save();
-    res.json(squad);
-  } catch (err) {
-    res.status(403).json({ error: err?.message || "Unauthorized" });
-  }
-});
-apiRouter.delete("/social/squads/:id", async (req, res) => {
-  const { userId } = getAuth(req);
-  try {
-    const deleted = deleteSocialSquad(dbService.getRawDatabase(), userId, String(req.params.id));
-    await dbService.save();
-    res.json({ success: deleted });
-  } catch (err) {
-    res.status(403).json({ error: err?.message || "Unauthorized" });
-  }
-});
-apiRouter.get("/social/squads/:id/challenges", (req, res) => {
-  const { userId } = getAuth(req);
-  try {
-    const list = getSquadWeeklyChallenges(dbService.getRawDatabase(), userId, String(req.params.id));
-    res.json({ challenges: list });
-  } catch (err) {
-    res.status(403).json({ error: err?.message || "Unauthorized" });
-  }
-});
-apiRouter.post("/social/room-invitations", async (req, res) => {
-  const { userId } = getAuth(req);
-  try {
-    const inv = sendRoomInvitation(dbService.getRawDatabase(), userId, req.body || {});
-    await dbService.save();
-    res.json(inv);
-  } catch (err) {
-    res.status(400).json({ error: err?.message || "Unable to send room invite" });
-  }
-});
-apiRouter.post("/social/room-invitations/:id/respond", async (req, res) => {
-  const { userId } = getAuth(req);
-  const action = req.body?.action;
-  if (action !== "accept" && action !== "reject") {
-    res.status(400).json({ error: "Invalid action" });
-    return;
-  }
-  try {
-    const inv = respondRoomInvitation(dbService.getRawDatabase(), userId, String(req.params.id), action);
-    await dbService.save();
-    res.json(inv);
-  } catch (err) {
-    res.status(400).json({ error: err?.message || "Unable to respond to room invite" });
-  }
-});
-apiRouter.post("/social/sessions", async (req, res) => {
-  const { userId } = getAuth(req);
-  try {
-    const sess = createGroupStudySession(dbService.getRawDatabase(), userId, req.body || {});
-    await dbService.save();
-    res.json(sess);
-  } catch (err) {
-    res.status(400).json({ error: err?.message || "Unable to create group session" });
-  }
-});
-apiRouter.post("/social/sessions/:id/transition", async (req, res) => {
-  const { userId } = getAuth(req);
-  const action = req.body?.action;
-  if (!["start", "pause", "resume", "end", "join"].includes(action)) {
-    res.status(400).json({ error: "Invalid session action" });
-    return;
-  }
-  try {
-    const sess = transitionGroupStudySession(dbService.getRawDatabase(), userId, String(req.params.id), action);
-    await dbService.save();
-    res.json(sess);
-  } catch (err) {
-    res.status(403).json({ error: err?.message || "Unable to update session" });
-  }
-});
-apiRouter.get("/social/chat", (req, res) => {
-  const { userId } = getAuth(req);
-  try {
-    const messages = getChatMessages(dbService.getRawDatabase(), userId, {
-      squadId: typeof req.query.squadId === "string" ? req.query.squadId : void 0,
-      roomId: typeof req.query.roomId === "string" ? req.query.roomId : void 0,
-      limit: Number(req.query.limit || 25),
-      before: req.query.before ? Number(req.query.before) : void 0
-    });
-    res.json({ messages });
-  } catch (err) {
-    res.status(403).json({ error: err?.message || "Unauthorized" });
-  }
-});
-apiRouter.post("/social/chat", async (req, res) => {
-  const { userId } = getAuth(req);
-  try {
-    const msg = sendChatMessage(dbService.getRawDatabase(), userId, req.body || {});
-    await dbService.save();
-    res.json(msg);
-  } catch (err) {
-    const status = String(err?.message || "").includes("Rate limit") ? 429 : 400;
-    res.status(status).json({ error: err?.message || "Unable to send message" });
-  }
-});
-apiRouter.post("/social/chat/:id/react", async (req, res) => {
-  const { userId } = getAuth(req);
-  try {
-    const msg = reactToChatMessage(dbService.getRawDatabase(), userId, String(req.params.id), String(req.body?.emoji || ""));
-    await dbService.save();
-    res.json(msg);
-  } catch (err) {
-    res.status(400).json({ error: err?.message || "Unable to react" });
-  }
-});
-apiRouter.delete("/social/chat/:id", async (req, res) => {
-  const { userId } = getAuth(req);
-  try {
-    const msg = deleteChatMessage(dbService.getRawDatabase(), userId, String(req.params.id));
-    await dbService.save();
-    res.json(msg);
-  } catch (err) {
-    res.status(403).json({ error: err?.message || "Unauthorized" });
-  }
-});
-apiRouter.post("/social/notifications/:id/read", async (req, res) => {
-  try {
-    const { userId } = getAuth(req);
-    const db = dbService.getRawDatabase();
-    const n = (db.socialNotifications || []).find((x) => x.id === req.params.id && x.userId === userId);
-    if (n) {
-      n.read = true;
-      await dbService.save();
-    }
-    res.json({ success: true });
-  } catch (err) {
-    res.status(500).json({ error: err?.message || "Failed to mark notification read" });
-  }
-});
-apiRouter.get("/habits", (req, res) => {
-  const { userId } = getAuth(req);
-  const db = dbService.getRawDatabase();
-  const list = Array.isArray(db.habits) ? db.habits : [];
-  res.json(list.filter((h) => h.userId === userId && !h.deletedAt));
-});
-apiRouter.post("/habits", async (req, res) => {
-  try {
-    const { userId } = getAuth(req);
-    const db = dbService.getRawDatabase();
-    if (!Array.isArray(db.habits)) db.habits = [];
-    const rawId = req.body?.id;
-    const safeId = typeof rawId === "string" && /^[a-zA-Z0-9_-]{3,80}$/.test(rawId.trim()) ? rawId.trim() : `hab_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const targetPerWeek = req.body?.targetPerWeek !== void 0 ? parsePositiveInt(req.body.targetPerWeek, 1, 7) : 7;
-    if (targetPerWeek === null) {
-      res.status(400).json({ error: "targetPerWeek must be an integer between 1 and 7" });
-      return;
-    }
-    const bestStreakDays = req.body?.bestStreakDays !== void 0 ? parseNonNegativeInt(req.body.bestStreakDays, 1e4) : 0;
-    if (bestStreakDays === null) {
-      res.status(400).json({ error: "bestStreakDays must be a non-negative integer" });
-      return;
-    }
-    let completedDates = [];
-    if (req.body?.completedDates !== void 0) {
-      if (!Array.isArray(req.body.completedDates)) {
-        res.status(400).json({ error: "completedDates must be an array of YYYY-MM-DD strings" });
-        return;
-      }
-      for (const d of req.body.completedDates) {
-        const parsed = parseIsoDate(d);
-        if (!parsed) {
-          res.status(400).json({ error: "completedDates entries must be valid YYYY-MM-DD dates" });
-          return;
-        }
-        completedDates.push(parsed);
-      }
-      completedDates = Array.from(new Set(completedDates)).sort();
-    }
-    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    const created = {
-      id: safeId,
-      userId,
-      title: String(req.body?.title || "Daily Habit").trim().slice(0, 128) || "Daily Habit",
-      category: typeof req.body?.category === "string" && req.body.category.trim() ? req.body.category.trim().slice(0, 64) : "Study",
-      targetPerWeek,
-      completedDates,
-      bestStreakDays,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-      deletedAt: null
-    };
-    db.habits.unshift(created);
-    await dbService.save();
-    res.status(201).json(created);
-  } catch (err) {
-    res.status(500).json({ error: err?.message || "Failed to create habit" });
-  }
-});
-function validateAndApplyHabitUpdate(habit, rawBody) {
-  const body = rawBody && typeof rawBody === "object" ? rawBody : {};
-  if (body.title !== void 0) {
-    const title = parseNonEmptyString(body.title, 128);
-    if (!title) return { ok: false, error: "title must be a non-empty string up to 128 characters" };
-    habit.title = title;
-  }
-  if (body.category !== void 0) {
-    const category = parseNonEmptyString(body.category, 64);
-    if (!category) return { ok: false, error: "category must be a non-empty string up to 64 characters" };
-    habit.category = category;
-  }
-  if (body.frequency !== void 0) {
-    const freq = parseEnum(body.frequency, ALLOWED_HABIT_FREQUENCIES);
-    if (!freq) return { ok: false, error: "frequency must be daily, weekly, or custom" };
-    habit.frequency = freq;
-  }
-  if (body.targetPerWeek !== void 0) {
-    const target = parsePositiveInt(body.targetPerWeek, 1, 7);
-    if (target === null) return { ok: false, error: "targetPerWeek must be an integer between 1 and 7" };
-    habit.targetPerWeek = target;
-  }
-  if (body.scheduledDays !== void 0) {
-    if (!Array.isArray(body.scheduledDays)) {
-      return { ok: false, error: "scheduledDays must be an array of integers (0-6)" };
-    }
-    const normalizedDays = Array.from(
-      new Set(
-        body.scheduledDays.map((d) => Number(d)).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)
-      )
-    ).sort((a, b) => a - b);
-    if (normalizedDays.length !== body.scheduledDays.length) {
-      return { ok: false, error: "scheduledDays may only contain unique integers between 0 and 6" };
-    }
-    habit.scheduledDays = normalizedDays;
-  }
-  if (body.completedDates !== void 0) {
-    if (!Array.isArray(body.completedDates)) {
-      return { ok: false, error: "completedDates must be an array of YYYY-MM-DD strings" };
-    }
-    const validDates = [];
-    for (const d of body.completedDates) {
-      const parsed = parseIsoDate(d);
-      if (!parsed) return { ok: false, error: "completedDates entries must be valid YYYY-MM-DD dates" };
-      validDates.push(parsed);
-    }
-    habit.completedDates = Array.from(new Set(validDates)).sort();
-  }
-  if (body.bestStreakDays !== void 0) {
-    const streak = parseNonNegativeInt(body.bestStreakDays, 1e4);
-    if (streak === null) return { ok: false, error: "bestStreakDays must be a non-negative integer" };
-    habit.bestStreakDays = streak;
-  }
-  if (body.archived !== void 0) {
-    if (typeof body.archived !== "boolean") return { ok: false, error: "archived must be a boolean" };
-    habit.archived = body.archived;
-  }
-  for (const field of ["sourceSpreadsheetId", "sourceSheetId", "sourceRowId", "sourceMappingKey", "sourceLayout"]) {
-    if (body[field] !== void 0) {
-      if (body[field] === null) {
-        delete habit[field];
-      } else if (typeof body[field] === "string" && body[field].length <= 256) {
-        habit[field] = body[field].trim();
-      } else {
-        return { ok: false, error: `${field} must be a string up to 256 characters` };
-      }
-    }
-  }
-  habit.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-  return { ok: true };
-}
-apiRouter.post("/habits/:id/toggle", async (req, res) => {
-  try {
-    const { userId } = getAuth(req);
-    const db = dbService.getRawDatabase();
-    const list = Array.isArray(db.habits) ? db.habits : [];
-    const habit = list.find((h) => h.id === req.params.id && h.userId === userId && !h.deletedAt);
-    if (!habit) {
-      res.status(404).json({ error: "Habit not found" });
-      return;
-    }
-    const userSettings = Array.isArray(db.userSettings) ? db.userSettings.find((s) => s.userId === userId) : void 0;
-    const tz = userSettings?.timezone || DEFAULT_TIMEZONE;
-    const rawDate = req.body?.dateStr ?? req.body?.date;
-    let dateStr;
-    if (rawDate !== void 0 && rawDate !== null && rawDate !== "") {
-      const parsedDate = parseIsoDate(rawDate);
-      if (!parsedDate) {
-        res.status(400).json({ error: "dateStr must be a valid YYYY-MM-DD date" });
-        return;
-      }
-      dateStr = parsedDate;
-    } else {
-      dateStr = getTodayDateString(tz);
-    }
-    const set = new Set(Array.isArray(habit.completedDates) ? habit.completedDates : []);
-    if (set.has(dateStr)) set.delete(dateStr);
-    else set.add(dateStr);
-    habit.completedDates = Array.from(set).sort();
-    habit.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-    await dbService.save();
-    res.json(habit);
-  } catch (err) {
-    res.status(500).json({ error: err?.message || "Failed to toggle habit" });
-  }
-});
-var handleUpdateHabit = async (req, res) => {
-  try {
-    const { userId } = getAuth(req);
-    const db = dbService.getRawDatabase();
-    const list = Array.isArray(db.habits) ? db.habits : [];
-    const habit = list.find((h) => h.id === req.params.id && h.userId === userId && !h.deletedAt);
-    if (!habit) {
-      res.status(404).json({ error: "Habit not found" });
-      return;
-    }
-    const applied = validateAndApplyHabitUpdate(habit, req.body);
-    if (!applied.ok) {
-      res.status(400).json({ error: applied.error });
-      return;
-    }
-    await dbService.save();
-    res.json(habit);
-  } catch (err) {
-    res.status(500).json({ error: err?.message || "Failed to update habit" });
-  }
-};
-apiRouter.put("/habits/:id", handleUpdateHabit);
-apiRouter.patch("/habits/:id", handleUpdateHabit);
-apiRouter.delete("/habits/:id", async (req, res) => {
-  try {
-    const { userId } = getAuth(req);
-    const db = dbService.getRawDatabase();
-    const list = Array.isArray(db.habits) ? db.habits : [];
-    const habit = list.find((h) => h.id === req.params.id && h.userId === userId);
-    if (habit) {
-      habit.deletedAt = (/* @__PURE__ */ new Date()).toISOString();
-      habit.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-      await dbService.save();
-    }
-    res.json({ success: true });
-  } catch (err) {
-    res.status(500).json({ error: err?.message || "Failed to delete habit" });
-  }
-});
+}));
+
+// server/routes/sonGemini.routes.ts
+var sonGeminiRouter = Router6();
 function getServerGeminiKeys() {
   return [
     process.env.GEMINI_API_KEY,
@@ -23050,22 +23932,92 @@ function getServerGeminiKeys() {
     process.env.GEMINI_API_KEY_5
   ].map((k) => typeof k === "string" ? k.trim() : "").filter((k) => k.length > 0);
 }
-apiRouter.get("/son-gemini/status", async (_req, res, next) => {
-  try {
-    const keys = getServerGeminiKeys();
-    const model = (process.env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
-    res.json({
-      configured: keys.length > 0,
-      status: keys.length > 0 ? "CONFIGURED" : "NOT_CONFIGURED",
-      keySlotsConfigured: keys.length,
-      model
-    });
-  } catch (err) {
-    next(err);
+var GEMINI_DAILY_REQUEST_LIMIT = Math.max(
+  1,
+  Number(process.env.GEMINI_DAILY_REQUEST_LIMIT || 120)
+);
+var GEMINI_DAILY_TOKEN_LIMIT = Math.max(
+  1e3,
+  Number(process.env.GEMINI_DAILY_TOKEN_LIMIT || 25e4)
+);
+var GEMINI_MAX_CONCURRENT_PER_USER = Math.max(
+  1,
+  Number(process.env.GEMINI_MAX_CONCURRENT_PER_USER || 2)
+);
+var geminiDailyUsage = /* @__PURE__ */ new Map();
+var geminiActiveRequests = /* @__PURE__ */ new Map();
+function getUsageDateKey() {
+  return getTodayDateString(DEFAULT_TIMEZONE);
+}
+function checkAndReserveGeminiBudget(userId) {
+  const active = geminiActiveRequests.get(userId) ?? 0;
+  if (active >= GEMINI_MAX_CONCURRENT_PER_USER) {
+    return {
+      allowed: false,
+      statusCode: 429,
+      error: `Too many concurrent AI requests (max ${GEMINI_MAX_CONCURRENT_PER_USER}). Wait for the current response to finish.`
+    };
   }
-});
-apiRouter.post("/son-gemini/chat", async (req, res, next) => {
-  try {
+  const today = getUsageDateKey();
+  const existing = geminiDailyUsage.get(userId);
+  const record = existing && existing.dateKey === today ? existing : { dateKey: today, requests: 0, tokens: 0 };
+  if (record.requests >= GEMINI_DAILY_REQUEST_LIMIT) {
+    return {
+      allowed: false,
+      statusCode: 429,
+      error: `Daily AI request limit (${GEMINI_DAILY_REQUEST_LIMIT}) reached for your account. Resets tomorrow.`
+    };
+  }
+  if (record.tokens >= GEMINI_DAILY_TOKEN_LIMIT) {
+    return {
+      allowed: false,
+      statusCode: 429,
+      error: `Daily AI token budget (${GEMINI_DAILY_TOKEN_LIMIT.toLocaleString()}) reached for your account. Resets tomorrow.`
+    };
+  }
+  if (geminiDailyUsage.size >= 5e3) {
+    for (const [uid, rec] of geminiDailyUsage.entries()) {
+      if (rec.dateKey !== today) geminiDailyUsage.delete(uid);
+    }
+  }
+  record.requests += 1;
+  geminiDailyUsage.set(userId, record);
+  geminiActiveRequests.set(userId, active + 1);
+  return { allowed: true };
+}
+function releaseGeminiConcurrency(userId, tokensUsed = 0) {
+  const active = geminiActiveRequests.get(userId) ?? 0;
+  if (active <= 1) {
+    geminiActiveRequests.delete(userId);
+  } else {
+    geminiActiveRequests.set(userId, active - 1);
+  }
+  if (tokensUsed > 0 && Number.isFinite(tokensUsed)) {
+    const safeTokens = Math.min(Math.floor(tokensUsed), 2e6);
+    const today = getUsageDateKey();
+    const existing = geminiDailyUsage.get(userId);
+    if (existing && existing.dateKey === today) {
+      existing.tokens += safeTokens;
+    }
+  }
+}
+sonGeminiRouter.get("/son-gemini/status", asyncHandler(async (_req, res) => {
+  const keys = getServerGeminiKeys();
+  const model = (process.env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
+  res.json({
+    configured: keys.length > 0,
+    status: keys.length > 0 ? "CONFIGURED" : "NOT_CONFIGURED",
+    keySlotsConfigured: keys.length,
+    model,
+    limits: {
+      scope: "per_instance_best_effort",
+      dailyRequestsPerUser: GEMINI_DAILY_REQUEST_LIMIT,
+      dailyTokensPerUser: GEMINI_DAILY_TOKEN_LIMIT,
+      maxConcurrentPerUser: GEMINI_MAX_CONCURRENT_PER_USER
+    }
+  });
+}));
+sonGeminiRouter.post("/son-gemini/chat", asyncHandler(async (req, res) => {
   const auth = getAuth(req);
   if (!auth?.userId) {
     res.status(401).json({ ok: false, status: "DISABLED", error: "Authentication required." });
@@ -23130,9 +24082,10 @@ apiRouter.post("/son-gemini/chat", async (req, res, next) => {
     if (!params || typeof params !== "object") {
       return { type: "object", properties: {} };
     }
+    const p = params;
     const cleanProps = {};
-    if (params.properties && typeof params.properties === "object") {
-      for (const [key, val] of Object.entries(params.properties)) {
+    if (p.properties && typeof p.properties === "object") {
+      for (const [key, val] of Object.entries(p.properties)) {
         if (!val || typeof val !== "object") continue;
         const propObj = {
           type: typeof val.type === "string" ? val.type : "string",
@@ -23145,8 +24098,8 @@ apiRouter.post("/son-gemini/chat", async (req, res, next) => {
       }
     }
     const out = { type: "object", properties: cleanProps };
-    if (Array.isArray(params.required) && params.required.length > 0) {
-      out.required = params.required;
+    if (Array.isArray(p.required) && p.required.length > 0) {
+      out.required = p.required;
     }
     return out;
   };
@@ -23165,62 +24118,97 @@ apiRouter.post("/son-gemini/chat", async (req, res, next) => {
   if (functionDeclarations.length > 0) {
     payload.tools = [{ functionDeclarations }];
   }
+  const budgetCheck = checkAndReserveGeminiBudget(auth.userId);
+  if (!budgetCheck.allowed) {
+    res.status(budgetCheck.statusCode ?? 429).json({
+      ok: false,
+      status: "ERROR",
+      error: budgetCheck.error || "AI usage limit reached."
+    });
+    return;
+  }
+  let tokensUsed = 0;
   let lastError = "Gemini request failed.";
-  for (let i = 0; i < keys.length; i++) {
-    const key = keys[i];
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
-    try {
-      const upstream = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
-      });
-      if (upstream.status === 429 && i < keys.length - 1) {
-        lastError = `Key slot ${i + 1} hit rate/quota limit; rotated to next key.`;
-        continue;
-      }
-      const data = await upstream.json().catch(() => ({}));
-      if (!upstream.ok) {
-        lastError = data?.error?.message || `Gemini API returned HTTP ${upstream.status}.`;
-        if ((upstream.status === 403 || upstream.status === 400) && i < keys.length - 1) {
+  try {
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+      try {
+        const upstream = await fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": key
+          },
+          body: JSON.stringify(payload)
+        });
+        if (upstream.status === 429 && i < keys.length - 1) {
+          lastError = `Key slot ${i + 1} hit rate/quota limit; rotated to next key.`;
           continue;
         }
-        res.status(upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502).json({
-          ok: false,
-          status: "ERROR",
-          error: lastError
+        const data = await upstream.json().catch(() => ({}));
+        if (!upstream.ok) {
+          lastError = data?.error?.message || `Gemini API returned HTTP ${upstream.status}.`;
+          if ((upstream.status === 403 || upstream.status === 400) && i < keys.length - 1) {
+            continue;
+          }
+          res.status(upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502).json({
+            ok: false,
+            status: "ERROR",
+            error: lastError
+          });
+          return;
+        }
+        tokensUsed = Number(data?.usageMetadata?.totalTokenCount || 0);
+        const parts = data?.candidates?.[0]?.content?.parts ?? [];
+        const textParts = parts.filter((p) => typeof p.text === "string").map((p) => p.text);
+        const toolCalls = parts.filter((p) => p.functionCall && typeof p.functionCall.name === "string").map((p, idx) => ({
+          id: `tc_${Date.now()}_${idx}`,
+          name: String(p.functionCall.name).replace(/_/g, "."),
+          args: p.functionCall.args ?? {}
+        }));
+        res.json({
+          ok: true,
+          status: "AVAILABLE",
+          text: textParts.join("\n").trim() || void 0,
+          toolCalls: toolCalls.length > 0 ? toolCalls : void 0,
+          usage: data?.usageMetadata ? {
+            promptTokens: data.usageMetadata.promptTokenCount,
+            completionTokens: data.usageMetadata.candidatesTokenCount,
+            totalTokens: data.usageMetadata.totalTokenCount
+          } : void 0
         });
         return;
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : "Network error calling Gemini.";
+        if (i < keys.length - 1) continue;
       }
-      const parts = data?.candidates?.[0]?.content?.parts ?? [];
-      const textParts = parts.filter((p) => typeof p.text === "string").map((p) => p.text);
-      const toolCalls = parts.filter((p) => p.functionCall && typeof p.functionCall.name === "string").map((p, idx) => ({
-        id: `tc_${Date.now()}_${idx}`,
-        name: String(p.functionCall.name).replace(/_/g, "."),
-        args: p.functionCall.args ?? {}
-      }));
-      res.json({
-        ok: true,
-        status: "AVAILABLE",
-        text: textParts.join("\n").trim() || void 0,
-        toolCalls: toolCalls.length > 0 ? toolCalls : void 0,
-        usage: data?.usageMetadata ? {
-          promptTokens: data.usageMetadata.promptTokenCount,
-          completionTokens: data.usageMetadata.candidatesTokenCount,
-          totalTokens: data.usageMetadata.totalTokenCount
-        } : void 0
-      });
-      return;
-    } catch (err) {
-      lastError = err instanceof Error ? err.message : "Network error calling Gemini.";
-      if (i < keys.length - 1) continue;
     }
+    res.status(502).json({ ok: false, status: "ERROR", error: lastError });
+  } finally {
+    releaseGeminiConcurrency(auth.userId, tokensUsed);
   }
-  res.status(502).json({ ok: false, status: "ERROR", error: lastError });
-  } catch (err) {
-    next(err);
-  }
-});
+}));
+
+// server/routes/index.ts
+var apiRouter = Router6();
+apiRouter.use(googleCalendarOAuthCallbackRouter);
+apiRouter.use(cronNotificationRouter);
+apiRouter.use(wellbeingConnectPublicRouter);
+apiRouter.use(requireUserContext);
+apiRouter.use(rateLimiter({ maxRequests: 300, windowMs: 6e4 }));
+apiRouter.use(googleCalendarRouter);
+apiRouter.use(pushRouter);
+apiRouter.use(wellbeingConnectOwnerRouter);
+apiRouter.use(authRouter);
+apiRouter.use(focusRouter);
+apiRouter.use(financeRouter);
+apiRouter.use(gamificationRouter);
+apiRouter.use(studyRouter);
+apiRouter.use(socialRouter);
+apiRouter.use(sheetsRouter);
+apiRouter.use(vaultRouter);
+apiRouter.use(sonGeminiRouter);
 apiRouter.use((_req, res) => {
   res.status(404).json({ error: "API route not found" });
 });

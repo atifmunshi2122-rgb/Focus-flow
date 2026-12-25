@@ -70,6 +70,7 @@ import {
   hasServiceAccountCredentials,
 } from './shared.js';
 import {
+  GamificationPersistenceError,
   hydrateUserGamificationFromFirestore,
   persistUserGamificationToFirestore,
 } from '../gamificationFirestoreStore.js';
@@ -112,7 +113,11 @@ gamificationRouter.get('/gamification/profile', asyncHandler(async (req: Request
     await hydrateUserGamificationFromFirestore(db, userId);
     const snapshot = getGamificationSnapshot(db, userId);
     res.json(snapshot);
-  } catch {
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
     res.status(500).json({ error: 'Failed to load gamification profile' });
   }
 }));
@@ -149,11 +154,23 @@ gamificationRouter.post('/gamification/award', asyncHandler(async (req: Request,
       sourceId: sourceId.trim(),
     });
     if (result.awarded) {
-      await persistUserGamificationToFirestore(userId, result.profile, result.transactions);
+      const persisted = await persistUserGamificationToFirestore(
+        userId,
+        result.profile,
+        result.transactions
+      );
+      if (persisted.duplicateSkipped) {
+        res.json({ ...result, awarded: false, alreadyAwarded: true, xpAdded: 0 });
+        return;
+      }
       await dbService.save();
     }
     res.json(result);
-  } catch {
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
     res.status(500).json({ error: 'Failed to award XP' });
   }
 }));

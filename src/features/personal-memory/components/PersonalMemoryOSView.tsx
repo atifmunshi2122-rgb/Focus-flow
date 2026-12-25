@@ -26,13 +26,21 @@ import {
   buildPersonalMemoryBackup,
   captureToInbox,
   computeMemoryInsights,
+  deletePersonalMemory,
   detectMemoryConflict,
+  hydratePersonalMemoryStore,
   loadPersonalMemoryStore,
   lookupContextMemories,
+  markMemoryResolved,
   restorePersonalMemoryBackup,
   reviewPersonalMemory,
   savePersonalMemoryStore,
+  snoozeMemoryReminder,
 } from '../engine/personalMemoryEngine.ts';
+import {
+  estimatePersonalMemoryStorageBytes,
+  PERSONAL_MEMORY_IDB_EVENT,
+} from '../engine/personalMemoryIndexedDb.ts';
 import type { MemoryImportance, PersonalMemoryStore } from '../types/personalMemory.ts';
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput } from '../../../components/ui/ThemePrimitives.tsx';
 import { MemorySyncCenter } from './MemorySyncCenter.tsx';
@@ -87,6 +95,17 @@ export const PersonalMemoryOSView: React.FC = () => {
 
   useEffect(() => {
     setStore(loadPersonalMemoryStore(uid));
+    void hydratePersonalMemoryStore(uid).then((hydrated) => {
+      setStore(hydrated);
+    });
+    const onExternalUpdate = (e: Event) => {
+      const detail = (e as CustomEvent<{ uid?: string; store?: PersonalMemoryStore }>).detail;
+      if (detail?.uid === uid && detail.store) {
+        setStore(detail.store);
+      }
+    };
+    window.addEventListener(PERSONAL_MEMORY_IDB_EVENT, onExternalUpdate);
+    return () => window.removeEventListener(PERSONAL_MEMORY_IDB_EVENT, onExternalUpdate);
   }, [uid]);
 
   const persist = (next: PersonalMemoryStore) => {
@@ -227,8 +246,58 @@ export const PersonalMemoryOSView: React.FC = () => {
     tag: ctxTag.trim() || undefined,
   });
 
+  const storageBytes = estimatePersonalMemoryStorageBytes(store);
+  const nowIso = new Date().toISOString();
+  const activeReminder = store.settings.personalMemoryReminders
+    ? store.memories.find(
+        (m) =>
+          !m.archived &&
+          !m.resolved &&
+          (m.occurrenceCount || 0) >= 2 &&
+          (!m.dismissedUntil || m.dismissedUntil <= nowIso)
+      ) ?? null
+    : null;
+
   return (
     <div className="space-y-5">
+      {activeReminder && (
+        <ThemeCard className="p-4 border-amber-400/50 bg-amber-500/5 space-y-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-bold text-amber-800 dark:text-amber-200">
+              Recurring Pattern Reminder ({activeReminder.occurrenceCount}x): {activeReminder.title}
+            </div>
+            <ThemeBadge tone="warning">{activeReminder.category}</ThemeBadge>
+          </div>
+          <p className="text-[var(--ff-text-secondary)]">{activeReminder.content}</p>
+          <div className="flex flex-wrap gap-2">
+            <ThemeButton
+              size="sm"
+              variant="primary"
+              onClick={() => {
+                persist(markMemoryResolved(store, uid, activeReminder.id));
+                showToast('Marked as resolved', 'success');
+              }}
+            >
+              Mark Resolved
+            </ThemeButton>
+            <ThemeButton
+              size="sm"
+              variant="secondary"
+              onClick={() => persist(snoozeMemoryReminder(store, activeReminder.id, 24))}
+            >
+              Remind Later (24h)
+            </ThemeButton>
+            <ThemeButton
+              size="sm"
+              variant="ghost"
+              onClick={() => persist(snoozeMemoryReminder(store, activeReminder.id, 24 * 365))}
+            >
+              Dismiss
+            </ThemeButton>
+          </div>
+        </ThemeCard>
+      )}
+
       <ThemeCard className="p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -238,11 +307,28 @@ export const PersonalMemoryOSView: React.FC = () => {
             <div>
               <h1 className="text-lg font-extrabold text-[var(--ff-text-primary)]">Personal Memory OS</h1>
               <p className="text-xs text-[var(--ff-text-muted)]">
-                Local-first Memories, Lessons, Context Recall &amp; Smart Review · Firebase Spark (0 extra reads/writes).
+                IndexedDB Local-First Memories · {(storageBytes / 1024).toFixed(1)} KB used · Firebase Spark (0 reads/writes).
               </p>
             </div>
           </div>
-          <ThemeBadge tone="success">Local-First · Zero AI</ThemeBadge>
+          <div className="flex flex-wrap items-center gap-2">
+            <ThemeButton
+              size="sm"
+              variant={store.settings.automaticMemoryEnabled ? 'primary' : 'secondary'}
+              onClick={() =>
+                persist({
+                  ...store,
+                  settings: {
+                    ...store.settings,
+                    automaticMemoryEnabled: !store.settings.automaticMemoryEnabled,
+                  },
+                })
+              }
+            >
+              Automatic Memory: {store.settings.automaticMemoryEnabled ? 'ON' : 'OFF'}
+            </ThemeButton>
+            <ThemeBadge tone="success">IndexedDB · Zero AI</ThemeBadge>
+          </div>
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
@@ -348,7 +434,9 @@ export const PersonalMemoryOSView: React.FC = () => {
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <h4 className="text-sm font-bold text-[var(--ff-text-primary)]">{m.title}</h4>
-                    <span className="text-[10px] font-mono text-[var(--ff-text-muted)]">{m.category} · v{m.version}</span>
+                    <span className="text-[10px] font-mono text-[var(--ff-text-muted)]">
+                      {m.category} · {m.source.replace(/_/g, ' ')} · v{m.version}
+                    </span>
                   </div>
                   <div className="flex items-center gap-1">
                     <button
@@ -367,9 +455,34 @@ export const PersonalMemoryOSView: React.FC = () => {
                     >
                       <Archive className="w-3.5 h-3.5" />
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => persist(deletePersonalMemory(store, uid, m.id))}
+                      className="p-1.5 rounded-lg text-rose-700 dark:text-rose-300 hover:bg-rose-500/10"
+                      title="Delete"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 </div>
                 <p className="text-[var(--ff-text-secondary)] whitespace-pre-wrap">{m.content}</p>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[10px] font-mono text-[var(--ff-text-muted)]">
+                  <span>
+                    Captured {m.createdAt.slice(0, 10)} · Updated {m.updatedAt.slice(0, 10)}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {typeof m.occurrenceCount === 'number' && m.occurrenceCount > 0 && (
+                      <ThemeBadge tone={m.occurrenceCount >= 2 ? 'warning' : 'neutral'}>
+                        {m.occurrenceCount}x
+                      </ThemeBadge>
+                    )}
+                    <ThemeBadge tone={m.resolved ? 'success' : 'info'}>
+                      {m.observationKind
+                        ? `${m.observationKind} (${Math.round((m.confidence ?? 1) * 100)}%)`
+                        : m.status}
+                    </ThemeBadge>
+                  </div>
+                </div>
               </ThemeCard>
             ))}
           </div>
@@ -491,7 +604,7 @@ export const PersonalMemoryOSView: React.FC = () => {
               <span>{m.title}</span>
               <div className="flex gap-1.5">
                 <ThemeButton variant="secondary" size="sm" onClick={() => persist({ ...store, memories: store.memories.map((x) => (x.id === m.id ? { ...x, archived: false } : x)) })}>Restore</ThemeButton>
-                <button type="button" onClick={() => persist({ ...store, memories: store.memories.filter((x) => x.id !== m.id) })} className="p-1.5 rounded text-rose-700 dark:text-rose-300 hover:bg-rose-500/10" title="Delete permanently"><Trash2 className="w-3.5 h-3.5" /></button>
+                <button type="button" onClick={() => persist(deletePersonalMemory(store, uid, m.id))} className="p-1.5 rounded text-rose-700 dark:text-rose-300 hover:bg-rose-500/10" title="Delete permanently"><Trash2 className="w-3.5 h-3.5" /></button>
               </div>
             </div>
           ))}

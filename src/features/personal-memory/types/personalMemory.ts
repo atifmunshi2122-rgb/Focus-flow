@@ -1,12 +1,19 @@
 /**
  * Personal Memory OS 1.0 + 2.0 — Strongly Typed Local-First Data Model
- * Firebase Spark compliant: ZERO Firestore reads/writes during normal module operation.
+ * Firebase Spark compliant: ZERO Firestore reads/writes/deletes during normal module operation.
  * Zero AI, zero fabricated memories or speculative connections.
  */
 
 export type MemoryImportance = 'low' | 'normal' | 'high' | 'critical';
 
 export type PersonalMemoryCategory =
+  | 'Study Mistakes'
+  | 'Repeated Task Misses'
+  | 'Productivity Patterns'
+  | 'Habit Patterns'
+  | 'Important Decisions'
+  | 'User Preferences'
+  | 'Lessons Learned'
   | 'Personal Preferences'
   | 'Important Information'
   | 'Goals'
@@ -23,10 +30,13 @@ export interface MemoryVersionSnapshot {
   updatedAt: string;
 }
 
+export type MemoryObservationKind = 'observed' | 'inferred';
+
 export interface PersonalMemoryItem {
   id: string;
   ownerUid: string;
   conflictKey?: string; // Optional user-defined key for deterministic conflict detection
+  dedupeKey?: string; // Deterministic key for automatic capture deduplication/recurrence
   title: string;
   content: string;
   category: PersonalMemoryCategory;
@@ -39,7 +49,13 @@ export interface PersonalMemoryItem {
   archived: boolean;
   reminderEnabled: boolean;
   reminderAt?: string | null;
-  source: 'user_created' | 'inbox_classified';
+  dismissedUntil?: string | null;
+  resolved?: boolean;
+  source: 'user_created' | 'inbox_classified' | 'auto_captured' | 'drive_restored';
+  sourceEventIds?: string[];
+  occurrenceCount?: number;
+  observationKind?: MemoryObservationKind;
+  confidence?: number; // 0..1 (1.0 for direct observed facts, <1.0 for inferred patterns)
   version: number;
   versionHistory: MemoryVersionSnapshot[];
   reviewIntervalDays: number;
@@ -83,8 +99,12 @@ export interface MemoryInboxItem {
 export type MemoryTimelineEventType =
   | 'memory_created'
   | 'memory_updated'
+  | 'memory_auto_captured'
+  | 'memory_recurred'
+  | 'memory_resolved'
   | 'memory_archived'
   | 'memory_restored'
+  | 'memory_deleted'
   | 'memory_reviewed'
   | 'memory_learned'
   | 'lesson_created'
@@ -121,7 +141,10 @@ export interface MemoryRelationshipEdge {
 }
 
 export interface PersonalMemorySettings {
+  automaticMemoryEnabled: boolean;
   automaticMistakeCapture: boolean;
+  googleDriveBackupEnabled: boolean;
+  driveSyncIntervalMs: number;
   personalMemoryReminders: boolean;
   beforeYouStartEnabled: boolean;
   popupFrequency: 'once_per_session' | 'due_only' | 'disabled';
@@ -137,7 +160,9 @@ export interface PersonalMemoryStore {
   timeline: MemoryTimelineEvent[];
   relationships: MemoryRelationshipEdge[];
   customCategories: string[];
+  deletedIds?: string[]; // Tombstones to prevent deleted memories from resurrecting during merge/restore
   settings: PersonalMemorySettings;
   lastBackupAt: string | null;
+  updatedAt?: string;
   schemaVersion: 2;
 }

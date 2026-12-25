@@ -24,10 +24,12 @@ export interface MemoryBackupEnvelope {
     inbox: number;
   };
   checksum: string;
+  storeUpdatedAt?: string;
   payload: {
     memories: Array<Record<string, unknown>>;
     lessons: Array<Record<string, unknown>>;
     inbox: Array<Record<string, unknown>>;
+    deletedIds?: string[];
   };
 }
 
@@ -37,11 +39,14 @@ export async function buildVerifiedBackupEnvelope(params: {
   memories: Array<Record<string, unknown>>;
   lessons: Array<Record<string, unknown>>;
   inbox: Array<Record<string, unknown>>;
+  deletedIds?: string[];
+  storeUpdatedAt?: string;
 }): Promise<MemoryBackupEnvelope> {
   const payload = {
     memories: params.memories,
     lessons: params.lessons,
     inbox: params.inbox,
+    ...(params.deletedIds && params.deletedIds.length > 0 ? { deletedIds: params.deletedIds } : {}),
   };
   const checksum = await computeSha256Hex(JSON.stringify(payload));
   const now = new Date().toISOString();
@@ -53,6 +58,7 @@ export async function buildVerifiedBackupEnvelope(params: {
     ownerUid: params.ownerUid,
     createdAt: now,
     exportedAt: now,
+    storeUpdatedAt: params.storeUpdatedAt || now,
     recordCounts: {
       memories: params.memories.length,
       lessons: params.lessons.length,

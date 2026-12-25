@@ -10,6 +10,9 @@ export interface MemorySparkUsageStats {
   driveRequests: number;
   lastBackupBytes: number;
   lastMasterFileId: string | null;
+  lastMasterFolderId: string | null;
+  lastSyncedChecksum: string | null;
+  pendingChangesCount: number;
   backupVersion: number;
   lastExportAt: string | null;
   lastImportAt: string | null;
@@ -25,6 +28,9 @@ export function defaultMemorySparkUsage(): MemorySparkUsageStats {
     driveRequests: 0,
     lastBackupBytes: 0,
     lastMasterFileId: null,
+    lastMasterFolderId: null,
+    lastSyncedChecksum: null,
+    pendingChangesCount: 0,
     backupVersion: 0,
     lastExportAt: null,
     lastImportAt: null,

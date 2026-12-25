@@ -1,21 +1,41 @@
-import React, { useState } from 'react';
-import { Cloud, Download, RefreshCw, ShieldCheck, Upload } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Cloud,
+  CloudDownload,
+  CloudOff,
+  Download,
+  RefreshCw,
+  ShieldCheck,
+  Upload,
+} from 'lucide-react';
 import { useApp } from '../../../context/AppContext.tsx';
-import { requestGoogleDriveToken } from '../../../lib/googleAuthGis.ts';
+import { requestGoogleDriveFileOnlyToken } from '../../../lib/googleAuthGis.ts';
 import type { PersonalMemoryStore } from '../types/personalMemory.ts';
 import {
   appendGatekeeperAuditLog,
   loadGatekeeperAuditLog,
 } from '../gatekeeper/memoryGatekeeper.ts';
 import {
+  applyDriveRestoreStrategy,
   buildVerifiedBackupEnvelope,
+  compareLocalAndRemoteBackup,
+  downloadMasterBackupFromDrive,
+  DRIVE_FOLDER_NAME,
+  DRIVE_MASTER_FILE_NAME,
+  DriveAuthError,
+  findDriveBackupFile,
+  runWithBackoff,
   safeMergeImportFromBackup,
   uploadOrUpdateMasterBackupOnDrive,
+  type SyncComparisonResult,
 } from '../gatekeeper/driveMemoryBackupService.ts';
+import type { MemoryBackupEnvelope } from '../gatekeeper/memoryIntegrity.ts';
 import {
   loadMemorySparkUsage,
   saveMemorySparkUsage,
 } from '../gatekeeper/memoryUsageTracker.ts';
+import { estimatePersonalMemoryStorageBytes } from '../engine/personalMemoryIndexedDb.ts';
 import { analyzeMemoryStorage } from '../gatekeeper/memoryStorageOptimizer.ts';
 import { ThemeBadge, ThemeButton, ThemeCard } from '../../../components/ui/ThemePrimitives.tsx';
 
@@ -34,22 +54,42 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
   // Short-lived Drive token stays strictly in React state (never localStorage/IndexedDB).
   const [driveToken, setDriveToken] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [backupStatus, setBackupStatus] = useState<
+    'idle' | 'syncing' | 'synced' | 'skipped' | 'auth_expired' | 'error'
+  >('idle');
   const [usage, setUsage] = useState(() => loadMemorySparkUsage(uid));
   const [auditLog, setAuditLog] = useState(() => loadGatekeeperAuditLog(uid));
-  const storageReport = analyzeMemoryStorage(store.memories, new Date().toISOString().slice(0, 10), 90);
+  const [pendingRestore, setPendingRestore] = useState<{
+    envelope: MemoryBackupEnvelope;
+    comparison: SyncComparisonResult;
+    fileId: string;
+    folderId?: string;
+  } | null>(null);
 
-  const persistUsage = (next: typeof usage) => {
-    setUsage(next);
-    saveMemorySparkUsage(uid, next);
-  };
+  const inFlightRef = useRef(false);
+  const storageBytes = estimatePersonalMemoryStorageBytes(store);
+  const storageReport = analyzeMemoryStorage(
+    store.memories,
+    new Date().toISOString().slice(0, 10),
+    90
+  );
+
+  const persistUsage = useCallback(
+    (next: typeof usage) => {
+      setUsage(next);
+      saveMemorySparkUsage(uid, next);
+    },
+    [uid]
+  );
 
   const handleConnectDrive = async () => {
     setBusy(true);
     try {
-      const token = await requestGoogleDriveToken({ prompt: 'consent' });
+      const token = await requestGoogleDriveFileOnlyToken({ prompt: 'consent' });
       if (!token) throw new Error('Drive authorization cancelled or unavailable.');
       setDriveToken(token);
-      showToast('Connected to Google Drive (drive.file scope)', 'success');
+      setBackupStatus('idle');
+      showToast('Connected to Google Drive (narrow drive.file scope only)', 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Drive authorization failed', 'error');
     } finally {
@@ -57,53 +97,199 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
     }
   };
 
-  const handleExportToDrive = async () => {
+  const handleBackupNow = useCallback(
+    async (silent = false) => {
+      if (!driveToken) {
+        if (!silent) showToast('Connect Google Drive first', 'info');
+        return;
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        if (!silent) showToast('Offline — local memories are safe; Drive backup will wait.', 'info');
+        return;
+      }
+      if (inFlightRef.current) return;
+
+      inFlightRef.current = true;
+      setBusy(true);
+      setBackupStatus('syncing');
+      try {
+        const nextVersion = usage.backupVersion + 1;
+        const envelope = await buildVerifiedBackupEnvelope({
+          ownerUid: uid,
+          backupVersion: nextVersion,
+          memories: store.memories as unknown as Array<Record<string, unknown>>,
+          lessons: store.lessons as unknown as Array<Record<string, unknown>>,
+          inbox: store.inbox as unknown as Array<Record<string, unknown>>,
+          deletedIds: store.deletedIds,
+          storeUpdatedAt: store.updatedAt,
+        });
+
+        const res = await runWithBackoff(() =>
+          uploadOrUpdateMasterBackupOnDrive({
+            accessToken: driveToken,
+            existingFileId: usage.lastMasterFileId,
+            existingFolderId: usage.lastMasterFolderId,
+            lastSyncedChecksum: usage.lastSyncedChecksum,
+            envelope,
+          })
+        );
+
+        if (res.skippedUnchanged) {
+          setBackupStatus('skipped');
+          if (!silent) {
+            showToast('Backup already up to date (unchanged data skipped)', 'info');
+          }
+          return;
+        }
+
+        const sizeBytes = new TextEncoder().encode(JSON.stringify(envelope)).length;
+        persistUsage({
+          ...usage,
+          driveRequests: usage.driveRequests + 1,
+          lastBackupBytes: sizeBytes,
+          lastMasterFileId: res.fileId,
+          lastMasterFolderId: res.folderId ?? usage.lastMasterFolderId,
+          lastSyncedChecksum: envelope.checksum,
+          pendingChangesCount: 0,
+          backupVersion: nextVersion,
+          lastExportAt: envelope.exportedAt,
+        });
+        onStoreUpdated({
+          ...store,
+          lastBackupAt: envelope.exportedAt,
+        });
+        setBackupStatus('synced');
+        setAuditLog(
+          appendGatekeeperAuditLog(uid, {
+            decision: 'ALLOWED',
+            recordType: 'memory',
+            recordId: res.fileId,
+            reason: res.updatedExisting
+              ? `Updated ${DRIVE_FOLDER_NAME}/${DRIVE_MASTER_FILE_NAME} v${nextVersion} (SHA-256 verified)`
+              : `Created ${DRIVE_FOLDER_NAME}/${DRIVE_MASTER_FILE_NAME} v${nextVersion} (SHA-256 verified)`,
+          })
+        );
+        if (!silent) {
+          showToast(
+            res.updatedExisting
+              ? `Backed up to ${DRIVE_FOLDER_NAME}/${DRIVE_MASTER_FILE_NAME} (v${nextVersion})`
+              : `Created ${DRIVE_FOLDER_NAME}/${DRIVE_MASTER_FILE_NAME} (v${nextVersion})`,
+            'success'
+          );
+        }
+      } catch (err) {
+        if (err instanceof DriveAuthError) {
+          setDriveToken(null);
+          setBackupStatus('auth_expired');
+          showToast(err.message, 'error');
+        } else {
+          setBackupStatus('error');
+          if (!silent) {
+            showToast(err instanceof Error ? err.message : 'Drive backup failed', 'error');
+          }
+        }
+      } finally {
+        inFlightRef.current = false;
+        setBusy(false);
+      }
+    },
+    [driveToken, onStoreUpdated, persistUsage, showToast, store, uid, usage]
+  );
+
+  // Debounced batched backup when Google Drive Backup is enabled and store changes
+  useEffect(() => {
+    if (!store.settings.googleDriveBackupEnabled || !driveToken) return;
+    if (!store.updatedAt || (store.lastBackupAt && store.updatedAt <= store.lastBackupAt)) return;
+    const delayMs = Math.max(3000, Math.min(store.settings.driveSyncIntervalMs || 300_000, 60_000));
+    const timer = window.setTimeout(() => {
+      void handleBackupNow(true);
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [
+    driveToken,
+    handleBackupNow,
+    store.lastBackupAt,
+    store.settings.driveSyncIntervalMs,
+    store.settings.googleDriveBackupEnabled,
+    store.updatedAt,
+  ]);
+
+  const handleRestoreFromDrive = async () => {
     if (!driveToken) {
       showToast('Connect Google Drive first', 'info');
       return;
     }
     setBusy(true);
     try {
-      const nextVersion = usage.backupVersion + 1;
-      const envelope = await buildVerifiedBackupEnvelope({
-        ownerUid: uid,
-        backupVersion: nextVersion,
-        memories: store.memories as unknown as Array<Record<string, unknown>>,
-        lessons: store.lessons as unknown as Array<Record<string, unknown>>,
-        inbox: store.inbox as unknown as Array<Record<string, unknown>>,
-      });
-      const res = await uploadOrUpdateMasterBackupOnDrive({
+      let fileId = usage.lastMasterFileId;
+      let folderId = usage.lastMasterFolderId || undefined;
+      if (!fileId) {
+        const found = await findDriveBackupFile({
+          accessToken: driveToken,
+          folderId,
+        });
+        if (!found) {
+          showToast(`No ${DRIVE_MASTER_FILE_NAME} found in Google Drive`, 'info');
+          return;
+        }
+        fileId = found.fileId;
+        folderId = found.folderId;
+      }
+
+      const envelope = await downloadMasterBackupFromDrive({
         accessToken: driveToken,
-        existingFileId: usage.lastMasterFileId,
-        envelope,
+        fileId,
+        authenticatedUid: uid,
       });
-      const sizeBytes = new TextEncoder().encode(JSON.stringify(envelope)).length;
+      const comparison = compareLocalAndRemoteBackup(store, envelope);
+      setPendingRestore({ envelope, comparison, fileId, folderId });
+    } catch (err) {
+      if (err instanceof DriveAuthError) {
+        setDriveToken(null);
+        setBackupStatus('auth_expired');
+      }
+      showToast(err instanceof Error ? err.message : 'Restore from Drive failed', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmRestoreStrategy = async (
+    strategy: 'merge' | 'keep_local' | 'replace_with_remote'
+  ) => {
+    if (!pendingRestore) return;
+    setBusy(true);
+    try {
+      const report = await applyDriveRestoreStrategy({
+        currentStore: store,
+        authenticatedUid: uid,
+        remoteEnvelope: pendingRestore.envelope,
+        strategy,
+      });
+      onStoreUpdated(report.mergedStore);
       persistUsage({
         ...usage,
-        driveRequests: usage.driveRequests + 1,
-        lastBackupBytes: sizeBytes,
-        lastMasterFileId: res.fileId,
-        backupVersion: nextVersion,
-        lastExportAt: envelope.exportedAt,
+        lastMasterFileId: pendingRestore.fileId,
+        lastMasterFolderId: pendingRestore.folderId ?? usage.lastMasterFolderId,
+        lastImportAt: report.completedAt,
       });
       setAuditLog(
         appendGatekeeperAuditLog(uid, {
           decision: 'ALLOWED',
           recordType: 'memory',
-          recordId: res.fileId,
-          reason: res.updatedExisting
-            ? `Updated master Drive backup v${nextVersion} (SHA-256 verified)`
-            : `Created master Drive backup v${nextVersion} (SHA-256 verified)`,
+          recordId: pendingRestore.fileId,
+          reason: `Drive restore (${strategy}): +${report.imported}, skipped ${report.duplicatesSkipped}, conflicts ${report.conflictsPreserved}`,
         })
       );
+      setPendingRestore(null);
       showToast(
-        res.updatedExisting
-          ? `Updated master Drive backup (v${nextVersion})`
-          : `Created master Drive backup (v${nextVersion})`,
+        strategy === 'keep_local'
+          ? 'Kept local Personal Memory database unchanged.'
+          : `Drive restore (${strategy}): +${report.imported} imported, ${report.conflictsPreserved} conflicts preserved`,
         'success'
       );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Export to Drive failed', 'error');
+      showToast(err instanceof Error ? err.message : 'Apply restore failed', 'error');
     } finally {
       setBusy(false);
     }
@@ -154,6 +340,11 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
     }
   };
 
+  const pendingChanges =
+    store.updatedAt && (!store.lastBackupAt || store.updatedAt > store.lastBackupAt)
+      ? Math.max(1, usage.pendingChangesCount || 1)
+      : 0;
+
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -161,15 +352,37 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-bold text-[var(--ff-text-primary)] inline-flex items-center gap-2">
               <Cloud className="w-4 h-4 text-sky-700 dark:text-sky-300" />
-              Google Drive Backup Bridge
+              Google Drive Visible Backup
             </h3>
-            <ThemeBadge tone={driveToken ? 'success' : 'neutral'}>
-              {driveToken ? 'Connected' : 'Not Connected'}
+            <ThemeBadge tone={driveToken ? 'success' : backupStatus === 'auth_expired' ? 'warning' : 'neutral'}>
+              {driveToken ? 'Connected' : backupStatus === 'auth_expired' ? 'Reconnect Needed' : 'Not Connected'}
             </ThemeBadge>
           </div>
           <p className="text-[11px] text-[var(--ff-text-muted)]">
-            Uses narrow <code className="font-mono">drive.file</code> scope. Access tokens remain in memory only and are never saved to localStorage.
+            Saves one consolidated file at{' '}
+            <code className="font-mono">Google Drive / {DRIVE_FOLDER_NAME} / {DRIVE_MASTER_FILE_NAME}</code>{' '}
+            using narrow <code className="font-mono">drive.file</code> scope. Access tokens stay in memory only and are never written to localStorage or IndexedDB.
           </p>
+
+          <div className="flex items-center justify-between gap-2 rounded-xl bg-[var(--ff-surface-muted)]/40 px-3 py-2">
+            <span className="font-semibold">Google Drive Backup</span>
+            <ThemeButton
+              size="sm"
+              variant={store.settings.googleDriveBackupEnabled ? 'primary' : 'secondary'}
+              onClick={() =>
+                onStoreUpdated({
+                  ...store,
+                  settings: {
+                    ...store.settings,
+                    googleDriveBackupEnabled: !store.settings.googleDriveBackupEnabled,
+                  },
+                })
+              }
+            >
+              {store.settings.googleDriveBackupEnabled ? 'ON' : 'OFF'}
+            </ThemeButton>
+          </div>
+
           <div className="flex flex-wrap gap-2">
             {!driveToken ? (
               <ThemeButton variant="primary" size="sm" onClick={() => void handleConnectDrive()} disabled={busy}>
@@ -177,22 +390,42 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
               </ThemeButton>
             ) : (
               <>
-                <ThemeButton variant="primary" size="sm" onClick={() => void handleExportToDrive()} disabled={busy}>
-                  <Download className="w-3.5 h-3.5" /> Export to Drive (v{usage.backupVersion + 1})
+                <ThemeButton variant="primary" size="sm" onClick={() => void handleBackupNow(false)} disabled={busy}>
+                  <Download className="w-3.5 h-3.5" /> Backup Now
+                </ThemeButton>
+                <ThemeButton variant="secondary" size="sm" onClick={() => void handleRestoreFromDrive()} disabled={busy}>
+                  <CloudDownload className="w-3.5 h-3.5" /> Restore from Google Drive
                 </ThemeButton>
                 <ThemeButton variant="ghost" size="sm" onClick={() => setDriveToken(null)}>
-                  Disconnect
+                  <CloudOff className="w-3.5 h-3.5" /> Disconnect
                 </ThemeButton>
               </>
             )}
             <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-dashed border-[var(--ff-border-color)] font-semibold cursor-pointer">
-              <Upload className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-300" /> Safe-Merge Import JSON
+              <Upload className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-300" /> Import Memory JSON
               <input type="file" accept="application/json" onChange={handleSafeMergeImportFile} className="hidden" />
             </label>
           </div>
-          <div className="text-[11px] font-mono text-[var(--ff-text-muted)]">
-            Last export: {usage.lastExportAt ? usage.lastExportAt.slice(0, 19).replace('T', ' ') : 'Never'} ·
-            Size: {(usage.lastBackupBytes / 1024).toFixed(1)} KB
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono text-[var(--ff-text-muted)] pt-1">
+            <div>
+              <div>Last Backup</div>
+              <strong className="text-[var(--ff-text-primary)]">
+                {store.lastBackupAt ? store.lastBackupAt.slice(0, 16).replace('T', ' ') : 'Never'}
+              </strong>
+            </div>
+            <div>
+              <div>Status</div>
+              <strong className="text-[var(--ff-text-primary)]">{backupStatus}</strong>
+            </div>
+            <div>
+              <div>Pending Changes</div>
+              <strong className="text-[var(--ff-text-primary)]">{pendingChanges}</strong>
+            </div>
+            <div>
+              <div>Storage Usage</div>
+              <strong className="text-[var(--ff-text-primary)]">{(storageBytes / 1024).toFixed(1)} KB</strong>
+            </div>
           </div>
         </ThemeCard>
 
@@ -200,18 +433,18 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold text-[var(--ff-text-primary)] inline-flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-300" />
-              Memory Gatekeeper &amp; Spark Estimates
+              Memory Gatekeeper &amp; Spark Isolation
             </h3>
-            <ThemeBadge tone="info">Local Estimate</ThemeBadge>
+            <ThemeBadge tone="success">0 Firestore Ops</ThemeBadge>
           </div>
           <div className="grid grid-cols-3 gap-2 font-mono">
             <div className="p-2.5 rounded-xl bg-[var(--ff-surface-muted)]/40">
-              <div className="text-[10px] text-[var(--ff-text-muted)]">Reads</div>
-              <div className="text-base font-bold">{usage.estimatedReads}</div>
+              <div className="text-[10px] text-[var(--ff-text-muted)]">Firestore Reads</div>
+              <div className="text-base font-bold">0</div>
             </div>
             <div className="p-2.5 rounded-xl bg-[var(--ff-surface-muted)]/40">
-              <div className="text-[10px] text-[var(--ff-text-muted)]">Writes</div>
-              <div className="text-base font-bold">{usage.estimatedWrites}</div>
+              <div className="text-[10px] text-[var(--ff-text-muted)]">Firestore Writes</div>
+              <div className="text-base font-bold">0</div>
             </div>
             <div className="p-2.5 rounded-xl bg-[var(--ff-surface-muted)]/40">
               <div className="text-[10px] text-[var(--ff-text-muted)]">Drive Calls</div>
@@ -219,19 +452,63 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
             </div>
           </div>
           <p className="text-[11px] text-[var(--ff-text-muted)]">
-            Client Gatekeeper validates schema, UID ownership, size (≤128 KB), duplicates &amp; conflicts. Firestore Security Rules remain the final server boundary.
+            Primary storage is local IndexedDB. Client Gatekeeper validates schema, UID ownership, size (≤128 KB), duplicates &amp; conflicts before Drive export or restore.
           </p>
         </ThemeCard>
       </div>
+
+      {pendingRestore && (
+        <ThemeCard className="p-5 space-y-3 text-xs border-amber-400/50">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-bold text-amber-700 dark:text-amber-300">
+              <AlertTriangle className="w-4 h-4" />
+              <span>Review Google Drive Backup Before Restore</span>
+            </div>
+            <ThemeBadge tone="warning">
+              Newer side: {pendingRestore.comparison.newerSide.toUpperCase()}
+            </ThemeBadge>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono">
+            <div className="p-2 rounded-lg bg-[var(--ff-surface-muted)]/40">
+              Remote only: <strong>{pendingRestore.comparison.remoteOnlyCount}</strong>
+            </div>
+            <div className="p-2 rounded-lg bg-[var(--ff-surface-muted)]/40">
+              Local only: <strong>{pendingRestore.comparison.localOnlyCount}</strong>
+            </div>
+            <div className="p-2 rounded-lg bg-[var(--ff-surface-muted)]/40">
+              Conflicts: <strong>{pendingRestore.comparison.conflictCount}</strong>
+            </div>
+            <div className="p-2 rounded-lg bg-[var(--ff-surface-muted)]/40">
+              Identical: <strong>{pendingRestore.comparison.identicalCount}</strong>
+            </div>
+          </div>
+          <div className="text-[11px] text-[var(--ff-text-muted)]">
+            Local updated: {pendingRestore.comparison.localUpdatedAt || 'Never'} · Drive updated:{' '}
+            {pendingRestore.comparison.remoteUpdatedAt}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <ThemeButton variant="primary" size="sm" onClick={() => void handleConfirmRestoreStrategy('merge')} disabled={busy}>
+              Safe Merge (Preserve Newer)
+            </ThemeButton>
+            <ThemeButton variant="secondary" size="sm" onClick={() => void handleConfirmRestoreStrategy('keep_local')} disabled={busy}>
+              Keep Local Only
+            </ThemeButton>
+            <ThemeButton variant="secondary" size="sm" onClick={() => void handleConfirmRestoreStrategy('replace_with_remote')} disabled={busy}>
+              Replace Local with Drive
+            </ThemeButton>
+            <ThemeButton variant="ghost" size="sm" onClick={() => setPendingRestore(null)}>
+              Cancel
+            </ThemeButton>
+          </div>
+        </ThemeCard>
+      )}
 
       <ThemeCard className="p-4 space-y-2 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="font-bold text-[var(--ff-text-primary)]">
             Hybrid Storage Classification (90d Suggestion Rule — Manual Approval Only)
           </span>
-          <ThemeBadge tone="info">
-            ~{storageReport.estimatedReductionPct}% archivable
-          </ThemeBadge>
+          <ThemeBadge tone="info">~{storageReport.estimatedReductionPct}% archivable</ThemeBadge>
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono">
           <div className="p-2 rounded-lg bg-[var(--ff-surface-muted)]/40">Active: <strong>{storageReport.activeCount}</strong></div>

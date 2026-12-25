@@ -609,7 +609,7 @@ test('Scenario 16 — All previously missed mutating routes await persistence an
     const res2 = await fetch(`http://127.0.0.1:${port}/api/envelopes`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-user-id': 'usr_atif_default' },
-      body: JSON.stringify({ name: 'Groceries Envelope', targetPaise: 500000 }),
+      body: JSON.stringify({ name: 'Groceries Envelope', allocatedPaise: 500000 }),
     });
     assert.equal(res2.status, 201, 'POST /envelopes must return 201 on success');
 

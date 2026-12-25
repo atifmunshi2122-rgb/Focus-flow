@@ -7,17 +7,32 @@ import type {
   LessonMemoryItem,
   MemoryImportance,
   MemoryInboxItem,
+  MemoryObservationKind,
   MemoryRelationshipEdge,
   MemoryTimelineEvent,
   MemoryTimelineEventType,
+  PersonalMemoryCategory,
   PersonalMemoryItem,
   PersonalMemoryStore,
 } from '../types/personalMemory.ts';
+import {
+  PERSONAL_MEMORY_IDB_EVENT,
+  pickNewerMemoryStore,
+  readPersonalMemoryFromIndexedDb,
+  writePersonalMemoryToIndexedDb,
+} from './personalMemoryIndexedDb.ts';
 
 const MEMORY_STORAGE_PREFIX = 'ff_personal_memory_os_v2_';
 const REVIEW_INTERVALS = [1, 3, 7, 14, 30];
 
 export const DEFAULT_MEMORY_CATEGORIES = [
+  'Study Mistakes',
+  'Repeated Task Misses',
+  'Productivity Patterns',
+  'Habit Patterns',
+  'Important Decisions',
+  'User Preferences',
+  'Lessons Learned',
   'Personal Preferences',
   'Important Information',
   'Goals',
@@ -35,8 +50,12 @@ export function defaultPersonalMemoryStore(): PersonalMemoryStore {
     timeline: [],
     relationships: [],
     customCategories: [],
+    deletedIds: [],
     settings: {
+      automaticMemoryEnabled: true,
       automaticMistakeCapture: true,
+      googleDriveBackupEnabled: false,
+      driveSyncIntervalMs: 300_000,
       personalMemoryReminders: true,
       beforeYouStartEnabled: true,
       popupFrequency: 'once_per_session',
@@ -45,6 +64,24 @@ export function defaultPersonalMemoryStore(): PersonalMemoryStore {
       dailyReminderLimit: 5,
     },
     lastBackupAt: null,
+    updatedAt: new Date(0).toISOString(),
+    schemaVersion: 2,
+  };
+}
+
+function normalizeStore(parsed: Partial<PersonalMemoryStore>): PersonalMemoryStore {
+  const defaults = defaultPersonalMemoryStore();
+  return {
+    memories: Array.isArray(parsed.memories) ? parsed.memories : [],
+    lessons: Array.isArray(parsed.lessons) ? parsed.lessons : [],
+    inbox: Array.isArray(parsed.inbox) ? parsed.inbox : [],
+    timeline: Array.isArray(parsed.timeline) ? parsed.timeline : [],
+    relationships: Array.isArray(parsed.relationships) ? parsed.relationships : [],
+    customCategories: Array.isArray(parsed.customCategories) ? parsed.customCategories : [],
+    deletedIds: Array.isArray(parsed.deletedIds) ? parsed.deletedIds : [],
+    settings: { ...defaults.settings, ...(parsed.settings || {}) },
+    lastBackupAt: typeof parsed.lastBackupAt === 'string' ? parsed.lastBackupAt : null,
+    updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : defaults.updatedAt,
     schemaVersion: 2,
   };
 }
@@ -54,36 +91,72 @@ export function loadPersonalMemoryStore(uid?: string | null): PersonalMemoryStor
   try {
     const raw = window.localStorage.getItem(`${MEMORY_STORAGE_PREFIX}${uid || 'usr_guest'}`);
     if (!raw) return defaultPersonalMemoryStore();
-    const parsed = JSON.parse(raw) as Partial<PersonalMemoryStore>;
-    const defaults = defaultPersonalMemoryStore();
-    return {
-      memories: Array.isArray(parsed.memories) ? parsed.memories : [],
-      lessons: Array.isArray(parsed.lessons) ? parsed.lessons : [],
-      inbox: Array.isArray(parsed.inbox) ? parsed.inbox : [],
-      timeline: Array.isArray(parsed.timeline) ? parsed.timeline : [],
-      relationships: Array.isArray(parsed.relationships) ? parsed.relationships : [],
-      customCategories: Array.isArray(parsed.customCategories) ? parsed.customCategories : [],
-      settings: { ...defaults.settings, ...(parsed.settings || {}) },
-      lastBackupAt: typeof parsed.lastBackupAt === 'string' ? parsed.lastBackupAt : null,
-      schemaVersion: 2,
-    };
+    return normalizeStore(JSON.parse(raw) as Partial<PersonalMemoryStore>);
   } catch {
     return defaultPersonalMemoryStore();
   }
+}
+
+/**
+ * IndexedDB-first hydration for Personal Memory OS.
+ * Safely migrates localStorage -> IndexedDB and never overwrites newer state.
+ */
+export async function hydratePersonalMemoryStore(
+  uid?: string | null
+): Promise<PersonalMemoryStore> {
+  const safeUid = uid?.trim() || 'usr_guest';
+  const localFallback =
+    typeof window !== 'undefined' && window.localStorage.getItem(`${MEMORY_STORAGE_PREFIX}${safeUid}`)
+      ? loadPersonalMemoryStore(safeUid)
+      : null;
+
+  const idbRes = await readPersonalMemoryFromIndexedDb(safeUid);
+  const idbStore = idbRes.ok && idbRes.store ? normalizeStore(idbRes.store) : null;
+  const picked = pickNewerMemoryStore(idbStore, localFallback);
+
+  if (!picked.store) {
+    const fresh = defaultPersonalMemoryStore();
+    await writePersonalMemoryToIndexedDb(safeUid, fresh);
+    return fresh;
+  }
+
+  if (picked.winner === 'localstorage') {
+    await writePersonalMemoryToIndexedDb(safeUid, picked.store);
+  } else if (picked.winner === 'indexeddb' && typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(`${MEMORY_STORAGE_PREFIX}${safeUid}`, JSON.stringify(picked.store));
+    } catch {
+      // ignore localStorage quota errors; IndexedDB remains authoritative
+    }
+  }
+
+  return picked.store;
 }
 
 export function savePersonalMemoryStore(
   uid: string | null | undefined,
   store: PersonalMemoryStore
 ): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(
-      `${MEMORY_STORAGE_PREFIX}${uid || 'usr_guest'}`,
-      JSON.stringify(store)
-    );
-  } catch {
-    // ignore storage quota errors
+  const safeUid = uid?.trim() || 'usr_guest';
+  const stamped: PersonalMemoryStore = {
+    ...store,
+    updatedAt: new Date().toISOString(),
+  };
+
+  void writePersonalMemoryToIndexedDb(safeUid, stamped);
+
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(
+        `${MEMORY_STORAGE_PREFIX}${safeUid}`,
+        JSON.stringify(stamped)
+      );
+      window.dispatchEvent(
+        new CustomEvent(PERSONAL_MEMORY_IDB_EVENT, { detail: { uid: safeUid, store: stamped } })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
   }
 }
 
@@ -438,12 +511,17 @@ export function restorePersonalMemoryBackup(
   }
 
   const memIds = new Set(current.memories.map((m) => m.id));
+  const deletedSet = new Set(current.deletedIds || []);
   const mergedMemories = [...current.memories];
   let addedMemories = 0;
   let skippedDuplicates = 0;
 
   for (const m of parsed.memories) {
     if (!m || !m.id) continue;
+    if (deletedSet.has(m.id)) {
+      skippedDuplicates += 1;
+      continue;
+    }
     if (memIds.has(m.id)) {
       skippedDuplicates += 1;
       continue;
@@ -474,5 +552,207 @@ export function restorePersonalMemoryBackup(
       lessons: mergedLessons,
       lastBackupAt: new Date().toISOString(),
     },
+  };
+}
+
+const SENSITIVE_PATTERNS: RegExp[] = [
+  /\b(nvapi|sk|pk|ghp|gho|AIza|xoxb|xoxp)-[A-Za-z0-9_-]{10,}\b/i,
+  /\bBearer\s+[A-Za-z0-9._-]{12,}\b/i,
+  /\b(password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|cvv|pin)\s*[:=]\s*\S+/i,
+  /\b(?:\d[ -]*?){13,19}\b/, // Potential payment card numbers
+];
+
+/** Blocks passwords, API keys, tokens, and financial credentials from automatic capture. */
+export function containsSensitivePersonalData(text: string): boolean {
+  if (!text) return false;
+  return SENSITIVE_PATTERNS.some((re) => re.test(text));
+}
+
+export interface AutoCaptureMemoryInput {
+  sourceEventId: string;
+  dedupeKey: string;
+  title: string;
+  content: string;
+  category: PersonalMemoryCategory;
+  observationKind: MemoryObservationKind;
+  confidence?: number;
+  topicId?: string;
+  taskId?: string;
+  tags?: string[];
+  importance?: MemoryImportance;
+}
+
+export interface AutoCaptureResult {
+  captured: boolean;
+  isRecurrence: boolean;
+  shouldRemind: boolean;
+  reason?: string;
+  memory?: PersonalMemoryItem;
+  store: PersonalMemoryStore;
+}
+
+/**
+ * Deterministic local-only automatic memory capture.
+ * - Never invents events or infers mistakes from missing data.
+ * - Blocks sensitive credentials/secrets.
+ * - Deduplicates by sourceEventId and updates recurrence count for matching dedupeKey.
+ */
+export function autoCaptureMemoryEvent(
+  store: PersonalMemoryStore,
+  ownerUid: string,
+  input: AutoCaptureMemoryInput,
+  todayStr: string
+): AutoCaptureResult {
+  if (!store.settings.automaticMemoryEnabled) {
+    return { captured: false, isRecurrence: false, shouldRemind: false, reason: 'automatic_capture_disabled', store };
+  }
+  if (!input.sourceEventId.trim() || !input.dedupeKey.trim() || !input.title.trim() || !input.content.trim()) {
+    return { captured: false, isRecurrence: false, shouldRemind: false, reason: 'missing_evidence', store };
+  }
+  if (containsSensitivePersonalData(input.title) || containsSensitivePersonalData(input.content)) {
+    return { captured: false, isRecurrence: false, shouldRemind: false, reason: 'sensitive_data_blocked', store };
+  }
+
+  // Exact event ID deduplication
+  if (store.memories.some((m) => m.sourceEventIds?.includes(input.sourceEventId))) {
+    return { captured: false, isRecurrence: false, shouldRemind: false, reason: 'duplicate_source_event', store };
+  }
+
+  const now = new Date().toISOString();
+  const deletedSet = new Set(store.deletedIds || []);
+  const existing = store.memories.find(
+    (m) => !m.archived && m.dedupeKey === input.dedupeKey && !deletedSet.has(m.id)
+  );
+
+  if (existing) {
+    const nextCount = (existing.occurrenceCount || 1) + 1;
+    const isDismissed =
+      Boolean(existing.dismissedUntil) && existing.dismissedUntil! > now;
+    const shouldRemind =
+      store.settings.personalMemoryReminders &&
+      !existing.resolved &&
+      !isDismissed &&
+      nextCount >= 2;
+
+    const updated: PersonalMemoryItem = {
+      ...existing,
+      occurrenceCount: nextCount,
+      sourceEventIds: Array.from(new Set([...(existing.sourceEventIds || []), input.sourceEventId])).slice(-50),
+      content: input.content.trim() || existing.content,
+      resolved: false,
+      updatedAt: now,
+    };
+
+    const nextStore: PersonalMemoryStore = {
+      ...store,
+      memories: store.memories.map((m) => (m.id === existing.id ? updated : m)),
+      timeline: appendTimeline(store.timeline, ownerUid, 'memory_recurred', updated.title, updated.id, now),
+    };
+    return {
+      captured: true,
+      isRecurrence: true,
+      shouldRemind,
+      memory: updated,
+      store: nextStore,
+    };
+  }
+
+  const confidence =
+    input.observationKind === 'observed'
+      ? 1
+      : Math.max(0.1, Math.min(0.95, input.confidence ?? 0.75));
+
+  const memory: PersonalMemoryItem = {
+    id: `mem_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    ownerUid,
+    dedupeKey: input.dedupeKey.trim(),
+    title: input.title.trim(),
+    content: input.content.trim(),
+    category: input.category,
+    tags: Array.from(new Set((input.tags || []).map((t) => t.trim()).filter(Boolean))),
+    topicId: input.topicId?.trim() || undefined,
+    taskId: input.taskId?.trim() || undefined,
+    importance: input.importance || 'normal',
+    pinned: false,
+    archived: false,
+    reminderEnabled: true,
+    reminderAt: null,
+    dismissedUntil: null,
+    resolved: false,
+    source: 'auto_captured',
+    sourceEventIds: [input.sourceEventId],
+    occurrenceCount: 1,
+    observationKind: input.observationKind,
+    confidence,
+    version: 1,
+    versionHistory: [],
+    reviewIntervalDays: 1,
+    nextReviewAt: addDaysYmd(todayStr, 1),
+    reviewCount: 0,
+    status: 'active',
+    createdAt: now,
+    updatedAt: now,
+    schemaVersion: 1,
+  };
+
+  return {
+    captured: true,
+    isRecurrence: false,
+    shouldRemind: false,
+    memory,
+    store: {
+      ...store,
+      memories: [memory, ...store.memories],
+      timeline: appendTimeline(store.timeline, ownerUid, 'memory_auto_captured', memory.title, memory.id, now),
+    },
+  };
+}
+
+export function deletePersonalMemory(
+  store: PersonalMemoryStore,
+  ownerUid: string,
+  memoryId: string
+): PersonalMemoryStore {
+  const target = store.memories.find((m) => m.id === memoryId);
+  const now = new Date().toISOString();
+  return {
+    ...store,
+    memories: store.memories.filter((m) => m.id !== memoryId),
+    deletedIds: Array.from(new Set([...(store.deletedIds || []), memoryId])).slice(-500),
+    timeline: target
+      ? appendTimeline(store.timeline, ownerUid, 'memory_deleted', target.title, memoryId, now)
+      : store.timeline,
+  };
+}
+
+export function markMemoryResolved(
+  store: PersonalMemoryStore,
+  ownerUid: string,
+  memoryId: string
+): PersonalMemoryStore {
+  const now = new Date().toISOString();
+  let title = 'Memory';
+  return {
+    ...store,
+    memories: store.memories.map((m) => {
+      if (m.id !== memoryId) return m;
+      title = m.title;
+      return { ...m, resolved: true, status: 'learned' as const, updatedAt: now };
+    }),
+    timeline: appendTimeline(store.timeline, ownerUid, 'memory_resolved', title, memoryId, now),
+  };
+}
+
+export function snoozeMemoryReminder(
+  store: PersonalMemoryStore,
+  memoryId: string,
+  hours = 24
+): PersonalMemoryStore {
+  const until = new Date(Date.now() + hours * 3600_000).toISOString();
+  return {
+    ...store,
+    memories: store.memories.map((m) =>
+      m.id === memoryId ? { ...m, dismissedUntil: until, updatedAt: new Date().toISOString() } : m
+    ),
   };
 }

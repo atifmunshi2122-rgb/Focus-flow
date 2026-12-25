@@ -5,6 +5,7 @@ import {
   acceptQuest,
   createPersonalQuest,
   enqueueSystemNotification,
+  hydrateSystemPopupFromIndexedDb,
   loadSystemPopupState,
   recordQuestProgress,
   SYSTEM_POPUP_EVENT,
@@ -24,6 +25,9 @@ export const SystemQuestsSection: React.FC = () => {
 
   useEffect(() => {
     setState(loadSystemPopupState(uid));
+    void hydrateSystemPopupFromIndexedDb(uid).then((hydrated) => {
+      setState(hydrated);
+    });
     const onUpdate = (e: Event) => {
       const detail = (e as CustomEvent<SystemPopupState>).detail;
       if (detail && detail.uid === (uid?.trim() || 'usr_guest')) {
@@ -67,7 +71,10 @@ export const SystemQuestsSection: React.FC = () => {
               RPG System Quests & Notifications
             </h3>
             <p className="text-xs opacity-75">
-              Verified Level {state.level} ({state.totalXP} Quest XP) • Local-first IndexedDB queue
+              {state.isAuthoritativeXP ? 'Server-Verified' : uid ? 'Syncing with Server' : 'Guest Local'} Level {state.level} ({state.totalXP} XP) • IndexedDB-first queue
+              {(state.pendingOfflineSources?.length ?? 0) > 0
+                ? ` • ${state.pendingOfflineSources!.length} pending verification`
+                : ''}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -153,13 +160,21 @@ export const SystemQuestsSection: React.FC = () => {
                       </span>
                     </div>
                   ))}
-                  <ThemeButton
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => setState(recordQuestProgress(uid, q.id, 1))}
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5" /> Log +1 Verified Progress
-                  </ThemeButton>
+                  {q.cadence === 'personal' ? (
+                    <ThemeButton
+                      size="sm"
+                      variant="secondary"
+                      onClick={() =>
+                        setState(recordQuestProgress(uid, q.id, 1, { selfReported: true }))
+                      }
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" /> Log +1 (SELF-REPORTED)
+                    </ThemeButton>
+                  ) : (
+                    <div className="text-[11px] opacity-65">
+                      Auto-tracked from real verified completions (no manual claim).
+                    </div>
+                  )}
                 </div>
               ))}
             </div>

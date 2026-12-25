@@ -4097,10 +4097,17 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(payload),
       })) as import('../features/gamification/types.ts').AwardXPResponse | null;
-      if (result?.awarded) {
-        const { recordVerifiedActivityForQuests } = await import(
+      if (result && result.awarded) {
+        const { reconcileAuthoritativeXP, recordVerifiedActivityForQuests } = await import(
           '../features/gamification/systemPopup/systemPopupStore.ts'
         );
+        if (result.profile && typeof result.profile.totalXP === 'number') {
+          reconcileAuthoritativeXP(
+            auth.currentUser?.uid ?? null,
+            result.profile.totalXP,
+            result.newLevel
+          );
+        }
         recordVerifiedActivityForQuests(
           auth.currentUser?.uid ?? null,
           payload.source,
@@ -4109,10 +4116,12 @@ export const api = {
       }
       return result;
     } catch {
-      const { recordVerifiedActivityForQuests } = await import(
+      // Never advance verified system quest progress when the authoritative award fails.
+      // Queue as pending verification instead so it can be reconciled after reconnect.
+      const { queuePendingOfflineActivity } = await import(
         '../features/gamification/systemPopup/systemPopupStore.ts'
       );
-      recordVerifiedActivityForQuests(
+      queuePendingOfflineActivity(
         auth.currentUser?.uid ?? null,
         payload.source,
         payload.sourceId

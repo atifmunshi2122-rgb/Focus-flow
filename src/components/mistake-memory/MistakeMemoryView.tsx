@@ -25,6 +25,11 @@ import type {
   MistakeSourceModule,
   ReviewOutcome,
 } from '../../types/mistakeMemory.ts';
+import {
+  autoCaptureMemoryEvent,
+  loadPersonalMemoryStore,
+  savePersonalMemoryStore,
+} from '../../features/personal-memory/engine/personalMemoryEngine.ts';
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput } from '../ui/ThemePrimitives.tsx';
 
 type MistakeTab = 'overview' | 'notes' | 'repeated' | 'review' | 'analytics' | 'settings';
@@ -90,6 +95,36 @@ export const MistakeMemoryView: React.FC = () => {
       todayStr
     );
     persist(res.store);
+    if ((res.action === 'created' || res.action === 'repeated') && res.record) {
+      const rec = res.record;
+      const memStore = loadPersonalMemoryStore(uid);
+      const memCat =
+        sourceModule === 'study_revision' || sourceModule === 'exam_simulator' || sourceModule === 'study_quiz'
+          ? 'Study Mistakes'
+          : sourceModule === 'tasks_planner'
+          ? 'Repeated Task Misses'
+          : 'Lessons Learned';
+      const memRes = autoCaptureMemoryEvent(
+        memStore,
+        uid,
+        {
+          sourceEventId: rec.eventIds[rec.eventIds.length - 1] || now,
+          dedupeKey: rec.compositeKey,
+          title: rec.title,
+          content: rec.correctAnswer
+            ? `Correction: ${rec.correctAnswer}${rec.userAnswer ? ` (was: ${rec.userAnswer})` : ''}`
+            : rec.reason || rec.title,
+          category: memCat,
+          observationKind: 'observed',
+          topicId: rec.topicId,
+          tags: [sourceModule, classification],
+        },
+        todayStr
+      );
+      if (memRes.captured) {
+        savePersonalMemoryStore(uid, memRes.store);
+      }
+    }
     setTitle('');
     setTopicName('');
     setUserAnswer('');

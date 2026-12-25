@@ -1,32 +1,49 @@
 /**
- * Durable Firestore persistence adapter for Authoritative Gamification State.
+ * Atomic Durable Firestore Persistence Adapter for Authoritative Gamification State.
  *
- * - Used by server/routes/gamification.routes.ts when Firebase Admin credentials
- *   are configured (production / Vercel), eliminating reliance on ephemeral /tmp JSON.
- * - Falls back cleanly when running locally without service-account credentials or
- *   for guest users (guest_*, default_user).
- * - Spark-friendly: 1 doc read to hydrate user state (users/{uid}/gamification/state),
- *   1 batched write on verified XP award (state doc + newly minted event docs).
+ * Security & Integrity Invariants:
+ * - Uses Firestore transactions (runTransaction) to prevent concurrent XP overwrites
+ *   and duplicate reward minting on retries.
+ * - Uses deterministic event document IDs scoped strictly under users/{uid}/gamificationEvents/{tx.id}.
+ * - Enforces uniqueness for both event IDs and (source, sourceId) pairs via sourceKey markers.
+ * - For authenticated production users on Vercel, throws explicit persistence errors
+ *   instead of silently falling back to ephemeral /tmp JSON.
+ * - Spark-friendly: 1 doc read to hydrate user state, 1 atomic transaction on verified award.
  */
 
 import type { DatabaseSchema } from './db.js';
 import type { UserGamificationProfile, XPTransaction } from '../src/features/gamification/types.js';
 import { getAdminFirestore, hasServiceAccountCredentials } from './firebaseAdmin.js';
 
-function isDurableFirebaseUser(userId: string): boolean {
-  return Boolean(
-    userId &&
-      !userId.startsWith('guest_') &&
-      userId !== 'default_user' &&
-      hasServiceAccountCredentials()
-  );
+export function isDurableFirebaseUserId(userId: string): boolean {
+  return Boolean(userId && !userId.startsWith('guest_') && userId !== 'default_user');
+}
+
+function isProductionRuntime(): boolean {
+  return process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV);
+}
+
+export class GamificationPersistenceError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'GamificationPersistenceError';
+  }
 }
 
 export async function hydrateUserGamificationFromFirestore(
   db: DatabaseSchema,
   userId: string
 ): Promise<boolean> {
-  if (!isDurableFirebaseUser(userId)) return false;
+  if (!isDurableFirebaseUserId(userId)) return false;
+
+  if (!hasServiceAccountCredentials()) {
+    if (isProductionRuntime()) {
+      throw new GamificationPersistenceError(
+        'Firebase Admin credentials missing in production; refusing ephemeral JSON storage for authenticated XP.'
+      );
+    }
+    return false;
+  }
 
   try {
     const adminDb = getAdminFirestore();
@@ -34,16 +51,17 @@ export async function hydrateUserGamificationFromFirestore(
     const stateSnap = await stateRef.get();
     if (!stateSnap.exists) return true;
 
-    const data = stateSnap.data() as {
-      profile?: UserGamificationProfile;
-      recentEventIds?: string[];
-    } | undefined;
+    const data = stateSnap.data() as
+      | {
+          profile?: UserGamificationProfile;
+          recentEventIds?: string[];
+        }
+      | undefined;
 
     if (data?.profile && data.profile.userId === userId) {
       db.gamificationProfiles = db.gamificationProfiles || [];
       const idx = db.gamificationProfiles.findIndex((p) => p.userId === userId);
       if (idx >= 0) {
-        // Keep whichever snapshot has higher totalXP or newer updatedAt
         const existing = db.gamificationProfiles[idx];
         if ((data.profile.totalXP || 0) >= (existing.totalXP || 0)) {
           db.gamificationProfiles[idx] = data.profile;
@@ -53,7 +71,6 @@ export async function hydrateUserGamificationFromFirestore(
       }
     }
 
-    // Hydrate recent event IDs into xpTransactions for idempotency checks
     if (Array.isArray(data?.recentEventIds) && data.recentEventIds.length > 0) {
       db.xpTransactions = db.xpTransactions || [];
       const existingIds = new Set(db.xpTransactions.map((t) => t.id));
@@ -75,8 +92,10 @@ export async function hydrateUserGamificationFromFirestore(
 
     return true;
   } catch (err) {
-    console.warn('[GamificationFirestore] Failed to hydrate user state:', err);
-    return false;
+    if (err instanceof GamificationPersistenceError) throw err;
+    throw new GamificationPersistenceError(
+      `Failed to read authoritative XP state from Firestore: ${err instanceof Error ? err.message : 'unknown error'}`
+    );
   }
 }
 
@@ -84,42 +103,101 @@ export async function persistUserGamificationToFirestore(
   userId: string,
   profile: UserGamificationProfile,
   newTransactions: XPTransaction[]
-): Promise<boolean> {
-  if (!isDurableFirebaseUser(userId)) return false;
+): Promise<{ persisted: boolean; duplicateSkipped: boolean }> {
+  if (!isDurableFirebaseUserId(userId)) {
+    return { persisted: false, duplicateSkipped: false };
+  }
+
+  if (!hasServiceAccountCredentials()) {
+    if (isProductionRuntime()) {
+      throw new GamificationPersistenceError(
+        'Firebase Admin credentials missing in production; refusing ephemeral JSON write for authenticated XP.'
+      );
+    }
+    return { persisted: false, duplicateSkipped: false };
+  }
+
+  if (profile.userId !== userId) {
+    throw new GamificationPersistenceError('Cross-user XP profile write rejected.');
+  }
+
+  const adminDb = getAdminFirestore();
+  const userRef = adminDb.collection('users').doc(userId);
+  const stateRef = userRef.collection('gamification').doc('state');
 
   try {
-    const adminDb = getAdminFirestore();
-    const userRef = adminDb.collection('users').doc(userId);
-    const stateRef = userRef.collection('gamification').doc('state');
-    const stateSnap = await stateRef.get();
-    const prevRecent = Array.isArray(stateSnap.data()?.recentEventIds)
-      ? (stateSnap.data()!.recentEventIds as string[])
-      : [];
+    return await adminDb.runTransaction(async (tx) => {
+      const stateSnap = await tx.get(stateRef);
+      const prevData = stateSnap.exists
+        ? (stateSnap.data() as {
+            profile?: UserGamificationProfile;
+            recentEventIds?: string[];
+            recentSourceKeys?: string[];
+          })
+        : undefined;
 
-    const mergedRecentIds = Array.from(
-      new Set([...prevRecent, ...newTransactions.map((t) => t.id)])
-    ).slice(-250);
+      const prevRecentIds = Array.isArray(prevData?.recentEventIds) ? prevData!.recentEventIds : [];
+      const prevSourceKeys = Array.isArray(prevData?.recentSourceKeys)
+        ? prevData!.recentSourceKeys
+        : [];
+      const prevIdSet = new Set(prevRecentIds);
+      const prevSourceSet = new Set(prevSourceKeys);
 
-    const batch = adminDb.batch();
-    batch.set(
-      stateRef,
-      {
-        profile,
-        recentEventIds: mergedRecentIds,
-        updatedAt: new Date().toISOString(),
-      },
-      { merge: true }
-    );
+      // Filter strictly to transactions that have not already been committed by event ID or (source, sourceId)
+      const freshTransactions: XPTransaction[] = [];
+      for (const item of newTransactions) {
+        if (item.userId !== userId) {
+          throw new GamificationPersistenceError('Cross-user XP event rejected.');
+        }
+        const sourceKey = `${item.source}:${item.sourceId}`;
+        if (prevIdSet.has(item.id) || prevSourceSet.has(sourceKey)) {
+          continue;
+        }
+        const evRef = userRef.collection('gamificationEvents').doc(item.id);
+        const evSnap = await tx.get(evRef);
+        if (evSnap.exists) {
+          prevIdSet.add(item.id);
+          continue;
+        }
+        freshTransactions.push(item);
+        prevIdSet.add(item.id);
+        prevSourceSet.add(sourceKey);
+      }
 
-    for (const tx of newTransactions) {
-      const evRef = userRef.collection('gamificationEvents').doc(tx.id);
-      batch.set(evRef, tx, { merge: true });
-    }
+      if (freshTransactions.length === 0) {
+        return { persisted: true, duplicateSkipped: true };
+      }
 
-    await batch.commit();
-    return true;
+      // Never overwrite a higher valid authoritative XP total with a stale snapshot
+      const existingXP = prevData?.profile?.totalXP || 0;
+      const mergedProfile: UserGamificationProfile =
+        (profile.totalXP || 0) >= existingXP ? profile : (prevData!.profile as UserGamificationProfile);
+
+      const mergedRecentIds = Array.from(prevIdSet).slice(-250);
+      const mergedSourceKeys = Array.from(prevSourceSet).slice(-250);
+
+      tx.set(
+        stateRef,
+        {
+          profile: mergedProfile,
+          recentEventIds: mergedRecentIds,
+          recentSourceKeys: mergedSourceKeys,
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      );
+
+      for (const item of freshTransactions) {
+        const evRef = userRef.collection('gamificationEvents').doc(item.id);
+        tx.set(evRef, item);
+      }
+
+      return { persisted: true, duplicateSkipped: false };
+    });
   } catch (err) {
-    console.warn('[GamificationFirestore] Failed to persist user XP state:', err);
-    return false;
+    if (err instanceof GamificationPersistenceError) throw err;
+    throw new GamificationPersistenceError(
+      `Atomic Firestore XP transaction failed: ${err instanceof Error ? err.message : 'unknown error'}`
+    );
   }
 }

@@ -440,9 +440,13 @@ export function setGisDualCopyToken(token: string | null): void {
 export async function requestGoogleDriveToken(options?: {
   loginHint?: string | null;
   prompt?: 'select_account' | 'consent' | '';
+  scopes?: string[];
 }): Promise<string> {
   const clientId = getGoogleOAuthClientId();
-  const scopes = GOOGLE_DRIVE_SHEETS_SCOPES.join(' ');
+  const scopes = (options?.scopes && options.scopes.length > 0
+    ? options.scopes
+    : GOOGLE_DRIVE_SHEETS_SCOPES
+  ).join(' ');
 
   // Load Google Identity Services client script
   await loadGoogleIdentityServicesScript();
@@ -528,6 +532,22 @@ export async function requestGoogleDriveToken(options?: {
         reject(initErr);
       }
     }
+  });
+}
+
+/**
+ * Requests an incremental OAuth 2.0 Access Token scoped strictly to `drive.file`
+ * (only files/folders created or opened by FocusFlow) for Personal Memory Backup.
+ * Access token is returned in memory only and never persisted to localStorage or IndexedDB.
+ */
+export async function requestGoogleDriveFileOnlyToken(options?: {
+  loginHint?: string | null;
+  prompt?: 'select_account' | 'consent' | '';
+}): Promise<string> {
+  return requestGoogleDriveToken({
+    loginHint: options?.loginHint,
+    prompt: options?.prompt ?? 'consent',
+    scopes: ['https://www.googleapis.com/auth/drive.file'],
   });
 }
 
