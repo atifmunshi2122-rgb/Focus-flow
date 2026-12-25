@@ -41,7 +41,7 @@
 
 ### 📚 Study OS, Career & Personal OS Suite
 - **Study OS:** Multi-tier syllabus tracker, Ebbinghaus spaced-repetition queue, Exam Hall Simulator, Mistake Notebook, and 2-column print-ready cheat sheets.
-- **Personal Memory OS & Mistake Memory OS:** Local-first memory & lesson vault with SHA-256 integrity Gatekeeper, 90-day archive classifier, and Google Drive backup/restore.
+- **Personal Memory OS & Unified Memory Migration:** IndexedDB-first (`focusflow_personal_memory_os_db`) local memory & lesson vault with deterministic automatic capture, sensitive-data blocking, SHA-256 integrity Gatekeeper, visible Google Drive backup (`Google Drive / FocusFlow Backups / Personal Memory Backup.json` via `drive.file` scope), and an idempotent **Import Older Memories** migration system (Mistake Memory, Decision Journal, Nightly Journal, unlocked Time Capsules, plus opt-in Cloud Study Mistakes) with **0 Firestore operations**.
 - **Fitness 2.0 & Fitness Passport:** Smart Workout Studio, Exercise Academy, Mobility & Posture Studio, Sports Activity Center, Recovery Center, and SVG Activity Stamp Passport.
 - **Standalone Lifestyle Modules:** Personal Diary OS, Device Command Center, Personal Environment Studio, Opportunity OS, 3D My Home, and Avatar Studio.
 
@@ -109,6 +109,9 @@ npm run dev
 | [BACKUP_RECOVERY_GUIDE.md](./BACKUP_RECOVERY_GUIDE.md) | Backup, recovery & retention procedures |
 | [SECURITY_CHECKLIST.md](./SECURITY_CHECKLIST.md) | Security controls & Firestore isolation |
 | [CHANGELOG.md](./CHANGELOG.md) | Release history & feature log |
+| [UNIFIED_MEMORY_MIGRATION_AUDIT.md](./UNIFIED_MEMORY_MIGRATION_AUDIT.md) | Legacy memory sources audit & Spark isolation matrix |
+| [UNIFIED_MEMORY_MIGRATION_IMPLEMENTATION.md](./UNIFIED_MEMORY_MIGRATION_IMPLEMENTATION.md) | Unified Memory Migration architecture & deduplication |
+| [UNIFIED_MEMORY_MIGRATION_TEST_REPORT.md](./UNIFIED_MEMORY_MIGRATION_TEST_REPORT.md) | Migration test results & regression verification |
 
 ---
 
