@@ -19,6 +19,18 @@
       <stop offset="70%" stop-color="#8b5cf6" />
       <stop offset="100%" stop-color="#ec4899" stop-opacity="0" />
     </linearGradient>
+    <linearGradient id="shimmer" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0" />
+      <stop offset="50%" stop-color="#ffffff" stop-opacity="0.7" />
+      <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0" />
+    </linearGradient>
+    <filter id="softGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="3" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
     <linearGradient id="titleGrad" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0%" stop-color="#f8fafc" />
       <stop offset="55%" stop-color="#bae6fd" />
@@ -31,18 +43,57 @@
 
   <rect width="1280" height="340" rx="22" fill="url(#bg)" />
   <rect width="1280" height="340" rx="22" fill="url(#grid)" />
-  <rect width="1280" height="340" rx="22" fill="url(#glowCyan)" />
-  <rect width="1280" height="340" rx="22" fill="url(#glowViolet)" />
-  <rect x="1" y="1" width="1278" height="338" rx="21" fill="none" stroke="#38bdf8" stroke-opacity="0.22" stroke-width="1.5" />
+  <rect width="1280" height="340" rx="22" fill="url(#glowCyan)">
+    <animate attributeName="opacity" values="0.7;1;0.7" dur="6s" repeatCount="indefinite" />
+  </rect>
+  <rect width="1280" height="340" rx="22" fill="url(#glowViolet)">
+    <animate attributeName="opacity" values="1;0.65;1" dur="7.5s" repeatCount="indefinite" />
+  </rect>
+  <rect x="1" y="1" width="1278" height="338" rx="21" fill="none" stroke="#38bdf8" stroke-opacity="0.24" stroke-width="1.5" />
   <rect x="0" y="0" width="1280" height="3" fill="url(#accentLine)" />
   <rect x="0" y="337" width="1280" height="3" fill="url(#accentLine)" />
+  <!-- Animated shimmer sweep along top & bottom edges -->
+  <rect x="-260" y="0" width="260" height="3.5" fill="url(#shimmer)">
+    <animate attributeName="x" values="-260;1280" dur="4.5s" repeatCount="indefinite" />
+  </rect>
+  <rect x="1280" y="336.5" width="260" height="3.5" fill="url(#shimmer)">
+    <animate attributeName="x" values="1280;-260" dur="5.2s" repeatCount="indefinite" />
+  </rect>
 
-  <!-- Decorative geometric reticle on right -->
-  <g transform="translate(1060, 170)" opacity="0.55">
-    <circle r="108" fill="none" stroke="#38bdf8" stroke-opacity="0.18" stroke-width="1.5" />
-    <circle r="82" fill="none" stroke="#8b5cf6" stroke-opacity="0.28" stroke-width="1.5" stroke-dasharray="6 6" />
-    <polygon points="0,-58 50,-29 50,29 0,58 -50,29 -50,-29" fill="#0f172a" fill-opacity="0.5" stroke="#38bdf8" stroke-opacity="0.55" stroke-width="2" />
-    <polygon points="0,-32 28,-16 28,16 0,32 -28,16 -28,-16" fill="none" stroke="#c4b5fd" stroke-opacity="0.7" stroke-width="1.5" />
+  <!-- Subtle floating ambient particles -->
+  <g fill="#7dd3fc">
+    <circle cx="880" cy="300" r="2" opacity="0.55">
+      <animate attributeName="cy" values="310;40" dur="9s" repeatCount="indefinite" />
+      <animate attributeName="opacity" values="0;0.7;0" dur="9s" repeatCount="indefinite" />
+    </circle>
+    <circle cx="960" cy="260" r="1.5" opacity="0.5" fill="#c4b5fd">
+      <animate attributeName="cy" values="320;60" dur="11s" begin="1.5s" repeatCount="indefinite" />
+      <animate attributeName="opacity" values="0;0.65;0" dur="11s" begin="1.5s" repeatCount="indefinite" />
+    </circle>
+    <circle cx="1140" cy="290" r="2.2" opacity="0.5" fill="#ec4899">
+      <animate attributeName="cy" values="315;30" dur="10s" begin="3s" repeatCount="indefinite" />
+      <animate attributeName="opacity" values="0;0.6;0" dur="10s" begin="3s" repeatCount="indefinite" />
+    </circle>
+    <circle cx="780" cy="280" r="1.6" opacity="0.45" fill="#34d399">
+      <animate attributeName="cy" values="320;50" dur="12s" begin="2s" repeatCount="indefinite" />
+      <animate attributeName="opacity" values="0;0.55;0" dur="12s" begin="2s" repeatCount="indefinite" />
+    </circle>
+  </g>
+
+  <!-- Decorative animated geometric reticle on right -->
+  <g transform="translate(1060, 170)" opacity="0.72">
+    <circle r="108" fill="none" stroke="#38bdf8" stroke-opacity="0.22" stroke-width="1.5" stroke-dasharray="18 10">
+      <animateTransform attributeName="transform" type="rotate" from="0" to="360" dur="36s" repeatCount="indefinite" />
+    </circle>
+    <circle r="82" fill="none" stroke="#8b5cf6" stroke-opacity="0.4" stroke-width="1.8" stroke-dasharray="6 8">
+      <animateTransform attributeName="transform" type="rotate" from="360" to="0" dur="22s" repeatCount="indefinite" />
+    </circle>
+    <polygon points="0,-58 50,-29 50,29 0,58 -50,29 -50,-29" fill="#0f172a" fill-opacity="0.6" stroke="#38bdf8" stroke-opacity="0.7" stroke-width="2" filter="url(#softGlow)">
+      <animate attributeName="stroke-opacity" values="0.45;0.95;0.45" dur="4s" repeatCount="indefinite" />
+    </polygon>
+    <polygon points="0,-32 28,-16 28,16 0,32 -28,16 -28,-16" fill="none" stroke="#c4b5fd" stroke-opacity="0.8" stroke-width="1.5">
+      <animateTransform attributeName="transform" type="rotate" from="0" to="360" dur="18s" repeatCount="indefinite" />
+    </polygon>
     <text x="0" y="8" text-anchor="middle" fill="#e0f2fe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="22" font-weight="800" letter-spacing="2">FF</text>
   </g>
 
@@ -50,10 +101,13 @@
   <path d="M 28 52 L 28 28 L 52 28" fill="none" stroke="#38bdf8" stroke-opacity="0.55" stroke-width="2" />
   <path d="M 1252 288 L 1252 312 L 1228 312" fill="none" stroke="#8b5cf6" stroke-opacity="0.55" stroke-width="2" />
 
-  <!-- Top Protocol Label -->
+  <!-- Top Protocol Label with live pulse dot -->
   <g transform="translate(72, 74)">
-    <rect width="318" height="28" rx="14" fill="#38bdf8" fill-opacity="0.12" stroke="#38bdf8" stroke-opacity="0.4" />
-    <text x="159" y="18" text-anchor="middle" fill="#7dd3fc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700" letter-spacing="2.2">FOCUSFLOW // HUNTER IDENTITY OS</text>
+    <rect width="332" height="28" rx="14" fill="#38bdf8" fill-opacity="0.12" stroke="#38bdf8" stroke-opacity="0.45" />
+    <circle cx="18" cy="14" r="3.5" fill="#10b981" filter="url(#softGlow)">
+      <animate attributeName="opacity" values="0.35;1;0.35" dur="1.8s" repeatCount="indefinite" />
+    </circle>
+    <text x="172" y="18" text-anchor="middle" fill="#7dd3fc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700" letter-spacing="2.1">FOCUSFLOW // HUNTER IDENTITY OS</text>
   </g>
 
   <!-- Main Heading -->

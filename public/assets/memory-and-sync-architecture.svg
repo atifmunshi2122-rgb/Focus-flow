@@ -4,6 +4,13 @@
       <stop offset="0%" stop-color="#050814" />
       <stop offset="100%" stop-color="#110b29" />
     </linearGradient>
+    <filter id="mglow" x="-100%" y="-100%" width="300%" height="300%">
+      <feGaussianBlur stdDeviation="2.5" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
   </defs>
 
   <rect width="1200" height="280" rx="22" fill="url(#mbg)" />
@@ -21,6 +28,10 @@
       <text x="78" y="45" text-anchor="middle" fill="#94a3b8" font-size="10">Deduplicated · Safe</text>
 
       <line x1="156" y1="30" x2="180" y2="30" stroke="#34d399" stroke-width="2" />
+      <circle cx="156" cy="30" r="3" fill="#6ee7b7" filter="url(#mglow)">
+        <animate attributeName="cx" values="156;184" dur="1.6s" repeatCount="indefinite" />
+        <animate attributeName="opacity" values="0;1;0" dur="1.6s" repeatCount="indefinite" />
+      </circle>
       <polygon points="178,25 186,30 178,35" fill="#34d399" />
 
       <g transform="translate(186, 0)">
@@ -30,6 +41,10 @@
       </g>
 
       <line x1="330" y1="30" x2="354" y2="30" stroke="#38bdf8" stroke-width="2" />
+      <circle cx="330" cy="30" r="3" fill="#7dd3fc" filter="url(#mglow)">
+        <animate attributeName="cx" values="330;358" dur="1.6s" begin="0.8s" repeatCount="indefinite" />
+        <animate attributeName="opacity" values="0;1;0" dur="1.6s" begin="0.8s" repeatCount="indefinite" />
+      </circle>
       <polygon points="352,25 360,30 352,35" fill="#38bdf8" />
 
       <g transform="translate(360, 0)">
@@ -65,6 +80,9 @@
       <text x="78" y="45" text-anchor="middle" fill="#94a3b8" font-size="10">Integer Paise</text>
 
       <line x1="156" y1="30" x2="180" y2="30" stroke="#fbbf24" stroke-width="2" />
+      <circle cx="156" cy="30" r="3" fill="#fde68a" filter="url(#mglow)">
+        <animate attributeName="cx" values="156;184;156" dur="2.2s" repeatCount="indefinite" />
+      </circle>
       <polygon points="178,25 186,30 178,35" fill="#fbbf24" />
       <polygon points="160,25 152,30 160,35" fill="#fbbf24" />
 
@@ -75,6 +93,9 @@
       </g>
 
       <line x1="330" y1="30" x2="354" y2="30" stroke="#ec4899" stroke-width="2" />
+      <circle cx="330" cy="30" r="3" fill="#f9a8d4" filter="url(#mglow)">
+        <animate attributeName="cx" values="358;330;358" dur="2.2s" begin="0.5s" repeatCount="indefinite" />
+      </circle>
       <polygon points="352,25 360,30 352,35" fill="#ec4899" />
       <polygon points="334,25 326,30 334,35" fill="#ec4899" />
 
