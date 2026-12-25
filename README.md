@@ -138,7 +138,19 @@
 ## 🏗️ System Architecture
 
 <div align="center">
+  <img src="./public/assets/system-architecture-full.svg" alt="FocusFlow Complete Full-Stack System Architecture (4 Layers)" width="100%" />
+</div>
+
+<br />
+
+<div align="center">
   <img src="./public/assets/architecture-flow.svg" alt="FocusFlow Unified Progression Pipeline: Producers to Bridge to 3 Separate XP Pools to QR Passport 3.0" width="100%" />
+</div>
+
+<br />
+
+<div align="center">
+  <img src="./public/assets/memory-and-sync-architecture.svg" alt="Personal Memory OS and Google Sheets Two-Way Sync Architectures" width="100%" />
 </div>
 
 ---

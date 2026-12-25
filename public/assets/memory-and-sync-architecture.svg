@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 280" width="1200" height="280" role="img" aria-label="Memory OS and Google Sheets Two-Way Sync Architectures">
+  <defs>
+    <linearGradient id="mbg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#050814" />
+      <stop offset="100%" stop-color="#110b29" />
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="280" rx="22" fill="url(#mbg)" />
+  <rect x="1" y="1" width="1198" height="278" rx="21" fill="none" stroke="#ffffff" stroke-opacity="0.09" />
+
+  <!-- Left Panel: Personal Memory OS Architecture -->
+  <g transform="translate(26, 24)">
+    <rect width="562" height="232" rx="18" fill="#07211b" fill-opacity="0.82" stroke="#10b981" stroke-opacity="0.55" stroke-width="1.5" />
+    <text x="24" y="34" fill="#6ee7b7" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="700" letter-spacing="1.8">PERSONAL MEMORY OS // 0 FIRESTORE OPS</text>
+    <text x="24" y="60" fill="#f8fafc" font-family="-apple-system, Arial, sans-serif" font-size="19" font-weight="800">Local-First Vault + Drive Backup</text>
+
+    <g transform="translate(24, 82)" font-family="-apple-system, Arial, sans-serif" font-size="12" font-weight="700">
+      <rect width="156" height="60" rx="10" fill="#041511" stroke="#34d399" stroke-opacity="0.5" />
+      <text x="78" y="25" text-anchor="middle" fill="#a7f3d0">Auto Capture</text>
+      <text x="78" y="45" text-anchor="middle" fill="#94a3b8" font-size="10">Deduplicated · Safe</text>
+
+      <line x1="156" y1="30" x2="180" y2="30" stroke="#34d399" stroke-width="2" />
+      <polygon points="178,25 186,30 178,35" fill="#34d399" />
+
+      <g transform="translate(186, 0)">
+        <rect width="144" height="60" rx="10" fill="#041511" stroke="#38bdf8" stroke-opacity="0.55" />
+        <text x="72" y="25" text-anchor="middle" fill="#bae6fd">IndexedDB</text>
+        <text x="72" y="45" text-anchor="middle" fill="#94a3b8" font-size="10">Primary Store</text>
+      </g>
+
+      <line x1="330" y1="30" x2="354" y2="30" stroke="#38bdf8" stroke-width="2" />
+      <polygon points="352,25 360,30 352,35" fill="#38bdf8" />
+
+      <g transform="translate(360, 0)">
+        <rect width="154" height="60" rx="10" fill="#041511" stroke="#8b5cf6" stroke-opacity="0.55" />
+        <text x="77" y="25" text-anchor="middle" fill="#ddd6fe">Google Drive</text>
+        <text x="77" y="45" text-anchor="middle" fill="#94a3b8" font-size="10">drive.file JSON</text>
+      </g>
+    </g>
+
+    <g transform="translate(24, 166)" font-family="ui-monospace, Menlo, monospace" font-size="10" font-weight="700">
+      <rect width="166" height="32" rx="8" fill="#10b981" fill-opacity="0.18" stroke="#10b981" stroke-opacity="0.4" />
+      <text x="83" y="20" text-anchor="middle" fill="#d1fae5">LEGACY MIGRATION</text>
+      <g transform="translate(178, 0)">
+        <rect width="166" height="32" rx="8" fill="#38bdf8" fill-opacity="0.16" stroke="#38bdf8" stroke-opacity="0.4" />
+        <text x="83" y="20" text-anchor="middle" fill="#bae6fd">CONFLICT SAFE MERGE</text>
+      </g>
+      <g transform="translate(356, 0)">
+        <rect width="158" height="32" rx="8" fill="#a855f7" fill-opacity="0.18" stroke="#a855f7" stroke-opacity="0.4" />
+        <text x="79" y="20" text-anchor="middle" fill="#f3e8ff">SECRET BLOCKING</text>
+      </g>
+    </g>
+  </g>
+
+  <!-- Right Panel: Sheets Two-Way Sync & Paise Finance -->
+  <g transform="translate(612, 24)">
+    <rect width="562" height="232" rx="18" fill="#211608" fill-opacity="0.84" stroke="#f59e0b" stroke-opacity="0.55" stroke-width="1.5" />
+    <text x="24" y="34" fill="#fcd34d" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="700" letter-spacing="1.8">FINANCE &amp; SHEETS HUB // TWO-WAY SYNC</text>
+    <text x="24" y="60" fill="#f8fafc" font-family="-apple-system, Arial, sans-serif" font-size="19" font-weight="800">Paise-Exact Ledger + 23-Tab Sync</text>
+
+    <g transform="translate(24, 82)" font-family="-apple-system, Arial, sans-serif" font-size="12" font-weight="700">
+      <rect width="156" height="60" rx="10" fill="#140d04" stroke="#fbbf24" stroke-opacity="0.55" />
+      <text x="78" y="25" text-anchor="middle" fill="#fde68a">Finance / Study</text>
+      <text x="78" y="45" text-anchor="middle" fill="#94a3b8" font-size="10">Integer Paise</text>
+
+      <line x1="156" y1="30" x2="180" y2="30" stroke="#fbbf24" stroke-width="2" />
+      <polygon points="178,25 186,30 178,35" fill="#fbbf24" />
+      <polygon points="160,25 152,30 160,35" fill="#fbbf24" />
+
+      <g transform="translate(186, 0)">
+        <rect width="144" height="60" rx="10" fill="#140d04" stroke="#f97316" stroke-opacity="0.55" />
+        <text x="72" y="25" text-anchor="middle" fill="#fed7aa">Retry Queue</text>
+        <text x="72" y="45" text-anchor="middle" fill="#94a3b8" font-size="10">OAuth Backoff</text>
+      </g>
+
+      <line x1="330" y1="30" x2="354" y2="30" stroke="#ec4899" stroke-width="2" />
+      <polygon points="352,25 360,30 352,35" fill="#ec4899" />
+      <polygon points="334,25 326,30 334,35" fill="#ec4899" />
+
+      <g transform="translate(360, 0)">
+        <rect width="154" height="60" rx="10" fill="#140d04" stroke="#ec4899" stroke-opacity="0.55" />
+        <text x="77" y="25" text-anchor="middle" fill="#fbcfe8">Google Sheets</text>
+        <text x="77" y="45" text-anchor="middle" fill="#94a3b8" font-size="10">23-Tab Batch API</text>
+      </g>
+    </g>
+
+    <g transform="translate(24, 166)" font-family="ui-monospace, Menlo, monospace" font-size="10" font-weight="700">
+      <rect width="166" height="32" rx="8" fill="#f59e0b" fill-opacity="0.18" stroke="#f59e0b" stroke-opacity="0.4" />
+      <text x="83" y="20" text-anchor="middle" fill="#fef3c7">ATOMIC BILL UNDO</text>
+      <g transform="translate(178, 0)">
+        <rect width="166" height="32" rx="8" fill="#f97316" fill-opacity="0.16" stroke="#f97316" stroke-opacity="0.4" />
+        <text x="83" y="20" text-anchor="middle" fill="#ffedd5">CHECKBOX WRITEBACK</text>
+      </g>
+      <g transform="translate(356, 0)">
+        <rect width="158" height="32" rx="8" fill="#ec4899" fill-opacity="0.18" stroke="#ec4899" stroke-opacity="0.4" />
+        <text x="79" y="20" text-anchor="middle" fill="#fce7f3">PER-USER OAUTH</text>
+      </g>
+    </g>
+  </g>
+</svg>
