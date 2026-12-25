@@ -27,6 +27,12 @@
 
 ## ✨ Why FocusFlow?
 
+<div align="center">
+  <img src="./public/assets/features-grid.svg" alt="FocusFlow Four Core Pillars: Focus & Flow, Study & Memory, Finance Command, Hunter × Study RPG" width="100%" />
+</div>
+
+<br />
+
 | Principle | What It Means in Practice |
 | :--- | :--- |
 | **🧠 100% Deterministic Core** | Every timer, spaced-repetition curve, paise-exact ledger, and RPG unlock runs deterministically with zero external AI dependency. |
@@ -131,34 +137,9 @@
 
 ## 🏗️ System Architecture
 
-```mermaid
-flowchart LR
-    subgraph Producers["Verified Action Producers"]
-        Study["Study OS"]
-        Sheets["Google Sheets Sync"]
-        Tasks["Task Manager & Bulk"]
-        Timer["Focus / Pomodoro Timer"]
-    end
-
-    Bridge["topicProgressionBridge.ts\n& progressionDispatcher.ts"]
-
-    subgraph Consumers["Independent Consumers"]
-        RPG["Study RPG\n(Server-Authoritative XP)"]
-        Hunter["Hunter System\n(Combat & Academic Pools)"]
-        Titles["10K Reward Titles\n(Static JSON · Local Earned)"]
-    end
-
-    Passport["Achievement Passport 3.0\n(/passport/:token · Read-Only)"]
-
-    Study --> Bridge
-    Sheets --> Bridge
-    Tasks --> Bridge
-    Timer --> Bridge
-    Bridge --> RPG
-    Bridge --> Hunter
-    Hunter --> Titles
-    Hunter --> Passport
-```
+<div align="center">
+  <img src="./public/assets/architecture-flow.svg" alt="FocusFlow Unified Progression Pipeline: Producers to Bridge to 3 Separate XP Pools to QR Passport 3.0" width="100%" />
+</div>
 
 ---
 

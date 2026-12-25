@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 250" width="1200" height="250" role="img" aria-label="FocusFlow Unified Progression Pipeline Diagram">
+  <defs>
+    <linearGradient id="pbg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#050814" />
+      <stop offset="50%" stop-color="#091228" />
+      <stop offset="100%" stop-color="#140a2a" />
+    </linearGradient>
+    <linearGradient id="pipeGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="50%" stop-color="#a855f7" />
+      <stop offset="100%" stop-color="#10b981" />
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="250" rx="22" fill="url(#pbg)" />
+  <rect x="1" y="1" width="1198" height="248" rx="21" fill="none" stroke="#38bdf8" stroke-opacity="0.22" stroke-width="1.5" />
+
+  <!-- Connecting energy line -->
+  <line x1="255" y1="125" x2="945" y2="125" stroke="url(#pipeGrad)" stroke-width="3.5" stroke-opacity="0.85" />
+  <polygon points="325,118 338,125 325,132" fill="#38bdf8" />
+  <polygon points="622,118 635,125 622,132" fill="#a855f7" />
+  <polygon points="908,118 921,125 908,132" fill="#10b981" />
+
+  <!-- Stage 1: Producers -->
+  <g transform="translate(36, 46)">
+    <rect width="232" height="158" rx="16" fill="#0f172a" stroke="#38bdf8" stroke-opacity="0.65" stroke-width="1.6" />
+    <text x="116" y="34" text-anchor="middle" fill="#7dd3fc" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="700" letter-spacing="1.6">01 // PRODUCERS</text>
+    <text x="116" y="64" text-anchor="middle" fill="#f8fafc" font-family="-apple-system, Arial, sans-serif" font-size="15" font-weight="700">Study OS · Sheets</text>
+    <text x="116" y="88" text-anchor="middle" fill="#cbd5e1" font-family="-apple-system, Arial, sans-serif" font-size="13">Tasks &amp; Bulk Complete</text>
+    <text x="116" y="110" text-anchor="middle" fill="#cbd5e1" font-family="-apple-system, Arial, sans-serif" font-size="13">Pomodoro &amp; Stopwatch</text>
+    <rect x="34" y="126" width="164" height="20" rx="10" fill="#38bdf8" fill-opacity="0.16" />
+    <text x="116" y="140" text-anchor="middle" fill="#bae6fd" font-family="ui-monospace, Menlo, monospace" font-size="10" font-weight="700">SAVE BEFORE EVENT</text>
+  </g>
+
+  <!-- Stage 2: Bridge -->
+  <g transform="translate(348, 46)">
+    <rect width="240" height="158" rx="16" fill="#171033" stroke="#a855f7" stroke-opacity="0.7" stroke-width="1.6" />
+    <text x="120" y="34" text-anchor="middle" fill="#d8b4fe" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="700" letter-spacing="1.6">02 // BRIDGE</text>
+    <text x="120" y="64" text-anchor="middle" fill="#f8fafc" font-family="-apple-system, Arial, sans-serif" font-size="15" font-weight="700">Topic Progression Bridge</text>
+    <text x="120" y="88" text-anchor="middle" fill="#cbd5e1" font-family="-apple-system, Arial, sans-serif" font-size="13">Idempotent Event IDs</text>
+    <text x="120" y="110" text-anchor="middle" fill="#cbd5e1" font-family="-apple-system, Arial, sans-serif" font-size="13">Single-Flight Retry Queue</text>
+    <rect x="36" y="126" width="168" height="20" rx="10" fill="#a855f7" fill-opacity="0.2" />
+    <text x="120" y="140" text-anchor="middle" fill="#f3e8ff" font-family="ui-monospace, Menlo, monospace" font-size="10" font-weight="700">UID-SCOPED ISOLATION</text>
+  </g>
+
+  <!-- Stage 3: 3 Independent Pools -->
+  <g transform="translate(652, 46)">
+    <rect width="228" height="158" rx="16" fill="#1a1026" stroke="#ec4899" stroke-opacity="0.7" stroke-width="1.6" />
+    <text x="114" y="34" text-anchor="middle" fill="#f9a8d4" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="700" letter-spacing="1.6">03 // 3 XP POOLS</text>
+    <text x="114" y="64" text-anchor="middle" fill="#bae6fd" font-family="-apple-system, Arial, sans-serif" font-size="13" font-weight="700">• Study RPG XP</text>
+    <text x="114" y="88" text-anchor="middle" fill="#a7f3d0" font-family="-apple-system, Arial, sans-serif" font-size="13" font-weight="700">• Hunter Academic XP</text>
+    <text x="114" y="112" text-anchor="middle" fill="#fbcfe8" font-family="-apple-system, Arial, sans-serif" font-size="13" font-weight="700">• Hunter Combat XP</text>
+    <rect x="34" y="126" width="160" height="20" rx="10" fill="#ec4899" fill-opacity="0.2" />
+    <text x="114" y="140" text-anchor="middle" fill="#fce7f3" font-family="ui-monospace, Menlo, monospace" font-size="10" font-weight="700">NEVER MERGED</text>
+  </g>
+
+  <!-- Stage 4: Passport & Titles -->
+  <g transform="translate(932, 46)">
+    <rect width="232" height="158" rx="16" fill="#071f1a" stroke="#10b981" stroke-opacity="0.7" stroke-width="1.6" />
+    <text x="116" y="34" text-anchor="middle" fill="#6ee7b7" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="700" letter-spacing="1.6">04 // IDENTITY</text>
+    <text x="116" y="64" text-anchor="middle" fill="#f8fafc" font-family="-apple-system, Arial, sans-serif" font-size="15" font-weight="700">QR Passport 3.0</text>
+    <text x="116" y="88" text-anchor="middle" fill="#cbd5e1" font-family="-apple-system, Arial, sans-serif" font-size="13">10,000 Reward Titles</text>
+    <text x="116" y="110" text-anchor="middle" fill="#cbd5e1" font-family="-apple-system, Arial, sans-serif" font-size="13">Read-Only Public Portal</text>
+    <rect x="34" y="126" width="164" height="20" rx="10" fill="#10b981" fill-opacity="0.2" />
+    <text x="116" y="140" text-anchor="middle" fill="#d1fae5" font-family="ui-monospace, Menlo, monospace" font-size="10" font-weight="700">ZERO PRIVATE LEAKS</text>
+  </g>
+</svg>
