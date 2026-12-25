@@ -6431,23 +6431,60 @@ apiRouter.post('/son-gemini/chat', asyncHandler(async (req: Request, res: Respon
   }
 
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
-    messages?: Array<{ role?: string; text?: string }>;
+    messages?: Array<{
+      role?: string;
+      text?: string;
+      toolCalls?: Array<{ id?: string; name: string; args?: Record<string, unknown> }>;
+      toolResults?: Array<{ toolCallId?: string; name: string; result: unknown }>;
+    }>;
     systemInstruction?: string;
     tools?: Array<{ name: string; description: string; parameters?: unknown }>;
   };
 
-  const messages = Array.isArray(body.messages) ? body.messages.slice(-20) : [];
+  const messages = Array.isArray(body.messages) ? body.messages.slice(-24) : [];
   if (messages.length === 0) {
     res.status(400).json({ ok: false, status: 'ERROR', error: 'At least one message is required.' });
     return;
   }
 
   const contents = messages
-    .filter((m) => m && typeof m.text === 'string' && m.text.trim().length > 0)
-    .map((m) => ({
-      role: m.role === 'model' ? 'model' : 'user',
-      parts: [{ text: String(m.text).slice(0, 8000) }],
-    }));
+    .map((m) => {
+      if (!m || typeof m !== 'object') return null;
+      if (m.role === 'tool' && Array.isArray(m.toolResults) && m.toolResults.length > 0) {
+        return {
+          role: 'user',
+          parts: m.toolResults.map((tr) => ({
+            functionResponse: {
+              name: String(tr.name || '').replace(/\./g, '_'),
+              response: { result: tr.result ?? null },
+            },
+          })),
+        };
+      }
+      if (m.role === 'model' && Array.isArray(m.toolCalls) && m.toolCalls.length > 0) {
+        const parts: Array<Record<string, unknown>> = [];
+        if (typeof m.text === 'string' && m.text.trim()) {
+          parts.push({ text: m.text.slice(0, 8000) });
+        }
+        for (const tc of m.toolCalls) {
+          parts.push({
+            functionCall: {
+              name: String(tc.name || '').replace(/\./g, '_'),
+              args: tc.args && typeof tc.args === 'object' ? tc.args : {},
+            },
+          });
+        }
+        return { role: 'model', parts };
+      }
+      if (typeof m.text === 'string' && m.text.trim().length > 0) {
+        return {
+          role: m.role === 'model' ? 'model' : 'user',
+          parts: [{ text: String(m.text).slice(0, 8000) }],
+        };
+      }
+      return null;
+    })
+    .filter((c): c is NonNullable<typeof c> => c !== null);
 
   if (contents.length === 0) {
     res.status(400).json({ ok: false, status: 'ERROR', error: 'Message text cannot be empty.' });

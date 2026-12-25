@@ -154,18 +154,25 @@ export const SonGeminiDashboard: React.FC = () => {
       );
       const response = await runSonGeminiPrompt({
         prompt: text,
+        history: messages,
         authenticatedUid: uid,
         activationState,
+        permissions,
         signal: controller.signal,
         provider,
       });
+      setActivityLog(loadActivityLog(uid));
+      if (response.pendingApproval) {
+        setPendingApproval(response.pendingApproval);
+      }
       const reply: SonGeminiChatMessage = {
         id: `msg_${Date.now()}_a`,
         role: 'assistant',
         content: response.ok
-          ? response.text || 'Completed.'
+          ? response.text || 'No response text was returned by Gemini.'
           : response.error || 'Request could not be completed.',
         timestamp: new Date().toISOString(),
+        executionSteps: response.steps && response.steps.length > 0 ? response.steps : undefined,
         status: response.ok ? 'SUCCESS' : 'FAILED',
         providerStatus: response.status,
       };
@@ -378,6 +385,15 @@ export const SonGeminiDashboard: React.FC = () => {
                     <span>{new Date(m.timestamp).toLocaleTimeString()}</span>
                   </div>
                   <p className="whitespace-pre-wrap">{m.content}</p>
+                  {m.executionSteps && m.executionSteps.length > 0 && (
+                    <div className="mt-2 space-y-1 border-t border-current/10 pt-2 text-[11px] opacity-80">
+                      {m.executionSteps.map((s) => (
+                        <div key={`${m.id}_${s.stepNumber}`}>
+                          {s.stepNumber}. {s.label}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               ))
             )}
