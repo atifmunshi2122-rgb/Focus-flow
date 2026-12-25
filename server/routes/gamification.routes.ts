@@ -1,0 +1,172 @@
+import {
+  Router,
+  asyncHandler,
+  getAuth,
+  canAccess,
+  requireAuthUser,
+  dbService,
+  vaultBackendService,
+  awardAuthoritativeXP,
+  getGamificationSnapshot,
+  getPaginatedGamificationLeaderboard,
+  socialService,
+  validateAndSanitizeAvatarConfig,
+  buildDefaultStudyWorkspace,
+  sanitizeForLogging,
+  DEFAULT_TIMEZONE,
+  getTodayDateString,
+  getStartOfWeek,
+  getEndOfWeek,
+  getStartOfMonth,
+  getEndOfMonth,
+  formatDateInTimezone,
+  ALLOWED_CATEGORY_TYPES,
+  ALLOWED_CURRENCIES,
+  ALLOWED_FOCUS_MODES,
+  ALLOWED_PAYMENT_METHODS,
+  ALLOWED_RECURRENCES,
+  ALLOWED_TASK_PRIORITIES,
+  ALLOWED_TASK_RECURRENCES,
+  ALLOWED_TASK_STATUSES,
+  ALLOWED_THEMES,
+  ALLOWED_STUDY_PRIORITIES,
+  ALLOWED_REVISION_DIFFICULTIES,
+  ALLOWED_REVISION_STATUSES,
+  ALLOWED_MISTAKE_SEVERITIES,
+  ALLOWED_HABIT_FREQUENCIES,
+  calculateBoundedStreakDays,
+  computeBestStreakDays,
+  computeNextRecurrenceDueDate,
+  parseEnum,
+  parseIsoDate,
+  parseNonEmptyString,
+  parseNonNegativeInt,
+  parseOptionalString,
+  parsePositiveInt,
+  parseSubtasks,
+  verifySpreadsheet,
+  createMasterWorkbook,
+  applyWorkbookFormatting,
+  syncAllData,
+  historicalResync,
+  flushQueueOperations,
+  inspectSpreadsheet,
+  inspectPublicSpreadsheet,
+  pullSpreadsheetTabs,
+  pullPublicSpreadsheetTabs,
+  SheetHubWorkerError,
+  isValidGoogleSpreadsheetId,
+  crypto,
+  v18StorageService,
+  StorageOwnershipError,
+  StorageNotFoundError,
+  pushSheetHubCellUpdates,
+  duplicateGoogleDriveFile,
+  defaultIdempotencyLedger,
+  isSpreadsheetAllowlisted,
+  dispatchAppsScriptWriteback,
+  AppsScriptBridgeError,
+  getAdminFirestore,
+  hasServiceAccountCredentials,
+} from './shared.js';
+import type {
+  Request,
+  Response,
+  NextFunction,
+  Task,
+  FocusSession,
+  IncomeTransaction,
+  ExpenseTransaction,
+  RecurringExpense,
+  Bill,
+  SavingsGoal,
+  GamificationLeaderboardCategory,
+  XPSource,
+  SkillNode,
+  WhiteboardDrawing,
+  ExamSimulationState,
+  DecisionEntry,
+  DoomscrollTaxEntry,
+  LifeMilestone,
+  TimeCapsuleLetter,
+  EmergencyAssetProfile,
+  MaskedAccountRecord,
+  InsurancePolicyRecord,
+  NomineeContactRecord,
+  SheetsSnapshotPayload,
+} from './shared.js';
+
+export const gamificationRouter = Router();
+
+// ----------------------------------------------------
+// Phase 5 — Authoritative Gamification & XP Endpoints
+// ----------------------------------------------------
+router.get('/gamification/profile', (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  try {
+    const snapshot = getGamificationSnapshot(dbService.getRawDatabase(), userId);
+    res.json(snapshot);
+  } catch {
+    res.status(500).json({ error: 'Failed to load gamification profile' });
+  }
+});
+
+router.post('/gamification/award', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  const { eventId, source, sourceId } = req.body || {};
+
+  const allowedSources: readonly XPSource[] = [
+    'task_completion',
+    'focus_session',
+    'topic_completion',
+    'daily_goal',
+    'streak',
+  ];
+  if (
+    typeof eventId !== 'string' ||
+    !eventId.trim() ||
+    typeof sourceId !== 'string' ||
+    !sourceId.trim() ||
+    typeof source !== 'string' ||
+    !(allowedSources as readonly string[]).includes(source)
+  ) {
+    res.status(400).json({ error: 'Invalid XP award request: eventId, source, and sourceId are required.' });
+    return;
+  }
+
+  try {
+    const result = awardAuthoritativeXP(dbService.getRawDatabase(), userId, {
+      eventId: eventId.trim(),
+      source: source as XPSource,
+      sourceId: sourceId.trim(),
+    });
+    if (result.awarded) {
+      await dbService.save();
+    }
+    res.json(result);
+  } catch {
+    res.status(500).json({ error: 'Failed to award XP' });
+  }
+}));
+
+router.get('/gamification/leaderboard', (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  const category = (typeof req.query.category === 'string'
+    ? req.query.category
+    : 'all_time') as GamificationLeaderboardCategory;
+  const page = Number(req.query.page || 1);
+  const limit = Number(req.query.limit || 10);
+
+  try {
+    const data = getPaginatedGamificationLeaderboard(dbService.getRawDatabase(), userId, {
+      category,
+      page: Number.isFinite(page) ? page : 1,
+      limit: Number.isFinite(limit) ? limit : 10,
+    });
+    res.json(data);
+  } catch {
+    res.status(500).json({ error: 'Failed to load gamification leaderboard' });
+  }
+});
+
+

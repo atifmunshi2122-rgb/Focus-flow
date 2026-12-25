@@ -19,8 +19,10 @@ import {
 } from '../src/features/gamification/hunterSystemEngine.ts';
 import {
   createDefaultGameModeSettings,
+  GAME_THEME_SKINS,
   getThemeSkin,
   loadGameModeSettings,
+  resolveThemeRank,
   saveGameModeSettings,
   shouldAwardGameEvent,
 } from '../src/features/gamification/gameMode/gameModeStore.ts';
@@ -167,4 +169,22 @@ test('Penalty Zone, Coin Shop, Equipable Titles, Co-op Squad Boss, and Sunday Ex
   assert.equal(replay.topSubjectOrTask, 'COA (50m)');
   assert.equal(replay.moneySavedPaise, 38000);
   assert.equal(replay.mistakesResolvedCount, 4);
+});
+
+test('All 5 Opt-In Game Mode theme skins define complete ranks, labels, allies, and bosses', () => {
+  assert.equal(GAME_THEME_SKINS.length, 5);
+  const titles = new Set<string>();
+  for (const skin of GAME_THEME_SKINS) {
+    assert.ok(skin.osTitle.length > 0);
+    assert.equal(titles.has(skin.osTitle), false);
+    titles.add(skin.osTitle);
+    assert.equal(skin.ranks.length, 7);
+    assert.equal(skin.presetAllies.length, 5);
+    assert.ok(skin.currencyLabel.length > 0);
+    assert.ok(skin.stoneLabel.length > 0);
+    assert.ok(skin.bossDefaults.soloBossName.length > 0);
+    assert.ok(skin.bossDefaults.squadBossName.length > 0);
+    const topRank = resolveThemeRank(1000, skin.ranks).current;
+    assert.equal(topRank.rank, skin.ranks[6].rank);
+  }
 });

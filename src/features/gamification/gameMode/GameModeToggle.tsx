@@ -5,13 +5,15 @@ import {
   emitSystemToast,
   GAME_MODE_EVENT,
   GAME_THEME_SKINS,
+  getThemeSkin,
   loadGameModeSettings,
+  resolveThemeRank,
   saveGameModeSettings,
   type GameImmersionLevel,
   type GameModeSettings,
   type GameThemeId,
 } from './gameModeStore.ts';
-import { loadHunterState, resolveHunterRank } from '../hunterSystemEngine.ts';
+import { loadHunterState } from '../hunterSystemEngine.ts';
 import { ThemeBadge, ThemeButton } from '../../../components/ui/ThemePrimitives.tsx';
 
 export const GameModeToggle: React.FC = () => {
@@ -41,8 +43,10 @@ export const GameModeToggle: React.FC = () => {
     return () => window.removeEventListener(GAME_MODE_EVENT, onChange);
   }, []);
 
+  const activeSkin = getThemeSkin(settings.activeTheme);
+  const selectedSkin = getThemeSkin(selectedTheme);
   const hunter = settings.gameModeEnabled ? loadHunterState(uid) : null;
-  const rank = hunter ? resolveHunterRank(hunter.totalPomodoros).current : null;
+  const rank = hunter ? resolveThemeRank(hunter.totalPomodoros, activeSkin.ranks).current : null;
 
   const handleToggleClick = () => {
     if (settings.gameModeEnabled) {
@@ -68,11 +72,11 @@ export const GameModeToggle: React.FC = () => {
     setSettings(next);
     setModalOpen(false);
     const currentHunter = loadHunterState(uid);
-    const currentRank = resolveHunterRank(currentHunter.totalPomodoros).current;
+    const currentRank = resolveThemeRank(currentHunter.totalPomodoros, selectedSkin.ranks).current;
     emitSystemToast({
       themeId: selectedTheme,
-      headline: `Player Awakened: ${currentRank.rank}-Rank (${currentRank.title})`,
-      rewards: [selectedImmersion === 'full' ? 'Full Immersion' : 'Lite Mode'],
+      headline: `Awakened: ${currentRank.rank} (${currentRank.title})`,
+      rewards: [selectedSkin.name, selectedImmersion === 'full' ? 'Full Immersion' : 'Lite Mode'],
     });
   };
 
@@ -83,13 +87,22 @@ export const GameModeToggle: React.FC = () => {
         onClick={handleToggleClick}
         className={`cursor-pointer hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[34px] rounded-lg border text-xs font-semibold transition-all shrink-0 ${
           settings.gameModeEnabled
-            ? 'border-sky-400/55 bg-sky-500/15 text-sky-700 dark:text-sky-300'
+            ? ''
             : 'border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]'
         }`}
-        style={{ borderRadius: 'var(--ff-radius-button)' }}
+        style={
+          settings.gameModeEnabled
+            ? {
+                borderRadius: 'var(--ff-radius-button)',
+                borderColor: activeSkin.borderHex,
+                backgroundColor: `${activeSkin.accentHex}1F`,
+                color: activeSkin.accentHex,
+              }
+            : { borderRadius: 'var(--ff-radius-button)' }
+        }
         title={
           settings.gameModeEnabled
-            ? 'Open Hunter System (Game Mode ON)'
+            ? `Open ${activeSkin.osTitle} (Game Mode ON)`
             : 'Activate Opt-In Game Mode (Default OFF)'
         }
       >
@@ -97,7 +110,7 @@ export const GameModeToggle: React.FC = () => {
           <>
             <Crown className="h-3.5 w-3.5" />
             <span>
-              {rank.rank}-Rank • Lv.{hunter.level}
+              {rank.rank} • Lv.{hunter.level}
             </span>
           </>
         ) : (
@@ -115,15 +128,21 @@ export const GameModeToggle: React.FC = () => {
           aria-modal="true"
           aria-label="Awaken Game Mode"
         >
-          <div className="w-full max-w-lg rounded-2xl border border-sky-400/55 bg-slate-900/95 p-5 text-slate-100 shadow-2xl">
+          <div
+            className="w-full max-w-lg rounded-2xl border bg-slate-900/95 p-5 text-slate-100 shadow-2xl"
+            style={{ borderColor: selectedSkin.borderHex }}
+          >
             <div className="flex items-start justify-between gap-3">
               <div>
-                <div className="font-mono text-xs tracking-widest text-sky-300">
-                  [ SYSTEM NOTICE ]
+                <div
+                  className="font-mono text-xs tracking-widest"
+                  style={{ color: selectedSkin.accentHex }}
+                >
+                  {selectedSkin.systemTag}
                 </div>
                 <h3 className="mt-1 text-lg font-bold">Activate Opt-In Game Mode?</h3>
                 <p className="text-xs text-slate-300">
-                  Turn it OFF anytime without losing earned XP, ranks, or Shadow Soldiers.
+                  Turn it OFF anytime without losing earned XP, ranks, or collectibles.
                 </p>
               </div>
               <button
@@ -149,10 +168,13 @@ export const GameModeToggle: React.FC = () => {
                       type="button"
                       onClick={() => setSelectedTheme(skin.id)}
                       className={`rounded-xl border p-3 text-left transition-all ${
-                        active
-                          ? 'border-sky-400 bg-sky-500/20'
-                          : 'border-white/15 bg-white/5 hover:bg-white/10'
+                        active ? '' : 'border-white/15 bg-white/5 hover:bg-white/10'
                       }`}
+                      style={
+                        active
+                          ? { borderColor: skin.accentHex, backgroundColor: `${skin.accentHex}26` }
+                          : undefined
+                      }
                     >
                       <div className="flex items-center justify-between gap-1">
                         <span className="text-xs font-bold">{skin.name}</span>
@@ -174,10 +196,16 @@ export const GameModeToggle: React.FC = () => {
                   type="button"
                   onClick={() => setSelectedImmersion('lite')}
                   className={`rounded-xl border p-2.5 text-left ${
-                    selectedImmersion === 'lite'
-                      ? 'border-sky-400 bg-sky-500/20'
-                      : 'border-white/15 bg-white/5'
+                    selectedImmersion === 'lite' ? '' : 'border-white/15 bg-white/5'
                   }`}
+                  style={
+                    selectedImmersion === 'lite'
+                      ? {
+                          borderColor: selectedSkin.accentHex,
+                          backgroundColor: `${selectedSkin.accentHex}26`,
+                        }
+                      : undefined
+                  }
                 >
                   <div className="font-bold">Lite Mode</div>
                   <div className="text-[11px] text-slate-300">
@@ -188,10 +216,16 @@ export const GameModeToggle: React.FC = () => {
                   type="button"
                   onClick={() => setSelectedImmersion('full')}
                   className={`rounded-xl border p-2.5 text-left ${
-                    selectedImmersion === 'full'
-                      ? 'border-sky-400 bg-sky-500/20'
-                      : 'border-white/15 bg-white/5'
+                    selectedImmersion === 'full' ? '' : 'border-white/15 bg-white/5'
                   }`}
+                  style={
+                    selectedImmersion === 'full'
+                      ? {
+                          borderColor: selectedSkin.accentHex,
+                          backgroundColor: `${selectedSkin.accentHex}26`,
+                        }
+                      : undefined
+                  }
                 >
                   <div className="font-bold">Full Immersion</div>
                   <div className="text-[11px] text-slate-300">

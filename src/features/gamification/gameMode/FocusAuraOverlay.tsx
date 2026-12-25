@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useApp } from '../../../context/AppContext.tsx';
+import { useTimerStore } from '../../../context/timerStore.ts';
 import {
   GAME_MODE_EVENT,
   getThemeSkin,
@@ -8,7 +9,8 @@ import {
 } from './gameModeStore.ts';
 
 export const FocusAuraOverlay: React.FC = () => {
-  const { firebaseUser, isRunning, timeLeft, totalDuration } = useApp();
+  const { firebaseUser } = useApp();
+  const { isRunning, timeLeft, totalDuration } = useTimerStore();
   const uid = firebaseUser?.uid ?? null;
   const [settings, setSettings] = useState<GameModeSettings>(() => loadGameModeSettings(uid));
 

@@ -11,6 +11,7 @@ import {
   Sunrise,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
+import { useTimerStore } from '../../context/timerStore.ts';
 import { DEFAULT_TIMEZONE, getZonedDateParts } from '../../lib/dateTime.ts';
 import { ThemeButton, ThemeCard, ThemeSegmentedControl } from '../ui/ThemePrimitives.tsx';
 import { RollingTimerDigits, useMotionPreferences } from '../ui/MotionPrimitives.tsx';
@@ -184,7 +185,8 @@ import { AnalogClockDial, type AnalogClockDialProps } from './AnalogClockDial.ts
 export { AnalogClockDial, type AnalogClockDialProps };
 
 export const RealClock: React.FC = () => {
-  const { user, firebaseUser, settings, setCurrentTab, isRunning, timeLeft } = useApp();
+  const { user, firebaseUser, settings, setCurrentTab } = useApp();
+  const { isRunning, timeLeft } = useTimerStore();
   const { isDisabled } = useMotionPreferences();
 
   const storageScope = firebaseUser?.uid || user?.id || 'guest';

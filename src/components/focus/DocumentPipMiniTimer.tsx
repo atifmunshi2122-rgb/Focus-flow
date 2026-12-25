@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
+import { useTimerStore } from '../../context/timerStore.ts';
 import { api } from '../../lib/api.ts';
 import type { Task } from '../../types/index.ts';
 
@@ -136,6 +137,8 @@ export const DocumentPipMiniTimerHost: React.FC = () => {
     stopwatchElapsed,
     timerEngine,
     timerMode,
+  } = useTimerStore();
+  const {
     activeTask,
     activeStudySubjectCode,
     startTimer,

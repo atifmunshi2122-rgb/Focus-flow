@@ -1,6 +1,7 @@
 import React from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useApp, NavTab } from '../../context/AppContext.tsx';
+import { useTimerStore } from '../../context/timerStore.ts';
 import { getStyleDefinition } from '../../theme/stylesRegistry.ts';
 import {
   WORKSPACE_MODES,
@@ -82,6 +83,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
   setMobileOpen,
 }) => {
   const {
+    isRunning,
+    timeLeft,
+    totalDuration,
+    stopwatchElapsed,
+    timerEngine,
+    timerMode,
+  } = useTimerStore();
+  const {
     currentTab,
     setCurrentTab,
     user,
@@ -89,12 +98,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
     signInWithGoogle,
     theme,
     toggleTheme,
-    isRunning,
-    timeLeft,
-    totalDuration,
-    stopwatchElapsed,
-    timerEngine,
-    timerMode,
     effectiveThemeConfig,
     favoriteTabs,
     toggleFavoriteTab,

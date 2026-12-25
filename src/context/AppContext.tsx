@@ -192,6 +192,8 @@ import {
   TIMER_CLIENT_ID,
 } from '../lib/timerEngine.ts';
 export type { TimerEngineMode, TimerMode };
+import { timerStore, useTimerStore } from './timerStore.ts';
+export { timerStore, useTimerStore };
 
 export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'pending' | 'auth_required' | 'permission_denied' | 'error';
 
@@ -635,6 +637,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [totalDuration, setTotalDuration] = useState<number>(initialTimer.totalDuration);
   const [stopwatchElapsed, setStopwatchElapsed] = useState<number>(initialTimer.stopwatchElapsed);
   const [isRunning, setIsRunning] = useState<boolean>(initialTimer.isRunning);
+
+  // Keep external timerStore synchronized for non-tick state transitions
+  useEffect(() => {
+    timerStore.setState({
+      timerEngine,
+      timerMode,
+      timeLeft,
+      totalDuration,
+      stopwatchElapsed,
+      isRunning,
+    });
+  }, [timerEngine, timerMode, timeLeft, totalDuration, stopwatchElapsed, isRunning]);
   const [completedCycleCount, setCompletedCycleCount] = useState<number>(0);
   const completedCycleCountRef = useRef<number>(0);
   completedCycleCountRef.current = completedCycleCount;
@@ -2858,7 +2872,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const syncStopwatch = () => {
         if (stopwatchStartMsRef.current === null) return;
         const elapsed = Math.max(0, Math.floor((Date.now() - stopwatchStartMsRef.current) / 1000));
-        setStopwatchElapsed((prev) => (prev === elapsed ? prev : elapsed));
+        stopwatchElapsedRef.current = elapsed;
+        timerStore.setState({ stopwatchElapsed: elapsed });
       };
       syncStopwatch();
       intervalRef.current = setInterval(syncStopwatch, 250);
@@ -3297,7 +3312,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const syncClock = () => {
       if (targetEndTimeMsRef.current === null) return;
       const remaining = Math.max(0, Math.ceil((targetEndTimeMsRef.current - Date.now()) / 1000));
-      setTimeLeft((prev) => (prev === remaining ? prev : remaining));
+      timeLeftRef.current = remaining;
+      timerStore.setState({ timeLeft: remaining });
       if (remaining <= 0) {
         handleCompletion();
       }

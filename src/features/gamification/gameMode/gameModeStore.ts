@@ -22,57 +22,266 @@ export interface GameModeSettings {
   updatedAt: string;
 }
 
+export interface ThemeRankTier {
+  rank: string;
+  title: string;
+  minPomodoros: number;
+  badgeTone: 'neutral' | 'info' | 'accent' | 'warning' | 'danger';
+}
+
+export interface ThemePresetAlly {
+  name: string;
+  origin: string;
+  stat: 'STR' | 'AGI' | 'INT' | 'VIT' | 'LUK';
+}
+
 export interface GameThemeSkin {
   id: GameThemeId;
   name: string;
+  osTitle: string;
   vibe: string;
   systemTag: string;
   recommended?: boolean;
   accentHex: string;
   borderHex: string;
+  currencyLabel: string;
+  stoneLabel: string;
+  allyLabel: string;
+  allyPluralLabel: string;
+  ranks: readonly ThemeRankTier[];
+  tabLabels: {
+    status: string;
+    quests: string;
+    dungeons: string;
+    legion: string;
+    shop: string;
+    replay: string;
+  };
+  presetAllies: readonly ThemePresetAlly[];
+  bossDefaults: {
+    soloBossName: string;
+    soloRewardItem: string;
+    squadName: string;
+    squadBossName: string;
+  };
 }
 
 export const GAME_THEME_SKINS: readonly GameThemeSkin[] = [
   {
     id: 'solo_leveling',
     name: 'Solo Leveling',
+    osTitle: 'Hunter System — Solo Leveling OS',
     vibe: 'System Windows, Hunter Ranks & Shadow Legion',
     systemTag: '[ SYSTEM ]',
     recommended: true,
     accentHex: '#38BDF8',
     borderHex: 'rgba(56, 189, 248, 0.55)',
+    currencyLabel: 'Coins',
+    stoneLabel: 'Shadow Stone',
+    allyLabel: 'Shadow Soldier',
+    allyPluralLabel: 'Shadow Legion',
+    ranks: [
+      { rank: 'E', title: 'Awakened Apprentice', minPomodoros: 0, badgeTone: 'neutral' },
+      { rank: 'D', title: 'Official Hunter', minPomodoros: 10, badgeTone: 'neutral' },
+      { rank: 'C', title: 'Skilled Hunter', minPomodoros: 50, badgeTone: 'info' },
+      { rank: 'B', title: 'Elite Hunter', minPomodoros: 150, badgeTone: 'info' },
+      { rank: 'A', title: 'High-Level Hunter', minPomodoros: 300, badgeTone: 'accent' },
+      { rank: 'S', title: 'Nation-Level Power', minPomodoros: 500, badgeTone: 'warning' },
+      { rank: 'Monarch', title: 'Monarch of Shadows', minPomodoros: 1000, badgeTone: 'danger' },
+    ],
+    tabLabels: {
+      status: 'Status & Stats',
+      quests: 'Daily Quests & Boss',
+      dungeons: 'Dungeons & Loot',
+      legion: 'Shadow Legion',
+      shop: 'Shop & Titles',
+      replay: 'Sunday Replay',
+    },
+    presetAllies: [
+      { name: 'Iron', origin: 'Waking up & Morning Focus', stat: 'VIT' },
+      { name: 'Igris', origin: 'Deep Study & Exam Mastery', stat: 'INT' },
+      { name: 'Tank', origin: 'Long-Duration Focus Streak', stat: 'STR' },
+      { name: 'Beru', origin: 'High-Speed Task Execution', stat: 'AGI' },
+      { name: 'Bellion', origin: 'Monarch Milestone', stat: 'LUK' },
+    ],
+    bossDefaults: {
+      soloBossName: 'The Deadline',
+      soloRewardItem: "Vulcan's Armor",
+      squadName: 'Shadow Vanguard',
+      squadBossName: 'Colossal Semester Gate',
+    },
   },
   {
     id: 'jujutsu_kaisen',
     name: 'Jujutsu Kaisen',
+    osTitle: 'Jujutsu Tech — Cursed Energy OS',
     vibe: 'Cursed Energy, Binding Vows & Grade Promotions',
     systemTag: '[ BINDING VOW ]',
     accentHex: '#A855F7',
     borderHex: 'rgba(168, 85, 247, 0.55)',
+    currencyLabel: 'Cursed Shards',
+    stoneLabel: 'Cursed Object',
+    allyLabel: 'Shikigami',
+    allyPluralLabel: 'Shikigami Pack',
+    ranks: [
+      { rank: 'Grade 4', title: 'First-Year Sorcerer', minPomodoros: 0, badgeTone: 'neutral' },
+      { rank: 'Grade 3', title: 'Field Sorcerer', minPomodoros: 10, badgeTone: 'neutral' },
+      { rank: 'Semi-2', title: 'Vow Keeper', minPomodoros: 50, badgeTone: 'info' },
+      { rank: 'Grade 2', title: 'Domain Tactician', minPomodoros: 150, badgeTone: 'info' },
+      { rank: 'Semi-1', title: 'Cursed Technique Master', minPomodoros: 300, badgeTone: 'accent' },
+      { rank: 'Grade 1', title: 'Apex Sorcerer', minPomodoros: 500, badgeTone: 'warning' },
+      { rank: 'Special Grade', title: 'Honored One', minPomodoros: 1000, badgeTone: 'danger' },
+    ],
+    tabLabels: {
+      status: 'Sorcerer Grade',
+      quests: 'Binding Vows & Disaster',
+      dungeons: 'Domains & Relics',
+      legion: 'Shikigami',
+      shop: 'Cursed Shop & Titles',
+      replay: 'Sunday Replay',
+    },
+    presetAllies: [
+      { name: 'Divine Dog', origin: 'Morning Focus Tracking', stat: 'AGI' },
+      { name: 'Nue', origin: 'Rapid Task Switching', stat: 'INT' },
+      { name: 'Max Elephant', origin: 'Heavy Deep Work', stat: 'STR' },
+      { name: 'Round Deer', origin: 'Break & Recovery', stat: 'VIT' },
+      { name: 'Mahoraga', origin: 'S-Rank Exam Adaptation', stat: 'LUK' },
+    ],
+    bossDefaults: {
+      soloBossName: 'Special Grade Burnout',
+      soloRewardItem: 'Inverted Spear Relic',
+      squadName: 'Tokyo Jujutsu High',
+      squadBossName: 'Shibuya Deadline Curtain',
+    },
   },
   {
     id: 'soulsborne',
     name: 'Soulsborne',
+    osTitle: 'Sites of Grace — Soulsborne OS',
     vibe: 'Fog Gates, Bonfire Rests & Boss Subjugation',
     systemTag: '[ BONFIRE LIT ]',
     accentHex: '#F59E0B',
     borderHex: 'rgba(245, 158, 11, 0.55)',
+    currencyLabel: 'Runes',
+    stoneLabel: 'Boss Soul',
+    allyLabel: 'Spirit Ash',
+    allyPluralLabel: 'Spirit Ashes',
+    ranks: [
+      { rank: 'Tarnished', title: 'Maidenless Wanderer', minPomodoros: 0, badgeTone: 'neutral' },
+      { rank: 'Ashen One', title: 'Ember Seeker', minPomodoros: 10, badgeTone: 'neutral' },
+      { rank: 'Kindled', title: 'Oathbound Knight', minPomodoros: 50, badgeTone: 'info' },
+      { rank: 'Champion', title: 'Cinder Slayer', minPomodoros: 150, badgeTone: 'info' },
+      { rank: 'Demigod', title: 'Shardbearer', minPomodoros: 300, badgeTone: 'accent' },
+      { rank: 'Lord of Cinder', title: 'Heir of Fire', minPomodoros: 500, badgeTone: 'warning' },
+      { rank: 'Elden Lord', title: 'Monarch of the Erdtree', minPomodoros: 1000, badgeTone: 'danger' },
+    ],
+    tabLabels: {
+      status: 'Grace & Stats',
+      quests: 'Oaths & Great Boss',
+      dungeons: 'Fog Gates & Relics',
+      legion: 'Spirit Ashes',
+      shop: 'Merchant & Titles',
+      replay: 'Sunday Replay',
+    },
+    presetAllies: [
+      { name: 'Lone Wolf', origin: 'Steady Daily Focus', stat: 'AGI' },
+      { name: 'Banished Knight Oleg', origin: 'Endurance Sessions', stat: 'STR' },
+      { name: 'Latenna', origin: 'Precision Study', stat: 'INT' },
+      { name: 'Black Knife Tiche', origin: 'Deadline Sprint', stat: 'LUK' },
+      { name: 'Mimic Tear', origin: 'Consistent Habits', stat: 'VIT' },
+    ],
+    bossDefaults: {
+      soloBossName: 'Malenia, Blade of Procrastination',
+      soloRewardItem: 'Great Rune of Focus',
+      squadName: 'Roundtable Hold',
+      squadBossName: 'Radahn, Starscourge Exam',
+    },
   },
   {
     id: 'cyberpunk',
     name: 'Cyberpunk Netrunner',
+    osTitle: 'Netrunner Rig — Neural Overclock',
     vibe: 'Breach Protocols, RAM Overclock & Eddies',
     systemTag: '[ BREACH PROTOCOL ]',
     accentHex: '#EC4899',
     borderHex: 'rgba(236, 72, 153, 0.55)',
+    currencyLabel: 'Eddies',
+    stoneLabel: 'ICE Key',
+    allyLabel: 'Daemon',
+    allyPluralLabel: 'Daemon Deck',
+    ranks: [
+      { rank: 'Script Kiddie', title: 'Street Deck Rookie', minPomodoros: 0, badgeTone: 'neutral' },
+      { rank: 'Runner', title: 'Sub-Net Intruder', minPomodoros: 10, badgeTone: 'neutral' },
+      { rank: 'Fixer', title: 'Contract Specialist', minPomodoros: 50, badgeTone: 'info' },
+      { rank: 'Breacher', title: 'Blackwall Diver', minPomodoros: 150, badgeTone: 'info' },
+      { rank: 'Cyberdeck Ace', title: 'Overclock Architect', minPomodoros: 300, badgeTone: 'accent' },
+      { rank: 'Legend', title: 'Afterlife Icon', minPomodoros: 500, badgeTone: 'warning' },
+      { rank: 'Netrunner Legend', title: 'Ghost in the Grid', minPomodoros: 1000, badgeTone: 'danger' },
+    ],
+    tabLabels: {
+      status: 'Cyberdeck & RAM',
+      quests: 'Gigs & Mainframe',
+      dungeons: 'Servers & Cyberware',
+      legion: 'Daemon Deck',
+      shop: 'Ripperdoc & Titles',
+      replay: 'Sunday Replay',
+    },
+    presetAllies: [
+      { name: 'Ping.exe', origin: 'Fast Task Triage', stat: 'AGI' },
+      { name: 'Breach_v4', origin: 'Deep Coding Sprint', stat: 'INT' },
+      { name: 'Firewall.sys', origin: 'Distraction Resistance', stat: 'VIT' },
+      { name: 'Overclock.bin', origin: 'Long Focus Blocks', stat: 'STR' },
+      { name: 'ZeroDay.ai', origin: 'Zero-Bug Streak', stat: 'LUK' },
+    ],
+    bossDefaults: {
+      soloBossName: 'Arasaka Blackwall Audit',
+      soloRewardItem: 'Militech Cyberdeck Mk.V',
+      squadName: 'Afterlife Crew',
+      squadBossName: 'Orbital Mainframe Raid',
+    },
   },
   {
     id: 'minimal_rpg',
     name: 'Minimal RPG',
+    osTitle: 'Focus RPG — Minimal Mode',
     vibe: 'Clean Focus XP, Quests & Subtle Rank Badges',
     systemTag: '[ RPG ]',
     accentHex: '#10B981',
     borderHex: 'rgba(16, 185, 129, 0.55)',
+    currencyLabel: 'Credits',
+    stoneLabel: 'Mastery Token',
+    allyLabel: 'Companion',
+    allyPluralLabel: 'Companions',
+    ranks: [
+      { rank: 'Lv.1', title: 'Novice', minPomodoros: 0, badgeTone: 'neutral' },
+      { rank: 'Lv.2', title: 'Apprentice', minPomodoros: 10, badgeTone: 'neutral' },
+      { rank: 'Lv.3', title: 'Practitioner', minPomodoros: 50, badgeTone: 'info' },
+      { rank: 'Lv.4', title: 'Specialist', minPomodoros: 150, badgeTone: 'info' },
+      { rank: 'Lv.5', title: 'Expert', minPomodoros: 300, badgeTone: 'accent' },
+      { rank: 'Lv.6', title: 'Master', minPomodoros: 500, badgeTone: 'warning' },
+      { rank: 'Grandmaster', title: 'Focus Grandmaster', minPomodoros: 1000, badgeTone: 'danger' },
+    ],
+    tabLabels: {
+      status: 'Status & Stats',
+      quests: 'Daily Quests & Goal',
+      dungeons: 'Projects & Items',
+      legion: 'Companions',
+      shop: 'Rewards & Titles',
+      replay: 'Sunday Replay',
+    },
+    presetAllies: [
+      { name: 'Owl', origin: 'Deep Study & Reading', stat: 'INT' },
+      { name: 'Fox', origin: 'Quick Task Switching', stat: 'AGI' },
+      { name: 'Bear', origin: 'Long Focus Endurance', stat: 'STR' },
+      { name: 'Turtle', origin: 'Steady Daily Habits', stat: 'VIT' },
+      { name: 'Crane', origin: 'Calm Consistency', stat: 'LUK' },
+    ],
+    bossDefaults: {
+      soloBossName: 'Weekly Capstone Goal',
+      soloRewardItem: 'Golden Crest',
+      squadName: 'Study Circle',
+      squadBossName: 'Team Sprint Milestone',
+    },
   },
 ] as const;
 
@@ -150,6 +359,34 @@ export function saveGameModeSettings(
 
 export function getThemeSkin(themeId: GameThemeId): GameThemeSkin {
   return GAME_THEME_SKINS.find((t) => t.id === themeId) ?? GAME_THEME_SKINS[0];
+}
+
+export function resolveThemeRank(
+  totalPomodoros: number,
+  ranks: readonly ThemeRankTier[]
+): {
+  current: ThemeRankTier;
+  next: ThemeRankTier | null;
+  progressPct: number;
+} {
+  let current = ranks[0];
+  let next: ThemeRankTier | null = ranks[1] ?? null;
+  for (let i = 0; i < ranks.length; i++) {
+    if (totalPomodoros >= ranks[i].minPomodoros) {
+      current = ranks[i];
+      next = ranks[i + 1] ?? null;
+    }
+  }
+  if (!next) {
+    return { current, next: null, progressPct: 100 };
+  }
+  const span = Math.max(1, next.minPomodoros - current.minPomodoros);
+  const done = Math.max(0, totalPomodoros - current.minPomodoros);
+  return {
+    current,
+    next,
+    progressPct: Math.min(100, Math.round((done / span) * 100)),
+  };
 }
 
 export function shouldAwardGameEvent(settings: GameModeSettings): {

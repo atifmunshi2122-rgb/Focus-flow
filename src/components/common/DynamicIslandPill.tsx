@@ -8,6 +8,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
+import { useTimerStore } from '../../context/timerStore.ts';
 import {
   getAmbientMixerState,
   stopAmbientMixer,
@@ -28,14 +29,16 @@ function formatClock(totalSeconds: number): string {
  */
 export const DynamicIslandPill: React.FC = () => {
   const {
-    currentTab,
-    setCurrentTab,
     isRunning,
     timeLeft,
     totalDuration,
     stopwatchElapsed,
     timerEngine,
     timerMode,
+  } = useTimerStore();
+  const {
+    currentTab,
+    setCurrentTab,
     activeTask,
     activeStudySubjectCode,
     startTimer,

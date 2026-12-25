@@ -24,7 +24,6 @@ import {
   buyHunterShopItem,
   completePenaltyZone,
   createHunterDungeon,
-  HUNTER_RANKS,
   HUNTER_STAT_DESCRIPTIONS,
   HUNTER_TITLES,
   loadHunterState,
@@ -32,7 +31,6 @@ import {
   markDailyStretchQuest,
   recordHunterPomodoroComplete,
   recordSquadBossHit,
-  resolveHunterRank,
   SHOP_CATALOG,
   summonShadowSoldier,
   triggerPenaltyZone,
@@ -49,23 +47,18 @@ import {
 import { api } from '../../lib/api.ts';
 import { getTodayDateString } from '../../lib/dateTime.ts';
 import {
+  emitSystemToast,
   GAME_MODE_EVENT,
   GAME_THEME_SKINS,
+  getThemeSkin,
   loadGameModeSettings,
+  resolveThemeRank,
   saveGameModeSettings,
   type GameModeSettings,
   type GameThemeId,
 } from '../../features/gamification/gameMode/gameModeStore.ts';
 
 type HunterTab = 'status' | 'quests' | 'dungeons' | 'legion' | 'shop' | 'replay';
-
-const PRESET_SOLDIERS: Array<{ name: string; origin: string; stat: HunterStatKey }> = [
-  { name: 'Iron', origin: 'Waking up & Morning Focus', stat: 'VIT' },
-  { name: 'Igris', origin: 'Deep Study & Exam Mastery', stat: 'INT' },
-  { name: 'Tank', origin: 'Long-Duration Focus Streak', stat: 'STR' },
-  { name: 'Beru', origin: 'High-Speed Task Execution', stat: 'AGI' },
-  { name: 'Bellion', origin: 'Monarch Milestone', stat: 'LUK' },
-];
 
 export const HunterSystemView: React.FC = () => {
   const { firebaseUser, settings, showToast } = useApp();
@@ -100,6 +93,7 @@ export const HunterSystemView: React.FC = () => {
   }, [uid, todayStr]);
 
   useEffect(() => {
+    if (!gameMode.gameModeEnabled) return;
     let active = true;
     Promise.all([
       api.getTasks().catch(() => []),
@@ -130,12 +124,53 @@ export const HunterSystemView: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [uid, todayStr]);
+  }, [uid, todayStr, gameMode.gameModeEnabled]);
 
+  const skin = useMemo(() => getThemeSkin(gameMode.activeTheme), [gameMode.activeTheme]);
   const rankInfo = useMemo(
-    () => resolveHunterRank(hunter.totalPomodoros),
-    [hunter.totalPomodoros]
+    () => resolveThemeRank(hunter.totalPomodoros, skin.ranks),
+    [hunter.totalPomodoros, skin.ranks]
   );
+
+  // When Game Mode is OFF, render ONLY a clean minimal activation card (Requirement #3)
+  if (!gameMode.gameModeEnabled) {
+    return (
+      <ThemeCard className="p-6 max-w-2xl mx-auto text-center space-y-4">
+        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-500/15 text-slate-700 dark:text-slate-300">
+          <Swords className="h-6 w-6" />
+        </div>
+        <div className="space-y-1">
+          <ThemeBadge tone="neutral">Game Mode is OFF (Default)</ThemeBadge>
+          <h2 className="text-lg font-bold">Game Mode is OFF (Default)</h2>
+          <p className="text-xs opacity-75">
+            FocusFlow stays clean and minimal until you activate Game Mode. All earned ranks, quests, and collectibles are preserved whenever you turn it OFF.
+          </p>
+        </div>
+        <div className="flex justify-center">
+          <ThemeButton
+            variant="primary"
+            onClick={() => {
+              const next: GameModeSettings = {
+                ...gameMode,
+                gameModeEnabled: true,
+                hasCompletedSetup: true,
+              };
+              saveGameModeSettings(uid, next);
+              setGameMode(next);
+              const nextSkin = getThemeSkin(next.activeTheme);
+              emitSystemToast({
+                themeId: next.activeTheme,
+                headline: `${nextSkin.osTitle} Activated`,
+                rewards: [nextSkin.name],
+              });
+            }}
+          >
+            <Sparkles className="h-4 w-4" /> Activate Game Mode
+          </ThemeButton>
+        </div>
+      </ThemeCard>
+    );
+  }
 
   const xpCap = xpNeededForLevel(hunter.level);
   const xpPct = Math.min(100, Math.round((hunter.xp / xpCap) * 100));
@@ -144,7 +179,7 @@ export const HunterSystemView: React.FC = () => {
     if (hunter.unspentStatPoints <= 0) return;
     const next = allocateHunterStat(uid, stat);
     setHunter(next);
-    showToast(`[System] Allocated +1 ${stat}`, 'success');
+    showToast(`${skin.systemTag} Allocated +1 ${stat}`, 'success');
   };
 
   const handleCreateDungeon = (e: React.FormEvent) => {
@@ -153,32 +188,49 @@ export const HunterSystemView: React.FC = () => {
     const next = createHunterDungeon(uid, dungeonTitle, dungeonGrade);
     setHunter(next);
     setDungeonTitle('');
-    showToast(`[System] Entered Gate: "${dungeonTitle.trim()}"`, 'info');
+    showToast(`${skin.systemTag} Entered: "${dungeonTitle.trim()}"`, 'info');
   };
 
   const handleSummon = (name: string, origin: string, stat: HunterStatKey) => {
     const res = summonShadowSoldier(uid, name, origin, stat);
     setHunter(res.state);
     if (res.ok) {
-      showToast(`[System] Arise! Summoned Shadow Soldier "${name}" (+1 ${stat})`, 'success');
+      showToast(`${skin.systemTag} Summoned ${skin.allyLabel} "${name}" (+1 ${stat})`, 'success');
       setSoldierName('');
       setSoldierOrigin('');
     } else {
-      showToast(res.reason || 'Cannot summon soldier.', 'error');
+      showToast(res.reason || `Requires 1 ${skin.stoneLabel}.`, 'error');
     }
   };
 
   const handleUseLoot = (id: LootItemId) => {
     const res = useHunterLootItem(uid, id);
     setHunter(res.state);
-    showToast(`[System] ${res.message}`, res.ok ? 'success' : 'info');
+    showToast(`${skin.systemTag} ${res.message}`, res.ok ? 'success' : 'info');
   };
 
   const handleLogManualDungeonCheckin = () => {
-    const res = recordHunterPomodoroComplete(uid, 'Training Gate', todayStr);
+    const res = recordHunterPomodoroComplete(uid, skin.tabLabels.dungeons, todayStr);
     setHunter(res.state);
-    showToast(`${res.latestNotification.title} — ${res.latestNotification.lines[1]}`, 'success');
+    showToast(`${skin.systemTag} +EXP & +25 ${skin.currencyLabel}`, 'success');
   };
+
+  const soloBossName =
+    hunter.weekendBoss.bossName === 'The Deadline'
+      ? skin.bossDefaults.soloBossName
+      : hunter.weekendBoss.bossName;
+  const soloRewardItem =
+    hunter.weekendBoss.rewardItem === "Vulcan's Armor"
+      ? skin.bossDefaults.soloRewardItem
+      : hunter.weekendBoss.rewardItem;
+  const squadName =
+    hunter.squadBoss.squadName === 'Shadow Vanguard'
+      ? skin.bossDefaults.squadName
+      : hunter.squadBoss.squadName;
+  const squadBossName =
+    hunter.squadBoss.bossName === 'Colossal Semester Gate'
+      ? skin.bossDefaults.squadBossName
+      : hunter.squadBoss.bossName;
 
   const bossHpRemaining = Math.max(
     0,
@@ -191,39 +243,50 @@ export const HunterSystemView: React.FC = () => {
 
   return (
     <div className="space-y-4">
-      <ThemeCard className="p-5">
+      <ThemeCard
+        className="p-5 border"
+        style={{ borderColor: skin.borderHex }}
+      >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="rounded-xl bg-violet-500/15 p-2.5 text-violet-700 dark:text-violet-300">
+            <div
+              className="rounded-xl p-2.5"
+              style={{ backgroundColor: `${skin.accentHex}22`, color: skin.accentHex }}
+            >
               <Swords className="h-6 w-6" />
             </div>
             <div>
-              <h2 className="text-lg font-bold">Hunter System — Solo Leveling OS</h2>
+              <h2 className="text-lg font-bold">{skin.osTitle}</h2>
               <p className="text-xs opacity-75">
-                [{hunter.equippedTitle}] • {rankInfo.current.rank}-Rank • {rankInfo.current.title}
+                [{hunter.equippedTitle}] • {rankInfo.current.rank} • {rankInfo.current.title}
               </p>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <ThemeBadge tone={rankInfo.current.badgeTone}>
-              {rankInfo.current.rank}-Rank
-            </ThemeBadge>
+            <ThemeBadge tone={rankInfo.current.badgeTone}>{rankInfo.current.rank}</ThemeBadge>
             <ThemeBadge tone="info">Lv.{hunter.level}</ThemeBadge>
-            <ThemeBadge tone="warning">{hunter.coins} Coins</ThemeBadge>
-            <ThemeBadge tone="accent">{hunter.soldiers.length} Shadows</ThemeBadge>
+            <ThemeBadge tone="warning">
+              {hunter.coins} {skin.currencyLabel}
+            </ThemeBadge>
+            <ThemeBadge tone="accent">
+              {hunter.soldiers.length} {skin.allyPluralLabel}
+            </ThemeBadge>
           </div>
         </div>
 
         <div className="mt-4 grid gap-3 sm:grid-cols-2 text-xs">
           <div className="rounded-xl border border-current/10 p-3">
             <div className="flex justify-between font-medium">
-              <span>Hunter EXP (Lv.{hunter.level})</span>
+              <span>EXP (Lv.{hunter.level})</span>
               <span>
                 {hunter.xp} / {xpCap} EXP
               </span>
             </div>
             <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-current/10">
-              <div className="h-full bg-indigo-500 transition-all" style={{ width: `${xpPct}%` }} />
+              <div
+                className="h-full transition-all"
+                style={{ width: `${xpPct}%`, backgroundColor: skin.accentHex }}
+              />
             </div>
           </div>
 
@@ -232,14 +295,14 @@ export const HunterSystemView: React.FC = () => {
               <span>Rank Progression ({hunter.totalPomodoros} Pomodoros)</span>
               <span>
                 {rankInfo.next
-                  ? `${rankInfo.next.minPomodoros - hunter.totalPomodoros} to ${rankInfo.next.rank}-Rank`
-                  : 'Monarch Max Rank'}
+                  ? `${rankInfo.next.minPomodoros - hunter.totalPomodoros} to ${rankInfo.next.rank}`
+                  : 'Max Rank'}
               </span>
             </div>
             <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-current/10">
               <div
-                className="h-full bg-violet-500 transition-all"
-                style={{ width: `${rankInfo.progressPct}%` }}
+                className="h-full transition-all"
+                style={{ width: `${rankInfo.progressPct}%`, backgroundColor: skin.accentHex }}
               />
             </div>
           </div>
@@ -247,9 +310,7 @@ export const HunterSystemView: React.FC = () => {
 
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-current/10 p-3 text-xs">
           <div className="flex flex-wrap items-center gap-2">
-            <ThemeBadge tone={gameMode.gameModeEnabled ? 'success' : 'neutral'}>
-              {gameMode.gameModeEnabled ? 'Game Mode: ON' : 'Game Mode: OFF (Default)'}
-            </ThemeBadge>
+            <ThemeBadge tone="success">Game Mode: ON ({skin.name})</ThemeBadge>
             <select
               value={gameMode.activeTheme}
               onChange={(e) => {
@@ -272,7 +333,8 @@ export const HunterSystemView: React.FC = () => {
               onClick={() => {
                 const next = {
                   ...gameMode,
-                  immersionLevel: gameMode.immersionLevel === 'full' ? ('lite' as const) : ('full' as const),
+                  immersionLevel:
+                    gameMode.immersionLevel === 'full' ? ('lite' as const) : ('full' as const),
                 };
                 saveGameModeSettings(uid, next);
                 setGameMode(next);
@@ -283,40 +345,35 @@ export const HunterSystemView: React.FC = () => {
           </div>
           <ThemeButton
             size="sm"
-            variant={gameMode.gameModeEnabled ? 'danger' : 'primary'}
+            variant="danger"
             onClick={() => {
               const next = {
                 ...gameMode,
-                gameModeEnabled: !gameMode.gameModeEnabled,
+                gameModeEnabled: false,
                 hasCompletedSetup: true,
               };
               saveGameModeSettings(uid, next);
               setGameMode(next);
-              showToast(
-                next.gameModeEnabled
-                  ? 'Opt-In Game Mode activated!'
-                  : 'Game Mode turned OFF (all progress preserved).',
-                'info'
-              );
+              showToast('Game Mode turned OFF (all progress preserved).', 'info');
             }}
           >
-            {gameMode.gameModeEnabled ? 'Turn Game Mode OFF' : 'Turn Game Mode ON'}
+            Turn Game Mode OFF
           </ThemeButton>
         </div>
 
         <div className="mt-4">
           <ThemeSegmentedControl<HunterTab>
-            ariaLabel="Hunter System Sections"
+            ariaLabel="Game Mode Sections"
             value={tab}
             onChange={setTab}
             wrap
             options={[
-              { id: 'status', label: 'Status & Stats' },
-              { id: 'quests', label: 'Daily Quests & Boss' },
-              { id: 'dungeons', label: 'Dungeons & Loot' },
-              { id: 'legion', label: 'Shadow Legion' },
-              { id: 'shop', label: 'Shop & Titles' },
-              { id: 'replay', label: 'Sunday Replay' },
+              { id: 'status', label: skin.tabLabels.status },
+              { id: 'quests', label: skin.tabLabels.quests },
+              { id: 'dungeons', label: skin.tabLabels.dungeons },
+              { id: 'legion', label: skin.tabLabels.legion },
+              { id: 'shop', label: skin.tabLabels.shop },
+              { id: 'replay', label: skin.tabLabels.replay },
             ]}
           />
         </div>
@@ -326,7 +383,7 @@ export const HunterSystemView: React.FC = () => {
         <div className="grid gap-4 lg:grid-cols-2">
           <ThemeCard className="p-5 space-y-3">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">Hunter Attributes</h3>
+              <h3 className="text-sm font-semibold">Attributes</h3>
               <ThemeBadge tone={hunter.unspentStatPoints > 0 ? 'success' : 'neutral'}>
                 {hunter.unspentStatPoints} Stat Points Available
               </ThemeBadge>
@@ -359,20 +416,25 @@ export const HunterSystemView: React.FC = () => {
           <div className="space-y-4">
             <ThemeCard className="p-5 space-y-3">
               <div className="flex items-center gap-2 text-sm font-semibold">
-                <Crown className="h-4 w-4 text-amber-700 dark:text-amber-300" />
-                Rank Ladder
+                <Crown className="h-4 w-4" style={{ color: skin.accentHex }} />
+                {skin.name} Rank Ladder
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                {HUNTER_RANKS.map((r) => {
+                {skin.ranks.map((r) => {
                   const unlocked = hunter.totalPomodoros >= r.minPomodoros;
                   return (
                     <div
                       key={r.rank}
-                      className={`rounded-xl border p-2.5 ${
-                        unlocked ? 'border-indigo-500/40 bg-indigo-500/10' : 'border-current/10 opacity-60'
-                      }`}
+                      className={`rounded-xl border p-2.5 ${unlocked ? '' : 'border-current/10 opacity-60'}`}
+                      style={
+                        unlocked
+                          ? { borderColor: skin.borderHex, backgroundColor: `${skin.accentHex}18` }
+                          : undefined
+                      }
                     >
-                      <div className={`font-bold ${r.colorClass}`}>{r.rank}-Rank</div>
+                      <div className="font-bold" style={unlocked ? { color: skin.accentHex } : undefined}>
+                        {r.rank}
+                      </div>
                       <div className="font-medium truncate">{r.title}</div>
                       <div className="opacity-70">{r.minPomodoros} Pomodoros</div>
                     </div>
@@ -384,8 +446,8 @@ export const HunterSystemView: React.FC = () => {
             <ThemeCard className="p-5 space-y-2.5">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2 text-sm font-semibold">
-                  <Bell className="h-4 w-4 text-indigo-700 dark:text-indigo-300" />
-                  [System] Window Log
+                  <Bell className="h-4 w-4" style={{ color: skin.accentHex }} />
+                  {skin.systemTag} Log
                 </div>
                 <ThemeButton size="sm" variant="secondary" onClick={handleLogManualDungeonCheckin}>
                   +1 Focus Clear
@@ -393,14 +455,14 @@ export const HunterSystemView: React.FC = () => {
               </div>
               {hunter.notifications.length === 0 ? (
                 <p className="text-xs opacity-70">
-                  Complete a Pomodoro session in Focus Timer to receive live [System] alerts.
+                  Complete a Pomodoro session in Focus Timer to receive live {skin.systemTag} alerts.
                 </p>
               ) : (
                 <div className="max-h-[200px] space-y-2 overflow-y-auto text-xs">
                   {hunter.notifications.slice(0, 6).map((n) => (
                     <div key={n.id} className="rounded-xl border border-current/10 p-2.5">
-                      <div className="font-semibold text-indigo-700 dark:text-indigo-300">
-                        {n.title}
+                      <div className="font-semibold" style={{ color: skin.accentHex }}>
+                        {n.title.replace(/^\[System\]/i, skin.systemTag)}
                       </div>
                       {n.lines.map((line, i) => (
                         <div key={i} className="opacity-80">
@@ -421,10 +483,10 @@ export const HunterSystemView: React.FC = () => {
           <ThemeCard className="p-5 space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-sm font-semibold">
-                <Flame className="h-4 w-4 text-amber-700 dark:text-amber-300" />
-                [Daily Quests] — {todayStr}
+                <Flame className="h-4 w-4" style={{ color: skin.accentHex }} />
+                {skin.systemTag} Daily Quests — {todayStr}
               </div>
-              <ThemeBadge tone="info">Monarch's Aura on All 4</ThemeBadge>
+              <ThemeBadge tone="info">2x XP on All 4</ThemeBadge>
             </div>
             <div className="space-y-2 text-xs">
               <div className="flex items-center justify-between rounded-xl border border-current/10 p-3">
@@ -441,7 +503,7 @@ export const HunterSystemView: React.FC = () => {
                   {todayExpensesCount >= 1 ? '☑' : '☐'} Log daily expenses ({todayExpensesCount} today)
                 </span>
                 <ThemeBadge tone={todayExpensesCount >= 1 ? 'success' : 'neutral'}>
-                  +30 Coins
+                  +30 {skin.currencyLabel}
                 </ThemeBadge>
               </div>
               <div className="flex items-center justify-between rounded-xl border border-current/10 p-3">
@@ -456,7 +518,7 @@ export const HunterSystemView: React.FC = () => {
                     variant="secondary"
                     onClick={() => {
                       setHunter(markDailyStretchQuest(uid, todayStr));
-                      showToast('[System] Break stretch logged! +1 VIT', 'success');
+                      showToast(`${skin.systemTag} Break stretch logged! +1 VIT`, 'success');
                     }}
                   >
                     Mark Done (+1 VIT)
@@ -468,7 +530,7 @@ export const HunterSystemView: React.FC = () => {
                   {todayTasksDone >= 1 ? '☑' : '☐'} Complete tasks today ({todayTasksDone} done)
                 </span>
                 <ThemeBadge tone={todayTasksDone >= 1 ? 'success' : 'neutral'}>
-                  +1 Shadow Stone
+                  +1 {skin.stoneLabel}
                 </ThemeBadge>
               </div>
             </div>
@@ -478,18 +540,18 @@ export const HunterSystemView: React.FC = () => {
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-sm font-semibold">
                 <Skull className="h-4 w-4 text-rose-700 dark:text-rose-300" />
-                [Emergency] Boss Subjugation
+                {skin.systemTag} Boss Encounter
               </div>
               <ThemeBadge tone={hunter.weekendBoss.status === 'defeated' ? 'success' : 'danger'}>
-                {hunter.weekendBoss.rank}
+                {rankInfo.current.rank} Raid
               </ThemeBadge>
             </div>
             <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs">
               <div className="font-semibold text-rose-700 dark:text-rose-300">
-                Boss: "{hunter.weekendBoss.bossName}"
+                Boss: "{soloBossName}"
               </div>
               <p className="mt-1 opacity-80">
-                Recommended Combat Power: {hunter.weekendBoss.recommendedPomodoros} Pomodoro sessions • Reward: {hunter.weekendBoss.rewardItem}
+                Recommended Power: {hunter.weekendBoss.recommendedPomodoros} Pomodoros • Reward: {soloRewardItem}
               </p>
               <div className="mt-2 flex justify-between font-medium">
                 <span>
@@ -503,24 +565,24 @@ export const HunterSystemView: React.FC = () => {
               </div>
             </div>
 
-            <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-3 text-xs space-y-2">
+            <div className="rounded-xl border border-current/15 p-3 text-xs space-y-2" style={{ backgroundColor: `${skin.accentHex}12` }}>
               <div className="flex items-center justify-between">
-                <span className="font-semibold text-indigo-700 dark:text-indigo-300">
-                  Co-op Squad Raid: {hunter.squadBoss.bossName}
+                <span className="font-semibold" style={{ color: skin.accentHex }}>
+                  Co-op Squad Raid: {squadBossName}
                 </span>
                 <ThemeButton
                   size="sm"
                   variant="secondary"
                   onClick={() => {
                     setHunter(recordSquadBossHit(uid, 'You', 1));
-                    showToast('[System] Squad Boss hit! +1 damage dealt.', 'success');
+                    showToast(`${skin.systemTag} Squad Boss hit! +1 damage dealt.`, 'success');
                   }}
                 >
                   +1 Squad Hit
                 </ThemeButton>
               </div>
               <div className="opacity-80">
-                Squad "{hunter.squadBoss.squadName}" • {hunter.squadBoss.damageDealt} / {hunter.squadBoss.totalHpPomodoros} Pomodoros
+                Squad "{squadName}" • {hunter.squadBoss.damageDealt} / {hunter.squadBoss.totalHpPomodoros} Pomodoros
               </div>
               {hunter.squadBoss.hitLog.slice(0, 3).map((h, i) => (
                 <div key={i} className="text-[11px] opacity-75">
@@ -540,7 +602,7 @@ export const HunterSystemView: React.FC = () => {
                     variant="primary"
                     onClick={() => {
                       setHunter(completePenaltyZone(uid));
-                      showToast('[System] Penalty Zone cleared! Streak rescued (+50 XP).', 'success');
+                      showToast(`${skin.systemTag} Penalty Zone cleared! Streak rescued (+50 XP).`, 'success');
                     }}
                   >
                     Complete 15m Sprint
@@ -551,7 +613,7 @@ export const HunterSystemView: React.FC = () => {
                     variant="secondary"
                     onClick={() => {
                       setHunter(triggerPenaltyZone(uid));
-                      showToast('[System] Entered Penalty Zone: 15m Recovery Sprint active.', 'info');
+                      showToast(`${skin.systemTag} Entered Penalty Zone: 15m Recovery Sprint active.`, 'info');
                     }}
                   >
                     Simulate Penalty
@@ -572,15 +634,15 @@ export const HunterSystemView: React.FC = () => {
         <div className="grid gap-4 lg:grid-cols-2">
           <ThemeCard className="p-5 space-y-3">
             <div className="flex items-center gap-2 text-sm font-semibold">
-              <Shield className="h-4 w-4 text-sky-700 dark:text-sky-300" />
-              Active Gates & Dungeons
+              <Shield className="h-4 w-4" style={{ color: skin.accentHex }} />
+              {skin.tabLabels.dungeons}
             </div>
             <form onSubmit={handleCreateDungeon} className="flex flex-wrap gap-2">
               <input
                 type="text"
                 value={dungeonTitle}
                 onChange={(e) => setDungeonTitle(e.target.value)}
-                placeholder="Project or exam dungeon name..."
+                placeholder="Project or exam challenge name..."
                 className="ff-input flex-1 min-w-[180px]"
               />
               <select
@@ -588,12 +650,12 @@ export const HunterSystemView: React.FC = () => {
                 onChange={(e) => setDungeonGrade(e.target.value as GateGrade)}
                 className="ff-input"
               >
-                <option value="normal">Green Gate (4 Pomodoros)</option>
-                <option value="hard">Blue Gate (8 Pomodoros)</option>
-                <option value="s_rank">Red S-Rank Gate (12 Pomodoros)</option>
+                <option value="normal">Standard (4 Pomodoros)</option>
+                <option value="hard">Hard (8 Pomodoros)</option>
+                <option value="s_rank">Top Tier (12 Pomodoros)</option>
               </select>
               <ThemeButton type="submit" variant="primary" disabled={!dungeonTitle.trim()}>
-                Open Gate
+                Open Challenge
               </ThemeButton>
             </form>
             <div className="space-y-2 text-xs">
@@ -626,11 +688,12 @@ export const HunterSystemView: React.FC = () => {
           <ThemeCard className="p-5 space-y-3">
             <div className="flex items-center gap-2 text-sm font-semibold">
               <Gift className="h-4 w-4 text-emerald-700 dark:text-emerald-300" />
-              Hunter Inventory & Loot Drops
+              Inventory & Loot Drops
             </div>
             <div className="space-y-2 text-xs">
               {(Object.keys(LOOT_CATALOG) as LootItemId[]).map((id) => {
                 const count = hunter.loot[id] || 0;
+                const displayName = id === 'shadow_stone' ? skin.stoneLabel : LOOT_CATALOG[id].name;
                 return (
                   <div
                     key={id}
@@ -638,7 +701,7 @@ export const HunterSystemView: React.FC = () => {
                   >
                     <div>
                       <div className="font-semibold">
-                        {LOOT_CATALOG[id].name} × {count}
+                        {displayName} × {count}
                       </div>
                       <div className="opacity-70">{LOOT_CATALOG[id].effect}</div>
                     </div>
@@ -663,15 +726,15 @@ export const HunterSystemView: React.FC = () => {
           <ThemeCard className="p-5 space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-sm font-semibold">
-                <Sparkles className="h-4 w-4 text-violet-700 dark:text-violet-300" />
-                Arise — Summon Shadow Soldier
+                <Sparkles className="h-4 w-4" style={{ color: skin.accentHex }} />
+                Summon {skin.allyLabel}
               </div>
               <ThemeBadge tone="accent">
-                Shadow Stones: {hunter.loot.shadow_stone || 0}
+                {skin.stoneLabel}s: {hunter.loot.shadow_stone || 0}
               </ThemeBadge>
             </div>
             <div className="flex flex-wrap gap-2">
-              {PRESET_SOLDIERS.map((p) => (
+              {skin.presetAllies.map((p) => (
                 <ThemeButton
                   key={p.name}
                   size="sm"
@@ -679,7 +742,7 @@ export const HunterSystemView: React.FC = () => {
                   disabled={(hunter.loot.shadow_stone || 0) < 1}
                   onClick={() => handleSummon(p.name, p.origin, p.stat)}
                 >
-                  Arise: {p.name} (+1 {p.stat})
+                  Summon {p.name} (+1 {p.stat})
                 </ThemeButton>
               ))}
             </div>
@@ -695,7 +758,7 @@ export const HunterSystemView: React.FC = () => {
                 type="text"
                 value={soldierName}
                 onChange={(e) => setSoldierName(e.target.value)}
-                placeholder="Shadow name..."
+                placeholder={`${skin.allyLabel} name...`}
                 className="ff-input"
               />
               <input
@@ -721,26 +784,32 @@ export const HunterSystemView: React.FC = () => {
                 variant="primary"
                 disabled={(hunter.loot.shadow_stone || 0) < 1 || !soldierName.trim()}
               >
-                Summon Shadow (1 Stone)
+                Summon (1 {skin.stoneLabel})
               </ThemeButton>
             </form>
           </ThemeCard>
 
           <ThemeCard className="p-5 space-y-3">
             <div className="flex items-center gap-2 text-sm font-semibold">
-              <Users className="h-4 w-4 text-indigo-700 dark:text-indigo-300" />
-              Shadow Legion ({hunter.soldiers.length})
+              <Users className="h-4 w-4" style={{ color: skin.accentHex }} />
+              {skin.allyPluralLabel} ({hunter.soldiers.length})
             </div>
             {hunter.soldiers.length === 0 ? (
               <p className="text-xs opacity-70">
-                No Shadow Soldiers summoned yet. Use a Shadow Stone on the left to extract your first soldier!
+                No {skin.allyPluralLabel} summoned yet. Use a {skin.stoneLabel} on the left to unlock your first ally!
               </p>
             ) : (
               <div className="grid gap-2 sm:grid-cols-2 text-xs">
                 {hunter.soldiers.map((s) => (
-                  <div key={s.id} className="rounded-xl border border-violet-500/30 bg-violet-500/10 p-3">
+                  <div
+                    key={s.id}
+                    className="rounded-xl border p-3"
+                    style={{ borderColor: skin.borderHex, backgroundColor: `${skin.accentHex}14` }}
+                  >
                     <div className="flex items-center justify-between">
-                      <span className="font-bold text-violet-700 dark:text-violet-300">{s.name}</span>
+                      <span className="font-bold" style={{ color: skin.accentHex }}>
+                        {s.name}
+                      </span>
                       <ThemeBadge tone="accent">{s.rank}</ThemeBadge>
                     </div>
                     <div className="mt-1 opacity-80">Origin: {s.origin}</div>
@@ -759,18 +828,24 @@ export const HunterSystemView: React.FC = () => {
         <div className="grid gap-4 lg:grid-cols-2">
           <ThemeCard className="p-5 space-y-3">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">Coin Shop & Streak Shields</h3>
-              <ThemeBadge tone="warning">{hunter.coins} Coins Available</ThemeBadge>
+              <h3 className="text-sm font-semibold">{skin.currencyLabel} Shop & Streak Shields</h3>
+              <ThemeBadge tone="warning">
+                {hunter.coins} {skin.currencyLabel} Available
+              </ThemeBadge>
             </div>
             <div className="space-y-2 text-xs">
               {(Object.keys(SHOP_CATALOG) as ShopItemId[]).map((id) => {
                 const item = SHOP_CATALOG[id];
                 const owned = hunter.shopInventory[id] || 0;
+                const displayName = id === 'shadow_stone' ? skin.stoneLabel : item.name;
                 return (
-                  <div key={id} className="flex items-center justify-between gap-2 rounded-xl border border-current/10 p-3">
+                  <div
+                    key={id}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-current/10 p-3"
+                  >
                     <div>
                       <div className="font-semibold">
-                        {item.name} (Owned: {owned})
+                        {displayName} (Owned: {owned})
                       </div>
                       <div className="opacity-70">{item.effect}</div>
                     </div>
@@ -784,7 +859,7 @@ export const HunterSystemView: React.FC = () => {
                         showToast(res.message, res.ok ? 'success' : 'error');
                       }}
                     >
-                      Buy ({item.priceCoins}c)
+                      Buy ({item.priceCoins} {skin.currencyLabel})
                     </ThemeButton>
                   </div>
                 );
@@ -798,7 +873,10 @@ export const HunterSystemView: React.FC = () => {
               {HUNTER_TITLES.map((t) => {
                 const isEquipped = hunter.equippedTitle === t.label;
                 return (
-                  <div key={t.id} className="flex items-center justify-between gap-2 rounded-xl border border-current/10 p-3">
+                  <div
+                    key={t.id}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-current/10 p-3"
+                  >
                     <div>
                       <div className="font-semibold">{t.label}</div>
                       <div className="opacity-70">{t.requirement}</div>
@@ -828,23 +906,46 @@ export const HunterSystemView: React.FC = () => {
             <div>
               <h3 className="text-base font-bold">Sunday Executive Replay (Wrapped)</h3>
               <p className="text-xs opacity-75">
-                100% deterministic weekly summary across Focus, Study, Finance & Hunter Rank.
+                100% deterministic weekly summary across Focus, Study, Finance & {skin.name} Rank.
               </p>
             </div>
             <ThemeBadge tone="accent">Slide {replaySlide + 1} / 5</ThemeBadge>
           </div>
           {(() => {
             const slides = [
-              { title: 'Peak Focus Hour', value: replay.peakFocusHour, sub: `${replay.totalFocusMinutes} total focus minutes logged` },
-              { title: 'Top Subject / Focus Area', value: replay.topSubjectOrTask, sub: 'Highest time investment this period' },
-              { title: 'Net Cashflow Saved', value: `₹${(replay.moneySavedPaise / 100).toFixed(0)}`, sub: 'Income minus logged expenses' },
-              { title: 'Mistakes Resolved', value: `${replay.mistakesResolvedCount} Resolved`, sub: 'Converted into active mastery' },
-              { title: 'Hunter Standing', value: replay.hunterRankLabel, sub: `Lv.${replay.hunterLevel} • Title: [${hunter.equippedTitle}]` },
+              {
+                title: 'Peak Focus Hour',
+                value: replay.peakFocusHour,
+                sub: `${replay.totalFocusMinutes} total focus minutes logged`,
+              },
+              {
+                title: 'Top Subject / Focus Area',
+                value: replay.topSubjectOrTask,
+                sub: 'Highest time investment this period',
+              },
+              {
+                title: 'Net Cashflow Saved',
+                value: `₹${(replay.moneySavedPaise / 100).toFixed(0)}`,
+                sub: 'Income minus logged expenses',
+              },
+              {
+                title: 'Mistakes Resolved',
+                value: `${replay.mistakesResolvedCount} Resolved`,
+                sub: 'Converted into active mastery',
+              },
+              {
+                title: `${skin.name} Standing`,
+                value: `${rankInfo.current.rank} (${rankInfo.current.title})`,
+                sub: `Lv.${replay.hunterLevel} • Title: [${hunter.equippedTitle}]`,
+              },
             ];
             const current = slides[replaySlide] || slides[0];
             return (
-              <div className="rounded-2xl border border-indigo-500/30 bg-indigo-500/10 p-6 text-center space-y-2">
-                <div className="text-xs font-semibold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+              <div
+                className="rounded-2xl border p-6 text-center space-y-2"
+                style={{ borderColor: skin.borderHex, backgroundColor: `${skin.accentHex}14` }}
+              >
+                <div className="text-xs font-semibold uppercase tracking-wider" style={{ color: skin.accentHex }}>
                   {current.title}
                 </div>
                 <div className="text-2xl font-extrabold">{current.value}</div>

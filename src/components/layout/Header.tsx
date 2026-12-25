@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useApp } from '../../context/AppContext.tsx';
+import { useTimerStore } from '../../context/timerStore.ts';
 import { getStyleDefinition } from '../../theme/stylesRegistry.ts';
 import { ThemeButton } from '../ui/ThemePrimitives.tsx';
 import { RollingTimerDigits, useMotionPreferences } from '../ui/MotionPrimitives.tsx';
@@ -37,14 +38,16 @@ interface HeaderProps {
 
 export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAction, onOpenQuickCapture }) => {
   const {
-    currentTab,
-    setCurrentTab,
     isRunning,
     timeLeft,
     totalDuration,
     stopwatchElapsed,
     timerEngine,
     timerMode,
+  } = useTimerStore();
+  const {
+    currentTab,
+    setCurrentTab,
     startTimer,
     pauseTimer,
     theme,

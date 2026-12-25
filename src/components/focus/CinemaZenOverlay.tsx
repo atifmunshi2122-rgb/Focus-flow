@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useTimerStore } from '../../context/timerStore.ts';
 import {
   Headphones,
   Minimize2,
@@ -66,14 +67,16 @@ const FlipCard: React.FC<{ value: string; label: string }> = ({ value, label }) 
 
 export const CinemaZenOverlay: React.FC = () => {
   const {
-    fullScreenFocus,
-    setFullScreenFocus,
     isRunning,
     timeLeft,
     totalDuration,
     stopwatchElapsed,
     timerEngine,
     timerMode,
+  } = useTimerStore();
+  const {
+    fullScreenFocus,
+    setFullScreenFocus,
     activeTask,
     activeStudySubjectCode,
     startTimer,

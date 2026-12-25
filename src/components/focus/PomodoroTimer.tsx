@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { TimerEngineMode, TimerMode, useApp } from '../../context/AppContext.tsx';
+import { useTimerStore } from '../../context/timerStore.ts';
 import {
   AmbientPreset,
   AmbientLayerId,
@@ -134,12 +135,14 @@ const ALERT_TONES: Array<{ id: PomodoroAlertTone; label: string }> = [
 export const PomodoroTimer: React.FC = () => {
   const {
     timerEngine,
-    setTimerEngine,
     timerMode,
     timeLeft,
     totalDuration,
     stopwatchElapsed,
     isRunning,
+  } = useTimerStore();
+  const {
+    setTimerEngine,
     completedCycleCount,
     startTimer,
     pauseTimer,
