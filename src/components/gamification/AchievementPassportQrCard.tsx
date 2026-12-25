@@ -414,7 +414,7 @@ export function AchievementPassportQrCard({
         <>
           {/* Central QR Energy Chamber + Telemetry Actions */}
           <div
-            className="grid gap-6 rounded-2xl border p-4 sm:p-5 lg:grid-cols-[auto_1fr] items-center"
+            className="grid grid-cols-1 gap-6 rounded-2xl border p-4 sm:p-5 2xl:grid-cols-[auto_minmax(0,1fr)] items-center"
             style={{
               borderColor: world.palette.borderSubtle,
               backgroundColor: 'rgba(5, 8, 20, 0.52)',
@@ -429,16 +429,29 @@ export function AchievementPassportQrCard({
               statusLabel={storedShare ? 'LIVE SIGNAL' : 'STANDBY'}
             />
 
-            <div className="min-w-0 space-y-4">
+            <div className="w-full min-w-0 space-y-4">
               {storedShare ? (
                 <>
-                  <div>
+                  <div className="w-full min-w-0">
                     <p className="font-mono text-[10px] font-bold uppercase tracking-[0.22em] text-slate-400">
                       Public Read-Only Portal URL
                     </p>
-                    <p className="mt-1.5 break-all rounded-xl border border-white/12 bg-black/45 px-3 py-2.5 font-mono text-xs text-sky-200 select-all">
-                      {storedShare.shareUrl}
-                    </p>
+                    <div className="mt-1.5 flex w-full min-w-0 items-center gap-2 rounded-xl border border-white/12 bg-black/45 px-3 py-2">
+                      <p
+                        title={storedShare.shareUrl}
+                        className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-xs text-sky-200 select-all no-scrollbar"
+                      >
+                        {storedShare.shareUrl}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyLink()}
+                        aria-label="Copy public Passport URL"
+                        className="cursor-pointer shrink-0 rounded-lg border border-white/15 bg-white/5 p-1.5 text-slate-200 hover:bg-white/15 transition-colors"
+                      >
+                        {copied ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}
+                      </button>
+                    </div>
                   </div>
 
                   <div className="flex flex-wrap gap-2">

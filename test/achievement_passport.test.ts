@@ -1024,4 +1024,61 @@ test('16. Passport 2.0 Forge & Public Portal components enforce isolation, QR cl
   assert.ok(publicSrc.includes('PassportPortalIntro'));
   assert.ok(publicSrc.includes('IdentityRevealPanel'));
   assert.ok(publicSrc.includes('READ-ONLY PUBLIC PORTAL'));
+  assert.ok(publicSrc.includes('PUBLIC_PASSPORT_TIMEOUT_MS'));
+  assert.ok(publicSrc.includes('AbortController'));
+});
+
+test('17. Passport metrics recover verified cached FocusSessions when Hunter starts at 0, and QR URL layout prevents vertical character stacking', () => {
+  const freshHunter = createDefaultHunterState('u_cached_only', '2026-12-25');
+  assert.equal(freshHunter.totalPomodoros, 0);
+
+  const cachedSessions: FocusSession[] = [
+    {
+      id: 'fs_verified_1',
+      mode: 'work',
+      status: 'completed',
+      endReason: 'completed',
+      source: 'live_timer',
+      durationMinutes: 25,
+      actualDurationSeconds: 1500,
+      startedAt: '2026-12-25T08:00:00Z',
+      completed: true,
+    } as unknown as FocusSession,
+    {
+      id: 'fs_verified_2',
+      mode: 'work',
+      status: 'completed',
+      endReason: 'completed',
+      source: 'live_timer',
+      durationMinutes: 45,
+      actualDurationSeconds: 2700,
+      startedAt: '2026-12-25T09:00:00Z',
+      completed: true,
+    } as unknown as FocusSession,
+  ];
+
+  const metrics = computeVerifiedPassportMetrics({
+    hunter: freshHunter,
+    cachedFocusSessions: cachedSessions,
+    cachedStudyTopics: null,
+    cachedHabits: null,
+  });
+
+  assert.equal(metrics.totalFocusSessions, 2);
+  assert.equal(metrics.totalFocusMinutes, 70);
+  assert.equal(metrics.focusMinutesStatus, 'verified');
+
+  const repoRoot = path.resolve(import.meta.dirname, '..');
+  const qrCardSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/components/gamification/AchievementPassportQrCard.tsx'),
+    'utf8'
+  );
+  const moduleSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/components/gamification/AchievementPassportModuleView.tsx'),
+    'utf8'
+  );
+  assert.ok(qrCardSrc.includes('2xl:grid-cols-[auto_minmax(0,1fr)]'));
+  assert.ok(qrCardSrc.includes('whitespace-nowrap'));
+  assert.equal(qrCardSrc.includes('break-all'), false);
+  assert.ok(moduleSrc.includes('minmax(0,1.06fr)_minmax(0,1fr)'));
 });

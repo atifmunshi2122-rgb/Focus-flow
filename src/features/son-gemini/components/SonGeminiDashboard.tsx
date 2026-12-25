@@ -27,6 +27,7 @@ import {
   type SonGeminiChatMessage,
   type SonGeminiPendingApproval,
   type SonGeminiPermissions,
+  type SonGeminiProviderPreference,
 } from '../types/sonGemini.ts';
 import { loadActivationState } from '../activation/sonGeminiActivation.ts';
 import { loadPermissions } from '../permissions/sonGeminiPermissions.ts';
@@ -44,8 +45,12 @@ import {
 } from '../agent/sonGeminiAgent.ts';
 import {
   createProxyGeminiProvider,
+  DEFAULT_FREEAI_MODEL_ID,
+  EMPTY_PROXY_STATUS,
   fetchProxyProviderStatus,
+  getProviderDisplayName,
   getProviderStatusLabel,
+  loadProviderPreference,
   type ProxyProviderStatusResponse,
 } from '../providers/geminiProvider.ts';
 import { SonGeminiControlCenter } from './SonGeminiControlCenter.tsx';
@@ -63,6 +68,9 @@ export const SonGeminiDashboard: React.FC = () => {
   const [permissions, setPermissions] = useState<SonGeminiPermissions>(() =>
     loadPermissions(uid)
   );
+  const [providerPref, setProviderPref] = useState<SonGeminiProviderPreference>(() =>
+    loadProviderPreference(uid)
+  );
   const [messages, setMessages] = useState<SonGeminiChatMessage[]>(() => loadChatHistory(uid));
   const [activityLog, setActivityLog] = useState<SonGeminiActivityEntry[]>(() =>
     loadActivityLog(uid)
@@ -74,13 +82,16 @@ export const SonGeminiDashboard: React.FC = () => {
   const [activityOpFilter, setActivityOpFilter] = useState<'ALL' | 'READ' | 'CREATE' | 'UPDATE' | 'DELETE'>('ALL');
   const abortRef = useRef<AbortController | null>(null);
 
-  const [proxyStatus, setProxyStatus] = useState<ProxyProviderStatusResponse>({
-    configured: false,
-    status: 'NOT_CONFIGURED',
-    keySlotsConfigured: 0,
-    model: '',
-  });
-  const providerStatus = proxyStatus.status;
+  const [proxyStatus, setProxyStatus] = useState<ProxyProviderStatusResponse>(EMPTY_PROXY_STATUS);
+  const selectedProviderConfigured =
+    providerPref.provider === 'freeai'
+      ? proxyStatus.freeai.configured
+      : proxyStatus.gemini.configured;
+  const providerStatus = selectedProviderConfigured ? 'CONFIGURED' : 'NOT_CONFIGURED';
+  const activeModel =
+    providerPref.provider === 'freeai'
+      ? providerPref.freeaiModel || proxyStatus.freeai.model || DEFAULT_FREEAI_MODEL_ID
+      : providerPref.geminiModel || proxyStatus.gemini.model || undefined;
   const isActive = activationState.activated && activationState.uid === uid;
 
   useEffect(() => {
@@ -102,6 +113,7 @@ export const SonGeminiDashboard: React.FC = () => {
     setPendingApproval(null);
     setActivationState(loadActivationState(uid));
     setPermissions(loadPermissions(uid));
+    setProviderPref(loadProviderPreference(uid));
     setMessages(loadChatHistory(uid));
     setActivityLog(loadActivityLog(uid));
   }, [uid]);
@@ -149,9 +161,11 @@ export const SonGeminiDashboard: React.FC = () => {
     abortRef.current = controller;
     setIsRunning(true);
     try {
-      const provider = createProxyGeminiProvider(
-        firebaseUser ? () => firebaseUser.getIdToken() : undefined
-      );
+      const provider = createProxyGeminiProvider({
+        getIdToken: firebaseUser ? () => firebaseUser.getIdToken() : undefined,
+        provider: providerPref.provider,
+        model: activeModel,
+      });
       const response = await runSonGeminiPrompt({
         prompt: text,
         history: messages,
@@ -169,7 +183,7 @@ export const SonGeminiDashboard: React.FC = () => {
         id: `msg_${Date.now()}_a`,
         role: 'assistant',
         content: response.ok
-          ? response.text || 'No response text was returned by Gemini.'
+          ? response.text || 'No response text was returned by the AI provider.'
           : response.error || 'Request could not be completed.',
         timestamp: new Date().toISOString(),
         executionSteps: response.steps && response.steps.length > 0 ? response.steps : undefined,
@@ -271,9 +285,9 @@ export const SonGeminiDashboard: React.FC = () => {
               <Bot className="h-6 w-6" />
             </div>
             <div>
-              <h2 className="text-lg font-bold">Son Gemini AI</h2>
+              <h2 className="text-lg font-bold">FocusFlow AI</h2>
               <p className="text-xs opacity-75">
-                Independent FocusFlow AI Agent • Typed CRUD Tool Engine • Spark-Compatible
+                Powered by Gemini or FreeAI • Typed CRUD Tool Engine • Spark-Compatible
               </p>
             </div>
           </div>
@@ -281,8 +295,8 @@ export const SonGeminiDashboard: React.FC = () => {
             <ThemeBadge tone={isActive ? 'success' : 'neutral'}>
               {isActive ? 'ACTIVATED' : 'DEACTIVATED'}
             </ThemeBadge>
-            <ThemeBadge tone={proxyStatus.configured ? 'success' : 'warning'}>
-              Provider: {getProviderStatusLabel(providerStatus)}
+            <ThemeBadge tone={selectedProviderConfigured ? 'success' : 'warning'}>
+              {getProviderDisplayName(providerPref.provider)}: {getProviderStatusLabel(providerStatus)}
             </ThemeBadge>
             <ThemeBadge tone="info">
               {SON_GEMINI_TOOL_REGISTRY.length} Registered Tools
@@ -292,7 +306,7 @@ export const SonGeminiDashboard: React.FC = () => {
 
         <div className="mt-4">
           <ThemeSegmentedControl<SonGeminiTab>
-            ariaLabel="Son Gemini AI Sections"
+            ariaLabel="FocusFlow AI Sections"
             value={activeTab}
             onChange={setActiveTab}
             wrap
@@ -312,7 +326,7 @@ export const SonGeminiDashboard: React.FC = () => {
             <div className="flex items-center gap-2">
               <ShieldAlert className="h-4 w-4 shrink-0" />
               <span>
-                <strong>Son Gemini AI is DEACTIVATED (default OFF).</strong> No API calls or tool executions can occur until verified and activated in Settings / Control Center.
+                <strong>FocusFlow AI is DEACTIVATED (default OFF).</strong> No API calls or tool executions can occur until verified and activated in Settings / Control Center.
               </span>
             </div>
             <ThemeButton size="sm" variant="primary" onClick={() => setActiveTab('settings')}>
@@ -345,10 +359,14 @@ export const SonGeminiDashboard: React.FC = () => {
 
       {activeTab === 'chat' && (
         <ThemeCard className="p-5 space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-semibold">
               <MessageSquare className="h-4 w-4 text-indigo-700 dark:text-indigo-300" />
               Agent Conversation
+              <span className="text-xs font-normal opacity-70">
+                ({getProviderDisplayName(providerPref.provider)}
+                {activeModel ? ` • ${activeModel}` : ''})
+              </span>
             </div>
             {messages.length > 0 && (
               <ThemeButton
@@ -368,7 +386,7 @@ export const SonGeminiDashboard: React.FC = () => {
           <div className="max-h-[380px] min-h-[200px] space-y-2.5 overflow-y-auto rounded-xl border border-current/10 p-3">
             {messages.length === 0 ? (
               <div className="py-12 text-center text-xs opacity-70">
-                No conversation yet. Activate Son Gemini AI and configure the Gemini provider to start agent conversations.
+                No conversation yet. Activate FocusFlow AI and select Google Gemini or FreeAI in Control Center to start.
               </div>
             ) : (
               messages.map((m) => (
@@ -381,7 +399,7 @@ export const SonGeminiDashboard: React.FC = () => {
                   }`}
                 >
                   <div className="mb-1 flex items-center justify-between gap-2 font-semibold opacity-75">
-                    <span>{m.role === 'user' ? 'You' : 'Son Gemini AI'}</span>
+                    <span>{m.role === 'user' ? 'You' : 'FocusFlow AI'}</span>
                     <span>{new Date(m.timestamp).toLocaleTimeString()}</span>
                   </div>
                   <p className="whitespace-pre-wrap">{m.content}</p>
@@ -406,9 +424,9 @@ export const SonGeminiDashboard: React.FC = () => {
               onChange={(e) => setPromptInput(e.target.value)}
               placeholder={
                 isActive
-                  ? proxyStatus.configured
-                    ? 'Ask Son Gemini AI...'
-                    : 'Ask Son Gemini AI (add FREEAI_API_KEY or GEMINI_API_KEY on server)...'
+                  ? selectedProviderConfigured
+                    ? `Ask FocusFlow AI (${getProviderDisplayName(providerPref.provider)})...`
+                    : `Ask FocusFlow AI (configure ${providerPref.provider === 'freeai' ? 'FREEAI_API_KEY' : 'GEMINI_API_KEY'} on server)...`
                   : 'Deactivated — activate in Control Center first'
               }
               disabled={isRunning}
@@ -541,6 +559,7 @@ export const SonGeminiDashboard: React.FC = () => {
         <SonGeminiControlCenter
           onStateChange={setActivationState}
           onPermissionsChange={setPermissions}
+          onProviderPreferenceChange={setProviderPref}
         />
       )}
     </div>

@@ -117,6 +117,27 @@ export function computeHabitAggregateMetrics(
 }
 
 /**
+ * Counts actual verified completed work sessions from cached FocusSession records.
+ * Strictly excludes break sessions, interrupted/abandoned sessions, manual logs, and imports.
+ */
+export function computeVerifiedFocusSessionsCount(
+  sessions: ReadonlyArray<FocusSession> | null | undefined
+): number | undefined {
+  if (!Array.isArray(sessions)) return undefined;
+  let count = 0;
+  for (const s of sessions) {
+    if (!s || s.deletedAt) continue;
+    if (s.mode && s.mode !== 'work') continue;
+    const isCompleted = s.status === 'completed' || (s.status === undefined && s.completed === true);
+    if (!isCompleted) continue;
+    if (s.endReason && s.endReason !== 'completed') continue;
+    if (s.source && !VERIFIED_SESSION_SOURCES.has(s.source)) continue;
+    count += 1;
+  }
+  return count;
+}
+
+/**
  * Aggregates truthful Passport metrics from local Hunter state + already-cached app data.
  * Never invents missing historical durations, quest counts, study counts, or habit percentages.
  */
@@ -130,34 +151,45 @@ export function computeVerifiedPassportMetrics(params: {
 }): VerifiedPassportMetrics {
   const { hunter, cachedFocusSessions, cachedStudyTopics, cachedHabits, timezone, todayStr } = params;
 
+  const cachedVerifiedSessions = computeVerifiedFocusSessionsCount(cachedFocusSessions);
+  const totalFocusSessions = Math.max(hunter.totalPomodoros, cachedVerifiedSessions ?? 0);
+
   let totalFocusMinutes: number | undefined;
   let focusMinutesStatus: VerifiedPassportMetrics['focusMinutesStatus'] = 'none';
 
+  const reconstructedMinutes = computeVerifiedFocusMinutesFromSessions(cachedFocusSessions);
   if (typeof hunter.verifiedFocusSeconds === 'number' && hunter.verifiedFocusSeconds > 0) {
-    totalFocusMinutes = Math.floor(hunter.verifiedFocusSeconds / 60);
+    const hunterMins = Math.floor(hunter.verifiedFocusSeconds / 60);
+    totalFocusMinutes =
+      reconstructedMinutes !== undefined ? Math.max(hunterMins, reconstructedMinutes) : hunterMins;
     focusMinutesStatus = 'verified';
-  } else if (hunter.totalPomodoros === 0) {
+  } else if (reconstructedMinutes !== undefined) {
+    totalFocusMinutes = reconstructedMinutes;
+    focusMinutesStatus = 'verified';
+  } else if (totalFocusSessions === 0) {
     totalFocusMinutes = 0;
     focusMinutesStatus = 'verified';
   } else {
-    const reconstructed = computeVerifiedFocusMinutesFromSessions(cachedFocusSessions);
-    if (reconstructed !== undefined) {
-      totalFocusMinutes = reconstructed;
-      focusMinutesStatus = 'verified';
-    } else {
-      totalFocusMinutes = undefined;
-      focusMinutesStatus = 'incomplete';
-    }
+    totalFocusMinutes = undefined;
+    focusMinutesStatus = 'incomplete';
   }
 
   const completedQuestsCount =
     typeof hunter.totalCompletedQuests === 'number' ? hunter.totalCompletedQuests : undefined;
 
-  const completedStudyTopicsCount = computeCompletedStudyTopicsCount(cachedStudyTopics);
+  const cachedStudyCount = computeCompletedStudyTopicsCount(cachedStudyTopics);
+  const hunterAcademicTopics = hunter.academic?.completedTopicsCount ?? 0;
+  const completedStudyTopicsCount =
+    cachedStudyCount !== undefined
+      ? Math.max(cachedStudyCount, hunterAcademicTopics)
+      : hunterAcademicTopics > 0
+        ? hunterAcademicTopics
+        : undefined;
+
   const habitAgg = computeHabitAggregateMetrics(cachedHabits, timezone, todayStr);
 
   return {
-    totalFocusSessions: hunter.totalPomodoros,
+    totalFocusSessions,
     totalFocusMinutes,
     focusMinutesStatus,
     completedQuestsCount,

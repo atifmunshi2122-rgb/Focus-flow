@@ -1,27 +1,21 @@
-# Study RPG + Hunter System Integration — TRD
+# Study RPG + Hunter System Integration — Technical Requirements Document (TRD)
 
-## 1. Files Created & Modified
-- **Created:**
-  - `src/features/gamification/progressionEvents.ts`: Shared event contract (`VerifiedProgressionEvent`), schema validator (`validateProgressionEvent`), deterministic ID builder (`buildStableProgressionEventId`), and isolated per-consumer dispatcher (`dispatchVerifiedProgressionEvent`).
-  - `src/features/gamification/studyRpgConsumer.ts`: Study RPG consumer adapter (`processStudyRpgProgressionEvent`, `mapProgressionEventToStudyRpgAward`) backed by `api.awardXP` + UID-scoped local ledger (`ff_study_rpg_processed_events_v1_<uid>`), aligning streak RPC calls strictly with `STREAK_REWARDS` (`3, 7, 30` days).
-  - `src/features/gamification/progressionDispatcher.ts`: Single entry point (`emitVerifiedProgressionEvent`), UID-scoped local failed-consumer retry queue (`ff_progression_retry_queue_v1_<uid>`, `retryPendingProgressionEvents`), and live refresh broadcaster (`ff-progression-updated`).
-  - `test/study_rpg_hunter_integration.test.ts`: Automated 22-scenario regression & integration test suite.
-- **Modified:**
-  - `src/features/gamification/hunterSystemEngine.ts`: Added `HunterAcademicProgression`, `HUNTER_ACADEMIC_REWARDS`, `STUDY_STREAK_MILESTONES`, `recordVerifiedHunterProgressionEvent`, `crossReferenceStudyRpgAchievements`, and `crossReferenceStudySkillNodes`.
-  - `server/gamificationFirestoreStore.ts` & `server/routes/gamification.routes.ts`: Added single-doc point hydration (`hydrateGamificationSourceFromFirestore`) for verified Firebase-stored `study_topics`, `tasks`, and `focus_sessions` when absent from in-memory DB during `POST /api/gamification/award`.
-  - `src/components/study/StudyView.tsx`: Wired topic completion/reopen, completed Skill Tree unit cross-referencing, revision recall, and goal completion after persistence.
-  - `src/components/tasks/TaskManager.tsx` & `src/context/AppContext.tsx`: Unified `TASK_COMPLETED`, linked syllabus topic completions via `syncStudyProgressFromTask`, and `STUDY_SESSION_COMPLETED` through the shared progression pipeline without duplicate focus listeners.
-  - `src/components/gamification/GamificationHubView.tsx`, `AchievementCard.tsx`, `AchievementDetailModal.tsx`, `HunterSystemView.tsx`, `SystemQuestsSection.tsx`: Retry reconciliation, real-data streak milestone dispatch, skill-node cross-reference, source badges, and Study OS / Hunter cross-navigation.
-  - `src/features/achievement-passport/types.ts`, `publicProjection.ts`, `AchievementPassportModuleView.tsx`, `PublicAchievementPassportView.tsx`: Opt-in `academicLevel` & `academicMilestones` preview & public rendering.
+## 1. Architecture Overview
+The integration uses a local-first, idempotent verified event bridge (`src/features/gamification/studyHunterBridge.ts`) connecting Study OS mutations and live focus completions to both `studyRpgEngine` and `hunterSystemEngine` without adding a second focus listener or extra Firestore reads.
 
-## 2. Firebase Spark & Storage Impact
-- **New Firestore collections**: **0**.
-- **Permanent snapshot listeners / background polling added**: **0**.
-- **Startup reads added**: **0** (retry reconciliation reads only local `ff_progression_retry_queue_v1_<uid>` and calls RPC only when failed items exist).
-- **Explicit XP Award (`POST /api/gamification/award`) reads**: Reuses existing `hydrateUserGamificationFromFirestore` (`1` read on `gamification/state`), plus at most `1` point read on `users/{uid}/study_topics|tasks|focus_sessions/{sourceId}` ONLY when the source entity is missing from Express DB.
-- Hunter state and Academic progression remain UID-scoped in `localStorage` (`ff_hunter_system_v1_<uid>`), explicitly labelled `owner-published` on public Passports.
+## 2. Event Schema & Idempotency
+Every verified event includes:
+- `eventId` (deterministic composite key tied to `ownerUid` + `sourceRecordId` + event type)
+- `ownerUid`
+- `eventType` (`STUDY_TOPIC_COMPLETED`, `STUDY_TOPIC_REOPENED`, `STUDY_REVISION_COMPLETED`, `STUDY_GOAL_COMPLETED`, `STUDY_SESSION_COMPLETED`, `FOCUS_SESSION_COMPLETED`, `TASK_COMPLETED`, `STUDY_STREAK_MILESTONE`)
+- `sourceModule`, `sourceRecordId`, `occurredAt`, `evidence`, `schemaVersion`
 
-## 3. Anti-Exploit & Failure Recovery
-- Persistence-before-reward: Events fire only after `api.saveStudyTopic`, `api.recordStudyRecall`, `api.saveStudyGoal`, `api.updateTask`, or focus session persistence resolves.
-- Failed consumer isolation: If Study RPG fails while Hunter succeeds, Study RPG does not mark `ff_study_rpg_processed_events_v1_<uid>` and `progressionDispatcher` queues the event locally; `retryPendingProgressionEvents` safely replays only the failed consumer while Hunter's `processedAcademicEventIds` ledger rejects duplicates.
-- Google Sheets writeback runs in background and never rolls back persisted Study OS or progression state on failure.
+Both engines maintain bounded processed-event ledgers (`HUNTER_PROCESSED_EVENT_LIMIT = 500`) so duplicate dispatches and retries are strict no-ops.
+
+## 3. Failure Isolation & Durable Retry Queue
+- Topic state persistence executes before reward emission.
+- Partial downstream failures (e.g., one consumer throws) enqueue a durable per-UID retry record so recovery replays only the failed consumer without double-awarding the succeeded consumer.
+- Google Sheets writeback runs asynchronously and cannot invalidate an already saved Study OS topic.
+
+## 4. Verification Summary
+Verified by `test/study_rpg_hunter_integration.test.ts` (7 test groups / 22 scenarios), `test/hunter_integrity_acceptance.test.ts` (9 tests), `test/hunter_system.test.ts` (6 tests), and `test/gamification_phase5.test.ts` (4 tests) — all passing (`0` failures).

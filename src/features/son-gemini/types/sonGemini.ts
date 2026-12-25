@@ -10,12 +10,40 @@ export type SonGeminiActivationStatus =
   | 'ACTIVATED'
   | 'ERROR';
 
+export type SonGeminiProviderId = 'gemini' | 'freeai';
+
 export type SonGeminiProviderStatus =
   | 'NOT_CONFIGURED'
   | 'CONFIGURED'
   | 'AVAILABLE'
   | 'ERROR'
   | 'DISABLED';
+
+export interface SonGeminiProviderPreference {
+  provider: SonGeminiProviderId;
+  freeaiModel?: string;
+  geminiModel?: string;
+}
+
+export interface SonGeminiModelInfo {
+  id: string;
+  name?: string;
+  ownedBy?: string;
+  supportsTools?: boolean;
+}
+
+export interface SonGeminiConnectionTestResult {
+  ok: boolean;
+  provider: SonGeminiProviderId;
+  configured?: boolean;
+  configuredModel: string;
+  returnedModel?: string;
+  modelsCount?: number;
+  latencyMs?: number;
+  message?: string;
+  error?: string;
+  testedAt?: string;
+}
 
 export type SonGeminiExecutionStatus =
   | 'IDLE'

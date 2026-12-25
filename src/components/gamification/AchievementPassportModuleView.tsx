@@ -333,17 +333,19 @@ export const AchievementPassportModuleView: React.FC = () => {
       </header>
 
       {/* Main Command Stage: Left = QR Chamber & Controls, Right = Live Identity Portal Preview */}
-      <div className="relative z-10 grid gap-6 xl:grid-cols-[1.06fr_1fr] items-start">
-        <AchievementPassportQrCard
-          uid={uid}
-          isAuthenticated={isAuthenticated}
-          source={passportSource}
-          themeId={themeOverride}
-          onNotify={showToast}
-          onVisibilityChange={handleVisibilityChange}
-        />
+      <div className="relative z-10 grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1.06fr)_minmax(0,1fr)] items-start">
+        <div className="min-w-0">
+          <AchievementPassportQrCard
+            uid={uid}
+            isAuthenticated={isAuthenticated}
+            source={passportSource}
+            themeId={themeOverride}
+            onNotify={showToast}
+            onVisibilityChange={handleVisibilityChange}
+          />
+        </div>
 
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 px-1">
             <div className="flex items-center gap-2 font-mono text-xs font-bold uppercase tracking-[0.2em] text-slate-200">
               <Eye className="h-4 w-4" style={{ color: world.palette.primaryAccent }} />
