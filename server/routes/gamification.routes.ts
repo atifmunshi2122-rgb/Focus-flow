@@ -9,11 +9,6 @@ import {
   awardAuthoritativeXP,
   getGamificationSnapshot,
   getPaginatedGamificationLeaderboard,
-} from './shared.js';
-import {
-  hydrateUserGamificationFromFirestore,
-  persistUserGamificationToFirestore,
-} from '../gamificationFirestoreStore.js';
   socialService,
   validateAndSanitizeAvatarConfig,
   buildDefaultStudyWorkspace,
@@ -74,6 +69,10 @@ import {
   getAdminFirestore,
   hasServiceAccountCredentials,
 } from './shared.js';
+import {
+  hydrateUserGamificationFromFirestore,
+  persistUserGamificationToFirestore,
+} from '../gamificationFirestoreStore.js';
 import type {
   Request,
   Response,
