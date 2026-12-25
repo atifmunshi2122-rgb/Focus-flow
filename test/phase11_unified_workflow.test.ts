@@ -216,10 +216,10 @@ test('Phase 11 — Practice Count Constraint Verification', () => {
   // Verify that Practice count increments ONLY when explicitly classified as 'practice'
   const appContextSource = fs.readFileSync(path.resolve('src/context/AppContext.tsx'), 'utf8');
 
-  // Check the work completion handler
+  // Check the work completion handler (uses canonical patchAndDispatchTopicFlag bridge)
   assert.match(
     appContextSource,
-    /if\s*\(\s*studyTopicNow\s*&&\s*studyActivityNow\s*===\s*'practice'\s*\)\s*\{\s*api\.saveStudyTopic\(\{\s*id:\s*studyTopicNow,\s*practice:\s*true\s*\}\)/,
+    /if\s*\(\s*studyTopicNow\s*&&\s*studyActivityNow\s*===\s*'practice'\s*\)\s*\{[\s\S]{0,200}(?:patchAndDispatchTopicFlag\(\{[\s\S]{0,120}topicId:\s*studyTopicNow,\s*flag:\s*'practice'|api\.saveStudyTopic\(\{\s*id:\s*studyTopicNow,\s*practice:\s*true\s*\}\))/,
     'AppContext must ONLY increment practice when studyActivityNow is explicitly "practice"'
   );
 
@@ -233,7 +233,7 @@ test('Phase 11 — Practice Count Constraint Verification', () => {
   // Verify theory flag is handled similarly
   assert.match(
     appContextSource,
-    /if\s*\(\s*studyTopicNow\s*&&\s*studyActivityNow\s*===\s*'theory'\s*\)\s*\{\s*api\.saveStudyTopic\(\{\s*id:\s*studyTopicNow,\s*theory:\s*true\s*\}\)/,
+    /if\s*\(\s*studyTopicNow\s*&&\s*studyActivityNow\s*===\s*'theory'\s*\)\s*\{[\s\S]{0,200}(?:patchAndDispatchTopicFlag\(\{[\s\S]{0,120}topicId:\s*studyTopicNow,\s*flag:\s*'theory'|api\.saveStudyTopic\(\{\s*id:\s*studyTopicNow,\s*theory:\s*true\s*\}\))/,
     'Theory flag must be updated when activity type is "theory"'
   );
 });
