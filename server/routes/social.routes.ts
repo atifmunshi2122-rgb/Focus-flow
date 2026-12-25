@@ -101,7 +101,7 @@ export const socialRouter = Router();
 // ----------------------------------------------------
 // Phase 6 — Social, Friends, Squads, Timer, Chat & Notifications
 // ----------------------------------------------------
-router.get('/social/overview', (req: Request, res: Response) => {
+socialRouter.get('/social/overview', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const db = dbService.getRawDatabase();
   const friends = socialService.getFriendsOverview(db, userId);
@@ -143,7 +143,7 @@ router.get('/social/overview', (req: Request, res: Response) => {
   });
 });
 
-router.get('/social/users/search', (req: Request, res: Response) => {
+socialRouter.get('/social/users/search', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const q = typeof req.query.q === 'string' ? req.query.q : '';
   const page = Number(req.query.page || 1);
@@ -151,7 +151,7 @@ router.get('/social/users/search', (req: Request, res: Response) => {
   res.json(socialService.searchSocialUsers(dbService.getRawDatabase(), userId, q, page, limit));
 });
 
-router.post('/social/friends/request', asyncHandler(async (req: Request, res: Response) => {
+socialRouter.post('/social/friends/request', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   try {
     const f = socialService.sendFriendRequest(dbService.getRawDatabase(), userId, String(req.body?.recipientId || ''));
@@ -162,7 +162,7 @@ router.post('/social/friends/request', asyncHandler(async (req: Request, res: Re
   }
 }));
 
-router.post('/social/friends/:id/respond', asyncHandler(async (req: Request, res: Response) => {
+socialRouter.post('/social/friends/:id/respond', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const action = req.body?.action;
   if (!['accept', 'reject', 'cancel', 'remove'].includes(action)) {
@@ -178,7 +178,7 @@ router.post('/social/friends/:id/respond', asyncHandler(async (req: Request, res
   }
 }));
 
-router.post('/social/users/:id/block', asyncHandler(async (req: Request, res: Response) => {
+socialRouter.post('/social/users/:id/block', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   try {
     const blk = socialService.blockSocialUser(dbService.getRawDatabase(), userId, String(req.params.id));
@@ -189,7 +189,7 @@ router.post('/social/users/:id/block', asyncHandler(async (req: Request, res: Re
   }
 }));
 
-router.post('/social/users/:id/report', asyncHandler(async (req: Request, res: Response) => {
+socialRouter.post('/social/users/:id/report', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   try {
     const rep = socialService.reportSocialUser(dbService.getRawDatabase(), userId, String(req.params.id), String(req.body?.reason || ''));
@@ -200,7 +200,7 @@ router.post('/social/users/:id/report', asyncHandler(async (req: Request, res: R
   }
 }));
 
-router.put('/social/privacy', asyncHandler(async (req: Request, res: Response) => {
+socialRouter.put('/social/privacy', asyncHandler(async (req: Request, res: Response) => {
   try {
     const { userId } = getAuth(req);
     const next = socialService.updateUserPrivacy(dbService.getRawDatabase(), userId, req.body || {});
@@ -211,7 +211,7 @@ router.put('/social/privacy', asyncHandler(async (req: Request, res: Response) =
   }
 }));
 
-router.post('/social/squads', asyncHandler(async (req: Request, res: Response) => {
+socialRouter.post('/social/squads', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   try {
     const squad = socialService.createSocialSquad(dbService.getRawDatabase(), userId, req.body || {});
@@ -222,7 +222,7 @@ router.post('/social/squads', asyncHandler(async (req: Request, res: Response) =
   }
 }));
 
-router.post('/social/squads/:id/invite', asyncHandler(async (req: Request, res: Response) => {
+socialRouter.post('/social/squads/:id/invite', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   try {
     const inv = socialService.inviteToSocialSquad(
@@ -238,7 +238,7 @@ router.post('/social/squads/:id/invite', asyncHandler(async (req: Request, res: 
   }
 }));
 
-router.post('/social/squad-invitations/:id/respond', asyncHandler(async (req: Request, res: Response) => {
+socialRouter.post('/social/squad-invitations/:id/respond', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const action = req.body?.action;
   if (action !== 'accept' && action !== 'reject') {
@@ -254,7 +254,7 @@ router.post('/social/squad-invitations/:id/respond', asyncHandler(async (req: Re
   }
 }));
 
-router.post('/social/squads/:id/members', asyncHandler(async (req: Request, res: Response) => {
+socialRouter.post('/social/squads/:id/members', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const { targetUserId, action } = req.body || {};
   if (!['remove', 'promote', 'demote', 'transfer_ownership', 'leave'].includes(action)) {
@@ -276,7 +276,7 @@ router.post('/social/squads/:id/members', asyncHandler(async (req: Request, res:
   }
 }));
 
-router.delete('/social/squads/:id', asyncHandler(async (req: Request, res: Response) => {
+socialRouter.delete('/social/squads/:id', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   try {
     const deleted = socialService.deleteSocialSquad(dbService.getRawDatabase(), userId, String(req.params.id));
@@ -287,7 +287,7 @@ router.delete('/social/squads/:id', asyncHandler(async (req: Request, res: Respo
   }
 }));
 
-router.get('/social/squads/:id/challenges', (req: Request, res: Response) => {
+socialRouter.get('/social/squads/:id/challenges', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   try {
     const list = socialService.getSquadWeeklyChallenges(dbService.getRawDatabase(), userId, String(req.params.id));
@@ -297,7 +297,7 @@ router.get('/social/squads/:id/challenges', (req: Request, res: Response) => {
   }
 });
 
-router.post('/social/room-invitations', asyncHandler(async (req: Request, res: Response) => {
+socialRouter.post('/social/room-invitations', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   try {
     const inv = socialService.sendRoomInvitation(dbService.getRawDatabase(), userId, req.body || {});
@@ -308,7 +308,7 @@ router.post('/social/room-invitations', asyncHandler(async (req: Request, res: R
   }
 }));
 
-router.post('/social/room-invitations/:id/respond', asyncHandler(async (req: Request, res: Response) => {
+socialRouter.post('/social/room-invitations/:id/respond', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const action = req.body?.action;
   if (action !== 'accept' && action !== 'reject') {
@@ -324,7 +324,7 @@ router.post('/social/room-invitations/:id/respond', asyncHandler(async (req: Req
   }
 }));
 
-router.post('/social/sessions', asyncHandler(async (req: Request, res: Response) => {
+socialRouter.post('/social/sessions', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   try {
     const sess = socialService.createGroupStudySession(dbService.getRawDatabase(), userId, req.body || {});
@@ -335,7 +335,7 @@ router.post('/social/sessions', asyncHandler(async (req: Request, res: Response)
   }
 }));
 
-router.post('/social/sessions/:id/transition', asyncHandler(async (req: Request, res: Response) => {
+socialRouter.post('/social/sessions/:id/transition', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const action = req.body?.action;
   if (!['start', 'pause', 'resume', 'end', 'join'].includes(action)) {
@@ -351,7 +351,7 @@ router.post('/social/sessions/:id/transition', asyncHandler(async (req: Request,
   }
 }));
 
-router.get('/social/chat', (req: Request, res: Response) => {
+socialRouter.get('/social/chat', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   try {
     const messages = socialService.getChatMessages(dbService.getRawDatabase(), userId, {
@@ -366,7 +366,7 @@ router.get('/social/chat', (req: Request, res: Response) => {
   }
 });
 
-router.post('/social/chat', asyncHandler(async (req: Request, res: Response) => {
+socialRouter.post('/social/chat', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   try {
     const msg = socialService.sendChatMessage(dbService.getRawDatabase(), userId, req.body || {});
@@ -378,7 +378,7 @@ router.post('/social/chat', asyncHandler(async (req: Request, res: Response) => 
   }
 }));
 
-router.post('/social/chat/:id/react', asyncHandler(async (req: Request, res: Response) => {
+socialRouter.post('/social/chat/:id/react', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   try {
     const msg = socialService.reactToChatMessage(dbService.getRawDatabase(), userId, String(req.params.id), String(req.body?.emoji || ''));
@@ -389,7 +389,7 @@ router.post('/social/chat/:id/react', asyncHandler(async (req: Request, res: Res
   }
 }));
 
-router.delete('/social/chat/:id', asyncHandler(async (req: Request, res: Response) => {
+socialRouter.delete('/social/chat/:id', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   try {
     const msg = socialService.deleteChatMessage(dbService.getRawDatabase(), userId, String(req.params.id));
@@ -400,7 +400,7 @@ router.delete('/social/chat/:id', asyncHandler(async (req: Request, res: Respons
   }
 }));
 
-router.post('/social/notifications/:id/read', asyncHandler(async (req: Request, res: Response) => {
+socialRouter.post('/social/notifications/:id/read', asyncHandler(async (req: Request, res: Response) => {
   try {
     const { userId } = getAuth(req);
     const db = dbService.getRawDatabase();

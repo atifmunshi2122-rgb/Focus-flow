@@ -116,7 +116,7 @@ function getServerGeminiKeys(): string[] {
     .filter((k) => k.length > 0);
 }
 
-router.get('/son-gemini/status', asyncHandler(async (_req: Request, res: Response) => {
+sonGeminiRouter.get('/son-gemini/status', asyncHandler(async (_req: Request, res: Response) => {
   const keys = getServerGeminiKeys();
   const model = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
   res.json({
@@ -127,7 +127,7 @@ router.get('/son-gemini/status', asyncHandler(async (_req: Request, res: Respons
   });
 }));
 
-router.post('/son-gemini/chat', asyncHandler(async (req: Request, res: Response) => {
+sonGeminiRouter.post('/son-gemini/chat', asyncHandler(async (req: Request, res: Response) => {
   const auth = getAuth(req);
   if (!auth?.userId) {
     res.status(401).json({ ok: false, status: 'DISABLED', error: 'Authentication required.' });

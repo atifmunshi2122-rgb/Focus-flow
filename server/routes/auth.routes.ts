@@ -101,13 +101,13 @@ export const authRouter = Router();
 // ----------------------------------------------------
 // User & Settings
 // ----------------------------------------------------
-router.get('/auth/me', (req: Request, res: Response) => {
+authRouter.get('/auth/me', (req: Request, res: Response) => {
   const auth = getAuth(req);
   const { user, settings } = dbService.ensureUserWorkspace(auth.userId, auth);
   res.json({ user, settings });
 });
 
-router.put('/settings', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+authRouter.put('/settings', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const auth = getAuth(req);
   const { settings } = dbService.ensureUserWorkspace(auth.userId, auth);
 
@@ -385,7 +385,7 @@ router.put('/settings', asyncHandler(async (req: Request, res: Response, next: N
   }
 }));
 
-router.post('/reseed', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+authRouter.post('/reseed', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   try {
     dbService.reseed(userId);
@@ -399,7 +399,7 @@ router.post('/reseed', asyncHandler(async (req: Request, res: Response, next: Ne
 // ----------------------------------------------------
 // Unified Dashboard
 // ----------------------------------------------------
-router.get('/dashboard', (req: Request, res: Response) => {
+authRouter.get('/dashboard', (req: Request, res: Response) => {
   const auth = getAuth(req);
   const userId = auth.userId;
   dbService.ensureUserWorkspace(userId, auth);
@@ -554,7 +554,7 @@ router.get('/dashboard', (req: Request, res: Response) => {
 // ----------------------------------------------------
 // Trash & Restore
 // ----------------------------------------------------
-router.get('/trash', (req: Request, res: Response) => {
+authRouter.get('/trash', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
 
@@ -632,7 +632,7 @@ router.get('/trash', (req: Request, res: Response) => {
   res.json(items);
 });
 
-router.post('/trash/:entityType/:id/restore', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+authRouter.post('/trash/:entityType/:id/restore', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const { entityType, id } = req.params;
   const db = dbService.getRaw();
@@ -708,7 +708,7 @@ router.post('/trash/:entityType/:id/restore', asyncHandler(async (req: Request, 
   }
 }));
 
-router.delete('/trash/:entityType/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+authRouter.delete('/trash/:entityType/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const { entityType, id } = req.params;
   const db = dbService.getRaw();
@@ -786,7 +786,7 @@ router.delete('/trash/:entityType/:id', asyncHandler(async (req: Request, res: R
 // ----------------------------------------------------
 // WORKSPACE MANAGEMENT (CLEAN DATA)
 // ----------------------------------------------------
-router.post('/workspace/clear', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+authRouter.post('/workspace/clear', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
     dbService.clearWorkspace(userId);
@@ -801,7 +801,7 @@ router.post('/workspace/clear', asyncHandler(async (req: Request, res: Response,
 // ----------------------------------------------------
 // AUDIT LOGS
 // ----------------------------------------------------
-router.get('/audit-logs', (req: Request, res: Response) => {
+authRouter.get('/audit-logs', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const rawLimit = typeof req.query.limit === 'string' ? parseInt(req.query.limit, 10) : 100;
   const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(500, rawLimit)) : 100;
@@ -813,13 +813,13 @@ router.get('/audit-logs', (req: Request, res: Response) => {
 // ----------------------------------------------------
 // DATA RECOVERY & BACKUPS
 // ----------------------------------------------------
-router.get('/backup/export', (req: Request, res: Response) => {
+authRouter.get('/backup/export', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const backup = dbService.exportUserData(userId);
   res.json(backup);
 });
 
-router.post('/backup/restore', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+authRouter.post('/backup/restore', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const body = req.body;
   const result = dbService.restoreUserData(userId, body);
@@ -899,7 +899,7 @@ function sanitizeEmergencyContact(raw: any, index: number): NomineeContactRecord
   };
 }
 
-router.get('/emergency-profile', asyncHandler(async (req: Request, res: Response) => {
+authRouter.get('/emergency-profile', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -919,7 +919,7 @@ router.get('/emergency-profile', asyncHandler(async (req: Request, res: Response
   }
 }));
 
-router.post('/emergency-profile', asyncHandler(async (req: Request, res: Response) => {
+authRouter.post('/emergency-profile', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   const body = req.body || {};
@@ -965,7 +965,7 @@ router.post('/emergency-profile', asyncHandler(async (req: Request, res: Respons
   }
 }));
 
-router.put('/emergency-profile', asyncHandler(async (req: Request, res: Response) => {
+authRouter.put('/emergency-profile', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   const body = req.body || {};
@@ -1011,7 +1011,7 @@ router.put('/emergency-profile', asyncHandler(async (req: Request, res: Response
   }
 }));
 
-router.delete('/emergency-profile', asyncHandler(async (req: Request, res: Response) => {
+authRouter.delete('/emergency-profile', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {

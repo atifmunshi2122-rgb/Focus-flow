@@ -101,13 +101,13 @@ export const vaultRouter = Router();
 // ----------------------------------------------------
 // JOINT VAULTS (COUPLE SHARED SAVINGS)
 // ----------------------------------------------------
-router.get('/joint-vaults', (req: Request, res: Response) => {
+vaultRouter.get('/joint-vaults', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const vaults = dbService.getJointVaultsForUser(userId);
   res.json(vaults);
 });
 
-router.post('/joint-vaults', asyncHandler(async (req: Request, res: Response) => {
+vaultRouter.post('/joint-vaults', asyncHandler(async (req: Request, res: Response) => {
   const auth = getAuth(req);
   const body = req.body || {};
 
@@ -144,7 +144,7 @@ router.post('/joint-vaults', asyncHandler(async (req: Request, res: Response) =>
   }
 }));
 
-router.get('/joint-vaults/:vaultId', (req: Request, res: Response) => {
+vaultRouter.get('/joint-vaults/:vaultId', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const { vaultId } = req.params;
   const summary = dbService.getVaultSummary(vaultId, userId);
@@ -155,7 +155,7 @@ router.get('/joint-vaults/:vaultId', (req: Request, res: Response) => {
   res.json(summary);
 });
 
-router.post('/joint-vaults/:vaultId/invitations', asyncHandler(async (req: Request, res: Response) => {
+vaultRouter.post('/joint-vaults/:vaultId/invitations', asyncHandler(async (req: Request, res: Response) => {
   const auth = getAuth(req);
   const { vaultId } = req.params;
   const body = req.body || {};
@@ -176,7 +176,7 @@ router.post('/joint-vaults/:vaultId/invitations', asyncHandler(async (req: Reque
   }
 }));
 
-router.post('/joint-vaults/invitations/accept', asyncHandler(async (req: Request, res: Response) => {
+vaultRouter.post('/joint-vaults/invitations/accept', asyncHandler(async (req: Request, res: Response) => {
   const auth = getAuth(req);
   const { inviteCode } = req.body || {};
   if (!inviteCode || typeof inviteCode !== 'string') {
@@ -204,7 +204,7 @@ router.post('/joint-vaults/invitations/accept', asyncHandler(async (req: Request
   }
 }));
 
-router.post('/joint-vaults/invitations/reject', asyncHandler(async (req: Request, res: Response) => {
+vaultRouter.post('/joint-vaults/invitations/reject', asyncHandler(async (req: Request, res: Response) => {
   const auth = getAuth(req);
   const { inviteCode } = req.body || {};
   if (!inviteCode || typeof inviteCode !== 'string') {
@@ -230,7 +230,7 @@ router.post('/joint-vaults/invitations/reject', asyncHandler(async (req: Request
   }
 }));
 
-router.post('/joint-vaults/:vaultId/invitations/:inviteId/revoke', asyncHandler(async (req: Request, res: Response) => {
+vaultRouter.post('/joint-vaults/:vaultId/invitations/:inviteId/revoke', asyncHandler(async (req: Request, res: Response) => {
   const auth = getAuth(req);
   const { vaultId, inviteId } = req.params;
 
@@ -251,7 +251,7 @@ router.post('/joint-vaults/:vaultId/invitations/:inviteId/revoke', asyncHandler(
   }
 }));
 
-router.post('/joint-vaults/:vaultId/contributions', asyncHandler(async (req: Request, res: Response) => {
+vaultRouter.post('/joint-vaults/:vaultId/contributions', asyncHandler(async (req: Request, res: Response) => {
   const auth = getAuth(req);
   const { vaultId } = req.params;
   const body = req.body || {};
@@ -275,7 +275,7 @@ router.post('/joint-vaults/:vaultId/contributions', asyncHandler(async (req: Req
   }
 }));
 
-router.post('/joint-vaults/:vaultId/contributions/:id/reverse', asyncHandler(async (req: Request, res: Response) => {
+vaultRouter.post('/joint-vaults/:vaultId/contributions/:id/reverse', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const { vaultId, id } = req.params;
   const { reason } = req.body || {};
@@ -291,7 +291,7 @@ router.post('/joint-vaults/:vaultId/contributions/:id/reverse', asyncHandler(asy
   }
 }));
 
-router.post('/joint-vaults/:vaultId/expenses', asyncHandler(async (req: Request, res: Response) => {
+vaultRouter.post('/joint-vaults/:vaultId/expenses', asyncHandler(async (req: Request, res: Response) => {
   const auth = getAuth(req);
   const { vaultId } = req.params;
   const body = req.body || {};
@@ -317,7 +317,7 @@ router.post('/joint-vaults/:vaultId/expenses', asyncHandler(async (req: Request,
   }
 }));
 
-router.post('/joint-vaults/:vaultId/expenses/:id/reverse', asyncHandler(async (req: Request, res: Response) => {
+vaultRouter.post('/joint-vaults/:vaultId/expenses/:id/reverse', asyncHandler(async (req: Request, res: Response) => {
   const auth = getAuth(req);
   const { vaultId, id } = req.params;
   const { reason } = req.body || {};
@@ -342,7 +342,7 @@ router.post('/joint-vaults/:vaultId/expenses/:id/reverse', asyncHandler(async (r
   }
 }));
 
-router.post('/joint-vaults/:vaultId/settlements', asyncHandler(async (req: Request, res: Response) => {
+vaultRouter.post('/joint-vaults/:vaultId/settlements', asyncHandler(async (req: Request, res: Response) => {
   const auth = getAuth(req);
   const { vaultId } = req.params;
   const body = req.body || {};
@@ -368,7 +368,7 @@ router.post('/joint-vaults/:vaultId/settlements', asyncHandler(async (req: Reque
   }
 }));
 
-router.patch('/joint-vaults/:vaultId/ratio', asyncHandler(async (req: Request, res: Response) => {
+vaultRouter.patch('/joint-vaults/:vaultId/ratio', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const { vaultId } = req.params;
   const { targetRatio } = req.body || {};
@@ -384,7 +384,7 @@ router.patch('/joint-vaults/:vaultId/ratio', asyncHandler(async (req: Request, r
   }
 }));
 
-router.post('/joint-vaults/:vaultId/leave', asyncHandler(async (req: Request, res: Response) => {
+vaultRouter.post('/joint-vaults/:vaultId/leave', asyncHandler(async (req: Request, res: Response) => {
   const auth = getAuth(req);
   const { vaultId } = req.params;
 
@@ -407,7 +407,7 @@ router.post('/joint-vaults/:vaultId/leave', asyncHandler(async (req: Request, re
   }
 }));
 
-router.post('/joint-vaults/:vaultId/archive', asyncHandler(async (req: Request, res: Response) => {
+vaultRouter.post('/joint-vaults/:vaultId/archive', asyncHandler(async (req: Request, res: Response) => {
   const auth = getAuth(req);
   const { vaultId } = req.params;
 

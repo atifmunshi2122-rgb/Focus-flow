@@ -101,7 +101,7 @@ export const gamificationRouter = Router();
 // ----------------------------------------------------
 // Phase 5 — Authoritative Gamification & XP Endpoints
 // ----------------------------------------------------
-router.get('/gamification/profile', (req: Request, res: Response) => {
+gamificationRouter.get('/gamification/profile', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   try {
     const snapshot = getGamificationSnapshot(dbService.getRawDatabase(), userId);
@@ -111,7 +111,7 @@ router.get('/gamification/profile', (req: Request, res: Response) => {
   }
 });
 
-router.post('/gamification/award', asyncHandler(async (req: Request, res: Response) => {
+gamificationRouter.post('/gamification/award', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const { eventId, source, sourceId } = req.body || {};
 
@@ -149,7 +149,7 @@ router.post('/gamification/award', asyncHandler(async (req: Request, res: Respon
   }
 }));
 
-router.get('/gamification/leaderboard', (req: Request, res: Response) => {
+gamificationRouter.get('/gamification/leaderboard', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const category = (typeof req.query.category === 'string'
     ? req.query.category

@@ -101,7 +101,7 @@ export const financeRouter = Router();
 // ----------------------------------------------------
 // Categories
 // ----------------------------------------------------
-router.get('/finance/categories', (req: Request, res: Response) => {
+financeRouter.get('/finance/categories', (req: Request, res: Response) => {
   const auth = getAuth(req);
   dbService.ensureUserWorkspace(auth.userId, auth);
   const db = dbService.getRaw();
@@ -109,7 +109,7 @@ router.get('/finance/categories', (req: Request, res: Response) => {
   res.json(categories);
 });
 
-router.post('/finance/categories', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+financeRouter.post('/finance/categories', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -148,7 +148,7 @@ router.post('/finance/categories', asyncHandler(async (req: Request, res: Respon
 // ----------------------------------------------------
 // Finance: Summary & Analytics with Filter
 // ----------------------------------------------------
-router.get('/finance/summary', (req: Request, res: Response) => {
+financeRouter.get('/finance/summary', (req: Request, res: Response) => {
   const auth = getAuth(req);
   const userId = auth.userId;
   dbService.ensureUserWorkspace(userId, auth);
@@ -293,7 +293,7 @@ router.get('/finance/summary', (req: Request, res: Response) => {
 // ----------------------------------------------------
 // Income Management
 // ----------------------------------------------------
-router.get('/finance/income', (req: Request, res: Response) => {
+financeRouter.get('/finance/income', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const incomes = db.incomeTransactions
@@ -302,7 +302,7 @@ router.get('/finance/income', (req: Request, res: Response) => {
   res.json(incomes);
 });
 
-router.post('/finance/income', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+financeRouter.post('/finance/income', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -362,7 +362,7 @@ router.post('/finance/income', asyncHandler(async (req: Request, res: Response, 
   }
 }));
 
-router.put('/finance/income/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+financeRouter.put('/finance/income/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const income = db.incomeTransactions.find(
@@ -430,7 +430,7 @@ router.put('/finance/income/:id', asyncHandler(async (req: Request, res: Respons
   }
 }));
 
-router.delete('/finance/income/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+financeRouter.delete('/finance/income/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const income = db.incomeTransactions.find(
@@ -454,7 +454,7 @@ router.delete('/finance/income/:id', asyncHandler(async (req: Request, res: Resp
 // ----------------------------------------------------
 // Expenses (Variable & All)
 // ----------------------------------------------------
-router.get('/finance/expenses', (req: Request, res: Response) => {
+financeRouter.get('/finance/expenses', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const typeFilter = req.query.type as string;
@@ -481,7 +481,7 @@ router.get('/finance/expenses', (req: Request, res: Response) => {
   res.json(mapped);
 });
 
-router.post('/finance/expenses', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+financeRouter.post('/finance/expenses', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -591,7 +591,7 @@ router.post('/finance/expenses', asyncHandler(async (req: Request, res: Response
   }
 }));
 
-router.put('/finance/expenses/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+financeRouter.put('/finance/expenses/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const expense = db.expenseTransactions.find(
@@ -702,7 +702,7 @@ router.put('/finance/expenses/:id', asyncHandler(async (req: Request, res: Respo
   }
 }));
 
-router.delete('/finance/expenses/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+financeRouter.delete('/finance/expenses/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const expense = db.expenseTransactions.find(
@@ -726,7 +726,7 @@ router.delete('/finance/expenses/:id', asyncHandler(async (req: Request, res: Re
 // ----------------------------------------------------
 // Recurring Expenses (Fixed Expenses)
 // ----------------------------------------------------
-router.get('/finance/recurring', (req: Request, res: Response) => {
+financeRouter.get('/finance/recurring', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const recurring = db.recurringExpenses
@@ -739,7 +739,7 @@ router.get('/finance/recurring', (req: Request, res: Response) => {
   res.json(recurring);
 });
 
-router.post('/finance/recurring', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+financeRouter.post('/finance/recurring', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -841,7 +841,7 @@ router.post('/finance/recurring', asyncHandler(async (req: Request, res: Respons
   }
 }));
 
-router.put('/finance/recurring/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+financeRouter.put('/finance/recurring/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const rec = db.recurringExpenses.find((r) => r.id === req.params.id && r.userId === userId);
@@ -935,7 +935,7 @@ router.put('/finance/recurring/:id', asyncHandler(async (req: Request, res: Resp
   }
 }));
 
-router.delete('/finance/recurring/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+financeRouter.delete('/finance/recurring/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const index = db.recurringExpenses.findIndex(
@@ -959,7 +959,7 @@ router.delete('/finance/recurring/:id', asyncHandler(async (req: Request, res: R
 // ----------------------------------------------------
 // Bills & Payment Tracker
 // ----------------------------------------------------
-router.get('/finance/bills', (req: Request, res: Response) => {
+financeRouter.get('/finance/bills', (req: Request, res: Response) => {
   const auth = getAuth(req);
   const userId = auth.userId;
   dbService.ensureUserWorkspace(userId, auth);
@@ -988,7 +988,7 @@ router.get('/finance/bills', (req: Request, res: Response) => {
   res.json(mapped);
 });
 
-router.post('/finance/bills', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+financeRouter.post('/finance/bills', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -1088,7 +1088,7 @@ router.post('/finance/bills', asyncHandler(async (req: Request, res: Response, n
   }
 }));
 
-router.post('/finance/bills/:id/pay', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+financeRouter.post('/finance/bills/:id/pay', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
   const { paidDate, paymentMethod, notes, idempotencyKey } = body;
@@ -1150,7 +1150,7 @@ router.post('/finance/bills/:id/pay', asyncHandler(async (req: Request, res: Res
   }
 }));
 
-router.post('/finance/bills/:id/undo', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+financeRouter.post('/finance/bills/:id/undo', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   try {
     const result = dbService.undoBillPayment(userId, req.params.id);
@@ -1174,7 +1174,7 @@ router.post('/finance/bills/:id/undo', asyncHandler(async (req: Request, res: Re
   }
 }));
 
-router.delete('/finance/bills/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+financeRouter.delete('/finance/bills/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const bill = db.bills.find(
@@ -1203,7 +1203,7 @@ router.delete('/finance/bills/:id', asyncHandler(async (req: Request, res: Respo
   }
 }));
 
-router.get('/finance/payments-history', (req: Request, res: Response) => {
+financeRouter.get('/finance/payments-history', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const history = db.paymentHistory
@@ -1215,7 +1215,7 @@ router.get('/finance/payments-history', (req: Request, res: Response) => {
 // ----------------------------------------------------
 // Savings Goals
 // ----------------------------------------------------
-router.get('/finance/savings-goals', (req: Request, res: Response) => {
+financeRouter.get('/finance/savings-goals', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const goals = db.savingsGoals
@@ -1224,7 +1224,7 @@ router.get('/finance/savings-goals', (req: Request, res: Response) => {
   res.json(goals);
 });
 
-router.post('/finance/savings-goals', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+financeRouter.post('/finance/savings-goals', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -1276,7 +1276,7 @@ router.post('/finance/savings-goals', asyncHandler(async (req: Request, res: Res
   }
 }));
 
-router.put('/finance/savings-goals/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+financeRouter.put('/finance/savings-goals/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const goal = db.savingsGoals.find((g) => g.id === req.params.id && g.userId === userId);
@@ -1337,7 +1337,7 @@ router.put('/finance/savings-goals/:id', asyncHandler(async (req: Request, res: 
   }
 }));
 
-router.post('/finance/savings-goals/:id/contribute', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+financeRouter.post('/finance/savings-goals/:id/contribute', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const goal = db.savingsGoals.find((g) => g.id === req.params.id && g.userId === userId);
@@ -1365,7 +1365,7 @@ router.post('/finance/savings-goals/:id/contribute', asyncHandler(async (req: Re
   }
 }));
 
-router.delete('/finance/savings-goals/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+financeRouter.delete('/finance/savings-goals/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const idx = db.savingsGoals.findIndex(
@@ -1387,14 +1387,14 @@ router.delete('/finance/savings-goals/:id', asyncHandler(async (req: Request, re
 // ----------------------------------------------------
 // ENVELOPE BUDGETING
 // ----------------------------------------------------
-router.get('/envelopes', (req: Request, res: Response) => {
+financeRouter.get('/envelopes', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const monthKey = typeof req.query.monthKey === 'string' ? req.query.monthKey : undefined;
   const envelopes = dbService.getEnvelopes(userId, monthKey);
   res.json(envelopes);
 });
 
-router.post('/envelopes', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+financeRouter.post('/envelopes', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
     const body = req.body || {};
@@ -1412,7 +1412,7 @@ router.post('/envelopes', asyncHandler(async (req: Request, res: Response, next:
   }
 }));
 
-router.put('/envelopes/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+financeRouter.put('/envelopes/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
     const { id } = req.params;
@@ -1429,7 +1429,7 @@ router.put('/envelopes/:id', asyncHandler(async (req: Request, res: Response, ne
   }
 }));
 
-router.delete('/envelopes/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+financeRouter.delete('/envelopes/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
     const { id } = req.params;
@@ -1445,7 +1445,7 @@ router.delete('/envelopes/:id', asyncHandler(async (req: Request, res: Response,
   }
 }));
 
-router.post('/envelopes/transfer', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+financeRouter.post('/envelopes/transfer', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const { fromId, toId, amountPaise } = req.body || {};
   const parsedFromId = parseNonEmptyString(fromId, 128);
@@ -1475,13 +1475,13 @@ router.post('/envelopes/transfer', asyncHandler(async (req: Request, res: Respon
 // ----------------------------------------------------
 // SUBSCRIPTIONS
 // ----------------------------------------------------
-router.get('/subscriptions', (req: Request, res: Response) => {
+financeRouter.get('/subscriptions', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const subs = dbService.getSubscriptions(userId);
   res.json(subs);
 });
 
-router.post('/subscriptions', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+financeRouter.post('/subscriptions', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
     const body = req.body || {};
@@ -1499,7 +1499,7 @@ router.post('/subscriptions', asyncHandler(async (req: Request, res: Response, n
   }
 }));
 
-router.put('/subscriptions/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+financeRouter.put('/subscriptions/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
     const { id } = req.params;
@@ -1516,7 +1516,7 @@ router.put('/subscriptions/:id', asyncHandler(async (req: Request, res: Response
   }
 }));
 
-router.delete('/subscriptions/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+financeRouter.delete('/subscriptions/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
     const { id } = req.params;

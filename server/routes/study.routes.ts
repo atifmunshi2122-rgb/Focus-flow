@@ -101,13 +101,13 @@ export const studyRouter = Router();
 // ----------------------------------------------------
 // STUDY MANAGEMENT (NEXTSTUDY INTEGRATION)
 // ----------------------------------------------------
-router.get('/study/tiers', (req: Request, res: Response) => {
+studyRouter.get('/study/tiers', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const tiers = dbService.getStudyTiers(userId);
   res.json(tiers);
 });
 
-router.post('/study/tiers', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+studyRouter.post('/study/tiers', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
   const name = parseNonEmptyString(body.name, 128);
@@ -135,7 +135,7 @@ router.post('/study/tiers', asyncHandler(async (req: Request, res: Response, nex
   }
 }));
 
-router.delete('/study/tiers/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+studyRouter.delete('/study/tiers/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
     const success = dbService.deleteStudyTier(userId, req.params.id);
@@ -150,7 +150,7 @@ router.delete('/study/tiers/:id', asyncHandler(async (req: Request, res: Respons
   }
 }));
 
-router.delete('/study/all', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+studyRouter.delete('/study/all', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
     dbService.clearStudyData(userId);
@@ -161,13 +161,13 @@ router.delete('/study/all', asyncHandler(async (req: Request, res: Response, nex
   }
 }));
 
-router.get('/study/subjects', (req: Request, res: Response) => {
+studyRouter.get('/study/subjects', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const subjects = dbService.getStudySubjects(userId);
   res.json(subjects);
 });
 
-router.post('/study/subjects', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+studyRouter.post('/study/subjects', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
   const code = parseNonEmptyString(body.code, 64);
@@ -204,7 +204,7 @@ router.post('/study/subjects', asyncHandler(async (req: Request, res: Response, 
   }
 }));
 
-router.delete('/study/subjects/:code', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+studyRouter.delete('/study/subjects/:code', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   try {
     const result = dbService.deleteStudySubject(userId, req.params.code);
@@ -224,7 +224,7 @@ router.delete('/study/subjects/:code', asyncHandler(async (req: Request, res: Re
   }
 }));
 
-router.post('/study/cleanup-overview-import', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+studyRouter.post('/study/cleanup-overview-import', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   try {
     const result = dbService.cleanupOverviewImportData(userId);
@@ -235,7 +235,7 @@ router.post('/study/cleanup-overview-import', asyncHandler(async (req: Request, 
   }
 }));
 
-router.post('/study/undo-import-session', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+studyRouter.post('/study/undo-import-session', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const { sessionId, force } = (req.body && typeof req.body === 'object' ? req.body : {}) as { sessionId?: string; force?: boolean };
   if (!sessionId) {
@@ -250,14 +250,14 @@ router.post('/study/undo-import-session', asyncHandler(async (req: Request, res:
   }
 }));
 
-router.get('/study/topics', (req: Request, res: Response) => {
+studyRouter.get('/study/topics', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const subjectCode = typeof req.query.subjectCode === 'string' ? req.query.subjectCode : undefined;
   const topics = dbService.getStudyTopics(userId, subjectCode);
   res.json(topics);
 });
 
-router.post('/study/topics', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+studyRouter.post('/study/topics', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
   const topicId = parseOptionalString(body.id, 128) || undefined;
@@ -313,7 +313,7 @@ router.post('/study/topics', asyncHandler(async (req: Request, res: Response, ne
   }
 }));
 
-router.delete('/study/topics/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+studyRouter.delete('/study/topics/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
     const success = dbService.deleteStudyTopic(userId, req.params.id);
@@ -328,13 +328,13 @@ router.delete('/study/topics/:id', asyncHandler(async (req: Request, res: Respon
   }
 }));
 
-router.get('/study/revisions', (req: Request, res: Response) => {
+studyRouter.get('/study/revisions', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const revisions = dbService.getStudyRevisions(userId);
   res.json(revisions);
 });
 
-router.post('/study/revisions', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+studyRouter.post('/study/revisions', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
   const topicId = parseNonEmptyString(body.topicId, 128);
@@ -381,7 +381,7 @@ router.post('/study/revisions', asyncHandler(async (req: Request, res: Response,
   }
 }));
 
-router.post('/study/revisions/:id/recall', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+studyRouter.post('/study/revisions/:id/recall', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const difficulty = req.body.difficulty as 'easy' | 'medium' | 'hard';
   if (!difficulty || !['easy', 'medium', 'hard'].includes(difficulty)) {
@@ -401,7 +401,7 @@ router.post('/study/revisions/:id/recall', asyncHandler(async (req: Request, res
   }
 }));
 
-router.delete('/study/revisions/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+studyRouter.delete('/study/revisions/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
     const success = dbService.deleteStudyRevision(userId, req.params.id);
@@ -416,13 +416,13 @@ router.delete('/study/revisions/:id', asyncHandler(async (req: Request, res: Res
   }
 }));
 
-router.get('/study/mistakes', (req: Request, res: Response) => {
+studyRouter.get('/study/mistakes', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const mistakes = dbService.getStudyMistakes(userId);
   res.json(mistakes);
 });
 
-router.post('/study/mistakes', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+studyRouter.post('/study/mistakes', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
   const subjectCode = parseNonEmptyString(body.subjectCode, 64);
@@ -472,7 +472,7 @@ router.post('/study/mistakes', asyncHandler(async (req: Request, res: Response, 
   }
 }));
 
-router.delete('/study/mistakes/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+studyRouter.delete('/study/mistakes/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
     const success = dbService.deleteStudyMistake(userId, req.params.id);
@@ -490,7 +490,7 @@ router.delete('/study/mistakes/:id', asyncHandler(async (req: Request, res: Resp
 // -------------------------------------------------------------
 // 1. Skill Tree Nodes
 // -------------------------------------------------------------
-router.get('/skill-nodes', asyncHandler(async (req: Request, res: Response) => {
+studyRouter.get('/skill-nodes', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -501,7 +501,7 @@ router.get('/skill-nodes', asyncHandler(async (req: Request, res: Response) => {
   }
 }));
 
-router.get('/skill-nodes/:id', asyncHandler(async (req: Request, res: Response) => {
+studyRouter.get('/skill-nodes/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -520,7 +520,7 @@ router.get('/skill-nodes/:id', asyncHandler(async (req: Request, res: Response) 
   }
 }));
 
-router.post('/skill-nodes', asyncHandler(async (req: Request, res: Response) => {
+studyRouter.post('/skill-nodes', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   const body = req.body || {};
@@ -566,7 +566,7 @@ router.post('/skill-nodes', asyncHandler(async (req: Request, res: Response) => 
   }
 }));
 
-router.put('/skill-nodes/:id', asyncHandler(async (req: Request, res: Response) => {
+studyRouter.put('/skill-nodes/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -586,7 +586,7 @@ router.put('/skill-nodes/:id', asyncHandler(async (req: Request, res: Response) 
   }
 }));
 
-router.delete('/skill-nodes/:id', asyncHandler(async (req: Request, res: Response) => {
+studyRouter.delete('/skill-nodes/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -609,7 +609,7 @@ router.delete('/skill-nodes/:id', asyncHandler(async (req: Request, res: Respons
 // -------------------------------------------------------------
 // 2. Whiteboard Rough-Work Drawings
 // -------------------------------------------------------------
-router.get('/whiteboard', asyncHandler(async (req: Request, res: Response) => {
+studyRouter.get('/whiteboard', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -620,7 +620,7 @@ router.get('/whiteboard', asyncHandler(async (req: Request, res: Response) => {
   }
 }));
 
-router.get('/whiteboard/:id', asyncHandler(async (req: Request, res: Response) => {
+studyRouter.get('/whiteboard/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -639,7 +639,7 @@ router.get('/whiteboard/:id', asyncHandler(async (req: Request, res: Response) =
   }
 }));
 
-router.post('/whiteboard', asyncHandler(async (req: Request, res: Response) => {
+studyRouter.post('/whiteboard', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   const body = req.body || {};
@@ -686,7 +686,7 @@ router.post('/whiteboard', asyncHandler(async (req: Request, res: Response) => {
   }
 }));
 
-router.put('/whiteboard/:id', asyncHandler(async (req: Request, res: Response) => {
+studyRouter.put('/whiteboard/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -706,7 +706,7 @@ router.put('/whiteboard/:id', asyncHandler(async (req: Request, res: Response) =
   }
 }));
 
-router.delete('/whiteboard/:id', asyncHandler(async (req: Request, res: Response) => {
+studyRouter.delete('/whiteboard/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -729,7 +729,7 @@ router.delete('/whiteboard/:id', asyncHandler(async (req: Request, res: Response
 // -------------------------------------------------------------
 // 3. Exam Hall Simulator Sessions
 // -------------------------------------------------------------
-router.get('/exam-simulations', asyncHandler(async (req: Request, res: Response) => {
+studyRouter.get('/exam-simulations', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -740,7 +740,7 @@ router.get('/exam-simulations', asyncHandler(async (req: Request, res: Response)
   }
 }));
 
-router.get('/exam-simulations/:id', asyncHandler(async (req: Request, res: Response) => {
+studyRouter.get('/exam-simulations/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -759,7 +759,7 @@ router.get('/exam-simulations/:id', asyncHandler(async (req: Request, res: Respo
   }
 }));
 
-router.post('/exam-simulations', asyncHandler(async (req: Request, res: Response) => {
+studyRouter.post('/exam-simulations', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   const body = req.body || {};
@@ -802,7 +802,7 @@ router.post('/exam-simulations', asyncHandler(async (req: Request, res: Response
   }
 }));
 
-router.put('/exam-simulations/:id', asyncHandler(async (req: Request, res: Response) => {
+studyRouter.put('/exam-simulations/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -822,7 +822,7 @@ router.put('/exam-simulations/:id', asyncHandler(async (req: Request, res: Respo
   }
 }));
 
-router.delete('/exam-simulations/:id', asyncHandler(async (req: Request, res: Response) => {
+studyRouter.delete('/exam-simulations/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -845,7 +845,7 @@ router.delete('/exam-simulations/:id', asyncHandler(async (req: Request, res: Re
 // -------------------------------------------------------------
 // 4. Decision Journal
 // -------------------------------------------------------------
-router.get('/decisions', asyncHandler(async (req: Request, res: Response) => {
+studyRouter.get('/decisions', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -856,7 +856,7 @@ router.get('/decisions', asyncHandler(async (req: Request, res: Response) => {
   }
 }));
 
-router.get('/decisions/:id', asyncHandler(async (req: Request, res: Response) => {
+studyRouter.get('/decisions/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -875,7 +875,7 @@ router.get('/decisions/:id', asyncHandler(async (req: Request, res: Response) =>
   }
 }));
 
-router.post('/decisions', asyncHandler(async (req: Request, res: Response) => {
+studyRouter.post('/decisions', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   const body = req.body || {};
@@ -925,7 +925,7 @@ router.post('/decisions', asyncHandler(async (req: Request, res: Response) => {
   }
 }));
 
-router.put('/decisions/:id', asyncHandler(async (req: Request, res: Response) => {
+studyRouter.put('/decisions/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -945,7 +945,7 @@ router.put('/decisions/:id', asyncHandler(async (req: Request, res: Response) =>
   }
 }));
 
-router.delete('/decisions/:id', asyncHandler(async (req: Request, res: Response) => {
+studyRouter.delete('/decisions/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -1005,7 +1005,7 @@ function sanitizeTimeCapsuleForResponse(capsule: TimeCapsuleLetter, serverToday:
   };
 }
 
-router.get('/time-capsules', asyncHandler(async (req: Request, res: Response) => {
+studyRouter.get('/time-capsules', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -1018,7 +1018,7 @@ router.get('/time-capsules', asyncHandler(async (req: Request, res: Response) =>
   }
 }));
 
-router.get('/time-capsules/:id', asyncHandler(async (req: Request, res: Response) => {
+studyRouter.get('/time-capsules/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -1042,7 +1042,7 @@ router.get('/time-capsules/:id', asyncHandler(async (req: Request, res: Response
   }
 }));
 
-router.post('/time-capsules', asyncHandler(async (req: Request, res: Response) => {
+studyRouter.post('/time-capsules', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   const body = req.body || {};
@@ -1095,7 +1095,7 @@ router.post('/time-capsules', asyncHandler(async (req: Request, res: Response) =
   }
 }));
 
-router.put('/time-capsules/:id', asyncHandler(async (req: Request, res: Response) => {
+studyRouter.put('/time-capsules/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -1161,7 +1161,7 @@ router.put('/time-capsules/:id', asyncHandler(async (req: Request, res: Response
   }
 }));
 
-router.delete('/time-capsules/:id', asyncHandler(async (req: Request, res: Response) => {
+studyRouter.delete('/time-capsules/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -1194,7 +1194,7 @@ router.delete('/time-capsules/:id', asyncHandler(async (req: Request, res: Respo
 // -------------------------------------------------------------
 // 7. Life Milestones (Life-in-Weeks Grid)
 // -------------------------------------------------------------
-router.get('/life-milestones', asyncHandler(async (req: Request, res: Response) => {
+studyRouter.get('/life-milestones', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -1205,7 +1205,7 @@ router.get('/life-milestones', asyncHandler(async (req: Request, res: Response) 
   }
 }));
 
-router.get('/life-milestones/:id', asyncHandler(async (req: Request, res: Response) => {
+studyRouter.get('/life-milestones/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -1224,7 +1224,7 @@ router.get('/life-milestones/:id', asyncHandler(async (req: Request, res: Respon
   }
 }));
 
-router.post('/life-milestones', asyncHandler(async (req: Request, res: Response) => {
+studyRouter.post('/life-milestones', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   const body = req.body || {};
@@ -1264,7 +1264,7 @@ router.post('/life-milestones', asyncHandler(async (req: Request, res: Response)
   }
 }));
 
-router.put('/life-milestones/:id', asyncHandler(async (req: Request, res: Response) => {
+studyRouter.put('/life-milestones/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -1284,7 +1284,7 @@ router.put('/life-milestones/:id', asyncHandler(async (req: Request, res: Respon
   }
 }));
 
-router.delete('/life-milestones/:id', asyncHandler(async (req: Request, res: Response) => {
+studyRouter.delete('/life-milestones/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {

@@ -101,7 +101,7 @@ export const focusRouter = Router();
 // ----------------------------------------------------
 // Focus & Pomodoro
 // ----------------------------------------------------
-router.get('/focus/sessions', (req: Request, res: Response) => {
+focusRouter.get('/focus/sessions', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const sessions = db.focusSessions
@@ -110,7 +110,7 @@ router.get('/focus/sessions', (req: Request, res: Response) => {
   res.json(sessions);
 });
 
-router.post('/focus/sessions', asyncHandler(async (req: Request, res: Response, _next: NextFunction) => {
+focusRouter.post('/focus/sessions', asyncHandler(async (req: Request, res: Response, _next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -305,7 +305,7 @@ router.post('/focus/sessions', asyncHandler(async (req: Request, res: Response, 
   }
 }));
 
-router.patch('/focus/sessions/:id', asyncHandler(async (req: Request, res: Response) => {
+focusRouter.patch('/focus/sessions/:id', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const { id } = req.params;
   const db = dbService.getRaw();
@@ -416,7 +416,7 @@ router.patch('/focus/sessions/:id', asyncHandler(async (req: Request, res: Respo
   }
 }));
 
-router.get('/focus/stats', (req: Request, res: Response) => {
+focusRouter.get('/focus/stats', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const userSettings = db.userSettings.find((s) => s.userId === userId);
@@ -492,7 +492,7 @@ router.get('/focus/stats', (req: Request, res: Response) => {
 // ----------------------------------------------------
 // Tasks
 // ----------------------------------------------------
-router.get('/tasks', (req: Request, res: Response) => {
+focusRouter.get('/tasks', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const tasks = db.tasks
@@ -506,7 +506,7 @@ router.get('/tasks', (req: Request, res: Response) => {
   res.json(tasks);
 });
 
-router.post('/tasks', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+focusRouter.post('/tasks', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -638,7 +638,7 @@ router.post('/tasks', asyncHandler(async (req: Request, res: Response, next: Nex
   }
 }));
 
-router.put('/tasks/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+focusRouter.put('/tasks/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const task = db.tasks.find((t) => t.id === req.params.id && t.userId === userId && !t.deletedAt);
@@ -831,7 +831,7 @@ router.put('/tasks/:id', asyncHandler(async (req: Request, res: Response, next: 
   }
 }));
 
-router.delete('/tasks/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+focusRouter.delete('/tasks/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
   const task = db.tasks.find(
@@ -857,14 +857,14 @@ router.delete('/tasks/:id', asyncHandler(async (req: Request, res: Response, nex
 // ----------------------------------------------------
 // TIME BLOCKS
 // ----------------------------------------------------
-router.get('/time-blocks', (req: Request, res: Response) => {
+focusRouter.get('/time-blocks', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const date = typeof req.query.date === 'string' ? req.query.date : undefined;
   const blocks = dbService.getTimeBlocks(userId, date);
   res.json(blocks);
 });
 
-router.post('/time-blocks', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+focusRouter.post('/time-blocks', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
     const body = req.body || {};
@@ -893,7 +893,7 @@ router.post('/time-blocks', asyncHandler(async (req: Request, res: Response, nex
   }
 }));
 
-router.put('/time-blocks/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+focusRouter.put('/time-blocks/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
     const { id } = req.params;
@@ -914,7 +914,7 @@ router.put('/time-blocks/:id', asyncHandler(async (req: Request, res: Response, 
   }
 }));
 
-router.delete('/time-blocks/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+focusRouter.delete('/time-blocks/:id', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userId } = getAuth(req);
     const { id } = req.params;
@@ -934,7 +934,7 @@ router.delete('/time-blocks/:id', asyncHandler(async (req: Request, res: Respons
 // -------------------------------------------------------------
 // 5. Doomscroll Self-Tax Jar
 // -------------------------------------------------------------
-router.get('/doomscroll-tax', asyncHandler(async (req: Request, res: Response) => {
+focusRouter.get('/doomscroll-tax', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -945,7 +945,7 @@ router.get('/doomscroll-tax', asyncHandler(async (req: Request, res: Response) =
   }
 }));
 
-router.get('/doomscroll-tax/:id', asyncHandler(async (req: Request, res: Response) => {
+focusRouter.get('/doomscroll-tax/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -964,7 +964,7 @@ router.get('/doomscroll-tax/:id', asyncHandler(async (req: Request, res: Respons
   }
 }));
 
-router.post('/doomscroll-tax', asyncHandler(async (req: Request, res: Response) => {
+focusRouter.post('/doomscroll-tax', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   const body = req.body || {};
@@ -1006,7 +1006,7 @@ router.post('/doomscroll-tax', asyncHandler(async (req: Request, res: Response) 
   }
 }));
 
-router.put('/doomscroll-tax/:id', asyncHandler(async (req: Request, res: Response) => {
+focusRouter.put('/doomscroll-tax/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -1026,7 +1026,7 @@ router.put('/doomscroll-tax/:id', asyncHandler(async (req: Request, res: Respons
   }
 }));
 
-router.delete('/doomscroll-tax/:id', asyncHandler(async (req: Request, res: Response) => {
+focusRouter.delete('/doomscroll-tax/:id', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -1046,7 +1046,7 @@ router.delete('/doomscroll-tax/:id', asyncHandler(async (req: Request, res: Resp
   }
 }));
 
-router.delete('/doomscroll-tax', asyncHandler(async (req: Request, res: Response) => {
+focusRouter.delete('/doomscroll-tax', asyncHandler(async (req: Request, res: Response) => {
   const auth = requireAuthUser(req, res);
   if (!auth) return;
   try {
@@ -1062,14 +1062,14 @@ router.delete('/doomscroll-tax', asyncHandler(async (req: Request, res: Response
 // ----------------------------------------------------
 // Habits API (supports local dev & guest fallback)
 // ----------------------------------------------------
-router.get('/habits', (req: Request, res: Response) => {
+focusRouter.get('/habits', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const db = dbService.getRawDatabase() as any;
   const list = Array.isArray(db.habits) ? db.habits : [];
   res.json(list.filter((h: any) => h.userId === userId && !h.deletedAt));
 });
 
-router.post('/habits', asyncHandler(async (req: Request, res: Response) => {
+focusRouter.post('/habits', asyncHandler(async (req: Request, res: Response) => {
   try {
     const { userId } = getAuth(req);
     const db = dbService.getRawDatabase() as any;
@@ -1218,7 +1218,7 @@ function validateAndApplyHabitUpdate(
   return { ok: true };
 }
 
-router.post('/habits/:id/toggle', asyncHandler(async (req: Request, res: Response) => {
+focusRouter.post('/habits/:id/toggle', asyncHandler(async (req: Request, res: Response) => {
   try {
     const { userId } = getAuth(req);
     const db = dbService.getRawDatabase() as any;
@@ -1278,10 +1278,10 @@ const handleUpdateHabit = async (req: Request, res: Response) => {
   }
 };
 
-router.put('/habits/:id', handleUpdateHabit);
-router.patch('/habits/:id', handleUpdateHabit);
+focusRouter.put('/habits/:id', handleUpdateHabit);
+focusRouter.patch('/habits/:id', handleUpdateHabit);
 
-router.delete('/habits/:id', asyncHandler(async (req: Request, res: Response) => {
+focusRouter.delete('/habits/:id', asyncHandler(async (req: Request, res: Response) => {
   try {
     const { userId } = getAuth(req);
     const db = dbService.getRawDatabase() as any;

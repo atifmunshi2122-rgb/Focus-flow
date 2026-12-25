@@ -101,13 +101,13 @@ export const sheetsRouter = Router();
 // ----------------------------------------------------
 // DURABLE SYNC QUEUE
 // ----------------------------------------------------
-router.get('/sync/queue', (req: Request, res: Response) => {
+sheetsRouter.get('/sync/queue', (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const queue = dbService.getSyncQueue(userId);
   res.json(queue);
 });
 
-router.post('/sync/queue/enqueue', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+sheetsRouter.post('/sync/queue/enqueue', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const body = req.body || {};
   if (!body.entityType || !body.action || !body.sheetName) {
@@ -123,7 +123,7 @@ router.post('/sync/queue/enqueue', asyncHandler(async (req: Request, res: Respon
   }
 }));
 
-router.post('/sync/queue/:id/status', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+sheetsRouter.post('/sync/queue/:id/status', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { userId } = getAuth(req);
   const { id } = req.params;
   const { status, errorMessage, nextRetryAt, attempts } = req.body || {};
@@ -181,7 +181,7 @@ function sendSheetsError(res: Response, err: unknown, fallbackMessage: string, d
   res.status(defaultStatus).json({ error: message });
 }
 
-router.post('/sheets/verify', asyncHandler(async (req: Request, res: Response) => {
+sheetsRouter.post('/sheets/verify', asyncHandler(async (req: Request, res: Response) => {
   const accessToken = extractGoogleAccessToken(req);
   if (!accessToken) {
     res.status(401).json({ error: 'Google authorization token header is required.', code: 'SHEETS_AUTH_REQUIRED' });
@@ -204,7 +204,7 @@ router.post('/sheets/verify', asyncHandler(async (req: Request, res: Response) =
   }
 }));
 
-router.post('/sheets/create-workbook', asyncHandler(async (req: Request, res: Response) => {
+sheetsRouter.post('/sheets/create-workbook', asyncHandler(async (req: Request, res: Response) => {
   const accessToken = extractGoogleAccessToken(req);
   if (!accessToken) {
     res.status(401).json({ error: 'Google authorization token header is required.', code: 'SHEETS_AUTH_REQUIRED' });
@@ -218,7 +218,7 @@ router.post('/sheets/create-workbook', asyncHandler(async (req: Request, res: Re
   }
 }));
 
-router.post('/sheets/sync', asyncHandler(async (req: Request, res: Response) => {
+sheetsRouter.post('/sheets/sync', asyncHandler(async (req: Request, res: Response) => {
   const accessToken = extractGoogleAccessToken(req);
   if (!accessToken) {
     res.status(401).json({ error: 'Google authorization token header is required.', code: 'SHEETS_AUTH_REQUIRED' });
@@ -238,7 +238,7 @@ router.post('/sheets/sync', asyncHandler(async (req: Request, res: Response) => 
   }
 }));
 
-router.post('/sheets/apply-formatting', asyncHandler(async (req: Request, res: Response) => {
+sheetsRouter.post('/sheets/apply-formatting', asyncHandler(async (req: Request, res: Response) => {
   const accessToken = extractGoogleAccessToken(req);
   if (!accessToken) {
     res.status(401).json({ error: 'Google authorization token header is required.', code: 'SHEETS_AUTH_REQUIRED' });
@@ -261,7 +261,7 @@ router.post('/sheets/apply-formatting', asyncHandler(async (req: Request, res: R
   }
 }));
 
-router.post('/sheets/historical-resync', asyncHandler(async (req: Request, res: Response) => {
+sheetsRouter.post('/sheets/historical-resync', asyncHandler(async (req: Request, res: Response) => {
   const accessToken = extractGoogleAccessToken(req);
   if (!accessToken) {
     res.status(401).json({ error: 'Google authorization token header is required.', code: 'SHEETS_AUTH_REQUIRED' });
@@ -288,7 +288,7 @@ router.post('/sheets/historical-resync', asyncHandler(async (req: Request, res: 
   }
 }));
 
-router.post('/sheets/flush-queue', asyncHandler(async (req: Request, res: Response) => {
+sheetsRouter.post('/sheets/flush-queue', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   const accessToken = extractGoogleAccessToken(req);
   if (!accessToken) {
@@ -410,7 +410,7 @@ function sendSheetHubError(res: Response, err: unknown, fallbackMessage: string)
   });
 }
 
-router.post('/sheet-hub/inspect', asyncHandler(async (req: Request, res: Response) => {
+sheetsRouter.post('/sheet-hub/inspect', asyncHandler(async (req: Request, res: Response) => {
   const publicAccess = req.body?.publicAccess === true;
   const authCtx = getAuth(req);
   const accessToken = extractGoogleAccessToken(req);
@@ -463,7 +463,7 @@ router.post('/sheet-hub/inspect', asyncHandler(async (req: Request, res: Respons
   }
 }));
 
-router.post('/sheet-hub/pull', asyncHandler(async (req: Request, res: Response) => {
+sheetsRouter.post('/sheet-hub/pull', asyncHandler(async (req: Request, res: Response) => {
   const publicAccess = req.body?.publicAccess === true;
   const authCtx = getAuth(req);
   const accessToken = extractGoogleAccessToken(req);
@@ -515,7 +515,7 @@ router.post('/sheet-hub/pull', asyncHandler(async (req: Request, res: Response) 
   }
 }));
 
-router.post('/sheet-hub/push-cells', asyncHandler(async (req: Request, res: Response) => {
+sheetsRouter.post('/sheet-hub/push-cells', asyncHandler(async (req: Request, res: Response) => {
   const authCtx = getAuth(req);
   if (!authCtx || authCtx.isGuest) {
     res.status(401).json({
@@ -562,7 +562,7 @@ router.post('/sheet-hub/push-cells', asyncHandler(async (req: Request, res: Resp
   }
 }));
 
-router.post('/sheet-hub/drive-duplicate', asyncHandler(async (req: Request, res: Response) => {
+sheetsRouter.post('/sheet-hub/drive-duplicate', asyncHandler(async (req: Request, res: Response) => {
   const authCtx = getAuth(req);
   if (!authCtx || authCtx.isGuest) {
     res.status(401).json({
@@ -618,7 +618,7 @@ router.post('/sheet-hub/drive-duplicate', asyncHandler(async (req: Request, res:
   }
 }));
 
-router.post('/sheet-hub/drive-duplicate/reconcile', asyncHandler(async (req: Request, res: Response) => {
+sheetsRouter.post('/sheet-hub/drive-duplicate/reconcile', asyncHandler(async (req: Request, res: Response) => {
   const authCtx = getAuth(req);
   if (!authCtx || authCtx.isGuest) {
     res.status(401).json({
@@ -713,7 +713,7 @@ async function verifyAppsScriptConnectionOwnership(
   return false;
 }
 
-router.post('/sheet-hub/apps-script-writeback', asyncHandler(async (req: Request, res: Response) => {
+sheetsRouter.post('/sheet-hub/apps-script-writeback', asyncHandler(async (req: Request, res: Response) => {
   const authCtx = getAuth(req);
   if (!authCtx || authCtx.isGuest) {
     res.status(401).json({
@@ -791,7 +791,7 @@ router.post('/sheet-hub/apps-script-writeback', asyncHandler(async (req: Request
   }
 }));
 
-router.get('/sheet-hub/sample-semester3', asyncHandler(async (_req: Request, res: Response) => {
+sheetsRouter.get('/sheet-hub/sample-semester3', asyncHandler(async (_req: Request, res: Response) => {
   try {
     const fs = await import('node:fs');
     const path = await import('node:path');
