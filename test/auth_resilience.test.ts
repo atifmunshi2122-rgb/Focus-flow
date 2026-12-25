@@ -196,7 +196,7 @@ test('Server Security Headers — allows embedded preview iframe and cross-origi
 });
 
 test('Sheets OAuth Recovery — backend routes emit SHEETS_AUTH_REQUIRED and client clears only Sheets token', () => {
-  const routesSource = fs.readFileSync(path.resolve('server/routes.ts'), 'utf8');
+  const routesSource = fs.readFileSync(path.resolve('server/routes/sheets.routes.ts'), 'utf8');
   const apiSource = fs.readFileSync(path.resolve('src/lib/api.ts'), 'utf8');
   const sheetsServiceSource = fs.readFileSync(path.resolve('src/lib/googleSheetsService.ts'), 'utf8');
   const appContextSource = fs.readFileSync(path.resolve('src/context/AppContext.tsx'), 'utf8');

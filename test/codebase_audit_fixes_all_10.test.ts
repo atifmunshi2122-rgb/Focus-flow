@@ -108,7 +108,7 @@ test('BUG-06: escapeSheetTitleForA1 helper properly formats titles with spaces v
 });
 
 test('BUG-05: Rate limiter middleware is mounted inside apiRouter after requireUserContext', () => {
-  const routesContent = fs.readFileSync(path.resolve('server/routes.ts'), 'utf-8');
+  const routesContent = fs.readFileSync(path.resolve('server/routes/index.ts'), 'utf-8');
   const serverContent = fs.readFileSync(path.resolve('server.ts'), 'utf-8');
   const serverlessPath = fs.existsSync(path.resolve('server/serverless.ts'))
     ? path.resolve('server/serverless.ts')
@@ -128,7 +128,7 @@ test('BUG-05: Rate limiter middleware is mounted inside apiRouter after requireU
 });
 
 test('BUG-09: PUT /finance/expenses/:id and PUT /finance/recurring/:id validate categoryId existence', () => {
-  const routesContent = fs.readFileSync(path.resolve('server/routes.ts'), 'utf-8');
+  const routesContent = fs.readFileSync(path.resolve('server/routes/finance.routes.ts'), 'utf-8');
   
   // Expenses PUT category check
   assert.ok(routesContent.includes("const catExists = db.categories.some("));

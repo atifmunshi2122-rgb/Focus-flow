@@ -1086,12 +1086,12 @@ test('Regression — computePeriodicFocusStats 7-day trend stays aligned across 
 });
 
 test('Regression — Server Express routes support PATCH /focus/sessions/:id and work-only actualDurationSeconds stats', () => {
-  const routesPath = path.resolve('server/routes.ts');
+  const routesPath = path.resolve('server/routes/focus.routes.ts');
   const routesCode = fs.readFileSync(routesPath, 'utf8');
 
   assert.match(
     routesCode,
-    /apiRouter\.patch\('\/focus\/sessions\/:id'/,
+    /(?:apiRouter|focusRouter)\.patch\('\/focus\/sessions\/:id'/,
     'Server routes must expose PATCH /focus/sessions/:id for session lifecycle completion/interruption updates'
   );
 
