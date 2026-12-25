@@ -1,7 +1,7 @@
 # FocusFlow & Finance
 
-> **Unified Executive Productivity & Financial Management Platform**  
-> *Production Release v1.7.0 — Hardened, deterministic software with zero external AI dependencies.*
+> **Unified Executive Productivity, Study, Fitness, Personal Memory & Financial Management OS**  
+> *Release v1.8.0 — Deterministic local-first core with opt-in, default-OFF Son Gemini AI.*
 
 FocusFlow & Finance merges high-performance personal productivity management (Pomodoro timer, stopwatch, time-blocking, task trees, recurrence) with strict double-entry personal finance tracking (integer paise calculations, bills with atomic payment lifecycles, digital envelope budgeting, savings targets, and financial analytics).
 
@@ -42,6 +42,19 @@ Data is authoritatively persisted in **Cloud Firestore** and synchronized to a *
 - **Fluid Responsive Layouts:** Optimized for screen sizes ranging from $360\text{px}$ mobile devices to $4\text{K}$ monitors with $\ge 44 \times 44\text{px}$ touch targets.
 - **Accessible Motion System:** Spring-physics animations adhering strictly to `prefers-reduced-motion` settings.
 
+### 🧠 Personal OS Suite (v1.8.0 — 100% Deterministic)
+- **Personal Memory OS & Hybrid Gatekeeper:** Unified Personal Memory, Lesson Memory, Smart Recall, Conflict Resolution, and 90-day Archive Classifier with Google Drive (`drive.file`) backup/restore and SHA-256 integrity checks.
+- **Mistake Memory OS:** Cross-module mistake capture, structured notes, repeated-mistake detection, and contextual review reminders.
+- **Fitness 2.0 & Fitness Passport:** Smart Workout Studio, Exercise Academy, Mobility & Posture Studio, Sports Activity Center, Fitness Quests, Recovery Center, Offline Studio, and SVG Activity Stamp Passport.
+- **Personal Diary OS, Device Command Center, Environment Studio & Opportunity OS:** Standalone UID-scoped productivity modules with full theme preservation.
+- **Deterministic Power Pack:** Multi-Account Wallet Ledger, SIP + Step-Up Calculator, Subscription Price-Hike Detector, Refund & IOU Tracker, Weekly Review Wizard, Minimum Viable Day mode, Offline QR Beam, and Pre-Restore Diff Preview.
+
+### 🤖 Son Gemini AI (Opt-In, Default-OFF Agent)
+- **DEACTIVATED by Default:** Every account starts OFF with zero background calls or provider initialization until explicitly activated.
+- **Firebase 6-Digit Activation Gate:** Server-side Firestore Security Rules validation against private `systemConfig/sonGeminiActivation` (never stored in frontend code or client state).
+- **Server-Side Gemini Proxy:** Vercel/Express `/api/son-gemini/chat` & `/api/son-gemini/status` routes verify Firebase ID tokens, keep API keys strictly server-side (`GEMINI_API_KEY` through `GEMINI_API_KEY_5` with automatic 429/quota rotation), and default to `gemini-3.5-flash-lite` (override via `GEMINI_MODEL`).
+- **21 Typed CRUD Tools & Execution Guard:** Module-level read/create/update/delete permissions, confirmation gates for destructive/financial mutations, prompt-injection tagging (`UNTRUSTED_USER_DATA`), and exportable audit history.
+
 ---
 
 ## Tech Stack
@@ -69,8 +82,8 @@ Data is authoritatively persisted in **Cloud Firestore** and synchronized to a *
 
 1. **Clone repository:**
    ```bash
-   git clone https://github.com/your-username/focusflow-and-finance.git
-   cd focusflow-and-finance
+   git clone https://github.com/atifmunshi2122-rgb/Focus-flow.git
+   cd Focus-flow
    ```
 
 2. **Install dependencies:**
@@ -91,6 +104,16 @@ Data is authoritatively persisted in **Cloud Firestore** and synchronized to a *
    VITE_FIREBASE_STORAGE_BUCKET=your_project.appspot.com
    VITE_FIREBASE_MESSAGING_SENDER_ID=your_sender_id
    VITE_FIREBASE_APP_ID=your_app_id
+   ```
+
+   Optional server-only variables for **Son Gemini AI** (never prefix with `VITE_`):
+   ```env
+   GEMINI_API_KEY=your_primary_key
+   GEMINI_API_KEY_2=optional_fallback_2
+   GEMINI_API_KEY_3=optional_fallback_3
+   GEMINI_API_KEY_4=optional_fallback_4
+   GEMINI_API_KEY_5=optional_fallback_5
+   GEMINI_MODEL=gemini-3.5-flash-lite
    ```
 
 4. **Start development server:**
@@ -116,10 +139,10 @@ Data is authoritatively persisted in **Cloud Firestore** and synchronized to a *
 
 ## Production Deployment
 
-For full cloud deployment instructions (Google Cloud Run, Firebase Hosting, Docker, NGINX), refer to:
-- [PRODUCTION_DEPLOYMENT_GUIDE.md](file:///Users/munshimdatif/Downloads/focusflow-&-finance/PRODUCTION_DEPLOYMENT_GUIDE.md)
-- [FIREBASE_PRODUCTION_SETUP.md](file:///Users/munshimdatif/Downloads/focusflow-&-finance/FIREBASE_PRODUCTION_SETUP.md)
-- [ENVIRONMENT_VARIABLES.md](file:///Users/munshimdatif/Downloads/focusflow-&-finance/ENVIRONMENT_VARIABLES.md)
+For full cloud deployment instructions (Vercel, Google Cloud Run, Firebase Hosting, Docker, NGINX), refer to:
+- [PRODUCTION_DEPLOYMENT_GUIDE.md](./PRODUCTION_DEPLOYMENT_GUIDE.md)
+- [FIREBASE_PRODUCTION_SETUP.md](./FIREBASE_PRODUCTION_SETUP.md)
+- [ENVIRONMENT_VARIABLES.md](./ENVIRONMENT_VARIABLES.md)
 
 ---
 
@@ -127,16 +150,17 @@ For full cloud deployment instructions (Google Cloud Run, Firebase Hosting, Dock
 
 | Document | Purpose |
 | :--- | :--- |
-| [CHANGELOG.md](file:///Users/munshimdatif/Downloads/focusflow-&-finance/CHANGELOG.md) | Release history, bug fixes, and feature evolution |
-| [RELEASE_PROCESS.md](file:///Users/munshimdatif/Downloads/focusflow-&-finance/RELEASE_PROCESS.md) | Release cadence, tagging protocol, and rollback runbooks |
-| [BACKUP_RECOVERY_GUIDE.md](file:///Users/munshimdatif/Downloads/focusflow-&-finance/BACKUP_RECOVERY_GUIDE.md) | Firestore automated backups, recovery drills, and retention rules |
-| [MAINTENANCE_GUIDE.md](file:///Users/munshimdatif/Downloads/focusflow-&-finance/MAINTENANCE_GUIDE.md) | Routine maintenance, dependency updates, and resource controls |
-| [DATABASE_MIGRATION_GUIDE.md](file:///Users/munshimdatif/Downloads/focusflow-&-finance/DATABASE_MIGRATION_GUIDE.md) | Zero-downtime schema evolution and data backfill strategies |
-| [INCIDENT_RESPONSE_GUIDE.md](file:///Users/munshimdatif/Downloads/focusflow-&-finance/INCIDENT_RESPONSE_GUIDE.md) | Triage protocols, failover actions, and post-mortem procedures |
-| [SYSTEM_ARCHITECTURE.md](file:///Users/munshimdatif/Downloads/focusflow-&-finance/SYSTEM_ARCHITECTURE.md) | Complete architectural specifications and data flow diagrams |
+| [CHANGELOG.md](./CHANGELOG.md) | Release history, bug fixes, and feature evolution |
+| [RELEASE_PROCESS.md](./RELEASE_PROCESS.md) | Release cadence, tagging protocol, and rollback runbooks |
+| [BACKUP_RECOVERY_GUIDE.md](./BACKUP_RECOVERY_GUIDE.md) | Firestore automated backups, recovery drills, and retention rules |
+| [MAINTENANCE_GUIDE.md](./MAINTENANCE_GUIDE.md) | Routine maintenance, dependency updates, and resource controls |
+| [DATABASE_MIGRATION_GUIDE.md](./DATABASE_MIGRATION_GUIDE.md) | Zero-downtime schema evolution and data backfill strategies |
+| [INCIDENT_RESPONSE_GUIDE.md](./INCIDENT_RESPONSE_GUIDE.md) | Triage protocols, failover actions, and post-mortem procedures |
+| [SYSTEM_ARCHITECTURE.md](./SYSTEM_ARCHITECTURE.md) | Complete architectural specifications and data flow diagrams |
+| [SON_GEMINI_AI_FINAL_REPORT.md](./SON_GEMINI_AI_FINAL_REPORT.md) | Son Gemini AI architecture, activation security, tool registry, and Spark compatibility |
 
 ---
 
 ## License & Support
 
-FocusFlow & Finance is licensed under the MIT License. For inquiries, technical audits, or security reports, please consult the [SECURITY_CHECKLIST.md](file:///Users/munshimdatif/Downloads/focusflow-&-finance/SECURITY_CHECKLIST.md).
+FocusFlow & Finance is licensed under the MIT License. For inquiries, technical audits, or security reports, please consult [SECURITY_CHECKLIST.md](./SECURITY_CHECKLIST.md).
