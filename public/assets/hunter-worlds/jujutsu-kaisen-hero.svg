@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 640" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="jjkBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B0614"/>
+      <stop offset="55%" stop-color="#1A0B2E"/>
+      <stop offset="100%" stop-color="#2A0A1E"/>
+    </linearGradient>
+    <radialGradient id="jjkDomain" cx="74%" cy="48%" r="42%">
+      <stop offset="0%" stop-color="#A855F7" stop-opacity="0.65"/>
+      <stop offset="45%" stop-color="#E11D48" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#0B0614" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1600" height="640" fill="url(#jjkBg)"/>
+  <rect width="1600" height="640" fill="url(#jjkDomain)"/>
+  <!-- Domain barrier concentric rings -->
+  <g transform="translate(1180, 300)" fill="none">
+    <circle r="220" stroke="#C084FC" stroke-opacity="0.22" stroke-width="2" stroke-dasharray="14 10"/>
+    <circle r="165" stroke="#F43F5E" stroke-opacity="0.38" stroke-width="2.5"/>
+    <circle r="110" stroke="#E9D5FF" stroke-opacity="0.45" stroke-width="1.5"/>
+    <polygon points="0,-130 112,65 -112,65" stroke="#A855F7" stroke-opacity="0.35" stroke-width="1.5"/>
+  </g>
+  <!-- Original stylized shrine gate silhouette -->
+  <g fill="#090412" stroke="#A855F7" stroke-opacity="0.3" stroke-width="1.2">
+    <path d="M980 210 Q1180 185 1380 210 L1370 232 Q1180 212 990 232 Z"/>
+    <rect x="1030" y="255" width="300" height="16"/>
+    <rect x="1065" y="230" width="24" height="320"/>
+    <rect x="1271" y="230" width="24" height="320"/>
+  </g>
+  <path d="M0 530 Q420 470 860 530 T1600 500 L1600 640 L0 640 Z" fill="#06030C"/>
+</svg>

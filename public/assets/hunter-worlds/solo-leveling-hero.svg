@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 640" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="slSky" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#050816"/>
+      <stop offset="48%" stop-color="#0B132B"/>
+      <stop offset="100%" stop-color="#171033"/>
+    </linearGradient>
+    <radialGradient id="slGateGlow" cx="72%" cy="46%" r="36%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.72"/>
+      <stop offset="32%" stop-color="#7C3AED" stop-opacity="0.48"/>
+      <stop offset="70%" stop-color="#1E1B4B" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#050816" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="slMoon" cx="24%" cy="24%" r="16%">
+      <stop offset="0%" stop-color="#E2E8F0" stop-opacity="0.45"/>
+      <stop offset="45%" stop-color="#94A3B8" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#050816" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="slPortalCore" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#BAE6FD" stop-opacity="0.95"/>
+      <stop offset="50%" stop-color="#818CF8" stop-opacity="0.75"/>
+      <stop offset="100%" stop-color="#4C1D95" stop-opacity="0.25"/>
+    </linearGradient>
+    <linearGradient id="slMist" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#0B132B" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#050816" stop-opacity="0.95"/>
+    </linearGradient>
+  </defs>
+  <rect width="1600" height="640" fill="url(#slSky)"/>
+  <circle cx="380" cy="150" r="180" fill="url(#slMoon)"/>
+  <circle cx="380" cy="150" r="42" fill="#E2E8F0" fill-opacity="0.18"/>
+  <rect width="1600" height="640" fill="url(#slGateGlow)"/>
+  <!-- Distant ruined monoliths -->
+  <path d="M0 490 L130 430 L175 455 L260 360 L295 360 L315 470 L440 420 L540 500 L0 640 Z" fill="#0A1024"/>
+  <path d="M980 500 L1060 310 L1110 325 L1120 460 L1270 390 L1360 270 L1410 290 L1440 470 L1600 410 L1600 640 L940 640 Z" fill="#090D1F"/>
+  <!-- Shadow Gate Portal Rift -->
+  <g transform="translate(1150, 295)">
+    <ellipse cx="0" cy="0" rx="140" ry="200" fill="none" stroke="#38BDF8" stroke-opacity="0.28" stroke-width="2"/>
+    <ellipse cx="0" cy="0" rx="108" ry="165" fill="none" stroke="#A855F7" stroke-opacity="0.45" stroke-width="3"/>
+    <path d="M0 -150 C52 -110 74 -30 62 55 C52 115 24 150 0 165 C-28 145 -58 102 -64 40 C-70 -38 -46 -115 0 -150 Z" fill="url(#slPortalCore)" fill-opacity="0.55"/>
+    <path d="M0 -115 C26 -80 34 -18 28 45 C22 88 10 118 0 130 C-14 114 -28 80 -30 32 C-32 -26 -22 -84 0 -115 Z" fill="#E0F2FE" fill-opacity="0.38"/>
+    <line x1="-185" y1="0" x2="185" y2="0" stroke="#38BDF8" stroke-opacity="0.22" stroke-width="1"/>
+  </g>
+  <!-- Foreground cliff & solitary hunter silhouette -->
+  <path d="M0 545 Q300 480 620 535 T1260 545 L1600 500 L1600 640 L0 640 Z" fill="#040611"/>
+  <g transform="translate(875, 408)" fill="#050816" stroke="#818CF8" stroke-opacity="0.42" stroke-width="1.2">
+    <circle cx="0" cy="0" r="12"/>
+    <path d="M-16 20 Q0 12 16 20 L26 95 L8 95 L3 58 L-4 95 L-22 95 Z"/>
+    <path d="M14 26 L44 74 L32 82 L10 44 Z" fill="#070B1E"/>
+  </g>
+  <!-- Subtle energy motes -->
+  <g fill="#7DD3FC" fill-opacity="0.55">
+    <circle cx="1020" cy="190" r="2.2"/><circle cx="1290" cy="210" r="1.8"/><circle cx="1080" cy="390" r="2.5"/>
+    <circle cx="1240" cy="360" r="1.6"/><circle cx="960" cy="295" r="1.5"/><circle cx="1335" cy="310" r="2"/>
+  </g>
+  <rect x="0" y="420" width="1600" height="220" fill="url(#slMist)"/>
+</svg>

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 640" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="minBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#061414"/>
+      <stop offset="55%" stop-color="#0B2220"/>
+      <stop offset="100%" stop-color="#0F2924"/>
+    </linearGradient>
+    <radialGradient id="minGlow" cx="75%" cy="42%" r="38%">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.45"/>
+      <stop offset="55%" stop-color="#14B8A6" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#061414" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1600" height="640" fill="url(#minBg)"/>
+  <rect width="1600" height="640" fill="url(#minGlow)"/>
+  <!-- Serene geometric peaks & constellation -->
+  <path d="M0 520 L280 390 L520 490 L860 320 L1180 460 L1420 350 L1600 440 L1600 640 L0 640 Z" fill="#071917"/>
+  <path d="M0 560 L420 460 L760 535 L1120 430 L1600 520 L1600 640 L0 640 Z" fill="#04100F"/>
+  <g stroke="#34D399" stroke-opacity="0.32" stroke-width="1.2" fill="#6EE7B7">
+    <line x1="1040" y1="160" x2="1170" y2="210"/><line x1="1170" y1="210" x2="1285" y2="145"/><line x1="1285" y1="145" x2="1380" y2="230"/>
+    <circle cx="1040" cy="160" r="3"/><circle cx="1170" cy="210" r="3.5"/><circle cx="1285" cy="145" r="3"/><circle cx="1380" cy="230" r="2.5"/>
+  </g>
+</svg>

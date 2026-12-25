@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 640" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="cpBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#070815"/>
+      <stop offset="55%" stop-color="#170A29"/>
+      <stop offset="100%" stop-color="#270922"/>
+    </linearGradient>
+    <radialGradient id="cpNeon" cx="76%" cy="44%" r="40%">
+      <stop offset="0%" stop-color="#EC4899" stop-opacity="0.58"/>
+      <stop offset="45%" stop-color="#06B6D4" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#070815" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1600" height="640" fill="url(#cpBg)"/>
+  <rect width="1600" height="640" fill="url(#cpNeon)"/>
+  <!-- Perspective cybergrid -->
+  <g stroke="#22D3EE" stroke-opacity="0.18" stroke-width="1">
+    <line x1="0" y1="440" x2="1600" y2="440"/><line x1="0" y1="480" x2="1600" y2="480"/>
+    <line x1="0" y1="530" x2="1600" y2="530"/><line x1="0" y1="590" x2="1600" y2="590"/>
+    <line x1="800" y1="400" x2="180" y2="640"/><line x1="800" y1="400" x2="520" y2="640"/>
+    <line x1="800" y1="400" x2="1080" y2="640"/><line x1="800" y1="400" x2="1440" y2="640"/>
+  </g>
+  <!-- Megastructure skyline -->
+  <g fill="#090B1A" stroke="#EC4899" stroke-opacity="0.32" stroke-width="1.2">
+    <rect x="920" y="190" width="90" height="260"/>
+    <rect x="1030" y="130" width="120" height="320"/>
+    <rect x="1175" y="210" width="85" height="240"/>
+    <rect x="1280" y="150" width="140" height="300"/>
+    <rect x="1440" y="240" width="95" height="210"/>
+  </g>
+  <!-- HUD Reticle -->
+  <g transform="translate(1210, 260)" fill="none" stroke="#F472B6" stroke-opacity="0.55" stroke-width="1.8">
+    <path d="M-70 -45 L-70 -70 L-45 -70 M45 -70 L70 -70 L70 -45 M-70 45 L-70 70 L-45 70 M45 70 L70 70 L70 45"/>
+    <circle r="38" stroke="#22D3EE" stroke-opacity="0.5" stroke-dasharray="6 6"/>
+  </g>
+</svg>

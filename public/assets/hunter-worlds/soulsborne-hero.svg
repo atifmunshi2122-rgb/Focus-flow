@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 640" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="sbBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0E0B09"/>
+      <stop offset="55%" stop-color="#1C140D"/>
+      <stop offset="100%" stop-color="#291B0E"/>
+    </linearGradient>
+    <radialGradient id="sbGrace" cx="72%" cy="56%" r="36%">
+      <stop offset="0%" stop-color="#FDE68A" stop-opacity="0.78"/>
+      <stop offset="35%" stop-color="#F59E0B" stop-opacity="0.4"/>
+      <stop offset="100%" stop-color="#0E0B09" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1600" height="640" fill="url(#sbBg)"/>
+  <rect width="1600" height="640" fill="url(#sbGrace)"/>
+  <!-- Gothic ruined arches -->
+  <g fill="#100C08" stroke="#D97706" stroke-opacity="0.22" stroke-width="1.5">
+    <path d="M880 640 L880 260 Q960 150 1040 260 L1040 640 L1005 640 L1005 280 Q960 210 915 280 L915 640 Z"/>
+    <path d="M1260 640 L1260 230 Q1350 120 1440 230 L1440 640 L1405 640 L1405 255 Q1350 185 1295 255 L1295 640 Z"/>
+  </g>
+  <!-- Site of Grace radiant beam -->
+  <g transform="translate(1155, 390)">
+    <path d="M0 -130 L10 0 L0 26 L-10 0 Z" fill="#FEF3C7" fill-opacity="0.75"/>
+    <ellipse cx="0" cy="24" rx="58" ry="12" fill="#F59E0B" fill-opacity="0.35"/>
+    <circle cx="-48" cy="-42" r="2.2" fill="#FDE68A" fill-opacity="0.7"/>
+    <circle cx="52" cy="-78" r="2" fill="#FBBF24" fill-opacity="0.65"/>
+    <circle cx="26" cy="-120" r="1.6" fill="#FEF3C7" fill-opacity="0.6"/>
+  </g>
+  <path d="M0 540 Q480 490 920 535 T1600 505 L1600 640 L0 640 Z" fill="#090705"/>
+</svg>
