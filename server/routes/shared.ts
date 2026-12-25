@@ -118,8 +118,11 @@ export const canAccess = (itemUserId: string, authUserId: string) => itemUserId 
 
 export function requireAuthUser(req: Request, res: Response) {
   const auth = getAuth(req);
-  if (!auth?.userId) {
-    res.status(401).json({ error: 'Authentication required' });
+  if (!auth || !auth.userId || auth.isGuest) {
+    res.status(401).json({
+      error: 'Signed-in FocusFlow authentication is required for this resource.',
+      code: 'AUTH_REQUIRED',
+    });
     return null;
   }
   return auth;
