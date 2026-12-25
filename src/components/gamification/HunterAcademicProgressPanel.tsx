@@ -1,0 +1,374 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Award,
+  BookOpen,
+  CheckCircle2,
+  Clock,
+  Download,
+  Flame,
+  GraduationCap,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Target,
+  X,
+} from 'lucide-react';
+import {
+  HUNTER_ACADEMIC_REWARDS,
+  type HunterSystemState,
+} from '../../features/gamification/hunterSystemEngine.ts';
+import {
+  applyHistoricalAcademicImport,
+  previewHistoricalAcademicImport,
+  type HistoricalAcademicImportPreview,
+} from '../../features/gamification/hunterAcademicImport.ts';
+import { clientDataCache } from '../../lib/dataCache.ts';
+import { DEFAULT_TIMEZONE } from '../../lib/dateTime.ts';
+import { ThemeBadge, ThemeButton, ThemeCard } from '../ui/ThemePrimitives.tsx';
+
+export interface HunterAcademicProgressPanelProps {
+  uid: string;
+  hunter: HunterSystemState;
+  timezone?: string;
+  academicTrackingEnabled: boolean;
+  gameModeEnabled: boolean;
+  onToggleAcademicTracking?: (enabled: boolean) => void;
+  onActivateGameMode?: () => void;
+  onOpenStudyOs: () => void;
+  onOpenStudyRpg: () => void;
+  onImportComplete?: (nextState: HunterSystemState) => void;
+}
+
+function formatMilestoneDate(iso?: string): string {
+  if (!iso) return 'Date not recorded';
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) return 'Date not recorded';
+  return new Date(parsed).toLocaleDateString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
+export const HunterAcademicProgressPanel: React.FC<HunterAcademicProgressPanelProps> = ({
+  uid,
+  hunter,
+  timezone = DEFAULT_TIMEZONE,
+  academicTrackingEnabled,
+  gameModeEnabled,
+  onToggleAcademicTracking,
+  onActivateGameMode,
+  onOpenStudyOs,
+  onOpenStudyRpg,
+  onImportComplete,
+}) => {
+  const academic = hunter.academic;
+  const academicXp = academic?.academicXp ?? 0;
+  const academicLevel = academic?.academicLevel ?? 1;
+  const stepXp = HUNTER_ACADEMIC_REWARDS.academicLevelStepXp;
+  const levelBaseXp = (academicLevel - 1) * stepXp;
+  const xpInLevel = Math.max(0, academicXp - levelBaseXp);
+  const progressPct = Math.min(100, Math.round((xpInLevel / stepXp) * 100));
+
+  const completedTopics = academic?.completedTopicsCount ?? 0;
+  const completedRevisions = academic?.completedRevisionsCount ?? 0;
+  const completedGoals = academic?.completedGoalsCount ?? 0;
+  const studySessions = academic?.studySessionsCount ?? 0;
+  const milestones = academic?.unlockedMilestones ?? [];
+
+  const [importPreview, setImportPreview] = useState<HistoricalAcademicImportPreview | null>(null);
+  const [importStatusMsg, setImportStatusMsg] = useState<string | null>(null);
+
+  const cachedTopicsCount = useMemo(() => {
+    const cached = clientDataCache.getStudyTopics();
+    return Array.isArray(cached) ? cached.length : 0;
+  }, [importPreview, importStatusMsg]);
+
+  const handleOpenImportPreview = () => {
+    setImportStatusMsg(null);
+    const cachedTopics = clientDataCache.getStudyTopics() || [];
+    const preview = previewHistoricalAcademicImport(uid, cachedTopics, timezone);
+    setImportPreview(preview);
+  };
+
+  const handleConfirmImport = () => {
+    const cachedTopics = clientDataCache.getStudyTopics() || [];
+    const result = applyHistoricalAcademicImport(uid, cachedTopics, { timezone });
+    setImportPreview(null);
+    setImportStatusMsg(
+      result.importedCount > 0
+        ? `Imported ${result.importedCount} completed topic${result.importedCount > 1 ? 's' : ''} (+${result.awardedAcademicXp} Hunter Academic XP). Study RPG XP unchanged.`
+        : 'No new completed topics were eligible to import.'
+    );
+    onImportComplete?.(result.state);
+  };
+
+  return (
+    <ThemeCard className="p-5 sm:p-6 space-y-5 max-w-4xl mx-auto">
+      {/* Header */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex items-start gap-3">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-sky-500/15 text-sky-400">
+            <GraduationCap className="h-5 w-5" />
+          </div>
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-lg font-bold tracking-tight">Hunter Academic Progress</h2>
+              <ThemeBadge tone={academicTrackingEnabled || gameModeEnabled ? 'info' : 'neutral'}>
+                {gameModeEnabled
+                  ? 'Game Mode: ON'
+                  : academicTrackingEnabled
+                  ? 'Academic Tracking: ON'
+                  : 'Academic Tracking: OFF'}
+              </ThemeBadge>
+            </div>
+            <p className="mt-1 text-xs opacity-75">
+              {gameModeEnabled
+                ? 'Separate academic progression powered by verified Study OS and Study RPG events.'
+                : 'Tracking verified academic progress and Hunter Academic XP while Combat Mode, Coins, and Rank upgrades stay OFF.'}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {!gameModeEnabled && onToggleAcademicTracking && (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={academicTrackingEnabled}
+              aria-label="Toggle Academic Tracking"
+              onClick={() => onToggleAcademicTracking(!academicTrackingEnabled)}
+              className={`cursor-pointer inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                academicTrackingEnabled
+                  ? 'border-sky-500/40 bg-sky-500/15 text-sky-300'
+                  : 'border-[var(--ff-border-color)] opacity-80 hover:opacity-100'
+              }`}
+            >
+              <span
+                className={`inline-block h-2 w-2 rounded-full ${
+                  academicTrackingEnabled ? 'bg-sky-400' : 'bg-slate-400'
+                }`}
+              />
+              {academicTrackingEnabled ? 'Tracking ON' : 'Tracking OFF'}
+            </button>
+          )}
+          {!gameModeEnabled && onActivateGameMode && (
+            <ThemeButton variant="secondary" onClick={onActivateGameMode}>
+              <Sparkles className="h-3.5 w-3.5" /> Activate Game Mode
+            </ThemeButton>
+          )}
+        </div>
+      </div>
+
+      {/* Academic Level & XP Bar */}
+      <div className="rounded-xl border border-sky-500/25 bg-sky-500/5 p-4 space-y-2.5">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div className="flex items-baseline gap-2">
+            <span className="text-xs font-semibold uppercase tracking-wider text-sky-400">
+              Academic Level
+            </span>
+            <span className="text-2xl font-bold">Lv.{academicLevel}</span>
+          </div>
+          <div className="text-xs opacity-85 font-mono">
+            {academicXp} Hunter Academic XP · {xpInLevel}/{stepXp} to Lv.{academicLevel + 1}
+          </div>
+        </div>
+        <div
+          className="h-2.5 w-full overflow-hidden rounded-full bg-slate-500/20"
+          role="progressbar"
+          aria-valuenow={progressPct}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-label="Academic Level XP Progress"
+        >
+          <div
+            className="h-full rounded-full bg-gradient-to-r from-sky-400 to-indigo-400 transition-all duration-300"
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
+        <p className="text-[11px] opacity-70">
+          Separate from Study RPG XP and Hunter Combat XP. Stored locally for this account ({uid === 'usr_guest' ? 'Guest' : 'Signed-in UID'}).
+        </p>
+      </div>
+
+      {/* Core Verified Academic Stats */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="rounded-xl border border-[var(--ff-border-color)] p-3.5">
+          <div className="flex items-center gap-1.5 text-[11px] opacity-70">
+            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+            Completed Topics
+          </div>
+          <div className="mt-1 text-xl font-bold">{completedTopics}</div>
+        </div>
+        <div className="rounded-xl border border-[var(--ff-border-color)] p-3.5">
+          <div className="flex items-center gap-1.5 text-[11px] opacity-70">
+            <RefreshCw className="h-3.5 w-3.5 text-sky-400" />
+            Revisions
+          </div>
+          <div className="mt-1 text-xl font-bold">{completedRevisions}</div>
+        </div>
+        <div className="rounded-xl border border-[var(--ff-border-color)] p-3.5">
+          <div className="flex items-center gap-1.5 text-[11px] opacity-70">
+            <Target className="h-3.5 w-3.5 text-indigo-400" />
+            Study Goals
+          </div>
+          <div className="mt-1 text-xl font-bold">{completedGoals}</div>
+        </div>
+        <div className="rounded-xl border border-[var(--ff-border-color)] p-3.5">
+          <div className="flex items-center gap-1.5 text-[11px] opacity-70">
+            <Clock className="h-3.5 w-3.5 text-amber-400" />
+            Study Sessions
+          </div>
+          <div className="mt-1 text-xl font-bold">{studySessions}</div>
+        </div>
+      </div>
+
+      {/* Academic Milestones */}
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider opacity-80">
+            <Award className="h-3.5 w-3.5 text-sky-400" />
+            Academic Milestones ({milestones.length})
+          </h3>
+          <span className="text-[11px] opacity-65">Local-first · Verified sources only</span>
+        </div>
+
+        {milestones.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-[var(--ff-border-color)] p-4 text-center text-xs opacity-70">
+            No academic milestones unlocked yet. Complete a verified Study topic, revision, goal, or study session to earn your first milestone.
+          </div>
+        ) : (
+          <div className="grid gap-2 sm:grid-cols-2">
+            {milestones.slice(0, 8).map((m) => (
+              <div
+                key={m.id}
+                className="flex items-start gap-2.5 rounded-xl border border-[var(--ff-border-color)] p-3 text-xs"
+              >
+                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
+                <div className="min-w-0 flex-1">
+                  <div className="font-semibold truncate">{m.title}</div>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] opacity-65">
+                    <span>Source: {m.source === 'study_os' ? 'Study OS' : 'Study RPG'}</span>
+                    <span>•</span>
+                    <span>{formatMilestoneDate(m.unlockedAt)}</span>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Historical Import Feedback */}
+      {importStatusMsg && (
+        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-300">
+          {importStatusMsg}
+        </div>
+      )}
+
+      {/* Navigation & Explicit Historical Import Controls */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--ff-border-color)]">
+        <div className="flex flex-wrap gap-2">
+          <ThemeButton variant="secondary" onClick={onOpenStudyOs}>
+            <BookOpen className="h-3.5 w-3.5" /> Open Study OS
+          </ThemeButton>
+          <ThemeButton variant="secondary" onClick={onOpenStudyRpg}>
+            <Flame className="h-3.5 w-3.5" /> Open Study RPG
+          </ThemeButton>
+        </div>
+
+        <ThemeButton variant="secondary" onClick={handleOpenImportPreview}>
+          <Download className="h-3.5 w-3.5" /> Import Completed Topics
+          {cachedTopicsCount > 0 ? ` (${cachedTopicsCount} cached)` : ''}
+        </ThemeButton>
+      </div>
+
+      {/* Explicit Historical Import Preview Modal */}
+      {importPreview && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Preview Historical Study Topic Import"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-sky-500/40 bg-slate-900/95 p-5 text-slate-100 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold">Import Historical Study Topics</h3>
+                <p className="text-xs text-slate-300 mt-0.5">
+                  Updates Hunter Academic stats only. Does not re-award Study RPG XP or query Firestore.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setImportPreview(null)}
+                className="rounded-lg p-1 text-slate-300 hover:bg-white/10"
+                aria-label="Close import preview"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5 rounded-xl border border-white/10 bg-white/5 p-3.5 text-xs">
+              <div className="flex justify-between">
+                <span className="text-slate-300">Cached topics reviewed</span>
+                <span className="font-mono font-semibold">{importPreview.totalTopicsReviewed}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-300">Genuinely completed</span>
+                <span className="font-mono font-semibold">{importPreview.completedTopicsCount}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-300">Already imported / tracked</span>
+                <span className="font-mono font-semibold">{importPreview.alreadyImportedCount}</span>
+              </div>
+              <div className="flex justify-between border-t border-white/10 pt-1.5">
+                <span className="text-sky-300 font-semibold">Eligible to import now</span>
+                <span className="font-mono font-bold text-sky-300">{importPreview.eligibleCount}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-300">With trustworthy completion dates</span>
+                <span className="font-mono">{importPreview.withTrustworthyDatesCount}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-300">Missing completion dates</span>
+                <span className="font-mono">{importPreview.withMissingDatesCount}</span>
+              </div>
+              <div className="flex justify-between border-t border-white/10 pt-1.5">
+                <span className="text-emerald-300 font-semibold">Expected Hunter Academic XP</span>
+                <span className="font-mono font-bold text-emerald-300">
+                  +{importPreview.expectedHunterAcademicXp} XP
+                </span>
+              </div>
+            </div>
+
+            {importPreview.totalTopicsReviewed === 0 && (
+              <p className="text-[11px] text-amber-300">
+                No cached Study topics found yet. Open Study OS once so your topics are cached locally, then return here to preview.
+              </p>
+            )}
+
+            {importPreview.withMissingDatesCount > 0 && (
+              <p className="text-[11px] text-slate-300">
+                Topics without a recorded completion timestamp will be imported without fabricating a date (&ldquo;Date not recorded&rdquo;).
+              </p>
+            )}
+
+            <div className="flex justify-end gap-2">
+              <ThemeButton variant="secondary" onClick={() => setImportPreview(null)}>
+                Cancel
+              </ThemeButton>
+              <ThemeButton
+                variant="primary"
+                disabled={importPreview.eligibleCount === 0}
+                onClick={handleConfirmImport}
+              >
+                Confirm Import ({importPreview.eligibleCount})
+              </ThemeButton>
+            </div>
+          </div>
+        </div>
+      )}
+    </ThemeCard>
+  );
+};

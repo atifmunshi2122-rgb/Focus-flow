@@ -12,11 +12,12 @@ import {
   updateSystemPopupPrefs,
   type SystemPopupState,
 } from '../../features/gamification/systemPopup/systemPopupStore.ts';
+import { resolveOwnerUid } from '../../features/gamification/gameMode/gameModeStore.ts';
 import { ThemeBadge, ThemeButton, ThemeCard } from '../ui/ThemePrimitives.tsx';
 
 export const SystemQuestsSection: React.FC = () => {
-  const { firebaseUser, showToast, setCurrentTab } = useApp();
-  const uid = firebaseUser?.uid ?? null;
+  const { user, firebaseUser, showToast, setCurrentTab } = useApp();
+  const uid = resolveOwnerUid(firebaseUser?.uid, user?.id);
 
   const [state, setState] = useState<SystemPopupState>(() => loadSystemPopupState(uid));
   const [title, setTitle] = useState('');

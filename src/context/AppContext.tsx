@@ -82,6 +82,7 @@ import {
 } from '../theme/themeEngine.ts';
 import {
   recordVerifiedFocusCompletion,
+  verifyFocusCompletionEvidence,
 } from '../features/gamification/hunterSystemEngine.ts';
 import {
   emitVerifiedProgressionEvent,
@@ -90,8 +91,18 @@ import {
 import {
   emitSystemToast,
   loadGameModeSettings,
+  resolveOwnerUid,
   shouldAwardGameEvent,
+  shouldTrackAcademicEvent,
 } from '../features/gamification/gameMode/gameModeStore.ts';
+
+function isVerifiedStudyFocusSession(session: FocusSession): boolean {
+  return Boolean(
+    (typeof session.subjectCode === 'string' && session.subjectCode.trim()) ||
+    (typeof session.topicId === 'string' && session.topicId.trim()) ||
+    Boolean(session.activityType)
+  );
+}
 
 function notifyHunterVerifiedFocusCompletion(params: {
   uid: string | null | undefined;
@@ -100,15 +111,62 @@ function notifyHunterVerifiedFocusCompletion(params: {
   label: string;
   timezone?: string;
 }): void {
-  const gmSettings = loadGameModeSettings(params.uid);
+  const ownerUid = resolveOwnerUid(params.uid, params.session.userId);
+  const gmSettings = loadGameModeSettings(ownerUid);
   const gmDecision = shouldAwardGameEvent(gmSettings);
-  if (!gmDecision.recordState) return;
+  const academicDecision = shouldTrackAcademicEvent(gmSettings);
+
+  // Fast exit when neither Game Mode tracking nor independent Academic Tracking is enabled
+  if (!gmDecision.recordState && !academicDecision.recordAcademicStats) return;
+
+  const isStudySession = isVerifiedStudyFocusSession(params.session);
+  const completionMode = params.session.mode || 'work';
+  const completionStatus =
+    params.session.status || (params.session.completed ? 'completed' : 'interrupted');
+  const completionEndReason = params.session.endReason || 'completed';
+
+  // Academic-only mode (Game Mode OFF, trackXpWhileOff OFF, academicTrackingEnabled ON):
+  // Verify via the single canonical verifier, emit STUDY_SESSION_COMPLETED only for genuine
+  // Study sessions, and NEVER invoke recordVerifiedFocusCompletion (zero combat XP/coins/pomodoros).
+  if (!gmDecision.recordState && academicDecision.recordAcademicStats) {
+    if (!isStudySession) return;
+    const verification = verifyFocusCompletionEvidence({
+      sessionId: params.session.id,
+      mode: completionMode,
+      status: completionStatus,
+      endReason: completionEndReason,
+      source: params.source,
+    });
+    if (!verification.valid) return;
+    if (Number(params.session.durationMinutes || 0) < 5) return;
+
+    void emitVerifiedProgressionEvent({
+      ownerUid,
+      eventType: 'STUDY_SESSION_COMPLETED',
+      sourceModule: 'focus_lab',
+      sourceRecordId: verification.sessionId,
+      occurredAt: params.session.endedAt || params.session.startedAt || new Date().toISOString(),
+      evidence: {
+        title: params.label,
+        subjectCode: params.session.subjectCode || undefined,
+        topicId: params.session.topicId || undefined,
+        studyActivityType: params.session.activityType || undefined,
+        durationMinutes: params.session.durationMinutes,
+        actualDurationSeconds: params.session.actualDurationSeconds,
+        timezone: params.timezone,
+        verified: true,
+      },
+    });
+    return;
+  }
+
+  // Full Game Mode / trackXpWhileOff path (unchanged combat + pomodoro + loot behavior)
   const res = recordVerifiedFocusCompletion({
-    uid: params.uid,
+    uid: ownerUid,
     sessionId: params.session.id,
-    mode: params.session.mode || 'work',
-    status: params.session.status || (params.session.completed ? 'completed' : 'interrupted'),
-    endReason: params.session.endReason || 'completed',
+    mode: completionMode,
+    status: completionStatus,
+    endReason: completionEndReason,
     source: params.source,
     startedAt: params.session.startedAt,
     endedAt: params.session.endedAt || undefined,
@@ -117,8 +175,7 @@ function notifyHunterVerifiedFocusCompletion(params: {
     label: params.label,
     timezone: params.timezone,
   });
-  const ownerUid = params.uid?.trim() || 'usr_guest';
-  if (res.awarded && params.session.subjectCode) {
+  if (res.awarded && isStudySession && Number(params.session.durationMinutes || 0) >= 5) {
     void emitVerifiedProgressionEvent({
       ownerUid,
       eventType: 'STUDY_SESSION_COMPLETED',
@@ -127,7 +184,9 @@ function notifyHunterVerifiedFocusCompletion(params: {
       occurredAt: params.session.endedAt || params.session.startedAt || new Date().toISOString(),
       evidence: {
         title: params.label,
-        subjectCode: params.session.subjectCode,
+        subjectCode: params.session.subjectCode || undefined,
+        topicId: params.session.topicId || undefined,
+        studyActivityType: params.session.activityType || undefined,
         durationMinutes: params.session.durationMinutes,
         actualDurationSeconds: params.session.actualDurationSeconds,
         timezone: params.timezone,

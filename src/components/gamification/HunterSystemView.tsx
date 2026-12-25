@@ -55,11 +55,13 @@ import {
 } from '../../features/gamification/hunterSystemEngine.ts';
 import { api } from '../../lib/api.ts';
 import { DEFAULT_TIMEZONE, formatDateInTimezone, getTodayDateString } from '../../lib/dateTime.ts';
+import { HunterAcademicProgressPanel } from './HunterAcademicProgressPanel.tsx';
 import {
   emitSystemToast,
   GAME_MODE_EVENT,
   getThemeSkin,
   loadGameModeSettings,
+  resolveOwnerUid,
   resolveThemeRank,
   saveGameModeSettings,
   type GameModeSettings,
@@ -85,7 +87,7 @@ function formatCountdownMmSs(totalSeconds: number): string {
 
 export const HunterSystemView: React.FC = () => {
   const { user, firebaseUser, settings, refreshKey, showToast, setCurrentTab } = useApp();
-  const uid = firebaseUser?.uid || user?.id || 'usr_guest';
+  const uid = resolveOwnerUid(firebaseUser?.uid, user?.id);
   const userTimezone = settings?.timezone || DEFAULT_TIMEZONE;
   const todayStr = getTodayDateString(userTimezone);
   const reducedMotion = Boolean(useReducedMotion());
@@ -257,8 +259,56 @@ export const HunterSystemView: React.FC = () => {
     !recoveryClock.clockInvalid &&
     recoveryClock.elapsedSeconds >= recoveryTargetSecs;
 
-  // Default-OFF clean minimal gate (zero extra reads, zero RPG clutter)
+  // Default-OFF clean minimal gate, or dedicated Academic Progress Panel when Academic Tracking is ON
   if (!gameMode.gameModeEnabled) {
+    const activateGameMode = () => {
+      const next: GameModeSettings = {
+        ...gameMode,
+        gameModeEnabled: true,
+        hasCompletedSetup: true,
+      };
+      saveGameModeSettings(uid, next);
+      setGameMode(next);
+      const nextSkin = getThemeSkin(next.activeTheme);
+      emitSystemToast({
+        themeId: next.activeTheme,
+        headline: `${nextSkin.osTitle} Activated`,
+        rewards: [nextSkin.name],
+      });
+    };
+
+    const toggleAcademicTracking = (enabled: boolean) => {
+      const next: GameModeSettings = {
+        ...gameMode,
+        academicTrackingEnabled: enabled,
+      };
+      saveGameModeSettings(uid, next);
+      setGameMode(next);
+      showToast(
+        enabled
+          ? 'Academic Tracking ON (Combat Mode stays OFF).'
+          : 'Academic Tracking OFF (earned progress preserved).',
+        'info'
+      );
+    };
+
+    if (gameMode.academicTrackingEnabled) {
+      return (
+        <HunterAcademicProgressPanel
+          uid={uid}
+          hunter={hunter}
+          timezone={userTimezone}
+          academicTrackingEnabled={true}
+          gameModeEnabled={false}
+          onToggleAcademicTracking={toggleAcademicTracking}
+          onActivateGameMode={activateGameMode}
+          onOpenStudyOs={() => setCurrentTab('study')}
+          onOpenStudyRpg={() => setCurrentTab('gamification')}
+          onImportComplete={(nextState) => setHunter(nextState)}
+        />
+      );
+    }
+
     return (
       <ThemeCard className="p-6 max-w-2xl mx-auto text-center space-y-4">
         <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-500/15 text-slate-700 dark:text-slate-300">
@@ -272,28 +322,17 @@ export const HunterSystemView: React.FC = () => {
             quests, and collectibles are preserved whenever you turn it OFF.
           </p>
         </div>
-        <div className="flex justify-center">
-          <ThemeButton
-            variant="primary"
-            onClick={() => {
-              const next: GameModeSettings = {
-                ...gameMode,
-                gameModeEnabled: true,
-                hasCompletedSetup: true,
-              };
-              saveGameModeSettings(uid, next);
-              setGameMode(next);
-              const nextSkin = getThemeSkin(next.activeTheme);
-              emitSystemToast({
-                themeId: next.activeTheme,
-                headline: `${nextSkin.osTitle} Activated`,
-                rewards: [nextSkin.name],
-              });
-            }}
-          >
+        <div className="flex flex-wrap justify-center gap-2">
+          <ThemeButton variant="primary" onClick={activateGameMode}>
             <Sparkles className="h-4 w-4" /> Activate Game Mode
           </ThemeButton>
+          <ThemeButton variant="secondary" onClick={() => toggleAcademicTracking(true)}>
+            Enable Academic Tracking
+          </ThemeButton>
         </div>
+        <p className="text-[11px] opacity-65">
+          Academic Tracking records Study OS progress and Hunter Academic XP while keeping Combat Mode, Coins, and Rank upgrades OFF.
+        </p>
       </ThemeCard>
     );
   }

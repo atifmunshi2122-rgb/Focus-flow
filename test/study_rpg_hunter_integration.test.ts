@@ -31,10 +31,17 @@ import { resolveWorldPresentation } from '../src/features/gamification/worlds/wo
 import {
   createDefaultGameModeSettings,
   isHunterAcademicEventType,
+  resolveOwnerUid,
   saveGameModeSettings,
   shouldAwardGameEvent,
   shouldTrackAcademicEvent,
 } from '../src/features/gamification/gameMode/gameModeStore.ts';
+import {
+  applyHistoricalAcademicImport,
+  previewHistoricalAcademicImport,
+  type StudyTopicImportCandidate,
+} from '../src/features/gamification/hunterAcademicImport.ts';
+import { verifyFocusCompletionEvidence } from '../src/features/gamification/hunterSystemEngine.ts';
 import { buildPublicPassportProjection } from '../src/features/achievement-passport/publicProjection.ts';
 import { DEFAULT_PASSPORT_VISIBILITY } from '../src/features/achievement-passport/types.ts';
 import type { AwardXPRequest, AwardXPResponse } from '../src/features/gamification/types.ts';
@@ -713,7 +720,10 @@ test('19-22. Streak milestones, Study Skill Tree unlock evidence, durable retry 
 
   const repoRoot = path.resolve(import.meta.dirname, '..');
   const hunterViewSrc = fs.readFileSync(path.join(repoRoot, 'src/components/gamification/HunterSystemView.tsx'), 'utf8');
-  assert.ok(hunterViewSrc.includes("const uid = firebaseUser?.uid || user?.id || 'usr_guest';"));
+  assert.ok(
+    hunterViewSrc.includes("const uid = firebaseUser?.uid || user?.id || 'usr_guest';") ||
+      hunterViewSrc.includes('const uid = resolveOwnerUid(firebaseUser?.uid, user?.id);')
+  );
   assert.ok(!hunterViewSrc.includes('firebaseUser?.uid ?? null'));
   assert.ok(hunterViewSrc.includes('Open Study OS →'));
   assert.ok(hunterViewSrc.includes("setCurrentTab('gamification')"));
@@ -738,12 +748,13 @@ test('23. Academic Tracking policy matrix: independent from Game Mode & trackXpW
     reason: 'academic_tracking_disabled',
   });
 
-  // Independent Academic Tracking ON while Game Mode & trackXpWhileOff remain OFF
+  // Independent Academic Tracking ON while Game Mode & trackXpWhileOff remain OFF:
+  // awards Hunter Academic XP & stats ONLY, combat progression remains OFF, no UI toast.
   const academicOnly = { ...defaults, academicTrackingEnabled: true };
   assert.deepEqual(shouldAwardGameEvent(academicOnly), { recordState: false, showUiToast: false });
   assert.deepEqual(shouldTrackAcademicEvent(academicOnly), {
     recordAcademicStats: true,
-    awardAcademicXp: false,
+    awardAcademicXp: true,
     recordCombatProgression: false,
     showUiToast: false,
     reason: 'academic_tracking_only',
@@ -781,7 +792,7 @@ test('23. Academic Tracking policy matrix: independent from Game Mode & trackXpW
   assert.equal(isHunterAcademicEventType('FOCUS_SESSION_COMPLETED'), false);
 });
 
-test('24. Authenticated user: academicTrackingEnabled records stats & milestones without optional Hunter XP, combat XP, or duplicates', async () => {
+test('24. Authenticated user: academicTrackingEnabled awards Hunter Academic XP & stats without combat XP, coins, pomodoros, notifications, or duplicates', async () => {
   lsMap.clear();
   const authUid = 'uid_acad_auth_1';
   const offUid = 'uid_acad_off_1';
@@ -821,19 +832,33 @@ test('24. Authenticated user: academicTrackingEnabled records stats & milestones
   });
   assert.equal(firstReport.studyRpg.awarded, true);
   assert.equal(firstReport.hunter.ok, true);
-  assert.equal(firstReport.hunter.awarded, false);
-  assert.equal(firstReport.hunter.reason, 'academic_stats_recorded_no_xp');
+  assert.equal(firstReport.hunter.awarded, true);
 
   const hunterAfter = loadHunterState(authUid, '2026-12-25');
   assert.equal(hunterAfter.academic?.completedTopicsCount, 1);
-  assert.equal(hunterAfter.academic?.academicXp, 0);
+  assert.equal(hunterAfter.academic?.academicXp, HUNTER_ACADEMIC_REWARDS.topicCompleted);
   assert.equal(hunterAfter.academic?.academicLevel, 1);
   assert.equal(hunterAfter.academic?.unlockedMilestones.some((m) => m.id === 'acad_topics_1'), true);
+  // Combat stats strictly untouched
   assert.equal(hunterAfter.xp, 0);
   assert.equal(hunterAfter.level, 1);
   assert.equal(hunterAfter.coins, 0);
   assert.equal(hunterAfter.totalPomodoros, 0);
   assert.equal(hunterAfter.notifications.length, 0);
+
+  // Turning Academic Tracking OFF preserves previously earned academic progress
+  saveGameModeSettings(authUid, {
+    ...createDefaultGameModeSettings(),
+    academicTrackingEnabled: false,
+  });
+  const preserved = loadHunterState(authUid, '2026-12-25');
+  assert.equal(preserved.academic?.completedTopicsCount, 1);
+  assert.equal(preserved.academic?.academicXp, HUNTER_ACADEMIC_REWARDS.topicCompleted);
+  // Re-enable for remaining assertions
+  saveGameModeSettings(authUid, {
+    ...createDefaultGameModeSettings(),
+    academicTrackingEnabled: true,
+  });
 
   // Duplicate event must be rejected deterministically
   const dupReport = await emitVerifiedProgressionEvent({
@@ -848,6 +873,10 @@ test('24. Authenticated user: academicTrackingEnabled records stats & milestones
   assert.equal(dupReport.studyRpg.duplicate, true);
   assert.equal(dupReport.hunter.duplicate, true);
   assert.equal(loadHunterState(authUid, '2026-12-25').academic?.completedTopicsCount, 1);
+  assert.equal(
+    loadHunterState(authUid, '2026-12-25').academic?.academicXp,
+    HUNTER_ACADEMIC_REWARDS.topicCompleted
+  );
 
   // Reopening topic never grants negative or duplicate XP
   const reopenReport = await emitVerifiedProgressionEvent({
@@ -861,7 +890,10 @@ test('24. Authenticated user: academicTrackingEnabled records stats & milestones
   });
   assert.equal(reopenReport.hunter.awarded, false);
   assert.equal(reopenReport.hunter.reason, 'topic_reopened_no_reward');
-  assert.equal(loadHunterState(authUid, '2026-12-25').academic?.academicXp, 0);
+  assert.equal(
+    loadHunterState(authUid, '2026-12-25').academic?.academicXp,
+    HUNTER_ACADEMIC_REWARDS.topicCompleted
+  );
 
   // Non-academic TASK_COMPLETED must NOT bypass Game Mode / trackXpWhileOff gating
   const taskReport = await emitVerifiedProgressionEvent({
@@ -901,9 +933,12 @@ test('25. Guest user isolation, Game Mode ON / trackXpWhileOff preservation, and
     evidence: { title: 'Guest Topic', subjectCode: 'GEN101', verified: true },
     awardXPFn: guestMock.fn,
   });
-  assert.equal(guestReport.hunter.reason, 'academic_stats_recorded_no_xp');
+  assert.equal(guestReport.hunter.awarded, true);
   assert.equal(loadHunterState(guestUid, '2026-12-25').academic?.completedTopicsCount, 1);
-  assert.equal(loadHunterState(guestUid, '2026-12-25').academic?.academicXp, 0);
+  assert.equal(
+    loadHunterState(guestUid, '2026-12-25').academic?.academicXp,
+    HUNTER_ACADEMIC_REWARDS.topicCompleted
+  );
   // Authenticated user unaffected by guest event
   assert.equal(loadHunterState(authUid, '2026-12-25').academic?.completedTopicsCount ?? 0, 0);
 
@@ -925,7 +960,13 @@ test('25. Guest user isolation, Game Mode ON / trackXpWhileOff preservation, and
   );
   assert.equal(loadHunterState(authUid, '2026-12-25').notifications.length, 0);
 
-  // Static contract check: all emitters & views preserve `firebaseUser?.uid || user?.id || 'usr_guest'`
+  // Central resolveOwnerUid precedence check
+  assert.equal(resolveOwnerUid('fb_123', 'usr_999'), 'fb_123');
+  assert.equal(resolveOwnerUid(null, 'usr_999'), 'usr_999');
+  assert.equal(resolveOwnerUid('', '  '), 'usr_guest');
+  assert.equal(resolveOwnerUid(undefined, undefined), 'usr_guest');
+
+  // Static contract check: all emitters & views preserve consistent owner UID resolution
   const repoRoot = path.resolve(import.meta.dirname, '..');
   const unifiedUidFiles = [
     'src/components/gamification/HunterSystemView.tsx',
@@ -933,12 +974,248 @@ test('25. Guest user isolation, Game Mode ON / trackXpWhileOff preservation, and
     'src/components/tasks/TaskManager.tsx',
     'src/components/study/StudyView.tsx',
     'src/components/common/CommandCenter.tsx',
+    'src/features/gamification/gameMode/GameModeToggle.tsx',
+    'src/features/gamification/gameMode/FocusAuraOverlay.tsx',
+    'src/components/gamification/SystemQuestsSection.tsx',
+    'src/features/gamification/systemPopup/SystemQuestPopup.tsx',
   ];
   for (const rel of unifiedUidFiles) {
     const content = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
     assert.ok(
-      content.includes("firebaseUser?.uid || user?.id || 'usr_guest'"),
-      `${rel} must use consistent owner UID resolution: firebaseUser?.uid || user?.id || 'usr_guest'`
+      content.includes("firebaseUser?.uid || user?.id || 'usr_guest'") ||
+        content.includes('resolveOwnerUid(firebaseUser?.uid, user?.id)'),
+      `${rel} must use consistent owner UID resolution`
+    );
+    assert.ok(
+      !content.includes('firebaseUser?.uid ?? null'),
+      `${rel} must not fall back to bare firebaseUser?.uid ?? null`
     );
   }
+
+  // Static check: UI controls & Game Mode OFF academic panel exist
+  const toggleSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/features/gamification/gameMode/GameModeToggle.tsx'),
+    'utf8'
+  );
+  assert.ok(toggleSrc.includes('ACADEMIC TRACKING'));
+  assert.ok(toggleSrc.includes('academicTrackingEnabled'));
+  const hunterViewSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/components/gamification/HunterSystemView.tsx'),
+    'utf8'
+  );
+  assert.ok(hunterViewSrc.includes('HunterAcademicProgressPanel'));
+  assert.ok(hunterViewSrc.includes('Enable Academic Tracking'));
+});
+
+test('26. Focus session verification & academic-only STUDY_SESSION_COMPLETED isolation', async () => {
+  lsMap.clear();
+  const uid = 'uid_focus_acad';
+  saveGameModeSettings(uid, {
+    ...createDefaultGameModeSettings(),
+    academicTrackingEnabled: true,
+  });
+
+  // Canonical verifier accepts valid live/stopwatch/recovery work sessions only
+  assert.equal(
+    verifyFocusCompletionEvidence({
+      sessionId: 'fs_ok_1',
+      mode: 'work',
+      status: 'completed',
+      endReason: 'completed',
+      source: 'live_timer',
+    }).valid,
+    true
+  );
+  assert.equal(
+    verifyFocusCompletionEvidence({
+      sessionId: 'fs_brk',
+      mode: 'break',
+      status: 'completed',
+      endReason: 'completed',
+      source: 'live_timer',
+    }).valid,
+    false
+  );
+  assert.equal(
+    verifyFocusCompletionEvidence({
+      sessionId: 'fs_int',
+      mode: 'work',
+      status: 'interrupted',
+      endReason: 'cancelled',
+      source: 'live_timer',
+    }).valid,
+    false
+  );
+  assert.equal(
+    verifyFocusCompletionEvidence({
+      sessionId: 'fs_man',
+      mode: 'work',
+      status: 'completed',
+      endReason: 'completed',
+      source: 'manual',
+    }).valid,
+    false
+  );
+
+  // Valid Study session increments academic session count & awards Hunter Academic XP (zero combat XP/coins/pomodoros)
+  const studySessReport = await emitVerifiedProgressionEvent({
+    ownerUid: uid,
+    eventType: 'STUDY_SESSION_COMPLETED',
+    sourceModule: 'focus_lab',
+    sourceRecordId: 'fs_study_1',
+    occurredAt: '2026-12-25T13:00:00.000Z',
+    evidence: {
+      title: 'DSA Deep Study',
+      subjectCode: 'CS301',
+      durationMinutes: 25,
+      verified: true,
+    },
+    awardXPFn: makeMockAwardXP().fn,
+  });
+  assert.equal(studySessReport.hunter.awarded, true);
+  const afterStudySess = loadHunterState(uid, '2026-12-25');
+  assert.equal(afterStudySess.academic?.studySessionsCount, 1);
+  assert.equal(afterStudySess.academic?.academicXp, HUNTER_ACADEMIC_REWARDS.studySessionCompleted);
+  assert.equal(afterStudySess.xp, 0);
+  assert.equal(afterStudySess.coins, 0);
+  assert.equal(afterStudySess.totalPomodoros, 0);
+
+  // Duplicate session rejected
+  const dupSess = await emitVerifiedProgressionEvent({
+    ownerUid: uid,
+    eventType: 'STUDY_SESSION_COMPLETED',
+    sourceModule: 'focus_lab',
+    sourceRecordId: 'fs_study_1',
+    occurredAt: '2026-12-25T13:00:00.000Z',
+    evidence: {
+      title: 'DSA Deep Study',
+      subjectCode: 'CS301',
+      durationMinutes: 25,
+      verified: true,
+    },
+    awardXPFn: makeMockAwardXP().fn,
+  });
+  assert.equal(dupSess.hunter.duplicate, true);
+  assert.equal(loadHunterState(uid, '2026-12-25').academic?.studySessionsCount, 1);
+
+  // General non-study work session without subjectCode/topicId/studyActivityType excluded
+  const generalSess = await emitVerifiedProgressionEvent({
+    ownerUid: uid,
+    eventType: 'STUDY_SESSION_COMPLETED',
+    sourceModule: 'focus_lab',
+    sourceRecordId: 'fs_general_1',
+    occurredAt: '2026-12-25T13:30:00.000Z',
+    evidence: {
+      title: 'Inbox cleanup',
+      durationMinutes: 25,
+      verified: true,
+    },
+    awardXPFn: makeMockAwardXP().fn,
+  });
+  assert.equal(generalSess.hunter.awarded, false);
+  assert.equal(generalSess.hunter.reason, 'insufficient_study_session_evidence');
+  assert.equal(loadHunterState(uid, '2026-12-25').academic?.studySessionsCount, 1);
+});
+
+test('27. Historical Academic Progress Import: preview, missing-date honesty, idempotency, resume & UID isolation', () => {
+  lsMap.clear();
+  const uidA = 'uid_hist_a';
+  const uidB = 'uid_hist_b';
+
+  const sampleTopics: StudyTopicImportCandidate[] = [
+    {
+      id: 't_done_dated',
+      subjectCode: 'CS101',
+      topic: 'Arrays',
+      subtopic: 'Two Pointers',
+      theory: true,
+      practice: true,
+      createdAt: '2026-10-01T00:00:00.000Z',
+      updatedAt: '2026-10-05T00:00:00.000Z',
+      completedAt: '2026-10-05T10:00:00.000Z',
+    },
+    {
+      id: 't_done_undated',
+      subjectCode: 'CS101',
+      topic: 'Sorting',
+      subtopic: 'Merge Sort',
+      theory: true,
+      practice: true,
+      createdAt: '2026-10-02T00:00:00.000Z',
+      updatedAt: '2026-10-06T00:00:00.000Z',
+    },
+    {
+      id: 't_incomplete',
+      subjectCode: 'CS101',
+      topic: 'Trees',
+      subtopic: 'AVL',
+      theory: true,
+      practice: false,
+      createdAt: '2026-10-03T00:00:00.000Z',
+      updatedAt: '2026-10-07T00:00:00.000Z',
+    },
+    {
+      id: 't_deleted',
+      subjectCode: 'CS101',
+      topic: 'Old',
+      subtopic: 'Deleted',
+      theory: true,
+      practice: true,
+      createdAt: '2026-09-01T00:00:00.000Z',
+      updatedAt: '2026-09-02T00:00:00.000Z',
+      deletedAt: '2026-09-10T00:00:00.000Z',
+    },
+  ];
+
+  const preview = previewHistoricalAcademicImport(uidA, sampleTopics, 'UTC');
+  assert.equal(preview.totalTopicsReviewed, 4);
+  assert.equal(preview.completedTopicsCount, 2);
+  assert.equal(preview.eligibleCount, 2);
+  assert.equal(preview.skippedIncompleteCount, 2);
+  assert.equal(preview.withTrustworthyDatesCount, 1);
+  assert.equal(preview.withMissingDatesCount, 1);
+  assert.equal(preview.expectedHunterAcademicXp, 2 * HUNTER_ACADEMIC_REWARDS.topicCompleted);
+
+  // Resumable import: first batch imports 1 topic
+  const batch1 = applyHistoricalAcademicImport(uidA, sampleTopics, {
+    timezone: 'UTC',
+    maxBatchSize: 1,
+    importedAt: '2026-12-25T14:00:00.000Z',
+  });
+  assert.equal(batch1.importedCount, 1);
+  assert.equal(batch1.remainingCount, 1);
+  assert.equal(batch1.completed, false);
+  assert.equal(batch1.withTrustworthyDatesCount, 1);
+  assert.equal(batch1.state.academic?.completedTopicsCount, 1);
+  assert.equal(batch1.state.academic?.unlockedMilestones[0]?.unlockedAt, '2026-10-05T10:00:00.000Z');
+  // Combat stats untouched
+  assert.equal(batch1.state.xp, 0);
+  assert.equal(batch1.state.coins, 0);
+  assert.equal(batch1.state.totalPomodoros, 0);
+
+  // Resume second batch imports remaining undated topic without fabricating unlockedAt
+  const batch2 = applyHistoricalAcademicImport(uidA, sampleTopics, {
+    timezone: 'UTC',
+    maxBatchSize: 5,
+    importedAt: '2026-12-25T14:05:00.000Z',
+  });
+  assert.equal(batch2.importedCount, 1);
+  assert.equal(batch2.remainingCount, 0);
+  assert.equal(batch2.completed, true);
+  assert.equal(batch2.withMissingDatesCount, 1);
+  assert.equal(batch2.state.academic?.completedTopicsCount, 2);
+  assert.equal(
+    batch2.state.academic?.academicXp,
+    2 * HUNTER_ACADEMIC_REWARDS.topicCompleted
+  );
+
+  // Repeating import is a strict no-op (zero duplicate XP)
+  const repeat = applyHistoricalAcademicImport(uidA, sampleTopics, { timezone: 'UTC' });
+  assert.equal(repeat.importedCount, 0);
+  assert.equal(repeat.awardedAcademicXp, 0);
+  assert.equal(repeat.skippedAlreadyImportedCount, 2);
+
+  // Strict UID isolation: User B sees 0 imported topics
+  assert.equal(loadHunterState(uidB, '2026-12-25').academic?.completedTopicsCount ?? 0, 0);
+  assert.equal(previewHistoricalAcademicImport(uidB, sampleTopics, 'UTC').eligibleCount, 2);
 });

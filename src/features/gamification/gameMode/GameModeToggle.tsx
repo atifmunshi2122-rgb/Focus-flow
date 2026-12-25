@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Crown, Sparkles, Swords, X } from 'lucide-react';
+import { Crown, GraduationCap, Sparkles, Swords, X } from 'lucide-react';
 import { useApp } from '../../../context/AppContext.tsx';
 import {
   emitSystemToast,
@@ -7,6 +7,7 @@ import {
   GAME_THEME_SKINS,
   getThemeSkin,
   loadGameModeSettings,
+  resolveOwnerUid,
   resolveThemeRank,
   saveGameModeSettings,
   type GameImmersionLevel,
@@ -17,8 +18,8 @@ import { loadHunterState } from '../hunterSystemEngine.ts';
 import { ThemeBadge, ThemeButton } from '../../../components/ui/ThemePrimitives.tsx';
 
 export const GameModeToggle: React.FC = () => {
-  const { firebaseUser, setCurrentTab } = useApp();
-  const uid = firebaseUser?.uid ?? null;
+  const { user, firebaseUser, setCurrentTab } = useApp();
+  const uid = resolveOwnerUid(firebaseUser?.uid, user?.id);
 
   const [settings, setSettings] = useState<GameModeSettings>(() => loadGameModeSettings(uid));
   const [modalOpen, setModalOpen] = useState(false);
@@ -112,6 +113,11 @@ export const GameModeToggle: React.FC = () => {
             <span>
               {rank.rank} • Lv.{hunter.level}
             </span>
+          </>
+        ) : settings.academicTrackingEnabled ? (
+          <>
+            <GraduationCap className="h-3.5 w-3.5 text-sky-400" />
+            <span>Academic: ON</span>
           </>
         ) : (
           <>
@@ -233,6 +239,55 @@ export const GameModeToggle: React.FC = () => {
                   </div>
                 </button>
               </div>
+            </div>
+
+            <div className="mt-4 rounded-xl border border-sky-500/30 bg-sky-500/10 p-3.5">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-xs font-bold tracking-wide text-sky-300">
+                    <GraduationCap className="h-3.5 w-3.5" />
+                    ACADEMIC TRACKING
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-300">
+                    Track your academic progress inside Hunter System while keeping Game Mode OFF.
+                    Awards Hunter Academic XP and milestones only — Combat XP, Coins, and Rank upgrades stay OFF.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.academicTrackingEnabled === true}
+                  aria-label="Academic Tracking"
+                  onClick={() => {
+                    const next: GameModeSettings = {
+                      ...settings,
+                      academicTrackingEnabled: !settings.academicTrackingEnabled,
+                      updatedAt: new Date().toISOString(),
+                    };
+                    saveGameModeSettings(uid, next);
+                    setSettings(next);
+                  }}
+                  className={`cursor-pointer shrink-0 rounded-full border px-3 py-1 text-[11px] font-bold transition-colors ${
+                    settings.academicTrackingEnabled
+                      ? 'border-sky-400 bg-sky-500/25 text-sky-200'
+                      : 'border-white/20 bg-white/5 text-slate-300 hover:bg-white/10'
+                  }`}
+                >
+                  {settings.academicTrackingEnabled ? 'ON' : 'OFF'}
+                </button>
+              </div>
+              {settings.academicTrackingEnabled && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModalOpen(false);
+                    setCurrentTab('hunter_system');
+                  }}
+                  className="mt-2 cursor-pointer text-[11px] font-semibold text-sky-300 hover:underline"
+                >
+                  Open Hunter Academic Progress →
+                </button>
+              )}
             </div>
 
             <div className="mt-5 flex justify-end gap-2">

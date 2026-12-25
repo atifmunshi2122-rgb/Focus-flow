@@ -5,13 +5,14 @@ import {
   GAME_MODE_EVENT,
   getThemeSkin,
   loadGameModeSettings,
+  resolveOwnerUid,
   type GameModeSettings,
 } from './gameModeStore.ts';
 
 export const FocusAuraOverlay: React.FC = () => {
-  const { firebaseUser } = useApp();
+  const { user, firebaseUser } = useApp();
   const { isRunning, timeLeft, totalDuration } = useTimerStore();
-  const uid = firebaseUser?.uid ?? null;
+  const uid = resolveOwnerUid(firebaseUser?.uid, user?.id);
   const [settings, setSettings] = useState<GameModeSettings>(() => loadGameModeSettings(uid));
 
   useEffect(() => {

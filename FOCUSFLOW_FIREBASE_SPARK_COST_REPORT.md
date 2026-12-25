@@ -1,18 +1,23 @@
-# FocusFlow — Firebase Spark Cost & Quota Impact Report
+# FocusFlow — Firebase Spark Cost Report (Study RPG × Hunter Integration)
 
-**Audit Date:** 2026-12-25  
-**Target Plan:** Firebase Spark (Free Tier)
+## Summary
 
-## 1. Firestore Read / Write / Listener Impact Summary
-| Area Changed | New Collections | New `onSnapshot` Listeners | Background Polling | Net Firestore Read/Write Delta |
-|---|---:|---:|---:|---|
-| Study RPG + Hunter Event Bridge | 0 | 0 | 0 | **0** (100% local-first engine + existing sync) |
-| Achievement Passport Metrics (`passportMetrics.ts`) | 0 | 0 | 0 | **0** (reads existing in-memory `clientDataCache` only) |
-| QR Chamber & Public Portal (`PublicAchievementPassportView.tsx`) | 0 | 0 | 0 | **0** (remains strictly 1 single-doc read per public GET; bounded 12s timeout; manual Retry only) |
-| FocusFlow AI (`sonGemini.routes.ts`, `geminiProvider.ts`, Control Center & Dashboard) | 0 | 0 | 0 | **0** (provider preference stored in per-UID `localStorage`; `/models` and `/test-connection` are manual-only HTTP calls with zero Firestore access) |
+The Study RPG × Hunter System final integration is **100% Firebase Spark-compatible** and introduces **zero** new Firestore collections, listeners, polling loops, or paid Firebase dependencies.
 
-## 2. Spark-Compliance Controls Verified
-- **Zero automatic background publication** of Achievement Passports.
-- **Zero automatic model-list fetches on app startup** (`GET /api/son-gemini/models` fires only when the user clicks **Refresh Models**).
-- **Per-instance AI usage guardrails** (`GEMINI_DAILY_REQUEST_LIMIT`, `GEMINI_DAILY_TOKEN_LIMIT`, `GEMINI_MAX_CONCURRENT_PER_USER`) apply uniformly to both Google Gemini and FreeAI without writing usage counters to Firestore.
-- **Zero modifications** to `firestore.rules` or Firebase project configuration.
+## Delta Resource Impact
+
+| Resource | Added by This Integration | Notes |
+|---|---:|---|
+| New Firestore collections | **0** | All Hunter state, Academic Tracking settings, retry queue, and import checkpoints use UID-scoped `localStorage` |
+| New Firestore snapshot listeners | **0** | Event updates propagate via in-page `CustomEvent` (`GAME_MODE_EVENT`, `PROGRESSION_UPDATED_EVENT`) |
+| Background polling | **0** | None added |
+| Additional Firestore reads (Academic Tracking toggle / panel) | **0** | Reads `localStorage` and `clientDataCache.getStudyTopics()` only |
+| Additional Firestore reads (Historical Import preview / confirm) | **0** | Uses already-cached Study OS topics only |
+| Additional Firestore writes (Hunter Academic XP) | **0** | Written locally via `saveHunterState()` |
+| Changes to `firestore.rules` | **None** | Untouched |
+| Changes to Firebase production config | **None** | Untouched |
+
+## Existing Server-Authoritative Study RPG Flow
+
+- Signed-in Study RPG XP awards continue using the existing `api.awardXP` flow unchanged.
+- Historical Academic Progress Import explicitly bypasses `api.awardXP` to prevent re-awarding XP or creating extra Firestore writes.

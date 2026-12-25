@@ -21,12 +21,13 @@ import {
 import {
   getThemeSkin,
   loadGameModeSettings,
+  resolveOwnerUid,
 } from '../gameMode/gameModeStore.ts';
 import { useMotionPreferences } from '../../../components/ui/MotionPrimitives.tsx';
 
 export const SystemQuestPopup: React.FC = () => {
-  const { firebaseUser } = useApp();
-  const uid = firebaseUser?.uid ?? null;
+  const { user, firebaseUser } = useApp();
+  const uid = resolveOwnerUid(firebaseUser?.uid, user?.id);
   const { isDisabled: reducedMotion } = useMotionPreferences();
 
   const [state, setState] = useState<SystemPopupState>(() => loadSystemPopupState(uid));

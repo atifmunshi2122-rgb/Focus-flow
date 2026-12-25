@@ -264,19 +264,20 @@ const MainContent: React.FC = () => {
   const [quickActionContext, setQuickActionContext] = useState<'global' | 'finance' | 'calendar'>('global');
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [guestBannerDismissed, setGuestBannerDismissed] = useState(false);
+  const gameModeUid = firebaseUser?.uid || user?.id || 'usr_guest';
   const [gameModeEnabled, setGameModeEnabled] = useState(() =>
-    loadGameModeSettings(firebaseUser?.uid).gameModeEnabled
+    loadGameModeSettings(gameModeUid).gameModeEnabled
   );
 
   useEffect(() => {
-    setGameModeEnabled(loadGameModeSettings(firebaseUser?.uid).gameModeEnabled);
+    setGameModeEnabled(loadGameModeSettings(gameModeUid).gameModeEnabled);
     const onGm = (e: Event) => {
       const detail = (e as CustomEvent<GameModeSettings>).detail;
       if (detail) setGameModeEnabled(detail.gameModeEnabled);
     };
     window.addEventListener(GAME_MODE_EVENT, onGm);
     return () => window.removeEventListener(GAME_MODE_EVENT, onGm);
-  }, [firebaseUser?.uid]);
+  }, [gameModeUid]);
 
   // Flush queued Study RPG / Hunter progression retries on app boot & network reconnect
   useEffect(() => {

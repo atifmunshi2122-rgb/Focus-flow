@@ -305,6 +305,22 @@ export const SYSTEM_TOAST_EVENT = 'ff-system-toast';
 
 const STORAGE_PREFIX = 'ff_game_mode_v1_';
 
+/**
+ * Canonical owner UID resolver used across all Study RPG, Hunter System,
+ * and Game Mode components so every local store reads/writes the exact same key.
+ * Precedence: firebaseUser.uid -> user.id -> 'usr_guest'
+ */
+export function resolveOwnerUid(
+  firebaseUserUid?: string | null,
+  userId?: string | null
+): string {
+  const fb = typeof firebaseUserUid === 'string' ? firebaseUserUid.trim() : '';
+  if (fb) return fb;
+  const u = typeof userId === 'string' ? userId.trim() : '';
+  if (u) return u;
+  return 'usr_guest';
+}
+
 export function createDefaultGameModeSettings(): GameModeSettings {
   return {
     gameModeEnabled: false,
@@ -426,6 +442,12 @@ export interface AcademicTrackingDecision {
 /**
  * Independent Academic Tracking policy for Study RPG -> Hunter integration.
  * Keeps gameModeEnabled and trackXpWhileOff behavior unchanged for existing Hunter systems.
+ *
+ * When academicTrackingEnabled is ON (and Game Mode + trackXpWhileOff are OFF):
+ * - recordAcademicStats = true
+ * - awardAcademicXp = true (awards configured HUNTER_ACADEMIC_REWARDS only)
+ * - recordCombatProgression = false (no combat XP, rank, coins, loot, or pomodoros)
+ * - showUiToast = false
  */
 export function shouldTrackAcademicEvent(
   settings: GameModeSettings
@@ -451,7 +473,7 @@ export function shouldTrackAcademicEvent(
   if (settings.academicTrackingEnabled === true) {
     return {
       recordAcademicStats: true,
-      awardAcademicXp: false,
+      awardAcademicXp: true,
       recordCombatProgression: false,
       showUiToast: false,
       reason: 'academic_tracking_only',

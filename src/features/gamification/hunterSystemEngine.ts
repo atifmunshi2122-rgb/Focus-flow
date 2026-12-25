@@ -237,6 +237,16 @@ export interface HunterAcademicMilestone {
   unlockedAt?: string; // Real ISO timestamp if recorded; omitted if unknown
 }
 
+export interface HunterAcademicImportCheckpoint {
+  version: number;
+  importedTopicIds: string[];
+  importedWithDatesCount: number;
+  importedWithoutDatesCount: number;
+  importedAt: string;
+  lastResumeIndex: number;
+  completed: boolean;
+}
+
 export interface HunterAcademicProgression {
   academicXp: number;
   academicLevel: number;
@@ -248,6 +258,7 @@ export interface HunterAcademicProgression {
   completedTopicQuestsDateStr: string;
   unlockedMilestones: HunterAcademicMilestone[];
   processedAcademicEventIds: string[];
+  importCheckpoint?: HunterAcademicImportCheckpoint;
 }
 
 export const HUNTER_ACADEMIC_REWARDS = {
@@ -798,6 +809,40 @@ export function determinePomodoroLoot(totalPomodoros: number, luk: number): Loot
 
 const ALLOWED_FOCUS_SOURCES = new Set(['live_timer', 'expired_recovery', 'stopwatch']);
 
+export type FocusVerificationFailureReason =
+  | 'missing_session_id'
+  | 'non_work_mode'
+  | 'incomplete_session'
+  | 'non_completed_end_reason'
+  | 'unverified_source';
+
+/**
+ * Pure canonical focus session verification helper.
+ * Shared by both full Hunter combat progression and academic-only Study Session tracking
+ * so there is one single anti-exploit verification contract.
+ */
+export function verifyFocusCompletionEvidence(
+  event: Pick<VerifiedFocusCompletion, 'sessionId' | 'mode' | 'status' | 'endReason' | 'source'>
+): { valid: true; sessionId: string } | { valid: false; reason: FocusVerificationFailureReason } {
+  const rawId = typeof event.sessionId === 'string' ? event.sessionId.trim() : '';
+  if (!rawId) {
+    return { valid: false, reason: 'missing_session_id' };
+  }
+  if (event.mode !== 'work') {
+    return { valid: false, reason: 'non_work_mode' };
+  }
+  if (event.status !== 'completed') {
+    return { valid: false, reason: 'incomplete_session' };
+  }
+  if (event.endReason && event.endReason !== 'completed') {
+    return { valid: false, reason: 'non_completed_end_reason' };
+  }
+  if (!ALLOWED_FOCUS_SOURCES.has(event.source)) {
+    return { valid: false, reason: 'unverified_source' };
+  }
+  return { valid: true, sessionId: rawId };
+}
+
 /**
  * Authoritative, idempotent focus completion handler.
  * Accepts ONLY genuine, confirmed, persisted work sessions keyed by sessionId.
@@ -808,48 +853,16 @@ export function recordVerifiedFocusCompletion(
 ): VerifiedFocusCompletionResult {
   const tz = event.timezone || DEFAULT_TIMEZONE;
   const fallbackToday = getTodayYmd(tz);
-  const rawId = typeof event.sessionId === 'string' ? event.sessionId.trim() : '';
-
-  if (!rawId) {
+  const check = verifyFocusCompletionEvidence(event);
+  if (!check.valid) {
     return {
       awarded: false,
       duplicate: false,
-      reason: 'missing_session_id',
+      reason: check.reason,
       state: loadHunterState(event.uid, fallbackToday),
     };
   }
-  if (event.mode !== 'work') {
-    return {
-      awarded: false,
-      duplicate: false,
-      reason: 'non_work_mode',
-      state: loadHunterState(event.uid, fallbackToday),
-    };
-  }
-  if (event.status !== 'completed') {
-    return {
-      awarded: false,
-      duplicate: false,
-      reason: 'incomplete_session',
-      state: loadHunterState(event.uid, fallbackToday),
-    };
-  }
-  if (event.endReason && event.endReason !== 'completed') {
-    return {
-      awarded: false,
-      duplicate: false,
-      reason: 'non_completed_end_reason',
-      state: loadHunterState(event.uid, fallbackToday),
-    };
-  }
-  if (!ALLOWED_FOCUS_SOURCES.has(event.source)) {
-    return {
-      awarded: false,
-      duplicate: false,
-      reason: 'unverified_source',
-      state: loadHunterState(event.uid, fallbackToday),
-    };
-  }
+  const rawId = check.sessionId;
 
   const completionDateStr = (() => {
     const candidate = event.endedAt || event.startedAt;
@@ -2093,7 +2106,12 @@ export function recordVerifiedHunterProgressionEvent(
       break;
     }
     case 'STUDY_SESSION_COMPLETED': {
-      if (!event.evidence.subjectCode || Number(event.evidence.durationMinutes || 0) < 5) {
+      const hasStudyContext = Boolean(
+        (typeof event.evidence.subjectCode === 'string' && event.evidence.subjectCode.trim()) ||
+        (typeof event.evidence.topicId === 'string' && event.evidence.topicId.trim()) ||
+        (typeof event.evidence.studyActivityType === 'string' && event.evidence.studyActivityType.trim())
+      );
+      if (!hasStudyContext || Number(event.evidence.durationMinutes || 0) < 5) {
         return {
           ok: true,
           awarded: false,
@@ -2104,8 +2122,12 @@ export function recordVerifiedHunterProgressionEvent(
       }
       xpDelta = HUNTER_ACADEMIC_REWARDS.studySessionCompleted;
       studySessionsDelta = 1;
+      const contextLabel =
+        (typeof event.evidence.subjectCode === 'string' && event.evidence.subjectCode.trim()) ||
+        (typeof event.evidence.title === 'string' && event.evidence.title.trim()) ||
+        'Study Session';
       notificationTitle = '[Academic] Subject Study Session';
-      notificationLine = `${String(event.evidence.subjectCode)} → +${xpDelta} Academic XP`;
+      notificationLine = `${contextLabel} → +${xpDelta} Academic XP`;
       break;
     }
     case 'STUDY_STREAK_MILESTONE': {
