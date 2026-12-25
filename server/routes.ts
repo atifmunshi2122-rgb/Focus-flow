@@ -6386,7 +6386,7 @@ apiRouter.delete('/habits/:id', asyncHandler(async (req: Request, res: Response)
 // ----------------------------------------------------
 // Son Gemini AI — Server-Side Gemini Proxy (Key Rotation)
 // Reads ONLY server-side env vars (never exposed to browser):
-//   GEMINI_API_KEY, GEMINI_API_KEY_2, GEMINI_API_KEY_3
+//   GEMINI_API_KEY, GEMINI_API_KEY_2, GEMINI_API_KEY_3, GEMINI_API_KEY_4
 //   Optional: GEMINI_MODEL (defaults to gemini-2.5-flash)
 // ----------------------------------------------------
 function getServerGeminiKeys(): string[] {
@@ -6394,6 +6394,7 @@ function getServerGeminiKeys(): string[] {
     process.env.GEMINI_API_KEY,
     process.env.GEMINI_API_KEY_2,
     process.env.GEMINI_API_KEY_3,
+    process.env.GEMINI_API_KEY_4,
   ]
     .map((k) => (typeof k === 'string' ? k.trim() : ''))
     .filter((k) => k.length > 0);

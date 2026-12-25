@@ -23045,7 +23045,8 @@ function getServerGeminiKeys() {
   return [
     process.env.GEMINI_API_KEY,
     process.env.GEMINI_API_KEY_2,
-    process.env.GEMINI_API_KEY_3
+    process.env.GEMINI_API_KEY_3,
+    process.env.GEMINI_API_KEY_4
   ].map((k) => typeof k === "string" ? k.trim() : "").filter((k) => k.length > 0);
 }
 apiRouter.get("/son-gemini/status", async (_req, res, next) => {
