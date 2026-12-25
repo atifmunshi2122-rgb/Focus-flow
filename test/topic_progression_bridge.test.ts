@@ -8,7 +8,16 @@ import {
   dispatchPersistedTopicTransition,
   getTopicTransition,
   isStudyTopicMastered,
+  patchAndDispatchTopicFlag,
 } from '../src/features/gamification/topicProgressionBridge.ts';
+import { syncStudyProgressFromTask } from '../src/lib/study/studyTaskIntegration.ts';
+import {
+  emitVerifiedProgressionEvent,
+  getPendingProgressionRetries,
+  retryPendingProgressionEvents,
+} from '../src/features/gamification/progressionDispatcher.ts';
+import type { Task } from '../src/types/index.ts';
+import type { StudySubject } from '../src/types/study.ts';
 import { loadHunterState } from '../src/features/gamification/hunterSystemEngine.ts';
 import {
   createDefaultGameModeSettings,
@@ -165,5 +174,142 @@ test('3. Static producer coverage audit: all 5 fixed bug paths wire into canonic
     'utf8'
   );
   const ctxCalls = appCtxSrc.split('patchAndDispatchTopicFlag(').length - 1;
-  assert.ok(ctxCalls >= 4, 'Both AppContext timer topic flag paths (practice & theory) must call patchAndDispatchTopicFlag');
+  assert.ok(ctxCalls >= 6, 'Normal timer, expired recovery & stopwatch topic patches must all use patchAndDispatchTopicFlag');
+});
+
+test('4. syncStudyProgressFromTask returns transitions, rejects soft-deleted topicId & deduplicates subtasks', async () => {
+  const saved: Array<Partial<StudyTopic>> = [];
+  const activeTopic = makeTopic({ id: 't_link_1', theory: true, practice: false, subtopic: 'Knapsack' });
+  const deletedTopic = makeTopic({
+    id: 't_del_1',
+    theory: false,
+    practice: false,
+    deletedAt: '2026-12-20T00:00:00.000Z',
+  });
+  const subject: StudySubject = {
+    id: 's_1',
+    userId: 'uid_bridge_1',
+    code: 'CS301',
+    name: 'Algorithms',
+    tierId: 't1',
+    totalSubtopics: 5,
+    completedSubtopics: 0,
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+  };
+
+  // Task linked to deleted topic produces zero updates/transitions
+  const delTask = {
+    id: 'task_del',
+    title: 'Deleted topic task',
+    status: 'completed',
+    topicId: 't_del_1',
+  } as unknown as Task;
+  const delRes = await syncStudyProgressFromTask(
+    delTask,
+    [activeTopic, deletedTopic],
+    [subject],
+    async (t) => {
+      saved.push(t);
+      return t as StudyTopic;
+    }
+  );
+  assert.equal(delRes.updatedTopicIds.length, 0);
+  assert.equal(delRes.transitions.length, 0);
+  assert.equal(saved.length, 0);
+
+  // Task with duplicate subtasks targeting same topic updates & emits ONCE
+  const dupSubTask = {
+    id: 'task_dup_sub',
+    title: 'Complete Knapsack',
+    status: 'completed',
+    subjectCode: 'CS301',
+    subtasks: [
+      { id: 'st1', title: 'Knapsack (Theory)', done: true },
+      { id: 'st2', title: 'Knapsack (Practice)', done: true },
+    ],
+  } as unknown as Task;
+  const dupRes = await syncStudyProgressFromTask(
+    dupSubTask,
+    [activeTopic],
+    [subject],
+    async (t) => {
+      saved.push(t);
+      return t as StudyTopic;
+    }
+  );
+  assert.deepEqual(dupRes.updatedTopicIds, ['t_link_1']);
+  assert.equal(dupRes.transitions.length, 1);
+  assert.equal(isStudyTopicMastered(dupRes.transitions[0].before), false);
+  assert.equal(isStudyTopicMastered(dupRes.transitions[0].after), true);
+  assert.equal(saved.length, 1);
+});
+
+test('5. patchAndDispatchTopicFlag validates topicId & single-flight retry guard prevents concurrent runs', async () => {
+  lsMap.clear();
+  const invalid = await patchAndDispatchTopicFlag({
+    uid: 'uid_bridge_1',
+    topicId: '   ',
+    flag: 'practice',
+  });
+  assert.equal(invalid.status, 'invalid_topic');
+
+  const uid = 'uid_retry_guard';
+  saveGameModeSettings(uid, {
+    ...createDefaultGameModeSettings(),
+    academicTrackingEnabled: true,
+  });
+  await emitVerifiedProgressionEvent({
+    ownerUid: uid,
+    eventType: 'STUDY_TOPIC_COMPLETED',
+    sourceModule: 'study_os',
+    sourceRecordId: 't_retry_1',
+    occurredAt: '2026-12-25T10:00:00.000Z',
+    evidence: { title: 'Retry Topic', subjectCode: 'CS301', verified: true },
+    awardXPFn: async () => null,
+  });
+  assert.equal(getPendingProgressionRetries(uid).length, 1);
+
+  let awardCalls = 0;
+  const mockAward = async () => {
+    awardCalls += 1;
+    await new Promise((r) => setTimeout(r, 20));
+    return {
+      awarded: true,
+      alreadyAwarded: false,
+      xpAdded: 30,
+      previousLevel: 1,
+      newLevel: 2,
+      leveledUp: true,
+      profile: {
+        userId: uid,
+        totalXP: 30,
+        level: 2,
+        dailyXP: 30,
+        weeklyXP: 30,
+        monthlyXP: 30,
+        longestStreak: 1,
+        currentStreak: 1,
+      },
+      progress: {
+        totalXP: 30,
+        level: 2,
+        currentLevelXP: 5,
+        nextLevelXP: 100,
+        progressPercent: 5,
+      },
+      unlockedAchievements: [],
+      transactions: [],
+    };
+  };
+
+  // Trigger two concurrent retries for the same UID; single-flight guard runs award only once
+  const [r1, r2] = await Promise.all([
+    retryPendingProgressionEvents(uid, { awardXPFn: mockAward }),
+    retryPendingProgressionEvents(uid, { awardXPFn: mockAward }),
+  ]);
+  assert.equal(awardCalls, 1);
+  assert.equal(r1.resolved, 1);
+  assert.equal(r2.resolved, 1);
+  assert.equal(getPendingProgressionRetries(uid).length, 0);
 });

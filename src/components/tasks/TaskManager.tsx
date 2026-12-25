@@ -10,6 +10,7 @@ import { clientDataCache } from '../../lib/dataCache.ts';
 import { SmartSyllabusTaskModal } from '../study/SmartSyllabusTaskModal.tsx';
 import { syncStudyProgressFromTask } from '../../lib/study/studyTaskIntegration.ts';
 import { emitVerifiedProgressionEvent } from '../../features/gamification/progressionDispatcher.ts';
+import { dispatchPersistedTopicTransition } from '../../features/gamification/topicProgressionBridge.ts';
 import {
   ThemeBadge,
   ThemeButton,
@@ -417,20 +418,14 @@ export const TaskManager: React.FC = () => {
               (s) => api.saveStudySubject(s)
             );
             const ownerUid = activeUid;
-            for (const masterTopicId of progressRes.updatedTopicIds) {
-              const matchedTopic = allTopics.find((t) => t.id === masterTopicId);
-              void emitVerifiedProgressionEvent({
-                ownerUid,
-                eventType: 'STUDY_TOPIC_COMPLETED',
+            for (const tr of progressRes.transitions) {
+              void dispatchPersistedTopicTransition({
+                uid: ownerUid,
+                before: tr.before,
+                after: tr.after,
                 sourceModule: 'study_os',
-                sourceRecordId: masterTopicId,
-                occurredAt: new Date().toISOString(),
-                evidence: {
-                  title: matchedTopic?.subtopic || matchedTopic?.topic || updated.title,
-                  subjectCode: matchedTopic?.subjectCode || updated.subjectCode || undefined,
-                  timezone: settings?.timezone,
-                  verified: true,
-                },
+                occurredAt: tr.after.updatedAt,
+                timezone: settings?.timezone,
               });
             }
           } catch (err) {
@@ -463,8 +458,8 @@ export const TaskManager: React.FC = () => {
         playTaskCompleteSound(settings?.soundEnabled ?? true, settings?.soundVolume);
         triggerMicroConfetti({ particleCount: 28 });
       }
-      // If task is linked to study syllabus, sync progress
-      if (!isTargetDone && (task.subjectCode || task.topicId)) {
+      // If task has syllabus linkage (or subtasks whose titles may match syllabus topics), sync progress
+      if (!isTargetDone) {
         void (async () => {
           try {
             const [allTopics, allSubjects] = await Promise.all([
@@ -479,20 +474,14 @@ export const TaskManager: React.FC = () => {
               (s) => api.saveStudySubject(s)
             );
             const ownerUid = activeUid;
-            for (const masterTopicId of progressRes.updatedTopicIds) {
-              const matchedTopic = allTopics.find((t) => t.id === masterTopicId);
-              void emitVerifiedProgressionEvent({
-                ownerUid,
-                eventType: 'STUDY_TOPIC_COMPLETED',
+            for (const tr of progressRes.transitions) {
+              void dispatchPersistedTopicTransition({
+                uid: ownerUid,
+                before: tr.before,
+                after: tr.after,
                 sourceModule: 'study_os',
-                sourceRecordId: masterTopicId,
-                occurredAt: new Date().toISOString(),
-                evidence: {
-                  title: matchedTopic?.subtopic || matchedTopic?.topic || task.title,
-                  subjectCode: matchedTopic?.subjectCode || task.subjectCode || undefined,
-                  timezone: settings?.timezone,
-                  verified: true,
-                },
+                occurredAt: tr.after.updatedAt,
+                timezone: settings?.timezone,
               });
             }
           } catch (err) {
@@ -653,20 +642,14 @@ export const TaskManager: React.FC = () => {
                   (tp) => api.saveStudyTopic(tp),
                   (sb) => api.saveStudySubject(sb)
                 );
-                for (const masterTopicId of progressRes.updatedTopicIds) {
-                  const matchedTopic = allTopics.find((tp) => tp.id === masterTopicId);
-                  void emitVerifiedProgressionEvent({
-                    ownerUid: activeUid,
-                    eventType: 'STUDY_TOPIC_COMPLETED',
+                for (const tr of progressRes.transitions) {
+                  void dispatchPersistedTopicTransition({
+                    uid: activeUid,
+                    before: tr.before,
+                    after: tr.after,
                     sourceModule: 'study_os',
-                    sourceRecordId: masterTopicId,
-                    occurredAt: nowIso,
-                    evidence: {
-                      title: matchedTopic?.subtopic || matchedTopic?.topic || t.title,
-                      subjectCode: matchedTopic?.subjectCode || t.subjectCode || undefined,
-                      timezone: settings?.timezone,
-                      verified: true,
-                    },
+                    occurredAt: tr.after.updatedAt,
+                    timezone: settings?.timezone,
                   });
                 }
               }

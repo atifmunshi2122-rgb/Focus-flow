@@ -1,5 +1,5 @@
 import type { Bill, FocusSession, Habit, SavingsGoal, StudySubject, StudyTopic, Task } from '../../types/index.ts';
-import type { StudyPlanTask, StudyRevision } from '../../types/study.ts';
+import type { StudyGoal, StudyPlanTask, StudyRevision } from '../../types/study.ts';
 import type { LeaderboardProfile } from '../../types/leaderboard.ts';
 import { computeFocusStreaks } from '../../lib/pomodoroAnalytics.ts';
 import {
@@ -51,6 +51,7 @@ export function computeGamificationFromRealData(input: {
   topics?: StudyTopic[];
   studyPlanTasks?: StudyPlanTask[];
   studyRevisions?: StudyRevision[];
+  studyGoals?: StudyGoal[];
   habits: Habit[];
   bills?: Bill[];
   savingsGoals?: SavingsGoal[];
@@ -67,6 +68,7 @@ export function computeGamificationFromRealData(input: {
     topics = [],
     studyPlanTasks = [],
     studyRevisions = [],
+    studyGoals = [],
     habits,
     bills = [],
     savingsGoals = [],
@@ -230,6 +232,25 @@ export function computeGamificationFromRealData(input: {
         });
       }
     }
+  }
+
+  // Completed Study Goals (deterministic per-goal XP transaction)
+  for (const g of studyGoals) {
+    if (!g || g.deletedAt) continue;
+    const isGoalCompleted =
+      g.status === 'completed' ||
+      (typeof g.targetValue === 'number' && g.targetValue > 0 && (g.currentValue ?? 0) >= g.targetValue);
+    if (!isGoalCompleted) continue;
+    const ts = toTimestampMs(g.updatedAt || g.createdAt, nowMs);
+    transactions.push({
+      id: `xp_study_goal_${g.id}`,
+      userId,
+      source: 'daily_goal',
+      sourceId: g.id,
+      amount: XP_REWARDS.daily_goal,
+      createdAt: ts,
+      description: `Completed study goal: ${g.title || 'Study Goal'}`,
+    });
   }
 
   // Completed / Reviewed Study Revisions

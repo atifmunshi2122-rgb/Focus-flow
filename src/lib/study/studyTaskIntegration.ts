@@ -12,6 +12,7 @@
 import { Task, SubtaskItem } from '../../types/index.ts';
 import { StudySubject, StudyTopic } from '../../types/study.ts';
 import { TaskBlueprint } from './studyTaskBreakdown.ts';
+import { isStudyTopicMastered } from '../../features/gamification/topicProgressionBridge.ts';
 
 export interface TaskCreationResult {
   createdTasks: Task[];
@@ -68,10 +69,16 @@ export async function createSyllabusTasks(
   };
 }
 
+export interface TopicTransitionRecord {
+  before: StudyTopic;
+  after: StudyTopic;
+}
+
 export interface ProgressUpdateResult {
   updatedTopicIds: string[];
   updatedSubjectCodes: string[];
   totalSubtopicsCompletedDelta: number;
+  transitions: TopicTransitionRecord[];
 }
 
 /**
@@ -89,40 +96,43 @@ export async function syncStudyProgressFromTask(
   subjectSaver?: SubjectSaverFn
 ): Promise<ProgressUpdateResult> {
   const updatedTopicIds: string[] = [];
+  const transitions: TopicTransitionRecord[] = [];
   const processedTopicIds = new Set<string>();
   const subjectDeltaMap = new Map<string, number>();
 
   // Helper to mark a single topic complete (strictly idempotent within a sync run)
   const markTopicComplete = async (topic: StudyTopic) => {
-    if (processedTopicIds.has(topic.id)) {
+    if (topic.deletedAt || processedTopicIds.has(topic.id)) {
       return;
     }
     processedTopicIds.add(topic.id);
 
-    // If already fully completed, do nothing (idempotent, no double counting)
-    if (topic.theory && topic.practice) {
+    // If already mastered under canonical rule, do nothing (idempotent, no double counting)
+    if (isStudyTopicMastered(topic)) {
       return;
     }
 
-    const updated: Partial<StudyTopic> = {
+    const before: StudyTopic = { ...topic };
+    const after: StudyTopic = {
       ...topic,
       theory: true,
       practice: true,
       updatedAt: new Date().toISOString(),
     };
 
-    await topicSaver(updated);
+    await topicSaver(after);
     updatedTopicIds.push(topic.id);
+    transitions.push({ before, after });
 
     const sCode = topic.subjectCode;
     const currentDelta = subjectDeltaMap.get(sCode) || 0;
     subjectDeltaMap.set(sCode, currentDelta + 1);
   };
 
-  // Case 1: Individual task with direct topicId
+  // Case 1: Individual task with direct topicId (strictly reject soft-deleted topics)
   if (task.status === 'completed' && (task as any).topicId) {
     const topicId = (task as any).topicId as string;
-    const targetTopic = allTopics.find((t) => t.id === topicId);
+    const targetTopic = allTopics.find((t) => t.id === topicId && !t.deletedAt);
     if (targetTopic) {
       await markTopicComplete(targetTopic);
     }
@@ -208,5 +218,6 @@ export async function syncStudyProgressFromTask(
     updatedTopicIds,
     updatedSubjectCodes,
     totalSubtopicsCompletedDelta: totalDelta,
+    transitions,
   };
 }

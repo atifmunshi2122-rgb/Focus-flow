@@ -298,13 +298,13 @@ export const HunterSystemView: React.FC = () => {
       );
     };
 
-    if (gameMode.academicTrackingEnabled) {
+    if (gameMode.academicTrackingEnabled || gameMode.trackXpWhileOff) {
       return (
         <HunterAcademicProgressPanel
           uid={uid}
           hunter={hunter}
           timezone={userTimezone}
-          academicTrackingEnabled={true}
+          academicTrackingEnabled={Boolean(gameMode.academicTrackingEnabled || gameMode.trackXpWhileOff)}
           gameModeEnabled={false}
           onToggleAcademicTracking={toggleAcademicTracking}
           onActivateGameMode={activateGameMode}

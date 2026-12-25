@@ -115,7 +115,10 @@ export function buildLiveTopicEventId(uid: string, topicId: string): string {
 }
 
 function getAlreadyImportedTopicSet(state: HunterSystemState, uid: string): Set<string> {
-  const set = new Set<string>(state.academic?.importCheckpoint?.importedTopicIds || []);
+  const set = new Set<string>([
+    ...(state.academic?.completedTopicIds || []),
+    ...(state.academic?.importCheckpoint?.importedTopicIds || []),
+  ]);
   const processed = state.academic?.processedAcademicEventIds || [];
   const histPrefix = `historical_topic_${uid}_`;
   const livePrefix = `study_topic_completed_${uid}_`;
@@ -250,7 +253,10 @@ export function applyHistoricalAcademicImport(
   const batch = preview.eligibleItems.slice(0, batchLimit);
   const remainingCount = Math.max(0, preview.eligibleItems.length - batch.length);
 
-  const importedIdSet = new Set<string>(prevAcademic.importCheckpoint?.importedTopicIds || []);
+  const importedIdSet = new Set<string>([
+    ...(prevAcademic.completedTopicIds || []),
+    ...(prevAcademic.importCheckpoint?.importedTopicIds || []),
+  ]);
   const processedSet = new Set<string>(prevAcademic.processedAcademicEventIds);
   const newMilestones: HunterAcademicMilestone[] = [];
   const nextMilestones = [...prevAcademic.unlockedMilestones];
@@ -328,6 +334,7 @@ export function applyHistoricalAcademicImport(
       0,
       HUNTER_PROCESSED_EVENT_LIMIT
     ),
+    completedTopicIds: Array.from(importedIdSet),
     importCheckpoint: nextCheckpoint,
   };
 

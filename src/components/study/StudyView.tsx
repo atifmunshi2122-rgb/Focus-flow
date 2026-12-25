@@ -10,6 +10,7 @@ import {
 } from '../../lib/sheetHub/sheetStudySyncService.ts';
 import { triggerStudyRoomEmote } from '../../lib/leaderboardService.ts';
 import { emitVerifiedProgressionEvent } from '../../features/gamification/progressionDispatcher.ts';
+import { dispatchPersistedTopicTransition } from '../../features/gamification/topicProgressionBridge.ts';
 import { crossReferenceStudySkillNodes } from '../../features/gamification/hunterSystemEngine.ts';
 import { buildStudySkillTreesFromSyllabus } from '../../lib/skillTreeEngine.ts';
 import type { StudySheetSyncState } from '../../types/sheetHub.ts';
@@ -683,20 +684,15 @@ export const StudyView: React.FC = () => {
             );
           }
 
-          void emitVerifiedProgressionEvent({
-            ownerUid: activeUserId,
-            eventType: 'STUDY_TOPIC_COMPLETED',
+          void dispatchPersistedTopicTransition({
+            uid: activeUserId,
+            before: existing,
+            after: updated,
             sourceModule: 'study_os',
-            sourceRecordId: updated.id,
             occurredAt: updated.updatedAt,
-            evidence: {
-              title: updated.subtopic || updated.topic,
-              subjectCode: updated.subjectCode,
-              timezone: settings?.timezone,
-              verified: true,
-            },
-          }).then((report) => {
-            const xpRes = report.studyRpg.data;
+            timezone: settings?.timezone,
+          }).then(({ report }) => {
+            const xpRes = report?.studyRpg.data;
             if (xpRes?.awarded && xpRes.xpAdded > 0) {
               showToast(
                 xpRes.leveledUp
@@ -708,18 +704,13 @@ export const StudyView: React.FC = () => {
             triggerRefresh();
           });
         } else {
-          void emitVerifiedProgressionEvent({
-            ownerUid: activeUserId,
-            eventType: 'STUDY_TOPIC_REOPENED',
+          void dispatchPersistedTopicTransition({
+            uid: activeUserId,
+            before: existing,
+            after: updated,
             sourceModule: 'study_os',
-            sourceRecordId: updated.id,
             occurredAt: updated.updatedAt,
-            evidence: {
-              title: updated.subtopic || updated.topic,
-              subjectCode: updated.subjectCode,
-              timezone: settings?.timezone,
-              verified: true,
-            },
+            timezone: settings?.timezone,
           }).then(() => triggerRefresh());
         }
         syncStudyTopicCompletionToGoogleSheets(activeUserId, updated, isCompleted, subject?.name)
@@ -798,20 +789,15 @@ export const StudyView: React.FC = () => {
           );
         }
 
-        void emitVerifiedProgressionEvent({
-          ownerUid: activeUserId,
-          eventType: 'STUDY_TOPIC_COMPLETED',
+        void dispatchPersistedTopicTransition({
+          uid: activeUserId,
+          before: existing,
+          after: updated,
           sourceModule: 'study_os',
-          sourceRecordId: updated.id,
           occurredAt: updated.updatedAt,
-          evidence: {
-            title: updated.subtopic || updated.topic,
-            subjectCode: updated.subjectCode,
-            timezone: settings?.timezone,
-            verified: true,
-          },
-        }).then((report) => {
-          const xpRes = report.studyRpg.data;
+          timezone: settings?.timezone,
+        }).then(({ report }) => {
+          const xpRes = report?.studyRpg.data;
           if (xpRes?.awarded && xpRes.xpAdded > 0) {
             showToast(
               xpRes.leveledUp
@@ -823,18 +809,13 @@ export const StudyView: React.FC = () => {
           triggerRefresh();
         });
       } else if (isCurrentlyDone && !nextDone) {
-        void emitVerifiedProgressionEvent({
-          ownerUid: activeUserId,
-          eventType: 'STUDY_TOPIC_REOPENED',
+        void dispatchPersistedTopicTransition({
+          uid: activeUserId,
+          before: existing,
+          after: updated,
           sourceModule: 'study_os',
-          sourceRecordId: updated.id,
           occurredAt: updated.updatedAt,
-          evidence: {
-            title: updated.subtopic || updated.topic,
-            subjectCode: updated.subjectCode,
-            timezone: settings?.timezone,
-            verified: true,
-          },
+          timezone: settings?.timezone,
         }).then(() => triggerRefresh());
       }
       const subject = subjects.find((s) => s.code === updated.subjectCode);

@@ -223,10 +223,10 @@ test('Phase 11 — Practice Count Constraint Verification', () => {
     'AppContext must ONLY increment practice when studyActivityNow is explicitly "practice"'
   );
 
-  // Check the stopwatch completion handler
+  // Check the stopwatch completion handler (uses canonical patchAndDispatchTopicFlag bridge)
   assert.match(
     appContextSource,
-    /if\s*\(\s*activeStudyTopicId\s*&&\s*activeStudyActivityType\s*===\s*'practice'\s*\)\s*\{\s*api\.saveStudyTopic\(\{\s*id:\s*activeStudyTopicId,\s*practice:\s*true\s*\}\)/,
+    /if\s*\(\s*activeStudyTopicId\s*&&\s*activeStudyActivityType\s*===\s*'practice'\s*\)\s*\{[\s\S]{0,200}(?:patchAndDispatchTopicFlag\(\{[\s\S]{0,120}topicId:\s*activeStudyTopicId,\s*flag:\s*'practice'|api\.saveStudyTopic\(\{\s*id:\s*activeStudyTopicId,\s*practice:\s*true\s*\}\))/,
     'Stopwatch save must ONLY update practice when activeStudyActivityType is explicitly "practice"'
   );
 

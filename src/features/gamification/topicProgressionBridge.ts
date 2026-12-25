@@ -89,48 +89,86 @@ export async function dispatchPersistedTopicTransition(params: {
   return { emitted: true as const, transition, report };
 }
 
+export type PatchAndDispatchTopicFlagStatus =
+  | 'dispatched'
+  | 'unchanged'
+  | 'missing_before_state'
+  | 'save_failed'
+  | 'invalid_topic';
+
+export interface PatchAndDispatchTopicFlagResult {
+  status: PatchAndDispatchTopicFlagStatus;
+  transition?: TopicTransitionKind;
+  error?: string;
+}
+
 /**
  * Safely persists a single topic flag (`theory` or `practice`) and dispatches
  * `STUDY_TOPIC_COMPLETED` ONLY if the persisted change genuinely transitioned
  * the topic from incomplete -> mastered.
+ *
+ * Returns an explicit status so callers never mistake a missing before-state
+ * or save failure for a successful progression dispatch.
  */
 export async function patchAndDispatchTopicFlag(params: {
   uid: string | null | undefined;
   topicId: string;
   flag: 'theory' | 'practice';
+  before?: StudyTopic | null;
   timezone?: string;
-}): Promise<void> {
+}): Promise<PatchAndDispatchTopicFlagResult> {
+  const topicId = typeof params.topicId === 'string' ? params.topicId.trim() : '';
+  if (!topicId) {
+    return { status: 'invalid_topic', error: 'Missing topicId.' };
+  }
+
   const uid = params.uid?.trim() || 'usr_guest';
-  const cached = clientDataCache.getStudyTopics();
-  let before: StudyTopic | undefined = Array.isArray(cached)
-    ? cached.find((t) => t.id === params.topicId)
-    : undefined;
+  let before: StudyTopic | undefined =
+    params.before && params.before.id === topicId ? params.before : undefined;
+
+  if (!before) {
+    const cached = clientDataCache.getStudyTopics();
+    before = Array.isArray(cached) ? cached.find((t) => t.id === topicId) : undefined;
+  }
 
   if (!before) {
     try {
       const all = await api.getStudyTopics();
       if (Array.isArray(all)) {
-        before = all.find((t) => t.id === params.topicId);
+        before = all.find((t) => t.id === topicId);
       }
     } catch {
-      // Proceed with minimal save; never invent before-state
+      // Do not fabricate before-state if lookup fails
     }
   }
 
   const nowIso = new Date().toISOString();
-  await api.saveStudyTopic({
-    id: params.topicId,
-    [params.flag]: true,
-    updatedAt: nowIso,
-  });
+  try {
+    await api.saveStudyTopic({
+      id: topicId,
+      [params.flag]: true,
+      updatedAt: nowIso,
+    });
+  } catch (err) {
+    return {
+      status: 'save_failed',
+      error: err instanceof Error ? err.message : 'Failed to save study topic.',
+    };
+  }
 
-  if (!before) return;
+  if (!before) {
+    return { status: 'missing_before_state' };
+  }
+  if (before.deletedAt) {
+    return { status: 'unchanged', transition: 'unchanged' };
+  }
+
   const after: StudyTopic = {
     ...before,
     [params.flag]: true,
     updatedAt: nowIso,
   };
-  await dispatchPersistedTopicTransition({
+  const res = await dispatchPersistedTopicTransition({
     uid,
     before,
     after,
@@ -138,4 +176,9 @@ export async function patchAndDispatchTopicFlag(params: {
     occurredAt: nowIso,
     timezone: params.timezone,
   });
+
+  if (!res.emitted) {
+    return { status: 'unchanged', transition: res.transition };
+  }
+  return { status: 'dispatched', transition: res.transition };
 }

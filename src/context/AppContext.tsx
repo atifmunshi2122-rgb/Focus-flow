@@ -2900,9 +2900,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
 
       if (activeStudyTopicId && activeStudyActivityType === 'practice') {
-        api.saveStudyTopic({ id: activeStudyTopicId, practice: true }).catch(console.error);
+        void patchAndDispatchTopicFlag({
+          uid: firebaseUser?.uid || user?.id,
+          topicId: activeStudyTopicId,
+          flag: 'practice',
+          timezone: settings?.timezone,
+        }).catch(console.error);
       } else if (activeStudyTopicId && activeStudyActivityType === 'theory') {
-        api.saveStudyTopic({ id: activeStudyTopicId, theory: true }).catch(console.error);
+        void patchAndDispatchTopicFlag({
+          uid: firebaseUser?.uid || user?.id,
+          topicId: activeStudyTopicId,
+          flag: 'theory',
+          timezone: settings?.timezone,
+        }).catch(console.error);
       }
 
       if (firebaseUser?.uid) {

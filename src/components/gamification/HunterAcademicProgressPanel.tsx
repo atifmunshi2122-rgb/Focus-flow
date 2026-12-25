@@ -22,6 +22,7 @@ import {
   previewHistoricalAcademicImport,
   type HistoricalAcademicImportPreview,
 } from '../../features/gamification/hunterAcademicImport.ts';
+import { api } from '../../lib/api.ts';
 import { clientDataCache } from '../../lib/dataCache.ts';
 import { DEFAULT_TIMEZONE } from '../../lib/dateTime.ts';
 import { ThemeBadge, ThemeButton, ThemeCard } from '../ui/ThemePrimitives.tsx';
@@ -89,6 +90,8 @@ export const HunterAcademicProgressPanel: React.FC<HunterAcademicProgressPanelPr
 
   const [importPreview, setImportPreview] = useState<HistoricalAcademicImportPreview | null>(null);
   const [importSummary, setImportSummary] = useState<ImportSummaryState | null>(null);
+  const [refreshingTopics, setRefreshingTopics] = useState(false);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
 
   const cachedImportInfo = useMemo(() => {
     const cached = clientDataCache.getStudyTopics() || [];
@@ -107,9 +110,27 @@ export const HunterAcademicProgressPanel: React.FC<HunterAcademicProgressPanelPr
 
   const handleOpenImportPreview = () => {
     setImportSummary(null);
+    setRefreshError(null);
     const cachedTopics = clientDataCache.getStudyTopics() || [];
     const preview = previewHistoricalAcademicImport(uid, cachedTopics, timezone);
     setImportPreview(preview);
+  };
+
+  const handleRefreshTopicsFromSource = async () => {
+    setRefreshingTopics(true);
+    setRefreshError(null);
+    try {
+      const freshTopics = await api.getStudyTopics();
+      const safeList = Array.isArray(freshTopics) ? freshTopics : [];
+      clientDataCache.setStudyTopics(safeList);
+      setImportPreview(previewHistoricalAcademicImport(uid, safeList, timezone));
+    } catch (err) {
+      setRefreshError(
+        err instanceof Error ? err.message : 'Could not load Study OS topics. Check connection and retry.'
+      );
+    } finally {
+      setRefreshingTopics(false);
+    }
   };
 
   const handleConfirmImport = () => {
@@ -432,9 +453,24 @@ export const HunterAcademicProgressPanel: React.FC<HunterAcademicProgressPanelPr
             )}
 
             {importPreview.totalTopicsReviewed === 0 && (
-              <p className="text-[11px] text-amber-300">
-                No cached Study topics found yet. Open Study OS once so your topics are cached locally, then return here to preview.
-              </p>
+              <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 space-y-2 text-[11px] text-amber-200">
+                <p>
+                  No cached Study topics found yet. Click below to fetch your persisted Study OS topics directly before previewing.
+                </p>
+                <button
+                  type="button"
+                  disabled={refreshingTopics}
+                  onClick={() => void handleRefreshTopicsFromSource()}
+                  className="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-500/20 px-3 py-1.5 font-semibold text-amber-100 hover:bg-amber-500/30 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3 w-3 ${refreshingTopics ? 'animate-spin' : ''}`} />
+                  {refreshingTopics ? 'Loading Study OS topics…' : 'Refresh Topics from Study OS'}
+                </button>
+              </div>
+            )}
+
+            {refreshError && (
+              <p className="text-[11px] text-rose-300">{refreshError}</p>
             )}
 
             {importPreview.withMissingDatesCount > 0 && (

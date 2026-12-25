@@ -258,6 +258,8 @@ export interface HunterAcademicProgression {
   completedTopicQuestsDateStr: string;
   unlockedMilestones: HunterAcademicMilestone[];
   processedAcademicEventIds: string[];
+  /** Lifetime unbounded list of Study OS topic IDs already rewarded (prevents duplicate rewards after reopen/import or 500-event ledger eviction). */
+  completedTopicIds?: string[];
   importCheckpoint?: HunterAcademicImportCheckpoint;
 }
 
@@ -698,6 +700,12 @@ export function loadHunterState(uid: string | null | undefined, todayStr = getTo
               .filter((x): x is string => typeof x === 'string')
               .slice(0, HUNTER_PROCESSED_EVENT_LIMIT)
           : [],
+        completedTopicIds: Array.isArray(parsed.academic?.completedTopicIds)
+          ? parsed.academic.completedTopicIds.filter((x): x is string => typeof x === 'string')
+          : [],
+        ...(parsed.academic?.importCheckpoint && typeof parsed.academic.importCheckpoint === 'object'
+          ? { importCheckpoint: parsed.academic.importCheckpoint }
+          : {}),
       },
       shopInventory: { ...base.shopInventory, ...(parsed.shopInventory || {}) },
       dungeons: Array.isArray(parsed.dungeons) ? parsed.dungeons : base.dungeons,
@@ -2039,8 +2047,23 @@ export function recordVerifiedHunterProgressionEvent(
   let notificationTitle = '';
   let notificationLine = '';
 
+  let topicIdToAdd: string | null = null;
   switch (event.eventType) {
     case 'STUDY_TOPIC_COMPLETED': {
+      const lifetimeDone = new Set<string>([
+        ...(academic.completedTopicIds || []),
+        ...(academic.importCheckpoint?.importedTopicIds || []),
+      ]);
+      if (lifetimeDone.has(event.sourceRecordId)) {
+        return {
+          ok: true,
+          awarded: false,
+          duplicate: true,
+          reason: 'already_completed_topic_lifetime',
+          data: state,
+        };
+      }
+      topicIdToAdd = event.sourceRecordId;
       xpDelta = HUNTER_ACADEMIC_REWARDS.topicCompleted;
       topicsDelta = 1;
       topicQuestDelta = 1;
@@ -2197,6 +2220,10 @@ export function recordVerifiedHunterProgressionEvent(
       ? [milestoneToAdd, ...existingMilestones].slice(0, 100)
       : existingMilestones;
 
+  const nextCompletedTopicIds = topicIdToAdd
+    ? Array.from(new Set([...(academic.completedTopicIds || []), topicIdToAdd]))
+    : academic.completedTopicIds;
+
   const nextAcademic: HunterAcademicProgression = {
     academicXp: nextAcademicXp,
     academicLevel: nextAcademicLevel,
@@ -2213,6 +2240,8 @@ export function recordVerifiedHunterProgressionEvent(
       0,
       HUNTER_PROCESSED_EVENT_LIMIT
     ),
+    ...(nextCompletedTopicIds ? { completedTopicIds: nextCompletedTopicIds } : {}),
+    ...(academic.importCheckpoint ? { importCheckpoint: academic.importCheckpoint } : {}),
   };
 
   let notifications = state.notifications;

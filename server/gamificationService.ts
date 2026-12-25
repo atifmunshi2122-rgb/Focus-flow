@@ -424,7 +424,16 @@ export function awardAuthoritativeXP(
     description = `Completed ${session.durationMinutes}m focus session`;
   } else if (source === 'topic_completion') {
     const topic = (db.studyTopics || []).find((t) => t.id === sourceId && t.userId === userId);
-    if (!topic || !topic.theory || !topic.practice) {
+    const tWithFlags = topic as (typeof topic & { deletedAt?: string | null; status?: string; completed?: boolean }) | undefined;
+    const isMastered = Boolean(
+      tWithFlags &&
+        !tWithFlags.deletedAt &&
+        ((tWithFlags.theory && tWithFlags.practice) ||
+          tWithFlags.status === 'mastered' ||
+          tWithFlags.status === 'completed' ||
+          tWithFlags.completed === true)
+    );
+    if (!tWithFlags || !isMastered) {
       return {
         awarded: false,
         alreadyAwarded: false,
@@ -439,7 +448,7 @@ export function awardAuthoritativeXP(
       };
     }
     rewardAmount = XP_REWARDS.topic_completion;
-    description = `Mastered topic: ${(topic.subtopic || topic.topic).slice(0, 48)}`;
+    description = `Mastered topic: ${(tWithFlags.subtopic || tWithFlags.topic).slice(0, 48)}`;
   } else if (source === 'daily_goal') {
     const userSessions = db.focusSessions.filter((s) => s.userId === userId);
     const { todayMinutes } = computeUserStreaksFromSessions(userSessions, timezone);
