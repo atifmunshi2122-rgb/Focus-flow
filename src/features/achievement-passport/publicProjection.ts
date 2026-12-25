@@ -6,6 +6,8 @@ import type {
   PassportVisibility,
   PublicAchievement,
   PublicMilestone,
+  PublicPersonalRecord,
+  PublicRankHistoryEntry,
 } from './types.ts';
 
 export const ALLOWED_PASSPORT_THEMES = new Set<PassportThemeId>([
@@ -26,21 +28,38 @@ export interface PassportSourceInput {
   displayName?: unknown;
   avatarUrl?: unknown;
   themeId?: unknown;
+  rankId?: unknown;
   rankCode?: unknown;
   rankTitle?: unknown;
+  equippedTitle?: unknown;
+  nextRankId?: unknown;
+  nextRankCode?: unknown;
+  nextRankTitle?: unknown;
+  nextRankRequirementPomodoros?: unknown;
+  currentRankBasePomodoros?: unknown;
+  rankProgressPomodoros?: unknown;
+  rankHistory?: unknown;
   level?: unknown;
   xp?: unknown;
   xpToNextLevel?: unknown;
   totalFocusSessions?: unknown;
   totalFocusMinutes?: unknown;
+  longestFocusSessionMinutes?: unknown;
+  bestDailyFocusMinutes?: unknown;
   completedQuestsCount?: unknown;
   todayVerifiedPomodoros?: unknown;
   clearedDungeonsCount?: unknown;
   completedStudyTopicsCount?: unknown;
+  completedRevisionsCount?: unknown;
+  completedGoalsCount?: unknown;
+  verifiedStudySessionsCount?: unknown;
   academicLevel?: unknown;
+  academicXp?: unknown;
+  studyRpgLevel?: unknown;
   academicMilestones?: unknown;
   habitConsistencyPct?: unknown;
   bestStreakDays?: unknown;
+  personalRecords?: unknown;
   achievements?: unknown;
   timeline?: unknown;
   metricTrust?: MetricTrust;
@@ -86,17 +105,79 @@ const VALID_RARITIES = new Set<PassportRarity>([
   'legendary',
 ]);
 
+const VALID_MILESTONE_CATEGORIES = new Set<NonNullable<PublicMilestone['category']>>([
+  'academic',
+  'focus',
+  'hunter',
+  'achievement',
+  'consistency',
+]);
+
+const VALID_ACHIEVEMENT_CATEGORIES = new Set<NonNullable<PublicAchievement['category']>>([
+  'hunter',
+  'academic',
+  'focus',
+  'consistency',
+  'quest',
+  'milestone',
+]);
+
 function projectMilestone(value: unknown): PublicMilestone | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const item = value as Record<string, unknown>;
   const id = safeText(item.id, 64);
   const title = safeText(item.title, 64);
   const occurredAtMonth = safePassportMonth(item.occurredAt ?? item.occurredAtMonth);
+  const category = VALID_MILESTONE_CATEGORIES.has(item.category as NonNullable<PublicMilestone['category']>)
+    ? (item.category as NonNullable<PublicMilestone['category']>)
+    : undefined;
   if (!id || !title || item.publishable !== true) return undefined;
   return {
     id,
     title,
     ...(occurredAtMonth ? { occurredAtMonth } : {}),
+    ...(category ? { category } : {}),
+  };
+}
+
+function projectRankHistoryEntry(value: unknown): PublicRankHistoryEntry | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const item = value as Record<string, unknown>;
+  const id = safeText(item.id, 64);
+  const toRankCode = safeText(item.toRankCode, 24);
+  if (!id || !toRankCode) return undefined;
+  const fromRankCode = safeText(item.fromRankCode, 24);
+  const toRankTitle = safeText(item.toRankTitle, 64);
+  const promotedAtMonth = safePassportMonth(item.promotedAt ?? item.promotedAtMonth);
+  return {
+    id,
+    ...(fromRankCode ? { fromRankCode } : {}),
+    toRankCode,
+    ...(toRankTitle ? { toRankTitle } : {}),
+    ...(promotedAtMonth ? { promotedAtMonth } : {}),
+  };
+}
+
+function projectPersonalRecord(value: unknown): PublicPersonalRecord | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const item = value as Record<string, unknown>;
+  const id = safeText(item.id, 64);
+  const label = safeText(item.label, 64);
+  const valueText = safeText(item.valueText, 48);
+  const cat = String(item.category || '');
+  if (!id || !label || !valueText) return undefined;
+  if (!['focus', 'academic', 'consistency', 'hunter', 'achievement'].includes(cat)) {
+    return undefined;
+  }
+  const description = safeText(item.description, 100);
+  const recordedAtMonth = safePassportMonth(item.recordedAt ?? item.recordedAtMonth);
+  return {
+    id,
+    label,
+    valueText,
+    ...(description ? { description } : {}),
+    ...(recordedAtMonth ? { recordedAtMonth } : {}),
+    category: cat as PublicPersonalRecord['category'],
   };
 }
 
@@ -109,6 +190,10 @@ function projectAchievement(value: unknown): PublicAchievement | undefined {
   const rarity = VALID_RARITIES.has(String(item.rarity) as PassportRarity)
     ? (String(item.rarity) as PassportRarity)
     : 'common';
+  const category = VALID_ACHIEVEMENT_CATEGORIES.has(item.category as NonNullable<PublicAchievement['category']>)
+    ? (item.category as NonNullable<PublicAchievement['category']>)
+    : undefined;
+  const source = safeText(item.source, 32);
   if (!id || !title || item.unlocked !== true) {
     return undefined;
   }
@@ -119,6 +204,8 @@ function projectAchievement(value: unknown): PublicAchievement | undefined {
     ...(description ? { description } : {}),
     rarity,
     ...(unlockedAtMonth ? { unlockedAtMonth } : {}),
+    ...(category ? { category } : {}),
+    ...(source ? { source } : {}),
   };
 }
 
@@ -142,6 +229,19 @@ export function validateVisibilityOptions(value: unknown): PassportVisibility | 
   for (const key of keys) {
     if (typeof v[key] !== 'boolean') return null;
     result[key] = v[key] as boolean;
+  }
+  const optionalKeys: Array<keyof PassportVisibility> = [
+    'rankShowcase',
+    'rankHistory',
+    'personalRecords',
+    'academicArchive',
+    'expandedStats',
+  ];
+  for (const key of optionalKeys) {
+    if (v[key] !== undefined) {
+      if (typeof v[key] !== 'boolean') return null;
+      result[key] = v[key] as boolean;
+    }
   }
   return result;
 }
@@ -178,10 +278,34 @@ export function buildPublicPassportProjection(
     snapshot.themeId = source.themeId as PassportThemeId;
   }
   if (visibility.rank) {
+    const rankId = safeText(source.rankId, 24);
     const rankCode = safeText(source.rankCode, 20);
     const rankTitle = safeText(source.rankTitle, 64);
+    const equippedTitle = safeText(source.equippedTitle, 64);
+    if (rankId) snapshot.rankId = rankId;
     if (rankCode) snapshot.rankCode = rankCode;
     if (rankTitle) snapshot.rankTitle = rankTitle;
+    if (equippedTitle) snapshot.equippedTitle = equippedTitle;
+  }
+  if (visibility.rankShowcase === true) {
+    const nextRankId = safeText(source.nextRankId, 24);
+    const nextRankCode = safeText(source.nextRankCode, 24);
+    const nextRankTitle = safeText(source.nextRankTitle, 64);
+    const reqPomos = safeCount(source.nextRankRequirementPomodoros);
+    const basePomos = safeCount(source.currentRankBasePomodoros);
+    const progressPomos = safeCount(source.rankProgressPomodoros);
+    if (nextRankId) snapshot.nextRankId = nextRankId;
+    if (nextRankCode) snapshot.nextRankCode = nextRankCode;
+    if (nextRankTitle) snapshot.nextRankTitle = nextRankTitle;
+    if (reqPomos !== undefined) snapshot.nextRankRequirementPomodoros = reqPomos;
+    if (basePomos !== undefined) snapshot.currentRankBasePomodoros = basePomos;
+    if (progressPomos !== undefined) snapshot.rankProgressPomodoros = progressPomos;
+  }
+  if (visibility.rankHistory === true && Array.isArray(source.rankHistory)) {
+    snapshot.rankHistory = source.rankHistory
+      .slice(0, 12)
+      .map(projectRankHistoryEntry)
+      .filter((value): value is PublicRankHistoryEntry => Boolean(value));
   }
   if (visibility.levelAndXp) {
     const level = safeCount(source.level, 100_000);
@@ -196,6 +320,12 @@ export function buildPublicPassportProjection(
     const minutes = safeCount(source.totalFocusMinutes);
     if (sessions !== undefined) snapshot.totalFocusSessions = sessions;
     if (minutes !== undefined) snapshot.totalFocusMinutes = minutes;
+  }
+  if (visibility.expandedStats === true) {
+    const longest = safeCount(source.longestFocusSessionMinutes, 10_000);
+    const bestDaily = safeCount(source.bestDailyFocusMinutes, 1_440);
+    if (longest !== undefined) snapshot.longestFocusSessionMinutes = longest;
+    if (bestDaily !== undefined) snapshot.bestDailyFocusMinutes = bestDaily;
   }
   if (visibility.questTotals) {
     const quests = safeCount(source.completedQuestsCount);
@@ -216,6 +346,24 @@ export function buildPublicPassportProjection(
         .map(projectMilestone)
         .filter((value): value is PublicMilestone => Boolean(value));
     }
+  }
+  if (visibility.academicArchive === true) {
+    const acadXp = safeCount(source.academicXp);
+    const studyRpgLevel = safeCount(source.studyRpgLevel, 100_000);
+    const revCount = safeCount(source.completedRevisionsCount);
+    const goalCount = safeCount(source.completedGoalsCount);
+    const studySessCount = safeCount(source.verifiedStudySessionsCount);
+    if (acadXp !== undefined) snapshot.academicXp = acadXp;
+    if (studyRpgLevel !== undefined) snapshot.studyRpgLevel = studyRpgLevel;
+    if (revCount !== undefined) snapshot.completedRevisionsCount = revCount;
+    if (goalCount !== undefined) snapshot.completedGoalsCount = goalCount;
+    if (studySessCount !== undefined) snapshot.verifiedStudySessionsCount = studySessCount;
+  }
+  if (visibility.personalRecords === true && Array.isArray(source.personalRecords)) {
+    snapshot.personalRecords = source.personalRecords
+      .slice(0, 12)
+      .map(projectPersonalRecord)
+      .filter((value): value is PublicPersonalRecord => Boolean(value));
   }
   if (visibility.habitAggregate) {
     const consistency = safeCount(source.habitConsistencyPct, 100);

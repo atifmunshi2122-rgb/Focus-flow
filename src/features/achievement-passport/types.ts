@@ -17,6 +17,12 @@ export interface PassportVisibility {
   habitAggregate: boolean;
   achievements: boolean;
   timeline: boolean;
+  // Passport 3.0 optional owner-controlled visibility categories (default OFF)
+  rankShowcase?: boolean;
+  rankHistory?: boolean;
+  personalRecords?: boolean;
+  academicArchive?: boolean;
+  expandedStats?: boolean;
 }
 
 export const DEFAULT_PASSPORT_VISIBILITY: PassportVisibility = {
@@ -31,12 +37,18 @@ export const DEFAULT_PASSPORT_VISIBILITY: PassportVisibility = {
   habitAggregate: true,
   achievements: true,
   timeline: true,
+  rankShowcase: false,
+  rankHistory: false,
+  personalRecords: false,
+  academicArchive: false,
+  expandedStats: false,
 };
 
 export interface PublicMilestone {
   id: string;
   title: string;
   occurredAtMonth?: string; // YYYY-MM only, omitted when historical date was not recorded
+  category?: 'academic' | 'focus' | 'hunter' | 'achievement' | 'consistency';
 }
 
 export interface PublicAchievement {
@@ -45,6 +57,25 @@ export interface PublicAchievement {
   description?: string;
   rarity: PassportRarity;
   unlockedAtMonth?: string; // YYYY-MM only, omitted when historical date was not recorded
+  category?: 'hunter' | 'academic' | 'focus' | 'consistency' | 'quest' | 'milestone';
+  source?: string;
+}
+
+export interface PublicRankHistoryEntry {
+  id: string;
+  fromRankCode?: string;
+  toRankCode: string;
+  toRankTitle?: string;
+  promotedAtMonth?: string; // YYYY-MM only, omitted when not recorded
+}
+
+export interface PublicPersonalRecord {
+  id: string;
+  label: string;
+  valueText: string;
+  description?: string;
+  recordedAtMonth?: string;
+  category: 'focus' | 'academic' | 'consistency' | 'hunter' | 'achievement';
 }
 
 export interface AchievementPassportSnapshot {
@@ -53,21 +84,38 @@ export interface AchievementPassportSnapshot {
   displayName?: string;
   avatarUrl?: string;
   themeId?: PassportThemeId;
+  rankId?: string;
   rankCode?: string;
   rankTitle?: string;
+  equippedTitle?: string;
+  nextRankId?: string;
+  nextRankCode?: string;
+  nextRankTitle?: string;
+  nextRankRequirementPomodoros?: number;
+  currentRankBasePomodoros?: number;
+  rankProgressPomodoros?: number;
+  rankHistory?: PublicRankHistoryEntry[];
   level?: number;
   xp?: number;
   xpToNextLevel?: number;
   totalFocusSessions?: number;
   totalFocusMinutes?: number;
+  longestFocusSessionMinutes?: number;
+  bestDailyFocusMinutes?: number;
   completedQuestsCount?: number;
   todayVerifiedPomodoros?: number;
   clearedDungeonsCount?: number;
   completedStudyTopicsCount?: number;
+  completedRevisionsCount?: number;
+  completedGoalsCount?: number;
+  verifiedStudySessionsCount?: number;
   academicLevel?: number;
+  academicXp?: number;
+  studyRpgLevel?: number;
   academicMilestones?: PublicMilestone[];
   habitConsistencyPct?: number;
   bestStreakDays?: number;
+  personalRecords?: PublicPersonalRecord[];
   achievements?: PublicAchievement[];
   timeline?: PublicMilestone[];
   metricTrust: MetricTrust;

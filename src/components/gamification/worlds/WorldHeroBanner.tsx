@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Crown, Power, Sparkles, Swords } from 'lucide-react';
+import { Crown, Power, Sparkles } from 'lucide-react';
 import {
   GAME_THEME_SKINS,
   type GameModeSettings,
@@ -11,6 +11,7 @@ import type {
   WorldPresentationAdapter,
   WorldTabId,
 } from '../../../features/gamification/worlds/worldRegistry.ts';
+import { HunterRankArtwork } from '../HunterRankArtwork.tsx';
 
 interface WorldHeroBannerProps {
   skin: GameThemeSkin;
@@ -235,14 +236,25 @@ export const WorldHeroBanner: React.FC<WorldHeroBannerProps> = ({
         {isMinimal ? (
           /* Minimal RPG: Calm Mastery Journal Header */
           <div className="space-y-4">
-            <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-white/10 pb-3">
-              <div>
-                <h2 className="text-xl font-bold tracking-tight text-white">{skin.osTitle}</h2>
-                <p className="mt-0.5 text-xs text-slate-300">{world.heroSubtitle}</p>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+              <div className="flex items-center gap-3.5 min-w-0">
+                <HunterRankArtwork
+                  worldId={world.worldId}
+                  rankId={rankCurrent.rank}
+                  size="sm"
+                  variant="emblem"
+                  isCurrent
+                  priority
+                  reducedMotion={reducedMotion}
+                />
+                <div className="min-w-0">
+                  <h2 className="text-xl font-bold tracking-tight text-white">{skin.osTitle}</h2>
+                  <p className="mt-0.5 text-xs text-slate-300">{world.heroSubtitle}</p>
+                </div>
               </div>
-              <div className="flex items-center gap-2 text-xs font-semibold tabular-nums">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-semibold tabular-nums">
                 <span className="rounded-md border border-white/15 bg-black/35 px-2.5 py-1 text-slate-200">
-                  Lv.{level} · {rankCurrent.rank}
+                  Lv.{level} · {rankCurrent.rank} ({rankCurrent.title})
                 </span>
                 <span className="rounded-md border border-white/15 bg-black/35 px-2.5 py-1 text-slate-300">
                   [{equippedTitle}]
@@ -280,11 +292,23 @@ export const WorldHeroBanner: React.FC<WorldHeroBannerProps> = ({
               </span>
             </div>
             <div className="grid gap-3 md:grid-cols-3 text-xs font-mono tabular-nums">
-              <div className={`${world.plateClassName} p-3 space-y-1.5`}>
-                <div className="text-[10px] text-slate-400">OPERATOR IDENTITY</div>
-                <div className="text-sm font-bold text-white">{rankCurrent.title}</div>
-                <div className="text-[11px]" style={{ color: world.palette.secondaryAccent }}>
-                  CREST: [{equippedTitle}]
+              <div className={`${world.plateClassName} p-3 flex items-center gap-3`}>
+                <HunterRankArtwork
+                  worldId={world.worldId}
+                  rankId={rankCurrent.rank}
+                  size="sm"
+                  variant="card"
+                  isCurrent
+                  priority
+                  reducedMotion={reducedMotion}
+                />
+                <div className="min-w-0 space-y-1">
+                  <div className="text-[10px] text-slate-400">OPERATOR IDENTITY</div>
+                  <div className="text-sm font-bold text-white truncate">{rankCurrent.rank}</div>
+                  <div className="text-[11px] text-slate-200 truncate">{rankCurrent.title}</div>
+                  <div className="text-[10px] truncate" style={{ color: world.palette.secondaryAccent }}>
+                    CREST: [{equippedTitle}]
+                  </div>
                 </div>
               </div>
               <div className={`${world.plateClassName} p-3 space-y-1.5`}>
@@ -320,6 +344,17 @@ export const WorldHeroBanner: React.FC<WorldHeroBannerProps> = ({
         ) : isSouls ? (
           /* Soulsborne: Centered Sanctuary Chronicle Emblem */
           <div className="text-center space-y-3 max-w-2xl mx-auto">
+            <div className="flex justify-center">
+              <HunterRankArtwork
+                worldId={world.worldId}
+                rankId={rankCurrent.rank}
+                size="md"
+                variant="showcase"
+                isCurrent
+                priority
+                reducedMotion={reducedMotion}
+              />
+            </div>
             <div className="inline-flex items-center gap-2 font-mono text-[11px] tracking-[0.2em]" style={{ color: world.palette.goldAccent }}>
               <Crown className="h-3.5 w-3.5" />
               <span>{rankCurrent.rank} • {rankCurrent.title.toUpperCase()}</span>
@@ -351,19 +386,17 @@ export const WorldHeroBanner: React.FC<WorldHeroBannerProps> = ({
           /* Solo Leveling (Asymmetric Dossier) & Jujutsu Kaisen (Shrine Seal Split) */
           <div className={`grid gap-4 ${isJjk ? 'lg:grid-cols-2' : 'lg:grid-cols-[1.3fr_1fr]'} lg:items-end`}>
             <div className="space-y-2.5">
-              <div className="flex items-center gap-3">
-                <div
-                  className={`flex h-12 w-12 shrink-0 items-center justify-center border bg-black/55 shadow-lg backdrop-blur-md ${
-                    isJjk ? 'rounded-full' : 'rounded-xl'
-                  }`}
-                  style={{
-                    borderColor: world.palette.borderActive,
-                    color: world.palette.primaryAccent,
-                  }}
-                >
-                  <Swords className="h-6 w-6" />
-                </div>
-                <div>
+              <div className="flex items-center gap-3.5">
+                <HunterRankArtwork
+                  worldId={world.worldId}
+                  rankId={rankCurrent.rank}
+                  size="md"
+                  variant={isJjk ? 'badge' : 'emblem'}
+                  isCurrent
+                  priority
+                  reducedMotion={reducedMotion}
+                />
+                <div className="min-w-0">
                   <div
                     className="font-mono text-[11px] font-bold tracking-widest"
                     style={{ color: world.palette.primaryAccent }}

@@ -76,6 +76,8 @@ import {
   shouldTriggerEventAnimation,
 } from '../../features/gamification/worlds/worldMotion.ts';
 import { WorldHeroBanner } from './worlds/WorldHeroBanner.tsx';
+import { HunterRankArtwork } from './HunterRankArtwork.tsx';
+import { resolveWorldRankProgression } from '../../features/gamification/hunterRankArtwork.ts';
 import { PROGRESSION_UPDATED_EVENT } from '../../features/gamification/progressionDispatcher.ts';
 
 function formatCountdownMmSs(totalSeconds: number): string {
@@ -241,6 +243,10 @@ export const HunterSystemView: React.FC = () => {
   const rankInfo = useMemo(
     () => resolveThemeRank(hunter.totalPomodoros, skin.ranks),
     [hunter.totalPomodoros, skin.ranks]
+  );
+  const rankProgression = useMemo(
+    () => resolveWorldRankProgression(gameMode.activeTheme, hunter.totalPomodoros),
+    [gameMode.activeTheme, hunter.totalPomodoros]
   );
   const titleEligibility = useMemo(
     () => getTitleEligibility(hunter, { resolvedMistakesCount }),
@@ -714,61 +720,136 @@ export const HunterSystemView: React.FC = () => {
                 </div>
               </div>
 
-              {/* Ascending Rank Monument */}
+              {/* Ascending 7-Rank Progression Gallery */}
               <div
-                className={`${world.frameClassName} p-5 text-slate-100 space-y-3`}
+                className={`${world.frameClassName} p-5 text-slate-100 space-y-4`}
                 style={{ borderColor: world.palette.borderSubtle }}
+                data-rank-progression-gallery={world.worldId}
               >
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-sm font-bold text-white">
                     <Crown className="h-4 w-4" style={{ color: world.palette.goldAccent }} />
-                    <span>{skin.name} Rank Monument</span>
+                    <span>{skin.name} Rank Progression</span>
                   </div>
                   <span className="font-mono text-[11px] text-slate-400 tabular-nums">
-                    {hunter.totalPomodoros} Verified Pomodoros
+                    {rankProgression.unlockedCount}/7 Unlocked · {hunter.totalPomodoros} Verified Pomodoros
                   </span>
                 </div>
 
-                <div className="space-y-1.5 text-xs">
-                  {skin.ranks.map((r) => {
-                    const isCurrent = r.rank === rankInfo.current.rank;
-                    const unlocked = hunter.totalPomodoros >= r.minPomodoros;
+                {/* Current -> Next Rank Summary Strip */}
+                <div
+                  className="rounded-xl border p-3 flex flex-wrap items-center justify-between gap-3"
+                  style={{
+                    borderColor: world.palette.borderActive,
+                    backgroundColor: `${world.palette.primaryAccent}14`,
+                  }}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <HunterRankArtwork
+                      worldId={world.worldId}
+                      rankId={rankProgression.current.rankId}
+                      size="sm"
+                      variant="emblem"
+                      isCurrent
+                      reducedMotion={reducedMotion}
+                    />
+                    <div className="min-w-0">
+                      <div className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+                        Active Rank ({rankProgression.current.rankOrder} of 7)
+                      </div>
+                      <div className="text-sm font-extrabold text-white truncate">
+                        {rankProgression.current.rankName} — {rankProgression.current.rankTitle}
+                      </div>
+                      <div className="text-[11px] text-slate-300 tabular-nums">
+                        {rankProgression.next
+                          ? `${rankProgression.pomodorosToNext} verified Pomodoros to ${rankProgression.next.rankName} (${rankProgression.progressPct}%)`
+                          : 'Maximum rank tier achieved in this world'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="w-full sm:w-32 space-y-1">
+                    <div className="flex justify-between font-mono text-[10px] text-slate-300 tabular-nums">
+                      <span>PROGRESS</span>
+                      <span>{rankProgression.progressPct}%</span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                      <div
+                        className="h-full rounded-full transition-[width] duration-300"
+                        style={{
+                          width: `${rankProgression.progressPct}%`,
+                          backgroundColor: world.palette.goldAccent,
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Full 7-Rank Visual Gallery */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  {rankProgression.items.map(({ entry, status, pomodorosRemaining }) => {
+                    const isCurrent = status === 'current';
+                    const isLocked = status === 'locked';
                     return (
                       <div
-                        key={r.rank}
-                        className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2"
+                        key={entry.rankId}
+                        data-rank-card={entry.rankId}
+                        data-rank-status={status}
+                        className="flex items-center gap-2.5 rounded-xl border px-2.5 py-2 transition-colors"
                         style={{
                           borderColor: isCurrent
                             ? world.palette.borderActive
-                            : unlocked
-                            ? 'rgba(255,255,255,0.14)'
+                            : !isLocked
+                            ? 'rgba(255,255,255,0.16)'
                             : 'rgba(255,255,255,0.06)',
                           backgroundColor: isCurrent
                             ? `${world.palette.primaryAccent}22`
-                            : unlocked
+                            : !isLocked
                             ? 'rgba(255,255,255,0.04)'
-                            : 'transparent',
-                          opacity: unlocked ? 1 : 0.55,
+                            : 'rgba(2,6,23,0.35)',
+                          opacity: isLocked ? 0.65 : 1,
                         }}
                       >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span
-                            className="font-mono font-bold shrink-0"
-                            style={{
-                              color: isCurrent
-                                ? world.palette.goldAccent
-                                : unlocked
-                                ? world.palette.primaryAccent
-                                : '#94A3B8',
-                            }}
-                          >
-                            {r.rank}
-                          </span>
-                          <span className="truncate font-medium text-slate-100">{r.title}</span>
+                        <HunterRankArtwork
+                          worldId={entry.worldId}
+                          rankId={entry.rankId}
+                          size="xs"
+                          variant="card"
+                          locked={isLocked}
+                          isCurrent={isCurrent}
+                          showGlow={isCurrent}
+                          reducedMotion={reducedMotion}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span
+                              className="font-mono font-bold truncate"
+                              style={{
+                                color: isCurrent
+                                  ? world.palette.goldAccent
+                                  : !isLocked
+                                  ? world.palette.primaryAccent
+                                  : '#94A3B8',
+                              }}
+                            >
+                              {entry.rankName}
+                            </span>
+                            <span className="shrink-0 font-mono text-[10px] text-slate-400 tabular-nums">
+                              {isCurrent
+                                ? 'CURRENT'
+                                : !isLocked
+                                ? 'UNLOCKED'
+                                : `${entry.minPomodoros}p`}
+                            </span>
+                          </div>
+                          <div className="truncate text-[11px] font-medium text-slate-200">
+                            {entry.rankTitle}
+                          </div>
+                          {isLocked && pomodorosRemaining > 0 && (
+                            <div className="font-mono text-[10px] text-slate-400 tabular-nums">
+                              {pomodorosRemaining}p remaining
+                            </div>
+                          )}
                         </div>
-                        <span className="shrink-0 font-mono text-[11px] text-slate-400 tabular-nums">
-                          {isCurrent ? 'CURRENT' : `${r.minPomodoros}p`}
-                        </span>
                       </div>
                     );
                   })}

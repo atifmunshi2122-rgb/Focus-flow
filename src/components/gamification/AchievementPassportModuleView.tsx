@@ -19,7 +19,9 @@ import { resolveWorldPresentation } from '../../features/gamification/worlds/wor
 import {
   DEFAULT_PASSPORT_VISIBILITY,
   type PassportVisibility,
+  type PublicPersonalRecord,
 } from '../../features/achievement-passport/types.ts';
+import { resolveCanonicalRankId } from './passport/artwork/RankArtworkManifest.ts';
 import {
   buildPublicPassportProjection,
   type PassportSourceInput,
@@ -130,12 +132,54 @@ export const AchievementPassportModuleView: React.FC = () => {
         publishable: true,
       }));
 
+    const personalRecords: PublicPersonalRecord[] = [];
+    if (verifiedMetrics.bestStreakDays !== undefined && verifiedMetrics.bestStreakDays > 0) {
+      personalRecords.push({
+        id: 'rec_best_streak',
+        label: 'Best Streak',
+        valueText: `${verifiedMetrics.bestStreakDays} days`,
+        description: 'Longest verified active habit streak',
+        category: 'consistency',
+      });
+    }
+    if (verifiedMetrics.completedStudyTopicsCount !== undefined && verifiedMetrics.completedStudyTopicsCount > 0) {
+      personalRecords.push({
+        id: 'rec_study_topics',
+        label: 'Topics Mastered',
+        valueText: verifiedMetrics.completedStudyTopicsCount.toLocaleString(),
+        description: 'Completed Study OS syllabus topics',
+        category: 'academic',
+      });
+    }
+    if (clearedDungeons.length > 0) {
+      personalRecords.push({
+        id: 'rec_gates_cleared',
+        label: 'Gates Cleared',
+        valueText: clearedDungeons.length.toLocaleString(),
+        description: 'Total completed Hunter dungeon portals',
+        category: 'hunter',
+      });
+    }
+
     return {
       displayName: user?.name || firebaseUser?.displayName || 'FocusFlow Hunter',
       avatarUrl: firebaseUser?.photoURL ?? null,
       themeId: themeOverride,
+      rankId: resolveCanonicalRankId(themeOverride, rankInfo.current.rank),
       rankCode: rankInfo.current.rank,
       rankTitle: rankInfo.current.title,
+      equippedTitle: hunter.equippedTitle || undefined,
+      ...(rankInfo.next
+        ? {
+            nextRankId: resolveCanonicalRankId(themeOverride, rankInfo.next.rank),
+            nextRankCode: rankInfo.next.rank,
+            nextRankTitle: rankInfo.next.title,
+            nextRankRequirementPomodoros: rankInfo.next.minPomodoros,
+            currentRankBasePomodoros: rankInfo.current.minPomodoros,
+            rankProgressPomodoros: hunter.totalPomodoros,
+          }
+        : {}),
+      rankHistory: [],
       level: hunter.level,
       xp: hunter.xp,
       xpToNextLevel: xpNeededForLevel(hunter.level),
@@ -145,10 +189,15 @@ export const AchievementPassportModuleView: React.FC = () => {
       todayVerifiedPomodoros: verifiedMetrics.todayVerifiedPomodoros,
       clearedDungeonsCount: clearedDungeons.length,
       completedStudyTopicsCount: verifiedMetrics.completedStudyTopicsCount,
+      completedRevisionsCount: hunter.academic?.completedRevisionsCount,
+      completedGoalsCount: hunter.academic?.completedGoalsCount,
+      verifiedStudySessionsCount: hunter.academic?.studySessionsCount,
       academicLevel: hunter.academic?.academicLevel,
+      academicXp: hunter.academic?.academicXp,
       academicMilestones,
       habitConsistencyPct: verifiedMetrics.habitConsistencyPct,
       bestStreakDays: verifiedMetrics.bestStreakDays,
+      personalRecords,
       achievements: unlockedBadges,
       timeline: gateMilestones,
     };
@@ -162,6 +211,8 @@ export const AchievementPassportModuleView: React.FC = () => {
     themeOverride,
     rankInfo.current.rank,
     rankInfo.current.title,
+    rankInfo.current.minPomodoros,
+    rankInfo.next,
   ]);
 
   const { previewSnapshot, previewError } = useMemo(() => {

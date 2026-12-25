@@ -1082,3 +1082,146 @@ test('17. Passport metrics recover verified cached FocusSessions when Hunter sta
   assert.equal(qrCardSrc.includes('break-all'), false);
   assert.ok(moduleSrc.includes('minmax(0,1.06fr)_minmax(0,1fr)'));
 });
+
+test('18. Passport 3.0 Rank Artwork Manifest maps 5 worlds × 7 canonical tiers uniquely with truthful disk availability', async () => {
+  const {
+    RANK_ARTWORK_MANIFEST,
+    resolveCanonicalRankId,
+    resolveRankArtworkEntry,
+  } = await import('../src/components/gamification/passport/artwork/RankArtworkManifest.ts');
+  const { WORLD_ARTWORK_FOLDERS } = await import(
+    '../src/features/gamification/hunterRankArtwork.ts'
+  );
+
+  assert.equal(RANK_ARTWORK_MANIFEST.length, 35);
+  const keys = new Set<string>();
+  const paths = new Set<string>();
+
+  for (const entry of RANK_ARTWORK_MANIFEST) {
+    const key = `${entry.worldId}:${entry.rankId}`;
+    assert.equal(keys.has(key), false, `Duplicate manifest key: ${key}`);
+    keys.add(key);
+    assert.equal(paths.has(entry.assetPath), false, `Duplicate asset path: ${entry.assetPath}`);
+    paths.add(entry.assetPath);
+    const expectedFolder = WORLD_ARTWORK_FOLDERS[entry.worldId];
+    const expectedPadded = String(entry.rankOrder).padStart(2, '0');
+    assert.equal(entry.assetPath, `/assets/hunter-ranks/${expectedFolder}/rank-${expectedPadded}.webp`);
+    assert.equal(
+      entry.assetAvailable,
+      entry.worldId !== 'minimal_rpg',
+      'Availability must match actual WebP files on disk (28 present, 7 missing in minimal_rpg)'
+    );
+  }
+
+  assert.equal(resolveCanonicalRankId('solo_leveling', 'E'), 'tier_0');
+  assert.equal(resolveCanonicalRankId('solo_leveling', 'Monarch'), 'tier_6');
+  assert.equal(resolveCanonicalRankId('jujutsu_kaisen', 'Grade 2'), 'tier_3');
+  assert.equal(resolveCanonicalRankId('soulsborne', 'Elden Lord'), 'tier_6');
+  assert.equal(resolveCanonicalRankId('cyberpunk', 'Breacher'), 'tier_3');
+  assert.equal(resolveCanonicalRankId('minimal_rpg', 'Grandmaster'), 'tier_6');
+
+  const resolved = resolveRankArtworkEntry('jujutsu_kaisen', 'tier_4');
+  assert.equal(resolved.worldId, 'jujutsu_kaisen');
+  assert.equal(resolved.rankId, 'tier_4');
+  assert.equal(resolved.assetAvailable, true);
+
+  const minimalResolved = resolveRankArtworkEntry('minimal_rpg', 'tier_0');
+  assert.equal(minimalResolved.assetAvailable, false);
+});
+
+test('19. Passport 3.0 visibility gating, private data exclusion, 5-item chronicle & zero Firestore in public components', () => {
+  assert.equal(DEFAULT_PASSPORT_VISIBILITY.rankShowcase, false);
+  assert.equal(DEFAULT_PASSPORT_VISIBILITY.rankHistory, false);
+  assert.equal(DEFAULT_PASSPORT_VISIBILITY.personalRecords, false);
+  assert.equal(DEFAULT_PASSPORT_VISIBILITY.academicArchive, false);
+  assert.equal(DEFAULT_PASSPORT_VISIBILITY.expandedStats, false);
+
+  const source = {
+    displayName: 'Shadow Hunter',
+    rankId: 'tier_1',
+    rankCode: 'D',
+    rankTitle: 'Official Hunter',
+    nextRankId: 'tier_2',
+    nextRankCode: 'C',
+    nextRankTitle: 'Skilled Hunter',
+    nextRankRequirementPomodoros: 50,
+    currentRankBasePomodoros: 10,
+    rankProgressPomodoros: 22,
+    rankHistory: [{ id: 'rh_1', fromRankCode: 'E', toRankCode: 'D', promotedAt: '2026-11-01' }],
+    personalRecords: [{ id: 'pr_1', label: 'Best Streak', valueText: '14 days', category: 'consistency' }],
+    academicXp: 250,
+    studyRpgLevel: 5,
+    completedRevisionsCount: 12,
+    longestFocusSessionMinutes: 90,
+    bestDailyFocusMinutes: 180,
+    privateStudyNotes: 'MUST_NOT_LEAK',
+    email: 'secret@example.com',
+  };
+
+  // Default visibility excludes all new Passport 3.0 optional sections
+  const defaultSnap = buildPublicPassportProjection(source, DEFAULT_PASSPORT_VISIBILITY);
+  assert.equal(defaultSnap.nextRankCode, undefined);
+  assert.equal(defaultSnap.rankHistory, undefined);
+  assert.equal(defaultSnap.personalRecords, undefined);
+  assert.equal(defaultSnap.academicXp, undefined);
+  assert.equal(defaultSnap.longestFocusSessionMinutes, undefined);
+  assert.equal('privateStudyNotes' in defaultSnap, false);
+  assert.equal('email' in defaultSnap, false);
+
+  // Explicit opt-in includes only allowed fields
+  const optInVis = {
+    ...DEFAULT_PASSPORT_VISIBILITY,
+    rankShowcase: true,
+    rankHistory: true,
+    personalRecords: true,
+    academicArchive: true,
+    expandedStats: true,
+  };
+  assert.ok(validateVisibilityOptions(optInVis));
+  const fullSnap = buildPublicPassportProjection(source, optInVis);
+  assert.equal(fullSnap.nextRankCode, 'C');
+  assert.equal(fullSnap.rankProgressPomodoros, 22);
+  assert.equal(fullSnap.rankHistory?.length, 1);
+  assert.equal(fullSnap.personalRecords?.length, 1);
+  assert.equal(fullSnap.academicXp, 250);
+  assert.equal(fullSnap.studyRpgLevel, 5);
+  assert.equal(fullSnap.longestFocusSessionMinutes, 90);
+  assert.equal('privateStudyNotes' in fullSnap, false);
+  assert.equal('email' in fullSnap, false);
+
+  // Static checks on Passport 3.0 components
+  const repoRoot = path.resolve(import.meta.dirname, '..');
+  const passport3Files = [
+    'src/components/gamification/passport/PassportIdentityHero.tsx',
+    'src/components/gamification/passport/HunterRankShowcase.tsx',
+    'src/components/gamification/passport/PassportProgressionTelemetry.tsx',
+    'src/components/gamification/passport/PassportPersonalRecords.tsx',
+    'src/components/gamification/passport/PassportAchievementGallery.tsx',
+    'src/components/gamification/passport/PassportAcademicArchive.tsx',
+    'src/components/gamification/passport/PassportMilestoneChronicle.tsx',
+    'src/components/gamification/passport/PassportIdentityShareCard.tsx',
+    'src/components/gamification/passport/IdentityRevealPanel.tsx',
+    'src/components/gamification/passport/artwork/RankArtworkFrame.tsx',
+    'src/components/gamification/passport/artwork/RankArtworkLoader.tsx',
+    'src/components/gamification/passport/artwork/RankArtworkFallback.tsx',
+  ];
+  for (const rel of passport3Files) {
+    const content = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+    assert.equal(content.includes('firestoreService'), false, `${rel} must not use firestoreService`);
+    assert.equal(content.includes('onSnapshot'), false, `${rel} must not use onSnapshot`);
+    assert.equal(content.includes('AppContext'), false, `${rel} must not import AppContext`);
+  }
+
+  const chronicleSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/components/gamification/passport/PassportMilestoneChronicle.tsx'),
+    'utf8'
+  );
+  assert.ok(chronicleSrc.includes('INITIAL_VISIBLE_COUNT = 5'));
+  assert.ok(chronicleSrc.includes('View All Milestones'));
+
+  const rankShowcaseSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/components/gamification/passport/HunterRankShowcase.tsx'),
+    'utf8'
+  );
+  assert.ok(rankShowcaseSrc.includes('No historical rank transitions have been recorded yet'));
+});

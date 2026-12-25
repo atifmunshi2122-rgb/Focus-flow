@@ -101,11 +101,13 @@ import RankEvolutionSection from './RankEvolutionSection.tsx';
 import PersonalizationModal from './PersonalizationModal.tsx';
 import TrophyRoomSection from './TrophyRoomSection.tsx';
 import { TrophyArtIcon } from './TrophyArtIcons.tsx';
+import { TitleCollectionView } from './titles/TitleCollectionView.tsx';
 
 type GamificationSubTab =
   | 'overview'
   | 'gaming_zone'
   | 'achievements'
+  | 'titles'
   | 'trophy_room'
   | 'rank_evolution'
   | 'leaderboard'
@@ -968,6 +970,7 @@ export const GamificationHubView: React.FC = () => {
                 label: `Achievements (${unlockedCount}/${achievements.length})`,
                 icon: Award,
               },
+              { id: 'titles', label: 'Reward Titles (10K)', icon: Sparkles },
               { id: 'trophy_room', label: 'Trophy Room', icon: Medal },
               { id: 'rank_evolution', label: 'Ranks', icon: Shield },
               { id: 'leaderboard', label: 'Leaderboard', icon: Trophy },
@@ -1594,6 +1597,41 @@ export const GamificationHubView: React.FC = () => {
                 </>
               )}
             </div>
+          )}
+
+          {/* REWARD TITLES (10,000 STATIC CATALOG) */}
+          {subTab === 'titles' && (
+            <TitleCollectionView
+              uid={currentUserId}
+              metrics={{
+                completed_sessions: rawSessions.filter((s) => s.status === 'completed' || s.completed).length,
+                total_focus_minutes: Math.round(
+                  rawSessions
+                    .filter((s) => s.status === 'completed' || s.completed)
+                    .reduce((sum, s) => sum + (s.durationMinutes || 0), 0)
+                ),
+                long_focus_sessions: rawSessions.filter(
+                  (s) => (s.status === 'completed' || s.completed) && (s.durationMinutes || 0) >= 45
+                ).length,
+                study_sessions: rawSessions.filter(
+                  (s) => (s.status === 'completed' || s.completed) && Boolean(s.subjectCode || s.topicId)
+                ).length,
+                completed_topics: rawTopics.filter(
+                  (t) => !t.deletedAt && Boolean(t.theory && t.practice)
+                ).length,
+                completed_tasks: rawTasks.filter(
+                  (t) => !t.deletedAt && (t.status === 'completed' || (t as unknown as { completed?: boolean }).completed === true)
+                ).length,
+                habit_checkins: habits.reduce(
+                  (sum, h) => sum + (Array.isArray(h.completedDates) ? h.completedDates.length : 0),
+                  0
+                ),
+                active_days: Object.keys(dailyActivityMap).length,
+                active_weeks: Math.floor(Object.keys(dailyActivityMap).length / 7),
+                streak_days: profile?.longestStreak ?? 0,
+              }}
+              onNotify={(msg, tone) => showToast?.(msg, tone || 'info')}
+            />
           )}
 
           {/* TROPHY ROOM */}

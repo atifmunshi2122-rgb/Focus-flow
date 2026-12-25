@@ -63,6 +63,11 @@ const VISIBILITY_FIELDS: Array<{
   { key: 'habitAggregate', label: 'Habit Aggregate', hint: '30d consistency % & best streak' },
   { key: 'achievements', label: 'Achievements', hint: 'Unlocked trophies & rarities' },
   { key: 'timeline', label: 'Milestone Timeline', hint: 'Chronological gate clears' },
+  { key: 'rankShowcase', label: 'Rank Showcase', hint: 'Next rank target & progress bar (OFF by default)' },
+  { key: 'rankHistory', label: 'Rank History', hint: 'Recorded rank transitions only (OFF by default)' },
+  { key: 'personalRecords', label: 'Personal Bests', hint: 'Verified record chamber (OFF by default)' },
+  { key: 'academicArchive', label: 'Academic Archive', hint: 'Aggregated study counts & Acad. XP (OFF by default)' },
+  { key: 'expandedStats', label: 'Expanded Telemetry', hint: 'Longest & best daily focus (OFF by default)' },
 ];
 
 function loadLocalOwnerShare(uid: string | null): StoredOwnerShare | null {
