@@ -1,0 +1,217 @@
+import React, { useEffect, useState } from 'react';
+import { Crown, Sparkles, Swords, X } from 'lucide-react';
+import { useApp } from '../../../context/AppContext.tsx';
+import {
+  emitSystemToast,
+  GAME_MODE_EVENT,
+  GAME_THEME_SKINS,
+  loadGameModeSettings,
+  saveGameModeSettings,
+  type GameImmersionLevel,
+  type GameModeSettings,
+  type GameThemeId,
+} from './gameModeStore.ts';
+import { loadHunterState, resolveHunterRank } from '../hunterSystemEngine.ts';
+import { ThemeBadge, ThemeButton } from '../../../components/ui/ThemePrimitives.tsx';
+
+export const GameModeToggle: React.FC = () => {
+  const { firebaseUser, setCurrentTab } = useApp();
+  const uid = firebaseUser?.uid ?? null;
+
+  const [settings, setSettings] = useState<GameModeSettings>(() => loadGameModeSettings(uid));
+  const [modalOpen, setModalOpen] = useState(false);
+  const [selectedTheme, setSelectedTheme] = useState<GameThemeId>(settings.activeTheme);
+  const [selectedImmersion, setSelectedImmersion] = useState<GameImmersionLevel>(
+    settings.immersionLevel
+  );
+
+  useEffect(() => {
+    const loaded = loadGameModeSettings(uid);
+    setSettings(loaded);
+    setSelectedTheme(loaded.activeTheme);
+    setSelectedImmersion(loaded.immersionLevel);
+  }, [uid]);
+
+  useEffect(() => {
+    const onChange = (e: Event) => {
+      const detail = (e as CustomEvent<GameModeSettings>).detail;
+      if (detail) setSettings(detail);
+    };
+    window.addEventListener(GAME_MODE_EVENT, onChange);
+    return () => window.removeEventListener(GAME_MODE_EVENT, onChange);
+  }, []);
+
+  const hunter = settings.gameModeEnabled ? loadHunterState(uid) : null;
+  const rank = hunter ? resolveHunterRank(hunter.totalPomodoros).current : null;
+
+  const handleToggleClick = () => {
+    if (settings.gameModeEnabled) {
+      setCurrentTab('hunter_system');
+      return;
+    }
+    setSelectedTheme(settings.activeTheme);
+    setSelectedImmersion(settings.immersionLevel);
+    setModalOpen(true);
+  };
+
+  const handleAwaken = () => {
+    const next: GameModeSettings = {
+      ...settings,
+      gameModeEnabled: true,
+      hasCompletedSetup: true,
+      activeTheme: selectedTheme,
+      immersionLevel: selectedImmersion,
+      soundEnabled: selectedImmersion === 'full',
+      updatedAt: new Date().toISOString(),
+    };
+    saveGameModeSettings(uid, next);
+    setSettings(next);
+    setModalOpen(false);
+    const currentHunter = loadHunterState(uid);
+    const currentRank = resolveHunterRank(currentHunter.totalPomodoros).current;
+    emitSystemToast({
+      themeId: selectedTheme,
+      headline: `Player Awakened: ${currentRank.rank}-Rank (${currentRank.title})`,
+      rewards: [selectedImmersion === 'full' ? 'Full Immersion' : 'Lite Mode'],
+    });
+  };
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={handleToggleClick}
+        className={`cursor-pointer hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[34px] rounded-lg border text-xs font-semibold transition-all shrink-0 ${
+          settings.gameModeEnabled
+            ? 'border-sky-400/55 bg-sky-500/15 text-sky-700 dark:text-sky-300'
+            : 'border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]'
+        }`}
+        style={{ borderRadius: 'var(--ff-radius-button)' }}
+        title={
+          settings.gameModeEnabled
+            ? 'Open Hunter System (Game Mode ON)'
+            : 'Activate Opt-In Game Mode (Default OFF)'
+        }
+      >
+        {settings.gameModeEnabled && rank && hunter ? (
+          <>
+            <Crown className="h-3.5 w-3.5" />
+            <span>
+              {rank.rank}-Rank • Lv.{hunter.level}
+            </span>
+          </>
+        ) : (
+          <>
+            <Swords className="h-3.5 w-3.5 opacity-75" />
+            <span>Game Mode: OFF</span>
+          </>
+        )}
+      </button>
+
+      {modalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Awaken Game Mode"
+        >
+          <div className="w-full max-w-lg rounded-2xl border border-sky-400/55 bg-slate-900/95 p-5 text-slate-100 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="font-mono text-xs tracking-widest text-sky-300">
+                  [ SYSTEM NOTICE ]
+                </div>
+                <h3 className="mt-1 text-lg font-bold">Activate Opt-In Game Mode?</h3>
+                <p className="text-xs text-slate-300">
+                  Turn it OFF anytime without losing earned XP, ranks, or Shadow Soldiers.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                className="rounded-lg p-1 text-slate-300 hover:bg-white/10"
+                aria-label="Close"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4">
+              <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-300">
+                1. Choose Theme Pack
+              </div>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {GAME_THEME_SKINS.map((skin) => {
+                  const active = selectedTheme === skin.id;
+                  return (
+                    <button
+                      key={skin.id}
+                      type="button"
+                      onClick={() => setSelectedTheme(skin.id)}
+                      className={`rounded-xl border p-3 text-left transition-all ${
+                        active
+                          ? 'border-sky-400 bg-sky-500/20'
+                          : 'border-white/15 bg-white/5 hover:bg-white/10'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-xs font-bold">{skin.name}</span>
+                        {skin.recommended && <ThemeBadge tone="info">Recommended</ThemeBadge>}
+                      </div>
+                      <p className="mt-1 text-[11px] text-slate-300">{skin.vibe}</p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="mt-4">
+              <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-300">
+                2. Immersion Level
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setSelectedImmersion('lite')}
+                  className={`rounded-xl border p-2.5 text-left ${
+                    selectedImmersion === 'lite'
+                      ? 'border-sky-400 bg-sky-500/20'
+                      : 'border-white/15 bg-white/5'
+                  }`}
+                >
+                  <div className="font-bold">Lite Mode</div>
+                  <div className="text-[11px] text-slate-300">
+                    Ranks, Quests & clean System toasts
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedImmersion('full')}
+                  className={`rounded-xl border p-2.5 text-left ${
+                    selectedImmersion === 'full'
+                      ? 'border-sky-400 bg-sky-500/20'
+                      : 'border-white/15 bg-white/5'
+                  }`}
+                >
+                  <div className="font-bold">Full Immersion</div>
+                  <div className="text-[11px] text-slate-300">
+                    Adds Focus Aura, Loot & Boss Raids
+                  </div>
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-5 flex justify-end gap-2">
+              <ThemeButton variant="secondary" onClick={() => setModalOpen(false)}>
+                Cancel
+              </ThemeButton>
+              <ThemeButton variant="primary" onClick={handleAwaken}>
+                <Sparkles className="h-4 w-4" /> Awaken Game Mode
+              </ThemeButton>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+};

@@ -7,6 +7,7 @@ import { RollingTimerDigits, useMotionPreferences } from '../ui/MotionPrimitives
 import { MOTION_DURATION, MOTION_EASING } from '../../theme/motionTokens.ts';
 import { NotificationCenter } from '../common/NotificationCenter.tsx';
 import { AmbientMixerPopover } from '../common/AmbientMixerPopover.tsx';
+import { GameModeToggle } from '../../features/gamification/gameMode/GameModeToggle.tsx';
 import type { QuickActionType } from '../common/QuickActionModal.tsx';
 import {
   Menu,
@@ -325,6 +326,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
 
         {/* Secondary Utilities: Inline on xl+, compact overflow menu on sm..lg */}
         <div className="hidden xl:flex items-center gap-1.5">
+          <GameModeToggle />
           <AmbientMixerPopover />
           <button
             type="button"
@@ -384,7 +386,8 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
             <div className="absolute right-0 top-full mt-2 w-56 rounded-xl bg-[var(--ff-surface-elevated)] border border-[var(--ff-border-color)] shadow-2xl p-2 z-50 space-y-1">
               <div className="px-2 py-1 flex items-center justify-between text-xs text-[var(--ff-text-secondary)]">
                 <span>Ambient Mixer</span>
-                <AmbientMixerPopover />
+                <GameModeToggle />
+          <AmbientMixerPopover />
               </div>
               <button
                 type="button"

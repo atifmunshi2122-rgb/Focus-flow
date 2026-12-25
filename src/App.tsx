@@ -38,6 +38,11 @@ import { acquireScreenWakeLock, releaseScreenWakeLock } from './lib/wakeLock.ts'
 import { api } from './lib/api.ts';
 import { getTodayDateString } from './lib/dateTime.ts';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
+import {
+  GAME_MODE_EVENT,
+  loadGameModeSettings,
+  type GameModeSettings,
+} from './features/gamification/gameMode/gameModeStore.ts';
 
 // Resilient lazy loader: retries once after a short backoff on transient chunk/module fetch errors
 function lazyWithRetry<T extends React.ComponentType<any>>(
@@ -77,6 +82,8 @@ const StudyView = lazyWithRetry(() => import('./components/study/StudyView.tsx')
 const StudyLeaderboardView = lazyWithRetry(() => import('./components/study/StudyLeaderboardView.tsx').then((m) => ({ default: m.StudyLeaderboardView })));
 const GamificationHubView = lazyWithRetry(() => import('./components/gamification/GamificationHubView.tsx').then((m) => ({ default: m.GamificationHubView })));
 const HunterSystemView = lazyWithRetry(() => import('./components/gamification/HunterSystemView.tsx').then((m) => ({ default: m.HunterSystemView })));
+const SystemToastHost = lazyWithRetry(() => import('./features/gamification/gameMode/SystemToastHost.tsx').then((m) => ({ default: m.SystemToastHost })));
+const FocusAuraOverlay = lazyWithRetry(() => import('./features/gamification/gameMode/FocusAuraOverlay.tsx').then((m) => ({ default: m.FocusAuraOverlay })));
 const SocialHubView = lazyWithRetry(() => import('./components/social/SocialHubView.tsx').then((m) => ({ default: m.SocialHubView })));
 const SmartPlannerHubView = lazyWithRetry(() => import('./components/planner/SmartPlannerHubView.tsx').then((m) => ({ default: m.SmartPlannerHubView })));
 const MyHomeView = lazyWithRetry(() => import('./components/home/MyHomeView.tsx').then((m) => ({ default: m.MyHomeView })));
@@ -250,6 +257,19 @@ const MainContent: React.FC = () => {
   const [quickActionContext, setQuickActionContext] = useState<'global' | 'finance' | 'calendar'>('global');
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [guestBannerDismissed, setGuestBannerDismissed] = useState(false);
+  const [gameModeEnabled, setGameModeEnabled] = useState(() =>
+    loadGameModeSettings(firebaseUser?.uid).gameModeEnabled
+  );
+
+  useEffect(() => {
+    setGameModeEnabled(loadGameModeSettings(firebaseUser?.uid).gameModeEnabled);
+    const onGm = (e: Event) => {
+      const detail = (e as CustomEvent<GameModeSettings>).detail;
+      if (detail) setGameModeEnabled(detail.gameModeEnabled);
+    };
+    window.addEventListener(GAME_MODE_EVENT, onGm);
+    return () => window.removeEventListener(GAME_MODE_EVENT, onGm);
+  }, [firebaseUser?.uid]);
 
   const handleOpenQuickAction = (
     initialType?: QuickActionType | string,
@@ -1305,6 +1325,12 @@ const MainContent: React.FC = () => {
 
       {/* Notification Toast Container */}
       <ToastContainer />
+      {gameModeEnabled && (
+        <Suspense fallback={null}>
+          <SystemToastHost />
+          <FocusAuraOverlay />
+        </Suspense>
+      )}
 
       {/* PWA Update Available Banner */}
       {waitingSw && (

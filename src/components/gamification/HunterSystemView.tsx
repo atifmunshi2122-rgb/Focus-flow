@@ -38,6 +38,14 @@ import {
 } from '../../features/gamification/hunterSystemEngine.ts';
 import { api } from '../../lib/api.ts';
 import { getTodayDateString } from '../../lib/dateTime.ts';
+import {
+  GAME_MODE_EVENT,
+  GAME_THEME_SKINS,
+  loadGameModeSettings,
+  saveGameModeSettings,
+  type GameModeSettings,
+  type GameThemeId,
+} from '../../features/gamification/gameMode/gameModeStore.ts';
 
 type HunterTab = 'status' | 'quests' | 'dungeons' | 'legion';
 
@@ -63,6 +71,17 @@ export const HunterSystemView: React.FC = () => {
   const [soldierStat, setSoldierStat] = useState<HunterStatKey>('STR');
   const [todayTasksDone, setTodayTasksDone] = useState(0);
   const [todayExpensesCount, setTodayExpensesCount] = useState(0);
+  const [gameMode, setGameMode] = useState<GameModeSettings>(() => loadGameModeSettings(uid));
+
+  useEffect(() => {
+    setGameMode(loadGameModeSettings(uid));
+    const onGm = (e: Event) => {
+      const detail = (e as CustomEvent<GameModeSettings>).detail;
+      if (detail) setGameMode(detail);
+    };
+    window.addEventListener(GAME_MODE_EVENT, onGm);
+    return () => window.removeEventListener(GAME_MODE_EVENT, onGm);
+  }, [uid]);
 
   useEffect(() => {
     setHunter(loadHunterState(uid, todayStr));
@@ -199,6 +218,65 @@ export const HunterSystemView: React.FC = () => {
               />
             </div>
           </div>
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-current/10 p-3 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <ThemeBadge tone={gameMode.gameModeEnabled ? 'success' : 'neutral'}>
+              {gameMode.gameModeEnabled ? 'Game Mode: ON' : 'Game Mode: OFF (Default)'}
+            </ThemeBadge>
+            <select
+              value={gameMode.activeTheme}
+              onChange={(e) => {
+                const next = { ...gameMode, activeTheme: e.target.value as GameThemeId };
+                saveGameModeSettings(uid, next);
+                setGameMode(next);
+              }}
+              className="ff-input"
+              aria-label="Game Mode Theme Skin"
+            >
+              {GAME_THEME_SKINS.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+            <ThemeButton
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                const next = {
+                  ...gameMode,
+                  immersionLevel: gameMode.immersionLevel === 'full' ? ('lite' as const) : ('full' as const),
+                };
+                saveGameModeSettings(uid, next);
+                setGameMode(next);
+              }}
+            >
+              Immersion: {gameMode.immersionLevel === 'full' ? 'Full' : 'Lite'}
+            </ThemeButton>
+          </div>
+          <ThemeButton
+            size="sm"
+            variant={gameMode.gameModeEnabled ? 'danger' : 'primary'}
+            onClick={() => {
+              const next = {
+                ...gameMode,
+                gameModeEnabled: !gameMode.gameModeEnabled,
+                hasCompletedSetup: true,
+              };
+              saveGameModeSettings(uid, next);
+              setGameMode(next);
+              showToast(
+                next.gameModeEnabled
+                  ? 'Opt-In Game Mode activated!'
+                  : 'Game Mode turned OFF (all progress preserved).',
+                'info'
+              );
+            }}
+          >
+            {gameMode.gameModeEnabled ? 'Turn Game Mode OFF' : 'Turn Game Mode ON'}
+          </ThemeButton>
         </div>
 
         <div className="mt-4">

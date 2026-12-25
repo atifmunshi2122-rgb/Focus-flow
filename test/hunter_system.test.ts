@@ -11,6 +11,13 @@ import {
   summonShadowSoldier,
   useHunterLootItem,
 } from '../src/features/gamification/hunterSystemEngine.ts';
+import {
+  createDefaultGameModeSettings,
+  getThemeSkin,
+  loadGameModeSettings,
+  saveGameModeSettings,
+  shouldAwardGameEvent,
+} from '../src/features/gamification/gameMode/gameModeStore.ts';
 
 const memStore = new Map<string, string>();
 if (typeof globalThis.localStorage === 'undefined') {
@@ -79,4 +86,35 @@ test('Stat allocation, dungeon creation, loot usage, and Shadow Soldier summonin
   const stretched = markDailyStretchQuest(u1, '2026-12-25');
   assert.equal(stretched.dailyQuests.breakStretched, true);
   assert.equal(stretched.stats.VIT, 6);
+});
+
+test('Opt-In Game Mode defaults to OFF, respects trackXpWhileOff, and swaps theme skins', () => {
+  memStore.clear();
+  const def = createDefaultGameModeSettings();
+  assert.equal(def.gameModeEnabled, false);
+  assert.equal(def.activeTheme, 'solo_leveling');
+  assert.equal(def.immersionLevel, 'lite');
+  assert.deepEqual(shouldAwardGameEvent(def), { recordState: false, showUiToast: false });
+
+  const loaded = loadGameModeSettings('gm_user_1');
+  assert.equal(loaded.gameModeEnabled, false);
+
+  saveGameModeSettings('gm_user_1', {
+    ...loaded,
+    trackXpWhileOff: true,
+  });
+  assert.deepEqual(shouldAwardGameEvent(loadGameModeSettings('gm_user_1')), {
+    recordState: true,
+    showUiToast: false,
+  });
+
+  saveGameModeSettings('gm_user_1', {
+    ...loaded,
+    gameModeEnabled: true,
+    activeTheme: 'jujutsu_kaisen',
+    immersionLevel: 'full',
+  });
+  const active = loadGameModeSettings('gm_user_1');
+  assert.deepEqual(shouldAwardGameEvent(active), { recordState: true, showUiToast: true });
+  assert.equal(getThemeSkin(active.activeTheme).systemTag, '[ BINDING VOW ]');
 });
