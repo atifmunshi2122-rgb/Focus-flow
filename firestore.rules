@@ -3373,7 +3373,10 @@ service cloud.firestore {
         && request.resource.data.submittedCode.matches('^[0-9]{6}$')
         && get(/databases/$(database)/documents/systemConfig/sonGeminiActivation).data.enabled == true
         && (
-          request.resource.data.submittedCode == get(/databases/$(database)/documents/systemConfig/sonGeminiActivation).data.activationCode
+          (
+            get(/databases/$(database)/documents/systemConfig/sonGeminiActivation).data.activationCode is string
+            && request.resource.data.submittedCode == get(/databases/$(database)/documents/systemConfig/sonGeminiActivation).data.activationCode.trim()
+          )
           || (
             get(/databases/$(database)/documents/systemConfig/sonGeminiActivation).data.activationCode is int
             && request.resource.data.submittedCode == string(get(/databases/$(database)/documents/systemConfig/sonGeminiActivation).data.activationCode)
