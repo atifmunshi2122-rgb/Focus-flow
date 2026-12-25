@@ -617,7 +617,64 @@ export const TaskManager: React.FC = () => {
         await Promise.allSettled(targets.map((t) => api.updateTask(t.id, { important: true })));
         showToast(`Marked ${targets.length} task(s) as Important`, 'success');
       } else if (action === 'complete') {
+        const newlyCompleted = targets.filter((t) => t.status !== 'completed');
         await Promise.all(targets.map((t) => api.updateTask(t.id, { status: 'completed' })));
+        const nowIso = new Date().toISOString();
+        for (const t of newlyCompleted) {
+          void emitVerifiedProgressionEvent({
+            ownerUid: activeUid,
+            eventType: 'TASK_COMPLETED',
+            sourceModule: 'tasks',
+            sourceRecordId: t.id,
+            occurredAt: nowIso,
+            evidence: {
+              title: t.title,
+              timezone: settings?.timezone,
+              verified: true,
+            },
+          });
+        }
+        const linkedTasks = newlyCompleted.filter(
+          (t) => t.topicId || t.subjectCode || (t.subtasks && t.subtasks.length > 0)
+        );
+        if (linkedTasks.length > 0) {
+          void (async () => {
+            try {
+              const [allTopics, allSubjects] = await Promise.all([
+                api.getStudyTopics(),
+                api.getStudySubjects(),
+              ]);
+              for (const t of linkedTasks) {
+                const updatedTask = { ...t, status: 'completed' as const, completedAt: nowIso };
+                const progressRes = await syncStudyProgressFromTask(
+                  updatedTask,
+                  allTopics,
+                  allSubjects,
+                  (tp) => api.saveStudyTopic(tp),
+                  (sb) => api.saveStudySubject(sb)
+                );
+                for (const masterTopicId of progressRes.updatedTopicIds) {
+                  const matchedTopic = allTopics.find((tp) => tp.id === masterTopicId);
+                  void emitVerifiedProgressionEvent({
+                    ownerUid: activeUid,
+                    eventType: 'STUDY_TOPIC_COMPLETED',
+                    sourceModule: 'study_os',
+                    sourceRecordId: masterTopicId,
+                    occurredAt: nowIso,
+                    evidence: {
+                      title: matchedTopic?.subtopic || matchedTopic?.topic || t.title,
+                      subjectCode: matchedTopic?.subjectCode || t.subjectCode || undefined,
+                      timezone: settings?.timezone,
+                      verified: true,
+                    },
+                  });
+                }
+              }
+            } catch (err) {
+              console.error('Failed to sync study progress from bulk complete:', err);
+            }
+          })();
+        }
         playTaskCompleteSound(settings?.soundEnabled ?? true, settings?.soundVolume);
         showToast(`Completed ${targets.length} task(s)!`, 'success');
       } else {

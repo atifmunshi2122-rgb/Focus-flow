@@ -28,6 +28,7 @@
 import { api } from '../api.ts';
 import { getSheetHubWriteAccessToken } from '../firebase.ts';
 import { sheetHubStore } from './sheetHubStore.ts';
+import { dispatchPersistedTopicTransition } from '../../features/gamification/topicProgressionBridge.ts';
 import { parseBooleanDone, isSummaryOrInvalidSyllabusRow } from './sheetToStudyTransformer.ts';
 import type {
   PendingTopicWriteback,
@@ -1052,17 +1053,27 @@ export async function pollAndSyncGoogleSheetsToStudyOS(
         Boolean(matchedTopic.theory) !== isDone || Boolean(matchedTopic.practice) !== isDone;
       if (!needsUpdate) return;
 
-      matchedTopic.theory = isDone;
-      matchedTopic.practice = isDone;
-      if (rowUid && !matchedTopic.sourceRowId) {
-        matchedTopic.sourceRowId = rowUid;
-      }
-      matchedTopic.updatedAt = nowIso;
+      const beforeTopic: StudyTopic = { ...matchedTopic };
+      const updatedTopic: StudyTopic = {
+        ...matchedTopic,
+        theory: isDone,
+        practice: isDone,
+        sourceRowId: matchedTopic.sourceRowId || rowUid,
+        updatedAt: nowIso,
+      };
 
       try {
-        await api.saveStudyTopic(matchedTopic);
+        await api.saveStudyTopic(updatedTopic);
+        Object.assign(matchedTopic, updatedTopic);
         totalUpdatedTopics++;
-        affectedSubjectCodes.add(matchedTopic.subjectCode);
+        affectedSubjectCodes.add(updatedTopic.subjectCode);
+        void dispatchPersistedTopicTransition({
+          uid: userId,
+          before: beforeTopic,
+          after: updatedTopic,
+          sourceModule: 'study_os',
+          occurredAt: nowIso,
+        });
       } catch (saveErr) {
         console.warn('[SheetStudySync] Could not save updated topic:', saveErr);
       }
@@ -1413,6 +1424,14 @@ export async function syncSheetRowCheckboxToStudyOS(input: {
   };
 
   await api.saveStudyTopic(updatedTopic);
+
+  void dispatchPersistedTopicTransition({
+    uid: connection.userId || matchedTopic.userId || 'usr_guest',
+    before: matchedTopic,
+    after: updatedTopic,
+    sourceModule: 'study_os',
+    occurredAt: nowIso,
+  });
 
   // Update subject completedSubtopics count cleanly
   const subject = activeSubjects.find((s) => s.code === matchedTopic!.subjectCode);

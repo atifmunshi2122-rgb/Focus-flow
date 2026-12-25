@@ -17,6 +17,7 @@ import {
   stopAmbientMixer,
 } from '../../lib/ambientAudio.ts';
 import { api } from '../../lib/api.ts';
+import { patchAndDispatchTopicFlag } from '../../features/gamification/topicProgressionBridge.ts';
 import { DEFAULT_TIMEZONE, getTodayDateString } from '../../lib/dateTime.ts';
 import { saveTimerState } from '../../lib/timerEngine.ts';
 import { playAlertTone } from '../../lib/sound.ts';
@@ -603,9 +604,19 @@ export const PomodoroTimer: React.FC = () => {
       });
 
       if (manualTopicId && manualActivityType === 'practice') {
-        api.saveStudyTopic({ id: manualTopicId, practice: true }).catch(console.warn);
+        void patchAndDispatchTopicFlag({
+          uid: firebaseUser?.uid,
+          topicId: manualTopicId,
+          flag: 'practice',
+          timezone: userTimezone,
+        }).catch(console.warn);
       } else if (manualTopicId && manualActivityType === 'theory') {
-        api.saveStudyTopic({ id: manualTopicId, theory: true }).catch(console.warn);
+        void patchAndDispatchTopicFlag({
+          uid: firebaseUser?.uid,
+          topicId: manualTopicId,
+          flag: 'theory',
+          timezone: userTimezone,
+        }).catch(console.warn);
       }
 
       setSessions((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);

@@ -84,6 +84,7 @@ import {
   recordVerifiedFocusCompletion,
   verifyFocusCompletionEvidence,
 } from '../features/gamification/hunterSystemEngine.ts';
+import { patchAndDispatchTopicFlag } from '../features/gamification/topicProgressionBridge.ts';
 import {
   emitVerifiedProgressionEvent,
   notifyProgressionUpdated,
@@ -1702,9 +1703,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           clearTimerState(storage, targetUserId);
 
           if (timerState.activeStudyTopicId && timerState.activeStudyActivityType === 'practice') {
-            api.saveStudyTopic({ id: timerState.activeStudyTopicId, practice: true }).catch(console.warn);
+            void patchAndDispatchTopicFlag({
+              uid: targetUserId || auth.currentUser?.uid,
+              topicId: timerState.activeStudyTopicId,
+              flag: 'practice',
+              timezone: settingsRef.current?.timezone,
+            }).catch(console.warn);
           } else if (timerState.activeStudyTopicId && timerState.activeStudyActivityType === 'theory') {
-            api.saveStudyTopic({ id: timerState.activeStudyTopicId, theory: true }).catch(console.warn);
+            void patchAndDispatchTopicFlag({
+              uid: targetUserId || auth.currentUser?.uid,
+              topicId: timerState.activeStudyTopicId,
+              flag: 'theory',
+              timezone: settingsRef.current?.timezone,
+            }).catch(console.warn);
           }
 
           const syncUid = targetUserId || auth.currentUser?.uid;
@@ -3213,9 +3224,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           savePromise
             .then(async (newSession: FocusSession) => {
               if (studyTopicNow && studyActivityNow === 'practice') {
-                api.saveStudyTopic({ id: studyTopicNow, practice: true }).catch(console.error);
+                void patchAndDispatchTopicFlag({
+                  uid: fbUserNow?.uid,
+                  topicId: studyTopicNow,
+                  flag: 'practice',
+                  timezone: settingsNow?.timezone,
+                }).catch(console.error);
               } else if (studyTopicNow && studyActivityNow === 'theory') {
-                api.saveStudyTopic({ id: studyTopicNow, theory: true }).catch(console.error);
+                void patchAndDispatchTopicFlag({
+                  uid: fbUserNow?.uid,
+                  topicId: studyTopicNow,
+                  flag: 'theory',
+                  timezone: settingsNow?.timezone,
+                }).catch(console.error);
               }
 
               if (fbUserNow?.uid) {

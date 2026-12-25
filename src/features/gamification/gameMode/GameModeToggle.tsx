@@ -54,7 +54,7 @@ export const GameModeToggle: React.FC = () => {
   const activeSkin = getThemeSkin(settings.activeTheme);
   const selectedSkin = getThemeSkin(selectedTheme);
   const hunter =
-    settings.gameModeEnabled || settings.academicTrackingEnabled
+    settings.gameModeEnabled || settings.academicTrackingEnabled || settings.trackXpWhileOff
       ? loadHunterState(uid)
       : null;
   // Touch progressionTick so the top-bar Combat & Academic badges refresh immediately
@@ -130,7 +130,7 @@ export const GameModeToggle: React.FC = () => {
               Acad Lv.{hunter.academic?.academicLevel ?? 1}
             </span>
           </>
-        ) : settings.academicTrackingEnabled && hunter ? (
+        ) : (settings.academicTrackingEnabled || settings.trackXpWhileOff) && hunter ? (
           <>
             <GraduationCap className="h-3.5 w-3.5 text-sky-400" />
             <span>Acad Lv.{hunter.academic?.academicLevel ?? 1}</span>
