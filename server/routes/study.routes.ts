@@ -487,10 +487,6 @@ router.delete('/study/mistakes/:id', asyncHandler(async (req: Request, res: Resp
   }
 }));
 
-  }
-  return auth;
-}
-
 // -------------------------------------------------------------
 // 1. Skill Tree Nodes
 // -------------------------------------------------------------

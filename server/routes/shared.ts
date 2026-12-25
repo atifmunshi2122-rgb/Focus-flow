@@ -8,19 +8,19 @@ import {
   RecurringExpense,
   Bill,
   SavingsGoal,
-} from './db.js';
-import { vaultBackendService } from './vaultBackendService.js';
+} from '../db.js';
+import { vaultBackendService } from '../vaultBackendService.js';
 import {
   awardAuthoritativeXP,
   getGamificationSnapshot,
   getPaginatedGamificationLeaderboard,
-} from './gamificationService.js';
-import * as socialService from './socialService.js';
-import { validateAndSanitizeAvatarConfig } from '../src/features/avatar/avatar-catalog.ts';
-import type { GamificationLeaderboardCategory, XPSource } from '../src/features/gamification/types.ts';
-import { buildDefaultStudyWorkspace } from '../src/data/studySeedData.ts';
-import { AuthenticatedRequest, requireUserContext } from './auth.js';
-import { rateLimiter, sanitizeForLogging } from './security.js';
+} from '../gamificationService.js';
+import * as socialService from '../socialService.js';
+import { validateAndSanitizeAvatarConfig } from '../../src/features/avatar/avatar-catalog.ts';
+import type { GamificationLeaderboardCategory, XPSource } from '../../src/features/gamification/types.ts';
+import { buildDefaultStudyWorkspace } from '../../src/data/studySeedData.ts';
+import { AuthenticatedRequest, requireUserContext } from '../auth.js';
+import { rateLimiter, sanitizeForLogging } from '../security.js';
 import {
   DEFAULT_TIMEZONE,
   getTodayDateString,
@@ -29,7 +29,7 @@ import {
   getStartOfMonth,
   getEndOfMonth,
   formatDateInTimezone,
-} from './dateTime.js';
+} from '../dateTime.js';
 import {
   ALLOWED_CATEGORY_TYPES,
   ALLOWED_CURRENCIES,
@@ -55,7 +55,7 @@ import {
   parseOptionalString,
   parsePositiveInt,
   parseSubtasks,
-} from './validation.js';
+} from '../validation.js';
 import {
   verifySpreadsheet,
   createMasterWorkbook,
@@ -63,15 +63,15 @@ import {
   syncAllData,
   historicalResync,
   flushQueueOperations,
-} from './sheetsWorker.js';
+} from '../sheetsWorker.js';
 import {
   inspectSpreadsheet,
   inspectPublicSpreadsheet,
   pullSpreadsheetTabs,
   pullPublicSpreadsheetTabs,
   SheetHubWorkerError,
-} from './universalSheetsWorker.ts';
-import { isValidGoogleSpreadsheetId } from '../src/lib/sheetHub/urlParser.ts';
+} from '../universalSheetsWorker.ts';
+import { isValidGoogleSpreadsheetId } from '../../src/lib/sheetHub/urlParser.ts';
 import type {
   SkillNode,
   WhiteboardDrawing,
@@ -84,23 +84,27 @@ import type {
   MaskedAccountRecord,
   InsurancePolicyRecord,
   NomineeContactRecord,
-} from '../src/types/features15.ts';
+} from '../../src/types/features15.ts';
 import crypto from 'crypto';
-import { v18StorageService, StorageOwnershipError, StorageNotFoundError } from './v18StorageService.js';
-import { pushSheetHubCellUpdates } from './sheetHubWriteWorker.ts';
-import { duplicateGoogleDriveFile } from './driveWorker.ts';
-import { defaultIdempotencyLedger } from './durableIdempotencyLedger.ts';
+import { v18StorageService, StorageOwnershipError, StorageNotFoundError } from '../v18StorageService.js';
+import { pushSheetHubCellUpdates } from '../sheetHubWriteWorker.ts';
+import { duplicateGoogleDriveFile } from '../driveWorker.ts';
+import { defaultIdempotencyLedger } from '../durableIdempotencyLedger.ts';
 import {
   isSpreadsheetAllowlisted,
   dispatchAppsScriptWriteback,
   AppsScriptBridgeError,
-} from './appsScriptBridgeWorker.ts';
-import type { SheetsSnapshotPayload } from '../src/lib/sheetsSpec.js';
-import { googleCalendarOAuthCallbackRouter } from './routes/googleCalendarOAuthCallback.js';
-import { googleCalendarRouter } from './routes/googleCalendarRoutes.js';
-import { pushRouter } from './routes/pushRoutes.js';
-import { cronNotificationRouter } from './routes/cronNotificationRoutes.js';
+} from '../appsScriptBridgeWorker.ts';
+import type { SheetsSnapshotPayload } from '../../src/lib/sheetsSpec.js';
+import { googleCalendarOAuthCallbackRouter } from './googleCalendarOAuthCallback.js';
+import { googleCalendarRouter } from './googleCalendarRoutes.js';
+import { pushRouter } from './pushRoutes.js';
+import { cronNotificationRouter } from './cronNotificationRoutes.js';
 import {
+  wellbeingConnectOwnerRouter,
+  wellbeingConnectPublicRouter,
+} from './wellbeingConnect.js';
+import { getAdminFirestore, hasServiceAccountCredentials } from '../firebaseAdmin.js';
 
 export const asyncHandler =
   (fn: (req: Request, res: Response, next: NextFunction) => Promise<unknown>) =>
