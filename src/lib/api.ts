@@ -4270,6 +4270,52 @@ export const api = {
     await request<{ success: boolean }>(`/social/notifications/${encodeURIComponent(notificationId)}/read`, {
       method: 'POST',
     }),
+
+  // Achievement Passport (Owner-Only Authenticated Controls)
+  publishAchievementPassport: async (payload: {
+    visibility: import('../features/achievement-passport/types.ts').PassportVisibility;
+    source: import('../features/achievement-passport/publicProjection.ts').PassportSourceInput;
+  }) =>
+    await request<import('../features/achievement-passport/types.ts').PassportPublishResponse>(
+      '/achievement-passport/publish',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  updateAchievementPassport: async (payload: {
+    visibility: import('../features/achievement-passport/types.ts').PassportVisibility;
+    source: import('../features/achievement-passport/publicProjection.ts').PassportSourceInput;
+  }) =>
+    await request<import('../features/achievement-passport/types.ts').PassportUpdateResponse>(
+      '/achievement-passport/update',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  rotateAchievementPassport: async (payload: {
+    visibility: import('../features/achievement-passport/types.ts').PassportVisibility;
+    source: import('../features/achievement-passport/publicProjection.ts').PassportSourceInput;
+  }) =>
+    await request<import('../features/achievement-passport/types.ts').PassportPublishResponse>(
+      '/achievement-passport/rotate',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  revokeAchievementPassport: async () =>
+    await request<import('../features/achievement-passport/types.ts').PassportRevokeResponse>(
+      '/achievement-passport/revoke',
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      }
+    ),
 };
 
 void auth;

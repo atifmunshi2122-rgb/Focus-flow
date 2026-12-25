@@ -19,6 +19,10 @@ import { socialRouter } from './social.routes.js';
 import { sheetsRouter } from './sheets.routes.js';
 import { vaultRouter } from './vault.routes.js';
 import { sonGeminiRouter } from './sonGemini.routes.js';
+import {
+  achievementPassportPublicRouter,
+  achievementPassportOwnerRouter,
+} from './achievementPassport.routes.js';
 
 export const apiRouter = Router();
 
@@ -26,6 +30,7 @@ export const apiRouter = Router();
 apiRouter.use(googleCalendarOAuthCallbackRouter);
 apiRouter.use(cronNotificationRouter);
 apiRouter.use(wellbeingConnectPublicRouter);
+apiRouter.use(achievementPassportPublicRouter);
 
 // Enforce authenticated token verification (or isolated guest session in non-strict dev/demo mode)
 apiRouter.use(requireUserContext);
@@ -35,6 +40,7 @@ apiRouter.use(rateLimiter({ maxRequests: 300, windowMs: 60_000 }));
 apiRouter.use(googleCalendarRouter);
 apiRouter.use(pushRouter);
 apiRouter.use(wellbeingConnectOwnerRouter);
+apiRouter.use(achievementPassportOwnerRouter);
 
 // Modular domain feature routers
 apiRouter.use(authRouter);

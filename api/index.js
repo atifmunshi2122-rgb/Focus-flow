@@ -24190,16 +24190,462 @@ sonGeminiRouter.post("/son-gemini/chat", asyncHandler(async (req, res) => {
   }
 }));
 
+// server/routes/achievementPassport.routes.ts
+import { Router as Router7 } from "express";
+
+// server/achievementPassportToken.ts
+import { createHash, randomBytes } from "node:crypto";
+var TOKEN_PREFIX = "ffp_";
+var TOKEN_PATTERN = /^ffp_[A-Za-z0-9_-]{40,64}$/;
+var TOKEN_HASH_PATTERN = /^[a-f0-9]{64}$/;
+function createPassportToken() {
+  return `${TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
+}
+function isValidPassportToken(token) {
+  return typeof token === "string" && TOKEN_PATTERN.test(token);
+}
+function isValidPassportTokenHash(hash) {
+  return typeof hash === "string" && TOKEN_HASH_PATTERN.test(hash);
+}
+function hashPassportToken(token) {
+  if (!isValidPassportToken(token)) {
+    throw new Error("Invalid passport token format.");
+  }
+  return createHash("sha256").update(token, "utf8").digest("hex");
+}
+
+// src/features/achievement-passport/publicProjection.ts
+var ALLOWED_PASSPORT_THEMES = /* @__PURE__ */ new Set([
+  "solo_leveling",
+  "jujutsu_kaisen",
+  "soulsborne",
+  "cyberpunk",
+  "minimal_rpg"
+]);
+var MAX_PASSPORT_ACHIEVEMENTS = 40;
+var MAX_PASSPORT_MILESTONES = 20;
+var MAX_PASSPORT_NAME = 48;
+var MAX_PASSPORT_DESCRIPTION = 120;
+var MAX_PASSPORT_PAYLOAD_BYTES = 25 * 1024;
+function safeText(value, max) {
+  if (typeof value !== "string") return void 0;
+  const trimmed = value.replace(/[\u0000-\u001f\u007f]/g, "").trim();
+  return trimmed ? trimmed.slice(0, max) : void 0;
+}
+function safeCount(value, max = 2e9) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return void 0;
+  return Math.max(0, Math.min(max, Math.floor(value)));
+}
+function safePassportAvatarUrl(value) {
+  const candidate = safeText(value, 500);
+  if (!candidate) return void 0;
+  if (candidate.startsWith("/assets/") && !candidate.includes("..")) {
+    return candidate;
+  }
+  try {
+    const url = new URL(candidate);
+    return url.protocol === "https:" ? url.toString() : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function safePassportMonth(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}/.test(value)) return void 0;
+  const month = value.slice(0, 7);
+  const monthNumber = Number(month.slice(5, 7));
+  return monthNumber >= 1 && monthNumber <= 12 ? month : void 0;
+}
+var VALID_RARITIES = /* @__PURE__ */ new Set([
+  "common",
+  "uncommon",
+  "rare",
+  "epic",
+  "legendary"
+]);
+function projectMilestone(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return void 0;
+  const item = value;
+  const id = safeText(item.id, 64);
+  const title = safeText(item.title, 64);
+  const occurredAtMonth = safePassportMonth(item.occurredAt ?? item.occurredAtMonth);
+  if (!id || !title || !occurredAtMonth || item.publishable !== true) return void 0;
+  return { id, title, occurredAtMonth };
+}
+function projectAchievement(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return void 0;
+  const item = value;
+  const id = safeText(item.id, 64);
+  const title = safeText(item.title, 64);
+  const unlockedAtMonth = safePassportMonth(item.unlockedAt ?? item.unlockedAtMonth);
+  const rarity = String(item.rarity);
+  if (!id || !title || !unlockedAtMonth || item.unlocked !== true || !VALID_RARITIES.has(rarity)) {
+    return void 0;
+  }
+  const description = safeText(item.description, MAX_PASSPORT_DESCRIPTION);
+  return {
+    id,
+    title,
+    ...description ? { description } : {},
+    rarity,
+    unlockedAtMonth
+  };
+}
+function validateVisibilityOptions(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const v = value;
+  const keys = [
+    "displayName",
+    "avatar",
+    "theme",
+    "rank",
+    "levelAndXp",
+    "focusTotals",
+    "questTotals",
+    "studyAggregate",
+    "habitAggregate",
+    "achievements",
+    "timeline"
+  ];
+  const result = {};
+  for (const key of keys) {
+    if (typeof v[key] !== "boolean") return null;
+    result[key] = v[key];
+  }
+  return result;
+}
+function buildPublicPassportProjection(source, visibility, publishedAt = (/* @__PURE__ */ new Date()).toISOString(), forcedTrust = "owner-published") {
+  const snapshot = {
+    schemaVersion: 1,
+    publishedAt,
+    metricTrust: forcedTrust
+  };
+  if (visibility.displayName) {
+    const name = safeText(source.displayName, MAX_PASSPORT_NAME);
+    if (name) snapshot.displayName = name;
+  }
+  if (visibility.avatar) {
+    const avatar = safePassportAvatarUrl(source.avatarUrl);
+    if (avatar) snapshot.avatarUrl = avatar;
+  }
+  if (visibility.theme && typeof source.themeId === "string" && ALLOWED_PASSPORT_THEMES.has(source.themeId)) {
+    snapshot.themeId = source.themeId;
+  }
+  if (visibility.rank) {
+    const rankCode = safeText(source.rankCode, 20);
+    const rankTitle = safeText(source.rankTitle, 64);
+    if (rankCode) snapshot.rankCode = rankCode;
+    if (rankTitle) snapshot.rankTitle = rankTitle;
+  }
+  if (visibility.levelAndXp) {
+    const level = safeCount(source.level, 1e5);
+    const xp = safeCount(source.xp);
+    const xpToNext = safeCount(source.xpToNextLevel);
+    if (level !== void 0) snapshot.level = level;
+    if (xp !== void 0) snapshot.xp = xp;
+    if (xpToNext !== void 0) snapshot.xpToNextLevel = xpToNext;
+  }
+  if (visibility.focusTotals) {
+    const sessions = safeCount(source.totalFocusSessions);
+    const minutes = safeCount(source.totalFocusMinutes);
+    if (sessions !== void 0) snapshot.totalFocusSessions = sessions;
+    if (minutes !== void 0) snapshot.totalFocusMinutes = minutes;
+  }
+  if (visibility.questTotals) {
+    const quests = safeCount(source.completedQuestsCount);
+    const dungeons = safeCount(source.clearedDungeonsCount);
+    if (quests !== void 0) snapshot.completedQuestsCount = quests;
+    if (dungeons !== void 0) snapshot.clearedDungeonsCount = dungeons;
+  }
+  if (visibility.studyAggregate) {
+    const topics = safeCount(source.completedStudyTopicsCount);
+    if (topics !== void 0) snapshot.completedStudyTopicsCount = topics;
+  }
+  if (visibility.habitAggregate) {
+    const consistency = safeCount(source.habitConsistencyPct, 100);
+    const streak = safeCount(source.bestStreakDays, 1e5);
+    if (consistency !== void 0) snapshot.habitConsistencyPct = consistency;
+    if (streak !== void 0) snapshot.bestStreakDays = streak;
+  }
+  if (visibility.achievements && Array.isArray(source.achievements)) {
+    snapshot.achievements = source.achievements.slice(0, MAX_PASSPORT_ACHIEVEMENTS).map(projectAchievement).filter((value) => Boolean(value));
+  }
+  if (visibility.timeline && Array.isArray(source.timeline)) {
+    snapshot.timeline = source.timeline.slice(0, MAX_PASSPORT_MILESTONES).map(projectMilestone).filter((value) => Boolean(value));
+  }
+  const payloadSize = new TextEncoder().encode(JSON.stringify(snapshot)).byteLength;
+  if (payloadSize > MAX_PASSPORT_PAYLOAD_BYTES) {
+    throw new Error("Achievement Passport snapshot exceeds the 25 KB limit.");
+  }
+  return snapshot;
+}
+
+// server/routes/achievementPassport.routes.ts
+var PUBLIC_COLLECTION = "publicAchievementPassports";
+function getAuthenticatedNonGuestOwner(req, res) {
+  const auth = req.auth;
+  if (!auth || !auth.userId || auth.isGuest || auth.userId.startsWith("usr_guest") || auth.userId.startsWith("gst_")) {
+    res.status(401).json({
+      error: "Signed-in FocusFlow authentication is required.",
+      code: "AUTH_REQUIRED"
+    });
+    return null;
+  }
+  return { uid: auth.userId, displayName: auth.name };
+}
+function defaultOwnerAuthMiddleware(req, res, next) {
+  const owner = getAuthenticatedNonGuestOwner(req, res);
+  if (!owner) return;
+  next();
+}
+async function defaultBuildOwnerSnapshot(_uid, visibility, rawSource, fallbackDisplayName) {
+  const safeInput = rawSource && typeof rawSource === "object" && !Array.isArray(rawSource) ? {
+    ...rawSource,
+    displayName: rawSource.displayName ?? fallbackDisplayName
+  } : { displayName: fallbackDisplayName };
+  return buildPublicPassportProjection(safeInput, visibility, (/* @__PURE__ */ new Date()).toISOString(), "owner-published");
+}
+function resolvePublicOrigin(req) {
+  const forwardedProto = req.headers["x-forwarded-proto"];
+  const proto = typeof forwardedProto === "string" && forwardedProto.trim() ? forwardedProto.split(",")[0].trim() : req.protocol || "https";
+  const host = req.get("host") || "localhost";
+  return `${proto}://${host}`;
+}
+function createAchievementPassportRouters(deps) {
+  const publicRouter = Router7();
+  const ownerRouter = Router7();
+  const checkStorage = (res) => {
+    if (deps.isStorageAvailable && !deps.isStorageAvailable()) {
+      res.setHeader("Cache-Control", "no-store");
+      res.status(503).json({ error: "Achievement Passport storage is unavailable." });
+      return null;
+    }
+    try {
+      return deps.getFirestore();
+    } catch {
+      res.setHeader("Cache-Control", "no-store");
+      res.status(503).json({ error: "Achievement Passport storage is unavailable." });
+      return null;
+    }
+  };
+  publicRouter.get(
+    "/public/achievement-passport/:token",
+    deps.publicRateLimitMiddleware,
+    async (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Referrer-Policy", "no-referrer");
+      const token = req.params.token;
+      if (!isValidPassportToken(token)) {
+        res.status(404).json({ error: "Achievement Passport unavailable." });
+        return;
+      }
+      const db = checkStorage(res);
+      if (!db) return;
+      try {
+        const tokenHash = hashPassportToken(token);
+        const docSnap = await db.collection(PUBLIC_COLLECTION).doc(tokenHash).get();
+        const data = docSnap.data();
+        if (!docSnap.exists || data?.active !== true || !data.snapshot || data.snapshot.schemaVersion !== 1) {
+          res.status(404).json({ error: "Achievement Passport unavailable." });
+          return;
+        }
+        res.status(200).json({ snapshot: data.snapshot });
+      } catch {
+        res.status(503).json({ error: "Achievement Passport temporarily unavailable." });
+      }
+    }
+  );
+  publicRouter.all("/public/achievement-passport/:token", (_req, res) => {
+    res.setHeader("Allow", "GET");
+    res.setHeader("Cache-Control", "no-store");
+    res.status(405).json({ error: "Method not allowed." });
+  });
+  const handlePublishOrRotate = async (req, res, isRotate) => {
+    const owner = getAuthenticatedNonGuestOwner(req, res);
+    if (!owner) return;
+    const visibility = validateVisibilityOptions(req.body?.visibility);
+    if (!visibility) {
+      res.status(400).json({ error: "Invalid visibility options." });
+      return;
+    }
+    const db = checkStorage(res);
+    if (!db) return;
+    let snapshot;
+    try {
+      snapshot = await deps.buildOwnerSnapshot(
+        owner.uid,
+        visibility,
+        req.body?.source,
+        owner.displayName
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Invalid passport snapshot data.";
+      res.status(400).json({ error: msg });
+      return;
+    }
+    try {
+      const token = createPassportToken();
+      const tokenHash = hashPassportToken(token);
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      const ownerRef = db.collection("users").doc(owner.uid).collection("privateSettings").doc("achievementPassport");
+      const publicRef = db.collection(PUBLIC_COLLECTION).doc(tokenHash);
+      await db.runTransaction(async (tx) => {
+        const ownerSnap = await tx.get(ownerRef);
+        const previousHash = ownerSnap.data()?.tokenHash;
+        if (isValidPassportTokenHash(previousHash) && previousHash !== tokenHash) {
+          tx.delete(db.collection(PUBLIC_COLLECTION).doc(previousHash));
+        }
+        tx.set(publicRef, {
+          schemaVersion: 1,
+          active: true,
+          snapshot,
+          publishedAt: snapshot.publishedAt,
+          updatedAt: nowIso
+        });
+        tx.set(ownerRef, {
+          active: true,
+          tokenHash,
+          updatedAt: nowIso
+        });
+      });
+      const shareUrl = `${resolvePublicOrigin(req)}/passport/${token}`;
+      res.status(201).json({
+        token,
+        shareUrl,
+        snapshot,
+        ...isRotate ? { rotated: true } : {}
+      });
+    } catch {
+      res.status(503).json({ error: "Could not publish Achievement Passport." });
+    }
+  };
+  ownerRouter.post(
+    "/achievement-passport/publish",
+    deps.ownerAuthMiddleware,
+    (req, res) => void handlePublishOrRotate(req, res, false)
+  );
+  ownerRouter.post(
+    "/achievement-passport/rotate",
+    deps.ownerAuthMiddleware,
+    (req, res) => void handlePublishOrRotate(req, res, true)
+  );
+  ownerRouter.post(
+    "/achievement-passport/update",
+    deps.ownerAuthMiddleware,
+    async (req, res) => {
+      const owner = getAuthenticatedNonGuestOwner(req, res);
+      if (!owner) return;
+      const visibility = validateVisibilityOptions(req.body?.visibility);
+      if (!visibility) {
+        res.status(400).json({ error: "Invalid visibility options." });
+        return;
+      }
+      const db = checkStorage(res);
+      if (!db) return;
+      let snapshot;
+      try {
+        snapshot = await deps.buildOwnerSnapshot(
+          owner.uid,
+          visibility,
+          req.body?.source,
+          owner.displayName
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Invalid passport snapshot data.";
+        res.status(400).json({ error: msg });
+        return;
+      }
+      try {
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        const ownerRef = db.collection("users").doc(owner.uid).collection("privateSettings").doc("achievementPassport");
+        const updated = await db.runTransaction(async (tx) => {
+          const ownerSnap = await tx.get(ownerRef);
+          const ownerData = ownerSnap.data();
+          const tokenHash = ownerData?.tokenHash;
+          if (ownerData?.active !== true || !isValidPassportTokenHash(tokenHash)) {
+            return false;
+          }
+          const publicRef = db.collection(PUBLIC_COLLECTION).doc(tokenHash);
+          tx.set(publicRef, {
+            schemaVersion: 1,
+            active: true,
+            snapshot,
+            publishedAt: snapshot.publishedAt,
+            updatedAt: nowIso
+          });
+          tx.set(ownerRef, { updatedAt: nowIso }, { merge: true });
+          return true;
+        });
+        if (!updated) {
+          res.status(404).json({ error: "No active Achievement Passport to update." });
+          return;
+        }
+        res.status(200).json({
+          updated: true,
+          publishedAt: snapshot.publishedAt,
+          snapshot
+        });
+      } catch {
+        res.status(503).json({ error: "Could not update Achievement Passport." });
+      }
+    }
+  );
+  ownerRouter.post(
+    "/achievement-passport/revoke",
+    deps.ownerAuthMiddleware,
+    async (req, res) => {
+      const owner = getAuthenticatedNonGuestOwner(req, res);
+      if (!owner) return;
+      const db = checkStorage(res);
+      if (!db) return;
+      try {
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        const ownerRef = db.collection("users").doc(owner.uid).collection("privateSettings").doc("achievementPassport");
+        await db.runTransaction(async (tx) => {
+          const ownerSnap = await tx.get(ownerRef);
+          const tokenHash = ownerSnap.data()?.tokenHash;
+          if (isValidPassportTokenHash(tokenHash)) {
+            tx.delete(db.collection(PUBLIC_COLLECTION).doc(tokenHash));
+          }
+          tx.set(
+            ownerRef,
+            { active: false, tokenHash: null, updatedAt: nowIso },
+            { merge: true }
+          );
+        });
+        res.status(200).json({ revoked: true });
+      } catch {
+        res.status(503).json({ error: "Could not revoke Achievement Passport." });
+      }
+    }
+  );
+  return { publicRouter, ownerRouter };
+}
+var productionRouters = createAchievementPassportRouters({
+  getFirestore: () => getAdminFirestore(),
+  isStorageAvailable: () => hasServiceAccountCredentials(),
+  buildOwnerSnapshot: defaultBuildOwnerSnapshot,
+  ownerAuthMiddleware: defaultOwnerAuthMiddleware,
+  publicRateLimitMiddleware: rateLimiter({
+    windowMs: 6e4,
+    maxRequests: 30,
+    message: "Too many Achievement Passport requests. Please try again shortly."
+  })
+});
+var achievementPassportPublicRouter = productionRouters.publicRouter;
+var achievementPassportOwnerRouter = productionRouters.ownerRouter;
+
 // server/routes/index.ts
 var apiRouter = Router6();
 apiRouter.use(googleCalendarOAuthCallbackRouter);
 apiRouter.use(cronNotificationRouter);
 apiRouter.use(wellbeingConnectPublicRouter);
+apiRouter.use(achievementPassportPublicRouter);
 apiRouter.use(requireUserContext);
 apiRouter.use(rateLimiter({ maxRequests: 300, windowMs: 6e4 }));
 apiRouter.use(googleCalendarRouter);
 apiRouter.use(pushRouter);
 apiRouter.use(wellbeingConnectOwnerRouter);
+apiRouter.use(achievementPassportOwnerRouter);
 apiRouter.use(authRouter);
 apiRouter.use(focusRouter);
 apiRouter.use(financeRouter);

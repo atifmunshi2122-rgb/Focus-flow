@@ -82,6 +82,7 @@ const StudyView = lazyWithRetry(() => import('./components/study/StudyView.tsx')
 const StudyLeaderboardView = lazyWithRetry(() => import('./components/study/StudyLeaderboardView.tsx').then((m) => ({ default: m.StudyLeaderboardView })));
 const GamificationHubView = lazyWithRetry(() => import('./components/gamification/GamificationHubView.tsx').then((m) => ({ default: m.GamificationHubView })));
 const HunterSystemView = lazyWithRetry(() => import('./components/gamification/HunterSystemView.tsx').then((m) => ({ default: m.HunterSystemView })));
+const PublicAchievementPassportView = lazyWithRetry(() => import('./components/gamification/PublicAchievementPassportView.tsx').then((m) => ({ default: m.PublicAchievementPassportView })));
 const SystemToastHost = lazyWithRetry(() => import('./features/gamification/gameMode/SystemToastHost.tsx').then((m) => ({ default: m.SystemToastHost })));
 const FocusAuraOverlay = lazyWithRetry(() => import('./features/gamification/gameMode/FocusAuraOverlay.tsx').then((m) => ({ default: m.FocusAuraOverlay })));
 const SystemQuestPopup = lazyWithRetry(() => import('./features/gamification/systemPopup/SystemQuestPopup.tsx').then((m) => ({ default: m.SystemQuestPopup })));
@@ -1371,7 +1372,34 @@ const MainContent: React.FC = () => {
   );
 };
 
+function extractPublicPassportToken(pathname: string): string | null {
+  const match = pathname.match(/^\/passport\/([^/?#]+)\/?$/);
+  if (!match?.[1]) return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
 export default function App() {
+  const publicPassportToken =
+    typeof window !== 'undefined' ? extractPublicPassportToken(window.location.pathname) : null;
+
+  if (publicPassportToken) {
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-[#070B16] text-white grid place-items-center px-4 text-sm">
+            Loading Achievement Passport…
+          </div>
+        }
+      >
+        <PublicAchievementPassportView token={publicPassportToken} />
+      </Suspense>
+    );
+  }
+
   if (configurationError) {
     return <StagingConfigurationFallback error={configurationError} />;
   }

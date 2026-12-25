@@ -73,6 +73,8 @@ import {
   shouldTriggerEventAnimation,
 } from '../../features/gamification/worlds/worldMotion.ts';
 import { WorldHeroBanner } from './worlds/WorldHeroBanner.tsx';
+import { AchievementPassportQrCard } from './AchievementPassportQrCard.tsx';
+import type { PassportSourceInput } from '../../features/achievement-passport/publicProjection.ts';
 
 function formatCountdownMmSs(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(totalSeconds));
@@ -82,7 +84,7 @@ function formatCountdownMmSs(totalSeconds: number): string {
 }
 
 export const HunterSystemView: React.FC = () => {
-  const { firebaseUser, settings, refreshKey, showToast } = useApp();
+  const { firebaseUser, user, isAuthenticated, settings, refreshKey, showToast } = useApp();
   const uid = firebaseUser?.uid ?? null;
   const userTimezone = settings?.timezone || DEFAULT_TIMEZONE;
   const todayStr = getTodayDateString(userTimezone);
@@ -246,6 +248,57 @@ export const HunterSystemView: React.FC = () => {
     hunter.penaltyZone.active &&
     !recoveryClock.clockInvalid &&
     recoveryClock.elapsedSeconds >= recoveryTargetSecs;
+
+  const passportSource: PassportSourceInput = useMemo(() => {
+    const clearedDungeons = hunter.dungeons.filter((d) => d.status === 'cleared');
+    const estimatedMinutes = Math.max(
+      replay?.totalFocusMinutes ?? 0,
+      hunter.totalPomodoros * 25
+    );
+    const unlockedBadges = titleEligibility
+      .filter((t) => t.unlocked)
+      .map((t) => ({
+        id: `title_${t.id}`,
+        title: t.label,
+        description: t.requirement,
+        rarity: t.equipped ? ('epic' as const) : ('rare' as const),
+        unlocked: true,
+        unlockedAtMonth: todayStr.slice(0, 7),
+      }));
+    const gateMilestones = clearedDungeons.slice(0, 20).map((d) => ({
+      id: `gate_${d.id}`,
+      title: d.title,
+      occurredAtMonth: (d.createdAt || todayStr).slice(0, 7),
+      publishable: true,
+    }));
+    return {
+      displayName: user?.name || firebaseUser?.displayName || 'FocusFlow Hunter',
+      avatarUrl: firebaseUser?.photoURL ?? null,
+      themeId: gameMode.activeTheme,
+      rankCode: rankInfo.current.rank,
+      rankTitle: rankInfo.current.title,
+      level: hunter.level,
+      xp: hunter.xp,
+      xpToNextLevel: xpNeededForLevel(hunter.level),
+      totalFocusSessions: hunter.totalPomodoros,
+      totalFocusMinutes: estimatedMinutes,
+      clearedDungeonsCount: clearedDungeons.length,
+      completedQuestsCount: hunter.dailyQuests.pomodorosDone,
+      achievements: unlockedBadges,
+      timeline: gateMilestones,
+    };
+  }, [
+    hunter,
+    replay?.totalFocusMinutes,
+    titleEligibility,
+    todayStr,
+    user?.name,
+    firebaseUser?.displayName,
+    firebaseUser?.photoURL,
+    gameMode.activeTheme,
+    rankInfo.current.rank,
+    rankInfo.current.title,
+  ]);
 
   // Default-OFF clean minimal gate (zero extra reads, zero RPG clutter)
   if (!gameMode.gameModeEnabled) {
@@ -561,6 +614,7 @@ export const HunterSystemView: React.FC = () => {
         >
           {/* TAB 1: STATUS & STATS */}
           {tab === 'status' && (
+            <div className="space-y-5">
             <div className={statusGridClass}>
               <div
                 className={`${world.frameClassName} p-5 text-slate-100 space-y-4`}
@@ -763,6 +817,13 @@ export const HunterSystemView: React.FC = () => {
                   </div>
                 )}
               </div>
+            </div>
+            <AchievementPassportQrCard
+              uid={uid}
+              isAuthenticated={isAuthenticated}
+              source={passportSource}
+              onNotify={showToast}
+            />
             </div>
           )}
 
