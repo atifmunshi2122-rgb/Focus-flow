@@ -23053,7 +23053,7 @@ function getServerGeminiKeys() {
 apiRouter.get("/son-gemini/status", async (_req, res, next) => {
   try {
     const keys = getServerGeminiKeys();
-    const model = (process.env.GEMINI_MODEL || "gemini-2.5-flash").trim();
+    const model = (process.env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
     res.json({
       configured: keys.length > 0,
       status: keys.length > 0 ? "CONFIGURED" : "NOT_CONFIGURED",
@@ -23123,7 +23123,7 @@ apiRouter.post("/son-gemini/chat", async (req, res, next) => {
     description: t.description.slice(0, 500),
     parameters: sanitizeGeminiParameters(t.parameters)
   })) : [];
-  const model = (process.env.GEMINI_MODEL || "gemini-2.5-flash").trim();
+  const model = (process.env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
   const payload = { contents };
   if (typeof body.systemInstruction === "string" && body.systemInstruction.trim()) {
     payload.systemInstruction = {

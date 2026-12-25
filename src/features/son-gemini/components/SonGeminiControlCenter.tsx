@@ -223,7 +223,7 @@ export const SonGeminiControlCenter: React.FC<SonGeminiControlCenterProps> = ({
             </div>
             <p className="mt-1 opacity-75">
               {proxyStatus.configured
-                ? `Connected via server-side proxy (${proxyStatus.model || 'gemini-2.5-flash'}). Keys stay strictly on the server.`
+                ? `Connected via server-side proxy (${proxyStatus.model || 'gemini-3.5-flash-lite'}). Keys stay strictly on the server.`
                 : 'No API key is embedded in the frontend. Add GEMINI_API_KEY (and optional GEMINI_API_KEY_2 / GEMINI_API_KEY_3) in Vercel Environment Variables.'}
             </p>
           </div>

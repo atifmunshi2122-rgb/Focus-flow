@@ -6387,7 +6387,7 @@ apiRouter.delete('/habits/:id', asyncHandler(async (req: Request, res: Response)
 // Son Gemini AI — Server-Side Gemini Proxy (Key Rotation)
 // Reads ONLY server-side env vars (never exposed to browser):
 //   GEMINI_API_KEY .. GEMINI_API_KEY_5
-//   Optional: GEMINI_MODEL (defaults to gemini-2.5-flash)
+//   Optional: GEMINI_MODEL (defaults to gemini-3.5-flash-lite)
 // ----------------------------------------------------
 function getServerGeminiKeys(): string[] {
   return [
@@ -6403,7 +6403,7 @@ function getServerGeminiKeys(): string[] {
 
 apiRouter.get('/son-gemini/status', asyncHandler(async (_req: Request, res: Response) => {
   const keys = getServerGeminiKeys();
-  const model = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
+  const model = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
   res.json({
     configured: keys.length > 0,
     status: keys.length > 0 ? 'CONFIGURED' : 'NOT_CONFIGURED',
@@ -6494,7 +6494,7 @@ apiRouter.post('/son-gemini/chat', asyncHandler(async (req: Request, res: Respon
         }))
     : [];
 
-  const model = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
+  const model = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
   const payload: Record<string, unknown> = { contents };
   if (typeof body.systemInstruction === 'string' && body.systemInstruction.trim()) {
     payload.systemInstruction = {
