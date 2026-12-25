@@ -82,6 +82,7 @@ const StudyView = lazyWithRetry(() => import('./components/study/StudyView.tsx')
 const StudyLeaderboardView = lazyWithRetry(() => import('./components/study/StudyLeaderboardView.tsx').then((m) => ({ default: m.StudyLeaderboardView })));
 const GamificationHubView = lazyWithRetry(() => import('./components/gamification/GamificationHubView.tsx').then((m) => ({ default: m.GamificationHubView })));
 const HunterSystemView = lazyWithRetry(() => import('./components/gamification/HunterSystemView.tsx').then((m) => ({ default: m.HunterSystemView })));
+const AchievementPassportModuleView = lazyWithRetry(() => import('./components/gamification/AchievementPassportModuleView.tsx').then((m) => ({ default: m.AchievementPassportModuleView })));
 const PublicAchievementPassportView = lazyWithRetry(() => import('./components/gamification/PublicAchievementPassportView.tsx').then((m) => ({ default: m.PublicAchievementPassportView })));
 const SystemToastHost = lazyWithRetry(() => import('./features/gamification/gameMode/SystemToastHost.tsx').then((m) => ({ default: m.SystemToastHost })));
 const FocusAuraOverlay = lazyWithRetry(() => import('./features/gamification/gameMode/FocusAuraOverlay.tsx').then((m) => ({ default: m.FocusAuraOverlay })));
@@ -133,6 +134,7 @@ import {
   FileSpreadsheet,
   ShieldAlert,
   ShieldCheck,
+  QrCode,
   LogOut,
   Users,
   Sparkles,
@@ -170,6 +172,7 @@ const MOBILE_MORE_SECTIONS: Array<{ title: string; items: MobileMoreItem[] }> = 
       { id: 'personal_memory', label: 'Personal Memory OS', shortLabel: 'Memory', icon: BookmarkCheck, badge: 'New' },
       { id: 'career', label: 'Career & DSA OS', shortLabel: 'Career', icon: Briefcase, badge: 'New' },
       { id: 'gamification', label: 'Study RPG', shortLabel: 'Study RPG', icon: Trophy, badge: 'XP' },
+      { id: 'achievement_passport', label: 'Achievement Passport', shortLabel: 'Passport', icon: QrCode, badge: 'QR' },
       { id: 'social', label: 'Social & Squads', shortLabel: 'Social', icon: Users, badge: 'New' },
       { id: 'my_home', label: 'My Home', shortLabel: 'Home', icon: Home, badge: '3D' },
       { id: 'avatar_studio', label: 'Avatar Studio', shortLabel: 'Avatar', icon: Sparkles, badge: '3D' },
@@ -890,6 +893,7 @@ const MainContent: React.FC = () => {
 
                   {currentTab === 'gamification' && <GamificationHubView />}
                   {currentTab === 'hunter_system' && <HunterSystemView />}
+                  {currentTab === 'achievement_passport' && <AchievementPassportModuleView />}
 
                   {currentTab === 'social' && <SocialHubView />}
 

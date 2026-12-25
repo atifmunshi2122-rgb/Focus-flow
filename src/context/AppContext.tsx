@@ -146,6 +146,7 @@ export type NavTab =
   | 'leaderboard'
   | 'gamification'
   | 'hunter_system'
+  | 'achievement_passport'
   | 'social'
   | 'planner'
   | 'my_home'
@@ -179,6 +180,7 @@ export const VALID_NAV_TABS: readonly NavTab[] = [
   'leaderboard',
   'gamification',
   'hunter_system',
+  'achievement_passport',
   'social',
   'planner',
   'my_home',
@@ -3582,6 +3584,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       leaderboard: 'Study Leaderboard',
       gamification: 'Study RPG & XP',
       hunter_system: 'Hunter System (Solo Leveling)',
+      achievement_passport: 'Achievement Passport QR',
       social: 'Social & Squads',
       planner: 'Smart Study Planner',
       my_home: 'My Home (3D Virtual Life)',

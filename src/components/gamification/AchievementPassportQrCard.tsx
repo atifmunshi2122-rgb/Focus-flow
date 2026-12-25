@@ -35,6 +35,7 @@ interface Props {
   isAuthenticated: boolean;
   source: PassportSourceInput;
   onNotify?: (msg: string, tone?: 'success' | 'info' | 'error') => void;
+  onVisibilityChange?: (visibility: PassportVisibility) => void;
 }
 
 const OWNER_SHARE_STORAGE_PREFIX = 'ff_passport_owner_share_v1_';
@@ -96,7 +97,13 @@ function saveLocalOwnerShare(uid: string | null, share: StoredOwnerShare | null)
   }
 }
 
-export function AchievementPassportQrCard({ uid, isAuthenticated, source, onNotify }: Props) {
+export function AchievementPassportQrCard({
+  uid,
+  isAuthenticated,
+  source,
+  onNotify,
+  onVisibilityChange,
+}: Props) {
   const [storedShare, setStoredShare] = useState<StoredOwnerShare | null>(() =>
     loadLocalOwnerShare(uid)
   );
@@ -114,10 +121,12 @@ export function AchievementPassportQrCard({ uid, isAuthenticated, source, onNoti
 
   useEffect(() => {
     const loaded = loadLocalOwnerShare(uid);
+    const nextVis = loaded?.visibility ?? DEFAULT_PASSPORT_VISIBILITY;
     setStoredShare(loaded);
-    setVisibility(loaded?.visibility ?? DEFAULT_PASSPORT_VISIBILITY);
+    setVisibility(nextVis);
+    onVisibilityChange?.(nextVis);
     setErrorMsg(null);
-  }, [uid]);
+  }, [uid, onVisibilityChange]);
 
   useEffect(() => {
     let cancelled = false;
@@ -152,7 +161,11 @@ export function AchievementPassportQrCard({ uid, isAuthenticated, source, onNoti
   }, [source, visibility]);
 
   const toggleField = (key: keyof PassportVisibility) => {
-    setVisibility((prev) => ({ ...prev, [key]: !prev[key] }));
+    setVisibility((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      onVisibilityChange?.(next);
+      return next;
+    });
   };
 
   const handlePublish = async () => {

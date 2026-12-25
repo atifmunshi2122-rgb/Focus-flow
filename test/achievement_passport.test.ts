@@ -604,6 +604,27 @@ test('10. Static architecture checks: standalone public route, reduced motion, z
   assert.equal(ownerCardSource.includes('onSnapshot'), false);
   assert.equal(ownerCardSource.includes('firestoreService'), false);
 
+  const moduleViewSource = fs.readFileSync(
+    path.join(repoRoot, 'src/components/gamification/AchievementPassportModuleView.tsx'),
+    'utf8'
+  );
+  const appContextSource = fs.readFileSync(
+    path.join(repoRoot, 'src/context/AppContext.tsx'),
+    'utf8'
+  );
+  const sidebarSource = fs.readFileSync(
+    path.join(repoRoot, 'src/components/layout/Sidebar.tsx'),
+    'utf8'
+  );
+
+  assert.ok(moduleViewSource.includes('useReducedMotion'));
+  assert.ok(moduleViewSource.includes('Owner-published FocusFlow snapshot'));
+  assert.equal(moduleViewSource.includes('onSnapshot'), false);
+  assert.equal(moduleViewSource.includes('firestoreService'), false);
+  assert.ok(appContextSource.includes("'achievement_passport'"));
+  assert.ok(sidebarSource.includes("id: 'achievement_passport'"));
+  assert.ok(appSource.includes("currentTab === 'achievement_passport'"));
+
   const pubMountIdx = routesIndexSource.indexOf('apiRouter.use(achievementPassportPublicRouter)');
   const reqCtxIdx = routesIndexSource.indexOf('apiRouter.use(requireUserContext)');
   const ownMountIdx = routesIndexSource.indexOf('apiRouter.use(achievementPassportOwnerRouter)');

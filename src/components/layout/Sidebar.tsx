@@ -59,6 +59,7 @@ import {
   BookOpen,
   Laptop,
   Briefcase,
+  QrCode,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -175,6 +176,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'leaderboard', label: 'Leaderboard', icon: Trophy, section: 'Gamification & Worlds', tag: 'Live' },
     { id: 'gamification', label: 'Study RPG', icon: Trophy, section: 'Gamification & Worlds', tag: 'XP' },
     { id: 'hunter_system', label: 'Hunter System', icon: Swords, section: 'Gamification & Worlds', tag: 'Solo' },
+    { id: 'achievement_passport', label: 'Achievement Passport', icon: QrCode, section: 'Gamification & Worlds', tag: 'QR' },
     { id: 'social', label: 'Social & Squads', icon: Users, section: 'Gamification & Worlds', tag: 'New' },
     { id: 'my_home', label: 'My Home', icon: Home, section: 'Gamification & Worlds', tag: '3D' },
     { id: 'avatar_studio', label: 'Avatar Studio', icon: Sparkles, section: 'Gamification & Worlds', tag: '3D' },
