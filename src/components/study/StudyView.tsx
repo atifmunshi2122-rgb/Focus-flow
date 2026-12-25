@@ -10,6 +10,8 @@ import {
 } from '../../lib/sheetHub/sheetStudySyncService.ts';
 import { triggerStudyRoomEmote } from '../../lib/leaderboardService.ts';
 import { emitVerifiedProgressionEvent } from '../../features/gamification/progressionDispatcher.ts';
+import { crossReferenceStudySkillNodes } from '../../features/gamification/hunterSystemEngine.ts';
+import { buildStudySkillTreesFromSyllabus } from '../../lib/skillTreeEngine.ts';
 import type { StudySheetSyncState } from '../../types/sheetHub.ts';
 import { StudyProgressDashboard } from './StudyProgressDashboard.tsx';
 import {
@@ -665,6 +667,21 @@ export const StudyView: React.FC = () => {
       const subject = subjects.find((s) => s.code === updated.subjectCode);
       if (wasCompleted !== isCompleted) {
         if (isCompleted) {
+          const nextTopics = topics.map((t) => (t.id === topicId ? updated : t));
+          const skillNodes = buildStudySkillTreesFromSyllabus(subjects, nextTopics).subjectTrees.flatMap(
+            (tr) => tr.nodes
+          );
+          const completedNodes = skillNodes
+            .filter((n) => n.status === 'completed' && n.topicIds.includes(updated.id))
+            .map((n) => ({ ...n, unlockedAt: updated.updatedAt }));
+          if (completedNodes.length > 0) {
+            crossReferenceStudySkillNodes(
+              activeUserId,
+              completedNodes,
+              getTodayDateString(settings?.timezone || DEFAULT_TIMEZONE)
+            );
+          }
+
           void emitVerifiedProgressionEvent({
             ownerUid: activeUserId,
             eventType: 'STUDY_TOPIC_COMPLETED',
@@ -765,6 +782,21 @@ export const StudyView: React.FC = () => {
         void triggerStudyRoomEmote({ uid: activeUserId, type: 'celebrate' });
       }
       if (!isCurrentlyDone && nextDone) {
+        const nextTopics = topics.map((t) => (t.id === topicId ? updated : t));
+        const skillNodes = buildStudySkillTreesFromSyllabus(subjects, nextTopics).subjectTrees.flatMap(
+          (tr) => tr.nodes
+        );
+        const completedNodes = skillNodes
+          .filter((n) => n.status === 'completed' && n.topicIds.includes(updated.id))
+          .map((n) => ({ ...n, unlockedAt: updated.updatedAt }));
+        if (completedNodes.length > 0) {
+          crossReferenceStudySkillNodes(
+            activeUserId,
+            completedNodes,
+            getTodayDateString(settings?.timezone || DEFAULT_TIMEZONE)
+          );
+        }
+
         void emitVerifiedProgressionEvent({
           ownerUid: activeUserId,
           eventType: 'STUDY_TOPIC_COMPLETED',

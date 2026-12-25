@@ -15,7 +15,7 @@ import {
 import { ThemeBadge, ThemeButton, ThemeCard } from '../ui/ThemePrimitives.tsx';
 
 export const SystemQuestsSection: React.FC = () => {
-  const { firebaseUser, showToast } = useApp();
+  const { firebaseUser, showToast, setCurrentTab } = useApp();
   const uid = firebaseUser?.uid ?? null;
 
   const [state, setState] = useState<SystemPopupState>(() => loadSystemPopupState(uid));
@@ -171,8 +171,19 @@ export const SystemQuestsSection: React.FC = () => {
                       <CheckCircle2 className="h-3.5 w-3.5" /> Log +1 (SELF-REPORTED)
                     </ThemeButton>
                   ) : (
-                    <div className="text-[11px] opacity-65">
-                      Auto-tracked from real verified completions (no manual claim).
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-[11px] opacity-65">
+                        Auto-tracked from real verified completions (no manual claim).
+                      </div>
+                      {(q.id.endsWith('_study_1') || q.id.endsWith('_study_5')) && (
+                        <ThemeButton
+                          size="xs"
+                          variant="secondary"
+                          onClick={() => setCurrentTab('study')}
+                        >
+                          Open Study OS →
+                        </ThemeButton>
+                      )}
                     </div>
                   )}
                 </div>
@@ -193,6 +204,15 @@ export const SystemQuestsSection: React.FC = () => {
                   </div>
                 </div>
                 <div className="flex gap-1.5">
+                  {(q.id.endsWith('_study_1') || q.id.endsWith('_study_5')) && (
+                    <ThemeButton
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setCurrentTab('study')}
+                    >
+                      Study OS →
+                    </ThemeButton>
+                  )}
                   <ThemeButton
                     size="sm"
                     variant="secondary"

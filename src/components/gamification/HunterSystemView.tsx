@@ -444,10 +444,15 @@ export const HunterSystemView: React.FC = () => {
     Math.round((hunter.squadBoss.damageDealt / Math.max(1, hunter.squadBoss.totalHpPomodoros)) * 100)
   );
 
+  const studyTopicDoneToday =
+    hunter.academic?.completedTopicQuestsDateStr === todayStr &&
+    (hunter.academic?.completedTopicQuestsToday ?? 0) >= 1;
+
   const dailyCompletedCount = [
     hunter.dailyQuests.pomodorosDone >= 4,
     todayExpensesCount >= 1,
     todayTasksDone >= 1,
+    studyTopicDoneToday,
     hunter.dailyQuests.breakStretched,
   ].filter(Boolean).length;
 
@@ -835,15 +840,25 @@ export const HunterSystemView: React.FC = () => {
               {hunter.academic?.unlockedMilestones && hunter.academic.unlockedMilestones.length > 0 && (
                 <div className="flex flex-wrap gap-1.5 pt-1">
                   {hunter.academic.unlockedMilestones.slice(0, 6).map((m) => (
-                    <span
+                    <button
                       key={m.id}
-                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/25 bg-emerald-500/10 px-2 py-1 text-[11px] text-emerald-200"
+                      type="button"
+                      onClick={() =>
+                        setCurrentTab(m.source === 'study_rpg' ? 'gamification' : 'study')
+                      }
+                      title={
+                        m.unlockedAt
+                          ? `Verified ${m.unlockedAt.slice(0, 10)} · Source: ${m.source} (${m.sourceId})`
+                          : `Date not recorded · Source: ${m.source} (${m.sourceId})`
+                      }
+                      className="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/25 bg-emerald-500/10 hover:bg-emerald-500/20 px-2.5 py-1 text-[11px] text-emerald-200 transition-colors"
                     >
                       <span>{m.title}</span>
                       <span className="text-[9px] uppercase opacity-75">
-                        ({m.source === 'study_rpg' ? 'Study RPG' : 'Study OS'})
+                        {m.source === 'study_rpg' ? 'Study RPG' : 'Study OS'}
+                        {m.unlockedAt ? ` · ${m.unlockedAt.slice(0, 7)}` : ''}
                       </span>
-                    </span>
+                    </button>
                   ))}
                 </div>
               )}
@@ -986,7 +1001,7 @@ export const HunterSystemView: React.FC = () => {
                       <Flame className="h-4 w-4" style={{ color: world.palette.primaryAccent }} />
                       <span>Daily Directives — {todayStr}</span>
                     </div>
-                    <ThemeBadge tone="neutral">{dailyCompletedCount}/4 Done</ThemeBadge>
+                    <ThemeBadge tone="neutral">{dailyCompletedCount}/5 Done</ThemeBadge>
                   </div>
 
                   <div className="space-y-2 text-xs">
@@ -996,23 +1011,45 @@ export const HunterSystemView: React.FC = () => {
                         claimed: hunter.dailyQuests.claimed.pomodoro,
                         text: `Complete 4 verified Pomodoro sessions (${Math.min(4, hunter.dailyQuests.pomodorosDone)}/4)`,
                         reward: '+100 XP',
+                        actionLabel: 'Start Focus →',
+                        actionTab: 'focus' as const,
                       },
                       {
                         done: todayExpensesCount >= 1,
                         claimed: hunter.dailyQuests.claimed.expense,
                         text: `Log a daily expense (${todayExpensesCount} today)`,
                         reward: `+30 ${skin.currencyLabel}`,
+                        actionLabel: 'Log Expense →',
+                        actionTab: 'transactions' as const,
                       },
                       {
                         done: todayTasksDone >= 1,
                         claimed: hunter.dailyQuests.claimed.task,
                         text: `Complete a task today (${todayTasksDone} done)`,
                         reward: `+1 ${skin.stoneLabel}`,
+                        actionLabel: 'Open Tasks →',
+                        actionTab: 'tasks' as const,
+                      },
+                      {
+                        done:
+                          hunter.academic?.completedTopicQuestsDateStr === todayStr &&
+                          (hunter.academic?.completedTopicQuestsToday ?? 0) >= 1,
+                        claimed:
+                          hunter.academic?.completedTopicQuestsDateStr === todayStr &&
+                          (hunter.academic?.completedTopicQuestsToday ?? 0) >= 1,
+                        text: `Master 1 Study OS Topic today (${
+                          hunter.academic?.completedTopicQuestsDateStr === todayStr
+                            ? Math.min(1, hunter.academic?.completedTopicQuestsToday ?? 0)
+                            : 0
+                        }/1)`,
+                        reward: '+25 Acad. XP',
+                        actionLabel: 'Open Study OS →',
+                        actionTab: 'study' as const,
                       },
                     ].map((q, idx) => (
                       <div
                         key={idx}
-                        className="flex items-center justify-between gap-2 rounded-xl border px-3.5 py-3"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-3"
                         style={{
                           borderColor: q.done
                             ? 'rgba(16, 185, 129, 0.4)'
@@ -1025,9 +1062,18 @@ export const HunterSystemView: React.FC = () => {
                         <span className={q.done ? 'text-emerald-200 font-medium' : 'text-slate-200'}>
                           {q.done ? '☑' : '☐'} {q.text}
                         </span>
-                        <ThemeBadge tone={q.claimed ? 'success' : 'neutral'}>
-                          {q.claimed ? `${q.reward} Claimed` : q.reward}
-                        </ThemeBadge>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <ThemeBadge tone={q.claimed ? 'success' : 'neutral'}>
+                            {q.claimed ? `${q.reward} Claimed` : q.reward}
+                          </ThemeBadge>
+                          <button
+                            type="button"
+                            onClick={() => setCurrentTab(q.actionTab)}
+                            className="cursor-pointer rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-[11px] font-semibold text-sky-300 hover:bg-white/10"
+                          >
+                            {q.actionLabel}
+                          </button>
+                        </div>
                       </div>
                     ))}
 

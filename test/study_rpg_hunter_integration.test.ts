@@ -10,14 +10,22 @@ import {
   type VerifiedProgressionEvent,
 } from '../src/features/gamification/progressionEvents.ts';
 import { processStudyRpgProgressionEvent } from '../src/features/gamification/studyRpgConsumer.ts';
-import { emitVerifiedProgressionEvent } from '../src/features/gamification/progressionDispatcher.ts';
+import {
+  emitVerifiedProgressionEvent,
+  getPendingProgressionRetries,
+  retryPendingProgressionEvents,
+} from '../src/features/gamification/progressionDispatcher.ts';
 import {
   crossReferenceStudyRpgAchievements,
+  crossReferenceStudySkillNodes,
   HUNTER_ACADEMIC_REWARDS,
   loadHunterState,
   recordVerifiedFocusCompletion,
   recordVerifiedHunterProgressionEvent,
+  STUDY_STREAK_MILESTONES,
 } from '../src/features/gamification/hunterSystemEngine.ts';
+import { awardAuthoritativeXP } from '../server/gamificationService.ts';
+import type { DatabaseSchema } from '../server/db.ts';
 import { computeGamificationFromRealData } from '../src/features/gamification/firestoreGamification.ts';
 import { resolveWorldPresentation } from '../src/features/gamification/worlds/worldRegistry.ts';
 import { saveGameModeSettings } from '../src/features/gamification/gameMode/gameModeStore.ts';
@@ -479,4 +487,230 @@ test('15-18. Cross-referenced achievements have no circular loops/missing-date f
     }).valid,
     true
   );
+});
+
+test('19-22. Streak milestones, Study Skill Tree unlock evidence, durable retry queue recovery, and UI cross-navigation contracts', async () => {
+  lsMap.clear();
+  const uid = 'uid_int_streak_skill';
+  saveGameModeSettings(uid, {
+    gameModeEnabled: true,
+    hasCompletedSetup: true,
+    activeTheme: 'solo_leveling',
+    immersionLevel: 'full',
+    trackXpWhileOff: true,
+    soundEnabled: false,
+    updatedAt: new Date().toISOString(),
+  });
+
+  // 19. STUDY_STREAK_MILESTONE: < 3d gives 0; 14d avoids invalid RPC calls; 7d syncs cleanly without poisoning retry queue
+  const tooShort = await emitVerifiedProgressionEvent({
+    ownerUid: uid,
+    eventType: 'STUDY_STREAK_MILESTONE',
+    sourceModule: 'streak_engine',
+    sourceRecordId: '2',
+    occurredAt: '2026-12-25T09:00:00Z',
+    evidence: { streakDays: 2, verified: true },
+    awardXPFn: async () => {
+      throw new Error('Should not invoke RPC for < 3d threshold');
+    },
+  });
+  assert.equal(tooShort.hunter.awarded, false);
+  assert.equal(tooShort.studyRpg.reason, 'computed_via_real_data_sync');
+
+  let rpcCallsFor14 = 0;
+  const streak14 = await emitVerifiedProgressionEvent({
+    ownerUid: uid,
+    eventType: 'STUDY_STREAK_MILESTONE',
+    sourceModule: 'streak_engine',
+    sourceRecordId: '14',
+    occurredAt: '2026-12-25T09:05:00Z',
+    evidence: { streakDays: 14, verified: true },
+    awardXPFn: async () => {
+      rpcCallsFor14 += 1;
+      return null;
+    },
+  });
+  assert.equal(rpcCallsFor14, 0);
+  assert.equal(streak14.studyRpg.ok, true);
+  assert.equal(streak14.hunter.awarded, true);
+  assert.equal(getPendingProgressionRetries(uid).length, 0);
+  assert.ok(STUDY_STREAK_MILESTONES.includes(14));
+
+  // Habit-only 7d streak where server focus-only streak rejects with awarded=false still returns ok:true for Study RPG
+  const habit7d = await emitVerifiedProgressionEvent({
+    ownerUid: uid,
+    eventType: 'STUDY_STREAK_MILESTONE',
+    sourceModule: 'streak_engine',
+    sourceRecordId: '7',
+    occurredAt: '2026-12-25T09:10:00Z',
+    evidence: { streakDays: 7, verified: true },
+    awardXPFn: async () => ({
+      awarded: false,
+      alreadyAwarded: false,
+      xpAdded: 0,
+      previousLevel: 1,
+      newLevel: 1,
+      leveledUp: false,
+      profile: {
+        userId: uid,
+        totalXP: 0,
+        level: 1,
+        dailyXP: 0,
+        weeklyXP: 0,
+        monthlyXP: 0,
+        longestStreak: 0,
+        currentStreak: 0,
+      },
+      progress: { totalXP: 0, level: 1, currentLevelXP: 0, nextLevelXP: 500, progressPercent: 0 },
+      unlockedAchievements: [],
+      transactions: [],
+    }),
+  });
+  assert.equal(habit7d.studyRpg.ok, true);
+  assert.equal(habit7d.studyRpg.reason, 'streak_tracked_via_real_data_sync');
+  assert.equal(habit7d.hunter.awarded, true);
+  assert.equal(getPendingProgressionRetries(uid).length, 0);
+
+  // 20. Study Skill Tree completion evidence
+  const xpBeforeSkills = loadHunterState(uid, '2026-12-25').academic?.academicXp ?? 0;
+  const skillState1 = crossReferenceStudySkillNodes(
+    uid,
+    [
+      {
+        id: 'study-cs301-dp-1',
+        title: 'Dynamic Programming',
+        subjectCode: 'CS301',
+        subjectName: 'Algorithms',
+        status: 'completed',
+        masteredTopics: 4,
+        totalTopics: 4,
+        unlockedAt: '2026-11-20T14:00:00Z',
+      },
+      {
+        id: 'study-cs301-incomplete',
+        title: 'Greedy',
+        subjectCode: 'CS301',
+        status: 'in_progress',
+        masteredTopics: 1,
+        totalTopics: 3,
+      },
+      {
+        id: 'study-cs301-no-date',
+        title: 'Graphs',
+        subjectCode: 'CS301',
+        status: 'completed',
+        masteredTopics: 2,
+        totalTopics: 2,
+      },
+    ],
+    '2026-12-25'
+  );
+  // Adds zero extra XP (prevents double-counting topics), preserves real date & omits missing date
+  assert.equal(skillState1.academic?.academicXp, xpBeforeSkills);
+  const dpSkill = skillState1.academic?.unlockedMilestones.find((m) => m.id === 'study_skill_study-cs301-dp-1');
+  const graphSkill = skillState1.academic?.unlockedMilestones.find((m) => m.id === 'study_skill_study-cs301-no-date');
+  assert.ok(dpSkill);
+  assert.equal(dpSkill?.unlockedAt, '2026-11-20T14:00:00.000Z');
+  assert.ok(graphSkill);
+  assert.equal(graphSkill?.unlockedAt, undefined);
+  assert.equal(
+    skillState1.academic?.unlockedMilestones.some((m) => m.id === 'study_skill_study-cs301-incomplete'),
+    false
+  );
+
+  // 21. Transient consumer failure queues retry & retryPendingProgressionEvents recovers cleanly
+  const retryUid = 'uid_retry_queue_1';
+  saveGameModeSettings(retryUid, {
+    gameModeEnabled: true,
+    hasCompletedSetup: true,
+    activeTheme: 'solo_leveling',
+    immersionLevel: 'full',
+    trackXpWhileOff: true,
+    soundEnabled: false,
+    updatedAt: new Date().toISOString(),
+  });
+  const failReport = await emitVerifiedProgressionEvent({
+    ownerUid: retryUid,
+    eventType: 'STUDY_TOPIC_COMPLETED',
+    sourceModule: 'study_os',
+    sourceRecordId: 'topic_net_err',
+    occurredAt: '2026-12-25T15:00:00Z',
+    evidence: { title: 'Red-Black Trees', verified: true },
+    awardXPFn: async () => null, // network down
+  });
+  assert.equal(failReport.studyRpg.ok, false);
+  assert.equal(failReport.hunter.ok, true);
+  assert.equal(failReport.hunter.awarded, true);
+  assert.equal(getPendingProgressionRetries(retryUid).length, 1);
+  // Strict UID isolation: another UID sees 0 queued retries
+  assert.equal(getPendingProgressionRetries(uid).length, 0);
+
+  const recoverMock = makeMockAwardXP();
+  const retrySummary = await retryPendingProgressionEvents(retryUid, {
+    awardXPFn: recoverMock.fn,
+  });
+  assert.equal(retrySummary.attempted, 1);
+  assert.equal(retrySummary.resolved, 1);
+  assert.equal(retrySummary.remaining, 0);
+  assert.equal(recoverMock.getCalls(), 1);
+  // Hunter topic count stays 1 (never double-counted during retry!)
+  assert.equal(loadHunterState(retryUid, '2026-12-25').academic?.completedTopicsCount, 1);
+
+  // 22. Server authoritative XP verification + UI cross-navigation static contract check
+  const serverDb: DatabaseSchema = {
+    users: [{ id: 'u_srv', name: 'Srv', email: 'srv@example.com', avatarUrl: '', createdAt: '2026-12-01T00:00:00Z' }],
+    userSettings: [],
+    tasks: [],
+    focusSessions: [],
+    categories: [],
+    recurringExpenses: [],
+    bills: [],
+    incomeTransactions: [],
+    expenseTransactions: [],
+    paymentHistory: [],
+    timeBlocks: [],
+    savingsGoals: [],
+    subscriptions: [],
+    envelopes: [],
+    auditLogs: [],
+    syncQueue: [],
+    studyTiers: [],
+    studySubjects: [],
+    studyTopics: [
+      {
+        id: 't_srv_1',
+        userId: 'u_srv',
+        subjectCode: 'OS',
+        unit: 'Unit 1',
+        topic: 'Scheduling',
+        subtopic: 'CFS',
+        theory: true,
+        practice: true,
+        pyq: false,
+        priority: 'High',
+        revisionCount: 0,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-25T10:00:00Z',
+      },
+    ],
+    studyRevisions: [],
+    studyMistakes: [],
+    gamificationProfiles: [],
+    xpTransactions: [],
+  };
+  const srvAward = awardAuthoritativeXP(serverDb, 'u_srv', {
+    eventId: 'topic_t_srv_1',
+    source: 'topic_completion',
+    sourceId: 't_srv_1',
+  });
+  assert.equal(srvAward.awarded, true);
+
+  const repoRoot = path.resolve(import.meta.dirname, '..');
+  const hunterViewSrc = fs.readFileSync(path.join(repoRoot, 'src/components/gamification/HunterSystemView.tsx'), 'utf8');
+  assert.ok(hunterViewSrc.includes('Open Study OS →'));
+  assert.ok(hunterViewSrc.includes("setCurrentTab('gamification')"));
+  const modalSrc = fs.readFileSync(path.join(repoRoot, 'src/components/gamification/AchievementDetailModal.tsx'), 'utf8');
+  assert.ok(modalSrc.includes('Verified Source:'));
+  const questsSrc = fs.readFileSync(path.join(repoRoot, 'src/components/gamification/SystemQuestsSection.tsx'), 'utf8');
+  assert.ok(questsSrc.includes("setCurrentTab('study')"));
 });

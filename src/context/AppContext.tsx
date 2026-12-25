@@ -82,9 +82,11 @@ import {
 } from '../theme/themeEngine.ts';
 import {
   recordVerifiedFocusCompletion,
-  recordVerifiedHunterProgressionEvent,
 } from '../features/gamification/hunterSystemEngine.ts';
-import { buildStableProgressionEventId } from '../features/gamification/progressionEvents.ts';
+import {
+  emitVerifiedProgressionEvent,
+  notifyProgressionUpdated,
+} from '../features/gamification/progressionDispatcher.ts';
 import {
   emitSystemToast,
   loadGameModeSettings,
@@ -115,10 +117,9 @@ function notifyHunterVerifiedFocusCompletion(params: {
     label: params.label,
     timezone: params.timezone,
   });
+  const ownerUid = params.uid?.trim() || 'usr_guest';
   if (res.awarded && params.session.subjectCode) {
-    const ownerUid = params.uid?.trim() || 'usr_guest';
-    recordVerifiedHunterProgressionEvent({
-      eventId: buildStableProgressionEventId('STUDY_SESSION_COMPLETED', ownerUid, params.session.id),
+    void emitVerifiedProgressionEvent({
       ownerUid,
       eventType: 'STUDY_SESSION_COMPLETED',
       sourceModule: 'focus_lab',
@@ -132,7 +133,12 @@ function notifyHunterVerifiedFocusCompletion(params: {
         timezone: params.timezone,
         verified: true,
       },
-      schemaVersion: 1,
+    });
+  } else if (res.awarded) {
+    notifyProgressionUpdated({
+      uid: ownerUid,
+      eventType: 'FOCUS_SESSION_COMPLETED',
+      eventId: `focus_${params.session.id}`,
     });
   }
   if (

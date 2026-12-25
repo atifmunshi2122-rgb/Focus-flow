@@ -26,9 +26,16 @@ import { api } from '../../lib/api.ts';
 import { SystemQuestsSection } from './SystemQuestsSection.tsx';
 import {
   crossReferenceStudyRpgAchievements,
+  crossReferenceStudySkillNodes,
   loadHunterState,
+  STUDY_STREAK_MILESTONES,
 } from '../../features/gamification/hunterSystemEngine.ts';
-import { PROGRESSION_UPDATED_EVENT } from '../../features/gamification/progressionDispatcher.ts';
+import {
+  emitVerifiedProgressionEvent,
+  PROGRESSION_UPDATED_EVENT,
+  retryPendingProgressionEvents,
+} from '../../features/gamification/progressionDispatcher.ts';
+import { buildStudySkillTreesFromSyllabus } from '../../lib/skillTreeEngine.ts';
 import type { FocusSession, Task } from '../../types/index.ts';
 import type { StudyRevision, StudyTopic } from '../../types/study.ts';
 import type {
@@ -393,6 +400,59 @@ export const GamificationHubView: React.FC = () => {
 
       crossReferenceStudyRpgAchievements(currentUserId, computed.achievements, todayStr);
 
+      const safeSubjects = Array.isArray(subjects) ? subjects : [];
+      const safeTopics = Array.isArray(studyTopics) ? studyTopics : [];
+      if (safeSubjects.length > 0 && safeTopics.length > 0) {
+        const topicMap = new Map(safeTopics.map((t) => [t.id, t]));
+        const skillNodes = buildStudySkillTreesFromSyllabus(safeSubjects, safeTopics).subjectTrees.flatMap(
+          (tr) => tr.nodes
+        );
+        const completedSkillInputs = skillNodes
+          .filter((n) => n.status === 'completed' && n.totalTopics > 0 && n.masteredTopics >= n.totalTopics)
+          .map((n) => {
+            const latestMs = n.topicIds
+              .map((tid) => Date.parse(topicMap.get(tid)?.updatedAt || ''))
+              .filter((ms) => Number.isFinite(ms) && ms > 0)
+              .sort((a, b) => b - a)[0];
+            return {
+              id: n.id,
+              title: n.title,
+              subjectCode: n.subjectCode,
+              subjectName: n.subjectName,
+              status: n.status,
+              masteredTopics: n.masteredTopics,
+              totalTopics: n.totalTopics,
+              ...(latestMs ? { unlockedAt: new Date(latestMs).toISOString() } : {}),
+            };
+          });
+        crossReferenceStudySkillNodes(currentUserId, completedSkillInputs, todayStr);
+      }
+
+      const hunterBeforeStreak = loadHunterState(currentUserId, todayStr);
+      const processedAcademicSet = new Set(hunterBeforeStreak.academic?.processedAcademicEventIds || []);
+      for (const days of STUDY_STREAK_MILESTONES) {
+        if (mergedProfile.currentStreak < days) continue;
+        const streakEventId = `study_streak_milestone_${currentUserId}_${days}_${days}`;
+        if (processedAcademicSet.has(streakEventId)) continue;
+        const streakTx = mergedTxs.find((tx) => tx.id === `xp_streak_${days}`);
+        const occurredIso =
+          streakTx && Number.isFinite(streakTx.createdAt)
+            ? new Date(streakTx.createdAt).toISOString()
+            : `${todayStr}T12:00:00.000Z`;
+        void emitVerifiedProgressionEvent({
+          ownerUid: currentUserId,
+          eventType: 'STUDY_STREAK_MILESTONE',
+          sourceModule: 'streak_engine',
+          sourceRecordId: String(days),
+          occurredAt: occurredIso,
+          evidence: {
+            streakDays: days,
+            timezone: tz,
+            verified: true,
+          },
+        });
+      }
+
       try {
         localStorage.setItem(
           cacheKey,
@@ -566,7 +626,13 @@ export const GamificationHubView: React.FC = () => {
   }, [loadProfile]);
 
   useEffect(() => {
-    const onProgressionUpdated = () => {
+    void retryPendingProgressionEvents(currentUserId);
+  }, [currentUserId]);
+
+  useEffect(() => {
+    const onProgressionUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<{ eventType?: string }>).detail;
+      if (detail?.eventType === 'STUDY_STREAK_MILESTONE') return;
       void loadProfile();
     };
     window.addEventListener(PROGRESSION_UPDATED_EVENT, onProgressionUpdated);
@@ -1601,6 +1667,7 @@ export const GamificationHubView: React.FC = () => {
             : false
         }
         onToggleFavorite={handleToggleFavorite}
+        onNavigateTab={(targetTab) => setCurrentTab(targetTab)}
       />
 
       <NotificationCenterModal

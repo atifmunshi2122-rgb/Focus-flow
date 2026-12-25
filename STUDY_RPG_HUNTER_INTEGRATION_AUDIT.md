@@ -1,12 +1,12 @@
 # Study RPG + Hunter System Integration Audit
 
-## 1. Pre-Implementation Gaps Resolved
-1. **Individual Flag Completion Gap**: In `StudyView.tsx`, `handleToggleTopicFlag` toggled `theory`/`practice` to completed without awarding Study RPG XP or Hunter progression. Both `handleToggleTopicCompleted` and `handleToggleTopicFlag` now emit `STUDY_TOPIC_COMPLETED` / `STUDY_TOPIC_REOPENED` through `emitVerifiedProgressionEvent` after persistence.
-2. **Disconnected Academic Hunter Progression**: Added an isolated `HunterSystemState.academic` layer (`academicXp`, `academicLevel`, counts, and `unlockedMilestones`) with its own configurable reward table and independent `processedAcademicEventIds` idempotency ledger.
-3. **Revision & Goal Completion Silence**: Connected `handleRecallFeedback`, `handleToggleGoalMilestone`, and `StudyGoalsTab.onUpdateGoal` using real saved completion evidence.
-4. **Achievement Cross-Referencing**: `GamificationHubView` calls `crossReferenceStudyRpgAchievements` once per data load (no circular triggers, preserves original `unlockedAt` dates, omits missing dates).
-5. **Subject Focus Continuity**: `AppContext.notifyHunterVerifiedFocusCompletion` remains the single verified focus dispatcher and also records `STUDY_SESSION_COMPLETED` when `subjectCode` is attached.
+## 1. Verified Pre-Implementation & Post-Audit Fixes Resolved
+1. **Individual Flag Completion & Task Sync**: Both `StudyView.handleToggleTopicCompleted`, `StudyView.handleToggleTopicFlag`, and `TaskManager.syncStudyProgressFromTask` now emit `STUDY_TOPIC_COMPLETED` / `STUDY_TOPIC_REOPENED` after persistence, ensuring no missing or duplicate topic awards.
+2. **Firebase Serverless Topic/Task/Session Verification**: Audited `server/routes/gamification.routes.ts` and `server/gamificationFirestoreStore.ts` and found `/api/gamification/award` only hydrated `gamification/state` (failing serverless topic verification when `db.studyTopics` was empty). Added single-doc point hydration (`hydrateGamificationSourceFromFirestore`) when credentials are present and the record is missing from `db`.
+3. **Disconnected Hunter Academic Layer & Daily Quest Links**: Added `HunterSystemState.academic` with independent rewards (`HUNTER_ACADEMIC_REWARDS`), `processedAcademicEventIds`, Study OS Daily Directives (`Open Study OS →`, `Start Focus →`, `Open Tasks →`), and interactive milestone source links.
+4. **Streaks, Skill Tree Units & Failed-Consumer Retry Queue**: Wired `STUDY_STREAK_MILESTONE`, `crossReferenceStudySkillNodes`, and `retryPendingProgressionEvents` (`ff_progression_retry_queue_v1_<uid>`) without adding Firestore collections or automatic startup reads.
+5. **UI Attribution & Passport Preview Parity**: Added verified source attribution in `AchievementDetailModal.tsx` and Academic Level / Milestones live preview in `AchievementPassportModuleView.tsx`.
 
 ## 2. Known Limitations
-- Hunter progression (`HunterSystemState`, including `academic`) remains local-first per browser profile/UID (`ff_hunter_system_v1_<uid>`) to guarantee zero Firestore cost on the Spark plan, and is explicitly labelled `owner-published` (not server-verified) on the Achievement Passport.
-- If a user switches to a brand new device without exporting/restoring local storage, Study RPG retains server-verified XP & Firestore achievements while Hunter's local XP/academic counters start fresh unless synced via backup.
+- Hunter progression (`HunterSystemState`, including `academic`) remains local-first per browser UID (`ff_hunter_system_v1_<uid>`) to keep additional Firestore reads/writes minimal on Firebase Spark, and is disclosed as `owner-published` on public Passports.
+- Live Firestore / browser interactive E2E tests require an active Firebase emulator/browser environment; without emulators running locally, Firestore emulator rule tests skip automatically.

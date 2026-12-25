@@ -71,6 +71,7 @@ import {
 } from './shared.js';
 import {
   GamificationPersistenceError,
+  hydrateGamificationSourceFromFirestore,
   hydrateUserGamificationFromFirestore,
   persistUserGamificationToFirestore,
 } from '../gamificationFirestoreStore.js';
@@ -148,6 +149,7 @@ gamificationRouter.post('/gamification/award', asyncHandler(async (req: Request,
   try {
     const db = dbService.getRawDatabase();
     await hydrateUserGamificationFromFirestore(db, userId);
+    await hydrateGamificationSourceFromFirestore(db, userId, source as XPSource, sourceId.trim());
     const result = awardAuthoritativeXP(db, userId, {
       eventId: eventId.trim(),
       source: source as XPSource,

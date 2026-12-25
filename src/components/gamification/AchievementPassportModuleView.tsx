@@ -372,8 +372,18 @@ export const AchievementPassportModuleView: React.FC = () => {
                   <div className="mt-1 font-bold text-white">
                     {previewSnapshot.completedStudyTopicsCount !== undefined
                       ? `${previewSnapshot.completedStudyTopicsCount} topics`
-                      : 'Unavailable (open Study OS to cache)'}
+                      : 'Topics cached on open'}
+                    {previewSnapshot.academicLevel !== undefined
+                      ? ` · Acad. Lv.${previewSnapshot.academicLevel}`
+                      : ''}
                   </div>
+                  {previewSnapshot.academicMilestones &&
+                    previewSnapshot.academicMilestones.length > 0 && (
+                      <div className="mt-1 text-[10px] text-emerald-300">
+                        {previewSnapshot.academicMilestones.length} verified academic milestone
+                        {previewSnapshot.academicMilestones.length === 1 ? '' : 's'}
+                      </div>
+                    )}
                 </div>
               )}
 

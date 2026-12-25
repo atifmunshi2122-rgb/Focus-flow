@@ -21513,6 +21513,53 @@ async function persistUserGamificationToFirestore(userId, profile, newTransactio
     );
   }
 }
+async function hydrateGamificationSourceFromFirestore(db, userId, source, sourceId) {
+  if (!sourceId || !isDurableFirebaseUserId(userId) || !hasServiceAccountCredentials()) {
+    return false;
+  }
+  try {
+    const adminDb = getAdminFirestore();
+    const userRef = adminDb.collection("users").doc(userId);
+    if (source === "topic_completion") {
+      if ((db.studyTopics || []).some((t) => t.id === sourceId && t.userId === userId)) {
+        return true;
+      }
+      const snap = await userRef.collection("study_topics").doc(sourceId).get();
+      if (!snap.exists) return false;
+      const raw = snap.data();
+      if (!raw || raw.deletedAt) return false;
+      db.studyTopics = db.studyTopics || [];
+      db.studyTopics.push({ ...raw, id: sourceId, userId });
+      return true;
+    }
+    if (source === "task_completion") {
+      if ((db.tasks || []).some((t) => t.id === sourceId && t.userId === userId)) {
+        return true;
+      }
+      const snap = await userRef.collection("tasks").doc(sourceId).get();
+      if (!snap.exists) return false;
+      const raw = snap.data();
+      if (!raw || raw.deletedAt) return false;
+      db.tasks = db.tasks || [];
+      db.tasks.push({ ...raw, id: sourceId, userId });
+      return true;
+    }
+    if (source === "focus_session") {
+      if ((db.focusSessions || []).some((s) => s.id === sourceId && s.userId === userId)) {
+        return true;
+      }
+      const snap = await userRef.collection("focus_sessions").doc(sourceId).get();
+      if (!snap.exists) return false;
+      const raw = snap.data();
+      if (!raw || raw.deletedAt) return false;
+      db.focusSessions = db.focusSessions || [];
+      db.focusSessions.push({ ...raw, id: sourceId, userId });
+      return true;
+    }
+  } catch {
+  }
+  return false;
+}
 
 // server/routes/gamification.routes.ts
 var gamificationRouter = Router6();
@@ -21548,6 +21595,7 @@ gamificationRouter.post("/gamification/award", asyncHandler(async (req, res) => 
   try {
     const db = dbService.getRawDatabase();
     await hydrateUserGamificationFromFirestore(db, userId);
+    await hydrateGamificationSourceFromFirestore(db, userId, source, sourceId.trim());
     const result = awardAuthoritativeXP(db, userId, {
       eventId: eventId.trim(),
       source,

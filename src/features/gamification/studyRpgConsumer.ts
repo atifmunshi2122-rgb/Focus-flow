@@ -7,9 +7,14 @@
 
 import type { AwardXPRequest, AwardXPResponse } from './types.ts';
 import type { ConsumerDispatchResult, VerifiedProgressionEvent } from './progressionEvents.ts';
+import { STREAK_REWARDS } from './reward-config.ts';
 
 const STUDY_RPG_PROCESSED_PREFIX = 'ff_study_rpg_processed_events_v1_';
 const MAX_LOCAL_LEDGER = 500;
+
+export function isStudyRpgEventProcessed(uid: string, eventId: string): boolean {
+  return loadLocalProcessedLedger(uid.trim() || 'usr_guest').includes(eventId);
+}
 
 function loadLocalProcessedLedger(uid: string): string[] {
   if (typeof window === 'undefined') return [];
@@ -61,7 +66,7 @@ export function mapProgressionEventToStudyRpgAward(
       };
     case 'STUDY_STREAK_MILESTONE': {
       const days = Number(event.evidence.streakDays || 0);
-      if (days <= 0) return null;
+      if (!Number.isFinite(days) || days <= 0 || !(days in STREAK_REWARDS)) return null;
       return {
         eventId: `streak_${event.ownerUid}_${days}`,
         source: 'streak',
@@ -162,6 +167,19 @@ export async function processStudyRpgProgressionEvent(
       ok: true,
       awarded: true,
       duplicate: false,
+      data: res,
+    };
+  }
+
+  // Study streaks tracked across Habits / Study OS are already reflected in real-data Study RPG compute
+  // even when server focus-session-only streak hasn't hit the threshold.
+  if (event.eventType === 'STUDY_STREAK_MILESTONE') {
+    saveLocalProcessedLedger(uid, [event.eventId, ...ledger]);
+    return {
+      ok: true,
+      awarded: false,
+      duplicate: false,
+      reason: 'streak_tracked_via_real_data_sync',
       data: res,
     };
   }

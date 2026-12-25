@@ -11,8 +11,8 @@
  * - Spark-friendly: 1 doc read to hydrate user state, 1 atomic transaction on verified award.
  */
 
-import type { DatabaseSchema } from './db.js';
-import type { UserGamificationProfile, XPTransaction } from '../src/features/gamification/types.js';
+import type { DatabaseSchema, FocusSession, StudyTopic, Task } from './db.js';
+import type { UserGamificationProfile, XPSource, XPTransaction } from '../src/features/gamification/types.js';
 import { getAdminFirestore, hasServiceAccountCredentials } from './firebaseAdmin.js';
 
 export function isDurableFirebaseUserId(userId: string): boolean {
@@ -200,4 +200,68 @@ export async function persistUserGamificationToFirestore(
       `Atomic Firestore XP transaction failed: ${err instanceof Error ? err.message : 'unknown error'}`
     );
   }
+}
+
+/**
+ * Single-document point lookup for verified Firestore-backed Study Topics, Tasks, or
+ * Focus Sessions when `/gamification/award` runs on serverless without local JSON state.
+ * Performs at most 1 Firestore doc read only on explicit completion RPC when absent locally.
+ */
+export async function hydrateGamificationSourceFromFirestore(
+  db: DatabaseSchema,
+  userId: string,
+  source: XPSource,
+  sourceId: string
+): Promise<boolean> {
+  if (!sourceId || !isDurableFirebaseUserId(userId) || !hasServiceAccountCredentials()) {
+    return false;
+  }
+
+  try {
+    const adminDb = getAdminFirestore();
+    const userRef = adminDb.collection('users').doc(userId);
+
+    if (source === 'topic_completion') {
+      if ((db.studyTopics || []).some((t) => t.id === sourceId && t.userId === userId)) {
+        return true;
+      }
+      const snap = await userRef.collection('study_topics').doc(sourceId).get();
+      if (!snap.exists) return false;
+      const raw = snap.data() as Partial<StudyTopic> | undefined;
+      if (!raw || raw.deletedAt) return false;
+      db.studyTopics = db.studyTopics || [];
+      db.studyTopics.push({ ...(raw as StudyTopic), id: sourceId, userId });
+      return true;
+    }
+
+    if (source === 'task_completion') {
+      if ((db.tasks || []).some((t) => t.id === sourceId && t.userId === userId)) {
+        return true;
+      }
+      const snap = await userRef.collection('tasks').doc(sourceId).get();
+      if (!snap.exists) return false;
+      const raw = snap.data() as Partial<Task> | undefined;
+      if (!raw || raw.deletedAt) return false;
+      db.tasks = db.tasks || [];
+      db.tasks.push({ ...(raw as Task), id: sourceId, userId });
+      return true;
+    }
+
+    if (source === 'focus_session') {
+      if ((db.focusSessions || []).some((s) => s.id === sourceId && s.userId === userId)) {
+        return true;
+      }
+      const snap = await userRef.collection('focus_sessions').doc(sourceId).get();
+      if (!snap.exists) return false;
+      const raw = snap.data() as (Partial<FocusSession> & { deletedAt?: unknown }) | undefined;
+      if (!raw || raw.deletedAt) return false;
+      db.focusSessions = db.focusSessions || [];
+      db.focusSessions.push({ ...(raw as FocusSession), id: sourceId, userId });
+      return true;
+    }
+  } catch {
+    // Non-fatal fallback; authoritative verifier decides based on hydrated db state.
+  }
+
+  return false;
 }

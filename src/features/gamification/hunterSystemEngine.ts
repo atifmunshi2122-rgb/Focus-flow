@@ -259,6 +259,8 @@ export const HUNTER_ACADEMIC_REWARDS = {
   academicLevelStepXp: 150,
 } as const;
 
+export const STUDY_STREAK_MILESTONES: readonly number[] = [3, 7, 14, 21, 30, 60, 100];
+
 export interface HunterSystemState {
   uid: string;
   level: number;
@@ -2241,6 +2243,72 @@ export function crossReferenceStudyRpgAchievements(
       source: 'study_rpg',
       sourceId: ach.id,
       studyAchievementId: ach.id,
+      ...(unlockedIso ? { unlockedAt: unlockedIso } : {}),
+    });
+  }
+
+  if (additions.length === 0) return state;
+
+  const next: HunterSystemState = {
+    ...state,
+    academic: {
+      ...academic,
+      unlockedMilestones: [...additions, ...academic.unlockedMilestones].slice(0, 100),
+    },
+    updatedAt: new Date().toISOString(),
+  };
+  saveHunterState(next);
+  return next;
+}
+
+/**
+ * Links completed Study OS Skill Tree unit nodes into Hunter Academic milestone
+ * evidence without granting duplicate XP, inventing dates, or triggering circular unlocks.
+ */
+export function crossReferenceStudySkillNodes(
+  uid: string | null | undefined,
+  skillNodes: ReadonlyArray<{
+    id: string;
+    title: string;
+    subjectCode?: string;
+    subjectName?: string;
+    status: string;
+    masteredTopics?: number;
+    totalTopics?: number;
+    unlockedAt?: string;
+  }>,
+  todayStr = getTodayYmd()
+): HunterSystemState {
+  const state = loadHunterState(uid, todayStr);
+  const academic: HunterAcademicProgression = {
+    ...defaultAcademicBlock(todayStr),
+    ...(state.academic || {}),
+  };
+
+  const existingIds = new Set(academic.unlockedMilestones.map((m) => m.id));
+  const additions: HunterAcademicMilestone[] = [];
+
+  for (const node of skillNodes) {
+    if (!node || !node.id || node.status !== 'completed') continue;
+    const total = Number(node.totalTopics ?? 0);
+    const mastered = Number(node.masteredTopics ?? 0);
+    if (total <= 0 || mastered < total) continue;
+
+    const refId = `study_skill_${node.id}`;
+    if (existingIds.has(refId)) continue;
+    existingIds.add(refId);
+
+    const parsedTs = node.unlockedAt ? Date.parse(node.unlockedAt) : NaN;
+    const unlockedIso =
+      Number.isFinite(parsedTs) && parsedTs > 0 ? new Date(parsedTs).toISOString() : undefined;
+
+    const labelPrefix = node.subjectName || node.subjectCode;
+    additions.push({
+      id: refId,
+      title: labelPrefix ? `Skill Unlocked: ${labelPrefix} — ${node.title}` : `Skill Unlocked: ${node.title}`,
+      source: 'study_rpg',
+      sourceId: node.id,
+      studyAchievementId: node.id,
       ...(unlockedIso ? { unlockedAt: unlockedIso } : {}),
     });
   }

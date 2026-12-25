@@ -9,12 +9,7 @@ import { getTodayDateString } from '../../lib/dateTime.ts';
 import { clientDataCache } from '../../lib/dataCache.ts';
 import { SmartSyllabusTaskModal } from '../study/SmartSyllabusTaskModal.tsx';
 import { syncStudyProgressFromTask } from '../../lib/study/studyTaskIntegration.ts';
-import { recordVerifiedHunterProgressionEvent } from '../../features/gamification/hunterSystemEngine.ts';
-import { buildStableProgressionEventId } from '../../features/gamification/progressionEvents.ts';
-import {
-  loadGameModeSettings,
-  shouldAwardGameEvent,
-} from '../../features/gamification/gameMode/gameModeStore.ts';
+import { emitVerifiedProgressionEvent } from '../../features/gamification/progressionDispatcher.ts';
 import {
   ThemeBadge,
   ThemeButton,
@@ -379,40 +374,29 @@ export const TaskManager: React.FC = () => {
         triggerMicroConfetti({ particleCount: 28 });
         setCelebratingTaskId(task.id);
         setTimeout(() => setCelebratingTaskId((curr) => (curr === task.id ? null : curr)), 1400);
-        void api
-          .awardXP({
-            eventId: `task_${updated.id}`,
-            source: 'task_completion',
-            sourceId: updated.id,
-          })
-          .then((xpRes) => {
-            if (xpRes?.awarded && xpRes.xpAdded > 0) {
-              showToast(
-                xpRes.leveledUp
-                  ? `+${xpRes.xpAdded} XP · Level Up to Lv.${xpRes.newLevel}! 🎉`
-                  : `+${xpRes.xpAdded} XP earned!`,
-                'success'
-              );
-            }
-          });
         const ownerUid = updated.userId || user?.id || 'usr_guest';
-        const gmDecision = shouldAwardGameEvent(loadGameModeSettings(ownerUid));
-        if (gmDecision.recordState) {
-          recordVerifiedHunterProgressionEvent({
-            eventId: buildStableProgressionEventId('TASK_COMPLETED', ownerUid, updated.id),
-            ownerUid,
-            eventType: 'TASK_COMPLETED',
-            sourceModule: 'tasks',
-            sourceRecordId: updated.id,
-            occurredAt: updated.completedAt || updated.updatedAt || new Date().toISOString(),
-            evidence: {
-              title: updated.title,
-              timezone: settings?.timezone,
-              verified: true,
-            },
-            schemaVersion: 1,
-          });
-        }
+        void emitVerifiedProgressionEvent({
+          ownerUid,
+          eventType: 'TASK_COMPLETED',
+          sourceModule: 'tasks',
+          sourceRecordId: updated.id,
+          occurredAt: updated.completedAt || updated.updatedAt || new Date().toISOString(),
+          evidence: {
+            title: updated.title,
+            timezone: settings?.timezone,
+            verified: true,
+          },
+        }).then((report) => {
+          const xpRes = report.studyRpg.data;
+          if (xpRes?.awarded && xpRes.xpAdded > 0) {
+            showToast(
+              xpRes.leveledUp
+                ? `+${xpRes.xpAdded} XP · Level Up to Lv.${xpRes.newLevel}! 🎉`
+                : `+${xpRes.xpAdded} XP earned!`,
+              'success'
+            );
+          }
+        });
       }
       // If task is linked to study syllabus, sync progress
       if (
@@ -425,13 +409,30 @@ export const TaskManager: React.FC = () => {
               api.getStudyTopics(),
               api.getStudySubjects(),
             ]);
-            await syncStudyProgressFromTask(
+            const progressRes = await syncStudyProgressFromTask(
               updated,
               allTopics,
               allSubjects,
               (t) => api.saveStudyTopic(t),
               (s) => api.saveStudySubject(s)
             );
+            const ownerUid = updated.userId || user?.id || 'usr_guest';
+            for (const masterTopicId of progressRes.updatedTopicIds) {
+              const matchedTopic = allTopics.find((t) => t.id === masterTopicId);
+              void emitVerifiedProgressionEvent({
+                ownerUid,
+                eventType: 'STUDY_TOPIC_COMPLETED',
+                sourceModule: 'study_os',
+                sourceRecordId: masterTopicId,
+                occurredAt: new Date().toISOString(),
+                evidence: {
+                  title: matchedTopic?.subtopic || matchedTopic?.topic || updated.title,
+                  subjectCode: matchedTopic?.subjectCode || updated.subjectCode || undefined,
+                  timezone: settings?.timezone,
+                  verified: true,
+                },
+              });
+            }
           } catch (err) {
             console.error('Failed to sync study progress from task:', err);
           }
@@ -470,13 +471,30 @@ export const TaskManager: React.FC = () => {
               api.getStudyTopics(),
               api.getStudySubjects(),
             ]);
-            await syncStudyProgressFromTask(
+            const progressRes = await syncStudyProgressFromTask(
               { ...task, subtasks: updatedSubs },
               allTopics,
               allSubjects,
               (t) => api.saveStudyTopic(t),
               (s) => api.saveStudySubject(s)
             );
+            const ownerUid = task.userId || user?.id || 'usr_guest';
+            for (const masterTopicId of progressRes.updatedTopicIds) {
+              const matchedTopic = allTopics.find((t) => t.id === masterTopicId);
+              void emitVerifiedProgressionEvent({
+                ownerUid,
+                eventType: 'STUDY_TOPIC_COMPLETED',
+                sourceModule: 'study_os',
+                sourceRecordId: masterTopicId,
+                occurredAt: new Date().toISOString(),
+                evidence: {
+                  title: matchedTopic?.subtopic || matchedTopic?.topic || task.title,
+                  subjectCode: matchedTopic?.subjectCode || task.subjectCode || undefined,
+                  timezone: settings?.timezone,
+                  verified: true,
+                },
+              });
+            }
           } catch (err) {
             console.error('Failed to sync study progress from subtask:', err);
           }

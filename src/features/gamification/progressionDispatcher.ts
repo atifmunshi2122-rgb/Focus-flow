@@ -8,6 +8,7 @@ import type { AwardXPRequest, AwardXPResponse } from './types.ts';
 import {
   buildStableProgressionEventId,
   dispatchVerifiedProgressionEvent,
+  validateProgressionEvent,
   type ProgressionDispatchReport,
   type ProgressionEventType,
   type ProgressionSourceModule,
@@ -24,6 +25,16 @@ import {
 } from './gameMode/gameModeStore.ts';
 
 export const PROGRESSION_UPDATED_EVENT = 'ff-progression-updated';
+const RETRY_QUEUE_PREFIX = 'ff_progression_retry_queue_v1_';
+const MAX_RETRY_QUEUE = 50;
+
+export interface PendingProgressionRetryItem {
+  event: VerifiedProgressionEvent;
+  failedStudyRpg: boolean;
+  failedHunter: boolean;
+  lastError?: string;
+  queuedAt: string;
+}
 
 export interface EmitProgressionParams {
   ownerUid: string | null | undefined;
@@ -33,6 +44,157 @@ export interface EmitProgressionParams {
   occurredAt?: string;
   evidence: VerifiedProgressionEvent['evidence'];
   awardXPFn?: (req: AwardXPRequest) => Promise<AwardXPResponse | null>;
+}
+
+function retryStorageKey(uid: string): string {
+  return `${RETRY_QUEUE_PREFIX}${uid.trim() || 'usr_guest'}`;
+}
+
+export function getPendingProgressionRetries(
+  uid: string | null | undefined
+): PendingProgressionRetryItem[] {
+  if (typeof localStorage === 'undefined') return [];
+  const safeUid = uid?.trim() || 'usr_guest';
+  try {
+    const raw = localStorage.getItem(retryStorageKey(safeUid));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is PendingProgressionRetryItem =>
+        Boolean(item && typeof item === 'object' && validateProgressionEvent(item.event).valid)
+    );
+  } catch {
+    return [];
+  }
+}
+
+function savePendingProgressionRetries(
+  uid: string,
+  items: PendingProgressionRetryItem[]
+): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const key = retryStorageKey(uid);
+    if (items.length === 0) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, JSON.stringify(items.slice(0, MAX_RETRY_QUEUE)));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function recordFailedProgressionForRetry(
+  event: VerifiedProgressionEvent,
+  report: ProgressionDispatchReport<unknown, unknown>
+): void {
+  if (!report.valid) return;
+  const uid = event.ownerUid.trim() || 'usr_guest';
+  const existing = getPendingProgressionRetries(uid);
+  const needsRetry = !report.studyRpg.ok || !report.hunter.ok;
+
+  if (!needsRetry) {
+    const filtered = existing.filter((x) => x.event.eventId !== event.eventId);
+    if (filtered.length !== existing.length) {
+      savePendingProgressionRetries(uid, filtered);
+    }
+    return;
+  }
+
+  const nextItem: PendingProgressionRetryItem = {
+    event,
+    failedStudyRpg: !report.studyRpg.ok,
+    failedHunter: !report.hunter.ok,
+    lastError: report.studyRpg.error || report.hunter.error,
+    queuedAt: new Date().toISOString(),
+  };
+  const filtered = existing.filter((x) => x.event.eventId !== event.eventId);
+  savePendingProgressionRetries(uid, [nextItem, ...filtered]);
+}
+
+export function notifyProgressionUpdated(detail: {
+  uid: string;
+  eventType: ProgressionEventType;
+  eventId: string;
+  report?: ProgressionDispatchReport<unknown, unknown>;
+}): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent(PROGRESSION_UPDATED_EVENT, { detail }));
+  } catch {
+    // ignore CustomEvent errors in restricted environments
+  }
+}
+
+export async function dispatchAndTrackProgressionEvent(
+  event: VerifiedProgressionEvent,
+  awardXPFn?: (req: AwardXPRequest) => Promise<AwardXPResponse | null>
+): Promise<ProgressionDispatchReport<AwardXPResponse, HunterSystemState>> {
+  const uid = event.ownerUid?.trim() || 'usr_guest';
+  const gmDecision = shouldAwardGameEvent(loadGameModeSettings(uid));
+  const resolvedAwardFn = awardXPFn ?? ((req: AwardXPRequest) => api.awardXP(req));
+
+  const report = await dispatchVerifiedProgressionEvent<AwardXPResponse, HunterSystemState>(event, {
+    studyRpgConsumer: (ev) => processStudyRpgProgressionEvent(ev, resolvedAwardFn),
+    hunterConsumer: (ev) => {
+      if (!gmDecision.recordState) {
+        return {
+          ok: true,
+          awarded: false,
+          duplicate: false,
+          reason: 'game_mode_tracking_disabled',
+        };
+      }
+      return recordVerifiedHunterProgressionEvent(ev);
+    },
+  });
+
+  if (report.valid) {
+    recordFailedProgressionForRetry(event, report);
+    notifyProgressionUpdated({
+      uid,
+      eventType: event.eventType,
+      eventId: event.eventId,
+      report,
+    });
+  }
+
+  return report;
+}
+
+export async function retryPendingProgressionEvents(
+  ownerUid: string | null | undefined,
+  options?: {
+    awardXPFn?: (req: AwardXPRequest) => Promise<AwardXPResponse | null>;
+  }
+): Promise<{
+  attempted: number;
+  resolved: number;
+  remaining: number;
+}> {
+  const uid = ownerUid?.trim() || 'usr_guest';
+  const pending = getPendingProgressionRetries(uid);
+  if (pending.length === 0) {
+    return { attempted: 0, resolved: 0, remaining: 0 };
+  }
+
+  let resolved = 0;
+  for (const item of pending) {
+    // Enforce strict UID isolation during retries
+    if (item.event.ownerUid.trim() !== uid) continue;
+    const report = await dispatchAndTrackProgressionEvent(item.event, options?.awardXPFn);
+    if (report.valid && report.studyRpg.ok && report.hunter.ok) {
+      resolved += 1;
+    }
+  }
+
+  return {
+    attempted: pending.length,
+    resolved,
+    remaining: getPendingProgressionRetries(uid).length,
+  };
 }
 
 export async function emitVerifiedProgressionEvent(
@@ -57,35 +219,5 @@ export async function emitVerifiedProgressionEvent(
     schemaVersion: 1,
   };
 
-  const gmDecision = shouldAwardGameEvent(loadGameModeSettings(uid));
-  const awardXPFn = params.awardXPFn ?? ((req: AwardXPRequest) => api.awardXP(req));
-
-  const report = await dispatchVerifiedProgressionEvent<AwardXPResponse, HunterSystemState>(event, {
-    studyRpgConsumer: (ev) => processStudyRpgProgressionEvent(ev, awardXPFn),
-    hunterConsumer: (ev) => {
-      if (!gmDecision.recordState) {
-        return {
-          ok: true,
-          awarded: false,
-          duplicate: false,
-          reason: 'game_mode_tracking_disabled',
-        };
-      }
-      return recordVerifiedHunterProgressionEvent(ev);
-    },
-  });
-
-  if (typeof window !== 'undefined' && report.valid) {
-    try {
-      window.dispatchEvent(
-        new CustomEvent(PROGRESSION_UPDATED_EVENT, {
-          detail: { uid, eventType: event.eventType, eventId: event.eventId, report },
-        })
-      );
-    } catch {
-      // ignore CustomEvent errors in restricted environments
-    }
-  }
-
-  return report;
+  return dispatchAndTrackProgressionEvent(event, params.awardXPFn);
 }

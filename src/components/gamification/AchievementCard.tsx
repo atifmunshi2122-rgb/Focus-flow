@@ -107,6 +107,48 @@ export function getAchievementProgressStats(achievement: Achievement): {
   return { safeProgress, safeRequirement, percent, isCompleted };
 }
 
+export function resolveAchievementSourceMeta(achievement: Achievement): {
+  label: string;
+  targetTab?: 'study' | 'tasks' | 'focus' | 'habits' | 'finance' | 'hunter_system';
+  actionLabel?: string;
+} {
+  const id = achievement.id || '';
+  if (achievement.category === 'academics') {
+    if (id.startsWith('rev_')) {
+      return {
+        label: 'Study OS · Spaced Revisions',
+        targetTab: 'study',
+        actionLabel: 'Open Study OS Revisions',
+      };
+    }
+    return {
+      label: 'Study OS · Syllabus Topics',
+      targetTab: 'study',
+      actionLabel: 'Open Study OS Syllabus',
+    };
+  }
+  if (achievement.category === 'streaks') {
+    return {
+      label: 'Focus Lab & Habit Streaks',
+      targetTab: 'hunter_system',
+      actionLabel: 'Open Hunter Academic Profile',
+    };
+  }
+  if (achievement.category === 'focus') {
+    return { label: 'Focus Lab · Verified Sessions', targetTab: 'focus', actionLabel: 'Open Focus Timer' };
+  }
+  if (achievement.category === 'tasks') {
+    return { label: 'Tasks & Study Plans', targetTab: 'tasks', actionLabel: 'Open Tasks' };
+  }
+  if (achievement.category === 'habits') {
+    return { label: 'Habits & Streaks', targetTab: 'habits', actionLabel: 'Open Habits' };
+  }
+  if (achievement.category === 'finance') {
+    return { label: 'Bills & Savings Goals', targetTab: 'finance', actionLabel: 'Open Finance' };
+  }
+  return { label: 'Study RPG Lifetime Progression' };
+}
+
 export default function AchievementCard({
   achievement,
   onSelect,
