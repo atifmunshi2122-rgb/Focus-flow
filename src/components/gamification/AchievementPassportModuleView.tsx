@@ -1,24 +1,9 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
-import {
-  Award,
-  BookOpen,
-  Calendar,
-  Clock,
-  Eye,
-  Flame,
-  Lock,
-  Palette,
-  QrCode,
-  Shield,
-  Sparkles,
-  Swords,
-  Target,
-} from 'lucide-react';
+import { Eye, Lock, Palette, Shield, Sparkles } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { clientDataCache } from '../../lib/dataCache.ts';
 import { DEFAULT_TIMEZONE, getTodayDateString } from '../../lib/dateTime.ts';
-import { ThemeBadge, ThemeCard } from '../ui/ThemePrimitives.tsx';
 import {
   getTitleEligibility,
   loadHunterState,
@@ -41,13 +26,17 @@ import {
 } from '../../features/achievement-passport/publicProjection.ts';
 import { computeVerifiedPassportMetrics } from '../../features/achievement-passport/passportMetrics.ts';
 import { AchievementPassportQrCard } from './AchievementPassportQrCard.tsx';
+import { AmbientParticleLayer } from './passport/AmbientParticleLayer.tsx';
+import { HolographicRankEmblem } from './passport/HolographicRankEmblem.tsx';
+import { IdentityRevealPanel } from './passport/IdentityRevealPanel.tsx';
+import { usePassportMotion, PASSPORT_EASE } from './passport/passportMotion.ts';
 
-const THEME_OPTIONS: Array<{ id: GameThemeId; label: string }> = [
-  { id: 'solo_leveling', label: 'Solo Leveling' },
-  { id: 'jujutsu_kaisen', label: 'Jujutsu Kaisen' },
-  { id: 'soulsborne', label: 'Soulsborne' },
-  { id: 'cyberpunk', label: 'Cyberpunk Netrunner' },
-  { id: 'minimal_rpg', label: 'Minimal RPG' },
+const THEME_OPTIONS: Array<{ id: GameThemeId; label: string; tag: string }> = [
+  { id: 'solo_leveling', label: 'Solo Leveling', tag: 'Monarch Void' },
+  { id: 'jujutsu_kaisen', label: 'Jujutsu Kaisen', tag: 'Cursed Domain' },
+  { id: 'soulsborne', label: 'Soulsborne', tag: 'Sanctuary Grace' },
+  { id: 'cyberpunk', label: 'Cyberpunk Netrunner', tag: 'Netrunner Grid' },
+  { id: 'minimal_rpg', label: 'Minimal RPG', tag: 'Quiet Observatory' },
 ];
 
 const NEVER_INCLUDED_ITEMS = [
@@ -62,7 +51,9 @@ export const AchievementPassportModuleView: React.FC = () => {
   const uid = firebaseUser?.uid || user?.id || 'usr_guest';
   const timezone = settings?.timezone || DEFAULT_TIMEZONE;
   const todayStr = useMemo(() => getTodayDateString(timezone), [timezone]);
-  const reducedMotion = Boolean(useReducedMotion());
+  const osReducedMotion = Boolean(useReducedMotion());
+  const passportMotion = usePassportMotion();
+  const reducedMotion = osReducedMotion || passportMotion.reducedMotion;
 
   const gameMode = useMemo(() => loadGameModeSettings(uid), [uid]);
   const hunter = useMemo(() => loadHunterState(uid, todayStr), [uid, todayStr]);
@@ -91,7 +82,7 @@ export const AchievementPassportModuleView: React.FC = () => {
     [hunter]
   );
 
-  // Use only already-cached application records — zero extra Firestore reads on mount.
+  // Uses only already-cached application records — zero extra Firestore reads on mount.
   const verifiedMetrics = useMemo(
     () =>
       computeVerifiedPassportMetrics({
@@ -178,286 +169,239 @@ export const AchievementPassportModuleView: React.FC = () => {
     [passportSource, liveVisibility]
   );
 
-  const xpPct =
-    previewSnapshot.xp !== undefined &&
-    previewSnapshot.xpToNextLevel &&
-    previewSnapshot.xpToNextLevel > 0
-      ? Math.min(100, Math.round((previewSnapshot.xp / previewSnapshot.xpToNextLevel) * 100))
-      : 0;
-
   return (
     <motion.div
-      initial={reducedMotion ? false : { opacity: 0, y: 10 }}
+      initial={reducedMotion ? false : { opacity: 0, y: 12 }}
       animate={reducedMotion ? undefined : { opacity: 1, y: 0 }}
-      transition={reducedMotion ? { duration: 0 } : { duration: 0.24, ease: 'easeOut' }}
-      className="space-y-6"
+      transition={reducedMotion ? { duration: 0.01 } : { duration: 0.32, ease: PASSPORT_EASE }}
+      className="relative overflow-hidden rounded-[2rem] border p-4 sm:p-6 lg:p-8 text-white space-y-6 shadow-2xl"
+      style={{
+        backgroundColor: world.palette.voidBg,
+        borderColor: world.palette.borderActive,
+      }}
     >
-      <ThemeCard className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-start gap-3">
-          <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-sky-500/15 text-sky-400 shrink-0">
-            <QrCode className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-lg font-extrabold text-[var(--ff-text-primary)]">
-                Achievement Passport QR
-              </h1>
-              <ThemeBadge tone="info">Zero Automatic Reads</ThemeBadge>
-              {!gameMode.gameModeEnabled && (
-                <ThemeBadge tone="neutral">Works with Game Mode OFF</ThemeBadge>
-              )}
-            </div>
-            <p className="text-xs text-[var(--ff-text-muted)] mt-0.5">
-              Publish an allowlisted, owner-published snapshot of your rank and milestones via QR code. Sharing stays OFF until you publish.
-            </p>
-          </div>
-        </div>
+      {/* Atmospheric Chamber Environment */}
+      <AmbientParticleLayer
+        world={world}
+        reducedMotion={reducedMotion}
+        density="compact"
+        showWorldArtwork={false}
+      />
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <label className="flex items-center gap-1.5 text-xs text-[var(--ff-text-secondary)]">
-            <Palette className="w-3.5 h-3.5 text-sky-400" />
-            <span>Passport Theme:</span>
-            <select
-              value={themeOverride}
-              onChange={(e) => setThemeOverride(e.target.value as GameThemeId)}
-              aria-label="Passport Theme Override"
-              className="h-9 rounded-xl px-2.5 text-xs ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
-            >
-              {THEME_OPTIONS.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          {gameMode.gameModeEnabled && (
-            <button
-              type="button"
-              onClick={() => setCurrentTab('hunter_system')}
-              className="h-9 px-3 rounded-xl border border-[var(--ff-border-color)] text-xs font-medium text-[var(--ff-text-secondary)] hover:bg-[var(--ff-surface-muted)] transition-colors"
-            >
-              Open Hunter System
-            </button>
-          )}
-        </div>
-      </ThemeCard>
-
-      <div className="grid gap-6 lg:grid-cols-[1.05fr_1fr] items-start">
-        <div>
-          <AchievementPassportQrCard
-            uid={uid}
-            isAuthenticated={isAuthenticated}
-            source={passportSource}
-            onNotify={showToast}
-            onVisibilityChange={handleVisibilityChange}
+      {/* Cinematic PASSPORT FORGE Hero Header */}
+      <header
+        className="relative z-10 overflow-hidden rounded-3xl border p-5 sm:p-7 backdrop-blur-2xl"
+        style={{
+          background: world.palette.surfaceGlass,
+          borderColor: world.palette.borderSubtle,
+          boxShadow: `0 18px 46px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.1)`,
+        }}
+      >
+        {world.heroAsset?.src && (
+          <img
+            src={world.heroAsset.src}
+            alt=""
+            aria-hidden="true"
+            loading={world.heroAsset.loading}
+            className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-28"
+            style={{ objectPosition: world.heroAsset.focalPoint }}
           />
+        )}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0"
+          style={{ backgroundImage: world.palette.scrimGradient }}
+        />
+
+        <div className="relative z-10 flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex items-center gap-4 sm:gap-5 min-w-0">
+            <HolographicRankEmblem
+              rankCode={rankInfo.current.rank}
+              world={world}
+              reducedMotion={reducedMotion}
+              size="md"
+            />
+            <div className="min-w-0 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className="font-mono text-[10px] font-bold uppercase tracking-[0.26em]"
+                  style={{ color: world.palette.primaryAccent }}
+                >
+                  FOCUSFLOW // HUNTER IDENTITY PROTOCOL
+                </span>
+                <span className="rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-200">
+                  Zero Automatic Reads
+                </span>
+                {!gameMode.gameModeEnabled && (
+                  <span className="rounded-full border border-white/15 bg-white/5 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-slate-300">
+                    Game Mode OFF Compatible
+                  </span>
+                )}
+              </div>
+
+              <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white">
+                PASSPORT FORGE
+              </h1>
+              <p className="text-xs sm:text-sm text-slate-300">
+                Create Your Public Hunter Identity — curate allowlisted metrics, select your Hunter
+                World aesthetic, and mint a read-only QR identity portal.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <label className="flex items-center gap-2 rounded-xl border border-white/15 bg-black/45 px-3 py-2 text-xs text-slate-200 backdrop-blur-md">
+              <Palette className="h-3.5 w-3.5 shrink-0" style={{ color: world.palette.primaryAccent }} />
+              <span className="text-slate-400">World:</span>
+              <select
+                value={themeOverride}
+                onChange={(e) => setThemeOverride(e.target.value as GameThemeId)}
+                aria-label="Passport Theme Override"
+                className="bg-transparent font-semibold text-white focus:outline-none cursor-pointer"
+              >
+                {THEME_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id} className="bg-slate-950 text-white">
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {gameMode.gameModeEnabled && (
+              <button
+                type="button"
+                onClick={() => setCurrentTab('hunter_system')}
+                className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-white/20 bg-white/5 px-3.5 py-2 text-xs font-semibold text-slate-100 hover:bg-white/12 transition-colors"
+              >
+                <Sparkles className="h-3.5 w-3.5" style={{ color: world.palette.primaryAccent }} />
+                Hunter System
+              </button>
+            )}
+          </div>
         </div>
+
+        {/* Interactive Hunter World Aesthetic Ribbon */}
+        <div className="relative z-10 mt-5 grid grid-cols-2 sm:grid-cols-5 gap-2">
+          {THEME_OPTIONS.map((opt) => {
+            const w = resolveWorldPresentation(opt.id);
+            const selected = opt.id === themeOverride;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setThemeOverride(opt.id)}
+                className="cursor-pointer rounded-xl border px-3 py-2 text-left transition-all"
+                style={{
+                  borderColor: selected ? w.palette.borderActive : 'rgba(255,255,255,0.1)',
+                  backgroundColor: selected ? `${w.palette.primaryAccent}1c` : 'rgba(0,0,0,0.32)',
+                }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-xs font-bold text-white">{opt.label}</span>
+                  <span
+                    className="h-2.5 w-2.5 rounded-full shrink-0"
+                    style={{
+                      backgroundColor: w.palette.primaryAccent,
+                      boxShadow: selected ? `0 0 10px ${w.palette.primaryAccent}` : 'none',
+                    }}
+                  />
+                </div>
+                <span className="block truncate font-mono text-[9px] uppercase tracking-wider text-slate-400">
+                  {opt.tag}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </header>
+
+      {/* Main Command Stage: Left = QR Chamber & Controls, Right = Live Identity Portal Preview */}
+      <div className="relative z-10 grid gap-6 xl:grid-cols-[1.06fr_1fr] items-start">
+        <AchievementPassportQrCard
+          uid={uid}
+          isAuthenticated={isAuthenticated}
+          source={passportSource}
+          themeId={themeOverride}
+          onNotify={showToast}
+          onVisibilityChange={handleVisibilityChange}
+        />
 
         <div className="space-y-4">
-          <div className="flex items-center justify-between px-1">
-            <div className="flex items-center gap-2 text-xs font-semibold text-[var(--ff-text-primary)]">
-              <Eye className="w-4 h-4 text-sky-400" />
-              <span>Live Public Passport Preview</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+            <div className="flex items-center gap-2 font-mono text-xs font-bold uppercase tracking-[0.2em] text-slate-200">
+              <Eye className="h-4 w-4" style={{ color: world.palette.primaryAccent }} />
+              <span>Live Public Identity Portal Preview</span>
             </div>
-            <span className="text-[11px] text-[var(--ff-text-muted)]">
-              Exact view seen when QR is scanned
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/30 bg-emerald-500/10 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+              <Shield className="h-3 w-3" />
+              Owner-published FocusFlow snapshot
             </span>
           </div>
 
           <section
             aria-label="Live Public Passport Preview"
-            className="rounded-3xl border border-white/15 bg-slate-950/90 p-5 sm:p-6 text-slate-100 shadow-2xl space-y-5 relative overflow-hidden"
+            className="relative overflow-hidden rounded-3xl border p-4 sm:p-5 shadow-2xl"
             style={{
-              backgroundImage: world.palette.heroGlow,
+              backgroundColor: world.palette.voidBg,
+              borderColor: world.palette.borderSubtle,
             }}
           >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/30 bg-emerald-500/10 px-3 py-1 text-[11px] font-semibold text-emerald-300">
-                <Shield className="w-3.5 h-3.5" />
-                Owner-published FocusFlow snapshot
-              </span>
-              {previewSnapshot.themeId && (
-                <span className="text-[10px] font-mono uppercase tracking-widest text-slate-400">
-                  {skin.name}
-                </span>
-              )}
-            </div>
+            <AmbientParticleLayer
+              world={world}
+              reducedMotion={reducedMotion}
+              density="compact"
+              showWorldArtwork={false}
+            />
 
-            <div className="flex items-center justify-between gap-4">
-              <div className="flex items-center gap-3 min-w-0">
-                {previewSnapshot.avatarUrl ? (
-                  <img
-                    src={previewSnapshot.avatarUrl}
-                    alt=""
-                    referrerPolicy="no-referrer"
-                    className="w-12 h-12 rounded-2xl object-cover border border-white/20 shrink-0"
-                  />
-                ) : (
-                  <div className="w-12 h-12 rounded-2xl border border-white/15 bg-white/5 flex items-center justify-center shrink-0">
-                    <Sparkles className="w-5 h-5 text-sky-300" />
+            <div className="relative z-10">
+              <IdentityRevealPanel
+                snapshot={previewSnapshot}
+                reducedMotion={reducedMotion}
+                allow3DTilt={false}
+                compact
+                showUnavailableMetricsNotice
+                renderAvatar={(avatarUrl, displayName) => (
+                  <div
+                    className="relative shrink-0 rounded-2xl p-[2px]"
+                    style={{
+                      background: `linear-gradient(135deg, ${world.palette.primaryAccent}, ${world.palette.secondaryAccent})`,
+                    }}
+                  >
+                    <img
+                      src={avatarUrl}
+                      alt={`${displayName || 'FocusFlow hunter'} preview avatar`}
+                      width={52}
+                      height={52}
+                      referrerPolicy="no-referrer"
+                      className="h-12 w-12 rounded-[14px] bg-slate-950 object-cover"
+                    />
                   </div>
                 )}
-                <div className="min-w-0">
-                  <div className="text-base font-bold text-white truncate">
-                    {previewSnapshot.displayName || 'Anonymous FocusFlow Member'}
-                  </div>
-                  <div className="text-xs text-slate-400">
-                    {previewSnapshot.rankTitle || 'Rank Hidden'}
-                    {previewSnapshot.level !== undefined
-                      ? ` · Lv. ${previewSnapshot.level}`
-                      : ''}
-                  </div>
-                </div>
-              </div>
-
-              {previewSnapshot.rankCode && (
-                <div className="px-3 py-1.5 rounded-xl border border-sky-400/40 bg-sky-500/15 font-mono text-sm font-extrabold text-sky-200 shrink-0">
-                  {previewSnapshot.rankCode}-RANK
-                </div>
-              )}
+              />
             </div>
 
-            {previewSnapshot.level !== undefined && previewSnapshot.xp !== undefined && (
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-[11px] font-mono text-slate-300">
-                  <span>Level {previewSnapshot.level}</span>
-                  <span>
-                    {previewSnapshot.xp} / {previewSnapshot.xpToNextLevel || 100} XP
-                  </span>
-                </div>
-                <div className="h-2 rounded-full bg-white/10 overflow-hidden">
-                  <div
-                    className="h-full rounded-full bg-gradient-to-r from-sky-400 to-indigo-400"
-                    style={{ width: `${xpPct}%` }}
-                  />
-                </div>
-              </div>
-            )}
-
-            <div className="grid grid-cols-2 gap-2.5 text-xs">
-              {liveVisibility.focusTotals && (
-                <div className="p-3 rounded-2xl border border-white/10 bg-white/[0.03]">
-                  <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-slate-400">
-                    <Clock className="w-3.5 h-3.5 text-sky-400" /> Focus
-                  </div>
-                  <div className="mt-1 font-bold text-white">
-                    {previewSnapshot.totalFocusSessions ?? 0} sessions ·{' '}
-                    {previewSnapshot.totalFocusMinutes !== undefined
-                      ? `${previewSnapshot.totalFocusMinutes}m`
-                      : 'Duration unavailable'}
-                  </div>
-                </div>
-              )}
-
-              {liveVisibility.questTotals && (
-                <div className="p-3 rounded-2xl border border-white/10 bg-white/[0.03]">
-                  <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-slate-400">
-                    <Swords className="w-3.5 h-3.5 text-violet-400" /> Quests &amp; Gates
-                  </div>
-                  <div className="mt-1 font-bold text-white">
-                    {previewSnapshot.clearedDungeonsCount ?? 0} gates ·{' '}
-                    {previewSnapshot.completedQuestsCount !== undefined
-                      ? `${previewSnapshot.completedQuestsCount} quests`
-                      : `${previewSnapshot.todayVerifiedPomodoros ?? 0} today`}
-                  </div>
-                </div>
-              )}
-
-              {liveVisibility.studyAggregate && (
-                <div className="p-3 rounded-2xl border border-white/10 bg-white/[0.03]">
-                  <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-slate-400">
-                    <BookOpen className="w-3.5 h-3.5 text-emerald-400" /> Study
-                  </div>
-                  <div className="mt-1 font-bold text-white">
-                    {previewSnapshot.completedStudyTopicsCount !== undefined
-                      ? `${previewSnapshot.completedStudyTopicsCount} topics`
-                      : 'Topics cached on open'}
-                    {previewSnapshot.academicLevel !== undefined
-                      ? ` · Acad. Lv.${previewSnapshot.academicLevel}`
-                      : ''}
-                  </div>
-                  {previewSnapshot.academicMilestones &&
-                    previewSnapshot.academicMilestones.length > 0 && (
-                      <div className="mt-1 text-[10px] text-emerald-300">
-                        {previewSnapshot.academicMilestones.length} verified academic milestone
-                        {previewSnapshot.academicMilestones.length === 1 ? '' : 's'}
-                      </div>
-                    )}
-                </div>
-              )}
-
-              {liveVisibility.habitAggregate && (
-                <div className="p-3 rounded-2xl border border-white/10 bg-white/[0.03]">
-                  <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-slate-400">
-                    <Flame className="w-3.5 h-3.5 text-amber-400" /> Habits
-                  </div>
-                  <div className="mt-1 font-bold text-white">
-                    {previewSnapshot.habitConsistencyPct !== undefined
-                      ? `${previewSnapshot.habitConsistencyPct}% · ${previewSnapshot.bestStreakDays ?? 0}d best`
-                      : 'Unavailable (open Habits to cache)'}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {previewSnapshot.achievements && previewSnapshot.achievements.length > 0 && (
-              <div className="space-y-2">
-                <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-300">
-                  <Award className="w-3.5 h-3.5 text-amber-400" />
-                  <span>Unlocked Achievements ({previewSnapshot.achievements.length})</span>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {previewSnapshot.achievements.slice(0, 6).map((ach) => (
-                    <span
-                      key={ach.id}
-                      className="rounded-xl border border-amber-400/25 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-200"
-                    >
-                      {ach.title} ({ach.rarity} · {ach.unlockedAtMonth || 'Date not recorded'})
-                    </span>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {previewSnapshot.timeline && previewSnapshot.timeline.length > 0 && (
-              <div className="space-y-2">
-                <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-300">
-                  <Target className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Milestone Timeline ({previewSnapshot.timeline.length})</span>
-                </div>
-                <div className="space-y-1.5">
-                  {previewSnapshot.timeline.slice(0, 4).map((ms) => (
-                    <div
-                      key={ms.id}
-                      className="flex items-center justify-between text-xs px-3 py-1.5 rounded-xl bg-white/[0.03] border border-white/10"
-                    >
-                      <span className="truncate text-slate-200">{ms.title}</span>
-                      <span className="text-[10px] font-mono text-slate-400 shrink-0 ml-2 flex items-center gap-1">
-                        <Calendar className="w-3 h-3" />
-                        {ms.occurredAtMonth || 'Date not recorded'}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
+            {previewSnapshot.themeId && (
+              <p className="relative z-10 mt-3 text-right font-mono text-[10px] uppercase tracking-widest text-slate-400">
+                World Theme: {skin.name}
+              </p>
             )}
           </section>
 
-          <ThemeCard className="p-4 space-y-2 text-xs">
-            <div className="font-semibold text-[var(--ff-text-primary)] flex items-center gap-1.5">
-              <Lock className="w-3.5 h-3.5 text-emerald-500" />
-              <span>Never Included in Your Public Passport</span>
+          {/* Privacy Guarantee Shield */}
+          <div className="rounded-2xl border border-emerald-400/25 bg-emerald-500/[0.06] p-4 text-xs backdrop-blur-md space-y-2">
+            <div className="flex items-center gap-2 font-semibold text-emerald-300">
+              <Lock className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Zero Private Exposure Guarantee</span>
             </div>
-            <ul className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] text-[var(--ff-text-muted)]">
+            <ul className="grid grid-cols-1 gap-1.5 text-[11px] text-slate-300 sm:grid-cols-2">
               {NEVER_INCLUDED_ITEMS.map((item) => (
                 <li key={item} className="flex items-center gap-1.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
                   <span>{item}</span>
                 </li>
               ))}
             </ul>
-          </ThemeCard>
+          </div>
         </div>
       </div>
     </motion.div>

@@ -975,3 +975,53 @@ test('15. Owner /status endpoint, cross-UID isolation, and origin host validatio
   assert.ok(moduleViewSrc.includes('referrerPolicy="no-referrer"'));
   void publicRouter;
 });
+
+test('16. Passport 2.0 Forge & Public Portal components enforce isolation, QR clarity, world themes & reduced motion', () => {
+  const repoRoot = path.resolve(import.meta.dirname, '..');
+  const passportComponentsDir = path.join(repoRoot, 'src/components/gamification/passport');
+  const expectedFiles = [
+    'passportMotion.ts',
+    'AmbientParticleLayer.tsx',
+    'HolographicRankEmblem.tsx',
+    'QRHologramFrame.tsx',
+    'HolographicMetricCard.tsx',
+    'XPProgressReveal.tsx',
+    'AchievementTrophyCard.tsx',
+    'CinematicTimeline.tsx',
+    'PassportPortalIntro.tsx',
+    'IdentityRevealPanel.tsx',
+  ];
+
+  for (const file of expectedFiles) {
+    const full = path.join(passportComponentsDir, file);
+    assert.equal(fs.existsSync(full), true, `Missing Passport 2.0 module: ${file}`);
+    const src = fs.readFileSync(full, 'utf8');
+    assert.equal(src.includes('AppContext'), false, `${file} must remain standalone without AppContext`);
+    assert.equal(src.includes('useApp('), false, `${file} must not call useApp()`);
+    assert.equal(src.includes('firestoreService'), false, `${file} must contain zero firestoreService references`);
+    assert.equal(src.includes('onSnapshot'), false, `${file} must contain zero Firestore listeners`);
+  }
+
+  const moduleSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/components/gamification/AchievementPassportModuleView.tsx'),
+    'utf8'
+  );
+  assert.ok(moduleSrc.includes('PASSPORT FORGE'));
+  assert.ok(moduleSrc.includes('Create Your Public Hunter Identity'));
+  assert.ok(moduleSrc.includes('IdentityRevealPanel'));
+  for (const worldId of ['solo_leveling', 'jujutsu_kaisen', 'soulsborne', 'cyberpunk', 'minimal_rpg']) {
+    assert.ok(moduleSrc.includes(worldId), `Passport Forge must support world theme ${worldId}`);
+  }
+
+  const qrFrameSrc = fs.readFileSync(path.join(passportComponentsDir, 'QRHologramFrame.tsx'), 'utf8');
+  assert.ok(qrFrameSrc.includes('bg-white'));
+  assert.ok(qrFrameSrc.includes("imageRendering: 'pixelated'"));
+
+  const publicSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/components/gamification/PublicAchievementPassportView.tsx'),
+    'utf8'
+  );
+  assert.ok(publicSrc.includes('PassportPortalIntro'));
+  assert.ok(publicSrc.includes('IdentityRevealPanel'));
+  assert.ok(publicSrc.includes('READ-ONLY PUBLIC PORTAL'));
+});

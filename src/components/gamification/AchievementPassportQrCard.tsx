@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { motion } from 'motion/react';
 import QRCode from 'qrcode';
 import {
   Check,
@@ -10,6 +11,7 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldAlert,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { api } from '../../lib/api.ts';
@@ -22,6 +24,10 @@ import {
   buildPublicPassportProjection,
   type PassportSourceInput,
 } from '../../features/achievement-passport/publicProjection.ts';
+import type { GameThemeId } from '../../features/gamification/gameMode/gameModeStore.ts';
+import { resolveWorldPresentation } from '../../features/gamification/worlds/worldRegistry.ts';
+import { usePassportMotion } from './passport/passportMotion.ts';
+import { QRHologramFrame } from './passport/QRHologramFrame.tsx';
 
 interface StoredOwnerShare {
   shareUrl: string;
@@ -34,6 +40,7 @@ interface Props {
   uid: string | null;
   isAuthenticated: boolean;
   source: PassportSourceInput;
+  themeId?: GameThemeId;
   onNotify?: (msg: string, tone?: 'success' | 'info' | 'error') => void;
   onVisibilityChange?: (visibility: PassportVisibility) => void;
 }
@@ -45,17 +52,17 @@ const VISIBILITY_FIELDS: Array<{
   label: string;
   hint: string;
 }> = [
-  { key: 'displayName', label: 'Display Name', hint: 'Your public display name' },
-  { key: 'avatar', label: 'Avatar', hint: 'Approved profile image URL' },
-  { key: 'theme', label: 'World Theme', hint: 'Active Hunter System world' },
-  { key: 'rank', label: 'Hunter Rank', hint: 'Rank code & title' },
-  { key: 'levelAndXp', label: 'Level & XP', hint: 'Current level & XP progress' },
-  { key: 'focusTotals', label: 'Focus Totals', hint: 'Total completed sessions & minutes' },
-  { key: 'questTotals', label: 'Quests & Gates', hint: 'Cleared dungeons & daily directives' },
-  { key: 'studyAggregate', label: 'Study Aggregate', hint: 'Completed topics count only' },
-  { key: 'habitAggregate', label: 'Habit Aggregate', hint: 'Consistency % & best streak' },
-  { key: 'achievements', label: 'Achievements', hint: 'Unlocked titles & milestones (month only)' },
-  { key: 'timeline', label: 'Milestone Timeline', hint: 'Cleared gate milestones (month only)' },
+  { key: 'displayName', label: 'Display Name', hint: 'Public Hunter name' },
+  { key: 'avatar', label: 'Avatar', hint: 'Approved profile emblem/photo' },
+  { key: 'theme', label: 'Hunter World', hint: 'Selected world styling & palette' },
+  { key: 'rank', label: 'Hunter Rank', hint: 'Rank emblem, code & title' },
+  { key: 'levelAndXp', label: 'Level & XP', hint: 'Combat level & progression bar' },
+  { key: 'focusTotals', label: 'Focus Totals', hint: 'Verified sessions & focus minutes' },
+  { key: 'questTotals', label: 'Quests & Gates', hint: 'Cleared gates & daily directives' },
+  { key: 'studyAggregate', label: 'Study Aggregate', hint: 'Topics mastered & Academic Lv.' },
+  { key: 'habitAggregate', label: 'Habit Aggregate', hint: '30d consistency % & best streak' },
+  { key: 'achievements', label: 'Achievements', hint: 'Unlocked trophies & rarities' },
+  { key: 'timeline', label: 'Milestone Timeline', hint: 'Chronological gate clears' },
 ];
 
 function loadLocalOwnerShare(uid: string | null): StoredOwnerShare | null {
@@ -73,7 +80,10 @@ function loadLocalOwnerShare(uid: string | null): StoredOwnerShare | null {
       return {
         shareUrl: parsed.shareUrl,
         token: parsed.token,
-        publishedAt: typeof parsed.publishedAt === 'string' ? parsed.publishedAt : new Date().toISOString(),
+        publishedAt:
+          typeof parsed.publishedAt === 'string'
+            ? parsed.publishedAt
+            : new Date().toISOString(),
         visibility: { ...DEFAULT_PASSPORT_VISIBILITY, ...parsed.visibility },
       };
     }
@@ -101,6 +111,7 @@ export function AchievementPassportQrCard({
   uid,
   isAuthenticated,
   source,
+  themeId,
   onNotify,
   onVisibilityChange,
 }: Props) {
@@ -124,6 +135,11 @@ export function AchievementPassportQrCard({
   const [copied, setCopied] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const { reducedMotion } = usePassportMotion();
+  const activeWorldId: GameThemeId =
+    themeId || (typeof source.themeId === 'string' ? (source.themeId as GameThemeId) : 'solo_leveling');
+  const world = useMemo(() => resolveWorldPresentation(activeWorldId), [activeWorldId]);
 
   useEffect(() => {
     const loaded = loadLocalOwnerShare(uid);
@@ -164,7 +180,12 @@ export function AchievementPassportQrCard({
 
   const previewSnapshot: AchievementPassportSnapshot | null = useMemo(() => {
     try {
-      return buildPublicPassportProjection(source, visibility, new Date().toISOString(), 'owner-published');
+      return buildPublicPassportProjection(
+        source,
+        visibility,
+        new Date().toISOString(),
+        'owner-published'
+      );
     } catch {
       return null;
     }
@@ -194,7 +215,10 @@ export function AchievementPassportQrCard({
       saveLocalOwnerShare(uid, next);
       setServerStatus({ checked: true, active: true, updatedAt: res.snapshot.publishedAt });
       setConfirmPublishOpen(false);
-      onNotify?.('Achievement Passport published! Anyone with the QR link can view it.', 'success');
+      onNotify?.(
+        'Achievement Passport published! Anyone with the QR link can view your Identity Portal.',
+        'success'
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not publish Achievement Passport.';
       setErrorMsg(msg);
@@ -231,7 +255,7 @@ export function AchievementPassportQrCard({
   };
 
   const handleUpdate = async () => {
-    if (!storedShare) return;
+    if (!storedShare || isBusy) return;
     setIsBusy(true);
     setErrorMsg(null);
     try {
@@ -243,7 +267,7 @@ export function AchievementPassportQrCard({
       };
       setStoredShare(next);
       saveLocalOwnerShare(uid, next);
-      onNotify?.('Public Passport snapshot refreshed (same QR link kept).', 'success');
+      onNotify?.('Public Passport snapshot refreshed (same QR link preserved).', 'success');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not update Achievement Passport.';
       setErrorMsg(msg);
@@ -312,79 +336,417 @@ export function AchievementPassportQrCard({
     }
   };
 
+  const enabledCount = Object.values(visibility).filter(Boolean).length;
+
   return (
     <section
       aria-labelledby="passport-owner-card-title"
-      className="rounded-3xl border border-sky-400/25 bg-slate-950/85 p-5 text-white shadow-xl backdrop-blur-xl sm:p-6"
+      className="relative overflow-hidden rounded-[1.75rem] border p-5 text-white shadow-2xl backdrop-blur-2xl sm:p-6 space-y-6"
+      style={{
+        background: `linear-gradient(155deg, ${world.palette.surfaceElevated}, ${world.palette.surfaceGlass})`,
+        borderColor: world.palette.borderActive,
+        boxShadow: `0 22px 58px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.1)`,
+      }}
     >
+      {/* Chamber Top Energy Line */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 h-[2px] opacity-80"
+        style={{
+          background: `linear-gradient(90deg, transparent, ${world.palette.primaryAccent}, ${world.palette.secondaryAccent}, transparent)`,
+        }}
+      />
+
+      {/* Forge Module Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <div className="grid h-10 w-10 place-items-center rounded-2xl border border-sky-400/30 bg-sky-500/15 text-sky-300">
+          <div
+            className="grid h-10 w-10 place-items-center rounded-2xl border"
+            style={{
+              borderColor: world.palette.borderActive,
+              backgroundColor: `${world.palette.primaryAccent}1c`,
+              color: world.palette.primaryAccent,
+            }}
+          >
             <QrCode className="h-5 w-5" aria-hidden="true" />
           </div>
           <div>
-            <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-sky-300">
-              FocusFlow / Public Identity
+            <p
+              className="font-mono text-[10px] font-bold uppercase tracking-[0.24em]"
+              style={{ color: world.palette.primaryAccent }}
+            >
+              HOLOGRAM CORE // CONTROL MATRIX
             </p>
-            <h3 id="passport-owner-card-title" className="text-lg font-bold text-white">
-              Achievement Passport QR
-            </h3>
+            <h2 id="passport-owner-card-title" className="text-base sm:text-lg font-extrabold text-white">
+              QR Chamber &amp; Signal Controls
+            </h2>
           </div>
         </div>
+
         <span
-          className={`rounded-full border px-3 py-1 text-xs font-semibold ${
+          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-mono text-[11px] font-bold ${
             storedShare
-              ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
+              ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
               : 'border-white/15 bg-white/5 text-slate-300'
           }`}
         >
+          <span
+            className={`h-2 w-2 rounded-full ${storedShare ? 'bg-emerald-400' : 'bg-slate-400'}`}
+          />
           {storedShare ? 'Published (Public)' : 'Sharing Off'}
         </span>
       </div>
 
       {!isAuthenticated ? (
-        <div className="mt-4 rounded-2xl border border-amber-400/25 bg-amber-500/10 p-4 text-xs text-amber-100">
+        <div className="rounded-2xl border border-amber-400/30 bg-amber-500/10 p-4 text-xs leading-relaxed text-amber-100">
           Sign in with your Google account to publish a read-only Achievement Passport QR. Guest
-          sessions cannot publish public passports.
+          sessions stay local and cannot publish public portals.
         </div>
       ) : (
         <>
-          {/* Visibility Toggles */}
-          <div className="mt-5">
+          {/* Central QR Energy Chamber + Telemetry Actions */}
+          <div
+            className="grid gap-6 rounded-2xl border p-4 sm:p-5 lg:grid-cols-[auto_1fr] items-center"
+            style={{
+              borderColor: world.palette.borderSubtle,
+              backgroundColor: 'rgba(5, 8, 20, 0.52)',
+            }}
+          >
+            <QRHologramFrame
+              qrDataUrl={qrDataUrl}
+              qrError={qrError}
+              isPublished={Boolean(storedShare)}
+              world={world}
+              reducedMotion={reducedMotion}
+              statusLabel={storedShare ? 'LIVE SIGNAL' : 'STANDBY'}
+            />
+
+            <div className="min-w-0 space-y-4">
+              {storedShare ? (
+                <>
+                  <div>
+                    <p className="font-mono text-[10px] font-bold uppercase tracking-[0.22em] text-slate-400">
+                      Public Read-Only Portal URL
+                    </p>
+                    <p className="mt-1.5 break-all rounded-xl border border-white/12 bg-black/45 px-3 py-2.5 font-mono text-xs text-sky-200 select-all">
+                      {storedShare.shareUrl}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    <motion.button
+                      type="button"
+                      whileHover={reducedMotion ? undefined : { scale: 1.02 }}
+                      whileTap={reducedMotion ? undefined : { scale: 0.98 }}
+                      onClick={() => void handleCopyLink()}
+                      className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-extrabold text-slate-950 shadow-lg transition-opacity"
+                      style={{
+                        background: `linear-gradient(135deg, ${world.palette.primaryAccent}, ${world.palette.secondaryAccent})`,
+                      }}
+                    >
+                      {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                      {copied ? 'Copied URL' : 'Copy link'}
+                    </motion.button>
+
+                    {qrDataUrl && (
+                      <a
+                        href={qrDataUrl}
+                        download="focusflow-achievement-passport.png"
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-white/20 bg-white/5 px-3.5 py-2.5 text-xs font-semibold text-white hover:bg-white/12 transition-colors"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        Download QR
+                      </a>
+                    )}
+
+                    <a
+                      href={storedShare.shareUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-white/20 bg-white/5 px-3.5 py-2.5 text-xs font-semibold text-white hover:bg-white/12 transition-colors"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      Open Public Passport
+                    </a>
+
+                    <motion.button
+                      type="button"
+                      disabled={isBusy}
+                      whileHover={reducedMotion ? undefined : { scale: 1.02 }}
+                      whileTap={reducedMotion ? undefined : { scale: 0.98 }}
+                      onClick={() => void handleUpdate()}
+                      className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2.5 text-xs font-semibold text-sky-100 transition-colors disabled:opacity-50"
+                      style={{
+                        borderColor: world.palette.borderActive,
+                        backgroundColor: `${world.palette.primaryAccent}1a`,
+                      }}
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      Update Snapshot
+                    </motion.button>
+
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => {
+                        setConfirmRevokeOpen(false);
+                        setConfirmRotateOpen((v) => !v);
+                      }}
+                      className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-amber-300/35 bg-amber-500/10 px-3.5 py-2.5 text-xs font-semibold text-amber-100 hover:bg-amber-500/20 disabled:opacity-50 transition-colors"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Rotate QR
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => {
+                        setConfirmRotateOpen(false);
+                        setConfirmRevokeOpen((v) => !v);
+                      }}
+                      className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-rose-400/35 bg-rose-500/10 px-3.5 py-2.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/20 disabled:opacity-50 transition-colors"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Revoke
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div className="space-y-3">
+                  <p className="text-xs sm:text-sm leading-relaxed text-slate-300">
+                    Configure your allowlisted public identity below, verify how it looks in the
+                    live portal preview, and mint your scannable QR beacon when ready. Sharing starts{' '}
+                    <strong>OFF</strong> until you confirm.
+                  </p>
+
+                  {confirmPublishOpen ? (
+                    <div className="rounded-2xl border border-sky-400/35 bg-sky-500/10 p-4 text-xs">
+                      <div className="flex items-start gap-2 text-sky-100">
+                        <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-sky-300" />
+                        <p>
+                          <strong>Public Portal Warning:</strong> Anyone who scans this QR or
+                          opens its URL can inspect the selected fields above in read-only mode
+                          without logging in. Private notes, tasks, diary, and finances remain strictly
+                          excluded, and you can revoke access anytime.
+                        </p>
+                      </div>
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handlePublish()}
+                          className="cursor-pointer rounded-xl px-4 py-2 text-xs font-extrabold text-slate-950 disabled:opacity-50"
+                          style={{
+                            background: `linear-gradient(135deg, ${world.palette.primaryAccent}, ${world.palette.secondaryAccent})`,
+                          }}
+                        >
+                          {isBusy ? 'Forging QR…' : 'Confirm & Create Public QR'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => setConfirmPublishOpen(false)}
+                          className="cursor-pointer rounded-xl border border-white/20 px-3.5 py-2 text-xs text-slate-200 hover:bg-white/10"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  ) : serverStatus?.active ? (
+                    <div className="rounded-2xl border border-amber-400/35 bg-amber-500/10 p-4 text-xs space-y-3">
+                      <p className="text-amber-100 leading-relaxed">
+                        <strong>Active Passport detected on server</strong>
+                        {serverStatus.updatedAt
+                          ? ` (last updated ${new Date(serverStatus.updatedAt).toLocaleDateString()})`
+                          : ''}
+                        , but this browser does not hold the local QR token. Because only a one-way
+                        SHA-256 hash is stored server-side, rotate to mint a fresh QR or revoke the
+                        existing portal.
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleRotate()}
+                          className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-amber-300 disabled:opacity-50"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          {isBusy ? 'Recovering…' : 'Rotate & Recover QR'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => setConfirmRevokeOpen((v) => !v)}
+                          className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-rose-400/35 bg-rose-500/10 px-3.5 py-2 text-xs font-semibold text-rose-200 hover:bg-rose-500/20 disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Revoke Public Passport
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <motion.button
+                        type="button"
+                        disabled={isBusy}
+                        whileHover={reducedMotion ? undefined : { scale: 1.02 }}
+                        whileTap={reducedMotion ? undefined : { scale: 0.98 }}
+                        onClick={() => setConfirmPublishOpen(true)}
+                        className="cursor-pointer inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-extrabold text-slate-950 shadow-lg disabled:opacity-50"
+                        style={{
+                          background: `linear-gradient(135deg, ${world.palette.primaryAccent}, ${world.palette.secondaryAccent})`,
+                        }}
+                      >
+                        <Sparkles className="h-4 w-4" aria-hidden="true" />
+                        Publish Public Passport
+                      </motion.button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleCheckStatus()}
+                        className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-white/18 bg-white/5 px-3.5 py-2.5 text-xs font-semibold text-slate-200 hover:bg-white/12 disabled:opacity-50 transition-colors"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                        Check Passport Status
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Confirmations */}
+              {confirmRevokeOpen && (
+                <div className="rounded-xl border border-rose-400/40 bg-rose-500/15 p-3.5 text-xs text-rose-100">
+                  <p className="font-semibold">
+                    Confirm revoking your public Passport? Anyone scanning your QR will immediately
+                    lose access.
+                  </p>
+                  <div className="mt-2.5 flex gap-2">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleRevoke()}
+                      className="cursor-pointer rounded-lg bg-rose-500 px-3.5 py-1.5 font-bold text-white hover:bg-rose-400 disabled:opacity-50"
+                    >
+                      Confirm Revoke
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRevokeOpen(false)}
+                      className="cursor-pointer rounded-lg border border-white/20 px-3 py-1.5 text-slate-200 hover:bg-white/10"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {confirmRotateOpen && (
+                <div className="rounded-xl border border-amber-400/40 bg-amber-500/15 p-3.5 text-xs text-amber-100">
+                  <p className="font-semibold">
+                    Rotating generates a fresh random QR token and atomically invalidates your old QR.
+                  </p>
+                  <div className="mt-2.5 flex gap-2">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleRotate()}
+                      className="cursor-pointer rounded-lg bg-amber-400 px-3.5 py-1.5 font-bold text-slate-950 hover:bg-amber-300 disabled:opacity-50"
+                    >
+                      Confirm Rotate
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRotateOpen(false)}
+                      className="cursor-pointer rounded-lg border border-white/20 px-3 py-1.5 text-slate-200 hover:bg-white/10"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {errorMsg && (
+            <div
+              role="alert"
+              className="rounded-xl border border-rose-400/35 bg-rose-500/15 px-3.5 py-2.5 text-xs text-rose-200"
+            >
+              {errorMsg}
+            </div>
+          )}
+
+          {/* Holographic Visibility Selection Panels */}
+          <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs font-semibold uppercase tracking-wider text-slate-300">
-                Choose Public Fields (Allowlist Only)
-              </p>
+              <div>
+                <p className="font-mono text-[10px] font-bold uppercase tracking-[0.22em] text-slate-300">
+                  Allowlist Field Matrix ({enabledCount}/{VISIBILITY_FIELDS.length} Enabled)
+                </p>
+                <p className="text-[11px] text-slate-400">
+                  Toggle individual identity signals. Changes reflect in the preview immediately.
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setShowPreview((v) => !v)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-xs font-medium text-sky-200 hover:bg-white/10"
+                className="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-xs font-medium text-sky-200 hover:bg-white/10"
               >
                 <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                {showPreview ? 'Hide preview' : 'Preview public data'}
+                {showPreview ? 'Hide raw JSON summary' : 'Inspect projection summary'}
               </button>
             </div>
-            <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
               {VISIBILITY_FIELDS.map((field) => {
                 const enabled = visibility[field.key];
                 return (
                   <label
                     key={field.key}
-                    className={`flex cursor-pointer items-start gap-2 rounded-xl border p-2.5 text-xs transition ${
-                      enabled
-                        ? 'border-sky-400/40 bg-sky-500/10 text-white'
-                        : 'border-white/10 bg-white/[0.03] text-slate-400'
-                    }`}
+                    className="group relative flex cursor-pointer items-start justify-between gap-3 rounded-2xl border p-3 text-xs transition-all select-none"
+                    style={{
+                      borderColor: enabled ? world.palette.borderActive : 'rgba(255,255,255,0.1)',
+                      backgroundColor: enabled
+                        ? `${world.palette.primaryAccent}14`
+                        : 'rgba(255,255,255,0.025)',
+                      boxShadow: enabled ? `0 0 18px ${world.palette.primaryAccent}18` : 'none',
+                    }}
                   >
                     <input
                       type="checkbox"
                       checked={enabled}
                       onChange={() => toggleField(field.key)}
-                      className="mt-0.5 accent-sky-400"
+                      className="sr-only"
                     />
-                    <span className="min-w-0">
-                      <span className="block font-semibold">{field.label}</span>
-                      <span className="block text-[10px] text-slate-400">{field.hint}</span>
+                    <div className="min-w-0">
+                      <span
+                        className={`block font-bold ${
+                          enabled ? 'text-white' : 'text-slate-400'
+                        }`}
+                      >
+                        {field.label}
+                      </span>
+                      <span className="mt-0.5 block text-[10px] leading-snug text-slate-400">
+                        {field.hint}
+                      </span>
+                    </div>
+
+                    <span
+                      aria-hidden="true"
+                      className="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-md border transition-colors"
+                      style={{
+                        borderColor: enabled
+                          ? world.palette.primaryAccent
+                          : 'rgba(255,255,255,0.2)',
+                        backgroundColor: enabled
+                          ? world.palette.primaryAccent
+                          : 'rgba(0,0,0,0.35)',
+                        color: '#060917',
+                      }}
+                    >
+                      {enabled && <Check className="h-3.5 w-3.5 stroke-[3]" />}
                     </span>
                   </label>
                 );
@@ -392,11 +754,11 @@ export function AchievementPassportQrCard({
             </div>
           </div>
 
-          {/* Live Public Preview */}
+          {/* Compact Raw Summary Drawer */}
           {showPreview && previewSnapshot && (
-            <div className="mt-4 rounded-2xl border border-sky-400/25 bg-slate-900/90 p-4 text-xs">
+            <div className="rounded-2xl border border-sky-400/25 bg-black/45 p-4 text-xs">
               <p className="font-semibold text-sky-300">
-                Public Snapshot Preview (owner-published, zero private data)
+                Allowlisted Snapshot Payload Summary (zero private data)
               </p>
               <div className="mt-2 grid gap-1.5 text-slate-200 sm:grid-cols-2">
                 {previewSnapshot.displayName && <p>Name: {previewSnapshot.displayName}</p>}
@@ -416,8 +778,11 @@ export function AchievementPassportQrCard({
                     {previewSnapshot.totalFocusMinutes ?? 0}m)
                   </p>
                 )}
-                {previewSnapshot.clearedDungeonsCount !== undefined && (
-                  <p>Cleared Gates: {previewSnapshot.clearedDungeonsCount}</p>
+                {previewSnapshot.completedStudyTopicsCount !== undefined && (
+                  <p>
+                    Study Topics: {previewSnapshot.completedStudyTopicsCount} (Acad. Lv.
+                    {previewSnapshot.academicLevel ?? 1})
+                  </p>
                 )}
                 {previewSnapshot.achievements && (
                   <p>Achievements: {previewSnapshot.achievements.length} items</p>
@@ -426,275 +791,6 @@ export function AchievementPassportQrCard({
               <p className="mt-2 text-[11px] text-slate-400">
                 Never included: email, UID, finance, tasks text, journals, memory, or raw sessions.
               </p>
-            </div>
-          )}
-
-          {errorMsg && (
-            <div
-              role="alert"
-              className="mt-4 rounded-xl border border-rose-400/35 bg-rose-500/15 px-3.5 py-2.5 text-xs text-rose-200"
-            >
-              {errorMsg}
-            </div>
-          )}
-
-          {/* Published State vs Off State */}
-          {storedShare ? (
-            <div className="mt-5 grid gap-5 sm:grid-cols-[192px_1fr] sm:items-center">
-              <div className="mx-auto rounded-2xl bg-white p-3 shadow-lg">
-                {qrDataUrl ? (
-                  <img
-                    src={qrDataUrl}
-                    alt="QR code for your public Achievement Passport"
-                    width={176}
-                    height={176}
-                  />
-                ) : (
-                  <div className="grid h-[176px] w-[176px] place-items-center text-center text-xs text-slate-700">
-                    {qrError || 'Preparing QR…'}
-                  </div>
-                )}
-              </div>
-
-              <div className="min-w-0 space-y-3">
-                <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                    Public Read-Only URL
-                  </p>
-                  <p className="mt-1 break-all rounded-xl border border-white/10 bg-black/30 px-3 py-2 font-mono text-xs text-sky-200">
-                    {storedShare.shareUrl}
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyLink()}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-sky-400 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-sky-300"
-                  >
-                    {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                    {copied ? 'Copied' : 'Copy link'}
-                  </button>
-                  {qrDataUrl && (
-                    <a
-                      href={qrDataUrl}
-                      download="focusflow-achievement-passport.png"
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-white/20 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/10"
-                    >
-                      <Download className="h-3.5 w-3.5" />
-                      Download QR
-                    </a>
-                  )}
-                  <a
-                    href={storedShare.shareUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/20 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/10"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    Open
-                  </a>
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => void handleUpdate()}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-sky-300/30 bg-sky-500/10 px-3.5 py-2 text-xs font-semibold text-sky-100 hover:bg-sky-500/20 disabled:opacity-50"
-                  >
-                    <RefreshCw className="h-3.5 w-3.5" />
-                    Update snapshot
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => setConfirmRotateOpen((v) => !v)}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300/35 bg-amber-500/10 px-3.5 py-2 text-xs font-semibold text-amber-100 hover:bg-amber-500/20 disabled:opacity-50"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    Rotate QR
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => {
-                      setConfirmRotateOpen(false);
-                      setConfirmRevokeOpen((v) => !v);
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-rose-400/35 bg-rose-500/10 px-3.5 py-2 text-xs font-semibold text-rose-200 hover:bg-rose-500/20 disabled:opacity-50"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    Revoke
-                  </button>
-                </div>
-
-                {confirmRevokeOpen && (
-                  <div className="rounded-xl border border-rose-400/35 bg-rose-500/10 p-3 text-xs text-rose-100">
-                    <p className="font-semibold">
-                      Revoking immediately disables your public Passport URL and QR code.
-                    </p>
-                    <div className="mt-2 flex gap-2">
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => void handleRevoke()}
-                        className="rounded-lg bg-rose-500 px-3 py-1.5 font-bold text-white disabled:opacity-50"
-                      >
-                        Confirm Revoke
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmRevokeOpen(false)}
-                        className="rounded-lg border border-white/20 px-3 py-1.5 text-slate-200"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {confirmRotateOpen && (
-                  <div className="rounded-xl border border-amber-400/35 bg-amber-500/10 p-3 text-xs text-amber-100">
-                    <p className="font-semibold">
-                      Rotating generates a new QR link and immediately invalidates your current QR.
-                    </p>
-                    <div className="mt-2 flex gap-2">
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => void handleRotate()}
-                        className="rounded-lg bg-amber-400 px-3 py-1.5 font-bold text-slate-950 disabled:opacity-50"
-                      >
-                        Confirm Rotate
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmRotateOpen(false)}
-                        className="rounded-lg border border-white/20 px-3 py-1.5 text-slate-200"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                <p className="text-[11px] leading-relaxed text-slate-400">
-                  Anyone with this link can view your selected public snapshot (read-only). The QR
-                  URL is saved locally on this device; clearing browser storage hides it here, and
-                  you can Rotate QR or Revoke anytime.
-                </p>
-              </div>
-            </div>
-          ) : (
-            <div className="mt-5 space-y-3">
-              <p className="text-xs leading-relaxed text-slate-300">
-                Publish a curated, read-only Achievement Passport with a scannable QR code. Sharing
-                starts <strong>OFF</strong> and nothing is published until you confirm.
-              </p>
-
-              {confirmPublishOpen ? (
-                <div className="rounded-2xl border border-sky-400/35 bg-sky-500/10 p-4 text-xs">
-                  <div className="flex items-start gap-2 text-sky-100">
-                    <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-sky-300" />
-                    <p>
-                      <strong>Public link warning:</strong> Anyone who scans this QR or opens the
-                      URL can view the selected fields above without logging in. They cannot edit
-                      your FocusFlow data, and you can revoke access anytime.
-                    </p>
-                  </div>
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handlePublish()}
-                      className="rounded-xl bg-sky-400 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-sky-300 disabled:opacity-50"
-                    >
-                      {isBusy ? 'Publishing…' : 'Confirm & Create Public QR'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => setConfirmPublishOpen(false)}
-                      className="rounded-xl border border-white/20 px-3.5 py-2 text-xs text-slate-200"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </div>
-              ) : serverStatus?.active ? (
-                <div className="rounded-2xl border border-amber-400/35 bg-amber-500/10 p-4 text-xs space-y-3">
-                  <p className="text-amber-100">
-                    <strong>Active Passport detected on server</strong>
-                    {serverStatus.updatedAt
-                      ? ` (last updated ${new Date(serverStatus.updatedAt).toLocaleDateString()})`
-                      : ''}
-                    , but this browser does not have the local QR link. For security, the server stores only a one-way hash and cannot reconstruct the old token.
-                  </p>
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handleRotate()}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-amber-300 disabled:opacity-50"
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" />
-                      {isBusy ? 'Recovering…' : 'Rotate & Recover QR'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => setConfirmRevokeOpen((v) => !v)}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-rose-400/35 bg-rose-500/10 px-3.5 py-2 text-xs font-semibold text-rose-200 hover:bg-rose-500/20 disabled:opacity-50"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      Revoke Public Passport
-                    </button>
-                  </div>
-                  {confirmRevokeOpen && (
-                    <div className="rounded-xl border border-rose-400/35 bg-rose-500/15 p-3 text-xs text-rose-100">
-                      <p className="font-semibold">
-                        Confirm revoking the active server Passport? Anyone with the old QR will lose access.
-                      </p>
-                      <div className="mt-2 flex gap-2">
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void handleRevoke()}
-                          className="rounded-lg bg-rose-500 px-3 py-1.5 font-bold text-white disabled:opacity-50"
-                        >
-                          Confirm Revoke
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmRevokeOpen(false)}
-                          className="rounded-lg border border-white/20 px-3 py-1.5 text-slate-200"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => setConfirmPublishOpen(true)}
-                    className="inline-flex items-center gap-2 rounded-xl bg-sky-400 px-4 py-2.5 text-xs font-bold text-slate-950 hover:bg-sky-300 disabled:opacity-50"
-                  >
-                    <QrCode className="h-4 w-4" aria-hidden="true" />
-                    Create Public Achievement QR
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => void handleCheckStatus()}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3.5 py-2.5 text-xs font-semibold text-slate-200 hover:bg-white/10 disabled:opacity-50"
-                  >
-                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                    Check Passport Status
-                  </button>
-                </div>
-              )}
             </div>
           )}
         </>

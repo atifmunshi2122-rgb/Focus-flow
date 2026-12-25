@@ -67,6 +67,11 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // 2b. Never cache public Achievement Passport capability URLs (/passport/*) or serve stale HTML
+  if (url.pathname.startsWith('/passport/')) {
+    return;
+  }
+
   // 3. Navigation Requests (HTML SPA Fallback)
   // When the user opens or reloads a route (e.g. /focus, /study, /finance)
   if (request.mode === 'navigate' || request.headers.get('accept')?.includes('text/html')) {

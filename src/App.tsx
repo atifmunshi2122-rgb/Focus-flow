@@ -1379,11 +1379,14 @@ const MainContent: React.FC = () => {
 function extractPublicPassportToken(pathname: string): string | null {
   const match = pathname.match(/^\/passport\/([^/?#]+)\/?$/);
   if (!match?.[1]) return null;
+  let raw = match[1];
   try {
-    return decodeURIComponent(match[1]);
+    raw = decodeURIComponent(raw);
   } catch {
-    return match[1];
+    // keep raw token segment if malformed percent-encoding
   }
+  const cleaned = raw.trim().replace(/[.,!?;:)\]]+$/, '');
+  return cleaned || null;
 }
 
 export default function App() {
@@ -1392,15 +1395,17 @@ export default function App() {
 
   if (publicPassportToken) {
     return (
-      <Suspense
-        fallback={
-          <div className="min-h-screen bg-[#070B16] text-white grid place-items-center px-4 text-sm">
-            Loading Achievement Passport…
-          </div>
-        }
-      >
-        <PublicAchievementPassportView token={publicPassportToken} />
-      </Suspense>
+      <LazyChunkErrorBoundary onReset={() => window.location.reload()}>
+        <Suspense
+          fallback={
+            <div className="min-h-screen bg-[#070B16] text-white grid place-items-center px-4 text-sm">
+              Loading Achievement Passport…
+            </div>
+          }
+        >
+          <PublicAchievementPassportView token={publicPassportToken} />
+        </Suspense>
+      </LazyChunkErrorBoundary>
     );
   }
 
