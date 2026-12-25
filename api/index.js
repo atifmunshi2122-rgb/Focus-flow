@@ -23094,10 +23094,34 @@ apiRouter.post("/son-gemini/chat", async (req, res, next) => {
     res.status(400).json({ ok: false, status: "ERROR", error: "Message text cannot be empty." });
     return;
   }
+  const sanitizeGeminiParameters = (params) => {
+    if (!params || typeof params !== "object") {
+      return { type: "object", properties: {} };
+    }
+    const cleanProps = {};
+    if (params.properties && typeof params.properties === "object") {
+      for (const [key, val] of Object.entries(params.properties)) {
+        if (!val || typeof val !== "object") continue;
+        const propObj = {
+          type: typeof val.type === "string" ? val.type : "string",
+          description: typeof val.description === "string" ? val.description : ""
+        };
+        if (Array.isArray(val.enum) && val.enum.length > 0) {
+          propObj.enum = val.enum;
+        }
+        cleanProps[key] = propObj;
+      }
+    }
+    const out = { type: "object", properties: cleanProps };
+    if (Array.isArray(params.required) && params.required.length > 0) {
+      out.required = params.required;
+    }
+    return out;
+  };
   const functionDeclarations = Array.isArray(body.tools) ? body.tools.filter((t) => t && typeof t.name === "string" && typeof t.description === "string").slice(0, 32).map((t) => ({
     name: t.name.replace(/\./g, "_"),
     description: t.description.slice(0, 500),
-    parameters: t.parameters
+    parameters: sanitizeGeminiParameters(t.parameters)
   })) : [];
   const model = (process.env.GEMINI_MODEL || "gemini-2.5-flash").trim();
   const payload = { contents };

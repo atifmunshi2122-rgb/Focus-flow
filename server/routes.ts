@@ -6454,6 +6454,35 @@ apiRouter.post('/son-gemini/chat', asyncHandler(async (req: Request, res: Respon
     return;
   }
 
+  const sanitizeGeminiParameters = (params: unknown): Record<string, unknown> => {
+    if (!params || typeof params !== 'object') {
+      return { type: 'object', properties: {} };
+    }
+    const p = params as {
+      properties?: Record<string, { type?: string; description?: string; enum?: string[] }>;
+      required?: string[];
+    };
+    const cleanProps: Record<string, Record<string, unknown>> = {};
+    if (p.properties && typeof p.properties === 'object') {
+      for (const [key, val] of Object.entries(p.properties)) {
+        if (!val || typeof val !== 'object') continue;
+        const propObj: Record<string, unknown> = {
+          type: typeof val.type === 'string' ? val.type : 'string',
+          description: typeof val.description === 'string' ? val.description : '',
+        };
+        if (Array.isArray(val.enum) && val.enum.length > 0) {
+          propObj.enum = val.enum;
+        }
+        cleanProps[key] = propObj;
+      }
+    }
+    const out: Record<string, unknown> = { type: 'object', properties: cleanProps };
+    if (Array.isArray(p.required) && p.required.length > 0) {
+      out.required = p.required;
+    }
+    return out;
+  };
+
   const functionDeclarations = Array.isArray(body.tools)
     ? body.tools
         .filter((t) => t && typeof t.name === 'string' && typeof t.description === 'string')
@@ -6461,7 +6490,7 @@ apiRouter.post('/son-gemini/chat', asyncHandler(async (req: Request, res: Respon
         .map((t) => ({
           name: t.name.replace(/\./g, '_'),
           description: t.description.slice(0, 500),
-          parameters: t.parameters,
+          parameters: sanitizeGeminiParameters(t.parameters),
         }))
     : [];
 
