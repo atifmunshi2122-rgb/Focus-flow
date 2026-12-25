@@ -58,9 +58,9 @@ const PRESET_SOLDIERS: Array<{ name: string; origin: string; stat: HunterStatKey
 ];
 
 export const HunterSystemView: React.FC = () => {
-  const { firebaseUser, userTimezone, showToast } = useApp();
+  const { firebaseUser, settings, showToast } = useApp();
   const uid = firebaseUser?.uid ?? null;
-  const todayStr = getTodayDateString(userTimezone);
+  const todayStr = getTodayDateString(settings?.timezone);
 
   const [tab, setTab] = useState<HunterTab>('status');
   const [hunter, setHunter] = useState<HunterSystemState>(() => loadHunterState(uid, todayStr));
@@ -93,7 +93,7 @@ export const HunterSystemView: React.FC = () => {
       ([tasks, expenses]) => {
         if (!active) return;
         const doneTasks = tasks.filter(
-          (t) => !t.deletedAt && t.status === 'done' && String(t.updatedAt || '').startsWith(todayStr)
+          (t) => !t.deletedAt && t.status === 'completed' && String(t.updatedAt || '').startsWith(todayStr)
         ).length;
         const expCount = expenses.filter(
           (e) => !e.deletedAt && String(e.date || '').startsWith(todayStr)

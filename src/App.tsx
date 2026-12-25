@@ -228,6 +228,7 @@ const MainContent: React.FC = () => {
     authError,
     clearAuthError,
     isAuthenticated,
+    firebaseUser,
     user,
     isSigningIn,
     signInWithGoogle,
