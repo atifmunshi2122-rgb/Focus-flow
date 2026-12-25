@@ -811,9 +811,9 @@ export function recordSquadBossHit(
 
 export function buildExecutiveReplaySummary(params: {
   uid: string | null | undefined;
-  focusSessions: Array<{ startedAt?: string; durationMinutes?: number; subjectCode?: string }>;
-  incomes: Array<{ amountPaise?: number }>;
-  expenses: Array<{ amountPaise?: number }>;
+  focusSessions: Array<{ startedAt?: string | null; durationMinutes?: number | null; subjectCode?: string | null }>;
+  incomes: Array<{ amountPaise?: number | null }>;
+  expenses: Array<{ amountPaise?: number | null }>;
   mistakesResolvedCount: number;
   weekLabel?: string;
 }): ExecutiveReplaySummary {

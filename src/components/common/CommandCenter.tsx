@@ -251,7 +251,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
           subtitle: 'Ranks, Daily Quests, Coin Shop, Titles & Sunday Replay',
           iconName: 'Sparkles',
           badge: 'Solo',
-          badgeTone: 'info',
+          badgeTone: 'accent',
           score: qGm ? 710 : 105,
           run: () => {
             setCurrentTab('hunter_system');
