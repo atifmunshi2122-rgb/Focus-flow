@@ -4093,10 +4093,10 @@ export const api = {
     payload: import('../features/gamification/types.ts').AwardXPRequest
   ): Promise<import('../features/gamification/types.ts').AwardXPResponse | null> => {
     try {
-      const result = await request('/gamification/award', {
+      const result = (await request('/gamification/award', {
         method: 'POST',
         body: JSON.stringify(payload),
-      });
+      })) as import('../features/gamification/types.ts').AwardXPResponse | null;
       if (result?.awarded) {
         const { recordVerifiedActivityForQuests } = await import(
           '../features/gamification/systemPopup/systemPopupStore.ts'
