@@ -707,6 +707,8 @@ test('19-22. Streak milestones, Study Skill Tree unlock evidence, durable retry 
 
   const repoRoot = path.resolve(import.meta.dirname, '..');
   const hunterViewSrc = fs.readFileSync(path.join(repoRoot, 'src/components/gamification/HunterSystemView.tsx'), 'utf8');
+  assert.ok(hunterViewSrc.includes("const uid = firebaseUser?.uid || user?.id || 'usr_guest';"));
+  assert.ok(!hunterViewSrc.includes('firebaseUser?.uid ?? null'));
   assert.ok(hunterViewSrc.includes('Open Study OS →'));
   assert.ok(hunterViewSrc.includes("setCurrentTab('gamification')"));
   const modalSrc = fs.readFileSync(path.join(repoRoot, 'src/components/gamification/AchievementDetailModal.tsx'), 'utf8');

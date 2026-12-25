@@ -84,8 +84,8 @@ function formatCountdownMmSs(totalSeconds: number): string {
 }
 
 export const HunterSystemView: React.FC = () => {
-  const { firebaseUser, settings, refreshKey, showToast, setCurrentTab } = useApp();
-  const uid = firebaseUser?.uid ?? null;
+  const { user, firebaseUser, settings, refreshKey, showToast, setCurrentTab } = useApp();
+  const uid = firebaseUser?.uid || user?.id || 'usr_guest';
   const userTimezone = settings?.timezone || DEFAULT_TIMEZONE;
   const todayStr = getTodayDateString(userTimezone);
   const reducedMotion = Boolean(useReducedMotion());
