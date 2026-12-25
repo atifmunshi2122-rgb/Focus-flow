@@ -15,6 +15,7 @@ import {
   type GameThemeId,
 } from './gameModeStore.ts';
 import { loadHunterState } from '../hunterSystemEngine.ts';
+import { PROGRESSION_UPDATED_EVENT } from '../progressionDispatcher.ts';
 import { ThemeBadge, ThemeButton } from '../../../components/ui/ThemePrimitives.tsx';
 
 export const GameModeToggle: React.FC = () => {
@@ -22,6 +23,7 @@ export const GameModeToggle: React.FC = () => {
   const uid = resolveOwnerUid(firebaseUser?.uid, user?.id);
 
   const [settings, setSettings] = useState<GameModeSettings>(() => loadGameModeSettings(uid));
+  const [progressionTick, setProgressionTick] = useState(0);
   const [modalOpen, setModalOpen] = useState(false);
   const [selectedTheme, setSelectedTheme] = useState<GameThemeId>(settings.activeTheme);
   const [selectedImmersion, setSelectedImmersion] = useState<GameImmersionLevel>(
@@ -40,13 +42,23 @@ export const GameModeToggle: React.FC = () => {
       const detail = (e as CustomEvent<GameModeSettings>).detail;
       if (detail) setSettings(detail);
     };
+    const onProgression = () => setProgressionTick((n) => n + 1);
     window.addEventListener(GAME_MODE_EVENT, onChange);
-    return () => window.removeEventListener(GAME_MODE_EVENT, onChange);
+    window.addEventListener(PROGRESSION_UPDATED_EVENT, onProgression);
+    return () => {
+      window.removeEventListener(GAME_MODE_EVENT, onChange);
+      window.removeEventListener(PROGRESSION_UPDATED_EVENT, onProgression);
+    };
   }, []);
 
   const activeSkin = getThemeSkin(settings.activeTheme);
   const selectedSkin = getThemeSkin(selectedTheme);
-  const hunter = settings.gameModeEnabled ? loadHunterState(uid) : null;
+  const hunter =
+    settings.gameModeEnabled || settings.academicTrackingEnabled
+      ? loadHunterState(uid)
+      : null;
+  // Touch progressionTick so the top-bar Combat & Academic badges refresh immediately
+  void progressionTick;
   const rank = hunter ? resolveThemeRank(hunter.totalPomodoros, activeSkin.ranks).current : null;
 
   const handleToggleClick = () => {
@@ -113,11 +125,15 @@ export const GameModeToggle: React.FC = () => {
             <span>
               {rank.rank} • Lv.{hunter.level}
             </span>
+            <span className="hidden lg:inline-flex items-center gap-1 border-l border-current/25 pl-1.5 text-[11px] opacity-90">
+              <GraduationCap className="h-3 w-3" aria-hidden="true" />
+              Acad Lv.{hunter.academic?.academicLevel ?? 1}
+            </span>
           </>
-        ) : settings.academicTrackingEnabled ? (
+        ) : settings.academicTrackingEnabled && hunter ? (
           <>
             <GraduationCap className="h-3.5 w-3.5 text-sky-400" />
-            <span>Academic: ON</span>
+            <span>Acad Lv.{hunter.academic?.academicLevel ?? 1}</span>
           </>
         ) : (
           <>

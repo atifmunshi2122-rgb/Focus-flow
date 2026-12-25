@@ -39,6 +39,17 @@ export interface HunterAcademicProgressPanelProps {
   onImportComplete?: (nextState: HunterSystemState) => void;
 }
 
+interface ImportSummaryState {
+  importedCount: number;
+  skippedDuplicates: number;
+  awardedXp: number;
+  prevLevel: number;
+  prevXp: number;
+  nextLevel: number;
+  nextXp: number;
+  completed: boolean;
+}
+
 function formatMilestoneDate(iso?: string): string {
   if (!iso) return 'Date not recorded';
   const parsed = Date.parse(iso);
@@ -77,34 +88,51 @@ export const HunterAcademicProgressPanel: React.FC<HunterAcademicProgressPanelPr
   const milestones = academic?.unlockedMilestones ?? [];
 
   const [importPreview, setImportPreview] = useState<HistoricalAcademicImportPreview | null>(null);
-  const [importStatusMsg, setImportStatusMsg] = useState<string | null>(null);
+  const [importSummary, setImportSummary] = useState<ImportSummaryState | null>(null);
 
-  const cachedTopicsCount = useMemo(() => {
-    const cached = clientDataCache.getStudyTopics();
-    return Array.isArray(cached) ? cached.length : 0;
-  }, [importPreview, importStatusMsg]);
+  const cachedImportInfo = useMemo(() => {
+    const cached = clientDataCache.getStudyTopics() || [];
+    if (cached.length === 0) {
+      return { totalCached: 0, eligibleCount: 0, completedCount: 0 };
+    }
+    const preview = previewHistoricalAcademicImport(uid, cached, timezone);
+    return {
+      totalCached: preview.totalTopicsReviewed,
+      eligibleCount: preview.eligibleCount,
+      completedCount: preview.completedTopicsCount,
+    };
+  }, [uid, timezone, hunter.academic?.completedTopicsCount, hunter.academic?.importCheckpoint?.importedAt, importSummary]);
+
+  const allImported = cachedImportInfo.completedCount > 0 && cachedImportInfo.eligibleCount === 0;
 
   const handleOpenImportPreview = () => {
-    setImportStatusMsg(null);
+    setImportSummary(null);
     const cachedTopics = clientDataCache.getStudyTopics() || [];
     const preview = previewHistoricalAcademicImport(uid, cachedTopics, timezone);
     setImportPreview(preview);
   };
 
   const handleConfirmImport = () => {
+    const prevLevel = academicLevel;
+    const prevXp = academicXp;
     const cachedTopics = clientDataCache.getStudyTopics() || [];
     const result = applyHistoricalAcademicImport(uid, cachedTopics, { timezone });
     setImportPreview(null);
-    setImportStatusMsg(
-      result.importedCount > 0
-        ? `Imported ${result.importedCount} completed topic${result.importedCount > 1 ? 's' : ''} (+${result.awardedAcademicXp} Hunter Academic XP). Study RPG XP unchanged.`
-        : 'No new completed topics were eligible to import.'
-    );
+    setImportSummary({
+      importedCount: result.importedCount,
+      skippedDuplicates: result.skippedAlreadyImportedCount,
+      awardedXp: result.awardedAcademicXp,
+      prevLevel,
+      prevXp,
+      nextLevel: result.state.academic?.academicLevel ?? prevLevel,
+      nextXp: result.state.academic?.academicXp ?? prevXp,
+      completed: result.completed,
+    });
     onImportComplete?.(result.state);
   };
 
   return (
-    <ThemeCard className="p-5 sm:p-6 space-y-5 max-w-4xl mx-auto">
+    <ThemeCard className={`p-5 sm:p-6 space-y-5 ${gameModeEnabled ? 'w-full' : 'max-w-4xl mx-auto'}`}>
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-start gap-3">
@@ -113,10 +141,10 @@ export const HunterAcademicProgressPanel: React.FC<HunterAcademicProgressPanelPr
           </div>
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-lg font-bold tracking-tight">Hunter Academic Progress</h2>
+              <h2 className="text-lg font-bold tracking-tight">Academic Progression</h2>
               <ThemeBadge tone={academicTrackingEnabled || gameModeEnabled ? 'info' : 'neutral'}>
                 {gameModeEnabled
-                  ? 'Game Mode: ON'
+                  ? 'Synced · Separate XP Pool'
                   : academicTrackingEnabled
                   ? 'Academic Tracking: ON'
                   : 'Academic Tracking: OFF'}
@@ -124,7 +152,7 @@ export const HunterAcademicProgressPanel: React.FC<HunterAcademicProgressPanelPr
             </div>
             <p className="mt-1 text-xs opacity-75">
               {gameModeEnabled
-                ? 'Separate academic progression powered by verified Study OS and Study RPG events.'
+                ? 'Powered by verified Study OS and Study RPG events. Does not affect Combat XP, Rank, or Coins.'
                 : 'Tracking verified academic progress and Hunter Academic XP while Combat Mode, Coins, and Rank upgrades stay OFF.'}
             </p>
           </div>
@@ -170,7 +198,7 @@ export const HunterAcademicProgressPanel: React.FC<HunterAcademicProgressPanelPr
             <span className="text-2xl font-bold">Lv.{academicLevel}</span>
           </div>
           <div className="text-xs opacity-85 font-mono">
-            {academicXp} Hunter Academic XP · {xpInLevel}/{stepXp} to Lv.{academicLevel + 1}
+            {academicXp.toLocaleString()} Hunter Academic XP · {xpInLevel}/{stepXp} to Lv.{academicLevel + 1}
           </div>
         </div>
         <div
@@ -198,28 +226,28 @@ export const HunterAcademicProgressPanel: React.FC<HunterAcademicProgressPanelPr
             <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
             Completed Topics
           </div>
-          <div className="mt-1 text-xl font-bold">{completedTopics}</div>
+          <div className="mt-1 text-xl font-bold tabular-nums">{completedTopics}</div>
         </div>
         <div className="rounded-xl border border-[var(--ff-border-color)] p-3.5">
           <div className="flex items-center gap-1.5 text-[11px] opacity-70">
             <RefreshCw className="h-3.5 w-3.5 text-sky-400" />
             Revisions
           </div>
-          <div className="mt-1 text-xl font-bold">{completedRevisions}</div>
+          <div className="mt-1 text-xl font-bold tabular-nums">{completedRevisions}</div>
         </div>
         <div className="rounded-xl border border-[var(--ff-border-color)] p-3.5">
           <div className="flex items-center gap-1.5 text-[11px] opacity-70">
             <Target className="h-3.5 w-3.5 text-indigo-400" />
             Study Goals
           </div>
-          <div className="mt-1 text-xl font-bold">{completedGoals}</div>
+          <div className="mt-1 text-xl font-bold tabular-nums">{completedGoals}</div>
         </div>
         <div className="rounded-xl border border-[var(--ff-border-color)] p-3.5">
           <div className="flex items-center gap-1.5 text-[11px] opacity-70">
             <Clock className="h-3.5 w-3.5 text-amber-400" />
             Study Sessions
           </div>
-          <div className="mt-1 text-xl font-bold">{studySessions}</div>
+          <div className="mt-1 text-xl font-bold tabular-nums">{studySessions}</div>
         </div>
       </div>
 
@@ -235,14 +263,16 @@ export const HunterAcademicProgressPanel: React.FC<HunterAcademicProgressPanelPr
 
         {milestones.length === 0 ? (
           <div className="rounded-xl border border-dashed border-[var(--ff-border-color)] p-4 text-center text-xs opacity-70">
-            No academic milestones unlocked yet. Complete a verified Study topic, revision, goal, or study session to earn your first milestone.
+            No academic milestones unlocked yet. Complete a verified Study topic, revision, goal, or study session — or import your completed Study OS topics below.
           </div>
         ) : (
           <div className="grid gap-2 sm:grid-cols-2">
             {milestones.slice(0, 8).map((m) => (
-              <div
+              <button
                 key={m.id}
-                className="flex items-start gap-2.5 rounded-xl border border-[var(--ff-border-color)] p-3 text-xs"
+                type="button"
+                onClick={() => (m.source === 'study_rpg' ? onOpenStudyRpg() : onOpenStudyOs())}
+                className="cursor-pointer flex items-start gap-2.5 rounded-xl border border-[var(--ff-border-color)] p-3 text-left text-xs transition-colors hover:border-sky-400/40"
               >
                 <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
                 <div className="min-w-0 flex-1">
@@ -253,16 +283,39 @@ export const HunterAcademicProgressPanel: React.FC<HunterAcademicProgressPanelPr
                     <span>{formatMilestoneDate(m.unlockedAt)}</span>
                   </div>
                 </div>
-              </div>
+              </button>
             ))}
           </div>
         )}
       </div>
 
-      {/* Historical Import Feedback */}
-      {importStatusMsg && (
-        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-300">
-          {importStatusMsg}
+      {/* Historical Import Completion Summary */}
+      {importSummary && (
+        <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3.5 text-xs text-emerald-200 space-y-1.5">
+          <div className="flex items-center justify-between gap-2 font-semibold">
+            <span>
+              {importSummary.completed ? 'Import Complete' : 'Partial Import Saved (Resumable)'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setImportSummary(null)}
+              aria-label="Dismiss import summary"
+              className="cursor-pointer opacity-75 hover:opacity-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono">
+            <span>Imported: {importSummary.importedCount}</span>
+            <span>Skipped duplicates: {importSummary.skippedDuplicates}</span>
+            <span>Academic XP: +{importSummary.awardedXp}</span>
+            <span>
+              Lv.{importSummary.prevLevel} ({importSummary.prevXp}) → Lv.{importSummary.nextLevel} ({importSummary.nextXp})
+            </span>
+          </div>
+          <p className="text-[11px] opacity-80">
+            Combat XP, Rank, and Coins were not modified. Study RPG XP remains unchanged.
+          </p>
         </div>
       )}
 
@@ -277,9 +330,16 @@ export const HunterAcademicProgressPanel: React.FC<HunterAcademicProgressPanelPr
           </ThemeButton>
         </div>
 
-        <ThemeButton variant="secondary" onClick={handleOpenImportPreview}>
-          <Download className="h-3.5 w-3.5" /> Import Completed Topics
-          {cachedTopicsCount > 0 ? ` (${cachedTopicsCount} cached)` : ''}
+        <ThemeButton
+          variant={allImported ? 'secondary' : 'primary'}
+          onClick={handleOpenImportPreview}
+        >
+          <Download className="h-3.5 w-3.5" />
+          {allImported
+            ? `All Eligible Imported (${cachedImportInfo.completedCount})`
+            : cachedImportInfo.eligibleCount > 0
+            ? `Import Completed Topics (${cachedImportInfo.eligibleCount} eligible)`
+            : 'Import Completed Topics'}
         </ThemeButton>
       </div>
 
@@ -291,18 +351,18 @@ export const HunterAcademicProgressPanel: React.FC<HunterAcademicProgressPanelPr
           aria-modal="true"
           aria-label="Preview Historical Study Topic Import"
         >
-          <div className="w-full max-w-md rounded-2xl border border-sky-500/40 bg-slate-900/95 p-5 text-slate-100 shadow-2xl space-y-4">
+          <div className="w-full max-w-lg rounded-2xl border border-sky-500/40 bg-slate-900/95 p-5 text-slate-100 shadow-2xl space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h3 className="text-base font-bold">Import Historical Study Topics</h3>
                 <p className="text-xs text-slate-300 mt-0.5">
-                  Updates Hunter Academic stats only. Does not re-award Study RPG XP or query Firestore.
+                  Updates Hunter Academic stats & XP only. Never modifies Combat XP, Study RPG XP, or queries Firestore.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setImportPreview(null)}
-                className="rounded-lg p-1 text-slate-300 hover:bg-white/10"
+                className="cursor-pointer rounded-lg p-1 text-slate-300 hover:bg-white/10"
                 aria-label="Close import preview"
               >
                 <X className="h-4 w-4" />
@@ -319,11 +379,11 @@ export const HunterAcademicProgressPanel: React.FC<HunterAcademicProgressPanelPr
                 <span className="font-mono font-semibold">{importPreview.completedTopicsCount}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-300">Already imported / tracked</span>
+                <span className="text-slate-300">Already imported / tracked (will skip)</span>
                 <span className="font-mono font-semibold">{importPreview.alreadyImportedCount}</span>
               </div>
               <div className="flex justify-between border-t border-white/10 pt-1.5">
-                <span className="text-sky-300 font-semibold">Eligible to import now</span>
+                <span className="text-sky-300 font-semibold">New eligible topics</span>
                 <span className="font-mono font-bold text-sky-300">{importPreview.eligibleCount}</span>
               </div>
               <div className="flex justify-between">
@@ -335,12 +395,41 @@ export const HunterAcademicProgressPanel: React.FC<HunterAcademicProgressPanelPr
                 <span className="font-mono">{importPreview.withMissingDatesCount}</span>
               </div>
               <div className="flex justify-between border-t border-white/10 pt-1.5">
-                <span className="text-emerald-300 font-semibold">Expected Hunter Academic XP</span>
+                <span className="text-emerald-300 font-semibold">Estimated Hunter Academic XP</span>
                 <span className="font-mono font-bold text-emerald-300">
                   +{importPreview.expectedHunterAcademicXp} XP
                 </span>
               </div>
             </div>
+
+            {/* Topic-level preview */}
+            {importPreview.eligibleItems.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Topic Preview ({Math.min(8, importPreview.eligibleItems.length)} of {importPreview.eligibleItems.length})
+                </div>
+                <div className="max-h-40 overflow-y-auto space-y-1 rounded-xl border border-white/10 bg-black/25 p-2 text-[11px]">
+                  {importPreview.eligibleItems.slice(0, 8).map((item) => (
+                    <div
+                      key={item.topicId}
+                      className="flex items-center justify-between gap-2 rounded-lg px-2 py-1 bg-white/[0.03]"
+                    >
+                      <span className="truncate text-slate-200">
+                        {item.subjectCode ? `${item.subjectCode}: ` : ''}{item.title}
+                      </span>
+                      <span className="shrink-0 font-mono text-[10px] text-slate-400">
+                        {item.completedAt ? item.completedAt.slice(0, 10) : 'Date unavailable'}
+                      </span>
+                    </div>
+                  ))}
+                  {importPreview.eligibleItems.length > 8 && (
+                    <div className="px-2 pt-1 text-[10px] text-slate-400">
+                      +{importPreview.eligibleItems.length - 8} more completed topics
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
 
             {importPreview.totalTopicsReviewed === 0 && (
               <p className="text-[11px] text-amber-300">

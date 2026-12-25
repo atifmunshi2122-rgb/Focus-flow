@@ -1219,3 +1219,37 @@ test('27. Historical Academic Progress Import: preview, missing-date honesty, id
   assert.equal(loadHunterState(uidB, '2026-12-25').academic?.completedTopicsCount ?? 0, 0);
   assert.equal(previewHistoricalAcademicImport(uidB, sampleTopics, 'UTC').eligibleCount, 2);
 });
+
+test('28. Unified Academic Panel visibility (Game Mode ON & OFF), no duplicate card, and distinct top-bar badges', () => {
+  const repoRoot = path.resolve(import.meta.dirname, '..');
+  const hunterViewSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/components/gamification/HunterSystemView.tsx'),
+    'utf8'
+  );
+  // Both Game Mode OFF (academic tracking ON) and Game Mode ON render HunterAcademicProgressPanel
+  const panelOccurrences = hunterViewSrc.split('<HunterAcademicProgressPanel').length - 1;
+  assert.equal(panelOccurrences, 2, 'Expected HunterAcademicProgressPanel in both OFF and ON branches');
+  // Old duplicate inline card must be gone
+  assert.equal(
+    hunterViewSrc.includes('Academic Progression Layer (Separate XP Pool)'),
+    false,
+    'Old duplicate inline academic card must be removed'
+  );
+
+  // Top bar shows distinct Combat & Academic indicators and reacts to PROGRESSION_UPDATED_EVENT
+  const toggleSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/features/gamification/gameMode/GameModeToggle.tsx'),
+    'utf8'
+  );
+  assert.ok(toggleSrc.includes('Acad Lv.'));
+  assert.ok(toggleSrc.includes('PROGRESSION_UPDATED_EVENT'));
+
+  // Panel contains topic-level preview, import summary, and all-imported state
+  const panelSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/components/gamification/HunterAcademicProgressPanel.tsx'),
+    'utf8'
+  );
+  assert.ok(panelSrc.includes('Topic Preview'));
+  assert.ok(panelSrc.includes('All Eligible Imported'));
+  assert.ok(panelSrc.includes('Skipped duplicates:'));
+});

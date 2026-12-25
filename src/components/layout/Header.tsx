@@ -112,6 +112,8 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
     study: 'Study & Academic Management',
     leaderboard: 'Study Leaderboard & Squads',
     gamification: 'Study RPG & XP',
+    hunter_system: 'Hunter System',
+    achievement_passport: 'Achievement Passport',
     social: 'Social & Squads',
     planner: 'Smart Planner',
     my_home: 'My Home 3D',
@@ -149,6 +151,8 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
     study: 'Study OS',
     leaderboard: 'Leaderboard',
     gamification: 'Study RPG',
+    hunter_system: 'Hunter',
+    achievement_passport: 'Passport',
     social: 'Social',
     planner: 'Planner',
     my_home: 'My Home',
@@ -186,6 +190,8 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
     study: 'Academics & Focus',
     leaderboard: 'Academics & Focus',
     gamification: 'Academics & Focus',
+    hunter_system: 'Gamification & Worlds',
+    achievement_passport: 'Gamification & Worlds',
     social: 'Academics & Focus',
     planner: 'Focus Lab',
     my_home: 'Overview',
@@ -235,7 +241,9 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
               animate={{ opacity: 1, y: 0 }}
               exit={isDisabled ? { opacity: 0 } : { opacity: 0, y: -5 }}
               transition={{ duration: MOTION_DURATION.dropdown * 0.8, ease: MOTION_EASING.decelerate }}
-              className="ff-heading text-sm sm:text-base md:text-lg font-bold text-[var(--ff-text-primary)] truncate block min-w-0"
+              aria-label={tabLabels[currentTab] || 'Executive Dashboard'}
+              title={tabLabels[currentTab] || 'Executive Dashboard'}
+              className="ff-heading text-sm sm:text-base md:text-lg font-bold text-[var(--ff-text-primary)] truncate block min-w-0 max-[375px]:sr-only"
             >
               <span className="hidden sm:inline">{tabLabels[currentTab] || 'Executive Dashboard'}</span>
               <span className="sm:hidden">{mobileTabLabels[currentTab] || tabLabels[currentTab] || 'Dashboard'}</span>
@@ -290,7 +298,8 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
             style={{ borderRadius: 'var(--ff-radius-button)' }}
             title="Guest Mode: data is stored locally in this browser. Sign in to sync with Cloud Firestore."
           >
-            <span>Guest (Local)</span>
+            <span className="sm:hidden">Guest</span>
+            <span className="hidden sm:inline">Guest (Local)</span>
           </span>
         ) : null}
 

@@ -21,7 +21,11 @@ import {
   type PassportVisibility,
   type PublicPersonalRecord,
 } from '../../features/achievement-passport/types.ts';
-import { resolveCanonicalRankId } from './passport/artwork/RankArtworkManifest.ts';
+import {
+  resolveCanonicalRankId,
+  resolveRankArtworkEntry,
+} from './passport/artwork/RankArtworkManifest.ts';
+import { RankArtworkFrame } from './passport/artwork/RankArtworkFrame.tsx';
 import {
   buildPublicPassportProjection,
   type PassportSourceInput,
@@ -29,7 +33,6 @@ import {
 import { computeVerifiedPassportMetrics } from '../../features/achievement-passport/passportMetrics.ts';
 import { AchievementPassportQrCard } from './AchievementPassportQrCard.tsx';
 import { AmbientParticleLayer } from './passport/AmbientParticleLayer.tsx';
-import { HolographicRankEmblem } from './passport/HolographicRankEmblem.tsx';
 import { IdentityRevealPanel } from './passport/IdentityRevealPanel.tsx';
 import { usePassportMotion, PASSPORT_EASE } from './passport/passportMotion.ts';
 
@@ -283,11 +286,12 @@ export const AchievementPassportModuleView: React.FC = () => {
 
         <div className="relative z-10 flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex items-center gap-4 sm:gap-5 min-w-0">
-            <HolographicRankEmblem
-              rankCode={rankInfo.current.rank}
+            <RankArtworkFrame
+              entry={resolveRankArtworkEntry(themeOverride, rankInfo.current.rank)}
               world={world}
-              reducedMotion={reducedMotion}
+              displayLabel={rankInfo.current.rank}
               size="md"
+              reducedMotion={reducedMotion}
             />
             <div className="min-w-0 space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
@@ -349,7 +353,7 @@ export const AchievementPassportModuleView: React.FC = () => {
         </div>
 
         {/* Interactive Hunter World Aesthetic Ribbon */}
-        <div className="relative z-10 mt-5 grid grid-cols-2 sm:grid-cols-5 gap-2">
+        <div className="relative z-10 mt-5 flex overflow-x-auto gap-2 pb-1 pr-4 scroll-px-3 no-scrollbar">
           {THEME_OPTIONS.map((opt) => {
             const w = resolveWorldPresentation(opt.id);
             const selected = opt.id === themeOverride;
@@ -357,15 +361,16 @@ export const AchievementPassportModuleView: React.FC = () => {
               <button
                 key={opt.id}
                 type="button"
+                title={opt.label}
                 onClick={() => setThemeOverride(opt.id)}
-                className="cursor-pointer rounded-xl border px-3 py-2 text-left transition-all"
+                className="cursor-pointer shrink-0 flex-1 min-w-fit rounded-xl border px-3 py-2 text-left transition-all"
                 style={{
                   borderColor: selected ? w.palette.borderActive : 'rgba(255,255,255,0.1)',
                   backgroundColor: selected ? `${w.palette.primaryAccent}1c` : 'rgba(0,0,0,0.32)',
                 }}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-xs font-bold text-white">{opt.label}</span>
+                  <span className="whitespace-nowrap text-xs font-bold text-white">{opt.label}</span>
                   <span
                     className="h-2.5 w-2.5 rounded-full shrink-0"
                     style={{
@@ -374,7 +379,7 @@ export const AchievementPassportModuleView: React.FC = () => {
                     }}
                   />
                 </div>
-                <span className="block truncate font-mono text-[9px] uppercase tracking-wider text-slate-400">
+                <span className="block whitespace-nowrap font-mono text-[9px] uppercase tracking-wider text-slate-400">
                   {opt.tag}
                 </span>
               </button>
