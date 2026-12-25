@@ -1,0 +1,592 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Bell,
+  Crown,
+  Flame,
+  Gift,
+  Plus,
+  Shield,
+  Skull,
+  Sparkles,
+  Swords,
+  Users,
+} from 'lucide-react';
+import { useApp } from '../../context/AppContext.tsx';
+import {
+  ThemeBadge,
+  ThemeButton,
+  ThemeCard,
+  ThemeSegmentedControl,
+} from '../ui/ThemePrimitives.tsx';
+import {
+  allocateHunterStat,
+  createHunterDungeon,
+  HUNTER_RANKS,
+  HUNTER_STAT_DESCRIPTIONS,
+  loadHunterState,
+  LOOT_CATALOG,
+  markDailyStretchQuest,
+  recordHunterPomodoroComplete,
+  resolveHunterRank,
+  summonShadowSoldier,
+  useHunterLootItem,
+  xpNeededForLevel,
+  type GateGrade,
+  type HunterStatKey,
+  type HunterSystemState,
+  type LootItemId,
+} from '../../features/gamification/hunterSystemEngine.ts';
+import { api } from '../../lib/api.ts';
+import { getTodayDateString } from '../../lib/dateTime.ts';
+
+type HunterTab = 'status' | 'quests' | 'dungeons' | 'legion';
+
+const PRESET_SOLDIERS: Array<{ name: string; origin: string; stat: HunterStatKey }> = [
+  { name: 'Iron', origin: 'Waking up & Morning Focus', stat: 'VIT' },
+  { name: 'Igris', origin: 'Deep Study & Exam Mastery', stat: 'INT' },
+  { name: 'Tank', origin: 'Long-Duration Focus Streak', stat: 'STR' },
+  { name: 'Beru', origin: 'High-Speed Task Execution', stat: 'AGI' },
+  { name: 'Bellion', origin: 'Monarch Milestone', stat: 'LUK' },
+];
+
+export const HunterSystemView: React.FC = () => {
+  const { firebaseUser, userTimezone, showToast } = useApp();
+  const uid = firebaseUser?.uid ?? null;
+  const todayStr = getTodayDateString(userTimezone);
+
+  const [tab, setTab] = useState<HunterTab>('status');
+  const [hunter, setHunter] = useState<HunterSystemState>(() => loadHunterState(uid, todayStr));
+  const [dungeonTitle, setDungeonTitle] = useState('');
+  const [dungeonGrade, setDungeonGrade] = useState<GateGrade>('normal');
+  const [soldierName, setSoldierName] = useState('');
+  const [soldierOrigin, setSoldierOrigin] = useState('');
+  const [soldierStat, setSoldierStat] = useState<HunterStatKey>('STR');
+  const [todayTasksDone, setTodayTasksDone] = useState(0);
+  const [todayExpensesCount, setTodayExpensesCount] = useState(0);
+
+  useEffect(() => {
+    setHunter(loadHunterState(uid, todayStr));
+  }, [uid, todayStr]);
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([api.getTasks().catch(() => []), api.getExpenses().catch(() => [])]).then(
+      ([tasks, expenses]) => {
+        if (!active) return;
+        const doneTasks = tasks.filter(
+          (t) => !t.deletedAt && t.status === 'done' && String(t.updatedAt || '').startsWith(todayStr)
+        ).length;
+        const expCount = expenses.filter(
+          (e) => !e.deletedAt && String(e.date || '').startsWith(todayStr)
+        ).length;
+        setTodayTasksDone(doneTasks);
+        setTodayExpensesCount(expCount);
+      }
+    );
+    return () => {
+      active = false;
+    };
+  }, [uid, todayStr]);
+
+  const rankInfo = useMemo(
+    () => resolveHunterRank(hunter.totalPomodoros),
+    [hunter.totalPomodoros]
+  );
+
+  const xpCap = xpNeededForLevel(hunter.level);
+  const xpPct = Math.min(100, Math.round((hunter.xp / xpCap) * 100));
+
+  const handleAllocateStat = (stat: HunterStatKey) => {
+    if (hunter.unspentStatPoints <= 0) return;
+    const next = allocateHunterStat(uid, stat);
+    setHunter(next);
+    showToast(`[System] Allocated +1 ${stat}`, 'success');
+  };
+
+  const handleCreateDungeon = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!dungeonTitle.trim()) return;
+    const next = createHunterDungeon(uid, dungeonTitle, dungeonGrade);
+    setHunter(next);
+    setDungeonTitle('');
+    showToast(`[System] Entered Gate: "${dungeonTitle.trim()}"`, 'info');
+  };
+
+  const handleSummon = (name: string, origin: string, stat: HunterStatKey) => {
+    const res = summonShadowSoldier(uid, name, origin, stat);
+    setHunter(res.state);
+    if (res.ok) {
+      showToast(`[System] Arise! Summoned Shadow Soldier "${name}" (+1 ${stat})`, 'success');
+      setSoldierName('');
+      setSoldierOrigin('');
+    } else {
+      showToast(res.reason || 'Cannot summon soldier.', 'error');
+    }
+  };
+
+  const handleUseLoot = (id: LootItemId) => {
+    const res = useHunterLootItem(uid, id);
+    setHunter(res.state);
+    showToast(`[System] ${res.message}`, res.ok ? 'success' : 'info');
+  };
+
+  const handleLogManualDungeonCheckin = () => {
+    const res = recordHunterPomodoroComplete(uid, 'Training Gate', todayStr);
+    setHunter(res.state);
+    showToast(`${res.latestNotification.title} — ${res.latestNotification.lines[1]}`, 'success');
+  };
+
+  const bossHpRemaining = Math.max(
+    0,
+    hunter.weekendBoss.recommendedPomodoros - hunter.weekendBoss.damageDealtPomodoros
+  );
+  const bossPct = Math.min(
+    100,
+    Math.round((hunter.weekendBoss.damageDealtPomodoros / hunter.weekendBoss.recommendedPomodoros) * 100)
+  );
+
+  return (
+    <div className="space-y-4">
+      <ThemeCard className="p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="rounded-xl bg-violet-500/15 p-2.5 text-violet-700 dark:text-violet-300">
+              <Swords className="h-6 w-6" />
+            </div>
+            <div>
+              <h2 className="text-lg font-bold">Hunter System — Solo Leveling OS</h2>
+              <p className="text-xs opacity-75">
+                {rankInfo.current.rank}-Rank • {rankInfo.current.title} • {rankInfo.current.auraLabel}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <ThemeBadge tone={rankInfo.current.badgeTone}>
+              {rankInfo.current.rank}-Rank
+            </ThemeBadge>
+            <ThemeBadge tone="info">Lv.{hunter.level}</ThemeBadge>
+            <ThemeBadge tone="warning">{hunter.coins} Coins</ThemeBadge>
+            <ThemeBadge tone="accent">{hunter.soldiers.length} Shadows</ThemeBadge>
+          </div>
+        </div>
+
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 text-xs">
+          <div className="rounded-xl border border-current/10 p-3">
+            <div className="flex justify-between font-medium">
+              <span>Hunter EXP (Lv.{hunter.level})</span>
+              <span>
+                {hunter.xp} / {xpCap} EXP
+              </span>
+            </div>
+            <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-current/10">
+              <div className="h-full bg-indigo-500 transition-all" style={{ width: `${xpPct}%` }} />
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-current/10 p-3">
+            <div className="flex justify-between font-medium">
+              <span>Rank Progression ({hunter.totalPomodoros} Pomodoros)</span>
+              <span>
+                {rankInfo.next
+                  ? `${rankInfo.next.minPomodoros - hunter.totalPomodoros} to ${rankInfo.next.rank}-Rank`
+                  : 'Monarch Max Rank'}
+              </span>
+            </div>
+            <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-current/10">
+              <div
+                className="h-full bg-violet-500 transition-all"
+                style={{ width: `${rankInfo.progressPct}%` }}
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-4">
+          <ThemeSegmentedControl<HunterTab>
+            ariaLabel="Hunter System Sections"
+            value={tab}
+            onChange={setTab}
+            wrap
+            options={[
+              { id: 'status', label: 'Status & Stats' },
+              { id: 'quests', label: 'Daily Quests & Boss' },
+              { id: 'dungeons', label: 'Dungeons & Loot' },
+              { id: 'legion', label: 'Shadow Legion' },
+            ]}
+          />
+        </div>
+      </ThemeCard>
+
+      {tab === 'status' && (
+        <div className="grid gap-4 lg:grid-cols-2">
+          <ThemeCard className="p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">Hunter Attributes</h3>
+              <ThemeBadge tone={hunter.unspentStatPoints > 0 ? 'success' : 'neutral'}>
+                {hunter.unspentStatPoints} Stat Points Available
+              </ThemeBadge>
+            </div>
+            <div className="space-y-2 text-xs">
+              {(Object.keys(HUNTER_STAT_DESCRIPTIONS) as HunterStatKey[]).map((key) => (
+                <div
+                  key={key}
+                  className="flex items-center justify-between gap-2 rounded-xl border border-current/10 p-2.5"
+                >
+                  <div>
+                    <div className="font-semibold">
+                      {key} ({HUNTER_STAT_DESCRIPTIONS[key].name}): {hunter.stats[key]}
+                    </div>
+                    <div className="opacity-70">{HUNTER_STAT_DESCRIPTIONS[key].effect}</div>
+                  </div>
+                  <ThemeButton
+                    size="sm"
+                    variant="secondary"
+                    disabled={hunter.unspentStatPoints <= 0}
+                    onClick={() => handleAllocateStat(key)}
+                  >
+                    <Plus className="h-3.5 w-3.5" /> +1
+                  </ThemeButton>
+                </div>
+              ))}
+            </div>
+          </ThemeCard>
+
+          <div className="space-y-4">
+            <ThemeCard className="p-5 space-y-3">
+              <div className="flex items-center gap-2 text-sm font-semibold">
+                <Crown className="h-4 w-4 text-amber-700 dark:text-amber-300" />
+                Rank Ladder
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                {HUNTER_RANKS.map((r) => {
+                  const unlocked = hunter.totalPomodoros >= r.minPomodoros;
+                  return (
+                    <div
+                      key={r.rank}
+                      className={`rounded-xl border p-2.5 ${
+                        unlocked ? 'border-indigo-500/40 bg-indigo-500/10' : 'border-current/10 opacity-60'
+                      }`}
+                    >
+                      <div className={`font-bold ${r.colorClass}`}>{r.rank}-Rank</div>
+                      <div className="font-medium truncate">{r.title}</div>
+                      <div className="opacity-70">{r.minPomodoros} Pomodoros</div>
+                    </div>
+                  );
+                })}
+              </div>
+            </ThemeCard>
+
+            <ThemeCard className="p-5 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2 text-sm font-semibold">
+                  <Bell className="h-4 w-4 text-indigo-700 dark:text-indigo-300" />
+                  [System] Window Log
+                </div>
+                <ThemeButton size="sm" variant="secondary" onClick={handleLogManualDungeonCheckin}>
+                  +1 Focus Clear
+                </ThemeButton>
+              </div>
+              {hunter.notifications.length === 0 ? (
+                <p className="text-xs opacity-70">
+                  Complete a Pomodoro session in Focus Timer to receive live [System] alerts.
+                </p>
+              ) : (
+                <div className="max-h-[200px] space-y-2 overflow-y-auto text-xs">
+                  {hunter.notifications.slice(0, 6).map((n) => (
+                    <div key={n.id} className="rounded-xl border border-current/10 p-2.5">
+                      <div className="font-semibold text-indigo-700 dark:text-indigo-300">
+                        {n.title}
+                      </div>
+                      {n.lines.map((line, i) => (
+                        <div key={i} className="opacity-80">
+                          {line}
+                        </div>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </ThemeCard>
+          </div>
+        </div>
+      )}
+
+      {tab === 'quests' && (
+        <div className="grid gap-4 lg:grid-cols-2">
+          <ThemeCard className="p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-semibold">
+                <Flame className="h-4 w-4 text-amber-700 dark:text-amber-300" />
+                [Daily Quests] — {todayStr}
+              </div>
+              <ThemeBadge tone="info">Monarch's Aura on All 4</ThemeBadge>
+            </div>
+            <div className="space-y-2 text-xs">
+              <div className="flex items-center justify-between rounded-xl border border-current/10 p-3">
+                <span>
+                  {hunter.dailyQuests.pomodorosDone >= 4 ? '☑' : '☐'} Complete 4 Pomodoro sessions (
+                  {Math.min(4, hunter.dailyQuests.pomodorosDone)}/4)
+                </span>
+                <ThemeBadge tone={hunter.dailyQuests.pomodorosDone >= 4 ? 'success' : 'neutral'}>
+                  +100 XP
+                </ThemeBadge>
+              </div>
+              <div className="flex items-center justify-between rounded-xl border border-current/10 p-3">
+                <span>
+                  {todayExpensesCount >= 1 ? '☑' : '☐'} Log daily expenses ({todayExpensesCount} today)
+                </span>
+                <ThemeBadge tone={todayExpensesCount >= 1 ? 'success' : 'neutral'}>
+                  +30 Coins
+                </ThemeBadge>
+              </div>
+              <div className="flex items-center justify-between rounded-xl border border-current/10 p-3">
+                <span>
+                  {hunter.dailyQuests.breakStretched ? '☑' : '☐'} Stretch during a focus break
+                </span>
+                {hunter.dailyQuests.breakStretched ? (
+                  <ThemeBadge tone="success">+1 VIT Claimed</ThemeBadge>
+                ) : (
+                  <ThemeButton
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      setHunter(markDailyStretchQuest(uid, todayStr));
+                      showToast('[System] Break stretch logged! +1 VIT', 'success');
+                    }}
+                  >
+                    Mark Done (+1 VIT)
+                  </ThemeButton>
+                )}
+              </div>
+              <div className="flex items-center justify-between rounded-xl border border-current/10 p-3">
+                <span>
+                  {todayTasksDone >= 1 ? '☑' : '☐'} Complete tasks today ({todayTasksDone} done)
+                </span>
+                <ThemeBadge tone={todayTasksDone >= 1 ? 'success' : 'neutral'}>
+                  +1 Shadow Stone
+                </ThemeBadge>
+              </div>
+            </div>
+          </ThemeCard>
+
+          <ThemeCard className="p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-semibold">
+                <Skull className="h-4 w-4 text-rose-700 dark:text-rose-300" />
+                [Emergency] Boss Subjugation
+              </div>
+              <ThemeBadge tone={hunter.weekendBoss.status === 'defeated' ? 'success' : 'danger'}>
+                {hunter.weekendBoss.rank}
+              </ThemeBadge>
+            </div>
+            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs">
+              <div className="font-semibold text-rose-700 dark:text-rose-300">
+                Boss: "{hunter.weekendBoss.bossName}"
+              </div>
+              <p className="mt-1 opacity-80">
+                Recommended Combat Power: {hunter.weekendBoss.recommendedPomodoros} Pomodoro sessions • Reward: {hunter.weekendBoss.rewardItem}
+              </p>
+              <div className="mt-2 flex justify-between font-medium">
+                <span>
+                  Damage Dealt: {hunter.weekendBoss.damageDealtPomodoros} /{' '}
+                  {hunter.weekendBoss.recommendedPomodoros}
+                </span>
+                <span>{bossHpRemaining} remaining</span>
+              </div>
+              <div className="mt-1.5 h-2.5 w-full overflow-hidden rounded-full bg-current/10">
+                <div className="h-full bg-rose-500 transition-all" style={{ width: `${bossPct}%` }} />
+              </div>
+            </div>
+          </ThemeCard>
+        </div>
+      )}
+
+      {tab === 'dungeons' && (
+        <div className="grid gap-4 lg:grid-cols-2">
+          <ThemeCard className="p-5 space-y-3">
+            <div className="flex items-center gap-2 text-sm font-semibold">
+              <Shield className="h-4 w-4 text-sky-700 dark:text-sky-300" />
+              Active Gates & Dungeons
+            </div>
+            <form onSubmit={handleCreateDungeon} className="flex flex-wrap gap-2">
+              <input
+                type="text"
+                value={dungeonTitle}
+                onChange={(e) => setDungeonTitle(e.target.value)}
+                placeholder="Project or exam dungeon name..."
+                className="ff-input flex-1 min-w-[180px]"
+              />
+              <select
+                value={dungeonGrade}
+                onChange={(e) => setDungeonGrade(e.target.value as GateGrade)}
+                className="ff-input"
+              >
+                <option value="normal">Green Gate (4 Pomodoros)</option>
+                <option value="hard">Blue Gate (8 Pomodoros)</option>
+                <option value="s_rank">Red S-Rank Gate (12 Pomodoros)</option>
+              </select>
+              <ThemeButton type="submit" variant="primary" disabled={!dungeonTitle.trim()}>
+                Open Gate
+              </ThemeButton>
+            </form>
+            <div className="space-y-2 text-xs">
+              {hunter.dungeons.map((d) => (
+                <div key={d.id} className="rounded-xl border border-current/10 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold">{d.title}</span>
+                    <ThemeBadge
+                      tone={
+                        d.status === 'cleared'
+                          ? 'success'
+                          : d.grade === 's_rank'
+                          ? 'danger'
+                          : d.grade === 'hard'
+                          ? 'info'
+                          : 'neutral'
+                      }
+                    >
+                      {d.status === 'cleared' ? 'CLEARED' : d.grade.toUpperCase()}
+                    </ThemeBadge>
+                  </div>
+                  <div className="mt-1 opacity-75">
+                    Progress: {d.completedPomodoros} / {d.targetPomodoros} Pomodoros
+                  </div>
+                </div>
+              ))}
+            </div>
+          </ThemeCard>
+
+          <ThemeCard className="p-5 space-y-3">
+            <div className="flex items-center gap-2 text-sm font-semibold">
+              <Gift className="h-4 w-4 text-emerald-700 dark:text-emerald-300" />
+              Hunter Inventory & Loot Drops
+            </div>
+            <div className="space-y-2 text-xs">
+              {(Object.keys(LOOT_CATALOG) as LootItemId[]).map((id) => {
+                const count = hunter.loot[id] || 0;
+                return (
+                  <div
+                    key={id}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-current/10 p-2.5"
+                  >
+                    <div>
+                      <div className="font-semibold">
+                        {LOOT_CATALOG[id].name} × {count}
+                      </div>
+                      <div className="opacity-70">{LOOT_CATALOG[id].effect}</div>
+                    </div>
+                    <ThemeButton
+                      size="sm"
+                      variant="secondary"
+                      disabled={count <= 0 || id === 'shadow_stone'}
+                      onClick={() => handleUseLoot(id)}
+                    >
+                      Use
+                    </ThemeButton>
+                  </div>
+                );
+              })}
+            </div>
+          </ThemeCard>
+        </div>
+      )}
+
+      {tab === 'legion' && (
+        <div className="grid gap-4 lg:grid-cols-2">
+          <ThemeCard className="p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-semibold">
+                <Sparkles className="h-4 w-4 text-violet-700 dark:text-violet-300" />
+                Arise — Summon Shadow Soldier
+              </div>
+              <ThemeBadge tone="accent">
+                Shadow Stones: {hunter.loot.shadow_stone || 0}
+              </ThemeBadge>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {PRESET_SOLDIERS.map((p) => (
+                <ThemeButton
+                  key={p.name}
+                  size="sm"
+                  variant="secondary"
+                  disabled={(hunter.loot.shadow_stone || 0) < 1}
+                  onClick={() => handleSummon(p.name, p.origin, p.stat)}
+                >
+                  Arise: {p.name} (+1 {p.stat})
+                </ThemeButton>
+              ))}
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!soldierName.trim()) return;
+                handleSummon(soldierName, soldierOrigin || 'Personal Milestone', soldierStat);
+              }}
+              className="grid gap-2 sm:grid-cols-3 pt-2"
+            >
+              <input
+                type="text"
+                value={soldierName}
+                onChange={(e) => setSoldierName(e.target.value)}
+                placeholder="Shadow name..."
+                className="ff-input"
+              />
+              <input
+                type="text"
+                value={soldierOrigin}
+                onChange={(e) => setSoldierOrigin(e.target.value)}
+                placeholder="Habit/task origin..."
+                className="ff-input"
+              />
+              <select
+                value={soldierStat}
+                onChange={(e) => setSoldierStat(e.target.value as HunterStatKey)}
+                className="ff-input"
+              >
+                {(Object.keys(HUNTER_STAT_DESCRIPTIONS) as HunterStatKey[]).map((k) => (
+                  <option key={k} value={k}>
+                    Bonus: +1 {k}
+                  </option>
+                ))}
+              </select>
+              <ThemeButton
+                type="submit"
+                variant="primary"
+                disabled={(hunter.loot.shadow_stone || 0) < 1 || !soldierName.trim()}
+              >
+                Summon Shadow (1 Stone)
+              </ThemeButton>
+            </form>
+          </ThemeCard>
+
+          <ThemeCard className="p-5 space-y-3">
+            <div className="flex items-center gap-2 text-sm font-semibold">
+              <Users className="h-4 w-4 text-indigo-700 dark:text-indigo-300" />
+              Shadow Legion ({hunter.soldiers.length})
+            </div>
+            {hunter.soldiers.length === 0 ? (
+              <p className="text-xs opacity-70">
+                No Shadow Soldiers summoned yet. Use a Shadow Stone on the left to extract your first soldier!
+              </p>
+            ) : (
+              <div className="grid gap-2 sm:grid-cols-2 text-xs">
+                {hunter.soldiers.map((s) => (
+                  <div key={s.id} className="rounded-xl border border-violet-500/30 bg-violet-500/10 p-3">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-violet-700 dark:text-violet-300">{s.name}</span>
+                      <ThemeBadge tone="accent">{s.rank}</ThemeBadge>
+                    </div>
+                    <div className="mt-1 opacity-80">Origin: {s.origin}</div>
+                    <div className="mt-0.5 font-medium">
+                      Bonus: +{s.bonusAmount} {s.bonusStat}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </ThemeCard>
+        </div>
+      )}
+    </div>
+  );
+};

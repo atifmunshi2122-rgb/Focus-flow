@@ -1,0 +1,82 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  allocateHunterStat,
+  createHunterDungeon,
+  loadHunterState,
+  markDailyStretchQuest,
+  recordHunterPomodoroComplete,
+  resolveHunterRank,
+  summonShadowSoldier,
+  useHunterLootItem,
+} from '../src/features/gamification/hunterSystemEngine.ts';
+
+const memStore = new Map<string, string>();
+if (typeof globalThis.localStorage === 'undefined') {
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: {
+      getItem: (k: string) => memStore.get(k) ?? null,
+      setItem: (k: string, v: string) => void memStore.set(k, v),
+      removeItem: (k: string) => void memStore.delete(k),
+      clear: () => memStore.clear(),
+    },
+    configurable: true,
+  });
+}
+
+test('Hunter Rank scales deterministically from E-Rank to Monarch-Rank', () => {
+  assert.equal(resolveHunterRank(0).current.rank, 'E');
+  assert.equal(resolveHunterRank(10).current.rank, 'D');
+  assert.equal(resolveHunterRank(50).current.rank, 'C');
+  assert.equal(resolveHunterRank(150).current.rank, 'B');
+  assert.equal(resolveHunterRank(300).current.rank, 'A');
+  assert.equal(resolveHunterRank(500).current.rank, 'S');
+  assert.equal(resolveHunterRank(1000).current.rank, 'Monarch');
+});
+
+test('Pomodoro clear awards EXP, levels up, drops loot, and advances dungeon/boss', () => {
+  memStore.clear();
+  const uid = 'hunter_u1';
+  const res = recordHunterPomodoroComplete(uid, 'Math Exam Prep', '2026-12-25');
+  assert.equal(res.state.totalPomodoros, 1);
+  assert.ok(res.state.level >= 2, '160 EXP should level up from Lv.1');
+  assert.equal(res.state.dailyQuests.pomodorosDone, 1);
+  assert.equal(res.state.weekendBoss.damageDealtPomodoros, 1);
+  assert.equal(res.state.dungeons[0].completedPomodoros, 1);
+  assert.ok(res.latestNotification.title.includes('[System]'));
+});
+
+test('Stat allocation, dungeon creation, loot usage, and Shadow Soldier summoning work with UID isolation', () => {
+  memStore.clear();
+  const u1 = 'hunter_a';
+  const u2 = 'hunter_b';
+
+  const afterStat = allocateHunterStat(u1, 'INT');
+  assert.equal(afterStat.stats.INT, 6);
+  assert.equal(afterStat.unspentStatPoints, 2);
+
+  // Separate UID has fresh defaults
+  assert.equal(loadHunterState(u2).stats.INT, 5);
+
+  const afterDungeon = createHunterDungeon(u1, 'OS Final Prep', 's_rank');
+  assert.equal(afterDungeon.dungeons[0].targetPomodoros, 12);
+
+  const summon = summonShadowSoldier(u1, 'Igris', 'OS Final Prep', 'INT');
+  assert.equal(summon.ok, true);
+  assert.equal(summon.state.soldiers.length, 1);
+  assert.equal(summon.state.soldiers[0].name, 'Igris');
+  assert.equal(summon.state.stats.INT, 7);
+
+  // No shadow stone left -> rejected
+  const summonFail = summonShadowSoldier(u1, 'Iron', 'Morning', 'VIT');
+  assert.equal(summonFail.ok, false);
+
+  const potion = useHunterLootItem(u1, 'recovery_potion');
+  assert.equal(potion.ok, true);
+  assert.equal(potion.state.loot.recovery_potion, 0);
+
+  const stretched = markDailyStretchQuest(u1, '2026-12-25');
+  assert.equal(stretched.dailyQuests.breakStretched, true);
+  assert.equal(stretched.stats.VIT, 6);
+});

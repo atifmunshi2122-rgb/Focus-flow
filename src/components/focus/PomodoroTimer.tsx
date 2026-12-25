@@ -99,6 +99,7 @@ import {
   loadUrgeResistedState,
   saveUrgeResistedState,
 } from '../../lib/urgeResistedStore.ts';
+import { recordHunterPomodoroComplete } from '../../features/gamification/hunterSystemEngine.ts';
 import { OfflineQrBeamModal } from '../common/OfflineQrBeamModal.tsx';
 import { MinimumViableDayCard } from './MinimumViableDayCard.tsx';
 import {
@@ -605,6 +606,17 @@ export const PomodoroTimer: React.FC = () => {
       }
 
       setSessions((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
+      const hunterUpdate = recordHunterPomodoroComplete(
+        firebaseUser?.uid,
+        activeTask?.title || 'Focus Dungeon',
+        getTodayDateString(userTimezone)
+      );
+      if (hunterUpdate.state.systemAlertsEnabled) {
+        showToast(
+          `${hunterUpdate.latestNotification.title} ${hunterUpdate.latestNotification.lines[1]}`,
+          'success'
+        );
+      }
       if (firebaseUser?.uid) {
         void api
           .getFocusSessions()

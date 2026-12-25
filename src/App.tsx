@@ -76,6 +76,7 @@ const JointVaultsView = lazyWithRetry(() => import('./components/finance/JointVa
 const StudyView = lazyWithRetry(() => import('./components/study/StudyView.tsx').then((m) => ({ default: m.StudyView })));
 const StudyLeaderboardView = lazyWithRetry(() => import('./components/study/StudyLeaderboardView.tsx').then((m) => ({ default: m.StudyLeaderboardView })));
 const GamificationHubView = lazyWithRetry(() => import('./components/gamification/GamificationHubView.tsx').then((m) => ({ default: m.GamificationHubView })));
+const HunterSystemView = lazyWithRetry(() => import('./components/gamification/HunterSystemView.tsx').then((m) => ({ default: m.HunterSystemView })));
 const SocialHubView = lazyWithRetry(() => import('./components/social/SocialHubView.tsx').then((m) => ({ default: m.SocialHubView })));
 const SmartPlannerHubView = lazyWithRetry(() => import('./components/planner/SmartPlannerHubView.tsx').then((m) => ({ default: m.SmartPlannerHubView })));
 const MyHomeView = lazyWithRetry(() => import('./components/home/MyHomeView.tsx').then((m) => ({ default: m.MyHomeView })));
@@ -865,6 +866,7 @@ const MainContent: React.FC = () => {
                   {currentTab === 'leaderboard' && <StudyLeaderboardView />}
 
                   {currentTab === 'gamification' && <GamificationHubView />}
+                  {currentTab === 'hunter_system' && <HunterSystemView />}
 
                   {currentTab === 'social' && <SocialHubView />}
 
