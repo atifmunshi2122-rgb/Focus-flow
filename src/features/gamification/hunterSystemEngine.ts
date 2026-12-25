@@ -144,6 +144,40 @@ export interface WeekendBossState {
   weekKey: string;
 }
 
+export interface PenaltyZoneState {
+  active: boolean;
+  reason: string;
+  targetMinutes: number;
+  completed: boolean;
+  triggeredDateStr: string | null;
+}
+
+export type ShopItemId =
+  | 'streak_freeze_scroll'
+  | 'revision_elixir_2x'
+  | 'sound_aura_pack'
+  | 'shadow_stone';
+
+export interface SquadBossState {
+  enabled: boolean;
+  squadName: string;
+  bossName: string;
+  totalHpPomodoros: number;
+  damageDealt: number;
+  hitLog: Array<{ memberName: string; damage: number; timestamp: string }>;
+}
+
+export interface ExecutiveReplaySummary {
+  weekLabel: string;
+  peakFocusHour: string;
+  topSubjectOrTask: string;
+  totalFocusMinutes: number;
+  moneySavedPaise: number;
+  mistakesResolvedCount: number;
+  hunterRankLabel: string;
+  hunterLevel: number;
+}
+
 export interface SystemNotificationEntry {
   id: string;
   kind: 'dungeon_enter' | 'dungeon_clear' | 'quest_complete' | 'level_up' | 'boss';
@@ -168,9 +202,45 @@ export interface HunterSystemState {
   loot: Record<LootItemId, number>;
   dailyQuests: DailySystemQuestProgress;
   weekendBoss: WeekendBossState;
+  penaltyZone: PenaltyZoneState;
+  squadBoss: SquadBossState;
+  unlockedTitles: string[];
+  equippedTitle: string;
+  shopInventory: Record<ShopItemId, number>;
   notifications: SystemNotificationEntry[];
   updatedAt: string;
 }
+
+export const HUNTER_TITLES: readonly { id: string; label: string; requirement: string }[] = [
+  { id: 'awakened_apprentice', label: 'Awakened Apprentice', requirement: 'Default Title' },
+  { id: 'midnight_grinder', label: 'Midnight Grinder', requirement: 'Complete a late-night focus session or unlock via Milestone' },
+  { id: 'bug_exorcist', label: 'Bug Exorcist', requirement: 'Resolve Study / Mistake items' },
+  { id: 'monarch_of_focus', label: 'Monarch of Focus', requirement: 'Reach 10+ Pomodoros or Monarch Rank' },
+  { id: 'squad_vanguard', label: 'Squad Vanguard', requirement: 'Deal damage in Co-op Squad Boss Raid' },
+] as const;
+
+export const SHOP_CATALOG: Record<ShopItemId, { name: string; priceCoins: number; effect: string }> = {
+  streak_freeze_scroll: {
+    name: 'Streak Freeze Scroll',
+    priceCoins: 80,
+    effect: 'Protects your streak for 1 missed day',
+  },
+  revision_elixir_2x: {
+    name: '2x Revision Elixir',
+    priceCoins: 100,
+    effect: 'Doubles XP for your next revision or focus block',
+  },
+  sound_aura_pack: {
+    name: 'Monarch Sound & Aura Pack',
+    priceCoins: 150,
+    effect: 'Unlocks Sovereign System Aura cosmetics',
+  },
+  shadow_stone: {
+    name: 'Shadow Stone',
+    priceCoins: 120,
+    effect: 'Used to summon a new Shadow Soldier',
+  },
+};
 
 export const LOOT_CATALOG: Record<LootItemId, { name: string; effect: string }> = {
   recovery_potion: { name: 'Recovery Potion', effect: '+5 minutes to your next break' },
@@ -273,6 +343,29 @@ export function createDefaultHunterState(uid: string, todayStr = getTodayYmd()):
       rewardItem: "Vulcan's Armor",
       weekKey: getWeekKey(todayStr),
     },
+    penaltyZone: {
+      active: false,
+      reason: 'Daily Quest incomplete — 15m Recovery Sprint required to protect streak.',
+      targetMinutes: 15,
+      completed: false,
+      triggeredDateStr: null,
+    },
+    squadBoss: {
+      enabled: true,
+      squadName: 'Shadow Vanguard',
+      bossName: 'Colossal Semester Gate',
+      totalHpPomodoros: 60,
+      damageDealt: 0,
+      hitLog: [],
+    },
+    unlockedTitles: ['Awakened Apprentice'],
+    equippedTitle: 'Awakened Apprentice',
+    shopInventory: {
+      streak_freeze_scroll: 0,
+      revision_elixir_2x: 0,
+      sound_aura_pack: 0,
+      shadow_stone: 0,
+    },
     notifications: [],
     updatedAt: new Date().toISOString(),
   };
@@ -294,6 +387,19 @@ export function loadHunterState(uid: string | null | undefined, todayStr = getTo
       uid: safeUid,
       stats: { ...base.stats, ...(parsed.stats || {}) },
       loot: { ...base.loot, ...(parsed.loot || {}) },
+      penaltyZone: { ...base.penaltyZone, ...(parsed.penaltyZone || {}) },
+      squadBoss: {
+        ...base.squadBoss,
+        ...(parsed.squadBoss || {}),
+        hitLog: Array.isArray(parsed.squadBoss?.hitLog) ? parsed.squadBoss!.hitLog : [],
+      },
+      unlockedTitles: Array.isArray(parsed.unlockedTitles) && parsed.unlockedTitles.length > 0
+        ? parsed.unlockedTitles
+        : base.unlockedTitles,
+      equippedTitle: typeof parsed.equippedTitle === 'string' && parsed.equippedTitle
+        ? parsed.equippedTitle
+        : base.equippedTitle,
+      shopInventory: { ...base.shopInventory, ...(parsed.shopInventory || {}) },
       dungeons: Array.isArray(parsed.dungeons) ? parsed.dungeons : base.dungeons,
       soldiers: Array.isArray(parsed.soldiers) ? parsed.soldiers : [],
       notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
@@ -583,4 +689,176 @@ export function markDailyStretchQuest(uid: string | null | undefined, todayStr =
   };
   saveHunterState(next);
   return next;
+}
+
+export function triggerPenaltyZone(
+  uid: string | null | undefined,
+  reason = 'Missed Daily Quest — complete a 15-minute Recovery Sprint to rescue your streak.',
+  todayStr = getTodayYmd()
+): HunterSystemState {
+  const state = loadHunterState(uid, todayStr);
+  const next: HunterSystemState = {
+    ...state,
+    penaltyZone: {
+      active: true,
+      reason,
+      targetMinutes: 15,
+      completed: false,
+      triggeredDateStr: todayStr,
+    },
+    updatedAt: new Date().toISOString(),
+  };
+  saveHunterState(next);
+  return next;
+}
+
+export function completePenaltyZone(uid: string | null | undefined): HunterSystemState {
+  let state = loadHunterState(uid);
+  state = {
+    ...state,
+    penaltyZone: {
+      ...state.penaltyZone,
+      active: false,
+      completed: true,
+    },
+    updatedAt: new Date().toISOString(),
+  };
+  state = applyXpAndLevelUp(state, 50);
+  saveHunterState(state);
+  return state;
+}
+
+export function buyHunterShopItem(
+  uid: string | null | undefined,
+  itemId: ShopItemId
+): { ok: boolean; state: HunterSystemState; message: string } {
+  const state = loadHunterState(uid);
+  const item = SHOP_CATALOG[itemId];
+  if (state.coins < item.priceCoins) {
+    return {
+      ok: false,
+      state,
+      message: `Need ${item.priceCoins} Coins (you have ${state.coins}).`,
+    };
+  }
+  const nextLoot =
+    itemId === 'shadow_stone'
+      ? { ...state.loot, shadow_stone: (state.loot.shadow_stone || 0) + 1 }
+      : state.loot;
+  const next: HunterSystemState = {
+    ...state,
+    coins: state.coins - item.priceCoins,
+    loot: nextLoot,
+    doubleXpNextSession:
+      itemId === 'revision_elixir_2x' ? true : state.doubleXpNextSession,
+    shopInventory: {
+      ...state.shopInventory,
+      [itemId]: (state.shopInventory[itemId] || 0) + 1,
+    },
+    updatedAt: new Date().toISOString(),
+  };
+  saveHunterState(next);
+  return { ok: true, state: next, message: `Purchased ${item.name}!` };
+}
+
+export function unlockAndEquipTitle(
+  uid: string | null | undefined,
+  titleLabel: string
+): HunterSystemState {
+  const state = loadHunterState(uid);
+  const unlocked = state.unlockedTitles.includes(titleLabel)
+    ? state.unlockedTitles
+    : [...state.unlockedTitles, titleLabel];
+  const next: HunterSystemState = {
+    ...state,
+    unlockedTitles: unlocked,
+    equippedTitle: titleLabel,
+    updatedAt: new Date().toISOString(),
+  };
+  saveHunterState(next);
+  return next;
+}
+
+export function recordSquadBossHit(
+  uid: string | null | undefined,
+  memberName = 'You',
+  damage = 1
+): HunterSystemState {
+  const state = loadHunterState(uid);
+  const nextDamage = Math.min(
+    state.squadBoss.totalHpPomodoros,
+    state.squadBoss.damageDealt + Math.max(1, damage)
+  );
+  const unlockedTitles = state.unlockedTitles.includes('Squad Vanguard')
+    ? state.unlockedTitles
+    : [...state.unlockedTitles, 'Squad Vanguard'];
+  const next: HunterSystemState = {
+    ...state,
+    unlockedTitles,
+    squadBoss: {
+      ...state.squadBoss,
+      damageDealt: nextDamage,
+      hitLog: [
+        { memberName: memberName.trim() || 'You', damage, timestamp: new Date().toISOString() },
+        ...state.squadBoss.hitLog,
+      ].slice(0, 20),
+    },
+    updatedAt: new Date().toISOString(),
+  };
+  saveHunterState(next);
+  return next;
+}
+
+export function buildExecutiveReplaySummary(params: {
+  uid: string | null | undefined;
+  focusSessions: Array<{ startedAt?: string; durationMinutes?: number; subjectCode?: string }>;
+  incomes: Array<{ amountPaise?: number }>;
+  expenses: Array<{ amountPaise?: number }>;
+  mistakesResolvedCount: number;
+  weekLabel?: string;
+}): ExecutiveReplaySummary {
+  const hunter = loadHunterState(params.uid);
+  const rank = resolveHunterRank(hunter.totalPomodoros).current;
+
+  const hourBuckets = new Array<number>(24).fill(0);
+  const subjectMinutes: Record<string, number> = {};
+  let totalFocusMinutes = 0;
+
+  for (const s of params.focusSessions) {
+    const mins = typeof s.durationMinutes === 'number' ? s.durationMinutes : 0;
+    totalFocusMinutes += mins;
+    if (s.startedAt) {
+      const h = new Date(s.startedAt).getHours();
+      if (h >= 0 && h < 24) hourBuckets[h] += mins;
+    }
+    if (s.subjectCode) {
+      subjectMinutes[s.subjectCode] = (subjectMinutes[s.subjectCode] || 0) + mins;
+    }
+  }
+
+  let peakHour = 0;
+  for (let h = 1; h < 24; h++) {
+    if (hourBuckets[h] > hourBuckets[peakHour]) peakHour = h;
+  }
+  const peakFocusHour =
+    totalFocusMinutes > 0
+      ? `${String(peakHour).padStart(2, '0')}:00 – ${String((peakHour + 1) % 24).padStart(2, '0')}:00`
+      : 'No sessions logged';
+
+  const topEntry = Object.entries(subjectMinutes).sort((a, b) => b[1] - a[1])[0];
+  const topSubjectOrTask = topEntry ? `${topEntry[0]} (${topEntry[1]}m)` : 'General Deep Work';
+
+  const incomeTotal = params.incomes.reduce((acc, i) => acc + (i.amountPaise || 0), 0);
+  const expenseTotal = params.expenses.reduce((acc, e) => acc + (e.amountPaise || 0), 0);
+
+  return {
+    weekLabel: params.weekLabel || 'This Week',
+    peakFocusHour,
+    topSubjectOrTask,
+    totalFocusMinutes,
+    moneySavedPaise: Math.max(0, incomeTotal - expenseTotal),
+    mistakesResolvedCount: params.mistakesResolvedCount,
+    hunterRankLabel: `${rank.rank}-Rank (${rank.title})`,
+    hunterLevel: hunter.level,
+  };
 }

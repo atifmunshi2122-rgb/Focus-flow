@@ -55,6 +55,10 @@ import {
 } from '../../lib/searchEngine.tsx';
 import { ThemeBadge } from '../ui/ThemePrimitives.tsx';
 import { getTodayDateString } from '../../lib/dateTime.ts';
+import {
+  loadGameModeSettings,
+  saveGameModeSettings,
+} from '../../features/gamification/gameMode/gameModeStore.ts';
 import { buildRaycastSmartHits } from '../../lib/raycastCommands.ts';
 import {
   clearGuestSampleData,
@@ -214,6 +218,46 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
             },
           });
         }
+      }
+      const qGm = query.trim().toLowerCase();
+      if (!qGm || 'game mode solo leveling hunter system'.includes(qGm)) {
+        smart.push({
+          id: 'smart_toggle_game_mode',
+          filterGroup: 'actions',
+          groupLabel: 'Quick Actions',
+          title: 'Toggle Opt-In Game Mode',
+          subtitle: 'Switch Hunter System & Theme Skins ON or OFF',
+          iconName: 'Sparkles',
+          badge: 'Game',
+          badgeTone: 'accent',
+          score: qGm ? 720 : 110,
+          run: () => {
+            const current = loadGameModeSettings(firebaseUser?.uid);
+            const next = {
+              ...current,
+              gameModeEnabled: !current.gameModeEnabled,
+              hasCompletedSetup: true,
+            };
+            saveGameModeSettings(firebaseUser?.uid, next);
+            showToast(next.gameModeEnabled ? 'Game Mode ON' : 'Game Mode OFF', 'info');
+            setCommandCenterOpen(false);
+          },
+        });
+        smart.push({
+          id: 'smart_open_hunter',
+          filterGroup: 'actions',
+          groupLabel: 'Navigation',
+          title: 'Open Hunter System (Solo Leveling)',
+          subtitle: 'Ranks, Daily Quests, Coin Shop, Titles & Sunday Replay',
+          iconName: 'Sparkles',
+          badge: 'Solo',
+          badgeTone: 'info',
+          score: qGm ? 710 : 105,
+          run: () => {
+            setCurrentTab('hunter_system');
+            setCommandCenterOpen(false);
+          },
+        });
       }
       return smart;
     },

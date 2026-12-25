@@ -20,21 +20,31 @@ import {
 } from '../ui/ThemePrimitives.tsx';
 import {
   allocateHunterStat,
+  buildExecutiveReplaySummary,
+  buyHunterShopItem,
+  completePenaltyZone,
   createHunterDungeon,
   HUNTER_RANKS,
   HUNTER_STAT_DESCRIPTIONS,
+  HUNTER_TITLES,
   loadHunterState,
   LOOT_CATALOG,
   markDailyStretchQuest,
   recordHunterPomodoroComplete,
+  recordSquadBossHit,
   resolveHunterRank,
+  SHOP_CATALOG,
   summonShadowSoldier,
+  triggerPenaltyZone,
+  unlockAndEquipTitle,
   useHunterLootItem,
   xpNeededForLevel,
+  type ExecutiveReplaySummary,
   type GateGrade,
   type HunterStatKey,
   type HunterSystemState,
   type LootItemId,
+  type ShopItemId,
 } from '../../features/gamification/hunterSystemEngine.ts';
 import { api } from '../../lib/api.ts';
 import { getTodayDateString } from '../../lib/dateTime.ts';
@@ -47,7 +57,7 @@ import {
   type GameThemeId,
 } from '../../features/gamification/gameMode/gameModeStore.ts';
 
-type HunterTab = 'status' | 'quests' | 'dungeons' | 'legion';
+type HunterTab = 'status' | 'quests' | 'dungeons' | 'legion' | 'shop' | 'replay';
 
 const PRESET_SOLDIERS: Array<{ name: string; origin: string; stat: HunterStatKey }> = [
   { name: 'Iron', origin: 'Waking up & Morning Focus', stat: 'VIT' },
@@ -71,6 +81,8 @@ export const HunterSystemView: React.FC = () => {
   const [soldierStat, setSoldierStat] = useState<HunterStatKey>('STR');
   const [todayTasksDone, setTodayTasksDone] = useState(0);
   const [todayExpensesCount, setTodayExpensesCount] = useState(0);
+  const [replay, setReplay] = useState<ExecutiveReplaySummary | null>(null);
+  const [replaySlide, setReplaySlide] = useState(0);
   const [gameMode, setGameMode] = useState<GameModeSettings>(() => loadGameModeSettings(uid));
 
   useEffect(() => {
@@ -89,19 +101,32 @@ export const HunterSystemView: React.FC = () => {
 
   useEffect(() => {
     let active = true;
-    Promise.all([api.getTasks().catch(() => []), api.getExpenses().catch(() => [])]).then(
-      ([tasks, expenses]) => {
-        if (!active) return;
-        const doneTasks = tasks.filter(
-          (t) => !t.deletedAt && t.status === 'completed' && String(t.updatedAt || '').startsWith(todayStr)
-        ).length;
-        const expCount = expenses.filter(
-          (e) => !e.deletedAt && String(e.date || '').startsWith(todayStr)
-        ).length;
-        setTodayTasksDone(doneTasks);
-        setTodayExpensesCount(expCount);
-      }
-    );
+    Promise.all([
+      api.getTasks().catch(() => []),
+      api.getExpenses().catch(() => []),
+      api.getIncomes().catch(() => []),
+      api.getFocusSessions().catch(() => []),
+      api.getStudyMistakes().catch(() => []),
+    ]).then(([tasks, expenses, incomes, sessions, mistakes]) => {
+      if (!active) return;
+      const doneTasks = tasks.filter(
+        (t) => !t.deletedAt && t.status === 'completed' && String(t.updatedAt || '').startsWith(todayStr)
+      ).length;
+      const expCount = expenses.filter(
+        (e) => !e.deletedAt && String(e.date || '').startsWith(todayStr)
+      ).length;
+      setTodayTasksDone(doneTasks);
+      setTodayExpensesCount(expCount);
+      setReplay(
+        buildExecutiveReplaySummary({
+          uid,
+          focusSessions: sessions,
+          incomes,
+          expenses,
+          mistakesResolvedCount: mistakes.filter((m) => (m as { resolved?: boolean }).resolved).length,
+        })
+      );
+    });
     return () => {
       active = false;
     };
@@ -175,7 +200,7 @@ export const HunterSystemView: React.FC = () => {
             <div>
               <h2 className="text-lg font-bold">Hunter System — Solo Leveling OS</h2>
               <p className="text-xs opacity-75">
-                {rankInfo.current.rank}-Rank • {rankInfo.current.title} • {rankInfo.current.auraLabel}
+                [{hunter.equippedTitle}] • {rankInfo.current.rank}-Rank • {rankInfo.current.title}
               </p>
             </div>
           </div>
@@ -290,6 +315,8 @@ export const HunterSystemView: React.FC = () => {
               { id: 'quests', label: 'Daily Quests & Boss' },
               { id: 'dungeons', label: 'Dungeons & Loot' },
               { id: 'legion', label: 'Shadow Legion' },
+              { id: 'shop', label: 'Shop & Titles' },
+              { id: 'replay', label: 'Sunday Replay' },
             ]}
           />
         </div>
@@ -474,6 +501,68 @@ export const HunterSystemView: React.FC = () => {
               <div className="mt-1.5 h-2.5 w-full overflow-hidden rounded-full bg-current/10">
                 <div className="h-full bg-rose-500 transition-all" style={{ width: `${bossPct}%` }} />
               </div>
+            </div>
+
+            <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-3 text-xs space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-indigo-700 dark:text-indigo-300">
+                  Co-op Squad Raid: {hunter.squadBoss.bossName}
+                </span>
+                <ThemeButton
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    setHunter(recordSquadBossHit(uid, 'You', 1));
+                    showToast('[System] Squad Boss hit! +1 damage dealt.', 'success');
+                  }}
+                >
+                  +1 Squad Hit
+                </ThemeButton>
+              </div>
+              <div className="opacity-80">
+                Squad "{hunter.squadBoss.squadName}" • {hunter.squadBoss.damageDealt} / {hunter.squadBoss.totalHpPomodoros} Pomodoros
+              </div>
+              {hunter.squadBoss.hitLog.slice(0, 3).map((h, i) => (
+                <div key={i} className="text-[11px] opacity-75">
+                  • {h.memberName} dealt {h.damage} Pomodoro damage
+                </div>
+              ))}
+            </div>
+
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-amber-700 dark:text-amber-300">
+                  Penalty Zone (15m Recovery Sprint)
+                </span>
+                {hunter.penaltyZone.active ? (
+                  <ThemeButton
+                    size="sm"
+                    variant="primary"
+                    onClick={() => {
+                      setHunter(completePenaltyZone(uid));
+                      showToast('[System] Penalty Zone cleared! Streak rescued (+50 XP).', 'success');
+                    }}
+                  >
+                    Complete 15m Sprint
+                  </ThemeButton>
+                ) : (
+                  <ThemeButton
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      setHunter(triggerPenaltyZone(uid));
+                      showToast('[System] Entered Penalty Zone: 15m Recovery Sprint active.', 'info');
+                    }}
+                  >
+                    Simulate Penalty
+                  </ThemeButton>
+                )}
+              </div>
+              <p className="opacity-80">
+                {hunter.penaltyZone.active
+                  ? hunter.penaltyZone.reason
+                  : 'Inactive — missing a Daily Quest triggers a 15-minute Recovery Sprint instead of wiping your streak.'}
+              </p>
             </div>
           </ThemeCard>
         </div>
@@ -664,6 +753,124 @@ export const HunterSystemView: React.FC = () => {
             )}
           </ThemeCard>
         </div>
+      )}
+
+      {tab === 'shop' && (
+        <div className="grid gap-4 lg:grid-cols-2">
+          <ThemeCard className="p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">Coin Shop & Streak Shields</h3>
+              <ThemeBadge tone="warning">{hunter.coins} Coins Available</ThemeBadge>
+            </div>
+            <div className="space-y-2 text-xs">
+              {(Object.keys(SHOP_CATALOG) as ShopItemId[]).map((id) => {
+                const item = SHOP_CATALOG[id];
+                const owned = hunter.shopInventory[id] || 0;
+                return (
+                  <div key={id} className="flex items-center justify-between gap-2 rounded-xl border border-current/10 p-3">
+                    <div>
+                      <div className="font-semibold">
+                        {item.name} (Owned: {owned})
+                      </div>
+                      <div className="opacity-70">{item.effect}</div>
+                    </div>
+                    <ThemeButton
+                      size="sm"
+                      variant="primary"
+                      disabled={hunter.coins < item.priceCoins}
+                      onClick={() => {
+                        const res = buyHunterShopItem(uid, id);
+                        setHunter(res.state);
+                        showToast(res.message, res.ok ? 'success' : 'error');
+                      }}
+                    >
+                      Buy ({item.priceCoins}c)
+                    </ThemeButton>
+                  </div>
+                );
+              })}
+            </div>
+          </ThemeCard>
+
+          <ThemeCard className="p-5 space-y-3">
+            <h3 className="text-sm font-semibold">Equipable Titles (Leaderboard Flex)</h3>
+            <div className="space-y-2 text-xs">
+              {HUNTER_TITLES.map((t) => {
+                const isEquipped = hunter.equippedTitle === t.label;
+                return (
+                  <div key={t.id} className="flex items-center justify-between gap-2 rounded-xl border border-current/10 p-3">
+                    <div>
+                      <div className="font-semibold">{t.label}</div>
+                      <div className="opacity-70">{t.requirement}</div>
+                    </div>
+                    <ThemeButton
+                      size="sm"
+                      variant={isEquipped ? 'secondary' : 'primary'}
+                      disabled={isEquipped}
+                      onClick={() => {
+                        setHunter(unlockAndEquipTitle(uid, t.label));
+                        showToast(`Equipped title: [${t.label}]`, 'success');
+                      }}
+                    >
+                      {isEquipped ? 'Equipped' : 'Equip'}
+                    </ThemeButton>
+                  </div>
+                );
+              })}
+            </div>
+          </ThemeCard>
+        </div>
+      )}
+
+      {tab === 'replay' && replay && (
+        <ThemeCard className="p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-base font-bold">Sunday Executive Replay (Wrapped)</h3>
+              <p className="text-xs opacity-75">
+                100% deterministic weekly summary across Focus, Study, Finance & Hunter Rank.
+              </p>
+            </div>
+            <ThemeBadge tone="accent">Slide {replaySlide + 1} / 5</ThemeBadge>
+          </div>
+          {(() => {
+            const slides = [
+              { title: 'Peak Focus Hour', value: replay.peakFocusHour, sub: `${replay.totalFocusMinutes} total focus minutes logged` },
+              { title: 'Top Subject / Focus Area', value: replay.topSubjectOrTask, sub: 'Highest time investment this period' },
+              { title: 'Net Cashflow Saved', value: `₹${(replay.moneySavedPaise / 100).toFixed(0)}`, sub: 'Income minus logged expenses' },
+              { title: 'Mistakes Resolved', value: `${replay.mistakesResolvedCount} Resolved`, sub: 'Converted into active mastery' },
+              { title: 'Hunter Standing', value: replay.hunterRankLabel, sub: `Lv.${replay.hunterLevel} • Title: [${hunter.equippedTitle}]` },
+            ];
+            const current = slides[replaySlide] || slides[0];
+            return (
+              <div className="rounded-2xl border border-indigo-500/30 bg-indigo-500/10 p-6 text-center space-y-2">
+                <div className="text-xs font-semibold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+                  {current.title}
+                </div>
+                <div className="text-2xl font-extrabold">{current.value}</div>
+                <div className="text-xs opacity-80">{current.sub}</div>
+              </div>
+            );
+          })()}
+          <div className="flex justify-between">
+            <ThemeButton
+              size="sm"
+              variant="secondary"
+              disabled={replaySlide === 0}
+              onClick={() => setReplaySlide((s) => Math.max(0, s - 1))}
+            >
+              Previous Slide
+            </ThemeButton>
+            <ThemeButton
+              size="sm"
+              variant="primary"
+              disabled={replaySlide === 4}
+              onClick={() => setReplaySlide((s) => Math.min(4, s + 1))}
+            >
+              Next Slide
+            </ThemeButton>
+          </div>
+        </ThemeCard>
       )}
     </div>
   );

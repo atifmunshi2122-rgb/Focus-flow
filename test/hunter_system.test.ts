@@ -3,12 +3,18 @@ import assert from 'node:assert/strict';
 
 import {
   allocateHunterStat,
+  buildExecutiveReplaySummary,
+  buyHunterShopItem,
+  completePenaltyZone,
   createHunterDungeon,
   loadHunterState,
   markDailyStretchQuest,
   recordHunterPomodoroComplete,
+  recordSquadBossHit,
   resolveHunterRank,
   summonShadowSoldier,
+  triggerPenaltyZone,
+  unlockAndEquipTitle,
   useHunterLootItem,
 } from '../src/features/gamification/hunterSystemEngine.ts';
 import {
@@ -117,4 +123,48 @@ test('Opt-In Game Mode defaults to OFF, respects trackXpWhileOff, and swaps them
   const active = loadGameModeSettings('gm_user_1');
   assert.deepEqual(shouldAwardGameEvent(active), { recordState: true, showUiToast: true });
   assert.equal(getThemeSkin(active.activeTheme).systemTag, '[ BINDING VOW ]');
+});
+
+test('Penalty Zone, Coin Shop, Equipable Titles, Co-op Squad Boss, and Sunday Executive Replay work deterministically', () => {
+  memStore.clear();
+  const uid = 'hunter_v11';
+
+  // Penalty Zone
+  const pz = triggerPenaltyZone(uid, 'Missed yesterday quest', '2026-12-25');
+  assert.equal(pz.penaltyZone.active, true);
+  const cleared = completePenaltyZone(uid);
+  assert.equal(cleared.penaltyZone.active, false);
+  assert.equal(cleared.penaltyZone.completed, true);
+  assert.ok(cleared.xp >= 50);
+
+  // Earn coins & buy from shop
+  for (let i = 0; i < 4; i++) {
+    recordHunterPomodoroComplete(uid, 'Study', '2026-12-25');
+  }
+  const bought = buyHunterShopItem(uid, 'streak_freeze_scroll');
+  assert.equal(bought.ok, true);
+  assert.equal(bought.state.shopInventory.streak_freeze_scroll, 1);
+
+  // Equipable Title
+  const titled = unlockAndEquipTitle(uid, 'Midnight Grinder');
+  assert.equal(titled.equippedTitle, 'Midnight Grinder');
+  assert.ok(titled.unlockedTitles.includes('Midnight Grinder'));
+
+  // Co-op Squad Boss Raid
+  const raid = recordSquadBossHit(uid, 'Atif', 3);
+  assert.equal(raid.squadBoss.damageDealt, 3);
+  assert.equal(raid.squadBoss.hitLog[0].memberName, 'Atif');
+
+  // Sunday Executive Replay
+  const replay = buildExecutiveReplaySummary({
+    uid,
+    focusSessions: [{ startedAt: '2026-12-25T22:15:00Z', durationMinutes: 50, subjectCode: 'COA' }],
+    incomes: [{ amountPaise: 50000 }],
+    expenses: [{ amountPaise: 12000 }],
+    mistakesResolvedCount: 4,
+  });
+  assert.equal(replay.totalFocusMinutes, 50);
+  assert.equal(replay.topSubjectOrTask, 'COA (50m)');
+  assert.equal(replay.moneySavedPaise, 38000);
+  assert.equal(replay.mistakesResolvedCount, 4);
 });

@@ -1678,6 +1678,25 @@ export const PomodoroTimer: React.FC = () => {
           )}
         </ThemeButton>
 
+        {/* 1-Click Deep Work Lockdown */}
+        <ThemeButton
+          variant="secondary"
+          size="md"
+          onClick={() => {
+            if (timerEngine !== 'pomodoro' || timerMode !== 'work') {
+              switchTimerMode('work');
+            }
+            void setAmbientSound('rain', 0.35);
+            if (!isRunning) startTimer();
+            showToast('Deep Work Lockdown active: Focus Timer + Rain Sound ON.', 'info');
+          }}
+          className="min-h-[44px]"
+          title="1-Click Deep Work Lockdown: Start Focus + Ambient Rain + Aura"
+        >
+          <ShieldCheck className="w-4 h-4" />
+          <span>Lockdown</span>
+        </ThemeButton>
+
         {/* Skip Interval Button */}
         <ThemeButton
           variant="secondary"
