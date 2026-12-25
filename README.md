@@ -1,93 +1,127 @@
 <div align="center">
 
-<img src="./public/assets/hunter-worlds/solo-leveling-hero.svg" alt="FocusFlow Hunter Identity Protocol Banner" width="100%" />
+<img src="./public/assets/github-banner.svg" alt="FocusFlow and Finance — Executive Productivity, Study OS, Finance, Memory OS & Hunter System" width="100%" />
 
 <br />
 
-# ⚡ FocusFlow & Finance
-
-### Executive Productivity · Study OS · Paise-Exact Finance · Personal Memory OS · Study RPG × Hunter System
-
 [![Live App](https://img.shields.io/badge/LIVE%20APP-VERCEL-000000?style=for-the-badge&logo=vercel&logoColor=white)](https://focus-flow-by-atif.vercel.app)
+[![Stars](https://img.shields.io/github/stars/atifmunshi2122-rgb/Focus-flow?style=for-the-badge&color=38bdf8&labelColor=0f172a)](https://github.com/atifmunshi2122-rgb/Focus-flow/stargazers)
+[![Last Commit](https://img.shields.io/github/last-commit/atifmunshi2122-rgb/Focus-flow?style=for-the-badge&color=8b5cf6&labelColor=0f172a)](https://github.com/atifmunshi2122-rgb/Focus-flow/commits/main)
 [![React 19](https://img.shields.io/badge/REACT-19-61DAFB?style=for-the-badge&logo=react&logoColor=black)](https://react.dev)
 [![TypeScript](https://img.shields.io/badge/TYPESCRIPT-5-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org)
-[![Vite 8](https://img.shields.io/badge/VITE-8-646CFF?style=for-the-badge&logo=vite&logoColor=white)](https://vite.dev)
-[![Tailwind CSS v4](https://img.shields.io/badge/TAILWIND-v4-06B6D4?style=for-the-badge&logo=tailwindcss&logoColor=white)](https://tailwindcss.com)
-[![Firebase Spark](https://img.shields.io/badge/FIREBASE-SPARK%20READY-FFCA28?style=for-the-badge&logo=firebase&logoColor=black)](https://firebase.google.com)
-[![License: MIT](https://img.shields.io/badge/LICENSE-MIT-10B981?style=for-the-badge)](#license)
+[![Tailwind v4](https://img.shields.io/badge/TAILWIND-v4-06B6D4?style=for-the-badge&logo=tailwindcss&logoColor=white)](https://tailwindcss.com)
+[![Firebase Spark](https://img.shields.io/badge/FIREBASE-SPARK-FFCA28?style=for-the-badge&logo=firebase&logoColor=black)](https://firebase.google.com)
 
-[**🚀 Open Live App**](https://focus-flow-by-atif.vercel.app) · [**🎮 Gamification & Passport**](#-achievement-passport-30--hunter-ranks) · [**🏗️ Architecture**](#%EF%B8%8F-architecture-at-a-glance) · [**📚 Docs**](#-documentation)
+<br />
+
+[**🚀 Launch Live App**](https://focus-flow-by-atif.vercel.app) &nbsp;•&nbsp;
+[**⚔️ Hunter Ranks**](#-hunter-rank-evolution-solo-leveling) &nbsp;•&nbsp;
+[**🌍 5 Worlds**](#-five-original-hunter-worlds) &nbsp;•&nbsp;
+[**🏗️ Architecture**](#%EF%B8%8F-system-architecture) &nbsp;•&nbsp;
+[**🚀 Quick Start**](#-quick-start) &nbsp;•&nbsp;
+[**📚 Docs**](#-documentation-hub)
 
 </div>
 
 ---
 
-## ✨ Core Philosophy
+## ✨ Why FocusFlow?
 
-- **100% Deterministic Core** — Focus timers, spaced repetition, integer-paise financial ledgers, and RPG progression work deterministically with zero AI dependency.
-- **Zero-Drift Paise Accounting** — All budgets, bills, envelopes, SIP calculators, and split ledgers compute in exact integers ($₹1.00 = 100\text{ paise}$).
-- **Opt-In by Design** — **Game Mode**, **Academic Tracking**, and **Son AI** start **OFF by default** for zero-overhead boot.
-- **Firebase Spark Optimized** — Local-first IndexedDB / UID-scoped caching, zero-polling progression bridges, static lazy-loaded catalogs, and strict Firestore security rules.
+| Principle | What It Means in Practice |
+| :--- | :--- |
+| **🧠 100% Deterministic Core** | Every timer, spaced-repetition curve, paise-exact ledger, and RPG unlock runs deterministically with zero external AI dependency. |
+| **💰 Zero-Drift Integer Accounting** | All budgets, bills, envelopes, SIP calculators, and split ledgers compute in exact integer paise ($₹1.00 = 100\text{ paise}$). |
+| **🎛️ Opt-In by Design** | **Game Mode**, **Academic Tracking**, and **Son AI** start **OFF by default** — zero clutter, zero extra reads until enabled. |
+| **⚡ Firebase Spark Optimized** | Local-first IndexedDB / UID-scoped caching, static lazy-loaded JSON catalogs, zero-polling progression bridges, and hardened Firestore rules. |
 
 ---
 
-## 🏆 Achievement Passport 3.0 & Hunter Ranks
-
-> **FOCUSFLOW // HUNTER IDENTITY PROTOCOL** — Create and share a read-only public QR identity portal powered by owner-approved snapshots and **28 generated multi-world rank emblems** (plus clean procedural fallbacks for Minimal RPG).
+## ⚔️ Hunter Rank Evolution *(Solo Leveling)*
 
 <div align="center">
 
-| Solo Leveling (`E → Monarch`) | Jujutsu-Inspired (`G4 → Special`) | Soulsborne-Inspired (`Tarnished → Elden`) | Cyberpunk Netrunner (`Kiddie → Legend`) |
-| :---: | :---: | :---: | :---: |
-| <img src="./public/assets/hunter-ranks/solo-leveling/rank-01.webp" width="52" /> <img src="./public/assets/hunter-ranks/solo-leveling/rank-04.webp" width="52" /> <img src="./public/assets/hunter-ranks/solo-leveling/rank-07.webp" width="60" /> | <img src="./public/assets/hunter-ranks/jujutsu-inspired/rank-01.webp" width="52" /> <img src="./public/assets/hunter-ranks/jujutsu-inspired/rank-04.webp" width="52" /> <img src="./public/assets/hunter-ranks/jujutsu-inspired/rank-07.webp" width="60" /> | <img src="./public/assets/hunter-ranks/soulsborne-inspired/rank-01.webp" width="52" /> <img src="./public/assets/hunter-ranks/soulsborne-inspired/rank-04.webp" width="52" /> <img src="./public/assets/hunter-ranks/soulsborne-inspired/rank-07.webp" width="60" /> | <img src="./public/assets/hunter-ranks/cyberpunk/rank-01.webp" width="52" /> <img src="./public/assets/hunter-ranks/cyberpunk/rank-04.webp" width="52" /> <img src="./public/assets/hunter-ranks/cyberpunk/rank-07.webp" width="60" /> |
+| **E-Rank** | **D-Rank** | **C-Rank** | **B-Rank** | **A-Rank** | **S-Rank** | **Monarch** |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| <img src="./public/assets/hunter-ranks/solo-leveling/rank-01.webp" width="68" alt="E-Rank" /> | <img src="./public/assets/hunter-ranks/solo-leveling/rank-02.webp" width="68" alt="D-Rank" /> | <img src="./public/assets/hunter-ranks/solo-leveling/rank-03.webp" width="68" alt="C-Rank" /> | <img src="./public/assets/hunter-ranks/solo-leveling/rank-04.webp" width="68" alt="B-Rank" /> | <img src="./public/assets/hunter-ranks/solo-leveling/rank-05.webp" width="68" alt="A-Rank" /> | <img src="./public/assets/hunter-ranks/solo-leveling/rank-06.webp" width="68" alt="S-Rank" /> | <img src="./public/assets/hunter-ranks/solo-leveling/rank-07.webp" width="76" alt="Monarch" /> |
+| `0+` | `10+` | `50+` | `150+` | `300+` | `500+` | `1000+` |
+
+*Verified Pomodoro thresholds · Separate from Hunter Academic Level and Study RPG XP*
 
 </div>
 
-- **Standalone Passport Forge (`#achievement_passport`)** — Works even when Game Mode is OFF, with real-time live preview mirroring the public portal.
-- **Standalone Read-Only Public Portal (`/passport/:token`)** — Zero login required, SHA-256 hashed bearer tokens, `no-store` / `no-referrer` headers, strict allowlist projection (25 KB cap), and owner-controlled visibility for optional sections (`rankShowcase`, `rankHistory`, `personalRecords`, `academicArchive`, `expandedStats`).
-- **5-Event Milestone Chronicle** — Renders the latest 5 verified milestones initially with client-side **View All** expansion and category filters (**0** extra API calls).
+---
+
+## 🌍 Five Original Hunter Worlds
+
+<div align="center">
+
+| Solo Leveling | Jujutsu-Inspired | Soulsborne-Inspired | Cyberpunk Netrunner | Minimal RPG |
+| :---: | :---: | :---: | :---: | :---: |
+| <img src="./public/assets/hunter-worlds/solo-leveling-hero.svg" width="160" alt="Solo Leveling World" /> | <img src="./public/assets/hunter-worlds/jujutsu-kaisen-hero.svg" width="160" alt="Jujutsu World" /> | <img src="./public/assets/hunter-worlds/soulsborne-hero.svg" width="160" alt="Soulsborne World" /> | <img src="./public/assets/hunter-worlds/cyberpunk-hero.svg" width="160" alt="Cyberpunk World" /> | <img src="./public/assets/hunter-worlds/minimal-rpg-hero.svg" width="160" alt="Minimal RPG World" /> |
+| <img src="./public/assets/hunter-ranks/solo-leveling/rank-07.webp" width="44" /> | <img src="./public/assets/hunter-ranks/jujutsu-inspired/rank-07.webp" width="44" /> | <img src="./public/assets/hunter-ranks/soulsborne-inspired/rank-07.webp" width="44" /> | <img src="./public/assets/hunter-ranks/cyberpunk/rank-07.webp" width="44" /> | `Clean SVG` |
+| `Monarch Void` | `Cursed Domain` | `Sanctuary Grace` | `Netrunner Grid` | `Quiet Observatory` |
+
+</div>
 
 ---
 
-## 🔥 Highlighted Systems
+## 🚀 Flagship Systems
 
 <table>
   <tr>
     <td width="50%" valign="top">
 
-### ⚔️ Study RPG × Hunter System
-Two distinct RPG worlds powered by one verified event architecture:
-- **Canonical Topic Bridge** (`topicProgressionBridge.ts`) across Study OS, Google Sheets polling, Sheet row checkboxes, PomodoroTimer, AppContext timers, and TaskManager bulk complete.
-- **Independent Academic Tracking** — Toggle **Academic Tracking** while keeping Game Mode OFF to record verified study stats & Hunter Academic XP without enabling Combat XP, Coins, or Rank upgrades.
-- **Safe Historical Import** — Preview, confirm, resume, and idempotently import genuinely completed Study OS topics with honest missing-date handling.
-- **Top-Bar Dual Badges** — Displays Combat Rank/Level and `Acad Lv.` separately with live updates.
+### 🪪 Achievement Passport 3.0
+- **Passport Forge (`#achievement_passport`)** — Works even when Game Mode is OFF, with real-time Live Preview mirroring the public portal.
+- **Read-Only Public Portal (`/passport/:token`)** — SHA-256 hashed bearer tokens, `no-store` / `no-referrer` headers, strict 25 KB allowlist projection, and zero login required.
+- **Owner-Controlled Visibility** — 5 optional Passport 3.0 sections (`rankShowcase`, `rankHistory`, `personalRecords`, `academicArchive`, `expandedStats`) all **OFF by default**.
+- **5-Event Milestone Chronicle** — Shows latest 5 milestones initially with instant client-side **View All** expansion and category filters.
 
     </td>
     <td width="50%" valign="top">
 
-### 🏅 10,000 Achievement Reward Titles
-- **Static Spark-Safe Catalog** — Lazy-loaded from `public/data/reward-titles-10000.json` (**0 KB** added to main JS bundle, **0** Firestore documents).
-- **16 Categories × 625 Titles = 10,000** with 8 rarity tiers (`Common`, `Uncommon`, `Rare`, `Epic`, `Legendary`, `Mythic`, `Secret`, `Transcendent`).
-- **Strict Real-Data Gating** — **2,625** titles bound to verified FocusFlow metrics today; **7,375** honestly tagged as pending dedicated event sources.
-- **High-Speed Explorer** — Paginated (48/page), secret-safe search, category/rarity/ownership filters, preview modal, rarity-styled reveal popup, and locked-equip protection.
+### ⚔️ Study RPG × Hunter System
+- **Canonical Topic Bridge** (`topicProgressionBridge.ts`) across Study OS, Google Sheets polling, Sheet row checkboxes, PomodoroTimer, AppContext timers, and TaskManager bulk complete.
+- **Independent Academic Tracking** — Enable verified academic tracking while keeping Game Mode OFF (zero Combat XP, Coins, or Rank leakage).
+- **Safe Historical Import** — Topic-level preview, explicit confirmation, idempotent resumable batches, and honest `"Date unavailable"` handling.
+- **Dual Top-Bar Badges** — Displays Combat Rank/Level and `Acad Lv.` separately with live event refresh.
 
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
 
-### 📚 Study OS & Personal Memory OS
-- **Study OS** — Multi-tier syllabus tracking, Ebbinghaus spaced-repetition queue, Exam Hall Simulator, Mistake Notebook, and print-ready cheat sheets.
-- **Personal Memory OS** — IndexedDB-first vault with deterministic auto-capture, sensitive-data blocking, and visible Google Drive backup (`drive.file` scope).
-- **Unified Legacy Migration** — Preview-and-confirm idempotent importer for Mistake Memory, Decision Journal, Nightly Journal, and Time Capsules (**0 Firestore operations**).
+### 🏅 10,000 Achievement Reward Titles
+- **Spark-Safe Static Catalog** — Lazy-loaded from `public/data/reward-titles-10000.json` (**0 KB** added to main JS bundle, **0** Firestore documents).
+- **16 Categories × 625 = 10,000 Titles** across 8 rarity tiers (`Common` → `Transcendent` + `Secret`).
+- **Real-Data Gating** — **2,625** activatable titles bound to real FocusFlow metrics; **7,375** honestly tagged pending event sources.
+- **Paginated Explorer** — 48/page grid, secret-safe search, category/rarity/ownership filters, reveal modal, and locked-equip guard.
 
     </td>
     <td width="50%" valign="top">
 
-### 💰 Finance, Tasks & AI Proxy
-- **Paise-Exact Finance** — Ledgers, bills with atomic undo, envelopes with 90%/100% alerts, subscription price-hike detector, and SIP + Step-Up calculator.
-- **23-Tab Google Sheets Hub** — Automated `values:batchUpdate` sync with durable retry queue and two-way Study OS checkbox sync.
-- **Opt-In Son AI Proxy** — Server-only Express proxy supporting **Gemini** (multi-key rotation) and **FreeAI OpenAI-compatible** providers behind Firebase ID token verification.
+### 🧠 Personal Memory OS & Migration
+- **IndexedDB-First Vault** — Deterministic auto-capture, sensitive-data blocking, archive/restore/search, and zero Firestore usage.
+- **Google Drive Backup (`drive.file`)** — Single consolidated `Personal Memory Backup.json` with schema validation, unchanged-content skip, and conflict review.
+- **Unified Legacy Migration** — Preview-and-confirm idempotent importer for Mistake Memory, Decision Journal, Nightly Journal, and Time Capsules.
+
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+
+### 💰 Paise-Exact Finance & 23-Tab Sheets Hub
+- Ledgers, atomic bill payments with undo, multi-wallet tracking, and 90%/100% envelope alerts.
+- Subscription Price-Hike Detector, Micro-Leak Scanner, Refund/IOU Tracker, and Indian SIP + Step-Up calculator.
+- Automated 23-worksheet Google Sheets sync (`values:batchUpdate`) with durable retry queue and two-way Study OS checkbox sync.
+
+    </td>
+    <td width="50%" valign="top">
+
+### 🤖 Son AI Proxy *(Opt-In, Default OFF)*
+- Server-only Express proxy behind Firebase ID token verification (zero API keys in client bundle).
+- Supports **Gemini** (multi-key rotation across `GEMINI_API_KEY`–`_5`) and **FreeAI OpenAI-compatible** providers.
+- Typed module permissions, confirmation prompts for destructive/financial writes, and audit logging.
 
     </td>
   </tr>
@@ -95,7 +129,7 @@ Two distinct RPG worlds powered by one verified event architecture:
 
 ---
 
-## 🏗️ Architecture at a Glance
+## 🏗️ System Architecture
 
 ```mermaid
 flowchart LR
@@ -130,14 +164,14 @@ flowchart LR
 
 ## 🛠️ Tech Stack
 
-| Layer | Stack |
+| Layer | Technologies |
 | :--- | :--- |
-| **Frontend** | React 19, TypeScript 5, Vite 8, Tailwind CSS v4, Motion (`motion/react`), Lucide Icons |
-| **3D & QR** | Three.js, `@react-three/fiber`, `@react-three/drei`, `qrcode` |
-| **Backend / API** | Node.js 22, Express 4, Vercel Serverless (`api/index.js`) |
-| **Auth & Storage** | Firebase Auth, Cloud Firestore (Spark Plan), IndexedDB, UID-scoped LocalStorage |
-| **Integrations** | Google Sheets API v4, Google Drive (`drive.file`), Google Calendar |
-| **Quality & CI** | Node Test Runner (`tsx`), Firebase Firestore Emulator, GitHub Actions CI |
+| **Frontend** | React 19 · TypeScript 5 · Vite 8 · Tailwind CSS v4 · Motion (`motion/react`) · Lucide |
+| **3D & Identity** | Three.js · `@react-three/fiber` · `@react-three/drei` · `qrcode` |
+| **Backend** | Node.js 22 · Express 4 · Vercel Serverless (`api/index.js`) |
+| **Data & Auth** | Firebase Auth · Cloud Firestore (Spark Plan) · IndexedDB · UID-scoped LocalStorage |
+| **Integrations** | Google Sheets API v4 · Google Drive (`drive.file`) · Google Calendar |
+| **Testing & CI** | Node Test Runner (`tsx`) · Firebase Firestore Emulator · GitHub Actions CI |
 
 ---
 
@@ -151,7 +185,19 @@ cp .env.example .env.local   # Configure your VITE_FIREBASE_* keys
 npm run dev                  # Starts Express backend + Vite on http://localhost:3000
 ```
 
-### Scripts
+<details>
+<summary><b>⚙️ Environment Variables & Scripts</b></summary>
+
+<br />
+
+**Client (`.env.local` / Vercel):**
+- `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`
+- `VITE_FIREBASE_STORAGE_BUCKET`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_APP_ID`
+- `VITE_FIREBASE_MEASUREMENT_ID`, `VITE_FIREBASE_DATABASE_ID`
+
+**Server-only (Vercel Production — never `VITE_`):**
+- `GEMINI_API_KEY` (plus optional `GEMINI_API_KEY_2`–`GEMINI_API_KEY_5`)
+- `FREEAI_API_KEY`, `FREEAI_BASE_URL`, `FREEAI_MODEL`, `SON_AI_DEFAULT_PROVIDER`
 
 | Command | Description |
 | :--- | :--- |
@@ -161,9 +207,11 @@ npm run dev                  # Starts Express backend + Vite on http://localhost
 | `npm run validate` | Run `typecheck` + `test` |
 | `npm run build` | Typecheck, build Vite client, and bundle Vercel serverless `api/index.js` |
 
+</details>
+
 ---
 
-## 📚 Documentation
+## 📚 Documentation Hub
 
 | Document | Topic |
 | :--- | :--- |
@@ -179,6 +227,10 @@ npm run dev                  # Starts Express backend + Vite on http://localhost
 
 ---
 
-## License
+<div align="center">
 
-MIT License · Built with focus by **Atif Munshi** — live at [focus-flow-by-atif.vercel.app](https://focus-flow-by-atif.vercel.app).
+**Built with focus by [Atif Munshi](https://github.com/atifmunshi2122-rgb)** · Live at [**focus-flow-by-atif.vercel.app**](https://focus-flow-by-atif.vercel.app)
+
+Licensed under the **MIT License** · If FocusFlow inspires your setup, give it a ⭐!
+
+</div>
