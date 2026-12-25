@@ -35,7 +35,7 @@ interface WorldHeroBannerProps {
   onTurnOff: () => void;
 }
 
-const TAB_ORDER: readonly WorldTabId[] = [
+export const TAB_ORDER: readonly WorldTabId[] = [
   'status',
   'quests',
   'dungeons',
@@ -67,6 +67,7 @@ export const WorldHeroBanner: React.FC<WorldHeroBannerProps> = ({
   onTurnOff,
 }) => {
   const heroRef = useRef<HTMLElement | null>(null);
+  const tabRefs = useRef<Partial<Record<WorldTabId, HTMLButtonElement | null>>>({});
   const [imgFailed, setImgFailed] = useState(false);
   const [ambientActive, setAmbientActive] = useState(true);
 
@@ -76,7 +77,7 @@ export const WorldHeroBanner: React.FC<WorldHeroBannerProps> = ({
 
   // Pause subtle ambient glow drift when offscreen or document hidden
   useEffect(() => {
-    if (reducedMotion || gameMode.immersionLevel !== 'full') {
+    if (reducedMotion || gameMode.immersionLevel !== 'full' || world.worldId === 'minimal_rpg') {
       setAmbientActive(false);
       return;
     }
@@ -104,11 +105,40 @@ export const WorldHeroBanner: React.FC<WorldHeroBannerProps> = ({
       document.removeEventListener('visibilitychange', onVisibility);
       observer?.disconnect();
     };
-  }, [reducedMotion, gameMode.immersionLevel]);
+  }, [reducedMotion, gameMode.immersionLevel, world.worldId]);
+
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, currentIdx: number) => {
+    let nextIdx: number | null = null;
+    if (e.key === 'ArrowRight') {
+      nextIdx = (currentIdx + 1) % TAB_ORDER.length;
+    } else if (e.key === 'ArrowLeft') {
+      nextIdx = (currentIdx - 1 + TAB_ORDER.length) % TAB_ORDER.length;
+    } else if (e.key === 'Home') {
+      nextIdx = 0;
+    } else if (e.key === 'End') {
+      nextIdx = TAB_ORDER.length - 1;
+    }
+    if (nextIdx !== null) {
+      e.preventDefault();
+      const targetTab = TAB_ORDER[nextIdx];
+      onSelectTab(targetTab);
+      const btn = tabRefs.current[targetTab];
+      if (btn) {
+        btn.focus();
+        btn.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', inline: 'nearest', block: 'nearest' });
+      }
+    }
+  };
+
+  const isMinimal = world.worldId === 'minimal_rpg';
+  const isCyber = world.worldId === 'cyberpunk';
+  const isSouls = world.worldId === 'soulsborne';
+  const isJjk = world.worldId === 'jujutsu_kaisen';
 
   return (
     <section
       ref={heroRef}
+      data-world-id={world.worldId}
       aria-label={`${skin.osTitle} World Environment`}
       className="relative overflow-hidden rounded-2xl border text-slate-100 shadow-2xl"
       style={{
@@ -124,7 +154,9 @@ export const WorldHeroBanner: React.FC<WorldHeroBannerProps> = ({
           aria-hidden={world.heroAsset.decorative}
           loading={world.heroAsset.loading}
           onError={() => setImgFailed(true)}
-          className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-85 transition-opacity duration-300"
+          className={`pointer-events-none absolute inset-0 h-full w-full object-cover transition-opacity duration-300 ${
+            isMinimal ? 'opacity-45' : 'opacity-85'
+          }`}
           style={{ objectPosition: world.heroAsset.focalPoint }}
         />
       )}
@@ -133,7 +165,7 @@ export const WorldHeroBanner: React.FC<WorldHeroBannerProps> = ({
       <div
         aria-hidden="true"
         className={`pointer-events-none absolute inset-0 transition-opacity duration-500 ${
-          ambientActive ? 'opacity-90' : 'opacity-45'
+          ambientActive ? 'opacity-90' : 'opacity-40'
         }`}
         style={{ background: world.palette.heroGlow }}
       />
@@ -180,6 +212,7 @@ export const WorldHeroBanner: React.FC<WorldHeroBannerProps> = ({
             <button
               type="button"
               onClick={onToggleImmersion}
+              aria-label={`Switch immersion level, currently ${gameMode.immersionLevel}`}
               className="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-white/20 bg-slate-950/75 px-2.5 py-1.5 text-xs font-semibold text-slate-100 transition-colors hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
             >
               <Sparkles className="h-3.5 w-3.5" style={{ color: world.palette.primaryAccent }} />
@@ -189,6 +222,7 @@ export const WorldHeroBanner: React.FC<WorldHeroBannerProps> = ({
             <button
               type="button"
               onClick={onTurnOff}
+              aria-label="Turn Game Mode OFF"
               className="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-rose-400/40 bg-rose-500/20 px-2.5 py-1.5 text-xs font-semibold text-rose-100 transition-colors hover:bg-rose-500/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
             >
               <Power className="h-3.5 w-3.5" />
@@ -197,140 +231,261 @@ export const WorldHeroBanner: React.FC<WorldHeroBannerProps> = ({
           </div>
         </div>
 
-        {/* Asymmetric Hero Body: Left World Identity + Right Holographic Status Plate */}
-        <div className="grid gap-4 lg:grid-cols-[1.3fr_1fr] lg:items-end">
-          <div className="space-y-2.5">
-            <div className="flex items-center gap-3">
-              {/* Original Geometric Rank Seal */}
-              <div
-                className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border bg-black/55 shadow-lg backdrop-blur-md"
-                style={{
-                  borderColor: world.palette.borderActive,
-                  color: world.palette.primaryAccent,
-                }}
-              >
-                <Swords className="h-6 w-6" />
-              </div>
+        {/* World-Distinct Hero Body Composition */}
+        {isMinimal ? (
+          /* Minimal RPG: Calm Mastery Journal Header */
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-white/10 pb-3">
               <div>
+                <h2 className="text-xl font-bold tracking-tight text-white">{skin.osTitle}</h2>
+                <p className="mt-0.5 text-xs text-slate-300">{world.heroSubtitle}</p>
+              </div>
+              <div className="flex items-center gap-2 text-xs font-semibold tabular-nums">
+                <span className="rounded-md border border-white/15 bg-black/35 px-2.5 py-1 text-slate-200">
+                  Lv.{level} · {rankCurrent.rank}
+                </span>
+                <span className="rounded-md border border-white/15 bg-black/35 px-2.5 py-1 text-slate-300">
+                  [{equippedTitle}]
+                </span>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs tabular-nums">
+              <div className="rounded-lg border border-white/10 bg-black/25 p-2.5">
+                <div className="text-[10px] uppercase text-slate-400">Experience</div>
+                <div className="font-bold text-white">{xp} / {xpCap} ({xpPct}%)</div>
+              </div>
+              <div className="rounded-lg border border-white/10 bg-black/25 p-2.5">
+                <div className="text-[10px] uppercase text-slate-400">Verified Pomodoros</div>
+                <div className="font-bold text-white">{totalPomodoros}</div>
+              </div>
+              <div className="rounded-lg border border-white/10 bg-black/25 p-2.5">
+                <div className="text-[10px] uppercase text-slate-400">{skin.currencyLabel}</div>
+                <div className="font-bold" style={{ color: world.palette.goldAccent }}>{coins}</div>
+              </div>
+              <div className="rounded-lg border border-white/10 bg-black/25 p-2.5">
+                <div className="text-[10px] uppercase text-slate-400">{skin.allyPluralLabel}</div>
+                <div className="font-bold text-white">{soldiersCount}</div>
+              </div>
+            </div>
+          </div>
+        ) : isCyber ? (
+          /* Cyberpunk: Angular Netrunner Telemetry Rig */
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-y border-white/15 py-2 font-mono text-[11px]">
+              <span style={{ color: world.palette.primaryAccent }}>
+                [{skin.systemTag}] RIG::ACTIVE // {skin.osTitle.toUpperCase()}
+              </span>
+              <span className="text-slate-300 tabular-nums">
+                TIER={rankCurrent.rank} | LV={level} | POMO={totalPomodoros} | {skin.currencyLabel.toUpperCase()}={coins}
+              </span>
+            </div>
+            <div className="grid gap-3 md:grid-cols-3 text-xs font-mono tabular-nums">
+              <div className={`${world.plateClassName} p-3 space-y-1.5`}>
+                <div className="text-[10px] text-slate-400">OPERATOR IDENTITY</div>
+                <div className="text-sm font-bold text-white">{rankCurrent.title}</div>
+                <div className="text-[11px]" style={{ color: world.palette.secondaryAccent }}>
+                  CREST: [{equippedTitle}]
+                </div>
+              </div>
+              <div className={`${world.plateClassName} p-3 space-y-1.5`}>
+                <div className="flex justify-between text-[10px] text-slate-400">
+                  <span>XP BUFFER</span>
+                  <span>{xpPct}%</span>
+                </div>
+                <div className="h-2 w-full bg-white/10">
+                  <div
+                    className="h-full transition-[width] duration-300"
+                    style={{ width: `${xpPct}%`, backgroundColor: world.palette.primaryAccent }}
+                  />
+                </div>
+                <div className="text-[11px] text-slate-300">{xp} / {xpCap} EXP</div>
+              </div>
+              <div className={`${world.plateClassName} p-3 space-y-1.5`}>
+                <div className="flex justify-between text-[10px] text-slate-400">
+                  <span>RANK PROMOTION</span>
+                  <span>{rankProgressPct}%</span>
+                </div>
+                <div className="h-2 w-full bg-white/10">
+                  <div
+                    className="h-full transition-[width] duration-300"
+                    style={{ width: `${rankProgressPct}%`, backgroundColor: world.palette.goldAccent }}
+                  />
+                </div>
+                <div className="text-[11px] text-slate-300">
+                  {rankNext ? `${Math.max(0, rankNext.minPomodoros - totalPomodoros)}p to ${rankNext.rank}` : 'MAX TIER'}
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : isSouls ? (
+          /* Soulsborne: Centered Sanctuary Chronicle Emblem */
+          <div className="text-center space-y-3 max-w-2xl mx-auto">
+            <div className="inline-flex items-center gap-2 font-mono text-[11px] tracking-[0.2em]" style={{ color: world.palette.goldAccent }}>
+              <Crown className="h-3.5 w-3.5" />
+              <span>{rankCurrent.rank} • {rankCurrent.title.toUpperCase()}</span>
+            </div>
+            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-wide text-white">
+              {skin.osTitle}
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-300">{world.heroSubtitle}</p>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 text-xs tabular-nums">
+              <div className={`${world.plateClassName} px-3 py-2`}>
+                <div className="text-[10px] text-slate-400 uppercase">Level</div>
+                <div className="font-bold text-white">Lv.{level} ({xpPct}%)</div>
+              </div>
+              <div className={`${world.plateClassName} px-3 py-2`}>
+                <div className="text-[10px] text-slate-400 uppercase">Embers</div>
+                <div className="font-bold text-white">{totalPomodoros}p</div>
+              </div>
+              <div className={`${world.plateClassName} px-3 py-2`}>
+                <div className="text-[10px] text-slate-400 uppercase">{skin.currencyLabel}</div>
+                <div className="font-bold" style={{ color: world.palette.goldAccent }}>{coins}</div>
+              </div>
+              <div className={`${world.plateClassName} px-3 py-2`}>
+                <div className="text-[10px] text-slate-400 uppercase">Title</div>
+                <div className="font-bold truncate text-slate-100">{equippedTitle}</div>
+              </div>
+            </div>
+          </div>
+        ) : (
+          /* Solo Leveling (Asymmetric Dossier) & Jujutsu Kaisen (Shrine Seal Split) */
+          <div className={`grid gap-4 ${isJjk ? 'lg:grid-cols-2' : 'lg:grid-cols-[1.3fr_1fr]'} lg:items-end`}>
+            <div className="space-y-2.5">
+              <div className="flex items-center gap-3">
                 <div
-                  className="font-mono text-[11px] font-bold tracking-widest"
-                  style={{ color: world.palette.primaryAccent }}
+                  className={`flex h-12 w-12 shrink-0 items-center justify-center border bg-black/55 shadow-lg backdrop-blur-md ${
+                    isJjk ? 'rounded-full' : 'rounded-xl'
+                  }`}
+                  style={{
+                    borderColor: world.palette.borderActive,
+                    color: world.palette.primaryAccent,
+                  }}
                 >
-                  {skin.systemTag} • GAME MODE ON ({skin.name.toUpperCase()})
+                  <Swords className="h-6 w-6" />
                 </div>
-                <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight text-white">
-                  {skin.osTitle}
-                </h2>
+                <div>
+                  <div
+                    className="font-mono text-[11px] font-bold tracking-widest"
+                    style={{ color: world.palette.primaryAccent }}
+                  >
+                    {skin.systemTag} • GAME MODE ON ({skin.name.toUpperCase()})
+                  </div>
+                  <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight text-white">
+                    {skin.osTitle}
+                  </h2>
+                </div>
               </div>
-            </div>
 
-            <p className="max-w-xl text-xs sm:text-sm text-slate-200/85 leading-relaxed">
-              {world.heroSubtitle}
-            </p>
+              <p className="max-w-xl text-xs sm:text-sm text-slate-200/85 leading-relaxed">
+                {world.heroSubtitle}
+              </p>
 
-            {/* Compact Status Metadata Chips */}
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <span
-                className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold tabular-nums"
-                style={{
-                  borderColor: world.palette.borderActive,
-                  backgroundColor: `${world.palette.primaryAccent}22`,
-                  color: '#F8FAFC',
-                }}
-              >
-                <Crown className="h-3.5 w-3.5" style={{ color: world.palette.goldAccent }} />
-                {rankCurrent.rank} • {rankCurrent.title}
-              </span>
-              <span className="rounded-lg border border-white/15 bg-black/45 px-2.5 py-1 text-xs font-semibold text-slate-200">
-                [{equippedTitle}]
-              </span>
-            </div>
-          </div>
-
-          {/* Right: Layered Holographic Status Plate */}
-          <div className={`${world.plateClassName} p-4 space-y-3`}>
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="font-mono font-bold tracking-wider text-slate-300">
-                PLAYER STATUS PLATE
-              </span>
-              <span className="font-bold tabular-nums text-white">Lv.{level}</span>
-            </div>
-
-            {/* EXP Progress */}
-            <div className="space-y-1">
-              <div className="flex justify-between text-[11px] font-medium text-slate-200 tabular-nums">
-                <span>Experience</span>
-                <span>
-                  {xp} / {xpCap} EXP ({xpPct}%)
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <span
+                  className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold tabular-nums"
+                  style={{
+                    borderColor: world.palette.borderActive,
+                    backgroundColor: `${world.palette.primaryAccent}22`,
+                    color: '#F8FAFC',
+                  }}
+                >
+                  <Crown className="h-3.5 w-3.5" style={{ color: world.palette.goldAccent }} />
+                  {rankCurrent.rank} • {rankCurrent.title}
+                </span>
+                <span className="rounded-lg border border-white/15 bg-black/45 px-2.5 py-1 text-xs font-semibold text-slate-200">
+                  [{equippedTitle}]
                 </span>
               </div>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
-                <div
-                  className="h-full rounded-full transition-[width] duration-300"
-                  style={{
-                    width: `${xpPct}%`,
-                    background: `linear-gradient(90deg, ${world.palette.primaryAccent}, ${world.palette.secondaryAccent})`,
-                  }}
-                />
-              </div>
             </div>
 
-            {/* Rank Progress */}
-            <div className="space-y-1">
-              <div className="flex justify-between text-[11px] font-medium text-slate-200 tabular-nums">
-                <span>Rank ({totalPomodoros} Pomodoros)</span>
-                <span>
-                  {rankNext
-                    ? `${Math.max(0, rankNext.minPomodoros - totalPomodoros)} to ${rankNext.rank}`
-                    : 'Max Tier'}
+            <div className={`${world.plateClassName} p-4 space-y-3`}>
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-mono font-bold tracking-wider text-slate-300">
+                  {isJjk ? 'CURSED GRADE SEAL' : 'PLAYER STATUS PLATE'}
                 </span>
+                <span className="font-bold tabular-nums text-white">Lv.{level}</span>
               </div>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
-                <div
-                  className="h-full rounded-full transition-[width] duration-300"
-                  style={{
-                    width: `${rankProgressPct}%`,
-                    backgroundColor: world.palette.goldAccent,
-                  }}
-                />
-              </div>
-            </div>
 
-            {/* Currency & Legion Counters */}
-            <div className="grid grid-cols-2 gap-2 pt-1 text-xs tabular-nums">
-              <div className="rounded-lg border border-white/10 bg-black/35 px-2.5 py-1.5">
-                <div className="text-[10px] uppercase tracking-wider text-slate-400">
-                  {skin.currencyLabel}
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px] font-medium text-slate-200 tabular-nums">
+                  <span>Experience</span>
+                  <span>
+                    {xp} / {xpCap} EXP ({xpPct}%)
+                  </span>
                 </div>
-                <div className="font-bold" style={{ color: world.palette.goldAccent }}>
-                  {coins}
+                <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
+                  <div
+                    className="h-full rounded-full transition-[width] duration-300"
+                    style={{
+                      width: `${xpPct}%`,
+                      background: `linear-gradient(90deg, ${world.palette.primaryAccent}, ${world.palette.secondaryAccent})`,
+                    }}
+                  />
                 </div>
               </div>
-              <div className="rounded-lg border border-white/10 bg-black/35 px-2.5 py-1.5">
-                <div className="text-[10px] uppercase tracking-wider text-slate-400">
-                  {skin.allyPluralLabel}
+
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px] font-medium text-slate-200 tabular-nums">
+                  <span>Rank ({totalPomodoros} Pomodoros)</span>
+                  <span>
+                    {rankNext
+                      ? `${Math.max(0, rankNext.minPomodoros - totalPomodoros)} to ${rankNext.rank}`
+                      : 'Max Tier'}
+                  </span>
                 </div>
-                <div className="font-bold text-slate-100">{soldiersCount}</div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
+                  <div
+                    className="h-full rounded-full transition-[width] duration-300"
+                    style={{
+                      width: `${rankProgressPct}%`,
+                      backgroundColor: world.palette.goldAccent,
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 pt-1 text-xs tabular-nums">
+                <div className="rounded-lg border border-white/10 bg-black/35 px-2.5 py-1.5">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                    {skin.currencyLabel}
+                  </div>
+                  <div className="font-bold" style={{ color: world.palette.goldAccent }}>
+                    {coins}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-white/10 bg-black/35 px-2.5 py-1.5">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                    {skin.allyPluralLabel}
+                  </div>
+                  <div className="font-bold text-slate-100">{soldiersCount}</div>
+                </div>
               </div>
             </div>
           </div>
-        </div>
+        )}
 
-        {/* In-World Navigation Rail (horizontally scrollable on mobile, accessible tabs) */}
+        {/* In-World Navigation Rail (Full ARIA tablist + Arrow/Home/End keyboard support) */}
         <nav
           role="tablist"
           aria-label="World Sections"
           className="flex gap-1.5 overflow-x-auto pb-1 pt-1 -mx-1 px-1"
         >
-          {TAB_ORDER.map((tabId) => {
+          {TAB_ORDER.map((tabId, idx) => {
             const selected = activeTab === tabId;
             return (
               <button
                 key={tabId}
+                ref={(el) => {
+                  tabRefs.current[tabId] = el;
+                }}
+                id={`hunter-tab-${tabId}`}
                 type="button"
                 role="tab"
                 aria-selected={selected}
+                aria-controls={`hunter-tabpanel-${tabId}`}
+                tabIndex={selected ? 0 : -1}
                 onClick={() => onSelectTab(tabId)}
+                onKeyDown={(e) => handleTabKeyDown(e, idx)}
                 className={`cursor-pointer shrink-0 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
                   selected
                     ? 'text-white shadow-md'

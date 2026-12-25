@@ -100,12 +100,7 @@ import {
   loadUrgeResistedState,
   saveUrgeResistedState,
 } from '../../lib/urgeResistedStore.ts';
-import { recordHunterPomodoroComplete } from '../../features/gamification/hunterSystemEngine.ts';
-import {
-  emitSystemToast,
-  loadGameModeSettings,
-  shouldAwardGameEvent,
-} from '../../features/gamification/gameMode/gameModeStore.ts';
+
 import { OfflineQrBeamModal } from '../common/OfflineQrBeamModal.tsx';
 import { MinimumViableDayCard } from './MinimumViableDayCard.tsx';
 import {
@@ -614,22 +609,6 @@ export const PomodoroTimer: React.FC = () => {
       }
 
       setSessions((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
-      const gmSettings = loadGameModeSettings(firebaseUser?.uid);
-      const gmDecision = shouldAwardGameEvent(gmSettings);
-      if (gmDecision.recordState) {
-        const hunterUpdate = recordHunterPomodoroComplete(
-          firebaseUser?.uid,
-          activeTask?.title || 'Focus Dungeon',
-          getTodayDateString(userTimezone)
-        );
-        if (gmDecision.showUiToast && hunterUpdate.state.systemAlertsEnabled) {
-          emitSystemToast({
-            themeId: gmSettings.activeTheme,
-            headline: hunterUpdate.latestNotification.title.replace(/^\[System\]\s*/i, ''),
-            rewards: hunterUpdate.latestNotification.lines.slice(1),
-          });
-        }
-      }
       if (firebaseUser?.uid) {
         void api
           .getFocusSessions()

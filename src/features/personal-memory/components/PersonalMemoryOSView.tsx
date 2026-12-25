@@ -44,10 +44,13 @@ import {
 import type { MemoryImportance, PersonalMemoryStore } from '../types/personalMemory.ts';
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput } from '../../../components/ui/ThemePrimitives.tsx';
 import { MemorySyncCenter } from './MemorySyncCenter.tsx';
+import { ImportOlderMemoriesDialog } from './ImportOlderMemoriesDialog.tsx';
+import { UnifiedMemoryLibraryView } from './UnifiedMemoryLibraryView.tsx';
 
 type MemoryTab =
   | 'overview'
   | 'library'
+  | 'unified'
   | 'inbox'
   | 'lessons'
   | 'context_map'
@@ -312,6 +315,7 @@ export const PersonalMemoryOSView: React.FC = () => {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <ImportOlderMemoriesDialog store={store} onStoreUpdated={persist} />
             <ThemeButton
               size="sm"
               variant={store.settings.automaticMemoryEnabled ? 'primary' : 'secondary'}
@@ -360,6 +364,7 @@ export const PersonalMemoryOSView: React.FC = () => {
           [
             { id: 'overview', label: 'Quick Add', icon: Plus },
             { id: 'library', label: 'Library', icon: BookmarkCheck },
+            { id: 'unified', label: `Unified (${(store.unifiedMemories || []).length})`, icon: Search },
             { id: 'inbox', label: `Inbox (${insights.inboxPending})`, icon: Inbox },
             { id: 'lessons', label: 'Lessons', icon: Lightbulb },
             { id: 'context_map', label: 'Context & Map', icon: GitBranch },
@@ -421,6 +426,8 @@ export const PersonalMemoryOSView: React.FC = () => {
           </form>
         </ThemeCard>
       )}
+
+      {tab === 'unified' && <UnifiedMemoryLibraryView store={store} />}
 
       {tab === 'library' && (
         <div className="space-y-3">

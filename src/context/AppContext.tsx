@@ -80,6 +80,49 @@ import {
   resolveColorMode,
   sanitizeThemeConfig,
 } from '../theme/themeEngine.ts';
+import { recordVerifiedFocusCompletion } from '../features/gamification/hunterSystemEngine.ts';
+import {
+  emitSystemToast,
+  loadGameModeSettings,
+  shouldAwardGameEvent,
+} from '../features/gamification/gameMode/gameModeStore.ts';
+
+function notifyHunterVerifiedFocusCompletion(params: {
+  uid: string | null | undefined;
+  session: FocusSession;
+  source: 'live_timer' | 'expired_recovery' | 'stopwatch';
+  label: string;
+  timezone?: string;
+}): void {
+  const gmSettings = loadGameModeSettings(params.uid);
+  const gmDecision = shouldAwardGameEvent(gmSettings);
+  if (!gmDecision.recordState) return;
+  const res = recordVerifiedFocusCompletion({
+    uid: params.uid,
+    sessionId: params.session.id,
+    mode: params.session.mode || 'work',
+    status: params.session.status || (params.session.completed ? 'completed' : 'interrupted'),
+    endReason: params.session.endReason || 'completed',
+    source: params.source,
+    startedAt: params.session.startedAt,
+    endedAt: params.session.endedAt || undefined,
+    durationMinutes: params.session.durationMinutes,
+    label: params.label,
+    timezone: params.timezone,
+  });
+  if (
+    res.awarded &&
+    gmDecision.showUiToast &&
+    res.state.systemAlertsEnabled &&
+    res.latestNotification
+  ) {
+    emitSystemToast({
+      themeId: gmSettings.activeTheme,
+      headline: res.latestNotification.title.replace(/^\[System\]\s*/i, ''),
+      rewards: res.latestNotification.lines.slice(1),
+    });
+  }
+}
 
 export type NavTab =
   | 'dashboard'
@@ -1588,6 +1631,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               .catch(() => {});
           }
 
+          if (savedSession?.id) {
+            notifyHunterVerifiedFocusCompletion({
+              uid: syncUid || null,
+              session: savedSession,
+              source: 'expired_recovery',
+              label: savedSession.taskTitle || savedSession.subjectCode || 'Focus Dungeon',
+              timezone: settingsRef.current?.timezone,
+            });
+          }
+
           if (durationMin >= 5 && savedSession?.id) {
             void api
               .awardXP({
@@ -2766,6 +2819,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showToast(`Logged ${mins} min stopwatch focus session!`, 'success');
 
       if (mins >= 5 && created?.id) {
+        notifyHunterVerifiedFocusCompletion({
+          uid: firebaseUser?.uid,
+          session: created,
+          source: 'stopwatch',
+          label: created.taskTitle || activeStudySubjectCode || 'Stopwatch Focus',
+          timezone: settings?.timezone,
+        });
         void api
           .awardXP({
             eventId: `focus_${created.id}`,
@@ -3079,6 +3139,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                     onlyIfExists: true,
                   });
                 }).catch(() => {});
+              }
+
+              // Authoritative verified focus completion for Hunter System
+              if (newSession?.id) {
+                notifyHunterVerifiedFocusCompletion({
+                  uid: fbUserNow?.uid,
+                  session: newSession,
+                  source: 'live_timer',
+                  label: newSession.taskTitle || studySubjectNow || 'Focus Dungeon',
+                  timezone: settingsNow?.timezone,
+                });
               }
 
               // Refresh UI immediately once session is saved in Firestore/local DB

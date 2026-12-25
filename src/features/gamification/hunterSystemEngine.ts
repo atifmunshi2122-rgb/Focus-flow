@@ -2,6 +2,15 @@
  * Solo Leveling-Inspired Hunter System Engine (100% Deterministic, Zero AI)
  * UID-scoped local-first gamification layer integrated with Pomodoro, Tasks, and Finance.
  */
+import {
+  DEFAULT_TIMEZONE,
+  addDays,
+  formatDateInTimezone,
+  getStartOfWeek,
+  getTodayDateString,
+  getZonedDateParts,
+  parseDateString,
+} from '../../lib/dateTime.ts';
 
 export type HunterRankCode = 'E' | 'D' | 'C' | 'B' | 'A' | 'S' | 'Monarch';
 
@@ -73,6 +82,10 @@ export const HUNTER_RANKS: readonly HunterRankInfo[] = [
   },
 ] as const;
 
+export const HUNTER_PROCESSED_EVENT_LIMIT = 500;
+export const RECOVERY_ZONE_TARGET_SECONDS = 900; // 15 minutes
+export const S_RANK_MIN_POMODOROS = 300; // Rank A+
+
 export type HunterStatKey = 'STR' | 'AGI' | 'INT' | 'VIT' | 'LUK';
 
 export type HunterStats = Record<HunterStatKey, number>;
@@ -125,6 +138,13 @@ export interface HunterLootItem {
   count: number;
 }
 
+export interface DailyQuestClaimState {
+  pomodoro: boolean;
+  expense: boolean;
+  task: boolean;
+  stretch: boolean;
+}
+
 export interface DailySystemQuestProgress {
   dateStr: string;
   pomodorosDone: number;
@@ -132,6 +152,7 @@ export interface DailySystemQuestProgress {
   breakStretched: boolean;
   tasksCompleted: number;
   monarchAuraActiveUntil: string | null;
+  claimed: DailyQuestClaimState;
 }
 
 export interface WeekendBossState {
@@ -144,12 +165,20 @@ export interface WeekendBossState {
   weekKey: string;
 }
 
+export type RecoveryZoneStatus = 'idle' | 'active' | 'paused' | 'completed' | 'abandoned';
+
 export interface PenaltyZoneState {
   active: boolean;
   reason: string;
   targetMinutes: number;
   completed: boolean;
   triggeredDateStr: string | null;
+  status: RecoveryZoneStatus;
+  instanceId: string | null;
+  startedAtMs: number | null;
+  accumulatedSeconds: number;
+  targetSeconds: number;
+  completedInstanceIds: string[];
 }
 
 export type ShopItemId =
@@ -169,10 +198,17 @@ export interface SquadBossState {
 
 export interface ExecutiveReplaySummary {
   weekLabel: string;
+  rangeStart: string;
+  rangeEnd: string;
+  timezone: string;
   peakFocusHour: string;
   topSubjectOrTask: string;
   totalFocusMinutes: number;
+  completedSessionCount: number;
+  netCashflowPaise: number;
   moneySavedPaise: number;
+  incomeTotalPaise: number;
+  expenseTotalPaise: number;
   mistakesResolvedCount: number;
   hunterRankLabel: string;
   hunterLevel: number;
@@ -192,6 +228,8 @@ export interface HunterSystemState {
   xp: number;
   coins: number;
   totalPomodoros: number;
+  lateNightSessionCount: number;
+  processedEventIds: string[];
   unspentStatPoints: number;
   stats: HunterStats;
   systemAlertsEnabled: boolean;
@@ -211,12 +249,93 @@ export interface HunterSystemState {
   updatedAt: string;
 }
 
+export interface VerifiedFocusCompletion {
+  uid: string | null | undefined;
+  sessionId: string;
+  mode: 'work' | 'short_break' | 'long_break' | string;
+  status: 'completed' | 'interrupted' | 'in_progress' | string;
+  endReason?: 'completed' | 'reset' | 'skipped' | 'abandoned' | string;
+  source: 'live_timer' | 'expired_recovery' | 'stopwatch' | 'manual_log' | 'import' | string;
+  startedAt: string;
+  endedAt?: string;
+  durationMinutes?: number;
+  label?: string;
+  timezone?: string;
+}
+
+export interface VerifiedFocusCompletionResult {
+  awarded: boolean;
+  duplicate: boolean;
+  reason?: string;
+  state: HunterSystemState;
+  latestNotification?: SystemNotificationEntry;
+  dailyPomodoroBonusAwarded?: boolean;
+}
+
+export interface DailyQuestEvidence {
+  verifiedTodayExpenseCount: number;
+  verifiedTodayCompletedTaskCount: number;
+}
+
+export interface DailyQuestSyncResult {
+  state: HunterSystemState;
+  claimedRewards: Array<'pomodoro' | 'expense' | 'task'>;
+}
+
+export interface TitleEligibilityEvidence {
+  resolvedMistakesCount?: number;
+  lateNightSessionsCount?: number;
+}
+
+export interface TitleEligibilityItem {
+  id: string;
+  label: string;
+  requirement: string;
+  eligible: boolean;
+  unlocked: boolean;
+  equipped: boolean;
+  reason?: string;
+}
+
+export interface HunterTitleEquipResult {
+  ok: boolean;
+  reason?: string;
+  state: HunterSystemState;
+}
+
+export interface CreateDungeonResult {
+  ok: boolean;
+  reason?: string;
+  consumedKey?: boolean;
+  state: HunterSystemState;
+}
+
+export interface RecoveryZoneCompleteResult {
+  ok: boolean;
+  reason?: string;
+  elapsedSeconds: number;
+  remainingSeconds: number;
+  state: HunterSystemState;
+}
+
 export const HUNTER_TITLES: readonly { id: string; label: string; requirement: string }[] = [
   { id: 'awakened_apprentice', label: 'Awakened Apprentice', requirement: 'Default Title' },
-  { id: 'midnight_grinder', label: 'Midnight Grinder', requirement: 'Complete a late-night focus session or unlock via Milestone' },
-  { id: 'bug_exorcist', label: 'Bug Exorcist', requirement: 'Resolve Study / Mistake items' },
-  { id: 'monarch_of_focus', label: 'Monarch of Focus', requirement: 'Reach 10+ Pomodoros or Monarch Rank' },
-  { id: 'squad_vanguard', label: 'Squad Vanguard', requirement: 'Deal damage in Co-op Squad Boss Raid' },
+  {
+    id: 'midnight_grinder',
+    label: 'Midnight Grinder',
+    requirement: 'Complete 1+ verified focus session between 22:00 and 04:59',
+  },
+  { id: 'bug_exorcist', label: 'Bug Exorcist', requirement: 'Resolve 1+ Study Mistake item' },
+  {
+    id: 'monarch_of_focus',
+    label: 'Monarch of Focus',
+    requirement: 'Complete 10+ verified Pomodoro sessions',
+  },
+  {
+    id: 'squad_vanguard',
+    label: 'Squad Vanguard',
+    requirement: 'Log 1+ hit in Local Practice Raid',
+  },
 ] as const;
 
 export const SHOP_CATALOG: Record<ShopItemId, { name: string; priceCoins: number; effect: string }> = {
@@ -253,12 +372,14 @@ export const LOOT_CATALOG: Record<LootItemId, { name: string; effect: string }> 
 
 const STORAGE_PREFIX = 'ff_hunter_system_v1_';
 
-function getTodayYmd(): string {
-  return new Date().toISOString().slice(0, 10);
+function getTodayYmd(timezone: string = DEFAULT_TIMEZONE): string {
+  return getTodayDateString(timezone);
 }
 
 function getWeekKey(dateStr = getTodayYmd()): string {
-  const d = new Date(`${dateStr}T12:00:00Z`);
+  const parsed = parseDateString(dateStr);
+  if (!parsed) return getStartOfWeek(new Date(), DEFAULT_TIMEZONE);
+  const d = new Date(Date.UTC(parsed.year, parsed.month - 1, parsed.day, 12, 0, 0));
   const day = d.getUTCDay() || 7;
   d.setUTCDate(d.getUTCDate() - day + 1);
   return d.toISOString().slice(0, 10);
@@ -300,6 +421,8 @@ export function createDefaultHunterState(uid: string, todayStr = getTodayYmd()):
     xp: 0,
     coins: 0,
     totalPomodoros: 0,
+    lateNightSessionCount: 0,
+    processedEventIds: [],
     unspentStatPoints: 3,
     stats: { STR: 5, AGI: 5, INT: 5, VIT: 5, LUK: 5 },
     systemAlertsEnabled: true,
@@ -333,6 +456,12 @@ export function createDefaultHunterState(uid: string, todayStr = getTodayYmd()):
       breakStretched: false,
       tasksCompleted: 0,
       monarchAuraActiveUntil: null,
+      claimed: {
+        pomodoro: false,
+        expense: false,
+        task: false,
+        stretch: false,
+      },
     },
     weekendBoss: {
       bossName: 'The Deadline',
@@ -345,10 +474,16 @@ export function createDefaultHunterState(uid: string, todayStr = getTodayYmd()):
     },
     penaltyZone: {
       active: false,
-      reason: 'Daily Quest incomplete — 15m Recovery Sprint required to protect streak.',
+      reason: 'Optional 15-minute Recovery Sprint to rebuild momentum and earn +50 XP.',
       targetMinutes: 15,
       completed: false,
       triggeredDateStr: null,
+      status: 'idle',
+      instanceId: null,
+      startedAtMs: null,
+      accumulatedSeconds: 0,
+      targetSeconds: RECOVERY_ZONE_TARGET_SECONDS,
+      completedInstanceIds: [],
     },
     squadBoss: {
       enabled: true,
@@ -381,29 +516,61 @@ export function loadHunterState(uid: string | null | undefined, todayStr = getTo
       return createDefaultHunterState(safeUid, todayStr);
     }
     const base = createDefaultHunterState(safeUid, todayStr);
+    const parsedPz = parsed.penaltyZone || ({} as Partial<PenaltyZoneState>);
+    const mergedPz: PenaltyZoneState = {
+      ...base.penaltyZone,
+      ...parsedPz,
+      status:
+        parsedPz.status ||
+        (parsedPz.active ? 'active' : parsedPz.completed ? 'completed' : 'idle'),
+      targetSeconds:
+        typeof parsedPz.targetSeconds === 'number' && parsedPz.targetSeconds > 0
+          ? parsedPz.targetSeconds
+          : RECOVERY_ZONE_TARGET_SECONDS,
+      accumulatedSeconds:
+        typeof parsedPz.accumulatedSeconds === 'number' && parsedPz.accumulatedSeconds >= 0
+          ? parsedPz.accumulatedSeconds
+          : 0,
+      startedAtMs: typeof parsedPz.startedAtMs === 'number' ? parsedPz.startedAtMs : null,
+      instanceId: typeof parsedPz.instanceId === 'string' ? parsedPz.instanceId : null,
+      completedInstanceIds: Array.isArray(parsedPz.completedInstanceIds)
+        ? parsedPz.completedInstanceIds.slice(0, 100)
+        : [],
+    };
+
     const merged: HunterSystemState = {
       ...base,
       ...parsed,
       uid: safeUid,
+      lateNightSessionCount:
+        typeof parsed.lateNightSessionCount === 'number' && parsed.lateNightSessionCount >= 0
+          ? parsed.lateNightSessionCount
+          : 0,
+      processedEventIds: Array.isArray(parsed.processedEventIds)
+        ? parsed.processedEventIds.filter((x): x is string => typeof x === 'string').slice(0, HUNTER_PROCESSED_EVENT_LIMIT)
+        : [],
       stats: { ...base.stats, ...(parsed.stats || {}) },
       loot: { ...base.loot, ...(parsed.loot || {}) },
-      penaltyZone: { ...base.penaltyZone, ...(parsed.penaltyZone || {}) },
+      penaltyZone: mergedPz,
       squadBoss: {
         ...base.squadBoss,
         ...(parsed.squadBoss || {}),
         hitLog: Array.isArray(parsed.squadBoss?.hitLog) ? parsed.squadBoss!.hitLog : [],
       },
-      unlockedTitles: Array.isArray(parsed.unlockedTitles) && parsed.unlockedTitles.length > 0
-        ? parsed.unlockedTitles
-        : base.unlockedTitles,
-      equippedTitle: typeof parsed.equippedTitle === 'string' && parsed.equippedTitle
-        ? parsed.equippedTitle
-        : base.equippedTitle,
+      unlockedTitles:
+        Array.isArray(parsed.unlockedTitles) && parsed.unlockedTitles.length > 0
+          ? parsed.unlockedTitles
+          : base.unlockedTitles,
+      equippedTitle:
+        typeof parsed.equippedTitle === 'string' && parsed.equippedTitle
+          ? parsed.equippedTitle
+          : base.equippedTitle,
       shopInventory: { ...base.shopInventory, ...(parsed.shopInventory || {}) },
       dungeons: Array.isArray(parsed.dungeons) ? parsed.dungeons : base.dungeons,
       soldiers: Array.isArray(parsed.soldiers) ? parsed.soldiers : [],
       notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
     };
+
     // Daily quest rollover if date changed
     if (!merged.dailyQuests || merged.dailyQuests.dateStr !== todayStr) {
       merged.dailyQuests = {
@@ -413,8 +580,26 @@ export function loadHunterState(uid: string | null | undefined, todayStr = getTo
         breakStretched: false,
         tasksCompleted: 0,
         monarchAuraActiveUntil: merged.dailyQuests?.monarchAuraActiveUntil ?? null,
+        claimed: {
+          pomodoro: false,
+          expense: false,
+          task: false,
+          stretch: false,
+        },
+      };
+    } else {
+      merged.dailyQuests = {
+        ...base.dailyQuests,
+        ...merged.dailyQuests,
+        claimed: {
+          pomodoro: Boolean(merged.dailyQuests.claimed?.pomodoro),
+          expense: Boolean(merged.dailyQuests.claimed?.expense),
+          task: Boolean(merged.dailyQuests.claimed?.task),
+          stretch: Boolean(merged.dailyQuests.claimed?.stretch ?? merged.dailyQuests.breakStretched),
+        },
       };
     }
+
     // Weekly boss rollover if new week
     const wk = getWeekKey(todayStr);
     if (!merged.weekendBoss || merged.weekendBoss.weekKey !== wk) {
@@ -467,7 +652,9 @@ function applyXpAndLevelUp(state: HunterSystemState, gainedXp: number): HunterSy
         lines: [
           `Lv.${level - 1} → Lv.${level}`,
           'Stat Points +3 awarded',
-          level >= 10 ? 'Skill unlocked: Shadow Extraction Mastery' : 'Skill unlocked: Continuous Focus',
+          level >= 10
+            ? 'Skill unlocked: Shadow Extraction Mastery'
+            : 'Skill unlocked: Continuous Focus',
         ],
       }
     );
@@ -486,12 +673,83 @@ export function determinePomodoroLoot(totalPomodoros: number, luk: number): Loot
   return 'recovery_potion';
 }
 
-export function recordHunterPomodoroComplete(
-  uid: string | null | undefined,
-  label = 'Focus Dungeon',
-  todayStr = getTodayYmd()
-): { state: HunterSystemState; latestNotification: SystemNotificationEntry } {
-  let state = loadHunterState(uid, todayStr);
+const ALLOWED_FOCUS_SOURCES = new Set(['live_timer', 'expired_recovery', 'stopwatch']);
+
+/**
+ * Authoritative, idempotent focus completion handler.
+ * Accepts ONLY genuine, confirmed, persisted work sessions keyed by sessionId.
+ * Rejects breaks, interrupted/skipped/abandoned sessions, manual logs, imports, and duplicate sessionIds.
+ */
+export function recordVerifiedFocusCompletion(
+  event: VerifiedFocusCompletion
+): VerifiedFocusCompletionResult {
+  const tz = event.timezone || DEFAULT_TIMEZONE;
+  const fallbackToday = getTodayYmd(tz);
+  const rawId = typeof event.sessionId === 'string' ? event.sessionId.trim() : '';
+
+  if (!rawId) {
+    return {
+      awarded: false,
+      duplicate: false,
+      reason: 'missing_session_id',
+      state: loadHunterState(event.uid, fallbackToday),
+    };
+  }
+  if (event.mode !== 'work') {
+    return {
+      awarded: false,
+      duplicate: false,
+      reason: 'non_work_mode',
+      state: loadHunterState(event.uid, fallbackToday),
+    };
+  }
+  if (event.status !== 'completed') {
+    return {
+      awarded: false,
+      duplicate: false,
+      reason: 'incomplete_session',
+      state: loadHunterState(event.uid, fallbackToday),
+    };
+  }
+  if (event.endReason && event.endReason !== 'completed') {
+    return {
+      awarded: false,
+      duplicate: false,
+      reason: 'non_completed_end_reason',
+      state: loadHunterState(event.uid, fallbackToday),
+    };
+  }
+  if (!ALLOWED_FOCUS_SOURCES.has(event.source)) {
+    return {
+      awarded: false,
+      duplicate: false,
+      reason: 'unverified_source',
+      state: loadHunterState(event.uid, fallbackToday),
+    };
+  }
+
+  const completionDateStr = (() => {
+    const candidate = event.endedAt || event.startedAt;
+    if (candidate) {
+      const parsed = new Date(candidate);
+      if (!Number.isNaN(parsed.getTime())) {
+        return formatDateInTimezone(parsed, tz);
+      }
+    }
+    return fallbackToday;
+  })();
+
+  let state = loadHunterState(event.uid, completionDateStr);
+  const eventKey = `focus_${rawId}`;
+  if (state.processedEventIds.includes(eventKey)) {
+    return {
+      awarded: false,
+      duplicate: true,
+      reason: 'already_processed',
+      state,
+    };
+  }
+
   const nowIso = new Date().toISOString();
   const auraActive =
     Boolean(state.dailyQuests.monarchAuraActiveUntil) &&
@@ -505,6 +763,18 @@ export function recordHunterPomodoroComplete(
   const nextPomodoros = state.totalPomodoros + 1;
   const droppedId = determinePomodoroLoot(nextPomodoros, state.stats.LUK);
   const loot = { ...state.loot, [droppedId]: (state.loot[droppedId] || 0) + 1 };
+
+  // Detect late-night local start window (22:00 - 04:59) for Midnight Grinder title
+  let lateNightIncrement = 0;
+  if (event.startedAt) {
+    const startDate = new Date(event.startedAt);
+    if (!Number.isNaN(startDate.getTime())) {
+      const zoned = getZonedDateParts(startDate, tz);
+      if (zoned.hour >= 22 || zoned.hour < 5) {
+        lateNightIncrement = 1;
+      }
+    }
+  }
 
   // Advance first active dungeon + weekend boss
   let dungeonClearedTitle: string | null = null;
@@ -532,14 +802,30 @@ export function recordHunterPomodoroComplete(
         }
       : state.weekendBoss;
 
+  const nextDailyPomodoros = state.dailyQuests.pomodorosDone + 1;
+  let dailyPomodoroBonusAwarded = false;
+  const nextClaimed: DailyQuestClaimState = { ...state.dailyQuests.claimed };
+  if (nextDailyPomodoros >= 4 && !nextClaimed.pomodoro) {
+    nextClaimed.pomodoro = true;
+    dailyPomodoroBonusAwarded = true;
+  }
+
   const dailyQuests: DailySystemQuestProgress = {
     ...state.dailyQuests,
-    pomodorosDone: state.dailyQuests.pomodorosDone + 1,
+    pomodorosDone: nextDailyPomodoros,
+    claimed: nextClaimed,
   };
+
+  const processedEventIds = [eventKey, ...state.processedEventIds].slice(
+    0,
+    HUNTER_PROCESSED_EVENT_LIMIT
+  );
 
   state = {
     ...state,
     totalPomodoros: nextPomodoros,
+    lateNightSessionCount: (state.lateNightSessionCount || 0) + lateNightIncrement,
+    processedEventIds,
     coins: state.coins + 25,
     doubleXpNextSession: false,
     loot,
@@ -549,12 +835,17 @@ export function recordHunterPomodoroComplete(
     updatedAt: nowIso,
   };
 
-  state = applyXpAndLevelUp(state, xpGain);
+  state = applyXpAndLevelUp(state, xpGain + (dailyPomodoroBonusAwarded ? 100 : 0));
+
   const lines = [
-    `Dungeon "${dungeonClearedTitle || label}" progress recorded!`,
+    `Dungeon "${dungeonClearedTitle || event.label || 'Focus Dungeon'}" progress recorded!`,
     `EXP +${xpGain} | Coins +25`,
     `Item acquired: "${LOOT_CATALOG[droppedId].name}"`,
   ];
+  if (dailyPomodoroBonusAwarded) {
+    lines.push('Daily Directive (4/4 Pomodoros) claimed: +100 Bonus XP!');
+  }
+
   const notifications = pushNotification(state, {
     kind: 'dungeon_clear',
     title: dungeonClearedTitle ? '[System] Dungeon Cleared!' : '[System] Focus Session Cleared!',
@@ -562,7 +853,136 @@ export function recordHunterPomodoroComplete(
   });
   state = { ...state, notifications };
   saveHunterState(state);
-  return { state, latestNotification: notifications[0] };
+  return {
+    awarded: true,
+    duplicate: false,
+    state,
+    latestNotification: notifications[0],
+    dailyPomodoroBonusAwarded,
+  };
+}
+
+/**
+ * Legacy helper retained for unit-test compatibility.
+ * Production UI must NOT call this directly; use recordVerifiedFocusCompletion from authoritative timer persistence.
+ */
+export function recordHunterPomodoroComplete(
+  uid: string | null | undefined,
+  label = 'Focus Dungeon',
+  todayStr = getTodayYmd()
+): { state: HunterSystemState; latestNotification: SystemNotificationEntry } {
+  const syntheticId = `legacy_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const startedAt = `${todayStr}T12:00:00+05:30`;
+  const res = recordVerifiedFocusCompletion({
+    uid,
+    sessionId: syntheticId,
+    mode: 'work',
+    status: 'completed',
+    endReason: 'completed',
+    source: 'live_timer',
+    startedAt,
+    endedAt: startedAt,
+    durationMinutes: 25,
+    label,
+    timezone: DEFAULT_TIMEZONE,
+  });
+  return {
+    state: res.state,
+    latestNotification:
+      res.latestNotification ||
+      res.state.notifications[0] || {
+        id: `sys_${Date.now()}`,
+        kind: 'dungeon_clear',
+        title: '[System] Focus Session Cleared!',
+        lines: [`Dungeon "${label}" progress recorded!`],
+        timestamp: new Date().toISOString(),
+      },
+  };
+}
+
+/**
+ * Synchronizes current-day verified Task & Expense evidence and awards each Daily Quest reward
+ * strictly once per local day.
+ */
+export function syncAndClaimDailyQuests(
+  uid: string | null | undefined,
+  evidence: DailyQuestEvidence,
+  todayStr = getTodayYmd()
+): DailyQuestSyncResult {
+  let state = loadHunterState(uid, todayStr);
+  const expCount = Math.max(0, Math.floor(evidence.verifiedTodayExpenseCount || 0));
+  const taskCount = Math.max(0, Math.floor(evidence.verifiedTodayCompletedTaskCount || 0));
+
+  const claimed: DailyQuestClaimState = { ...state.dailyQuests.claimed };
+  const claimedRewards: Array<'pomodoro' | 'expense' | 'task'> = [];
+  let changed =
+    state.dailyQuests.expensesLogged !== expCount ||
+    state.dailyQuests.tasksCompleted !== taskCount;
+
+  let nextCoins = state.coins;
+  let nextLoot = { ...state.loot };
+  let bonusXp = 0;
+  const rewardLines: string[] = [];
+
+  if (state.dailyQuests.pomodorosDone >= 4 && !claimed.pomodoro) {
+    claimed.pomodoro = true;
+    bonusXp += 100;
+    claimedRewards.push('pomodoro');
+    rewardLines.push('4/4 Verified Pomodoros → +100 XP');
+    changed = true;
+  }
+
+  if (expCount >= 1 && !claimed.expense) {
+    claimed.expense = true;
+    nextCoins += 30;
+    claimedRewards.push('expense');
+    rewardLines.push('Daily Expense Logged → +30 Coins');
+    changed = true;
+  }
+
+  if (taskCount >= 1 && !claimed.task) {
+    claimed.task = true;
+    nextLoot = {
+      ...nextLoot,
+      shadow_stone: (nextLoot.shadow_stone || 0) + 1,
+    };
+    claimedRewards.push('task');
+    rewardLines.push('Daily Task Completed → +1 Shadow Stone');
+    changed = true;
+  }
+
+  if (!changed) {
+    return { state, claimedRewards };
+  }
+
+  state = {
+    ...state,
+    coins: nextCoins,
+    loot: nextLoot,
+    dailyQuests: {
+      ...state.dailyQuests,
+      expensesLogged: expCount,
+      tasksCompleted: taskCount,
+      claimed,
+    },
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (bonusXp > 0) {
+    state = applyXpAndLevelUp(state, bonusXp);
+  }
+
+  if (rewardLines.length > 0) {
+    const notifications = pushNotification(state, {
+      kind: 'quest_complete',
+      title: '[System] Daily Directive Claimed!',
+      lines: rewardLines,
+    });
+    state = { ...state, notifications };
+  }
+
+  saveHunterState(state);
+  return { state, claimedRewards };
 }
 
 export function allocateHunterStat(
@@ -581,12 +1001,49 @@ export function allocateHunterStat(
   return next;
 }
 
+export function canCreateSRankGate(state: HunterSystemState): {
+  allowed: boolean;
+  viaRank: boolean;
+  viaKey: boolean;
+  reason?: string;
+} {
+  if (state.totalPomodoros >= S_RANK_MIN_POMODOROS) {
+    return { allowed: true, viaRank: true, viaKey: false };
+  }
+  if ((state.loot.hidden_dungeon_key || 0) >= 1) {
+    return { allowed: true, viaRank: false, viaKey: true };
+  }
+  return {
+    allowed: false,
+    viaRank: false,
+    viaKey: false,
+    reason: `S-Rank gates require Rank A (${S_RANK_MIN_POMODOROS} verified Pomodoros) or 1 Hidden Dungeon Key.`,
+  };
+}
+
 export function createHunterDungeon(
   uid: string | null | undefined,
   title: string,
   grade: GateGrade
-): HunterSystemState {
+): CreateDungeonResult {
   const state = loadHunterState(uid);
+  let consumedKey = false;
+  let nextLoot = state.loot;
+
+  if (grade === 's_rank') {
+    const check = canCreateSRankGate(state);
+    if (!check.allowed) {
+      return { ok: false, reason: check.reason, consumedKey: false, state };
+    }
+    if (check.viaKey && !check.viaRank) {
+      consumedKey = true;
+      nextLoot = {
+        ...state.loot,
+        hidden_dungeon_key: Math.max(0, (state.loot.hidden_dungeon_key || 0) - 1),
+      };
+    }
+  }
+
   const targetPomodoros = grade === 's_rank' ? 12 : grade === 'hard' ? 8 : 4;
   const dungeon: HunterDungeon = {
     id: `dg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -597,14 +1054,27 @@ export function createHunterDungeon(
     status: 'active',
     createdAt: new Date().toISOString(),
   };
+  const lines = [
+    `Dungeon: "${dungeon.title}"`,
+    `Target: ${targetPomodoros} Pomodoro sessions`,
+  ];
+  if (consumedKey) {
+    lines.push('Consumed 1 Hidden Dungeon Key');
+  }
   const notifications = pushNotification(state, {
     kind: 'dungeon_enter',
     title: `[System] Entered ${grade.toUpperCase()} Gate`,
-    lines: [`Dungeon: "${dungeon.title}"`, `Target: ${targetPomodoros} Pomodoro sessions`],
+    lines,
   });
-  const next = { ...state, dungeons: [dungeon, ...state.dungeons], notifications, updatedAt: new Date().toISOString() };
+  const next: HunterSystemState = {
+    ...state,
+    loot: nextLoot,
+    dungeons: [dungeon, ...state.dungeons],
+    notifications,
+    updatedAt: new Date().toISOString(),
+  };
   saveHunterState(next);
-  return next;
+  return { ok: true, consumedKey, state: next };
 }
 
 export function summonShadowSoldier(
@@ -649,6 +1119,44 @@ export function useHunterLootItem(
   if ((state.loot[itemId] || 0) < 1) {
     return { ok: false, state, message: `No ${LOOT_CATALOG[itemId].name} available.` };
   }
+  if (itemId === 'shadow_stone') {
+    return {
+      ok: false,
+      state,
+      message: 'Use Shadow Stones in the Shadow Legion tab to summon soldiers.',
+    };
+  }
+  if (itemId === 'hidden_dungeon_key') {
+    const loot = { ...state.loot, hidden_dungeon_key: state.loot.hidden_dungeon_key - 1 };
+    const dungeon: HunterDungeon = {
+      id: `dg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      title: 'Red Gate: Secret Monarch Trial',
+      grade: 's_rank',
+      targetPomodoros: 12,
+      completedPomodoros: 0,
+      status: 'active',
+      createdAt: new Date().toISOString(),
+    };
+    const notifications = pushNotification(state, {
+      kind: 'dungeon_enter',
+      title: '[System] Entered S_RANK Gate',
+      lines: [
+        `Dungeon: "${dungeon.title}"`,
+        'Target: 12 Pomodoro sessions',
+        'Consumed 1 Hidden Dungeon Key',
+      ],
+    });
+    const next: HunterSystemState = {
+      ...state,
+      loot,
+      dungeons: [dungeon, ...state.dungeons],
+      notifications,
+      updatedAt: new Date().toISOString(),
+    };
+    saveHunterState(next);
+    return { ok: true, state: next, message: 'Hidden S-Rank Red Gate unlocked!' };
+  }
+
   const loot = { ...state.loot, [itemId]: state.loot[itemId] - 1 };
   let message = `Used ${LOOT_CATALOG[itemId].name}.`;
 
@@ -662,13 +1170,6 @@ export function useHunterLootItem(
     const until = new Date(Date.now() + 86_400_000).toISOString();
     state = { ...state, loot, daggerBonusUntil: until };
     message = "Monarch's Dagger equipped: +50% task EXP for 24 hours!";
-  } else if (itemId === 'hidden_dungeon_key') {
-    state = { ...state, loot };
-    saveHunterState(state);
-    state = createHunterDungeon(uid, 'Red Gate: Secret Monarch Trial', 's_rank');
-    return { ok: true, state, message: 'Hidden S-Rank Red Gate unlocked!' };
-  } else if (itemId === 'shadow_stone') {
-    return { ok: false, state, message: 'Use Shadow Stones in the Shadow Legion tab to summon soldiers.' };
   } else {
     state = { ...state, loot };
     message = 'Recovery Potion consumed: enjoy +5m on your next break!';
@@ -678,13 +1179,75 @@ export function useHunterLootItem(
   return { ok: true, state, message };
 }
 
-export function markDailyStretchQuest(uid: string | null | undefined, todayStr = getTodayYmd()): HunterSystemState {
+export function markDailyStretchQuest(
+  uid: string | null | undefined,
+  todayStr = getTodayYmd()
+): HunterSystemState {
   const state = loadHunterState(uid, todayStr);
-  if (state.dailyQuests.breakStretched) return state;
+  if (state.dailyQuests.breakStretched || state.dailyQuests.claimed.stretch) return state;
   const next: HunterSystemState = {
     ...state,
     stats: { ...state.stats, VIT: state.stats.VIT + 1 },
-    dailyQuests: { ...state.dailyQuests, breakStretched: true },
+    dailyQuests: {
+      ...state.dailyQuests,
+      breakStretched: true,
+      claimed: {
+        ...state.dailyQuests.claimed,
+        stretch: true,
+      },
+    },
+    updatedAt: new Date().toISOString(),
+  };
+  saveHunterState(next);
+  return next;
+}
+
+export function getRecoveryZoneElapsedSeconds(
+  pz: PenaltyZoneState,
+  nowMs = Date.now()
+): { elapsedSeconds: number; clockInvalid: boolean } {
+  const base = Math.max(0, Math.floor(pz.accumulatedSeconds || 0));
+  if (pz.status === 'active' && pz.startedAtMs != null) {
+    if (nowMs < pz.startedAtMs) {
+      return { elapsedSeconds: base, clockInvalid: true };
+    }
+    return {
+      elapsedSeconds: base + Math.floor((nowMs - pz.startedAtMs) / 1000),
+      clockInvalid: false,
+    };
+  }
+  if (pz.status === 'paused') {
+    return { elapsedSeconds: base, clockInvalid: false };
+  }
+  if (pz.status === 'completed') {
+    return { elapsedSeconds: Math.max(base, pz.targetSeconds || RECOVERY_ZONE_TARGET_SECONDS), clockInvalid: false };
+  }
+  return { elapsedSeconds: 0, clockInvalid: false };
+}
+
+export function startRecoveryZone(
+  uid: string | null | undefined,
+  reason = 'Optional 15-minute Recovery Sprint to rebuild momentum and earn +50 XP.',
+  todayStr = getTodayYmd(),
+  nowMs = Date.now()
+): HunterSystemState {
+  const state = loadHunterState(uid, todayStr);
+  const instanceId = `rz_${nowMs}_${Math.random().toString(36).slice(2, 6)}`;
+  const next: HunterSystemState = {
+    ...state,
+    penaltyZone: {
+      ...state.penaltyZone,
+      active: true,
+      reason,
+      targetMinutes: 15,
+      targetSeconds: RECOVERY_ZONE_TARGET_SECONDS,
+      completed: false,
+      triggeredDateStr: todayStr,
+      status: 'active',
+      instanceId,
+      startedAtMs: nowMs,
+      accumulatedSeconds: 0,
+    },
     updatedAt: new Date().toISOString(),
   };
   saveHunterState(next);
@@ -693,18 +1256,30 @@ export function markDailyStretchQuest(uid: string | null | undefined, todayStr =
 
 export function triggerPenaltyZone(
   uid: string | null | undefined,
-  reason = 'Missed Daily Quest — complete a 15-minute Recovery Sprint to rescue your streak.',
-  todayStr = getTodayYmd()
+  reason = 'Optional 15-minute Recovery Sprint to rebuild momentum and earn +50 XP.',
+  todayStr = getTodayYmd(),
+  nowMs = Date.now()
 ): HunterSystemState {
-  const state = loadHunterState(uid, todayStr);
+  return startRecoveryZone(uid, reason, todayStr, nowMs);
+}
+
+export function pauseRecoveryZone(
+  uid: string | null | undefined,
+  nowMs = Date.now()
+): HunterSystemState {
+  const state = loadHunterState(uid);
+  if (state.penaltyZone.status !== 'active' || state.penaltyZone.startedAtMs == null) {
+    return state;
+  }
+  const { elapsedSeconds } = getRecoveryZoneElapsedSeconds(state.penaltyZone, nowMs);
   const next: HunterSystemState = {
     ...state,
     penaltyZone: {
+      ...state.penaltyZone,
       active: true,
-      reason,
-      targetMinutes: 15,
-      completed: false,
-      triggeredDateStr: todayStr,
+      status: 'paused',
+      startedAtMs: null,
+      accumulatedSeconds: elapsedSeconds,
     },
     updatedAt: new Date().toISOString(),
   };
@@ -712,20 +1287,128 @@ export function triggerPenaltyZone(
   return next;
 }
 
-export function completePenaltyZone(uid: string | null | undefined): HunterSystemState {
-  let state = loadHunterState(uid);
-  state = {
+export function resumeRecoveryZone(
+  uid: string | null | undefined,
+  nowMs = Date.now()
+): HunterSystemState {
+  const state = loadHunterState(uid);
+  if (state.penaltyZone.status !== 'paused') {
+    return state;
+  }
+  const next: HunterSystemState = {
+    ...state,
+    penaltyZone: {
+      ...state.penaltyZone,
+      active: true,
+      status: 'active',
+      startedAtMs: nowMs,
+    },
+    updatedAt: new Date().toISOString(),
+  };
+  saveHunterState(next);
+  return next;
+}
+
+export function abandonRecoveryZone(uid: string | null | undefined): HunterSystemState {
+  const state = loadHunterState(uid);
+  const next: HunterSystemState = {
     ...state,
     penaltyZone: {
       ...state.penaltyZone,
       active: false,
+      completed: false,
+      status: 'abandoned',
+      startedAtMs: null,
+      accumulatedSeconds: 0,
+      instanceId: null,
+    },
+    updatedAt: new Date().toISOString(),
+  };
+  saveHunterState(next);
+  return next;
+}
+
+export function completePenaltyZone(
+  uid: string | null | undefined,
+  nowMs = Date.now()
+): RecoveryZoneCompleteResult {
+  let state = loadHunterState(uid);
+  const pz = state.penaltyZone;
+  const targetSecs = pz.targetSeconds || RECOVERY_ZONE_TARGET_SECONDS;
+
+  if (!pz.active || (pz.status !== 'active' && pz.status !== 'paused')) {
+    return {
+      ok: false,
+      reason: 'No active Recovery Zone sprint to complete.',
+      elapsedSeconds: 0,
+      remainingSeconds: targetSecs,
+      state,
+    };
+  }
+
+  if (pz.instanceId && pz.completedInstanceIds.includes(pz.instanceId)) {
+    return {
+      ok: false,
+      reason: 'Recovery Zone reward already claimed for this sprint.',
+      elapsedSeconds: targetSecs,
+      remainingSeconds: 0,
+      state,
+    };
+  }
+
+  const { elapsedSeconds, clockInvalid } = getRecoveryZoneElapsedSeconds(pz, nowMs);
+  if (clockInvalid) {
+    return {
+      ok: false,
+      reason: 'System clock moved backward; recovery elapsed time cannot be verified.',
+      elapsedSeconds,
+      remainingSeconds: Math.max(0, targetSecs - elapsedSeconds),
+      state,
+    };
+  }
+
+  if (elapsedSeconds < targetSecs) {
+    const remainingSeconds = targetSecs - elapsedSeconds;
+    return {
+      ok: false,
+      reason: `Complete the full 15-minute sprint (${remainingSeconds}s remaining).`,
+      elapsedSeconds,
+      remainingSeconds,
+      state,
+    };
+  }
+
+  const completedInstanceIds = pz.instanceId
+    ? [pz.instanceId, ...pz.completedInstanceIds].slice(0, 100)
+    : pz.completedInstanceIds;
+
+  state = {
+    ...state,
+    penaltyZone: {
+      ...pz,
+      active: false,
       completed: true,
+      status: 'completed',
+      startedAtMs: null,
+      accumulatedSeconds: elapsedSeconds,
+      completedInstanceIds,
     },
     updatedAt: new Date().toISOString(),
   };
   state = applyXpAndLevelUp(state, 50);
+  const notifications = pushNotification(state, {
+    kind: 'quest_complete',
+    title: '[System] Recovery Sprint Complete!',
+    lines: ['Verified 15-minute Recovery Zone cleared', 'EXP +50 awarded'],
+  });
+  state = { ...state, notifications };
   saveHunterState(state);
-  return state;
+  return {
+    ok: true,
+    elapsedSeconds,
+    remainingSeconds: 0,
+    state,
+  };
 }
 
 export function buyHunterShopItem(
@@ -749,8 +1432,7 @@ export function buyHunterShopItem(
     ...state,
     coins: state.coins - item.priceCoins,
     loot: nextLoot,
-    doubleXpNextSession:
-      itemId === 'revision_elixir_2x' ? true : state.doubleXpNextSession,
+    doubleXpNextSession: itemId === 'revision_elixir_2x' ? true : state.doubleXpNextSession,
     shopInventory: {
       ...state.shopInventory,
       [itemId]: (state.shopInventory[itemId] || 0) + 1,
@@ -761,22 +1443,93 @@ export function buyHunterShopItem(
   return { ok: true, state: next, message: `Purchased ${item.name}!` };
 }
 
+export function getTitleEligibility(
+  state: HunterSystemState,
+  evidence: TitleEligibilityEvidence = {}
+): TitleEligibilityItem[] {
+  const lateNightTotal =
+    (state.lateNightSessionCount || 0) + Math.max(0, evidence.lateNightSessionsCount || 0);
+  const mistakesTotal = Math.max(0, evidence.resolvedMistakesCount || 0);
+
+  return HUNTER_TITLES.map((t) => {
+    const legacyUnlocked = state.unlockedTitles.includes(t.label);
+    let eligible = false;
+    let reason: string | undefined;
+
+    switch (t.id) {
+      case 'awakened_apprentice':
+        eligible = true;
+        break;
+      case 'midnight_grinder':
+        eligible = lateNightTotal >= 1;
+        if (!eligible) {
+          reason = 'Complete 1+ verified focus session between 22:00 and 04:59.';
+        }
+        break;
+      case 'bug_exorcist':
+        eligible = mistakesTotal >= 1;
+        if (!eligible) {
+          reason = 'Resolve at least 1 study mistake to unlock Bug Exorcist.';
+        }
+        break;
+      case 'monarch_of_focus':
+        eligible = state.totalPomodoros >= 10;
+        if (!eligible) {
+          reason = `Complete ${Math.max(0, 10 - state.totalPomodoros)} more verified Pomodoro sessions (${state.totalPomodoros}/10).`;
+        }
+        break;
+      case 'squad_vanguard':
+        eligible = state.squadBoss.damageDealt >= 1;
+        if (!eligible) {
+          reason = 'Log at least 1 practice hit in Personal Raid to unlock Squad Vanguard.';
+        }
+        break;
+    }
+
+    const unlocked = eligible || legacyUnlocked;
+    return {
+      id: t.id,
+      label: t.label,
+      requirement: t.requirement,
+      eligible,
+      unlocked,
+      equipped: state.equippedTitle === t.label,
+      reason: unlocked ? undefined : reason,
+    };
+  });
+}
+
 export function unlockAndEquipTitle(
   uid: string | null | undefined,
-  titleLabel: string
-): HunterSystemState {
+  titleIdOrLabel: string,
+  evidence: TitleEligibilityEvidence = {}
+): HunterTitleEquipResult {
   const state = loadHunterState(uid);
-  const unlocked = state.unlockedTitles.includes(titleLabel)
+  const eligibility = getTitleEligibility(state, evidence);
+  const match = eligibility.find(
+    (item) => item.id === titleIdOrLabel || item.label === titleIdOrLabel
+  );
+  if (!match) {
+    return { ok: false, reason: `Unknown title: "${titleIdOrLabel}".`, state };
+  }
+  if (!match.unlocked) {
+    return {
+      ok: false,
+      reason: match.reason || match.requirement,
+      state,
+    };
+  }
+  const unlocked = state.unlockedTitles.includes(match.label)
     ? state.unlockedTitles
-    : [...state.unlockedTitles, titleLabel];
+    : [...state.unlockedTitles, match.label];
   const next: HunterSystemState = {
     ...state,
     unlockedTitles: unlocked,
-    equippedTitle: titleLabel,
+    equippedTitle: match.label,
     updatedAt: new Date().toISOString(),
   };
   saveHunterState(next);
-  return next;
+  return { ok: true, state: next };
 }
 
 export function recordSquadBossHit(
@@ -809,27 +1562,110 @@ export function recordSquadBossHit(
   return next;
 }
 
+export function getWeeklyReplayWindow(
+  referenceDate: Date | string = new Date(),
+  timezone: string = DEFAULT_TIMEZONE
+): {
+  rangeStart: string;
+  rangeEnd: string;
+  nextMonday: string;
+  timezone: string;
+  weekLabel: string;
+} {
+  const safeTz = timezone || DEFAULT_TIMEZONE;
+  const rangeStart = getStartOfWeek(referenceDate, safeTz);
+  const rangeEnd = addDays(rangeStart, 6);
+  const nextMonday = addDays(rangeStart, 7);
+  return {
+    rangeStart,
+    rangeEnd,
+    nextMonday,
+    timezone: safeTz,
+    weekLabel: `${rangeStart} to ${rangeEnd}`,
+  };
+}
+
+function extractDateYmdInTimezone(
+  raw: string | null | undefined,
+  timezone: string
+): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return parseDateString(trimmed) ? trimmed : null;
+  }
+  const d = new Date(trimmed);
+  if (Number.isNaN(d.getTime())) return null;
+  return formatDateInTimezone(d, timezone);
+}
+
 export function buildExecutiveReplaySummary(params: {
   uid: string | null | undefined;
-  focusSessions: Array<{ startedAt?: string | null; durationMinutes?: number | null; subjectCode?: string | null }>;
-  incomes: Array<{ amountPaise?: number | null }>;
-  expenses: Array<{ amountPaise?: number | null }>;
-  mistakesResolvedCount: number;
+  focusSessions: Array<{
+    startedAt?: string | null;
+    durationMinutes?: number | null;
+    subjectCode?: string | null;
+    mode?: string | null;
+    status?: string | null;
+    completed?: boolean | null;
+    deletedAt?: string | null;
+  }>;
+  incomes: Array<{
+    amountPaise?: number | null;
+    date?: string | null;
+    receivedAt?: string | null;
+    createdAt?: string | null;
+    deletedAt?: string | null;
+  }>;
+  expenses: Array<{
+    amountPaise?: number | null;
+    date?: string | null;
+    createdAt?: string | null;
+    deletedAt?: string | null;
+  }>;
+  mistakes?: Array<{
+    resolved?: boolean | null;
+    resolvedAt?: string | null;
+    updatedAt?: string | null;
+    date?: string | null;
+    deletedAt?: string | null;
+  }>;
+  mistakesResolvedCount?: number;
+  timezone?: string;
+  referenceDate?: Date | string;
   weekLabel?: string;
 }): ExecutiveReplaySummary {
+  const timezone = params.timezone || DEFAULT_TIMEZONE;
+  const windowInfo = getWeeklyReplayWindow(params.referenceDate ?? new Date(), timezone);
+  const { rangeStart, rangeEnd } = windowInfo;
+
   const hunter = loadHunterState(params.uid);
   const rank = resolveHunterRank(hunter.totalPomodoros).current;
 
   const hourBuckets = new Array<number>(24).fill(0);
   const subjectMinutes: Record<string, number> = {};
   let totalFocusMinutes = 0;
+  let completedSessionCount = 0;
 
   for (const s of params.focusSessions) {
-    const mins = typeof s.durationMinutes === 'number' ? s.durationMinutes : 0;
+    if (!s || s.deletedAt) continue;
+    if (s.mode && s.mode !== 'work') continue;
+    if (s.completed === false || (s.status && s.status !== 'completed')) continue;
+
+    const ymd = extractDateYmdInTimezone(s.startedAt, timezone);
+    if (!ymd || ymd < rangeStart || ymd > rangeEnd) continue;
+
+    const mins = typeof s.durationMinutes === 'number' && s.durationMinutes > 0 ? s.durationMinutes : 0;
     totalFocusMinutes += mins;
+    completedSessionCount += 1;
+
     if (s.startedAt) {
-      const h = new Date(s.startedAt).getHours();
-      if (h >= 0 && h < 24) hourBuckets[h] += mins;
+      const startDate = new Date(s.startedAt);
+      if (!Number.isNaN(startDate.getTime())) {
+        const h = getZonedDateParts(startDate, timezone).hour;
+        if (h >= 0 && h < 24) hourBuckets[h] += mins;
+      }
     }
     if (s.subjectCode) {
       subjectMinutes[s.subjectCode] = (subjectMinutes[s.subjectCode] || 0) + mins;
@@ -843,21 +1679,60 @@ export function buildExecutiveReplaySummary(params: {
   const peakFocusHour =
     totalFocusMinutes > 0
       ? `${String(peakHour).padStart(2, '0')}:00 – ${String((peakHour + 1) % 24).padStart(2, '0')}:00`
-      : 'No sessions logged';
+      : 'No completed focus sessions this week';
 
   const topEntry = Object.entries(subjectMinutes).sort((a, b) => b[1] - a[1])[0];
-  const topSubjectOrTask = topEntry ? `${topEntry[0]} (${topEntry[1]}m)` : 'General Deep Work';
+  const topSubjectOrTask =
+    totalFocusMinutes <= 0
+      ? 'No completed focus sessions this week'
+      : topEntry
+      ? `${topEntry[0]} (${topEntry[1]}m)`
+      : 'Unlabeled Focus Sessions';
 
-  const incomeTotal = params.incomes.reduce((acc, i) => acc + (i.amountPaise || 0), 0);
-  const expenseTotal = params.expenses.reduce((acc, e) => acc + (e.amountPaise || 0), 0);
+  let incomeTotalPaise = 0;
+  for (const inc of params.incomes) {
+    if (!inc || inc.deletedAt) continue;
+    const ymd = extractDateYmdInTimezone(inc.date ?? inc.receivedAt ?? inc.createdAt, timezone);
+    if (!ymd || ymd < rangeStart || ymd > rangeEnd) continue;
+    incomeTotalPaise += typeof inc.amountPaise === 'number' ? inc.amountPaise : 0;
+  }
+
+  let expenseTotalPaise = 0;
+  for (const exp of params.expenses) {
+    if (!exp || exp.deletedAt) continue;
+    const ymd = extractDateYmdInTimezone(exp.date ?? exp.createdAt, timezone);
+    if (!ymd || ymd < rangeStart || ymd > rangeEnd) continue;
+    expenseTotalPaise += typeof exp.amountPaise === 'number' ? exp.amountPaise : 0;
+  }
+
+  const netCashflowPaise = incomeTotalPaise - expenseTotalPaise;
+
+  let mistakesResolvedCount = 0;
+  if (Array.isArray(params.mistakes)) {
+    for (const m of params.mistakes) {
+      if (!m || m.deletedAt || !m.resolved) continue;
+      const ymd = extractDateYmdInTimezone(m.resolvedAt ?? m.updatedAt ?? m.date, timezone);
+      if (!ymd || ymd < rangeStart || ymd > rangeEnd) continue;
+      mistakesResolvedCount += 1;
+    }
+  } else {
+    mistakesResolvedCount = Math.max(0, params.mistakesResolvedCount || 0);
+  }
 
   return {
-    weekLabel: params.weekLabel || 'This Week',
+    weekLabel: params.weekLabel || windowInfo.weekLabel,
+    rangeStart,
+    rangeEnd,
+    timezone,
     peakFocusHour,
     topSubjectOrTask,
     totalFocusMinutes,
-    moneySavedPaise: Math.max(0, incomeTotal - expenseTotal),
-    mistakesResolvedCount: params.mistakesResolvedCount,
+    completedSessionCount,
+    netCashflowPaise,
+    moneySavedPaise: netCashflowPaise,
+    incomeTotalPaise,
+    expenseTotalPaise,
+    mistakesResolvedCount,
     hunterRankLabel: `${rank.rank}-Rank (${rank.title})`,
     hunterLevel: hunter.level,
   };

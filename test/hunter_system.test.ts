@@ -74,8 +74,14 @@ test('Stat allocation, dungeon creation, loot usage, and Shadow Soldier summonin
   // Separate UID has fresh defaults
   assert.equal(loadHunterState(u2).stats.INT, 5);
 
-  const afterDungeon = createHunterDungeon(u1, 'OS Final Prep', 's_rank');
-  assert.equal(afterDungeon.dungeons[0].targetPomodoros, 12);
+  // S-Rank gate is locked at Rank E without a Hidden Dungeon Key
+  const blockedSRank = createHunterDungeon(u1, 'OS Final Prep', 's_rank');
+  assert.equal(blockedSRank.ok, false);
+
+  // Hard gate is allowed at Rank E
+  const afterDungeon = createHunterDungeon(u1, 'OS Final Prep', 'hard');
+  assert.equal(afterDungeon.ok, true);
+  assert.equal(afterDungeon.state.dungeons[0].targetPomodoros, 8);
 
   const summon = summonShadowSoldier(u1, 'Igris', 'OS Final Prep', 'INT');
   assert.equal(summon.ok, true);
@@ -130,14 +136,18 @@ test('Opt-In Game Mode defaults to OFF, respects trackXpWhileOff, and swaps them
 test('Penalty Zone, Coin Shop, Equipable Titles, Co-op Squad Boss, and Sunday Executive Replay work deterministically', () => {
   memStore.clear();
   const uid = 'hunter_v11';
+  const startMs = 1_766_600_000_000;
 
-  // Penalty Zone
-  const pz = triggerPenaltyZone(uid, 'Missed yesterday quest', '2026-12-25');
+  // Penalty / Recovery Zone requires full 15 minutes (900s)
+  const pz = triggerPenaltyZone(uid, 'Missed yesterday quest', '2026-12-25', startMs);
   assert.equal(pz.penaltyZone.active, true);
-  const cleared = completePenaltyZone(uid);
-  assert.equal(cleared.penaltyZone.active, false);
-  assert.equal(cleared.penaltyZone.completed, true);
-  assert.ok(cleared.xp >= 50);
+  const tooEarly = completePenaltyZone(uid, startMs + 60_000);
+  assert.equal(tooEarly.ok, false);
+  const cleared = completePenaltyZone(uid, startMs + 900_000);
+  assert.equal(cleared.ok, true);
+  assert.equal(cleared.state.penaltyZone.active, false);
+  assert.equal(cleared.state.penaltyZone.completed, true);
+  assert.ok(cleared.state.xp >= 50);
 
   // Earn coins & buy from shop
   for (let i = 0; i < 4; i++) {
@@ -147,26 +157,40 @@ test('Penalty Zone, Coin Shop, Equipable Titles, Co-op Squad Boss, and Sunday Ex
   assert.equal(bought.ok, true);
   assert.equal(bought.state.shopInventory.streak_freeze_scroll, 1);
 
-  // Equipable Title
-  const titled = unlockAndEquipTitle(uid, 'Midnight Grinder');
-  assert.equal(titled.equippedTitle, 'Midnight Grinder');
-  assert.ok(titled.unlockedTitles.includes('Midnight Grinder'));
+  // Equipable Title requires verified eligibility evidence
+  const lockedTitle = unlockAndEquipTitle(uid, 'Midnight Grinder');
+  assert.equal(lockedTitle.ok, false);
+  const titled = unlockAndEquipTitle(uid, 'Midnight Grinder', { lateNightSessionsCount: 1 });
+  assert.equal(titled.ok, true);
+  assert.equal(titled.state.equippedTitle, 'Midnight Grinder');
+  assert.ok(titled.state.unlockedTitles.includes('Midnight Grinder'));
 
-  // Co-op Squad Boss Raid
+  // Local Personal Raid Boss Hit
   const raid = recordSquadBossHit(uid, 'Atif', 3);
   assert.equal(raid.squadBoss.damageDealt, 3);
   assert.equal(raid.squadBoss.hitLog[0].memberName, 'Atif');
 
-  // Sunday Executive Replay
+  // Sunday Executive Replay (strict current-week filtering)
   const replay = buildExecutiveReplaySummary({
     uid,
-    focusSessions: [{ startedAt: '2026-12-25T22:15:00Z', durationMinutes: 50, subjectCode: 'COA' }],
-    incomes: [{ amountPaise: 50000 }],
-    expenses: [{ amountPaise: 12000 }],
+    referenceDate: '2026-12-25',
+    timezone: 'Asia/Kolkata',
+    focusSessions: [
+      {
+        startedAt: '2026-12-25T16:45:00Z',
+        durationMinutes: 50,
+        subjectCode: 'COA',
+        mode: 'work',
+        status: 'completed',
+      },
+    ],
+    incomes: [{ amountPaise: 50000, date: '2026-12-25' }],
+    expenses: [{ amountPaise: 12000, date: '2026-12-25' }],
     mistakesResolvedCount: 4,
   });
   assert.equal(replay.totalFocusMinutes, 50);
   assert.equal(replay.topSubjectOrTask, 'COA (50m)');
+  assert.equal(replay.netCashflowPaise, 38000);
   assert.equal(replay.moneySavedPaise, 38000);
   assert.equal(replay.mistakesResolvedCount, 4);
 });

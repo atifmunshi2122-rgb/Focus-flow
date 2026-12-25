@@ -3,34 +3,45 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   Bell,
   CheckCircle2,
+  Clock,
   Crown,
   Flame,
   Gift,
+  Lock,
+  Pause,
+  Play,
   Plus,
   Shield,
   Skull,
   Sparkles,
   Swords,
   Users,
+  X,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { ThemeBadge, ThemeButton, ThemeCard } from '../ui/ThemePrimitives.tsx';
 import {
+  abandonRecoveryZone,
   allocateHunterStat,
   buildExecutiveReplaySummary,
   buyHunterShopItem,
+  canCreateSRankGate,
   completePenaltyZone,
   createHunterDungeon,
+  getRecoveryZoneElapsedSeconds,
+  getTitleEligibility,
   HUNTER_STAT_DESCRIPTIONS,
-  HUNTER_TITLES,
   loadHunterState,
   LOOT_CATALOG,
   markDailyStretchQuest,
-  recordHunterPomodoroComplete,
+  pauseRecoveryZone,
   recordSquadBossHit,
+  RECOVERY_ZONE_TARGET_SECONDS,
+  resumeRecoveryZone,
   SHOP_CATALOG,
+  startRecoveryZone,
   summonShadowSoldier,
-  triggerPenaltyZone,
+  syncAndClaimDailyQuests,
   unlockAndEquipTitle,
   useHunterLootItem,
   xpNeededForLevel,
@@ -42,7 +53,7 @@ import {
   type ShopItemId,
 } from '../../features/gamification/hunterSystemEngine.ts';
 import { api } from '../../lib/api.ts';
-import { getTodayDateString } from '../../lib/dateTime.ts';
+import { DEFAULT_TIMEZONE, formatDateInTimezone, getTodayDateString } from '../../lib/dateTime.ts';
 import {
   emitSystemToast,
   GAME_MODE_EVENT,
@@ -63,10 +74,18 @@ import {
 } from '../../features/gamification/worlds/worldMotion.ts';
 import { WorldHeroBanner } from './worlds/WorldHeroBanner.tsx';
 
+function formatCountdownMmSs(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
 export const HunterSystemView: React.FC = () => {
-  const { firebaseUser, settings, showToast } = useApp();
+  const { firebaseUser, settings, refreshKey, showToast } = useApp();
   const uid = firebaseUser?.uid ?? null;
-  const todayStr = getTodayDateString(settings?.timezone);
+  const userTimezone = settings?.timezone || DEFAULT_TIMEZONE;
+  const todayStr = getTodayDateString(userTimezone);
   const reducedMotion = Boolean(useReducedMotion());
   const motionProfile = useMemo(() => getWorldMotionProfile(reducedMotion), [reducedMotion]);
 
@@ -79,9 +98,12 @@ export const HunterSystemView: React.FC = () => {
   const [soldierStat, setSoldierStat] = useState<HunterStatKey>('STR');
   const [todayTasksDone, setTodayTasksDone] = useState(0);
   const [todayExpensesCount, setTodayExpensesCount] = useState(0);
+  const [resolvedMistakesCount, setResolvedMistakesCount] = useState(0);
   const [replay, setReplay] = useState<ExecutiveReplaySummary | null>(null);
+  const [replayError, setReplayError] = useState<string | null>(null);
   const [replaySlide, setReplaySlide] = useState(0);
   const [gameMode, setGameMode] = useState<GameModeSettings>(() => loadGameModeSettings(uid));
+  const [recoveryNowMs, setRecoveryNowMs] = useState<number>(() => Date.now());
 
   // Event-driven confirmed animation state (never optimistic, never replayed on refresh)
   const lastAnimatedEventRef = useRef<string | null>(null);
@@ -114,45 +136,90 @@ export const HunterSystemView: React.FC = () => {
 
   useEffect(() => {
     setHunter(loadHunterState(uid, todayStr));
-  }, [uid, todayStr]);
+  }, [uid, todayStr, refreshKey]);
 
+  // Live 1-second tick ONLY while Recovery Zone timer is actively running
+  useEffect(() => {
+    if (!gameMode.gameModeEnabled || hunter.penaltyZone.status !== 'active') return;
+    setRecoveryNowMs(Date.now());
+    const id = window.setInterval(() => setRecoveryNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [gameMode.gameModeEnabled, hunter.penaltyZone.status]);
+
+  // Quota-conscious data load: ONLY when Game Mode is ON; never refetches on tab or world switch
   useEffect(() => {
     if (!gameMode.gameModeEnabled) return;
     let active = true;
+    setReplayError(null);
     Promise.all([
       api.getTasks().catch(() => []),
       api.getExpenses().catch(() => []),
       api.getIncomes().catch(() => []),
       api.getFocusSessions().catch(() => []),
       api.getStudyMistakes().catch(() => []),
-    ]).then(([tasks, expenses, incomes, sessions, mistakes]) => {
-      if (!active) return;
-      const doneTasks = tasks.filter(
-        (t) =>
-          !t.deletedAt &&
-          t.status === 'completed' &&
-          String(t.updatedAt || '').startsWith(todayStr)
-      ).length;
-      const expCount = expenses.filter(
-        (e) => !e.deletedAt && String(e.date || '').startsWith(todayStr)
-      ).length;
-      setTodayTasksDone(doneTasks);
-      setTodayExpensesCount(expCount);
-      setReplay(
-        buildExecutiveReplaySummary({
+    ])
+      .then(([tasks, expenses, incomes, sessions, mistakes]) => {
+        if (!active) return;
+
+        const doneTasks = tasks.filter((t) => {
+          if (t.deletedAt || t.status !== 'completed') return false;
+          const stamp = t.completedAt || t.updatedAt;
+          if (!stamp) return false;
+          return formatDateInTimezone(stamp, userTimezone) === todayStr;
+        }).length;
+
+        const expCount = expenses.filter((e) => {
+          if (e.deletedAt) return false;
+          const rawDate = e.date || e.createdAt;
+          if (!rawDate) return false;
+          if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) return rawDate === todayStr;
+          return formatDateInTimezone(rawDate, userTimezone) === todayStr;
+        }).length;
+
+        const resolvedTotal = mistakes.filter(
+          (m) => !(m as { deletedAt?: string | null }).deletedAt && Boolean((m as { resolved?: boolean }).resolved)
+        ).length;
+
+        setTodayTasksDone(doneTasks);
+        setTodayExpensesCount(expCount);
+        setResolvedMistakesCount(resolvedTotal);
+
+        // Sync & claim truthful once-per-day rewards for verified expenses & tasks
+        const syncRes = syncAndClaimDailyQuests(
           uid,
-          focusSessions: sessions,
-          incomes,
-          expenses,
-          mistakesResolvedCount: mistakes.filter((m) => (m as { resolved?: boolean }).resolved)
-            .length,
-        })
-      );
-    });
+          {
+            verifiedTodayExpenseCount: expCount,
+            verifiedTodayCompletedTaskCount: doneTasks,
+          },
+          todayStr
+        );
+        setHunter(syncRes.state);
+
+        setReplay(
+          buildExecutiveReplaySummary({
+            uid,
+            focusSessions: sessions,
+            incomes,
+            expenses,
+            mistakes: mistakes as Array<{
+              resolved?: boolean | null;
+              resolvedAt?: string | null;
+              updatedAt?: string | null;
+              date?: string | null;
+              deletedAt?: string | null;
+            }>,
+            timezone: userTimezone,
+          })
+        );
+      })
+      .catch((err) => {
+        if (!active) return;
+        setReplayError(err instanceof Error ? err.message : 'Unable to load weekly replay data.');
+      });
     return () => {
       active = false;
     };
-  }, [uid, todayStr, gameMode.gameModeEnabled]);
+  }, [uid, todayStr, userTimezone, gameMode.gameModeEnabled, refreshKey]);
 
   const skin = useMemo(() => getThemeSkin(gameMode.activeTheme), [gameMode.activeTheme]);
   const world = useMemo(
@@ -163,6 +230,22 @@ export const HunterSystemView: React.FC = () => {
     () => resolveThemeRank(hunter.totalPomodoros, skin.ranks),
     [hunter.totalPomodoros, skin.ranks]
   );
+  const titleEligibility = useMemo(
+    () => getTitleEligibility(hunter, { resolvedMistakesCount }),
+    [hunter, resolvedMistakesCount]
+  );
+  const sRankAccess = useMemo(() => canCreateSRankGate(hunter), [hunter]);
+
+  const recoveryClock = useMemo(
+    () => getRecoveryZoneElapsedSeconds(hunter.penaltyZone, recoveryNowMs),
+    [hunter.penaltyZone, recoveryNowMs]
+  );
+  const recoveryTargetSecs = hunter.penaltyZone.targetSeconds || RECOVERY_ZONE_TARGET_SECONDS;
+  const recoveryRemainingSecs = Math.max(0, recoveryTargetSecs - recoveryClock.elapsedSeconds);
+  const recoveryReadyToClaim =
+    hunter.penaltyZone.active &&
+    !recoveryClock.clockInvalid &&
+    recoveryClock.elapsedSeconds >= recoveryTargetSecs;
 
   // Default-OFF clean minimal gate (zero extra reads, zero RPG clutter)
   if (!gameMode.gameModeEnabled) {
@@ -209,6 +292,42 @@ export const HunterSystemView: React.FC = () => {
   const xpPct = Math.min(100, Math.round((hunter.xp / xpCap) * 100));
   const currentMetaphor = world.tabMetaphors[tab];
 
+  // Distinct layout geometry classes per World (P2 composition variety)
+  const isMinimal = world.worldId === 'minimal_rpg';
+  const isCyber = world.worldId === 'cyberpunk';
+  const isSouls = world.worldId === 'soulsborne';
+  const isJjk = world.worldId === 'jujutsu_kaisen';
+
+  const statusGridClass = isMinimal
+    ? 'space-y-4 max-w-3xl mx-auto'
+    : isSouls
+    ? 'space-y-5'
+    : isCyber
+    ? 'grid gap-4 lg:grid-cols-3'
+    : isJjk
+    ? 'grid gap-4 lg:grid-cols-2'
+    : 'grid gap-4 lg:grid-cols-[1.15fr_1fr]';
+
+  const questsBottomGridClass = isMinimal
+    ? 'space-y-4 max-w-3xl mx-auto'
+    : isSouls
+    ? 'space-y-4'
+    : isJjk
+    ? 'grid gap-4 lg:grid-cols-2'
+    : 'grid gap-4 lg:grid-cols-[1.4fr_1fr]';
+
+  const dungeonsGridClass = isMinimal
+    ? 'space-y-4 max-w-3xl mx-auto'
+    : isCyber
+    ? 'grid gap-4 lg:grid-cols-[1.5fr_1fr]'
+    : 'grid gap-4 lg:grid-cols-[1.35fr_1fr]';
+
+  const shopGridClass = isMinimal
+    ? 'space-y-4 max-w-3xl mx-auto'
+    : isSouls
+    ? 'space-y-4'
+    : 'grid gap-4 lg:grid-cols-2';
+
   const handleAllocateStat = (stat: HunterStatKey) => {
     if (hunter.unspentStatPoints <= 0) return;
     const prevVal = hunter.stats[stat];
@@ -232,13 +351,17 @@ export const HunterSystemView: React.FC = () => {
     e.preventDefault();
     if (!dungeonTitle.trim()) return;
     const title = dungeonTitle.trim();
-    const next = createHunterDungeon(uid, title, dungeonGrade);
-    setHunter(next);
+    const res = createHunterDungeon(uid, title, dungeonGrade);
+    setHunter(res.state);
+    if (!res.ok) {
+      showToast(res.reason || 'Unable to open this gate.', 'error');
+      return;
+    }
     setDungeonTitle('');
     triggerConfirmedBanner(
-      `gate_${next.dungeons[0]?.id || Date.now()}`,
+      `gate_${res.state.dungeons[0]?.id || Date.now()}`,
       `${skin.systemTag} Gate Opened`,
-      `"${title}" (${dungeonGrade.toUpperCase()}) is now active`
+      `"${title}" (${dungeonGrade.toUpperCase()})${res.consumedKey ? ' • 1 Hidden Key consumed' : ''}`
     );
     showToast(`${skin.systemTag} Entered: "${title}"`, 'info');
   };
@@ -279,30 +402,6 @@ export const HunterSystemView: React.FC = () => {
     showToast(`${skin.systemTag} ${res.message}`, res.ok ? 'success' : 'info');
   };
 
-  const handleLogManualDungeonCheckin = () => {
-    if (actionLockRef.current) return;
-    actionLockRef.current = true;
-    try {
-      const prevRank = rankInfo.current.rank;
-      const res = recordHunterPomodoroComplete(uid, skin.tabLabels.dungeons, todayStr);
-      setHunter(res.state);
-      const nextRank = resolveThemeRank(res.state.totalPomodoros, skin.ranks).current;
-      const rankedUp = nextRank.rank !== prevRank;
-      triggerConfirmedBanner(
-        res.latestNotification.id,
-        rankedUp
-          ? `${skin.systemTag} Rank Promoted: ${nextRank.rank}!`
-          : `${skin.systemTag} Focus Session Cleared`,
-        rankedUp
-          ? `Ascended from ${prevRank} to ${nextRank.rank} (${nextRank.title})`
-          : res.latestNotification.lines.slice(1).join(' • ')
-      );
-      showToast(`${skin.systemTag} +EXP & +25 ${skin.currencyLabel}`, 'success');
-    } finally {
-      actionLockRef.current = false;
-    }
-  };
-
   const soloBossName =
     hunter.weekendBoss.bossName === 'The Deadline'
       ? skin.bossDefaults.soloBossName
@@ -334,6 +433,13 @@ export const HunterSystemView: React.FC = () => {
     100,
     Math.round((hunter.squadBoss.damageDealt / Math.max(1, hunter.squadBoss.totalHpPomodoros)) * 100)
   );
+
+  const dailyCompletedCount = [
+    hunter.dailyQuests.pomodorosDone >= 4,
+    todayExpensesCount >= 1,
+    todayTasksDone >= 1,
+    hunter.dailyQuests.breakStretched,
+  ].filter(Boolean).length;
 
   return (
     <motion.div
@@ -441,19 +547,21 @@ export const HunterSystemView: React.FC = () => {
         </div>
       </div>
 
-      {/* Distinct Tab Compositions with Accessible Motion */}
+      {/* Distinct Tab Compositions with Complete ARIA Tabpanel Binding */}
       <AnimatePresence mode="wait">
         <motion.div
           key={`${world.worldId}-${tab}`}
+          id={`hunter-tabpanel-${tab}`}
           role="tabpanel"
+          aria-labelledby={`hunter-tab-${tab}`}
           initial={motionProfile.tabPanel.initial}
           animate={motionProfile.tabPanel.animate}
           exit={motionProfile.tabPanel.exit}
           transition={motionProfile.tabPanel.transition}
         >
-          {/* TAB 1: STATUS & STATS — Asymmetric Dossier + Ascending Rank Monument */}
+          {/* TAB 1: STATUS & STATS */}
           {tab === 'status' && (
-            <div className="grid gap-4 lg:grid-cols-[1.15fr_1fr]">
+            <div className={statusGridClass}>
               <div
                 className={`${world.frameClassName} p-5 text-slate-100 space-y-4`}
                 style={{ borderColor: world.palette.borderSubtle }}
@@ -461,7 +569,7 @@ export const HunterSystemView: React.FC = () => {
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <div className="font-mono text-[11px] tracking-widest text-slate-400">
-                      ATTRIBUTES DOSSIER
+                      {isCyber ? 'TELEMETRY::PARAMETERS' : isSouls ? 'SANCTUARY ATTRIBUTES' : 'ATTRIBUTES DOSSIER'}
                     </div>
                     <h4 className="text-base font-bold text-white">Core Parameters</h4>
                   </div>
@@ -529,6 +637,7 @@ export const HunterSystemView: React.FC = () => {
                           <ThemeButton
                             size="sm"
                             variant="secondary"
+                            aria-label={`Allocate +1 to ${HUNTER_STAT_DESCRIPTIONS[key].name}`}
                             disabled={hunter.unspentStatPoints <= 0}
                             onClick={() => handleAllocateStat(key)}
                           >
@@ -550,120 +659,121 @@ export const HunterSystemView: React.FC = () => {
                 </div>
               </div>
 
-              <div className="space-y-4">
-                {/* Ascending Rank Monument */}
-                <div
-                  className={`${world.frameClassName} p-5 text-slate-100 space-y-3`}
-                  style={{ borderColor: world.palette.borderSubtle }}
-                >
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2 text-sm font-bold text-white">
-                      <Crown className="h-4 w-4" style={{ color: world.palette.goldAccent }} />
-                      <span>{skin.name} Rank Monument</span>
-                    </div>
-                    <span className="font-mono text-[11px] text-slate-400 tabular-nums">
-                      {hunter.totalPomodoros} Pomodoros
-                    </span>
+              {/* Ascending Rank Monument */}
+              <div
+                className={`${world.frameClassName} p-5 text-slate-100 space-y-3`}
+                style={{ borderColor: world.palette.borderSubtle }}
+              >
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-sm font-bold text-white">
+                    <Crown className="h-4 w-4" style={{ color: world.palette.goldAccent }} />
+                    <span>{skin.name} Rank Monument</span>
                   </div>
-
-                  <div className="space-y-1.5 text-xs">
-                    {skin.ranks.map((r) => {
-                      const isCurrent = r.rank === rankInfo.current.rank;
-                      const unlocked = hunter.totalPomodoros >= r.minPomodoros;
-                      return (
-                        <div
-                          key={r.rank}
-                          className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2"
-                          style={{
-                            borderColor: isCurrent
-                              ? world.palette.borderActive
-                              : unlocked
-                              ? 'rgba(255,255,255,0.14)'
-                              : 'rgba(255,255,255,0.06)',
-                            backgroundColor: isCurrent
-                              ? `${world.palette.primaryAccent}22`
-                              : unlocked
-                              ? 'rgba(255,255,255,0.04)'
-                              : 'transparent',
-                            opacity: unlocked ? 1 : 0.55,
-                          }}
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <span
-                              className="font-mono font-bold shrink-0"
-                              style={{
-                                color: isCurrent
-                                  ? world.palette.goldAccent
-                                  : unlocked
-                                  ? world.palette.primaryAccent
-                                  : '#94A3B8',
-                              }}
-                            >
-                              {r.rank}
-                            </span>
-                            <span className="truncate font-medium text-slate-100">{r.title}</span>
-                          </div>
-                          <span className="shrink-0 font-mono text-[11px] text-slate-400 tabular-nums">
-                            {isCurrent ? 'CURRENT' : `${r.minPomodoros}p`}
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
+                  <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                    {hunter.totalPomodoros} Verified Pomodoros
+                  </span>
                 </div>
 
-                {/* System Transmission Log */}
-                <div
-                  className={`${world.frameClassName} p-5 text-slate-100 space-y-3`}
-                  style={{ borderColor: world.palette.borderSubtle }}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-sm font-bold text-white">
-                      <Bell className="h-4 w-4" style={{ color: world.palette.primaryAccent }} />
-                      <span>{skin.systemTag} Transmissions</span>
-                    </div>
-                    <ThemeButton size="sm" variant="primary" onClick={handleLogManualDungeonCheckin}>
-                      +1 Focus Clear
-                    </ThemeButton>
-                  </div>
-                  {hunter.notifications.length === 0 ? (
-                    <p className="text-xs text-slate-400">
-                      Complete a Pomodoro session in Focus Timer to receive live {skin.systemTag}{' '}
-                      transmissions.
-                    </p>
-                  ) : (
-                    <div className="max-h-[180px] space-y-2 overflow-y-auto pr-1 text-xs">
-                      {hunter.notifications.slice(0, 6).map((n) => (
-                        <div
-                          key={n.id}
-                          className="rounded-lg border border-white/10 bg-black/30 p-2.5"
-                        >
-                          <div
-                            className="font-mono font-semibold"
-                            style={{ color: world.palette.primaryAccent }}
+                <div className="space-y-1.5 text-xs">
+                  {skin.ranks.map((r) => {
+                    const isCurrent = r.rank === rankInfo.current.rank;
+                    const unlocked = hunter.totalPomodoros >= r.minPomodoros;
+                    return (
+                      <div
+                        key={r.rank}
+                        className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2"
+                        style={{
+                          borderColor: isCurrent
+                            ? world.palette.borderActive
+                            : unlocked
+                            ? 'rgba(255,255,255,0.14)'
+                            : 'rgba(255,255,255,0.06)',
+                          backgroundColor: isCurrent
+                            ? `${world.palette.primaryAccent}22`
+                            : unlocked
+                            ? 'rgba(255,255,255,0.04)'
+                            : 'transparent',
+                          opacity: unlocked ? 1 : 0.55,
+                        }}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span
+                            className="font-mono font-bold shrink-0"
+                            style={{
+                              color: isCurrent
+                                ? world.palette.goldAccent
+                                : unlocked
+                                ? world.palette.primaryAccent
+                                : '#94A3B8',
+                            }}
                           >
-                            {n.title.replace(/^\[System\]/i, skin.systemTag)}
-                          </div>
-                          {n.lines.map((line, i) => (
-                            <div key={i} className="text-slate-300">
-                              {line}
-                            </div>
-                          ))}
+                            {r.rank}
+                          </span>
+                          <span className="truncate font-medium text-slate-100">{r.title}</span>
                         </div>
-                      ))}
-                    </div>
-                  )}
+                        <span className="shrink-0 font-mono text-[11px] text-slate-400 tabular-nums">
+                          {isCurrent ? 'CURRENT' : `${r.minPomodoros}p`}
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
+              </div>
+
+              {/* System Transmission Log (Read-only verified feed; no manual cheat button) */}
+              <div
+                className={`${world.frameClassName} p-5 text-slate-100 space-y-3 ${
+                  !isCyber && !isMinimal && !isSouls ? 'lg:col-span-2' : ''
+                }`}
+                style={{ borderColor: world.palette.borderSubtle }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-bold text-white">
+                    <Bell className="h-4 w-4" style={{ color: world.palette.primaryAccent }} />
+                    <span>{skin.systemTag} Transmissions</span>
+                  </div>
+                  <ThemeBadge tone="neutral">Verified Focus Feed</ThemeBadge>
+                </div>
+                {hunter.notifications.length === 0 ? (
+                  <p className="text-xs text-slate-400">
+                    Complete a work session in the Focus Timer to earn verified EXP,{' '}
+                    {skin.currencyLabel}, and loot drops. Manual history logs do not award Game Mode
+                    progression.
+                  </p>
+                ) : (
+                  <div className="max-h-[200px] space-y-2 overflow-y-auto pr-1 text-xs">
+                    {hunter.notifications.slice(0, 6).map((n) => (
+                      <div
+                        key={n.id}
+                        className="rounded-lg border border-white/10 bg-black/30 p-2.5"
+                      >
+                        <div
+                          className="font-mono font-semibold"
+                          style={{ color: world.palette.primaryAccent }}
+                        >
+                          {n.title.replace(/^\[System\]/i, skin.systemTag)}
+                        </div>
+                        {n.lines.map((line, i) => (
+                          <div key={i} className="text-slate-300">
+                            {line}
+                          </div>
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           )}
 
-          {/* TAB 2: DAILY QUESTS & BOSS — Mission Briefing Chamber */}
+          {/* TAB 2: DAILY QUESTS & BOSS */}
           {tab === 'quests' && (
             <div className="space-y-4">
               {/* Featured Boss Encounter Warboard */}
               <div
-                className={`${world.frameClassName} p-5 text-slate-100 grid gap-4 lg:grid-cols-[1.3fr_1fr]`}
+                className={`${world.frameClassName} p-5 text-slate-100 grid gap-4 ${
+                  isMinimal ? 'grid-cols-1 max-w-3xl mx-auto' : 'lg:grid-cols-[1.3fr_1fr]'
+                }`}
                 style={{ borderColor: 'rgba(244, 63, 94, 0.38)' }}
               >
                 <div className="space-y-3">
@@ -686,7 +796,7 @@ export const HunterSystemView: React.FC = () => {
                   <div>
                     <h4 className="text-lg font-extrabold text-white">"{soloBossName}"</h4>
                     <p className="text-xs text-slate-300">
-                      Recommended Power: {hunter.weekendBoss.recommendedPomodoros} Pomodoros •
+                      Recommended Power: {hunter.weekendBoss.recommendedPomodoros} Verified Pomodoros •
                       Reward: <span className="text-amber-300 font-semibold">{soloRewardItem}</span>
                     </p>
                   </div>
@@ -708,7 +818,7 @@ export const HunterSystemView: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Co-op Squad Raid Panel */}
+                {/* Personal Raid (Local Squad Simulation) — Truthful Local-Only Disclosure */}
                 <div
                   className="rounded-xl border p-4 space-y-2.5 text-xs"
                   style={{
@@ -721,29 +831,30 @@ export const HunterSystemView: React.FC = () => {
                       className="font-mono font-bold"
                       style={{ color: world.palette.primaryAccent }}
                     >
-                      CO-OP SQUAD RAID
+                      PERSONAL RAID (LOCAL SIMULATION)
                     </span>
                     <ThemeButton
                       size="sm"
                       variant="secondary"
+                      aria-label="Log Practice Hit in Personal Raid"
                       onClick={() => {
                         const next = recordSquadBossHit(uid, 'You', 1);
                         setHunter(next);
                         triggerConfirmedBanner(
                           `squad_hit_${next.squadBoss.damageDealt}_${next.updatedAt}`,
-                          `${skin.systemTag} Squad Strike Confirmed`,
-                          `Dealt +1 Pomodoro damage to ${squadBossName}`
+                          `${skin.systemTag} Practice Strike Logged`,
+                          `Dealt +1 practice hit to ${squadBossName}`
                         );
-                        showToast(`${skin.systemTag} Squad Boss hit! +1 damage dealt.`, 'success');
+                        showToast(`${skin.systemTag} Practice hit logged (+1 local damage).`, 'success');
                       }}
                     >
-                      +1 Squad Hit
+                      Log Practice Hit
                     </ThemeButton>
                   </div>
                   <div className="font-bold text-white">{squadBossName}</div>
                   <div className="text-slate-300 tabular-nums">
-                    Squad "{squadName}" • {hunter.squadBoss.damageDealt} /{' '}
-                    {hunter.squadBoss.totalHpPomodoros} Pomodoros ({squadBossPct}%)
+                    Local Squad "{squadName}" • {hunter.squadBoss.damageDealt} /{' '}
+                    {hunter.squadBoss.totalHpPomodoros} Hits ({squadBossPct}%)
                   </div>
                   <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
                     <div
@@ -754,43 +865,49 @@ export const HunterSystemView: React.FC = () => {
                       }}
                     />
                   </div>
+                  <p className="text-[11px] text-slate-400">
+                    Local to this browser/device; other members do not sync.
+                  </p>
                   {hunter.squadBoss.hitLog.slice(0, 2).map((h, i) => (
                     <div key={i} className="text-[11px] text-slate-300">
-                      • {h.memberName} dealt {h.damage} Pomodoro damage
+                      • {h.memberName} logged {h.damage} practice hit
                     </div>
                   ))}
                 </div>
               </div>
 
-              {/* Daily Directives Log + Penalty Protocol */}
-              <div className="grid gap-4 lg:grid-cols-[1.4fr_1fr]">
+              {/* Daily Directives Log + Verified 15-Minute Recovery Zone */}
+              <div className={questsBottomGridClass}>
                 <div
                   className={`${world.frameClassName} p-5 text-slate-100 space-y-3`}
                   style={{ borderColor: world.palette.borderSubtle }}
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-sm font-bold text-white">
                       <Flame className="h-4 w-4" style={{ color: world.palette.primaryAccent }} />
                       <span>Daily Directives — {todayStr}</span>
                     </div>
-                    <ThemeBadge tone="info">2x XP on All 4</ThemeBadge>
+                    <ThemeBadge tone="neutral">{dailyCompletedCount}/4 Done</ThemeBadge>
                   </div>
 
                   <div className="space-y-2 text-xs">
                     {[
                       {
                         done: hunter.dailyQuests.pomodorosDone >= 4,
-                        text: `Complete 4 Pomodoro sessions (${Math.min(4, hunter.dailyQuests.pomodorosDone)}/4)`,
+                        claimed: hunter.dailyQuests.claimed.pomodoro,
+                        text: `Complete 4 verified Pomodoro sessions (${Math.min(4, hunter.dailyQuests.pomodorosDone)}/4)`,
                         reward: '+100 XP',
                       },
                       {
                         done: todayExpensesCount >= 1,
-                        text: `Log daily expenses (${todayExpensesCount} today)`,
+                        claimed: hunter.dailyQuests.claimed.expense,
+                        text: `Log a daily expense (${todayExpensesCount} today)`,
                         reward: `+30 ${skin.currencyLabel}`,
                       },
                       {
                         done: todayTasksDone >= 1,
-                        text: `Complete tasks today (${todayTasksDone} done)`,
+                        claimed: hunter.dailyQuests.claimed.task,
+                        text: `Complete a task today (${todayTasksDone} done)`,
                         reward: `+1 ${skin.stoneLabel}`,
                       },
                     ].map((q, idx) => (
@@ -809,7 +926,9 @@ export const HunterSystemView: React.FC = () => {
                         <span className={q.done ? 'text-emerald-200 font-medium' : 'text-slate-200'}>
                           {q.done ? '☑' : '☐'} {q.text}
                         </span>
-                        <ThemeBadge tone={q.done ? 'success' : 'neutral'}>{q.reward}</ThemeBadge>
+                        <ThemeBadge tone={q.claimed ? 'success' : 'neutral'}>
+                          {q.claimed ? `${q.reward} Claimed` : q.reward}
+                        </ThemeBadge>
                       </div>
                     ))}
 
@@ -824,15 +943,20 @@ export const HunterSystemView: React.FC = () => {
                           : 'rgba(255,255,255,0.03)',
                       }}
                     >
-                      <span
-                        className={
-                          hunter.dailyQuests.breakStretched
-                            ? 'text-emerald-200 font-medium'
-                            : 'text-slate-200'
-                        }
-                      >
-                        {hunter.dailyQuests.breakStretched ? '☑' : '☐'} Stretch during a focus break
-                      </span>
+                      <div>
+                        <div
+                          className={
+                            hunter.dailyQuests.breakStretched
+                              ? 'text-emerald-200 font-medium'
+                              : 'text-slate-200'
+                          }
+                        >
+                          {hunter.dailyQuests.breakStretched ? '☑' : '☐'} Stretch during a focus break
+                        </div>
+                        <div className="text-[10px] text-slate-400">
+                          Self-reported wellness check-in (once per day)
+                        </div>
+                      </div>
                       {hunter.dailyQuests.breakStretched ? (
                         <ThemeBadge tone="success">+1 VIT Claimed</ThemeBadge>
                       ) : (
@@ -857,58 +981,143 @@ export const HunterSystemView: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Penalty Zone Recovery Protocol */}
+                {/* Verified 15-Minute Recovery Zone */}
                 <div
                   className={`${world.frameClassName} p-5 text-slate-100 flex flex-col justify-between gap-4`}
                   style={{ borderColor: 'rgba(245, 158, 11, 0.35)' }}
                 >
                   <div className="space-y-2">
-                    <span className="font-mono text-[11px] font-bold tracking-widest text-amber-300">
-                      RECOVERY PROTOCOL
-                    </span>
-                    <h4 className="text-base font-bold text-white">
-                      Penalty Zone (15m Recovery Sprint)
-                    </h4>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[11px] font-bold tracking-widest text-amber-300">
+                        RECOVERY ZONE (15M SPRINT)
+                      </span>
+                      <ThemeBadge
+                        tone={
+                          hunter.penaltyZone.status === 'active'
+                            ? 'warning'
+                            : hunter.penaltyZone.status === 'paused'
+                            ? 'info'
+                            : hunter.penaltyZone.status === 'completed'
+                            ? 'success'
+                            : 'neutral'
+                        }
+                      >
+                        {hunter.penaltyZone.status.toUpperCase()}
+                      </ThemeBadge>
+                    </div>
+                    <h4 className="text-base font-bold text-white">Optional 15-Minute Recovery Sprint</h4>
                     <p className="text-xs text-slate-300 leading-relaxed">
                       {hunter.penaltyZone.active
-                        ? hunter.penaltyZone.reason
-                        : 'Inactive — missing a Daily Quest triggers a 15-minute Recovery Sprint instead of wiping your streak.'}
+                        ? 'Stay focused for a full 15 minutes (900 seconds) to claim +50 XP. Timer state persists locally across reloads.'
+                        : 'Need a low-friction reset? Start an optional 15-minute Recovery Sprint to rebuild momentum and earn +50 XP once verified.'}
                     </p>
+
+                    {hunter.penaltyZone.active && (
+                      <div className="rounded-xl border border-amber-400/30 bg-black/35 p-3 space-y-1.5 text-xs tabular-nums">
+                        <div className="flex items-center justify-between">
+                          <span className="inline-flex items-center gap-1.5 text-slate-300">
+                            <Clock className="h-3.5 w-3.5 text-amber-300" />
+                            {recoveryReadyToClaim ? 'Verified Complete' : 'Remaining'}
+                          </span>
+                          <span className="font-mono text-sm font-bold text-amber-300">
+                            {formatCountdownMmSs(recoveryRemainingSecs)}
+                          </span>
+                        </div>
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
+                          <div
+                            className="h-full rounded-full bg-amber-400 transition-[width] duration-300"
+                            style={{
+                              width: `${Math.min(100, Math.round((recoveryClock.elapsedSeconds / recoveryTargetSecs) * 100))}%`,
+                            }}
+                          />
+                        </div>
+                        {recoveryClock.clockInvalid && (
+                          <div className="text-[11px] text-rose-300">
+                            System clock moved backward; elapsed time cannot be verified.
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
-                  <div>
+
+                  <div className="flex flex-wrap gap-2">
                     {hunter.penaltyZone.active ? (
-                      <ThemeButton
-                        size="sm"
-                        variant="primary"
-                        onClick={() => {
-                          const next = completePenaltyZone(uid);
-                          setHunter(next);
-                          triggerConfirmedBanner(
-                            `penalty_clear_${next.updatedAt}`,
-                            `${skin.systemTag} Penalty Zone Cleared`,
-                            'Streak rescued (+50 XP)'
-                          );
-                          showToast(
-                            `${skin.systemTag} Penalty Zone cleared! Streak rescued (+50 XP).`,
-                            'success'
-                          );
-                        }}
-                      >
-                        Complete 15m Sprint
-                      </ThemeButton>
+                      <>
+                        {hunter.penaltyZone.status === 'active' ? (
+                          <ThemeButton
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => {
+                              setHunter(pauseRecoveryZone(uid));
+                            }}
+                          >
+                            <Pause className="h-3.5 w-3.5" /> Pause
+                          </ThemeButton>
+                        ) : (
+                          <ThemeButton
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => {
+                              setRecoveryNowMs(Date.now());
+                              setHunter(resumeRecoveryZone(uid));
+                            }}
+                          >
+                            <Play className="h-3.5 w-3.5" /> Resume
+                          </ThemeButton>
+                        )}
+                        <ThemeButton
+                          size="sm"
+                          variant="primary"
+                          disabled={!recoveryReadyToClaim}
+                          onClick={() => {
+                            const res = completePenaltyZone(uid);
+                            setHunter(res.state);
+                            if (res.ok) {
+                              triggerConfirmedBanner(
+                                `penalty_clear_${res.state.updatedAt}`,
+                                `${skin.systemTag} Recovery Sprint Cleared`,
+                                'Verified 15-minute sprint complete (+50 XP)'
+                              );
+                              showToast(
+                                `${skin.systemTag} Recovery Sprint cleared! +50 XP awarded.`,
+                                'success'
+                              );
+                            } else {
+                              showToast(res.reason || 'Complete the full 15 minutes first.', 'error');
+                            }
+                          }}
+                        >
+                          {recoveryReadyToClaim
+                            ? 'Claim +50 XP'
+                            : `Wait ${formatCountdownMmSs(recoveryRemainingSecs)}`}
+                        </ThemeButton>
+                        <ThemeButton
+                          size="sm"
+                          variant="ghost"
+                          aria-label="Abandon Recovery Sprint"
+                          onClick={() => {
+                            setHunter(abandonRecoveryZone(uid));
+                            showToast('Recovery Sprint canceled.', 'info');
+                          }}
+                        >
+                          <X className="h-3.5 w-3.5" /> Cancel
+                        </ThemeButton>
+                      </>
                     ) : (
                       <ThemeButton
                         size="sm"
                         variant="secondary"
                         onClick={() => {
-                          setHunter(triggerPenaltyZone(uid));
+                          const now = Date.now();
+                          setRecoveryNowMs(now);
+                          setHunter(startRecoveryZone(uid, undefined, todayStr, now));
                           showToast(
-                            `${skin.systemTag} Entered Penalty Zone: 15m Recovery Sprint active.`,
+                            `${skin.systemTag} 15-minute Recovery Sprint started.`,
                             'info'
                           );
                         }}
                       >
-                        Simulate Penalty
+                        <Play className="h-3.5 w-3.5" /> Start 15m Recovery Sprint
                       </ThemeButton>
                     )}
                   </div>
@@ -917,41 +1126,65 @@ export const HunterSystemView: React.FC = () => {
             </div>
           )}
 
-          {/* TAB 3: DUNGEONS & LOOT — Spatial Gate Portal Nodes + Relic Vault */}
+          {/* TAB 3: DUNGEONS & LOOT */}
           {tab === 'dungeons' && (
-            <div className="grid gap-4 lg:grid-cols-[1.35fr_1fr]">
+            <div className={dungeonsGridClass}>
               <div
                 className={`${world.frameClassName} p-5 text-slate-100 space-y-4`}
                 style={{ borderColor: world.palette.borderSubtle }}
               >
-                <div className="flex items-center gap-2 text-sm font-bold text-white">
-                  <Shield className="h-4 w-4" style={{ color: world.palette.primaryAccent }} />
-                  <span>{skin.tabLabels.dungeons} — Active Portals</span>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-bold text-white">
+                    <Shield className="h-4 w-4" style={{ color: world.palette.primaryAccent }} />
+                    <span>{skin.tabLabels.dungeons} — Active Portals</span>
+                  </div>
+                  <span className="font-mono text-[11px] text-slate-400">
+                    Keys: {hunter.loot.hidden_dungeon_key || 0}
+                  </span>
                 </div>
 
-                <form onSubmit={handleCreateDungeon} className="flex flex-wrap gap-2">
-                  <input
-                    type="text"
-                    value={dungeonTitle}
-                    onChange={(e) => setDungeonTitle(e.target.value)}
-                    placeholder="Project or exam challenge name..."
-                    className="ff-input flex-1 min-w-[180px]"
-                  />
-                  <select
-                    value={dungeonGrade}
-                    onChange={(e) => setDungeonGrade(e.target.value as GateGrade)}
-                    className="ff-input"
-                  >
-                    <option value="normal">Standard Gate (4 Pomodoros)</option>
-                    <option value="hard">Hard Gate (8 Pomodoros)</option>
-                    <option value="s_rank">Top Tier Gate (12 Pomodoros)</option>
-                  </select>
-                  <ThemeButton type="submit" variant="primary" disabled={!dungeonTitle.trim()}>
-                    Open Challenge
-                  </ThemeButton>
+                <form onSubmit={handleCreateDungeon} className="space-y-2">
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      type="text"
+                      value={dungeonTitle}
+                      onChange={(e) => setDungeonTitle(e.target.value)}
+                      placeholder="Project or exam challenge name..."
+                      aria-label="Challenge name"
+                      className="ff-input flex-1 min-w-[180px]"
+                    />
+                    <select
+                      value={dungeonGrade}
+                      onChange={(e) => setDungeonGrade(e.target.value as GateGrade)}
+                      aria-label="Challenge gate grade"
+                      className="ff-input"
+                    >
+                      <option value="normal">Standard Gate (4 Pomodoros)</option>
+                      <option value="hard">Hard Gate (8 Pomodoros)</option>
+                      <option value="s_rank">
+                        S-Rank Gate (12 Pomodoros{sRankAccess.allowed ? '' : ' — Locked'})
+                      </option>
+                    </select>
+                    <ThemeButton
+                      type="submit"
+                      variant="primary"
+                      disabled={!dungeonTitle.trim() || (dungeonGrade === 's_rank' && !sRankAccess.allowed)}
+                    >
+                      Open Challenge
+                    </ThemeButton>
+                  </div>
+                  {dungeonGrade === 's_rank' && (
+                    <p className="text-[11px] text-amber-300/90">
+                      {sRankAccess.allowed
+                        ? sRankAccess.viaRank
+                          ? 'Unlocked via Rank A+ standing (no key required).'
+                          : 'Unlocked via 1 Hidden Dungeon Key (consumed when opening).'
+                        : sRankAccess.reason}
+                    </p>
+                  )}
                 </form>
 
-                <div className="grid gap-3 sm:grid-cols-2 text-xs">
+                <div className={`grid gap-3 ${isMinimal ? 'grid-cols-1' : 'sm:grid-cols-2'} text-xs`}>
                   {hunter.dungeons.map((d) => {
                     const pct = Math.min(
                       100,
@@ -1038,6 +1271,7 @@ export const HunterSystemView: React.FC = () => {
                         <ThemeButton
                           size="sm"
                           variant="secondary"
+                          aria-label={`Use ${displayName}`}
                           disabled={count <= 0 || id === 'shadow_stone'}
                           onClick={() => handleUseLoot(id)}
                         >
@@ -1051,9 +1285,9 @@ export const HunterSystemView: React.FC = () => {
             </div>
           )}
 
-          {/* TAB 4: SHADOW LEGION — Summoning Altar + Obsidian Plinth Archive */}
+          {/* TAB 4: SHADOW LEGION */}
           {tab === 'legion' && (
-            <div className="space-y-4">
+            <div className={`space-y-4 ${isMinimal ? 'max-w-3xl mx-auto' : ''}`}>
               <div
                 className={`${world.frameClassName} p-5 text-slate-100 space-y-3`}
                 style={{ borderColor: world.palette.borderSubtle }}
@@ -1095,6 +1329,7 @@ export const HunterSystemView: React.FC = () => {
                     value={soldierName}
                     onChange={(e) => setSoldierName(e.target.value)}
                     placeholder={`${skin.allyLabel} name...`}
+                    aria-label={`${skin.allyLabel} name`}
                     className="ff-input"
                   />
                   <input
@@ -1102,11 +1337,13 @@ export const HunterSystemView: React.FC = () => {
                     value={soldierOrigin}
                     onChange={(e) => setSoldierOrigin(e.target.value)}
                     placeholder="Habit/task origin..."
+                    aria-label="Origin milestone"
                     className="ff-input"
                   />
                   <select
                     value={soldierStat}
                     onChange={(e) => setSoldierStat(e.target.value as HunterStatKey)}
+                    aria-label="Stat bonus"
                     className="ff-input"
                   >
                     {(Object.keys(HUNTER_STAT_DESCRIPTIONS) as HunterStatKey[]).map((k) => (
@@ -1143,11 +1380,15 @@ export const HunterSystemView: React.FC = () => {
                     </div>
                     <p className="text-xs text-slate-400 max-w-md mx-auto">
                       No {skin.allyPluralLabel} have been summoned yet. Earn a {skin.stoneLabel} via
-                      Pomodoros or Daily Quests and extract your first ally above.
+                      verified Pomodoros or Daily Quests and extract your first ally above.
                     </p>
                   </div>
                 ) : (
-                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 text-xs">
+                  <div
+                    className={`grid gap-3 ${
+                      isMinimal ? 'grid-cols-1 sm:grid-cols-2' : 'sm:grid-cols-2 lg:grid-cols-3'
+                    } text-xs`}
+                  >
                     {hunter.soldiers.map((s) => (
                       <div
                         key={s.id}
@@ -1178,9 +1419,9 @@ export const HunterSystemView: React.FC = () => {
             </div>
           )}
 
-          {/* TAB 5: SHOP & TITLES — Relic Exchange + Title Crest Gallery */}
+          {/* TAB 5: SHOP & TITLES */}
           {tab === 'shop' && (
-            <div className="grid gap-4 lg:grid-cols-2">
+            <div className={shopGridClass}>
               <div
                 className={`${world.frameClassName} p-5 text-slate-100 space-y-3`}
                 style={{ borderColor: world.palette.borderSubtle }}
@@ -1222,6 +1463,7 @@ export const HunterSystemView: React.FC = () => {
                         <ThemeButton
                           size="sm"
                           variant="primary"
+                          aria-label={`Buy ${displayName} for ${item.priceCoins} ${skin.currencyLabel}`}
                           disabled={hunter.coins < item.priceCoins}
                           onClick={() => {
                             if (actionLockRef.current) return;
@@ -1256,41 +1498,57 @@ export const HunterSystemView: React.FC = () => {
               >
                 <h4 className="text-sm font-bold text-white">Title Crest Gallery</h4>
                 <div className="space-y-2.5 text-xs">
-                  {HUNTER_TITLES.map((t) => {
-                    const isEquipped = hunter.equippedTitle === t.label;
+                  {titleEligibility.map((t) => {
                     return (
                       <div
                         key={t.id}
                         className="flex items-center justify-between gap-3 rounded-xl border p-3.5"
                         style={{
-                          borderColor: isEquipped
+                          borderColor: t.equipped
                             ? world.palette.borderActive
                             : 'rgba(255,255,255,0.1)',
-                          backgroundColor: isEquipped
+                          backgroundColor: t.equipped
                             ? `${world.palette.primaryAccent}1E`
                             : 'rgba(0,0,0,0.28)',
+                          opacity: t.unlocked ? 1 : 0.72,
                         }}
                       >
                         <div>
-                          <div className="font-bold text-white">[{t.label}]</div>
-                          <div className="mt-0.5 text-[11px] text-slate-400">{t.requirement}</div>
+                          <div className="flex items-center gap-1.5 font-bold text-white">
+                            {!t.unlocked && <Lock className="h-3.5 w-3.5 text-slate-400" />}
+                            <span>[{t.label}]</span>
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-slate-400">
+                            {t.unlocked ? t.requirement : t.reason || t.requirement}
+                          </div>
                         </div>
                         <ThemeButton
                           size="sm"
-                          variant={isEquipped ? 'secondary' : 'primary'}
-                          disabled={isEquipped}
+                          variant={t.equipped ? 'secondary' : 'primary'}
+                          disabled={t.equipped || !t.unlocked}
+                          aria-label={
+                            t.equipped
+                              ? `${t.label} currently equipped`
+                              : t.unlocked
+                              ? `Equip title ${t.label}`
+                              : `${t.label} locked`
+                          }
                           onClick={() => {
-                            const next = unlockAndEquipTitle(uid, t.label);
-                            setHunter(next);
-                            triggerConfirmedBanner(
-                              `title_${t.id}_${next.updatedAt}`,
-                              `${skin.systemTag} Title Equipped`,
-                              `Active crest updated to [${t.label}]`
-                            );
-                            showToast(`Equipped title: [${t.label}]`, 'success');
+                            const res = unlockAndEquipTitle(uid, t.id, { resolvedMistakesCount });
+                            setHunter(res.state);
+                            if (res.ok) {
+                              triggerConfirmedBanner(
+                                `title_${t.id}_${res.state.updatedAt}`,
+                                `${skin.systemTag} Title Equipped`,
+                                `Active crest updated to [${t.label}]`
+                              );
+                              showToast(`Equipped title: [${t.label}]`, 'success');
+                            } else {
+                              showToast(res.reason || 'Title requirement not yet met.', 'error');
+                            }
                           }}
                         >
-                          {isEquipped ? 'Equipped' : 'Equip'}
+                          {t.equipped ? 'Equipped' : t.unlocked ? 'Equip' : 'Locked'}
                         </ThemeButton>
                       </div>
                     );
@@ -1300,10 +1558,12 @@ export const HunterSystemView: React.FC = () => {
             </div>
           )}
 
-          {/* TAB 6: SUNDAY REPLAY — Chronicle of the Week */}
+          {/* TAB 6: SUNDAY REPLAY */}
           {tab === 'replay' && (
             <div
-              className={`${world.frameClassName} p-6 text-slate-100 space-y-5`}
+              className={`${world.frameClassName} p-6 text-slate-100 space-y-5 ${
+                isMinimal ? 'max-w-3xl mx-auto' : ''
+              }`}
               style={{ borderColor: world.palette.borderSubtle }}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1317,33 +1577,53 @@ export const HunterSystemView: React.FC = () => {
                   <h4 className="text-lg font-extrabold text-white">
                     Chronicle of the Week — {skin.name}
                   </h4>
+                  {replay && (
+                    <p className="text-[11px] text-slate-400 font-mono">
+                      Window: {replay.rangeStart} → {replay.rangeEnd} ({replay.timezone})
+                    </p>
+                  )}
                 </div>
                 <ThemeBadge tone="accent">Chapter {replaySlide + 1} / 5</ThemeBadge>
               </div>
 
-              {replay ? (
+              {replayError ? (
+                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-200">
+                  {replayError}
+                </div>
+              ) : replay ? (
                 <>
                   {(() => {
+                    const netRupees = replay.netCashflowPaise / 100;
+                    const netDisplay =
+                      netRupees < 0
+                        ? `-₹${Math.abs(netRupees).toFixed(0)}`
+                        : `₹${netRupees.toFixed(0)}`;
                     const slides = [
                       {
                         title: 'Peak Focus Window',
                         value: replay.peakFocusHour,
-                        sub: `${replay.totalFocusMinutes} total focus minutes logged`,
+                        sub:
+                          replay.totalFocusMinutes > 0
+                            ? `${replay.totalFocusMinutes} verified focus minutes (${replay.completedSessionCount} sessions)`
+                            : 'Complete a focus session this week to populate your peak window',
                       },
                       {
                         title: 'Top Subject / Focus Area',
                         value: replay.topSubjectOrTask,
-                        sub: 'Highest time investment recorded',
+                        sub:
+                          replay.totalFocusMinutes > 0
+                            ? 'Highest time investment recorded this week'
+                            : 'No subject hours recorded in this weekly window',
                       },
                       {
-                        title: 'Net Cashflow Saved',
-                        value: `₹${(replay.moneySavedPaise / 100).toFixed(0)}`,
-                        sub: 'Income minus logged expenses',
+                        title: 'Net Cashflow',
+                        value: netDisplay,
+                        sub: `Income ₹${(replay.incomeTotalPaise / 100).toFixed(0)} minus Expenses ₹${(replay.expenseTotalPaise / 100).toFixed(0)}`,
                       },
                       {
                         title: 'Mistakes Resolved',
                         value: `${replay.mistakesResolvedCount} Resolved`,
-                        sub: 'Converted into active mastery',
+                        sub: 'Resolved within this Monday–Sunday window',
                       },
                       {
                         title: `${skin.name} Standing`,
@@ -1391,15 +1671,15 @@ export const HunterSystemView: React.FC = () => {
                     >
                       Previous Chapter
                     </ThemeButton>
-                    <div className="flex items-center gap-2" role="tablist" aria-label="Chronicle Chapters">
+                    <div className="flex items-center gap-2" role="group" aria-label="Chronicle Chapters">
                       {[0, 1, 2, 3, 4].map((idx) => (
                         <button
                           key={idx}
                           type="button"
                           aria-label={`Go to chapter ${idx + 1}`}
-                          aria-selected={replaySlide === idx}
+                          aria-pressed={replaySlide === idx}
                           onClick={() => setReplaySlide(idx)}
-                          className="cursor-pointer h-2.5 rounded-full transition-all"
+                          className="cursor-pointer h-2.5 rounded-full transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
                           style={{
                             width: replaySlide === idx ? '24px' : '10px',
                             backgroundColor:
