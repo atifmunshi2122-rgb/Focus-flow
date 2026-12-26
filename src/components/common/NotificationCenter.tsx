@@ -204,16 +204,20 @@ export const NotificationCenter: React.FC = () => {
                   transition={profile.modal}
                   className="ff-card-elevated fixed flex flex-col z-[75] overflow-hidden shadow-2xl border border-[var(--ff-border-color)]"
                   style={{
+                    position: 'fixed',
                     top: `${panelPos.top}px`,
                     ...(panelPos.isMobile
                       ? { left: '0.5rem', right: '0.5rem', width: 'auto' }
                       : { right: `${panelPos.right}px`, width: 'min(24rem, calc(100vw - 1rem))' }),
-                    maxHeight: `calc(100dvh - ${panelPos.top + 12}px - env(safe-area-inset-bottom))`,
-                    boxShadow: '0 20px 40px -10px rgba(0, 0, 0, 0.4), 0 0 0 1px var(--ff-border-color)',
+                    maxHeight: `calc(100dvh - ${panelPos.top + 16}px - env(safe-area-inset-bottom))`,
+                    backgroundColor: 'color-mix(in oklab, var(--ff-bg-canvas, #0f172a) 92%, var(--ff-surface-elevated, #18181c))',
+                    backdropFilter: 'blur(20px)',
+                    WebkitBackdropFilter: 'blur(20px)',
+                    boxShadow: '0 24px 48px -12px rgba(0, 0, 0, 0.58), 0 0 0 1px var(--ff-border-color)',
                   }}
                 >
             {/* Panel Header */}
-            <div className="p-3.5 border-b border-[var(--ff-border-color)] bg-[var(--ff-surface-card)]">
+            <div className="shrink-0 p-3.5 border-b border-[var(--ff-border-color)] bg-black/15">
               <div className="flex items-center justify-between mb-2">
                 <div className="flex items-center gap-2">
                   <h3 className="text-sm font-bold text-[var(--ff-text-primary)]">
@@ -367,7 +371,7 @@ export const NotificationCenter: React.FC = () => {
             </div>
 
             {/* Panel Footer */}
-            <div className="shrink-0 px-4 py-2.5 border-t border-[var(--ff-border-color)] bg-[var(--ff-surface-card)] flex items-center justify-between text-xs">
+            <div className="shrink-0 px-4 py-2.5 border-t border-[var(--ff-border-color)] bg-black/15 flex items-center justify-between text-xs">
               <span className="text-[10px] text-[var(--ff-text-muted)]">
                 {activeNotifications.length} active alerts
               </span>

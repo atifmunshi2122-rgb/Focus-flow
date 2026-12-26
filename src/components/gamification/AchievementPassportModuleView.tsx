@@ -332,7 +332,7 @@ export const AchievementPassportModuleView: React.FC = () => {
                   FOCUSFLOW // HUNTER IDENTITY PROTOCOL
                 </span>
                 <span
-                  className="rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-semibold text-white"
+                  className="rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-semibold text-white whitespace-nowrap shrink-0"
                   style={{
                     borderColor: world.palette.borderActive,
                     backgroundColor: `${world.palette.primaryAccent}24`,

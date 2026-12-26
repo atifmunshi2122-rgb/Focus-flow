@@ -1,0 +1,486 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+
+const lsMap = new Map<string, string>();
+if (typeof globalThis.window === 'undefined') {
+  Object.defineProperty(globalThis, 'window', {
+    value: {
+      localStorage: {
+        getItem: (k: string) => lsMap.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          lsMap.set(k, String(v));
+        },
+        removeItem: (k: string) => {
+          lsMap.delete(k);
+        },
+        clear: () => {
+          lsMap.clear();
+        },
+      },
+      dispatchEvent: () => true,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
+      location: { pathname: '/', search: '', hash: '', href: 'http://localhost:3000/' },
+      history: { replaceState: () => {}, pushState: () => {} },
+    },
+    configurable: true,
+  });
+}
+if (typeof globalThis.localStorage === 'undefined') {
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: globalThis.window.localStorage,
+    configurable: true,
+  });
+}
+
+import { AppProvider } from '../src/context/AppContext.tsx';
+import { UnifiedRpgOverviewPanel } from '../src/components/gamification/UnifiedRpgOverviewPanel.tsx';
+import { getUnifiedRpgViewModel } from '../src/features/gamification/unified/unifiedRpgViewModel.ts';
+import {
+  saveUnifiedServerSnapshot,
+  type UnifiedServerHydrationSnapshot,
+} from '../src/features/gamification/unified/unifiedRpgStore.ts';
+import {
+  applyUnifiedActivityOnce,
+  createDefaultUnifiedCharacterProgress,
+} from '../src/features/gamification/unified/unifiedRpgEngine.ts';
+import type { UnifiedActivityEvent } from '../src/features/gamification/unified/unifiedRpgTypes.ts';
+import type { DatabaseSchema } from '../server/db.ts';
+import {
+  clearMemoryUnifiedStatesForTests,
+  loadUnifiedServerState,
+  migrateServerLegacyHunterCoins,
+  recordServerUnifiedEvent,
+} from '../server/unifiedRpgServerService.ts';
+
+function makeEmptyDb(): DatabaseSchema {
+  return {
+    users: [],
+    userSettings: [],
+    gamificationProfiles: [],
+    xpTransactions: [],
+    xpLedger: [],
+    studyTopics: [],
+    studyRevisions: [],
+    studyGoals: [],
+    focusSessions: [],
+    tasks: [],
+    bills: [],
+    savingsGoals: [],
+    habits: [],
+  } as unknown as DatabaseSchema;
+}
+
+function makeServerSnapshot(
+  overrides: Partial<UnifiedServerHydrationSnapshot> = {}
+): UnifiedServerHydrationSnapshot {
+  return {
+    ownerUid: 'uid_sync_test',
+    overallXp: 0,
+    overallLevel: 1,
+    currentLevelXp: 0,
+    levelXpRequired: 500,
+    progressPercent: 0,
+    rankStageId: 'E_MINUS',
+    rankTierId: 'E',
+    rankStageOrder: 1,
+    skillPointsTotal: 0,
+    skillPointsSpent: 0,
+    skillPointsAvailable: 0,
+    eligibleForNextTrial: false,
+    isMaxRankStage: false,
+    nextStageRequirements: null,
+    branchStats: {
+      academic: {
+        topicsMastered: 0,
+        revisionsCompleted: 0,
+        goalsCompleted: 0,
+        studySessionsCompleted: 0,
+      },
+      combat: {
+        verifiedFocusSessions: 0,
+        verifiedFocusMinutes: 0,
+        tasksCompleted: 0,
+        habitsCompleted: 0,
+        streakMilestones: 0,
+      },
+    },
+    wallet: {
+      balance: 0,
+      totalEarned: 0,
+      totalSpent: 0,
+      migratedLegacyCoins: 0,
+      legacyCoinsMigrated: false,
+      ownedItemIds: [],
+    },
+    quests: {},
+    inventory: { ownedItemIds: [], equippedBySlot: {} },
+    updatedAt: '2026-12-26T09:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function renderPanel(props: React.ComponentProps<typeof UnifiedRpgOverviewPanel>): string {
+  return renderToStaticMarkup(
+    React.createElement(
+      AppProvider,
+      null,
+      React.createElement(UnifiedRpgOverviewPanel, props)
+    )
+  );
+}
+
+test('1. Fresh matching server profile -> serverSynced=true and renders "Server Synced"', () => {
+  const uid = 'usr_guest';
+  saveUnifiedServerSnapshot(uid, makeServerSnapshot({ ownerUid: uid, overallXp: 14103, overallLevel: 10 }));
+
+  const vm = getUnifiedRpgViewModel({
+    uid,
+    authoritativeStudyXp: 14103,
+    authoritativeHydrated: true,
+    serverSnapshot: makeServerSnapshot({ ownerUid: uid, overallXp: 14103, overallLevel: 10 }),
+    serverSnapshotVerified: true,
+  });
+
+  assert.equal(vm.serverSynced, true);
+  assert.equal(vm.xpSyncMismatch, false);
+
+  const html = renderPanel({
+    authoritativeStudyXp: 14103,
+    authoritativeHydrated: true,
+    serverSnapshotVerified: true,
+    serverProfileError: null,
+    serverProfileLoading: false,
+  });
+  assert.ok(html.includes('Server Synced'));
+  assert.ok(!html.includes('Stale Snapshot'));
+  assert.ok(!html.includes('SYNC MISMATCH'));
+});
+
+test('2. Cached snapshot alone (unverified) -> never serverSynced, renders "Stale Snapshot"', () => {
+  const uid = 'usr_guest';
+  saveUnifiedServerSnapshot(uid, makeServerSnapshot({ ownerUid: uid, overallXp: 14103, overallLevel: 10 }));
+
+  const vm = getUnifiedRpgViewModel({
+    uid,
+    authoritativeStudyXp: 14103,
+    authoritativeHydrated: true,
+    serverSnapshot: makeServerSnapshot({ ownerUid: uid, overallXp: 14103, overallLevel: 10 }),
+    serverSnapshotVerified: false,
+  });
+
+  assert.equal(vm.sourceAuthority, 'server_unified_rpg');
+  assert.equal(vm.serverSynced, false);
+
+  const html = renderPanel({
+    authoritativeStudyXp: 14103,
+    authoritativeHydrated: true,
+    serverSnapshotVerified: false,
+    serverProfileError: null,
+    serverProfileLoading: false,
+  });
+  assert.ok(html.includes('Stale Snapshot'));
+  assert.ok(!html.includes('Server Synced'));
+});
+
+test('3. Successful response with wrong owner UID -> rejected by view model and callers', () => {
+  const vm = getUnifiedRpgViewModel({
+    uid: 'uid_alice',
+    authoritativeStudyXp: 14103,
+    authoritativeHydrated: true,
+    serverSnapshot: makeServerSnapshot({ ownerUid: 'uid_mallory', overallXp: 99999, overallLevel: 50 }),
+    serverSnapshotVerified: true,
+  });
+
+  assert.equal(vm.sourceAuthority, 'local_fallback');
+  assert.equal(vm.serverSynced, false);
+  assert.equal(vm.overallXp, 14103);
+
+  const hubSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/gamification/GamificationHubView.tsx'),
+    'utf8'
+  );
+  const hunterSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/gamification/HunterSystemView.tsx'),
+    'utf8'
+  );
+  assert.ok(hubSrc.includes('prof.ownerUid !== firebaseUser.uid'));
+  assert.ok(hunterSrc.includes('profile.ownerUid !== uid'));
+});
+
+test('4-6. HTTP 401, 503, and 500 propagate through api helpers and display clear visible errors', () => {
+  const apiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/api.ts'), 'utf8');
+  const unifiedStart = apiSrc.indexOf('getUnifiedRpgProfile: async');
+  const unifiedEnd = apiSrc.indexOf('recordUnifiedRpgEventWithResult:', unifiedStart);
+  assert.ok(!apiSrc.slice(unifiedStart, unifiedEnd).includes('return null;'));
+
+  const legacyStart = apiSrc.indexOf('getGamificationProfile: async');
+  const legacyEnd = apiSrc.indexOf('getUnifiedRpgProfile: async', legacyStart);
+  assert.ok(!apiSrc.slice(legacyStart, legacyEnd).includes('return null;'));
+
+  for (const statusMsg of [
+    'HTTP 401: Unauthorized — please sign in again.',
+    'HTTP 503: Service Unavailable — Firebase Admin credentials missing.',
+    'HTTP 500: Internal Server Error — Firestore read failed.',
+  ]) {
+    const html = renderPanel({
+      authoritativeStudyXp: 14103,
+      authoritativeHydrated: true,
+      serverSnapshotVerified: false,
+      serverProfileError: statusMsg,
+      serverProfileLoading: false,
+      onRetryServerProfile: () => {},
+    });
+    assert.ok(html.includes('SYNC FAILED'), `Expected SYNC FAILED banner for ${statusMsg}`);
+    assert.ok(html.includes(statusMsg), `Expected exact error text for ${statusMsg}`);
+    assert.ok(html.includes('Retry'));
+  }
+});
+
+test('7. Network failure with cached snapshot -> "SYNC FAILED — STALE SNAPSHOT" and Retry', () => {
+  const uid = 'usr_guest';
+  saveUnifiedServerSnapshot(uid, makeServerSnapshot({ ownerUid: uid, overallXp: 14103, overallLevel: 10 }));
+
+  const html = renderPanel({
+    authoritativeStudyXp: 14103,
+    authoritativeHydrated: true,
+    serverSnapshotVerified: false,
+    serverProfileError: 'Network error: failed to fetch',
+    serverProfileLoading: false,
+    onRetryServerProfile: () => {},
+  });
+
+  assert.ok(html.includes('Stale Snapshot'));
+  assert.ok(html.includes('SYNC FAILED — STALE SNAPSHOT'));
+  assert.ok(html.includes('Network error: failed to fetch'));
+  assert.ok(html.includes('Retry'));
+  assert.ok(!html.includes('Server Synced'));
+});
+
+test('8. Loading while cached snapshot exists -> "Checking Server", Retry success -> "Server Synced"', () => {
+  const uid = 'usr_guest';
+  saveUnifiedServerSnapshot(uid, makeServerSnapshot({ ownerUid: uid, overallXp: 14103, overallLevel: 10 }));
+
+  const loadingHtml = renderPanel({
+    authoritativeStudyXp: 14103,
+    authoritativeHydrated: true,
+    serverSnapshotVerified: false,
+    serverProfileError: null,
+    serverProfileLoading: true,
+  });
+  assert.ok(loadingHtml.includes('Checking Server'));
+  assert.ok(!loadingHtml.includes('Server Synced'));
+
+  const retriedHtml = renderPanel({
+    authoritativeStudyXp: 14103,
+    authoritativeHydrated: true,
+    serverSnapshotVerified: true,
+    serverProfileError: null,
+    serverProfileLoading: false,
+  });
+  assert.ok(retriedHtml.includes('Server Synced'));
+});
+
+test('9. Server XP 0 vs Study RPG XP 14,103 -> SYNC MISMATCH displayed, no automatic correction', () => {
+  const uid = 'usr_guest';
+  saveUnifiedServerSnapshot(uid, makeServerSnapshot({ ownerUid: uid, overallXp: 0, overallLevel: 1 }));
+
+  const vm = getUnifiedRpgViewModel({
+    uid,
+    authoritativeStudyXp: 14103,
+    authoritativeHydrated: true,
+    serverSnapshot: makeServerSnapshot({ ownerUid: uid, overallXp: 0, overallLevel: 1 }),
+    serverSnapshotVerified: true,
+  });
+
+  assert.equal(vm.sourceAuthority, 'server_unified_rpg');
+  assert.equal(vm.overallXp, 0, 'Must never overwrite server XP with client XP');
+  assert.equal(vm.serverXp, 0);
+  assert.equal(vm.studyRpgXp, 14103);
+  assert.equal(vm.xpSyncMismatch, true);
+  assert.equal(vm.serverUpdatedAt, '2026-12-26T09:00:00.000Z');
+
+  const html = renderPanel({
+    authoritativeStudyXp: 14103,
+    authoritativeHydrated: true,
+    serverSnapshotVerified: true,
+    serverProfileError: null,
+    serverProfileLoading: false,
+  });
+  assert.ok(html.includes('SYNC MISMATCH'));
+  assert.ok(html.includes('14,103 XP'));
+  assert.ok(html.includes('0 XP'));
+});
+
+test('10. Matching positive totals -> no mismatch', () => {
+  const vm = getUnifiedRpgViewModel({
+    uid: 'uid_sync_test',
+    authoritativeStudyXp: 14103,
+    authoritativeHydrated: true,
+    serverSnapshot: makeServerSnapshot({ overallXp: 14103, overallLevel: 10 }),
+    serverSnapshotVerified: true,
+  });
+
+  assert.equal(vm.xpSyncMismatch, false);
+  assert.equal(vm.serverSynced, true);
+  assert.equal(vm.serverXp, 14103);
+  assert.equal(vm.studyRpgXp, 14103);
+});
+
+test('11. Study RPG baseline loading/failure -> no fabricated comparison or mismatch', () => {
+  const loadingVm = getUnifiedRpgViewModel({
+    uid: 'uid_sync_test',
+    authoritativeStudyXp: 14103,
+    authoritativeHydrated: false,
+    serverSnapshot: makeServerSnapshot({ overallXp: 0, overallLevel: 1 }),
+    serverSnapshotVerified: true,
+  });
+  assert.equal(loadingVm.xpSyncMismatch, false);
+
+  const missingVm = getUnifiedRpgViewModel({
+    uid: 'uid_sync_test',
+    authoritativeStudyXp: null,
+    authoritativeHydrated: true,
+    serverSnapshot: makeServerSnapshot({ overallXp: 0, overallLevel: 1 }),
+    serverSnapshotVerified: true,
+  });
+  assert.equal(missingVm.xpSyncMismatch, false);
+  assert.equal(missingVm.studyRpgXp, null);
+
+  const hunterSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/gamification/HunterSystemView.tsx'),
+    'utf8'
+  );
+  assert.ok(hunterSrc.includes('api\n      .getGamificationProfile()') || hunterSrc.includes('.getGamificationProfile()'));
+  assert.ok(!hunterSrc.includes('setUnifiedAuthXp(profile.overallXp)'));
+  assert.ok(hunterSrc.includes('authoritativeStudyXp={studyRpgXp}'));
+  assert.equal(
+    (hunterSrc.match(/serverSnapshotVerified=\{unifiedProfileVerified\}/g) || []).length,
+    3
+  );
+});
+
+test('12. Switching accounts -> no cross-user snapshot leakage', () => {
+  saveUnifiedServerSnapshot(
+    'uid_account_a',
+    makeServerSnapshot({ ownerUid: 'uid_account_a', overallXp: 14103, overallLevel: 10 })
+  );
+  const vmB = getUnifiedRpgViewModel({
+    uid: 'uid_account_b',
+    authoritativeStudyXp: 250,
+    authoritativeHydrated: true,
+    serverSnapshot: makeServerSnapshot({ ownerUid: 'uid_account_a', overallXp: 14103, overallLevel: 10 }),
+    serverSnapshotVerified: true,
+  });
+  assert.equal(vmB.ownerUid, 'uid_account_b');
+  assert.equal(vmB.sourceAuthority, 'local_fallback');
+  assert.equal(vmB.serverSynced, false);
+  assert.equal(vmB.overallXp, 250);
+  assert.equal(vmB.serverXp, null);
+});
+
+test('13. Switching RPG worlds -> no XP, level, rank, or coin reset', () => {
+  const snap = makeServerSnapshot({
+    ownerUid: 'uid_world_test',
+    overallXp: 14103,
+    overallLevel: 10,
+    rankStageId: 'D',
+    rankTierId: 'D',
+    rankStageOrder: 5,
+    wallet: {
+      balance: 420,
+      totalEarned: 500,
+      totalSpent: 80,
+      migratedLegacyCoins: 0,
+      legacyCoinsMigrated: false,
+      ownedItemIds: [],
+    },
+  });
+  const solo = getUnifiedRpgViewModel({
+    uid: 'uid_world_test',
+    worldId: 'solo_leveling',
+    authoritativeStudyXp: 14103,
+    authoritativeHydrated: true,
+    serverSnapshot: snap,
+    serverSnapshotVerified: true,
+  });
+  const souls = getUnifiedRpgViewModel({
+    uid: 'uid_world_test',
+    worldId: 'soulsborne',
+    authoritativeStudyXp: 14103,
+    authoritativeHydrated: true,
+    serverSnapshot: snap,
+    serverSnapshotVerified: true,
+  });
+  assert.equal(souls.overallXp, solo.overallXp);
+  assert.equal(souls.overallLevel, solo.overallLevel);
+  assert.equal(souls.rankStageOrder, solo.rankStageOrder);
+  assert.equal(souls.coins, solo.coins);
+  assert.equal(souls.serverSynced, true);
+  assert.equal(souls.xpSyncMismatch, false);
+});
+
+test('14-15. Migration retry & replayed activity event mint no duplicate XP or coins', async () => {
+  const uid = 'guest_replay_test';
+  const baseChar = createDefaultUnifiedCharacterProgress(uid, {
+    unifiedRpgEnabled: true,
+  });
+  const event: UnifiedActivityEvent = {
+    eventId: 'evt_replay_task_1',
+    sourceKey: 'task:task_replay_1',
+    ownerUid: uid,
+    type: 'TASK_COMPLETED',
+    sourceRecordId: 'task_replay_1',
+    occurredAt: '2026-12-26T09:00:00.000Z',
+    verified: true,
+  };
+
+  const firstEngine = applyUnifiedActivityOnce(baseChar, event);
+  const secondEngine = applyUnifiedActivityOnce(firstEngine.state, event);
+  assert.equal(firstEngine.status, 'applied');
+  assert.equal(secondEngine.status, 'duplicate');
+  assert.equal(secondEngine.state.overallXp, firstEngine.state.overallXp);
+
+  clearMemoryUnifiedStatesForTests();
+  const db = makeEmptyDb();
+  // Seed baseline BEFORE the new task completes so baselineSourceKeys does not already contain task_replay_1
+  await loadUnifiedServerState(db, uid);
+
+  db.tasks.push({
+    id: 'task_replay_1',
+    userId: uid,
+    title: 'Solve DP sheet',
+    description: 'Practice DP problems',
+    priority: 'medium',
+    status: 'completed',
+    category: 'Study',
+    dueDate: '2026-12-26',
+    estimatedPomodoros: 1,
+    completedPomodoros: 1,
+    completedAt: '2026-12-26T09:00:00.000Z',
+    createdAt: '2026-12-26T08:00:00.000Z',
+    updatedAt: '2026-12-26T09:00:00.000Z',
+  });
+
+  const firstSrv = await recordServerUnifiedEvent(db, uid, event);
+  const replaySrv = await recordServerUnifiedEvent(db, uid, event);
+  assert.equal(firstSrv.status, 'applied');
+  assert.equal(replaySrv.status, 'duplicate');
+  assert.equal(replaySrv.xpAwarded, 0);
+  assert.equal(replaySrv.coinsAwarded, 0);
+  assert.equal(replaySrv.profile.overallXp, firstSrv.profile.overallXp);
+  assert.equal(replaySrv.profile.wallet.balance, firstSrv.profile.wallet.balance);
+
+  // Migration retry idempotency (second attempt applies zero extra coins/XP)
+  const firstMig = await migrateServerLegacyHunterCoins(db, uid, 10);
+  const secondMig = await migrateServerLegacyHunterCoins(db, uid, 10);
+  assert.equal(firstMig.applied, true);
+  assert.equal(secondMig.applied, false);
+  assert.equal(secondMig.reason, 'already_migrated');
+  assert.equal(secondMig.wallet.balance, firstMig.wallet.balance);
+});

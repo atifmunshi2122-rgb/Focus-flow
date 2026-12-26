@@ -63,6 +63,16 @@ export interface UnifiedRpgViewModel {
   isLoading: boolean;
   unifiedRpgEnabled: boolean;
   sourceAuthority: 'server_unified_rpg' | 'local_fallback';
+  /** True ONLY when a matching server snapshot AND a fresh authenticated server response succeeded. */
+  serverSynced: boolean;
+  /** Timestamp of the server snapshot currently backing this view model, when present. */
+  serverUpdatedAt: string | null;
+  /** Raw overall XP from the server snapshot when `server_unified_rpg` is active. */
+  serverXp: number | null;
+  /** Independent Study RPG `progress.totalXP` baseline used for parity checking (never blindly merged). */
+  studyRpgXp: number | null;
+  /** True when the server snapshot XP and independent Study RPG XP disagree. */
+  xpSyncMismatch: boolean;
   overallXp: number;
   overallLevel: number;
   currentLevelXp: number;
@@ -250,6 +260,7 @@ export function getUnifiedRpgViewModel(params: {
   hunterState?: HunterSystemState | null;
   unifiedState?: UnifiedCharacterProgress | null;
   serverSnapshot?: UnifiedServerHydrationSnapshot | null;
+  serverSnapshotVerified?: boolean;
 }): UnifiedRpgViewModel {
   const safeUid = params.uid?.trim() || 'usr_guest';
   const worldId = params.worldId?.trim() || 'solo_leveling';
@@ -322,12 +333,29 @@ export function getUnifiedRpgViewModel(params: {
       ? 100
       : nextStage?.promotionProgressPercent ?? 100;
 
+    const serverXp = Math.floor(serverSnap.overallXp);
+    const studyRpgXp = hasExplicitAuthXp
+      ? Math.floor(params.authoritativeStudyXp!)
+      : null;
+    const serverSynced =
+      hasServerAuthority && params.serverSnapshotVerified === true;
+    const xpSyncMismatch =
+      hasServerAuthority &&
+      params.authoritativeHydrated !== false &&
+      hasExplicitAuthXp &&
+      Math.floor(serverSnap.overallXp) !== Math.floor(params.authoritativeStudyXp!);
+
     return {
       ownerUid: safeUid,
       worldId,
       isLoading,
       unifiedRpgEnabled: state.unifiedRpgEnabled,
       sourceAuthority: 'server_unified_rpg',
+      serverSynced,
+      serverUpdatedAt: typeof serverSnap.updatedAt === 'string' ? serverSnap.updatedAt : null,
+      serverXp,
+      studyRpgXp,
+      xpSyncMismatch,
       overallXp: baselineXp,
       overallLevel: serverSnap.overallLevel,
       currentLevelXp: serverSnap.currentLevelXp ?? levelInfo.currentLevelXp,
@@ -426,6 +454,11 @@ export function getUnifiedRpgViewModel(params: {
     isLoading,
     unifiedRpgEnabled: state.unifiedRpgEnabled,
     sourceAuthority: 'local_fallback',
+    serverSynced: false,
+    serverUpdatedAt: null,
+    serverXp: null,
+    studyRpgXp: hasExplicitAuthXp ? Math.floor(params.authoritativeStudyXp!) : null,
+    xpSyncMismatch: false,
     overallXp: baselineXp,
     overallLevel: levelInfo.overallLevel,
     currentLevelXp: levelInfo.currentLevelXp,

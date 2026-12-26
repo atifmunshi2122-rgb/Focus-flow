@@ -484,7 +484,7 @@ export const FocusWellbeingMonitor: React.FC = () => {
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: 16, scale: 0.96 }}
           transition={{ duration: 0.2 }}
-          className="fixed bottom-[calc(5.2rem+env(safe-area-inset-bottom))] lg:bottom-6 right-4 z-[65] max-w-sm w-[calc(100vw-2rem)] rounded-2xl border border-[var(--ff-border-strong)] bg-[var(--ff-surface-elevated)] shadow-2xl p-3.5 backdrop-blur-xl"
+          className="fixed bottom-[calc(5.2rem+env(safe-area-inset-bottom))] lg:bottom-20 right-3 sm:right-5 z-[65] max-w-sm w-[calc(100vw-1.5rem)] rounded-2xl border border-[var(--ff-border-strong)] bg-[var(--ff-surface-elevated)] shadow-2xl p-3.5 backdrop-blur-xl"
           role="dialog"
           aria-label="Tag away time during focus session"
         >

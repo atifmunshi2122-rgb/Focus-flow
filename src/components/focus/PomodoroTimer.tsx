@@ -1486,6 +1486,8 @@ export const PomodoroTimer: React.FC = () => {
               <motion.circle
                 cx={baseSize / 2 + radius}
                 cy={baseSize / 2}
+                r={strokeWidth * 0.55}
+                initial={{ r: strokeWidth * 0.55 }}
                 fill="var(--ff-bg-canvas)"
                 stroke={isPaused ? '#f59e0b' : currentModeColors.ring}
                 strokeWidth={2.5}

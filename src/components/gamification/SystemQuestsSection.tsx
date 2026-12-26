@@ -307,7 +307,7 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
           })}
         </div>
 
-        <form onSubmit={handleCreatePersonal} className="grid gap-2 grid-cols-1 sm:grid-cols-4 pt-2 border-t border-current/10">
+        <form onSubmit={handleCreatePersonal} className="grid gap-2 grid-cols-1 md:grid-cols-2 xl:grid-cols-4 pt-2 border-t border-current/10">
           <input
             id="personal-quest-title"
             name="personalQuestTitle"
@@ -316,7 +316,7 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="New self-reported personal quest (0 verified XP)..."
-            className="ff-input sm:col-span-2 min-w-0"
+            className="ff-input md:col-span-2 min-w-0"
           />
           <input
             id="personal-quest-objective"

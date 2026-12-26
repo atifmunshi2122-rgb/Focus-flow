@@ -4115,11 +4115,7 @@ export const api = {
     achievements: import('../features/gamification/types.ts').Achievement[];
     transactions: import('../features/gamification/types.ts').XPTransaction[];
   } | null> => {
-    try {
-      return await request('/gamification/profile');
-    } catch {
-      return null;
-    }
+    return request('/gamification/profile');
   },
 
   getUnifiedRpgProfile: async (): Promise<{
@@ -4175,11 +4171,7 @@ export const api = {
     rpgState?: import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot['rpgState'];
     updatedAt: string;
   } | null> => {
-    try {
-      return await request('/gamification/unified-profile');
-    } catch {
-      return null;
-    }
+    return request('/gamification/unified-profile');
   },
 
   recordUnifiedRpgEventWithResult: async (

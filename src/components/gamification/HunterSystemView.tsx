@@ -170,44 +170,120 @@ export const HunterSystemView: React.FC = () => {
     setHunter(loadHunterState(uid, todayStr));
   }, [uid, todayStr, refreshKey]);
 
-  // Hydrate canonical Unified profile from authenticated server once per UID/refresh
+  // Hydrate canonical Unified profile AND independent Study RPG baseline once per UID/refresh
   // (zero polling, zero new Firestore listeners, cancelled guard on UID switch).
-  const [unifiedAuthXp, setUnifiedAuthXp] = useState<number | null>(null);
+  // NEVER substitute Unified profile.overallXp for Study RPG progress.totalXP.
+  const [studyRpgXp, setStudyRpgXp] = useState<number | null>(null);
+  const [studyRpgHydrated, setStudyRpgHydrated] = useState(false);
+  const [studyRpgError, setStudyRpgError] = useState<string | null>(null);
   const [unifiedServerSnap, setUnifiedServerSnap] = useState<UnifiedServerHydrationSnapshot | null>(() =>
     loadUnifiedServerSnapshot(uid)
   );
   const [unifiedHydrated, setUnifiedHydrated] = useState(false);
+  const [unifiedProfileLoading, setUnifiedProfileLoading] = useState(false);
+  const [unifiedProfileVerified, setUnifiedProfileVerified] = useState(false);
+  const [unifiedProfileError, setUnifiedProfileError] = useState<string | null>(null);
+  const [unifiedRetrySeq, setUnifiedRetrySeq] = useState(0);
   const [cosmeticBusyId, setCosmeticBusyId] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    setUnifiedAuthXp(null);
+    setStudyRpgXp(null);
+    setStudyRpgHydrated(false);
+    setStudyRpgError(null);
     setUnifiedServerSnap(loadUnifiedServerSnapshot(uid));
     setUnifiedHydrated(false);
+    setUnifiedProfileVerified(false);
+    setUnifiedProfileError(null);
     if (!uid || uid === 'usr_guest' || uid.startsWith('gst_')) {
       setUnifiedHydrated(true);
+      setStudyRpgHydrated(true);
+      setUnifiedProfileLoading(false);
       return;
     }
+
+    setUnifiedProfileLoading(true);
     void api
       .getUnifiedRpgProfile()
       .then((profile) => {
         if (cancelled) return;
-        if (profile && profile.ownerUid === uid && typeof profile.overallXp === 'number') {
-          setUnifiedAuthXp(profile.overallXp);
-          setUnifiedServerSnap(profile);
-          saveUnifiedServerSnapshot(uid, profile);
-          saveCachedAuthoritativeStudyXp(uid, profile.overallXp, {
-            allowLowerServerCorrection: true,
-          });
+        if (!profile) {
+          setUnifiedProfileVerified(false);
+          setUnifiedProfileError('Unified RPG profile response was empty.');
+          return;
+        }
+        if (profile.ownerUid !== uid) {
+          setUnifiedProfileVerified(false);
+          setUnifiedProfileError('Server profile owner UID did not match the signed-in account.');
+          return;
+        }
+        if (
+          typeof profile.overallXp !== 'number' ||
+          !Number.isFinite(profile.overallXp) ||
+          profile.overallXp < 0
+        ) {
+          setUnifiedProfileVerified(false);
+          setUnifiedProfileError('Server profile returned an invalid overall XP value.');
+          return;
+        }
+        setUnifiedProfileError(null);
+        setUnifiedServerSnap(profile);
+        saveUnifiedServerSnapshot(uid, profile);
+        setUnifiedProfileVerified(true);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setUnifiedProfileVerified(false);
+          setUnifiedProfileError(
+            err instanceof Error ? err.message : 'Could not load the Unified RPG profile.'
+          );
         }
       })
       .finally(() => {
-        if (!cancelled) setUnifiedHydrated(true);
+        if (!cancelled) {
+          setUnifiedHydrated(true);
+          setUnifiedProfileLoading(false);
+        }
       });
+
+    void api
+      .getGamificationProfile()
+      .then((studyData) => {
+        if (cancelled) return;
+        const rawTotal = studyData?.progress?.totalXP;
+        const ownerMatches =
+          !studyData?.profile?.userId || studyData.profile.userId === uid;
+        if (
+          ownerMatches &&
+          typeof rawTotal === 'number' &&
+          Number.isFinite(rawTotal) &&
+          rawTotal >= 0
+        ) {
+          const safeTotal = Math.floor(rawTotal);
+          setStudyRpgXp(safeTotal);
+          saveCachedAuthoritativeStudyXp(uid, safeTotal);
+          setStudyRpgError(null);
+        } else {
+          setStudyRpgXp(null);
+          setStudyRpgError('Independent Study RPG XP baseline was unavailable.');
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setStudyRpgXp(null);
+          setStudyRpgError(
+            err instanceof Error ? err.message : 'Could not load Study RPG baseline.'
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setStudyRpgHydrated(true);
+      });
+
     return () => {
       cancelled = true;
     };
-  }, [uid, todayStr, refreshKey]);
+  }, [uid, todayStr, refreshKey, unifiedRetrySeq]);
 
   useEffect(() => {
     const onUnifiedUpdate = () => {
@@ -222,12 +298,13 @@ export const HunterSystemView: React.FC = () => {
       getUnifiedRpgViewModel({
         uid,
         worldId: gameMode.activeTheme,
-        authoritativeStudyXp: unifiedAuthXp,
-        authoritativeHydrated: unifiedHydrated,
+        authoritativeStudyXp: studyRpgXp,
+        authoritativeHydrated: studyRpgHydrated && unifiedHydrated,
         hunterState: hunter,
         serverSnapshot: unifiedServerSnap,
+        serverSnapshotVerified: unifiedProfileVerified,
       }),
-    [uid, gameMode.activeTheme, unifiedAuthXp, unifiedHydrated, hunter, unifiedServerSnap]
+    [uid, gameMode.activeTheme, studyRpgXp, studyRpgHydrated, unifiedHydrated, hunter, unifiedServerSnap, unifiedProfileVerified]
   );
 
   useEffect(() => {
@@ -385,10 +462,15 @@ export const HunterSystemView: React.FC = () => {
         <div className="space-y-4">
           <UnifiedRpgOverviewPanel
             worldId={gameMode.activeTheme}
-            authoritativeStudyXp={unifiedAuthXp}
-            authoritativeHydrated={unifiedHydrated}
+            authoritativeStudyXp={studyRpgXp}
+            authoritativeHydrated={studyRpgHydrated}
+            studyRpgError={studyRpgError}
             hunterState={hunter}
             legacyCoins={hunter.coins}
+            serverSnapshotVerified={unifiedProfileVerified}
+            serverProfileError={unifiedProfileError}
+            serverProfileLoading={unifiedProfileLoading}
+            onRetryServerProfile={() => setUnifiedRetrySeq((n) => n + 1)}
             onOpenPassport={() => setCurrentTab('achievement_passport')}
           />
           <HunterAcademicProgressPanel
@@ -411,10 +493,15 @@ export const HunterSystemView: React.FC = () => {
       <div className="space-y-4">
         <UnifiedRpgOverviewPanel
           worldId={gameMode.activeTheme}
-          authoritativeStudyXp={unifiedAuthXp}
-          authoritativeHydrated={unifiedHydrated}
+          authoritativeStudyXp={studyRpgXp}
+          authoritativeHydrated={studyRpgHydrated}
+          studyRpgError={studyRpgError}
           hunterState={hunter}
           legacyCoins={hunter.coins}
+          serverSnapshotVerified={unifiedProfileVerified}
+          serverProfileError={unifiedProfileError}
+          serverProfileLoading={unifiedProfileLoading}
+          onRetryServerProfile={() => setUnifiedRetrySeq((n) => n + 1)}
           onOpenPassport={() => setCurrentTab('achievement_passport')}
         />
         <ThemeCard className="p-6 max-w-2xl mx-auto text-center space-y-4">
@@ -1229,10 +1316,15 @@ export const HunterSystemView: React.FC = () => {
             </div>
             <UnifiedRpgOverviewPanel
               worldId={gameMode.activeTheme}
-              authoritativeStudyXp={unifiedAuthXp}
-              authoritativeHydrated={unifiedHydrated}
+              authoritativeStudyXp={studyRpgXp}
+              authoritativeHydrated={studyRpgHydrated}
+              studyRpgError={studyRpgError}
               hunterState={hunter}
               legacyCoins={hunter.coins}
+              serverSnapshotVerified={unifiedProfileVerified}
+              serverProfileError={unifiedProfileError}
+              serverProfileLoading={unifiedProfileLoading}
+              onRetryServerProfile={() => setUnifiedRetrySeq((n) => n + 1)}
               onOpenPassport={() => setCurrentTab('achievement_passport')}
             />
             {/* Unified Academic Progression Panel (same component in Game Mode ON & OFF) */}

@@ -203,10 +203,10 @@ export default function AchievementCard({
               onClick={() => onSelect?.(achievement)}
               className="cursor-pointer min-w-0 text-left flex-1"
             >
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <h3 className="text-sm font-semibold text-[#F4F5FA] truncate">{achievement.title}</h3>
+              <div className="flex items-center gap-1.5 min-w-0">
+                <h3 className="text-sm font-semibold text-[#F4F5FA] truncate min-w-0">{achievement.title}</h3>
                 <span
-                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-semibold border ${style.badgeClass}`}
+                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-semibold border shrink-0 whitespace-nowrap ${style.badgeClass}`}
                 >
                   {style.label}
                 </span>

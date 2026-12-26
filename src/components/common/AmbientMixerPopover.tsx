@@ -27,8 +27,26 @@ const LAYERS: Array<{ id: AmbientLayerId; label: string }> = [
   { id: 'binaural40hz', label: '40Hz Binaural' },
 ];
 
-export const AmbientMixerPopover: React.FC = () => {
-  const [open, setOpen] = useState(false);
+interface AmbientMixerPopoverProps {
+  variant?: 'icon' | 'menu-row';
+  onOpenChange?: (open: boolean) => void;
+}
+
+export const AmbientMixerPopover: React.FC<AmbientMixerPopoverProps> = ({
+  variant = 'icon',
+  onOpenChange,
+}) => {
+  const [open, setOpenState] = useState(false);
+  const setOpen = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      setOpenState((prev) => {
+        const val = typeof next === 'function' ? next(prev) : next;
+        onOpenChange?.(val);
+        return val;
+      });
+    },
+    [onOpenChange]
+  );
   const [layers, setLayers] = useState<AmbientMixerState>(() => getAmbientMixerState());
   const [customPresets, setCustomPresets] = useState<AmbientMixerPreset[]>(() =>
     loadCustomMixerPresets()
@@ -98,26 +116,49 @@ export const AmbientMixerPopover: React.FC = () => {
   };
 
   return (
-    <div ref={containerRef} className="relative shrink-0">
-      <button
-        ref={triggerRef}
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className={`cursor-pointer relative flex items-center justify-center p-2 min-w-[38px] min-h-[38px] rounded-lg border transition-colors ${
-          isPlaying
-            ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
-            : 'border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]'
-        }`}
-        style={{ borderRadius: 'var(--ff-radius-button)' }}
-        title="Multi-Layer Ambient Sound Mixer"
-        aria-label="Multi-Layer Ambient Sound Mixer"
-        aria-expanded={open}
-      >
-        <Headphones className="w-3.5 h-3.5" />
-        {isPlaying && (
-          <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-        )}
-      </button>
+    <div ref={containerRef} className={variant === 'menu-row' ? 'relative w-full' : 'relative shrink-0'}>
+      {variant === 'menu-row' ? (
+        <button
+          ref={triggerRef}
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          aria-label="Multi-Layer Ambient Sound Mixer"
+          aria-expanded={open}
+          className={`cursor-pointer w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs transition-colors ${
+            isPlaying
+              ? 'bg-emerald-500/15 text-emerald-300'
+              : 'text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]'
+          }`}
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            <Headphones className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Ambient Mixer</span>
+          </span>
+          {isPlaying && (
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+          )}
+        </button>
+      ) : (
+        <button
+          ref={triggerRef}
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          className={`cursor-pointer relative flex items-center justify-center p-2 min-w-[38px] min-h-[38px] rounded-lg border transition-colors ${
+            isPlaying
+              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
+              : 'border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]'
+          }`}
+          style={{ borderRadius: 'var(--ff-radius-button)' }}
+          title="Multi-Layer Ambient Sound Mixer"
+          aria-label="Multi-Layer Ambient Sound Mixer"
+          aria-expanded={open}
+        >
+          <Headphones className="w-3.5 h-3.5" />
+          {isPlaying && (
+            <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+          )}
+        </button>
+      )}
 
       {open &&
         typeof document !== 'undefined' &&
@@ -127,11 +168,15 @@ export const AmbientMixerPopover: React.FC = () => {
             data-ff-portal-overlay="ambient-mixer"
             role="dialog"
             aria-label="Ambient Sound Mixer"
-            className="fixed w-[min(20rem,calc(100vw-1.5rem))] overflow-y-auto overscroll-contain rounded-2xl bg-[var(--ff-surface-elevated)] border border-[var(--ff-border-color)] shadow-2xl p-4 z-[80] space-y-3.5"
+            className="fixed w-[min(20rem,calc(100vw-1.5rem))] overflow-y-auto overscroll-contain rounded-2xl border border-[var(--ff-border-color)] shadow-2xl p-3.5 z-[85] space-y-2.5"
             style={{
               top: `${pos.top}px`,
               right: `${pos.right}px`,
-              maxHeight: `calc(100dvh - ${pos.top + 12}px - env(safe-area-inset-bottom))`,
+              maxHeight: `calc(100dvh - ${pos.top + 20}px - env(safe-area-inset-bottom))`,
+              backgroundColor: 'color-mix(in oklab, var(--ff-bg-canvas, #0f172a) 94%, var(--ff-surface-elevated, #18181c))',
+              backdropFilter: 'blur(20px)',
+              WebkitBackdropFilter: 'blur(20px)',
+              boxShadow: '0 24px 48px -12px rgba(0, 0, 0, 0.58), 0 0 0 1px var(--ff-border-color)',
             }}
           >
             <div className="flex items-center justify-between gap-2">
@@ -188,7 +233,7 @@ export const AmbientMixerPopover: React.FC = () => {
           </div>
 
           {/* Independent Layer Sliders */}
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             {LAYERS.map((layer) => {
               const pct = Math.round((layers[layer.id] || 0) * 100);
               return (

@@ -76,6 +76,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
   const activeStyle = getStyleDefinition(effectiveThemeConfig.styleId);
   const [isScrolled, setIsScrolled] = useState(false);
   const [utilitiesOpen, setUtilitiesOpen] = useState(false);
+  const [mixerMenuHidden, setMixerMenuHidden] = useState(false);
   const utilitiesRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -421,15 +422,34 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
             <SlidersHorizontal className="w-3.5 h-3.5" />
           </button>
           {utilitiesOpen && (
-            <div className="absolute right-0 top-full mt-2 w-60 max-w-[calc(100vw-1rem)] max-h-[calc(100dvh-5rem)] overflow-y-auto rounded-xl bg-[var(--ff-surface-elevated)] border border-[var(--ff-border-color)] shadow-2xl p-2 z-50 space-y-1.5">
-              <div className="px-1 pt-0.5">
-                <GameModeToggle fullWidth onActionComplete={() => setUtilitiesOpen(false)} />
-              </div>
-              <div className="px-2.5 py-1.5 flex items-center justify-between gap-2 rounded-lg bg-[var(--ff-surface-muted)]/60 text-xs text-[var(--ff-text-secondary)]">
-                <span className="font-medium">Ambient Mixer</span>
-                <AmbientMixerPopover />
+            <div
+              className={`absolute right-0 top-full mt-2 w-60 max-w-[calc(100vw-1rem)] max-h-[calc(100dvh-5rem)] overflow-y-auto rounded-xl border border-[var(--ff-border-color)] shadow-2xl p-2 z-50 space-y-1.5 transition-opacity ${
+                mixerMenuHidden ? 'opacity-0 pointer-events-none' : 'opacity-100'
+              }`}
+              style={{
+                backgroundColor: 'color-mix(in oklab, var(--ff-bg-canvas, #0f172a) 94%, var(--ff-surface-elevated, #18181c))',
+                backdropFilter: 'blur(20px)',
+                WebkitBackdropFilter: 'blur(20px)',
+                boxShadow: '0 24px 48px -12px rgba(0, 0, 0, 0.58), 0 0 0 1px var(--ff-border-color)',
+              }}
+            >
+              <div className="px-0.5 pt-0.5">
+                <GameModeToggle
+                  fullWidth
+                  onActionComplete={() => {
+                    setMixerMenuHidden(false);
+                    setUtilitiesOpen(false);
+                  }}
+                />
               </div>
               <div className="border-t border-[var(--ff-border-color)]/60 pt-1 space-y-0.5">
+                <AmbientMixerPopover
+                  variant="menu-row"
+                  onOpenChange={(isOpen) => {
+                    setMixerMenuHidden(isOpen);
+                    if (!isOpen) setUtilitiesOpen(false);
+                  }}
+                />
                 <button
                   type="button"
                   onClick={() => { togglePrivacyBlur(); setUtilitiesOpen(false); }}
@@ -693,7 +713,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
             <button
               type="button"
               onClick={signOutGoogle}
-              className="hidden sm:inline-flex p-1.5 rounded-lg text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)] transition-colors"
+              className="hidden sm:inline-flex items-center justify-center w-7 h-7 rounded-lg text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)] transition-colors shrink-0"
               title="Sign out of Google"
               aria-label="Sign out of Google"
             >

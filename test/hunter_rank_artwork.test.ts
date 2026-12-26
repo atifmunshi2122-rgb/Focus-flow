@@ -321,7 +321,7 @@ test('12-13. Passport manifest is unified with hunterRankArtwork and renders rea
     })
   );
   assert.ok(showcaseHtml.includes('data-passport-rank-gallery="soulsborne"'));
-  assert.ok(showcaseHtml.includes('grid-cols-2 sm:grid-cols-4 lg:grid-cols-7'));
+  assert.ok(showcaseHtml.includes('grid-cols-2 sm:grid-cols-4 xl:grid-cols-7'));
   assert.ok(showcaseHtml.includes('Tarnished'));
   assert.ok(showcaseHtml.includes('Elden Lord'));
   assert.ok(showcaseHtml.includes('data-passport-rank-status="current"'));

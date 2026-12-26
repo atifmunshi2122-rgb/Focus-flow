@@ -483,7 +483,7 @@ export const FloatingMiniChat: React.FC = () => {
         ) : (
           <MessageSquare className="w-4 h-4" />
         )}
-        <span className="text-xs font-bold hidden sm:inline">
+        <span className="text-xs font-bold hidden xl:inline">
           {isInDeepFocus ? 'Quiet Chat' : 'Squad Chat'}
         </span>
         {unreadCount > 0 && (

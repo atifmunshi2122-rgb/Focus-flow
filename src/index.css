@@ -87,10 +87,14 @@ html[data-design-style="oled"][data-theme-mode="dark"] .ff-mobile-nav {
   box-shadow: none;
 }
 
-/* Linear / Apple-Style Surface Depth & Hairline Top Highlight */
+/* Linear / Apple-Style Surface Depth & Hairline Top Highlight
+ * Guard position: relative so unlayered CSS never overrides Tailwind's fixed/absolute/sticky utilities. */
+.ff-card:not(.fixed):not(.absolute):not(.sticky),
+.ff-card-elevated:not(.fixed):not(.absolute):not(.sticky) {
+  position: relative;
+}
 .ff-card,
 .ff-card-elevated {
-  position: relative;
   transition: border-color 180ms ease, box-shadow 220ms ease, transform 180ms ease;
 }
 

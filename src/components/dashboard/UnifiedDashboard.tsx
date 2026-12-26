@@ -885,7 +885,7 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
       case 'clock_greeting':
         return (
           <ThemeCard
-            className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 py-4"
+            className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 py-4"
             style={{ backgroundImage: timeOfDayGlow }}
           >
             <div className="space-y-1 min-w-0">
@@ -2143,8 +2143,8 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
         )}
 
         {/* Subtab Switcher & Today's Focus Receipt Bar */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-2 rounded-2xl bg-[var(--ff-surface-card)] border border-[var(--ff-border-color)] min-w-0">
-          <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] max-w-full min-w-0">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 p-2 rounded-2xl bg-[var(--ff-surface-card)] border border-[var(--ff-border-color)] min-w-0">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar p-1 rounded-xl bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] max-w-full min-w-0">
             {[
               { id: 'overview', label: 'Overview', icon: Sparkles },
               { id: 'decisions', label: 'Decision Journal', icon: Brain },

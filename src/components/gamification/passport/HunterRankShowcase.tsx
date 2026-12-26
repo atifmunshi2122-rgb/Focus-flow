@@ -164,7 +164,7 @@ export const HunterRankShowcase: React.FC<HunterRankShowcaseProps> = ({
               Tier {currentEntry.rankOrder} of 7
             </span>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-2">
             {listWorldRankArtwork(world.worldId).map((rankEntry) => {
               const isCurrent = rankEntry.rankOrder === currentEntry.rankOrder;
               const isLocked = rankEntry.rankOrder > currentEntry.rankOrder;

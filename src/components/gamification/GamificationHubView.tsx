@@ -677,16 +677,54 @@ export const GamificationHubView: React.FC = () => {
   const [unifiedServerSnap, setUnifiedServerSnap] = useState<UnifiedServerHydrationSnapshot | null>(() =>
     loadUnifiedServerSnapshot(currentUserId)
   );
+  const [unifiedProfileError, setUnifiedProfileError] = useState<string | null>(null);
+  const [unifiedProfileLoading, setUnifiedProfileLoading] = useState(false);
+  const [unifiedProfileVerified, setUnifiedProfileVerified] = useState(false);
+  const [unifiedRetrySeq, setUnifiedRetrySeq] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     setUnifiedServerSnap(loadUnifiedServerSnapshot(currentUserId));
+    setUnifiedProfileVerified(false);
+    setUnifiedProfileError(null);
     if (firebaseUser?.uid) {
-      void api.getUnifiedRpgProfile().then((prof) => {
-        if (cancelled || !prof || prof.ownerUid !== firebaseUser.uid) return;
-        setUnifiedServerSnap(prof);
-        saveUnifiedServerSnapshot(firebaseUser.uid, prof);
-      });
+      setUnifiedProfileLoading(true);
+      void api
+        .getUnifiedRpgProfile()
+        .then((prof) => {
+          if (cancelled) return;
+          if (!prof) {
+            setUnifiedProfileVerified(false);
+            setUnifiedProfileError('Unified RPG profile response was empty.');
+            return;
+          }
+          if (prof.ownerUid !== firebaseUser.uid) {
+            setUnifiedProfileVerified(false);
+            setUnifiedProfileError('Server profile owner UID did not match the signed-in account.');
+            return;
+          }
+          if (typeof prof.overallXp !== 'number' || !Number.isFinite(prof.overallXp) || prof.overallXp < 0) {
+            setUnifiedProfileVerified(false);
+            setUnifiedProfileError('Server profile returned an invalid overall XP value.');
+            return;
+          }
+          setUnifiedProfileError(null);
+          setUnifiedServerSnap(prof);
+          saveUnifiedServerSnapshot(firebaseUser.uid, prof);
+          setUnifiedProfileVerified(true);
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          setUnifiedProfileVerified(false);
+          setUnifiedProfileError(
+            err instanceof Error ? err.message : 'Could not load the Unified RPG profile.'
+          );
+        })
+        .finally(() => {
+          if (!cancelled) setUnifiedProfileLoading(false);
+        });
+    } else {
+      setUnifiedProfileLoading(false);
     }
     const onUnified = () => setUnifiedServerSnap(loadUnifiedServerSnapshot(currentUserId));
     window.addEventListener(UNIFIED_RPG_UPDATED_EVENT, onUnified);
@@ -694,7 +732,7 @@ export const GamificationHubView: React.FC = () => {
       cancelled = true;
       window.removeEventListener(UNIFIED_RPG_UPDATED_EVENT, onUnified);
     };
-  }, [currentUserId, firebaseUser?.uid, refreshKey]);
+  }, [currentUserId, firebaseUser?.uid, refreshKey, unifiedRetrySeq]);
 
   const hunterAcademicSummary = useMemo(() => {
     const h = loadHunterState(currentUserId, todayStr);
@@ -713,8 +751,9 @@ export const GamificationHubView: React.FC = () => {
         authoritativeHydrated: !loading,
         hunterState: hunterAcademicSummary.hunter,
         serverSnapshot: unifiedServerSnap,
+        serverSnapshotVerified: unifiedProfileVerified,
       }),
-    [currentUserId, progress.totalXP, loading, hunterAcademicSummary.hunter, unifiedServerSnap]
+    [currentUserId, progress.totalXP, loading, hunterAcademicSummary.hunter, unifiedServerSnap, unifiedProfileVerified]
   );
 
   useEffect(() => {
@@ -1070,6 +1109,10 @@ export const GamificationHubView: React.FC = () => {
         authoritativeHydrated={!loading}
         hunterState={hunterAcademicSummary.hunter}
         legacyCoins={hunterAcademicSummary.coins}
+        serverSnapshotVerified={unifiedProfileVerified}
+        serverProfileError={unifiedProfileError}
+        serverProfileLoading={unifiedProfileLoading}
+        onRetryServerProfile={() => setUnifiedRetrySeq((n) => n + 1)}
         onOpenPassport={() => setCurrentTab('achievement_passport')}
       />
 

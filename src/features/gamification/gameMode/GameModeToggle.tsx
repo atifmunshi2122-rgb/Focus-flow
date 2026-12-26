@@ -197,14 +197,18 @@ export const GameModeToggle: React.FC<GameModeToggleProps> = ({
                 1. Choose Theme Pack
               </div>
               <div className="grid gap-2 sm:grid-cols-2">
-                {GAME_THEME_SKINS.map((skin) => {
+                {GAME_THEME_SKINS.map((skin, idx) => {
                   const active = selectedTheme === skin.id;
+                  const isOrphanLast =
+                    idx === GAME_THEME_SKINS.length - 1 && GAME_THEME_SKINS.length % 2 === 1;
                   return (
                     <button
                       key={skin.id}
                       type="button"
                       onClick={() => setSelectedTheme(skin.id)}
                       className={`rounded-xl border p-3 text-left transition-all ${
+                        isOrphanLast ? 'sm:col-span-2' : ''
+                      } ${
                         active ? '' : 'border-white/15 bg-white/5 hover:bg-white/10'
                       }`}
                       style={

@@ -24,6 +24,8 @@ import {
   ChevronDown,
   ChevronUp,
   ArrowRightLeft,
+  AlertTriangle,
+  RotateCcw,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { api } from '../../lib/api.ts';
@@ -49,8 +51,13 @@ interface UnifiedRpgOverviewPanelProps {
   worldId?: string;
   authoritativeStudyXp?: number | null;
   authoritativeHydrated?: boolean;
+  studyRpgError?: string | null;
   hunterState?: HunterSystemState | null;
   legacyCoins?: number;
+  serverSnapshotVerified?: boolean;
+  serverProfileError?: string | null;
+  serverProfileLoading?: boolean;
+  onRetryServerProfile?: () => void;
   onWorldChange?: (worldId: string) => void;
   onOpenPassport?: () => void;
 }
@@ -59,8 +66,13 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
   worldId = 'solo_leveling',
   authoritativeStudyXp,
   authoritativeHydrated = true,
+  studyRpgError = null,
   hunterState,
   legacyCoins,
+  serverSnapshotVerified = false,
+  serverProfileError = null,
+  serverProfileLoading = false,
+  onRetryServerProfile,
   onWorldChange,
   onOpenPassport,
 }) => {
@@ -115,9 +127,13 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
         hunterState,
         unifiedState,
         serverSnapshot: serverSnap,
+        serverSnapshotVerified,
       }),
-    [uid, selectedWorld, authoritativeStudyXp, authoritativeHydrated, hunterState, unifiedState, serverSnap]
+    [uid, selectedWorld, authoritativeStudyXp, authoritativeHydrated, hunterState, unifiedState, serverSnap, serverSnapshotVerified]
   );
+
+  // Block wallet & server mutations while a cached snapshot is not freshly verified
+  const mutationsBlocked = vm.sourceAuthority === 'server_unified_rpg' && !vm.serverSynced;
 
   // When server wallet is hydrated, ALWAYS trust server balance (never override spent coins with stale legacy balance)
   const displayedCoins = vm.walletHydrated
@@ -225,6 +241,31 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
     }
   };
 
+  const formattedUpdatedAt = useMemo(() => {
+    if (!vm.serverUpdatedAt) return null;
+    const d = new Date(vm.serverUpdatedAt);
+    if (Number.isNaN(d.getTime())) return vm.serverUpdatedAt;
+    return d.toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }, [vm.serverUpdatedAt]);
+
+  const hasCachedServerSnapshot = vm.sourceAuthority === 'server_unified_rpg';
+  const syncBadge = serverProfileError
+    ? hasCachedServerSnapshot
+      ? { tone: 'warning' as const, label: 'Stale Snapshot' }
+      : { tone: 'danger' as const, label: 'Sync Failed' }
+    : serverProfileLoading && hasCachedServerSnapshot
+      ? { tone: 'info' as const, label: 'Checking Server' }
+      : vm.serverSynced
+        ? { tone: 'success' as const, label: 'Server Synced' }
+        : hasCachedServerSnapshot
+          ? { tone: 'warning' as const, label: 'Stale Snapshot' }
+          : { tone: 'neutral' as const, label: 'Local / Offline' };
+
   return (
     <ThemeCard className="p-5 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -238,9 +279,15 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
                 Unified Character Identity
               </h3>
               <ThemeBadge tone="info">21-Stage Rank</ThemeBadge>
-              <ThemeBadge tone={vm.sourceAuthority === 'server_unified_rpg' ? 'success' : 'neutral'}>
-                {vm.sourceAuthority === 'server_unified_rpg' ? 'Server Synced' : 'Local / Offline'}
-              </ThemeBadge>
+              <ThemeBadge tone={syncBadge.tone}>{syncBadge.label}</ThemeBadge>
+              {vm.xpSyncMismatch && (
+                <ThemeBadge tone="warning">SYNC MISMATCH</ThemeBadge>
+              )}
+              {formattedUpdatedAt && hasCachedServerSnapshot && (
+                <span className="text-[10px] font-mono text-[var(--ff-text-muted)]">
+                  Snapshot: {formattedUpdatedAt}
+                </span>
+              )}
               {vm.eligibleForNextTrial && (
                 <ThemeBadge tone="warning">Trial Ready</ThemeBadge>
               )}
@@ -256,7 +303,8 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
             <ThemeButton
               size="sm"
               variant="primary"
-              disabled={trialBusy}
+              disabled={trialBusy || mutationsBlocked}
+              title={mutationsBlocked ? 'Refresh and verify the server profile before completing a trial.' : undefined}
               onClick={() => void handleCompleteTrial()}
             >
               <Award className="w-3.5 h-3.5 mr-1.5" />
@@ -277,25 +325,103 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
       </div>
 
       {/* World / Theme selector — changes presentation labels ONLY, never XP/Level/Rank/Coins */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1">
-        {Object.values(UNIFIED_THEME_PRESENTATION).map((w) => (
-          <button
-            key={w.worldId}
-            type="button"
-            onClick={() => {
-              setSelectedWorld(w.worldId);
-              onWorldChange?.(w.worldId);
-            }}
-            className={`px-3 py-1.5 rounded-lg text-xs font-medium border shrink-0 transition-colors ${
-              selectedWorld === w.worldId
-                ? 'border-[var(--ff-accent)] bg-[var(--ff-accent)]/15 text-[var(--ff-text-primary)]'
-                : 'border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)] text-[var(--ff-text-muted)]'
-            }`}
-          >
-            {w.worldId.replace('_', ' ')}
-          </button>
-        ))}
+      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+        {Object.values(UNIFIED_THEME_PRESENTATION).map((w) => {
+          const prettyLabel =
+            w.worldId === 'minimal_rpg'
+              ? 'Minimal RPG'
+              : w.worldId
+                  .split('_')
+                  .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+                  .join(' ');
+          return (
+            <button
+              key={w.worldId}
+              type="button"
+              onClick={() => {
+                setSelectedWorld(w.worldId);
+                onWorldChange?.(w.worldId);
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium border shrink-0 whitespace-nowrap transition-colors ${
+                selectedWorld === w.worldId
+                  ? 'border-[var(--ff-accent)] bg-[var(--ff-accent)]/15 text-[var(--ff-text-primary)]'
+                  : 'border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)] text-[var(--ff-text-muted)]'
+              }`}
+            >
+              {prettyLabel}
+            </button>
+          );
+        })}
       </div>
+
+      {/* Explicit API Error Banner (never masquerade a failed fetch as Server Synced) */}
+      {serverProfileError && (
+        <div
+          role="alert"
+          data-testid="unified-profile-error-banner"
+          className="p-3.5 rounded-xl border border-amber-500/40 bg-amber-500/10 flex flex-wrap items-center justify-between gap-3 text-xs"
+        >
+          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <div className="min-w-0 space-y-0.5">
+              <div className="font-bold text-amber-200">
+                {hasCachedServerSnapshot ? 'SYNC FAILED — STALE SNAPSHOT' : 'SYNC FAILED'}
+              </div>
+              <p className="text-[var(--ff-text-muted)] break-words">
+                {serverProfileError}
+                {hasCachedServerSnapshot && formattedUpdatedAt
+                  ? ` Showing cached server snapshot from ${formattedUpdatedAt}. Wallet mutations are paused until re-verified.`
+                  : ''}
+              </p>
+            </div>
+          </div>
+          {onRetryServerProfile && (
+            <ThemeButton size="sm" variant="secondary" onClick={onRetryServerProfile}>
+              <RotateCcw className="w-3.5 h-3.5 mr-1.5" />
+              Retry
+            </ThemeButton>
+          )}
+        </div>
+      )}
+
+      {/* Explicit Server vs Independent Study RPG XP Mismatch Guard (diagnostic only — never merges) */}
+      {vm.xpSyncMismatch && vm.serverXp !== null && vm.studyRpgXp !== null && (
+        <div
+          role="status"
+          data-testid="unified-xp-mismatch-banner"
+          className="p-3.5 rounded-xl border border-amber-500/40 bg-amber-500/10 flex flex-wrap items-center justify-between gap-3 text-xs"
+        >
+          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <div className="min-w-0 space-y-0.5">
+              <div className="font-bold text-amber-200">SYNC MISMATCH</div>
+              <p className="text-[var(--ff-text-muted)] break-words">
+                Unified Server XP: <strong className="text-[var(--ff-text-primary)]">{vm.serverXp.toLocaleString()} XP</strong>{' '}
+                · Study RPG XP: <strong className="text-[var(--ff-text-primary)]">{vm.studyRpgXp.toLocaleString()} XP</strong>
+                {formattedUpdatedAt ? ` · Server updatedAt: ${formattedUpdatedAt}` : ''}.
+                Neither balance has been overwritten or summed. Reconcile only after inspecting the authenticated server baseline.
+              </p>
+            </div>
+          </div>
+          {onRetryServerProfile && (
+            <ThemeButton size="sm" variant="secondary" onClick={onRetryServerProfile}>
+              <RotateCcw className="w-3.5 h-3.5 mr-1.5" />
+              Retry
+            </ThemeButton>
+          )}
+        </div>
+      )}
+
+      {/* Independent Study RPG Baseline Unavailable Notice (no fabricated comparison) */}
+      {!vm.xpSyncMismatch && studyRpgError && hasCachedServerSnapshot && (
+        <div
+          role="status"
+          data-testid="study-rpg-baseline-error"
+          className="px-3.5 py-2.5 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)] text-[11px] text-[var(--ff-text-muted)]"
+        >
+          Study RPG baseline unavailable for parity check: {studyRpgError}
+        </div>
+      )}
 
       {/* Single Player Status Plate (loading skeleton prevents Level 1 / 0 XP flash) */}
       {vm.isLoading ? (
@@ -382,7 +508,8 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
           <ThemeButton
             size="sm"
             variant="primary"
-            disabled={importBusy || importableLegacyCoins <= 0}
+            disabled={importBusy || importableLegacyCoins <= 0 || mutationsBlocked}
+            title={mutationsBlocked ? 'Verify server profile before importing legacy coins.' : undefined}
             onClick={() => void handleReviewedLegacyCoinImport()}
           >
             {importBusy
@@ -455,7 +582,8 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
                           <ThemeButton
                             size="sm"
                             variant="secondary"
-                            disabled={!prereqMet || !canAfford || busy}
+                            disabled={!prereqMet || !canAfford || busy || mutationsBlocked}
+                            title={mutationsBlocked ? 'Verify server profile before unlocking skills.' : undefined}
                             onClick={() => void handleUnlockSkill(node.id)}
                           >
                             {busy ? 'Unlocking…' : !prereqMet ? 'Locked' : `Unlock (${node.costPoints} SP)`}

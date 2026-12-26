@@ -49,11 +49,11 @@ const ATMOSPHERES: Record<
 };
 
 const FlipCard: React.FC<{ value: string; label: string }> = ({ value, label }) => (
-  <div className="flex flex-col items-center gap-2">
-    <div className="relative w-24 h-28 sm:w-40 sm:h-44 rounded-2xl sm:rounded-3xl bg-gradient-to-b from-[#162038] via-[#0f172a] to-[#0b1120] border border-white/12 shadow-[0_20px_50px_-15px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.12)] flex items-center justify-center overflow-hidden select-none">
+  <div className="flex flex-col items-center gap-1.5 sm:gap-2">
+    <div className="relative w-24 h-28 [@media(max-height:540px)]:w-20 [@media(max-height:540px)]:h-20 sm:w-40 sm:h-44 rounded-2xl sm:rounded-3xl bg-gradient-to-b from-[#162038] via-[#0f172a] to-[#0b1120] border border-white/12 shadow-[0_20px_50px_-15px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.12)] flex items-center justify-center overflow-hidden select-none">
       {/* Upper subtle sheen */}
       <div className="pointer-events-none absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/[0.06] to-transparent" />
-      <span className="font-mono tabular-nums text-5xl sm:text-8xl font-black tracking-tight text-white">
+      <span className="font-mono tabular-nums text-5xl [@media(max-height:540px)]:text-4xl sm:text-8xl font-black tracking-tight text-white">
         {value}
       </span>
       {/* Center split-flap hinge line */}
@@ -95,6 +95,8 @@ export const CinemaZenOverlay: React.FC = () => {
 
   useEffect(() => {
     if (!fullScreenFocus) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setFullScreenFocus(false);
@@ -107,7 +109,10 @@ export const CinemaZenOverlay: React.FC = () => {
       }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKey);
+    };
   }, [fullScreenFocus, setFullScreenFocus, isRunning, pauseTimer, startTimer]);
 
   if (!fullScreenFocus) return null;
@@ -151,7 +156,7 @@ export const CinemaZenOverlay: React.FC = () => {
       role="dialog"
       aria-modal="true"
       aria-label="Cinema Zen Focus Mode"
-      className={`fixed inset-0 z-[80] bg-gradient-to-br ${atm.bg} text-slate-100 flex flex-col justify-between gap-4 p-4 sm:p-8 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto overflow-x-hidden`}
+      className={`fixed inset-0 z-[80] bg-gradient-to-br ${atm.bg} text-slate-100 flex flex-col justify-between gap-3 sm:gap-4 p-3 sm:p-8 [@media(max-height:540px)]:p-3 [@media(max-height:540px)]:gap-2 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] overflow-y-auto overflow-x-hidden`}
     >
       {/* Subtle Breathing Ambient Orbs */}
       <div
@@ -222,7 +227,7 @@ export const CinemaZenOverlay: React.FC = () => {
       </div>
 
       {/* Center Stage: Task Pill + Flip Clock / Radial Ring + Controls */}
-      <div className="relative z-10 flex flex-col items-center justify-center gap-5 sm:gap-7 my-auto py-2">
+      <div className="relative z-10 flex flex-col items-center justify-center gap-4 sm:gap-7 [@media(max-height:540px)]:gap-2.5 my-auto py-1">
         <div className="px-4 py-1.5 rounded-full bg-white/[0.06] border border-white/12 text-xs sm:text-sm font-semibold text-slate-200 max-w-md truncate">
           {focusLabel}
         </div>
