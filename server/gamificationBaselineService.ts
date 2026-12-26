@@ -520,7 +520,9 @@ export async function seedBaselineGamificationStateOnce(
   const stateRef = adminDb.collection('users').doc(userId).collection('gamification').doc('state');
 
   try {
-    return await adminDb.runTransaction(async (tx) => {
+    let committedBundle: SeededBaselineBundle | null = null;
+    const txResult = await adminDb.runTransaction(async (tx) => {
+      committedBundle = null;
       const snap = await tx.get(stateRef);
       const now = new Date();
       const nowIso = now.toISOString();
@@ -558,13 +560,7 @@ export async function seedBaselineGamificationStateOnce(
         baselineSeedSource: 'firestore_reconciliation_v1',
         updatedAt: nowIso,
       });
-
-      // Keep in-process caches coherent immediately after commit
-      db.gamificationProfiles = db.gamificationProfiles || [];
-      const idx = db.gamificationProfiles.findIndex((p) => p.userId === userId);
-      if (idx >= 0) db.gamificationProfiles[idx] = bundle.profile;
-      else db.gamificationProfiles.push(bundle.profile);
-      cacheMemoryUnifiedState(userId, bundle.unifiedState);
+      committedBundle = bundle;
 
       return {
         status: 'seeded' as const,
@@ -582,6 +578,18 @@ export async function seedBaselineGamificationStateOnce(
         unifiedState: bundle.unifiedState,
       };
     });
+
+    // Update in-process caches STRICTLY after Firestore transaction commits successfully
+    if (txResult.status === 'seeded' && committedBundle) {
+      const seededBundle: SeededBaselineBundle = committedBundle;
+      db.gamificationProfiles = db.gamificationProfiles || [];
+      const idx = db.gamificationProfiles.findIndex((p) => p.userId === userId);
+      if (idx >= 0) db.gamificationProfiles[idx] = seededBundle.profile;
+      else db.gamificationProfiles.push(seededBundle.profile);
+      cacheMemoryUnifiedState(userId, seededBundle.unifiedState);
+    }
+
+    return txResult;
   } catch (err) {
     if (err instanceof GamificationPersistenceError) throw err;
     throw new GamificationPersistenceError(

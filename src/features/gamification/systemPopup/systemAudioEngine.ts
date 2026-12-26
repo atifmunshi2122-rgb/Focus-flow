@@ -172,6 +172,11 @@ let gestureListenerInstalled = false;
 const decodedVoiceCache = new Map<string, AudioBuffer>();
 const missingVoiceUrls = new Set<string>();
 const stateListeners = new Set<(state: SystemAudioEngineState) => void>();
+const activePlaybackHandles = new Set<() => void>();
+
+export function getActivePlaybackCountForTests(): number {
+  return activePlaybackHandles.size;
+}
 
 export function isSpeechSynthesisSupported(): boolean {
   return (
@@ -233,6 +238,7 @@ export function subscribeSystemAudioState(cb: (state: SystemAudioEngineState) =>
 }
 
 export function resetSystemAudioEngineForTests(): void {
+  stopAllSystemAudio();
   sharedCtx = null;
   reverbBuffer = null;
   autoplayBlocked = false;
@@ -240,6 +246,7 @@ export function resetSystemAudioEngineForTests(): void {
   decodedVoiceCache.clear();
   missingVoiceUrls.clear();
   stateListeners.clear();
+  activePlaybackHandles.clear();
 }
 
 function ensureAudioContext(): AudioContext | null {
@@ -376,8 +383,9 @@ function scheduleTone(params: {
   duration: number;
   peakGain: number;
   pan?: number;
+  stopList?: Array<{ stop: () => void }>;
 }): void {
-  const { ctx, dest, type, freqStart, freqEnd, startAt, duration, peakGain, pan = 0 } = params;
+  const { ctx, dest, type, freqStart, freqEnd, startAt, duration, peakGain, pan = 0, stopList } = params;
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
   osc.type = type;
@@ -401,6 +409,23 @@ function scheduleTone(params: {
   }
   osc.start(startAt);
   osc.stop(startAt + duration + 0.03);
+  if (stopList) {
+    stopList.push({
+      stop: () => {
+        try {
+          osc.stop();
+        } catch {
+          // ignore if already stopped
+        }
+        try {
+          osc.disconnect();
+          gain.disconnect();
+        } catch {
+          // ignore
+        }
+      },
+    });
+  }
 }
 
 /** Plays original synthesized holographic sound cue. Never clips or throws. */
@@ -435,15 +460,16 @@ export async function playSystemSoundEffect(
   const effectiveGain = clamp01(prefs.masterVolume * prefs.soundVolume * 0.55, 0.25);
   const reverbMix = cue === 'rank_evolution' ? 0.42 : cue === 'level_up' ? 0.35 : 0.24;
   const { input, cleanup } = createOutputBus(ctx, effectiveGain, reverbMix);
+  const stopList: Array<{ stop: () => void }> = [];
   const now = ctx.currentTime + 0.01;
   let cleanupMs = 1800;
 
   if (cue === 'quest_arrived' || cue === 'weekly_arrived') {
     // Holographic metallic chime + gentle low pulse
-    scheduleTone({ ctx, dest: input, type: 'sine', freqStart: 92, freqEnd: 56, startAt: now, duration: 0.48, peakGain: 0.28 });
-    scheduleTone({ ctx, dest: input, type: 'triangle', freqStart: 587.33, startAt: now, duration: 0.55, peakGain: 0.22, pan: -0.35 });
-    scheduleTone({ ctx, dest: input, type: 'sine', freqStart: 880, startAt: now + 0.07, duration: 0.65, peakGain: 0.2, pan: 0.35 });
-    scheduleTone({ ctx, dest: input, type: 'sine', freqStart: 1318.5, startAt: now + 0.14, duration: 0.72, peakGain: 0.11, pan: 0 });
+    scheduleTone({ ctx, dest: input, type: 'sine', freqStart: 92, freqEnd: 56, startAt: now, duration: 0.48, peakGain: 0.28, stopList });
+    scheduleTone({ ctx, dest: input, type: 'triangle', freqStart: 587.33, startAt: now, duration: 0.55, peakGain: 0.22, pan: -0.35, stopList });
+    scheduleTone({ ctx, dest: input, type: 'sine', freqStart: 880, startAt: now + 0.07, duration: 0.65, peakGain: 0.2, pan: 0.35, stopList });
+    scheduleTone({ ctx, dest: input, type: 'sine', freqStart: 1318.5, startAt: now + 0.14, duration: 0.72, peakGain: 0.11, pan: 0, stopList });
     cleanupMs = 1900;
   } else if (cue === 'quest_completed') {
     // Crystalline completion triad
@@ -458,14 +484,15 @@ export async function playSystemSoundEffect(
         duration: 0.68,
         peakGain: 0.2,
         pan: (idx - 1.5) * 0.25,
+        stopList,
       });
     });
-    scheduleTone({ ctx, dest: input, type: 'sine', freqStart: 146.83, startAt: now, duration: 0.75, peakGain: 0.2 });
+    scheduleTone({ ctx, dest: input, type: 'sine', freqStart: 146.83, startAt: now, duration: 0.75, peakGain: 0.2, stopList });
     cleanupMs = 2100;
   } else if (cue === 'level_up') {
     // Deep cinematic bass impact + ascending shimmer
-    scheduleTone({ ctx, dest: input, type: 'sine', freqStart: 98, freqEnd: 38, startAt: now, duration: 0.85, peakGain: 0.42 });
-    scheduleTone({ ctx, dest: input, type: 'triangle', freqStart: 196, freqEnd: 293.66, startAt: now + 0.04, duration: 0.75, peakGain: 0.16 });
+    scheduleTone({ ctx, dest: input, type: 'sine', freqStart: 98, freqEnd: 38, startAt: now, duration: 0.85, peakGain: 0.42, stopList });
+    scheduleTone({ ctx, dest: input, type: 'triangle', freqStart: 196, freqEnd: 293.66, startAt: now + 0.04, duration: 0.75, peakGain: 0.16, stopList });
     [440, 554.37, 659.25, 880, 1318.51].forEach((f, idx) => {
       scheduleTone({
         ctx,
@@ -476,12 +503,13 @@ export async function playSystemSoundEffect(
         duration: 0.95,
         peakGain: idx >= 3 ? 0.16 : 0.14,
         pan: Math.sin(idx) * 0.45,
+        stopList,
       });
     });
     cleanupMs = 2600;
   } else if (cue === 'rank_evolution') {
     // Layered orchestral-style synthetic resonance
-    scheduleTone({ ctx, dest: input, type: 'sine', freqStart: 73.42, freqEnd: 41.2, startAt: now, duration: 1.35, peakGain: 0.4 });
+    scheduleTone({ ctx, dest: input, type: 'sine', freqStart: 73.42, freqEnd: 41.2, startAt: now, duration: 1.35, peakGain: 0.4, stopList });
     [146.83, 220, 293.66, 369.99].forEach((f, idx) => {
       scheduleTone({
         ctx,
@@ -493,6 +521,7 @@ export async function playSystemSoundEffect(
         duration: 1.25,
         peakGain: 0.045,
         pan: (idx - 1.5) * 0.3,
+        stopList,
       });
     });
     [587.33, 880, 1174.66, 1760].forEach((f, idx) => {
@@ -505,22 +534,37 @@ export async function playSystemSoundEffect(
         duration: 1.15,
         peakGain: 0.13,
         pan: idx % 2 === 0 ? -0.4 : 0.4,
+        stopList,
       });
     });
     cleanupMs = 3100;
   } else if (cue === 'system_rollover') {
     // Short atmospheric cyan pulse
-    scheduleTone({ ctx, dest: input, type: 'sine', freqStart: 392, freqEnd: 523.25, startAt: now, duration: 0.42, peakGain: 0.16, pan: -0.2 });
-    scheduleTone({ ctx, dest: input, type: 'sine', freqStart: 783.99, startAt: now + 0.09, duration: 0.5, peakGain: 0.12, pan: 0.2 });
+    scheduleTone({ ctx, dest: input, type: 'sine', freqStart: 392, freqEnd: 523.25, startAt: now, duration: 0.42, peakGain: 0.16, pan: -0.2, stopList });
+    scheduleTone({ ctx, dest: input, type: 'sine', freqStart: 783.99, startAt: now + 0.09, duration: 0.5, peakGain: 0.12, pan: 0.2, stopList });
     cleanupMs = 1500;
   } else {
     // system_online
-    scheduleTone({ ctx, dest: input, type: 'sine', freqStart: 523.25, startAt: now, duration: 0.3, peakGain: 0.18, pan: -0.15 });
-    scheduleTone({ ctx, dest: input, type: 'triangle', freqStart: 783.99, startAt: now + 0.08, duration: 0.46, peakGain: 0.16, pan: 0.15 });
+    scheduleTone({ ctx, dest: input, type: 'sine', freqStart: 523.25, startAt: now, duration: 0.3, peakGain: 0.18, pan: -0.15, stopList });
+    scheduleTone({ ctx, dest: input, type: 'triangle', freqStart: 783.99, startAt: now + 0.08, duration: 0.46, peakGain: 0.16, pan: 0.15, stopList });
     cleanupMs = 1400;
   }
 
-  window.setTimeout(cleanup, cleanupMs);
+  let finished = false;
+  let timerId = 0;
+  const stopNow = () => {
+    if (finished) return;
+    finished = true;
+    activePlaybackHandles.delete(stopNow);
+    if (timerId) {
+      window.clearTimeout(timerId);
+      timerId = 0;
+    }
+    for (const s of stopList) s.stop();
+    cleanup();
+  };
+  activePlaybackHandles.add(stopNow);
+  timerId = window.setTimeout(stopNow, cleanupMs);
   emitAudioState();
   return { played: true, blockedByAutoplay: false };
 }
@@ -591,14 +635,26 @@ async function playMp3VoiceClip(
   src.buffer = buffer;
   src.connect(lowShelf);
   lowShelf.connect(input);
-  src.onended = () => {
+  let finished = false;
+  const stopNow = () => {
+    if (finished) return;
+    finished = true;
+    activePlaybackHandles.delete(stopNow);
     try {
+      src.stop();
+    } catch {
+      // ignore if already ended
+    }
+    try {
+      src.disconnect();
       lowShelf.disconnect();
     } catch {
       // ignore
     }
     cleanup();
   };
+  activePlaybackHandles.add(stopNow);
+  src.onended = stopNow;
   src.start();
   autoplayBlocked = false;
   lastPlaybackSource = 'mp3';
@@ -679,7 +735,8 @@ function speakWithBrowserTts(
   }
 }
 
-export function stopAllSystemVoice(): void {
+/** Immediately cancels browser speechSynthesis AND stops every active Web Audio SFX/MP3 source. */
+export function stopAllSystemAudio(): void {
   if (isSpeechSynthesisSupported()) {
     try {
       window.speechSynthesis.cancel();
@@ -687,6 +744,19 @@ export function stopAllSystemVoice(): void {
       // ignore
     }
   }
+  const handles = Array.from(activePlaybackHandles);
+  activePlaybackHandles.clear();
+  for (const stop of handles) {
+    try {
+      stop();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function stopAllSystemVoice(): void {
+  stopAllSystemAudio();
 }
 
 /**

@@ -679,8 +679,9 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
                   ))}
                 </div>
 
-                {/* Part B: Dry-run-first, server-computed one-time baseline seed (only when doc is absent) */}
-                {!diagResult.hasPersistedStateDoc && Boolean(firebaseUser?.uid) && (
+                {/* Part B: Read-only reconciliation preview for ALL accounts (missing OR existing docs);
+                    one-time seed button stays strictly gated on baselinePreview.canSeedBaseline (!hasPersistedStateDoc). */}
+                {Boolean(firebaseUser?.uid) && (
                   <div
                     data-testid="server-baseline-reconciliation-box"
                     className="rounded-xl border border-indigo-400/30 bg-indigo-500/10 p-3 space-y-2.5"
@@ -688,10 +689,14 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="space-y-0.5">
                         <div className="font-bold text-[var(--ff-text-primary)]">
-                          No persisted server baseline exists yet
+                          {diagResult.hasPersistedStateDoc
+                            ? 'Read-only server reconciliation preview'
+                            : 'No persisted server baseline exists yet'}
                         </div>
                         <p className="text-[11px] text-[var(--ff-text-muted)]">
-                          Run a read-only server preview computed directly from your Firestore records (zero client XP trusted, zero coins fabricated).
+                          {diagResult.hasPersistedStateDoc
+                            ? 'Compare the persisted server state against verified Firestore source records (zero writes, never overwrites existing data).'
+                            : 'Run a read-only server preview computed directly from your Firestore records (zero client XP trusted, zero coins fabricated).'}
                         </p>
                       </div>
                       <ThemeButton
@@ -724,6 +729,12 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
                           </ThemeBadge>
                         </div>
 
+                        {baselinePreview.hasPersistedStateDoc && (
+                          <div className="rounded-md border border-white/10 bg-black/25 px-2.5 py-1.5 text-[11px] font-mono text-[var(--ff-text-muted)]">
+                            Existing Profile: {baselinePreview.existingProfileTotalXP ?? 'null'} XP · Existing Unified: {baselinePreview.existingUnifiedOverallXp ?? 'null'} XP · Delta vs Profile: {baselinePreview.xpDeltaVsServerProfile >= 0 ? `+${baselinePreview.xpDeltaVsServerProfile.toLocaleString()}` : baselinePreview.xpDeltaVsServerProfile.toLocaleString()} XP
+                          </div>
+                        )}
+
                         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono">
                           <div>Tasks: {baselinePreview.sourceCounts.completedTasks} (+{baselinePreview.sourceCounts.completedPlanTasks} plan)</div>
                           <div>Focus: {baselinePreview.sourceCounts.completedFocusSessions} ({baselinePreview.sourceCounts.verifiedFocusMinutes}m)</div>
@@ -736,7 +747,10 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
                         </div>
 
                         <p className="text-[11px] text-[var(--ff-text-muted)]">
-                          Excludes browser-only claimed daily missions. Coins start at 0 (use Reviewed Legacy Coin Import separately). Seed executes once inside a Firestore transaction and refuses to overwrite an existing document.
+                          Excludes browser-only claimed daily missions. Coins start at 0 (use Reviewed Legacy Coin Import separately).
+                          {baselinePreview.canSeedBaseline
+                            ? ' Seed executes once inside a Firestore transaction and refuses to overwrite an existing document.'
+                            : ' Automatic overwrite of an existing persisted document is disabled for safety — review the delta above before any manual repair.'}
                         </p>
 
                         {seedError && (

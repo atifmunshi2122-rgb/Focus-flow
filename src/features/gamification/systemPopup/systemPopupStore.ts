@@ -592,6 +592,21 @@ export function queuePendingOfflineActivity(
   return next;
 }
 
+const MAX_POPUP_QUEUE = 25;
+const MAX_SEEN_DEDUPE_KEYS = 500; // Local UI dedupe window; server-side idempotency remains authoritative.
+
+function boundPopupQueue(queue: SystemPopupNotification[]): SystemPopupNotification[] {
+  if (queue.length <= MAX_POPUP_QUEUE) return queue;
+  const trimmed = [...queue];
+  // Drop oldest non-important items first so Level Up / Rank Evolution / Rollover stay preserved
+  while (trimmed.length > MAX_POPUP_QUEUE) {
+    const dropIdx = trimmed.findIndex((n) => !n.important);
+    if (dropIdx >= 0) trimmed.splice(dropIdx, 1);
+    else trimmed.shift();
+  }
+  return trimmed;
+}
+
 export function enqueueSystemNotification(
   uid: string | null | undefined,
   input: Omit<SystemPopupNotification, 'id' | 'createdAt' | 'header'> & { header?: string }
@@ -608,9 +623,9 @@ export function enqueueSystemNotification(
   };
   const next: SystemPopupState = {
     ...state,
-    queue: [...state.queue, entry],
+    queue: boundPopupQueue([...state.queue, entry]),
     history: [entry, ...state.history].slice(0, 100),
-    seenDedupeKeys: [...state.seenDedupeKeys.slice(-250), input.dedupeKey],
+    seenDedupeKeys: [...state.seenDedupeKeys.slice(-(MAX_SEEN_DEDUPE_KEYS - 1)), input.dedupeKey],
     updatedAt: new Date().toISOString(),
   };
   saveSystemPopupState(next);
@@ -649,7 +664,7 @@ export function dismissNotificationById(
   const dismissedAt = new Date().toISOString();
   const seen = state.seenDedupeKeys.includes(target.dedupeKey)
     ? state.seenDedupeKeys
-    : [...state.seenDedupeKeys.slice(-250), target.dedupeKey];
+    : [...state.seenDedupeKeys.slice(-(MAX_SEEN_DEDUPE_KEYS - 1)), target.dedupeKey];
   const next: SystemPopupState = {
     ...state,
     queue: state.queue.filter((n) => n.id !== notificationId),

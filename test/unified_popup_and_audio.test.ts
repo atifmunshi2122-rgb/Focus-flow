@@ -304,3 +304,39 @@ test('Wiring — api.ts, progressionDispatcher, SystemQuestPopup & SystemQuestsS
   assert.ok(qSecSrc.includes('Enable Audio'));
   assert.ok(qSecSrc.includes('quest_reward_claimed_'));
 });
+
+test('Audit P2 fixes — active Web Audio stop tracking & bounded popup queue preserving important alerts', () => {
+  memStore.clear();
+  const audioSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/features/gamification/systemPopup/systemAudioEngine.ts'),
+    'utf8'
+  );
+  assert.ok(audioSrc.includes('activePlaybackHandles.add(stopNow)'));
+  assert.ok(audioSrc.includes('export function stopAllSystemAudio()'));
+  assert.ok(audioSrc.includes('osc.stop();'));
+
+  // Queue must stay bounded at 25 while preserving important notifications
+  const uid = 'uid_bounded_q';
+  enqueueSystemNotification(uid, {
+    dedupeKey: 'imp_level_up',
+    kind: 'LEVEL_UP',
+    title: 'Level 11 Reached!',
+    description: 'Important alert',
+    important: true,
+  });
+  for (let i = 0; i < 35; i++) {
+    enqueueSystemNotification(uid, {
+      dedupeKey: `minor_${i}`,
+      kind: 'REWARD_UNLOCKED',
+      title: `Minor ${i}`,
+      description: 'Routine reward',
+      important: false,
+    });
+  }
+  const finalState = loadSystemPopupState(uid);
+  assert.ok(finalState.queue.length <= 25, `Expected bounded queue <= 25, got ${finalState.queue.length}`);
+  assert.ok(
+    finalState.queue.some((n) => n.dedupeKey === 'imp_level_up'),
+    'Important notifications must not be evicted before routine items'
+  );
+});

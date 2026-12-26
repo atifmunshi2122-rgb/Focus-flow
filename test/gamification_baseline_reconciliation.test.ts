@@ -270,7 +270,7 @@ test('Part B — routes, client API, UI & dashboard bar level-span denominator w
   );
   assert.ok(panelSrc.includes('data-testid="preview-server-baseline-btn"'));
   assert.ok(panelSrc.includes('data-testid="confirm-seed-baseline-btn"'));
-  assert.ok(panelSrc.includes('!diagResult.hasPersistedStateDoc'));
+  assert.ok(panelSrc.includes('baselinePreview.canSeedBaseline'));
 
   const dashSrc = fs.readFileSync(
     path.resolve(process.cwd(), 'src/components/dashboard/UnifiedDashboard.tsx'),
@@ -321,4 +321,73 @@ test('Follow-up fixes — local mission parity separation, server Academic branc
 
   const vercelCfg = fs.readFileSync(path.resolve(process.cwd(), 'vercel.json'), 'utf8');
   assert.ok(vercelCfg.includes('https://www.googletagmanager.com'));
+});
+
+test('Audit P1 fixes — soft-deleted Focus Sessions excluded, post-commit cache updates, existing-doc read-only preview', () => {
+  const now = new Date('2026-12-26T16:00:00.000Z');
+  const records = makeSampleRecords();
+  const basePreview = computeServerBaselinePreview({
+    userId: 'uid_secret_alpha',
+    records,
+    existingRawDoc: null,
+    now,
+  });
+  records.focusSessions.push({
+    id: 'f_deleted',
+    userId: 'uid_secret_alpha',
+    taskId: null,
+    mode: 'work',
+    durationMinutes: 60,
+    durationSeconds: 3600,
+    actualDurationSeconds: 3600,
+    completed: true,
+    status: 'completed',
+    deletedAt: '2026-12-22T10:00:00.000Z',
+    startedAt: '2026-12-21T10:00:00.000Z',
+    endedAt: '2026-12-21T11:00:00.000Z',
+  } as unknown as BaselineSourceRecords['focusSessions'][number]);
+  const afterDeleted = computeServerBaselinePreview({
+    userId: 'uid_secret_alpha',
+    records,
+    existingRawDoc: null,
+    now,
+  });
+  assert.equal(afterDeleted.computedTotalXP, basePreview.computedTotalXP, 'Soft-deleted Focus Session must not add XP');
+  assert.equal(
+    afterDeleted.sourceCounts.completedFocusSessions,
+    basePreview.sourceCounts.completedFocusSessions
+  );
+
+  // Verify transaction callbacks do NOT mutate memory caches before commit
+  const unifiedSrv = fs.readFileSync(
+    path.resolve(process.cwd(), 'server/unifiedRpgServerService.ts'),
+    'utf8'
+  );
+  const txBlock = unifiedSrv.slice(
+    unifiedSrv.indexOf('const result = await adminDb.runTransaction('),
+    unifiedSrv.indexOf('function advanceQuestsForActivity')
+  );
+  assert.ok(
+    txBlock.indexOf('MEMORY_UNIFIED_STATES.set') > txBlock.indexOf('return txResult;\n    });'),
+    'MEMORY_UNIFIED_STATES.set must execute strictly after runTransaction commits'
+  );
+
+  const baselineSrv = fs.readFileSync(
+    path.resolve(process.cwd(), 'server/gamificationBaselineService.ts'),
+    'utf8'
+  );
+  const seedTxBlock = baselineSrv.slice(baselineSrv.indexOf('const txResult = await adminDb.runTransaction('));
+  assert.ok(
+    seedTxBlock.indexOf('cacheMemoryUnifiedState') > seedTxBlock.indexOf('unifiedState: bundle.unifiedState,\n      };\n    });'),
+    'cacheMemoryUnifiedState must execute strictly after runTransaction commits'
+  );
+
+  // Existing persisted doc still exposes read-only Preview Server Baseline (seed button stays gated)
+  const panelSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/gamification/UnifiedRpgOverviewPanel.tsx'),
+    'utf8'
+  );
+  assert.ok(!panelSrc.includes('{!diagResult.hasPersistedStateDoc && Boolean(firebaseUser?.uid) && ('));
+  assert.ok(panelSrc.includes('Read-only server reconciliation preview'));
+  assert.ok(panelSrc.includes('{baselinePreview.canSeedBaseline && ('));
 });

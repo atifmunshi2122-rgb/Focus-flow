@@ -22110,7 +22110,7 @@ function computeGamificationFromRealData(input) {
     });
   }
   const completedSessions = focusSessions.filter(
-    (s) => (s.mode === "work" || !s.mode) && (s.status === "completed" || s.completed === true)
+    (s) => !s.deletedAt && (s.mode === "work" || !s.mode) && (s.status === "completed" || s.completed === true)
   );
   let nightOwlCount = 0;
   let earlyBirdCount = 0;
@@ -23791,7 +23791,9 @@ async function runUnifiedStateMutation(db, userId, mutator) {
   const adminDb = getAdminFirestore();
   const stateRef = adminDb.collection("users").doc(userId).collection("gamification").doc("state");
   try {
-    return await adminDb.runTransaction(async (tx) => {
+    let committedState = null;
+    const result = await adminDb.runTransaction(async (tx) => {
+      committedState = null;
       const snap = await tx.get(stateRef);
       const docData = snap.exists ? snap.data() : void 0;
       const current = normalizeUnifiedServerState(
@@ -23799,7 +23801,7 @@ async function runUnifiedStateMutation(db, userId, mutator) {
         baseline,
         timezone
       );
-      const { next, result, changed } = mutator(current, timezone);
+      const { next, result: txResult, changed } = mutator(current, timezone);
       if (changed) {
         const stamped = {
           ...next,
@@ -23813,12 +23815,16 @@ async function runUnifiedStateMutation(db, userId, mutator) {
           },
           { merge: true }
         );
-        MEMORY_UNIFIED_STATES.set(userId, stamped);
+        committedState = stamped;
       } else {
-        MEMORY_UNIFIED_STATES.set(userId, current);
+        committedState = current;
       }
-      return result;
+      return txResult;
     });
+    if (committedState) {
+      MEMORY_UNIFIED_STATES.set(userId, committedState);
+    }
+    return result;
   } catch (err) {
     if (err instanceof GamificationPersistenceError) throw err;
     throw new GamificationPersistenceError(
@@ -25170,7 +25176,9 @@ async function seedBaselineGamificationStateOnce(db, userId, confirmed) {
   const adminDb = getAdminFirestore();
   const stateRef = adminDb.collection("users").doc(userId).collection("gamification").doc("state");
   try {
-    return await adminDb.runTransaction(async (tx) => {
+    let committedBundle = null;
+    const txResult = await adminDb.runTransaction(async (tx) => {
+      committedBundle = null;
       const snap = await tx.get(stateRef);
       const now = /* @__PURE__ */ new Date();
       const nowIso = now.toISOString();
@@ -25203,11 +25211,7 @@ async function seedBaselineGamificationStateOnce(db, userId, confirmed) {
         baselineSeedSource: "firestore_reconciliation_v1",
         updatedAt: nowIso
       });
-      db.gamificationProfiles = db.gamificationProfiles || [];
-      const idx = db.gamificationProfiles.findIndex((p) => p.userId === userId);
-      if (idx >= 0) db.gamificationProfiles[idx] = bundle.profile;
-      else db.gamificationProfiles.push(bundle.profile);
-      cacheMemoryUnifiedState(userId, bundle.unifiedState);
+      committedBundle = bundle;
       return {
         status: "seeded",
         seeded: true,
@@ -25224,6 +25228,15 @@ async function seedBaselineGamificationStateOnce(db, userId, confirmed) {
         unifiedState: bundle.unifiedState
       };
     });
+    if (txResult.status === "seeded" && committedBundle) {
+      const seededBundle = committedBundle;
+      db.gamificationProfiles = db.gamificationProfiles || [];
+      const idx = db.gamificationProfiles.findIndex((p) => p.userId === userId);
+      if (idx >= 0) db.gamificationProfiles[idx] = seededBundle.profile;
+      else db.gamificationProfiles.push(seededBundle.profile);
+      cacheMemoryUnifiedState(userId, seededBundle.unifiedState);
+    }
+    return txResult;
   } catch (err) {
     if (err instanceof GamificationPersistenceError) throw err;
     throw new GamificationPersistenceError(

@@ -599,7 +599,9 @@ async function runUnifiedStateMutation<T>(
   const stateRef = adminDb.collection('users').doc(userId).collection('gamification').doc('state');
 
   try {
-    return await adminDb.runTransaction(async (tx) => {
+    let committedState: UnifiedServerState | null = null;
+    const result = await adminDb.runTransaction(async (tx) => {
+      committedState = null;
       const snap = await tx.get(stateRef);
       const docData = snap.exists
         ? (snap.data() as { unifiedState?: Partial<UnifiedServerState> } | undefined)
@@ -609,7 +611,7 @@ async function runUnifiedStateMutation<T>(
         baseline,
         timezone
       );
-      const { next, result, changed } = mutator(current, timezone);
+      const { next, result: txResult, changed } = mutator(current, timezone);
       if (changed) {
         const stamped: UnifiedServerState = {
           ...next,
@@ -623,12 +625,17 @@ async function runUnifiedStateMutation<T>(
           },
           { merge: true }
         );
-        MEMORY_UNIFIED_STATES.set(userId, stamped);
+        committedState = stamped;
       } else {
-        MEMORY_UNIFIED_STATES.set(userId, current);
+        committedState = current;
       }
-      return result;
+      return txResult;
     });
+    // Update in-process memory cache STRICTLY after Firestore transaction commits successfully
+    if (committedState) {
+      MEMORY_UNIFIED_STATES.set(userId, committedState);
+    }
+    return result;
   } catch (err) {
     if (err instanceof GamificationPersistenceError) throw err;
     throw new GamificationPersistenceError(

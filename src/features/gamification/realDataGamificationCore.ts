@@ -122,9 +122,10 @@ export function computeGamificationFromRealData(input: {
     });
   }
 
-  // Only count completed work focus sessions (never short/long breaks)
+  // Only count non-deleted completed work focus sessions (never breaks or soft-deleted records)
   const completedSessions = focusSessions.filter(
     (s) =>
+      !(s as { deletedAt?: unknown }).deletedAt &&
       (s.mode === 'work' || !s.mode) &&
       (s.status === 'completed' || (s as any).completed === true)
   );
