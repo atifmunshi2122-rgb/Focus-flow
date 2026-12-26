@@ -1,0 +1,293 @@
+import React, { useMemo, useRef } from 'react';
+import { useFrame } from '@react-three/fiber';
+import * as THREE from 'three';
+import type { GameThemeId } from '../../../../features/gamification/gameMode/gameModeStore.ts';
+import { resolveWorldMaterialPreset } from '../../../../features/visual-effects/materialPresets.ts';
+import { resolveWorldVisualPreset } from '../../../../features/visual-effects/scenePresets.ts';
+import type { VisualQualityProfile } from '../../../../features/visual-effects/qualityProfiles.ts';
+import { HDRILightingRig } from '../../../scene-effects/HDRILightingRig.tsx';
+import { ReflectionSurface } from '../../../scene-effects/ReflectionSurface.tsx';
+import { VolumetricAtmosphere } from '../../../scene-effects/VolumetricAtmosphere.tsx';
+import { ProceduralCityBackdrop } from '../../../scene-effects/ProceduralCityBackdrop.tsx';
+import { OceanWaveSurface } from '../../../scene-effects/OceanWaveSurface.tsx';
+import { RaymarchedVapour } from '../../../scene-effects/RaymarchedVapour.tsx';
+import { GodRayController } from '../../../scene-effects/GodRayController.tsx';
+import { AmbientParticleSystem } from '../../../scene-effects/AmbientParticleSystem.tsx';
+import { ScenePostProcessing } from '../../../scene-effects/ScenePostProcessing.tsx';
+
+export type PassportBackdropMode = 'world' | 'city' | 'ocean';
+
+export interface PassportWorldEnvironmentProps {
+  worldId: GameThemeId;
+  quality: VisualQualityProfile;
+  backdropMode?: PassportBackdropMode;
+  active?: boolean;
+}
+
+/**
+ * Hunter World 3D scene mounted inside Achievement Passport's single lazy Canvas.
+ * Combines PBR rank pedestal, local PMREM HDRI, soft contact shadows, planar reflection,
+ * world particles, height volumetric atmosphere, raymarched vapour, God Rays,
+ * optional procedural city / ocean horizon, and scoped 3D colour grading.
+ *
+ * Pure presentation layer — never reads or modifies XP, rank, coins, or Firestore.
+ */
+export const PassportWorldEnvironment: React.FC<PassportWorldEnvironmentProps> = ({
+  worldId,
+  quality,
+  backdropMode = 'world',
+  active = true,
+}) => {
+  const ringRef = useRef<THREE.Mesh>(null);
+  const outerRingRef = useRef<THREE.Mesh>(null);
+  const crystalRef = useRef<THREE.Mesh>(null);
+
+  const envId = backdropMode === 'ocean' ? 'ocean_horizon' : worldId;
+  const preset = useMemo(() => resolveWorldVisualPreset(envId), [envId]);
+  const obsidianMat = useMemo(() => resolveWorldMaterialPreset('obsidian', worldId), [worldId]);
+  const holoMat = useMemo(() => resolveWorldMaterialPreset('holographic_surface', worldId), [worldId]);
+  const relicMat = useMemo(() => resolveWorldMaterialPreset('fantasy_relic', worldId), [worldId]);
+  const titaniumMat = useMemo(() => resolveWorldMaterialPreset('brushed_titanium', worldId), [worldId]);
+  const glassMat = useMemo(() => resolveWorldMaterialPreset('premium_glass', worldId), [worldId]);
+
+  const animate = active && quality.particlesAnimated;
+  const showCity =
+    quality.cityMaxBuildings > 0 &&
+    (backdropMode === 'city' || (backdropMode === 'world' && preset.environment.cityEnabled));
+  const showOcean =
+    quality.oceanMode !== 'off' &&
+    (backdropMode === 'ocean' || preset.environment.oceanEnabled);
+
+  useFrame(({ clock }, delta) => {
+    if (!animate) return;
+    const t = clock.getElapsedTime();
+    const dt = Math.min(0.05, delta);
+    if (ringRef.current) {
+      ringRef.current.rotation.z += dt * 0.25;
+      ringRef.current.rotation.x = Math.PI / 2 + Math.sin(t * 0.5) * 0.08;
+    }
+    if (outerRingRef.current) {
+      outerRingRef.current.rotation.z -= dt * 0.14;
+    }
+    if (crystalRef.current) {
+      crystalRef.current.rotation.y += dt * 0.48;
+      crystalRef.current.position.y = 1.25 + Math.sin(t * 1.15) * 0.1;
+    }
+  });
+
+  const particleCount = Math.round(95 * preset.particles.density * quality.particleMultiplier);
+
+  return (
+    <>
+      <color attach="background" args={[preset.atmosphere.fogColor]} />
+      <fog attach="fog" args={[preset.atmosphere.fogColor, 9, 28]} />
+
+      <HDRILightingRig
+        presetId={envId}
+        quality={quality}
+        mountLights
+        contactShadows
+        contactShadowY={-0.78}
+        contactShadowScale={7.5}
+      />
+
+      {/* Reflective Hunter Pedestal Floor (planar reflection on high/ultra, glossy PBR fallback on balanced) */}
+      <ReflectionSurface
+        quality={quality}
+        shape="circle"
+        radius={4.6}
+        size={[9.2, 9.2]}
+        position={[0, -0.8, 0]}
+        color={obsidianMat.color}
+        metalness={0.58}
+        roughness={0.24}
+        mirror={0.48}
+        mixStrength={1.45}
+      />
+
+      {/* Stepped PBR Rank Plinth (Obsidian + Brushed Titanium Bevel + Relic Trim) */}
+      <group position={[0, -0.62, -0.6]} name="passport_rank_pedestal">
+        <mesh receiveShadow castShadow position={[0, 0, 0]}>
+          <cylinderGeometry args={[1.55, 1.85, 0.36, 32]} />
+          <meshPhysicalMaterial
+            color={obsidianMat.color}
+            metalness={obsidianMat.metalness}
+            roughness={obsidianMat.roughness}
+            clearcoat={obsidianMat.clearcoat}
+            clearcoatRoughness={obsidianMat.clearcoatRoughness}
+            envMapIntensity={obsidianMat.envMapIntensity}
+          />
+        </mesh>
+
+        <mesh position={[0, 0.19, 0]}>
+          <cylinderGeometry args={[1.38, 1.48, 0.05, 32]} />
+          <meshPhysicalMaterial
+            color={titaniumMat.color}
+            metalness={titaniumMat.metalness}
+            roughness={titaniumMat.roughness}
+            clearcoat={titaniumMat.clearcoat}
+            envMapIntensity={titaniumMat.envMapIntensity}
+          />
+        </mesh>
+
+        <mesh rotation={[Math.PI / 2, 0, 0]} position={[0, 0.22, 0]}>
+          <torusGeometry args={[1.32, 0.025, 16, 64]} />
+          <meshPhysicalMaterial
+            color={relicMat.color}
+            metalness={relicMat.metalness}
+            roughness={relicMat.roughness}
+            emissive={relicMat.emissive}
+            emissiveIntensity={relicMat.emissiveIntensity}
+            envMapIntensity={relicMat.envMapIntensity}
+          />
+        </mesh>
+
+        {/* Floating Holographic Portal Rings */}
+        <mesh ref={ringRef} position={[0, 1.28, -0.15]} rotation={[Math.PI / 2, 0, 0]}>
+          <torusGeometry args={[1.45, 0.032, 16, 64]} />
+          <meshPhysicalMaterial
+            color={holoMat.color}
+            metalness={holoMat.metalness}
+            roughness={holoMat.roughness}
+            clearcoat={holoMat.clearcoat}
+            emissive={holoMat.emissive}
+            emissiveIntensity={holoMat.emissiveIntensity}
+            transparent
+            opacity={holoMat.opacity}
+          />
+        </mesh>
+
+        <mesh ref={outerRingRef} position={[0, 1.28, -0.35]}>
+          <torusGeometry args={[1.88, 0.018, 12, 64]} />
+          <meshPhysicalMaterial
+            color={preset.particles.secondaryColor}
+            emissive={preset.particles.secondaryColor}
+            emissiveIntensity={0.45}
+            metalness={0.65}
+            roughness={0.22}
+            transparent
+            opacity={0.72}
+          />
+        </mesh>
+
+        {/* Center Relic Core (Premium Glass + Fantasy Relic Diamond) */}
+        <mesh ref={crystalRef} position={[0, 1.25, 0]} castShadow>
+          <octahedronGeometry args={[0.56, 0]} />
+          <meshPhysicalMaterial
+            color={glassMat.color}
+            metalness={0.12}
+            roughness={0.08}
+            clearcoat={1}
+            transmission={quality.id === 'ultra' || quality.id === 'high' ? 0.68 : 0}
+            thickness={0.45}
+            ior={1.52}
+            emissive={holoMat.emissive}
+            emissiveIntensity={0.38}
+            transparent
+            opacity={0.84}
+            envMapIntensity={1.6}
+          />
+        </mesh>
+      </group>
+
+      {/* Volumetric Height Atmosphere */}
+      {quality.volumetricAtmosphereEnabled && preset.atmosphere.fogEnabled && (
+        <VolumetricAtmosphere
+          color={preset.atmosphere.fogColor}
+          secondaryColor={preset.atmosphere.vapourColor}
+          density={0.26}
+          height={0.32}
+          radius={6.5}
+          position={[0, -0.68, -0.6]}
+          animated={animate}
+        />
+      )}
+
+      {/* Isolated Bounded-Volume Raymarched Vapour */}
+      {preset.atmosphere.vapourEnabled && quality.raymarchMode !== 'off' && (
+        <RaymarchedVapour
+          mode={quality.raymarchMode}
+          color={preset.atmosphere.vapourColor}
+          density={preset.atmosphere.vapourDensity}
+          steps={quality.raymarchSteps}
+          size={[6.4, 2.8, 3.2]}
+          position={[0, 0.9, -2.1]}
+          animated={animate}
+        />
+      )}
+
+      {/* Portal God Rays behind Rank Crest */}
+      {preset.atmosphere.godRaysEnabled && quality.godRaysEnabled && (
+        <GodRayController
+          color={preset.atmosphere.godRayColor}
+          intensity={preset.atmosphere.godRayIntensity}
+          position={[0, 3.5, -2.2]}
+          rotation={[0.2, 0, 0]}
+          length={6.5}
+          topRadius={0.42}
+          bottomRadius={2.9}
+          samples={quality.godRaySamples}
+          animated={animate}
+        />
+      )}
+
+      {/* World-Specific Particle System */}
+      {preset.particles.enabled && particleCount > 0 && (
+        <AmbientParticleSystem
+          style={preset.particles.style}
+          color={preset.particles.color}
+          secondaryColor={preset.particles.secondaryColor}
+          count={particleCount}
+          size={0.075}
+          opacity={preset.particles.intensity}
+          speed={preset.particles.speed}
+          spread={[9.5, 4.8, 6.5]}
+          position={[0, 0.9, -0.8]}
+          animated={animate}
+        />
+      )}
+
+      {/* Optional Procedural City Skyline (Cyberpunk default or explicit City mode) */}
+      {showCity && (
+        <ProceduralCityBackdrop
+          preset={preset.environment.cityPreset}
+          seed={worldId.length * 419}
+          maxBuildings={Math.min(64, quality.cityMaxBuildings)}
+          position={[0, -2.1, -9.8]}
+          spreadX={22}
+          depthZ={8}
+          baseScale={0.85}
+          animatedLights={animate}
+          nightMode
+        />
+      )}
+
+      {/* Optional Ocean Wave Spectrum Horizon */}
+      {showOcean && (
+        <OceanWaveSurface
+          mode={quality.oceanMode === 'off' ? 'simple' : quality.oceanMode}
+          segments={quality.oceanSegments}
+          size={[30, 26]}
+          position={[0, -1.05, -10.5]}
+          deepColor="#041c32"
+          shallowColor="#0e7490"
+          skyColor="#38bdf8"
+          waveAmplitude={0.95}
+          animated={animate}
+        />
+      )}
+
+      {/* Scoped 3D Colour Grading + Optional SSR on Ultra */}
+      <ScenePostProcessing
+        quality={quality}
+        exposure={preset.grading.exposure}
+        contrast={preset.grading.contrast}
+        saturation={preset.grading.saturation}
+        temperature={preset.grading.temperature}
+        tintHex={preset.grading.tintHex}
+        tintStrength={preset.grading.tintStrength}
+        allowSsr={preset.reflection.ssrEnabled}
+      />
+    </>
+  );
+};

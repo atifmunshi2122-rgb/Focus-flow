@@ -153,6 +153,8 @@ import StudyAvatar, { preloadStudyAvatarModels, type StudyAvatarActivity } from 
 import RoomCameraRig, { type RoomCameraMode } from '../study-room/RoomCameraRig.tsx';
 import RoomLightingController from '../study-room/RoomLightingController.tsx';
 import RoomWeatherEffects from '../study-room/RoomWeatherEffects.tsx';
+import { HomeWorldEnvironment, type HomeBackdropMode } from './environments/HomeWorldEnvironment.tsx';
+import type { VisualQualitySelection } from '../../features/visual-effects/qualityProfiles.ts';
 import { MyHomeApartment } from './MyHomeApartment.tsx';
 import {
   HOME_ROOM_CATALOG,
@@ -1006,6 +1008,8 @@ export const MyHomeView: React.FC = () => {
   const [lighting, setLighting] = useState<RoomLighting>(() =>
     deriveDefaultLightingForHour(clockTick.hour)
   );
+  const [worldBackdrop, setWorldBackdrop] = useState<HomeBackdropMode>('city');
+  const [visualQuality, setVisualQuality] = useState<VisualQualitySelection>('auto');
 
   // Real-time circadian lighting sync when Auto-Lighting is active
   useEffect(() => {
@@ -2941,7 +2945,44 @@ export const MyHomeView: React.FC = () => {
                 </group>
               );
             })()}
+            <HomeWorldEnvironment
+              lightingMode={effectiveRoutineState.isSleeping ? 'night' : lighting}
+              isSleeping={Boolean(effectiveRoutineState.isSleeping) && !isWalking}
+              backdropMode={worldBackdrop}
+              qualitySelection={visualQuality}
+            />
           </Canvas>
+        </div>
+
+        {/* Subtle 3D Visual Engine Horizon & Quality Pill */}
+        <div className="absolute bottom-3 right-3 z-20 hidden sm:flex items-center gap-1 rounded-full border border-indigo-400/25 bg-slate-950/75 px-2.5 py-1 text-[10px] text-slate-200 backdrop-blur-md">
+          {(['city', 'ocean', 'off'] as const).map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              onClick={() => setWorldBackdrop(mode)}
+              className={`cursor-pointer rounded-full px-2 py-0.5 font-mono uppercase transition ${
+                worldBackdrop === mode
+                  ? 'bg-indigo-500/35 text-white font-bold'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              {mode}
+            </button>
+          ))}
+          <span className="mx-0.5 h-3 w-px bg-white/15" aria-hidden="true" />
+          <select
+            value={visualQuality}
+            onChange={(e) => setVisualQuality(e.target.value as VisualQualitySelection)}
+            aria-label="My Home 3D FX Quality"
+            className="cursor-pointer bg-transparent font-mono text-slate-200 focus:outline-none"
+          >
+            <option value="auto" className="bg-slate-950">FX: Auto</option>
+            <option value="ultra" className="bg-slate-950">FX: Ultra</option>
+            <option value="high" className="bg-slate-950">FX: High</option>
+            <option value="balanced" className="bg-slate-950">FX: Balanced</option>
+            <option value="low" className="bg-slate-950">FX: Low</option>
+          </select>
         </div>
 
         {/* MORNING AWAKENING SEQUENCE OVERLAY PILL */}

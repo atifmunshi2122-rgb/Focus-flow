@@ -20,6 +20,7 @@ import StudyRoomEnvironment, { DESK_SLOTS } from '../study-room/StudyRoomEnviron
 import RoomCameraRig, { type RoomCameraMode } from '../study-room/RoomCameraRig.tsx';
 import RoomLightingController from '../study-room/RoomLightingController.tsx';
 import RoomWeatherEffects from '../study-room/RoomWeatherEffects.tsx';
+import { StudyWorldEnvironment } from '../study-room/environments/StudyWorldEnvironment.tsx';
 import RoomCustomizationPanel from '../study-room/RoomCustomizationPanel.tsx';
 import { deriveStudyActivity, resolveStudyAvatarIdentity } from '../../lib/studyAvatarRegistry.ts';
 import { getAvatarCatalogEntry } from '../../features/avatar/avatar-catalog.ts';
@@ -111,6 +112,9 @@ const StudyRoomScene: React.FC<StudyRoomSceneProps> = ({
         weather={customization.weather}
         ambientEffects={customization.ambientEffects}
       />
+
+      {/* Shared Study World HDRI, Calm Distant Skyline, Subtle God Rays & Grading */}
+      <StudyWorldEnvironment customization={customization} />
 
       {/* Premium Customizable Study Room Architecture & Furniture */}
       <StudyRoomEnvironment

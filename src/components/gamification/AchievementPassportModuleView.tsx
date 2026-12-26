@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
 import { Eye, Lock, Palette, RotateCcw, Shield, Sparkles } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
@@ -53,6 +53,8 @@ import { AchievementPassportQrCard } from './AchievementPassportQrCard.tsx';
 import { AmbientParticleLayer } from './passport/AmbientParticleLayer.tsx';
 import { IdentityRevealPanel } from './passport/IdentityRevealPanel.tsx';
 import { usePassportMotion, PASSPORT_EASE } from './passport/passportMotion.ts';
+
+const LazyPassportHeroScene = lazy(() => import('./passport/scene/PassportHeroScene.tsx'));
 
 const THEME_OPTIONS: Array<{ id: GameThemeId; label: string; tag: string }> = [
   { id: 'solo_leveling', label: 'Solo Leveling', tag: 'Monarch Void' },
@@ -647,6 +649,13 @@ export const AchievementPassportModuleView: React.FC = () => {
             style={{ objectPosition: world.heroAsset.focalPoint }}
           />
         )}
+        <Suspense fallback={null}>
+          <LazyPassportHeroScene
+            worldId={themeOverride}
+            reducedMotion={reducedMotion}
+            showControls
+          />
+        </Suspense>
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0"

@@ -111,6 +111,9 @@ export default function RoomLightingController({
         castShadow
         shadow-mapSize-width={1024}
         shadow-mapSize-height={1024}
+        shadow-radius={3}
+        shadow-bias={-0.0004}
+        shadow-normalBias={0.03}
       />
       <pointLight position={[-3, 3, 2]} color={accentColor} intensity={0.75} distance={10} />
       <pointLight position={[3, 3, -2]} color="#ffc98b" intensity={0.55} distance={9} />

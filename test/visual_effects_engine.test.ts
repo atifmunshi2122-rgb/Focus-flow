@@ -1,0 +1,214 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import {
+  getQualityProfile,
+  stepDownQualityProfile,
+  VISUAL_QUALITY_PROFILES,
+} from '../src/features/visual-effects/qualityProfiles.ts';
+import {
+  FALLBACK_CAPABILITIES,
+  resolveVisualQualityProfile,
+  type VisualCapabilities,
+} from '../src/features/visual-effects/effectCapabilities.ts';
+import {
+  PBR_MATERIAL_PRESETS,
+  resolveWorldMaterialPreset,
+  type MaterialPresetId,
+} from '../src/features/visual-effects/materialPresets.ts';
+import {
+  HDRI_ENVIRONMENT_PRESETS,
+  type EnvironmentPresetId,
+} from '../src/features/visual-effects/environmentPresets.ts';
+import { resolveWorldVisualPreset } from '../src/features/visual-effects/scenePresets.ts';
+import { AdaptiveFrameMonitor } from '../src/features/visual-effects/performanceController.ts';
+import type { GameThemeId } from '../src/features/gamification/gameMode/gameModeStore.ts';
+
+const ALL_GAME_THEMES: GameThemeId[] = [
+  'solo_leveling',
+  'jujutsu_kaisen',
+  'soulsborne',
+  'cyberpunk',
+  'minimal_rpg',
+];
+
+const ALL_ENV_IDS: EnvironmentPresetId[] = [
+  ...ALL_GAME_THEMES,
+  'neutral_home',
+  'study_studio',
+  'ocean_horizon',
+];
+
+const ALL_MATERIAL_IDS: MaterialPresetId[] = [
+  'polished_metal',
+  'brushed_titanium',
+  'obsidian',
+  'dark_stone',
+  'premium_glass',
+  'ceramic',
+  'fantasy_relic',
+  'holographic_surface',
+];
+
+test('1. Quality profiles scale cleanly and step down deterministically', () => {
+  assert.equal(VISUAL_QUALITY_PROFILES.ultra.shadowMapSize, 2048);
+  assert.equal(VISUAL_QUALITY_PROFILES.ultra.ssrEnabled, true);
+  assert.equal(VISUAL_QUALITY_PROFILES.ultra.oceanMode, 'spectral');
+
+  assert.equal(VISUAL_QUALITY_PROFILES.high.ssrEnabled, false);
+  assert.equal(VISUAL_QUALITY_PROFILES.high.oceanMode, 'gerstner');
+  assert.equal(VISUAL_QUALITY_PROFILES.balanced.planarReflectionEnabled, false);
+  assert.equal(VISUAL_QUALITY_PROFILES.low.allowWebGLScene, false);
+  assert.equal(VISUAL_QUALITY_PROFILES.reduced_motion.particlesAnimated, false);
+
+  assert.equal(stepDownQualityProfile('ultra'), 'high');
+  assert.equal(stepDownQualityProfile('high'), 'balanced');
+  assert.equal(stepDownQualityProfile('balanced'), 'low');
+  assert.equal(stepDownQualityProfile('low'), 'low');
+  assert.equal(stepDownQualityProfile('reduced_motion'), 'reduced_motion');
+  assert.equal(getQualityProfile('balanced').id, 'balanced');
+});
+
+test('2. Capability detection handles no-WebGL, reduced-motion, mobile, and non-SSR GPUs safely', () => {
+  const noGl = resolveVisualQualityProfile(FALLBACK_CAPABILITIES, 'auto');
+  assert.equal(noGl.id, 'low');
+  assert.equal(noGl.allowWebGLScene, false);
+
+  const desktopCaps: VisualCapabilities = {
+    webglAvailable: true,
+    webgl2: true,
+    floatTextures: true,
+    maxTextureSize: 8192,
+    viewportWidth: 1440,
+    devicePixelRatio: 2,
+    prefersReducedMotion: false,
+    hardwareConcurrency: 8,
+    isCompactViewport: false,
+    ssrCapable: true,
+    spectralOceanCapable: true,
+    rendererHint: 'Apple M2',
+  };
+
+  assert.equal(resolveVisualQualityProfile(desktopCaps, 'auto').id, 'high');
+  assert.equal(resolveVisualQualityProfile(desktopCaps, 'ultra').ssrEnabled, true);
+  assert.equal(
+    resolveVisualQualityProfile({ ...desktopCaps, ssrCapable: false }, 'ultra').ssrEnabled,
+    false
+  );
+  assert.equal(
+    resolveVisualQualityProfile(desktopCaps, 'ultra', true).id,
+    'reduced_motion'
+  );
+
+  const mobileCaps: VisualCapabilities = {
+    ...desktopCaps,
+    viewportWidth: 390,
+    isCompactViewport: true,
+    hardwareConcurrency: 4,
+    ssrCapable: false,
+  };
+  assert.equal(resolveVisualQualityProfile(mobileCaps, 'auto').id, 'low');
+  assert.equal(
+    resolveVisualQualityProfile({ ...mobileCaps, hardwareConcurrency: 8 }, 'auto').id,
+    'balanced'
+  );
+});
+
+test('3. All 8 PBR material presets exist and world-tinting never mutates base registry', () => {
+  for (const id of ALL_MATERIAL_IDS) {
+    const base = PBR_MATERIAL_PRESETS[id];
+    assert.ok(base, `Missing PBR preset ${id}`);
+    assert.ok(base.roughness >= 0 && base.roughness <= 1);
+    assert.ok(base.metalness >= 0 && base.metalness <= 1);
+  }
+  const origColor = PBR_MATERIAL_PRESETS.holographic_surface.color;
+  const jjkHolo = resolveWorldMaterialPreset('holographic_surface', 'jujutsu_kaisen');
+  assert.notEqual(jjkHolo.color, origColor);
+  assert.equal(PBR_MATERIAL_PRESETS.holographic_surface.color, origColor);
+  assert.equal(PBR_MATERIAL_PRESETS.premium_glass.transmission > 0, true);
+});
+
+test('4. All 8 local procedural HDRI lighting presets are self-contained with zero external URLs', () => {
+  for (const id of ALL_ENV_IDS) {
+    const preset = HDRI_ENVIRONMENT_PRESETS[id];
+    assert.ok(preset, `Missing HDRI preset ${id}`);
+    assert.ok(preset.lightformers.length >= 3);
+    assert.ok(preset.environmentIntensity > 0);
+    assert.ok(!preset.optionalHdriFile || !preset.optionalHdriFile.includes('http'));
+  }
+});
+
+test('5. World visual presets cover all 5 Hunter worlds + Living, Study, and Ocean without progression drift', () => {
+  for (const id of ALL_ENV_IDS) {
+    const p = resolveWorldVisualPreset(id);
+    assert.equal(p.id, id);
+    assert.ok(p.grading.exposure > 0.5 && p.grading.exposure < 1.5);
+    assert.ok(p.grading.contrast > 0.5 && p.grading.contrast < 1.5);
+    assert.ok(p.grading.saturation > 0.5 && p.grading.saturation < 1.5);
+    assert.equal('overallXp' in p, false);
+    assert.equal('rankStageId' in p, false);
+  }
+  assert.equal(resolveWorldVisualPreset('cyberpunk').environment.cityEnabled, true);
+  assert.equal(resolveWorldVisualPreset('ocean_horizon').environment.oceanEnabled, true);
+});
+
+test('6. AdaptiveFrameMonitor recommends downshift only after sustained slow frames', () => {
+  const monitor = new AdaptiveFrameMonitor(10, 30);
+  for (let i = 0; i < 9; i++) {
+    assert.equal(monitor.record(0.05).shouldDownshift, false);
+  }
+  assert.equal(monitor.record(0.05).shouldDownshift, true);
+  monitor.reset();
+  for (let i = 0; i < 12; i++) {
+    assert.equal(monitor.record(0.016).shouldDownshift, false);
+  }
+});
+
+test('7. Architecture hygiene: zero Firestore, zero global CSS filters, proper disposal & Canvas reuse', () => {
+  const repoRoot = path.resolve(import.meta.dirname, '..');
+  const componentFiles = [
+    'src/components/scene-effects/HDRILightingRig.tsx',
+    'src/components/scene-effects/ReflectionSurface.tsx',
+    'src/components/scene-effects/VolumetricAtmosphere.tsx',
+    'src/components/scene-effects/ProceduralCityBackdrop.tsx',
+    'src/components/scene-effects/OceanWaveSurface.tsx',
+    'src/components/scene-effects/RaymarchedVapour.tsx',
+    'src/components/scene-effects/GodRayController.tsx',
+    'src/components/scene-effects/AmbientParticleSystem.tsx',
+    'src/components/scene-effects/ScenePostProcessing.tsx',
+    'src/components/gamification/passport/scene/PassportWorldEnvironment.tsx',
+    'src/components/gamification/passport/scene/PassportHeroScene.tsx',
+    'src/components/home/environments/HomeWorldEnvironment.tsx',
+    'src/components/study-room/environments/StudyWorldEnvironment.tsx',
+  ];
+
+  for (const rel of componentFiles) {
+    const src = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+    assert.equal(src.includes('firestoreService'), false, `${rel} must not use firestoreService`);
+    assert.equal(src.includes('onSnapshot'), false, `${rel} must not use onSnapshot`);
+    assert.equal(src.includes('AppContext'), false, `${rel} must not import AppContext`);
+    assert.equal(src.includes('document.body.style.filter'), false, `${rel} must not apply global CSS filter`);
+  }
+
+  for (const disposeRel of [
+    'src/components/scene-effects/VolumetricAtmosphere.tsx',
+    'src/components/scene-effects/ProceduralCityBackdrop.tsx',
+    'src/components/scene-effects/OceanWaveSurface.tsx',
+    'src/components/scene-effects/RaymarchedVapour.tsx',
+    'src/components/scene-effects/GodRayController.tsx',
+    'src/components/scene-effects/AmbientParticleSystem.tsx',
+    'src/components/scene-effects/ScenePostProcessing.tsx',
+  ]) {
+    const src = fs.readFileSync(path.join(repoRoot, disposeRel), 'utf8');
+    assert.ok(src.includes('.dispose()'), `${disposeRel} must dispose GPU resources on unmount`);
+  }
+
+  // Confirm MyHomeView & SquadWebGLRoom each still have exactly ONE <Canvas
+  const myHomeSrc = fs.readFileSync(path.join(repoRoot, 'src/components/home/MyHomeView.tsx'), 'utf8');
+  const studyRoomSrc = fs.readFileSync(path.join(repoRoot, 'src/components/study/SquadWebGLRoom.tsx'), 'utf8');
+  assert.equal((myHomeSrc.match(/<Canvas\b/g) || []).length, 1);
+  assert.equal((studyRoomSrc.match(/<Canvas\b/g) || []).length, 1);
+  assert.ok(myHomeSrc.includes('<HomeWorldEnvironment'));
+  assert.ok(studyRoomSrc.includes('<StudyWorldEnvironment'));
+});
