@@ -1,4 +1,10 @@
 import {
+  calculateUnifiedLevelProgress,
+  computeRetroactiveSkillPoints,
+  createDefaultUnifiedCharacterProgress,
+  resolveUnifiedRankStage,
+} from '../../src/features/gamification/unified/unifiedRpgEngine.js';
+import {
   Router,
   asyncHandler,
   getAuth,
@@ -174,6 +180,55 @@ gamificationRouter.post('/gamification/award', asyncHandler(async (req: Request,
       return;
     }
     res.status(500).json({ error: 'Failed to award XP' });
+  }
+}));
+
+gamificationRouter.get('/gamification/unified-profile', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+
+  try {
+    const db = dbService.getRawDatabase();
+    await hydrateUserGamificationFromFirestore(db, userId);
+    const snapshot = getGamificationSnapshot(db, userId);
+    const overallXp = Math.max(0, Math.floor(Number(snapshot?.profile?.totalXP ?? 0)));
+    const levelInfo = calculateUnifiedLevelProgress(overallXp);
+    const draft = {
+      ...createDefaultUnifiedCharacterProgress(userId),
+      overallXp,
+      overallLevel: levelInfo.overallLevel,
+      skillPointsTotal: computeRetroactiveSkillPoints(levelInfo.overallLevel),
+    };
+    const rankRes = resolveUnifiedRankStage(draft);
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ownerUid: userId,
+      schemaVersion: 1,
+      migrationStatus: 'preview_only',
+      sourceAuthority: 'server_study_rpg_baseline',
+      overallXp,
+      overallLevel: levelInfo.overallLevel,
+      currentLevelXp: levelInfo.currentLevelXp,
+      levelXpRequired: levelInfo.levelXpRequired,
+      progressPercent: levelInfo.progressPercent,
+      rankStageId: rankRes.stage.id,
+      rankTierId: rankRes.stage.tierId,
+      rankStageOrder: rankRes.stage.stageOrder,
+      skillPointsTotal: draft.skillPointsTotal,
+      eligibleForNextTrial: rankRes.eligibleForNextTrial,
+      isMaxRankStage: rankRes.isMaxRankStage,
+      updatedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to load unified RPG profile' });
   }
 }));
 

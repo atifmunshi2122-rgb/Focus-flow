@@ -4089,6 +4089,31 @@ export const api = {
     }
   },
 
+  getUnifiedRpgProfile: async (): Promise<{
+    ownerUid: string;
+    schemaVersion: 1;
+    migrationStatus: 'preview_only' | 'migrated';
+    sourceAuthority: 'server_study_rpg_baseline';
+    overallXp: number;
+    overallLevel: number;
+    currentLevelXp: number;
+    levelXpRequired: number;
+    progressPercent: number;
+    rankStageId: import('../features/gamification/unified/unifiedRpgTypes.ts').UnifiedRankStageId;
+    rankTierId: import('../features/gamification/unified/unifiedRpgTypes.ts').UnifiedRankTierId;
+    rankStageOrder: number;
+    skillPointsTotal: number;
+    eligibleForNextTrial: boolean;
+    isMaxRankStage: boolean;
+    updatedAt: string;
+  } | null> => {
+    try {
+      return await request('/gamification/unified-profile');
+    } catch {
+      return null;
+    }
+  },
+
   awardXP: async (
     payload: import('../features/gamification/types.ts').AwardXPRequest
   ): Promise<import('../features/gamification/types.ts').AwardXPResponse | null> => {

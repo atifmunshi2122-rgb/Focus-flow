@@ -110,14 +110,13 @@ const VISUAL_TIER_BY_INDEX: readonly RankVisualTier[] = [
 /**
  * Worlds whose 7 WebP rank assets (`rank-01.webp` .. `rank-07.webp`) are present
  * on disk in `public/assets/hunter-ranks/<worldFolder>/`.
- * Flip `minimal_rpg` to `true` once its 7 rank images are added.
  */
 export const WORLD_ARTWORK_AVAILABILITY: Readonly<Record<GameThemeId, boolean>> = {
   solo_leveling: true,
   jujutsu_kaisen: true,
   soulsborne: true,
   cyberpunk: true,
-  minimal_rpg: false,
+  minimal_rpg: true,
 };
 
 export function isValidHunterWorldId(value: unknown): value is GameThemeId {

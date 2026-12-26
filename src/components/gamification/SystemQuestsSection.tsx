@@ -13,9 +13,20 @@ import {
   type SystemPopupState,
 } from '../../features/gamification/systemPopup/systemPopupStore.ts';
 import { resolveOwnerUid } from '../../features/gamification/gameMode/gameModeStore.ts';
+import { getUnifiedRpgViewModel } from '../../features/gamification/unified/unifiedRpgViewModel.ts';
 import { ThemeBadge, ThemeButton, ThemeCard } from '../ui/ThemePrimitives.tsx';
 
-export const SystemQuestsSection: React.FC = () => {
+export interface SystemQuestsSectionProps {
+  canonicalXp?: number | null;
+  canonicalHydrated?: boolean;
+  worldId?: string;
+}
+
+export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
+  canonicalXp,
+  canonicalHydrated = true,
+  worldId = 'solo_leveling',
+}) => {
   const { user, firebaseUser, showToast, setCurrentTab } = useApp();
   const uid = resolveOwnerUid(firebaseUser?.uid, user?.id);
 
@@ -23,6 +34,13 @@ export const SystemQuestsSection: React.FC = () => {
   const [title, setTitle] = useState('');
   const [objectiveLabel, setObjectiveLabel] = useState('');
   const [target, setTarget] = useState(1);
+
+  const vm = getUnifiedRpgViewModel({
+    uid,
+    worldId,
+    authoritativeStudyXp: canonicalXp,
+    authoritativeHydrated: canonicalHydrated,
+  });
 
   useEffect(() => {
     setState(loadSystemPopupState(uid));
@@ -72,7 +90,10 @@ export const SystemQuestsSection: React.FC = () => {
               RPG System Quests & Notifications
             </h3>
             <p className="text-xs opacity-75">
-              {state.isAuthoritativeXP ? 'Server-Verified' : uid ? 'Syncing with Server' : 'Guest Local'} Level {state.level} ({state.totalXP} XP) • IndexedDB-first queue
+              {vm.isLoading
+                ? 'Loading canonical progression…'
+                : `Unified Lv.${vm.overallLevel} · ${vm.rankLabel} (${vm.overallXp.toLocaleString()} XP)`}{' '}
+              • IndexedDB-first queue
               {(state.pendingOfflineSources?.length ?? 0) > 0
                 ? ` • ${state.pendingOfflineSources!.length} pending verification`
                 : ''}

@@ -209,17 +209,17 @@ export const HunterAcademicProgressPanel: React.FC<HunterAcademicProgressPanelPr
         </div>
       </div>
 
-      {/* Academic Level & XP Bar */}
+      {/* Academic Branch Contribution Summary (unified architecture: stats only, no competing Overall Level) */}
       <div className="rounded-xl border border-sky-500/25 bg-sky-500/5 p-4 space-y-2.5">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div className="flex items-baseline gap-2">
             <span className="text-xs font-semibold uppercase tracking-wider text-sky-400">
-              Academic Level
+              Academic Branch Contribution
             </span>
-            <span className="text-2xl font-bold">Lv.{academicLevel}</span>
+            <span className="text-lg font-bold">{completedTopics} mastered topics</span>
           </div>
           <div className="text-xs opacity-85 font-mono">
-            {academicXp.toLocaleString()} Hunter Academic XP · {xpInLevel}/{stepXp} to Lv.{academicLevel + 1}
+            Legacy archive: Lv.{academicLevel} · {academicXp.toLocaleString()} AXP ({xpInLevel}/{stepXp})
           </div>
         </div>
         <div
@@ -228,7 +228,7 @@ export const HunterAcademicProgressPanel: React.FC<HunterAcademicProgressPanelPr
           aria-valuenow={progressPct}
           aria-valuemin={0}
           aria-valuemax={100}
-          aria-label="Academic Level XP Progress"
+          aria-label="Academic Branch Legacy Progress"
         >
           <div
             className="h-full rounded-full bg-gradient-to-r from-sky-400 to-indigo-400 transition-all duration-300"
@@ -236,7 +236,7 @@ export const HunterAcademicProgressPanel: React.FC<HunterAcademicProgressPanelPr
           />
         </div>
         <p className="text-[11px] opacity-70">
-          Separate from Study RPG XP and Hunter Combat XP. Stored locally for this account ({uid === 'usr_guest' ? 'Guest' : 'Signed-in UID'}).
+          Historical academic balance preserved as read-only reference; active player Level &amp; XP are unified above. Stored locally for this account ({uid === 'usr_guest' ? 'Guest' : 'Signed-in UID'}).
         </p>
       </div>
 

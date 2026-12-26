@@ -56,6 +56,7 @@ import {
 import { api } from '../../lib/api.ts';
 import { DEFAULT_TIMEZONE, formatDateInTimezone, getTodayDateString } from '../../lib/dateTime.ts';
 import { HunterAcademicProgressPanel } from './HunterAcademicProgressPanel.tsx';
+import { UnifiedRpgOverviewPanel } from './UnifiedRpgOverviewPanel.tsx';
 import {
   emitSystemToast,
   GAME_MODE_EVENT,
@@ -900,6 +901,12 @@ export const HunterSystemView: React.FC = () => {
                 )}
               </div>
             </div>
+            <UnifiedRpgOverviewPanel
+              worldId={gameMode.activeTheme}
+              hunterState={hunter}
+              legacyCoins={hunter.coins}
+              onOpenPassport={() => setCurrentTab('achievement_passport')}
+            />
             {/* Unified Academic Progression Panel (same component in Game Mode ON & OFF) */}
             <HunterAcademicProgressPanel
               uid={uid}

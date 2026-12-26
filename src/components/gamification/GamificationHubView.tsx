@@ -24,6 +24,8 @@ import {
 import { useApp } from '../../context/AppContext.tsx';
 import { api } from '../../lib/api.ts';
 import { SystemQuestsSection } from './SystemQuestsSection.tsx';
+import { UnifiedRpgOverviewPanel } from './UnifiedRpgOverviewPanel.tsx';
+import { saveCachedAuthoritativeStudyXp } from '../../features/gamification/unified/unifiedRpgViewModel.ts';
 import {
   crossReferenceStudyRpgAchievements,
   crossReferenceStudySkillNodes,
@@ -666,11 +668,17 @@ export const GamificationHubView: React.FC = () => {
   const hunterAcademicSummary = useMemo(() => {
     const h = loadHunterState(currentUserId, todayStr);
     return {
-      academicLevel: h.academic?.academicLevel ?? 1,
-      academicXp: h.academic?.academicXp ?? 0,
+      hunter: h,
+      coins: h.coins ?? 0,
       topicsCount: h.academic?.completedTopicsCount ?? 0,
     };
   }, [currentUserId, todayStr, refreshKey, progressionVersion]);
+
+  useEffect(() => {
+    if (progress.totalXP > 0) {
+      saveCachedAuthoritativeStudyXp(currentUserId, progress.totalXP);
+    }
+  }, [currentUserId, progress.totalXP]);
 
   useEffect(() => {
     setLbPage(1);
@@ -1008,10 +1016,10 @@ export const GamificationHubView: React.FC = () => {
             type="button"
             onClick={() => setCurrentTab('hunter_system')}
             className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs ${VIRUS_UI.subtleButton}`}
-            title="View Hunter System Academic Profile (separate XP pool)"
+            title="Open Unified Hunter World View"
           >
             <span>
-              Hunter Acad. Lv.{hunterAcademicSummary.academicLevel} ({hunterAcademicSummary.academicXp} AXP)
+              Academic Branch · {hunterAcademicSummary.topicsCount} topics
             </span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
@@ -1025,6 +1033,14 @@ export const GamificationHubView: React.FC = () => {
           </button>
         </div>
       </div>
+
+      <UnifiedRpgOverviewPanel
+        authoritativeStudyXp={progress.totalXP}
+        authoritativeHydrated={!loading}
+        hunterState={hunterAcademicSummary.hunter}
+        legacyCoins={hunterAcademicSummary.coins}
+        onOpenPassport={() => setCurrentTab('achievement_passport')}
+      />
 
       {/* Section Stage */}
       <AnimatePresence mode="wait">
@@ -1750,7 +1766,10 @@ export const GamificationHubView: React.FC = () => {
         }}
       />
 
-      <SystemQuestsSection />
+      <SystemQuestsSection
+        canonicalXp={progress.totalXP}
+        canonicalHydrated={!loading}
+      />
 
       <PersonalizationModal
         open={personalizeOpen}

@@ -1108,8 +1108,8 @@ test('18. Passport 3.0 Rank Artwork Manifest maps 5 worlds × 7 canonical tiers 
     assert.equal(entry.assetPath, `/assets/hunter-ranks/${expectedFolder}/rank-${expectedPadded}.webp`);
     assert.equal(
       entry.assetAvailable,
-      entry.worldId !== 'minimal_rpg',
-      'Availability must match actual WebP files on disk (28 present, 7 missing in minimal_rpg)'
+      true,
+      'Availability must match actual WebP files on disk (all 35 present across 5 worlds)'
     );
   }
 
@@ -1126,7 +1126,7 @@ test('18. Passport 3.0 Rank Artwork Manifest maps 5 worlds × 7 canonical tiers 
   assert.equal(resolved.assetAvailable, true);
 
   const minimalResolved = resolveRankArtworkEntry('minimal_rpg', 'tier_0');
-  assert.equal(minimalResolved.assetAvailable, false);
+  assert.equal(minimalResolved.assetAvailable, true);
 });
 
 test('19. Passport 3.0 visibility gating, private data exclusion, 5-item chronicle & zero Firestore in public components', () => {

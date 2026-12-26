@@ -140,13 +140,13 @@ test('6. Artwork resolver maps canonical rankId, rank-0X slug, order, engine cod
   assert.equal(byWorldName.imagePath, '/assets/hunter-ranks/jujutsu-inspired/rank-04.webp');
 });
 
-test('7. Disk artwork inventory matches registry (28 present WebP files, 7 missing in minimal-rpg)', () => {
+test('7. Disk artwork inventory matches registry (all 35 WebP files present across 5 worlds)', () => {
   const inventory = getHunterRankArtworkInventory();
   assert.equal(inventory.totalSlots, 35);
-  assert.equal(inventory.availableCount, 28);
-  assert.equal(inventory.missingCount, 7);
-  assert.equal(inventory.byWorld.minimal_rpg.available, 0);
-  assert.equal(inventory.byWorld.minimal_rpg.missing, 7);
+  assert.equal(inventory.availableCount, 35);
+  assert.equal(inventory.missingCount, 0);
+  assert.equal(inventory.byWorld.minimal_rpg.available, 7);
+  assert.equal(inventory.byWorld.minimal_rpg.missing, 0);
 
   for (const entry of HUNTER_RANK_ARTWORK) {
     const diskPath = path.join(PUBLIC_DIR, entry.imagePath.replace(/^\//, ''));
@@ -162,10 +162,10 @@ test('7. Disk artwork inventory matches registry (28 present WebP files, 7 missi
 test('8-9. Missing artwork, failed URLs, invalid world/rank, and unsafe paths fall back safely', () => {
   clearHunterRankArtworkCache();
 
-  // Missing world (minimal_rpg) returns empty candidate chain -> immediate styled placeholder
+  // Minimal RPG now has all 7 WebP artworks on disk; failed URLs still fall back safely
   const minimalEntry = resolveHunterRankArtwork('minimal_rpg', 'tier_0');
-  assert.equal(minimalEntry.assetAvailable, false);
-  assert.deepEqual(resolveArtworkCandidateChain(minimalEntry), []);
+  assert.equal(minimalEntry.assetAvailable, true);
+  assert.equal(resolveArtworkCandidateChain(minimalEntry).length, 2);
 
   // Available entry tries WebP first, then PNG; failed URLs are cached and skipped
   const soloEntry = resolveHunterRankArtwork('solo_leveling', 'tier_0');
@@ -290,9 +290,8 @@ test('12-13. Passport manifest is unified with hunterRankArtwork and renders rea
       reducedMotion: true,
     })
   );
-  assert.ok(minimalHtml.includes('data-artwork-state="fallback"'));
-  assert.ok(minimalHtml.includes('data-rank-fallback="adept"'));
-  assert.ok(!minimalHtml.includes('<img'));
+  assert.ok(minimalHtml.includes('data-artwork-state="image"'));
+  assert.ok(minimalHtml.includes('/assets/hunter-ranks/minimal-rpg/rank-03.webp'));
 
   // SSR render of Public Passport HunterRankShowcase: strictly read-only, 7 ranks, mobile grid, no private leaks
   const publicSnapshot: AchievementPassportSnapshot = {

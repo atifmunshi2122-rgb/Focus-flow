@@ -21480,6 +21480,169 @@ financeRouter.delete("/subscriptions/:id", asyncHandler(async (req, res, next) =
   }
 }));
 
+// src/features/gamification/unified/unifiedRpgEngine.ts
+var LEGACY_BASE_GAP = 500;
+var LEGACY_STEP_GAP = 250;
+var LEGACY_MAX_LEVEL = 10;
+var LV10_TO_11_GAP = 2750;
+var POST_LV10_STEP_GAP = 60;
+var UNIFIED_RANK_STAGES = [
+  { id: "E_MINUS", tierId: "E", stageOrder: 1, substage: 1, defaultLabel: "E\u2212", minLevel: 1, minAcademicCount: 0, minCombatCount: 0, trialRequired: false },
+  { id: "E", tierId: "E", stageOrder: 2, substage: 2, defaultLabel: "E", minLevel: 4, minAcademicCount: 2, minCombatCount: 2, trialRequired: false },
+  { id: "E_PLUS", tierId: "E", stageOrder: 3, substage: 3, defaultLabel: "E+", minLevel: 8, minAcademicCount: 5, minCombatCount: 5, trialRequired: true },
+  { id: "D_MINUS", tierId: "D", stageOrder: 4, substage: 1, defaultLabel: "D\u2212", minLevel: 12, minAcademicCount: 10, minCombatCount: 10, trialRequired: false },
+  { id: "D", tierId: "D", stageOrder: 5, substage: 2, defaultLabel: "D", minLevel: 18, minAcademicCount: 18, minCombatCount: 18, trialRequired: false },
+  { id: "D_PLUS", tierId: "D", stageOrder: 6, substage: 3, defaultLabel: "D+", minLevel: 26, minAcademicCount: 28, minCombatCount: 28, trialRequired: true },
+  { id: "C_MINUS", tierId: "C", stageOrder: 7, substage: 1, defaultLabel: "C\u2212", minLevel: 35, minAcademicCount: 40, minCombatCount: 40, trialRequired: false },
+  { id: "C", tierId: "C", stageOrder: 8, substage: 2, defaultLabel: "C", minLevel: 45, minAcademicCount: 55, minCombatCount: 55, trialRequired: false },
+  { id: "C_PLUS", tierId: "C", stageOrder: 9, substage: 3, defaultLabel: "C+", minLevel: 55, minAcademicCount: 70, minCombatCount: 70, trialRequired: true },
+  { id: "B_MINUS", tierId: "B", stageOrder: 10, substage: 1, defaultLabel: "B\u2212", minLevel: 68, minAcademicCount: 90, minCombatCount: 90, trialRequired: false },
+  { id: "B", tierId: "B", stageOrder: 11, substage: 2, defaultLabel: "B", minLevel: 82, minAcademicCount: 115, minCombatCount: 115, trialRequired: false },
+  { id: "B_PLUS", tierId: "B", stageOrder: 12, substage: 3, defaultLabel: "B+", minLevel: 96, minAcademicCount: 140, minCombatCount: 140, trialRequired: true },
+  { id: "A_MINUS", tierId: "A", stageOrder: 13, substage: 1, defaultLabel: "A\u2212", minLevel: 112, minAcademicCount: 170, minCombatCount: 170, trialRequired: false },
+  { id: "A", tierId: "A", stageOrder: 14, substage: 2, defaultLabel: "A", minLevel: 130, minAcademicCount: 205, minCombatCount: 205, trialRequired: false },
+  { id: "A_PLUS", tierId: "A", stageOrder: 15, substage: 3, defaultLabel: "A+", minLevel: 150, minAcademicCount: 245, minCombatCount: 245, trialRequired: true },
+  { id: "S_MINUS", tierId: "S", stageOrder: 16, substage: 1, defaultLabel: "S\u2212", minLevel: 172, minAcademicCount: 290, minCombatCount: 290, trialRequired: false },
+  { id: "S", tierId: "S", stageOrder: 17, substage: 2, defaultLabel: "S", minLevel: 196, minAcademicCount: 340, minCombatCount: 340, trialRequired: false },
+  { id: "S_PLUS", tierId: "S", stageOrder: 18, substage: 3, defaultLabel: "S+", minLevel: 222, minAcademicCount: 400, minCombatCount: 400, trialRequired: true },
+  { id: "MONARCH_I", tierId: "MONARCH", stageOrder: 19, substage: 1, defaultLabel: "Monarch I", minLevel: 251, minAcademicCount: 475, minCombatCount: 475, trialRequired: false },
+  { id: "MONARCH_II", tierId: "MONARCH", stageOrder: 20, substage: 2, defaultLabel: "Monarch II", minLevel: 290, minAcademicCount: 560, minCombatCount: 560, trialRequired: false },
+  { id: "MONARCH_III", tierId: "MONARCH", stageOrder: 21, substage: 3, defaultLabel: "Monarch III", minLevel: 335, minAcademicCount: 650, minCombatCount: 650, trialRequired: true }
+];
+function getUnifiedXpForLevelGap(level) {
+  const safeLevel = Math.max(1, Math.floor(Number.isFinite(level) ? level : 1));
+  if (safeLevel <= LEGACY_MAX_LEVEL) {
+    return LEGACY_BASE_GAP + (safeLevel - 1) * LEGACY_STEP_GAP;
+  }
+  return LV10_TO_11_GAP + (safeLevel - LEGACY_MAX_LEVEL) * POST_LV10_STEP_GAP;
+}
+function getUnifiedTotalXpForLevel(level) {
+  const safeLevel = Math.max(1, Math.floor(Number.isFinite(level) ? level : 1));
+  if (safeLevel <= 1) return 0;
+  if (safeLevel <= LEGACY_MAX_LEVEL) {
+    const n = safeLevel - 1;
+    return n * LEGACY_BASE_GAP + n * (n - 1) / 2 * LEGACY_STEP_GAP;
+  }
+  const nLegacy = LEGACY_MAX_LEVEL - 1;
+  const xpAtLv10 = nLegacy * LEGACY_BASE_GAP + nLegacy * (nLegacy - 1) / 2 * LEGACY_STEP_GAP;
+  const stepsAfter10 = safeLevel - LEGACY_MAX_LEVEL;
+  return xpAtLv10 + stepsAfter10 * LV10_TO_11_GAP + stepsAfter10 * (stepsAfter10 - 1) / 2 * POST_LV10_STEP_GAP;
+}
+function calculateUnifiedLevelProgress(overallXp) {
+  const safeXp = Math.max(0, Math.floor(Number.isFinite(overallXp) ? overallXp : 0));
+  let low = 1;
+  let high = 16;
+  while (getUnifiedTotalXpForLevel(high) <= safeXp && high < 1e5) {
+    high *= 2;
+  }
+  while (low < high) {
+    const mid = Math.floor((low + high + 1) / 2);
+    if (getUnifiedTotalXpForLevel(mid) <= safeXp) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+  const level = low;
+  const levelStartXp = getUnifiedTotalXpForLevel(level);
+  const levelXpRequired = getUnifiedXpForLevelGap(level);
+  const nextLevelXp = levelStartXp + levelXpRequired;
+  const currentLevelXp = safeXp - levelStartXp;
+  const progressPercent = Math.min(
+    100,
+    Math.max(0, Math.round(currentLevelXp / levelXpRequired * 1e3) / 10)
+  );
+  return {
+    overallXp: safeXp,
+    overallLevel: level,
+    levelStartXp,
+    nextLevelXp,
+    levelXpRequired,
+    currentLevelXp,
+    progressPercent
+  };
+}
+function computeRetroactiveSkillPoints(overallLevel) {
+  const safeLevel = Math.max(1, Math.floor(Number.isFinite(overallLevel) ? overallLevel : 1));
+  return Math.floor(safeLevel / 2);
+}
+function getAcademicContributionCount(state) {
+  const a = state.branchStats.academic;
+  return a.topicsMastered + a.goalsCompleted + a.revisionsCompleted + a.studySessionsCompleted;
+}
+function getCombatContributionCount(state) {
+  const c = state.branchStats.combat;
+  return c.verifiedFocusSessions + Math.floor(c.tasksCompleted / 2) + c.streakMilestones;
+}
+function resolveUnifiedRankStage(state) {
+  const academicCount = getAcademicContributionCount(state);
+  const combatCount = getCombatContributionCount(state);
+  const trials = new Set(state.completedTrialStageIds);
+  const currentIdx = Math.max(
+    0,
+    UNIFIED_RANK_STAGES.findIndex((s) => s.id === state.currentStageId)
+  );
+  let highestIdx = currentIdx;
+  for (let i = currentIdx + 1; i < UNIFIED_RANK_STAGES.length; i++) {
+    const prev = UNIFIED_RANK_STAGES[i - 1];
+    const candidate = UNIFIED_RANK_STAGES[i];
+    const meetsStats = state.overallLevel >= candidate.minLevel && academicCount >= candidate.minAcademicCount && combatCount >= candidate.minCombatCount;
+    const trialOk = !prev.trialRequired || trials.has(prev.id);
+    if (meetsStats && trialOk) {
+      highestIdx = i;
+    } else {
+      break;
+    }
+  }
+  const stage = UNIFIED_RANK_STAGES[highestIdx];
+  const nextStage = UNIFIED_RANK_STAGES[highestIdx + 1] ?? null;
+  const eligibleForNextTrial = Boolean(
+    nextStage && stage.trialRequired && !trials.has(stage.id) && state.overallLevel >= nextStage.minLevel && academicCount >= nextStage.minAcademicCount && combatCount >= nextStage.minCombatCount
+  );
+  const monarchIIIMinLevel = UNIFIED_RANK_STAGES[UNIFIED_RANK_STAGES.length - 1].minLevel;
+  const prestigeLevelOffset = stage.id === "MONARCH_III" ? Math.max(0, state.overallLevel - monarchIIIMinLevel) : 0;
+  return {
+    stage,
+    nextStage,
+    eligibleForNextTrial,
+    isMaxRankStage: stage.id === "MONARCH_III",
+    prestigeLevelOffset
+  };
+}
+function createDefaultUnifiedCharacterProgress(ownerUid, options) {
+  return {
+    ownerUid: ownerUid.trim() || "usr_guest",
+    unifiedRpgEnabled: Boolean(options?.unifiedRpgEnabled),
+    overallXp: 0,
+    overallLevel: 1,
+    currentStageId: "E_MINUS",
+    completedTrialStageIds: [],
+    skillPointsTotal: 0,
+    skillPointsSpent: 0,
+    branchStats: {
+      academic: {
+        topicsMastered: 0,
+        revisionsCompleted: 0,
+        goalsCompleted: 0,
+        studySessionsCompleted: 0
+      },
+      combat: {
+        verifiedFocusSessions: 0,
+        verifiedFocusMinutes: 0,
+        tasksCompleted: 0,
+        habitsCompleted: 0,
+        streakMilestones: 0
+      }
+    },
+    questProgress: 0,
+    bossProgress: 0,
+    lifetimeUniqueSourceKeys: [],
+    processedEventIds: [],
+    lastEventAt: null,
+    schemaVersion: 1
+  };
+}
+
 // server/gamificationFirestoreStore.ts
 function isDurableFirebaseUserId(userId) {
   return Boolean(userId && !userId.startsWith("guest_") && userId !== "default_user");
@@ -21756,6 +21919,52 @@ gamificationRouter.post("/gamification/award", asyncHandler(async (req, res) => 
       return;
     }
     res.status(500).json({ error: "Failed to award XP" });
+  }
+}));
+gamificationRouter.get("/gamification/unified-profile", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: "Authentication required" });
+    return;
+  }
+  try {
+    const db = dbService.getRawDatabase();
+    await hydrateUserGamificationFromFirestore(db, userId);
+    const snapshot = getGamificationSnapshot(db, userId);
+    const overallXp = Math.max(0, Math.floor(Number(snapshot?.profile?.totalXP ?? 0)));
+    const levelInfo = calculateUnifiedLevelProgress(overallXp);
+    const draft = {
+      ...createDefaultUnifiedCharacterProgress(userId),
+      overallXp,
+      overallLevel: levelInfo.overallLevel,
+      skillPointsTotal: computeRetroactiveSkillPoints(levelInfo.overallLevel)
+    };
+    const rankRes = resolveUnifiedRankStage(draft);
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      ownerUid: userId,
+      schemaVersion: 1,
+      migrationStatus: "preview_only",
+      sourceAuthority: "server_study_rpg_baseline",
+      overallXp,
+      overallLevel: levelInfo.overallLevel,
+      currentLevelXp: levelInfo.currentLevelXp,
+      levelXpRequired: levelInfo.levelXpRequired,
+      progressPercent: levelInfo.progressPercent,
+      rankStageId: rankRes.stage.id,
+      rankTierId: rankRes.stage.tierId,
+      rankStageOrder: rankRes.stage.stageOrder,
+      skillPointsTotal: draft.skillPointsTotal,
+      eligibleForNextTrial: rankRes.eligibleForNextTrial,
+      isMaxRankStage: rankRes.isMaxRankStage,
+      updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+    });
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: "Failed to load unified RPG profile" });
   }
 }));
 gamificationRouter.get("/gamification/leaderboard", asyncHandler(async (req, res) => {
