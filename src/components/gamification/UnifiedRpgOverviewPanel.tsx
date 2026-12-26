@@ -8,11 +8,23 @@
  * - Academic & Combat contribution branches (counts only — NO competing XP/Level bars)
  * - Single Universal Coin Wallet readout (server-authoritative when signed in; never
  *   overridden by stale legacy local coins after spending)
- * - Skill Points & interactive Promotion Trial completion when eligible
+ * - Reviewed Legacy Coin Import flow (explicit user confirmation, server-capped)
+ * - Skill Points, Unified Skill Tree & Server RPG Sync, and Promotion Trial completion
  */
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { ShieldCheck, Sparkles, BookOpen, Swords, Coins, Eye, Award } from 'lucide-react';
+import {
+  ShieldCheck,
+  Sparkles,
+  BookOpen,
+  Swords,
+  Coins,
+  Eye,
+  Award,
+  ChevronDown,
+  ChevronUp,
+  ArrowRightLeft,
+} from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { api } from '../../lib/api.ts';
 import { ThemeBadge, ThemeButton, ThemeCard } from '../ui/ThemePrimitives.tsx';
@@ -23,7 +35,10 @@ import {
   UNIFIED_RPG_UPDATED_EVENT,
   type UnifiedServerHydrationSnapshot,
 } from '../../features/gamification/unified/unifiedRpgStore.ts';
-import { UNIFIED_THEME_PRESENTATION } from '../../features/gamification/unified/unifiedSystemsEngine.ts';
+import {
+  CORE_SKILL_TREE,
+  UNIFIED_THEME_PRESENTATION,
+} from '../../features/gamification/unified/unifiedSystemsEngine.ts';
 import {
   getUnifiedRpgViewModel,
   saveCachedAuthoritativeStudyXp,
@@ -58,6 +73,9 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
   );
   const [selectedWorld, setSelectedWorld] = useState(worldId);
   const [trialBusy, setTrialBusy] = useState(false);
+  const [importBusy, setImportBusy] = useState(false);
+  const [skillBusyId, setSkillBusyId] = useState<string | null>(null);
+  const [showRpgSyncPanel, setShowRpgSyncPanel] = useState(false);
 
   useEffect(() => {
     setSelectedWorld(worldId);
@@ -108,6 +126,14 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
     ? legacyCoins
     : vm.coins;
 
+  const localLegacyCoinBalance = Math.max(0, Math.floor(legacyCoins ?? hunterState?.coins ?? 0));
+  const verifiedLegacyCap = Math.max(0, Math.floor(serverSnap?.wallet?.maxAllowedLegacyCoins ?? 0));
+  const importableLegacyCoins = Math.min(localLegacyCoinBalance, verifiedLegacyCap);
+  const showLegacyImportPanel =
+    vm.walletHydrated && !vm.legacyCoinsMigrated && localLegacyCoinBalance > 0;
+
+  const unlockedSkillIds = serverSnap?.rpgState?.unlockedSkillIds ?? [];
+
   const handleCompleteTrial = async () => {
     if (trialBusy) return;
     setTrialBusy(true);
@@ -128,6 +154,74 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
       }
     } finally {
       setTrialBusy(false);
+    }
+  };
+
+  const handleReviewedLegacyCoinImport = async () => {
+    if (importBusy || importableLegacyCoins <= 0) return;
+    setImportBusy(true);
+    try {
+      const res = await api.migrateLegacyHunterCoins(importableLegacyCoins, true);
+      if (!res) {
+        showToast('Sign in to confirm reviewed legacy coin import.', 'info');
+        return;
+      }
+      if (res.applied) {
+        const snap = serverSnap ?? loadUnifiedServerSnapshot(uid);
+        if (snap) {
+          const nextSnap: UnifiedServerHydrationSnapshot = {
+            ...snap,
+            wallet: {
+              ...snap.wallet,
+              balance: res.wallet.balance,
+              totalEarned: res.wallet.totalEarned,
+              totalSpent: res.wallet.totalSpent,
+              migratedLegacyCoins: res.wallet.migratedLegacyCoins,
+              legacyCoinsMigrated: Boolean(res.wallet.legacyCoinsMigrated),
+              maxAllowedLegacyCoins: res.maxAllowedLegacyCoins,
+              ownedItemIds: res.wallet.ownedItemIds,
+            },
+          };
+          setServerSnap(nextSnap);
+          saveUnifiedServerSnapshot(uid, nextSnap);
+        }
+        showToast(
+          `Imported ${importableLegacyCoins.toLocaleString()} verified legacy coins into your Universal Wallet.`,
+          'success'
+        );
+      } else {
+        showToast(
+          res.reason === 'already_migrated'
+            ? 'Legacy coins were already imported for this account.'
+            : 'Requested amount exceeds server-verified activity cap.',
+          'info'
+        );
+      }
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
+  const handleUnlockSkill = async (skillId: string) => {
+    if (skillBusyId) return;
+    setSkillBusyId(skillId);
+    try {
+      const res = await api.unlockUnifiedSkill(skillId);
+      if (!res) {
+        showToast('Sign in to unlock server-synced skills.', 'info');
+        return;
+      }
+      if (res.status === 'unlocked' && res.profile) {
+        setServerSnap(res.profile);
+        saveUnifiedServerSnapshot(uid, res.profile);
+        showToast('Skill unlocked and synced to your Unified RPG profile!', 'success');
+      } else if (res.status === 'missing_dependency') {
+        showToast('Unlock the prerequisite skill first.', 'info');
+      } else if (res.status === 'insufficient_points') {
+        showToast('Not enough Skill Points available.', 'info');
+      }
+    } finally {
+      setSkillBusyId(null);
     }
   };
 
@@ -260,6 +354,117 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
               {displayedCoins.toLocaleString()} Universal Coins
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Reviewed Legacy Coin Import Flow (one-time, server-capped, never automatic) */}
+      {showLegacyImportPanel && (
+        <div
+          className="p-3.5 rounded-xl border border-amber-500/35 bg-amber-500/10 flex flex-wrap items-center justify-between gap-3"
+          data-testid="legacy-coin-review-panel"
+        >
+          <div className="space-y-0.5 text-xs">
+            <div className="font-bold text-amber-200 flex items-center gap-1.5">
+              <ArrowRightLeft className="w-3.5 h-3.5" />
+              Review &amp; Import Legacy Coins
+            </div>
+            <div className="text-[var(--ff-text-muted)]">
+              Local legacy balance: <strong>{localLegacyCoinBalance.toLocaleString()}</strong> · Server-verified cap:{' '}
+              <strong>{verifiedLegacyCap.toLocaleString()}</strong>
+              {importableLegacyCoins > 0
+                ? ` · Eligible to import: ${importableLegacyCoins.toLocaleString()} coins (one-time).`
+                : ' · Complete verified activities to unlock legacy coin verification.'}
+            </div>
+          </div>
+          <ThemeButton
+            size="sm"
+            variant="primary"
+            disabled={importBusy || importableLegacyCoins <= 0}
+            onClick={() => void handleReviewedLegacyCoinImport()}
+          >
+            {importBusy
+              ? 'Importing…'
+              : `Confirm Reviewed Import (${importableLegacyCoins.toLocaleString()})`}
+          </ThemeButton>
+        </div>
+      )}
+
+      {/* Compact Collapsible Unified Skill Tree & Server RPG Sync */}
+      {vm.walletHydrated && (
+        <div className="rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)] overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowRpgSyncPanel((prev) => !prev)}
+            className="w-full px-4 py-2.5 flex items-center justify-between text-xs font-semibold text-[var(--ff-text-primary)] hover:bg-white/5 transition-colors"
+          >
+            <span className="flex items-center gap-2">
+              <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
+              Unified Skill Tree &amp; Server RPG Sync ({unlockedSkillIds.length}/{CORE_SKILL_TREE.length} skills · {vm.skillPointsAvailable} SP)
+            </span>
+            {showRpgSyncPanel ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+          </button>
+
+          {showRpgSyncPanel && (
+            <div className="px-4 pb-4 pt-1 space-y-3 border-t border-[var(--ff-border-color)]">
+              {serverSnap?.rpgState && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] text-[var(--ff-text-muted)]">
+                  <div className="rounded-lg border border-[var(--ff-border-color)] px-2.5 py-2">
+                    <span className="font-semibold text-[var(--ff-text-primary)]">Boss:</span>{' '}
+                    {serverSnap.rpgState.activeBoss.name} ({serverSnap.rpgState.activeBoss.currentHp}/
+                    {serverSnap.rpgState.activeBoss.maxHp} HP)
+                  </div>
+                  <div className="rounded-lg border border-[var(--ff-border-color)] px-2.5 py-2">
+                    <span className="font-semibold text-[var(--ff-text-primary)]">Dungeon:</span>{' '}
+                    Floor {serverSnap.rpgState.activeDungeon.currentFloor} (Max cleared:{' '}
+                    {serverSnap.rpgState.activeDungeon.maxClearedFloor})
+                  </div>
+                  <div className="rounded-lg border border-[var(--ff-border-color)] px-2.5 py-2">
+                    <span className="font-semibold text-[var(--ff-text-primary)]">Legion:</span>{' '}
+                    {serverSnap.rpgState.legionSoldiers.length} server-synced allies
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {CORE_SKILL_TREE.map((node) => {
+                  const unlocked = unlockedSkillIds.includes(node.id);
+                  const prereqMet = !node.requiresSkillId || unlockedSkillIds.includes(node.requiresSkillId);
+                  const canAfford = vm.skillPointsAvailable >= node.costPoints;
+                  const busy = skillBusyId === node.id;
+                  return (
+                    <div
+                      key={node.id}
+                      className="rounded-lg border border-[var(--ff-border-color)] p-2.5 flex flex-col justify-between gap-2 text-xs"
+                    >
+                      <div>
+                        <div className="font-bold text-[var(--ff-text-primary)]">{node.name}</div>
+                        <div className="text-[11px] text-[var(--ff-text-muted)] capitalize">
+                          {node.rarity} · {node.branch} mastery
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] uppercase tracking-wider text-[var(--ff-text-muted)]">
+                          {node.branch} · {node.costPoints} SP
+                        </span>
+                        {unlocked ? (
+                          <ThemeBadge tone="success">Unlocked</ThemeBadge>
+                        ) : (
+                          <ThemeButton
+                            size="sm"
+                            variant="secondary"
+                            disabled={!prereqMet || !canAfford || busy}
+                            onClick={() => void handleUnlockSkill(node.id)}
+                          >
+                            {busy ? 'Unlocking…' : !prereqMet ? 'Locked' : `Unlock (${node.costPoints} SP)`}
+                          </ThemeButton>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </ThemeCard>

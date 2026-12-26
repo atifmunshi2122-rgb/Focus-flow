@@ -4094,6 +4094,7 @@ export const api = {
     schemaVersion: 1;
     migrationStatus: 'unified_active' | 'preview_only' | 'migrated';
     sourceAuthority: 'server_unified_rpg' | 'server_study_rpg_baseline';
+    timezone?: string;
     overallXp: number;
     overallLevel: number;
     currentLevelXp: number;
@@ -4130,6 +4131,7 @@ export const api = {
       totalSpent: number;
       migratedLegacyCoins: number;
       legacyCoinsMigrated: boolean;
+      maxAllowedLegacyCoins?: number;
       ownedItemIds: string[];
     };
     quests: Record<
@@ -4137,6 +4139,7 @@ export const api = {
       import('../features/gamification/unified/unifiedSystemsEngine.ts').UnifiedQuestProgressEntry
     >;
     inventory: import('../features/gamification/unified/unifiedSystemsEngine.ts').UnifiedInventoryState;
+    rpgState?: import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot['rpgState'];
     updatedAt: string;
   } | null> => {
     try {
@@ -4169,6 +4172,8 @@ export const api = {
     wallet: import('../features/gamification/unified/unifiedCoinWallet.ts').UniversalCoinWalletState;
     inventory: import('../features/gamification/unified/unifiedSystemsEngine.ts').UnifiedInventoryState;
     catalog: typeof import('../features/gamification/unified/unifiedCoinWallet.ts').COSMETIC_SHOP_CATALOG;
+    relicCatalog?: Array<{ id: string; name: string; costCoins: number; xpMultiplier: 0 }>;
+    maxAllowedLegacyCoins?: number;
   } | null> => {
     try {
       return await request('/gamification/unified-wallet');
@@ -4179,7 +4184,7 @@ export const api = {
 
   migrateLegacyHunterCoins: async (
     legacyCoins: number,
-    reviewedImport = true
+    reviewedImport: boolean
   ): Promise<{
     applied: boolean;
     reason?: string;
@@ -4190,6 +4195,74 @@ export const api = {
       return await request('/gamification/unified-wallet/migrate-legacy', {
         method: 'POST',
         body: JSON.stringify({ legacyCoins, reviewedImport }),
+      });
+    } catch {
+      return null;
+    }
+  },
+
+  purchaseUnifiedRelic: async (
+    relicId: string,
+    purchaseRequestId?: string
+  ): Promise<{
+    status: 'purchased' | 'not_found' | 'duplicate' | 'insufficient_funds' | 'invalid';
+    wallet: import('../features/gamification/unified/unifiedCoinWallet.ts').UniversalCoinWalletState;
+    rpgState: NonNullable<
+      import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot['rpgState']
+    >;
+  } | null> => {
+    try {
+      return await request('/gamification/unified-wallet/purchase-relic', {
+        method: 'POST',
+        body: JSON.stringify({
+          relicId,
+          purchaseRequestId: purchaseRequestId || `relic_${relicId}_${Date.now()}`,
+        }),
+      });
+    } catch {
+      return null;
+    }
+  },
+
+  unlockUnifiedSkill: async (
+    skillId: string
+  ): Promise<{
+    status: 'unlocked' | 'already_unlocked' | 'missing_dependency' | 'insufficient_points' | 'not_found';
+    profile: import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot;
+  } | null> => {
+    try {
+      return await request('/gamification/unified-skills/unlock', {
+        method: 'POST',
+        body: JSON.stringify({ skillId }),
+      });
+    } catch {
+      return null;
+    }
+  },
+
+  summonUnifiedLegionAlly: async (params: {
+    name: string;
+    origin: string;
+    bonusStat: string;
+  }): Promise<{
+    status: 'summoned' | 'insufficient_stones' | 'invalid';
+    ally?: {
+      id: string;
+      name: string;
+      origin: string;
+      rank: string;
+      bonusStat: string;
+      bonusAmount: number;
+      summonedAt: string;
+    };
+    rpgState: NonNullable<
+      import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot['rpgState']
+    >;
+  } | null> => {
+    try {
+      return await request('/gamification/unified-rpg/summon-ally', {
+        method: 'POST',
+        body: JSON.stringify(params),
       });
     } catch {
       return null;
@@ -4256,6 +4329,7 @@ export const api = {
       import('../features/gamification/unified/unifiedSystemsEngine.ts').UnifiedQuestProgressEntry
     >;
     walletBalance: number;
+    timezone?: string;
   } | null> => {
     try {
       return await request('/gamification/unified-quests');

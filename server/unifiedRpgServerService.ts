@@ -7,14 +7,18 @@
  *
  * Security & Integrity Invariants:
  * 1. Server-side event verification against persisted DB/Firestore records — never
- *    trusts client-submitted `verified`, XP, or focus duration metadata.
- * 2. Strict 1 Activity -> 1 XP Award -> 1 Branch Update invariant (zero double-minting
- *    when mirroring `/gamification/award` or replaying events).
- * 3. Server-verified legacy coin migration cap derived strictly from verified DB activity
- *    (blocks arbitrary unrestricted client coin minting).
- * 4. Server-authoritative 21-stage Rank resolution + Promotion Trial completion.
- * 5. Recurring Daily / Weekly Quest period rollover (`YYYY-MM-DD`, `YYYY-Www`) with
- *    0 XP double-minting on claim.
+ *    trusts client-submitted `verified`, XP, `occurredAt`, or focus duration metadata.
+ * 2. P0 Habit Date Verification: requires exact `YYYY-MM-DD` membership in stored
+ *    `habit.completedDates` (blocks date-replay XP farming).
+ * 3. P0 Streak Milestone Allowlist: enforces canonical `STREAK_REWARDS` milestones
+ *    (`3`, `7`, `30`) only (blocks arbitrary integer streak XP farming).
+ * 4. Timezone-aware Daily/Weekly Quest resets using user's configured timezone
+ *    (default `Asia/Kolkata`) and server-derived event timestamps.
+ * 5. Strict 1 Activity -> 1 XP Award -> 1 Branch Update invariant (zero double-minting).
+ * 6. Single Universal Coin Wallet powering both Cosmetic Shop & Relic Exchange,
+ *    plus server-verified legacy coin migration cap (`25/focus + 20/topic + 10/task`).
+ * 7. Unified RPG Extended State (Skill Tree, Active Boss, Active Dungeon, Legion Allies,
+ *    Relic Inventory) persisted atomically inside `unifiedState.rpgState`.
  */
 
 import type { DatabaseSchema } from './db.js';
@@ -26,6 +30,8 @@ import {
   hydrateUserGamificationFromFirestore,
   isDurableFirebaseUserId,
 } from './gamificationFirestoreStore.js';
+import { STREAK_REWARDS } from '../src/features/gamification/reward-config.js';
+import { DEFAULT_TIMEZONE, formatDateInTimezone } from '../src/lib/dateTime.js';
 import {
   applyUnifiedActivityOnce,
   calculateUnifiedLevelProgress,
@@ -52,12 +58,18 @@ import {
   type UniversalCoinWalletState,
 } from '../src/features/gamification/unified/unifiedCoinWallet.js';
 import {
+  CORE_SKILL_TREE,
   CORE_UNIFIED_QUESTS,
+  advanceDungeonFloorOnce,
   advanceUnifiedQuestOnce,
+  applyBossDamageOnce,
   claimUnifiedQuestRewardOnce,
   createDefaultInventoryState,
   equipInventoryItem,
   normalizeQuestEntryForPeriod,
+  unlockSkillNode,
+  type BossBattleState,
+  type DungeonProgressState,
   type EquipmentSlot,
   type UnifiedInventoryState,
   type UnifiedQuestProgressEntry,
@@ -66,6 +78,39 @@ import {
 const MAX_VERIFIED_FOCUS_MINUTES = 240;
 const MIN_VERIFIED_FOCUS_MINUTES = 5;
 const MAX_LEGACY_COIN_MIGRATION_CEILING = 2500;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+export interface RelicCatalogItem {
+  id: 'shadow_stone' | 'focus_elixir' | 'streak_shield' | 'hidden_dungeon_key';
+  name: string;
+  costCoins: number;
+  xpMultiplier: 0;
+}
+
+export const RELIC_EXCHANGE_CATALOG: readonly RelicCatalogItem[] = [
+  { id: 'shadow_stone', name: 'Shadow Extraction Stone', costCoins: 100, xpMultiplier: 0 },
+  { id: 'focus_elixir', name: 'Focus Elixir', costCoins: 75, xpMultiplier: 0 },
+  { id: 'streak_shield', name: 'Streak Shield', costCoins: 150, xpMultiplier: 0 },
+  { id: 'hidden_dungeon_key', name: 'Hidden Dungeon Key', costCoins: 120, xpMultiplier: 0 },
+];
+
+export interface UnifiedLegionAlly {
+  id: string;
+  name: string;
+  origin: string;
+  rank: string;
+  bonusStat: string;
+  bonusAmount: number;
+  summonedAt: string;
+}
+
+export interface UnifiedRpgExtendedState {
+  unlockedSkillIds: string[];
+  activeDungeon: DungeonProgressState;
+  activeBoss: BossBattleState;
+  legionSoldiers: UnifiedLegionAlly[];
+  relicInventory: Record<string, number>;
+}
 
 export interface UnifiedServerState {
   ownerUid: string;
@@ -73,6 +118,7 @@ export interface UnifiedServerState {
   wallet: UniversalCoinWalletState;
   quests: Record<string, UnifiedQuestProgressEntry>;
   inventory: UnifiedInventoryState;
+  rpgState: UnifiedRpgExtendedState;
   updatedAt: string;
   schemaVersion: 1;
 }
@@ -99,6 +145,7 @@ export interface UnifiedProfileApiResponse {
   schemaVersion: 1;
   migrationStatus: 'unified_active';
   sourceAuthority: 'server_unified_rpg';
+  timezone: string;
   overallXp: number;
   overallLevel: number;
   currentLevelXp: number;
@@ -120,10 +167,12 @@ export interface UnifiedProfileApiResponse {
     totalSpent: number;
     migratedLegacyCoins: number;
     legacyCoinsMigrated: boolean;
+    maxAllowedLegacyCoins: number;
     ownedItemIds: string[];
   };
   quests: Record<string, UnifiedQuestProgressEntry>;
   inventory: UnifiedInventoryState;
+  rpgState: UnifiedRpgExtendedState;
   updatedAt: string;
 }
 
@@ -136,6 +185,41 @@ export function clearMemoryUnifiedStatesForTests(): void {
 
 function isProductionRuntime(): boolean {
   return process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV);
+}
+
+export function getUserTimezone(db: DatabaseSchema, userId: string): string {
+  const settings = (db.userSettings || []).find((s) => s.userId === userId);
+  return settings?.timezone?.trim() || DEFAULT_TIMEZONE;
+}
+
+function createDefaultRpgExtendedState(): UnifiedRpgExtendedState {
+  return {
+    unlockedSkillIds: [],
+    activeDungeon: {
+      dungeonId: 'dungeon_focus_spire',
+      tier: 'infinite',
+      currentFloor: 1,
+      maxClearedFloor: 0,
+      clearedEventIds: [],
+    },
+    activeBoss: {
+      bossId: 'boss_weekly_deadline',
+      category: 'supreme',
+      name: 'The Deadline Sovereign',
+      maxHp: 10,
+      currentHp: 10,
+      phase: 'awakening',
+      defeated: false,
+      appliedEventIds: [],
+    },
+    legionSoldiers: [],
+    relicInventory: {
+      shadow_stone: 0,
+      focus_elixir: 0,
+      streak_shield: 0,
+      hidden_dungeon_key: 0,
+    },
+  };
 }
 
 function getVerifiedTopics(db: DatabaseSchema, userId: string) {
@@ -186,16 +270,29 @@ function extractVerifiedFocusMinutes(session: {
   return Math.min(MAX_VERIFIED_FOCUS_MINUTES, rawMins);
 }
 
+function extractValidIsoTimestamp(...candidates: Array<unknown>): string {
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim()) {
+      const parsed = new Date(c);
+      if (!Number.isNaN(parsed.getTime())) {
+        return parsed.toISOString();
+      }
+    }
+  }
+  return new Date().toISOString();
+}
+
 /**
  * Computes the maximum legacy coin balance that can be justified from verified
- * server-persisted records so clients cannot mint arbitrary coin balances.
+ * server-persisted records (matching legacy Hunter's 25 Coins/focus session +
+ * 20/mastered topic + 10/completed task, capped at 2,500).
  */
 export function computeVerifiedLegacyCoinCap(db: DatabaseSchema, userId: string): number {
   const verifiedTopics = getVerifiedTopics(db, userId);
   const verifiedFocus = getVerifiedFocusSessions(db, userId);
   const verifiedTasks = getVerifiedTasks(db, userId);
   const derived =
-    verifiedFocus.length * 15 + verifiedTopics.length * 20 + verifiedTasks.length * 10;
+    verifiedFocus.length * 25 + verifiedTopics.length * 20 + verifiedTasks.length * 10;
   return Math.min(MAX_LEGACY_COIN_MIGRATION_CEILING, Math.max(0, Math.floor(derived)));
 }
 
@@ -266,6 +363,7 @@ function buildBaselineUnifiedServerState(
     wallet: createDefaultCoinWallet(userId),
     quests: {},
     inventory: createDefaultInventoryState([]),
+    rpgState: createDefaultRpgExtendedState(),
     updatedAt: nowIso,
     schemaVersion: 1,
   };
@@ -273,22 +371,59 @@ function buildBaselineUnifiedServerState(
 
 function normalizeQuestsMapForPeriod(
   quests: Record<string, UnifiedQuestProgressEntry>,
-  nowIso = new Date().toISOString()
+  nowIso = new Date().toISOString(),
+  timezone = DEFAULT_TIMEZONE
 ): Record<string, UnifiedQuestProgressEntry> {
   const normalized: Record<string, UnifiedQuestProgressEntry> = { ...quests };
   for (const def of CORE_UNIFIED_QUESTS) {
     const existing = normalized[def.id];
     if (existing) {
-      const next = normalizeQuestEntryForPeriod(def, existing, nowIso);
+      const next = normalizeQuestEntryForPeriod(def, existing, nowIso, timezone);
       if (next) normalized[def.id] = next;
     }
   }
   return normalized;
 }
 
+function normalizeRpgExtendedState(
+  raw: Partial<UnifiedRpgExtendedState> | undefined
+): UnifiedRpgExtendedState {
+  const def = createDefaultRpgExtendedState();
+  if (!raw || typeof raw !== 'object') return def;
+  return {
+    unlockedSkillIds: Array.isArray(raw.unlockedSkillIds)
+      ? Array.from(new Set(raw.unlockedSkillIds.filter((x) => typeof x === 'string')))
+      : def.unlockedSkillIds,
+    activeDungeon: raw.activeDungeon
+      ? {
+          ...def.activeDungeon,
+          ...raw.activeDungeon,
+          clearedEventIds: Array.isArray(raw.activeDungeon.clearedEventIds)
+            ? raw.activeDungeon.clearedEventIds
+            : [],
+        }
+      : def.activeDungeon,
+    activeBoss: raw.activeBoss
+      ? {
+          ...def.activeBoss,
+          ...raw.activeBoss,
+          appliedEventIds: Array.isArray(raw.activeBoss.appliedEventIds)
+            ? raw.activeBoss.appliedEventIds
+            : [],
+        }
+      : def.activeBoss,
+    legionSoldiers: Array.isArray(raw.legionSoldiers) ? raw.legionSoldiers : [],
+    relicInventory: {
+      ...def.relicInventory,
+      ...(raw.relicInventory && typeof raw.relicInventory === 'object' ? raw.relicInventory : {}),
+    },
+  };
+}
+
 function normalizeUnifiedServerState(
   raw: Partial<UnifiedServerState> | undefined,
-  fallback: UnifiedServerState
+  fallback: UnifiedServerState,
+  timezone = DEFAULT_TIMEZONE
 ): UnifiedServerState {
   if (!raw || typeof raw !== 'object') return fallback;
   const char = raw.character
@@ -359,9 +494,10 @@ function normalizeUnifiedServerState(
     wallet: { ...wallet, ownedItemIds: ownedMerged },
     quests:
       raw.quests && typeof raw.quests === 'object'
-        ? normalizeQuestsMapForPeriod(raw.quests)
+        ? normalizeQuestsMapForPeriod(raw.quests, new Date().toISOString(), timezone)
         : {},
     inventory,
+    rpgState: normalizeRpgExtendedState(raw.rpgState),
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : fallback.updatedAt,
     schemaVersion: 1,
   };
@@ -372,6 +508,7 @@ export async function loadUnifiedServerState(
   userId: string
 ): Promise<UnifiedServerState> {
   await hydrateUserGamificationFromFirestore(db, userId);
+  const timezone = getUserTimezone(db, userId);
   const baseline = buildBaselineUnifiedServerState(db, userId);
   const mem = MEMORY_UNIFIED_STATES.get(userId);
 
@@ -381,7 +518,7 @@ export async function loadUnifiedServerState(
         'Firebase Admin credentials missing in production; refusing ephemeral storage for Unified RPG state.'
       );
     }
-    const normalized = normalizeUnifiedServerState(mem, baseline);
+    const normalized = normalizeUnifiedServerState(mem, baseline, timezone);
     MEMORY_UNIFIED_STATES.set(userId, normalized);
     return normalized;
   }
@@ -393,7 +530,7 @@ export async function loadUnifiedServerState(
     const docData = snap.exists
       ? (snap.data() as { unifiedState?: Partial<UnifiedServerState> } | undefined)
       : undefined;
-    const normalized = normalizeUnifiedServerState(docData?.unifiedState ?? mem, baseline);
+    const normalized = normalizeUnifiedServerState(docData?.unifiedState ?? mem, baseline, timezone);
     MEMORY_UNIFIED_STATES.set(userId, normalized);
     return normalized;
   } catch (err) {
@@ -407,8 +544,12 @@ export async function loadUnifiedServerState(
 async function runUnifiedStateMutation<T>(
   db: DatabaseSchema,
   userId: string,
-  mutator: (current: UnifiedServerState) => { next: UnifiedServerState; result: T; changed: boolean }
+  mutator: (
+    current: UnifiedServerState,
+    timezone: string
+  ) => { next: UnifiedServerState; result: T; changed: boolean }
 ): Promise<T> {
+  const timezone = getUserTimezone(db, userId);
   const baseline = buildBaselineUnifiedServerState(db, userId);
 
   if (!isDurableFirebaseUserId(userId) || !hasServiceAccountCredentials()) {
@@ -417,8 +558,8 @@ async function runUnifiedStateMutation<T>(
         'Firebase Admin credentials missing in production; refusing ephemeral write for Unified RPG state.'
       );
     }
-    const current = normalizeUnifiedServerState(MEMORY_UNIFIED_STATES.get(userId), baseline);
-    const { next, result, changed } = mutator(current);
+    const current = normalizeUnifiedServerState(MEMORY_UNIFIED_STATES.get(userId), baseline, timezone);
+    const { next, result, changed } = mutator(current, timezone);
     if (changed) {
       MEMORY_UNIFIED_STATES.set(userId, { ...next, updatedAt: new Date().toISOString() });
     } else {
@@ -438,9 +579,10 @@ async function runUnifiedStateMutation<T>(
         : undefined;
       const current = normalizeUnifiedServerState(
         docData?.unifiedState ?? MEMORY_UNIFIED_STATES.get(userId),
-        baseline
+        baseline,
+        timezone
       );
-      const { next, result, changed } = mutator(current);
+      const { next, result, changed } = mutator(current, timezone);
       if (changed) {
         const stamped: UnifiedServerState = {
           ...next,
@@ -470,10 +612,11 @@ async function runUnifiedStateMutation<T>(
 
 function advanceQuestsForActivity(
   quests: Record<string, UnifiedQuestProgressEntry>,
-  event: UnifiedActivityEvent
+  event: UnifiedActivityEvent,
+  timezone = DEFAULT_TIMEZONE
 ): Record<string, UnifiedQuestProgressEntry> {
   if (!event.verified) return quests;
-  const nextQuests = normalizeQuestsMapForPeriod(quests, event.occurredAt);
+  const nextQuests = normalizeQuestsMapForPeriod(quests, event.occurredAt, timezone);
   for (const def of CORE_UNIFIED_QUESTS) {
     if (def.verificationSource !== 'verified_event') continue;
     const matches =
@@ -487,10 +630,44 @@ function advanceQuestsForActivity(
           event.type === 'STUDY_TOPIC_MASTERED'));
 
     if (!matches) continue;
-    const res = advanceUnifiedQuestOnce(def, nextQuests[def.id], event.eventId, 1, event.occurredAt);
+    const res = advanceUnifiedQuestOnce(
+      def,
+      nextQuests[def.id],
+      event.eventId,
+      1,
+      event.occurredAt,
+      timezone
+    );
     nextQuests[def.id] = res.entry;
   }
   return nextQuests;
+}
+
+function advanceRpgStateForActivity(
+  rpgState: UnifiedRpgExtendedState,
+  event: UnifiedActivityEvent
+): UnifiedRpgExtendedState {
+  if (!event.verified) return rpgState;
+  const isBossOrDungeonTrigger =
+    event.type === 'VERIFIED_FOCUS_SESSION_COMPLETED' ||
+    event.type === 'VERIFIED_STUDY_SESSION_COMPLETED' ||
+    event.type === 'STUDY_TOPIC_MASTERED' ||
+    event.type === 'STUDY_GOAL_COMPLETED';
+
+  if (!isBossOrDungeonTrigger) return rpgState;
+
+  const bossRes = applyBossDamageOnce(rpgState.activeBoss, event.eventId, 1);
+  const dungeonRes =
+    event.type === 'VERIFIED_FOCUS_SESSION_COMPLETED' ||
+    event.type === 'VERIFIED_STUDY_SESSION_COMPLETED'
+      ? advanceDungeonFloorOnce(rpgState.activeDungeon, event.eventId)
+      : { dungeon: rpgState.activeDungeon };
+
+  return {
+    ...rpgState,
+    activeBoss: bossRes.boss,
+    activeDungeon: dungeonRes.dungeon,
+  };
 }
 
 function resolveCoinRewardForActivity(
@@ -499,9 +676,9 @@ function resolveCoinRewardForActivity(
   if (!event.verified) return null;
   switch (event.type) {
     case 'VERIFIED_FOCUS_SESSION_COMPLETED':
-      return { amount: 15, reason: 'focus_session' };
+      return { amount: 25, reason: 'focus_session' };
     case 'VERIFIED_STUDY_SESSION_COMPLETED':
-      return { amount: 15, reason: 'study_activity' };
+      return { amount: 25, reason: 'study_activity' };
     case 'STUDY_TOPIC_MASTERED':
       return { amount: 20, reason: 'study_activity' };
     case 'STUDY_GOAL_COMPLETED':
@@ -517,7 +694,7 @@ function resolveCoinRewardForActivity(
 
 /**
  * Server-side source verification for `/gamification/unified-event`.
- * Never trusts client-supplied `verified`, XP, or focus duration metadata.
+ * Never trusts client-supplied `verified`, XP, `occurredAt`, or focus duration metadata.
  */
 async function verifyUnifiedEventAgainstDatabase(
   db: DatabaseSchema,
@@ -527,10 +704,13 @@ async function verifyUnifiedEventAgainstDatabase(
   ok: boolean;
   reason?: string;
   canonicalSourceKey?: string;
+  verifiedOccurredAt?: string;
   verifiedDurationMinutes?: number;
+  verifiedStreakDays?: number;
 }> {
   const sourceId = event.sourceRecordId.trim();
   if (!sourceId) return { ok: false, reason: 'missing_source_record_id' };
+  const timezone = getUserTimezone(db, userId);
 
   // Hydrate point source doc from Firestore for durable users when absent locally
   if (event.type === 'STUDY_TOPIC_MASTERED' || event.type === 'STUDY_TOPIC_REOPENED') {
@@ -539,10 +719,17 @@ async function verifyUnifiedEventAgainstDatabase(
       (t) => t.id === sourceId && t.userId === userId && !t.deletedAt
     );
     if (!topic) return { ok: false, reason: 'unverified_source_record' };
+    const tf = topic as typeof topic & {
+      status?: string;
+      completed?: boolean;
+      completedAt?: string;
+      updatedAt?: string;
+      createdAt?: string;
+    };
+    const verifiedOccurredAt = extractValidIsoTimestamp(tf.completedAt, tf.updatedAt, tf.createdAt);
     if (event.type === 'STUDY_TOPIC_REOPENED') {
-      return { ok: true, canonicalSourceKey: `topic_reopen:${sourceId}` };
+      return { ok: true, canonicalSourceKey: `topic_reopen:${sourceId}`, verifiedOccurredAt };
     }
-    const tf = topic as typeof topic & { status?: string; completed?: boolean };
     const isMastered = Boolean(
       (tf.theory && tf.practice) ||
         tf.status === 'mastered' ||
@@ -550,7 +737,7 @@ async function verifyUnifiedEventAgainstDatabase(
         tf.completed === true
     );
     if (!isMastered) return { ok: false, reason: 'unverified_source_record' };
-    return { ok: true, canonicalSourceKey: `topic:${sourceId}` };
+    return { ok: true, canonicalSourceKey: `topic:${sourceId}`, verifiedOccurredAt };
   }
 
   if (
@@ -567,6 +754,9 @@ async function verifyUnifiedEventAgainstDatabase(
           completed?: boolean;
           source?: string;
           actualDurationSeconds?: number;
+          endedAt?: string;
+          startedAt?: string;
+          updatedAt?: string;
         })
       | undefined;
     if (
@@ -582,9 +772,11 @@ async function verifyUnifiedEventAgainstDatabase(
     if (mins < MIN_VERIFIED_FOCUS_MINUTES) {
       return { ok: false, reason: 'unverified_focus_duration' };
     }
+    const verifiedOccurredAt = extractValidIsoTimestamp(sf.endedAt, sf.updatedAt, sf.startedAt);
     return {
       ok: true,
       canonicalSourceKey: `focus:${sourceId}`,
+      verifiedOccurredAt,
       verifiedDurationMinutes: mins,
     };
   }
@@ -595,7 +787,12 @@ async function verifyUnifiedEventAgainstDatabase(
       (t) => t.id === sourceId && t.userId === userId && !t.deletedAt && t.status === 'completed'
     );
     if (!task) return { ok: false, reason: 'unverified_source_record' };
-    return { ok: true, canonicalSourceKey: `task:${sourceId}` };
+    const tf = task as typeof task & { completedAt?: string; updatedAt?: string };
+    return {
+      ok: true,
+      canonicalSourceKey: `task:${sourceId}`,
+      verifiedOccurredAt: extractValidIsoTimestamp(tf.completedAt, tf.updatedAt),
+    };
   }
 
   if (event.type === 'STUDY_REVISION_COMPLETED') {
@@ -607,7 +804,12 @@ async function verifyUnifiedEventAgainstDatabase(
         (r.status === 'mastered' || (r.repetition ?? 0) > 0)
     );
     if (!rev) return { ok: false, reason: 'unverified_source_record' };
-    return { ok: true, canonicalSourceKey: `revision:${sourceId}` };
+    const rf = rev as typeof rev & { lastReviewedAt?: string; updatedAt?: string };
+    return {
+      ok: true,
+      canonicalSourceKey: `revision:${sourceId}`,
+      verifiedOccurredAt: extractValidIsoTimestamp(rf.lastReviewedAt, rf.updatedAt),
+    };
   }
 
   if (event.type === 'STUDY_GOAL_COMPLETED') {
@@ -621,6 +823,8 @@ async function verifyUnifiedEventAgainstDatabase(
             status?: string;
             targetValue?: number;
             currentValue?: number;
+            completedAt?: string;
+            updatedAt?: string;
           }>;
         }
       ).studyGoals || [];
@@ -633,18 +837,27 @@ async function verifyUnifiedEventAgainstDatabase(
           ((g.targetValue || 0) > 0 && (g.currentValue || 0) >= (g.targetValue || 0)))
     );
     if (!goal) return { ok: false, reason: 'unverified_source_record' };
-    return { ok: true, canonicalSourceKey: `goal:${sourceId}` };
+    return {
+      ok: true,
+      canonicalSourceKey: `goal:${sourceId}`,
+      verifiedOccurredAt: extractValidIsoTimestamp(goal.completedAt, goal.updatedAt),
+    };
   }
 
+  // P0 Security Fix: Verify exact date membership in stored `habit.completedDates`.
+  // Never mint a canonical key from an unverified client-submitted date!
   if (event.type === 'HABIT_COMPLETED') {
-    const habits = (db as unknown as {
-      habits?: Array<{
-        id: string;
-        userId: string;
-        deletedAt?: string | null;
-        completedDates?: string[];
-      }>;
-    }).habits || [];
+    const habits =
+      (
+        db as unknown as {
+          habits?: Array<{
+            id: string;
+            userId: string;
+            deletedAt?: string | null;
+            completedDates?: string[];
+          }>;
+        }
+      ).habits || [];
     const habit = habits.find(
       (h) =>
         h.id === sourceId &&
@@ -653,23 +866,43 @@ async function verifyUnifiedEventAgainstDatabase(
         Array.isArray(h.completedDates) &&
         h.completedDates.length > 0
     );
-    if (!habit) return { ok: false, reason: 'unverified_source_record' };
-    const datePart = event.occurredAt.slice(0, 10);
-    return { ok: true, canonicalSourceKey: `habit:${sourceId}:${datePart}` };
-  }
-
-  if (event.type === 'STREAK_MILESTONE_REACHED') {
-    const milestone = Number(sourceId);
-    const profile = (db.gamificationProfiles || []).find((p) => p.userId === userId);
-    if (
-      !Number.isFinite(milestone) ||
-      milestone <= 0 ||
-      !profile ||
-      Math.max(profile.currentStreak || 0, profile.longestStreak || 0) < milestone
-    ) {
+    if (!habit || !Array.isArray(habit.completedDates)) {
       return { ok: false, reason: 'unverified_source_record' };
     }
-    return { ok: true, canonicalSourceKey: `streak:${Math.floor(milestone)}` };
+    const requestedDate =
+      typeof event.metadata?.habitDate === 'string' && ISO_DATE_RE.test(event.metadata.habitDate.trim())
+        ? event.metadata.habitDate.trim()
+        : formatDateInTimezone(new Date(), timezone);
+
+    if (!habit.completedDates.includes(requestedDate)) {
+      return { ok: false, reason: 'unverified_habit_date' };
+    }
+    return {
+      ok: true,
+      canonicalSourceKey: `habit:${sourceId}:${requestedDate}`,
+      verifiedOccurredAt: new Date().toISOString(),
+    };
+  }
+
+  // P0 Security Fix: Strict server-side allowlist from canonical `STREAK_REWARDS` (3, 7, 30).
+  if (event.type === 'STREAK_MILESTONE_REACHED') {
+    const milestone = Number(sourceId);
+    if (
+      !Number.isInteger(milestone) ||
+      !Object.prototype.hasOwnProperty.call(STREAK_REWARDS, milestone)
+    ) {
+      return { ok: false, reason: 'invalid_streak_milestone' };
+    }
+    const profile = (db.gamificationProfiles || []).find((p) => p.userId === userId);
+    if (!profile || Math.max(profile.currentStreak || 0, profile.longestStreak || 0) < milestone) {
+      return { ok: false, reason: 'unverified_source_record' };
+    }
+    return {
+      ok: true,
+      canonicalSourceKey: `streak:${milestone}`,
+      verifiedOccurredAt: new Date().toISOString(),
+      verifiedStreakDays: milestone,
+    };
   }
 
   // ACHIEVEMENT_UNLOCKED and unknown types are strictly server-only
@@ -678,7 +911,9 @@ async function verifyUnifiedEventAgainstDatabase(
 
 export function buildUnifiedProfileResponse(
   state: UnifiedServerState,
-  nowIso = new Date().toISOString()
+  nowIso = new Date().toISOString(),
+  timezone = DEFAULT_TIMEZONE,
+  maxAllowedLegacyCoins = 0
 ): UnifiedProfileApiResponse {
   const char = state.character;
   const levelInfo = calculateUnifiedLevelProgress(char.overallXp);
@@ -719,6 +954,7 @@ export function buildUnifiedProfileResponse(
     schemaVersion: 1,
     migrationStatus: 'unified_active',
     sourceAuthority: 'server_unified_rpg',
+    timezone,
     overallXp: char.overallXp,
     overallLevel: levelInfo.overallLevel,
     currentLevelXp: levelInfo.currentLevelXp,
@@ -740,10 +976,12 @@ export function buildUnifiedProfileResponse(
       totalSpent: state.wallet.totalSpent,
       migratedLegacyCoins: state.wallet.migratedLegacyCoins,
       legacyCoinsMigrated: Boolean(state.wallet.legacyCoinsMigrated),
+      maxAllowedLegacyCoins,
       ownedItemIds: state.wallet.ownedItemIds,
     },
-    quests: normalizeQuestsMapForPeriod(state.quests, nowIso),
+    quests: normalizeQuestsMapForPeriod(state.quests, nowIso, timezone),
     inventory: state.inventory,
+    rpgState: normalizeRpgExtendedState(state.rpgState),
     updatedAt: state.updatedAt,
   };
 }
@@ -759,7 +997,9 @@ export async function recordServerUnifiedEvent(
   coinsAwarded: number;
   profile: UnifiedProfileApiResponse;
 }> {
-  // Always verify against persisted DB/Firestore records; never trust client `verified` or duration.
+  const timezone = getUserTimezone(db, userId);
+  const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId);
+  // Always verify against persisted DB/Firestore records; never trust client `verified`, `occurredAt`, or duration.
   const verification = await verifyUnifiedEventAgainstDatabase(db, userId, event);
   if (!verification.ok) {
     const current = await loadUnifiedServerState(db, userId);
@@ -768,7 +1008,7 @@ export async function recordServerUnifiedEvent(
       reason: verification.reason || 'unverified_source_record',
       xpAwarded: 0,
       coinsAwarded: 0,
-      profile: buildUnifiedProfileResponse(current),
+      profile: buildUnifiedProfileResponse(current, new Date().toISOString(), timezone, maxAllowedLegacyCoins),
     };
   }
 
@@ -778,16 +1018,22 @@ export async function recordServerUnifiedEvent(
     xpAwarded: number;
     coinsAwarded: number;
     profile: UnifiedProfileApiResponse;
-  }>(db, userId, (current) => {
+  }>(db, userId, (current, tz) => {
+    const serverOccurredAt = verification.verifiedOccurredAt || new Date().toISOString();
     const normalizedEvent: UnifiedActivityEvent = {
       ...event,
       ownerUid: userId,
       sourceKey: verification.canonicalSourceKey || event.sourceKey,
+      occurredAt: serverOccurredAt,
       verified: true,
-      metadata:
-        verification.verifiedDurationMinutes !== undefined
+      metadata: {
+        ...(verification.verifiedDurationMinutes !== undefined
           ? { durationMinutes: verification.verifiedDurationMinutes }
-          : undefined,
+          : {}),
+        ...(verification.verifiedStreakDays !== undefined
+          ? { streakDays: verification.verifiedStreakDays }
+          : {}),
+      },
     };
 
     const applyRes = applyUnifiedActivityOnce(current.character, normalizedEvent);
@@ -800,12 +1046,13 @@ export async function recordServerUnifiedEvent(
           reason: applyRes.reason,
           xpAwarded: 0,
           coinsAwarded: 0,
-          profile: buildUnifiedProfileResponse(current),
+          profile: buildUnifiedProfileResponse(current, serverOccurredAt, tz, maxAllowedLegacyCoins),
         },
       };
     }
 
-    const nextQuests = advanceQuestsForActivity(current.quests, normalizedEvent);
+    const nextQuests = advanceQuestsForActivity(current.quests, normalizedEvent, tz);
+    const nextRpgState = advanceRpgStateForActivity(current.rpgState, normalizedEvent);
     let nextWallet = current.wallet;
     let coinsAwarded = 0;
     const coinPolicy = resolveCoinRewardForActivity(normalizedEvent);
@@ -815,7 +1062,7 @@ export async function recordServerUnifiedEvent(
         amount: coinPolicy.amount,
         reason: coinPolicy.reason,
         note: `Verified ${normalizedEvent.type}`,
-        occurredAt: normalizedEvent.occurredAt,
+        occurredAt: serverOccurredAt,
       });
       if (earnRes.status === 'earned') {
         nextWallet = earnRes.wallet;
@@ -828,6 +1075,7 @@ export async function recordServerUnifiedEvent(
       character: applyRes.state,
       wallet: nextWallet,
       quests: nextQuests,
+      rpgState: nextRpgState,
     };
 
     return {
@@ -837,7 +1085,7 @@ export async function recordServerUnifiedEvent(
         status: 'applied',
         xpAwarded: applyRes.xpAwarded,
         coinsAwarded,
-        profile: buildUnifiedProfileResponse(nextState),
+        profile: buildUnifiedProfileResponse(nextState, serverOccurredAt, tz, maxAllowedLegacyCoins),
       },
     };
   });
@@ -846,11 +1094,6 @@ export async function recordServerUnifiedEvent(
 /**
  * Mirrors an already-verified `/gamification/award` event into the authoritative
  * Unified Server State WITHOUT double-minting XP or double-counting branch stats.
- *
- * Invariant: `params.authoritativeTotalXp` ALREADY includes the server-awarded XP
- * from `awardAuthoritativeXP()`. Therefore this mirror sets `overallXp` monotonically
- * to `Math.max(current.overallXp, params.authoritativeTotalXp)` and applies branch
- * counters ONLY if `sourceKey` was not already counted in `lifetimeUniqueSourceKeys`.
  */
 export async function syncLegacyAwardIntoUnifiedState(
   db: DatabaseSchema,
@@ -883,8 +1126,7 @@ export async function syncLegacyAwardIntoUnifiedState(
   const mappedType = typeMap[params.source];
   if (!mappedType) return;
 
-  await runUnifiedStateMutation(db, userId, (current) => {
-    // Derive verified focus duration from DB when mirroring a focus session
+  await runUnifiedStateMutation(db, userId, (current, tz) => {
     let durationMinutes: number | undefined;
     if (mappedType === 'VERIFIED_FOCUS_SESSION_COMPLETED') {
       const dbSession = (db.focusSessions || []).find(
@@ -903,27 +1145,28 @@ export async function syncLegacyAwardIntoUnifiedState(
           );
     }
 
+    const nowIso = new Date().toISOString();
     const unifiedEvent: UnifiedActivityEvent = {
       eventId: params.eventId,
       sourceKey: `${sourceKeyPrefix[params.source]}:${params.sourceId}`,
       ownerUid: userId,
       type: mappedType,
       sourceRecordId: params.sourceId,
-      occurredAt: new Date().toISOString(),
+      occurredAt: nowIso,
       verified: true,
-      ...(durationMinutes !== undefined ? { metadata: { durationMinutes } } : {}),
+      metadata: {
+        ...(durationMinutes !== undefined ? { durationMinutes } : {}),
+        ...(mappedType === 'STREAK_MILESTONE_REACHED' ? { streakDays: Number(params.sourceId) } : {}),
+      },
     };
 
     const basePolicy = resolveUnifiedActivityPolicy(unifiedEvent);
-    // Zero-XP policy override so `applyUnifiedActivityOnce` NEVER adds XP a second time
-    // on top of `params.authoritativeTotalXp`, while still enforcing idempotent branch stats.
     const zeroXpMirrorPolicy = basePolicy ? { ...basePolicy, overallXp: 0 } : undefined;
     const applyRes = zeroXpMirrorPolicy
       ? applyUnifiedActivityOnce(current.character, unifiedEvent, zeroXpMirrorPolicy)
       : { status: 'ineligible' as const, state: current.character };
 
     const syncedChar = { ...applyRes.state };
-    // Authoritative XP comes strictly once from `params.authoritativeTotalXp`
     const targetXp = Math.max(syncedChar.overallXp, Math.floor(params.authoritativeTotalXp));
     if (targetXp !== syncedChar.overallXp) {
       syncedChar.overallXp = targetXp;
@@ -936,8 +1179,6 @@ export async function syncLegacyAwardIntoUnifiedState(
       syncedChar.currentStageId = resolveUnifiedRankStage(syncedChar).stage.id;
     }
 
-    // Advance quests & award coins keyed by `eventId` (idempotent even when baseline
-    // already included the DB sourceKey for branchStats).
     const alreadyProcessedEvent = current.character.processedEventIds.includes(params.eventId);
     const shouldGrantEventSideEffects = !alreadyProcessedEvent;
     if (shouldGrantEventSideEffects && !syncedChar.processedEventIds.includes(params.eventId)) {
@@ -945,8 +1186,12 @@ export async function syncLegacyAwardIntoUnifiedState(
     }
 
     const nextQuests = shouldGrantEventSideEffects
-      ? advanceQuestsForActivity(current.quests, unifiedEvent)
+      ? advanceQuestsForActivity(current.quests, unifiedEvent, tz)
       : current.quests;
+
+    const nextRpgState = shouldGrantEventSideEffects
+      ? advanceRpgStateForActivity(current.rpgState, unifiedEvent)
+      : current.rpgState;
 
     let nextWallet = current.wallet;
     const coinPolicy = shouldGrantEventSideEffects ? resolveCoinRewardForActivity(unifiedEvent) : null;
@@ -956,7 +1201,7 @@ export async function syncLegacyAwardIntoUnifiedState(
         amount: coinPolicy.amount,
         reason: coinPolicy.reason,
         note: `Verified ${unifiedEvent.type}`,
-        occurredAt: unifiedEvent.occurredAt,
+        occurredAt: nowIso,
       });
       if (earnRes.status === 'earned') {
         nextWallet = earnRes.wallet;
@@ -968,6 +1213,7 @@ export async function syncLegacyAwardIntoUnifiedState(
       character: syncedChar,
       wallet: nextWallet,
       quests: nextQuests,
+      rpgState: nextRpgState,
     };
     return { next: nextState, changed: true, result: undefined };
   });
@@ -1047,11 +1293,12 @@ export async function completeServerPromotionTrial(
   promotedToStageId: UnifiedRankStageId;
   profile: UnifiedProfileApiResponse;
 }> {
+  const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId);
   return runUnifiedStateMutation<{
     status: 'completed' | 'not_eligible' | 'already_completed';
     promotedToStageId: UnifiedRankStageId;
     profile: UnifiedProfileApiResponse;
-  }>(db, userId, (current) => {
+  }>(db, userId, (current, tz) => {
     const rankRes = resolveUnifiedRankStage(current.character);
     if (current.character.completedTrialStageIds.includes(rankRes.stage.id)) {
       return {
@@ -1060,7 +1307,7 @@ export async function completeServerPromotionTrial(
         result: {
           status: 'already_completed',
           promotedToStageId: rankRes.stage.id,
-          profile: buildUnifiedProfileResponse(current),
+          profile: buildUnifiedProfileResponse(current, new Date().toISOString(), tz, maxAllowedLegacyCoins),
         },
       };
     }
@@ -1071,7 +1318,7 @@ export async function completeServerPromotionTrial(
         result: {
           status: 'not_eligible',
           promotedToStageId: rankRes.stage.id,
-          profile: buildUnifiedProfileResponse(current),
+          profile: buildUnifiedProfileResponse(current, new Date().toISOString(), tz, maxAllowedLegacyCoins),
         },
       };
     }
@@ -1087,7 +1334,7 @@ export async function completeServerPromotionTrial(
       result: {
         status: 'completed',
         promotedToStageId: promotedChar.currentStageId,
-        profile: buildUnifiedProfileResponse(nextState),
+        profile: buildUnifiedProfileResponse(nextState, new Date().toISOString(), tz, maxAllowedLegacyCoins),
       },
     };
   });
@@ -1133,6 +1380,96 @@ export async function purchaseServerCosmeticItem(
   });
 }
 
+/**
+ * Single Universal Wallet Relic Exchange purchase (replaces split local `hunter.coins` spending).
+ * Deducts atomically from `state.wallet` and increments `state.rpgState.relicInventory[relicId]`.
+ */
+export async function purchaseServerRelicItem(
+  db: DatabaseSchema,
+  userId: string,
+  relicId: string,
+  purchaseRequestId: string
+): Promise<{
+  status: 'purchased' | 'not_found' | 'duplicate' | 'insufficient_funds' | 'invalid';
+  wallet: UniversalCoinWalletState;
+  rpgState: UnifiedRpgExtendedState;
+}> {
+  const item = RELIC_EXCHANGE_CATALOG.find((r) => r.id === relicId);
+  if (!item) {
+    const current = await loadUnifiedServerState(db, userId);
+    return { status: 'not_found', wallet: current.wallet, rpgState: current.rpgState };
+  }
+  const safeReqId = purchaseRequestId.trim();
+  if (!safeReqId) {
+    const current = await loadUnifiedServerState(db, userId);
+    return { status: 'invalid', wallet: current.wallet, rpgState: current.rpgState };
+  }
+
+  return runUnifiedStateMutation<{
+    status: 'purchased' | 'not_found' | 'duplicate' | 'insufficient_funds' | 'invalid';
+    wallet: UniversalCoinWalletState;
+    rpgState: UnifiedRpgExtendedState;
+  }>(db, userId, (current) => {
+    const txEventId = `relic_buy_${safeReqId}`;
+    if (current.wallet.processedEventIds.includes(txEventId)) {
+      return {
+        next: current,
+        changed: false,
+        result: { status: 'duplicate', wallet: current.wallet, rpgState: current.rpgState },
+      };
+    }
+    if (current.wallet.balance < item.costCoins) {
+      return {
+        next: current,
+        changed: false,
+        result: { status: 'insufficient_funds', wallet: current.wallet, rpgState: current.rpgState },
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const nextBalance = current.wallet.balance - item.costCoins;
+    const nextWallet: UniversalCoinWalletState = {
+      ...current.wallet,
+      balance: nextBalance,
+      totalSpent: current.wallet.totalSpent + item.costCoins,
+      processedEventIds: [txEventId, ...current.wallet.processedEventIds].slice(0, 500),
+      transactions: [
+        {
+          txId: `tx_spend_${txEventId}`,
+          sourceEventId: txEventId,
+          type: 'spend' as const,
+          reason: 'shop_purchase' as const,
+          amount: item.costCoins,
+          balanceAfter: nextBalance,
+          note: `Relic Exchange: ${item.name}`,
+          occurredAt: nowIso,
+        },
+        ...current.wallet.transactions,
+      ].slice(0, 500),
+    };
+
+    const nextRpgState: UnifiedRpgExtendedState = {
+      ...current.rpgState,
+      relicInventory: {
+        ...current.rpgState.relicInventory,
+        [item.id]: (current.rpgState.relicInventory[item.id] || 0) + 1,
+      },
+    };
+
+    const nextState: UnifiedServerState = {
+      ...current,
+      wallet: nextWallet,
+      rpgState: nextRpgState,
+    };
+
+    return {
+      next: nextState,
+      changed: true,
+      result: { status: 'purchased', wallet: nextWallet, rpgState: nextRpgState },
+    };
+  });
+}
+
 export async function equipServerCosmeticItem(
   db: DatabaseSchema,
   userId: string,
@@ -1160,6 +1497,105 @@ export async function equipServerCosmeticItem(
   });
 }
 
+export async function unlockServerSkillNode(
+  db: DatabaseSchema,
+  userId: string,
+  skillId: string
+): Promise<{
+  status: 'unlocked' | 'already_unlocked' | 'missing_dependency' | 'insufficient_points' | 'not_found';
+  profile: UnifiedProfileApiResponse;
+}> {
+  const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId);
+  return runUnifiedStateMutation<{
+    status: 'unlocked' | 'already_unlocked' | 'missing_dependency' | 'insufficient_points' | 'not_found';
+    profile: UnifiedProfileApiResponse;
+  }>(db, userId, (current, tz) => {
+    const res = unlockSkillNode(current.character, current.rpgState.unlockedSkillIds, skillId);
+    if (res.status !== 'unlocked') {
+      return {
+        next: current,
+        changed: false,
+        result: {
+          status: res.status,
+          profile: buildUnifiedProfileResponse(current, new Date().toISOString(), tz, maxAllowedLegacyCoins),
+        },
+      };
+    }
+    const nextState: UnifiedServerState = {
+      ...current,
+      character: res.state,
+      rpgState: {
+        ...current.rpgState,
+        unlockedSkillIds: res.unlockedSkillIds,
+      },
+    };
+    return {
+      next: nextState,
+      changed: true,
+      result: {
+        status: 'unlocked',
+        profile: buildUnifiedProfileResponse(nextState, new Date().toISOString(), tz, maxAllowedLegacyCoins),
+      },
+    };
+  });
+}
+
+export async function summonServerLegionAlly(
+  db: DatabaseSchema,
+  userId: string,
+  params: { name: string; origin: string; bonusStat: string }
+): Promise<{
+  status: 'summoned' | 'insufficient_stones' | 'invalid';
+  ally?: UnifiedLegionAlly;
+  rpgState: UnifiedRpgExtendedState;
+}> {
+  const cleanName = params.name.trim().slice(0, 48);
+  const cleanOrigin = params.origin.trim().slice(0, 64) || 'Verified Milestone';
+  const cleanStat = params.bonusStat.trim().toUpperCase() || 'STR';
+  if (!cleanName) {
+    const current = await loadUnifiedServerState(db, userId);
+    return { status: 'invalid', rpgState: current.rpgState };
+  }
+
+  return runUnifiedStateMutation<{
+    status: 'summoned' | 'insufficient_stones' | 'invalid';
+    ally?: UnifiedLegionAlly;
+    rpgState: UnifiedRpgExtendedState;
+  }>(db, userId, (current) => {
+    const stones = current.rpgState.relicInventory.shadow_stone || 0;
+    if (stones < 1) {
+      return {
+        next: current,
+        changed: false,
+        result: { status: 'insufficient_stones', rpgState: current.rpgState },
+      };
+    }
+    const nowIso = new Date().toISOString();
+    const ally: UnifiedLegionAlly = {
+      id: `ally_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      name: cleanName,
+      origin: cleanOrigin,
+      rank: current.character.currentStageId,
+      bonusStat: cleanStat,
+      bonusAmount: 1,
+      summonedAt: nowIso,
+    };
+    const nextRpgState: UnifiedRpgExtendedState = {
+      ...current.rpgState,
+      relicInventory: {
+        ...current.rpgState.relicInventory,
+        shadow_stone: stones - 1,
+      },
+      legionSoldiers: [ally, ...current.rpgState.legionSoldiers].slice(0, 100),
+    };
+    return {
+      next: { ...current, rpgState: nextRpgState },
+      changed: true,
+      result: { status: 'summoned', ally, rpgState: nextRpgState },
+    };
+  });
+}
+
 export async function claimServerUnifiedQuest(
   db: DatabaseSchema,
   userId: string,
@@ -1179,7 +1615,7 @@ export async function claimServerUnifiedQuest(
     xpAwarded: number;
     quests: Record<string, UnifiedQuestProgressEntry>;
     wallet: UniversalCoinWalletState;
-  }>(db, userId, (current) => {
+  }>(db, userId, (current, tz) => {
     const def = CORE_UNIFIED_QUESTS.find((q) => q.id === questId);
     if (!def) {
       return {
@@ -1195,7 +1631,7 @@ export async function claimServerUnifiedQuest(
       };
     }
 
-    const normalizedQuests = normalizeQuestsMapForPeriod(current.quests, nowIso);
+    const normalizedQuests = normalizeQuestsMapForPeriod(current.quests, nowIso, tz);
     const entry = normalizedQuests[questId];
     if (!entry) {
       return {
@@ -1211,7 +1647,7 @@ export async function claimServerUnifiedQuest(
       };
     }
 
-    const claimRes = claimUnifiedQuestRewardOnce(def, entry, claimEventId, nowIso);
+    const claimRes = claimUnifiedQuestRewardOnce(def, entry, claimEventId, nowIso, tz);
     if (claimRes.status === 'not_ready' || claimRes.status === 'already_claimed') {
       return {
         next: current,
@@ -1263,4 +1699,4 @@ export async function claimServerUnifiedQuest(
   });
 }
 
-export { COSMETIC_SHOP_CATALOG, CORE_UNIFIED_QUESTS };
+export { COSMETIC_SHOP_CATALOG, CORE_UNIFIED_QUESTS, CORE_SKILL_TREE };

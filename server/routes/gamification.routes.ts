@@ -15,16 +15,23 @@ import {
 } from '../gamificationFirestoreStore.js';
 import {
   COSMETIC_SHOP_CATALOG,
+  CORE_SKILL_TREE,
   CORE_UNIFIED_QUESTS,
+  RELIC_EXCHANGE_CATALOG,
   buildUnifiedProfileResponse,
   claimServerUnifiedQuest,
   completeServerPromotionTrial,
+  computeVerifiedLegacyCoinCap,
   equipServerCosmeticItem,
+  getUserTimezone,
   loadUnifiedServerState,
   migrateServerLegacyHunterCoins,
   purchaseServerCosmeticItem,
+  purchaseServerRelicItem,
   recordServerUnifiedEvent,
+  summonServerLegionAlly,
   syncLegacyAwardIntoUnifiedState,
+  unlockServerSkillNode,
 } from '../unifiedRpgServerService.js';
 import type { UnifiedActivityType } from '../../src/features/gamification/unified/unifiedRpgTypes.js';
 import type { EquipmentSlot } from '../../src/features/gamification/unified/unifiedSystemsEngine.js';
@@ -153,8 +160,10 @@ gamificationRouter.get('/gamification/unified-profile', asyncHandler(async (req:
   try {
     const db = dbService.getRawDatabase();
     const state = await loadUnifiedServerState(db, userId);
+    const timezone = getUserTimezone(db, userId);
+    const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId);
     res.setHeader('Cache-Control', 'no-store');
-    res.json(buildUnifiedProfileResponse(state));
+    res.json(buildUnifiedProfileResponse(state, new Date().toISOString(), timezone, maxAllowedLegacyCoins));
   } catch (err) {
     if (err instanceof GamificationPersistenceError) {
       res.status(503).json({ error: err.message });
@@ -171,7 +180,7 @@ gamificationRouter.post('/gamification/unified-event', asyncHandler(async (req: 
     return;
   }
 
-  const { eventId, sourceKey, type, sourceRecordId, occurredAt } = req.body || {};
+  const { eventId, sourceKey, type, sourceRecordId, metadata } = req.body || {};
   if (
     typeof eventId !== 'string' ||
     !eventId.trim() ||
@@ -190,15 +199,20 @@ gamificationRouter.post('/gamification/unified-event', asyncHandler(async (req: 
 
   try {
     const db = dbService.getRawDatabase();
-    // Never trust client `verified` or `metadata.durationMinutes` — server verifies against DB.
+    // Never trust client `verified`, `occurredAt`, or `metadata.durationMinutes` — server derives all from DB.
+    const habitDate =
+      type === 'HABIT_COMPLETED' && typeof metadata?.habitDate === 'string' && metadata.habitDate.trim()
+        ? metadata.habitDate.trim()
+        : undefined;
     const result = await recordServerUnifiedEvent(db, userId, {
       eventId: eventId.trim(),
       sourceKey: sourceKey.trim(),
       ownerUid: userId,
       type: type as UnifiedActivityType,
       sourceRecordId: sourceRecordId.trim(),
-      occurredAt: typeof occurredAt === 'string' && occurredAt.trim() ? occurredAt : new Date().toISOString(),
+      occurredAt: new Date().toISOString(),
       verified: false,
+      ...(habitDate ? { metadata: { habitDate } } : {}),
     });
     res.setHeader('Cache-Control', 'no-store');
     if (result.status === 'ineligible') {
@@ -229,6 +243,8 @@ gamificationRouter.get('/gamification/unified-wallet', asyncHandler(async (req: 
       wallet: state.wallet,
       inventory: state.inventory,
       catalog: COSMETIC_SHOP_CATALOG,
+      relicCatalog: RELIC_EXCHANGE_CATALOG,
+      maxAllowedLegacyCoins: computeVerifiedLegacyCoinCap(db, userId),
     });
   } catch (err) {
     if (err instanceof GamificationPersistenceError) {
@@ -349,6 +365,110 @@ gamificationRouter.post('/gamification/unified-wallet/equip', asyncHandler(async
   }
 }));
 
+gamificationRouter.post('/gamification/unified-wallet/purchase-relic', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  const { relicId, purchaseRequestId } = req.body || {};
+  if (
+    typeof relicId !== 'string' ||
+    !relicId.trim() ||
+    typeof purchaseRequestId !== 'string' ||
+    !purchaseRequestId.trim()
+  ) {
+    res.status(400).json({ error: 'relicId and purchaseRequestId are required' });
+    return;
+  }
+  try {
+    const db = dbService.getRawDatabase();
+    const result = await purchaseServerRelicItem(db, userId, relicId.trim(), purchaseRequestId.trim());
+    res.setHeader('Cache-Control', 'no-store');
+    if (result.status === 'not_found') {
+      res.status(404).json(result);
+      return;
+    }
+    if (result.status === 'insufficient_funds' || result.status === 'invalid') {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to purchase relic item' });
+  }
+}));
+
+gamificationRouter.post('/gamification/unified-skills/unlock', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  const { skillId } = req.body || {};
+  if (typeof skillId !== 'string' || !skillId.trim()) {
+    res.status(400).json({ error: 'skillId is required' });
+    return;
+  }
+  try {
+    const db = dbService.getRawDatabase();
+    const result = await unlockServerSkillNode(db, userId, skillId.trim());
+    res.setHeader('Cache-Control', 'no-store');
+    if (result.status === 'not_found') {
+      res.status(404).json(result);
+      return;
+    }
+    if (result.status === 'insufficient_points' || result.status === 'missing_dependency') {
+      res.status(400).json(result);
+      return;
+    }
+    res.json({ ...result, skillTree: CORE_SKILL_TREE });
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to unlock unified skill node' });
+  }
+}));
+
+gamificationRouter.post('/gamification/unified-rpg/summon-ally', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  const { name, origin, bonusStat } = req.body || {};
+  if (typeof name !== 'string' || !name.trim()) {
+    res.status(400).json({ error: 'Ally name is required' });
+    return;
+  }
+  try {
+    const db = dbService.getRawDatabase();
+    const result = await summonServerLegionAlly(db, userId, {
+      name: name.trim(),
+      origin: typeof origin === 'string' ? origin : 'Verified Milestone',
+      bonusStat: typeof bonusStat === 'string' ? bonusStat : 'STR',
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    if (result.status === 'insufficient_stones' || result.status === 'invalid') {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to summon legion ally' });
+  }
+}));
+
 gamificationRouter.post('/gamification/unified-trial/complete', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   if (!userId) {
@@ -382,12 +502,15 @@ gamificationRouter.get('/gamification/unified-quests', asyncHandler(async (req: 
   try {
     const db = dbService.getRawDatabase();
     const state = await loadUnifiedServerState(db, userId);
-    const profile = buildUnifiedProfileResponse(state);
+    const timezone = getUserTimezone(db, userId);
+    const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId);
+    const profile = buildUnifiedProfileResponse(state, new Date().toISOString(), timezone, maxAllowedLegacyCoins);
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       definitions: CORE_UNIFIED_QUESTS,
       progress: profile.quests,
       walletBalance: state.wallet.balance,
+      timezone,
     });
   } catch (err) {
     if (err instanceof GamificationPersistenceError) {

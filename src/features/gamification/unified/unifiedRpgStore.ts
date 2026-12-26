@@ -29,6 +29,7 @@ export const UNIFIED_RPG_UPDATED_EVENT = 'ff-unified-rpg-updated';
 
 export interface UnifiedServerHydrationSnapshot {
   ownerUid: string;
+  timezone?: string;
   overallXp: number;
   overallLevel: number;
   currentLevelXp?: number;
@@ -65,10 +66,41 @@ export interface UnifiedServerHydrationSnapshot {
     totalSpent: number;
     migratedLegacyCoins: number;
     legacyCoinsMigrated: boolean;
+    maxAllowedLegacyCoins?: number;
     ownedItemIds: string[];
   };
   quests: Record<string, UnifiedQuestProgressEntry>;
   inventory: UnifiedInventoryState;
+  rpgState?: {
+    unlockedSkillIds: string[];
+    activeDungeon: {
+      dungeonId: string;
+      tier: string;
+      currentFloor: number;
+      maxClearedFloor: number;
+      clearedEventIds: string[];
+    };
+    activeBoss: {
+      bossId: string;
+      category: string;
+      name: string;
+      maxHp: number;
+      currentHp: number;
+      phase: string;
+      defeated: boolean;
+      appliedEventIds: string[];
+    };
+    legionSoldiers: Array<{
+      id: string;
+      name: string;
+      origin: string;
+      rank: string;
+      bonusStat: string;
+      bonusAmount: number;
+      summonedAt: string;
+    }>;
+    relicInventory: Record<string, number>;
+  };
   updatedAt: string;
 }
 

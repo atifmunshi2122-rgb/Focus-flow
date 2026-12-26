@@ -34,8 +34,11 @@ import {
   loadUnifiedServerState,
   migrateServerLegacyHunterCoins,
   purchaseServerCosmeticItem,
+  purchaseServerRelicItem,
   recordServerUnifiedEvent,
+  summonServerLegionAlly,
   syncLegacyAwardIntoUnifiedState,
+  unlockServerSkillNode,
 } from '../server/unifiedRpgServerService.ts';
 import { awardAuthoritativeXP } from '../server/gamificationService.ts';
 import { getUnifiedRpgViewModel } from '../src/features/gamification/unified/unifiedRpgViewModel.ts';
@@ -79,7 +82,8 @@ function seedCompletedFocusSession(
   userId: string,
   id: string,
   durationMinutes = 25,
-  source = 'timer'
+  source = 'timer',
+  endedAt = '2026-12-26T10:00:00.000Z'
 ) {
   (db.focusSessions as unknown as Array<Record<string, unknown>>).push({
     id,
@@ -90,6 +94,7 @@ function seedCompletedFocusSession(
     durationMinutes,
     actualDurationSeconds: durationMinutes * 60,
     source,
+    endedAt,
     deletedAt: null,
   });
 }
@@ -157,7 +162,7 @@ test('1. P0 Event Security: server verifies DB records, ignores forged verified/
 
   const first = await recordServerUnifiedEvent(db, uid, topicEvent);
   assert.equal(first.status, 'applied');
-  assert.equal(first.xpAwarded, 60);
+  assert.equal(first.xpAwarded, 30);
   assert.equal(first.coinsAwarded, 20);
   assert.equal(first.profile.branchStats.academic.topicsMastered, 1);
   assert.equal(first.profile.wallet.balance, 20);
@@ -247,13 +252,13 @@ test('3. P0 Coin Migration Security & Wallet: rejects arbitrary claims, enforces
   assert.equal(forgedMig.reason, 'unverified_legacy_coin_claim');
   assert.equal(forgedMig.wallet.balance, 0);
 
-  // Seed verified DB records: 10 mastered topics (10*20=200) + 4 focus sessions (4*15=60) = 260 cap
+  // Seed verified DB records: 10 mastered topics (10*20=200) + 4 focus sessions (4*25=100) = 300 cap
   for (let i = 1; i <= 10; i++) seedMasteredTopic(db, uid, `mig_t_${i}`);
   for (let i = 1; i <= 4; i++) seedCompletedFocusSession(db, uid, `mig_f_${i}`, 25, 'timer');
-  assert.equal(computeVerifiedLegacyCoinCap(db, uid), 260);
+  assert.equal(computeVerifiedLegacyCoinCap(db, uid), 300);
 
-  // Inflated claim above 260 cap MUST still be rejected
-  const inflatedMig = await migrateServerLegacyHunterCoins(db, uid, 300);
+  // Inflated claim above 300 cap MUST still be rejected
+  const inflatedMig = await migrateServerLegacyHunterCoins(db, uid, 350);
   assert.equal(inflatedMig.applied, false);
   assert.equal(inflatedMig.reason, 'unverified_legacy_coin_claim');
   assert.equal(inflatedMig.wallet.balance, 0);
@@ -320,8 +325,8 @@ test('4. P1 Recurring Quest Reset & 0 XP Double-Mint: daily resets next UTC day,
   assert.equal(early.xpAwarded, 0);
 
   // Seed & record 2 verified focus sessions on 2026-12-26 (Saturday, ISO week 2026-W52)
-  seedCompletedFocusSession(db, uid, 'q1', 25, 'timer');
-  seedCompletedFocusSession(db, uid, 'q2', 25, 'timer');
+  seedCompletedFocusSession(db, uid, 'q1', 25, 'timer', '2026-12-26T11:00:00.000Z');
+  seedCompletedFocusSession(db, uid, 'q2', 25, 'timer', '2026-12-26T11:30:00.000Z');
 
   const r1 = await recordServerUnifiedEvent(db, uid, {
     eventId: 'evt_focus_q1',
@@ -501,4 +506,195 @@ test('6. P1 Server Rank Authority, True rankPromotionPercent & UI Guardrails', a
   assert.ok(overviewSrc.includes('completeUnifiedPromotionTrial'), 'Overview must expose Promotion Trial completion UI');
   assert.ok(hunterViewSrc.includes('unifiedVm.rankPromotionPercent'), 'Hero banner must receive true multi-axis rankPromotionPercent');
   assert.ok(!hunterViewSrc.includes('migrateLegacyHunterCoins'), 'HunterSystemView must not silently auto-migrate legacy coins on mount');
+  assert.ok(overviewSrc.includes('Review &amp; Import Legacy Coins'), 'Overview must expose user-reviewed legacy coin import panel');
+  assert.ok(hunterViewSrc.includes('purchaseUnifiedRelic'), 'Relic Exchange must spend from Universal Coin Wallet when hydrated');
+});
+
+test('7. Phase 1 P0 Security: Habit date verification & Streak milestone allowlist block XP farming', async () => {
+  clearMemoryUnifiedStatesForTests();
+  const db = createEmptyDb();
+  const uid = 'guest_phase1_sec';
+
+  // Seed a habit completed ONLY on 2026-12-26
+  (db as unknown as { habits: Array<Record<string, unknown>> }).habits = [
+    {
+      id: 'hab_1',
+      userId: uid,
+      title: 'Read 20 pages',
+      completedDates: ['2026-12-26'],
+      deletedAt: null,
+    },
+  ];
+
+  // Forged date NOT in completedDates MUST be rejected
+  const forgedHabit = await recordServerUnifiedEvent(db, uid, {
+    eventId: 'evt_hab_forged',
+    sourceKey: 'habit:hab_1:2026-12-20',
+    ownerUid: uid,
+    type: 'HABIT_COMPLETED',
+    sourceRecordId: 'hab_1',
+    occurredAt: '2026-12-20T10:00:00.000Z',
+    verified: true,
+    metadata: { habitDate: '2026-12-20' },
+  });
+  assert.equal(forgedHabit.status, 'ineligible');
+  assert.equal(forgedHabit.reason, 'unverified_habit_date');
+  assert.equal(forgedHabit.xpAwarded, 0);
+
+  // Valid date IN completedDates succeeds once, then deduplicates
+  const validHabit = await recordServerUnifiedEvent(db, uid, {
+    eventId: 'evt_hab_valid_1',
+    sourceKey: 'habit:hab_1:2026-12-26',
+    ownerUid: uid,
+    type: 'HABIT_COMPLETED',
+    sourceRecordId: 'hab_1',
+    occurredAt: '2026-12-26T10:00:00.000Z',
+    verified: false,
+    metadata: { habitDate: '2026-12-26' },
+  });
+  assert.equal(validHabit.status, 'applied');
+  assert.equal(validHabit.xpAwarded, 5);
+
+  const replayHabit = await recordServerUnifiedEvent(db, uid, {
+    eventId: 'evt_hab_valid_2',
+    sourceKey: 'habit:hab_1:2026-12-26',
+    ownerUid: uid,
+    type: 'HABIT_COMPLETED',
+    sourceRecordId: 'hab_1',
+    occurredAt: '2026-12-26T11:00:00.000Z',
+    verified: false,
+    metadata: { habitDate: '2026-12-26' },
+  });
+  assert.equal(replayHabit.status, 'duplicate');
+  assert.equal(replayHabit.xpAwarded, 0);
+
+  // Seed 10-day streak profile: arbitrary milestones (1, 5, 15) MUST be rejected
+  (db.gamificationProfiles as unknown as Array<Record<string, unknown>>).push({
+    userId: uid,
+    totalXP: 100,
+    level: 2,
+    currentStreak: 10,
+    longestStreak: 10,
+  });
+  for (const invalidMilestone of ['1', '5', '15']) {
+    const badStreak = await recordServerUnifiedEvent(db, uid, {
+      eventId: `evt_streak_bad_${invalidMilestone}`,
+      sourceKey: `streak:${invalidMilestone}`,
+      ownerUid: uid,
+      type: 'STREAK_MILESTONE_REACHED',
+      sourceRecordId: invalidMilestone,
+      occurredAt: '2026-12-26T12:00:00.000Z',
+      verified: true,
+    });
+    assert.equal(badStreak.status, 'ineligible');
+    assert.equal(badStreak.reason, 'invalid_streak_milestone');
+  }
+
+  // Allowlisted milestone (7) succeeds with exact STREAK_REWARDS[7] = 75 XP
+  const streak7 = await recordServerUnifiedEvent(db, uid, {
+    eventId: 'evt_streak_7',
+    sourceKey: 'streak:7',
+    ownerUid: uid,
+    type: 'STREAK_MILESTONE_REACHED',
+    sourceRecordId: '7',
+    occurredAt: '2026-12-26T12:01:00.000Z',
+    verified: false,
+  });
+  assert.equal(streak7.status, 'applied');
+  assert.equal(streak7.xpAwarded, 75);
+});
+
+test('8. Phase 1 P1 Timezone Rollover: Asia/Kolkata resets daily quest at IST midnight (18:30 UTC)', async () => {
+  clearMemoryUnifiedStatesForTests();
+  const db = createEmptyDb();
+  const uid = 'guest_phase1_tz';
+  (db.userSettings as unknown as Array<Record<string, unknown>>).push({
+    userId: uid,
+    timezone: 'Asia/Kolkata',
+  });
+  await loadUnifiedServerState(db, uid);
+
+  // Completed at 2026-12-26 18:20 UTC = 2026-12-26 23:50 IST
+  seedCompletedFocusSession(db, uid, 'tz_f1', 25, 'timer', '2026-12-26T18:20:00.000Z');
+  await recordServerUnifiedEvent(db, uid, {
+    eventId: 'evt_tz_f1',
+    sourceKey: 'focus:tz_f1',
+    ownerUid: uid,
+    type: 'VERIFIED_FOCUS_SESSION_COMPLETED',
+    sourceRecordId: 'tz_f1',
+    occurredAt: '2020-01-01T00:00:00.000Z', // Forged client timestamp MUST be ignored
+    verified: false,
+  });
+
+  const state = await loadUnifiedServerState(db, uid);
+  // 18:29 UTC is still 2026-12-26 23:59 IST -> progress preserved (1)
+  const beforeMidnightIst = buildUnifiedProfileResponse(state, '2026-12-26T18:29:00.000Z', 'Asia/Kolkata');
+  assert.equal(beforeMidnightIst.quests['q_daily_focus_1']?.progress, 1);
+
+  // 18:31 UTC is 2026-12-27 00:01 IST -> daily quest resets to 0
+  const afterMidnightIst = buildUnifiedProfileResponse(state, '2026-12-26T18:31:00.000Z', 'Asia/Kolkata');
+  assert.equal(afterMidnightIst.quests['q_daily_focus_1']?.progress, 0);
+});
+
+test('9. Phase 3 & 4 Server Relic Exchange, Skill Tree, Boss/Dungeon & Legion Ally Sync', async () => {
+  clearMemoryUnifiedStatesForTests();
+  const db = createEmptyDb();
+  const uid = 'guest_phase34_rpg';
+
+  // Seed Level 6 profile (3 retroactive SP) and 5 focus sessions (cap = 125 coins)
+  (db.gamificationProfiles as unknown as Array<Record<string, unknown>>).push({
+    userId: uid,
+    totalXP: getUnifiedTotalXpForLevel(6) + 10,
+    level: 6,
+    currentStreak: 3,
+    longestStreak: 3,
+  });
+  for (let i = 1; i <= 5; i++) seedCompletedFocusSession(db, uid, `p34_f_${i}`, 25, 'timer');
+  await loadUnifiedServerState(db, uid);
+
+  // Import 125 verified legacy coins
+  const mig = await migrateServerLegacyHunterCoins(db, uid, 125);
+  assert.equal(mig.applied, true);
+  assert.equal(mig.wallet.balance, 125);
+
+  // Purchase shadow_stone (100 coins) from Universal Wallet via Relic Exchange
+  const relicBuy = await purchaseServerRelicItem(db, uid, 'shadow_stone', 'req_relic_1');
+  assert.equal(relicBuy.status, 'purchased');
+  assert.equal(relicBuy.wallet.balance, 25);
+  assert.equal(relicBuy.rpgState.relicInventory.shadow_stone, 1);
+
+  // Summon server-synced Legion Ally consuming 1 shadow_stone
+  const summonRes = await summonServerLegionAlly(db, uid, {
+    name: 'Igris',
+    origin: 'Algorithm Marathon',
+    bonusStat: 'INT',
+  });
+  assert.equal(summonRes.status, 'summoned');
+  assert.equal(summonRes.rpgState.relicInventory.shadow_stone, 0);
+  assert.equal(summonRes.rpgState.legionSoldiers.length, 1);
+  assert.equal(summonRes.rpgState.legionSoldiers[0].name, 'Igris');
+
+  // Unlock skill node enforcing prerequisite dependency
+  const depFail = await unlockServerSkillNode(db, uid, 'skill_acad_synthesis');
+  assert.equal(depFail.status, 'missing_dependency');
+
+  const skill1 = await unlockServerSkillNode(db, uid, 'skill_acad_recall');
+  assert.equal(skill1.status, 'unlocked');
+  assert.ok(skill1.profile.rpgState.unlockedSkillIds.includes('skill_acad_recall'));
+  assert.equal(skill1.profile.skillPointsSpent, 1);
+
+  // Verified live focus session auto-advances server Boss & Dungeon state
+  seedCompletedFocusSession(db, uid, 'p34_live_focus', 30, 'timer', '2026-12-26T15:00:00.000Z');
+  const liveRes = await recordServerUnifiedEvent(db, uid, {
+    eventId: 'evt_p34_live_focus',
+    sourceKey: 'focus:p34_live_focus',
+    ownerUid: uid,
+    type: 'VERIFIED_FOCUS_SESSION_COMPLETED',
+    sourceRecordId: 'p34_live_focus',
+    occurredAt: '2026-12-26T15:00:00.000Z',
+    verified: false,
+  });
+  assert.equal(liveRes.status, 'applied');
+  assert.equal(liveRes.profile.rpgState.activeBoss.currentHp, 9);
+  assert.equal(liveRes.profile.rpgState.activeDungeon.maxClearedFloor, 1);
 });

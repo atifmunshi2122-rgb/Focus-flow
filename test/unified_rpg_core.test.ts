@@ -139,7 +139,7 @@ test('3. applyUnifiedActivityOnce awards Overall XP once, isolates branches, blo
     verified: true,
   });
   assert.equal(topic1.status, 'applied');
-  assert.equal(topic1.xpAwarded, 60);
+  assert.equal(topic1.xpAwarded, 30);
   state = topic1.state;
   assert.equal(state.branchStats.academic.topicsMastered, 1);
   assert.equal(state.branchStats.combat.verifiedFocusSessions, 0);
@@ -156,7 +156,7 @@ test('3. applyUnifiedActivityOnce awards Overall XP once, isolates branches, blo
   });
   assert.equal(reopen.status, 'applied');
   assert.equal(reopen.xpAwarded, 0);
-  assert.equal(reopen.state.overallXp, 60);
+  assert.equal(reopen.state.overallXp, 30);
 
   // Different eventId (e.g. reopen + recomplete or import vs live) with SAME sourceKey is blocked
   const dupSource = applyUnifiedActivityOnce(reopen.state, {
@@ -170,7 +170,7 @@ test('3. applyUnifiedActivityOnce awards Overall XP once, isolates branches, blo
   });
   assert.equal(dupSource.status, 'duplicate');
   assert.equal(dupSource.reason, 'duplicate_lifetime_source_key');
-  assert.equal(dupSource.state.overallXp, 60);
+  assert.equal(dupSource.state.overallXp, 30);
 
   // Focus session updates Combat ONLY (never Academic)
   const focus = applyUnifiedActivityOnce(state, {
@@ -289,7 +289,7 @@ test('5. Phase 2B shadow bridge: no-op when flag OFF, awards once & isolates UID
   });
 
   const stateA = loadUnifiedCharacterProgress(uidA);
-  assert.equal(stateA.overallXp, 60);
+  assert.equal(stateA.overallXp, 30);
   assert.equal(stateA.branchStats.academic.topicsMastered, 1);
 
   // UID isolation: uidB remains untouched

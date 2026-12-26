@@ -17,6 +17,7 @@ import type {
   UnifiedRankTierId,
 } from './unifiedRpgTypes.ts';
 import type { UnifiedRarity } from './unifiedAnimationQueue.ts';
+import { DEFAULT_TIMEZONE, formatDateInTimezone } from '../../../lib/dateTime.ts';
 
 // ── 1. Multi-stage Achievement Evolution ────────────────────────────────────
 
@@ -446,14 +447,17 @@ export interface UnifiedQuestProgressEntry {
 
 export function getQuestPeriodKey(
   cadence: UnifiedQuestCadence,
-  nowIso = new Date().toISOString()
+  nowIso = new Date().toISOString(),
+  timezone = DEFAULT_TIMEZONE
 ): string {
   const parsed = new Date(nowIso);
   const dt = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
-  const dateStr = dt.toISOString().slice(0, 10);
+  const safeTz = timezone?.trim() || DEFAULT_TIMEZONE;
+  const dateStr = formatDateInTimezone(dt, safeTz);
   if (cadence === 'daily') return dateStr;
   if (cadence === 'weekly') {
-    const tmp = new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate()));
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const tmp = new Date(Date.UTC(y || 2026, (m || 1) - 1, d || 1));
     const dayNum = tmp.getUTCDay() || 7;
     tmp.setUTCDate(tmp.getUTCDate() + 4 - dayNum);
     const yearStart = new Date(Date.UTC(tmp.getUTCFullYear(), 0, 1));
@@ -466,17 +470,18 @@ export function getQuestPeriodKey(
 export function normalizeQuestEntryForPeriod(
   def: UnifiedQuestDefinition,
   entry: UnifiedQuestProgressEntry | undefined,
-  nowIso = new Date().toISOString()
+  nowIso = new Date().toISOString(),
+  timezone = DEFAULT_TIMEZONE
 ): UnifiedQuestProgressEntry | undefined {
   if (!entry) return undefined;
   if (def.cadence !== 'daily' && def.cadence !== 'weekly') return entry;
-  const currentPeriod = getQuestPeriodKey(def.cadence, nowIso);
+  const currentPeriod = getQuestPeriodKey(def.cadence, nowIso, timezone);
   const entryPeriod =
-    entry.periodKey || getQuestPeriodKey(def.cadence, entry.updatedAt || nowIso);
+    entry.periodKey || getQuestPeriodKey(def.cadence, entry.updatedAt || nowIso, timezone);
   if (entryPeriod === currentPeriod) {
     return entry.periodKey ? entry : { ...entry, periodKey: currentPeriod };
   }
-  // New day or ISO week started — reset recurring quest cleanly
+  // New day or ISO week started in user's configured timezone — reset recurring quest cleanly
   return {
     questId: def.id,
     progress: 0,
@@ -535,10 +540,11 @@ export function advanceUnifiedQuestOnce(
   entry: UnifiedQuestProgressEntry | undefined,
   eventId: string,
   delta: number,
-  nowIso = new Date().toISOString()
+  nowIso = new Date().toISOString(),
+  timezone = DEFAULT_TIMEZONE
 ): { status: 'updated' | 'completed' | 'duplicate' | 'already_claimed'; entry: UnifiedQuestProgressEntry } {
-  const periodKey = getQuestPeriodKey(def.cadence, nowIso);
-  const normalized = normalizeQuestEntryForPeriod(def, entry, nowIso);
+  const periodKey = getQuestPeriodKey(def.cadence, nowIso, timezone);
+  const normalized = normalizeQuestEntryForPeriod(def, entry, nowIso, timezone);
   const current: UnifiedQuestProgressEntry = normalized ?? {
     questId: def.id,
     progress: 0,
@@ -572,14 +578,15 @@ export function claimUnifiedQuestRewardOnce(
   def: UnifiedQuestDefinition,
   entry: UnifiedQuestProgressEntry,
   claimEventId: string,
-  nowIso = new Date().toISOString()
+  nowIso = new Date().toISOString(),
+  timezone = DEFAULT_TIMEZONE
 ): {
   status: 'claimed' | 'not_ready' | 'already_claimed' | 'self_reported_no_verified_reward';
   entry: UnifiedQuestProgressEntry;
   coinsAwarded: number;
   xpAwarded: number;
 } {
-  const normalized = normalizeQuestEntryForPeriod(def, entry, nowIso) ?? entry;
+  const normalized = normalizeQuestEntryForPeriod(def, entry, nowIso, timezone) ?? entry;
   if (normalized.status === 'claimed') {
     return { status: 'already_claimed', entry: normalized, coinsAwarded: 0, xpAwarded: 0 };
   }

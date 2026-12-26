@@ -60,6 +60,7 @@ export interface UnifiedActivityEvent {
   metadata?: {
     durationMinutes?: number;
     streakDays?: number;
+    habitDate?: string;
     title?: string;
     subjectCode?: string;
   };

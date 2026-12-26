@@ -1870,8 +1870,12 @@ export const HunterSystemView: React.FC = () => {
                 <div className="space-y-2.5 text-xs">
                   {(Object.keys(SHOP_CATALOG) as ShopItemId[]).map((id) => {
                     const item = SHOP_CATALOG[id];
-                    const owned = hunter.shopInventory[id] || 0;
+                    const owned = unifiedVm.walletHydrated
+                      ? unifiedServerSnap?.rpgState?.relicInventory?.[id] ?? hunter.shopInventory[id] ?? 0
+                      : hunter.shopInventory[id] || 0;
                     const displayName = id === 'shadow_stone' ? skin.stoneLabel : item.name;
+                    const availableCoins = unifiedVm.walletHydrated ? unifiedVm.coins : hunter.coins;
+                    const busy = cosmeticBusyId === `relic_${id}`;
                     return (
                       <div
                         key={id}
@@ -1890,8 +1894,50 @@ export const HunterSystemView: React.FC = () => {
                           size="sm"
                           variant="primary"
                           aria-label={`Buy ${displayName} for ${item.priceCoins} ${skin.currencyLabel}`}
-                          disabled={hunter.coins < item.priceCoins}
-                          onClick={() => {
+                          disabled={availableCoins < item.priceCoins || busy}
+                          onClick={async () => {
+                            if (unifiedVm.walletHydrated) {
+                              if (cosmeticBusyId) return;
+                              setCosmeticBusyId(`relic_${id}`);
+                              try {
+                                const res = await api.purchaseUnifiedRelic(id);
+                                if (!res) {
+                                  showToast('Sign in to purchase from the Universal Coin Wallet.', 'info');
+                                  return;
+                                }
+                                if (res.status === 'purchased') {
+                                  const snap = unifiedServerSnap ?? loadUnifiedServerSnapshot(uid);
+                                  if (snap) {
+                                    const nextSnap: UnifiedServerHydrationSnapshot = {
+                                      ...snap,
+                                      wallet: {
+                                        ...snap.wallet,
+                                        balance: res.wallet.balance,
+                                        totalEarned: res.wallet.totalEarned,
+                                        totalSpent: res.wallet.totalSpent,
+                                        migratedLegacyCoins: res.wallet.migratedLegacyCoins,
+                                        legacyCoinsMigrated: Boolean(res.wallet.legacyCoinsMigrated),
+                                        ownedItemIds: res.wallet.ownedItemIds,
+                                      },
+                                      rpgState: res.rpgState,
+                                    };
+                                    setUnifiedServerSnap(nextSnap);
+                                    saveUnifiedServerSnapshot(uid, nextSnap);
+                                  }
+                                  triggerConfirmedBanner(
+                                    `relic_${id}_${Date.now()}`,
+                                    `${skin.systemTag} Acquisition Confirmed`,
+                                    `Purchased ${displayName} using Universal Coin Wallet`
+                                  );
+                                  showToast(`Purchased ${displayName}!`, 'success');
+                                } else if (res.status === 'insufficient_funds') {
+                                  showToast('Not enough Universal Coins.', 'error');
+                                }
+                              } finally {
+                                setCosmeticBusyId(null);
+                              }
+                              return;
+                            }
                             if (actionLockRef.current) return;
                             actionLockRef.current = true;
                             try {
@@ -1910,7 +1956,7 @@ export const HunterSystemView: React.FC = () => {
                             }
                           }}
                         >
-                          Buy ({item.priceCoins})
+                          {busy ? 'Buying…' : `Buy (${item.priceCoins})`}
                         </ThemeButton>
                       </div>
                     );

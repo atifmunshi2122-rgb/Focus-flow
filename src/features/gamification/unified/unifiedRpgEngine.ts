@@ -19,6 +19,8 @@ import type {
   UnifiedRankStageId,
   UnifiedRankStageSpec,
 } from './unifiedRpgTypes.ts';
+import { STREAK_REWARDS, XP_REWARDS } from '../reward-config.ts';
+import { calculateFocusSessionXP } from '../xp-calculator.ts';
 
 const RECENT_EVENT_LIMIT = 500;
 const LEGACY_BASE_GAP = 500;
@@ -241,7 +243,7 @@ export function resolveUnifiedActivityPolicy(event: UnifiedActivityEvent): Unifi
   switch (event.type) {
     case 'STUDY_TOPIC_MASTERED':
       return {
-        overallXp: 60,
+        overallXp: XP_REWARDS.topic_completion,
         academicDelta: 1,
         combatDelta: 0,
         questProgressDelta: 1,
@@ -268,7 +270,7 @@ export function resolveUnifiedActivityPolicy(event: UnifiedActivityEvent): Unifi
       };
     case 'STUDY_GOAL_COMPLETED':
       return {
-        overallXp: 50,
+        overallXp: XP_REWARDS.daily_goal,
         academicDelta: 1,
         combatDelta: 0,
         questProgressDelta: 1,
@@ -278,8 +280,8 @@ export function resolveUnifiedActivityPolicy(event: UnifiedActivityEvent): Unifi
     case 'VERIFIED_STUDY_SESSION_COMPLETED':
     case 'VERIFIED_FOCUS_SESSION_COMPLETED': {
       const mins = Math.max(0, Math.round(Number(event.metadata?.durationMinutes ?? 0)));
-      if (mins < 5) return null;
-      const xp = Math.max(4, Math.round(mins * 0.8));
+      const xp = calculateFocusSessionXP(mins);
+      if (xp <= 0) return null;
       const isStudy = event.type === 'VERIFIED_STUDY_SESSION_COMPLETED';
       return {
         overallXp: xp,
@@ -292,7 +294,7 @@ export function resolveUnifiedActivityPolicy(event: UnifiedActivityEvent): Unifi
     }
     case 'TASK_COMPLETED':
       return {
-        overallXp: 10,
+        overallXp: XP_REWARDS.task_completion,
         academicDelta: 0,
         combatDelta: 1,
         questProgressDelta: 1,
@@ -308,18 +310,22 @@ export function resolveUnifiedActivityPolicy(event: UnifiedActivityEvent): Unifi
         bossProgressDelta: 0,
         lifetimeUnique: true,
       };
-    case 'STREAK_MILESTONE_REACHED':
+    case 'STREAK_MILESTONE_REACHED': {
+      const milestone = Number(event.metadata?.streakDays ?? event.sourceRecordId);
+      const milestoneXp = Number.isInteger(milestone) ? STREAK_REWARDS[milestone] : undefined;
+      if (!milestoneXp) return null;
       return {
-        overallXp: 40,
+        overallXp: milestoneXp,
         academicDelta: 0,
         combatDelta: 1,
         questProgressDelta: 1,
         bossProgressDelta: 2,
         lifetimeUnique: true,
       };
+    }
     case 'ACHIEVEMENT_UNLOCKED':
       return {
-        overallXp: 50,
+        overallXp: XP_REWARDS.achievement,
         academicDelta: 0,
         combatDelta: 0,
         questProgressDelta: 0,
