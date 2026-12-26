@@ -189,6 +189,13 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
             <ThemeButton
               size="sm"
               variant="secondary"
+              onClick={() => setCurrentTab('study')}
+            >
+              Open Study OS
+            </ThemeButton>
+            <ThemeButton
+              size="sm"
+              variant="secondary"
               onClick={() =>
                 setState(
                   updateSystemPopupPrefs(uid, { soundMuted: !state.prefs.soundMuted })
