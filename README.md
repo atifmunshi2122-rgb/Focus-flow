@@ -4,6 +4,7 @@
 
 <br />
 
+[![Version 2.0.0](https://img.shields.io/badge/VERSION-v2.0.0-10b981?style=for-the-badge&labelColor=0f172a)](https://github.com/atifmunshi2122-rgb/Focus-flow/releases)
 [![Live App](https://img.shields.io/badge/LIVE%20APP-VERCEL-000000?style=for-the-badge&logo=vercel&logoColor=white)](https://focus-flow-by-atif.vercel.app)
 [![Stars](https://img.shields.io/github/stars/atifmunshi2122-rgb/Focus-flow?style=for-the-badge&color=38bdf8&labelColor=0f172a)](https://github.com/atifmunshi2122-rgb/Focus-flow/stargazers)
 [![Last Commit](https://img.shields.io/github/last-commit/atifmunshi2122-rgb/Focus-flow?style=for-the-badge&color=8b5cf6&labelColor=0f172a)](https://github.com/atifmunshi2122-rgb/Focus-flow/commits/main)
@@ -42,29 +43,30 @@
 
 ---
 
-## ⚔️ Hunter Rank Evolution *(Solo Leveling)*
+## ⚔️ Unified 21-Stage Rank Evolution *(7 Tiers × 3 Substages)*
 
 <div align="center">
 
-| **E-Rank** | **D-Rank** | **C-Rank** | **B-Rank** | **A-Rank** | **S-Rank** | **Monarch** |
+| **E-Tier** | **D-Tier** | **C-Tier** | **B-Tier** | **A-Tier** | **S-Tier** | **Monarch** |
 | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | <img src="./public/assets/hunter-ranks/solo-leveling/rank-01.webp" width="68" alt="E-Rank" /> | <img src="./public/assets/hunter-ranks/solo-leveling/rank-02.webp" width="68" alt="D-Rank" /> | <img src="./public/assets/hunter-ranks/solo-leveling/rank-03.webp" width="68" alt="C-Rank" /> | <img src="./public/assets/hunter-ranks/solo-leveling/rank-04.webp" width="68" alt="B-Rank" /> | <img src="./public/assets/hunter-ranks/solo-leveling/rank-05.webp" width="68" alt="A-Rank" /> | <img src="./public/assets/hunter-ranks/solo-leveling/rank-06.webp" width="68" alt="S-Rank" /> | <img src="./public/assets/hunter-ranks/solo-leveling/rank-07.webp" width="76" alt="Monarch" /> |
-| `0+` | `10+` | `50+` | `150+` | `300+` | `500+` | `1000+` |
+| `E− / E / E+` | `D− / D / D+` | `C− / C / C+` | `B− / B / B+` | `A− / A / A+` | `S− / S / S+` | `I / II / III` |
+| `Lv.1–8` | `Lv.12–26` | `Lv.35–55` | `Lv.68–96` | `Lv.112–150` | `Lv.172–222` | `Lv.251–335+` |
 
-*Verified Pomodoro thresholds · Separate from Hunter Academic Level and Study RPG XP*
+*One canonical 21-stage ladder · Infinite Level past Monarch III · Promotion Trials & Academic/Combat contribution gates*
 
 </div>
 
 ---
 
-## 🌍 Five Original Hunter Worlds
+## 🌍 Five Original Hunter Worlds *(35/35 Rank Emblems)*
 
 <div align="center">
 
 | Solo Leveling | Jujutsu-Inspired | Soulsborne-Inspired | Cyberpunk Netrunner | Minimal RPG |
 | :---: | :---: | :---: | :---: | :---: |
 | <img src="./public/assets/hunter-worlds/solo-leveling-hero.svg" width="160" alt="Solo Leveling World" /> | <img src="./public/assets/hunter-worlds/jujutsu-kaisen-hero.svg" width="160" alt="Jujutsu World" /> | <img src="./public/assets/hunter-worlds/soulsborne-hero.svg" width="160" alt="Soulsborne World" /> | <img src="./public/assets/hunter-worlds/cyberpunk-hero.svg" width="160" alt="Cyberpunk World" /> | <img src="./public/assets/hunter-worlds/minimal-rpg-hero.svg" width="160" alt="Minimal RPG World" /> |
-| <img src="./public/assets/hunter-ranks/solo-leveling/rank-07.webp" width="44" /> | <img src="./public/assets/hunter-ranks/jujutsu-inspired/rank-07.webp" width="44" /> | <img src="./public/assets/hunter-ranks/soulsborne-inspired/rank-07.webp" width="44" /> | <img src="./public/assets/hunter-ranks/cyberpunk/rank-07.webp" width="44" /> | `Clean SVG` |
+| <img src="./public/assets/hunter-ranks/solo-leveling/rank-07.webp" width="44" /> | <img src="./public/assets/hunter-ranks/jujutsu-inspired/rank-07.webp" width="44" /> | <img src="./public/assets/hunter-ranks/soulsborne-inspired/rank-07.webp" width="44" /> | <img src="./public/assets/hunter-ranks/cyberpunk/rank-07.webp" width="44" /> | <img src="./public/assets/hunter-ranks/minimal-rpg/rank-07.webp" width="44" /> |
 | `Monarch Void` | `Cursed Domain` | `Sanctuary Grace` | `Netrunner Grid` | `Quiet Observatory` |
 
 </div>
@@ -86,8 +88,10 @@
     </td>
     <td width="50%" valign="top">
 
-### ⚔️ Study RPG × Hunter System
-- **Canonical Topic Bridge** (`topicProgressionBridge.ts`) across Study OS, Google Sheets polling, Sheet row checkboxes, PomodoroTimer, AppContext timers, and TaskManager bulk complete.
+### ⚔️ Unified RPG System v2.0
+- **One Character Identity** — Single Overall XP, Infinite Level (`O(log L)` binary search), 21-stage Rank gallery, Universal Coin Wallet & Unified Quest Center via `getUnifiedRpgViewModel()`.
+- **Server-Authoritative Cutover** — `GET /gamification/unified-profile` + `unifiedRpgServerService.ts` with idempotent events, strict UID isolation, and **35/35 rank emblem WebPs** across all 5 worlds.
+- **Canonical Topic Bridge & Memory Pipeline** — Strict save-order `topicProgressionBridge.ts` + automatic **Study Quiz → Mistake Memory → Personal Memory** capture with verified IndexedDB persistence.
 - **Independent Academic Tracking** — Enable verified academic tracking while keeping Game Mode OFF (zero Combat XP, Coins, or Rank leakage).
 - **Safe Historical Import** — Topic-level preview, explicit confirmation, idempotent resumable batches, and honest `"Date unavailable"` handling.
 - **Dual Top-Bar Badges** — Displays Combat Rank/Level and `Acad Lv.` separately with live event refresh.

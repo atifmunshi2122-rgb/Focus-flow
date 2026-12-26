@@ -27257,7 +27257,7 @@ var healthCheck = (_req, res) => {
     status: "healthy",
     timestamp: (/* @__PURE__ */ new Date()).toISOString(),
     uptimeSeconds: Math.floor(process.uptime()),
-    version: "1.8.0",
+    version: "2.0.0",
     platform: "vercel-serverless"
   });
 };
