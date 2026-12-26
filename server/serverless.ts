@@ -17,7 +17,7 @@ const healthCheck = (_req: express.Request, res: express.Response) => {
     status: 'healthy',
     timestamp: new Date().toISOString(),
     uptimeSeconds: Math.floor(process.uptime()),
-    version: '2.0.0',
+    version: '2.1.0',
     platform: 'vercel-serverless',
   });
 };

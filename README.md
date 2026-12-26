@@ -4,7 +4,7 @@
 
 <br />
 
-[![Version 2.0.0](https://img.shields.io/badge/VERSION-v2.0.0-10b981?style=for-the-badge&labelColor=0f172a)](https://github.com/atifmunshi2122-rgb/Focus-flow/releases)
+[![Version 2.1.0](https://img.shields.io/badge/VERSION-v2.1.0-10b981?style=for-the-badge&labelColor=0f172a)](https://github.com/atifmunshi2122-rgb/Focus-flow/releases)
 [![Live App](https://img.shields.io/badge/LIVE%20APP-VERCEL-000000?style=for-the-badge&logo=vercel&logoColor=white)](https://focus-flow-by-atif.vercel.app)
 [![Stars](https://img.shields.io/github/stars/atifmunshi2122-rgb/Focus-flow?style=for-the-badge&color=38bdf8&labelColor=0f172a)](https://github.com/atifmunshi2122-rgb/Focus-flow/stargazers)
 [![Last Commit](https://img.shields.io/github/last-commit/atifmunshi2122-rgb/Focus-flow?style=for-the-badge&color=8b5cf6&labelColor=0f172a)](https://github.com/atifmunshi2122-rgb/Focus-flow/commits/main)
@@ -88,13 +88,12 @@
     </td>
     <td width="50%" valign="top">
 
-### ⚔️ Unified RPG System v2.0
+### ⚔️ Unified RPG System v2.1
 - **One Character Identity** — Single Overall XP, Infinite Level (`O(log L)` binary search), 21-stage Rank gallery, Universal Coin Wallet & Unified Quest Center via `getUnifiedRpgViewModel()`.
-- **Server-Authoritative Cutover** — `GET /gamification/unified-profile` + `unifiedRpgServerService.ts` with idempotent events, strict UID isolation, and **35/35 rank emblem WebPs** across all 5 worlds.
-- **Canonical Topic Bridge & Memory Pipeline** — Strict save-order `topicProgressionBridge.ts` + automatic **Study Quiz → Mistake Memory → Personal Memory** capture with verified IndexedDB persistence.
-- **Independent Academic Tracking** — Enable verified academic tracking while keeping Game Mode OFF (zero Combat XP, Coins, or Rank leakage).
-- **Safe Historical Import** — Topic-level preview, explicit confirmation, idempotent resumable batches, and honest `"Date unavailable"` handling.
-- **Dual Top-Bar Badges** — Displays Combat Rank/Level and `Acad Lv.` separately with live event refresh.
+- **Server-Authoritative Cutover** — `GET /gamification/unified-profile` + `unifiedRpgServerService.ts` with idempotent events, strict UID isolation, IST (`Asia/Kolkata`) quest rollover, and **35/35 rank emblem WebPs** across all 5 worlds.
+- **Server Legion, Relics, Boss & Gates** — Idempotent `summon-ally` (`bonusStat` allowlist), atomic `use-relic`, `spawn-next-boss` guard, server-tracked Boss HP & Gate progress, and non-XP-multiplying Skill Tree effects.
+- **Canonical Bridges & Memory Pipeline** — Strict save-order `topicProgressionBridge.ts`, per-date `HABIT_COMPLETED` dispatch, and automatic **Study Quiz → Mistake Memory → Personal Memory** capture.
+- **Independent Academic Tracking & Safe Import** — Enable verified academic tracking with Game Mode OFF, plus topic-level preview, explicit confirmation, and honest `"Date unavailable"` historical import.
 
     </td>
   </tr>

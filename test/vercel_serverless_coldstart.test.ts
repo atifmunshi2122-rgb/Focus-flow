@@ -396,7 +396,7 @@ describe('Vercel Serverless Cold-Start, Filesystem Safety & Sheet Hub Inspection
       const dataRoot = await resRoot.json();
       assert.equal(dataRoot.status, 'healthy');
       assert.equal(dataRoot.platform, 'vercel-serverless');
-      assert.equal(dataRoot.version, '2.0.0');
+      assert.equal(dataRoot.version, '2.1.0');
 
       const resApi = await fetch(`${baseUrl}/api/health`);
       assert.equal(resApi.status, 200);
