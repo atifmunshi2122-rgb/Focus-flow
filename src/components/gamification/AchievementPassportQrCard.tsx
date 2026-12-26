@@ -55,18 +55,18 @@ const VISIBILITY_FIELDS: Array<{
   { key: 'displayName', label: 'Display Name', hint: 'Public Hunter name' },
   { key: 'avatar', label: 'Avatar', hint: 'Approved profile emblem/photo' },
   { key: 'theme', label: 'Hunter World', hint: 'Selected world styling & palette' },
-  { key: 'rank', label: 'Hunter Rank', hint: 'Rank emblem, code & title' },
-  { key: 'levelAndXp', label: 'Level & XP', hint: 'Combat level & progression bar' },
+  { key: 'rank', label: 'Hunter Rank', hint: 'Unified 21-stage emblem, code & title' },
+  { key: 'levelAndXp', label: 'Overall Level & XP', hint: 'Unified level & progression bar' },
   { key: 'focusTotals', label: 'Focus Totals', hint: 'Verified sessions & focus minutes' },
   { key: 'questTotals', label: 'Quests & Gates', hint: 'Cleared gates & daily directives' },
-  { key: 'studyAggregate', label: 'Study Aggregate', hint: 'Topics mastered & Academic Lv.' },
+  { key: 'studyAggregate', label: 'Study Aggregate', hint: 'Topics mastered & milestones' },
   { key: 'habitAggregate', label: 'Habit Aggregate', hint: '30d consistency % & best streak' },
   { key: 'achievements', label: 'Achievements', hint: 'Unlocked trophies & rarities' },
   { key: 'timeline', label: 'Milestone Timeline', hint: 'Chronological gate clears' },
   { key: 'rankShowcase', label: 'Rank Showcase', hint: 'Next rank target & progress bar (OFF by default)' },
   { key: 'rankHistory', label: 'Rank History', hint: 'Recorded rank transitions only (OFF by default)' },
   { key: 'personalRecords', label: 'Personal Bests', hint: 'Verified record chamber (OFF by default)' },
-  { key: 'academicArchive', label: 'Academic Archive', hint: 'Aggregated study counts & Acad. XP (OFF by default)' },
+  { key: 'academicArchive', label: 'Academic Archive', hint: 'Aggregated study counts & stats (OFF by default)' },
   { key: 'expandedStats', label: 'Expanded Telemetry', hint: 'Longest & best daily focus (OFF by default)' },
 ];
 
@@ -790,7 +790,7 @@ export function AchievementPassportQrCard({
                 {previewSnapshot.displayName && <p>Name: {previewSnapshot.displayName}</p>}
                 {previewSnapshot.rankTitle && (
                   <p>
-                    Rank: {previewSnapshot.rankCode}-Rank ({previewSnapshot.rankTitle})
+                    Rank: {previewSnapshot.rankCode} ({previewSnapshot.rankTitle})
                   </p>
                 )}
                 {previewSnapshot.level !== undefined && (
@@ -806,8 +806,12 @@ export function AchievementPassportQrCard({
                 )}
                 {previewSnapshot.completedStudyTopicsCount !== undefined && (
                   <p>
-                    Study Topics: {previewSnapshot.completedStudyTopicsCount} (Acad. Lv.
-                    {previewSnapshot.academicLevel ?? 1})
+                    Study Topics: {previewSnapshot.completedStudyTopicsCount}
+                    {previewSnapshot.academicLevel !== undefined
+                      ? ` (Acad. Lv.${previewSnapshot.academicLevel})`
+                      : previewSnapshot.studyRpgLevel !== undefined
+                        ? ` (Unified Lv.${previewSnapshot.studyRpgLevel})`
+                        : ''}
                   </p>
                 )}
                 {previewSnapshot.achievements && (

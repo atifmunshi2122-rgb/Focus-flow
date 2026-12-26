@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
-import { Eye, Lock, Palette, Shield, Sparkles } from 'lucide-react';
+import { Eye, Lock, Palette, RotateCcw, Shield, Sparkles } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
+import { api } from '../../lib/api.ts';
 import { clientDataCache } from '../../lib/dataCache.ts';
 import { DEFAULT_TIMEZONE, getTodayDateString } from '../../lib/dateTime.ts';
 import {
@@ -15,6 +16,7 @@ import {
 } from '../../features/gamification/gameMode/gameModeStore.ts';
 import {
   loadUnifiedServerSnapshot,
+  saveUnifiedServerSnapshot,
   UNIFIED_RPG_UPDATED_EVENT,
 } from '../../features/gamification/unified/unifiedRpgStore.ts';
 import { getUnifiedRpgViewModel } from '../../features/gamification/unified/unifiedRpgViewModel.ts';
@@ -66,19 +68,56 @@ export const AchievementPassportModuleView: React.FC = () => {
   const [unifiedServerSnap, setUnifiedServerSnap] = useState<
     ReturnType<typeof loadUnifiedServerSnapshot>
   >(() => loadUnifiedServerSnapshot(uid));
+  const [unifiedVerified, setUnifiedVerified] = useState(false);
+  const [unifiedSyncError, setUnifiedSyncError] = useState<string | null>(null);
+  const [unifiedRetrySeq, setUnifiedRetrySeq] = useState(0);
 
+  // Hydrate server-authoritative Unified RPG profile once per signed-in UID (zero polling/listeners)
   useEffect(() => {
+    let cancelled = false;
     setUnifiedServerSnap(loadUnifiedServerSnapshot(uid));
+    setUnifiedVerified(false);
+    setUnifiedSyncError(null);
+
+    if (firebaseUser?.uid && firebaseUser.uid === uid) {
+      void api
+        .getUnifiedRpgProfile()
+        .then((prof) => {
+          if (cancelled) return;
+          if (!prof || prof.ownerUid !== firebaseUser.uid) {
+            setUnifiedSyncError('Server profile unavailable or owner UID mismatch.');
+            return;
+          }
+          setUnifiedServerSnap(prof);
+          saveUnifiedServerSnapshot(firebaseUser.uid, prof);
+          setUnifiedVerified(true);
+          setUnifiedSyncError(null);
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          setUnifiedVerified(false);
+          setUnifiedSyncError(
+            err instanceof Error ? err.message : 'Unable to sync server Passport metrics.'
+          );
+        });
+    }
+
     const onUnifiedUpdate = () => {
       setUnifiedServerSnap(loadUnifiedServerSnapshot(uid));
     };
     window.addEventListener(UNIFIED_RPG_UPDATED_EVENT, onUnifiedUpdate);
-    return () => window.removeEventListener(UNIFIED_RPG_UPDATED_EVENT, onUnifiedUpdate);
-  }, [uid]);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(UNIFIED_RPG_UPDATED_EVENT, onUnifiedUpdate);
+    };
+  }, [uid, firebaseUser?.uid, unifiedRetrySeq]);
 
   const [themeOverride, setThemeOverride] = useState<GameThemeId>(
     () => gameMode.activeTheme || 'solo_leveling'
   );
+  useEffect(() => {
+    setThemeOverride(gameMode.activeTheme || 'solo_leveling');
+  }, [uid, gameMode.activeTheme]);
   const [liveVisibility, setLiveVisibility] = useState<PassportVisibility>(
     DEFAULT_PASSPORT_VISIBILITY
   );
@@ -90,7 +129,7 @@ export const AchievementPassportModuleView: React.FC = () => {
   const skin = useMemo(() => getThemeSkin(themeOverride), [themeOverride]);
   const world = useMemo(() => resolveWorldPresentation(themeOverride), [themeOverride]);
 
-  // Canonical Unified 21-stage Rank / Level / XP view model (zero automatic Firestore reads)
+  // Canonical Unified 21-stage Rank / Level / XP view model
   const unifiedVm = useMemo(
     () =>
       getUnifiedRpgViewModel({
@@ -98,8 +137,9 @@ export const AchievementPassportModuleView: React.FC = () => {
         worldId: themeOverride,
         hunterState: hunter,
         serverSnapshot: unifiedServerSnap,
+        serverSnapshotVerified: unifiedVerified,
       }),
-    [uid, themeOverride, hunter, unifiedServerSnap]
+    [uid, themeOverride, hunter, unifiedServerSnap, unifiedVerified]
   );
 
   const unifiedArtwork = useMemo(
@@ -115,6 +155,7 @@ export const AchievementPassportModuleView: React.FC = () => {
   );
 
   const resolvedMistakesCount = useMemo(() => {
+    void uid;
     const cachedMistakes = clientDataCache.getStudyMistakes();
     if (!Array.isArray(cachedMistakes)) return 0;
     return cachedMistakes.filter((m) => !m.deletedAt && Boolean(m.resolved)).length;
@@ -167,6 +208,17 @@ export const AchievementPassportModuleView: React.FC = () => {
         publishable: true,
       }));
 
+    const useServerStats = unifiedVm.sourceAuthority === 'server_unified_rpg';
+    const effectiveTopicsCount = useServerStats
+      ? unifiedVm.academic.topicsMastered
+      : verifiedMetrics.completedStudyTopicsCount;
+    const effectiveFocusSessions = useServerStats
+      ? unifiedVm.combat.verifiedFocusSessions
+      : verifiedMetrics.totalFocusSessions;
+    const effectiveFocusMinutes = useServerStats
+      ? unifiedVm.combat.verifiedFocusMinutes
+      : verifiedMetrics.totalFocusMinutes;
+
     const personalRecords: PublicPersonalRecord[] = [];
     if (verifiedMetrics.bestStreakDays !== undefined && verifiedMetrics.bestStreakDays > 0) {
       personalRecords.push({
@@ -177,13 +229,22 @@ export const AchievementPassportModuleView: React.FC = () => {
         category: 'consistency',
       });
     }
-    if (verifiedMetrics.completedStudyTopicsCount !== undefined && verifiedMetrics.completedStudyTopicsCount > 0) {
+    if (effectiveTopicsCount !== undefined && effectiveTopicsCount > 0) {
       personalRecords.push({
         id: 'rec_study_topics',
         label: 'Topics Mastered',
-        valueText: verifiedMetrics.completedStudyTopicsCount.toLocaleString(),
-        description: 'Completed Study OS syllabus topics',
+        valueText: effectiveTopicsCount.toLocaleString(),
+        description: 'Verified Study OS syllabus topics mastered',
         category: 'academic',
+      });
+    }
+    if (effectiveFocusMinutes !== undefined && effectiveFocusMinutes > 0) {
+      personalRecords.push({
+        id: 'rec_focus_minutes',
+        label: 'Verified Focus Time',
+        valueText: `${effectiveFocusMinutes.toLocaleString()} min`,
+        description: 'Total verified focus minutes logged',
+        category: 'focus',
       });
     }
     if (clearedDungeons.length > 0) {
@@ -218,12 +279,12 @@ export const AchievementPassportModuleView: React.FC = () => {
       level: unifiedVm.overallLevel,
       xp: unifiedVm.currentLevelXp,
       xpToNextLevel: unifiedVm.levelXpRequired,
-      totalFocusSessions: verifiedMetrics.totalFocusSessions,
-      totalFocusMinutes: verifiedMetrics.totalFocusMinutes,
+      totalFocusSessions: effectiveFocusSessions,
+      totalFocusMinutes: effectiveFocusMinutes,
       completedQuestsCount: verifiedMetrics.completedQuestsCount,
       todayVerifiedPomodoros: verifiedMetrics.todayVerifiedPomodoros,
       clearedDungeonsCount: clearedDungeons.length,
-      completedStudyTopicsCount: verifiedMetrics.completedStudyTopicsCount,
+      completedStudyTopicsCount: effectiveTopicsCount,
       completedRevisionsCount: unifiedVm.academic.revisionsCompleted,
       completedGoalsCount: unifiedVm.academic.goalsCompleted,
       verifiedStudySessionsCount: unifiedVm.academic.studySessionsCompleted,
@@ -340,9 +401,30 @@ export const AchievementPassportModuleView: React.FC = () => {
                 >
                   {unifiedVm.rankLabel} · Stage {unifiedVm.rankStageOrder}/21
                 </span>
-                <span className="rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-200">
-                  Zero Automatic Reads
+                <span
+                  className={`rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-semibold ${
+                    unifiedVerified
+                      ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200'
+                      : unifiedSyncError
+                        ? 'border-amber-400/35 bg-amber-500/15 text-amber-200'
+                        : 'border-white/15 bg-white/10 text-slate-200'
+                  }`}
+                >
+                  {unifiedVerified
+                    ? 'Server Synced'
+                    : unifiedSyncError
+                      ? 'Sync Failed · Cached'
+                      : 'Local / Cached'}
                 </span>
+                {unifiedSyncError && (
+                  <button
+                    type="button"
+                    onClick={() => setUnifiedRetrySeq((n) => n + 1)}
+                    className="cursor-pointer inline-flex items-center gap-1 rounded-full border border-amber-400/40 bg-amber-500/15 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-amber-100 hover:bg-amber-500/25"
+                  >
+                    <RotateCcw className="h-2.5 w-2.5" /> Retry Sync
+                  </button>
+                )}
                 {!gameMode.gameModeEnabled && (
                   <span className="rounded-full border border-white/15 bg-white/5 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-slate-300">
                     Game Mode OFF Compatible

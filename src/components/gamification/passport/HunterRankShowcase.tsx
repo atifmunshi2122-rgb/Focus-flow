@@ -134,8 +134,9 @@ export const HunterRankShowcase: React.FC<HunterRankShowcaseProps> = ({
                 {snapshot.nextRankTitle || nextEntry.rankTitle}
               </div>
               <div className="text-[11px] font-mono text-slate-400">
-                {progress.toLocaleString()} / {target.toLocaleString()} verified sessions ·{' '}
-                {remaining.toLocaleString()} remaining
+                {Boolean(snapshot.rankTitle?.includes('Stage ')) && target === 100 && base === 0
+                  ? `${pct}% rank promotion progress · ${remaining}% remaining`
+                  : `${progress.toLocaleString()} / ${target.toLocaleString()} verified sessions · ${remaining.toLocaleString()} remaining`}
               </div>
               <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
                 <motion.div

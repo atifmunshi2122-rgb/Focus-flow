@@ -29460,7 +29460,7 @@ function buildPublicPassportProjection(source, visibility, publishedAt = (/* @__
   }
   if (visibility.rank) {
     const rankId = safeText(source.rankId, 24);
-    const rankCode = safeText(source.rankCode, 20);
+    const rankCode = safeText(source.rankCode, 32);
     const rankTitle = safeText(source.rankTitle, 64);
     const equippedTitle = safeText(source.equippedTitle, 64);
     if (rankId) snapshot.rankId = rankId;

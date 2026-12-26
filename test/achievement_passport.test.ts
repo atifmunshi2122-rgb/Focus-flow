@@ -1225,3 +1225,41 @@ test('19. Passport 3.0 visibility gating, private data exclusion, 5-item chronic
   );
   assert.ok(rankShowcaseSrc.includes('No historical rank transitions have been recorded yet'));
 });
+
+test('20. Passport Unified sync hydration, branchStats parity, rankCode 32-char bound & honest promotion progress label', () => {
+  const repoRoot = path.resolve(import.meta.dirname, '..');
+  const modSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/components/gamification/AchievementPassportModuleView.tsx'),
+    'utf8'
+  );
+  assert.ok(modSrc.includes('api\n        .getUnifiedRpgProfile()') || modSrc.includes('.getUnifiedRpgProfile()'));
+  assert.ok(modSrc.includes('unifiedVm.academic.topicsMastered'));
+  assert.ok(modSrc.includes('unifiedVm.combat.verifiedFocusSessions'));
+  assert.ok(modSrc.includes('unifiedVm.combat.verifiedFocusMinutes'));
+  assert.ok(modSrc.includes('setThemeOverride(gameMode.activeTheme'));
+
+  const qrSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/components/gamification/AchievementPassportQrCard.tsx'),
+    'utf8'
+  );
+  assert.ok(!qrSrc.includes('{previewSnapshot.rankCode}-Rank'));
+  assert.ok(!qrSrc.includes('Acad. Lv.{previewSnapshot.academicLevel ?? 1}'));
+
+  const rankShowcaseSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/components/gamification/passport/HunterRankShowcase.tsx'),
+    'utf8'
+  );
+  assert.ok(rankShowcaseSrc.includes('rank promotion progress'));
+
+  const proj = buildPublicPassportProjection(
+    {
+      displayName: 'Test Hunter',
+      rankCode: 'Quiet Observatory (+)',
+      rankTitle: 'E-Tier · Stage 3/21',
+    },
+    { ...DEFAULT_PASSPORT_VISIBILITY, displayName: true, rank: true },
+    '2026-12-26T17:00:00.000Z',
+    'owner-published'
+  );
+  assert.equal(proj.rankCode, 'Quiet Observatory (+)');
+});
