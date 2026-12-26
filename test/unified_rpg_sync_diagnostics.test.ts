@@ -548,3 +548,87 @@ test('14-15. Migration retry & replayed activity event mint no duplicate XP or c
   assert.equal(secondMig.reason, 'already_migrated');
   assert.equal(secondMig.wallet.balance, firstMig.wallet.balance);
 });
+
+test('18. Dashboard XP alignment: studyTopicsForXp, studyGoals, claimed missions, and uid included in rpgOverride', () => {
+  const dashSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/dashboard/UnifiedDashboard.tsx'),
+    'utf8'
+  );
+  assert.ok(dashSrc.includes('getClaimedMissionTransactions'));
+  assert.ok(dashSrc.includes('api.getStudyGoals()'));
+  assert.ok(dashSrc.includes("clientDataCache.get<StudyGoal[]>('study_goals')"));
+  assert.ok(dashSrc.includes("clientDataCache.get<StudyTopic[]>('study_topics_xp')"));
+  assert.ok(dashSrc.includes("!layoutConfig.hiddenWidgets.includes('gamification')"));
+
+  const rpgBlockStart = dashSrc.indexOf('const rpgOverride = useMemo');
+  const rpgBlockEnd = dashSrc.indexOf('const renderWidgetBody', rpgBlockStart);
+  const rpgBlock = dashSrc.slice(rpgBlockStart, rpgBlockEnd);
+  assert.ok(rpgBlock.includes('userId: uid'), 'rpgOverride must use uid (not user?.id)');
+  assert.ok(rpgBlock.includes('studyGoals'), 'rpgOverride must pass studyGoals');
+  assert.ok(
+    rpgBlock.includes('extraTransactions: getClaimedMissionTransactions(uid)'),
+    'rpgOverride must pass claimed mission transactions'
+  );
+  // Ensure studyTopicsForXp and studyGoals are present in the dependency array too
+  const depsStart = rpgBlock.indexOf('}, [');
+  const depsSlice = rpgBlock.slice(depsStart);
+  assert.ok(depsSlice.includes('studyTopicsForXp'), 'studyTopicsForXp missing from rpgOverride deps');
+  assert.ok(depsSlice.includes('studyGoals'), 'studyGoals missing from rpgOverride deps');
+  assert.ok(depsSlice.includes('uid'), 'uid missing from rpgOverride deps');
+});
+
+test('19. Hunter mismatch consistency: cached Study RPG Hub XP overrides false "Server Synced" badge', () => {
+  const uid = 'usr_guest';
+  saveUnifiedServerSnapshot(uid, makeServerSnapshot({ ownerUid: uid, overallXp: 0, overallLevel: 1 }));
+
+  const html = renderPanel({
+    authoritativeStudyXp: 0,
+    authoritativeHydrated: true,
+    studyRpgHubDiagnosticXp: 14103,
+    serverSnapshotVerified: true,
+    serverProfileError: null,
+    serverProfileLoading: false,
+    onRetryServerProfile: () => {},
+  });
+  assert.ok(
+    html.includes('Server Reachable'),
+    'Must show Server Reachable (not Server Synced) when Hub diagnostic XP differs from server XP'
+  );
+  assert.ok(!html.includes('Server Synced'));
+  assert.ok(html.includes('SYNC MISMATCH'));
+  assert.ok(html.includes('Study RPG Hub XP'));
+  assert.ok(html.includes('14,103 XP'));
+  assert.ok(html.includes('0 XP'));
+  assert.ok(!html.includes('>Retry<'), 'Verified mismatch banner must not render an extra Retry button');
+
+  const hunterSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/gamification/HunterSystemView.tsx'),
+    'utf8'
+  );
+  assert.equal(
+    (hunterSrc.match(/studyRpgHubDiagnosticXp=\{cachedStudyRpgXp\}/g) || []).length,
+    3,
+    'All 3 UnifiedRpgOverviewPanel mounts in HunterSystemView must pass studyRpgHubDiagnosticXp'
+  );
+});
+
+test('20. Read-only Inspect Server State client API & UI wiring (zero auto-polling, UID-safe)', () => {
+  const apiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/api.ts'), 'utf8');
+  assert.ok(apiSrc.includes('export interface SanitizedGamificationSyncDiagnostic'));
+  assert.ok(apiSrc.includes('getGamificationSyncDiagnostic: async'));
+  assert.ok(
+    apiSrc.includes("'/gamification/sync-diagnostic'") &&
+      apiSrc.includes('dedupedSafeReadOnlyGet<SanitizedGamificationSyncDiagnostic>')
+  );
+
+  const panelSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/gamification/UnifiedRpgOverviewPanel.tsx'),
+    'utf8'
+  );
+  assert.ok(panelSrc.includes('data-testid="inspect-server-state-btn"'));
+  assert.ok(panelSrc.includes('Inspect Server State'));
+  assert.ok(panelSrc.includes('data-testid="server-sync-diagnostic-card"'));
+  assert.ok(panelSrc.includes('Copy JSON'));
+  assert.ok(panelSrc.includes('Boolean(firebaseUser?.uid)'));
+  assert.ok(panelSrc.includes('activeUidRef.current !== requestedUid'));
+});

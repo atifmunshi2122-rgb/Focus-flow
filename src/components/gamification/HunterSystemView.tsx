@@ -503,6 +503,7 @@ export const HunterSystemView: React.FC = () => {
             authoritativeStudyXp={studyRpgXp}
             authoritativeHydrated={studyRpgHydrated}
             studyRpgError={studyRpgError}
+            studyRpgHubDiagnosticXp={cachedStudyRpgXp}
             hunterState={hunter}
             legacyCoins={hunter.coins}
             serverSnapshotVerified={unifiedProfileVerified}
@@ -534,6 +535,7 @@ export const HunterSystemView: React.FC = () => {
           authoritativeStudyXp={studyRpgXp}
           authoritativeHydrated={studyRpgHydrated}
           studyRpgError={studyRpgError}
+          studyRpgHubDiagnosticXp={cachedStudyRpgXp}
           hunterState={hunter}
           legacyCoins={hunter.coins}
           serverSnapshotVerified={unifiedProfileVerified}
@@ -1388,6 +1390,7 @@ export const HunterSystemView: React.FC = () => {
               authoritativeStudyXp={studyRpgXp}
               authoritativeHydrated={studyRpgHydrated}
               studyRpgError={studyRpgError}
+              studyRpgHubDiagnosticXp={cachedStudyRpgXp}
               hunterState={hunter}
               legacyCoins={hunter.coins}
               serverSnapshotVerified={unifiedProfileVerified}

@@ -14,6 +14,7 @@ import {
   Habit,
   SavingsGoal,
   StudyExam,
+  StudyGoal,
   StudyMistake,
   StudyPlanTask,
   StudyRevision,
@@ -36,6 +37,7 @@ import {
   isHabitScheduledOnDate,
 } from '../../lib/productivityIntelligence.ts';
 import { computeGamificationFromRealData } from '../../features/gamification/firestoreGamification.ts';
+import { getClaimedMissionTransactions } from '../../features/gamification/virusRpgEngine.ts';
 import { getLevelTitle } from '../../features/gamification/reward-config.ts';
 import {
   buildExamPrepSnapshot,
@@ -181,7 +183,10 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
     () => clientDataCache.getStudyTopics() || []
   );
   const [studyTopicsForXp, setStudyTopicsForXp] = useState<StudyTopic[]>(
-    () => clientDataCache.getStudyTopics() || []
+    () => clientDataCache.get<StudyTopic[]>('study_topics_xp') || clientDataCache.getStudyTopics() || []
+  );
+  const [studyGoals, setStudyGoals] = useState<StudyGoal[]>(
+    () => clientDataCache.get<StudyGoal[]>('study_goals') || []
   );
   const [studyRevisions, setStudyRevisions] = useState<StudyRevision[]>(
     () => clientDataCache.getStudyRevisions() || []
@@ -337,7 +342,8 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
     () =>
       !layoutConfig.hiddenWidgets.includes('study_pulse') ||
       !layoutConfig.hiddenWidgets.includes('todays_priorities') ||
-      !layoutConfig.hiddenWidgets.includes('productivity_goals'),
+      !layoutConfig.hiddenWidgets.includes('productivity_goals') ||
+      !layoutConfig.hiddenWidgets.includes('gamification'),
     [layoutConfig.hiddenWidgets]
   );
 
@@ -423,14 +429,15 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
   }, []);
 
   const fetchStudyBundle = useCallback(async () => {
-    const [st, stXp, sr, sm, ssub, spt, sexams] = await Promise.all([
+    const [st, stXp, sr, sm, ssub, spt, sexams, sgoals] = await Promise.all([
       api.getStudyTopics().catch(() => [] as StudyTopic[]),
-      api.getStudyTopicsForXp().catch(() => [] as StudyTopic[]),
+      api.getStudyTopicsForXp().catch(() => null),
       api.getStudyRevisions().catch(() => [] as StudyRevision[]),
       api.getStudyMistakes().catch(() => [] as StudyMistake[]),
       api.getStudySubjects().catch(() => [] as StudySubject[]),
       api.getStudyPlanTasks().catch(() => [] as StudyPlanTask[]),
       api.getStudyExams().catch(() => [] as StudyExam[]),
+      api.getStudyGoals().catch(() => null),
     ]);
     clientDataCache.setStudyTopics(st);
     clientDataCache.setStudyRevisions(sr);
@@ -439,12 +446,13 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
     clientDataCache.setStudyPlanTasks(spt);
     clientDataCache.setStudyExams(sexams);
     setStudyTopics(st);
-    setStudyTopicsForXp(stXp);
+    if (stXp !== null) setStudyTopicsForXp(stXp);
     setStudyRevisions(sr);
     setStudyMistakes(sm);
     setStudySubjects(ssub);
     setStudyPlanTasks(spt);
     setStudyExams(sexams);
+    if (sgoals !== null) setStudyGoals(sgoals);
   }, []);
 
   const loadDashboardData = useCallback(() => {
@@ -471,8 +479,8 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
         ? api.getStudyTopics().catch(() => [] as StudyTopic[])
         : Promise.resolve(clientDataCache.getStudyTopics() || []),
       shouldLoadStudy
-        ? api.getStudyTopicsForXp().catch(() => [] as StudyTopic[])
-        : Promise.resolve([] as StudyTopic[]),
+        ? api.getStudyTopicsForXp().catch(() => null)
+        : Promise.resolve(clientDataCache.get<StudyTopic[]>('study_topics_xp')),
       shouldLoadStudy
         ? api.getStudyRevisions().catch(() => [] as StudyRevision[])
         : Promise.resolve(clientDataCache.getStudyRevisions() || []),
@@ -488,8 +496,11 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
       shouldLoadStudy
         ? api.getStudyExams().catch(() => [] as StudyExam[])
         : Promise.resolve(clientDataCache.getStudyExams() || []),
+      shouldLoadStudy
+        ? api.getStudyGoals().catch(() => null)
+        : Promise.resolve(clientDataCache.get<StudyGoal[]>('study_goals')),
     ])
-      .then(([dash, sess, tsk, b, sg, hab, blocks, logs, st, stXp, sr, sm, ssub, spt, sexams]) => {
+      .then(([dash, sess, tsk, b, sg, hab, blocks, logs, st, stXp, sr, sm, ssub, spt, sexams, sgoals]) => {
         clientDataCache.setDashboardData(dash);
         clientDataCache.setFocusSessions(sess);
         clientDataCache.setTasks(tsk);
@@ -516,12 +527,13 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
         setTimeBlocks(blocks);
         setAuditLogs(logs);
         setStudyTopics(st);
-        if (stXp.length > 0) setStudyTopicsForXp(stXp);
+        if (stXp !== null) setStudyTopicsForXp(stXp);
         setStudyRevisions(sr);
         setStudyMistakes(sm);
         setStudySubjects(ssub);
         setStudyPlanTasks(spt);
         setStudyExams(sexams);
+        if (sgoals !== null) setStudyGoals(sgoals);
         setIsStale(false);
       })
       .catch((err) => {
@@ -840,16 +852,18 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
 
   const rpgOverride = useMemo(() => {
     const computed = computeGamificationFromRealData({
-      userId: user?.id || 'usr_guest',
+      userId: uid,
       tasks,
       focusSessions: sessions,
       subjects: studySubjects,
       topics: studyTopicsForXp.length > 0 ? studyTopicsForXp : studyTopics,
       studyPlanTasks,
       studyRevisions,
+      studyGoals,
       habits,
       bills,
       savingsGoals,
+      extraTransactions: getClaimedMissionTransactions(uid),
       timezone: settings?.timezone,
     });
     return {
@@ -861,13 +875,15 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
       progressPercent: computed.progress.progressPercent,
     };
   }, [
-    user?.id,
+    uid,
     tasks,
     sessions,
     studySubjects,
     studyTopics,
+    studyTopicsForXp,
     studyPlanTasks,
     studyRevisions,
+    studyGoals,
     habits,
     bills,
     savingsGoals,

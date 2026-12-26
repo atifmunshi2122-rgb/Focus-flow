@@ -12,7 +12,7 @@
  * - Skill Points, Unified Skill Tree & Server RPG Sync, and Promotion Trial completion
  */
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ShieldCheck,
   Sparkles,
@@ -26,9 +26,13 @@ import {
   ArrowRightLeft,
   AlertTriangle,
   RotateCcw,
+  Search,
+  Copy,
+  Check,
+  X,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
-import { api } from '../../lib/api.ts';
+import { api, type SanitizedGamificationSyncDiagnostic } from '../../lib/api.ts';
 import { ThemeBadge, ThemeButton, ThemeCard } from '../ui/ThemePrimitives.tsx';
 import {
   loadUnifiedCharacterProgress,
@@ -52,6 +56,8 @@ interface UnifiedRpgOverviewPanelProps {
   authoritativeStudyXp?: number | null;
   authoritativeHydrated?: boolean;
   studyRpgError?: string | null;
+  /** Optional cached Study RPG Hub balance for diagnostic parity checking (read-only; never overwrites server XP). */
+  studyRpgHubDiagnosticXp?: number | null;
   hunterState?: HunterSystemState | null;
   legacyCoins?: number;
   serverSnapshotVerified?: boolean;
@@ -67,6 +73,7 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
   authoritativeStudyXp,
   authoritativeHydrated = true,
   studyRpgError = null,
+  studyRpgHubDiagnosticXp = null,
   hunterState,
   legacyCoins,
   serverSnapshotVerified = false,
@@ -78,6 +85,8 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
 }) => {
   const { user, firebaseUser, showToast } = useApp();
   const uid = firebaseUser?.uid || user?.id || 'usr_guest';
+  const activeUidRef = useRef(uid);
+  activeUidRef.current = uid;
 
   const [unifiedState, setUnifiedState] = useState(() => loadUnifiedCharacterProgress(uid));
   const [serverSnap, setServerSnap] = useState<UnifiedServerHydrationSnapshot | null>(() =>
@@ -88,6 +97,17 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
   const [importBusy, setImportBusy] = useState(false);
   const [skillBusyId, setSkillBusyId] = useState<string | null>(null);
   const [showRpgSyncPanel, setShowRpgSyncPanel] = useState(false);
+  const [diagLoading, setDiagLoading] = useState(false);
+  const [diagError, setDiagError] = useState<string | null>(null);
+  const [diagResult, setDiagResult] = useState<SanitizedGamificationSyncDiagnostic | null>(null);
+  const [diagCopied, setDiagCopied] = useState(false);
+
+  useEffect(() => {
+    setDiagLoading(false);
+    setDiagError(null);
+    setDiagResult(null);
+    setDiagCopied(false);
+  }, [uid]);
 
   useEffect(() => {
     setSelectedWorld(worldId);
@@ -253,7 +273,62 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
     });
   }, [vm.serverUpdatedAt]);
 
+  const handleInspectServerState = async () => {
+    if (diagLoading || !firebaseUser?.uid) return;
+    const requestedUid = uid;
+    setDiagLoading(true);
+    setDiagError(null);
+    setDiagCopied(false);
+    try {
+      const result = await api.getGamificationSyncDiagnostic();
+      if (activeUidRef.current !== requestedUid) return;
+      setDiagResult(result);
+    } catch (err) {
+      if (activeUidRef.current !== requestedUid) return;
+      setDiagResult(null);
+      setDiagError(
+        err instanceof Error ? err.message : 'Unable to inspect persisted server state.'
+      );
+    } finally {
+      if (activeUidRef.current === requestedUid) {
+        setDiagLoading(false);
+      }
+    }
+  };
+
+  const handleCopyDiagnosticJson = async () => {
+    if (!diagResult) return;
+    const jsonText = JSON.stringify(diagResult, null, 2);
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(jsonText);
+        setDiagCopied(true);
+        showToast('Copied sanitized server diagnostic JSON.', 'success');
+        window.setTimeout(() => setDiagCopied(false), 2000);
+        return;
+      }
+      showToast('Clipboard unavailable in this browser context.', 'info');
+    } catch {
+      showToast('Could not copy diagnostic JSON to clipboard.', 'error');
+    }
+  };
+
   const hasCachedServerSnapshot = vm.sourceAuthority === 'server_unified_rpg';
+  const validHubDiagnosticXp =
+    typeof studyRpgHubDiagnosticXp === 'number' &&
+    Number.isFinite(studyRpgHubDiagnosticXp) &&
+    studyRpgHubDiagnosticXp > 0
+      ? Math.floor(studyRpgHubDiagnosticXp)
+      : null;
+  const hasDiagnosticHubMismatch =
+    !vm.xpSyncMismatch &&
+    vm.serverXp !== null &&
+    validHubDiagnosticXp !== null &&
+    validHubDiagnosticXp !== vm.serverXp;
+  const anyXpMismatch = vm.xpSyncMismatch || hasDiagnosticHubMismatch;
+  const effectiveDisplayStudyXp = vm.xpSyncMismatch ? vm.studyRpgXp : validHubDiagnosticXp;
+  const mismatchSourceLabel = vm.xpSyncMismatch ? 'Study RPG XP' : 'Study RPG Hub XP';
+
   // Keep transport reachability distinct from XP parity so the UI never displays "SERVER SYNCED" beside "SYNC MISMATCH".
   const syncBadge = serverProfileError
     ? hasCachedServerSnapshot
@@ -262,7 +337,7 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
     : serverProfileLoading && hasCachedServerSnapshot
       ? { tone: 'info' as const, label: 'Checking Server' }
       : vm.serverSynced
-        ? vm.xpSyncMismatch
+        ? anyXpMismatch
           ? { tone: 'info' as const, label: 'Server Reachable' }
           : { tone: 'success' as const, label: 'Server Synced' }
         : hasCachedServerSnapshot
@@ -283,7 +358,7 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
               </h3>
               <ThemeBadge tone="info">21-Stage Rank</ThemeBadge>
               <ThemeBadge tone={syncBadge.tone}>{syncBadge.label}</ThemeBadge>
-              {vm.xpSyncMismatch && (
+              {anyXpMismatch && (
                 <ThemeBadge tone="warning">SYNC MISMATCH</ThemeBadge>
               )}
               {formattedUpdatedAt && hasCachedServerSnapshot && (
@@ -318,6 +393,19 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
             <Sparkles className="w-3 h-3 mr-1 inline" />
             {vm.skillPointsAvailable} SP available
           </ThemeBadge>
+          {Boolean(firebaseUser?.uid) && (
+            <ThemeButton
+              size="sm"
+              variant="secondary"
+              disabled={diagLoading}
+              data-testid="inspect-server-state-btn"
+              title="Read-only check of users/{uid}/gamification/state (1 Firestore doc read, zero UIDs or tokens exposed)."
+              onClick={() => void handleInspectServerState()}
+            >
+              <Search className="w-3.5 h-3.5 mr-1.5" />
+              {diagLoading ? 'Inspecting…' : 'Inspect Server State'}
+            </ThemeButton>
+          )}
           {onOpenPassport && (
             <ThemeButton size="sm" variant="ghost" onClick={onOpenPassport}>
               <Eye className="w-3.5 h-3.5 mr-1.5" />
@@ -389,7 +477,7 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
 
       {/* Explicit Server vs Independent Study RPG XP Mismatch Guard (diagnostic only — never merges).
           Retry is reserved strictly for failed/stale reads so two stacked Retry buttons never appear. */}
-      {vm.xpSyncMismatch && vm.serverXp !== null && vm.studyRpgXp !== null && (
+      {anyXpMismatch && vm.serverXp !== null && effectiveDisplayStudyXp !== null && (
         <div
           role="status"
           data-testid="unified-xp-mismatch-banner"
@@ -401,7 +489,7 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
               <div className="font-bold text-amber-200">SYNC MISMATCH</div>
               <p className="text-[var(--ff-text-muted)] break-words">
                 Unified Server XP: <strong className="text-[var(--ff-text-primary)]">{vm.serverXp.toLocaleString()} XP</strong>{' '}
-                · Study RPG XP: <strong className="text-[var(--ff-text-primary)]">{vm.studyRpgXp.toLocaleString()} XP</strong>
+                · {mismatchSourceLabel}: <strong className="text-[var(--ff-text-primary)]">{effectiveDisplayStudyXp.toLocaleString()} XP</strong>
                 {formattedUpdatedAt ? ` · Server updatedAt: ${formattedUpdatedAt}` : ''}.
                 Neither balance has been overwritten or summed. Reconcile only after inspecting the authenticated server baseline.
               </p>
@@ -410,8 +498,93 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
         </div>
       )}
 
+      {/* Read-Only Server State Diagnostic Panel (on-demand click only; zero UIDs/tokens exposed) */}
+      {(diagResult || diagError) && (
+        <div
+          role="region"
+          aria-label="Read-only server state diagnostic"
+          data-testid="server-sync-diagnostic-card"
+          className="p-3.5 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)] space-y-3 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-bold text-[var(--ff-text-primary)]">
+                Persisted Server State Diagnostic
+              </span>
+              <ThemeBadge tone="info">Read-Only · 1 Doc Read</ThemeBadge>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {diagResult && (
+                <ThemeButton
+                  size="sm"
+                  variant="secondary"
+                  data-testid="copy-sync-diagnostic-json-btn"
+                  onClick={() => void handleCopyDiagnosticJson()}
+                >
+                  {diagCopied ? (
+                    <Check className="w-3.5 h-3.5 mr-1 text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5 mr-1" />
+                  )}
+                  {diagCopied ? 'Copied' : 'Copy JSON'}
+                </ThemeButton>
+              )}
+              <ThemeButton
+                size="sm"
+                variant="ghost"
+                aria-label="Close diagnostic panel"
+                onClick={() => {
+                  setDiagResult(null);
+                  setDiagError(null);
+                  setDiagCopied(false);
+                }}
+              >
+                <X className="w-3.5 h-3.5" />
+              </ThemeButton>
+            </div>
+          </div>
+
+          {diagError ? (
+            <div className="text-amber-200 break-words">{diagError}</div>
+          ) : (
+            diagResult && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 font-mono text-[11px]">
+                {[
+                  ['hasPersistedStateDoc', String(diagResult.hasPersistedStateDoc)],
+                  ['hasPersistedProfile', String(diagResult.hasPersistedProfile)],
+                  ['profileTotalXP', String(diagResult.profileTotalXP)],
+                  ['profileLevel', String(diagResult.profileLevel)],
+                  ['profileUserIdMatchesAuth', String(diagResult.profileUserIdMatchesAuth)],
+                  ['hasPersistedUnifiedState', String(diagResult.hasPersistedUnifiedState)],
+                  ['unifiedOverallXp', String(diagResult.unifiedOverallXp)],
+                  ['unifiedOverallLevel', String(diagResult.unifiedOverallLevel)],
+                  ['unifiedOwnerUidMatchesAuth', String(diagResult.unifiedOwnerUidMatchesAuth)],
+                  ['unifiedUpdatedAt', String(diagResult.unifiedUpdatedAt)],
+                  ['recentEventIdsCount', String(diagResult.recentEventIdsCount)],
+                  [
+                    'unifiedLifetimeUniqueSourceKeysCount',
+                    String(diagResult.unifiedLifetimeUniqueSourceKeysCount),
+                  ],
+                  ['unifiedWalletBalance', String(diagResult.unifiedWalletBalance)],
+                  ['unifiedLegacyCoinsMigrated', String(diagResult.unifiedLegacyCoinsMigrated)],
+                  ['checkedAt', diagResult.checkedAt],
+                ].map(([label, val]) => (
+                  <div
+                    key={label}
+                    className="rounded-lg border border-[var(--ff-border-color)] bg-black/15 px-2.5 py-1.5 min-w-0"
+                  >
+                    <div className="text-[10px] text-[var(--ff-text-muted)] truncate">{label}</div>
+                    <div className="text-[var(--ff-text-primary)] break-all">{val}</div>
+                  </div>
+                ))}
+              </div>
+            )
+          )}
+        </div>
+      )}
+
       {/* Independent Study RPG Baseline Unavailable Notice (no fabricated comparison) */}
-      {!vm.xpSyncMismatch && studyRpgError && hasCachedServerSnapshot && (
+      {!anyXpMismatch && studyRpgError && hasCachedServerSnapshot && (
         <div
           role="status"
           data-testid="study-rpg-baseline-error"

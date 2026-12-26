@@ -89,6 +89,25 @@ import type {
   SheetPullTabRequest,
 } from '../types/sheetHub.ts';
 
+export interface SanitizedGamificationSyncDiagnostic {
+  hasPersistedStateDoc: boolean;
+  hasPersistedProfile: boolean;
+  profileTotalXP: number | null;
+  profileLevel: number | null;
+  profileUserIdMatchesAuth: boolean | null;
+  hasPersistedUnifiedState: boolean;
+  unifiedOverallXp: number | null;
+  unifiedOverallLevel: number | null;
+  unifiedUpdatedAt: string | null;
+  unifiedOwnerUidMatchesAuth: boolean | null;
+  recentEventIdsCount: number;
+  unifiedLifetimeUniqueSourceKeysCount: number | null;
+  unifiedWalletBalance: number | null;
+  unifiedLegacyCoinsMigrated: boolean | null;
+  readOnly: true;
+  checkedAt: string;
+}
+
 const BASE_URL = import.meta.env?.VITE_API_URL || '/api';
 const GUEST_SESSION_KEY = 'ff_guest_session_id';
 let guestServerRequiresAuth = false;
@@ -4192,6 +4211,13 @@ export const api = {
     updatedAt: string;
   } | null> => {
     return dedupedSafeReadOnlyGet('/gamification/unified-profile', 20_000);
+  },
+
+  getGamificationSyncDiagnostic: async (): Promise<SanitizedGamificationSyncDiagnostic> => {
+    return dedupedSafeReadOnlyGet<SanitizedGamificationSyncDiagnostic>(
+      '/gamification/sync-diagnostic',
+      20_000
+    );
   },
 
   recordUnifiedRpgEventWithResult: async (
