@@ -4092,8 +4092,8 @@ export const api = {
   getUnifiedRpgProfile: async (): Promise<{
     ownerUid: string;
     schemaVersion: 1;
-    migrationStatus: 'preview_only' | 'migrated';
-    sourceAuthority: 'server_study_rpg_baseline';
+    migrationStatus: 'unified_active' | 'preview_only' | 'migrated';
+    sourceAuthority: 'server_unified_rpg' | 'server_study_rpg_baseline';
     overallXp: number;
     overallLevel: number;
     currentLevelXp: number;
@@ -4103,12 +4103,170 @@ export const api = {
     rankTierId: import('../features/gamification/unified/unifiedRpgTypes.ts').UnifiedRankTierId;
     rankStageOrder: number;
     skillPointsTotal: number;
+    skillPointsSpent: number;
+    skillPointsAvailable: number;
     eligibleForNextTrial: boolean;
     isMaxRankStage: boolean;
+    nextStageRequirements: {
+      stageId: import('../features/gamification/unified/unifiedRpgTypes.ts').UnifiedRankStageId;
+      tierId: import('../features/gamification/unified/unifiedRpgTypes.ts').UnifiedRankTierId;
+      stageOrder: number;
+      defaultLabel: string;
+      minLevel: number;
+      levelsRemaining: number;
+      minAcademicCount: number;
+      academicCurrent: number;
+      academicRemaining: number;
+      minCombatCount: number;
+      combatCurrent: number;
+      combatRemaining: number;
+      trialRequired: boolean;
+      eligibleForTrial: boolean;
+    } | null;
+    branchStats: import('../features/gamification/unified/unifiedRpgTypes.ts').UnifiedCharacterProgress['branchStats'];
+    wallet: {
+      balance: number;
+      totalEarned: number;
+      totalSpent: number;
+      migratedLegacyCoins: number;
+      legacyCoinsMigrated: boolean;
+      ownedItemIds: string[];
+    };
+    quests: Record<
+      string,
+      import('../features/gamification/unified/unifiedSystemsEngine.ts').UnifiedQuestProgressEntry
+    >;
+    inventory: import('../features/gamification/unified/unifiedSystemsEngine.ts').UnifiedInventoryState;
     updatedAt: string;
   } | null> => {
     try {
       return await request('/gamification/unified-profile');
+    } catch {
+      return null;
+    }
+  },
+
+  recordUnifiedRpgEvent: async (
+    event: import('../features/gamification/unified/unifiedRpgTypes.ts').UnifiedActivityEvent
+  ): Promise<{
+    status: 'applied' | 'duplicate' | 'ineligible';
+    reason?: string;
+    xpAwarded: number;
+    coinsAwarded: number;
+    profile: import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot | null;
+  } | null> => {
+    try {
+      return await request('/gamification/unified-event', {
+        method: 'POST',
+        body: JSON.stringify(event),
+      });
+    } catch {
+      return null;
+    }
+  },
+
+  getUnifiedWallet: async (): Promise<{
+    wallet: import('../features/gamification/unified/unifiedCoinWallet.ts').UniversalCoinWalletState;
+    inventory: import('../features/gamification/unified/unifiedSystemsEngine.ts').UnifiedInventoryState;
+    catalog: typeof import('../features/gamification/unified/unifiedCoinWallet.ts').COSMETIC_SHOP_CATALOG;
+  } | null> => {
+    try {
+      return await request('/gamification/unified-wallet');
+    } catch {
+      return null;
+    }
+  },
+
+  migrateLegacyHunterCoins: async (
+    legacyCoins: number
+  ): Promise<{
+    applied: boolean;
+    wallet: import('../features/gamification/unified/unifiedCoinWallet.ts').UniversalCoinWalletState;
+  } | null> => {
+    try {
+      return await request('/gamification/unified-wallet/migrate-legacy', {
+        method: 'POST',
+        body: JSON.stringify({ legacyCoins }),
+      });
+    } catch {
+      return null;
+    }
+  },
+
+  purchaseUnifiedCosmetic: async (
+    itemId: string,
+    purchaseRequestId?: string
+  ): Promise<{
+    status: 'purchased' | 'already_owned' | 'not_found' | 'duplicate' | 'insufficient_funds' | 'invalid';
+    wallet: import('../features/gamification/unified/unifiedCoinWallet.ts').UniversalCoinWalletState;
+    inventory: import('../features/gamification/unified/unifiedSystemsEngine.ts').UnifiedInventoryState;
+  } | null> => {
+    try {
+      return await request('/gamification/unified-wallet/purchase', {
+        method: 'POST',
+        body: JSON.stringify({
+          itemId,
+          purchaseRequestId: purchaseRequestId || `pur_${itemId}_${Date.now()}`,
+        }),
+      });
+    } catch {
+      return null;
+    }
+  },
+
+  equipUnifiedCosmetic: async (
+    slot: import('../features/gamification/unified/unifiedSystemsEngine.ts').EquipmentSlot,
+    itemId: string
+  ): Promise<{
+    status: 'equipped' | 'not_owned';
+    inventory: import('../features/gamification/unified/unifiedSystemsEngine.ts').UnifiedInventoryState;
+  } | null> => {
+    try {
+      return await request('/gamification/unified-wallet/equip', {
+        method: 'POST',
+        body: JSON.stringify({ slot, itemId }),
+      });
+    } catch {
+      return null;
+    }
+  },
+
+  getUnifiedQuests: async (): Promise<{
+    definitions: typeof import('../features/gamification/unified/unifiedSystemsEngine.ts').CORE_UNIFIED_QUESTS;
+    progress: Record<
+      string,
+      import('../features/gamification/unified/unifiedSystemsEngine.ts').UnifiedQuestProgressEntry
+    >;
+    walletBalance: number;
+  } | null> => {
+    try {
+      return await request('/gamification/unified-quests');
+    } catch {
+      return null;
+    }
+  },
+
+  claimUnifiedQuest: async (
+    questId: string,
+    claimEventId?: string
+  ): Promise<{
+    status: 'claimed' | 'not_ready' | 'already_claimed' | 'self_reported_no_verified_reward' | 'not_found';
+    coinsAwarded: number;
+    xpAwarded: number;
+    quests: Record<
+      string,
+      import('../features/gamification/unified/unifiedSystemsEngine.ts').UnifiedQuestProgressEntry
+    >;
+    wallet: import('../features/gamification/unified/unifiedCoinWallet.ts').UniversalCoinWalletState;
+  } | null> => {
+    try {
+      return await request('/gamification/unified-quests/claim', {
+        method: 'POST',
+        body: JSON.stringify({
+          questId,
+          claimEventId: claimEventId || `qclaim_${questId}_${Date.now()}`,
+        }),
+      });
     } catch {
       return null;
     }

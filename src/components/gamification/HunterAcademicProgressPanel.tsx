@@ -162,10 +162,10 @@ export const HunterAcademicProgressPanel: React.FC<HunterAcademicProgressPanelPr
           </div>
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-lg font-bold tracking-tight">Academic Progression</h2>
+              <h2 className="text-lg font-bold tracking-tight">Academic Branch &amp; Historical Archive</h2>
               <ThemeBadge tone={academicTrackingEnabled || gameModeEnabled ? 'info' : 'neutral'}>
                 {gameModeEnabled
-                  ? 'Synced · Separate XP Pool'
+                  ? 'Unified Branch · Historical Archive'
                   : academicTrackingEnabled
                   ? 'Academic Tracking: ON'
                   : 'Academic Tracking: OFF'}
@@ -173,8 +173,8 @@ export const HunterAcademicProgressPanel: React.FC<HunterAcademicProgressPanelPr
             </div>
             <p className="mt-1 text-xs opacity-75">
               {gameModeEnabled
-                ? 'Powered by verified Study OS and Study RPG events. Does not affect Combat XP, Rank, or Coins.'
-                : 'Tracking verified academic progress and Hunter Academic XP while Combat Mode, Coins, and Rank upgrades stay OFF.'}
+                ? 'Tracks verified Study OS contributions feeding your single Unified Character Rank. Legacy AXP is preserved strictly as a read-only archive.'
+                : 'Tracks verified Study OS contributions while Combat Mode stays OFF. Active Level & XP are unified above.'}
             </p>
           </div>
         </div>
@@ -218,8 +218,8 @@ export const HunterAcademicProgressPanel: React.FC<HunterAcademicProgressPanelPr
             </span>
             <span className="text-lg font-bold">{completedTopics} mastered topics</span>
           </div>
-          <div className="text-xs opacity-85 font-mono">
-            Legacy archive: Lv.{academicLevel} · {academicXp.toLocaleString()} AXP ({xpInLevel}/{stepXp})
+          <div className="text-xs opacity-80 font-mono">
+            Read-only historical archive: Lv.{academicLevel} · {academicXp.toLocaleString()} legacy AXP
           </div>
         </div>
         <div
@@ -228,7 +228,7 @@ export const HunterAcademicProgressPanel: React.FC<HunterAcademicProgressPanelPr
           aria-valuenow={progressPct}
           aria-valuemin={0}
           aria-valuemax={100}
-          aria-label="Academic Branch Legacy Progress"
+          aria-label="Academic Branch Historical Archive Reference"
         >
           <div
             className="h-full rounded-full bg-gradient-to-r from-sky-400 to-indigo-400 transition-all duration-300"
@@ -236,7 +236,7 @@ export const HunterAcademicProgressPanel: React.FC<HunterAcademicProgressPanelPr
           />
         </div>
         <p className="text-[11px] opacity-70">
-          Historical academic balance preserved as read-only reference; active player Level &amp; XP are unified above. Stored locally for this account ({uid === 'usr_guest' ? 'Guest' : 'Signed-in UID'}).
+          Read-only historical reference only — active Level, XP, and 21-stage Rank are governed exclusively by your Unified Character above. Stored locally for this account ({uid === 'usr_guest' ? 'Guest' : 'Signed-in UID'}).
         </p>
       </div>
 

@@ -1,79 +1,11 @@
 import {
-  calculateUnifiedLevelProgress,
-  computeRetroactiveSkillPoints,
-  createDefaultUnifiedCharacterProgress,
-  resolveUnifiedRankStage,
-} from '../../src/features/gamification/unified/unifiedRpgEngine.js';
-import {
   Router,
   asyncHandler,
   getAuth,
-  canAccess,
-  requireAuthUser,
   dbService,
-  vaultBackendService,
   awardAuthoritativeXP,
   getGamificationSnapshot,
   getPaginatedGamificationLeaderboard,
-  socialService,
-  validateAndSanitizeAvatarConfig,
-  buildDefaultStudyWorkspace,
-  sanitizeForLogging,
-  DEFAULT_TIMEZONE,
-  getTodayDateString,
-  getStartOfWeek,
-  getEndOfWeek,
-  getStartOfMonth,
-  getEndOfMonth,
-  formatDateInTimezone,
-  ALLOWED_CATEGORY_TYPES,
-  ALLOWED_CURRENCIES,
-  ALLOWED_FOCUS_MODES,
-  ALLOWED_PAYMENT_METHODS,
-  ALLOWED_RECURRENCES,
-  ALLOWED_TASK_PRIORITIES,
-  ALLOWED_TASK_RECURRENCES,
-  ALLOWED_TASK_STATUSES,
-  ALLOWED_THEMES,
-  ALLOWED_STUDY_PRIORITIES,
-  ALLOWED_REVISION_DIFFICULTIES,
-  ALLOWED_REVISION_STATUSES,
-  ALLOWED_MISTAKE_SEVERITIES,
-  ALLOWED_HABIT_FREQUENCIES,
-  calculateBoundedStreakDays,
-  computeBestStreakDays,
-  computeNextRecurrenceDueDate,
-  parseEnum,
-  parseIsoDate,
-  parseNonEmptyString,
-  parseNonNegativeInt,
-  parseOptionalString,
-  parsePositiveInt,
-  parseSubtasks,
-  verifySpreadsheet,
-  createMasterWorkbook,
-  applyWorkbookFormatting,
-  syncAllData,
-  historicalResync,
-  flushQueueOperations,
-  inspectSpreadsheet,
-  inspectPublicSpreadsheet,
-  pullSpreadsheetTabs,
-  pullPublicSpreadsheetTabs,
-  SheetHubWorkerError,
-  isValidGoogleSpreadsheetId,
-  crypto,
-  v18StorageService,
-  StorageOwnershipError,
-  StorageNotFoundError,
-  pushSheetHubCellUpdates,
-  duplicateGoogleDriveFile,
-  defaultIdempotencyLedger,
-  isSpreadsheetAllowlisted,
-  dispatchAppsScriptWriteback,
-  AppsScriptBridgeError,
-  getAdminFirestore,
-  hasServiceAccountCredentials,
 } from './shared.js';
 import {
   GamificationPersistenceError,
@@ -81,34 +13,50 @@ import {
   hydrateUserGamificationFromFirestore,
   persistUserGamificationToFirestore,
 } from '../gamificationFirestoreStore.js';
+import {
+  COSMETIC_SHOP_CATALOG,
+  CORE_UNIFIED_QUESTS,
+  buildUnifiedProfileResponse,
+  claimServerUnifiedQuest,
+  equipServerCosmeticItem,
+  loadUnifiedServerState,
+  migrateServerLegacyHunterCoins,
+  purchaseServerCosmeticItem,
+  recordServerUnifiedEvent,
+  syncLegacyAwardIntoUnifiedState,
+} from '../unifiedRpgServerService.js';
+import type { UnifiedActivityType } from '../../src/features/gamification/unified/unifiedRpgTypes.js';
+import type { EquipmentSlot } from '../../src/features/gamification/unified/unifiedSystemsEngine.js';
 import type {
   Request,
   Response,
-  NextFunction,
-  Task,
-  FocusSession,
-  IncomeTransaction,
-  ExpenseTransaction,
-  RecurringExpense,
-  Bill,
-  SavingsGoal,
   GamificationLeaderboardCategory,
   XPSource,
-  SkillNode,
-  WhiteboardDrawing,
-  ExamSimulationState,
-  DecisionEntry,
-  DoomscrollTaxEntry,
-  LifeMilestone,
-  TimeCapsuleLetter,
-  EmergencyAssetProfile,
-  MaskedAccountRecord,
-  InsurancePolicyRecord,
-  NomineeContactRecord,
-  SheetsSnapshotPayload,
 } from './shared.js';
 
 export const gamificationRouter = Router();
+
+const ALLOWED_UNIFIED_ACTIVITY_TYPES: readonly UnifiedActivityType[] = [
+  'STUDY_TOPIC_MASTERED',
+  'STUDY_TOPIC_REOPENED',
+  'STUDY_REVISION_COMPLETED',
+  'STUDY_GOAL_COMPLETED',
+  'VERIFIED_STUDY_SESSION_COMPLETED',
+  'VERIFIED_FOCUS_SESSION_COMPLETED',
+  'TASK_COMPLETED',
+  'HABIT_COMPLETED',
+  'STREAK_MILESTONE_REACHED',
+  'ACHIEVEMENT_UNLOCKED',
+];
+
+const ALLOWED_EQUIPMENT_SLOTS: readonly EquipmentSlot[] = [
+  'skin',
+  'frame',
+  'nameplate',
+  'aura',
+  'decoration',
+  'relic',
+];
 
 // ----------------------------------------------------
 // Phase 5 — Authoritative Gamification & XP Endpoints
@@ -171,6 +119,13 @@ gamificationRouter.post('/gamification/award', asyncHandler(async (req: Request,
         res.json({ ...result, awarded: false, alreadyAwarded: true, xpAdded: 0 });
         return;
       }
+      // Atomically mirror verified award into authoritative Unified RPG profile, branch stats, wallet & quests
+      await syncLegacyAwardIntoUnifiedState(db, userId, {
+        eventId: eventId.trim(),
+        source: source as XPSource,
+        sourceId: sourceId.trim(),
+        authoritativeTotalXp: result.profile.totalXP,
+      });
       await dbService.save();
     }
     res.json(result);
@@ -183,6 +138,9 @@ gamificationRouter.post('/gamification/award', asyncHandler(async (req: Request,
   }
 }));
 
+// ----------------------------------------------------
+// Authoritative Unified RPG Profile, Event, Wallet & Quest Endpoints
+// ----------------------------------------------------
 gamificationRouter.get('/gamification/unified-profile', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   if (!userId) {
@@ -192,43 +150,250 @@ gamificationRouter.get('/gamification/unified-profile', asyncHandler(async (req:
 
   try {
     const db = dbService.getRawDatabase();
-    await hydrateUserGamificationFromFirestore(db, userId);
-    const snapshot = getGamificationSnapshot(db, userId);
-    const overallXp = Math.max(0, Math.floor(Number(snapshot?.profile?.totalXP ?? 0)));
-    const levelInfo = calculateUnifiedLevelProgress(overallXp);
-    const draft = {
-      ...createDefaultUnifiedCharacterProgress(userId),
-      overallXp,
-      overallLevel: levelInfo.overallLevel,
-      skillPointsTotal: computeRetroactiveSkillPoints(levelInfo.overallLevel),
-    };
-    const rankRes = resolveUnifiedRankStage(draft);
-
+    const state = await loadUnifiedServerState(db, userId);
     res.setHeader('Cache-Control', 'no-store');
-    res.json({
-      ownerUid: userId,
-      schemaVersion: 1,
-      migrationStatus: 'preview_only',
-      sourceAuthority: 'server_study_rpg_baseline',
-      overallXp,
-      overallLevel: levelInfo.overallLevel,
-      currentLevelXp: levelInfo.currentLevelXp,
-      levelXpRequired: levelInfo.levelXpRequired,
-      progressPercent: levelInfo.progressPercent,
-      rankStageId: rankRes.stage.id,
-      rankTierId: rankRes.stage.tierId,
-      rankStageOrder: rankRes.stage.stageOrder,
-      skillPointsTotal: draft.skillPointsTotal,
-      eligibleForNextTrial: rankRes.eligibleForNextTrial,
-      isMaxRankStage: rankRes.isMaxRankStage,
-      updatedAt: new Date().toISOString(),
-    });
+    res.json(buildUnifiedProfileResponse(state));
   } catch (err) {
     if (err instanceof GamificationPersistenceError) {
       res.status(503).json({ error: err.message });
       return;
     }
     res.status(500).json({ error: 'Failed to load unified RPG profile' });
+  }
+}));
+
+gamificationRouter.post('/gamification/unified-event', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+
+  const { eventId, sourceKey, type, sourceRecordId, occurredAt, verified, metadata } = req.body || {};
+  if (
+    typeof eventId !== 'string' ||
+    !eventId.trim() ||
+    typeof sourceKey !== 'string' ||
+    !sourceKey.trim() ||
+    typeof sourceRecordId !== 'string' ||
+    !sourceRecordId.trim() ||
+    typeof type !== 'string' ||
+    !(ALLOWED_UNIFIED_ACTIVITY_TYPES as readonly string[]).includes(type)
+  ) {
+    res.status(400).json({
+      error: 'Invalid unified activity event: eventId, sourceKey, type, and sourceRecordId are required.',
+    });
+    return;
+  }
+
+  try {
+    const db = dbService.getRawDatabase();
+    const result = await recordServerUnifiedEvent(db, userId, {
+      eventId: eventId.trim(),
+      sourceKey: sourceKey.trim(),
+      ownerUid: userId,
+      type: type as UnifiedActivityType,
+      sourceRecordId: sourceRecordId.trim(),
+      occurredAt: typeof occurredAt === 'string' && occurredAt.trim() ? occurredAt : new Date().toISOString(),
+      verified: verified !== false,
+      metadata: metadata && typeof metadata === 'object' ? metadata : undefined,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(result);
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to record unified RPG event' });
+  }
+}));
+
+gamificationRouter.get('/gamification/unified-wallet', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  try {
+    const db = dbService.getRawDatabase();
+    const state = await loadUnifiedServerState(db, userId);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      wallet: state.wallet,
+      inventory: state.inventory,
+      catalog: COSMETIC_SHOP_CATALOG,
+    });
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to load universal coin wallet' });
+  }
+}));
+
+gamificationRouter.post('/gamification/unified-wallet/migrate-legacy', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  const legacyCoins = Number(req.body?.legacyCoins ?? 0);
+  if (!Number.isFinite(legacyCoins) || legacyCoins < 0 || legacyCoins > 1_000_000) {
+    res.status(400).json({ error: 'Invalid legacyCoins value' });
+    return;
+  }
+  try {
+    const db = dbService.getRawDatabase();
+    const result = await migrateServerLegacyHunterCoins(db, userId, Math.floor(legacyCoins));
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(result);
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to migrate legacy hunter coins' });
+  }
+}));
+
+gamificationRouter.post('/gamification/unified-wallet/purchase', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  const { itemId, purchaseRequestId } = req.body || {};
+  if (
+    typeof itemId !== 'string' ||
+    !itemId.trim() ||
+    typeof purchaseRequestId !== 'string' ||
+    !purchaseRequestId.trim()
+  ) {
+    res.status(400).json({ error: 'itemId and purchaseRequestId are required' });
+    return;
+  }
+  try {
+    const db = dbService.getRawDatabase();
+    const result = await purchaseServerCosmeticItem(
+      db,
+      userId,
+      itemId.trim(),
+      purchaseRequestId.trim()
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    if (result.status === 'not_found') {
+      res.status(404).json(result);
+      return;
+    }
+    if (result.status === 'insufficient_funds' || result.status === 'invalid') {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to purchase cosmetic item' });
+  }
+}));
+
+gamificationRouter.post('/gamification/unified-wallet/equip', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  const { slot, itemId } = req.body || {};
+  if (
+    typeof slot !== 'string' ||
+    !(ALLOWED_EQUIPMENT_SLOTS as readonly string[]).includes(slot) ||
+    typeof itemId !== 'string' ||
+    !itemId.trim()
+  ) {
+    res.status(400).json({ error: 'Valid slot and itemId are required' });
+    return;
+  }
+  try {
+    const db = dbService.getRawDatabase();
+    const result = await equipServerCosmeticItem(db, userId, slot as EquipmentSlot, itemId.trim());
+    res.setHeader('Cache-Control', 'no-store');
+    if (result.status === 'not_owned') {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to equip cosmetic item' });
+  }
+}));
+
+gamificationRouter.get('/gamification/unified-quests', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  try {
+    const db = dbService.getRawDatabase();
+    const state = await loadUnifiedServerState(db, userId);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      definitions: CORE_UNIFIED_QUESTS,
+      progress: state.quests,
+      walletBalance: state.wallet.balance,
+    });
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to load unified quests' });
+  }
+}));
+
+gamificationRouter.post('/gamification/unified-quests/claim', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  const { questId, claimEventId } = req.body || {};
+  if (
+    typeof questId !== 'string' ||
+    !questId.trim() ||
+    typeof claimEventId !== 'string' ||
+    !claimEventId.trim()
+  ) {
+    res.status(400).json({ error: 'questId and claimEventId are required' });
+    return;
+  }
+  try {
+    const db = dbService.getRawDatabase();
+    const result = await claimServerUnifiedQuest(db, userId, questId.trim(), claimEventId.trim());
+    res.setHeader('Cache-Control', 'no-store');
+    if (result.status === 'not_found') {
+      res.status(404).json(result);
+      return;
+    }
+    if (result.status === 'not_ready') {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to claim unified quest reward' });
   }
 }));
 
@@ -257,5 +422,3 @@ gamificationRouter.get('/gamification/leaderboard', asyncHandler(async (req: Req
     res.status(500).json({ error: 'Failed to load gamification leaderboard' });
   }
 }));
-
-

@@ -11,14 +11,89 @@ import type {
   UnifiedActivityEvent,
   UnifiedApplyResult,
   UnifiedCharacterProgress,
+  UnifiedRankStageId,
+  UnifiedRankTierId,
 } from './unifiedRpgTypes.ts';
+import type {
+  UnifiedInventoryState,
+  UnifiedQuestProgressEntry,
+} from './unifiedSystemsEngine.ts';
 import {
   applyUnifiedActivityOnce,
   createDefaultUnifiedCharacterProgress,
 } from './unifiedRpgEngine.ts';
 
 const UNIFIED_RPG_STORAGE_PREFIX = 'ff_unified_rpg_v1_';
+const UNIFIED_SERVER_SNAPSHOT_PREFIX = 'ff_unified_server_snapshot_v1_';
 export const UNIFIED_RPG_UPDATED_EVENT = 'ff-unified-rpg-updated';
+
+export interface UnifiedServerHydrationSnapshot {
+  ownerUid: string;
+  overallXp: number;
+  overallLevel: number;
+  rankStageId: UnifiedRankStageId;
+  rankTierId: UnifiedRankTierId;
+  rankStageOrder: number;
+  skillPointsTotal: number;
+  skillPointsSpent: number;
+  skillPointsAvailable: number;
+  eligibleForNextTrial: boolean;
+  isMaxRankStage: boolean;
+  branchStats: UnifiedCharacterProgress['branchStats'];
+  wallet: {
+    balance: number;
+    totalEarned: number;
+    totalSpent: number;
+    migratedLegacyCoins: number;
+    legacyCoinsMigrated: boolean;
+    ownedItemIds: string[];
+  };
+  quests: Record<string, UnifiedQuestProgressEntry>;
+  inventory: UnifiedInventoryState;
+  updatedAt: string;
+}
+
+function serverSnapshotKey(uid: string | null | undefined): string {
+  return `${UNIFIED_SERVER_SNAPSHOT_PREFIX}${uid?.trim() || 'usr_guest'}`;
+}
+
+export function loadUnifiedServerSnapshot(
+  uid: string | null | undefined
+): UnifiedServerHydrationSnapshot | null {
+  if (typeof localStorage === 'undefined') return null;
+  const safeUid = uid?.trim() || 'usr_guest';
+  try {
+    const raw = localStorage.getItem(serverSnapshotKey(safeUid));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<UnifiedServerHydrationSnapshot>;
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.overallXp !== 'number') {
+      return null;
+    }
+    return parsed as UnifiedServerHydrationSnapshot;
+  } catch {
+    return null;
+  }
+}
+
+export function saveUnifiedServerSnapshot(
+  uid: string | null | undefined,
+  snapshot: UnifiedServerHydrationSnapshot
+): void {
+  if (typeof localStorage === 'undefined') return;
+  const safeUid = uid?.trim() || snapshot.ownerUid?.trim() || 'usr_guest';
+  try {
+    localStorage.setItem(serverSnapshotKey(safeUid), JSON.stringify({ ...snapshot, ownerUid: safeUid }));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent(UNIFIED_RPG_UPDATED_EVENT, {
+          detail: { uid: safeUid, serverSnapshot: snapshot },
+        })
+      );
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 function storageKey(uid: string | null | undefined): string {
   return `${UNIFIED_RPG_STORAGE_PREFIX}${uid?.trim() || 'usr_guest'}`;

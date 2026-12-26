@@ -20,6 +20,8 @@ const RANK_TIER_ARTS: TrophyArtVariant[] = [
 interface RankEvolutionSectionProps {
   currentLevel: number;
   totalXP: number;
+  unifiedRankLabel?: string;
+  unifiedStageOrder?: number;
   activeCustomTitle: string | null;
   onSelectTitle: (title: string | null) => void;
 }
@@ -27,6 +29,8 @@ interface RankEvolutionSectionProps {
 export const RankEvolutionSection: React.FC<RankEvolutionSectionProps> = ({
   currentLevel,
   totalXP,
+  unifiedRankLabel,
+  unifiedStageOrder,
   activeCustomTitle,
   onSelectTitle,
 }) => {
@@ -42,17 +46,26 @@ export const RankEvolutionSection: React.FC<RankEvolutionSectionProps> = ({
           <div>
             <h2 className="text-base font-semibold text-[#F4F5FA] flex items-center gap-2">
               <Shield className="w-4 h-4 text-[var(--virus-accent-soft,#B8A0FF)]" />
-              Rank Evolution Ladder
+              Unified Rank &amp; Title Evolution
             </h2>
             <p className="text-xs text-[#929CB1] mt-0.5">
-              Unlock new RPG titles, profile badges, and cosmetic rewards as your Study Level climbs.
+              Anchored to your canonical Unified Level &amp; XP. Unlock titles and cosmetic badges as you climb.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {unifiedRankLabel && (
+              <VirusBadge tone="emerald">
+                <Crown className="w-3 h-3" />
+                <span className="font-mono tabular-nums">
+                  {unifiedRankLabel}
+                  {unifiedStageOrder ? ` (${unifiedStageOrder}/21)` : ''}
+                </span>
+              </VirusBadge>
+            )}
             <VirusBadge tone="accent">
               <Crown className="w-3 h-3" />
               <span className="font-mono tabular-nums">
-                {unlockedCount}/{ladder.length} Ranks Unlocked
+                {unlockedCount}/{ladder.length} Titles Unlocked
               </span>
             </VirusBadge>
             <VirusBadge tone="neutral">

@@ -11,6 +11,7 @@ import type {
   WorldPresentationAdapter,
   WorldTabId,
 } from '../../../features/gamification/worlds/worldRegistry.ts';
+import type { UnifiedNextStageInfo } from '../../../features/gamification/unified/unifiedRpgViewModel.ts';
 import { HunterRankArtwork } from '../HunterRankArtwork.tsx';
 
 interface WorldHeroBannerProps {
@@ -19,7 +20,8 @@ interface WorldHeroBannerProps {
   gameMode: GameModeSettings;
   rankCurrent: ThemeRankTier;
   artworkRankId?: string;
-  rankNext: ThemeRankTier | null;
+  rankNext?: ThemeRankTier | null;
+  unifiedNextStage?: UnifiedNextStageInfo | null;
   rankProgressPct: number;
   level: number;
   xp: number;
@@ -52,7 +54,8 @@ export const WorldHeroBanner: React.FC<WorldHeroBannerProps> = ({
   gameMode,
   rankCurrent,
   artworkRankId,
-  rankNext,
+  rankNext = null,
+  unifiedNextStage,
   rankProgressPct,
   level,
   xp,
@@ -337,8 +340,14 @@ export const WorldHeroBanner: React.FC<WorldHeroBannerProps> = ({
                     style={{ width: `${rankProgressPct}%`, backgroundColor: world.palette.goldAccent }}
                   />
                 </div>
-                <div className="text-[11px] text-slate-300">
-                  {rankNext ? `${Math.max(0, rankNext.minPomodoros - totalPomodoros)}p to ${rankNext.rank}` : 'MAX TIER'}
+                <div className="text-[11px] text-slate-300 truncate" title={unifiedNextStage?.requirementSummary}>
+                  {unifiedNextStage
+                    ? unifiedNextStage.shortBadgeText
+                    : unifiedNextStage === null
+                    ? 'MAX STAGE'
+                    : rankNext
+                    ? `Next: ${rankNext.rank}`
+                    : 'MAX STAGE'}
                 </div>
               </div>
             </div>
@@ -460,12 +469,16 @@ export const WorldHeroBanner: React.FC<WorldHeroBannerProps> = ({
               </div>
 
               <div className="space-y-1">
-                <div className="flex justify-between text-[11px] font-medium text-slate-200 tabular-nums">
-                  <span>Rank ({totalPomodoros} Pomodoros)</span>
-                  <span>
-                    {rankNext
-                      ? `${Math.max(0, rankNext.minPomodoros - totalPomodoros)} to ${rankNext.rank}`
-                      : 'Max Tier'}
+                <div className="flex justify-between gap-2 text-[11px] font-medium text-slate-200 tabular-nums">
+                  <span>Rank Promotion</span>
+                  <span className="truncate" title={unifiedNextStage?.requirementSummary}>
+                    {unifiedNextStage
+                      ? unifiedNextStage.shortBadgeText
+                      : unifiedNextStage === null
+                      ? 'Max Stage'
+                      : rankNext
+                      ? `Next: ${rankNext.rank}`
+                      : 'Max Stage'}
                   </span>
                 </div>
                 <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">

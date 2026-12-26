@@ -25,7 +25,12 @@ import {
   shouldAwardGameEvent,
   shouldTrackAcademicEvent,
 } from './gameMode/gameModeStore.ts';
-import { recordUnifiedShadowEvent } from './unified/unifiedRpgStore.ts';
+import {
+  mapVerifiedEventToUnifiedEvent,
+  recordUnifiedShadowEvent,
+  saveUnifiedServerSnapshot,
+} from './unified/unifiedRpgStore.ts';
+import { saveCachedAuthoritativeStudyXp } from './unified/unifiedRpgViewModel.ts';
 
 export const PROGRESSION_UPDATED_EVENT = 'ff-progression-updated';
 const RETRY_QUEUE_PREFIX = 'ff_progression_retry_queue_v1_';
@@ -205,12 +210,34 @@ export async function dispatchAndTrackProgressionEvent(
       hunterEligibleAtEmit,
       hunterOptionsAtEmit,
     });
-    // Optional feature-flagged shadow feed into Unified RPG core (strict no-op when disabled)
+    // Optional feature-flagged shadow feed into Unified RPG local store (strict no-op when disabled)
     try {
       recordUnifiedShadowEvent(event);
     } catch {
       // Never let shadow tracking affect live Study RPG or Hunter progression
     }
+
+    // Authoritative Unified RPG server cutover (idempotent on server; persists overallXp,
+    // branchStats, Universal Coin Wallet, and verified Unified Quests)
+    if (!awardXPFn) {
+      const unifiedEvent = mapVerifiedEventToUnifiedEvent(event);
+      if (unifiedEvent) {
+        void api
+          .recordUnifiedRpgEvent(unifiedEvent)
+          .then((res) => {
+            if (res?.profile) {
+              saveUnifiedServerSnapshot(uid, res.profile);
+              saveCachedAuthoritativeStudyXp(uid, res.profile.overallXp, {
+                allowLowerServerCorrection: true,
+              });
+            }
+          })
+          .catch(() => {
+            // Non-blocking: offline or guest mode gracefully continues
+          });
+      }
+    }
+
     notifyProgressionUpdated({
       uid,
       eventType: event.eventType,

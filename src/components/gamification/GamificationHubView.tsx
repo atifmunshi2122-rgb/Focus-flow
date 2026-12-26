@@ -25,7 +25,16 @@ import { useApp } from '../../context/AppContext.tsx';
 import { api } from '../../lib/api.ts';
 import { SystemQuestsSection } from './SystemQuestsSection.tsx';
 import { UnifiedRpgOverviewPanel } from './UnifiedRpgOverviewPanel.tsx';
-import { saveCachedAuthoritativeStudyXp } from '../../features/gamification/unified/unifiedRpgViewModel.ts';
+import {
+  getUnifiedRpgViewModel,
+  saveCachedAuthoritativeStudyXp,
+} from '../../features/gamification/unified/unifiedRpgViewModel.ts';
+import {
+  loadUnifiedServerSnapshot,
+  saveUnifiedServerSnapshot,
+  UNIFIED_RPG_UPDATED_EVENT,
+  type UnifiedServerHydrationSnapshot,
+} from '../../features/gamification/unified/unifiedRpgStore.ts';
 import {
   crossReferenceStudyRpgAchievements,
   crossReferenceStudySkillNodes,
@@ -665,6 +674,28 @@ export const GamificationHubView: React.FC = () => {
     return () => window.removeEventListener(PROGRESSION_UPDATED_EVENT, onProgressionUpdated);
   }, [loadProfile]);
 
+  const [unifiedServerSnap, setUnifiedServerSnap] = useState<UnifiedServerHydrationSnapshot | null>(() =>
+    loadUnifiedServerSnapshot(currentUserId)
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    setUnifiedServerSnap(loadUnifiedServerSnapshot(currentUserId));
+    if (firebaseUser?.uid) {
+      void api.getUnifiedRpgProfile().then((prof) => {
+        if (cancelled || !prof || prof.ownerUid !== firebaseUser.uid) return;
+        setUnifiedServerSnap(prof);
+        saveUnifiedServerSnapshot(firebaseUser.uid, prof);
+      });
+    }
+    const onUnified = () => setUnifiedServerSnap(loadUnifiedServerSnapshot(currentUserId));
+    window.addEventListener(UNIFIED_RPG_UPDATED_EVENT, onUnified);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(UNIFIED_RPG_UPDATED_EVENT, onUnified);
+    };
+  }, [currentUserId, firebaseUser?.uid, refreshKey]);
+
   const hunterAcademicSummary = useMemo(() => {
     const h = loadHunterState(currentUserId, todayStr);
     return {
@@ -673,6 +704,18 @@ export const GamificationHubView: React.FC = () => {
       topicsCount: h.academic?.completedTopicsCount ?? 0,
     };
   }, [currentUserId, todayStr, refreshKey, progressionVersion]);
+
+  const unifiedVm = useMemo(
+    () =>
+      getUnifiedRpgViewModel({
+        uid: currentUserId,
+        authoritativeStudyXp: progress.totalXP,
+        authoritativeHydrated: !loading,
+        hunterState: hunterAcademicSummary.hunter,
+        serverSnapshot: unifiedServerSnap,
+      }),
+    [currentUserId, progress.totalXP, loading, hunterAcademicSummary.hunter, unifiedServerSnap]
+  );
 
   useEffect(() => {
     if (progress.totalXP > 0) {
@@ -698,32 +741,20 @@ export const GamificationHubView: React.FC = () => {
     [currentUserId, rawTasks, rawSessions, rawTopics, rawRevisions, tz, missionVersion]
   );
 
+  // Retired duplicate legacy XP minting: verified XP comes solely from source activities,
+  // and quest coin rewards are claimed in the Unified Quest Center below.
   const handleClaimMission = useCallback(
     (mission: DailyMission) => {
-      const res = claimDailyMission(currentUserId, dailyMissionState.dateStr, mission);
-      if (res.alreadyClaimed) {
-        showToast?.('Mission reward already claimed today.', 'info');
+      if (mission.current < mission.target) {
+        showToast?.('Complete the verified activity first.', 'info');
         return;
       }
-      if (!res.ok) {
-        showToast?.('Complete the mission requirement first.', 'info');
-        return;
-      }
-      if (virusPrefs.notificationPrefs.missions) {
-        const nextNotifs = pushVirusNotification(currentUserId, {
-          id: `mission_claim_${dailyMissionState.dateStr}_${mission.id}`,
-          type: 'mission',
-          title: `Mission Claimed: ${mission.title}`,
-          message: `You earned +${res.rewardXP} XP for completing today’s mission.`,
-          createdAt: Date.now(),
-        });
-        setNotifications(nextNotifs);
-      }
-      if (!isDisabled) triggerMicroConfetti({ particleCount: 18 });
-      showToast?.(`+${res.rewardXP} XP claimed for ${mission.title}`, 'success');
-      setMissionVersion((v) => v + 1);
+      showToast?.(
+        'Verified activity tracked! Claim your Universal Coins in the Unified Quest Center below (0 duplicate XP).',
+        'info'
+      );
     },
-    [currentUserId, dailyMissionState.dateStr, virusPrefs.notificationPrefs.missions, isDisabled, showToast]
+    [showToast]
   );
 
   const unlockedCount = useMemo(
@@ -1667,8 +1698,10 @@ export const GamificationHubView: React.FC = () => {
           {/* RANK EVOLUTION */}
           {subTab === 'rank_evolution' && (
             <RankEvolutionSection
-              currentLevel={progress.level}
-              totalXP={progress.totalXP}
+              currentLevel={unifiedVm.overallLevel}
+              totalXP={unifiedVm.overallXp}
+              unifiedRankLabel={unifiedVm.rankLabel}
+              unifiedStageOrder={unifiedVm.rankStageOrder}
               activeCustomTitle={virusPrefs.customTitle}
               onSelectTitle={(title) => {
                 updateVirusPrefs({ ...virusPrefs, customTitle: title });

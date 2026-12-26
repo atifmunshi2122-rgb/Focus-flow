@@ -61,8 +61,18 @@ import {
   getUnifiedRpgViewModel,
   saveCachedAuthoritativeStudyXp,
 } from '../../features/gamification/unified/unifiedRpgViewModel.ts';
+import {
+  loadUnifiedServerSnapshot,
+  saveUnifiedServerSnapshot,
+  UNIFIED_RPG_UPDATED_EVENT,
+  type UnifiedServerHydrationSnapshot,
+} from '../../features/gamification/unified/unifiedRpgStore.ts';
 import { UNIFIED_RANK_STAGES } from '../../features/gamification/unified/unifiedRpgEngine.ts';
-import { resolveUnifiedStageArtwork } from '../../features/gamification/unified/unifiedSystemsEngine.ts';
+import { COSMETIC_SHOP_CATALOG } from '../../features/gamification/unified/unifiedCoinWallet.ts';
+import {
+  resolveUnifiedStageArtwork,
+  type EquipmentSlot,
+} from '../../features/gamification/unified/unifiedSystemsEngine.ts';
 import {
   emitSystemToast,
   GAME_MODE_EVENT,
@@ -154,11 +164,16 @@ export const HunterSystemView: React.FC = () => {
   // Hydrate canonical Unified profile from authenticated server once per UID/refresh
   // (zero polling, zero new Firestore listeners, cancelled guard on UID switch).
   const [unifiedAuthXp, setUnifiedAuthXp] = useState<number | null>(null);
+  const [unifiedServerSnap, setUnifiedServerSnap] = useState<UnifiedServerHydrationSnapshot | null>(() =>
+    loadUnifiedServerSnapshot(uid)
+  );
   const [unifiedHydrated, setUnifiedHydrated] = useState(false);
+  const [cosmeticBusyId, setCosmeticBusyId] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     setUnifiedAuthXp(null);
+    setUnifiedServerSnap(loadUnifiedServerSnapshot(uid));
     setUnifiedHydrated(false);
     if (!uid || uid === 'usr_guest' || uid.startsWith('gst_')) {
       setUnifiedHydrated(true);
@@ -166,13 +181,35 @@ export const HunterSystemView: React.FC = () => {
     }
     void api
       .getUnifiedRpgProfile()
-      .then((profile) => {
+      .then(async (profile) => {
         if (cancelled) return;
         if (profile && profile.ownerUid === uid && typeof profile.overallXp === 'number') {
           setUnifiedAuthXp(profile.overallXp);
+          setUnifiedServerSnap(profile);
+          saveUnifiedServerSnapshot(uid, profile);
           saveCachedAuthoritativeStudyXp(uid, profile.overallXp, {
             allowLowerServerCorrection: true,
           });
+          // Idempotent one-time legacy Hunter Coin migration into Universal Coin Wallet
+          const legacyCoins = Math.max(0, Math.floor(loadHunterState(uid, todayStr).coins ?? 0));
+          if (legacyCoins > 0 && !profile.wallet?.legacyCoinsMigrated) {
+            const mig = await api.migrateLegacyHunterCoins(legacyCoins);
+            if (!cancelled && mig?.wallet) {
+              const updatedSnap: UnifiedServerHydrationSnapshot = {
+                ...profile,
+                wallet: {
+                  balance: mig.wallet.balance,
+                  totalEarned: mig.wallet.totalEarned,
+                  totalSpent: mig.wallet.totalSpent,
+                  migratedLegacyCoins: mig.wallet.migratedLegacyCoins,
+                  legacyCoinsMigrated: Boolean(mig.wallet.legacyCoinsMigrated),
+                  ownedItemIds: mig.wallet.ownedItemIds,
+                },
+              };
+              setUnifiedServerSnap(updatedSnap);
+              saveUnifiedServerSnapshot(uid, updatedSnap);
+            }
+          }
         }
       })
       .finally(() => {
@@ -181,7 +218,15 @@ export const HunterSystemView: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [uid, refreshKey]);
+  }, [uid, todayStr, refreshKey]);
+
+  useEffect(() => {
+    const onUnifiedUpdate = () => {
+      setUnifiedServerSnap(loadUnifiedServerSnapshot(uid));
+    };
+    window.addEventListener(UNIFIED_RPG_UPDATED_EVENT, onUnifiedUpdate);
+    return () => window.removeEventListener(UNIFIED_RPG_UPDATED_EVENT, onUnifiedUpdate);
+  }, [uid]);
 
   const unifiedVm = useMemo(
     () =>
@@ -191,8 +236,9 @@ export const HunterSystemView: React.FC = () => {
         authoritativeStudyXp: unifiedAuthXp,
         authoritativeHydrated: unifiedHydrated,
         hunterState: hunter,
+        serverSnapshot: unifiedServerSnap,
       }),
-    [uid, gameMode.activeTheme, unifiedAuthXp, unifiedHydrated, hunter]
+    [uid, gameMode.activeTheme, unifiedAuthXp, unifiedHydrated, hunter, unifiedServerSnap]
   );
 
   useEffect(() => {
@@ -421,10 +467,6 @@ export const HunterSystemView: React.FC = () => {
     rank: unifiedVm.rankLabel,
     title: `${unifiedVm.rankTierId}-Tier · Stage ${unifiedVm.rankStageOrder}/21`,
   };
-  const unifiedRankNext =
-    unifiedVm.nextStageLabel && rankInfo.next
-      ? { ...rankInfo.next, rank: unifiedVm.nextStageLabel }
-      : rankInfo.next;
   const currentMetaphor = world.tabMetaphors[tab];
 
   // Distinct layout geometry classes per World (P2 composition variety)
@@ -596,7 +638,7 @@ export const HunterSystemView: React.FC = () => {
         gameMode={gameMode}
         rankCurrent={unifiedRankCurrent}
         artworkRankId={resolveUnifiedStageArtwork(world.worldId, unifiedVm.rankStageId).artworkRankId}
-        rankNext={unifiedRankNext}
+        unifiedNextStage={unifiedVm.nextStage}
         rankProgressPct={unifiedVm.progressPercent}
         level={unifiedVm.overallLevel}
         xp={unifiedVm.currentLevelXp}
@@ -1701,6 +1743,130 @@ export const HunterSystemView: React.FC = () => {
 
           {/* TAB 5: SHOP & TITLES */}
           {tab === 'shop' && (
+            <div className="space-y-4">
+              {/* Universal Coin Wallet Cosmetic Shop (Server-Persisted, Zero XP Multipliers) */}
+              <div
+                className={`${world.frameClassName} p-5 text-slate-100 space-y-3`}
+                style={{ borderColor: world.palette.borderActive }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-sm font-bold text-white">
+                      Universal Cosmetic Shop (Server Wallet)
+                    </h4>
+                    <p className="text-[11px] text-slate-400">
+                      Cosmetic-only items synced across devices via your Universal Coin Wallet (0 XP multipliers).
+                    </p>
+                  </div>
+                  <span
+                    className="rounded-lg border px-2.5 py-1 text-xs font-bold tabular-nums"
+                    style={{
+                      borderColor: `${world.palette.goldAccent}66`,
+                      backgroundColor: `${world.palette.goldAccent}18`,
+                      color: world.palette.goldAccent,
+                    }}
+                  >
+                    {unifiedVm.coins} Universal Coins
+                  </span>
+                </div>
+                <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+                  {COSMETIC_SHOP_CATALOG.map((item) => {
+                    const owned = unifiedVm.inventory.ownedItemIds.includes(item.id);
+                    const slot: EquipmentSlot = item.slot;
+                    const equipped = unifiedVm.inventory.equippedBySlot?.[slot] === item.id;
+                    const busy = cosmeticBusyId === item.id;
+                    return (
+                      <div
+                        key={item.id}
+                        className="rounded-xl border border-white/10 bg-black/30 p-3 flex flex-col justify-between gap-2.5"
+                      >
+                        <div>
+                          <div className="font-bold text-white">{item.name}</div>
+                          <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                            {item.slot} · Cosmetic Only
+                          </div>
+                        </div>
+                        {owned ? (
+                          <ThemeButton
+                            size="sm"
+                            variant={equipped ? 'secondary' : 'primary'}
+                            disabled={equipped || busy}
+                            onClick={async () => {
+                              setCosmeticBusyId(item.id);
+                              try {
+                                const res = await api.equipUnifiedCosmetic(slot, item.id);
+                                if (res?.status === 'equipped') {
+                                  const snap = unifiedServerSnap ?? loadUnifiedServerSnapshot(uid);
+                                  if (snap) {
+                                    const nextSnap = { ...snap, inventory: res.inventory };
+                                    setUnifiedServerSnap(nextSnap);
+                                    saveUnifiedServerSnapshot(uid, nextSnap);
+                                  }
+                                  showToast(`Equipped ${item.name}`, 'success');
+                                } else {
+                                  showToast('Sign in to equip server cosmetics.', 'info');
+                                }
+                              } finally {
+                                setCosmeticBusyId(null);
+                              }
+                            }}
+                          >
+                            {equipped ? 'Equipped' : busy ? 'Equipping…' : 'Equip'}
+                          </ThemeButton>
+                        ) : (
+                          <ThemeButton
+                            size="sm"
+                            variant="primary"
+                            disabled={unifiedVm.coins < item.costCoins || busy}
+                            onClick={async () => {
+                              setCosmeticBusyId(item.id);
+                              try {
+                                const res = await api.purchaseUnifiedCosmetic(item.id);
+                                if (!res) {
+                                  showToast('Sign in to purchase from the Universal Coin Wallet.', 'info');
+                                  return;
+                                }
+                                if (res.status === 'purchased' || res.status === 'already_owned') {
+                                  const snap = unifiedServerSnap ?? loadUnifiedServerSnapshot(uid);
+                                  if (snap) {
+                                    const nextSnap: UnifiedServerHydrationSnapshot = {
+                                      ...snap,
+                                      wallet: {
+                                        balance: res.wallet.balance,
+                                        totalEarned: res.wallet.totalEarned,
+                                        totalSpent: res.wallet.totalSpent,
+                                        migratedLegacyCoins: res.wallet.migratedLegacyCoins,
+                                        legacyCoinsMigrated: Boolean(res.wallet.legacyCoinsMigrated),
+                                        ownedItemIds: res.wallet.ownedItemIds,
+                                      },
+                                      inventory: res.inventory,
+                                    };
+                                    setUnifiedServerSnap(nextSnap);
+                                    saveUnifiedServerSnapshot(uid, nextSnap);
+                                  }
+                                  showToast(
+                                    res.status === 'purchased'
+                                      ? `Purchased ${item.name}!`
+                                      : `${item.name} is already owned.`,
+                                    'success'
+                                  );
+                                } else if (res.status === 'insufficient_funds') {
+                                  showToast('Not enough Universal Coins.', 'error');
+                                }
+                              } finally {
+                                setCosmeticBusyId(null);
+                              }
+                            }}
+                          >
+                            {busy ? 'Buying…' : `Buy (${item.costCoins})`}
+                          </ThemeButton>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
             <div className={shopGridClass}>
               <div
                 className={`${world.frameClassName} p-5 text-slate-100 space-y-3`}
@@ -1718,7 +1884,7 @@ export const HunterSystemView: React.FC = () => {
                       color: world.palette.goldAccent,
                     }}
                   >
-                    {hunter.coins} {skin.currencyLabel}
+                    {unifiedVm.coins} {skin.currencyLabel}
                   </span>
                 </div>
                 <div className="space-y-2.5 text-xs">
@@ -1835,6 +2001,7 @@ export const HunterSystemView: React.FC = () => {
                   })}
                 </div>
               </div>
+            </div>
             </div>
           )}
 

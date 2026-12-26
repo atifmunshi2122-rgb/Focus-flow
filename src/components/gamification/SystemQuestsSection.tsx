@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
-import { Bell, CheckCircle2, Plus, Sparkles, Zap } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Bell, CheckCircle2, Coins, Plus, ShieldCheck, Sparkles, Zap } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
+import { api } from '../../lib/api.ts';
 import {
   acceptQuest,
   createPersonalQuest,
@@ -14,6 +15,16 @@ import {
 } from '../../features/gamification/systemPopup/systemPopupStore.ts';
 import { resolveOwnerUid } from '../../features/gamification/gameMode/gameModeStore.ts';
 import { getUnifiedRpgViewModel } from '../../features/gamification/unified/unifiedRpgViewModel.ts';
+import {
+  loadUnifiedServerSnapshot,
+  saveUnifiedServerSnapshot,
+  UNIFIED_RPG_UPDATED_EVENT,
+  type UnifiedServerHydrationSnapshot,
+} from '../../features/gamification/unified/unifiedRpgStore.ts';
+import {
+  CORE_UNIFIED_QUESTS,
+  type UnifiedQuestProgressEntry,
+} from '../../features/gamification/unified/unifiedSystemsEngine.ts';
 import { ThemeBadge, ThemeButton, ThemeCard } from '../ui/ThemePrimitives.tsx';
 
 export interface SystemQuestsSectionProps {
@@ -31,6 +42,13 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
   const uid = resolveOwnerUid(firebaseUser?.uid, user?.id);
 
   const [state, setState] = useState<SystemPopupState>(() => loadSystemPopupState(uid));
+  const [serverSnap, setServerSnap] = useState<UnifiedServerHydrationSnapshot | null>(() =>
+    loadUnifiedServerSnapshot(uid)
+  );
+  const [unifiedQuestProgress, setUnifiedQuestProgress] = useState<
+    Record<string, UnifiedQuestProgressEntry>
+  >(() => loadUnifiedServerSnapshot(uid)?.quests ?? {});
+  const [claimingQuestId, setClaimingQuestId] = useState<string | null>(null);
   const [title, setTitle] = useState('');
   const [objectiveLabel, setObjectiveLabel] = useState('');
   const [target, setTarget] = useState(1);
@@ -40,22 +58,90 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
     worldId,
     authoritativeStudyXp: canonicalXp,
     authoritativeHydrated: canonicalHydrated,
+    serverSnapshot: serverSnap,
   });
 
   useEffect(() => {
     setState(loadSystemPopupState(uid));
+    setServerSnap(loadUnifiedServerSnapshot(uid));
+    setUnifiedQuestProgress(loadUnifiedServerSnapshot(uid)?.quests ?? {});
+
     void hydrateSystemPopupFromIndexedDb(uid).then((hydrated) => {
       setState(hydrated);
     });
+
+    let cancelled = false;
+    if (uid && uid !== 'usr_guest' && !uid.startsWith('gst_')) {
+      void api.getUnifiedQuests().then((res) => {
+        if (cancelled || !res) return;
+        setUnifiedQuestProgress(res.progress || {});
+      });
+    }
+
     const onUpdate = (e: Event) => {
       const detail = (e as CustomEvent<SystemPopupState>).detail;
       if (detail && detail.uid === (uid?.trim() || 'usr_guest')) {
         setState(detail);
       }
     };
+    const onUnified = () => {
+      const snap = loadUnifiedServerSnapshot(uid);
+      setServerSnap(snap);
+      if (snap?.quests) setUnifiedQuestProgress(snap.quests);
+    };
     window.addEventListener(SYSTEM_POPUP_EVENT, onUpdate);
-    return () => window.removeEventListener(SYSTEM_POPUP_EVENT, onUpdate);
+    window.addEventListener(UNIFIED_RPG_UPDATED_EVENT, onUnified);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(SYSTEM_POPUP_EVENT, onUpdate);
+      window.removeEventListener(UNIFIED_RPG_UPDATED_EVENT, onUnified);
+    };
   }, [uid]);
+
+  const handleClaimUnifiedQuest = useCallback(
+    async (questId: string, questTitle: string) => {
+      if (claimingQuestId) return;
+      setClaimingQuestId(questId);
+      try {
+        const res = await api.claimUnifiedQuest(questId);
+        if (!res) {
+          showToast('Sign in to claim verified Unified Quest rewards.', 'info');
+          return;
+        }
+        if (res.status === 'claimed') {
+          setUnifiedQuestProgress(res.quests);
+          const existingSnap = loadUnifiedServerSnapshot(uid);
+          if (existingSnap) {
+            saveUnifiedServerSnapshot(uid, {
+              ...existingSnap,
+              quests: res.quests,
+              wallet: {
+                balance: res.wallet.balance,
+                totalEarned: res.wallet.totalEarned,
+                totalSpent: res.wallet.totalSpent,
+                migratedLegacyCoins: res.wallet.migratedLegacyCoins,
+                legacyCoinsMigrated: Boolean(res.wallet.legacyCoinsMigrated),
+                ownedItemIds: res.wallet.ownedItemIds,
+              },
+            });
+          }
+          showToast(
+            `Claimed "${questTitle}": +${res.coinsAwarded} Universal Coins (0 duplicate XP).`,
+            'success'
+          );
+        } else if (res.status === 'already_claimed') {
+          showToast('This quest reward has already been claimed.', 'info');
+        } else if (res.status === 'self_reported_no_verified_reward') {
+          showToast('Self-reported personal quests do not award verified XP or Coins.', 'info');
+        } else {
+          showToast('Complete the verified objective first before claiming.', 'info');
+        }
+      } finally {
+        setClaimingQuestId(null);
+      }
+    },
+    [claimingQuestId, showToast, uid]
+  );
 
   const activeQuests = state.quests.filter((q) => q.status === 'active');
   const availableQuests = state.quests.filter((q) => q.status === 'available');
@@ -68,7 +154,7 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
       description: `Personal quest: ${objectiveLabel.trim() || title.trim()}`,
       objectiveLabel: objectiveLabel.trim() || title.trim(),
       target,
-      rewardXP: 100,
+      rewardXP: 0,
     });
     setState(res.state);
     if (res.created) {
@@ -87,13 +173,13 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
           <div>
             <h3 className="text-base font-bold flex items-center gap-2">
               <Zap className="h-4 w-4 text-cyan-700 dark:text-cyan-300" />
-              RPG System Quests & Notifications
+              Unified Quest Center & Notifications
             </h3>
             <p className="text-xs opacity-75">
               {vm.isLoading
                 ? 'Loading canonical progression…'
-                : `Unified Lv.${vm.overallLevel} · ${vm.rankLabel} (${vm.overallXp.toLocaleString()} XP)`}{' '}
-              • IndexedDB-first queue
+                : `Unified Lv.${vm.overallLevel} · ${vm.rankLabel} (${vm.overallXp.toLocaleString()} XP) · ${vm.coins} Universal Coins`}{' '}
+              • Verified quests award Coins only (0 XP double-minting)
               {(state.pendingOfflineSources?.length ?? 0) > 0
                 ? ` • ${state.pendingOfflineSources!.length} pending verification`
                 : ''}
@@ -127,12 +213,93 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
           </div>
         </div>
 
-        <form onSubmit={handleCreatePersonal} className="grid gap-2 sm:grid-cols-4">
+        {/* Canonical Verified Unified Quests (Server-Persisted) */}
+        <div className="grid gap-2.5 sm:grid-cols-2">
+          {CORE_UNIFIED_QUESTS.map((def) => {
+            const entry = unifiedQuestProgress[def.id];
+            const current = entry?.progress ?? 0;
+            const pct = Math.min(100, Math.round((current / Math.max(1, def.target)) * 100));
+            const isVerified = def.verificationSource === 'verified_event';
+            const isClaimed = entry?.status === 'claimed';
+            const isReady = entry?.status === 'completed';
+
+            return (
+              <div
+                key={def.id}
+                className="rounded-xl border border-current/10 p-3.5 space-y-2 text-xs"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-semibold flex items-center gap-1.5">
+                      {isVerified ? (
+                        <ShieldCheck className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                      ) : (
+                        <CheckCircle2 className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                      )}
+                      <span className="truncate">{def.title}</span>
+                    </div>
+                    <div className="text-[11px] opacity-70 mt-0.5">{def.description}</div>
+                  </div>
+                  <ThemeBadge tone={isClaimed ? 'success' : isVerified ? 'info' : 'neutral'}>
+                    {isVerified ? (
+                      <span className="inline-flex items-center gap-1">
+                        <Coins className="h-3 w-3" /> +{def.rewardCoins} Coins
+                      </span>
+                    ) : (
+                      'Self-Reported · 0 XP'
+                    )}
+                  </ThemeBadge>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[11px] opacity-75 font-mono tabular-nums">
+                    <span>{def.cadence.toUpperCase()}</span>
+                    <span>
+                      {current}/{def.target} ({pct}%)
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-current/10">
+                    <div
+                      className="h-full rounded-full bg-cyan-400 transition-all duration-300"
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <span className="text-[10px] opacity-65">
+                    {isVerified
+                      ? 'Auto-tracked from verified activities'
+                      : 'Personal habit check-in (no verified rewards)'}
+                  </span>
+                  {isVerified && (
+                    <ThemeButton
+                      size="xs"
+                      variant={isReady ? 'primary' : 'secondary'}
+                      disabled={!isReady || isClaimed || claimingQuestId === def.id}
+                      onClick={() => void handleClaimUnifiedQuest(def.id, def.title)}
+                    >
+                      {isClaimed
+                        ? 'Claimed'
+                        : claimingQuestId === def.id
+                        ? 'Claiming…'
+                        : isReady
+                        ? `Claim +${def.rewardCoins} Coins`
+                        : 'In Progress'}
+                    </ThemeButton>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <form onSubmit={handleCreatePersonal} className="grid gap-2 sm:grid-cols-4 pt-2 border-t border-current/10">
           <input
             type="text"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="New personal quest title..."
+            placeholder="New self-reported personal quest (0 verified XP)..."
             className="ff-input sm:col-span-2"
           />
           <input
