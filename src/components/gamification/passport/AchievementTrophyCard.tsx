@@ -51,6 +51,20 @@ const RARITY_THEME: Record<
     metalStart: '#FEF08A',
     metalEnd: '#D97706',
   },
+  mythic: {
+    badge: 'text-rose-200 border-rose-400/60 bg-rose-500/20',
+    border: 'rgba(244, 63, 94, 0.6)',
+    glow: 'from-rose-400/30 to-transparent',
+    metalStart: '#FECDD3',
+    metalEnd: '#E11D48',
+  },
+  divine: {
+    badge: 'text-cyan-100 border-cyan-300/70 bg-cyan-400/20',
+    border: 'rgba(103, 232, 249, 0.72)',
+    glow: 'from-cyan-300/35 to-transparent',
+    metalStart: '#E0F2FE',
+    metalEnd: '#06B6D4',
+  },
 };
 
 const OriginalTrophyEmblem: React.FC<{ rarity: PassportRarity; uidKey: string }> = ({

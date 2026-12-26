@@ -11,7 +11,11 @@
  * - Theme Presentation Registry (5 worlds sharing identical state)
  */
 
-import type { UnifiedCharacterProgress, UnifiedRankTierId } from './unifiedRpgTypes.ts';
+import type {
+  UnifiedCharacterProgress,
+  UnifiedRankStageId,
+  UnifiedRankTierId,
+} from './unifiedRpgTypes.ts';
 import type { UnifiedRarity } from './unifiedAnimationQueue.ts';
 
 // ── 1. Multi-stage Achievement Evolution ────────────────────────────────────
@@ -325,3 +329,231 @@ export const UNIFIED_THEME_PRESENTATION: Record<string, ThemeQuestPresentation> 
     },
   },
 };
+
+const SUBSTAGE_SUFFIX: Record<UnifiedRankStageId, string> = {
+  E_MINUS: '−', E: '', E_PLUS: '+',
+  D_MINUS: '−', D: '', D_PLUS: '+',
+  C_MINUS: '−', C: '', C_PLUS: '+',
+  B_MINUS: '−', B: '', B_PLUS: '+',
+  A_MINUS: '−', A: '', A_PLUS: '+',
+  S_MINUS: '−', S: '', S_PLUS: '+',
+  MONARCH_I: 'I', MONARCH_II: 'II', MONARCH_III: 'III',
+};
+
+const STAGE_TO_TIER: Record<UnifiedRankStageId, UnifiedRankTierId> = {
+  E_MINUS: 'E', E: 'E', E_PLUS: 'E',
+  D_MINUS: 'D', D: 'D', D_PLUS: 'D',
+  C_MINUS: 'C', C: 'C', C_PLUS: 'C',
+  B_MINUS: 'B', B: 'B', B_PLUS: 'B',
+  A_MINUS: 'A', A: 'A', A_PLUS: 'A',
+  S_MINUS: 'S', S: 'S', S_PLUS: 'S',
+  MONARCH_I: 'MONARCH', MONARCH_II: 'MONARCH', MONARCH_III: 'MONARCH',
+};
+
+/**
+ * Resolves a distinct, original theme-inspired display label for EVERY one of the
+ * 21 canonical stages across all 5 supported worlds (never claimed as official canon).
+ */
+export function getUnifiedStageDisplayLabel(
+  worldId: string,
+  stageId: UnifiedRankStageId
+): string {
+  const theme = UNIFIED_THEME_PRESENTATION[worldId] || UNIFIED_THEME_PRESENTATION.solo_leveling;
+  const tierId = STAGE_TO_TIER[stageId];
+  const baseName = theme.tierDisplayNames[tierId];
+  const suffix = SUBSTAGE_SUFFIX[stageId];
+  if (!suffix) return baseName;
+  if (tierId === 'MONARCH') return `${baseName} ${suffix}`;
+  return `${baseName} (${suffix})`;
+}
+
+// ── 6. Unified Quest Engine (Verified vs Self-Reported Personal Separation) ──
+
+export type UnifiedQuestCadence = 'daily' | 'weekly' | 'personal' | 'epic' | 'legendary' | 'hidden';
+export type UnifiedQuestStatus = 'active' | 'completed' | 'claimed' | 'expired';
+
+export interface UnifiedQuestDefinition {
+  id: string;
+  cadence: UnifiedQuestCadence;
+  title: string;
+  description: string;
+  target: number;
+  /** Verified quests may grant Overall XP / Coins. Self-reported personal quests MUST NOT mint verified XP. */
+  verificationSource: 'verified_event' | 'self_reported';
+  rewardCoins: number;
+  rewardXp: number;
+  hiddenUntilUnlocked?: boolean;
+}
+
+export interface UnifiedQuestProgressEntry {
+  questId: string;
+  progress: number;
+  status: UnifiedQuestStatus;
+  claimedEventId?: string;
+  appliedEventIds: string[];
+  updatedAt: string;
+}
+
+export const CORE_UNIFIED_QUESTS: readonly UnifiedQuestDefinition[] = [
+  {
+    id: 'q_daily_focus_1',
+    cadence: 'daily',
+    title: 'Complete 2 Verified Focus Sessions',
+    description: 'Finish two live Pomodoro/focus sessions to build daily momentum.',
+    target: 2,
+    verificationSource: 'verified_event',
+    rewardCoins: 30,
+    rewardXp: 0, // XP comes strictly from the source activity event (no double-mint)
+  },
+  {
+    id: 'q_daily_topic_1',
+    cadence: 'daily',
+    title: 'Master 1 Study Topic',
+    description: 'Persist mastery of one Study OS syllabus topic.',
+    target: 1,
+    verificationSource: 'verified_event',
+    rewardCoins: 25,
+    rewardXp: 0,
+  },
+  {
+    id: 'q_weekly_consistency_5',
+    cadence: 'weekly',
+    title: 'Weekly Focus Vanguard',
+    description: 'Complete 5 verified focus or study sessions this week.',
+    target: 5,
+    verificationSource: 'verified_event',
+    rewardCoins: 90,
+    rewardXp: 0,
+  },
+  {
+    id: 'q_personal_journal',
+    cadence: 'personal',
+    title: 'Personal Daily Reflection',
+    description: 'Self-reported reflection check-in (tracks habit only — mints 0 verified XP).',
+    target: 1,
+    verificationSource: 'self_reported',
+    rewardCoins: 0,
+    rewardXp: 0,
+  },
+];
+
+export function advanceUnifiedQuestOnce(
+  def: UnifiedQuestDefinition,
+  entry: UnifiedQuestProgressEntry | undefined,
+  eventId: string,
+  delta: number,
+  nowIso = new Date().toISOString()
+): { status: 'updated' | 'completed' | 'duplicate' | 'already_claimed'; entry: UnifiedQuestProgressEntry } {
+  const current: UnifiedQuestProgressEntry = entry ?? {
+    questId: def.id,
+    progress: 0,
+    status: 'active',
+    appliedEventIds: [],
+    updatedAt: nowIso,
+  };
+  if (current.status === 'claimed') {
+    return { status: 'already_claimed', entry: current };
+  }
+  if (!eventId.trim() || current.appliedEventIds.includes(eventId) || delta <= 0) {
+    return { status: 'duplicate', entry: current };
+  }
+  const nextProgress = Math.min(def.target, current.progress + Math.floor(delta));
+  const nextStatus: UnifiedQuestStatus = nextProgress >= def.target ? 'completed' : 'active';
+  return {
+    status: nextStatus === 'completed' ? 'completed' : 'updated',
+    entry: {
+      ...current,
+      progress: nextProgress,
+      status: nextStatus,
+      appliedEventIds: [eventId, ...current.appliedEventIds].slice(0, 200),
+      updatedAt: nowIso,
+    },
+  };
+}
+
+export function claimUnifiedQuestRewardOnce(
+  def: UnifiedQuestDefinition,
+  entry: UnifiedQuestProgressEntry,
+  claimEventId: string,
+  nowIso = new Date().toISOString()
+): {
+  status: 'claimed' | 'not_ready' | 'already_claimed' | 'self_reported_no_verified_reward';
+  entry: UnifiedQuestProgressEntry;
+  coinsAwarded: number;
+  xpAwarded: number;
+} {
+  if (entry.status === 'claimed') {
+    return { status: 'already_claimed', entry, coinsAwarded: 0, xpAwarded: 0 };
+  }
+  if (entry.progress < def.target || entry.status !== 'completed') {
+    return { status: 'not_ready', entry, coinsAwarded: 0, xpAwarded: 0 };
+  }
+  const claimedEntry: UnifiedQuestProgressEntry = {
+    ...entry,
+    status: 'claimed',
+    claimedEventId: claimEventId,
+    updatedAt: nowIso,
+  };
+  if (def.verificationSource === 'self_reported') {
+    return {
+      status: 'self_reported_no_verified_reward',
+      entry: claimedEntry,
+      coinsAwarded: 0,
+      xpAwarded: 0,
+    };
+  }
+  return {
+    status: 'claimed',
+    entry: claimedEntry,
+    coinsAwarded: Math.max(0, def.rewardCoins),
+    xpAwarded: Math.max(0, def.rewardXp),
+  };
+}
+
+// ── 7. Inventory & Equipment State Machine (Cosmetic-First, 0 XP Multiplier) ─
+
+export type EquipmentSlot = 'skin' | 'frame' | 'nameplate' | 'aura' | 'decoration' | 'relic';
+
+export interface UnifiedInventoryState {
+  ownedItemIds: string[];
+  equippedBySlot: Partial<Record<EquipmentSlot, string>>;
+}
+
+export function createDefaultInventoryState(ownedItemIds: string[] = []): UnifiedInventoryState {
+  return {
+    ownedItemIds: Array.from(new Set(ownedItemIds)),
+    equippedBySlot: {},
+  };
+}
+
+export function equipInventoryItem(
+  inventory: UnifiedInventoryState,
+  slot: EquipmentSlot,
+  itemId: string
+): { status: 'equipped' | 'not_owned'; inventory: UnifiedInventoryState } {
+  if (!inventory.ownedItemIds.includes(itemId)) {
+    return { status: 'not_owned', inventory };
+  }
+  return {
+    status: 'equipped',
+    inventory: {
+      ...inventory,
+      equippedBySlot: {
+        ...inventory.equippedBySlot,
+        [slot]: itemId,
+      },
+    },
+  };
+}
+
+export function unequipInventorySlot(
+  inventory: UnifiedInventoryState,
+  slot: EquipmentSlot
+): UnifiedInventoryState {
+  const next = { ...inventory.equippedBySlot };
+  delete next[slot];
+  return {
+    ...inventory,
+    equippedBySlot: next,
+  };
+}

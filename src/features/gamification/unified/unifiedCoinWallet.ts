@@ -40,6 +40,8 @@ export interface UniversalCoinWalletState {
   totalEarned: number;
   totalSpent: number;
   migratedLegacyCoins: number;
+  /** Lifetime flag so a genuine >0 legacy coin migration happens at most once even after 500+ txs. */
+  legacyCoinsMigrated?: boolean;
   processedEventIds: string[];
   transactions: CoinTransaction[];
   ownedItemIds: string[];
@@ -117,6 +119,7 @@ export function createDefaultCoinWallet(ownerUid: string): UniversalCoinWalletSt
     totalEarned: 0,
     totalSpent: 0,
     migratedLegacyCoins: 0,
+    legacyCoinsMigrated: false,
     processedEventIds: [],
     transactions: [],
     ownedItemIds: [],
@@ -126,6 +129,9 @@ export function createDefaultCoinWallet(ownerUid: string): UniversalCoinWalletSt
 
 /**
  * Idempotently preserves existing Hunter Combat Coins into the Universal Coin Wallet.
+ * A zero initial balance does NOT lock out a later genuine one-time migration; once a
+ * positive legacy balance is migrated, `legacyCoinsMigrated` permanently blocks repeats
+ * even after `processedEventIds` rolls over.
  */
 export function migrateLegacyHunterCoins(
   wallet: UniversalCoinWalletState,
@@ -134,7 +140,11 @@ export function migrateLegacyHunterCoins(
 ): { applied: boolean; wallet: UniversalCoinWalletState } {
   const safeCoins = Math.max(0, Math.floor(Number.isFinite(legacyCoins) ? legacyCoins : 0));
   const eventId = `migration_legacy_hunter_coins_${wallet.ownerUid}`;
-  if (wallet.processedEventIds.includes(eventId) || safeCoins === 0) {
+  if (
+    wallet.legacyCoinsMigrated ||
+    wallet.processedEventIds.includes(eventId) ||
+    safeCoins === 0
+  ) {
     return { applied: false, wallet };
   }
 
@@ -157,7 +167,8 @@ export function migrateLegacyHunterCoins(
       balance: nextBalance,
       totalEarned: wallet.totalEarned + safeCoins,
       migratedLegacyCoins: safeCoins,
-      processedEventIds: [eventId, ...wallet.processedEventIds],
+      legacyCoinsMigrated: true,
+      processedEventIds: [eventId, ...wallet.processedEventIds].slice(0, MAX_WALLET_TX_HISTORY),
       transactions: [tx, ...wallet.transactions].slice(0, MAX_WALLET_TX_HISTORY),
     },
   };
@@ -205,7 +216,7 @@ export function earnUniversalCoins(
       ...wallet,
       balance: nextBalance,
       totalEarned: wallet.totalEarned + safeAmount,
-      processedEventIds: [eventId, ...wallet.processedEventIds],
+      processedEventIds: [eventId, ...wallet.processedEventIds].slice(0, MAX_WALLET_TX_HISTORY),
       transactions: [tx, ...wallet.transactions].slice(0, MAX_WALLET_TX_HISTORY),
     },
   };
@@ -256,7 +267,7 @@ export function spendUniversalCoins(
       ...wallet,
       balance: nextBalance,
       totalSpent: wallet.totalSpent + safeAmount,
-      processedEventIds: [eventId, ...wallet.processedEventIds],
+      processedEventIds: [eventId, ...wallet.processedEventIds].slice(0, MAX_WALLET_TX_HISTORY),
       transactions: [tx, ...wallet.transactions].slice(0, MAX_WALLET_TX_HISTORY),
     },
   };

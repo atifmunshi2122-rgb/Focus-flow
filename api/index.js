@@ -25172,7 +25172,9 @@ var VALID_RARITIES = /* @__PURE__ */ new Set([
   "uncommon",
   "rare",
   "epic",
-  "legendary"
+  "legendary",
+  "mythic",
+  "divine"
 ]);
 var VALID_MILESTONE_CATEGORIES = /* @__PURE__ */ new Set([
   "academic",

@@ -152,6 +152,14 @@ export interface UnifiedMigrationSourceSnapshot {
     completedTaskIds: string[];
     completedFocusSessionIds: string[];
     revisionCount: number;
+    studySessionIds?: string[];
+    habitCompletionIds?: string[];
+    streakMilestoneDays?: number[];
+    unlockedAchievementIds?: string[];
+    unlockedTitleIds?: string[];
+    equippedTitleId?: string | null;
+    archivedTopicIds?: string[];
+    undatedTopicIds?: string[];
   };
   hunterCombat: {
     exp: number;
@@ -167,6 +175,7 @@ export interface UnifiedMigrationSourceSnapshot {
     completedTopicIds: string[];
     completedGoalIds: string[];
     revisionsCompleted: number;
+    studySessionsCompleted?: number;
   };
 }
 
@@ -179,6 +188,12 @@ export interface UnifiedMigrationPreview {
   overlappingTopicCount: number;
   overlappingFocusSessionCount: number;
   retroactiveSkillPoints: number;
+  preservedLegacyCoins: number;
+  preservedAchievementCount: number;
+  preservedTitleCount: number;
+  equippedTitleId: string | null;
+  archivedTopicCount: number;
+  undatedTopicCount: number;
   proposedBranchStats: UnifiedBranchStats;
   proposedStageId: UnifiedRankStageId;
   discrepancies: string[];

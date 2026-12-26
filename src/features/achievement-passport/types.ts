@@ -2,7 +2,7 @@ import type { GameThemeId } from '../gamification/gameMode/gameModeStore.ts';
 
 export type PassportThemeId = GameThemeId;
 
-export type PassportRarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
+export type PassportRarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary' | 'mythic' | 'divine';
 export type MetricTrust = 'owner-published' | 'server-derived';
 
 export interface PassportVisibility {

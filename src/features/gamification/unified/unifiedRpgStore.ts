@@ -150,6 +150,10 @@ export function mapVerifiedEventToUnifiedEvent(
       return { ...base, type: 'VERIFIED_FOCUS_SESSION_COMPLETED', sourceKey: `focus:${recordId}` };
     case 'TASK_COMPLETED':
       return { ...base, type: 'TASK_COMPLETED', sourceKey: `task:${recordId}` };
+    case 'HABIT_COMPLETED': {
+      const dateKey = event.occurredAt.slice(0, 10);
+      return { ...base, type: 'HABIT_COMPLETED', sourceKey: `habit:${recordId}:${dateKey}` };
+    }
     case 'STUDY_STREAK_MILESTONE': {
       const days = event.evidence?.streakDays ?? 0;
       return { ...base, type: 'STREAK_MILESTONE_REACHED', sourceKey: `streak:${String(days)}` };

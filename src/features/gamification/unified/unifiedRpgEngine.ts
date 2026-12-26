@@ -92,12 +92,23 @@ export function getUnifiedTotalXpForLevel(level: number): number {
 
 export function calculateUnifiedLevelProgress(overallXp: number): UnifiedLevelProgress {
   const safeXp = Math.max(0, Math.floor(Number.isFinite(overallXp) ? overallXp : 0));
-  let level = 1;
-  let remaining = safeXp;
-  while (remaining >= getUnifiedXpForLevelGap(level)) {
-    remaining -= getUnifiedXpForLevelGap(level);
-    level += 1;
+
+  // O(log L) binary search instead of linear loop from Level 1 (exact integer equivalence)
+  let low = 1;
+  let high = 16;
+  while (getUnifiedTotalXpForLevel(high) <= safeXp && high < 100_000) {
+    high *= 2;
   }
+  while (low < high) {
+    const mid = Math.floor((low + high + 1) / 2);
+    if (getUnifiedTotalXpForLevel(mid) <= safeXp) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+
+  const level = low;
   const levelStartXp = getUnifiedTotalXpForLevel(level);
   const levelXpRequired = getUnifiedXpForLevelGap(level);
   const nextLevelXp = levelStartXp + levelXpRequired;

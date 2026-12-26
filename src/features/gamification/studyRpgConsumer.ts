@@ -77,7 +77,8 @@ export function mapProgressionEventToStudyRpgAward(
     case 'STUDY_REVISION_COMPLETED':
     case 'STUDY_GOAL_COMPLETED':
     case 'STUDY_SESSION_COMPLETED':
-      // Revisions & goals are reflected deterministically via Study OS data & computeGamificationFromRealData;
+    case 'HABIT_COMPLETED':
+      // Revisions, goals & habits are reflected deterministically via real-data compute / Unified branch;
       // reopening a topic must never grant negative or duplicate XP.
       return null;
     default:

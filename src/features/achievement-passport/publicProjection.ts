@@ -103,6 +103,8 @@ const VALID_RARITIES = new Set<PassportRarity>([
   'rare',
   'epic',
   'legendary',
+  'mythic',
+  'divine',
 ]);
 
 const VALID_MILESTONE_CATEGORIES = new Set<NonNullable<PublicMilestone['category']>>([

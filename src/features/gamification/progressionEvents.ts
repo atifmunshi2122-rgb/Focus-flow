@@ -18,12 +18,14 @@ export type ProgressionEventType =
   | 'STUDY_SESSION_COMPLETED'
   | 'FOCUS_SESSION_COMPLETED'
   | 'TASK_COMPLETED'
+  | 'HABIT_COMPLETED'
   | 'STUDY_STREAK_MILESTONE';
 
 export type ProgressionSourceModule =
   | 'study_os'
   | 'focus_lab'
   | 'tasks'
+  | 'habits'
   | 'streak_engine';
 
 export interface VerifiedProgressionEvent {
@@ -74,6 +76,7 @@ const VALID_EVENT_TYPES = new Set<ProgressionEventType>([
   'STUDY_SESSION_COMPLETED',
   'FOCUS_SESSION_COMPLETED',
   'TASK_COMPLETED',
+  'HABIT_COMPLETED',
   'STUDY_STREAK_MILESTONE',
 ]);
 
@@ -81,6 +84,7 @@ const VALID_SOURCE_MODULES = new Set<ProgressionSourceModule>([
   'study_os',
   'focus_lab',
   'tasks',
+  'habits',
   'streak_engine',
 ]);
 

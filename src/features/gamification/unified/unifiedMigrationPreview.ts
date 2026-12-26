@@ -59,6 +59,14 @@ export function buildUnifiedMigrationPreview(
   const authoritativeBaselineLevel = levelInfo.overallLevel;
   const retroactiveSkillPoints = computeRetroactiveSkillPoints(authoritativeBaselineLevel);
 
+  const studySessionIds = uniqueStrings(snapshot.studyRpg.studySessionIds ?? []);
+  const habitCompletionIds = uniqueStrings(snapshot.studyRpg.habitCompletionIds ?? []);
+  const streakMilestoneDays = new Set(snapshot.studyRpg.streakMilestoneDays ?? []);
+  const archivedTopicIds = uniqueStrings(snapshot.studyRpg.archivedTopicIds ?? []);
+  const undatedTopicIds = uniqueStrings(snapshot.studyRpg.undatedTopicIds ?? []);
+  const unlockedAchievementIds = uniqueStrings(snapshot.studyRpg.unlockedAchievementIds ?? []);
+  const unlockedTitleIds = uniqueStrings(snapshot.studyRpg.unlockedTitleIds ?? []);
+
   const proposedBranchStats: UnifiedBranchStats = {
     academic: {
       topicsMastered: mergedTopics.size,
@@ -67,7 +75,10 @@ export function buildUnifiedMigrationPreview(
         snapshot.hunterAcademic.revisionsCompleted
       ),
       goalsCompleted: mergedGoals.size,
-      studySessionsCompleted: 0,
+      studySessionsCompleted: Math.max(
+        studySessionIds.size,
+        snapshot.hunterAcademic.studySessionsCompleted ?? 0
+      ),
     },
     combat: {
       verifiedFocusSessions: Math.max(
@@ -76,10 +87,21 @@ export function buildUnifiedMigrationPreview(
       ),
       verifiedFocusMinutes: Math.max(0, Math.round(snapshot.hunterCombat.verifiedFocusMinutes)),
       tasksCompleted: uniqueStrings(snapshot.studyRpg.completedTaskIds).size,
-      habitsCompleted: 0,
-      streakMilestones: 0,
+      habitsCompleted: habitCompletionIds.size,
+      streakMilestones: streakMilestoneDays.size,
     },
   };
+
+  if (archivedTopicIds.size > 0) {
+    discrepancies.push(
+      `Found ${archivedTopicIds.size} archived topic(s) — excluded from new completion awards while preserving historical credit.`
+    );
+  }
+  if (undatedTopicIds.size > 0) {
+    discrepancies.push(
+      `Found ${undatedTopicIds.size} topic(s) without reliable completion timestamp — preserved as undated.`
+    );
+  }
 
   if (overlappingTopicCount > 0) {
     discrepancies.push(
@@ -120,6 +142,12 @@ export function buildUnifiedMigrationPreview(
     overlappingTopicCount,
     overlappingFocusSessionCount,
     retroactiveSkillPoints,
+    preservedLegacyCoins: Math.max(0, Math.floor(snapshot.hunterCombat.coins || 0)),
+    preservedAchievementCount: unlockedAchievementIds.size,
+    preservedTitleCount: unlockedTitleIds.size,
+    equippedTitleId: snapshot.studyRpg.equippedTitleId ?? null,
+    archivedTopicCount: archivedTopicIds.size,
+    undatedTopicCount: undatedTopicIds.size,
     proposedBranchStats,
     proposedStageId: rankResolution.stage.id,
     discrepancies,
