@@ -771,7 +771,7 @@ export const AvatarStudioView: React.FC = () => {
                   <span>Outfit Materials</span>
                 </div>
                 {renderColorRow(
-                  selectedEntry.id === 'avatar-01' ? 'Cardigan Color' : 'Hoodie / Primary Color',
+                  'Primary Outfit Color',
                   selectedEntry.supportedCustomization.outfitColors,
                   draftCustomization.outfitPrimary ||
                     draftCustomization.outfitColor ||
@@ -784,7 +784,7 @@ export const AvatarStudioView: React.FC = () => {
                     }))
                 )}
                 {renderColorRow(
-                  selectedEntry.id === 'avatar-01' ? 'Shirt & Trim' : 'Inner Tee Color',
+                  'Secondary / Trim Color',
                   selectedEntry.supportedCustomization.outfitSecondaryColors,
                   draftCustomization.outfitSecondary || selectedEntry.defaults.outfitSecondary,
                   (hex) => setDraftCustomization((prev) => ({ ...prev, outfitSecondary: hex }))

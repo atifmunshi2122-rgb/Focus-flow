@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { UserAvatarCustomization } from './avatar-catalog.ts';
 
-export type AvatarMaterialProfileId = 'avatar-01' | 'avatar-02' | 'legacy_rigged';
+export type AvatarMaterialProfileId = 'legacy_rigged';
 
 interface ModelMaterialMapping {
   hair: readonly string[];
@@ -16,28 +16,6 @@ interface ModelMaterialMapping {
 }
 
 const MODEL_MATERIAL_MAPPINGS: Record<AvatarMaterialProfileId, ModelMaterialMapping> = {
-  'avatar-01': {
-    hair: ['hair'],
-    hairHighlight: ['hair_light'],
-    iris: ['iris_outer'],
-    irisInner: ['iris_inner'],
-    outfitPrimary: ['cardigan'],
-    outfitSecondary: ['shirt', 'cardigan_trim'],
-    pants: ['navy_pants', 'navy_dark'],
-    shoes: ['shoe_lav', 'shoe_white'],
-    protected: new Set(['skin', 'blush', 'eye_white', 'pupil', 'lash', 'brow', 'lips', 'outline', 'sole', 'pearl']),
-  },
-  'avatar-02': {
-    hair: ['hair'],
-    hairHighlight: [],
-    iris: ['iris'],
-    irisInner: [],
-    outfitPrimary: ['navy', 'navy_rib'],
-    outfitSecondary: ['tee'],
-    pants: ['black', 'black_rib'],
-    shoes: ['shoe_navy'],
-    protected: new Set(['skin', 'eye_white', 'pupil', 'mouth', 'sole', 'trim', 'white', 'logo', 'watch_band', 'watch_face', 'screen']),
-  },
   legacy_rigged: {
     hair: ['HairMain'],
     hairHighlight: [],
@@ -51,10 +29,7 @@ const MODEL_MATERIAL_MAPPINGS: Record<AvatarMaterialProfileId, ModelMaterialMapp
   },
 };
 
-export function inferMaterialProfile(avatarIdOrUrl?: string): AvatarMaterialProfileId {
-  if (!avatarIdOrUrl) return 'avatar-01';
-  if (avatarIdOrUrl.includes('avatar-01')) return 'avatar-01';
-  if (avatarIdOrUrl.includes('avatar-02')) return 'avatar-02';
+export function inferMaterialProfile(_avatarIdOrUrl?: string): AvatarMaterialProfileId {
   return 'legacy_rigged';
 }
 
@@ -85,11 +60,6 @@ export function applyAvatarMaterialCustomization(
 
     mesh.castShadow = true;
     mesh.receiveShadow = true;
-
-    // Toggle built-in Watch mesh on avatar-02 when watch accessory is configured
-    if (profileId === 'avatar-02' && mesh.name === 'Watch' && customization?.accessories) {
-      mesh.visible = customization.accessories.includes('watch');
-    }
 
     // Preserve pristine original materials on first pass
     if (!mesh.userData.__ffOriginalMaterials) {

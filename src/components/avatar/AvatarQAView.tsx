@@ -39,7 +39,7 @@ import type { RigCapabilities } from '../../features/study-room/humanoidRigContr
 import StudyAvatar, { type StudyAvatarActivity } from '../study-room/StudyAvatar.tsx';
 import { ThemeButton } from '../ui/ThemePrimitives.tsx';
 
-export const QA_AVATAR_IDS = ['avatar-01', 'avatar-02'] as const;
+export const QA_AVATAR_IDS = ['anime-boy-01', 'anime-girl-01'] as const;
 export type QAAvatarId = (typeof QA_AVATAR_IDS)[number];
 
 export type CameraViewPreset = 'front' | 'side' | 'back' | 'three_quarter';
@@ -132,7 +132,7 @@ export const AvatarQAView: React.FC = () => {
   const activeUid = firebaseUser?.uid || user?.id || 'usr_guest';
   const qaChecklistStorageKey = `${QA_CHECKLIST_STORAGE_KEY}_${activeUid}`;
 
-  const [selectedAvatarId, setSelectedAvatarId] = useState<QAAvatarId>('avatar-01');
+  const [selectedAvatarId, setSelectedAvatarId] = useState<QAAvatarId>('anime-boy-01');
   const [cameraPreset, setCameraPreset] = useState<CameraViewPreset>('front');
   const [zoomFactor, setZoomFactor] = useState<number>(1);
   const [resetCounter, setResetCounter] = useState<number>(0);
@@ -160,7 +160,7 @@ export const AvatarQAView: React.FC = () => {
     } catch {
       // ignore storage errors
     }
-    return { 'avatar-01': {}, 'avatar-02': {} };
+    return { 'anime-boy-01': {}, 'anime-girl-01': {} };
   };
   const [checklistByAvatar, setChecklistByAvatar] = useState<
     Record<QAAvatarId, Record<string, ChecklistStatus>>
@@ -175,7 +175,7 @@ export const AvatarQAView: React.FC = () => {
     [selectedAvatarId]
   );
 
-  // Switch between avatar-01 and avatar-02 without reloading the app
+  // Switch between catalog QA avatars without reloading the app
   const handleSelectAvatar = (nextId: QAAvatarId) => {
     if (nextId === selectedAvatarId) return;
     setSelectedAvatarId(nextId);
@@ -691,10 +691,10 @@ export const AvatarQAView: React.FC = () => {
                 <span>Screenshot Evidence</span>
               </h2>
               <p className="text-[11px] text-[var(--ff-text-muted)]">
-                Use <strong>Capture PNG</strong> above for <code className="font-mono">avatar_01_front.png</code>,{' '}
-                <code className="font-mono">avatar_01_side.png</code>,{' '}
-                <code className="font-mono">avatar_02_front.png</code>,{' '}
-                <code className="font-mono">avatar_02_side.png</code>. For Study Room views (
+                Use <strong>Capture PNG</strong> above for <code className="font-mono">anime_boy_01_front.png</code>,{' '}
+                <code className="font-mono">anime_boy_01_side.png</code>,{' '}
+                <code className="font-mono">anime_girl_01_front.png</code>,{' '}
+                <code className="font-mono">anime_girl_01_side.png</code>. For Study Room views (
                 <code className="font-mono">isometric_lounge.png</code>,{' '}
                 <code className="font-mono">study_pods.png</code>,{' '}
                 <code className="font-mono">study_room_360.png</code>), capture directly in your browser (macOS:{' '}
@@ -721,7 +721,7 @@ export const AvatarQAView: React.FC = () => {
             </div>
             <ol className="list-decimal list-inside space-y-1 text-xs text-[var(--ff-text-secondary)]">
               <li>Open 3 separate browser profiles signed into 3 legitimate Google accounts and join the same Study Squad.</li>
-              <li><strong>User A</strong> selects <code className="font-mono">avatar-01</code>, <strong>User B</strong> selects <code className="font-mono">avatar-02</code>, and <strong>User C</strong> selects a third catalog avatar (or leaves default fallback) in Avatar Studio and saves.</li>
+              <li><strong>User A</strong> selects <code className="font-mono">anime-boy-01</code>, <strong>User B</strong> selects <code className="font-mono">anime-girl-01</code>, and <strong>User C</strong> selects a third catalog avatar (or leaves default fallback) in Avatar Studio and saves.</li>
               <li>Confirm each user sees their own avatar and the other two members&apos; exact avatars across <strong>Isometric Lounge</strong>, <strong>3D Pods</strong>, and <strong>360° Study Room</strong>.</li>
               <li>Change User A&apos;s outfit color or activity (e.g. Typing / Wave) and confirm Users B &amp; C remain completely independent.</li>
             </ol>

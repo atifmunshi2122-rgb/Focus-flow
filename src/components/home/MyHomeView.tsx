@@ -2745,7 +2745,7 @@ export const MyHomeView: React.FC = () => {
       if (firebaseUser?.uid) {
         await updateUserAvatarConfig(firebaseUser.uid, clean);
       }
-      showToast?.('Switched to Yuki (Rigged) for full sit, walk & sleep animations!', 'success');
+      showToast?.('Switched to Kaito (Rigged) for full sit, walk & sleep animations!', 'success');
     } catch {
       showToast?.('Could not switch avatar right now.', 'error');
     }

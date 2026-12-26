@@ -60,7 +60,7 @@ export interface RigCapabilities {
  * Inspects a cloned Three.js scene graph for BOTH:
  * 1) Skinned Blender humanoid skeletons (Hips, UpperArm.L, UpperLeg.L, LowerLeg.L, SkinnedMesh)
  * 2) Rigid-node hierarchical humanoid rigs (Hips, LeftUpperArm, LeftUpperLeg, LeftLowerLeg, etc.)
- * Never fabricates joints or forces limb poses onto static unrigged meshes (e.g. avatar-02).
+ * Never fabricates joints or forces limb poses onto static unrigged meshes.
  */
 export function inspectRigCapabilities(root: THREE.Object3D): RigCapabilities {
   let boneCount = 0;
@@ -166,7 +166,7 @@ export interface ProceduralPoseInput {
 
 /**
  * Applies smooth, anatomically bounded procedural animation based on actual rig capabilities.
- * Unrigged static models (e.g. avatar-02) receive only gentle upright breathing/bounce so they
+ * Unrigged static models receive only gentle upright breathing/bounce so they
  * never clip horizontally or bend unjointed geometry.
  */
 export function applyHumanoidProceduralPose({

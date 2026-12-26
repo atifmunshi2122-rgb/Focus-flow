@@ -53,6 +53,15 @@ import { AchievementPassportQrCard } from './AchievementPassportQrCard.tsx';
 import { AmbientParticleLayer } from './passport/AmbientParticleLayer.tsx';
 import { IdentityRevealPanel } from './passport/IdentityRevealPanel.tsx';
 import { usePassportMotion, PASSPORT_EASE } from './passport/passportMotion.ts';
+import {
+  PassportCinematicEntrance,
+  PassportFloatingRankEmblem,
+  PassportHolographicCard,
+  PassportSectionReveal,
+  PassportQRBorderGlow,
+  PassportWorldAura,
+} from './passport/animation/PassportMotion.tsx';
+import './passport/animation/passport-motion.css';
 
 const LazyPassportHeroScene = lazy(() => import('./passport/scene/PassportHeroScene.tsx'));
 
@@ -631,14 +640,24 @@ export const AchievementPassportModuleView: React.FC = () => {
       />
 
       {/* Cinematic PASSPORT FORGE Hero Header */}
-      <header
-        className="relative z-10 overflow-hidden rounded-3xl border p-5 sm:p-7 backdrop-blur-2xl"
-        style={{
-          background: world.palette.surfaceGlass,
-          borderColor: world.palette.borderSubtle,
-          boxShadow: `0 18px 46px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.1)`,
-        }}
+      <PassportCinematicEntrance
+        worldAccentColor={world.palette.primaryAccent}
+        reducedMotion={reducedMotion}
+        delayMs={0}
       >
+        <PassportWorldAura
+          worldId={themeOverride}
+          reducedMotion={reducedMotion}
+          delayMs={0}
+        />
+        <header
+          className="relative z-10 overflow-hidden rounded-3xl border p-5 sm:p-7 backdrop-blur-2xl"
+          style={{
+            background: world.palette.surfaceGlass,
+            borderColor: world.palette.borderSubtle,
+            boxShadow: `0 18px 46px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.1)`,
+          }}
+        >
         {world.heroAsset?.src && (
           <img
             src={world.heroAsset.src}
@@ -664,13 +683,21 @@ export const AchievementPassportModuleView: React.FC = () => {
 
         <div className="relative z-10 flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex items-center gap-4 sm:gap-5 min-w-0">
-            <RankArtworkFrame
-              entry={resolveRankArtworkEntry(themeOverride, unifiedArtwork.artworkRankId)}
-              world={world}
-              displayLabel={unifiedVm.rankLabel}
-              size="md"
+            <PassportFloatingRankEmblem
+              worldAccentColor={world.palette.primaryAccent}
               reducedMotion={reducedMotion}
-            />
+              size="md"
+              animatedEntrance={!reducedMotion}
+              delayMs={100}
+            >
+              <RankArtworkFrame
+                entry={resolveRankArtworkEntry(themeOverride, unifiedArtwork.artworkRankId)}
+                world={world}
+                displayLabel={unifiedVm.rankLabel}
+                size="md"
+                reducedMotion={reducedMotion}
+              />
+            </PassportFloatingRankEmblem>
             <div className="min-w-0 space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
                 <span
@@ -795,18 +822,26 @@ export const AchievementPassportModuleView: React.FC = () => {
           })}
         </div>
       </header>
+      </PassportCinematicEntrance>
 
       {/* Main Command Stage: Left = QR Chamber & Controls, Right = Live Identity Portal Preview */}
       <div className="relative z-10 grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1.06fr)_minmax(0,1fr)] items-start">
         <div className="min-w-0">
-          <AchievementPassportQrCard
-            uid={uid}
-            isAuthenticated={isAuthenticated}
-            source={passportSource}
-            themeId={themeOverride}
-            onNotify={showToast}
-            onVisibilityChange={handleVisibilityChange}
-          />
+          <PassportQRBorderGlow
+            isPublished={false}
+            reducedMotion={reducedMotion}
+            accentColor={world.palette.primaryAccent}
+            delayMs={420}
+          >
+            <AchievementPassportQrCard
+              uid={uid}
+              isAuthenticated={isAuthenticated}
+              source={passportSource}
+              themeId={themeOverride}
+              onNotify={showToast}
+              onVisibilityChange={handleVisibilityChange}
+            />
+          </PassportQRBorderGlow>
         </div>
 
         <div className="min-w-0 space-y-4">
@@ -838,30 +873,32 @@ export const AchievementPassportModuleView: React.FC = () => {
 
             <div className="relative z-10">
               {previewSnapshot ? (
-                <IdentityRevealPanel
-                  snapshot={previewSnapshot}
-                  reducedMotion={reducedMotion}
-                  allow3DTilt={false}
-                  compact
-                  showUnavailableMetricsNotice
-                  renderAvatar={(avatarUrl, displayName) => (
-                    <div
-                      className="relative shrink-0 rounded-2xl p-[2px]"
-                      style={{
-                        background: `linear-gradient(135deg, ${world.palette.primaryAccent}, ${world.palette.secondaryAccent})`,
-                      }}
-                    >
-                      <img
-                        src={avatarUrl}
-                        alt={`${displayName || 'FocusFlow hunter'} preview avatar`}
-                        width={52}
-                        height={52}
-                        referrerPolicy="no-referrer"
-                        className="h-12 w-12 rounded-[14px] bg-slate-950 object-cover"
-                      />
-                    </div>
-                  )}
-                />
+                <PassportSectionReveal reducedMotion={reducedMotion} delayMs={400}>
+                  <IdentityRevealPanel
+                    snapshot={previewSnapshot}
+                    reducedMotion={reducedMotion}
+                    allow3DTilt={false}
+                    compact
+                    showUnavailableMetricsNotice
+                    renderAvatar={(avatarUrl, displayName) => (
+                      <div
+                        className="relative shrink-0 rounded-2xl p-[2px]"
+                        style={{
+                          background: `linear-gradient(135deg, ${world.palette.primaryAccent}, ${world.palette.secondaryAccent})`,
+                        }}
+                      >
+                        <img
+                          src={avatarUrl}
+                          alt={`${displayName || 'FocusFlow hunter'} preview avatar`}
+                          width={52}
+                          height={52}
+                          referrerPolicy="no-referrer"
+                          className="h-12 w-12 rounded-[14px] bg-slate-950 object-cover"
+                        />
+                      </div>
+                    )}
+                  />
+                </PassportSectionReveal>
               ) : (
                 <div
                   role="alert"

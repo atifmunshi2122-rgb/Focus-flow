@@ -71,11 +71,11 @@ test('Multi-user avatar isolation: 3 distinct users get independent 3D avatars a
     displayName: 'Alice',
     avatarColor: '#4f46e5',
     avatarConfig: validateAndSanitizeAvatarConfig({
-      avatarId: 'avatar-01',
+      avatarId: 'anime-girl-01',
       customization: {
-        hairColor: AVATAR_CATALOG.find((a) => a.id === 'avatar-01')!.supportedCustomization.hairColors[1],
-        eyeColor: AVATAR_CATALOG.find((a) => a.id === 'avatar-01')!.supportedCustomization.eyeColors[2],
-        outfitColor: AVATAR_CATALOG.find((a) => a.id === 'avatar-01')!.supportedCustomization.outfitColors[0],
+        hairColor: AVATAR_CATALOG.find((a) => a.id === 'anime-girl-01')!.supportedCustomization.hairColors[1],
+        eyeColor: AVATAR_CATALOG.find((a) => a.id === 'anime-girl-01')!.supportedCustomization.eyeColors[2],
+        outfitColor: AVATAR_CATALOG.find((a) => a.id === 'anime-girl-01')!.supportedCustomization.outfitColors[0],
         accessories: ['glasses'],
       },
     }),
@@ -86,11 +86,11 @@ test('Multi-user avatar isolation: 3 distinct users get independent 3D avatars a
     displayName: 'Bob',
     avatarColor: '#0f766e',
     avatarConfig: validateAndSanitizeAvatarConfig({
-      avatarId: 'avatar-02',
+      avatarId: 'anime-boy-01',
       customization: {
-        hairColor: AVATAR_CATALOG.find((a) => a.id === 'avatar-02')!.supportedCustomization.hairColors[3],
-        eyeColor: AVATAR_CATALOG.find((a) => a.id === 'avatar-02')!.supportedCustomization.eyeColors[1],
-        outfitColor: AVATAR_CATALOG.find((a) => a.id === 'avatar-02')!.supportedCustomization.outfitColors[2],
+        hairColor: AVATAR_CATALOG.find((a) => a.id === 'anime-boy-01')!.supportedCustomization.hairColors[3],
+        eyeColor: AVATAR_CATALOG.find((a) => a.id === 'anime-boy-01')!.supportedCustomization.eyeColors[1],
+        outfitColor: AVATAR_CATALOG.find((a) => a.id === 'anime-boy-01')!.supportedCustomization.outfitColors[2],
         accessories: ['headphones'],
       },
     }),
@@ -107,12 +107,12 @@ test('Multi-user avatar isolation: 3 distinct users get independent 3D avatars a
   const idB = resolveStudyAvatarIdentity(userB);
   const idC = resolveStudyAvatarIdentity(userC);
 
-  assert.equal(idA.id, 'avatar-01');
-  assert.equal(idA.modelUrl, '/models/avatars/avatar-01.glb');
+  assert.equal(idA.id, 'anime-girl-01');
+  assert.equal(idA.modelUrl, '/models/avatars/anime-girl-01.glb');
   assert.deepEqual(idA.accessories, ['glasses']);
 
-  assert.equal(idB.id, 'avatar-02');
-  assert.equal(idB.modelUrl, '/models/avatars/avatar-02.glb');
+  assert.equal(idB.id, 'anime-boy-01');
+  assert.equal(idB.modelUrl, '/models/avatars/anime-boy-01.glb');
   assert.deepEqual(idB.accessories, ['headphones']);
 
   assert.ok(AVATAR_CATALOG.some((c) => c.id === idC.id), 'Fallback user must resolve to a valid catalog avatar');
@@ -156,38 +156,15 @@ test('rankLeaderboardProfiles preserves avatarConfig for squad rendering', () =>
   assert.deepEqual(ranked[0].avatarConfig?.customization?.accessories, ['glasses', 'headphones']);
 });
 
-test('Catalog rig metadata accurately distinguishes rigged avatar-01 from unrigged avatar-02', () => {
-  const a1 = getAvatarCatalogEntry('avatar-01');
-  assert.equal(a1.isRigged, true);
-  assert.equal(a1.hasHumanoidSkeleton, true);
-  assert.equal(a1.animationSupport, 'procedural_skeletal');
-  assert.deepEqual(a1.supportedPoses, ['standing', 'seated']);
-  assert.equal(a1.rigStatus, 'rigged_21_bones_procedural');
-
-  const a2 = getAvatarCatalogEntry('avatar-02');
-  assert.equal(a2.isRigged, false);
-  assert.equal(a2.hasHumanoidSkeleton, false);
-  assert.equal(a2.animationSupport, 'whole_model_only');
-  assert.deepEqual(a2.supportedPoses, ['standing']);
-  assert.equal(a2.rigStatus, 'unrigged_static');
-});
-
-test('GLB binary rig inspection confirms avatar-01 has all required humanoid bones and avatar-02 is unrigged', () => {
-  const parseGlbJson = (relPath: string) => {
-    const buf = fs.readFileSync(path.join(process.cwd(), relPath));
-    const jsonLen = buf.readUInt32LE(12);
-    return JSON.parse(buf.toString('utf8', 20, 20 + jsonLen));
-  };
-
-  const gltf1 = parseGlbJson('public/models/avatars/avatar-01.glb');
-  assert.equal((gltf1.skins || []).length, 1);
-  const jointNames = new Set((gltf1.skins[0].joints || []).map((j: number) => gltf1.nodes[j]?.name));
-  for (const reqBone of REQUIRED_HUMANOID_BONES) {
-    assert.ok(jointNames.has(reqBone), `avatar-01.glb missing required humanoid bone: ${reqBone}`);
-  }
-
-  const gltf2 = parseGlbJson('public/models/avatars/avatar-02.glb');
-  assert.equal((gltf2.skins || []).length, 0, 'avatar-02.glb must accurately report 0 skins');
+test('Removed avatars (Yuki / Kai) are completely absent from catalog and fall back cleanly', () => {
+  assert.equal(AVATAR_CATALOG.some((a) => a.id === 'avatar-01' || a.id === 'avatar-02'), false);
+  assert.equal(AVATAR_CATALOG.some((a) => /\b(yuki|kai)\b/i.test(a.displayName)), false);
+  assert.equal(fs.existsSync(path.join(process.cwd(), 'public/models/avatars/avatar-01.glb')), false);
+  assert.equal(fs.existsSync(path.join(process.cwd(), 'public/models/avatars/avatar-02.glb')), false);
+  assert.equal(getAvatarCatalogEntry('avatar-01').id, DEFAULT_AVATAR_ID);
+  assert.equal(getAvatarCatalogEntry('avatar-02').id, DEFAULT_AVATAR_ID);
+  const fallback = validateAndSanitizeAvatarConfig({ avatarId: 'avatar-01' });
+  assert.equal(fallback.avatarId, DEFAULT_AVATAR_ID);
 });
 
 test('Reusable humanoidRigController animates rigged skeletons and protects unrigged meshes from forced poses', () => {
@@ -331,8 +308,8 @@ test('Phase 9.5 animation state matrix: Avatar 01 supports all 8 states and Avat
   }
 });
 
-test('Material customization service recolors Yuki & Ren independently, protects skin/eye_white, and preserves originals', () => {
-  const makeMockAvatarScene = (matNames: string[], extraMeshName?: string) => {
+test('Material customization service recolors instances independently, protects Skin/EyeWhite, and preserves originals', () => {
+  const makeMockAvatarScene = (matNames: string[]) => {
     const group = new THREE.Group();
     for (const mName of matNames) {
       const mat = new THREE.MeshStandardMaterial({ name: mName, color: '#ffffff' });
@@ -340,62 +317,31 @@ test('Material customization service recolors Yuki & Ren independently, protects
       mesh.name = mName;
       group.add(mesh);
     }
-    if (extraMeshName) {
-      const wMat = new THREE.MeshStandardMaterial({ name: 'watch_band', color: '#111111' });
-      const wMesh = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 0.05), wMat);
-      wMesh.name = extraMeshName;
-      group.add(wMesh);
-    }
     return group;
   };
 
-  // Yuki (avatar-01)
-  const yukiScene = makeMockAvatarScene([
-    'skin', 'eye_white', 'blush', 'hair', 'hair_light', 'iris_outer', 'iris_inner', 'cardigan', 'shirt', 'navy_pants', 'shoe_lav',
-  ]);
-  const sharedSkinMat = (yukiScene.getObjectByName('skin') as THREE.Mesh).material as THREE.MeshStandardMaterial;
+  const sceneA = makeMockAvatarScene(['Skin', 'EyeWhite', 'Pupil', 'HairMain', 'EyeIris', 'OutfitPrimary']);
+  const sharedSkinMat = (sceneA.getObjectByName('Skin') as THREE.Mesh).material as THREE.MeshStandardMaterial;
 
-  applyAvatarMaterialCustomization(yukiScene, 'avatar-01', {
+  applyAvatarMaterialCustomization(sceneA, 'legacy_rigged', {
     hairColor: '#9f1239',
     hairMaterial: 'glossy',
     eyeColor: '#10b981',
     irisColor: '#10b981',
     outfitPrimary: '#be185d',
-    outfitSecondary: '#fef3c7',
-    pantsColor: '#312e81',
-    shoesColor: '#fda4af',
   });
 
-  const yukiSkinAfter = (yukiScene.getObjectByName('skin') as THREE.Mesh).material as THREE.MeshStandardMaterial;
-  const yukiCardigan = (yukiScene.getObjectByName('cardigan') as THREE.Mesh).material as THREE.MeshStandardMaterial;
-  const yukiHair = (yukiScene.getObjectByName('hair') as THREE.Mesh).material as THREE.MeshStandardMaterial;
-  const yukiEyeWhite = (yukiScene.getObjectByName('eye_white') as THREE.Mesh).material as THREE.MeshStandardMaterial;
+  const skinAfter = (sceneA.getObjectByName('Skin') as THREE.Mesh).material as THREE.MeshStandardMaterial;
+  const outfitAfter = (sceneA.getObjectByName('OutfitPrimary') as THREE.Mesh).material as THREE.MeshStandardMaterial;
+  const hairAfter = (sceneA.getObjectByName('HairMain') as THREE.Mesh).material as THREE.MeshStandardMaterial;
+  const eyeWhiteAfter = (sceneA.getObjectByName('EyeWhite') as THREE.Mesh).material as THREE.MeshStandardMaterial;
 
-  assert.notEqual(yukiSkinAfter, sharedSkinMat, 'Must clone materials per instance, never mutate shared cache');
-  assert.equal(yukiSkinAfter.color.getHexString(), 'ffffff', 'Protected skin material must not be recolored');
-  assert.equal(yukiEyeWhite.color.getHexString(), 'ffffff', 'Protected eye_white must not be recolored');
-  assert.equal(yukiCardigan.color.getHexString(), 'be185d');
-  assert.equal(yukiHair.color.getHexString(), '9f1239');
-  assert.equal(yukiHair.roughness, 0.25, 'Glossy hair finish sets roughness 0.25');
+  assert.notEqual(skinAfter, sharedSkinMat, 'Must clone materials per instance, never mutate shared cache');
+  assert.equal(skinAfter.color.getHexString(), 'ffffff', 'Protected Skin material must not be recolored');
+  assert.equal(eyeWhiteAfter.color.getHexString(), 'ffffff', 'Protected EyeWhite must not be recolored');
+  assert.equal(outfitAfter.color.getHexString(), 'be185d');
+  assert.equal(hairAfter.color.getHexString(), '9f1239');
+  assert.equal(hairAfter.roughness, 0.25, 'Glossy hair finish sets roughness 0.25');
 
-  // Ren (avatar-02) with Watch accessory toggle
-  const renScene = makeMockAvatarScene(['skin', 'hair', 'iris', 'navy', 'tee', 'black', 'shoe_navy'], 'Watch');
-  applyAvatarMaterialCustomization(renScene, 'avatar-02', {
-    hairColor: '#1e3a8a',
-    outfitPrimary: '#0f766e',
-    outfitSecondary: '#cbd5e1',
-    pantsColor: '#27272a',
-    shoesColor: '#f8fafc',
-    accessories: [],
-  });
-  assert.equal(renScene.getObjectByName('Watch')!.visible, false, 'Watch hidden when not in accessories');
-
-  applyAvatarMaterialCustomization(renScene, 'avatar-02', {
-    hairColor: '#1e3a8a',
-    accessories: ['watch'],
-  });
-  assert.equal(renScene.getObjectByName('Watch')!.visible, true, 'Watch visible when enabled');
-
-  disposeClonedAvatarMaterials(yukiScene);
-  disposeClonedAvatarMaterials(renScene);
+  disposeClonedAvatarMaterials(sceneA);
 });
