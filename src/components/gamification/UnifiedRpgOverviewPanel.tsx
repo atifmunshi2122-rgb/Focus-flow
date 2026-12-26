@@ -32,7 +32,11 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
-import { api, type SanitizedGamificationSyncDiagnostic } from '../../lib/api.ts';
+import {
+  api,
+  type SanitizedGamificationSyncDiagnostic,
+  type ServerBaselinePreview,
+} from '../../lib/api.ts';
 import { ThemeBadge, ThemeButton, ThemeCard } from '../ui/ThemePrimitives.tsx';
 import {
   loadUnifiedCharacterProgress,
@@ -101,12 +105,22 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
   const [diagError, setDiagError] = useState<string | null>(null);
   const [diagResult, setDiagResult] = useState<SanitizedGamificationSyncDiagnostic | null>(null);
   const [diagCopied, setDiagCopied] = useState(false);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [baselinePreview, setBaselinePreview] = useState<ServerBaselinePreview | null>(null);
+  const [seedBusy, setSeedBusy] = useState(false);
+  const [seedError, setSeedError] = useState<string | null>(null);
 
   useEffect(() => {
     setDiagLoading(false);
     setDiagError(null);
     setDiagResult(null);
     setDiagCopied(false);
+    setPreviewLoading(false);
+    setPreviewError(null);
+    setBaselinePreview(null);
+    setSeedBusy(false);
+    setSeedError(null);
   }, [uid]);
 
   useEffect(() => {
@@ -310,6 +324,85 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
       showToast('Clipboard unavailable in this browser context.', 'info');
     } catch {
       showToast('Could not copy diagnostic JSON to clipboard.', 'error');
+    }
+  };
+
+  const handlePreviewServerBaseline = async () => {
+    if (previewLoading || !firebaseUser?.uid) return;
+    const requestedUid = uid;
+    setPreviewLoading(true);
+    setPreviewError(null);
+    setSeedError(null);
+    try {
+      const preview = await api.getGamificationBaselinePreview();
+      if (activeUidRef.current !== requestedUid) return;
+      setBaselinePreview(preview);
+    } catch (err) {
+      if (activeUidRef.current !== requestedUid) return;
+      setBaselinePreview(null);
+      setPreviewError(
+        err instanceof Error ? err.message : 'Unable to compute server baseline preview.'
+      );
+    } finally {
+      if (activeUidRef.current === requestedUid) {
+        setPreviewLoading(false);
+      }
+    }
+  };
+
+  const handleConfirmSeedBaseline = async () => {
+    if (
+      seedBusy ||
+      !firebaseUser?.uid ||
+      !baselinePreview?.canSeedBaseline ||
+      baselinePreview.computedTotalXP <= 0
+    ) {
+      return;
+    }
+    const requestedUid = uid;
+    setSeedBusy(true);
+    setSeedError(null);
+    try {
+      const res = await api.seedGamificationBaseline(true);
+      if (activeUidRef.current !== requestedUid) return;
+      setBaselinePreview(res.preview);
+      if (res.seeded && res.profile) {
+        setServerSnap(res.profile);
+        saveUnifiedServerSnapshot(requestedUid, res.profile);
+        setDiagResult((prev) =>
+          prev
+            ? {
+                ...prev,
+                hasPersistedStateDoc: true,
+                hasPersistedProfile: true,
+                profileTotalXP: res.preview.computedTotalXP,
+                profileLevel: res.preview.computedLevel,
+                profileUserIdMatchesAuth: true,
+                hasPersistedUnifiedState: true,
+                unifiedOverallXp: res.profile!.overallXp,
+                unifiedOverallLevel: res.profile!.overallLevel,
+                unifiedUpdatedAt: res.profile!.updatedAt,
+                unifiedOwnerUidMatchesAuth: true,
+              }
+            : prev
+        );
+        showToast(
+          `Seeded server baseline: ${res.preview.computedTotalXP.toLocaleString()} XP (Lv.${res.preview.computedLevel}).`,
+          'success'
+        );
+        onRetryServerProfile?.();
+      } else {
+        setSeedError(res.reason || 'Server declined to seed baseline.');
+      }
+    } catch (err) {
+      if (activeUidRef.current !== requestedUid) return;
+      setSeedError(
+        err instanceof Error ? err.message : 'Failed to seed server gamification baseline.'
+      );
+    } finally {
+      if (activeUidRef.current === requestedUid) {
+        setSeedBusy(false);
+      }
     }
   };
 
@@ -537,6 +630,9 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
                   setDiagResult(null);
                   setDiagError(null);
                   setDiagCopied(false);
+                  setBaselinePreview(null);
+                  setPreviewError(null);
+                  setSeedError(null);
                 }}
               >
                 <X className="w-3.5 h-3.5" />
@@ -548,35 +644,122 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
             <div className="text-amber-200 break-words">{diagError}</div>
           ) : (
             diagResult && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 font-mono text-[11px]">
-                {[
-                  ['hasPersistedStateDoc', String(diagResult.hasPersistedStateDoc)],
-                  ['hasPersistedProfile', String(diagResult.hasPersistedProfile)],
-                  ['profileTotalXP', String(diagResult.profileTotalXP)],
-                  ['profileLevel', String(diagResult.profileLevel)],
-                  ['profileUserIdMatchesAuth', String(diagResult.profileUserIdMatchesAuth)],
-                  ['hasPersistedUnifiedState', String(diagResult.hasPersistedUnifiedState)],
-                  ['unifiedOverallXp', String(diagResult.unifiedOverallXp)],
-                  ['unifiedOverallLevel', String(diagResult.unifiedOverallLevel)],
-                  ['unifiedOwnerUidMatchesAuth', String(diagResult.unifiedOwnerUidMatchesAuth)],
-                  ['unifiedUpdatedAt', String(diagResult.unifiedUpdatedAt)],
-                  ['recentEventIdsCount', String(diagResult.recentEventIdsCount)],
-                  [
-                    'unifiedLifetimeUniqueSourceKeysCount',
-                    String(diagResult.unifiedLifetimeUniqueSourceKeysCount),
-                  ],
-                  ['unifiedWalletBalance', String(diagResult.unifiedWalletBalance)],
-                  ['unifiedLegacyCoinsMigrated', String(diagResult.unifiedLegacyCoinsMigrated)],
-                  ['checkedAt', diagResult.checkedAt],
-                ].map(([label, val]) => (
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 font-mono text-[11px]">
+                  {[
+                    ['hasPersistedStateDoc', String(diagResult.hasPersistedStateDoc)],
+                    ['hasPersistedProfile', String(diagResult.hasPersistedProfile)],
+                    ['profileTotalXP', String(diagResult.profileTotalXP)],
+                    ['profileLevel', String(diagResult.profileLevel)],
+                    ['profileUserIdMatchesAuth', String(diagResult.profileUserIdMatchesAuth)],
+                    ['hasPersistedUnifiedState', String(diagResult.hasPersistedUnifiedState)],
+                    ['unifiedOverallXp', String(diagResult.unifiedOverallXp)],
+                    ['unifiedOverallLevel', String(diagResult.unifiedOverallLevel)],
+                    ['unifiedOwnerUidMatchesAuth', String(diagResult.unifiedOwnerUidMatchesAuth)],
+                    ['unifiedUpdatedAt', String(diagResult.unifiedUpdatedAt)],
+                    ['recentEventIdsCount', String(diagResult.recentEventIdsCount)],
+                    [
+                      'unifiedLifetimeUniqueSourceKeysCount',
+                      String(diagResult.unifiedLifetimeUniqueSourceKeysCount),
+                    ],
+                    ['unifiedWalletBalance', String(diagResult.unifiedWalletBalance)],
+                    ['unifiedLegacyCoinsMigrated', String(diagResult.unifiedLegacyCoinsMigrated)],
+                    ['checkedAt', diagResult.checkedAt],
+                  ].map(([label, val]) => (
+                    <div
+                      key={label}
+                      className="rounded-lg border border-[var(--ff-border-color)] bg-black/15 px-2.5 py-1.5 min-w-0"
+                    >
+                      <div className="text-[10px] text-[var(--ff-text-muted)] truncate">{label}</div>
+                      <div className="text-[var(--ff-text-primary)] break-all">{val}</div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Part B: Dry-run-first, server-computed one-time baseline seed (only when doc is absent) */}
+                {!diagResult.hasPersistedStateDoc && Boolean(firebaseUser?.uid) && (
                   <div
-                    key={label}
-                    className="rounded-lg border border-[var(--ff-border-color)] bg-black/15 px-2.5 py-1.5 min-w-0"
+                    data-testid="server-baseline-reconciliation-box"
+                    className="rounded-xl border border-indigo-400/30 bg-indigo-500/10 p-3 space-y-2.5"
                   >
-                    <div className="text-[10px] text-[var(--ff-text-muted)] truncate">{label}</div>
-                    <div className="text-[var(--ff-text-primary)] break-all">{val}</div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="space-y-0.5">
+                        <div className="font-bold text-[var(--ff-text-primary)]">
+                          No persisted server baseline exists yet
+                        </div>
+                        <p className="text-[11px] text-[var(--ff-text-muted)]">
+                          Run a read-only server preview computed directly from your Firestore records (zero client XP trusted, zero coins fabricated).
+                        </p>
+                      </div>
+                      <ThemeButton
+                        size="sm"
+                        variant="secondary"
+                        disabled={previewLoading || seedBusy}
+                        data-testid="preview-server-baseline-btn"
+                        onClick={() => void handlePreviewServerBaseline()}
+                      >
+                        <Search className="w-3.5 h-3.5 mr-1.5" />
+                        {previewLoading ? 'Computing Preview…' : 'Preview Server Baseline'}
+                      </ThemeButton>
+                    </div>
+
+                    {previewError && (
+                      <div className="text-[11px] text-amber-200 break-words">{previewError}</div>
+                    )}
+
+                    {baselinePreview && (
+                      <div
+                        data-testid="server-baseline-preview-details"
+                        className="rounded-lg border border-[var(--ff-border-color)] bg-black/20 p-3 space-y-2.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="font-bold text-[var(--ff-text-primary)]">
+                            Server-Computed Baseline: {baselinePreview.computedTotalXP.toLocaleString()} XP · Lv.{baselinePreview.computedLevel} · {baselinePreview.computedRankStageId.replace(/_/g, ' ')} (Stage {baselinePreview.computedRankStageOrder}/21)
+                          </div>
+                          <ThemeBadge tone={baselinePreview.canSeedBaseline ? 'warning' : 'success'}>
+                            {baselinePreview.canSeedBaseline ? 'Ready to Seed Once' : 'Already Persisted'}
+                          </ThemeBadge>
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono">
+                          <div>Tasks: {baselinePreview.sourceCounts.completedTasks} (+{baselinePreview.sourceCounts.completedPlanTasks} plan)</div>
+                          <div>Focus: {baselinePreview.sourceCounts.completedFocusSessions} ({baselinePreview.sourceCounts.verifiedFocusMinutes}m)</div>
+                          <div>Topics: {baselinePreview.sourceCounts.masteredTopics} mastered ({baselinePreview.sourceCounts.archivedXpTopics} archived)</div>
+                          <div>Partial: {baselinePreview.sourceCounts.partialTopics} · Rev: {baselinePreview.sourceCounts.completedRevisions}</div>
+                          <div>Study Goals: {baselinePreview.sourceCounts.completedStudyGoals}</div>
+                          <div>Habits: {baselinePreview.sourceCounts.habitCheckins} check-ins</div>
+                          <div>Bills/Savings: {baselinePreview.sourceCounts.paidBills}/{baselinePreview.sourceCounts.savingsGoalsFunded}</div>
+                          <div>Achievements: {baselinePreview.computedAchievementsUnlocked} · SP: {baselinePreview.computedSkillPointsTotal}</div>
+                        </div>
+
+                        <p className="text-[11px] text-[var(--ff-text-muted)]">
+                          Excludes browser-only claimed daily missions. Coins start at 0 (use Reviewed Legacy Coin Import separately). Seed executes once inside a Firestore transaction and refuses to overwrite an existing document.
+                        </p>
+
+                        {seedError && (
+                          <div className="text-[11px] text-amber-200 break-words">{seedError}</div>
+                        )}
+
+                        {baselinePreview.canSeedBaseline && (
+                          <div className="flex flex-wrap items-center justify-end gap-2">
+                            <ThemeButton
+                              size="sm"
+                              variant="primary"
+                              disabled={seedBusy || baselinePreview.computedTotalXP <= 0}
+                              data-testid="confirm-seed-baseline-btn"
+                              onClick={() => void handleConfirmSeedBaseline()}
+                            >
+                              <ShieldCheck className="w-3.5 h-3.5 mr-1.5" />
+                              {seedBusy
+                                ? 'Seeding Baseline…'
+                                : `Confirm One-Time Seed (${baselinePreview.computedTotalXP.toLocaleString()} XP)`}
+                            </ThemeButton>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
-                ))}
+                )}
               </div>
             )
           )}

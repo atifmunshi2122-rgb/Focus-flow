@@ -108,6 +108,45 @@ export interface SanitizedGamificationSyncDiagnostic {
   checkedAt: string;
 }
 
+export interface ServerBaselinePreview {
+  hasPersistedStateDoc: boolean;
+  hasPersistedProfile: boolean;
+  hasPersistedUnifiedState: boolean;
+  canSeedBaseline: boolean;
+  existingProfileTotalXP: number | null;
+  existingUnifiedOverallXp: number | null;
+  computedTotalXP: number;
+  computedLevel: number;
+  computedRankStageId: import('../features/gamification/unified/unifiedRpgTypes.ts').UnifiedRankStageId;
+  computedRankTierId: import('../features/gamification/unified/unifiedRpgTypes.ts').UnifiedRankTierId;
+  computedRankStageOrder: number;
+  computedSkillPointsTotal: number;
+  computedAchievementsUnlocked: number;
+  computedCurrentStreak: number;
+  computedLongestStreak: number;
+  xpDeltaVsServerProfile: number;
+  sourceCounts: {
+    completedTasks: number;
+    completedPlanTasks: number;
+    completedFocusSessions: number;
+    verifiedFocusMinutes: number;
+    masteredTopics: number;
+    partialTopics: number;
+    archivedXpTopics: number;
+    completedRevisions: number;
+    completedStudyGoals: number;
+    habitCheckins: number;
+    paidBills: number;
+    savingsGoalsFunded: number;
+    achievementsUnlocked: number;
+    baselineSourceKeysCount: number;
+  };
+  excludesLocalMissions: true;
+  fabricatesCoins: false;
+  readOnly: true;
+  checkedAt: string;
+}
+
 const BASE_URL = import.meta.env?.VITE_API_URL || '/api';
 const GUEST_SESSION_KEY = 'ff_guest_session_id';
 let guestServerRequiresAuth = false;
@@ -4217,6 +4256,32 @@ export const api = {
     return dedupedSafeReadOnlyGet<SanitizedGamificationSyncDiagnostic>(
       '/gamification/sync-diagnostic',
       20_000
+    );
+  },
+
+  getGamificationBaselinePreview: async (): Promise<ServerBaselinePreview> => {
+    return dedupedSafeReadOnlyGet<ServerBaselinePreview>(
+      '/gamification/baseline-preview',
+      20_000
+    );
+  },
+
+  seedGamificationBaseline: async (
+    confirm: true
+  ): Promise<{
+    status: 'seeded' | 'already_seeded' | 'no_verified_activity';
+    seeded: boolean;
+    reason?: string;
+    preview: ServerBaselinePreview;
+    profile?: import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot;
+  }> => {
+    return request(
+      '/gamification/seed-baseline',
+      {
+        method: 'POST',
+        body: JSON.stringify({ confirm }),
+      },
+      { timeoutMs: 25_000, retry: 'never' }
     );
   },
 

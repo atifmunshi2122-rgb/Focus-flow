@@ -16631,6 +16631,110 @@ init_dateTime();
 
 // src/lib/pomodoroAnalytics.ts
 init_dateTime();
+function getSessionFocusSeconds(s) {
+  if (typeof s.actualDurationSeconds === "number" && !Number.isNaN(s.actualDurationSeconds)) {
+    return Math.max(0, s.actualDurationSeconds);
+  }
+  if (typeof s.durationSeconds === "number" && !Number.isNaN(s.durationSeconds)) {
+    return Math.max(0, s.durationSeconds);
+  }
+  if (typeof s.durationMinutes === "number" && !Number.isNaN(s.durationMinutes)) {
+    return Math.max(0, s.durationMinutes * 60);
+  }
+  return 0;
+}
+function computeFocusStreaks(sessions, todayStr, timezone = DEFAULT_TIMEZONE) {
+  const today = todayStr || getTodayDateString(timezone);
+  const workSessions = sessions.filter((s) => s.mode === "work" && s.completed);
+  if (workSessions.length === 0) {
+    return {
+      currentStreakDays: 0,
+      bestStreakDays: 0,
+      totalFocusSessions: 0,
+      totalFocusMinutes: 0,
+      longestSessionMinutes: 0,
+      interruptedSessionsCount: 0,
+      interruptionRatePct: 0,
+      lastActiveDate: null
+    };
+  }
+  let interruptedCount = 0;
+  let totalMinutes = 0;
+  let longestMinutes = 0;
+  workSessions.forEach((s) => {
+    const mins = Math.round(getSessionFocusSeconds(s) / 60);
+    totalMinutes += mins;
+    if (mins > longestMinutes) longestMinutes = mins;
+    if (s.interrupted || typeof s.pauseCount === "number" && s.pauseCount > 0) {
+      interruptedCount += 1;
+    }
+  });
+  const uniqueDates = Array.from(
+    new Set(
+      workSessions.map((s) => {
+        try {
+          return formatDateInTimezone(s.startedAt, timezone);
+        } catch {
+          return s.startedAt.slice(0, 10);
+        }
+      }).filter((d) => Boolean(d) && /^\d{4}-\d{2}-\d{2}$/.test(d))
+    )
+  ).sort();
+  if (uniqueDates.length === 0) {
+    return {
+      currentStreakDays: 0,
+      bestStreakDays: 0,
+      totalFocusSessions: workSessions.length,
+      totalFocusMinutes: totalMinutes,
+      longestSessionMinutes: longestMinutes,
+      interruptedSessionsCount: interruptedCount,
+      interruptionRatePct: Math.round(interruptedCount / workSessions.length * 100),
+      lastActiveDate: null
+    };
+  }
+  const lastActiveDate = uniqueDates[uniqueDates.length - 1];
+  const getDiffDays = (d1, d2) => {
+    const t1 = new Date(d1).getTime();
+    const t2 = new Date(d2).getTime();
+    return Math.round(Math.abs(t1 - t2) / (1e3 * 60 * 60 * 24));
+  };
+  let bestStreak = 1;
+  let runningStreak = 1;
+  for (let i = 1; i < uniqueDates.length; i++) {
+    const diff = getDiffDays(uniqueDates[i], uniqueDates[i - 1]);
+    if (diff === 1) {
+      runningStreak += 1;
+      if (runningStreak > bestStreak) {
+        bestStreak = runningStreak;
+      }
+    } else {
+      runningStreak = 1;
+    }
+  }
+  let currentStreak = 0;
+  const daysSinceLast = getDiffDays(today, lastActiveDate);
+  if (daysSinceLast <= 1) {
+    currentStreak = 1;
+    for (let i = uniqueDates.length - 1; i > 0; i--) {
+      const diff = getDiffDays(uniqueDates[i], uniqueDates[i - 1]);
+      if (diff === 1) {
+        currentStreak += 1;
+      } else {
+        break;
+      }
+    }
+  }
+  return {
+    currentStreakDays: currentStreak,
+    bestStreakDays: Math.max(bestStreak, currentStreak),
+    totalFocusSessions: workSessions.length,
+    totalFocusMinutes: totalMinutes,
+    longestSessionMinutes: longestMinutes,
+    interruptedSessionsCount: interruptedCount,
+    interruptionRatePct: Math.round(interruptedCount / workSessions.length * 100),
+    lastActiveDate
+  };
+}
 
 // src/lib/productivityIntelligence.ts
 function getCalendarWeekday(dateStr) {
@@ -16648,6 +16752,76 @@ function isHabitScheduledOnDate(habit, dateStr) {
     return allowed.includes(dayOfWeek);
   }
   return true;
+}
+function computeHabitStreak(habit, referenceDateStr) {
+  const todayStr = referenceDateStr || getTodayDateString(DEFAULT_TIMEZONE);
+  const completedSet = new Set(habit.completedDates || []);
+  const isCompletedToday = completedSet.has(todayStr);
+  const isScheduledToday = isHabitScheduledOnDate(habit, todayStr);
+  let currentStreak = 0;
+  let checkDate = isCompletedToday ? todayStr : addDays(todayStr, -1);
+  if (!habit.archived && !habit.deletedAt) {
+    for (let daysChecked = 0; daysChecked < 730 && currentStreak <= 730; daysChecked++) {
+      if (isHabitScheduledOnDate(habit, checkDate)) {
+        if (completedSet.has(checkDate)) {
+          currentStreak++;
+        } else {
+          break;
+        }
+      }
+      checkDate = addDays(checkDate, -1);
+    }
+  }
+  const sortedDates = Array.from(completedSet).sort();
+  let longestStreak = habit.bestStreakDays || 0;
+  let runningStreak = 0;
+  let prevDate = null;
+  for (const d of sortedDates) {
+    if (!prevDate) {
+      runningStreak = 1;
+    } else {
+      const nextDay = addDays(prevDate, 1);
+      if (d === nextDay) {
+        runningStreak++;
+      } else {
+        runningStreak = 1;
+      }
+    }
+    if (runningStreak > longestStreak) {
+      longestStreak = runningStreak;
+    }
+    prevDate = d;
+  }
+  longestStreak = Math.max(longestStreak, currentStreak);
+  let scheduledLast7 = 0;
+  let completedLast7 = 0;
+  for (let i = 0; i < 7; i++) {
+    const dStr = addDays(todayStr, -i);
+    if (isHabitScheduledOnDate(habit, dStr)) {
+      scheduledLast7++;
+      if (completedSet.has(dStr)) completedLast7++;
+    }
+  }
+  const weeklyCompletionRate = scheduledLast7 > 0 ? Math.round(completedLast7 / scheduledLast7 * 100) : 100;
+  let scheduledLast30 = 0;
+  let completedLast30 = 0;
+  for (let i = 0; i < 30; i++) {
+    const dStr = addDays(todayStr, -i);
+    if (isHabitScheduledOnDate(habit, dStr)) {
+      scheduledLast30++;
+      if (completedSet.has(dStr)) completedLast30++;
+    }
+  }
+  const monthlyCompletionRate = scheduledLast30 > 0 ? Math.round(completedLast30 / scheduledLast30 * 100) : 100;
+  return {
+    currentStreak,
+    longestStreak,
+    weeklyCompletionRate,
+    monthlyCompletionRate,
+    isCompletedToday,
+    isScheduledToday,
+    totalCompletions: completedSet.size
+  };
 }
 
 // src/lib/notificationsEngine.ts
@@ -21641,21 +21815,21 @@ function buildSanitizedSyncDiagnostic(userId, rawDoc, checkedAt = (/* @__PURE__ 
   const unifiedState = rawDoc?.unifiedState && typeof rawDoc.unifiedState === "object" ? rawDoc.unifiedState : null;
   const unifiedChar = unifiedState?.character && typeof unifiedState.character === "object" ? unifiedState.character : null;
   const unifiedWallet = unifiedState?.wallet && typeof unifiedState.wallet === "object" ? unifiedState.wallet : null;
-  const toFiniteNum = (v) => typeof v === "number" && Number.isFinite(v) ? v : null;
+  const toFiniteNum2 = (v) => typeof v === "number" && Number.isFinite(v) ? v : null;
   return {
     hasPersistedStateDoc: rawDoc !== null,
     hasPersistedProfile: profile !== null,
-    profileTotalXP: profile ? toFiniteNum(profile.totalXP) : null,
-    profileLevel: profile ? toFiniteNum(profile.level) : null,
+    profileTotalXP: profile ? toFiniteNum2(profile.totalXP) : null,
+    profileLevel: profile ? toFiniteNum2(profile.level) : null,
     profileUserIdMatchesAuth: profile && typeof profile.userId === "string" ? profile.userId === userId : null,
     hasPersistedUnifiedState: unifiedState !== null,
-    unifiedOverallXp: unifiedChar ? toFiniteNum(unifiedChar.overallXp) : null,
-    unifiedOverallLevel: unifiedChar ? toFiniteNum(unifiedChar.overallLevel) : null,
+    unifiedOverallXp: unifiedChar ? toFiniteNum2(unifiedChar.overallXp) : null,
+    unifiedOverallLevel: unifiedChar ? toFiniteNum2(unifiedChar.overallLevel) : null,
     unifiedUpdatedAt: unifiedState && typeof unifiedState.updatedAt === "string" ? unifiedState.updatedAt : null,
     unifiedOwnerUidMatchesAuth: unifiedState && typeof unifiedState.ownerUid === "string" ? unifiedState.ownerUid === userId : null,
     recentEventIdsCount: Array.isArray(rawDoc?.recentEventIds) ? rawDoc.recentEventIds.length : 0,
     unifiedLifetimeUniqueSourceKeysCount: unifiedChar && Array.isArray(unifiedChar.lifetimeUniqueSourceKeys) ? unifiedChar.lifetimeUniqueSourceKeys.length : null,
-    unifiedWalletBalance: unifiedWallet ? toFiniteNum(unifiedWallet.balance) : null,
+    unifiedWalletBalance: unifiedWallet ? toFiniteNum2(unifiedWallet.balance) : null,
     unifiedLegacyCoinsMigrated: unifiedWallet && typeof unifiedWallet.legacyCoinsMigrated === "boolean" ? unifiedWallet.legacyCoinsMigrated : null,
     readOnly: true,
     checkedAt
@@ -21864,8 +22038,542 @@ async function hydrateUnifiedSourceFromFirestore(db, userId, source, sourceId) {
   return false;
 }
 
-// server/unifiedRpgServerService.ts
+// server/gamificationBaselineService.ts
 init_dateTime();
+
+// src/features/gamification/realDataGamificationCore.ts
+init_dateTime();
+function toTimestampMs(val, fallbackMs = Date.now()) {
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  if (typeof val === "string" && val.trim()) {
+    const parsed = Date.parse(val);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallbackMs;
+}
+function computeGamificationFromRealData(input) {
+  const {
+    userId,
+    tasks,
+    focusSessions,
+    subjects,
+    topics = [],
+    studyPlanTasks = [],
+    studyRevisions = [],
+    studyGoals = [],
+    habits,
+    bills = [],
+    savingsGoals = [],
+    leaderboardProfile,
+    extraTransactions = [],
+    timezone = DEFAULT_TIMEZONE,
+    now
+  } = input;
+  const nowDate = now || /* @__PURE__ */ new Date();
+  const nowMs = nowDate.getTime();
+  const transactions = [];
+  const taskCompletionTimestamps = [];
+  const sessionCompletionTimestamps = [];
+  const topicCompletionTimestamps = [];
+  const nightOwlTimestamps = [];
+  const earlyBirdTimestamps = [];
+  const completedTasks = tasks.filter(
+    (t) => !t.deletedAt && (t.status === "completed" || t.completed === true)
+  );
+  for (const t of completedTasks) {
+    const ts = toTimestampMs(t.completedAt || t.updatedAt || t.createdAt, nowMs);
+    taskCompletionTimestamps.push(ts);
+    transactions.push({
+      id: `xp_task_${t.id}`,
+      userId,
+      source: "task_completion",
+      sourceId: t.id,
+      amount: XP_REWARDS.task_completion,
+      createdAt: ts,
+      description: `Completed task: ${t.title}`
+    });
+  }
+  const completedPlanTasks = studyPlanTasks.filter(
+    (pt) => !pt.deletedAt && (pt.completed === true || pt.status === "completed")
+  );
+  for (const pt of completedPlanTasks) {
+    const ts = toTimestampMs(pt.completedAt || pt.updatedAt || pt.createdAt, nowMs);
+    taskCompletionTimestamps.push(ts);
+    transactions.push({
+      id: `xp_plan_${pt.id}`,
+      userId,
+      source: "task_completion",
+      sourceId: pt.id,
+      amount: XP_REWARDS.task_completion,
+      createdAt: ts,
+      description: `Completed study plan: ${pt.title || pt.topicName || "Study Task"}`
+    });
+  }
+  const completedSessions = focusSessions.filter(
+    (s) => (s.mode === "work" || !s.mode) && (s.status === "completed" || s.completed === true)
+  );
+  let nightOwlCount = 0;
+  let earlyBirdCount = 0;
+  let totalFocusMinutes = 0;
+  let longFocusSessionsCount = 0;
+  const longFocusTimestamps = [];
+  for (const s of completedSessions) {
+    const mins = s.durationMinutes || Math.max(1, Math.round((s.durationSeconds || 1500) / 60));
+    const sessionXP = calculateFocusSessionXP(mins);
+    if (sessionXP <= 0) continue;
+    const ts = toTimestampMs(s.endedAt || s.completedAt || s.startedAt || s.createdAt, nowMs);
+    sessionCompletionTimestamps.push(ts);
+    const hr = getZonedDateParts(ts, timezone).hour;
+    if (hr >= 22 || hr < 4) {
+      nightOwlCount += 1;
+      nightOwlTimestamps.push(ts);
+    }
+    if (hr >= 5 && hr < 8) {
+      earlyBirdCount += 1;
+      earlyBirdTimestamps.push(ts);
+    }
+    totalFocusMinutes += Math.max(0, mins);
+    if (mins >= 45) {
+      longFocusSessionsCount += 1;
+      longFocusTimestamps.push(ts);
+    }
+    transactions.push({
+      id: `xp_focus_${s.id}`,
+      userId,
+      source: "focus_session",
+      sourceId: s.id,
+      amount: sessionXP,
+      createdAt: ts,
+      description: `Verified focus session (${mins}m)`
+    });
+  }
+  const seenTopicIds = /* @__PURE__ */ new Set();
+  let completedTopicsCount = 0;
+  for (const topic of topics) {
+    if (seenTopicIds.has(topic.id)) continue;
+    const isMastered = Boolean(topic.theory && topic.practice) || topic.status === "mastered" || topic.status === "completed" || topic.completed === true;
+    const hasPartialProgress = !isMastered && Boolean(topic.theory || topic.practice || topic.pyq);
+    const archivedTag = topic.deletedAt ? " (Archived)" : "";
+    if (isMastered) {
+      seenTopicIds.add(topic.id);
+      completedTopicsCount += 1;
+      const ts = toTimestampMs(topic.updatedAt || topic.createdAt, nowMs);
+      topicCompletionTimestamps.push(ts);
+      transactions.push({
+        id: `xp_topic_${topic.id}`,
+        userId,
+        source: "topic_completion",
+        sourceId: topic.id,
+        amount: XP_REWARDS.topic_completion,
+        createdAt: ts,
+        description: `Mastered topic${archivedTag}: ${topic.subtopic || topic.topic || topic.subjectCode}`
+      });
+    } else if (hasPartialProgress) {
+      seenTopicIds.add(topic.id);
+      const ts = toTimestampMs(topic.updatedAt || topic.createdAt, nowMs);
+      const flags = [topic.theory && "Theory", topic.practice && "Practice", topic.pyq && "PYQ"].filter(Boolean).join(" + ");
+      transactions.push({
+        id: `xp_topic_prog_${topic.id}`,
+        userId,
+        source: "topic_completion",
+        sourceId: topic.id,
+        amount: 15,
+        createdAt: ts,
+        description: `Studied topic${archivedTag} (${flags}): ${topic.subtopic || topic.topic || topic.subjectCode}`
+      });
+    }
+  }
+  for (const subj of subjects) {
+    const embeddedTopics = Array.isArray(subj.topics) ? subj.topics : [];
+    for (const topic of embeddedTopics) {
+      if (topic?.id && seenTopicIds.has(topic.id)) continue;
+      if (topic.status === "mastered" || topic.status === "completed" || topic.completed === true) {
+        if (topic?.id) seenTopicIds.add(topic.id);
+        completedTopicsCount += 1;
+        const ts = toTimestampMs(topic.updatedAt || subj.updatedAt || subj.createdAt, nowMs);
+        topicCompletionTimestamps.push(ts);
+        transactions.push({
+          id: `xp_topic_${topic.id}`,
+          userId,
+          source: "topic_completion",
+          sourceId: topic.id,
+          amount: XP_REWARDS.topic_completion,
+          createdAt: ts,
+          description: `Mastered topic: ${topic.name || topic.title || subj.name}`
+        });
+      }
+    }
+  }
+  for (const g of studyGoals) {
+    if (!g || g.deletedAt) continue;
+    const isGoalCompleted = g.status === "completed" || typeof g.targetValue === "number" && g.targetValue > 0 && (g.currentValue ?? 0) >= g.targetValue;
+    if (!isGoalCompleted) continue;
+    const ts = toTimestampMs(g.updatedAt || g.createdAt, nowMs);
+    transactions.push({
+      id: `xp_study_goal_${g.id}`,
+      userId,
+      source: "daily_goal",
+      sourceId: g.id,
+      amount: XP_REWARDS.daily_goal,
+      createdAt: ts,
+      description: `Completed study goal: ${g.title || "Study Goal"}`
+    });
+  }
+  const revisionTimestamps = [];
+  for (const rev of studyRevisions) {
+    if (rev.deletedAt) continue;
+    if (rev.status === "mastered" || rev.status === "completed" || (rev.repetition ?? 0) > 0) {
+      const ts = toTimestampMs(rev.lastReviewedAt || rev.updatedAt || rev.createdAt, nowMs);
+      revisionTimestamps.push(ts);
+      transactions.push({
+        id: `xp_rev_${rev.id}`,
+        userId,
+        source: "topic_completion",
+        sourceId: rev.id,
+        amount: 15,
+        createdAt: ts,
+        description: `Revision review: ${rev.topicTitle || rev.subjectCode || "Study Revision"}`
+      });
+    }
+  }
+  const habitCheckinTimestamps = [];
+  for (const h of habits) {
+    if (h.deletedAt || !Array.isArray(h.completedDates)) continue;
+    for (const dateStr of h.completedDates) {
+      if (!dateStr) continue;
+      const ts = toTimestampMs(`${dateStr.slice(0, 10)}T12:00:00Z`, nowMs);
+      habitCheckinTimestamps.push(ts);
+      transactions.push({
+        id: `xp_habit_${h.id}_${dateStr.slice(0, 10)}`,
+        userId,
+        source: "daily_goal",
+        sourceId: h.id,
+        amount: 10,
+        createdAt: ts,
+        description: `Habit completed: ${h.title} (${dateStr.slice(0, 10)})`
+      });
+    }
+  }
+  const paidBillTimestamps = [];
+  for (const bill of bills) {
+    if (bill.deletedAt || bill.status !== "PAID") continue;
+    const ts = toTimestampMs(bill.paymentDate || bill.updatedAt || bill.createdAt, nowMs);
+    paidBillTimestamps.push(ts);
+    transactions.push({
+      id: `xp_bill_${bill.id}`,
+      userId,
+      source: "daily_goal",
+      sourceId: bill.id,
+      amount: 15,
+      createdAt: ts,
+      description: `Paid bill: ${bill.name}`
+    });
+  }
+  const fundedGoalTimestamps = [];
+  const completedGoalTimestamps = [];
+  for (const goal of savingsGoals) {
+    if (goal.savedPaise <= 0) continue;
+    const reached = goal.targetPaise > 0 && goal.savedPaise >= goal.targetPaise;
+    const ts = toTimestampMs(goal.updatedAt || goal.createdAt, nowMs);
+    fundedGoalTimestamps.push(ts);
+    if (reached) completedGoalTimestamps.push(ts);
+    transactions.push({
+      id: `xp_goal_${goal.id}`,
+      userId,
+      source: "daily_goal",
+      sourceId: goal.id,
+      amount: reached ? 100 : 25,
+      createdAt: ts,
+      description: reached ? `Savings goal achieved: ${goal.title}` : `Funded savings goal: ${goal.title}`
+    });
+  }
+  const todayKeyStr = formatDateInTimezone(nowDate, timezone);
+  const focusStreakSummary = computeFocusStreaks(focusSessions, todayKeyStr, timezone);
+  let maxHabitStreak = 0;
+  let habitLongestStreak = 0;
+  let latestHabitAnchorDate = null;
+  for (const h of habits) {
+    if (h.deletedAt) continue;
+    const streakInfo = computeHabitStreak(h, todayKeyStr);
+    const currentFromHabit = Math.max(
+      !h.archived ? streakInfo.currentStreak : 0,
+      Number(h.currentStreak || h.streak || 0)
+    );
+    if (currentFromHabit > maxHabitStreak) {
+      maxHabitStreak = currentFromHabit;
+      const dates = (h.completedDates || []).filter(Boolean).sort();
+      if (dates.length > 0) {
+        latestHabitAnchorDate = dates[dates.length - 1].slice(0, 10);
+      }
+    }
+    habitLongestStreak = Math.max(
+      habitLongestStreak,
+      streakInfo.longestStreak,
+      Number(h.bestStreakDays || 0),
+      Number(h.longestStreak || 0)
+    );
+  }
+  const currentStreak = Math.max(
+    focusStreakSummary.currentStreakDays,
+    Number(leaderboardProfile?.streakDays || 0),
+    maxHabitStreak
+  );
+  const longestStreak = Math.max(
+    currentStreak,
+    focusStreakSummary.bestStreakDays,
+    habitLongestStreak
+  );
+  const sortedActivityTs = transactions.map((tx) => tx.createdAt).sort((a, b) => a - b);
+  const leaderboardUpdatedTs = leaderboardProfile?.updatedAt && Number.isFinite(Date.parse(leaderboardProfile.updatedAt)) ? Date.parse(leaderboardProfile.updatedAt) : void 0;
+  const fallbackActivityTs = sortedActivityTs.length > 0 ? sortedActivityTs[sortedActivityTs.length - 1] : leaderboardUpdatedTs ?? nowMs;
+  const streakAnchorDate = focusStreakSummary.currentStreakDays >= currentStreak && focusStreakSummary.lastActiveDate ? focusStreakSummary.lastActiveDate : latestHabitAnchorDate || focusStreakSummary.lastActiveDate || todayKeyStr;
+  const resolveStreakMilestoneTs = (milestoneDays) => {
+    const daysAgoFromAnchor = Math.max(0, currentStreak - milestoneDays);
+    const unlockedDate = addDays(streakAnchorDate, -daysAgoFromAnchor);
+    let bestSameDayTs = -1;
+    let bestPriorTs = -1;
+    for (const tx of transactions) {
+      const txDay = formatDateInTimezone(tx.createdAt, timezone);
+      if (txDay === unlockedDate && tx.createdAt > bestSameDayTs) {
+        bestSameDayTs = tx.createdAt;
+      } else if (txDay < unlockedDate && tx.createdAt > bestPriorTs) {
+        bestPriorTs = tx.createdAt;
+      }
+    }
+    if (bestSameDayTs >= 0) return bestSameDayTs;
+    const parsedUnlocked = Date.parse(`${unlockedDate}T12:00:00Z`);
+    if (Number.isFinite(parsedUnlocked)) return parsedUnlocked;
+    return bestPriorTs >= 0 ? bestPriorTs : fallbackActivityTs;
+  };
+  for (const [daysStr, bonusXP] of Object.entries(STREAK_REWARDS)) {
+    const days = Number(daysStr);
+    if (currentStreak >= days) {
+      transactions.push({
+        id: `xp_streak_${days}`,
+        userId,
+        source: "streak",
+        sourceId: `streak_${days}`,
+        amount: bonusXP,
+        createdAt: resolveStreakMilestoneTs(days),
+        description: `${days}-day study streak milestone`
+      });
+    }
+  }
+  if (Array.isArray(extraTransactions) && extraTransactions.length > 0) {
+    const existingIds = new Set(transactions.map((tx) => tx.id));
+    for (const etx of extraTransactions) {
+      if (etx && etx.id && !existingIds.has(etx.id) && Number(etx.amount) > 0) {
+        existingIds.add(etx.id);
+        transactions.push(etx);
+      }
+    }
+  }
+  const baseXP = transactions.reduce((sum, tx) => sum + tx.amount, 0);
+  taskCompletionTimestamps.sort((a, b) => a - b);
+  sessionCompletionTimestamps.sort((a, b) => a - b);
+  longFocusTimestamps.sort((a, b) => a - b);
+  topicCompletionTimestamps.sort((a, b) => a - b);
+  revisionTimestamps.sort((a, b) => a - b);
+  habitCheckinTimestamps.sort((a, b) => a - b);
+  paidBillTimestamps.sort((a, b) => a - b);
+  fundedGoalTimestamps.sort((a, b) => a - b);
+  completedGoalTimestamps.sort((a, b) => a - b);
+  nightOwlTimestamps.sort((a, b) => a - b);
+  earlyBirdTimestamps.sort((a, b) => a - b);
+  const uniqueActiveDayKeys = Array.from(
+    new Set(transactions.map((tx) => formatDateInTimezone(tx.createdAt, timezone)))
+  ).sort();
+  const resolveAchievementTimestamp = (metric, requirement) => {
+    const idx = Math.max(0, requirement - 1);
+    switch (metric) {
+      case "completed_tasks":
+        return taskCompletionTimestamps[idx] ?? fallbackActivityTs;
+      case "completed_sessions":
+        return sessionCompletionTimestamps[idx] ?? leaderboardUpdatedTs ?? fallbackActivityTs;
+      case "long_focus_sessions":
+        return longFocusTimestamps[idx] ?? fallbackActivityTs;
+      case "completed_topics":
+        return topicCompletionTimestamps[idx] ?? fallbackActivityTs;
+      case "completed_revisions":
+        return revisionTimestamps[idx] ?? fallbackActivityTs;
+      case "habit_checkins":
+        return habitCheckinTimestamps[idx] ?? fallbackActivityTs;
+      case "paid_bills":
+        return paidBillTimestamps[idx] ?? fallbackActivityTs;
+      case "funded_goals":
+        return fundedGoalTimestamps[idx] ?? fallbackActivityTs;
+      case "completed_goals":
+        return completedGoalTimestamps[idx] ?? fallbackActivityTs;
+      case "streak_days":
+        return resolveStreakMilestoneTs(requirement);
+      case "active_days": {
+        const dayKey = uniqueActiveDayKeys[idx];
+        if (dayKey) {
+          const parsed = Date.parse(`${dayKey}T12:00:00Z`);
+          if (Number.isFinite(parsed)) return parsed;
+        }
+        return fallbackActivityTs;
+      }
+      case "night_owl_sessions":
+        return nightOwlTimestamps[idx] ?? fallbackActivityTs;
+      case "early_bird_sessions":
+        return earlyBirdTimestamps[idx] ?? fallbackActivityTs;
+      default:
+        return fallbackActivityTs;
+    }
+  };
+  const metricValue = (metric, xpSoFar) => {
+    switch (metric) {
+      case "completed_tasks":
+        return completedTasks.length + completedPlanTasks.length;
+      case "completed_sessions":
+        return Math.max(completedSessions.length, Number(leaderboardProfile?.totalSessionsCount || 0));
+      case "total_focus_minutes":
+        return totalFocusMinutes;
+      case "long_focus_sessions":
+        return longFocusSessionsCount;
+      case "completed_topics":
+        return completedTopicsCount;
+      case "completed_revisions":
+        return revisionTimestamps.length;
+      case "streak_days":
+        return Math.max(currentStreak, longestStreak);
+      case "active_days":
+        return uniqueActiveDayKeys.length;
+      case "habit_checkins":
+        return habitCheckinTimestamps.length;
+      case "paid_bills":
+        return paidBillTimestamps.length;
+      case "funded_goals":
+        return fundedGoalTimestamps.length;
+      case "completed_goals":
+        return completedGoalTimestamps.length;
+      case "night_owl_sessions":
+        return nightOwlCount;
+      case "early_bird_sessions":
+        return earlyBirdCount;
+      case "total_xp":
+        return xpSoFar;
+      default:
+        return 0;
+    }
+  };
+  let achievementBonusXP = 0;
+  const prelimAchievements = ACHIEVEMENT_CATALOG.map((def) => {
+    const prog = def.metric === "total_xp" ? baseXP : metricValue(def.metric, baseXP);
+    const unlocked = prog >= def.requirement;
+    if (unlocked && def.metric !== "total_xp") {
+      achievementBonusXP += def.rewardXP;
+    }
+    return { def, prog, unlocked };
+  });
+  const nonTotalAchEntries = [];
+  for (const item of prelimAchievements) {
+    if (item.def.metric === "total_xp") continue;
+    const ts = item.unlocked ? resolveAchievementTimestamp(item.def.metric, item.def.requirement) : void 0;
+    if (item.unlocked && ts !== void 0) {
+      transactions.push({
+        id: `xp_ach_${item.def.id}`,
+        userId,
+        source: "achievement",
+        sourceId: item.def.id,
+        amount: item.def.rewardXP,
+        createdAt: ts,
+        description: `Achievement unlocked: ${item.def.title}`
+      });
+    }
+    nonTotalAchEntries.push({ ...item, ts });
+  }
+  const sortedBeforeTotalXp = [...transactions].sort((a, b) => a.createdAt - b.createdAt);
+  const resolveTotalXpTimestamp = (requirement) => {
+    let acc = 0;
+    for (const tx of sortedBeforeTotalXp) {
+      acc += tx.amount;
+      if (acc >= requirement) return tx.createdAt;
+    }
+    return sortedBeforeTotalXp.length > 0 ? sortedBeforeTotalXp[sortedBeforeTotalXp.length - 1].createdAt : fallbackActivityTs;
+  };
+  const totalBeforeCentury = baseXP + achievementBonusXP;
+  const totalAchEntries = prelimAchievements.filter((item) => item.def.metric === "total_xp").map(({ def }) => {
+    const finalProg = totalBeforeCentury;
+    const finalUnlocked = finalProg >= def.requirement;
+    const ts = finalUnlocked ? resolveTotalXpTimestamp(def.requirement) : void 0;
+    if (finalUnlocked && ts !== void 0) {
+      transactions.push({
+        id: `xp_ach_${def.id}`,
+        userId,
+        source: "achievement",
+        sourceId: def.id,
+        amount: def.rewardXP,
+        createdAt: ts,
+        description: `Achievement unlocked: ${def.title}`
+      });
+    }
+    return { def, prog: finalProg, unlocked: finalUnlocked, ts };
+  });
+  const resolvedMap = new Map([...nonTotalAchEntries, ...totalAchEntries].map((e) => [e.def.id, e]));
+  const achievements = ACHIEVEMENT_CATALOG.map((def) => {
+    const entry = resolvedMap.get(def.id);
+    const safeProgress = Math.max(0, Math.floor(entry.prog));
+    const strictUnlocked = safeProgress >= def.requirement;
+    return {
+      id: def.id,
+      title: def.title,
+      description: def.description,
+      icon: def.icon,
+      category: def.category,
+      rarity: def.rarity,
+      requirement: def.requirement,
+      rewardXP: def.rewardXP,
+      unlocked: strictUnlocked,
+      progress: safeProgress,
+      unlockedAt: strictUnlocked ? entry.ts : void 0
+    };
+  });
+  const seenTxIds = /* @__PURE__ */ new Set();
+  const dedupedTransactions = [];
+  for (const tx of transactions) {
+    if (seenTxIds.has(tx.id)) continue;
+    seenTxIds.add(tx.id);
+    dedupedTransactions.push(tx);
+  }
+  dedupedTransactions.sort((a, b) => b.createdAt - a.createdAt);
+  const totalXP = dedupedTransactions.reduce((sum, tx) => sum + tx.amount, 0);
+  const progress = calculateXPProgress(totalXP);
+  const dailyActivityMap = {};
+  for (const tx of dedupedTransactions) {
+    const dayKey = formatDateInTimezone(tx.createdAt, timezone);
+    const curr = dailyActivityMap[dayKey] || { xp: 0, count: 0 };
+    curr.xp += tx.amount;
+    curr.count += 1;
+    dailyActivityMap[dayKey] = curr;
+  }
+  const todayKey = todayKeyStr;
+  const weekAgoMs = nowMs - 7 * 864e5;
+  const monthAgoMs = nowMs - 30 * 864e5;
+  const dailyXP = dedupedTransactions.filter((tx) => formatDateInTimezone(tx.createdAt, timezone) === todayKey).reduce((s, tx) => s + tx.amount, 0);
+  const weeklyXP = dedupedTransactions.filter((tx) => tx.createdAt >= weekAgoMs).reduce((s, tx) => s + tx.amount, 0);
+  const monthlyXP = dedupedTransactions.filter((tx) => tx.createdAt >= monthAgoMs).reduce((s, tx) => s + tx.amount, 0);
+  const profile = {
+    userId,
+    totalXP,
+    level: progress.level,
+    dailyXP,
+    weeklyXP,
+    monthlyXP,
+    dailyKey: todayKey,
+    longestStreak,
+    currentStreak,
+    unlockedAchievementIds: achievements.filter((a) => a.unlocked).map((a) => a.id)
+  };
+  return {
+    profile,
+    progress,
+    achievements,
+    transactions: dedupedTransactions,
+    dailyActivityMap
+  };
+}
 
 // src/features/gamification/unified/unifiedRpgEngine.ts
 var RECENT_EVENT_LIMIT = 500;
@@ -22698,6 +23406,9 @@ function equipInventoryItem(inventory, slot, itemId) {
   };
 }
 
+// server/unifiedRpgServerService.ts
+init_dateTime();
+
 // src/features/gamification/unified/canonicalCatalog.ts
 var CANONICAL_CATALOG_VERSION = 1;
 var CANONICAL_RELIC_ITEMS = [
@@ -22804,6 +23515,9 @@ var RELIC_EXCHANGE_CATALOG = CANONICAL_RELIC_ITEMS.map(
   })
 );
 var MEMORY_UNIFIED_STATES = /* @__PURE__ */ new Map();
+function cacheMemoryUnifiedState(userId, state) {
+  MEMORY_UNIFIED_STATES.set(userId, state);
+}
 function isProductionRuntime2() {
   return process.env.VERCEL === "1" || Boolean(process.env.VERCEL_ENV);
 }
@@ -24154,6 +24868,370 @@ async function claimServerUnifiedQuest(db, userId, questId, claimEventId, nowIso
   });
 }
 
+// server/gamificationBaselineService.ts
+function isProductionRuntime3() {
+  return process.env.VERCEL === "1" || Boolean(process.env.VERCEL_ENV);
+}
+function isTopicMastered(t) {
+  const anyT = t;
+  return Boolean(
+    t.theory && t.practice || anyT.status === "mastered" || anyT.status === "completed" || anyT.completed === true
+  );
+}
+function filterTopicsForXp(rawTopics) {
+  return rawTopics.filter((t) => {
+    if (!t.deletedAt) return true;
+    const anyT = t;
+    return Boolean(
+      t.theory || t.practice || t.pyq || anyT.status === "mastered" || anyT.status === "completed" || anyT.completed === true
+    );
+  });
+}
+function toFiniteNum(v) {
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+function mapDocs(docs) {
+  return docs.map((d) => {
+    const raw = d.data() || {};
+    return { ...raw, id: typeof raw.id === "string" && raw.id ? raw.id : d.id };
+  });
+}
+async function loadUserBaselineSourceRecordsFromFirestore(userId) {
+  if (!isDurableFirebaseUserId(userId) || !hasServiceAccountCredentials()) {
+    throw new GamificationPersistenceError(
+      isProductionRuntime3() ? "Firebase Admin credentials missing in production; cannot inspect Firestore baseline." : "Firebase Admin credentials are not configured in this environment."
+    );
+  }
+  const adminDb = getAdminFirestore();
+  const userRef = adminDb.collection("users").doc(userId);
+  try {
+    const [
+      stateSnap,
+      settingsSnap,
+      tasksSnap,
+      focusSnap,
+      subjectsSnap,
+      topicsSnap,
+      planTasksSnap,
+      revisionsSnap,
+      studyGoalsSnap,
+      habitsSnap,
+      billsSnap,
+      savingsGoalsSnap
+    ] = await Promise.all([
+      userRef.collection("gamification").doc("state").get(),
+      userRef.collection("settings").doc("default").get(),
+      userRef.collection("tasks").get(),
+      userRef.collection("focus_sessions").get(),
+      userRef.collection("study_subjects").get(),
+      userRef.collection("study_topics").get(),
+      userRef.collection("study_plan_tasks").get(),
+      userRef.collection("study_revisions").get(),
+      userRef.collection("study_goals").get(),
+      userRef.collection("habits").get(),
+      userRef.collection("bills").get(),
+      userRef.collection("settings").doc("savings_goals").get()
+    ]);
+    const settingsData = settingsSnap.exists ? settingsSnap.data() : void 0;
+    const timezone = settingsData?.timezone?.trim() || DEFAULT_TIMEZONE;
+    const savingsData = savingsGoalsSnap.exists ? savingsGoalsSnap.data() : void 0;
+    const allTopics = mapDocs(topicsSnap.docs);
+    const records = {
+      tasks: mapDocs(tasksSnap.docs).filter((t) => !t.deletedAt),
+      focusSessions: mapDocs(focusSnap.docs),
+      subjects: mapDocs(subjectsSnap.docs).filter((s) => !s.deletedAt),
+      topics: filterTopicsForXp(allTopics),
+      studyPlanTasks: mapDocs(planTasksSnap.docs).filter((t) => !t.deletedAt),
+      studyRevisions: mapDocs(revisionsSnap.docs).filter((r) => !r.deletedAt),
+      studyGoals: mapDocs(studyGoalsSnap.docs).filter((g) => !g.deletedAt),
+      habits: mapDocs(habitsSnap.docs).filter((h) => !h.deletedAt),
+      bills: mapDocs(billsSnap.docs).filter((b) => !b.deletedAt),
+      savingsGoals: Array.isArray(savingsData?.items) ? savingsData.items : [],
+      timezone
+    };
+    return {
+      records,
+      existingRawDoc: stateSnap.exists ? stateSnap.data() ?? {} : null
+    };
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) throw err;
+    throw new GamificationPersistenceError(
+      `Failed to read Firestore baseline records: ${err instanceof Error ? err.message : "unknown error"}`
+    );
+  }
+}
+function buildSeededBaselineBundle(userId, records, now = /* @__PURE__ */ new Date()) {
+  const nowIso = now.toISOString();
+  const timezone = records.timezone || DEFAULT_TIMEZONE;
+  const computed = computeGamificationFromRealData({
+    userId,
+    tasks: records.tasks,
+    focusSessions: records.focusSessions,
+    subjects: records.subjects,
+    topics: records.topics,
+    studyPlanTasks: records.studyPlanTasks,
+    studyRevisions: records.studyRevisions,
+    studyGoals: records.studyGoals,
+    habits: records.habits,
+    bills: records.bills,
+    savingsGoals: records.savingsGoals,
+    timezone,
+    now
+  });
+  const completedTasks = records.tasks.filter(
+    (t) => !t.deletedAt && (t.status === "completed" || t.completed === true)
+  );
+  const completedPlanTasks = records.studyPlanTasks.filter((pt) => {
+    const anyPt = pt;
+    return !anyPt.deletedAt && (anyPt.completed === true || anyPt.status === "completed");
+  });
+  const completedSessions = records.focusSessions.filter((s) => {
+    const anyS = s;
+    return !anyS.deletedAt && (anyS.mode === "work" || !anyS.mode) && (anyS.status === "completed" || anyS.completed === true);
+  });
+  const verifiedFocusMinutes = completedSessions.reduce((acc, s) => {
+    const mins = s.durationMinutes || Math.max(1, Math.round((s.durationSeconds || 1500) / 60));
+    return acc + Math.max(0, mins);
+  }, 0);
+  const seenTopicIds = /* @__PURE__ */ new Set();
+  const masteredTopicIds = [];
+  let partialTopics = 0;
+  let archivedXpTopics = 0;
+  for (const t of records.topics) {
+    if (seenTopicIds.has(t.id)) continue;
+    const mastered = isTopicMastered(t);
+    const partial = !mastered && Boolean(t.theory || t.practice || t.pyq);
+    if (mastered) {
+      seenTopicIds.add(t.id);
+      masteredTopicIds.push(t.id);
+      if (t.deletedAt) archivedXpTopics += 1;
+    } else if (partial) {
+      seenTopicIds.add(t.id);
+      partialTopics += 1;
+      if (t.deletedAt) archivedXpTopics += 1;
+    }
+  }
+  for (const subj of records.subjects) {
+    const embedded = subj.topics;
+    if (!Array.isArray(embedded)) continue;
+    for (const et of embedded) {
+      if (!et?.id || seenTopicIds.has(et.id)) continue;
+      if (et.status === "mastered" || et.status === "completed" || et.completed === true) {
+        seenTopicIds.add(et.id);
+        masteredTopicIds.push(et.id);
+      }
+    }
+  }
+  const completedRevisions = records.studyRevisions.filter((r) => {
+    const anyR = r;
+    const statusStr = String(anyR.status || "");
+    return !anyR.deletedAt && (statusStr === "mastered" || statusStr === "completed" || (anyR.repetition ?? 0) > 0);
+  });
+  const completedStudyGoals = records.studyGoals.filter(
+    (g) => !g.deletedAt && (g.status === "completed" || typeof g.targetValue === "number" && g.targetValue > 0 && (g.currentValue ?? 0) >= g.targetValue)
+  );
+  const habitSourceKeys = [];
+  for (const h of records.habits) {
+    if (h.deletedAt || !Array.isArray(h.completedDates)) continue;
+    for (const d of h.completedDates) {
+      if (d) habitSourceKeys.push(`habit:${h.id}:${d.slice(0, 10)}`);
+    }
+  }
+  const paidBills = records.bills.filter((b) => !b.deletedAt && b.status === "PAID");
+  const savingsGoalsFunded = records.savingsGoals.filter((g) => g.savedPaise > 0);
+  const baselineSourceKeys = Array.from(
+    /* @__PURE__ */ new Set([
+      ...masteredTopicIds.map((id) => `topic:${id}`),
+      ...completedSessions.map((s) => `focus:${s.id}`),
+      ...completedTasks.map((t) => `task:${t.id}`),
+      ...completedPlanTasks.map((pt) => `plan:${pt.id}`),
+      ...completedRevisions.map((r) => `revision:${r.id}`),
+      ...completedStudyGoals.map((g) => `study_goal:${g.id}`),
+      ...habitSourceKeys
+    ])
+  );
+  const overallXp = Math.max(0, Math.floor(computed.profile.totalXP));
+  const levelInfo = calculateUnifiedLevelProgress(overallXp);
+  const baseChar = createDefaultUnifiedCharacterProgress(userId, { unifiedRpgEnabled: true });
+  const character = {
+    ...baseChar,
+    overallXp,
+    overallLevel: levelInfo.overallLevel,
+    skillPointsTotal: computeRetroactiveSkillPoints(levelInfo.overallLevel),
+    lifetimeUniqueSourceKeys: baselineSourceKeys,
+    branchStats: {
+      academic: {
+        topicsMastered: masteredTopicIds.length,
+        revisionsCompleted: completedRevisions.length,
+        goalsCompleted: completedStudyGoals.length,
+        studySessionsCompleted: 0
+      },
+      combat: {
+        verifiedFocusSessions: completedSessions.length,
+        verifiedFocusMinutes,
+        tasksCompleted: completedTasks.length + completedPlanTasks.length,
+        habitsCompleted: habitSourceKeys.length,
+        streakMilestones: computed.transactions.filter((tx) => tx.source === "streak").length
+      }
+    }
+  };
+  const rankRes = resolveUnifiedRankStage(character);
+  character.currentStageId = rankRes.stage.id;
+  const unifiedState = {
+    ownerUid: userId,
+    character,
+    wallet: createDefaultCoinWallet(userId),
+    quests: {},
+    inventory: createDefaultInventoryState([]),
+    rpgState: createDefaultRpgExtendedState(),
+    updatedAt: nowIso,
+    schemaVersion: 1
+  };
+  const recentEventIds = Array.from(new Set(computed.transactions.map((tx) => tx.id))).slice(0, 250);
+  const recentSourceKeys = Array.from(
+    new Set(computed.transactions.map((tx) => `${tx.source}:${tx.sourceId}`))
+  ).slice(0, 250);
+  const sourceCounts = {
+    completedTasks: completedTasks.length,
+    completedPlanTasks: completedPlanTasks.length,
+    completedFocusSessions: completedSessions.length,
+    verifiedFocusMinutes,
+    masteredTopics: masteredTopicIds.length,
+    partialTopics,
+    archivedXpTopics,
+    completedRevisions: completedRevisions.length,
+    completedStudyGoals: completedStudyGoals.length,
+    habitCheckins: habitSourceKeys.length,
+    paidBills: paidBills.length,
+    savingsGoalsFunded: savingsGoalsFunded.length,
+    achievementsUnlocked: (computed.profile.unlockedAchievementIds || []).length,
+    baselineSourceKeysCount: baselineSourceKeys.length
+  };
+  return {
+    bundle: {
+      profile: computed.profile,
+      recentEventIds,
+      recentSourceKeys,
+      unifiedState,
+      sourceCounts
+    },
+    character
+  };
+}
+function computeServerBaselinePreview(input) {
+  const now = input.now || /* @__PURE__ */ new Date();
+  const { bundle, character } = buildSeededBaselineBundle(input.userId, input.records, now);
+  const rankRes = resolveUnifiedRankStage(character);
+  const rawProfile = input.existingRawDoc?.profile && typeof input.existingRawDoc.profile === "object" ? input.existingRawDoc.profile : null;
+  const rawUnified = input.existingRawDoc?.unifiedState && typeof input.existingRawDoc.unifiedState === "object" ? input.existingRawDoc.unifiedState : null;
+  const rawChar = rawUnified?.character && typeof rawUnified.character === "object" ? rawUnified.character : null;
+  const hasPersistedStateDoc = input.existingRawDoc !== null;
+  const existingProfileTotalXP = rawProfile ? toFiniteNum(rawProfile.totalXP) : null;
+  const existingUnifiedOverallXp = rawChar ? toFiniteNum(rawChar.overallXp) : null;
+  const computedTotalXP = bundle.profile.totalXP;
+  return {
+    hasPersistedStateDoc,
+    hasPersistedProfile: rawProfile !== null,
+    hasPersistedUnifiedState: rawUnified !== null,
+    canSeedBaseline: !hasPersistedStateDoc,
+    existingProfileTotalXP,
+    existingUnifiedOverallXp,
+    computedTotalXP,
+    computedLevel: character.overallLevel,
+    computedRankStageId: rankRes.stage.id,
+    computedRankTierId: rankRes.stage.tierId,
+    computedRankStageOrder: rankRes.stage.stageOrder,
+    computedSkillPointsTotal: character.skillPointsTotal,
+    computedAchievementsUnlocked: bundle.sourceCounts.achievementsUnlocked,
+    computedCurrentStreak: bundle.profile.currentStreak,
+    computedLongestStreak: bundle.profile.longestStreak,
+    xpDeltaVsServerProfile: computedTotalXP - (existingProfileTotalXP ?? 0),
+    sourceCounts: bundle.sourceCounts,
+    excludesLocalMissions: true,
+    fabricatesCoins: false,
+    readOnly: true,
+    checkedAt: now.toISOString()
+  };
+}
+async function getServerBaselinePreview(userId) {
+  const { records, existingRawDoc } = await loadUserBaselineSourceRecordsFromFirestore(userId);
+  return computeServerBaselinePreview({ userId, records, existingRawDoc });
+}
+async function seedBaselineGamificationStateOnce(db, userId, confirmed) {
+  if (!confirmed) {
+    throw new Error("Explicit confirmation (confirm: true) is required to seed the baseline.");
+  }
+  if (!isDurableFirebaseUserId(userId) || !hasServiceAccountCredentials()) {
+    throw new GamificationPersistenceError(
+      isProductionRuntime3() ? "Firebase Admin credentials missing in production; refusing ephemeral baseline seed." : "Firebase Admin credentials are not configured in this environment."
+    );
+  }
+  const { records } = await loadUserBaselineSourceRecordsFromFirestore(userId);
+  const adminDb = getAdminFirestore();
+  const stateRef = adminDb.collection("users").doc(userId).collection("gamification").doc("state");
+  try {
+    return await adminDb.runTransaction(async (tx) => {
+      const snap = await tx.get(stateRef);
+      const now = /* @__PURE__ */ new Date();
+      const nowIso = now.toISOString();
+      if (snap.exists) {
+        const existingRawDoc = snap.data() ?? {};
+        const preview2 = computeServerBaselinePreview({ userId, records, existingRawDoc, now });
+        return {
+          status: "already_seeded",
+          seeded: false,
+          reason: "Persisted gamification state document already exists. Refusing to overwrite existing server data.",
+          preview: preview2
+        };
+      }
+      const preview = computeServerBaselinePreview({ userId, records, existingRawDoc: null, now });
+      if (preview.computedTotalXP <= 0) {
+        return {
+          status: "no_verified_activity",
+          seeded: false,
+          reason: "No verified Firestore activity produced positive XP; nothing was written.",
+          preview
+        };
+      }
+      const { bundle } = buildSeededBaselineBundle(userId, records, now);
+      tx.set(stateRef, {
+        profile: bundle.profile,
+        recentEventIds: bundle.recentEventIds,
+        recentSourceKeys: bundle.recentSourceKeys,
+        unifiedState: bundle.unifiedState,
+        baselineSeededAt: nowIso,
+        baselineSeedSource: "firestore_reconciliation_v1",
+        updatedAt: nowIso
+      });
+      db.gamificationProfiles = db.gamificationProfiles || [];
+      const idx = db.gamificationProfiles.findIndex((p) => p.userId === userId);
+      if (idx >= 0) db.gamificationProfiles[idx] = bundle.profile;
+      else db.gamificationProfiles.push(bundle.profile);
+      cacheMemoryUnifiedState(userId, bundle.unifiedState);
+      return {
+        status: "seeded",
+        seeded: true,
+        preview: {
+          ...preview,
+          hasPersistedStateDoc: true,
+          hasPersistedProfile: true,
+          hasPersistedUnifiedState: true,
+          canSeedBaseline: false,
+          existingProfileTotalXP: bundle.profile.totalXP,
+          existingUnifiedOverallXp: bundle.unifiedState.character.overallXp,
+          xpDeltaVsServerProfile: 0
+        },
+        unifiedState: bundle.unifiedState
+      };
+    });
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) throw err;
+    throw new GamificationPersistenceError(
+      `Atomic baseline seed transaction failed: ${err instanceof Error ? err.message : "unknown error"}`
+    );
+  }
+}
+
 // server/routes/gamification.routes.ts
 var gamificationRouter = Router6();
 var ALLOWED_UNIFIED_ACTIVITY_TYPES = [
@@ -24279,6 +25357,68 @@ gamificationRouter.get("/gamification/sync-diagnostic", asyncHandler(async (req,
       return;
     }
     res.status(500).json({ error: "Failed to inspect persisted gamification state" });
+  }
+}));
+gamificationRouter.get("/gamification/baseline-preview", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: "Authentication required" });
+    return;
+  }
+  try {
+    const preview = await getServerBaselinePreview(userId);
+    res.setHeader("Cache-Control", "no-store");
+    res.json(preview);
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: "Failed to compute server baseline preview" });
+  }
+}));
+gamificationRouter.post("/gamification/seed-baseline", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: "Authentication required" });
+    return;
+  }
+  const confirmed = req.body?.confirm === true;
+  if (!confirmed) {
+    res.status(400).json({ error: "Explicit confirmation ({ confirm: true }) is required." });
+    return;
+  }
+  try {
+    const db = dbService.getRawDatabase();
+    const result = await seedBaselineGamificationStateOnce(db, userId, true);
+    res.setHeader("Cache-Control", "no-store");
+    if (result.status === "already_seeded") {
+      res.status(409).json(result);
+      return;
+    }
+    if (result.status === "no_verified_activity") {
+      res.status(400).json(result);
+      return;
+    }
+    const timezone = getUserTimezone(db, userId);
+    const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId);
+    res.json({
+      status: result.status,
+      seeded: true,
+      preview: result.preview,
+      profile: buildUnifiedProfileResponse(
+        result.unifiedState,
+        result.unifiedState.updatedAt,
+        timezone,
+        maxAllowedLegacyCoins
+      )
+    });
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: "Failed to seed server gamification baseline" });
   }
 }));
 gamificationRouter.post("/gamification/unified-event", asyncHandler(async (req, res) => {

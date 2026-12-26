@@ -871,7 +871,7 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
       rankTitle: getLevelTitle(computed.progress.level),
       totalXP: computed.progress.totalXP,
       currentLevelXP: computed.progress.currentLevelXP,
-      nextLevelXP: computed.progress.nextLevelXP,
+      nextLevelXP: computed.progress.levelXPRequired ?? computed.progress.nextLevelXP,
       progressPercent: computed.progress.progressPercent,
     };
   }, [

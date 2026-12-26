@@ -142,7 +142,7 @@ export const GamificationCard: React.FC<GamificationCardProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ff-text-muted)] mb-1">
           <span>Level Progress</span>
           <span className="font-mono whitespace-nowrap tabular-nums">
-            {displayCurrentLevelXP} / {displayNextLevelXP} XP ({displayProgressPct}%)
+            {displayCurrentLevelXP.toLocaleString()} / {displayNextLevelXP.toLocaleString()} XP ({displayProgressPct}%)
           </span>
         </div>
         <AnimatedProgressBar

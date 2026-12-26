@@ -16,6 +16,10 @@ import {
   readAndHydrateGamificationStateDoc,
 } from '../gamificationFirestoreStore.js';
 import {
+  getServerBaselinePreview,
+  seedBaselineGamificationStateOnce,
+} from '../gamificationBaselineService.js';
+import {
   CANONICAL_CATALOG_VERSION,
   CANONICAL_ITEM_CATALOG,
   COSMETIC_SHOP_CATALOG,
@@ -199,6 +203,74 @@ gamificationRouter.get('/gamification/sync-diagnostic', asyncHandler(async (req:
       return;
     }
     res.status(500).json({ error: 'Failed to inspect persisted gamification state' });
+  }
+}));
+
+gamificationRouter.get('/gamification/baseline-preview', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+
+  try {
+    const preview = await getServerBaselinePreview(userId);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(preview);
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to compute server baseline preview' });
+  }
+}));
+
+gamificationRouter.post('/gamification/seed-baseline', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+
+  // Strictly ignore any client-submitted XP, level, rank, or profile fields.
+  const confirmed = req.body?.confirm === true;
+  if (!confirmed) {
+    res.status(400).json({ error: 'Explicit confirmation ({ confirm: true }) is required.' });
+    return;
+  }
+
+  try {
+    const db = dbService.getRawDatabase();
+    const result = await seedBaselineGamificationStateOnce(db, userId, true);
+    res.setHeader('Cache-Control', 'no-store');
+    if (result.status === 'already_seeded') {
+      res.status(409).json(result);
+      return;
+    }
+    if (result.status === 'no_verified_activity') {
+      res.status(400).json(result);
+      return;
+    }
+    const timezone = getUserTimezone(db, userId);
+    const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId);
+    res.json({
+      status: result.status,
+      seeded: true,
+      preview: result.preview,
+      profile: buildUnifiedProfileResponse(
+        result.unifiedState,
+        result.unifiedState.updatedAt,
+        timezone,
+        maxAllowedLegacyCoins
+      ),
+    });
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to seed server gamification baseline' });
   }
 }));
 

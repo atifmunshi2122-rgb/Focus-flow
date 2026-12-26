@@ -213,6 +213,10 @@ export function clearMemoryUnifiedStatesForTests(): void {
   MEMORY_UNIFIED_STATES.clear();
 }
 
+export function cacheMemoryUnifiedState(userId: string, state: UnifiedServerState): void {
+  MEMORY_UNIFIED_STATES.set(userId, state);
+}
+
 function isProductionRuntime(): boolean {
   return process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV);
 }
@@ -222,7 +226,7 @@ export function getUserTimezone(db: DatabaseSchema, userId: string): string {
   return settings?.timezone?.trim() || DEFAULT_TIMEZONE;
 }
 
-function createDefaultRpgExtendedState(): UnifiedRpgExtendedState {
+export function createDefaultRpgExtendedState(): UnifiedRpgExtendedState {
   return {
     unlockedSkillIds: [],
     activeDungeon: {
