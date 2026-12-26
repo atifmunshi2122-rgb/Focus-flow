@@ -1,4 +1,5 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Bell,
@@ -38,8 +39,29 @@ export const NotificationCenter: React.FC = () => {
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState<NotificationFilter>('all');
   const containerRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const [panelPos, setPanelPos] = useState<{ top: number; right: number; isMobile: boolean }>({
+    top: 68,
+    right: 12,
+    isMobile: false,
+  });
   const prevUnreadRef = useRef(unreadNotificationCount);
   const [bellRingKey, setBellRingKey] = useState(0);
+
+  const updatePanelPosition = useCallback(() => {
+    const isMobile = window.innerWidth < 640;
+    const rect = triggerRef.current?.getBoundingClientRect();
+    if (!rect) {
+      setPanelPos({ top: 68, right: 8, isMobile });
+      return;
+    }
+    setPanelPos({
+      top: Math.max(56, Math.round(rect.bottom + 8)),
+      right: Math.max(8, Math.round(window.innerWidth - rect.right)),
+      isMobile,
+    });
+  }, []);
 
   useEffect(() => {
     if (unreadNotificationCount > prevUnreadRef.current && !isDisabled) {
@@ -48,13 +70,16 @@ export const NotificationCenter: React.FC = () => {
     prevUnreadRef.current = unreadNotificationCount;
   }, [unreadNotificationCount, isDisabled]);
 
-  // Close on click outside or Escape
+  // Close on click outside or Escape, and track trigger rect while open (portaled outside header backdrop-filter)
   useEffect(() => {
     if (!open) return;
+    updatePanelPosition();
     const onOutsideClick = (e: MouseEvent | TouchEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setOpen(false);
+      const target = e.target as Node;
+      if (containerRef.current?.contains(target) || panelRef.current?.contains(target)) {
+        return;
       }
+      setOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpen(false);
@@ -62,12 +87,16 @@ export const NotificationCenter: React.FC = () => {
     document.addEventListener('mousedown', onOutsideClick);
     document.addEventListener('touchstart', onOutsideClick, { passive: true });
     document.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', updatePanelPosition);
+    window.addEventListener('scroll', updatePanelPosition, { passive: true });
     return () => {
       document.removeEventListener('mousedown', onOutsideClick);
       document.removeEventListener('touchstart', onOutsideClick);
       document.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', updatePanelPosition);
+      window.removeEventListener('scroll', updatePanelPosition);
     };
-  }, [open]);
+  }, [open, updatePanelPosition]);
 
   // Filtered notifications
   const displayedNotifications = useMemo(() => {
@@ -108,11 +137,13 @@ export const NotificationCenter: React.FC = () => {
     <div ref={containerRef} className="relative">
       {/* Bell Trigger Button */}
       <motion.button
+        ref={triggerRef}
         type="button"
         whileTap={isDisabled ? undefined : { scale: profile.tapScale }}
         transition={profile.microSpring}
         onClick={() => setOpen((o) => !o)}
-        className="relative p-2 rounded-lg border border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)] transition-colors"
+        aria-expanded={open}
+        className="relative p-2 min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg border border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)] transition-colors"
         aria-label="Open notifications center"
         title="Notifications & System Alerts"
       >
@@ -145,32 +176,42 @@ export const NotificationCenter: React.FC = () => {
         </AnimatePresence>
       </motion.button>
 
-      {/* Dropdown Panel & Mobile Backdrop */}
-      <AnimatePresence>
-        {open && (
-          <>
-            {/* Mobile Backdrop for clean tap-outside dismissal */}
-            <motion.div
-              key="notif-mobile-backdrop"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.15 }}
-              className="fixed inset-0 bg-slate-950/40 backdrop-blur-xs z-40 sm:hidden"
-              onClick={() => setOpen(false)}
-              aria-hidden="true"
-            />
+      {/* Portaled Dropdown Panel & Mobile Backdrop (escapes header backdrop-filter containing block) */}
+      {typeof document !== 'undefined' &&
+        createPortal(
+          <AnimatePresence>
+            {open && (
+              <>
+                {/* Mobile Backdrop for clean tap-outside dismissal */}
+                <motion.div
+                  key="notif-mobile-backdrop"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.15 }}
+                  className="fixed inset-0 bg-slate-950/45 backdrop-blur-xs z-[70] sm:hidden"
+                  onClick={() => setOpen(false)}
+                  aria-hidden="true"
+                />
 
-            <motion.div
-              initial={isDisabled ? false : { opacity: 0, y: 8, scale: 0.96 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={isDisabled ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.96 }}
-              transition={profile.modal}
-              className="ff-card-elevated fixed sm:absolute inset-x-2 sm:inset-x-auto sm:right-0 top-[4.25rem] sm:top-auto sm:mt-2 w-auto sm:w-96 max-w-[calc(100vw-1rem)] sm:max-w-none z-50 overflow-hidden shadow-2xl border border-[var(--ff-border-color)]"
-              style={{
-                boxShadow: '0 20px 40px -10px rgba(0, 0, 0, 0.4), 0 0 0 1px var(--ff-border-color)',
-              }}
-            >
+                <motion.div
+                  ref={panelRef}
+                  role="dialog"
+                  aria-label="Notification Center"
+                  initial={isDisabled ? false : { opacity: 0, y: 8, scale: 0.96 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={isDisabled ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.96 }}
+                  transition={profile.modal}
+                  className="ff-card-elevated fixed flex flex-col z-[75] overflow-hidden shadow-2xl border border-[var(--ff-border-color)]"
+                  style={{
+                    top: `${panelPos.top}px`,
+                    ...(panelPos.isMobile
+                      ? { left: '0.5rem', right: '0.5rem', width: 'auto' }
+                      : { right: `${panelPos.right}px`, width: 'min(24rem, calc(100vw - 1rem))' }),
+                    maxHeight: `calc(100dvh - ${panelPos.top + 12}px - env(safe-area-inset-bottom))`,
+                    boxShadow: '0 20px 40px -10px rgba(0, 0, 0, 0.4), 0 0 0 1px var(--ff-border-color)',
+                  }}
+                >
             {/* Panel Header */}
             <div className="p-3.5 border-b border-[var(--ff-border-color)] bg-[var(--ff-surface-card)]">
               <div className="flex items-center justify-between mb-2">
@@ -250,7 +291,7 @@ export const NotificationCenter: React.FC = () => {
             </div>
 
             {/* Notification Items List */}
-            <div className="max-h-80 overflow-y-auto divide-y divide-[var(--ff-border-color)]">
+            <div className="flex-1 min-h-0 max-h-80 overflow-y-auto overscroll-contain divide-y divide-[var(--ff-border-color)]">
               {displayedNotifications.length === 0 ? (
                 <div className="px-4 py-10 text-center space-y-1.5">
                   <CheckCircle2 className="w-7 h-7 mx-auto text-[var(--ff-success)] opacity-80" />
@@ -326,7 +367,7 @@ export const NotificationCenter: React.FC = () => {
             </div>
 
             {/* Panel Footer */}
-            <div className="px-4 py-2.5 border-t border-[var(--ff-border-color)] bg-[var(--ff-surface-card)] flex items-center justify-between text-xs">
+            <div className="shrink-0 px-4 py-2.5 border-t border-[var(--ff-border-color)] bg-[var(--ff-surface-card)] flex items-center justify-between text-xs">
               <span className="text-[10px] text-[var(--ff-text-muted)]">
                 {activeNotifications.length} active alerts
               </span>
@@ -342,10 +383,12 @@ export const NotificationCenter: React.FC = () => {
                 <span>Notification Settings</span>
               </button>
             </div>
-          </motion.div>
-          </>
+                </motion.div>
+              </>
+            )}
+          </AnimatePresence>,
+          document.body
         )}
-      </AnimatePresence>
     </div>
   );
 };

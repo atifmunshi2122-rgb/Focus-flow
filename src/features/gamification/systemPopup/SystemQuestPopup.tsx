@@ -94,7 +94,7 @@ export const SystemQuestPopup: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-label={current.header}
@@ -106,7 +106,7 @@ export const SystemQuestPopup: React.FC = () => {
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={noAnim ? { opacity: 0 } : { opacity: 0, scale: 0.94, y: -8 }}
           transition={{ duration: noAnim ? 0 : 0.22 }}
-          className="relative w-full max-w-md overflow-hidden rounded-2xl border bg-[#060C1A]/95 p-5 text-slate-100 shadow-2xl"
+          className="relative my-auto w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-2xl border bg-[#060C1A]/95 p-5 text-slate-100 shadow-2xl"
           style={{
             borderColor: accentHex,
             boxShadow: `0 0 32px ${accentHex}33, inset 0 0 24px rgba(59, 130, 246, 0.14)`,

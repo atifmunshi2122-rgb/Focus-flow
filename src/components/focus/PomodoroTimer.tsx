@@ -1142,7 +1142,7 @@ export const PomodoroTimer: React.FC = () => {
           </div>
 
           {/* Tab-Switch Focus Guard & Focus Purity Score */}
-          <div className="flex items-center justify-between gap-2 px-2 pt-0.5 text-[11px]">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-2 pt-0.5 text-[11px]">
             <button
               type="button"
               onClick={() => {

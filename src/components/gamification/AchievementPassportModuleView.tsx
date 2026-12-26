@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
 import { Eye, Lock, Palette, Shield, Sparkles } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
@@ -7,24 +7,25 @@ import { DEFAULT_TIMEZONE, getTodayDateString } from '../../lib/dateTime.ts';
 import {
   getTitleEligibility,
   loadHunterState,
-  xpNeededForLevel,
 } from '../../features/gamification/hunterSystemEngine.ts';
 import {
   getThemeSkin,
   loadGameModeSettings,
-  resolveThemeRank,
   type GameThemeId,
 } from '../../features/gamification/gameMode/gameModeStore.ts';
+import {
+  loadUnifiedServerSnapshot,
+  UNIFIED_RPG_UPDATED_EVENT,
+} from '../../features/gamification/unified/unifiedRpgStore.ts';
+import { getUnifiedRpgViewModel } from '../../features/gamification/unified/unifiedRpgViewModel.ts';
+import { resolveUnifiedStageArtwork } from '../../features/gamification/unified/unifiedSystemsEngine.ts';
 import { resolveWorldPresentation } from '../../features/gamification/worlds/worldRegistry.ts';
 import {
   DEFAULT_PASSPORT_VISIBILITY,
   type PassportVisibility,
   type PublicPersonalRecord,
 } from '../../features/achievement-passport/types.ts';
-import {
-  resolveCanonicalRankId,
-  resolveRankArtworkEntry,
-} from './passport/artwork/RankArtworkManifest.ts';
+import { resolveRankArtworkEntry } from './passport/artwork/RankArtworkManifest.ts';
 import { RankArtworkFrame } from './passport/artwork/RankArtworkFrame.tsx';
 import {
   buildPublicPassportProjection,
@@ -62,6 +63,18 @@ export const AchievementPassportModuleView: React.FC = () => {
 
   const gameMode = useMemo(() => loadGameModeSettings(uid), [uid]);
   const hunter = useMemo(() => loadHunterState(uid, todayStr), [uid, todayStr]);
+  const [unifiedServerSnap, setUnifiedServerSnap] = useState<
+    ReturnType<typeof loadUnifiedServerSnapshot>
+  >(() => loadUnifiedServerSnapshot(uid));
+
+  useEffect(() => {
+    setUnifiedServerSnap(loadUnifiedServerSnapshot(uid));
+    const onUnifiedUpdate = () => {
+      setUnifiedServerSnap(loadUnifiedServerSnapshot(uid));
+    };
+    window.addEventListener(UNIFIED_RPG_UPDATED_EVENT, onUnifiedUpdate);
+    return () => window.removeEventListener(UNIFIED_RPG_UPDATED_EVENT, onUnifiedUpdate);
+  }, [uid]);
 
   const [themeOverride, setThemeOverride] = useState<GameThemeId>(
     () => gameMode.activeTheme || 'solo_leveling'
@@ -77,9 +90,28 @@ export const AchievementPassportModuleView: React.FC = () => {
   const skin = useMemo(() => getThemeSkin(themeOverride), [themeOverride]);
   const world = useMemo(() => resolveWorldPresentation(themeOverride), [themeOverride]);
 
-  const rankInfo = useMemo(
-    () => resolveThemeRank(hunter.totalPomodoros, skin.ranks),
-    [hunter.totalPomodoros, skin.ranks]
+  // Canonical Unified 21-stage Rank / Level / XP view model (zero automatic Firestore reads)
+  const unifiedVm = useMemo(
+    () =>
+      getUnifiedRpgViewModel({
+        uid,
+        worldId: themeOverride,
+        hunterState: hunter,
+        serverSnapshot: unifiedServerSnap,
+      }),
+    [uid, themeOverride, hunter, unifiedServerSnap]
+  );
+
+  const unifiedArtwork = useMemo(
+    () => resolveUnifiedStageArtwork(themeOverride, unifiedVm.rankStageId),
+    [themeOverride, unifiedVm.rankStageId]
+  );
+  const unifiedNextArtwork = useMemo(
+    () =>
+      unifiedVm.nextStage
+        ? resolveUnifiedStageArtwork(themeOverride, unifiedVm.nextStage.stageId)
+        : null,
+    [themeOverride, unifiedVm.nextStage]
   );
 
   const resolvedMistakesCount = useMemo(() => {
@@ -168,35 +200,34 @@ export const AchievementPassportModuleView: React.FC = () => {
       displayName: user?.name || firebaseUser?.displayName || 'FocusFlow Hunter',
       avatarUrl: firebaseUser?.photoURL ?? null,
       themeId: themeOverride,
-      rankId: resolveCanonicalRankId(themeOverride, rankInfo.current.rank),
-      rankCode: rankInfo.current.rank,
-      rankTitle: rankInfo.current.title,
+      rankId: unifiedArtwork.artworkRankId,
+      rankCode: unifiedVm.rankLabel,
+      rankTitle: `${unifiedVm.rankTierId}-Tier · Stage ${unifiedVm.rankStageOrder}/21`,
       equippedTitle: hunter.equippedTitle || undefined,
-      ...(rankInfo.next
+      ...(unifiedVm.nextStage && unifiedNextArtwork
         ? {
-            nextRankId: resolveCanonicalRankId(themeOverride, rankInfo.next.rank),
-            nextRankCode: rankInfo.next.rank,
-            nextRankTitle: rankInfo.next.title,
-            nextRankRequirementPomodoros: rankInfo.next.minPomodoros,
-            currentRankBasePomodoros: rankInfo.current.minPomodoros,
-            rankProgressPomodoros: hunter.totalPomodoros,
+            nextRankId: unifiedNextArtwork.artworkRankId,
+            nextRankCode: unifiedVm.nextStage.label,
+            nextRankTitle: unifiedVm.nextStage.requirementSummary,
+            nextRankRequirementPomodoros: 100,
+            currentRankBasePomodoros: 0,
+            rankProgressPomodoros: unifiedVm.rankPromotionPercent,
           }
         : {}),
       rankHistory: [],
-      level: hunter.level,
-      xp: hunter.xp,
-      xpToNextLevel: xpNeededForLevel(hunter.level),
+      level: unifiedVm.overallLevel,
+      xp: unifiedVm.currentLevelXp,
+      xpToNextLevel: unifiedVm.levelXpRequired,
       totalFocusSessions: verifiedMetrics.totalFocusSessions,
       totalFocusMinutes: verifiedMetrics.totalFocusMinutes,
       completedQuestsCount: verifiedMetrics.completedQuestsCount,
       todayVerifiedPomodoros: verifiedMetrics.todayVerifiedPomodoros,
       clearedDungeonsCount: clearedDungeons.length,
       completedStudyTopicsCount: verifiedMetrics.completedStudyTopicsCount,
-      completedRevisionsCount: hunter.academic?.completedRevisionsCount,
-      completedGoalsCount: hunter.academic?.completedGoalsCount,
-      verifiedStudySessionsCount: hunter.academic?.studySessionsCount,
-      academicLevel: hunter.academic?.academicLevel,
-      academicXp: hunter.academic?.academicXp,
+      completedRevisionsCount: unifiedVm.academic.revisionsCompleted,
+      completedGoalsCount: unifiedVm.academic.goalsCompleted,
+      verifiedStudySessionsCount: unifiedVm.academic.studySessionsCompleted,
+      studyRpgLevel: unifiedVm.overallLevel,
       academicMilestones,
       habitConsistencyPct: verifiedMetrics.habitConsistencyPct,
       bestStreakDays: verifiedMetrics.bestStreakDays,
@@ -212,10 +243,9 @@ export const AchievementPassportModuleView: React.FC = () => {
     firebaseUser?.displayName,
     firebaseUser?.photoURL,
     themeOverride,
-    rankInfo.current.rank,
-    rankInfo.current.title,
-    rankInfo.current.minPomodoros,
-    rankInfo.next,
+    unifiedVm,
+    unifiedArtwork,
+    unifiedNextArtwork,
   ]);
 
   const { previewSnapshot, previewError } = useMemo(() => {
@@ -287,9 +317,9 @@ export const AchievementPassportModuleView: React.FC = () => {
         <div className="relative z-10 flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex items-center gap-4 sm:gap-5 min-w-0">
             <RankArtworkFrame
-              entry={resolveRankArtworkEntry(themeOverride, rankInfo.current.rank)}
+              entry={resolveRankArtworkEntry(themeOverride, unifiedArtwork.artworkRankId)}
               world={world}
-              displayLabel={rankInfo.current.rank}
+              displayLabel={unifiedVm.rankLabel}
               size="md"
               reducedMotion={reducedMotion}
             />
@@ -300,6 +330,15 @@ export const AchievementPassportModuleView: React.FC = () => {
                   style={{ color: world.palette.primaryAccent }}
                 >
                   FOCUSFLOW // HUNTER IDENTITY PROTOCOL
+                </span>
+                <span
+                  className="rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-semibold text-white"
+                  style={{
+                    borderColor: world.palette.borderActive,
+                    backgroundColor: `${world.palette.primaryAccent}24`,
+                  }}
+                >
+                  {unifiedVm.rankLabel} · Stage {unifiedVm.rankStageOrder}/21
                 </span>
                 <span className="rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-200">
                   Zero Automatic Reads
@@ -353,7 +392,7 @@ export const AchievementPassportModuleView: React.FC = () => {
         </div>
 
         {/* Interactive Hunter World Aesthetic Ribbon */}
-        <div className="relative z-10 mt-5 flex overflow-x-auto gap-2 pb-1 pr-4 scroll-px-3 no-scrollbar">
+        <div className="relative z-10 mt-5 flex overflow-x-auto gap-1.5 pb-1 pr-6 xl:pr-0 scroll-px-3 no-scrollbar">
           {THEME_OPTIONS.map((opt) => {
             const w = resolveWorldPresentation(opt.id);
             const selected = opt.id === themeOverride;
@@ -363,23 +402,23 @@ export const AchievementPassportModuleView: React.FC = () => {
                 type="button"
                 title={opt.label}
                 onClick={() => setThemeOverride(opt.id)}
-                className="cursor-pointer shrink-0 flex-1 min-w-fit rounded-xl border px-3 py-2 text-left transition-all"
+                className="cursor-pointer shrink-0 flex-1 min-w-fit rounded-xl border px-2 py-1.5 xl:px-2.5 xl:py-2 text-left transition-all"
                 style={{
                   borderColor: selected ? w.palette.borderActive : 'rgba(255,255,255,0.1)',
                   backgroundColor: selected ? `${w.palette.primaryAccent}1c` : 'rgba(0,0,0,0.32)',
                 }}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="whitespace-nowrap text-xs font-bold text-white">{opt.label}</span>
+                <div className="flex items-center justify-between gap-1">
+                  <span className="whitespace-nowrap text-[10px] xl:text-[11px] font-bold text-white">{opt.label}</span>
                   <span
-                    className="h-2.5 w-2.5 rounded-full shrink-0"
+                    className="h-2 w-2 xl:h-2.5 xl:w-2.5 rounded-full shrink-0"
                     style={{
                       backgroundColor: w.palette.primaryAccent,
                       boxShadow: selected ? `0 0 10px ${w.palette.primaryAccent}` : 'none',
                     }}
                   />
                 </div>
-                <span className="block whitespace-nowrap font-mono text-[9px] uppercase tracking-wider text-slate-400">
+                <span className="block whitespace-nowrap font-mono text-[8px] xl:text-[9px] uppercase tracking-wider text-slate-400">
                   {opt.tag}
                 </span>
               </button>

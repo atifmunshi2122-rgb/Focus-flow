@@ -203,7 +203,9 @@ test('Sheets OAuth Recovery — backend routes emit SHEETS_AUTH_REQUIRED and cli
 
   assert.match(routesSource, /function sendSheetsError/);
   assert.match(routesSource, /code:\s*'SHEETS_AUTH_REQUIRED'/);
-  assert.match(apiSource, /apiErr\.code = errorCode/);
+  assert.match(apiSource, /createApiRequestError\([\s\S]*?code:\s*errorCode/);
+  const policySource = fs.readFileSync(path.resolve('src/lib/apiRequestPolicy.ts'), 'utf8');
+  assert.match(policySource, /err\.code = details\.code/);
   assert.match(sheetsServiceSource, /wrapped\.code =/);
   assert.match(appContextSource, /handleSheetsSyncError/);
   assert.match(appContextSource, /fbSetAccessToken\(null\)/);

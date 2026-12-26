@@ -80,6 +80,19 @@ export interface UnifiedServerHydrationSnapshot {
       maxClearedFloor: number;
       clearedEventIds: string[];
     };
+    dungeonRuns?: Array<{
+      runId: string;
+      title: string;
+      grade: 'normal' | 'hard' | 's_rank';
+      status: 'active' | 'cleared';
+      targetVerifiedSessions: number;
+      completedVerifiedSessions: number;
+      linkedSourceIds: string[];
+      createdAt: string;
+      completedAt?: string;
+      rewardClaimed: boolean;
+      consumedKey?: boolean;
+    }>;
     activeBoss: {
       bossId: string;
       category: string;
@@ -90,6 +103,7 @@ export interface UnifiedServerHydrationSnapshot {
       defeated: boolean;
       appliedEventIds: string[];
     };
+    defeatedBossIds?: string[];
     legionSoldiers: Array<{
       id: string;
       name: string;
@@ -226,6 +240,8 @@ export function setUnifiedRpgEnabled(
   return next;
 }
 
+const ISO_DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
 /**
  * Maps an existing VerifiedProgressionEvent to a canonical UnifiedActivityEvent
  * with a deterministic `sourceKey` shared across live events, retries, and imports.
@@ -235,6 +251,9 @@ export function mapVerifiedEventToUnifiedEvent(
 ): UnifiedActivityEvent | null {
   const recordId = event.sourceRecordId.trim();
   if (!recordId) return null;
+
+  const rawHabitDate =
+    typeof event.evidence?.dateStr === 'string' ? event.evidence.dateStr.trim() : '';
 
   const base = {
     eventId: event.eventId,
@@ -277,8 +296,26 @@ export function mapVerifiedEventToUnifiedEvent(
     case 'TASK_COMPLETED':
       return { ...base, type: 'TASK_COMPLETED', sourceKey: `task:${recordId}` };
     case 'HABIT_COMPLETED': {
-      const dateKey = event.occurredAt.slice(0, 10);
-      return { ...base, type: 'HABIT_COMPLETED', sourceKey: `habit:${recordId}:${dateKey}` };
+      // Preserve explicit evidence.dateStr verbatim (never rewrite historical completions to UTC today).
+      // Reject malformed evidence.dateStr rather than silently substituting another date.
+      let habitDate = '';
+      if (rawHabitDate) {
+        if (!ISO_DATE_ONLY_RE.test(rawHabitDate)) return null;
+        habitDate = rawHabitDate;
+      } else {
+        const fallbackDate = event.occurredAt.slice(0, 10);
+        if (!ISO_DATE_ONLY_RE.test(fallbackDate)) return null;
+        habitDate = fallbackDate;
+      }
+      return {
+        ...base,
+        type: 'HABIT_COMPLETED',
+        sourceKey: `habit:${recordId}:${habitDate}`,
+        metadata: {
+          ...base.metadata,
+          habitDate,
+        },
+      };
     }
     case 'STUDY_STREAK_MILESTONE': {
       const days = event.evidence?.streakDays ?? 0;

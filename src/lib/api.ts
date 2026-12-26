@@ -66,6 +66,12 @@ import { firestoreService } from './firestoreService.ts';
 import { offlineOutbox } from './offlineOutbox.ts';
 import { clientDataCache } from './dataCache.ts';
 import { handleGuestLocalFallback } from './guestLocalStore.ts';
+import {
+  fetchWithPolicy,
+  resolveEndpointTimeoutMs,
+  createApiRequestError,
+  type ApiRequestPolicy,
+} from './apiRequestPolicy.ts';
 import { studyImportHistoryStore } from './sheetHub/studyImportHistoryStore.ts';
 import { getTodayDateString } from './dateTime.ts';
 import type { StudyImportSource, StudyImportHistoryRecord } from '../types/study.ts';
@@ -128,7 +134,11 @@ async function resolveAuthHeaders(): Promise<Record<string, string>> {
   return { 'x-demo-session': getOrCreateGuestSessionId() };
 }
 
-async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+async function request<T>(
+  endpoint: string,
+  options: RequestInit = {},
+  policy: ApiRequestPolicy = {}
+): Promise<T> {
   const authHeaders = await resolveAuthHeaders();
   const isUnauthenticatedGuest = !auth.currentUser && !('Authorization' in authHeaders);
 
@@ -144,13 +154,25 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...authHeaders,
+    ...(policy.requestId ? { 'x-request-id': policy.requestId } : {}),
     ...(options.headers as Record<string, string> | undefined),
   };
 
-  const response = await fetch(`${BASE_URL}${endpoint}`, {
-    ...options,
-    headers,
-  });
+  const timeoutMs = resolveEndpointTimeoutMs(endpoint, policy.timeoutMs);
+  const response = await fetchWithPolicy(
+    `${BASE_URL}${endpoint}`,
+    {
+      ...options,
+      headers,
+    },
+    {
+      ...policy,
+      timeoutMs,
+      signal: policy.signal ?? options.signal ?? undefined,
+    }
+  );
+
+  const responseRequestId = response.headers.get('x-request-id') || undefined;
 
   if (response.status === 401 && isUnauthenticatedGuest) {
     guestServerRequiresAuth = true;
@@ -181,13 +203,24 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
     } catch {
       // ignore non-JSON error body
     }
-    const apiErr = new Error(errorMsg) as Error & { status?: number; code?: string };
-    apiErr.status = response.status;
-    if (errorCode) apiErr.code = errorCode;
-    throw apiErr;
+    throw createApiRequestError(errorMsg, {
+      category: 'HTTP',
+      status: response.status,
+      code: errorCode,
+      requestId: responseRequestId,
+    });
   }
 
-  return response.json();
+  try {
+    return (await response.json()) as T;
+  } catch {
+    throw createApiRequestError('Failed to parse server response.', {
+      category: 'PARSE',
+      status: response.status,
+      code: 'API_PARSE_ERROR',
+      requestId: responseRequestId,
+    });
+  }
 }
 
 export function isTransientFirestoreError(err: unknown): boolean {
@@ -4149,6 +4182,54 @@ export const api = {
     }
   },
 
+  recordUnifiedRpgEventWithResult: async (
+    event: import('../features/gamification/unified/unifiedRpgTypes.ts').UnifiedActivityEvent
+  ): Promise<{
+    ok: boolean;
+    statusCode: number;
+    retryable: boolean;
+    error?: string;
+    data: {
+      status: 'applied' | 'duplicate' | 'ineligible';
+      reason?: string;
+      xpAwarded: number;
+      coinsAwarded: number;
+      profile: import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot | null;
+    } | null;
+  }> => {
+    try {
+      const data = await request<{
+        status: 'applied' | 'duplicate' | 'ineligible';
+        reason?: string;
+        xpAwarded: number;
+        coinsAwarded: number;
+        profile: import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot | null;
+      }>('/gamification/unified-event', {
+        method: 'POST',
+        body: JSON.stringify(event),
+      });
+      return { ok: true, statusCode: 200, retryable: false, data };
+    } catch (err) {
+      const rawStatus =
+        err && typeof err === 'object' && 'status' in err && typeof (err as { status?: unknown }).status === 'number'
+          ? (err as { status: number }).status
+          : 0;
+      const retryable =
+        rawStatus === 0 ||
+        rawStatus === 408 ||
+        rawStatus === 425 ||
+        rawStatus === 429 ||
+        rawStatus >= 500;
+      return {
+        ok: false,
+        statusCode: rawStatus,
+        retryable,
+        error: err instanceof Error ? err.message : 'Unified event request failed.',
+        data: null,
+      };
+    }
+  },
+
   recordUnifiedRpgEvent: async (
     event: import('../features/gamification/unified/unifiedRpgTypes.ts').UnifiedActivityEvent
   ): Promise<{
@@ -4201,6 +4282,52 @@ export const api = {
     }
   },
 
+  purchaseUnifiedRelicWithResult: async (
+    relicId: string,
+    purchaseRequestId?: string
+  ): Promise<{
+    ok: boolean;
+    statusCode: number;
+    error?: string;
+    data: {
+      status: 'purchased' | 'not_found' | 'duplicate' | 'insufficient_funds' | 'invalid';
+      wallet: import('../features/gamification/unified/unifiedCoinWallet.ts').UniversalCoinWalletState;
+      rpgState: NonNullable<
+        import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot['rpgState']
+      >;
+    } | null;
+  }> => {
+    try {
+      const data = await request<{
+        status: 'purchased' | 'not_found' | 'duplicate' | 'insufficient_funds' | 'invalid';
+        wallet: import('../features/gamification/unified/unifiedCoinWallet.ts').UniversalCoinWalletState;
+        rpgState: NonNullable<
+          import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot['rpgState']
+        >;
+      }>('/gamification/unified-wallet/purchase-relic', {
+        method: 'POST',
+        body: JSON.stringify({
+          relicId,
+          purchaseRequestId:
+            purchaseRequestId ||
+            `relic_${relicId}_${typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : Date.now()}`,
+        }),
+      });
+      return { ok: true, statusCode: 200, data };
+    } catch (err) {
+      const statusCode =
+        err && typeof err === 'object' && 'status' in err && typeof (err as { status?: unknown }).status === 'number'
+          ? (err as { status: number }).status
+          : 0;
+      return {
+        ok: false,
+        statusCode,
+        error: err instanceof Error ? err.message : 'Unable to purchase relic.',
+        data: null,
+      };
+    }
+  },
+
   purchaseUnifiedRelic: async (
     relicId: string,
     purchaseRequestId?: string
@@ -4240,6 +4367,65 @@ export const api = {
     }
   },
 
+  summonUnifiedLegionAllyWithResult: async (params: {
+    name: string;
+    origin: string;
+    bonusStat: string;
+    requestId?: string;
+  }): Promise<{
+    ok: boolean;
+    statusCode: number;
+    error?: string;
+    data: {
+      status: 'summoned' | 'duplicate' | 'insufficient_stones' | 'invalid';
+      ally?: {
+        id: string;
+        name: string;
+        origin: string;
+        rank: string;
+        bonusStat: string;
+        bonusAmount: number;
+        summonedAt: string;
+      };
+      rpgState: NonNullable<
+        import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot['rpgState']
+      >;
+    } | null;
+  }> => {
+    try {
+      const data = await request<{
+        status: 'summoned' | 'duplicate' | 'insufficient_stones' | 'invalid';
+        ally?: {
+          id: string;
+          name: string;
+          origin: string;
+          rank: string;
+          bonusStat: string;
+          bonusAmount: number;
+          summonedAt: string;
+        };
+        rpgState: NonNullable<
+          import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot['rpgState']
+        >;
+      }>('/gamification/unified-rpg/summon-ally', {
+        method: 'POST',
+        body: JSON.stringify(params),
+      });
+      return { ok: true, statusCode: 200, data };
+    } catch (err) {
+      const statusCode =
+        err && typeof err === 'object' && 'status' in err && typeof (err as { status?: unknown }).status === 'number'
+          ? (err as { status: number }).status
+          : 0;
+      return {
+        ok: false,
+        statusCode,
+        error: err instanceof Error ? err.message : 'Unable to summon ally.',
+        data: null,
+      };
+    }
+  },
+
   summonUnifiedLegionAlly: async (params: {
     name: string;
     origin: string;
@@ -4270,6 +4456,47 @@ export const api = {
     }
   },
 
+  useUnifiedRelicWithResult: async (params: {
+    relicId: string;
+    requestId?: string;
+  }): Promise<{
+    ok: boolean;
+    statusCode: number;
+    error?: string;
+    data: {
+      status: 'used' | 'duplicate' | 'insufficient_quantity' | 'invalid';
+      message: string;
+      rpgState: NonNullable<
+        import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot['rpgState']
+      >;
+    } | null;
+  }> => {
+    try {
+      const data = await request<{
+        status: 'used' | 'duplicate' | 'insufficient_quantity' | 'invalid';
+        message: string;
+        rpgState: NonNullable<
+          import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot['rpgState']
+        >;
+      }>('/gamification/unified-wallet/use-relic', {
+        method: 'POST',
+        body: JSON.stringify(params),
+      });
+      return { ok: true, statusCode: 200, data };
+    } catch (err) {
+      const statusCode =
+        err && typeof err === 'object' && 'status' in err && typeof (err as { status?: unknown }).status === 'number'
+          ? (err as { status: number }).status
+          : 0;
+      return {
+        ok: false,
+        statusCode,
+        error: err instanceof Error ? err.message : 'Unable to use relic.',
+        data: null,
+      };
+    }
+  },
+
   useUnifiedRelic: async (params: {
     relicId: string;
     requestId?: string;
@@ -4290,8 +4517,97 @@ export const api = {
     }
   },
 
-  spawnNextUnifiedBoss: async (): Promise<{
-    status: 'spawned' | 'boss_still_active';
+  createUnifiedDungeonWithResult: async (params: {
+    title: string;
+    grade: 'normal' | 'hard' | 's_rank';
+    requestId?: string;
+  }): Promise<{
+    ok: boolean;
+    statusCode: number;
+    error?: string;
+    data: {
+      status: 'created' | 'duplicate' | 'not_eligible' | 'invalid';
+      reason?: string;
+      run?: NonNullable<
+        NonNullable<
+          import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot['rpgState']
+        >['dungeonRuns']
+      >[number];
+      rpgState: NonNullable<
+        import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot['rpgState']
+      >;
+    } | null;
+  }> => {
+    try {
+      const data = await request<{
+        status: 'created' | 'duplicate' | 'not_eligible' | 'invalid';
+        reason?: string;
+        run?: NonNullable<
+          NonNullable<
+            import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot['rpgState']
+          >['dungeonRuns']
+        >[number];
+        rpgState: NonNullable<
+          import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot['rpgState']
+        >;
+      }>('/gamification/unified-dungeons', {
+        method: 'POST',
+        body: JSON.stringify(params),
+      });
+      return { ok: true, statusCode: 200, data };
+    } catch (err) {
+      const statusCode =
+        err && typeof err === 'object' && 'status' in err && typeof (err as { status?: unknown }).status === 'number'
+          ? (err as { status: number }).status
+          : 0;
+      return {
+        ok: false,
+        statusCode,
+        error: err instanceof Error ? err.message : 'Unable to create Gate.',
+        data: null,
+      };
+    }
+  },
+
+  claimUnifiedDungeonWithResult: async (
+    runId: string
+  ): Promise<{
+    ok: boolean;
+    statusCode: number;
+    error?: string;
+    data: {
+      status: 'claimed' | 'already_claimed' | 'not_ready' | 'not_found';
+      rpgState: NonNullable<
+        import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot['rpgState']
+      >;
+    } | null;
+  }> => {
+    try {
+      const data = await request<{
+        status: 'claimed' | 'already_claimed' | 'not_ready' | 'not_found';
+        rpgState: NonNullable<
+          import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot['rpgState']
+        >;
+      }>(`/gamification/unified-dungeons/${encodeURIComponent(runId)}/claim`, {
+        method: 'POST',
+      });
+      return { ok: true, statusCode: 200, data };
+    } catch (err) {
+      const statusCode =
+        err && typeof err === 'object' && 'status' in err && typeof (err as { status?: unknown }).status === 'number'
+          ? (err as { status: number }).status
+          : 0;
+      return {
+        ok: false,
+        statusCode,
+        error: err instanceof Error ? err.message : 'Unable to claim Gate.',
+        data: null,
+      };
+    }
+  },
+
+  spawnNextUnifiedBoss: async (previousBossId?: string): Promise<{
+    status: 'spawned' | 'boss_still_active' | 'already_spawned';
     rpgState: NonNullable<
       import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot['rpgState']
     >;
@@ -4299,6 +4615,7 @@ export const api = {
     try {
       return await request('/gamification/unified-rpg/spawn-next-boss', {
         method: 'POST',
+        body: JSON.stringify(previousBossId ? { previousBossId } : {}),
       });
     } catch {
       return null;

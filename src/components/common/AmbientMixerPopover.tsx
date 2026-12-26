@@ -1,5 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Headphones, Save, Volume2, VolumeX } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Headphones, Save, Volume2, VolumeX, X } from 'lucide-react';
 import {
   BUILT_IN_MIXER_PRESETS,
   DEFAULT_MIXER_STATE,
@@ -34,26 +35,45 @@ export const AmbientMixerPopover: React.FC = () => {
   );
   const [presetName, setPresetName] = useState('');
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const [pos, setPos] = useState<{ top: number; right: number }>({ top: 68, right: 12 });
 
   const isPlaying = (Object.values(layers) as number[]).some((v) => v > 0.01);
 
+  const updatePos = useCallback(() => {
+    const rect = triggerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    setPos({
+      top: Math.max(56, Math.round(rect.bottom + 8)),
+      right: Math.max(12, Math.round(window.innerWidth - rect.right)),
+    });
+  }, []);
+
   useEffect(() => {
     if (!open) return;
+    updatePos();
     const onDown = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setOpen(false);
+      const target = e.target as Node;
+      if (containerRef.current?.contains(target) || panelRef.current?.contains(target)) {
+        return;
       }
+      setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpen(false);
     };
     window.addEventListener('mousedown', onDown);
     window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', updatePos);
+    window.addEventListener('scroll', updatePos, { passive: true });
     return () => {
       window.removeEventListener('mousedown', onDown);
       window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', updatePos);
+      window.removeEventListener('scroll', updatePos);
     };
-  }, [open]);
+  }, [open, updatePos]);
 
   const handleLayerChange = async (id: AmbientLayerId, value: number) => {
     const next = await setAmbientMixerLayers({ [id]: value });
@@ -80,9 +100,10 @@ export const AmbientMixerPopover: React.FC = () => {
   return (
     <div ref={containerRef} className="relative shrink-0">
       <button
+        ref={triggerRef}
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className={`cursor-pointer relative flex items-center justify-center p-2 rounded-lg border transition-colors ${
+        className={`cursor-pointer relative flex items-center justify-center p-2 min-w-[38px] min-h-[38px] rounded-lg border transition-colors ${
           isPlaying
             ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
             : 'border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]'
@@ -98,29 +119,48 @@ export const AmbientMixerPopover: React.FC = () => {
         )}
       </button>
 
-      {open && (
-        <div
-          role="dialog"
-          aria-label="Ambient Sound Mixer"
-          className="fixed top-[4.25rem] right-3 sm:right-5 w-[min(20rem,calc(100vw-1.5rem))] rounded-2xl bg-[var(--ff-surface-elevated)] border border-[var(--ff-border-color)] shadow-2xl p-4 z-[60] space-y-3.5"
-        >
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5">
-              <Volume2 className="w-4 h-4 text-[var(--ff-accent-text)]" />
-              <span className="text-xs font-extrabold text-[var(--ff-text-primary)]">
-                Ambient Sound Mixer
-              </span>
+      {open &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={panelRef}
+            data-ff-portal-overlay="ambient-mixer"
+            role="dialog"
+            aria-label="Ambient Sound Mixer"
+            className="fixed w-[min(20rem,calc(100vw-1.5rem))] overflow-y-auto overscroll-contain rounded-2xl bg-[var(--ff-surface-elevated)] border border-[var(--ff-border-color)] shadow-2xl p-4 z-[80] space-y-3.5"
+            style={{
+              top: `${pos.top}px`,
+              right: `${pos.right}px`,
+              maxHeight: `calc(100dvh - ${pos.top + 12}px - env(safe-area-inset-bottom))`,
+            }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Volume2 className="w-4 h-4 text-[var(--ff-accent-text)]" />
+                <span className="text-xs font-extrabold text-[var(--ff-text-primary)]">
+                  Ambient Sound Mixer
+                </span>
+              </div>
+              <div className="flex items-center gap-1">
+                {isPlaying && (
+                  <button
+                    type="button"
+                    onClick={handleMuteAll}
+                    className="cursor-pointer inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-rose-500/15 text-rose-400 text-[10px] font-bold hover:bg-rose-500/25"
+                  >
+                    <VolumeX className="w-3 h-3" /> Mute All
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  aria-label="Close ambient mixer"
+                  className="cursor-pointer p-1 rounded-lg text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
-            {isPlaying && (
-              <button
-                type="button"
-                onClick={handleMuteAll}
-                className="cursor-pointer inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-rose-500/15 text-rose-400 text-[10px] font-bold hover:bg-rose-500/25"
-              >
-                <VolumeX className="w-3 h-3" /> Mute All
-              </button>
-            )}
-          </div>
 
           {/* Curated Vibes */}
           <div className="flex flex-wrap gap-1.5">
@@ -179,19 +219,20 @@ export const AmbientMixerPopover: React.FC = () => {
                 value={presetName}
                 onChange={(e) => setPresetName(e.target.value)}
                 placeholder="Save custom mix..."
-                className="flex-1 px-2.5 py-1 rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-xs text-[var(--ff-text-primary)]"
+                className="flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-xs text-[var(--ff-text-primary)]"
               />
               <button
                 type="button"
                 disabled={!presetName.trim()}
                 onClick={handleSavePreset}
-                className="cursor-pointer px-2.5 py-1 rounded-lg bg-[var(--ff-accent)] disabled:opacity-40 text-white text-xs font-bold inline-flex items-center gap-1"
+                className="cursor-pointer px-2.5 py-1 rounded-lg bg-[var(--ff-accent)] disabled:opacity-40 text-white text-xs font-bold inline-flex items-center gap-1 shrink-0"
               >
                 <Save className="w-3 h-3" /> Save
               </button>
             </div>
           )}
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

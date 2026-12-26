@@ -27,6 +27,7 @@ import { getAdminFirestore, hasServiceAccountCredentials } from './firebaseAdmin
 import {
   GamificationPersistenceError,
   hydrateGamificationSourceFromFirestore,
+  hydrateUnifiedSourceFromFirestore,
   hydrateUserGamificationFromFirestore,
   isDurableFirebaseUserId,
 } from './gamificationFirestoreStore.js';
@@ -67,6 +68,7 @@ import {
   createDefaultInventoryState,
   equipInventoryItem,
   normalizeQuestEntryForPeriod,
+  resolveUnlockedSkillEffects,
   unlockSkillNode,
   type BossBattleState,
   type DungeonProgressState,
@@ -74,6 +76,13 @@ import {
   type UnifiedInventoryState,
   type UnifiedQuestProgressEntry,
 } from '../src/features/gamification/unified/unifiedSystemsEngine.js';
+
+import {
+  CANONICAL_CATALOG_VERSION,
+  CANONICAL_ITEM_CATALOG,
+  CANONICAL_RELIC_ITEMS,
+  findCanonicalItem,
+} from '../src/features/gamification/unified/canonicalCatalog.js';
 
 const MAX_VERIFIED_FOCUS_MINUTES = 240;
 const MIN_VERIFIED_FOCUS_MINUTES = 5;
@@ -87,12 +96,14 @@ export interface RelicCatalogItem {
   xpMultiplier: 0;
 }
 
-export const RELIC_EXCHANGE_CATALOG: readonly RelicCatalogItem[] = [
-  { id: 'shadow_stone', name: 'Shadow Extraction Stone', costCoins: 100, xpMultiplier: 0 },
-  { id: 'focus_elixir', name: 'Focus Elixir', costCoins: 75, xpMultiplier: 0 },
-  { id: 'streak_shield', name: 'Streak Shield', costCoins: 150, xpMultiplier: 0 },
-  { id: 'hidden_dungeon_key', name: 'Hidden Dungeon Key', costCoins: 120, xpMultiplier: 0 },
-];
+export const RELIC_EXCHANGE_CATALOG: readonly RelicCatalogItem[] = CANONICAL_RELIC_ITEMS.map(
+  (item) => ({
+    id: item.id as RelicCatalogItem['id'],
+    name: item.displayName,
+    costCoins: item.costCoins ?? 0,
+    xpMultiplier: 0,
+  })
+);
 
 export interface UnifiedLegionAlly {
   id: string;
@@ -104,10 +115,29 @@ export interface UnifiedLegionAlly {
   summonedAt: string;
 }
 
+export type UnifiedDungeonGrade = 'normal' | 'hard' | 's_rank';
+
+export interface UnifiedDungeonRun {
+  runId: string;
+  title: string;
+  grade: UnifiedDungeonGrade;
+  status: 'active' | 'cleared';
+  targetVerifiedSessions: number;
+  completedVerifiedSessions: number;
+  linkedSourceIds: string[];
+  createdAt: string;
+  completedAt?: string;
+  rewardClaimed: boolean;
+  consumedKey?: boolean;
+}
+
 export interface UnifiedRpgExtendedState {
   unlockedSkillIds: string[];
   activeDungeon: DungeonProgressState;
+  dungeonRuns?: UnifiedDungeonRun[];
   activeBoss: BossBattleState;
+  /** Capped recent history of defeated Boss IDs (ensures one-time defeat recording). */
+  defeatedBossIds?: string[];
   legionSoldiers: UnifiedLegionAlly[];
   relicInventory: Record<string, number>;
 }
@@ -403,6 +433,7 @@ function normalizeRpgExtendedState(
             : [],
         }
       : def.activeDungeon,
+    dungeonRuns: Array.isArray(raw.dungeonRuns) ? raw.dungeonRuns.slice(0, 25) : [],
     activeBoss: raw.activeBoss
       ? {
           ...def.activeBoss,
@@ -413,6 +444,9 @@ function normalizeRpgExtendedState(
         }
       : def.activeBoss,
     legionSoldiers: Array.isArray(raw.legionSoldiers) ? raw.legionSoldiers : [],
+    defeatedBossIds: Array.isArray(raw.defeatedBossIds)
+      ? Array.from(new Set(raw.defeatedBossIds.filter((x) => typeof x === 'string'))).slice(0, 50)
+      : [],
     relicInventory: {
       ...def.relicInventory,
       ...(raw.relicInventory && typeof raw.relicInventory === 'object' ? raw.relicInventory : {}),
@@ -643,30 +677,83 @@ function advanceQuestsForActivity(
   return nextQuests;
 }
 
+/**
+ * Versioned server Boss damage policy (Phase 5).
+ * Base damage = 1 per qualifying event; adds Skill Tree bonuses from server-owned
+ * `unlockedSkillIds`. Client never supplies damage values. XP/Coin multiplier = 0.
+ */
+export function computeServerBossDamage(
+  event: Pick<UnifiedActivityEvent, 'type' | 'verified'>,
+  unlockedSkillIds: readonly string[]
+): number {
+  if (!event.verified) return 0;
+  const effects = resolveUnlockedSkillEffects(unlockedSkillIds);
+  if (event.type === 'STUDY_TOPIC_MASTERED' || event.type === 'STUDY_GOAL_COMPLETED') {
+    return 1 + Math.max(0, effects.academicBossDamageBonus);
+  }
+  if (
+    event.type === 'VERIFIED_FOCUS_SESSION_COMPLETED' ||
+    event.type === 'VERIFIED_STUDY_SESSION_COMPLETED'
+  ) {
+    return 1 + Math.max(0, effects.combatBossDamageBonus);
+  }
+  return 0;
+}
+
 function advanceRpgStateForActivity(
   rpgState: UnifiedRpgExtendedState,
   event: UnifiedActivityEvent
 ): UnifiedRpgExtendedState {
   if (!event.verified) return rpgState;
-  const isBossOrDungeonTrigger =
-    event.type === 'VERIFIED_FOCUS_SESSION_COMPLETED' ||
-    event.type === 'VERIFIED_STUDY_SESSION_COMPLETED' ||
-    event.type === 'STUDY_TOPIC_MASTERED' ||
-    event.type === 'STUDY_GOAL_COMPLETED';
+  const damage = computeServerBossDamage(event, rpgState.unlockedSkillIds);
+  if (damage <= 0) return rpgState;
 
-  if (!isBossOrDungeonTrigger) return rpgState;
+  const bossRes = applyBossDamageOnce(rpgState.activeBoss, event.eventId, damage);
+  const existingDefeated = Array.isArray(rpgState.defeatedBossIds) ? rpgState.defeatedBossIds : [];
+  const defeatedBossIds =
+    bossRes.status === 'defeated' && !existingDefeated.includes(bossRes.boss.bossId)
+      ? [bossRes.boss.bossId, ...existingDefeated].slice(0, 50)
+      : existingDefeated;
 
-  const bossRes = applyBossDamageOnce(rpgState.activeBoss, event.eventId, 1);
   const dungeonRes =
     event.type === 'VERIFIED_FOCUS_SESSION_COMPLETED' ||
     event.type === 'VERIFIED_STUDY_SESSION_COMPLETED'
       ? advanceDungeonFloorOnce(rpgState.activeDungeon, event.eventId)
       : { dungeon: rpgState.activeDungeon };
 
+  // Advance the first active named Gate run on verified focus/study session (matches legacy
+  // createHunterDungeon / recordVerifiedFocusCompletion semantics with strict source deduplication).
+  let nextDungeonRuns = Array.isArray(rpgState.dungeonRuns) ? rpgState.dungeonRuns : [];
+  if (
+    (event.type === 'VERIFIED_FOCUS_SESSION_COMPLETED' ||
+      event.type === 'VERIFIED_STUDY_SESSION_COMPLETED') &&
+    nextDungeonRuns.length > 0
+  ) {
+    const firstActiveIdx = nextDungeonRuns.findIndex((r) => r.status === 'active');
+    if (firstActiveIdx >= 0) {
+      const targetRun = nextDungeonRuns[firstActiveIdx];
+      const dedupeKey = event.sourceKey || event.sourceRecordId;
+      if (!targetRun.linkedSourceIds.includes(dedupeKey)) {
+        const nextCount = targetRun.completedVerifiedSessions + 1;
+        const cleared = nextCount >= targetRun.targetVerifiedSessions;
+        const updatedRun: UnifiedDungeonRun = {
+          ...targetRun,
+          completedVerifiedSessions: nextCount,
+          status: cleared ? 'cleared' : 'active',
+          linkedSourceIds: [dedupeKey, ...targetRun.linkedSourceIds].slice(0, 50),
+          ...(cleared ? { completedAt: event.occurredAt } : {}),
+        };
+        nextDungeonRuns = nextDungeonRuns.map((r, i) => (i === firstActiveIdx ? updatedRun : r));
+      }
+    }
+  }
+
   return {
     ...rpgState,
     activeBoss: bossRes.boss,
+    defeatedBossIds,
     activeDungeon: dungeonRes.dungeon,
+    dungeonRuns: nextDungeonRuns,
   };
 }
 
@@ -710,7 +797,6 @@ async function verifyUnifiedEventAgainstDatabase(
 }> {
   const sourceId = event.sourceRecordId.trim();
   if (!sourceId) return { ok: false, reason: 'missing_source_record_id' };
-  const timezone = getUserTimezone(db, userId);
 
   // Hydrate point source doc from Firestore for durable users when absent locally
   if (event.type === 'STUDY_TOPIC_MASTERED' || event.type === 'STUDY_TOPIC_REOPENED') {
@@ -796,6 +882,7 @@ async function verifyUnifiedEventAgainstDatabase(
   }
 
   if (event.type === 'STUDY_REVISION_COMPLETED') {
+    await hydrateUnifiedSourceFromFirestore(db, userId, 'study_revision', sourceId);
     const rev = (db.studyRevisions || []).find(
       (r) =>
         r.id === sourceId &&
@@ -813,6 +900,7 @@ async function verifyUnifiedEventAgainstDatabase(
   }
 
   if (event.type === 'STUDY_GOAL_COMPLETED') {
+    await hydrateUnifiedSourceFromFirestore(db, userId, 'study_goal', sourceId);
     const studyGoals =
       (
         db as unknown as {
@@ -844,9 +932,15 @@ async function verifyUnifiedEventAgainstDatabase(
     };
   }
 
-  // P0 Security Fix: Verify exact date membership in stored `habit.completedDates`.
-  // Never mint a canonical key from an unverified client-submitted date!
+  // P0 Security Fix: Always require explicit YYYY-MM-DD metadata.habitDate (never fall back
+  // silently to server "today") and verify exact date membership in stored `habit.completedDates`.
   if (event.type === 'HABIT_COMPLETED') {
+    await hydrateUnifiedSourceFromFirestore(db, userId, 'habit', sourceId);
+    const rawHabitDate =
+      typeof event.metadata?.habitDate === 'string' ? event.metadata.habitDate.trim() : '';
+    if (!ISO_DATE_RE.test(rawHabitDate)) {
+      return { ok: false, reason: 'invalid_or_missing_habit_date' };
+    }
     const habits =
       (
         db as unknown as {
@@ -869,18 +963,13 @@ async function verifyUnifiedEventAgainstDatabase(
     if (!habit || !Array.isArray(habit.completedDates)) {
       return { ok: false, reason: 'unverified_source_record' };
     }
-    const requestedDate =
-      typeof event.metadata?.habitDate === 'string' && ISO_DATE_RE.test(event.metadata.habitDate.trim())
-        ? event.metadata.habitDate.trim()
-        : formatDateInTimezone(new Date(), timezone);
-
-    if (!habit.completedDates.includes(requestedDate)) {
+    if (!habit.completedDates.includes(rawHabitDate)) {
       return { ok: false, reason: 'unverified_habit_date' };
     }
     return {
       ok: true,
-      canonicalSourceKey: `habit:${sourceId}:${requestedDate}`,
-      verifiedOccurredAt: new Date().toISOString(),
+      canonicalSourceKey: `habit:${sourceId}:${rawHabitDate}`,
+      verifiedOccurredAt: `${rawHabitDate}T12:00:00.000Z`,
     };
   }
 
@@ -1540,7 +1629,8 @@ export async function unlockServerSkillNode(
   });
 }
 
-const ALLOWED_ALLY_BONUS_STATS = new Set(['STR', 'INT', 'VIT', 'AGI', 'SEN', 'LUK']);
+// Matches canonical `HunterStatKey` (STR | AGI | INT | VIT | LUK) — rejects unsupported stats.
+const ALLOWED_ALLY_BONUS_STATS = new Set(['STR', 'INT', 'VIT', 'AGI', 'LUK']);
 
 export async function summonServerLegionAlly(
   db: DatabaseSchema,
@@ -1618,8 +1708,6 @@ export async function summonServerLegionAlly(
   });
 }
 
-const ALLOWED_CONSUMABLE_RELICS = new Set(['shadow_stone', 'health_potion', 'dungeon_key']);
-
 export async function useServerUnifiedRelic(
   db: DatabaseSchema,
   userId: string,
@@ -1629,11 +1717,24 @@ export async function useServerUnifiedRelic(
   message: string;
   rpgState: UnifiedRpgExtendedState;
 }> {
-  const relicId = params.relicId.trim().toLowerCase();
-  if (!ALLOWED_CONSUMABLE_RELICS.has(relicId)) {
+  const requestedId = params.relicId.trim().toLowerCase();
+  const canonical = findCanonicalItem(requestedId);
+
+  // Guardrail (P0-04): Shadow Stones are summoning materials ONLY — never destructively burn them.
+  if (canonical?.id === 'shadow_stone') {
     const current = await loadUnifiedServerState(db, userId);
-    return { status: 'invalid', message: 'Unsupported relic item.', rpgState: current.rpgState };
+    return {
+      status: 'invalid',
+      message: 'Shadow Extraction Stones are used in the Shadow Legion tab to summon allies.',
+      rpgState: current.rpgState,
+    };
   }
+
+  if (!canonical || !canonical.allowedOperations.includes('use')) {
+    const current = await loadUnifiedServerState(db, userId);
+    return { status: 'invalid', message: 'Unsupported consumable relic item.', rpgState: current.rpgState };
+  }
+
   const cleanRequestId =
     typeof params.requestId === 'string' && params.requestId.trim()
       ? `relic_use_${params.requestId.trim().slice(0, 96).replace(/[^a-zA-Z0-9_-]/g, '_')}`
@@ -1652,23 +1753,30 @@ export async function useServerUnifiedRelic(
       };
     }
 
-    const owned = current.rpgState.relicInventory[relicId] || 0;
+    // Resolve inventory slot cleanly (supports legacy `dungeon_key` alias for `hidden_dungeon_key`).
+    const inventorySlot =
+      (current.rpgState.relicInventory[canonical.id] || 0) > 0
+        ? canonical.id
+        : canonical.legacyAliases.find((alias) => (current.rpgState.relicInventory[alias] || 0) > 0) ??
+          canonical.id;
+
+    const owned = current.rpgState.relicInventory[inventorySlot] || 0;
     if (owned < 1) {
       return {
         next: current,
         changed: false,
         result: {
           status: 'insufficient_quantity' as const,
-          message: `You do not have enough ${relicId.replace('_', ' ')}.`,
+          message: `You do not have enough ${canonical.displayName}.`,
           rpgState: current.rpgState,
         },
       };
     }
 
     let nextBoss = current.rpgState.activeBoss;
-    let message = `Consumed 1 ${relicId.replace('_', ' ')}.`;
+    let message = `Consumed 1 ${canonical.displayName}.`;
 
-    if (relicId === 'health_potion' && !nextBoss.defeated) {
+    if (canonical.id === 'health_potion' && !nextBoss.defeated) {
       const bonusDmg = 10;
       const dmgRes = applyBossDamageOnce(
         nextBoss,
@@ -1677,17 +1785,26 @@ export async function useServerUnifiedRelic(
       );
       nextBoss = dmgRes.boss;
       message = `Used Health Potion for a +${bonusDmg} bonus strike against ${nextBoss.name}!`;
-    } else if (relicId === 'dungeon_key') {
-      message = 'Dungeon Key activated for your next Gate challenge.';
+    } else if (canonical.id === 'hidden_dungeon_key') {
+      message = 'Hidden Dungeon Key activated for your next Gate challenge.';
     }
+
+    const existingDefeated = Array.isArray(current.rpgState.defeatedBossIds)
+      ? current.rpgState.defeatedBossIds
+      : [];
+    const defeatedBossIds =
+      nextBoss.defeated && !existingDefeated.includes(nextBoss.bossId)
+        ? [nextBoss.bossId, ...existingDefeated].slice(0, 50)
+        : existingDefeated;
 
     const nextRpgState: UnifiedRpgExtendedState = {
       ...current.rpgState,
       relicInventory: {
         ...current.rpgState.relicInventory,
-        [relicId]: owned - 1,
+        [inventorySlot]: owned - 1,
       },
       activeBoss: nextBoss,
+      defeatedBossIds,
     };
     const nextWallet = cleanRequestId
       ? {
@@ -1704,18 +1821,183 @@ export async function useServerUnifiedRelic(
   });
 }
 
+const GATE_TARGETS_BY_GRADE: Readonly<Record<UnifiedDungeonGrade, number>> = {
+  normal: 4,
+  hard: 8,
+  s_rank: 12,
+};
+const S_RANK_GATE_MIN_VERIFIED_SESSIONS = 300;
+const MAX_SERVER_DUNGEON_RUNS = 25;
+
+export async function createServerDungeonRun(
+  db: DatabaseSchema,
+  userId: string,
+  params: { title: string; grade: UnifiedDungeonGrade; requestId?: string }
+): Promise<{
+  status: 'created' | 'duplicate' | 'not_eligible' | 'invalid';
+  reason?: string;
+  run?: UnifiedDungeonRun;
+  rpgState: UnifiedRpgExtendedState;
+}> {
+  const cleanTitle = params.title.trim().slice(0, 64);
+  if (!cleanTitle || !(params.grade in GATE_TARGETS_BY_GRADE)) {
+    const current = await loadUnifiedServerState(db, userId);
+    return { status: 'invalid', reason: 'Valid title and grade are required.', rpgState: current.rpgState };
+  }
+  const cleanRequestId =
+    typeof params.requestId === 'string' && params.requestId.trim()
+      ? `run_${params.requestId.trim().slice(0, 96).replace(/[^a-zA-Z0-9_-]/g, '_')}`
+      : '';
+
+  return runUnifiedStateMutation<{
+    status: 'created' | 'duplicate' | 'not_eligible' | 'invalid';
+    reason?: string;
+    run?: UnifiedDungeonRun;
+    rpgState: UnifiedRpgExtendedState;
+  }>(db, userId, (current) => {
+    const runs = Array.isArray(current.rpgState.dungeonRuns) ? current.rpgState.dungeonRuns : [];
+    if (cleanRequestId) {
+      const existing = runs.find((r) => r.runId === cleanRequestId);
+      if (existing) {
+        return {
+          next: current,
+          changed: false,
+          result: { status: 'duplicate', run: existing, rpgState: current.rpgState },
+        };
+      }
+    }
+
+    let consumedKey = false;
+    const nextInventory = { ...current.rpgState.relicInventory };
+    if (params.grade === 's_rank') {
+      const viaRank =
+        current.character.branchStats.combat.verifiedFocusSessions >=
+        S_RANK_GATE_MIN_VERIFIED_SESSIONS;
+      if (!viaRank) {
+        const keySlot =
+          (nextInventory.hidden_dungeon_key || 0) > 0
+            ? 'hidden_dungeon_key'
+            : (nextInventory.dungeon_key || 0) > 0
+            ? 'dungeon_key'
+            : null;
+        if (!keySlot) {
+          return {
+            next: current,
+            changed: false,
+            result: {
+              status: 'not_eligible',
+              reason: `S-Rank gates require ${S_RANK_GATE_MIN_VERIFIED_SESSIONS} verified focus sessions or 1 Hidden Dungeon Key.`,
+              rpgState: current.rpgState,
+            },
+          };
+        }
+        nextInventory[keySlot] = (nextInventory[keySlot] || 0) - 1;
+        consumedKey = true;
+      }
+    }
+
+    const newRun: UnifiedDungeonRun = {
+      runId: cleanRequestId || `run_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      title: cleanTitle,
+      grade: params.grade,
+      status: 'active',
+      targetVerifiedSessions: GATE_TARGETS_BY_GRADE[params.grade],
+      completedVerifiedSessions: 0,
+      linkedSourceIds: [],
+      createdAt: new Date().toISOString(),
+      rewardClaimed: false,
+      ...(consumedKey ? { consumedKey: true } : {}),
+    };
+
+    const nextRpgState: UnifiedRpgExtendedState = {
+      ...current.rpgState,
+      relicInventory: nextInventory,
+      dungeonRuns: [newRun, ...runs].slice(0, MAX_SERVER_DUNGEON_RUNS),
+    };
+
+    return {
+      next: { ...current, rpgState: nextRpgState },
+      changed: true,
+      result: { status: 'created', run: newRun, rpgState: nextRpgState },
+    };
+  });
+}
+
+export async function claimServerDungeonRun(
+  db: DatabaseSchema,
+  userId: string,
+  runId: string
+): Promise<{
+  status: 'claimed' | 'already_claimed' | 'not_ready' | 'not_found';
+  run?: UnifiedDungeonRun;
+  rpgState: UnifiedRpgExtendedState;
+}> {
+  const cleanId = runId.trim();
+  return runUnifiedStateMutation<{
+    status: 'claimed' | 'already_claimed' | 'not_ready' | 'not_found';
+    run?: UnifiedDungeonRun;
+    rpgState: UnifiedRpgExtendedState;
+  }>(db, userId, (current) => {
+    const runs = Array.isArray(current.rpgState.dungeonRuns) ? current.rpgState.dungeonRuns : [];
+    const idx = runs.findIndex((r) => r.runId === cleanId);
+    if (idx < 0) {
+      return {
+        next: current,
+        changed: false,
+        result: { status: 'not_found', rpgState: current.rpgState },
+      };
+    }
+    const target = runs[idx];
+    if (target.rewardClaimed) {
+      return {
+        next: current,
+        changed: false,
+        result: { status: 'already_claimed', run: target, rpgState: current.rpgState },
+      };
+    }
+    if (target.status !== 'cleared' || target.completedVerifiedSessions < target.targetVerifiedSessions) {
+      return {
+        next: current,
+        changed: false,
+        result: { status: 'not_ready', run: target, rpgState: current.rpgState },
+      };
+    }
+
+    const updated: UnifiedDungeonRun = { ...target, rewardClaimed: true };
+    const nextRuns = runs.map((r, i) => (i === idx ? updated : r));
+    const nextRpgState: UnifiedRpgExtendedState = {
+      ...current.rpgState,
+      dungeonRuns: nextRuns,
+    };
+    return {
+      next: { ...current, rpgState: nextRpgState },
+      changed: true,
+      result: { status: 'claimed', run: updated, rpgState: nextRpgState },
+    };
+  });
+}
+
 export async function spawnNextServerBoss(
   db: DatabaseSchema,
-  userId: string
+  userId: string,
+  previousBossId?: string
 ): Promise<{
-  status: 'spawned' | 'boss_still_active';
+  status: 'spawned' | 'boss_still_active' | 'already_spawned';
   rpgState: UnifiedRpgExtendedState;
 }> {
   return runUnifiedStateMutation<{
-    status: 'spawned' | 'boss_still_active';
+    status: 'spawned' | 'boss_still_active' | 'already_spawned';
     rpgState: UnifiedRpgExtendedState;
   }>(db, userId, (current) => {
     const active = current.rpgState.activeBoss;
+    const cleanPrev = typeof previousBossId === 'string' ? previousBossId.trim() : '';
+    if (cleanPrev && cleanPrev !== active.bossId) {
+      return {
+        next: current,
+        changed: false,
+        result: { status: 'already_spawned' as const, rpgState: current.rpgState },
+      };
+    }
     if (!active.defeated) {
       return {
         next: current,
@@ -1723,6 +2005,13 @@ export async function spawnNextServerBoss(
         result: { status: 'boss_still_active' as const, rpgState: current.rpgState },
       };
     }
+    const existingDefeated = Array.isArray(current.rpgState.defeatedBossIds)
+      ? current.rpgState.defeatedBossIds
+      : [];
+    const defeatedBossIds = existingDefeated.includes(active.bossId)
+      ? existingDefeated
+      : [active.bossId, ...existingDefeated].slice(0, 50);
+
     const nextMaxHp = Math.min(2000, Math.round(active.maxHp * 1.35));
     const nextBoss: BossBattleState = {
       bossId: `boss_tier_${current.character.overallLevel}_${Date.now()}`,
@@ -1737,6 +2026,7 @@ export async function spawnNextServerBoss(
     const nextRpgState: UnifiedRpgExtendedState = {
       ...current.rpgState,
       activeBoss: nextBoss,
+      defeatedBossIds,
     };
     return {
       next: { ...current, rpgState: nextRpgState },
@@ -1798,7 +2088,11 @@ export async function claimServerUnifiedQuest(
     }
 
     const claimRes = claimUnifiedQuestRewardOnce(def, entry, claimEventId, nowIso, tz);
-    if (claimRes.status === 'not_ready' || claimRes.status === 'already_claimed') {
+    if (
+      claimRes.status === 'not_ready' ||
+      claimRes.status === 'already_claimed' ||
+      claimRes.status === 'self_reported_no_verified_reward'
+    ) {
       return {
         next: current,
         changed: false,
@@ -1849,4 +2143,10 @@ export async function claimServerUnifiedQuest(
   });
 }
 
-export { COSMETIC_SHOP_CATALOG, CORE_UNIFIED_QUESTS, CORE_SKILL_TREE };
+export {
+  COSMETIC_SHOP_CATALOG,
+  CORE_UNIFIED_QUESTS,
+  CORE_SKILL_TREE,
+  CANONICAL_CATALOG_VERSION,
+  CANONICAL_ITEM_CATALOG,
+};

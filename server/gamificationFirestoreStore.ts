@@ -296,3 +296,76 @@ export async function hydrateGamificationSourceFromFirestore(
 
   return false;
 }
+
+export type UnifiedHydratableSource = 'habit' | 'study_revision' | 'study_goal';
+
+/**
+ * Cold-start point-document hydration for Unified RPG verification sources not covered
+ * by legacy `hydrateGamificationSourceFromFirestore`. Reads at most 1 existing user
+ * subcollection doc (`habits`, `study_revisions`, or `study_goals`); zero new collections
+ * and zero listeners (Firebase Spark compliant).
+ */
+export async function hydrateUnifiedSourceFromFirestore(
+  db: DatabaseSchema,
+  userId: string,
+  source: UnifiedHydratableSource,
+  sourceId: string
+): Promise<boolean> {
+  if (!sourceId || !isDurableFirebaseUserId(userId) || !hasServiceAccountCredentials()) {
+    return false;
+  }
+
+  try {
+    const adminDb = getAdminFirestore();
+    const userRef = adminDb.collection('users').doc(userId);
+
+    if (source === 'habit') {
+      const target = db as unknown as { habits?: Array<Record<string, unknown>> };
+      target.habits = target.habits || [];
+      const snap = await userRef.collection('habits').doc(sourceId).get();
+      if (!snap.exists) return false;
+      const raw = snap.data() as Record<string, unknown> | undefined;
+      if (!raw || raw.deletedAt) return false;
+      const hydrated = { ...raw, id: sourceId, userId };
+      const idx = target.habits.findIndex((h) => h.id === sourceId && h.userId === userId);
+      if (idx >= 0) target.habits[idx] = hydrated;
+      else target.habits.push(hydrated);
+      return true;
+    }
+
+    if (source === 'study_revision') {
+      db.studyRevisions = db.studyRevisions || [];
+      const snap = await userRef.collection('study_revisions').doc(sourceId).get();
+      if (!snap.exists) return false;
+      const raw = snap.data() as Record<string, unknown> | undefined;
+      if (!raw || raw.deletedAt) return false;
+      const hydrated = {
+        ...raw,
+        id: sourceId,
+        userId,
+      } as unknown as NonNullable<DatabaseSchema['studyRevisions']>[number];
+      const idx = db.studyRevisions.findIndex((r) => r.id === sourceId && r.userId === userId);
+      if (idx >= 0) db.studyRevisions[idx] = hydrated;
+      else db.studyRevisions.push(hydrated);
+      return true;
+    }
+
+    if (source === 'study_goal') {
+      const target = db as unknown as { studyGoals?: Array<Record<string, unknown>> };
+      target.studyGoals = target.studyGoals || [];
+      const snap = await userRef.collection('study_goals').doc(sourceId).get();
+      if (!snap.exists) return false;
+      const raw = snap.data() as Record<string, unknown> | undefined;
+      if (!raw || raw.deletedAt) return false;
+      const hydrated = { ...raw, id: sourceId, userId };
+      const idx = target.studyGoals.findIndex((g) => g.id === sourceId && g.userId === userId);
+      if (idx >= 0) target.studyGoals[idx] = hydrated;
+      else target.studyGoals.push(hydrated);
+      return true;
+    }
+  } catch {
+    // Non-fatal fallback; authoritative verifier decides strictly from hydrated db state.
+  }
+
+  return false;
+}

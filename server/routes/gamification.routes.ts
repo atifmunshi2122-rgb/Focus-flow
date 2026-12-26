@@ -14,14 +14,18 @@ import {
   persistUserGamificationToFirestore,
 } from '../gamificationFirestoreStore.js';
 import {
+  CANONICAL_CATALOG_VERSION,
+  CANONICAL_ITEM_CATALOG,
   COSMETIC_SHOP_CATALOG,
   CORE_SKILL_TREE,
   CORE_UNIFIED_QUESTS,
   RELIC_EXCHANGE_CATALOG,
   buildUnifiedProfileResponse,
+  claimServerDungeonRun,
   claimServerUnifiedQuest,
   completeServerPromotionTrial,
   computeVerifiedLegacyCoinCap,
+  createServerDungeonRun,
   equipServerCosmeticItem,
   getUserTimezone,
   loadUnifiedServerState,
@@ -203,9 +207,17 @@ gamificationRouter.post('/gamification/unified-event', asyncHandler(async (req: 
     const db = dbService.getRawDatabase();
     // Never trust client `verified`, `occurredAt`, or `metadata.durationMinutes` — server derives all from DB.
     const habitDate =
-      type === 'HABIT_COMPLETED' && typeof metadata?.habitDate === 'string' && metadata.habitDate.trim()
+      type === 'HABIT_COMPLETED' && typeof metadata?.habitDate === 'string'
         ? metadata.habitDate.trim()
         : undefined;
+    if (type === 'HABIT_COMPLETED' && (!habitDate || !/^\d{4}-\d{2}-\d{2}$/.test(habitDate))) {
+      res.status(400).json({
+        status: 'ineligible',
+        reason: 'invalid_or_missing_habit_date',
+        error: 'HABIT_COMPLETED requires metadata.habitDate in YYYY-MM-DD format.',
+      });
+      return;
+    }
     const result = await recordServerUnifiedEvent(db, userId, {
       eventId: eventId.trim(),
       sourceKey: sourceKey.trim(),
@@ -246,6 +258,8 @@ gamificationRouter.get('/gamification/unified-wallet', asyncHandler(async (req: 
       inventory: state.inventory,
       catalog: COSMETIC_SHOP_CATALOG,
       relicCatalog: RELIC_EXCHANGE_CATALOG,
+      canonicalCatalog: CANONICAL_ITEM_CATALOG,
+      catalogVersion: CANONICAL_CATALOG_VERSION,
       maxAllowedLegacyCoins: computeVerifiedLegacyCoinCap(db, userId),
     });
   } catch (err) {
@@ -504,15 +518,93 @@ gamificationRouter.post('/gamification/unified-wallet/use-relic', asyncHandler(a
   }
 }));
 
+gamificationRouter.post('/gamification/unified-dungeons', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  const { title, grade, requestId } = req.body || {};
+  if (
+    typeof title !== 'string' ||
+    !title.trim() ||
+    (grade !== 'normal' && grade !== 'hard' && grade !== 's_rank')
+  ) {
+    res.status(400).json({ error: 'Valid Gate title and grade (normal|hard|s_rank) are required.' });
+    return;
+  }
+  try {
+    const db = dbService.getRawDatabase();
+    const result = await createServerDungeonRun(db, userId, {
+      title: title.trim(),
+      grade,
+      requestId: typeof requestId === 'string' ? requestId : undefined,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    if (result.status === 'not_eligible') {
+      res.status(403).json(result);
+      return;
+    }
+    if (result.status === 'invalid') {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to create server dungeon gate' });
+  }
+}));
+
+gamificationRouter.post('/gamification/unified-dungeons/:runId/claim', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  const runId = typeof req.params.runId === 'string' ? req.params.runId.trim() : '';
+  if (!runId) {
+    res.status(400).json({ error: 'runId is required' });
+    return;
+  }
+  try {
+    const db = dbService.getRawDatabase();
+    const result = await claimServerDungeonRun(db, userId, runId);
+    res.setHeader('Cache-Control', 'no-store');
+    if (result.status === 'not_found') {
+      res.status(404).json(result);
+      return;
+    }
+    if (result.status === 'not_ready') {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to claim dungeon gate' });
+  }
+}));
+
 gamificationRouter.post('/gamification/unified-rpg/spawn-next-boss', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   if (!userId) {
     res.status(401).json({ error: 'Authentication required' });
     return;
   }
+  const previousBossId =
+    typeof req.body?.previousBossId === 'string' && req.body.previousBossId.trim()
+      ? req.body.previousBossId.trim()
+      : undefined;
   try {
     const db = dbService.getRawDatabase();
-    const result = await spawnNextServerBoss(db, userId);
+    const result = await spawnNextServerBoss(db, userId, previousBossId);
     res.setHeader('Cache-Control', 'no-store');
     if (result.status === 'boss_still_active') {
       res.status(409).json(result);

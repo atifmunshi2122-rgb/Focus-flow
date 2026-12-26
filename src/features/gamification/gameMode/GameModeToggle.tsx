@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Crown, GraduationCap, Sparkles, Swords, X } from 'lucide-react';
 import { useApp } from '../../../context/AppContext.tsx';
 import {
@@ -18,7 +19,15 @@ import { loadHunterState } from '../hunterSystemEngine.ts';
 import { PROGRESSION_UPDATED_EVENT } from '../progressionDispatcher.ts';
 import { ThemeBadge, ThemeButton } from '../../../components/ui/ThemePrimitives.tsx';
 
-export const GameModeToggle: React.FC = () => {
+interface GameModeToggleProps {
+  fullWidth?: boolean;
+  onActionComplete?: () => void;
+}
+
+export const GameModeToggle: React.FC<GameModeToggleProps> = ({
+  fullWidth = false,
+  onActionComplete,
+}) => {
   const { user, firebaseUser, setCurrentTab } = useApp();
   const uid = resolveOwnerUid(firebaseUser?.uid, user?.id);
 
@@ -64,6 +73,7 @@ export const GameModeToggle: React.FC = () => {
   const handleToggleClick = () => {
     if (settings.gameModeEnabled) {
       setCurrentTab('hunter_system');
+      onActionComplete?.();
       return;
     }
     setSelectedTheme(settings.activeTheme);
@@ -98,7 +108,7 @@ export const GameModeToggle: React.FC = () => {
       <button
         type="button"
         onClick={handleToggleClick}
-        className={`cursor-pointer hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[34px] rounded-lg border text-xs font-semibold transition-all shrink-0 ${
+        className={`cursor-pointer ${fullWidth ? 'inline-flex w-full justify-center' : 'hidden md:inline-flex'} items-center gap-1.5 px-2.5 py-1.5 min-h-[34px] rounded-lg border text-xs font-semibold transition-all shrink-0 whitespace-nowrap ${
           settings.gameModeEnabled
             ? ''
             : 'border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]'
@@ -143,17 +153,22 @@ export const GameModeToggle: React.FC = () => {
         )}
       </button>
 
-      {modalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Awaken Game Mode"
-        >
+      {modalOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
           <div
-            className="w-full max-w-lg rounded-2xl border bg-slate-900/95 p-5 text-slate-100 shadow-2xl"
-            style={{ borderColor: selectedSkin.borderHex }}
+            data-ff-portal-overlay="game-mode-modal"
+            className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm overflow-y-auto"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Awaken Game Mode"
+            onClick={() => setModalOpen(false)}
           >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-lg max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-2xl border bg-slate-900/95 p-5 text-slate-100 shadow-2xl my-auto"
+              style={{ borderColor: selectedSkin.borderHex }}
+            >
             <div className="flex items-start justify-between gap-3">
               <div>
                 <div
@@ -310,12 +325,13 @@ export const GameModeToggle: React.FC = () => {
               <ThemeButton variant="secondary" onClick={() => setModalOpen(false)}>
                 Cancel
               </ThemeButton>
-              <ThemeButton variant="primary" onClick={handleAwaken}>
+              <ThemeButton variant="primary" onClick={() => { handleAwaken(); onActionComplete?.(); }}>
                 <Sparkles className="h-4 w-4" /> Awaken Game Mode
               </ThemeButton>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </>
   );

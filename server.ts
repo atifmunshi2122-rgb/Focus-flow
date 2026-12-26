@@ -3,6 +3,8 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { apiRouter } from './server/routes.js';
 import { securityHeaders, corsHandler, errorHandler, configureTrustProxy } from './server/security.js';
+import { requestContextMiddleware } from './server/observability.js';
+import { buildHealthPayload, buildReadinessPayload } from './server/version.js';
 import { setupGracefulShutdown } from './server/shutdown.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -18,22 +20,22 @@ async function startServer() {
   const port = cliPort || (envPort ? parseInt(envPort, 10) : 3000);
   const isProd = process.env.NODE_ENV === 'production';
 
+  app.use(requestContextMiddleware);
   app.use(securityHeaders);
   app.use(corsHandler);
   app.use(express.json({ limit: '5mb' }));
 
-  // Health-check endpoints for load balancers, orchestrators and uptime monitoring
+  // Health-check & readiness endpoints (canonical version, zero DB writes, zero secrets)
   const healthCheck = (_req: express.Request, res: express.Response) => {
-    res.status(200).json({
-      status: 'healthy',
-      timestamp: new Date().toISOString(),
-      uptimeSeconds: Math.floor(process.uptime()),
-      ...(isProd ? {} : { environment: process.env.NODE_ENV || 'development' }),
-      version: '1.8.0',
-    });
+    res.status(200).json(buildHealthPayload({ includeEnvironment: !isProd }));
+  };
+  const readinessCheck = (_req: express.Request, res: express.Response) => {
+    res.status(200).json(buildReadinessPayload({ platform: 'local' }));
   };
   app.get('/health', healthCheck);
   app.get('/api/health', healthCheck);
+  app.get('/ready', readinessCheck);
+  app.get('/api/ready', readinessCheck);
 
   // Mount API routes
   app.use('/api', apiRouter);

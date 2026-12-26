@@ -19,7 +19,7 @@ import type {
   UnifiedRankStageId,
   UnifiedRankStageSpec,
 } from './unifiedRpgTypes.ts';
-import { STREAK_REWARDS, XP_REWARDS } from '../reward-config.ts';
+import { STREAK_REWARDS, UNIFIED_EXTRA_XP_REWARDS, XP_REWARDS } from '../reward-config.ts';
 import { calculateFocusSessionXP } from '../xp-calculator.ts';
 
 const RECENT_EVENT_LIMIT = 500;
@@ -261,7 +261,7 @@ export function resolveUnifiedActivityPolicy(event: UnifiedActivityEvent): Unifi
       };
     case 'STUDY_REVISION_COMPLETED':
       return {
-        overallXp: 20,
+        overallXp: UNIFIED_EXTRA_XP_REWARDS.study_revision,
         academicDelta: 1,
         combatDelta: 0,
         questProgressDelta: 1,
@@ -303,7 +303,7 @@ export function resolveUnifiedActivityPolicy(event: UnifiedActivityEvent): Unifi
       };
     case 'HABIT_COMPLETED':
       return {
-        overallXp: 5,
+        overallXp: UNIFIED_EXTRA_XP_REWARDS.habit_completion,
         academicDelta: 0,
         combatDelta: 1,
         questProgressDelta: 1,

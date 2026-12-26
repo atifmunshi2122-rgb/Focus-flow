@@ -1,44 +1,25 @@
 # UNIFIED_RPG_FINAL_INTEGRATION_REPORT.md
 
-## 1. Base Commit & Scope
-- **Branch:** `main`
-- **Pushed Baseline Commit:** `18dad15` (`v2.0.0`, CI green — 1,419/1,419 tests passing)
-- **Current Pass (Phases 1–4):** P0 Security Hardening (Habit Date Verification & Streak Milestone Allowlist) + P1 Timezone-Aware Quests & Server Timestamps + Phase 2 Single XP Policy Parity + Phase 3 One Currency (Exact Legacy Cap, Reviewed Import UI, Relic Exchange on Universal Wallet) + Phase 4 Unified RPG Extended State Server Sync (Skill Tree, Boss, Dungeon, Legion, Relics). Local uncommitted changes; no commit, push, or deploy performed.
+## 1. Current Baseline & Phase Summary
+- **Branch:** `feat/prod-readiness-p0` (`HEAD`: `f0d4d0245f6491e37a1106454e4cc137f64fda7e`, tag `v2.1.0`)
+- **Master Pack Audit Reference:** [docs/unified-rpg/MASTER_PACK_PHASE_0_AUDIT.md](./docs/unified-rpg/MASTER_PACK_PHASE_0_AUDIT.md)
+- **Status:** Phases 0–9 implemented locally (uncommitted); **no commit, push, deploy, or production migration performed**.
+- **Release Readiness & Test Evidence:** See [UNIFIED_RPG_RELEASE_READINESS_REPORT.md](./UNIFIED_RPG_RELEASE_READINESS_REPORT.md).
 
-## 2. Phase 1 — P0 Security, Timezone & Server Timestamps
-1. **P0 Habit Date Verification (`server/unifiedRpgServerService.ts`, `server/routes/gamification.routes.ts`):**
-   - `HABIT_COMPLETED` now verifies exact `YYYY-MM-DD` membership in persisted `habit.completedDates` (never mints a canonical key from an unverified client date).
-   - Forged or missing dates are rejected with `403 unverified_habit_date`; valid dates apply once and deduplicate on replay.
-2. **P0 Streak Milestone Allowlist (`server/unifiedRpgServerService.ts`):**
-   - `STREAK_MILESTONE_REACHED` strictly validates `sourceRecordId` against canonical `STREAK_REWARDS` keys (`3`, `7`, `30`).
-   - Arbitrary integers (e.g., `1`, `5`, `15`) are rejected with `403 invalid_streak_milestone`.
-3. **P1 Timezone-Aware Quests & Server Timestamps (`unifiedSystemsEngine.ts`, `server/unifiedRpgServerService.ts`, `server/routes/gamification.routes.ts`):**
-   - Daily (`YYYY-MM-DD`) and Weekly (`YYYY-Www`) quest period keys now compute in the user's configured timezone (`db.userSettings`, default `Asia/Kolkata`) instead of UTC-only.
-   - `POST /gamification/unified-event` ignores client-supplied `occurredAt` and derives timestamps strictly from persisted DB records / server clock.
+## 2. Completed Phases (Master Pack v1.0)
+- **Phase 0 — Read-Only Audit:** Mapped 35/35 Master Pack docs and 33 repo files; logged P0/P1/P2 gaps, 4-way catalog mismatch, Firestore 1 MiB sizing simulation, and 10 open product/balance decisions.
+- **Phase 1 — Verified Event Pipeline:** Preserved explicit `evidence.dateStr` → `metadata.habitDate` in `mapVerifiedEventToUnifiedEvent`; rejected missing/malformed `habitDate` on server (no `"today"` fallback); added cold-start Firestore point reads for `habits`, `study_revisions`, and `study_goals`; added structured `recordUnifiedRpgEventWithResult`; integrated durable Unified retry outbox and removed redundant concurrent `/unified-event` when `/gamification/award` already mirrored.
+- **Phase 2 — One XP & Rank Authority:** Centralized inline revision (`20`) and habit (`5`) XP into `UNIFIED_EXTRA_XP_REWARDS`; switched `AchievementPassportModuleView.tsx` to `getUnifiedRpgViewModel()` + `resolveUnifiedStageArtwork()` (zero automatic Firestore reads); removed dead legacy `rankInfo`/`rankProgression`/`xpCap`/`xpPct` memos from `HunterSystemView.tsx`.
+- **Phase 3 — Universal Wallet & Canonical Catalog:** Created shared `src/features/gamification/unified/canonicalCatalog.ts` imported by both server & UI (`xpMultiplier: 0`); blocked destructive `shadow_stone` consumption; resolved `hidden_dungeon_key` (with legacy `dungeon_key` alias fallback); wired signed-in Relic Exchange & Relic/Loot Vault to canonical IDs and server prices; labelled Guest mode `Local / Offline`.
+- **Phase 4 — One Legion Roster:** Aligned server `ALLOWED_ALLY_BONUS_STATS` to canonical 5 stats (`STR, INT, VIT, AGI, LUK`); replaced permanent `uid+name+stat` `requestId` with fresh UUID retained across retries (`pendingSummonReqRef`); updated `unifiedServerSnap` immediately on summon; wired Summoning Altar & Plinth Hall to server `relicInventory.shadow_stone` & `legionSoldiers`.
+- **Phase 5 — Boss Battle & Skill Effects:** Wired `resolveUnlockedSkillEffects()` into `computeServerBossDamage()` (`xpMultiplier: 0`); recorded `defeatedBossIds` once; added `previousBossId` idempotency guard to `spawnNextServerBoss()`; displayed server Boss phase & active Skill bonuses in UI.
+- **Phase 6 — Server-Backed Dungeon Gates:** Added `UnifiedDungeonRun[]` (capped at 25 runs) inside `unifiedState.rpgState` plus `POST /gamification/unified-dungeons` & `POST /gamification/unified-dungeons/:runId/claim`; enforced S-Rank rank/key eligibility (`300` verified focus sessions or 1 `hidden_dungeon_key`), atomic key consume, `linkedSourceIds` deduplication, and one-time claim; wired `HunterSystemView.tsx` Dungeons tab to server runs.
+- **Phase 7 — Unified Quest Center:** Eliminated unnecessary Firestore write on `self_reported_no_verified_reward` claims; changed misleading `Claim +X XP` button in `DailyMissionsPanel.tsx` to `View in Quest Center`; displayed server timezone & `periodKey` in `SystemQuestsSection.tsx`.
+- **Phase 8 — Legacy Compatibility & Doc-Size Guard:** Extended `unifiedMigrationPreview.ts` with read-only `buildLegacyHunterAssetsPreview()` (Soldiers, Loot/Shop, Boss, Gates — `writePerformed: false`, `requiresApproval: true`) and `measureUnifiedStateBytes()` (safe/warning/over-limit vs Firestore 1 MiB).
+- **Phase 9 — UI & Copy Truthfulness:** Added explicit `Server Synced` vs `Local / Offline` badges across Overview, Relic Exchange, Loot Vault, Legion, and Dungeons; gated celebration banners strictly on confirmed `applied`/`used`/`summoned`/`created` responses (never duplicates).
 
-## 3. Phase 2 — One Progression Authority (Single XP Policy)
-- `resolveUnifiedActivityPolicy` in `src/features/gamification/unified/unifiedRpgEngine.ts` now imports canonical `XP_REWARDS`, `STREAK_REWARDS`, and `calculateFocusSessionXP` directly from `reward-config.ts` and `xp-calculator.ts`:
-  - `STUDY_TOPIC_MASTERED`: **30 XP** (matches `XP_REWARDS.topic_completion`)
-  - `STUDY_GOAL_COMPLETED`: **25 XP** (matches `XP_REWARDS.daily_goal`)
-  - `TASK_COMPLETED`: **10 XP** (matches `XP_REWARDS.task_completion`)
-  - `ACHIEVEMENT_UNLOCKED`: **50 XP** (matches `XP_REWARDS.achievement`)
-  - `STREAK_MILESTONE_REACHED`: **30 / 75 / 300 XP** for `3 / 7 / 30` days (matches `STREAK_REWARDS`)
-  - `VERIFIED_FOCUS_SESSION_COMPLETED` / `VERIFIED_STUDY_SESSION_COMPLETED`: `calculateFocusSessionXP(durationMinutes)` (`25m = 20 XP`, `30m = 24 XP`).
-
-## 4. Phase 3 — One Currency (Single Universal Coin Wallet)
-1. **Exact Legacy Coin Cap (`server/unifiedRpgServerService.ts`):** `computeVerifiedLegacyCoinCap` updated to `verifiedFocus * 25 + verifiedTopics * 20 + verifiedTasks * 10` (capped at 2,500) matching legacy Hunter's 25 Coins/focus rate, and exposed as `wallet.maxAllowedLegacyCoins` in `GET /gamification/unified-profile` and `GET /gamification/unified-wallet`.
-2. **Reviewed Legacy Coin Import UI (`src/lib/api.ts`, `UnifiedRpgOverviewPanel.tsx`):** `api.migrateLegacyHunterCoins(legacyCoins, reviewedImport: boolean)` now requires explicit confirmation (no silent default `true`), and `UnifiedRpgOverviewPanel.tsx` exposes a user-facing **Review & Import Legacy Coins** banner showing local balance vs server-verified cap before one-time import.
-3. **Relic Exchange on Universal Wallet (`server/unifiedRpgServerService.ts`, `gamification.routes.ts`, `api.ts`, `HunterSystemView.tsx`):** Added `POST /gamification/unified-wallet/purchase-relic` (`purchaseServerRelicItem`) and wired Tab 5 Relic Exchange in `HunterSystemView.tsx` to spend from the Universal Coin Wallet when signed in (keeping `buyHunterShopItem` strictly as guest/offline fallback).
-
-## 5. Phase 4 — Unified RPG State Server Sync (Zero New Collections)
-- Extended `unifiedState` inside the existing `users/{uid}/gamification/state` document with `rpgState: UnifiedRpgExtendedState`:
-  - `unlockedSkillIds` (persisted via `POST /gamification/unified-skills/unlock` — spends retroactive/earned SP and enforces prerequisite nodes)
-  - `activeBoss` & `activeDungeon` (auto-advance on verified activity events)
-  - `legionSoldiers` (persisted via `POST /gamification/unified-rpg/summon-ally`, consuming `shadow_stone` from `rpgState.relicInventory`)
-  - `relicInventory` (updated atomically on Universal Wallet Relic Exchange purchases)
-- Added a compact collapsible **Unified Skill Tree & Server RPG Sync** section in `UnifiedRpgOverviewPanel.tsx`.
-
-## 6. Verification & Remaining Manual QA
-- Automated verification run locally after Phase 1–4 edits: `npm run typecheck`, Unified RPG & Gamification unit test suites (including new Phase 1–4 regression tests in `test/unified_rpg_cutover.test.ts`), `npm run build`, and `git diff --check`.
-- **Still Pending:** Interactive authenticated browser walkthrough across mobile (`360×800`, `390×844`) and desktop (`1024px`, `1440px`) viewports.
-- **Untouched:** `firestore.rules`, Firebase config, `vercel.json`, `package.json`. No commit, push, or deploy performed.
+## 3. Guardrails Preserved
+- `firestore.rules`, Firebase project config, and production data: **untouched**.
+- New Firestore collections or listeners: **0**.
+- Penalty System: **inactive**.
+- Unapproved balance/reward/price changes: **none** (open product decisions listed in Phase 0 §8 remain untouched).

@@ -1361,7 +1361,7 @@ const MainContent: React.FC = () => {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-4 right-4 z-[60] flex items-center gap-3 px-4 py-3 rounded-2xl border border-[var(--ff-accent-border)] bg-[var(--ff-surface-elevated)] shadow-2xl text-xs"
+          className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] lg:bottom-20 left-3 sm:left-auto right-3 sm:right-5 z-[60] flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl border border-[var(--ff-accent-border)] bg-[var(--ff-surface-elevated)] shadow-2xl text-xs"
         >
           <span className="font-semibold text-[var(--ff-text-primary)]">
             New version available

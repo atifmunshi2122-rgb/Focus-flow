@@ -75,6 +75,7 @@ export default function GamificationHUD({
                 <img
                   src={playerAvatarUrl}
                   alt={displayName}
+                  referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
                 />
               ) : (
@@ -220,22 +221,22 @@ export default function GamificationHUD({
             </button>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={onOpenAchievements}
-              className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs min-h-[38px] ${VIRUS_UI.subtleButton}`}
+              className={`flex-1 min-w-[116px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs min-h-[38px] ${VIRUS_UI.subtleButton}`}
             >
-              <Award className="w-3.5 h-3.5 text-[var(--virus-accent-soft,#B8A0FF)]" />
-              <span>Achievements</span>
+              <Award className="w-3.5 h-3.5 text-[var(--virus-accent-soft,#B8A0FF)] shrink-0" />
+              <span className="truncate">Achievements</span>
             </button>
             <button
               type="button"
               onClick={onOpenLeaderboard}
-              className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs min-h-[38px] ${VIRUS_UI.subtleButton}`}
+              className={`flex-1 min-w-[112px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs min-h-[38px] ${VIRUS_UI.subtleButton}`}
             >
-              <Trophy className="w-3.5 h-3.5 text-amber-400" />
-              <span>Leaderboard</span>
+              <Trophy className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span className="truncate">Leaderboard</span>
             </button>
 
             {onOpenNotifications && (

@@ -146,7 +146,7 @@ export const BinauralBeatsController: React.FC = () => {
       </div>
 
       {/* Active Preset Frequency Breakdown */}
-      <div className="text-[11px] text-[var(--ff-text-muted)] flex items-center justify-between pt-1 border-t border-[var(--ff-border)]">
+      <div className="text-[11px] text-[var(--ff-text-muted)] flex flex-wrap items-center justify-between gap-1 pt-1 border-t border-[var(--ff-border)]">
         <span>
           Left Carrier: <strong className="text-[var(--ff-text-primary)]">{activePreset.baseFreq} Hz</strong> • Right:{' '}
           <strong className="text-[var(--ff-text-primary)]">{activePreset.baseFreq + activePreset.beatFreq} Hz</strong> (Δ{' '}

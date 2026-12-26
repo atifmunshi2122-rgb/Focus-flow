@@ -20,12 +20,18 @@ if (cleanupTimer.unref) {
   cleanupTimer.unref();
 }
 
+export type RateLimitFailurePolicy = 'local_fallback' | 'strict_local_fallback' | 'fail_closed';
+export type RateLimitRouteClass = 'general' | 'sensitive' | 'public_callback';
+export type RateLimitStoreHealth = 'shared' | 'not_configured' | 'degraded' | 'unavailable';
+
 export interface RateLimitOptions {
   windowMs?: number;
   maxRequests?: number;
   message?: string;
   keyPrefix?: string;
   store?: RateLimitStore;
+  failurePolicy?: RateLimitFailurePolicy;
+  routeClass?: RateLimitRouteClass;
 }
 
 export interface RateLimitResult {
@@ -37,19 +43,42 @@ export interface RateLimitStore {
   increment(key: string, windowMs: number): Promise<RateLimitResult>;
 }
 
+export interface RateLimitStoreStatus {
+  status: RateLimitStoreHealth;
+  configured: boolean;
+  fallbackCount: number;
+  lastErrorAt: string | null;
+}
+
+const ATOMIC_INCR_PEXPIRE_LUA =
+  'local c = redis.call("INCR", KEYS[1]); local t = redis.call("PTTL", KEYS[1]); if c == 1 or t < 0 then redis.call("PEXPIRE", KEYS[1], ARGV[1]); t = tonumber(ARGV[1]); end; return {c, t}';
+
+function isValidUpstashUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Shared Redis REST rate-limit store (Upstash-compatible, zero extra npm deps).
- * Enabled automatically when UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN are set.
+ * Uses a single atomic Lua EVAL via Upstash REST pipeline so concurrent first hits
+ * always set PEXPIRE atomically and never leave a key without TTL.
  */
-function createUpstashRedisStore(restUrl: string, restToken: string): RateLimitStore {
+export function createUpstashRedisStore(
+  restUrl: string,
+  restToken: string,
+  timeoutMs = 1500
+): RateLimitStore {
   const baseUrl = restUrl.replace(/\/+$/, '');
   return {
     async increment(key: string, windowMs: number): Promise<RateLimitResult> {
-      const windowSec = Math.max(1, Math.ceil(windowMs / 1000));
+      const safeWindowMs = Math.max(1000, Math.round(windowMs));
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 1500);
+      const timeout = setTimeout(() => controller.abort(), timeoutMs);
       try {
-        // Atomic INCR + EXPIRE (NX on first hit) via Upstash REST pipeline
         const resp = await fetch(`${baseUrl}/pipeline`, {
           method: 'POST',
           headers: {
@@ -57,27 +86,31 @@ function createUpstashRedisStore(restUrl: string, restToken: string): RateLimitS
             'Content-Type': 'application/json',
           },
           body: JSON.stringify([
-            ['INCR', key],
-            ['PTTL', key],
+            ['EVAL', ATOMIC_INCR_PEXPIRE_LUA, '1', key, String(safeWindowMs)],
           ]),
           signal: controller.signal,
         });
         if (!resp.ok) {
           throw new Error(`Redis REST status ${resp.status}`);
         }
-        const data = (await resp.json()) as Array<{ result?: number }>;
-        const count = Number(data?.[0]?.result ?? 1);
-        let pttl = Number(data?.[1]?.result ?? -1);
-
-        if (count === 1 || pttl < 0) {
-          await fetch(`${baseUrl}/expire/${encodeURIComponent(key)}/${windowSec}`, {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${restToken}` },
-            signal: controller.signal,
-          }).catch(() => undefined);
-          pttl = windowMs;
+        const data = (await resp.json()) as Array<{ result?: unknown; error?: string }>;
+        if (!Array.isArray(data) || data.length === 0) {
+          throw new Error('Redis REST malformed pipeline response');
         }
-        return { count, resetAt: Date.now() + Math.max(1000, pttl) };
+        const first = data[0];
+        if (first?.error) {
+          throw new Error('Redis REST command error');
+        }
+        if (!Array.isArray(first?.result) || first.result.length < 2) {
+          throw new Error('Redis REST malformed EVAL tuple');
+        }
+        const count = Number(first.result[0]);
+        const pttl = Number(first.result[1]);
+        if (!Number.isFinite(count) || count < 1 || !Number.isFinite(pttl)) {
+          throw new Error('Redis REST non-numeric counter/ttl');
+        }
+        const effectiveTtlMs = pttl > 0 ? pttl : safeWindowMs;
+        return { count, resetAt: Date.now() + Math.max(1000, effectiveTtlMs) };
       } finally {
         clearTimeout(timeout);
       }
@@ -87,12 +120,16 @@ function createUpstashRedisStore(restUrl: string, restToken: string): RateLimitS
 
 let cachedSharedStore: RateLimitStore | null | undefined;
 let warnedMissingSharedStore = false;
+let sharedStoreDegraded = false;
+let sharedStoreConsecutiveFailures = 0;
+let sharedStoreFallbackCount = 0;
+let sharedStoreLastErrorAt: string | null = null;
 
 function getSharedRateLimitStore(): RateLimitStore | null {
   if (cachedSharedStore !== undefined) return cachedSharedStore;
   const url = process.env.UPSTASH_REDIS_REST_URL?.trim();
   const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
-  if (url && token) {
+  if (url && token && isValidUpstashUrl(url)) {
     cachedSharedStore = createUpstashRedisStore(url, token);
     return cachedSharedStore;
   }
@@ -103,15 +140,46 @@ function getSharedRateLimitStore(): RateLimitStore | null {
   ) {
     warnedMissingSharedStore = true;
     console.warn(
-      '[Security] Shared rate-limit store (UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN) is not configured. Using per-instance in-memory Map fallback.'
+      '[Security] Shared rate-limit store (UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN) is not configured or invalid. Using per-instance in-memory Map fallback.'
     );
   }
   return null;
 }
 
+/**
+ * Returns truthful, secret-safe rate-limit store status for health/readiness telemetry.
+ */
+export function getRateLimitStoreStatus(): RateLimitStoreStatus {
+  const store = getSharedRateLimitStore();
+  if (!store) {
+    return {
+      status: 'not_configured',
+      configured: false,
+      fallbackCount: sharedStoreFallbackCount,
+      lastErrorAt: sharedStoreLastErrorAt,
+    };
+  }
+  let status: RateLimitStoreHealth = 'shared';
+  if (sharedStoreConsecutiveFailures >= 3) {
+    status = 'unavailable';
+  } else if (sharedStoreDegraded) {
+    status = 'degraded';
+  }
+  return {
+    status,
+    configured: true,
+    fallbackCount: sharedStoreFallbackCount,
+    lastErrorAt: sharedStoreLastErrorAt,
+  };
+}
+
 export function _resetRateLimitStoreForTests(): void {
   cachedSharedStore = undefined;
   warnedMissingSharedStore = false;
+  sharedStoreDegraded = false;
+  sharedStoreConsecutiveFailures = 0;
+  sharedStoreFallbackCount = 0;
+  sharedStoreLastErrorAt = null;
 }
 
 function incrementInMemory(key: string, windowMs: number): RateLimitResult {
@@ -238,24 +306,32 @@ export const rateLimitPresets = {
     keyPrefix: 'rl:auth',
     windowMs: 60_000,
     maxRequests: 20,
+    routeClass: 'sensitive',
+    failurePolicy: 'strict_local_fallback',
     message: 'Too many authentication attempts. Please wait a minute and try again.',
   },
   aiChat: {
     keyPrefix: 'rl:ai',
     windowMs: 60_000,
     maxRequests: 20,
+    routeClass: 'sensitive',
+    failurePolicy: 'strict_local_fallback',
     message: 'AI chat rate limit exceeded. Please wait a moment before sending another message.',
   },
   publicCallback: {
     keyPrefix: 'rl:callback',
     windowMs: 60_000,
     maxRequests: 30,
+    routeClass: 'public_callback',
+    failurePolicy: 'strict_local_fallback',
     message: 'Too many callback requests. Please wait a minute and try again.',
   },
   inviteAccept: {
     keyPrefix: 'rl:invite',
     windowMs: 60_000,
     maxRequests: 10,
+    routeClass: 'sensitive',
+    failurePolicy: 'strict_local_fallback',
     message: 'Too many invitation acceptance attempts. Please wait a minute and try again.',
   },
 } as const satisfies Record<string, RateLimitOptions>;
@@ -264,13 +340,14 @@ export const rateLimitPresets = {
  * Sliding-window rate limiting middleware for Express.
  * Uses a shared Redis REST store (Upstash-compatible) when configured via
  * UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN, or an explicit `options.store`.
- * Falls back safely to an in-process Map for single-instance/local environments.
+ * Applies explicit route-class failure policies and reports truthful X-RateLimit-Store headers.
  */
 export function rateLimiter(options: RateLimitOptions = {}) {
   const windowMs = options.windowMs || 60_000; // 1 minute window
   const maxRequests = options.maxRequests || 300;
   const message = options.message || 'Too many requests. Please slow down and try again.';
   const keyPrefix = options.keyPrefix || 'rl:global';
+  const failurePolicy: RateLimitFailurePolicy = options.failurePolicy || 'local_fallback';
 
   return (req: Request, res: Response, next: NextFunction): void => {
     const authUser = (req as unknown as { auth?: { userId?: string } }).auth?.userId;
@@ -279,15 +356,20 @@ export function rateLimiter(options: RateLimitOptions = {}) {
       ? `${keyPrefix}:usr:${authUser}:${req.method}`
       : `${keyPrefix}:ip:${clientIp}:${req.method}`;
 
-    const applyResult = (record: RateLimitResult) => {
-      const remaining = Math.max(0, maxRequests - record.count);
+    const applyResult = (
+      record: RateLimitResult,
+      effectiveLimit: number,
+      storeMode: 'shared' | 'local_fallback' | 'local_fallback_strict'
+    ) => {
+      const remaining = Math.max(0, effectiveLimit - record.count);
       const resetSeconds = Math.max(1, Math.ceil((record.resetAt - Date.now()) / 1000));
 
-      res.setHeader('X-RateLimit-Limit', maxRequests);
+      res.setHeader('X-RateLimit-Limit', effectiveLimit);
       res.setHeader('X-RateLimit-Remaining', remaining);
       res.setHeader('X-RateLimit-Reset', resetSeconds);
+      res.setHeader('X-RateLimit-Store', storeMode);
 
-      if (record.count > maxRequests) {
+      if (record.count > effectiveLimit) {
         res.status(429).json({
           error: message,
           retryAfterSeconds: resetSeconds,
@@ -299,19 +381,50 @@ export function rateLimiter(options: RateLimitOptions = {}) {
 
     const store = options.store ?? getSharedRateLimitStore();
     if (!store) {
-      applyResult(incrementInMemory(key, windowMs));
+      applyResult(incrementInMemory(key, windowMs), maxRequests, 'local_fallback');
       return;
     }
 
     store
       .increment(key, windowMs)
-      .then((result) => applyResult(result))
+      .then((result) => {
+        sharedStoreDegraded = false;
+        sharedStoreConsecutiveFailures = 0;
+        applyResult(result, maxRequests, 'shared');
+      })
       .catch((err) => {
+        sharedStoreDegraded = true;
+        sharedStoreConsecutiveFailures += 1;
+        sharedStoreFallbackCount += 1;
+        sharedStoreLastErrorAt = new Date().toISOString();
+
         console.warn(
-          '[Security] Shared rate-limit store failed, falling back to in-memory limiter:',
-          err instanceof Error ? err.message : String(err)
+          '[Security] Shared rate-limit store failed:',
+          JSON.stringify(
+            sanitizeLogData({
+              routeClass: options.routeClass || 'general',
+              failurePolicy,
+              error: err instanceof Error ? err.message : String(err),
+            })
+          )
         );
-        applyResult(incrementInMemory(key, windowMs));
+
+        if (failurePolicy === 'fail_closed') {
+          res.setHeader('X-RateLimit-Store', 'unavailable');
+          res.status(503).json({
+            error: 'Rate limit service temporarily unavailable. Please retry shortly.',
+            code: 'RATE_LIMIT_STORE_UNAVAILABLE',
+          });
+          return;
+        }
+
+        if (failurePolicy === 'strict_local_fallback') {
+          const strictLimit = Math.max(1, Math.floor(maxRequests / 2));
+          applyResult(incrementInMemory(key, windowMs), strictLimit, 'local_fallback_strict');
+          return;
+        }
+
+        applyResult(incrementInMemory(key, windowMs), maxRequests, 'local_fallback');
       });
   };
 }
@@ -564,8 +677,15 @@ export function corsHandler(req: Request, res: Response, next: NextFunction): vo
  * Centralized production error handling middleware.
  */
 export function errorHandler(err: unknown, req: Request, res: Response, _next: NextFunction): void {
+  const reqCtx = (req as unknown as Record<symbol, { requestId?: string } | undefined>)[
+    Symbol.for('focusflow.requestContext')
+  ];
+  const requestId = reqCtx?.requestId;
+
   const sanitized = sanitizeLogData(
-    err instanceof Error ? { message: err.message, stack: err.stack } : { error: err }
+    err instanceof Error
+      ? { ...(requestId ? { requestId } : {}), message: err.message, stack: err.stack }
+      : { ...(requestId ? { requestId } : {}), error: err }
   );
   console.error('[API Error]', JSON.stringify(sanitized));
 
@@ -576,6 +696,7 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
 
   res.status(500).json({
     error: isProd ? 'Internal Server Error' : errorMessage,
+    ...(requestId ? { requestId } : {}),
     timestamp: new Date().toISOString(),
   });
 }

@@ -126,10 +126,10 @@ export const DailyMissionsPanel: React.FC<DailyMissionsPanelProps> = ({
                   ) : canClaim ? (
                     <button
                       type="button"
-                      onClick={() => onClaim(m)}
+                      onClick={() => (onOpenQuestCenter ? onOpenQuestCenter() : onClaim(m))}
                       className="cursor-pointer px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-[var(--virus-accent,#9878FF)] text-[#0B1020] hover:opacity-90 transition-opacity"
                     >
-                      Claim +{m.rewardXP} XP
+                      View in Quest Center
                     </button>
                   ) : (
                     <span className="text-[#929CB1]">In Progress</span>

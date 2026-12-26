@@ -19,6 +19,15 @@ export const STREAK_REWARDS: Record<number, number> = {
   30: 300,
 };
 
+/**
+ * Canonical XP rewards for verified Unified RPG activities not covered by legacy `XPSource`.
+ * Centralized here so server & client share one single source of truth (zero inline constants).
+ */
+export const UNIFIED_EXTRA_XP_REWARDS = {
+  study_revision: 20,
+  habit_completion: 5,
+} as const;
+
 export const LEVEL_MILESTONES: Array<{
   level: number;
   title: string;

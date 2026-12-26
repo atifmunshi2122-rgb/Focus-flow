@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useApp } from '../../context/AppContext.tsx';
 import { useTimerStore } from '../../context/timerStore.ts';
@@ -76,6 +76,32 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
   const activeStyle = getStyleDefinition(effectiveThemeConfig.styleId);
   const [isScrolled, setIsScrolled] = useState(false);
   const [utilitiesOpen, setUtilitiesOpen] = useState(false);
+  const utilitiesRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!utilitiesOpen) return;
+    const onOutside = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        (target && utilitiesRef.current?.contains(target)) ||
+        target?.closest?.('[data-ff-portal-overlay]')
+      ) {
+        return;
+      }
+      setUtilitiesOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setUtilitiesOpen(false);
+    };
+    document.addEventListener('mousedown', onOutside);
+    document.addEventListener('touchstart', onOutside, { passive: true });
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onOutside);
+      document.removeEventListener('touchstart', onOutside);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [utilitiesOpen]);
 
   const isPaused = !isRunning && (
     timerEngine === 'stopwatch'
@@ -336,8 +362,8 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
           </kbd>
         </motion.button>
 
-        {/* Secondary Utilities: Inline on xl+, compact overflow menu on sm..lg */}
-        <div className="hidden xl:flex items-center gap-1.5">
+        {/* Secondary Utilities: Inline on 2xl+, clean overflow menu on sm..<2xl so Play/Pause & actions never clip off-screen */}
+        <div className="hidden 2xl:flex items-center gap-1.5">
           <GameModeToggle />
           <AmbientMixerPopover />
           <button
@@ -381,52 +407,64 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
           </motion.button>
         </div>
 
-        {/* Compact Overflow Utilities Menu (< xl) to prevent header title truncation */}
-        <div className="relative xl:hidden hidden sm:block shrink-0">
+        {/* Compact Overflow Utilities Menu (< 2xl) to keep Mini Timer Play/Pause, Bell & Quick Action inside the viewport */}
+        <div ref={utilitiesRef} className="relative 2xl:hidden hidden sm:block shrink-0">
           <button
             type="button"
             onClick={() => setUtilitiesOpen((v) => !v)}
             aria-expanded={utilitiesOpen}
             aria-label="Workspace utilities menu"
-            title="Audio Mixer, Privacy Blur, Scratchpad & Shortcuts"
+            title="Game Mode, Audio Mixer, Privacy Blur, Scratchpad & Shortcuts"
             className="flex items-center justify-center p-2 min-w-[38px] min-h-[38px] rounded-lg border border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)] transition-colors"
             style={{ borderRadius: 'var(--ff-radius-button)' }}
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
           </button>
           {utilitiesOpen && (
-            <div className="absolute right-0 top-full mt-2 w-56 rounded-xl bg-[var(--ff-surface-elevated)] border border-[var(--ff-border-color)] shadow-2xl p-2 z-50 space-y-1">
-              <div className="px-2 py-1 flex items-center justify-between text-xs text-[var(--ff-text-secondary)]">
-                <span>Ambient Mixer</span>
-                <GameModeToggle />
-          <AmbientMixerPopover />
+            <div className="absolute right-0 top-full mt-2 w-60 max-w-[calc(100vw-1rem)] max-h-[calc(100dvh-5rem)] overflow-y-auto rounded-xl bg-[var(--ff-surface-elevated)] border border-[var(--ff-border-color)] shadow-2xl p-2 z-50 space-y-1.5">
+              <div className="px-1 pt-0.5">
+                <GameModeToggle fullWidth onActionComplete={() => setUtilitiesOpen(false)} />
               </div>
-              <button
-                type="button"
-                onClick={() => { togglePrivacyBlur(); setUtilitiesOpen(false); }}
-                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]"
-              >
-                {privacyBlur ? <EyeOff className="w-3.5 h-3.5 text-amber-400" /> : <Eye className="w-3.5 h-3.5" />}
-                <span>{privacyBlur ? 'Disable Privacy Blur' : 'Privacy Blur (Shift+H)'}</span>
-              </button>
-              {onOpenQuickCapture && (
+              <div className="px-2.5 py-1.5 flex items-center justify-between gap-2 rounded-lg bg-[var(--ff-surface-muted)]/60 text-xs text-[var(--ff-text-secondary)]">
+                <span className="font-medium">Ambient Mixer</span>
+                <AmbientMixerPopover />
+              </div>
+              <div className="border-t border-[var(--ff-border-color)]/60 pt-1 space-y-0.5">
                 <button
                   type="button"
-                  onClick={() => { onOpenQuickCapture(); setUtilitiesOpen(false); }}
+                  onClick={() => { togglePrivacyBlur(); setUtilitiesOpen(false); }}
                   className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]"
                 >
-                  <NotebookPen className="w-3.5 h-3.5" />
-                  <span>Quick Scratchpad (Alt+N)</span>
+                  {privacyBlur ? <EyeOff className="w-3.5 h-3.5 text-amber-400 shrink-0" /> : <Eye className="w-3.5 h-3.5 shrink-0" />}
+                  <span>{privacyBlur ? 'Disable Privacy Blur' : 'Privacy Blur (Shift+H)'}</span>
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => { setKeyboardShortcutsGuideOpen(true); setUtilitiesOpen(false); }}
-                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]"
-              >
-                <Keyboard className="w-3.5 h-3.5" />
-                <span>Keyboard Shortcuts (?)</span>
-              </button>
+                {onOpenQuickCapture && (
+                  <button
+                    type="button"
+                    onClick={() => { onOpenQuickCapture(); setUtilitiesOpen(false); }}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]"
+                  >
+                    <NotebookPen className="w-3.5 h-3.5 shrink-0" />
+                    <span>Quick Scratchpad (Alt+N)</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => { setKeyboardShortcutsGuideOpen(true); setUtilitiesOpen(false); }}
+                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]"
+                >
+                  <Keyboard className="w-3.5 h-3.5 shrink-0" />
+                  <span>Keyboard Shortcuts (?)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setCurrentTab('settings'); setUtilitiesOpen(false); }}
+                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]"
+                >
+                  <Palette className="w-3.5 h-3.5 shrink-0" />
+                  <span>Theme Studio ({activeStyle.name})</span>
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -434,9 +472,9 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
         {/* Rule-Based Notifications Bell */}
         <NotificationCenter />
 
-        {/* Floating Mini Timer Indicator (Stable layout capsule with zero overlap) */}
+        {/* Floating Mini Timer Indicator (Always visible from md+ with zero clipping) */}
         <div
-          className="hidden xl:flex items-center gap-1.5 2xl:gap-2 px-2 2xl:px-2.5 py-1.5 text-xs font-mono font-medium border transition-colors select-none shrink-0"
+          className="hidden md:flex items-center gap-1.5 2xl:gap-2 px-2 2xl:px-2.5 py-1.5 text-xs font-mono font-medium border transition-colors select-none shrink-0"
           style={{
             borderRadius: 'var(--ff-radius-button)',
             background: isRunning
@@ -505,7 +543,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
         <button
           type="button"
           onClick={() => setCurrentTab('settings')}
-          className="hidden xl:flex items-center gap-1.5 px-2 2xl:px-2.5 py-1.5 text-xs font-semibold border transition-colors shrink-0"
+          className="hidden 2xl:flex items-center gap-1.5 px-2 2xl:px-2.5 py-1.5 text-xs font-semibold border transition-colors shrink-0"
           style={{
             borderRadius: 'var(--ff-radius-button)',
             background: 'var(--ff-accent-soft)',
@@ -522,7 +560,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
         {/* Google Sheets Sync Pill */}
         {googleSpreadsheetId ? (
           <div
-            className="hidden sm:flex items-center gap-1.5 px-2 2xl:px-2.5 py-1.5 text-xs border shrink-0"
+            className="hidden xl:flex items-center gap-1.5 px-2 2xl:px-2.5 py-1.5 text-xs border shrink-0"
             style={{
               borderRadius: 'var(--ff-radius-button)',
               background:
@@ -637,6 +675,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
                 <img
                   src={firebaseUser.photoURL}
                   alt={firebaseUser.displayName || 'User'}
+                  referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
                 />
               ) : (

@@ -1101,12 +1101,12 @@ export const GamificationHubView: React.FC = () => {
               )}
 
               {/* Row 1: XP Breakdown + Weekly XP Analytics + Daily Study & Upcoming Milestones */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+              <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
                 {/* XP Breakdown */}
                 <div
                   className={`${
-                    virusPrefs.dashboardHighlights.showWeeklyChart ? 'lg:col-span-4' : 'lg:col-span-6'
-                  } ${VIRUS_UI.card} p-4 sm:p-5 flex flex-col justify-between gap-4`}
+                    virusPrefs.dashboardHighlights.showWeeklyChart ? 'xl:col-span-4' : 'xl:col-span-6'
+                  } ${VIRUS_UI.card} p-4 sm:p-5 flex flex-col justify-between gap-4 min-w-0`}
                 >
                   <div className="space-y-3">
                     <h2 className="text-sm font-semibold text-[#F4F5FA] flex items-center gap-2">
@@ -1151,7 +1151,7 @@ export const GamificationHubView: React.FC = () => {
 
                 {/* Interactive Weekly XP Analytics Chart */}
                 {virusPrefs.dashboardHighlights.showWeeklyChart && (
-                  <div className={`lg:col-span-5 ${VIRUS_UI.card} p-4 sm:p-5 flex flex-col justify-between gap-4`}>
+                  <div className={`xl:col-span-5 ${VIRUS_UI.card} p-4 sm:p-5 flex flex-col justify-between gap-4 min-w-0`}>
                     <div className="flex items-center justify-between gap-2">
                       <div>
                         <h2 className="text-sm font-semibold text-[#F4F5FA] flex items-center gap-2">
@@ -1226,8 +1226,8 @@ export const GamificationHubView: React.FC = () => {
                 {/* Daily Study Progress + Upcoming Milestones */}
                 <div
                   className={`${
-                    virusPrefs.dashboardHighlights.showWeeklyChart ? 'lg:col-span-3' : 'lg:col-span-6'
-                  } flex flex-col gap-4`}
+                    virusPrefs.dashboardHighlights.showWeeklyChart ? 'xl:col-span-3' : 'xl:col-span-6'
+                  } flex flex-col gap-4 min-w-0`}
                 >
                   <div className={`${VIRUS_UI.card} p-4 space-y-3 flex-1`}>
                     <div className="flex items-center justify-between gap-2">
@@ -1275,15 +1275,15 @@ export const GamificationHubView: React.FC = () => {
                     </div>
 
                     {upcomingMilestones.nextLevelMilestone && (
-                      <div className={`${VIRUS_UI.elevated} px-3 py-2 flex items-center justify-between gap-2 text-xs`}>
-                        <div className="flex items-center gap-2 min-w-0">
+                      <div className={`${VIRUS_UI.elevated} px-3 py-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs`}>
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
                           <Gift className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                           <span className="truncate text-[#F4F5FA]">
                             Lv.{upcomingMilestones.nextLevelMilestone.level}{' '}
                             {upcomingMilestones.nextLevelMilestone.title}
                           </span>
                         </div>
-                        <span className="text-[10px] text-[var(--virus-accent-soft,#B8A0FF)] font-medium shrink-0">
+                        <span className="text-[10px] text-[var(--virus-accent-soft,#B8A0FF)] font-medium text-right shrink-0 max-w-full truncate">
                           {upcomingMilestones.nextLevelMilestone.reward}
                         </span>
                       </div>
@@ -1295,11 +1295,11 @@ export const GamificationHubView: React.FC = () => {
                         onClick={() => setSelectedAchievement(upcomingMilestones.lockedAch!)}
                         className={`cursor-pointer w-full text-left ${VIRUS_UI.elevated} hover:border-[var(--virus-accent-border,rgba(152,120,255,0.45))] px-3 py-2 space-y-1.5 transition-colors`}
                       >
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-semibold text-[#F4F5FA] truncate">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="font-semibold text-[#F4F5FA] truncate min-w-0">
                             {upcomingMilestones.lockedAch.title}
                           </span>
-                          <span className="font-mono text-[11px] text-[var(--virus-accent-soft,#B8A0FF)] tabular-nums">
+                          <span className="font-mono text-[11px] text-[var(--virus-accent-soft,#B8A0FF)] tabular-nums shrink-0 whitespace-nowrap">
                             +{upcomingMilestones.lockedAch.rewardXP} XP
                           </span>
                         </div>
@@ -1322,7 +1322,7 @@ export const GamificationHubView: React.FC = () => {
 
               {/* Row 2: Personal Records & Performance Statistics */}
               {virusPrefs.dashboardHighlights.showPersonalRecords && (
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
                   <div className={`${VIRUS_UI.card} p-3.5 flex items-center justify-between gap-2`}>
                     <div className="min-w-0">
                       <div className="text-[11px] text-[#929CB1] truncate">Focus Time</div>
@@ -1386,11 +1386,11 @@ export const GamificationHubView: React.FC = () => {
               )}
 
               {/* Row 3: Featured Achievements + Recent Activities */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+              <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
                 <div
                   className={`${
-                    virusPrefs.dashboardHighlights.showRecentActivities ? 'lg:col-span-7' : 'lg:col-span-12'
-                  } ${VIRUS_UI.card} p-4 sm:p-5 space-y-3`}
+                    virusPrefs.dashboardHighlights.showRecentActivities ? 'xl:col-span-7' : 'xl:col-span-12'
+                  } ${VIRUS_UI.card} p-4 sm:p-5 space-y-3 min-w-0`}
                 >
                   <div className="flex items-center justify-between">
                     <h3 className="text-sm font-semibold text-[#F4F5FA] flex items-center gap-2">
@@ -1437,7 +1437,7 @@ export const GamificationHubView: React.FC = () => {
                 </div>
 
                 {virusPrefs.dashboardHighlights.showRecentActivities && (
-                  <div className={`lg:col-span-5 ${VIRUS_UI.card} p-4 sm:p-5 space-y-3`}>
+                  <div className={`xl:col-span-5 ${VIRUS_UI.card} p-4 sm:p-5 space-y-3 min-w-0`}>
                     <div className="flex items-center justify-between">
                       <h3 className="text-sm font-semibold text-[#F4F5FA] flex items-center gap-2">
                         <History className="w-4 h-4 text-emerald-400" />

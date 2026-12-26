@@ -179,7 +179,8 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
               {vm.isLoading
                 ? 'Loading canonical progression…'
                 : `Unified Lv.${vm.overallLevel} · ${vm.rankLabel} (${vm.overallXp.toLocaleString()} XP) · ${vm.coins} Universal Coins`}{' '}
-              • Verified quests award Coins only (0 XP double-minting)
+              • Verified quests award Coins only (0 XP double-minting) • TZ:{' '}
+              {serverSnap?.timezone || 'Asia/Kolkata'}
               {(state.pendingOfflineSources?.length ?? 0) > 0
                 ? ` • ${state.pendingOfflineSources!.length} pending verification`
                 : ''}
@@ -221,7 +222,7 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
         </div>
 
         {/* Canonical Verified Unified Quests (Server-Persisted) */}
-        <div className="grid gap-2.5 sm:grid-cols-2">
+        <div className="grid gap-2.5 grid-cols-1 xl:grid-cols-2">
           {CORE_UNIFIED_QUESTS.map((def) => {
             const entry = unifiedQuestProgress[def.id];
             const current = entry?.progress ?? 0;
@@ -233,34 +234,39 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
             return (
               <div
                 key={def.id}
-                className="rounded-xl border border-current/10 p-3.5 space-y-2 text-xs"
+                className="min-w-0 overflow-hidden rounded-xl border border-current/10 p-3.5 space-y-2 text-xs"
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="font-semibold flex items-center gap-1.5">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1 basis-[180px]">
+                    <div className="font-semibold flex items-center gap-1.5 min-w-0">
                       {isVerified ? (
                         <ShieldCheck className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
                       ) : (
                         <CheckCircle2 className="h-3.5 w-3.5 text-slate-400 shrink-0" />
                       )}
-                      <span className="truncate">{def.title}</span>
+                      <span className="break-words">{def.title}</span>
                     </div>
-                    <div className="text-[11px] opacity-70 mt-0.5">{def.description}</div>
+                    <div className="text-[11px] opacity-70 mt-0.5 break-words">{def.description}</div>
                   </div>
-                  <ThemeBadge tone={isClaimed ? 'success' : isVerified ? 'info' : 'neutral'}>
-                    {isVerified ? (
-                      <span className="inline-flex items-center gap-1">
-                        <Coins className="h-3 w-3" /> +{def.rewardCoins} Coins
-                      </span>
-                    ) : (
-                      'Self-Reported · 0 XP'
-                    )}
-                  </ThemeBadge>
+                  <div className="shrink-0 whitespace-nowrap">
+                    <ThemeBadge tone={isClaimed ? 'success' : isVerified ? 'info' : 'neutral'}>
+                      {isVerified ? (
+                        <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                          <Coins className="h-3 w-3 shrink-0" /> +{def.rewardCoins} Coins
+                        </span>
+                      ) : (
+                        <span className="whitespace-nowrap">Self-Reported · 0 XP</span>
+                      )}
+                    </ThemeBadge>
+                  </div>
                 </div>
 
                 <div className="space-y-1">
-                  <div className="flex justify-between text-[11px] opacity-75 font-mono tabular-nums">
-                    <span>{def.cadence.toUpperCase()}</span>
+                  <div className="flex flex-wrap justify-between gap-1 text-[11px] opacity-75 font-mono tabular-nums">
+                    <span>
+                      {def.cadence.toUpperCase()}
+                      {entry?.periodKey ? ` · ${entry.periodKey}` : ''}
+                    </span>
                     <span>
                       {current}/{def.target} ({pct}%)
                     </span>
@@ -273,8 +279,8 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between gap-2 pt-0.5">
-                  <span className="text-[10px] opacity-65">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <span className="text-[10px] opacity-65 min-w-0 flex-1">
                     {isVerified
                       ? 'Auto-tracked from verified activities'
                       : 'Personal habit check-in (no verified rewards)'}
@@ -301,29 +307,37 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
           })}
         </div>
 
-        <form onSubmit={handleCreatePersonal} className="grid gap-2 sm:grid-cols-4 pt-2 border-t border-current/10">
+        <form onSubmit={handleCreatePersonal} className="grid gap-2 grid-cols-1 sm:grid-cols-4 pt-2 border-t border-current/10">
           <input
+            id="personal-quest-title"
+            name="personalQuestTitle"
             type="text"
+            aria-label="Personal quest title"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="New self-reported personal quest (0 verified XP)..."
-            className="ff-input sm:col-span-2"
+            className="ff-input sm:col-span-2 min-w-0"
           />
           <input
+            id="personal-quest-objective"
+            name="personalQuestObjective"
             type="text"
+            aria-label="Personal quest objective"
             value={objectiveLabel}
             onChange={(e) => setObjectiveLabel(e.target.value)}
             placeholder="Objective (e.g. Solve 5 problems)"
-            className="ff-input"
+            className="ff-input min-w-0"
           />
-          <div className="flex gap-2">
+          <div className="flex gap-2 min-w-0">
             <input
+              id="personal-quest-target"
+              name="personalQuestTarget"
               type="number"
               min={1}
               max={100}
               value={target}
               onChange={(e) => setTarget(Number(e.target.value) || 1)}
-              className="ff-input w-20"
+              className="ff-input w-20 shrink-0"
               aria-label="Target count"
             />
             <ThemeButton type="submit" variant="primary" disabled={!title.trim()}>

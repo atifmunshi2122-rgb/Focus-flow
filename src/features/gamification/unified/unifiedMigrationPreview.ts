@@ -159,3 +159,164 @@ export function buildUnifiedMigrationPreview(
     writePerformed: false,
   };
 }
+
+import type { HunterSystemState } from '../hunterSystemEngine.ts';
+import { LEGACY_UNMAPPED_ITEMS, findCanonicalItem } from './canonicalCatalog.ts';
+
+export const FIRESTORE_DOC_LIMIT_BYTES = 1_048_576;
+export const UNIFIED_DOC_WARN_BYTES = 700_000;
+
+export interface LegacyHunterAssetsPreview {
+  ownerUid: string;
+  generatedAt: string;
+  soldiers: {
+    totalCount: number;
+    preservedIds: string[];
+    sameNameCount: number;
+  };
+  items: {
+    canonicalExact: Array<{ id: string; count: number; source: 'loot' | 'shopInventory' }>;
+    unmappedLegacyOnly: Array<{ id: string; count: number; reason: string }>;
+    xpMultiplierBlocked: Array<{ id: string; count: number; reason: string }>;
+  };
+  boss: {
+    bossName: string;
+    weekKey: string;
+    status: string;
+    damageDealtPomodoros: number;
+    recommendedPomodoros: number;
+  };
+  dungeons: {
+    totalCount: number;
+    activeCount: number;
+    clearedCount: number;
+    preservedRunIds: string[];
+  };
+  discrepancies: string[];
+  requiresApproval: true;
+  writePerformed: false;
+}
+
+/**
+ * Pure read-only migration preview for legacy Hunter Soldiers, Loot/Shop inventory,
+ * Weekend Boss history, and Dungeons/Gates. Never writes or silently converts items.
+ */
+export function buildLegacyHunterAssetsPreview(
+  hunter: HunterSystemState,
+  nowIso = new Date().toISOString()
+): LegacyHunterAssetsPreview {
+  const discrepancies: string[] = [];
+
+  const soldiers = Array.isArray(hunter.soldiers) ? hunter.soldiers : [];
+  const nameCounts = new Map<string, number>();
+  for (const s of soldiers) {
+    const key = s.name.trim().toLowerCase();
+    nameCounts.set(key, (nameCounts.get(key) || 0) + 1);
+  }
+  const sameNameCount = Array.from(nameCounts.values()).filter((n) => n > 1).length;
+  if (sameNameCount > 0) {
+    discrepancies.push(
+      `${sameNameCount} ally name(s) appear multiple times with distinct IDs — all IDs preserved separately.`
+    );
+  }
+
+  const canonicalExact: LegacyHunterAssetsPreview['items']['canonicalExact'] = [];
+  const unmappedLegacyOnly: LegacyHunterAssetsPreview['items']['unmappedLegacyOnly'] = [];
+  const xpMultiplierBlocked: LegacyHunterAssetsPreview['items']['xpMultiplierBlocked'] = [];
+
+  const classify = (id: string, count: number, source: 'loot' | 'shopInventory') => {
+    if (!count || count <= 0) return;
+    const canonical = findCanonicalItem(id);
+    if (canonical) {
+      canonicalExact.push({ id: canonical.id, count, source });
+      return;
+    }
+    const notice = LEGACY_UNMAPPED_ITEMS.find((u) => u.legacyId === id);
+    if (notice?.reason === 'xp_multiplier_blocked') {
+      xpMultiplierBlocked.push({ id, count, reason: notice.note });
+      discrepancies.push(`Blocked XP-multiplier legacy item "${id}" (x${count}) — preserved read-only.`);
+    } else {
+      unmappedLegacyOnly.push({
+        id,
+        count,
+        reason: notice?.note || 'No canonical server equivalent; preserved read-only.',
+      });
+      discrepancies.push(`Unmapped legacy item "${id}" (x${count}) — not auto-aliased.`);
+    }
+  };
+
+  for (const [id, count] of Object.entries(hunter.loot || {})) {
+    classify(id, Number(count || 0), 'loot');
+  }
+  for (const [id, count] of Object.entries(hunter.shopInventory || {})) {
+    classify(id, Number(count || 0), 'shopInventory');
+  }
+
+  const dungeons = Array.isArray(hunter.dungeons) ? hunter.dungeons : [];
+  const activeCount = dungeons.filter((d) => d.status === 'active').length;
+  const clearedCount = dungeons.filter((d) => d.status === 'cleared').length;
+  if (activeCount > 1) {
+    discrepancies.push(
+      `Found ${activeCount} simultaneous active Gates — server dungeonRuns supports up to 25 preserved runs.`
+    );
+  }
+
+  return {
+    ownerUid: hunter.uid,
+    generatedAt: nowIso,
+    soldiers: {
+      totalCount: soldiers.length,
+      preservedIds: soldiers.map((s) => s.id),
+      sameNameCount,
+    },
+    items: {
+      canonicalExact,
+      unmappedLegacyOnly,
+      xpMultiplierBlocked,
+    },
+    boss: {
+      bossName: hunter.weekendBoss.bossName,
+      weekKey: hunter.weekendBoss.weekKey,
+      status: hunter.weekendBoss.status,
+      damageDealtPomodoros: hunter.weekendBoss.damageDealtPomodoros,
+      recommendedPomodoros: hunter.weekendBoss.recommendedPomodoros,
+    },
+    dungeons: {
+      totalCount: dungeons.length,
+      activeCount,
+      clearedCount,
+      preservedRunIds: dungeons.map((d) => d.id),
+    },
+    discrepancies,
+    requiresApproval: true,
+    writePerformed: false,
+  };
+}
+
+/**
+ * Pure serialized byte-size estimator for Spark/Firestore 1 MiB document limit safety.
+ */
+export function measureUnifiedStateBytes(state: unknown): {
+  bytes: number;
+  limitBytes: number;
+  warnBytes: number;
+  status: 'safe' | 'warning' | 'over_limit';
+  percentOfLimit: number;
+} {
+  const json = JSON.stringify(state) || '';
+  const bytes = new TextEncoder().encode(json).length;
+  const percentOfLimit = Math.round((bytes / FIRESTORE_DOC_LIMIT_BYTES) * 1000) / 10;
+  const status =
+    bytes >= FIRESTORE_DOC_LIMIT_BYTES
+      ? 'over_limit'
+      : bytes >= UNIFIED_DOC_WARN_BYTES
+      ? 'warning'
+      : 'safe';
+  return {
+    bytes,
+    limitBytes: FIRESTORE_DOC_LIMIT_BYTES,
+    warnBytes: UNIFIED_DOC_WARN_BYTES,
+    status,
+    percentOfLimit,
+  };
+}

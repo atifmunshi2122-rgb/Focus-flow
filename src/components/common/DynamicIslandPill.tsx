@@ -94,10 +94,10 @@ export const DynamicIslandPill: React.FC = () => {
     <div
       role="region"
       aria-label="Live Activity Pill"
-      className={`fixed left-1/2 -translate-x-1/2 z-40 pointer-events-auto max-w-[calc(100vw-1.5rem)] transition-all duration-200 ${
+      className={`fixed z-40 pointer-events-auto max-w-[calc(100vw-4.75rem)] sm:max-w-[calc(100vw-2rem)] transition-all duration-200 ${
         isFullAppPreview
-          ? 'top-[calc(4.25rem+env(safe-area-inset-top))] sm:top-auto sm:bottom-[calc(10rem+env(safe-area-inset-bottom))] lg:bottom-[5.25rem]'
-          : 'top-[calc(4.25rem+env(safe-area-inset-top))] sm:top-auto sm:bottom-[calc(4.75rem+env(safe-area-inset-bottom))] lg:bottom-5'
+          ? 'left-3 sm:left-1/2 sm:-translate-x-1/2 bottom-[calc(8.75rem+env(safe-area-inset-bottom))] sm:bottom-[calc(10rem+env(safe-area-inset-bottom))] lg:bottom-[5.25rem]'
+          : 'left-3 sm:left-1/2 sm:-translate-x-1/2 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] sm:bottom-[calc(4.75rem+env(safe-area-inset-bottom))] lg:bottom-5'
       }`}
     >
       <style>{`
@@ -107,7 +107,7 @@ export const DynamicIslandPill: React.FC = () => {
         }
       `}</style>
 
-      <div className="relative overflow-hidden rounded-full bg-[#090f1f]/92 text-slate-100 border border-white/15 backdrop-blur-xl shadow-[0_12px_40px_-8px_rgba(2,6,23,0.75)] px-3.5 py-2 flex items-center gap-3">
+      <div className="relative overflow-hidden rounded-full bg-[#090f1f]/92 text-slate-100 border border-white/15 backdrop-blur-xl shadow-[0_12px_40px_-8px_rgba(2,6,23,0.75)] px-2.5 sm:px-3.5 py-1.5 sm:py-2 flex items-center gap-2 sm:gap-3">
         {/* Progress hairline along bottom edge */}
         {timerActive && (
           <div className="absolute bottom-0 inset-x-4 h-[2px] bg-white/10 rounded-full overflow-hidden">
@@ -169,7 +169,7 @@ export const DynamicIslandPill: React.FC = () => {
           )}
 
           {timerActive && (
-            <DocumentPipTriggerButton compact />
+            <DocumentPipTriggerButton compact className="hidden sm:inline-flex" />
           )}
 
           {timerActive && (

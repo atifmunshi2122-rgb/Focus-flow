@@ -489,7 +489,7 @@ var init_currency = __esm({
 // server/db.ts
 import fs from "fs";
 import path from "path";
-import crypto from "crypto";
+import crypto2 from "crypto";
 import os from "os";
 function isVercelRuntime() {
   return process.env.VERCEL === "1" || Boolean(process.env.VERCEL_ENV);
@@ -3103,7 +3103,7 @@ var init_db = __esm({
           }
         }
         const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-        const vaultId = data.id || `vlt_${crypto.randomUUID ? crypto.randomUUID() : Date.now() + "_" + Math.random().toString(36).slice(2, 8)}`;
+        const vaultId = data.id || `vlt_${crypto2.randomUUID ? crypto2.randomUUID() : Date.now() + "_" + Math.random().toString(36).slice(2, 8)}`;
         const currency = data.currency || "INR";
         const vault = {
           id: vaultId,
@@ -3187,7 +3187,7 @@ var init_db = __esm({
         if (vault.memberUids.length >= 2) throw new Error("Vault already has maximum members (2)");
         const now = /* @__PURE__ */ new Date();
         const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1e3).toISOString();
-        const inviteCode = options?.inviteCode || crypto.randomBytes(6).toString("hex").toUpperCase();
+        const inviteCode = options?.inviteCode || crypto2.randomBytes(6).toString("hex").toUpperCase();
         const invitation = {
           id: options?.id || `inv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           vaultId,
@@ -3849,7 +3849,7 @@ __export(vaultBackendService_exports, {
   resolveServiceAccount: () => resolveServiceAccount,
   vaultBackendService: () => vaultBackendService
 });
-import crypto2 from "crypto";
+import crypto3 from "crypto";
 import fs2 from "fs";
 import path2 from "path";
 function __setServiceAccountForTesting(sa) {
@@ -4084,7 +4084,7 @@ async function getGoogleOAuthAccessToken(sa) {
   const headerB64 = Buffer.from(JSON.stringify(header)).toString("base64url");
   const payloadB64 = Buffer.from(JSON.stringify(payload)).toString("base64url");
   const unsignedToken = `${headerB64}.${payloadB64}`;
-  const signer = crypto2.createSign("RSA-SHA256");
+  const signer = crypto3.createSign("RSA-SHA256");
   signer.update(unsignedToken);
   signer.end();
   const signature = signer.sign(sa.private_key, "base64url");
@@ -6361,6 +6361,10 @@ var STREAK_REWARDS = {
   3: 30,
   7: 75,
   30: 300
+};
+var UNIFIED_EXTRA_XP_REWARDS = {
+  study_revision: 20,
+  habit_completion: 5
 };
 var ACHIEVEMENT_CATALOG = [
   // ── 1. TASKS (12) ──────────────────────────────────────────────────────────
@@ -9193,7 +9197,7 @@ function validateAndSanitizeAvatarConfig(raw) {
 init_dateTime();
 
 // server/auth.ts
-import crypto3 from "crypto";
+import crypto4 from "crypto";
 import fs3 from "fs";
 import path3 from "path";
 
@@ -9210,13 +9214,22 @@ var cleanupTimer = setInterval(() => {
 if (cleanupTimer.unref) {
   cleanupTimer.unref();
 }
-function createUpstashRedisStore(restUrl, restToken) {
+var ATOMIC_INCR_PEXPIRE_LUA = 'local c = redis.call("INCR", KEYS[1]); local t = redis.call("PTTL", KEYS[1]); if c == 1 or t < 0 then redis.call("PEXPIRE", KEYS[1], ARGV[1]); t = tonumber(ARGV[1]); end; return {c, t}';
+function isValidUpstashUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+function createUpstashRedisStore(restUrl, restToken, timeoutMs = 1500) {
   const baseUrl = restUrl.replace(/\/+$/, "");
   return {
     async increment(key, windowMs) {
-      const windowSec = Math.max(1, Math.ceil(windowMs / 1e3));
+      const safeWindowMs = Math.max(1e3, Math.round(windowMs));
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 1500);
+      const timeout = setTimeout(() => controller.abort(), timeoutMs);
       try {
         const resp = await fetch(`${baseUrl}/pipeline`, {
           method: "POST",
@@ -9225,8 +9238,7 @@ function createUpstashRedisStore(restUrl, restToken) {
             "Content-Type": "application/json"
           },
           body: JSON.stringify([
-            ["INCR", key],
-            ["PTTL", key]
+            ["EVAL", ATOMIC_INCR_PEXPIRE_LUA, "1", key, String(safeWindowMs)]
           ]),
           signal: controller.signal
         });
@@ -9234,17 +9246,23 @@ function createUpstashRedisStore(restUrl, restToken) {
           throw new Error(`Redis REST status ${resp.status}`);
         }
         const data = await resp.json();
-        const count = Number(data?.[0]?.result ?? 1);
-        let pttl = Number(data?.[1]?.result ?? -1);
-        if (count === 1 || pttl < 0) {
-          await fetch(`${baseUrl}/expire/${encodeURIComponent(key)}/${windowSec}`, {
-            method: "POST",
-            headers: { Authorization: `Bearer ${restToken}` },
-            signal: controller.signal
-          }).catch(() => void 0);
-          pttl = windowMs;
+        if (!Array.isArray(data) || data.length === 0) {
+          throw new Error("Redis REST malformed pipeline response");
         }
-        return { count, resetAt: Date.now() + Math.max(1e3, pttl) };
+        const first = data[0];
+        if (first?.error) {
+          throw new Error("Redis REST command error");
+        }
+        if (!Array.isArray(first?.result) || first.result.length < 2) {
+          throw new Error("Redis REST malformed EVAL tuple");
+        }
+        const count = Number(first.result[0]);
+        const pttl = Number(first.result[1]);
+        if (!Number.isFinite(count) || count < 1 || !Number.isFinite(pttl)) {
+          throw new Error("Redis REST non-numeric counter/ttl");
+        }
+        const effectiveTtlMs = pttl > 0 ? pttl : safeWindowMs;
+        return { count, resetAt: Date.now() + Math.max(1e3, effectiveTtlMs) };
       } finally {
         clearTimeout(timeout);
       }
@@ -9253,11 +9271,15 @@ function createUpstashRedisStore(restUrl, restToken) {
 }
 var cachedSharedStore;
 var warnedMissingSharedStore = false;
+var sharedStoreDegraded = false;
+var sharedStoreConsecutiveFailures = 0;
+var sharedStoreFallbackCount = 0;
+var sharedStoreLastErrorAt = null;
 function getSharedRateLimitStore() {
   if (cachedSharedStore !== void 0) return cachedSharedStore;
   const url = process.env.UPSTASH_REDIS_REST_URL?.trim();
   const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
-  if (url && token) {
+  if (url && token && isValidUpstashUrl(url)) {
     cachedSharedStore = createUpstashRedisStore(url, token);
     return cachedSharedStore;
   }
@@ -9265,10 +9287,33 @@ function getSharedRateLimitStore() {
   if (!warnedMissingSharedStore && (process.env.NODE_ENV === "production" || process.env.VERCEL === "1")) {
     warnedMissingSharedStore = true;
     console.warn(
-      "[Security] Shared rate-limit store (UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN) is not configured. Using per-instance in-memory Map fallback."
+      "[Security] Shared rate-limit store (UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN) is not configured or invalid. Using per-instance in-memory Map fallback."
     );
   }
   return null;
+}
+function getRateLimitStoreStatus() {
+  const store = getSharedRateLimitStore();
+  if (!store) {
+    return {
+      status: "not_configured",
+      configured: false,
+      fallbackCount: sharedStoreFallbackCount,
+      lastErrorAt: sharedStoreLastErrorAt
+    };
+  }
+  let status = "shared";
+  if (sharedStoreConsecutiveFailures >= 3) {
+    status = "unavailable";
+  } else if (sharedStoreDegraded) {
+    status = "degraded";
+  }
+  return {
+    status,
+    configured: true,
+    fallbackCount: sharedStoreFallbackCount,
+    lastErrorAt: sharedStoreLastErrorAt
+  };
 }
 function incrementInMemory(key, windowMs) {
   const now = Date.now();
@@ -9345,24 +9390,32 @@ var rateLimitPresets = {
     keyPrefix: "rl:auth",
     windowMs: 6e4,
     maxRequests: 20,
+    routeClass: "sensitive",
+    failurePolicy: "strict_local_fallback",
     message: "Too many authentication attempts. Please wait a minute and try again."
   },
   aiChat: {
     keyPrefix: "rl:ai",
     windowMs: 6e4,
     maxRequests: 20,
+    routeClass: "sensitive",
+    failurePolicy: "strict_local_fallback",
     message: "AI chat rate limit exceeded. Please wait a moment before sending another message."
   },
   publicCallback: {
     keyPrefix: "rl:callback",
     windowMs: 6e4,
     maxRequests: 30,
+    routeClass: "public_callback",
+    failurePolicy: "strict_local_fallback",
     message: "Too many callback requests. Please wait a minute and try again."
   },
   inviteAccept: {
     keyPrefix: "rl:invite",
     windowMs: 6e4,
     maxRequests: 10,
+    routeClass: "sensitive",
+    failurePolicy: "strict_local_fallback",
     message: "Too many invitation acceptance attempts. Please wait a minute and try again."
   }
 };
@@ -9371,17 +9424,19 @@ function rateLimiter(options = {}) {
   const maxRequests = options.maxRequests || 300;
   const message = options.message || "Too many requests. Please slow down and try again.";
   const keyPrefix = options.keyPrefix || "rl:global";
+  const failurePolicy = options.failurePolicy || "local_fallback";
   return (req, res, next) => {
     const authUser = req.auth?.userId;
     const clientIp = resolveClientIp(req);
     const key = authUser ? `${keyPrefix}:usr:${authUser}:${req.method}` : `${keyPrefix}:ip:${clientIp}:${req.method}`;
-    const applyResult = (record) => {
-      const remaining = Math.max(0, maxRequests - record.count);
+    const applyResult = (record, effectiveLimit, storeMode) => {
+      const remaining = Math.max(0, effectiveLimit - record.count);
       const resetSeconds = Math.max(1, Math.ceil((record.resetAt - Date.now()) / 1e3));
-      res.setHeader("X-RateLimit-Limit", maxRequests);
+      res.setHeader("X-RateLimit-Limit", effectiveLimit);
       res.setHeader("X-RateLimit-Remaining", remaining);
       res.setHeader("X-RateLimit-Reset", resetSeconds);
-      if (record.count > maxRequests) {
+      res.setHeader("X-RateLimit-Store", storeMode);
+      if (record.count > effectiveLimit) {
         res.status(429).json({
           error: message,
           retryAfterSeconds: resetSeconds
@@ -9392,15 +9447,42 @@ function rateLimiter(options = {}) {
     };
     const store = options.store ?? getSharedRateLimitStore();
     if (!store) {
-      applyResult(incrementInMemory(key, windowMs));
+      applyResult(incrementInMemory(key, windowMs), maxRequests, "local_fallback");
       return;
     }
-    store.increment(key, windowMs).then((result) => applyResult(result)).catch((err) => {
+    store.increment(key, windowMs).then((result) => {
+      sharedStoreDegraded = false;
+      sharedStoreConsecutiveFailures = 0;
+      applyResult(result, maxRequests, "shared");
+    }).catch((err) => {
+      sharedStoreDegraded = true;
+      sharedStoreConsecutiveFailures += 1;
+      sharedStoreFallbackCount += 1;
+      sharedStoreLastErrorAt = (/* @__PURE__ */ new Date()).toISOString();
       console.warn(
-        "[Security] Shared rate-limit store failed, falling back to in-memory limiter:",
-        err instanceof Error ? err.message : String(err)
+        "[Security] Shared rate-limit store failed:",
+        JSON.stringify(
+          sanitizeLogData({
+            routeClass: options.routeClass || "general",
+            failurePolicy,
+            error: err instanceof Error ? err.message : String(err)
+          })
+        )
       );
-      applyResult(incrementInMemory(key, windowMs));
+      if (failurePolicy === "fail_closed") {
+        res.setHeader("X-RateLimit-Store", "unavailable");
+        res.status(503).json({
+          error: "Rate limit service temporarily unavailable. Please retry shortly.",
+          code: "RATE_LIMIT_STORE_UNAVAILABLE"
+        });
+        return;
+      }
+      if (failurePolicy === "strict_local_fallback") {
+        const strictLimit = Math.max(1, Math.floor(maxRequests / 2));
+        applyResult(incrementInMemory(key, windowMs), strictLimit, "local_fallback_strict");
+        return;
+      }
+      applyResult(incrementInMemory(key, windowMs), maxRequests, "local_fallback");
     });
   };
 }
@@ -9556,8 +9638,10 @@ function corsHandler(req, res, next) {
   next();
 }
 function errorHandler(err, req, res, _next) {
+  const reqCtx = req[/* @__PURE__ */ Symbol.for("focusflow.requestContext")];
+  const requestId = reqCtx?.requestId;
   const sanitized = sanitizeLogData(
-    err instanceof Error ? { message: err.message, stack: err.stack } : { error: err }
+    err instanceof Error ? { ...requestId ? { requestId } : {}, message: err.message, stack: err.stack } : { ...requestId ? { requestId } : {}, error: err }
   );
   console.error("[API Error]", JSON.stringify(sanitized));
   if (res.headersSent) return;
@@ -9565,6 +9649,7 @@ function errorHandler(err, req, res, _next) {
   const errorMessage = err instanceof Error ? err.message : "Internal Server Error";
   res.status(500).json({
     error: isProd ? "Internal Server Error" : errorMessage,
+    ...requestId ? { requestId } : {},
     timestamp: (/* @__PURE__ */ new Date()).toISOString()
   });
 }
@@ -9774,7 +9859,7 @@ async function verifyFirebaseIdToken(token) {
   if (!pem) {
     throw new Error("Signing certificate not found for token key ID");
   }
-  const verifier = crypto3.createVerify("RSA-SHA256");
+  const verifier = crypto4.createVerify("RSA-SHA256");
   verifier.update(`${headerB64}.${payloadB64}`);
   verifier.end();
   const signatureValid = verifier.verify(pem, decodeBase64UrlBuffer(sigB64));
@@ -9856,7 +9941,7 @@ async function requireUserContext(req, res, next) {
   const isPublicSheetHubRequest = req.path === "/sheet-hub/sample-semester3" || req.path === "/sheet-hub/sample-semester3/" || (req.path === "/sheet-hub/inspect" || req.path === "/sheet-hub/inspect/") && req.body?.publicAccess === true || (req.path === "/sheet-hub/pull" || req.path === "/sheet-hub/pull/") && req.body?.publicAccess === true;
   if (isPublicSheetHubRequest) {
     const clientIp = resolveClientIp(req) || "localhost";
-    const pubHash = crypto3.createHash("sha256").update(`pub:${clientIp}`).digest("hex").slice(0, 16);
+    const pubHash = crypto4.createHash("sha256").update(`pub:${clientIp}`).digest("hex").slice(0, 16);
     if (!checkPublicSheetRateLimit(clientIp)) {
       res.status(429).json({ error: "Too many public sheet requests. Please wait a minute.", code: "RATE_LIMITED" });
       return;
@@ -9882,7 +9967,7 @@ async function requireUserContext(req, res, next) {
   } else {
     const clientIp = resolveClientIp(req) || "localhost";
     const clientUa = req.headers["user-agent"] || "generic";
-    const hash = crypto3.createHash("sha256").update(`${clientIp}:${clientUa}`).digest("hex").slice(0, 16);
+    const hash = crypto4.createHash("sha256").update(`${clientIp}:${clientUa}`).digest("hex").slice(0, 16);
     demoSessionId = `gst_${hash}`;
   }
   req.auth = {
@@ -12864,7 +12949,7 @@ async function pullPublicSpreadsheetTabs(input, fetchImpl = fetch) {
 }
 
 // server/routes/shared.ts
-import crypto10 from "crypto";
+import crypto11 from "crypto";
 
 // server/firebaseAdmin.ts
 import { getApps, initializeApp, cert, applicationDefault, deleteApp } from "firebase-admin/app";
@@ -15248,7 +15333,7 @@ async function ensureDriveProgressTrackerTab(spreadsheetId, accessToken, topics,
 }
 
 // server/appsScriptBridgeWorker.ts
-import crypto4 from "node:crypto";
+import crypto5 from "node:crypto";
 var AppsScriptBridgeError = class extends Error {
   constructor(message, status = 500, code = "APPS_SCRIPT_ERROR") {
     super(message);
@@ -15279,7 +15364,7 @@ function toCanonicalJson(data) {
   return JSON.stringify(canonicalizeJsonValue(data, true));
 }
 function computeAppsScriptHmac(canonicalString, secret) {
-  return crypto4.createHmac("sha256", secret).update(canonicalString, "utf8").digest("hex");
+  return crypto5.createHmac("sha256", secret).update(canonicalString, "utf8").digest("hex");
 }
 var KNOWN_TEST_SPREADSHEETS = /* @__PURE__ */ new Set([
   "FocusFlow Writeback Test",
@@ -15338,7 +15423,7 @@ async function dispatchAppsScriptWriteback(update, options = {}) {
     );
   }
   const timestamp = Date.now();
-  const nonce = crypto4.randomBytes(12).toString("hex");
+  const nonce = crypto5.randomBytes(12).toString("hex");
   const payloadData = {
     action: "write_cell",
     colLetter,
@@ -15445,10 +15530,10 @@ async function dispatchAppsScriptWriteback(update, options = {}) {
 import { Router } from "express";
 
 // server/integrations/googleCalendarService.ts
-import crypto6 from "crypto";
+import crypto7 from "crypto";
 
 // server/crypto.ts
-import crypto5 from "crypto";
+import crypto6 from "crypto";
 var ALGORITHM = "aes-256-gcm";
 var IV_LENGTH = 12;
 function resolveEncryptionKey() {
@@ -15457,7 +15542,7 @@ function resolveEncryptionKey() {
     if (/^[0-9a-fA-F]{64}$/.test(envKey)) {
       return Buffer.from(envKey, "hex");
     }
-    return crypto5.createHash("sha256").update(envKey, "utf8").digest();
+    return crypto6.createHash("sha256").update(envKey, "utf8").digest();
   }
   if (process.env.NODE_ENV === "production") {
     throw new Error(
@@ -15465,15 +15550,15 @@ function resolveEncryptionKey() {
     );
   }
   const fallbackSeed = "focusflow-development-integration-encryption-key-seed";
-  return crypto5.createHash("sha256").update(fallbackSeed, "utf8").digest();
+  return crypto6.createHash("sha256").update(fallbackSeed, "utf8").digest();
 }
 function encryptToken(plainText, customKey) {
   if (!plainText) {
     throw new Error("Cannot encrypt empty or null token");
   }
   const key = customKey || resolveEncryptionKey();
-  const iv = crypto5.randomBytes(IV_LENGTH);
-  const cipher = crypto5.createCipheriv(ALGORITHM, key, iv);
+  const iv = crypto6.randomBytes(IV_LENGTH);
+  const cipher = crypto6.createCipheriv(ALGORITHM, key, iv);
   let encrypted = cipher.update(plainText, "utf8", "hex");
   encrypted += cipher.final("hex");
   const tag = cipher.getAuthTag().toString("hex");
@@ -15490,7 +15575,7 @@ function decryptToken(payload, customKey) {
   const key = customKey || resolveEncryptionKey();
   const iv = Buffer.from(payload.iv, "hex");
   const tag = Buffer.from(payload.tag, "hex");
-  const decipher = crypto5.createDecipheriv(ALGORITHM, key, iv);
+  const decipher = crypto6.createDecipheriv(ALGORITHM, key, iv);
   decipher.setAuthTag(tag);
   let decrypted = decipher.update(payload.encrypted, "hex", "utf8");
   decrypted += decipher.final("utf8");
@@ -15599,7 +15684,7 @@ var GoogleCalendarService = class {
     }
     const { clientId, redirectUri: defaultRedirectUri } = this.getOAuthCredentials();
     const redirectUri = this.resolveValidatedRedirectUri(redirectUriOverride, defaultRedirectUri);
-    const stateId = crypto6.randomBytes(32).toString("hex");
+    const stateId = crypto7.randomBytes(32).toString("hex");
     const now = Date.now();
     const expiresAt = now + 10 * 60 * 1e3;
     await this.firestore.collection("oauth_states").doc(stateId).set({
@@ -16068,7 +16153,7 @@ var GoogleCalendarService = class {
       const description = `Priority: ${priority}
 Status: ${status}
 FocusFlow Task ID: ${task.id}`;
-      const checksum = crypto6.createHash("sha256").update(`${title}|${dueDateYmd}|${endDateYmd}|${status}|${priority}`).digest("hex");
+      const checksum = crypto7.createHash("sha256").update(`${title}|${dueDateYmd}|${endDateYmd}|${status}|${priority}`).digest("hex");
       const existingLink = linkMap.get(task.id);
       if (!existingLink) {
         try {
@@ -16167,7 +16252,7 @@ Status: ${block.completed ? "Completed" : "Planned"}
 FocusFlow TimeBlock ID: ${block.id}`;
       const startIso = formatMinutesToIso(block.date, block.startMinute, userTimezone);
       const endIso = formatMinutesToIso(block.date, block.endMinute, userTimezone);
-      const checksum = crypto6.createHash("sha256").update(`${title}|${startIso}|${endIso}|${userTimezone}|${block.completed ? "1" : "0"}|${block.category || ""}`).digest("hex");
+      const checksum = crypto7.createHash("sha256").update(`${title}|${startIso}|${endIso}|${userTimezone}|${block.completed ? "1" : "0"}|${block.category || ""}`).digest("hex");
       const linkKey = `tb_${block.id}`;
       const existingLink = linkMap.get(linkKey) || linkMap.get(block.id);
       if (!existingLink) {
@@ -16533,7 +16618,7 @@ googleCalendarRouter.delete("/integrations/google-calendar/connection", async (r
 import { Router as Router3 } from "express";
 
 // server/integrations/pushNotificationService.ts
-import crypto7 from "crypto";
+import crypto8 from "crypto";
 init_db();
 init_dateTime2();
 
@@ -16854,7 +16939,7 @@ var PushNotificationService = class {
     if (!params.token || typeof params.token !== "string") {
       throw new Error("Valid FCM registration token is required");
     }
-    const installationId = params.installationId || crypto7.createHash("sha256").update(`${userId}:${params.token}`).digest("hex").slice(0, 32);
+    const installationId = params.installationId || crypto8.createHash("sha256").update(`${userId}:${params.token}`).digest("hex").slice(0, 32);
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
     const instRef = this.firestore.collection("users").doc(userId).collection("fcm_installations").doc(installationId);
     const existing = await instRef.get();
@@ -17417,14 +17502,14 @@ pushRouter.post("/notifications/test", async (req, res) => {
 });
 
 // server/routes/cronNotificationRoutes.ts
-import crypto8 from "node:crypto";
+import crypto9 from "node:crypto";
 import { Router as Router4 } from "express";
 var cronNotificationRouter = Router4();
 function safeSecretEqual(candidate, expected) {
   if (!candidate || !expected) return false;
-  const candidateDigest = crypto8.createHash("sha256").update(candidate, "utf8").digest();
-  const expectedDigest = crypto8.createHash("sha256").update(expected, "utf8").digest();
-  return crypto8.timingSafeEqual(candidateDigest, expectedDigest);
+  const candidateDigest = crypto9.createHash("sha256").update(candidate, "utf8").digest();
+  const expectedDigest = crypto9.createHash("sha256").update(expected, "utf8").digest();
+  return crypto9.timingSafeEqual(candidateDigest, expectedDigest);
 }
 function verifyCronSecret(req, res) {
   const expectedSecret = process.env.CRON_SECRET?.trim();
@@ -17466,7 +17551,7 @@ cronNotificationRouter.get("/cron/notifications", handleCron);
 cronNotificationRouter.post("/cron/notifications", handleCron);
 
 // server/routes/wellbeingConnect.ts
-import crypto9 from "crypto";
+import crypto10 from "crypto";
 import fs7 from "fs";
 import path6 from "path";
 import { Router as Router5 } from "express";
@@ -17572,7 +17657,7 @@ function normalizeConnectionCode(raw) {
 }
 function generateRandomConnectionCode() {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const bytes = crypto9.randomBytes(8);
+  const bytes = crypto10.randomBytes(8);
   let raw = "";
   for (let i = 0; i < 8; i++) {
     raw += alphabet[bytes[i] % alphabet.length];
@@ -17580,7 +17665,7 @@ function generateRandomConnectionCode() {
   return `FF-${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
 }
 function hashDeviceToken(token) {
-  return crypto9.createHash("sha256").update(`ff_wb_dev_tok:${token}`).digest("hex");
+  return crypto10.createHash("sha256").update(`ff_wb_dev_tok:${token}`).digest("hex");
 }
 function getAuthUser(req) {
   const auth = req.auth;
@@ -17845,7 +17930,7 @@ async function redeemConnectionCode(params) {
   if (!codeDoc || !codeDoc.active || !codeDoc.ownerUid) {
     return { ok: false, status: 404, error: "Connection code not found. Double-check the code in FocusFlow." };
   }
-  const deviceToken = crypto9.randomBytes(32).toString("base64url");
+  const deviceToken = crypto10.randomBytes(32).toString("base64url");
   const tokenHash = hashDeviceToken(deviceToken);
   const tokenRecord = {
     tokenHash,
@@ -19703,7 +19788,7 @@ focusRouter.post("/doomscroll-tax", asyncHandler(async (req, res) => {
     res.status(400).json({ error: "minutes is required and must be a positive number" });
     return;
   }
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `tax_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `tax_${Date.now()}_${crypto11.randomBytes(6).toString("hex")}`;
   const log = {
     id: recordId,
     userId: auth.userId,
@@ -21696,6 +21781,59 @@ async function hydrateGamificationSourceFromFirestore(db, userId, source, source
   }
   return false;
 }
+async function hydrateUnifiedSourceFromFirestore(db, userId, source, sourceId) {
+  if (!sourceId || !isDurableFirebaseUserId(userId) || !hasServiceAccountCredentials()) {
+    return false;
+  }
+  try {
+    const adminDb = getAdminFirestore();
+    const userRef = adminDb.collection("users").doc(userId);
+    if (source === "habit") {
+      const target = db;
+      target.habits = target.habits || [];
+      const snap = await userRef.collection("habits").doc(sourceId).get();
+      if (!snap.exists) return false;
+      const raw = snap.data();
+      if (!raw || raw.deletedAt) return false;
+      const hydrated = { ...raw, id: sourceId, userId };
+      const idx = target.habits.findIndex((h) => h.id === sourceId && h.userId === userId);
+      if (idx >= 0) target.habits[idx] = hydrated;
+      else target.habits.push(hydrated);
+      return true;
+    }
+    if (source === "study_revision") {
+      db.studyRevisions = db.studyRevisions || [];
+      const snap = await userRef.collection("study_revisions").doc(sourceId).get();
+      if (!snap.exists) return false;
+      const raw = snap.data();
+      if (!raw || raw.deletedAt) return false;
+      const hydrated = {
+        ...raw,
+        id: sourceId,
+        userId
+      };
+      const idx = db.studyRevisions.findIndex((r) => r.id === sourceId && r.userId === userId);
+      if (idx >= 0) db.studyRevisions[idx] = hydrated;
+      else db.studyRevisions.push(hydrated);
+      return true;
+    }
+    if (source === "study_goal") {
+      const target = db;
+      target.studyGoals = target.studyGoals || [];
+      const snap = await userRef.collection("study_goals").doc(sourceId).get();
+      if (!snap.exists) return false;
+      const raw = snap.data();
+      if (!raw || raw.deletedAt) return false;
+      const hydrated = { ...raw, id: sourceId, userId };
+      const idx = target.studyGoals.findIndex((g) => g.id === sourceId && g.userId === userId);
+      if (idx >= 0) target.studyGoals[idx] = hydrated;
+      else target.studyGoals.push(hydrated);
+      return true;
+    }
+  } catch {
+  }
+  return false;
+}
 
 // server/unifiedRpgServerService.ts
 init_dateTime();
@@ -21885,7 +22023,7 @@ function resolveUnifiedActivityPolicy(event) {
       };
     case "STUDY_REVISION_COMPLETED":
       return {
-        overallXp: 20,
+        overallXp: UNIFIED_EXTRA_XP_REWARDS.study_revision,
         academicDelta: 1,
         combatDelta: 0,
         questProgressDelta: 1,
@@ -21927,7 +22065,7 @@ function resolveUnifiedActivityPolicy(event) {
       };
     case "HABIT_COMPLETED":
       return {
-        overallXp: 5,
+        overallXp: UNIFIED_EXTRA_XP_REWARDS.habit_completion,
         academicDelta: 0,
         combatDelta: 1,
         questProgressDelta: 1,
@@ -22312,6 +22450,46 @@ var CORE_SKILL_TREE = [
   { id: "skill_combat_endurance", branch: "combat", name: "Focus Endurance", costPoints: 2, rarity: "rare", requiresSkillId: "skill_combat_tempo" },
   { id: "skill_ult_sovereign", branch: "ultimate", name: "Sovereign Resolve", costPoints: 3, rarity: "legendary", requiresSkillId: "skill_acad_synthesis" }
 ];
+function resolveUnlockedSkillEffects(unlockedSkillIds) {
+  const unlocked = new Set(unlockedSkillIds);
+  let academicBossDamageBonus = 0;
+  let combatBossDamageBonus = 0;
+  let relicDropBonusPct = 0;
+  let hasSovereignAura = false;
+  const activeEffectLabels = [];
+  if (unlocked.has("skill_acad_recall")) {
+    academicBossDamageBonus += 2;
+    activeEffectLabels.push("+2 Academic Boss Damage");
+  }
+  if (unlocked.has("skill_acad_synthesis")) {
+    academicBossDamageBonus += 4;
+    relicDropBonusPct += 5;
+    activeEffectLabels.push("+4 Academic Boss Damage, +5% Relic Find");
+  }
+  if (unlocked.has("skill_combat_tempo")) {
+    combatBossDamageBonus += 2;
+    activeEffectLabels.push("+2 Combat Boss Damage");
+  }
+  if (unlocked.has("skill_combat_endurance")) {
+    combatBossDamageBonus += 4;
+    relicDropBonusPct += 5;
+    activeEffectLabels.push("+4 Combat Boss Damage, +5% Relic Find");
+  }
+  if (unlocked.has("skill_ult_sovereign")) {
+    academicBossDamageBonus += 5;
+    combatBossDamageBonus += 5;
+    hasSovereignAura = true;
+    activeEffectLabels.push("+5 All Boss Damage & Sovereign Aura");
+  }
+  return {
+    academicBossDamageBonus,
+    combatBossDamageBonus,
+    relicDropBonusPct,
+    hasSovereignAura,
+    xpMultiplier: 0,
+    activeEffectLabels
+  };
+}
 function unlockSkillNode(state, unlockedSkillIds, skillId) {
   const node = CORE_SKILL_TREE.find((n) => n.id === skillId);
   if (!node) return { status: "not_found", state, unlockedSkillIds };
@@ -22491,17 +22669,111 @@ function equipInventoryItem(inventory, slot, itemId) {
   };
 }
 
+// src/features/gamification/unified/canonicalCatalog.ts
+var CANONICAL_CATALOG_VERSION = 1;
+var CANONICAL_RELIC_ITEMS = [
+  {
+    id: "shadow_stone",
+    displayName: "Shadow Extraction Stone",
+    description: "Summoning material used in the Shadow Legion tab to extract an ally.",
+    category: "material",
+    costCoins: 100,
+    allowedOperations: ["buy"],
+    effectKey: "summon_legion_ally",
+    effectVersion: 1,
+    xpMultiplier: 0,
+    legacyAliases: []
+  },
+  {
+    id: "focus_elixir",
+    displayName: "Focus Elixir",
+    description: "Stored focus relic in your Universal Vault (server activation pending balance approval).",
+    category: "consumable",
+    costCoins: 75,
+    allowedOperations: ["buy"],
+    effectKey: "focus_elixir_reserved",
+    effectVersion: 1,
+    xpMultiplier: 0,
+    legacyAliases: []
+  },
+  {
+    id: "streak_shield",
+    displayName: "Streak Shield",
+    description: "Stored streak protection relic (server activation pending balance approval).",
+    category: "consumable",
+    costCoins: 150,
+    allowedOperations: ["buy"],
+    effectKey: "streak_shield_reserved",
+    effectVersion: 1,
+    xpMultiplier: 0,
+    legacyAliases: []
+  },
+  {
+    id: "hidden_dungeon_key",
+    displayName: "Hidden Dungeon Key",
+    description: "Activates entry eligibility for your next Gate challenge.",
+    category: "key",
+    costCoins: 120,
+    allowedOperations: ["buy", "use"],
+    effectKey: "activate_gate_key",
+    effectVersion: 1,
+    xpMultiplier: 0,
+    legacyAliases: ["dungeon_key"]
+  }
+];
+var CANONICAL_NON_SHOP_CONSUMABLES = [
+  {
+    id: "health_potion",
+    displayName: "Health Potion",
+    description: "Deals a +10 bonus strike against your active server Boss.",
+    category: "consumable",
+    allowedOperations: ["use"],
+    effectKey: "boss_bonus_strike_10",
+    effectVersion: 1,
+    xpMultiplier: 0,
+    legacyAliases: []
+  }
+];
+var CANONICAL_COSMETIC_ITEMS = COSMETIC_SHOP_CATALOG.map((item) => ({
+  id: item.id,
+  displayName: item.name,
+  description: item.description,
+  category: "cosmetic",
+  costCoins: item.costCoins,
+  allowedOperations: ["buy", "equip"],
+  effectKey: `equip_${item.slot}`,
+  effectVersion: 1,
+  xpMultiplier: 0,
+  legacyAliases: []
+}));
+var CANONICAL_ITEM_CATALOG = [
+  ...CANONICAL_COSMETIC_ITEMS,
+  ...CANONICAL_RELIC_ITEMS,
+  ...CANONICAL_NON_SHOP_CONSUMABLES
+];
+var CANONICAL_VAULT_ITEMS = [
+  ...CANONICAL_RELIC_ITEMS,
+  ...CANONICAL_NON_SHOP_CONSUMABLES
+];
+function findCanonicalItem(requestedId, catalog = CANONICAL_ITEM_CATALOG) {
+  const id = requestedId.trim().toLowerCase();
+  if (!id) return void 0;
+  return catalog.find((item) => item.id === id || item.legacyAliases.includes(id));
+}
+
 // server/unifiedRpgServerService.ts
 var MAX_VERIFIED_FOCUS_MINUTES = 240;
 var MIN_VERIFIED_FOCUS_MINUTES = 5;
 var MAX_LEGACY_COIN_MIGRATION_CEILING = 2500;
 var ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-var RELIC_EXCHANGE_CATALOG = [
-  { id: "shadow_stone", name: "Shadow Extraction Stone", costCoins: 100, xpMultiplier: 0 },
-  { id: "focus_elixir", name: "Focus Elixir", costCoins: 75, xpMultiplier: 0 },
-  { id: "streak_shield", name: "Streak Shield", costCoins: 150, xpMultiplier: 0 },
-  { id: "hidden_dungeon_key", name: "Hidden Dungeon Key", costCoins: 120, xpMultiplier: 0 }
-];
+var RELIC_EXCHANGE_CATALOG = CANONICAL_RELIC_ITEMS.map(
+  (item) => ({
+    id: item.id,
+    name: item.displayName,
+    costCoins: item.costCoins ?? 0,
+    xpMultiplier: 0
+  })
+);
 var MEMORY_UNIFIED_STATES = /* @__PURE__ */ new Map();
 function isProductionRuntime2() {
   return process.env.VERCEL === "1" || Boolean(process.env.VERCEL_ENV);
@@ -22663,12 +22935,14 @@ function normalizeRpgExtendedState(raw) {
       ...raw.activeDungeon,
       clearedEventIds: Array.isArray(raw.activeDungeon.clearedEventIds) ? raw.activeDungeon.clearedEventIds : []
     } : def.activeDungeon,
+    dungeonRuns: Array.isArray(raw.dungeonRuns) ? raw.dungeonRuns.slice(0, 25) : [],
     activeBoss: raw.activeBoss ? {
       ...def.activeBoss,
       ...raw.activeBoss,
       appliedEventIds: Array.isArray(raw.activeBoss.appliedEventIds) ? raw.activeBoss.appliedEventIds : []
     } : def.activeBoss,
     legionSoldiers: Array.isArray(raw.legionSoldiers) ? raw.legionSoldiers : [],
+    defeatedBossIds: Array.isArray(raw.defeatedBossIds) ? Array.from(new Set(raw.defeatedBossIds.filter((x) => typeof x === "string"))).slice(0, 50) : [],
     relicInventory: {
       ...def.relicInventory,
       ...raw.relicInventory && typeof raw.relicInventory === "object" ? raw.relicInventory : {}
@@ -22838,16 +23112,51 @@ function advanceQuestsForActivity(quests, event, timezone = DEFAULT_TIMEZONE) {
   }
   return nextQuests;
 }
+function computeServerBossDamage(event, unlockedSkillIds) {
+  if (!event.verified) return 0;
+  const effects = resolveUnlockedSkillEffects(unlockedSkillIds);
+  if (event.type === "STUDY_TOPIC_MASTERED" || event.type === "STUDY_GOAL_COMPLETED") {
+    return 1 + Math.max(0, effects.academicBossDamageBonus);
+  }
+  if (event.type === "VERIFIED_FOCUS_SESSION_COMPLETED" || event.type === "VERIFIED_STUDY_SESSION_COMPLETED") {
+    return 1 + Math.max(0, effects.combatBossDamageBonus);
+  }
+  return 0;
+}
 function advanceRpgStateForActivity(rpgState, event) {
   if (!event.verified) return rpgState;
-  const isBossOrDungeonTrigger = event.type === "VERIFIED_FOCUS_SESSION_COMPLETED" || event.type === "VERIFIED_STUDY_SESSION_COMPLETED" || event.type === "STUDY_TOPIC_MASTERED" || event.type === "STUDY_GOAL_COMPLETED";
-  if (!isBossOrDungeonTrigger) return rpgState;
-  const bossRes = applyBossDamageOnce(rpgState.activeBoss, event.eventId, 1);
+  const damage = computeServerBossDamage(event, rpgState.unlockedSkillIds);
+  if (damage <= 0) return rpgState;
+  const bossRes = applyBossDamageOnce(rpgState.activeBoss, event.eventId, damage);
+  const existingDefeated = Array.isArray(rpgState.defeatedBossIds) ? rpgState.defeatedBossIds : [];
+  const defeatedBossIds = bossRes.status === "defeated" && !existingDefeated.includes(bossRes.boss.bossId) ? [bossRes.boss.bossId, ...existingDefeated].slice(0, 50) : existingDefeated;
   const dungeonRes = event.type === "VERIFIED_FOCUS_SESSION_COMPLETED" || event.type === "VERIFIED_STUDY_SESSION_COMPLETED" ? advanceDungeonFloorOnce(rpgState.activeDungeon, event.eventId) : { dungeon: rpgState.activeDungeon };
+  let nextDungeonRuns = Array.isArray(rpgState.dungeonRuns) ? rpgState.dungeonRuns : [];
+  if ((event.type === "VERIFIED_FOCUS_SESSION_COMPLETED" || event.type === "VERIFIED_STUDY_SESSION_COMPLETED") && nextDungeonRuns.length > 0) {
+    const firstActiveIdx = nextDungeonRuns.findIndex((r) => r.status === "active");
+    if (firstActiveIdx >= 0) {
+      const targetRun = nextDungeonRuns[firstActiveIdx];
+      const dedupeKey = event.sourceKey || event.sourceRecordId;
+      if (!targetRun.linkedSourceIds.includes(dedupeKey)) {
+        const nextCount = targetRun.completedVerifiedSessions + 1;
+        const cleared = nextCount >= targetRun.targetVerifiedSessions;
+        const updatedRun = {
+          ...targetRun,
+          completedVerifiedSessions: nextCount,
+          status: cleared ? "cleared" : "active",
+          linkedSourceIds: [dedupeKey, ...targetRun.linkedSourceIds].slice(0, 50),
+          ...cleared ? { completedAt: event.occurredAt } : {}
+        };
+        nextDungeonRuns = nextDungeonRuns.map((r, i) => i === firstActiveIdx ? updatedRun : r);
+      }
+    }
+  }
   return {
     ...rpgState,
     activeBoss: bossRes.boss,
-    activeDungeon: dungeonRes.dungeon
+    defeatedBossIds,
+    activeDungeon: dungeonRes.dungeon,
+    dungeonRuns: nextDungeonRuns
   };
 }
 function resolveCoinRewardForActivity(event) {
@@ -22872,7 +23181,6 @@ function resolveCoinRewardForActivity(event) {
 async function verifyUnifiedEventAgainstDatabase(db, userId, event) {
   const sourceId = event.sourceRecordId.trim();
   if (!sourceId) return { ok: false, reason: "missing_source_record_id" };
-  const timezone = getUserTimezone(db, userId);
   if (event.type === "STUDY_TOPIC_MASTERED" || event.type === "STUDY_TOPIC_REOPENED") {
     await hydrateGamificationSourceFromFirestore(db, userId, "topic_completion", sourceId);
     const topic = (db.studyTopics || []).find(
@@ -22925,6 +23233,7 @@ async function verifyUnifiedEventAgainstDatabase(db, userId, event) {
     };
   }
   if (event.type === "STUDY_REVISION_COMPLETED") {
+    await hydrateUnifiedSourceFromFirestore(db, userId, "study_revision", sourceId);
     const rev = (db.studyRevisions || []).find(
       (r) => r.id === sourceId && r.userId === userId && !r.deletedAt && (r.status === "mastered" || (r.repetition ?? 0) > 0)
     );
@@ -22937,6 +23246,7 @@ async function verifyUnifiedEventAgainstDatabase(db, userId, event) {
     };
   }
   if (event.type === "STUDY_GOAL_COMPLETED") {
+    await hydrateUnifiedSourceFromFirestore(db, userId, "study_goal", sourceId);
     const studyGoals = db.studyGoals || [];
     const goal = studyGoals.find(
       (g) => g.id === sourceId && g.userId === userId && !g.deletedAt && (g.status === "completed" || (g.targetValue || 0) > 0 && (g.currentValue || 0) >= (g.targetValue || 0))
@@ -22949,6 +23259,11 @@ async function verifyUnifiedEventAgainstDatabase(db, userId, event) {
     };
   }
   if (event.type === "HABIT_COMPLETED") {
+    await hydrateUnifiedSourceFromFirestore(db, userId, "habit", sourceId);
+    const rawHabitDate = typeof event.metadata?.habitDate === "string" ? event.metadata.habitDate.trim() : "";
+    if (!ISO_DATE_RE.test(rawHabitDate)) {
+      return { ok: false, reason: "invalid_or_missing_habit_date" };
+    }
     const habits = db.habits || [];
     const habit = habits.find(
       (h) => h.id === sourceId && h.userId === userId && !h.deletedAt && Array.isArray(h.completedDates) && h.completedDates.length > 0
@@ -22956,14 +23271,13 @@ async function verifyUnifiedEventAgainstDatabase(db, userId, event) {
     if (!habit || !Array.isArray(habit.completedDates)) {
       return { ok: false, reason: "unverified_source_record" };
     }
-    const requestedDate = typeof event.metadata?.habitDate === "string" && ISO_DATE_RE.test(event.metadata.habitDate.trim()) ? event.metadata.habitDate.trim() : formatDateInTimezone(/* @__PURE__ */ new Date(), timezone);
-    if (!habit.completedDates.includes(requestedDate)) {
+    if (!habit.completedDates.includes(rawHabitDate)) {
       return { ok: false, reason: "unverified_habit_date" };
     }
     return {
       ok: true,
-      canonicalSourceKey: `habit:${sourceId}:${requestedDate}`,
-      verifiedOccurredAt: (/* @__PURE__ */ new Date()).toISOString()
+      canonicalSourceKey: `habit:${sourceId}:${rawHabitDate}`,
+      verifiedOccurredAt: `${rawHabitDate}T12:00:00.000Z`
     };
   }
   if (event.type === "STREAK_MILESTONE_REACHED") {
@@ -23456,7 +23770,7 @@ async function unlockServerSkillNode(db, userId, skillId) {
     };
   });
 }
-var ALLOWED_ALLY_BONUS_STATS = /* @__PURE__ */ new Set(["STR", "INT", "VIT", "AGI", "SEN", "LUK"]);
+var ALLOWED_ALLY_BONUS_STATS = /* @__PURE__ */ new Set(["STR", "INT", "VIT", "AGI", "LUK"]);
 async function summonServerLegionAlly(db, userId, params) {
   const cleanName = params.name.trim().slice(0, 48);
   const cleanOrigin = params.origin.trim().slice(0, 64) || "Verified Milestone";
@@ -23513,12 +23827,20 @@ async function summonServerLegionAlly(db, userId, params) {
     };
   });
 }
-var ALLOWED_CONSUMABLE_RELICS = /* @__PURE__ */ new Set(["shadow_stone", "health_potion", "dungeon_key"]);
 async function useServerUnifiedRelic(db, userId, params) {
-  const relicId = params.relicId.trim().toLowerCase();
-  if (!ALLOWED_CONSUMABLE_RELICS.has(relicId)) {
+  const requestedId = params.relicId.trim().toLowerCase();
+  const canonical = findCanonicalItem(requestedId);
+  if (canonical?.id === "shadow_stone") {
     const current = await loadUnifiedServerState(db, userId);
-    return { status: "invalid", message: "Unsupported relic item.", rpgState: current.rpgState };
+    return {
+      status: "invalid",
+      message: "Shadow Extraction Stones are used in the Shadow Legion tab to summon allies.",
+      rpgState: current.rpgState
+    };
+  }
+  if (!canonical || !canonical.allowedOperations.includes("use")) {
+    const current = await loadUnifiedServerState(db, userId);
+    return { status: "invalid", message: "Unsupported consumable relic item.", rpgState: current.rpgState };
   }
   const cleanRequestId = typeof params.requestId === "string" && params.requestId.trim() ? `relic_use_${params.requestId.trim().slice(0, 96).replace(/[^a-zA-Z0-9_-]/g, "_")}` : "";
   return runUnifiedStateMutation(db, userId, (current) => {
@@ -23529,21 +23851,22 @@ async function useServerUnifiedRelic(db, userId, params) {
         result: { status: "duplicate", message: "Relic already used for this request.", rpgState: current.rpgState }
       };
     }
-    const owned = current.rpgState.relicInventory[relicId] || 0;
+    const inventorySlot = (current.rpgState.relicInventory[canonical.id] || 0) > 0 ? canonical.id : canonical.legacyAliases.find((alias) => (current.rpgState.relicInventory[alias] || 0) > 0) ?? canonical.id;
+    const owned = current.rpgState.relicInventory[inventorySlot] || 0;
     if (owned < 1) {
       return {
         next: current,
         changed: false,
         result: {
           status: "insufficient_quantity",
-          message: `You do not have enough ${relicId.replace("_", " ")}.`,
+          message: `You do not have enough ${canonical.displayName}.`,
           rpgState: current.rpgState
         }
       };
     }
     let nextBoss = current.rpgState.activeBoss;
-    let message = `Consumed 1 ${relicId.replace("_", " ")}.`;
-    if (relicId === "health_potion" && !nextBoss.defeated) {
+    let message = `Consumed 1 ${canonical.displayName}.`;
+    if (canonical.id === "health_potion" && !nextBoss.defeated) {
       const bonusDmg = 10;
       const dmgRes = applyBossDamageOnce(
         nextBoss,
@@ -23552,16 +23875,19 @@ async function useServerUnifiedRelic(db, userId, params) {
       );
       nextBoss = dmgRes.boss;
       message = `Used Health Potion for a +${bonusDmg} bonus strike against ${nextBoss.name}!`;
-    } else if (relicId === "dungeon_key") {
-      message = "Dungeon Key activated for your next Gate challenge.";
+    } else if (canonical.id === "hidden_dungeon_key") {
+      message = "Hidden Dungeon Key activated for your next Gate challenge.";
     }
+    const existingDefeated = Array.isArray(current.rpgState.defeatedBossIds) ? current.rpgState.defeatedBossIds : [];
+    const defeatedBossIds = nextBoss.defeated && !existingDefeated.includes(nextBoss.bossId) ? [nextBoss.bossId, ...existingDefeated].slice(0, 50) : existingDefeated;
     const nextRpgState = {
       ...current.rpgState,
       relicInventory: {
         ...current.rpgState.relicInventory,
-        [relicId]: owned - 1
+        [inventorySlot]: owned - 1
       },
-      activeBoss: nextBoss
+      activeBoss: nextBoss,
+      defeatedBossIds
     };
     const nextWallet = cleanRequestId ? {
       ...current.wallet,
@@ -23574,9 +23900,128 @@ async function useServerUnifiedRelic(db, userId, params) {
     };
   });
 }
-async function spawnNextServerBoss(db, userId) {
+var GATE_TARGETS_BY_GRADE = {
+  normal: 4,
+  hard: 8,
+  s_rank: 12
+};
+var S_RANK_GATE_MIN_VERIFIED_SESSIONS = 300;
+var MAX_SERVER_DUNGEON_RUNS = 25;
+async function createServerDungeonRun(db, userId, params) {
+  const cleanTitle = params.title.trim().slice(0, 64);
+  if (!cleanTitle || !(params.grade in GATE_TARGETS_BY_GRADE)) {
+    const current = await loadUnifiedServerState(db, userId);
+    return { status: "invalid", reason: "Valid title and grade are required.", rpgState: current.rpgState };
+  }
+  const cleanRequestId = typeof params.requestId === "string" && params.requestId.trim() ? `run_${params.requestId.trim().slice(0, 96).replace(/[^a-zA-Z0-9_-]/g, "_")}` : "";
+  return runUnifiedStateMutation(db, userId, (current) => {
+    const runs = Array.isArray(current.rpgState.dungeonRuns) ? current.rpgState.dungeonRuns : [];
+    if (cleanRequestId) {
+      const existing = runs.find((r) => r.runId === cleanRequestId);
+      if (existing) {
+        return {
+          next: current,
+          changed: false,
+          result: { status: "duplicate", run: existing, rpgState: current.rpgState }
+        };
+      }
+    }
+    let consumedKey = false;
+    const nextInventory = { ...current.rpgState.relicInventory };
+    if (params.grade === "s_rank") {
+      const viaRank = current.character.branchStats.combat.verifiedFocusSessions >= S_RANK_GATE_MIN_VERIFIED_SESSIONS;
+      if (!viaRank) {
+        const keySlot = (nextInventory.hidden_dungeon_key || 0) > 0 ? "hidden_dungeon_key" : (nextInventory.dungeon_key || 0) > 0 ? "dungeon_key" : null;
+        if (!keySlot) {
+          return {
+            next: current,
+            changed: false,
+            result: {
+              status: "not_eligible",
+              reason: `S-Rank gates require ${S_RANK_GATE_MIN_VERIFIED_SESSIONS} verified focus sessions or 1 Hidden Dungeon Key.`,
+              rpgState: current.rpgState
+            }
+          };
+        }
+        nextInventory[keySlot] = (nextInventory[keySlot] || 0) - 1;
+        consumedKey = true;
+      }
+    }
+    const newRun = {
+      runId: cleanRequestId || `run_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      title: cleanTitle,
+      grade: params.grade,
+      status: "active",
+      targetVerifiedSessions: GATE_TARGETS_BY_GRADE[params.grade],
+      completedVerifiedSessions: 0,
+      linkedSourceIds: [],
+      createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+      rewardClaimed: false,
+      ...consumedKey ? { consumedKey: true } : {}
+    };
+    const nextRpgState = {
+      ...current.rpgState,
+      relicInventory: nextInventory,
+      dungeonRuns: [newRun, ...runs].slice(0, MAX_SERVER_DUNGEON_RUNS)
+    };
+    return {
+      next: { ...current, rpgState: nextRpgState },
+      changed: true,
+      result: { status: "created", run: newRun, rpgState: nextRpgState }
+    };
+  });
+}
+async function claimServerDungeonRun(db, userId, runId) {
+  const cleanId = runId.trim();
+  return runUnifiedStateMutation(db, userId, (current) => {
+    const runs = Array.isArray(current.rpgState.dungeonRuns) ? current.rpgState.dungeonRuns : [];
+    const idx = runs.findIndex((r) => r.runId === cleanId);
+    if (idx < 0) {
+      return {
+        next: current,
+        changed: false,
+        result: { status: "not_found", rpgState: current.rpgState }
+      };
+    }
+    const target = runs[idx];
+    if (target.rewardClaimed) {
+      return {
+        next: current,
+        changed: false,
+        result: { status: "already_claimed", run: target, rpgState: current.rpgState }
+      };
+    }
+    if (target.status !== "cleared" || target.completedVerifiedSessions < target.targetVerifiedSessions) {
+      return {
+        next: current,
+        changed: false,
+        result: { status: "not_ready", run: target, rpgState: current.rpgState }
+      };
+    }
+    const updated = { ...target, rewardClaimed: true };
+    const nextRuns = runs.map((r, i) => i === idx ? updated : r);
+    const nextRpgState = {
+      ...current.rpgState,
+      dungeonRuns: nextRuns
+    };
+    return {
+      next: { ...current, rpgState: nextRpgState },
+      changed: true,
+      result: { status: "claimed", run: updated, rpgState: nextRpgState }
+    };
+  });
+}
+async function spawnNextServerBoss(db, userId, previousBossId) {
   return runUnifiedStateMutation(db, userId, (current) => {
     const active = current.rpgState.activeBoss;
+    const cleanPrev = typeof previousBossId === "string" ? previousBossId.trim() : "";
+    if (cleanPrev && cleanPrev !== active.bossId) {
+      return {
+        next: current,
+        changed: false,
+        result: { status: "already_spawned", rpgState: current.rpgState }
+      };
+    }
     if (!active.defeated) {
       return {
         next: current,
@@ -23584,6 +24029,8 @@ async function spawnNextServerBoss(db, userId) {
         result: { status: "boss_still_active", rpgState: current.rpgState }
       };
     }
+    const existingDefeated = Array.isArray(current.rpgState.defeatedBossIds) ? current.rpgState.defeatedBossIds : [];
+    const defeatedBossIds = existingDefeated.includes(active.bossId) ? existingDefeated : [active.bossId, ...existingDefeated].slice(0, 50);
     const nextMaxHp = Math.min(2e3, Math.round(active.maxHp * 1.35));
     const nextBoss = {
       bossId: `boss_tier_${current.character.overallLevel}_${Date.now()}`,
@@ -23597,7 +24044,8 @@ async function spawnNextServerBoss(db, userId) {
     };
     const nextRpgState = {
       ...current.rpgState,
-      activeBoss: nextBoss
+      activeBoss: nextBoss,
+      defeatedBossIds
     };
     return {
       next: { ...current, rpgState: nextRpgState },
@@ -23638,7 +24086,7 @@ async function claimServerUnifiedQuest(db, userId, questId, claimEventId, nowIso
       };
     }
     const claimRes = claimUnifiedQuestRewardOnce(def, entry, claimEventId, nowIso, tz);
-    if (claimRes.status === "not_ready" || claimRes.status === "already_claimed") {
+    if (claimRes.status === "not_ready" || claimRes.status === "already_claimed" || claimRes.status === "self_reported_no_verified_reward") {
       return {
         next: current,
         changed: false,
@@ -23810,7 +24258,15 @@ gamificationRouter.post("/gamification/unified-event", asyncHandler(async (req, 
   }
   try {
     const db = dbService.getRawDatabase();
-    const habitDate = type === "HABIT_COMPLETED" && typeof metadata?.habitDate === "string" && metadata.habitDate.trim() ? metadata.habitDate.trim() : void 0;
+    const habitDate = type === "HABIT_COMPLETED" && typeof metadata?.habitDate === "string" ? metadata.habitDate.trim() : void 0;
+    if (type === "HABIT_COMPLETED" && (!habitDate || !/^\d{4}-\d{2}-\d{2}$/.test(habitDate))) {
+      res.status(400).json({
+        status: "ineligible",
+        reason: "invalid_or_missing_habit_date",
+        error: "HABIT_COMPLETED requires metadata.habitDate in YYYY-MM-DD format."
+      });
+      return;
+    }
     const result = await recordServerUnifiedEvent(db, userId, {
       eventId: eventId.trim(),
       sourceKey: sourceKey.trim(),
@@ -23850,6 +24306,8 @@ gamificationRouter.get("/gamification/unified-wallet", asyncHandler(async (req, 
       inventory: state.inventory,
       catalog: COSMETIC_SHOP_CATALOG,
       relicCatalog: RELIC_EXCHANGE_CATALOG,
+      canonicalCatalog: CANONICAL_ITEM_CATALOG,
+      catalogVersion: CANONICAL_CATALOG_VERSION,
       maxAllowedLegacyCoins: computeVerifiedLegacyCoinCap(db, userId)
     });
   } catch (err) {
@@ -24085,15 +24543,84 @@ gamificationRouter.post("/gamification/unified-wallet/use-relic", asyncHandler(a
     res.status(500).json({ error: "Failed to use relic" });
   }
 }));
+gamificationRouter.post("/gamification/unified-dungeons", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: "Authentication required" });
+    return;
+  }
+  const { title, grade, requestId } = req.body || {};
+  if (typeof title !== "string" || !title.trim() || grade !== "normal" && grade !== "hard" && grade !== "s_rank") {
+    res.status(400).json({ error: "Valid Gate title and grade (normal|hard|s_rank) are required." });
+    return;
+  }
+  try {
+    const db = dbService.getRawDatabase();
+    const result = await createServerDungeonRun(db, userId, {
+      title: title.trim(),
+      grade,
+      requestId: typeof requestId === "string" ? requestId : void 0
+    });
+    res.setHeader("Cache-Control", "no-store");
+    if (result.status === "not_eligible") {
+      res.status(403).json(result);
+      return;
+    }
+    if (result.status === "invalid") {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: "Failed to create server dungeon gate" });
+  }
+}));
+gamificationRouter.post("/gamification/unified-dungeons/:runId/claim", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: "Authentication required" });
+    return;
+  }
+  const runId = typeof req.params.runId === "string" ? req.params.runId.trim() : "";
+  if (!runId) {
+    res.status(400).json({ error: "runId is required" });
+    return;
+  }
+  try {
+    const db = dbService.getRawDatabase();
+    const result = await claimServerDungeonRun(db, userId, runId);
+    res.setHeader("Cache-Control", "no-store");
+    if (result.status === "not_found") {
+      res.status(404).json(result);
+      return;
+    }
+    if (result.status === "not_ready") {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: "Failed to claim dungeon gate" });
+  }
+}));
 gamificationRouter.post("/gamification/unified-rpg/spawn-next-boss", asyncHandler(async (req, res) => {
   const { userId } = getAuth(req);
   if (!userId) {
     res.status(401).json({ error: "Authentication required" });
     return;
   }
+  const previousBossId = typeof req.body?.previousBossId === "string" && req.body.previousBossId.trim() ? req.body.previousBossId.trim() : void 0;
   try {
     const db = dbService.getRawDatabase();
-    const result = await spawnNextServerBoss(db, userId);
+    const result = await spawnNextServerBoss(db, userId, previousBossId);
     res.setHeader("Cache-Control", "no-store");
     if (result.status === "boss_still_active") {
       res.status(409).json(result);
@@ -24610,7 +25137,7 @@ studyRouter.post("/skill-nodes", asyncHandler(async (req, res) => {
   const status = allowedStatuses.includes(body.status) ? body.status : "available";
   const tier = typeof body.tier === "number" && body.tier >= 1 && body.tier <= 10 ? Math.floor(body.tier) : 1;
   const xpPoints = typeof body.xpPoints === "number" && body.xpPoints >= 0 ? Math.floor(body.xpPoints) : 10;
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sn_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sn_${Date.now()}_${crypto11.randomBytes(6).toString("hex")}`;
   const node = {
     id: recordId,
     userId: auth.userId,
@@ -24718,7 +25245,7 @@ studyRouter.post("/whiteboard", asyncHandler(async (req, res) => {
     });
     return;
   }
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `wb_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `wb_${Date.now()}_${crypto11.randomBytes(6).toString("hex")}`;
   const drawing = {
     id: recordId,
     userId: auth.userId,
@@ -24822,7 +25349,7 @@ studyRouter.post("/exam-simulations", asyncHandler(async (req, res) => {
   const totalDurationMinutes = typeof body.totalDurationMinutes === "number" && body.totalDurationMinutes > 0 ? Math.min(body.totalDurationMinutes, 1440) : 180;
   const allowedStatuses = ["idle", "running", "paused", "completed", "in_progress"];
   const status = allowedStatuses.includes(body.status) ? body.status : "idle";
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sim_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sim_${Date.now()}_${crypto11.randomBytes(6).toString("hex")}`;
   const sim = {
     id: recordId,
     title,
@@ -24925,7 +25452,7 @@ studyRouter.post("/decisions", asyncHandler(async (req, res) => {
   const allowedCategories = ["career", "academic", "financial", "personal", "health"];
   const category = allowedCategories.includes(body.category) ? body.category : "personal";
   const confidenceScore = typeof body.confidenceScore === "number" && body.confidenceScore >= 1 && body.confidenceScore <= 10 ? Math.floor(body.confidenceScore) : 5;
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `dec_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `dec_${Date.now()}_${crypto11.randomBytes(6).toString("hex")}`;
   const decision = {
     id: recordId,
     userId: auth.userId,
@@ -25078,7 +25605,7 @@ studyRouter.post("/time-capsules", asyncHandler(async (req, res) => {
   }
   const serverToday = getTrustedServerToday();
   const isUnlocked = isTimeCapsuleUnlockedOnServer({ unlockDate }, serverToday);
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `cap_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `cap_${Date.now()}_${crypto11.randomBytes(6).toString("hex")}`;
   const capsule = {
     id: recordId,
     userId: auth.userId,
@@ -25232,7 +25759,7 @@ studyRouter.post("/life-milestones", asyncHandler(async (req, res) => {
   const category = allowedCategories.includes(body.category) ? body.category : "personal";
   const age = typeof body.age === "number" && body.age >= 0 && body.age <= 120 ? Math.floor(body.age) : 25;
   const weekIndex = typeof body.weekIndex === "number" && body.weekIndex >= 0 ? Math.floor(body.weekIndex) : age * 52;
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `m_${Date.now()}_${crypto10.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `m_${Date.now()}_${crypto11.randomBytes(6).toString("hex")}`;
   const milestone = {
     id: recordId,
     weekIndex,
@@ -26179,15 +26706,15 @@ sheetsRouter.post("/sheet-hub/apps-script-writeback", asyncHandler(async (req, r
 }));
 sheetsRouter.get("/sheet-hub/sample-semester3", asyncHandler(async (_req, res) => {
   try {
-    const fs8 = await import("node:fs");
-    const path7 = await import("node:path");
+    const fs9 = await import("node:fs");
+    const path8 = await import("node:path");
     const { parseLocalXlsxFixture: parseLocalXlsxFixture2 } = await Promise.resolve().then(() => (init_localXlsxParser(), localXlsxParser_exports));
     const { detectWorkbookSchema: detectWorkbookSchema2 } = await Promise.resolve().then(() => (init_schemaDetector(), schemaDetector_exports));
     const candidatePaths = [
-      path7.resolve(process.cwd(), "test/fixtures/Semester 3 - Syllabus & Topic Tracker.xlsx"),
-      path7.resolve(process.cwd(), "Semester 3 - Syllabus & Topic Tracker.xlsx")
+      path8.resolve(process.cwd(), "test/fixtures/Semester 3 - Syllabus & Topic Tracker.xlsx"),
+      path8.resolve(process.cwd(), "Semester 3 - Syllabus & Topic Tracker.xlsx")
     ];
-    const fixturePath = candidatePaths.find((p) => fs8.existsSync(p));
+    const fixturePath = candidatePaths.find((p) => fs9.existsSync(p));
     if (!fixturePath) {
       res.status(404).json({ error: "Sample workbook fixture not found", code: "FIXTURE_NOT_FOUND" });
       return;
@@ -28205,23 +28732,197 @@ apiRouter.use((_req, res) => {
   res.status(404).json({ error: "API route not found" });
 });
 
+// server/observability.ts
+import crypto17 from "node:crypto";
+var VALID_REQUEST_ID_REGEX = /^[A-Za-z0-9._-]{8,128}$/;
+var REQUEST_CONTEXT_KEY = /* @__PURE__ */ Symbol.for("focusflow.requestContext");
+function getRequestContext(req) {
+  return req[REQUEST_CONTEXT_KEY];
+}
+function resolveOrGenerateRequestId(incomingHeader) {
+  if (typeof incomingHeader === "string") {
+    const trimmed = incomingHeader.trim();
+    if (VALID_REQUEST_ID_REGEX.test(trimmed)) {
+      return trimmed;
+    }
+  } else if (Array.isArray(incomingHeader) && typeof incomingHeader[0] === "string") {
+    const trimmed = incomingHeader[0].trim();
+    if (VALID_REQUEST_ID_REGEX.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return crypto17.randomUUID();
+}
+function normalizeRouteLabel(req) {
+  const expressRoute = req.route;
+  if (expressRoute && typeof expressRoute.path === "string") {
+    const base = typeof req.baseUrl === "string" ? req.baseUrl : "";
+    const joined = `${base}${expressRoute.path}`.replace(/\/+/g, "/");
+    return joined || "/";
+  }
+  const rawPath = (typeof req.originalUrl === "string" ? req.originalUrl : req.url || req.path || "/").split("?")[0].split("#")[0];
+  const segments = rawPath.split("/").map((segment) => {
+    if (!segment) return segment;
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(segment)) {
+      return ":id";
+    }
+    if (/^\d+$/.test(segment)) {
+      return ":id";
+    }
+    if (/^[a-z]{2,12}_[A-Za-z0-9_-]{4,}$/.test(segment)) {
+      return ":id";
+    }
+    if (segment.length >= 20 && /[0-9_-]/.test(segment)) {
+      return ":id";
+    }
+    return segment;
+  });
+  const normalized = segments.join("/").replace(/\/+/g, "/");
+  return normalized.slice(0, 120) || "/";
+}
+function defaultLogSink(entry) {
+  if (process.env.SUPPRESS_REQUEST_LOGS === "1") return;
+  const safe = sanitizeLogData(entry);
+  console.info(JSON.stringify(safe));
+}
+function createRequestContextMiddleware(options = {}) {
+  const sink = options.sink ?? defaultLogSink;
+  return (req, res, next) => {
+    const existing = getRequestContext(req);
+    if (existing) {
+      next();
+      return;
+    }
+    const requestId = resolveOrGenerateRequestId(req.headers["x-request-id"]);
+    const startHrTimeNs = process.hrtime.bigint();
+    const ctx = { requestId, startHrTimeNs };
+    req[REQUEST_CONTEXT_KEY] = ctx;
+    res.setHeader("x-request-id", requestId);
+    let logged = false;
+    const emit = (aborted) => {
+      if (logged) return;
+      logged = true;
+      const elapsedNs = process.hrtime.bigint() - startHrTimeNs;
+      const durationMs = Math.round(Number(elapsedNs) / 1e6 * 10) / 10;
+      const status = aborted ? 499 : res.statusCode || 200;
+      const outcome = aborted ? "aborted" : status >= 500 ? "server_error" : status >= 400 ? "client_error" : "success";
+      const event = {
+        event: "http.server.request.completed",
+        requestId,
+        method: String(req.method || "GET").toUpperCase(),
+        route: normalizeRouteLabel(req),
+        status,
+        durationMs,
+        environment: options.environment || process.env.VERCEL_ENV || process.env.NODE_ENV || "development",
+        outcome
+      };
+      sink(event);
+    };
+    res.on("finish", () => emit(false));
+    res.on("close", () => {
+      if (!res.writableEnded) {
+        emit(true);
+      }
+    });
+    next();
+  };
+}
+var requestContextMiddleware = createRequestContextMiddleware();
+
+// server/version.ts
+import fs8 from "node:fs";
+import path7 from "node:path";
+import { fileURLToPath } from "node:url";
+var __filename = fileURLToPath(import.meta.url);
+var __dirname = path7.dirname(__filename);
+var cachedPackageVersion = null;
+function readPackageJsonVersion() {
+  const candidates = [
+    path7.resolve(process.cwd(), "package.json"),
+    path7.resolve(__dirname, "..", "package.json")
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (!fs8.existsSync(candidate)) continue;
+      const parsed = JSON.parse(fs8.readFileSync(candidate, "utf8"));
+      if (typeof parsed.version === "string" && parsed.version.trim().length > 0) {
+        return parsed.version.trim();
+      }
+    } catch {
+    }
+  }
+  return null;
+}
+function getCanonicalAppVersion() {
+  if (cachedPackageVersion) return cachedPackageVersion;
+  cachedPackageVersion = readPackageJsonVersion() || process.env.APP_VERSION?.trim() || process.env.npm_package_version?.trim() || "2.1.0";
+  return cachedPackageVersion;
+}
+function getDeploymentSha() {
+  const raw = process.env.VERCEL_GIT_COMMIT_SHA?.trim() || process.env.GIT_COMMIT_SHA?.trim() || process.env.GITHUB_SHA?.trim() || "";
+  if (!raw || !/^[a-fA-F0-9]{7,40}$/.test(raw)) {
+    return null;
+  }
+  return raw.slice(0, 7).toLowerCase();
+}
+function buildHealthPayload(options = {}) {
+  const rlStatus = getRateLimitStoreStatus();
+  const sha = getDeploymentSha();
+  const payload = {
+    status: "healthy",
+    timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+    uptimeSeconds: Math.floor(process.uptime()),
+    version: getCanonicalAppVersion(),
+    rateLimitStore: rlStatus.status
+  };
+  if (options.platform) {
+    payload.platform = options.platform;
+  }
+  if (options.includeEnvironment) {
+    payload.environment = process.env.NODE_ENV || "development";
+  }
+  if (sha) {
+    payload.deploymentSha = sha;
+  }
+  return payload;
+}
+function buildReadinessPayload(options = {}) {
+  const rlStatus = getRateLimitStoreStatus();
+  const sha = getDeploymentSha();
+  const firebaseProjectConfigured = Boolean(
+    process.env.FIREBASE_PROJECT_ID?.trim() || process.env.VITE_FIREBASE_PROJECT_ID?.trim() || process.env.GCLOUD_PROJECT?.trim()
+  );
+  return {
+    status: rlStatus.status === "unavailable" ? "degraded" : "ready",
+    timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+    version: getCanonicalAppVersion(),
+    ...options.platform ? { platform: options.platform } : {},
+    ...sha ? { deploymentSha: sha } : {},
+    checks: {
+      firebaseProjectConfigured,
+      rateLimitStore: rlStatus.status,
+      sharedRateLimitConfigured: rlStatus.configured
+    }
+  };
+}
+
 // server/serverless.ts
 var app = express();
 configureTrustProxy(app, process.env.TRUST_PROXY ?? (process.env.VERCEL === "1" ? "1" : void 0));
+app.use(requestContextMiddleware);
 app.use(securityHeaders);
 app.use(corsHandler);
 app.use(express.json({ limit: "5mb" }));
 var healthCheck = (_req, res) => {
-  res.status(200).json({
-    status: "healthy",
-    timestamp: (/* @__PURE__ */ new Date()).toISOString(),
-    uptimeSeconds: Math.floor(process.uptime()),
-    version: "2.1.0",
-    platform: "vercel-serverless"
-  });
+  res.status(200).json(buildHealthPayload({ platform: "vercel-serverless" }));
+};
+var readinessCheck = (_req, res) => {
+  res.status(200).json(buildReadinessPayload({ platform: "vercel-serverless" }));
 };
 app.get("/health", healthCheck);
 app.get("/api/health", healthCheck);
+app.get("/ready", readinessCheck);
+app.get("/api/ready", readinessCheck);
 app.use("/api", apiRouter);
 app.use("/", apiRouter);
 app.use(errorHandler);

@@ -1,28 +1,30 @@
 import express from 'express';
 import { apiRouter } from './routes.js';
 import { securityHeaders, corsHandler, errorHandler, configureTrustProxy } from './security.js';
+import { requestContextMiddleware } from './observability.js';
+import { buildHealthPayload, buildReadinessPayload } from './version.js';
 
 const app = express();
 // Default strictly to 1 hop on Vercel (single edge proxy), or false elsewhere.
 // Never blindly trust all proxies ('true') when TRUST_PROXY is unset.
 configureTrustProxy(app, process.env.TRUST_PROXY ?? (process.env.VERCEL === '1' ? '1' : undefined));
 
+app.use(requestContextMiddleware);
 app.use(securityHeaders);
 app.use(corsHandler);
 app.use(express.json({ limit: '5mb' }));
 
-// Health checks
+// Health & readiness checks (canonical version, zero DB writes, zero secrets)
 const healthCheck = (_req: express.Request, res: express.Response) => {
-  res.status(200).json({
-    status: 'healthy',
-    timestamp: new Date().toISOString(),
-    uptimeSeconds: Math.floor(process.uptime()),
-    version: '2.1.0',
-    platform: 'vercel-serverless',
-  });
+  res.status(200).json(buildHealthPayload({ platform: 'vercel-serverless' }));
+};
+const readinessCheck = (_req: express.Request, res: express.Response) => {
+  res.status(200).json(buildReadinessPayload({ platform: 'vercel-serverless' }));
 };
 app.get('/health', healthCheck);
 app.get('/api/health', healthCheck);
+app.get('/ready', readinessCheck);
+app.get('/api/ready', readinessCheck);
 
 // Mount API routes on both /api and / to handle all routing scenarios
 app.use('/api', apiRouter);

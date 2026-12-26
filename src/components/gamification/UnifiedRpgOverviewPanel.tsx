@@ -238,6 +238,9 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
                 Unified Character Identity
               </h3>
               <ThemeBadge tone="info">21-Stage Rank</ThemeBadge>
+              <ThemeBadge tone={vm.sourceAuthority === 'server_unified_rpg' ? 'success' : 'neutral'}>
+                {vm.sourceAuthority === 'server_unified_rpg' ? 'Server Synced' : 'Local / Offline'}
+              </ThemeBadge>
               {vm.eligibleForNextTrial && (
                 <ThemeBadge tone="warning">Trial Ready</ThemeBadge>
               )}

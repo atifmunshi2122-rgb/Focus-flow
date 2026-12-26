@@ -70,6 +70,13 @@ import {
 import { UNIFIED_RANK_STAGES } from '../../features/gamification/unified/unifiedRpgEngine.ts';
 import { COSMETIC_SHOP_CATALOG } from '../../features/gamification/unified/unifiedCoinWallet.ts';
 import {
+  CANONICAL_RELIC_ITEMS,
+  CANONICAL_VAULT_ITEMS,
+  LEGACY_UNMAPPED_ITEMS,
+  createOperationRequestId,
+} from '../../features/gamification/unified/canonicalCatalog.ts';
+import {
+  resolveUnlockedSkillEffects,
   resolveUnifiedStageArtwork,
   type EquipmentSlot,
 } from '../../features/gamification/unified/unifiedSystemsEngine.ts';
@@ -79,10 +86,10 @@ import {
   getThemeSkin,
   loadGameModeSettings,
   resolveOwnerUid,
-  resolveThemeRank,
   saveGameModeSettings,
   type GameModeSettings,
   type GameThemeId,
+  type ThemeRankTier,
 } from '../../features/gamification/gameMode/gameModeStore.ts';
 import {
   resolveWorldPresentation,
@@ -94,7 +101,6 @@ import {
 } from '../../features/gamification/worlds/worldMotion.ts';
 import { WorldHeroBanner } from './worlds/WorldHeroBanner.tsx';
 import { HunterRankArtwork } from './HunterRankArtwork.tsx';
-import { resolveWorldRankProgression } from '../../features/gamification/hunterRankArtwork.ts';
 import { PROGRESSION_UPDATED_EVENT } from '../../features/gamification/progressionDispatcher.ts';
 
 function formatCountdownMmSs(totalSeconds: number): string {
@@ -131,6 +137,9 @@ export const HunterSystemView: React.FC = () => {
   // Event-driven confirmed animation state (never optimistic, never replayed on refresh)
   const lastAnimatedEventRef = useRef<string | null>(null);
   const actionLockRef = useRef<boolean>(false);
+  // Retains a single operation requestId per failed summon intent across network retries;
+  // generates a fresh UUID for every new deliberate summon (never uid+name+stat collision).
+  const pendingSummonReqRef = useRef<{ signature: string; requestId: string } | null>(null);
   const [recentStatPulse, setRecentStatPulse] = useState<HunterStatKey | null>(null);
   const [confirmedBanner, setConfirmedBanner] = useState<{
     key: string;
@@ -317,14 +326,6 @@ export const HunterSystemView: React.FC = () => {
     () => resolveWorldPresentation(gameMode.activeTheme),
     [gameMode.activeTheme]
   );
-  const rankInfo = useMemo(
-    () => resolveThemeRank(hunter.totalPomodoros, skin.ranks),
-    [hunter.totalPomodoros, skin.ranks]
-  );
-  const rankProgression = useMemo(
-    () => resolveWorldRankProgression(gameMode.activeTheme, hunter.totalPomodoros),
-    [gameMode.activeTheme, hunter.totalPomodoros]
-  );
   const titleEligibility = useMemo(
     () => getTitleEligibility(hunter, { resolvedMistakesCount }),
     [hunter, resolvedMistakesCount]
@@ -334,6 +335,10 @@ export const HunterSystemView: React.FC = () => {
   const recoveryClock = useMemo(
     () => getRecoveryZoneElapsedSeconds(hunter.penaltyZone, recoveryNowMs),
     [hunter.penaltyZone, recoveryNowMs]
+  );
+  const serverSkillEffects = useMemo(
+    () => resolveUnlockedSkillEffects(unifiedServerSnap?.rpgState?.unlockedSkillIds ?? []),
+    [unifiedServerSnap?.rpgState?.unlockedSkillIds]
   );
   const recoveryTargetSecs = hunter.penaltyZone.targetSeconds || RECOVERY_ZONE_TARGET_SECONDS;
   const recoveryRemainingSecs = Math.max(0, recoveryTargetSecs - recoveryClock.elapsedSeconds);
@@ -440,12 +445,21 @@ export const HunterSystemView: React.FC = () => {
     );
   }
 
-  const xpCap = xpNeededForLevel(hunter.level);
-  const xpPct = Math.min(100, Math.round((hunter.xp / xpCap) * 100));
-  const unifiedRankCurrent = {
-    ...rankInfo.current,
+  const tierBadgeTone: ThemeRankTier['badgeTone'] =
+    unifiedVm.rankTierId === 'MONARCH'
+      ? 'danger'
+      : unifiedVm.rankTierId === 'S'
+      ? 'warning'
+      : unifiedVm.rankTierId === 'A'
+      ? 'accent'
+      : unifiedVm.rankTierId === 'B' || unifiedVm.rankTierId === 'C'
+      ? 'info'
+      : 'neutral';
+  const unifiedRankCurrent: ThemeRankTier = {
     rank: unifiedVm.rankLabel,
     title: `${unifiedVm.rankTierId}-Tier · Stage ${unifiedVm.rankStageOrder}/21`,
+    minPomodoros: 0,
+    badgeTone: tierBadgeTone,
   };
   const currentMetaphor = world.tabMetaphors[tab];
 
@@ -504,10 +518,57 @@ export const HunterSystemView: React.FC = () => {
     }
   };
 
-  const handleCreateDungeon = (e: React.FormEvent) => {
+  const handleCreateDungeon = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!dungeonTitle.trim()) return;
     const title = dungeonTitle.trim();
+    const isSignedIn = Boolean(uid && uid !== 'usr_guest' && !uid.startsWith('gst_'));
+    if (isSignedIn) {
+      if (actionLockRef.current) return;
+      actionLockRef.current = true;
+      try {
+        const reqId = createOperationRequestId('gate');
+        const serverRes = await api.createUnifiedDungeonWithResult({
+          title,
+          grade: dungeonGrade,
+          requestId: reqId,
+        });
+        if (!serverRes.ok || !serverRes.data) {
+          showToast(
+            serverRes.statusCode === 401
+              ? 'Sign in to open server Gates.'
+              : serverRes.error || 'Unable to open this Gate on the server.',
+            'error'
+          );
+          return;
+        }
+        const payload = serverRes.data;
+        const snap = unifiedServerSnap ?? loadUnifiedServerSnapshot(uid);
+        if (snap && payload.rpgState) {
+          const nextSnap = { ...snap, rpgState: payload.rpgState };
+          setUnifiedServerSnap(nextSnap);
+          saveUnifiedServerSnapshot(uid, nextSnap);
+        }
+        if (payload.status === 'created') {
+          setDungeonTitle('');
+          triggerConfirmedBanner(
+            `gate_${payload.run?.runId || reqId}`,
+            `${skin.systemTag} Gate Opened`,
+            `"${title}" (${dungeonGrade.toUpperCase()})${payload.run?.consumedKey ? ' • 1 Hidden Key consumed' : ''}`
+          );
+          showToast(`${skin.systemTag} Entered: "${title}"`, 'info');
+        } else if (payload.status === 'duplicate') {
+          setDungeonTitle('');
+          showToast(`${skin.systemTag} Gate already created for this request.`, 'info');
+        } else {
+          showToast(payload.reason || 'Unable to open this gate.', 'error');
+        }
+      } finally {
+        actionLockRef.current = false;
+      }
+      return;
+    }
+
     const res = createHunterDungeon(uid, title, dungeonGrade);
     setHunter(res.state);
     if (!res.ok) {
@@ -523,40 +584,95 @@ export const HunterSystemView: React.FC = () => {
     showToast(`${skin.systemTag} Entered: "${title}"`, 'info');
   };
 
+  const handleClaimDungeon = async (runId: string, title: string) => {
+    if (actionLockRef.current) return;
+    actionLockRef.current = true;
+    try {
+      const serverRes = await api.claimUnifiedDungeonWithResult(runId);
+      if (!serverRes.ok || !serverRes.data) {
+        showToast(serverRes.error || 'Unable to claim cleared Gate.', 'error');
+        return;
+      }
+      const payload = serverRes.data;
+      const snap = unifiedServerSnap ?? loadUnifiedServerSnapshot(uid);
+      if (snap && payload.rpgState) {
+        const nextSnap = { ...snap, rpgState: payload.rpgState };
+        setUnifiedServerSnap(nextSnap);
+        saveUnifiedServerSnapshot(uid, nextSnap);
+      }
+      if (payload.status === 'claimed') {
+        showToast(`${skin.systemTag} Gate "${title}" cleared & recorded!`, 'success');
+      } else if (payload.status === 'already_claimed') {
+        showToast(`${skin.systemTag} Gate already claimed.`, 'info');
+      } else {
+        showToast(`${skin.systemTag} Complete all target sessions first.`, 'info');
+      }
+    } finally {
+      actionLockRef.current = false;
+    }
+  };
+
   const handleSummon = async (name: string, origin: string, stat: HunterStatKey) => {
     if (actionLockRef.current) return;
     actionLockRef.current = true;
     try {
       const isSignedIn = Boolean(uid && uid !== 'usr_guest' && !uid.startsWith('gst_'));
       if (isSignedIn) {
-        const requestId = `sum_${uid}_${name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_')}_${stat}`;
-        const serverRes = await api.summonUnifiedLegionAlly({
+        const cleanSig = `${uid}:${name.trim().toLowerCase()}:${origin.trim().toLowerCase()}:${stat}`;
+        const requestId =
+          pendingSummonReqRef.current?.signature === cleanSig
+            ? pendingSummonReqRef.current.requestId
+            : createOperationRequestId('sum');
+        pendingSummonReqRef.current = { signature: cleanSig, requestId };
+
+        const serverRes = await api.summonUnifiedLegionAllyWithResult({
           name,
           origin,
           bonusStat: stat,
           requestId,
         });
-        if (serverRes && (serverRes.status === 'summoned' || serverRes.status === 'duplicate')) {
+        if (!serverRes.ok || !serverRes.data) {
+          if (serverRes.statusCode === 400 || serverRes.statusCode === 401 || serverRes.statusCode === 403) {
+            pendingSummonReqRef.current = null;
+          }
+          showToast(
+            serverRes.statusCode === 401
+              ? 'Sign in to summon Legion allies.'
+              : serverRes.error || 'Failed to reach server to summon ally. Retry keeps your request safe.',
+            'error'
+          );
+          return;
+        }
+        const payload = serverRes.data;
+        pendingSummonReqRef.current = null;
+        const snap = unifiedServerSnap ?? loadUnifiedServerSnapshot(uid);
+        if (snap && payload.rpgState) {
+          const nextSnap = { ...snap, rpgState: payload.rpgState };
+          setUnifiedServerSnap(nextSnap);
+          saveUnifiedServerSnapshot(uid, nextSnap);
+        }
+        if (payload.status === 'summoned') {
           triggerConfirmedBanner(
-            `summon_${serverRes.ally?.id || Date.now()}`,
+            `summon_${payload.ally?.id || requestId}`,
             `${skin.systemTag} ${skin.allyLabel} Summoned`,
             `${name} joined your ${skin.allyPluralLabel} (+1 ${stat})`
           );
-          showToast(
-            serverRes.status === 'duplicate'
-              ? `${skin.systemTag} "${name}" is already in your Legion.`
-              : `${skin.systemTag} Summoned ${skin.allyLabel} "${name}" (+1 ${stat})`,
-            'success'
-          );
+          showToast(`${skin.systemTag} Summoned ${skin.allyLabel} "${name}" (+1 ${stat})`, 'success');
           setSoldierName('');
           setSoldierOrigin('');
           return;
         }
-        if (serverRes?.status === 'insufficient_stones') {
+        if (payload.status === 'duplicate') {
+          showToast(`${skin.systemTag} Summon already processed for this request.`, 'info');
+          setSoldierName('');
+          setSoldierOrigin('');
+          return;
+        }
+        if (payload.status === 'insufficient_stones') {
           showToast(`Requires 1 ${skin.stoneLabel} in your Universal Wallet.`, 'error');
           return;
         }
-        showToast('Failed to reach server to summon ally. Please retry.', 'error');
+        showToast('Invalid summon request.', 'error');
         return;
       }
 
@@ -579,38 +695,48 @@ export const HunterSystemView: React.FC = () => {
     }
   };
 
-  const handleUseLoot = async (id: LootItemId) => {
+  const handleUseLoot = async (id: string) => {
     if (actionLockRef.current) return;
     actionLockRef.current = true;
     try {
       const isSignedIn = Boolean(uid && uid !== 'usr_guest' && !uid.startsWith('gst_'));
       if (isSignedIn) {
-        const requestId = `use_${uid}_${id}_${Date.now()}`;
-        const serverRes = await api.useUnifiedRelic({ relicId: id, requestId });
-        if (!serverRes) {
-          showToast('Failed to reach server to use relic. Please retry.', 'error');
+        const requestId = createOperationRequestId(`use_${id}`);
+        const serverRes = await api.useUnifiedRelicWithResult({ relicId: id, requestId });
+        if (!serverRes.ok || !serverRes.data) {
+          showToast(
+            serverRes.statusCode === 401
+              ? 'Sign in to use server relics.'
+              : serverRes.error || 'Failed to use relic. Please retry.',
+            'error'
+          );
           return;
         }
+        const payload = serverRes.data;
         const snap = unifiedServerSnap ?? loadUnifiedServerSnapshot(uid);
-        if (snap && serverRes.rpgState) {
-          const nextSnap = { ...snap, rpgState: serverRes.rpgState };
+        if (snap && payload.rpgState) {
+          const nextSnap = { ...snap, rpgState: payload.rpgState };
           setUnifiedServerSnap(nextSnap);
           saveUnifiedServerSnapshot(uid, nextSnap);
         }
-        if (serverRes.status === 'used' || serverRes.status === 'duplicate') {
+        if (payload.status === 'used') {
           triggerConfirmedBanner(
             `loot_${id}_${requestId}`,
             `${skin.systemTag} Relic Activated`,
-            serverRes.message
+            payload.message
           );
-          showToast(`${skin.systemTag} ${serverRes.message}`, 'success');
+          showToast(`${skin.systemTag} ${payload.message}`, 'success');
         } else {
-          showToast(`${skin.systemTag} ${serverRes.message}`, 'info');
+          showToast(`${skin.systemTag} ${payload.message}`, 'info');
         }
         return;
       }
 
-      const res = useHunterLootItem(uid, id);
+      if (!(id in LOOT_CATALOG)) {
+        showToast('Item requires a signed-in server wallet.', 'info');
+        return;
+      }
+      const res = useHunterLootItem(uid, id as LootItemId);
       setHunter(res.state);
       if (res.ok) {
         triggerConfirmedBanner(
@@ -629,7 +755,7 @@ export const HunterSystemView: React.FC = () => {
     if (actionLockRef.current) return;
     actionLockRef.current = true;
     try {
-      const serverRes = await api.spawnNextUnifiedBoss();
+      const serverRes = await api.spawnNextUnifiedBoss(serverBoss?.bossId);
       if (!serverRes) {
         showToast('Failed to reach server to spawn next boss.', 'error');
         return;
@@ -642,6 +768,8 @@ export const HunterSystemView: React.FC = () => {
       }
       if (serverRes.status === 'spawned') {
         showToast(`${skin.systemTag} Next Boss spawned: ${serverRes.rpgState.activeBoss.name}`, 'success');
+      } else if (serverRes.status === 'already_spawned') {
+        showToast(`${skin.systemTag} Next Boss is already active.`, 'info');
       } else {
         showToast(`${skin.systemTag} Defeat the active Boss first.`, 'info');
       }
@@ -824,15 +952,19 @@ export const HunterSystemView: React.FC = () => {
                 className={`${world.frameClassName} p-5 text-slate-100 space-y-4`}
                 style={{ borderColor: world.palette.borderSubtle }}
               >
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <div className="font-mono text-[11px] tracking-widest text-slate-400">
                       {isCyber ? 'TELEMETRY::PARAMETERS' : isSouls ? 'SANCTUARY ATTRIBUTES' : 'ATTRIBUTES DOSSIER'}
                     </div>
                     <h4 className="text-base font-bold text-white">Core Parameters</h4>
+                    <p className="text-[11px] text-slate-400">
+                      Local Hunter attributes (separate from Unified Skill Points)
+                    </p>
                   </div>
                   <span
-                    className="rounded-lg border px-2.5 py-1 text-xs font-bold tabular-nums"
+                    className="rounded-lg border px-2.5 py-1 text-xs font-bold tabular-nums shrink-0 whitespace-nowrap"
+                    title="Local Hunter attribute points — distinct from Unified Skill Points (SP)"
                     style={{
                       borderColor:
                         hunter.unspentStatPoints > 0
@@ -846,7 +978,7 @@ export const HunterSystemView: React.FC = () => {
                           : 'rgba(255,255,255,0.04)',
                     }}
                   >
-                    {hunter.unspentStatPoints} Points Available
+                    {hunter.unspentStatPoints} Attr. Pts
                   </span>
                 </div>
 
@@ -983,7 +1115,7 @@ export const HunterSystemView: React.FC = () => {
                 </div>
 
                 {/* Canonical 21-Stage Unified Rank Gallery */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs max-h-96 overflow-y-auto pr-1">
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2 text-xs max-h-96 overflow-y-auto pr-1">
                   {UNIFIED_RANK_STAGES.map((stage) => {
                     const art = resolveUnifiedStageArtwork(world.worldId, stage.id);
                     const isCurrent = stage.stageOrder === unifiedVm.rankStageOrder;
@@ -1157,9 +1289,16 @@ export const HunterSystemView: React.FC = () => {
                   <div>
                     <h4 className="text-lg font-extrabold text-white">"{soloBossName}"</h4>
                     <p className="text-xs text-slate-300">
-                      {serverBoss ? 'Server-Verified Boss' : `Recommended Power: ${bossMaxHp} Verified Pomodoros`} •
+                      {serverBoss
+                        ? `Server-Verified Boss · Phase: ${serverBoss.phase.replace('_', ' ').toUpperCase()}`
+                        : `Recommended Power: ${bossMaxHp} Verified Pomodoros`} •
                       Reward: <span className="text-amber-300 font-semibold">{soloRewardItem}</span>
                     </p>
+                    {serverBoss && (serverSkillEffects.academicBossDamageBonus > 0 || serverSkillEffects.combatBossDamageBonus > 0) && (
+                      <p className="mt-1 text-[11px] font-mono text-cyan-300">
+                        Active Skill Bonuses: +{serverSkillEffects.academicBossDamageBonus} Academic DMG · +{serverSkillEffects.combatBossDamageBonus} Combat DMG (0 XP multiplier)
+                      </p>
+                    )}
                   </div>
 
                   <div className="space-y-1.5 text-xs tabular-nums">
@@ -1535,17 +1674,23 @@ export const HunterSystemView: React.FC = () => {
                 className={`${world.frameClassName} p-5 text-slate-100 space-y-4`}
                 style={{ borderColor: world.palette.borderSubtle }}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-sm font-bold text-white">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-bold text-white flex-wrap">
                     <Shield className="h-4 w-4" style={{ color: world.palette.primaryAccent }} />
                     <span>{skin.tabLabels.dungeons} — Active Portals</span>
+                    <ThemeBadge tone={isSignedInHunter ? 'info' : 'neutral'}>
+                      {isSignedInHunter
+                        ? unifiedVm.walletHydrated
+                          ? 'Server Synced'
+                          : 'Syncing…'
+                        : 'Local / Offline'}
+                    </ThemeBadge>
                   </div>
                   <span className="font-mono text-[11px] text-slate-400">
                     Keys:{' '}
                     {isSignedInHunter
-                      ? unifiedServerSnap?.rpgState?.relicInventory?.dungeon_key ??
-                        hunter.loot.hidden_dungeon_key ??
-                        0
+                      ? (unifiedServerSnap?.rpgState?.relicInventory?.hidden_dungeon_key ?? 0) +
+                        (unifiedServerSnap?.rpgState?.relicInventory?.dungeon_key ?? 0)
                       : hunter.loot.hidden_dungeon_key || 0}
                   </span>
                 </div>
@@ -1553,7 +1698,7 @@ export const HunterSystemView: React.FC = () => {
                 {isSignedInHunter && unifiedServerSnap?.rpgState?.activeDungeon && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-400/25 bg-indigo-950/35 px-3 py-2 text-xs">
                     <span className="font-semibold text-indigo-200">
-                      Server Gate ({unifiedServerSnap.rpgState.activeDungeon.tier.toUpperCase()})
+                      Focus Spire ({unifiedServerSnap.rpgState.activeDungeon.tier.toUpperCase()})
                     </span>
                     <span className="font-mono text-indigo-300 tabular-nums">
                       Floor {unifiedServerSnap.rpgState.activeDungeon.currentFloor} • Max Cleared:{' '}
@@ -1562,104 +1707,209 @@ export const HunterSystemView: React.FC = () => {
                   </div>
                 )}
 
-                <form onSubmit={handleCreateDungeon} className="space-y-2">
-                  <div className="flex flex-wrap gap-2">
-                    <input
-                      type="text"
-                      value={dungeonTitle}
-                      onChange={(e) => setDungeonTitle(e.target.value)}
-                      placeholder="Project or exam challenge name..."
-                      aria-label="Challenge name"
-                      className="ff-input flex-1 min-w-[180px]"
-                    />
-                    <select
-                      value={dungeonGrade}
-                      onChange={(e) => setDungeonGrade(e.target.value as GateGrade)}
-                      aria-label="Challenge gate grade"
-                      className="ff-input"
-                    >
-                      <option value="normal">Standard Gate (4 Pomodoros)</option>
-                      <option value="hard">Hard Gate (8 Pomodoros)</option>
-                      <option value="s_rank">
-                        S-Rank Gate (12 Pomodoros{sRankAccess.allowed ? '' : ' — Locked'})
-                      </option>
-                    </select>
-                    <ThemeButton
-                      type="submit"
-                      variant="primary"
-                      disabled={!dungeonTitle.trim() || (dungeonGrade === 's_rank' && !sRankAccess.allowed)}
-                    >
-                      Open Challenge
-                    </ThemeButton>
-                  </div>
-                  {dungeonGrade === 's_rank' && (
-                    <p className="text-[11px] text-amber-300/90">
-                      {sRankAccess.allowed
-                        ? sRankAccess.viaRank
-                          ? 'Unlocked via Rank A+ standing (no key required).'
-                          : 'Unlocked via 1 Hidden Dungeon Key (consumed when opening).'
-                        : sRankAccess.reason}
-                    </p>
-                  )}
-                </form>
-
-                <div className={`grid gap-3 ${isMinimal ? 'grid-cols-1' : 'sm:grid-cols-2'} text-xs`}>
-                  {hunter.dungeons.map((d) => {
-                    const pct = Math.min(
-                      100,
-                      Math.round((d.completedPomodoros / Math.max(1, d.targetPomodoros)) * 100)
-                    );
-                    const gateAccent =
-                      d.status === 'cleared'
-                        ? '#10B981'
-                        : d.grade === 's_rank'
-                        ? '#F43F5E'
-                        : d.grade === 'hard'
-                        ? '#38BDF8'
-                        : '#94A3B8';
-                    return (
-                      <div
-                        key={d.id}
-                        className="rounded-xl border p-3.5 space-y-2.5"
-                        style={{
-                          borderColor: `${gateAccent}55`,
-                          backgroundColor: `${gateAccent}12`,
-                        }}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <span className="font-bold text-white leading-snug">{d.title}</span>
-                          <ThemeBadge
-                            tone={
-                              d.status === 'cleared'
-                                ? 'success'
-                                : d.grade === 's_rank'
-                                ? 'danger'
-                                : d.grade === 'hard'
-                                ? 'info'
-                                : 'neutral'
+                {(() => {
+                  const serverKeys =
+                    (unifiedServerSnap?.rpgState?.relicInventory?.hidden_dungeon_key ?? 0) +
+                    (unifiedServerSnap?.rpgState?.relicInventory?.dungeon_key ?? 0);
+                  const serverViaRank = unifiedVm.combat.verifiedFocusSessions >= 300;
+                  const effectiveSRank = isSignedInHunter
+                    ? {
+                        allowed: unifiedVm.walletHydrated && (serverViaRank || serverKeys >= 1),
+                        viaRank: serverViaRank,
+                        viaKey: !serverViaRank && serverKeys >= 1,
+                        reason: 'Requires 300 verified focus sessions or 1 Hidden Dungeon Key in Server Wallet.',
+                      }
+                    : sRankAccess;
+                  const serverRuns = unifiedServerSnap?.rpgState?.dungeonRuns ?? [];
+                  return (
+                    <>
+                      <form onSubmit={(e) => void handleCreateDungeon(e)} className="space-y-2">
+                        <div className="flex flex-wrap gap-2">
+                          <input
+                            type="text"
+                            value={dungeonTitle}
+                            onChange={(e) => setDungeonTitle(e.target.value)}
+                            placeholder="Project or exam challenge name..."
+                            aria-label="Challenge name"
+                            className="ff-input flex-1 min-w-[180px]"
+                          />
+                          <select
+                            value={dungeonGrade}
+                            onChange={(e) => setDungeonGrade(e.target.value as GateGrade)}
+                            aria-label="Challenge gate grade"
+                            className="ff-input"
+                          >
+                            <option value="normal">Standard Gate (4 Pomodoros)</option>
+                            <option value="hard">Hard Gate (8 Pomodoros)</option>
+                            <option value="s_rank">
+                              S-Rank Gate (12 Pomodoros{effectiveSRank.allowed ? '' : ' — Locked'})
+                            </option>
+                          </select>
+                          <ThemeButton
+                            type="submit"
+                            variant="primary"
+                            disabled={
+                              !dungeonTitle.trim() ||
+                              (isSignedInHunter && !unifiedVm.walletHydrated) ||
+                              (dungeonGrade === 's_rank' && !effectiveSRank.allowed)
                             }
                           >
-                            {d.status === 'cleared' ? 'CLEARED' : d.grade.toUpperCase()}
-                          </ThemeBadge>
+                            Open Challenge
+                          </ThemeButton>
                         </div>
-                        <div className="space-y-1 tabular-nums">
-                          <div className="flex justify-between text-[11px] text-slate-300">
-                            <span>Portal Clearance</span>
-                            <span>
-                              {d.completedPomodoros} / {d.targetPomodoros}p ({pct}%)
-                            </span>
-                          </div>
-                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
-                            <div
-                              className="h-full rounded-full transition-[width] duration-300"
-                              style={{ width: `${pct}%`, backgroundColor: gateAccent }}
-                            />
-                          </div>
+                        {dungeonGrade === 's_rank' && (
+                          <p className="text-[11px] text-amber-300/90">
+                            {effectiveSRank.allowed
+                              ? effectiveSRank.viaRank
+                                ? 'Unlocked via Rank A+ standing (no key required).'
+                                : 'Unlocked via 1 Hidden Dungeon Key (consumed when opening).'
+                              : effectiveSRank.reason}
+                          </p>
+                        )}
+                      </form>
+
+                      {isSignedInHunter && hunter.dungeons.length > 0 && (
+                        <div className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200/90">
+                          {hunter.dungeons.length} legacy local Gate record(s) preserved safely for migration preview.
                         </div>
+                      )}
+
+                      <div className={`grid gap-3 ${isMinimal ? 'grid-cols-1' : 'sm:grid-cols-2'} text-xs`}>
+                        {isSignedInHunter ? (
+                          serverRuns.length === 0 ? (
+                            <div className="sm:col-span-2 rounded-xl border border-dashed border-white/15 bg-black/25 p-6 text-center text-xs text-slate-400">
+                              No server-synced Gates open yet. Create your first Gate above — verified focus sessions advance the first active Gate automatically.
+                            </div>
+                          ) : (
+                            serverRuns.map((d) => {
+                              const pct = Math.min(
+                                100,
+                                Math.round(
+                                  (d.completedVerifiedSessions / Math.max(1, d.targetVerifiedSessions)) * 100
+                                )
+                              );
+                              const gateAccent =
+                                d.status === 'cleared'
+                                  ? '#10B981'
+                                  : d.grade === 's_rank'
+                                  ? '#F43F5E'
+                                  : d.grade === 'hard'
+                                  ? '#38BDF8'
+                                  : '#94A3B8';
+                              return (
+                                <div
+                                  key={d.runId}
+                                  className="rounded-xl border p-3.5 space-y-2.5"
+                                  style={{
+                                    borderColor: `${gateAccent}55`,
+                                    backgroundColor: `${gateAccent}12`,
+                                  }}
+                                >
+                                  <div className="flex items-start justify-between gap-2">
+                                    <span className="font-bold text-white leading-snug">{d.title}</span>
+                                    <ThemeBadge
+                                      tone={
+                                        d.status === 'cleared'
+                                          ? 'success'
+                                          : d.grade === 's_rank'
+                                          ? 'danger'
+                                          : d.grade === 'hard'
+                                          ? 'info'
+                                          : 'neutral'
+                                      }
+                                    >
+                                      {d.status === 'cleared' ? 'CLEARED' : d.grade.toUpperCase()}
+                                    </ThemeBadge>
+                                  </div>
+                                  <div className="space-y-1 tabular-nums">
+                                    <div className="flex justify-between text-[11px] text-slate-300">
+                                      <span>Portal Clearance</span>
+                                      <span>
+                                        {d.completedVerifiedSessions} / {d.targetVerifiedSessions}p ({pct}%)
+                                      </span>
+                                    </div>
+                                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                                      <div
+                                        className="h-full rounded-full transition-[width] duration-300"
+                                        style={{ width: `${pct}%`, backgroundColor: gateAccent }}
+                                      />
+                                    </div>
+                                  </div>
+                                  {d.status === 'cleared' && (
+                                    <ThemeButton
+                                      size="sm"
+                                      variant={d.rewardClaimed ? 'secondary' : 'primary'}
+                                      disabled={d.rewardClaimed}
+                                      onClick={() => void handleClaimDungeon(d.runId, d.title)}
+                                    >
+                                      {d.rewardClaimed ? 'Clear Recorded' : 'Confirm Gate Clear'}
+                                    </ThemeButton>
+                                  )}
+                                </div>
+                              );
+                            })
+                          )
+                        ) : (
+                          hunter.dungeons.map((d) => {
+                            const pct = Math.min(
+                              100,
+                              Math.round((d.completedPomodoros / Math.max(1, d.targetPomodoros)) * 100)
+                            );
+                            const gateAccent =
+                              d.status === 'cleared'
+                                ? '#10B981'
+                                : d.grade === 's_rank'
+                                ? '#F43F5E'
+                                : d.grade === 'hard'
+                                ? '#38BDF8'
+                                : '#94A3B8';
+                            return (
+                              <div
+                                key={d.id}
+                                className="rounded-xl border p-3.5 space-y-2.5"
+                                style={{
+                                  borderColor: `${gateAccent}55`,
+                                  backgroundColor: `${gateAccent}12`,
+                                }}
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <span className="font-bold text-white leading-snug">{d.title}</span>
+                                  <ThemeBadge
+                                    tone={
+                                      d.status === 'cleared'
+                                        ? 'success'
+                                        : d.grade === 's_rank'
+                                        ? 'danger'
+                                        : d.grade === 'hard'
+                                        ? 'info'
+                                        : 'neutral'
+                                    }
+                                  >
+                                    {d.status === 'cleared' ? 'CLEARED' : d.grade.toUpperCase()}
+                                  </ThemeBadge>
+                                </div>
+                                <div className="space-y-1 tabular-nums">
+                                  <div className="flex justify-between text-[11px] text-slate-300">
+                                    <span>Portal Clearance</span>
+                                    <span>
+                                      {d.completedPomodoros} / {d.targetPomodoros}p ({pct}%)
+                                    </span>
+                                  </div>
+                                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                                    <div
+                                      className="h-full rounded-full transition-[width] duration-300"
+                                      style={{ width: `${pct}%`, backgroundColor: gateAccent }}
+                                    />
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
                       </div>
-                    );
-                  })}
-                </div>
+                    </>
+                  );
+                })()}
               </div>
 
               {/* Relic & Loot Vault */}
@@ -1667,59 +1917,132 @@ export const HunterSystemView: React.FC = () => {
                 className={`${world.frameClassName} p-5 text-slate-100 space-y-3`}
                 style={{ borderColor: world.palette.borderSubtle }}
               >
-                <div className="flex items-center gap-2 text-sm font-bold text-white">
-                  <Gift className="h-4 w-4 text-emerald-400" />
-                  <span>Relic & Loot Vault</span>
+                <div className="flex items-center justify-between gap-2 text-sm font-bold text-white">
+                  <div className="flex items-center gap-2">
+                    <Gift className="h-4 w-4 text-emerald-400" />
+                    <span>Relic &amp; Loot Vault</span>
+                  </div>
+                  <ThemeBadge tone={isSignedInHunter ? 'info' : 'neutral'}>
+                    {isSignedInHunter ? 'Server Wallet' : 'Local / Offline'}
+                  </ThemeBadge>
                 </div>
                 <div className="space-y-2 text-xs">
-                  {(Object.keys(LOOT_CATALOG) as LootItemId[]).map((id) => {
-                    const count = isSignedInHunter
-                      ? unifiedServerSnap?.rpgState?.relicInventory?.[id] ?? hunter.loot[id] ?? 0
-                      : hunter.loot[id] || 0;
-                    const displayName =
-                      id === 'shadow_stone' ? skin.stoneLabel : LOOT_CATALOG[id].name;
-                    return (
-                      <div
-                        key={id}
-                        className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-black/25 p-3"
-                      >
-                        <div>
-                          <div className="font-bold text-slate-100 tabular-nums">
-                            {displayName} × {count}
+                  {isSignedInHunter ? (
+                    <>
+                      {CANONICAL_VAULT_ITEMS.map((item) => {
+                        const inv = unifiedServerSnap?.rpgState?.relicInventory ?? {};
+                        const aliasCount = item.legacyAliases.reduce(
+                          (sum, alias) => sum + (inv[alias] || 0),
+                          0
+                        );
+                        const count = (inv[item.id] || 0) + aliasCount;
+                        const canUse = item.allowedOperations.includes('use');
+                        const displayName =
+                          item.id === 'shadow_stone' ? skin.stoneLabel : item.displayName;
+                        return (
+                          <div
+                            key={item.id}
+                            className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-black/25 p-3"
+                          >
+                            <div>
+                              <div className="font-bold text-slate-100 tabular-nums">
+                                {displayName} × {count}
+                              </div>
+                              <div className="text-[11px] text-slate-400">{item.description}</div>
+                            </div>
+                            <ThemeButton
+                              size="sm"
+                              variant="secondary"
+                              aria-label={`Use ${displayName}`}
+                              disabled={!canUse || count <= 0 || !unifiedVm.walletHydrated}
+                              onClick={() => void handleUseLoot(item.id)}
+                            >
+                              {canUse ? 'Use' : item.id === 'shadow_stone' ? 'Legion' : 'Stored'}
+                            </ThemeButton>
                           </div>
-                          <div className="text-[11px] text-slate-400">{LOOT_CATALOG[id].effect}</div>
+                        );
+                      })}
+                      {LEGACY_UNMAPPED_ITEMS.some(
+                        (u) =>
+                          u.sourceCatalog === 'LOOT_CATALOG' &&
+                          (hunter.loot[u.legacyId as LootItemId] || 0) > 0
+                      ) && (
+                        <div className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200/90">
+                          Legacy local loot items are preserved in offline archive pending catalog approval.
                         </div>
-                        <ThemeButton
-                          size="sm"
-                          variant="secondary"
-                          aria-label={`Use ${displayName}`}
-                          disabled={count <= 0 || id === 'shadow_stone'}
-                          onClick={() => handleUseLoot(id)}
+                      )}
+                    </>
+                  ) : (
+                    (Object.keys(LOOT_CATALOG) as LootItemId[]).map((id) => {
+                      const count = hunter.loot[id] || 0;
+                      const displayName =
+                        id === 'shadow_stone' ? skin.stoneLabel : LOOT_CATALOG[id].name;
+                      return (
+                        <div
+                          key={id}
+                          className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-black/25 p-3"
                         >
-                          Use
-                        </ThemeButton>
-                      </div>
-                    );
-                  })}
+                          <div>
+                            <div className="font-bold text-slate-100 tabular-nums">
+                              {displayName} × {count}
+                            </div>
+                            <div className="text-[11px] text-slate-400">{LOOT_CATALOG[id].effect}</div>
+                          </div>
+                          <ThemeButton
+                            size="sm"
+                            variant="secondary"
+                            aria-label={`Use ${displayName}`}
+                            disabled={count <= 0 || id === 'shadow_stone'}
+                            onClick={() => void handleUseLoot(id)}
+                          >
+                            Use
+                          </ThemeButton>
+                        </div>
+                      );
+                    })
+                  )}
                 </div>
               </div>
             </div>
           )}
 
           {/* TAB 4: SHADOW LEGION */}
-          {tab === 'legion' && (
+          {tab === 'legion' && (() => {
+            const serverStoneCount = unifiedServerSnap?.rpgState?.relicInventory?.shadow_stone ?? 0;
+            const legionStoneCount = isSignedInHunter
+              ? unifiedVm.walletHydrated
+                ? serverStoneCount
+                : 0
+              : hunter.loot.shadow_stone || 0;
+            const displayRoster = isSignedInHunter
+              ? unifiedServerSnap?.rpgState?.legionSoldiers ?? []
+              : hunter.soldiers;
+            const canSummonNow =
+              (!isSignedInHunter || unifiedVm.walletHydrated) && legionStoneCount >= 1;
+
+            return (
             <div className={`space-y-4 ${isMinimal ? 'max-w-3xl mx-auto' : ''}`}>
               <div
                 className={`${world.frameClassName} p-5 text-slate-100 space-y-3`}
                 style={{ borderColor: world.palette.borderSubtle }}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-sm font-bold text-white">
+                  <div className="flex items-center gap-2 text-sm font-bold text-white flex-wrap">
                     <Sparkles className="h-4 w-4" style={{ color: world.palette.primaryAccent }} />
                     <span>Summoning Altar — Extract {skin.allyLabel}</span>
+                    <ThemeBadge tone={isSignedInHunter ? 'info' : 'neutral'}>
+                      {isSignedInHunter
+                        ? unifiedVm.walletHydrated
+                          ? 'Server Synced'
+                          : 'Syncing…'
+                        : 'Local / Offline'}
+                    </ThemeBadge>
                   </div>
                   <ThemeBadge tone="accent">
-                    {skin.stoneLabel}s: {hunter.loot.shadow_stone || 0}
+                    <span className="whitespace-nowrap">
+                      {skin.stoneLabel}s:{' '}
+                      {isSignedInHunter && !unifiedVm.walletHydrated ? '—' : legionStoneCount}
+                    </span>
                   </ThemeBadge>
                 </div>
 
@@ -1729,8 +2052,8 @@ export const HunterSystemView: React.FC = () => {
                       key={p.name}
                       size="sm"
                       variant="secondary"
-                      disabled={(hunter.loot.shadow_stone || 0) < 1}
-                      onClick={() => handleSummon(p.name, p.origin, p.stat)}
+                      disabled={!canSummonNow}
+                      onClick={() => void handleSummon(p.name, p.origin, p.stat)}
                     >
                       Summon {p.name} (+1 {p.stat})
                     </ThemeButton>
@@ -1741,7 +2064,7 @@ export const HunterSystemView: React.FC = () => {
                   onSubmit={(e) => {
                     e.preventDefault();
                     if (!soldierName.trim()) return;
-                    handleSummon(soldierName, soldierOrigin || 'Personal Milestone', soldierStat);
+                    void handleSummon(soldierName, soldierOrigin || 'Personal Milestone', soldierStat);
                   }}
                   className="grid gap-2 sm:grid-cols-4 pt-1"
                 >
@@ -1776,7 +2099,7 @@ export const HunterSystemView: React.FC = () => {
                   <ThemeButton
                     type="submit"
                     variant="primary"
-                    disabled={(hunter.loot.shadow_stone || 0) < 1 || !soldierName.trim()}
+                    disabled={!canSummonNow || !soldierName.trim()}
                   >
                     Summon (1 {skin.stoneLabel})
                   </ThemeButton>
@@ -1788,13 +2111,20 @@ export const HunterSystemView: React.FC = () => {
                 className={`${world.frameClassName} p-5 text-slate-100 space-y-3`}
                 style={{ borderColor: world.palette.borderSubtle }}
               >
-                <div className="flex items-center gap-2 text-sm font-bold text-white">
-                  <Users className="h-4 w-4" style={{ color: world.palette.primaryAccent }} />
-                  <span>
-                    {skin.allyPluralLabel} Plinth Hall ({hunter.soldiers.length})
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-bold text-white">
+                    <Users className="h-4 w-4" style={{ color: world.palette.primaryAccent }} />
+                    <span>
+                      {skin.allyPluralLabel} Plinth Hall ({displayRoster.length})
+                    </span>
+                  </div>
+                  {isSignedInHunter && hunter.soldiers.length > 0 && (
+                    <span className="text-[11px] text-amber-200/90">
+                      {hunter.soldiers.length} legacy local ally record(s) preserved for migration preview
+                    </span>
+                  )}
                 </div>
-                {hunter.soldiers.length === 0 ? (
+                {displayRoster.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-white/15 bg-black/25 p-8 text-center space-y-1.5">
                     <div className="font-mono text-xs font-bold tracking-widest text-slate-400">
                       ARCHIVE EMPTY
@@ -1810,7 +2140,7 @@ export const HunterSystemView: React.FC = () => {
                       isMinimal ? 'grid-cols-1 sm:grid-cols-2' : 'sm:grid-cols-2 lg:grid-cols-3'
                     } text-xs`}
                   >
-                    {hunter.soldiers.map((s) => (
+                    {displayRoster.map((s) => (
                       <div
                         key={s.id}
                         className="relative overflow-hidden rounded-xl border p-4 space-y-2"
@@ -1838,7 +2168,8 @@ export const HunterSystemView: React.FC = () => {
                 )}
               </div>
             </div>
-          )}
+            );
+          })()}
 
           {/* TAB 5: SHOP & TITLES */}
           {tab === 'shop' && (
@@ -1850,9 +2181,18 @@ export const HunterSystemView: React.FC = () => {
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h4 className="text-sm font-bold text-white">
-                      Universal Cosmetic Shop (Server Wallet)
-                    </h4>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h4 className="text-sm font-bold text-white">
+                        Universal Cosmetic Shop
+                      </h4>
+                      <ThemeBadge tone={isSignedInHunter ? 'info' : 'neutral'}>
+                        {isSignedInHunter
+                          ? unifiedVm.walletHydrated
+                            ? 'Server Wallet'
+                            : 'Syncing…'
+                          : 'Local / Offline'}
+                      </ThemeBadge>
+                    </div>
                     <p className="text-[11px] text-slate-400">
                       Cosmetic-only items synced across devices via your Universal Coin Wallet (0 XP multipliers).
                     </p>
@@ -1972,9 +2312,18 @@ export const HunterSystemView: React.FC = () => {
                 style={{ borderColor: world.palette.borderSubtle }}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <h4 className="text-sm font-bold text-white">
-                    {skin.currencyLabel} Relic Exchange
-                  </h4>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h4 className="text-sm font-bold text-white">
+                      {skin.currencyLabel} Relic Exchange
+                    </h4>
+                    <ThemeBadge tone={isSignedInHunter ? 'info' : 'neutral'}>
+                      {isSignedInHunter
+                        ? unifiedVm.walletHydrated
+                          ? 'Server Wallet'
+                          : 'Syncing…'
+                        : 'Local / Offline'}
+                    </ThemeBadge>
+                  </div>
                   <span
                     className="rounded-lg border px-2.5 py-1 text-xs font-bold tabular-nums"
                     style={{
@@ -1983,103 +2332,164 @@ export const HunterSystemView: React.FC = () => {
                       color: world.palette.goldAccent,
                     }}
                   >
-                    {unifiedVm.coins} {skin.currencyLabel}
+                    {isSignedInHunter
+                      ? unifiedVm.walletHydrated
+                        ? `${unifiedVm.coins} ${skin.currencyLabel}`
+                        : `— ${skin.currencyLabel}`
+                      : `${hunter.coins} ${skin.currencyLabel}`}
                   </span>
                 </div>
                 <div className="space-y-2.5 text-xs">
-                  {(Object.keys(SHOP_CATALOG) as ShopItemId[]).map((id) => {
-                    const item = SHOP_CATALOG[id];
-                    const owned = unifiedVm.walletHydrated
-                      ? unifiedServerSnap?.rpgState?.relicInventory?.[id] ?? hunter.shopInventory[id] ?? 0
-                      : hunter.shopInventory[id] || 0;
-                    const displayName = id === 'shadow_stone' ? skin.stoneLabel : item.name;
-                    const availableCoins = unifiedVm.walletHydrated ? unifiedVm.coins : hunter.coins;
-                    const busy = cosmeticBusyId === `relic_${id}`;
-                    return (
-                      <div
-                        key={id}
-                        className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-black/30 p-3.5"
-                      >
-                        <div>
-                          <div className="font-bold text-white">
-                            {displayName}{' '}
-                            <span className="font-normal text-slate-400 tabular-nums">
-                              (Owned: {owned})
-                            </span>
-                          </div>
-                          <div className="mt-0.5 text-[11px] text-slate-400">{item.effect}</div>
-                        </div>
-                        <ThemeButton
-                          size="sm"
-                          variant="primary"
-                          aria-label={`Buy ${displayName} for ${item.priceCoins} ${skin.currencyLabel}`}
-                          disabled={availableCoins < item.priceCoins || busy}
-                          onClick={async () => {
-                            if (unifiedVm.walletHydrated) {
-                              if (cosmeticBusyId) return;
-                              setCosmeticBusyId(`relic_${id}`);
-                              try {
-                                const res = await api.purchaseUnifiedRelic(id);
-                                if (!res) {
-                                  showToast('Sign in to purchase from the Universal Coin Wallet.', 'info');
-                                  return;
-                                }
-                                if (res.status === 'purchased') {
-                                  const snap = unifiedServerSnap ?? loadUnifiedServerSnapshot(uid);
-                                  if (snap) {
-                                    const nextSnap: UnifiedServerHydrationSnapshot = {
-                                      ...snap,
-                                      wallet: {
-                                        ...snap.wallet,
-                                        balance: res.wallet.balance,
-                                        totalEarned: res.wallet.totalEarned,
-                                        totalSpent: res.wallet.totalSpent,
-                                        migratedLegacyCoins: res.wallet.migratedLegacyCoins,
-                                        legacyCoinsMigrated: Boolean(res.wallet.legacyCoinsMigrated),
-                                        ownedItemIds: res.wallet.ownedItemIds,
-                                      },
-                                      rpgState: res.rpgState,
-                                    };
-                                    setUnifiedServerSnap(nextSnap);
-                                    saveUnifiedServerSnapshot(uid, nextSnap);
+                  {isSignedInHunter ? (
+                    <>
+                      {CANONICAL_RELIC_ITEMS.map((item) => {
+                        const inv = unifiedServerSnap?.rpgState?.relicInventory ?? {};
+                        const owned =
+                          (inv[item.id] || 0) +
+                          item.legacyAliases.reduce((s, a) => s + (inv[a] || 0), 0);
+                        const displayName =
+                          item.id === 'shadow_stone' ? skin.stoneLabel : item.displayName;
+                        const costCoins = item.costCoins ?? 0;
+                        const busy = cosmeticBusyId === `relic_${item.id}`;
+                        return (
+                          <div
+                            key={item.id}
+                            className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-black/30 p-3.5"
+                          >
+                            <div>
+                              <div className="font-bold text-white">
+                                {displayName}{' '}
+                                <span className="font-normal text-slate-400 tabular-nums">
+                                  (Owned: {owned})
+                                </span>
+                              </div>
+                              <div className="mt-0.5 text-[11px] text-slate-400">
+                                {item.description}
+                              </div>
+                            </div>
+                            <ThemeButton
+                              size="sm"
+                              variant="primary"
+                              aria-label={`Buy ${displayName} for ${costCoins} ${skin.currencyLabel}`}
+                              disabled={!unifiedVm.walletHydrated || unifiedVm.coins < costCoins || busy}
+                              onClick={async () => {
+                                if (cosmeticBusyId) return;
+                                setCosmeticBusyId(`relic_${item.id}`);
+                                try {
+                                  const reqId = createOperationRequestId(`buy_${item.id}`);
+                                  const res = await api.purchaseUnifiedRelicWithResult(item.id, reqId);
+                                  if (!res.ok || !res.data) {
+                                    showToast(
+                                      res.statusCode === 401
+                                        ? 'Sign in to purchase from the Universal Coin Wallet.'
+                                        : res.error || 'Failed to purchase relic. Please retry.',
+                                      'error'
+                                    );
+                                    return;
                                   }
-                                  triggerConfirmedBanner(
-                                    `relic_${id}_${Date.now()}`,
-                                    `${skin.systemTag} Acquisition Confirmed`,
-                                    `Purchased ${displayName} using Universal Coin Wallet`
-                                  );
-                                  showToast(`Purchased ${displayName}!`, 'success');
-                                } else if (res.status === 'insufficient_funds') {
-                                  showToast('Not enough Universal Coins.', 'error');
+                                  const payload = res.data;
+                                  if (payload.status === 'purchased') {
+                                    const snap = unifiedServerSnap ?? loadUnifiedServerSnapshot(uid);
+                                    if (snap) {
+                                      const nextSnap: UnifiedServerHydrationSnapshot = {
+                                        ...snap,
+                                        wallet: {
+                                          ...snap.wallet,
+                                          balance: payload.wallet.balance,
+                                          totalEarned: payload.wallet.totalEarned,
+                                          totalSpent: payload.wallet.totalSpent,
+                                          migratedLegacyCoins: payload.wallet.migratedLegacyCoins,
+                                          legacyCoinsMigrated: Boolean(payload.wallet.legacyCoinsMigrated),
+                                          ownedItemIds: payload.wallet.ownedItemIds,
+                                        },
+                                        rpgState: payload.rpgState,
+                                      };
+                                      setUnifiedServerSnap(nextSnap);
+                                      saveUnifiedServerSnapshot(uid, nextSnap);
+                                    }
+                                    triggerConfirmedBanner(
+                                      `relic_${item.id}_${reqId}`,
+                                      `${skin.systemTag} Acquisition Confirmed`,
+                                      `Purchased ${displayName} using Universal Coin Wallet`
+                                    );
+                                    showToast(`Purchased ${displayName}!`, 'success');
+                                  } else if (payload.status === 'insufficient_funds') {
+                                    showToast('Not enough Universal Coins.', 'error');
+                                  } else if (payload.status !== 'duplicate') {
+                                    showToast('Relic purchase could not be completed.', 'info');
+                                  }
+                                } finally {
+                                  setCosmeticBusyId(null);
                                 }
-                              } finally {
-                                setCosmeticBusyId(null);
-                              }
-                              return;
-                            }
-                            if (actionLockRef.current) return;
-                            actionLockRef.current = true;
-                            try {
-                              const res = buyHunterShopItem(uid, id);
-                              setHunter(res.state);
-                              if (res.ok) {
-                                triggerConfirmedBanner(
-                                  `shop_${id}_${res.state.updatedAt}`,
-                                  `${skin.systemTag} Acquisition Confirmed`,
-                                  res.message
-                                );
-                              }
-                              showToast(res.message, res.ok ? 'success' : 'error');
-                            } finally {
-                              actionLockRef.current = false;
-                            }
-                          }}
+                              }}
+                            >
+                              {busy ? 'Buying…' : `Buy (${costCoins})`}
+                            </ThemeButton>
+                          </div>
+                        );
+                      })}
+                      {LEGACY_UNMAPPED_ITEMS.some(
+                        (u) =>
+                          u.sourceCatalog === 'SHOP_CATALOG' &&
+                          (hunter.shopInventory[u.legacyId as ShopItemId] || 0) > 0
+                      ) && (
+                        <div className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200/90">
+                          Legacy local shop items are preserved safely in offline archive pending mapping approval.
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    (Object.keys(SHOP_CATALOG) as ShopItemId[]).map((id) => {
+                      const item = SHOP_CATALOG[id];
+                      const owned =
+                        id === 'shadow_stone'
+                          ? hunter.loot.shadow_stone || 0
+                          : hunter.shopInventory[id] || 0;
+                      const displayName = id === 'shadow_stone' ? skin.stoneLabel : item.name;
+                      return (
+                        <div
+                          key={id}
+                          className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-black/30 p-3.5"
                         >
-                          {busy ? 'Buying…' : `Buy (${item.priceCoins})`}
-                        </ThemeButton>
-                      </div>
-                    );
-                  })}
+                          <div>
+                            <div className="font-bold text-white">
+                              {displayName}{' '}
+                              <span className="font-normal text-slate-400 tabular-nums">
+                                (Owned: {owned})
+                              </span>
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-slate-400">{item.effect}</div>
+                          </div>
+                          <ThemeButton
+                            size="sm"
+                            variant="primary"
+                            aria-label={`Buy ${displayName} for ${item.priceCoins} ${skin.currencyLabel}`}
+                            disabled={hunter.coins < item.priceCoins}
+                            onClick={() => {
+                              if (actionLockRef.current) return;
+                              actionLockRef.current = true;
+                              try {
+                                const res = buyHunterShopItem(uid, id);
+                                setHunter(res.state);
+                                if (res.ok) {
+                                  triggerConfirmedBanner(
+                                    `shop_${id}_${res.state.updatedAt}`,
+                                    `${skin.systemTag} Acquisition Confirmed`,
+                                    res.message
+                                  );
+                                }
+                                showToast(res.message, res.ok ? 'success' : 'error');
+                              } finally {
+                                actionLockRef.current = false;
+                              }
+                            }}
+                          >
+                            Buy ({item.priceCoins})
+                          </ThemeButton>
+                        </div>
+                      );
+                    })
+                  )}
                 </div>
               </div>
 
