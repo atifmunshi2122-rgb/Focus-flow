@@ -523,10 +523,43 @@ export const HunterSystemView: React.FC = () => {
     showToast(`${skin.systemTag} Entered: "${title}"`, 'info');
   };
 
-  const handleSummon = (name: string, origin: string, stat: HunterStatKey) => {
+  const handleSummon = async (name: string, origin: string, stat: HunterStatKey) => {
     if (actionLockRef.current) return;
     actionLockRef.current = true;
     try {
+      const isSignedIn = Boolean(uid && uid !== 'usr_guest' && !uid.startsWith('gst_'));
+      if (isSignedIn) {
+        const requestId = `sum_${uid}_${name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_')}_${stat}`;
+        const serverRes = await api.summonUnifiedLegionAlly({
+          name,
+          origin,
+          bonusStat: stat,
+          requestId,
+        });
+        if (serverRes && (serverRes.status === 'summoned' || serverRes.status === 'duplicate')) {
+          triggerConfirmedBanner(
+            `summon_${serverRes.ally?.id || Date.now()}`,
+            `${skin.systemTag} ${skin.allyLabel} Summoned`,
+            `${name} joined your ${skin.allyPluralLabel} (+1 ${stat})`
+          );
+          showToast(
+            serverRes.status === 'duplicate'
+              ? `${skin.systemTag} "${name}" is already in your Legion.`
+              : `${skin.systemTag} Summoned ${skin.allyLabel} "${name}" (+1 ${stat})`,
+            'success'
+          );
+          setSoldierName('');
+          setSoldierOrigin('');
+          return;
+        }
+        if (serverRes?.status === 'insufficient_stones') {
+          showToast(`Requires 1 ${skin.stoneLabel} in your Universal Wallet.`, 'error');
+          return;
+        }
+        showToast('Failed to reach server to summon ally. Please retry.', 'error');
+        return;
+      }
+
       const res = summonShadowSoldier(uid, name, origin, stat);
       setHunter(res.state);
       if (res.ok) {
@@ -546,21 +579,83 @@ export const HunterSystemView: React.FC = () => {
     }
   };
 
-  const handleUseLoot = (id: LootItemId) => {
-    const res = useHunterLootItem(uid, id);
-    setHunter(res.state);
-    if (res.ok) {
-      triggerConfirmedBanner(
-        `loot_${id}_${res.state.updatedAt}`,
-        `${skin.systemTag} Relic Activated`,
-        res.message
-      );
+  const handleUseLoot = async (id: LootItemId) => {
+    if (actionLockRef.current) return;
+    actionLockRef.current = true;
+    try {
+      const isSignedIn = Boolean(uid && uid !== 'usr_guest' && !uid.startsWith('gst_'));
+      if (isSignedIn) {
+        const requestId = `use_${uid}_${id}_${Date.now()}`;
+        const serverRes = await api.useUnifiedRelic({ relicId: id, requestId });
+        if (!serverRes) {
+          showToast('Failed to reach server to use relic. Please retry.', 'error');
+          return;
+        }
+        const snap = unifiedServerSnap ?? loadUnifiedServerSnapshot(uid);
+        if (snap && serverRes.rpgState) {
+          const nextSnap = { ...snap, rpgState: serverRes.rpgState };
+          setUnifiedServerSnap(nextSnap);
+          saveUnifiedServerSnapshot(uid, nextSnap);
+        }
+        if (serverRes.status === 'used' || serverRes.status === 'duplicate') {
+          triggerConfirmedBanner(
+            `loot_${id}_${requestId}`,
+            `${skin.systemTag} Relic Activated`,
+            serverRes.message
+          );
+          showToast(`${skin.systemTag} ${serverRes.message}`, 'success');
+        } else {
+          showToast(`${skin.systemTag} ${serverRes.message}`, 'info');
+        }
+        return;
+      }
+
+      const res = useHunterLootItem(uid, id);
+      setHunter(res.state);
+      if (res.ok) {
+        triggerConfirmedBanner(
+          `loot_${id}_${res.state.updatedAt}`,
+          `${skin.systemTag} Relic Activated`,
+          res.message
+        );
+      }
+      showToast(`${skin.systemTag} ${res.message}`, res.ok ? 'success' : 'info');
+    } finally {
+      actionLockRef.current = false;
     }
-    showToast(`${skin.systemTag} ${res.message}`, res.ok ? 'success' : 'info');
   };
 
-  const soloBossName =
-    hunter.weekendBoss.bossName === 'The Deadline'
+  const handleSpawnNextBoss = async () => {
+    if (actionLockRef.current) return;
+    actionLockRef.current = true;
+    try {
+      const serverRes = await api.spawnNextUnifiedBoss();
+      if (!serverRes) {
+        showToast('Failed to reach server to spawn next boss.', 'error');
+        return;
+      }
+      const snap = unifiedServerSnap ?? loadUnifiedServerSnapshot(uid);
+      if (snap && serverRes.rpgState) {
+        const nextSnap = { ...snap, rpgState: serverRes.rpgState };
+        setUnifiedServerSnap(nextSnap);
+        saveUnifiedServerSnapshot(uid, nextSnap);
+      }
+      if (serverRes.status === 'spawned') {
+        showToast(`${skin.systemTag} Next Boss spawned: ${serverRes.rpgState.activeBoss.name}`, 'success');
+      } else {
+        showToast(`${skin.systemTag} Defeat the active Boss first.`, 'info');
+      }
+    } finally {
+      actionLockRef.current = false;
+    }
+  };
+
+  const isSignedInHunter = Boolean(uid && uid !== 'usr_guest' && !uid.startsWith('gst_'));
+  const serverBoss = isSignedInHunter ? unifiedServerSnap?.rpgState?.activeBoss ?? null : null;
+
+  const soloBossName = serverBoss
+    ? serverBoss.name
+    : hunter.weekendBoss.bossName === 'The Deadline'
       ? skin.bossDefaults.soloBossName
       : hunter.weekendBoss.bossName;
   const soloRewardItem =
@@ -576,16 +671,15 @@ export const HunterSystemView: React.FC = () => {
       ? skin.bossDefaults.squadBossName
       : hunter.squadBoss.bossName;
 
-  const bossHpRemaining = Math.max(
-    0,
-    hunter.weekendBoss.recommendedPomodoros - hunter.weekendBoss.damageDealtPomodoros
-  );
-  const bossPct = Math.min(
-    100,
-    Math.round(
-      (hunter.weekendBoss.damageDealtPomodoros / hunter.weekendBoss.recommendedPomodoros) * 100
-    )
-  );
+  const bossMaxHp = serverBoss ? Math.max(1, serverBoss.maxHp) : hunter.weekendBoss.recommendedPomodoros;
+  const bossDamageDealt = serverBoss
+    ? Math.max(0, serverBoss.maxHp - serverBoss.currentHp)
+    : hunter.weekendBoss.damageDealtPomodoros;
+  const bossDefeated = serverBoss
+    ? serverBoss.defeated
+    : hunter.weekendBoss.status === 'defeated';
+  const bossHpRemaining = Math.max(0, bossMaxHp - bossDamageDealt);
+  const bossPct = Math.min(100, Math.round((bossDamageDealt / bossMaxHp) * 100));
   const squadBossPct = Math.min(
     100,
     Math.round((hunter.squadBoss.damageDealt / Math.max(1, hunter.squadBoss.totalHpPomodoros)) * 100)
@@ -1055,19 +1149,15 @@ export const HunterSystemView: React.FC = () => {
                         {skin.systemTag} WEEKEND BOSS ENCOUNTER
                       </span>
                     </div>
-                    <ThemeBadge
-                      tone={hunter.weekendBoss.status === 'defeated' ? 'success' : 'danger'}
-                    >
-                      {hunter.weekendBoss.status === 'defeated'
-                        ? 'DEFEATED'
-                        : `${unifiedVm.rankLabel} RAID`}
+                    <ThemeBadge tone={bossDefeated ? 'success' : 'danger'}>
+                      {bossDefeated ? 'DEFEATED' : `${unifiedVm.rankLabel} RAID`}
                     </ThemeBadge>
                   </div>
 
                   <div>
                     <h4 className="text-lg font-extrabold text-white">"{soloBossName}"</h4>
                     <p className="text-xs text-slate-300">
-                      Recommended Power: {hunter.weekendBoss.recommendedPomodoros} Verified Pomodoros •
+                      {serverBoss ? 'Server-Verified Boss' : `Recommended Power: ${bossMaxHp} Verified Pomodoros`} •
                       Reward: <span className="text-amber-300 font-semibold">{soloRewardItem}</span>
                     </p>
                   </div>
@@ -1075,8 +1165,7 @@ export const HunterSystemView: React.FC = () => {
                   <div className="space-y-1.5 text-xs tabular-nums">
                     <div className="flex justify-between font-semibold text-slate-200">
                       <span>
-                        Boss HP Progress: {hunter.weekendBoss.damageDealtPomodoros} /{' '}
-                        {hunter.weekendBoss.recommendedPomodoros}
+                        Boss HP Progress: {bossDamageDealt} / {bossMaxHp}
                       </span>
                       <span className="text-rose-300">{bossHpRemaining} remaining</span>
                     </div>
@@ -1086,6 +1175,17 @@ export const HunterSystemView: React.FC = () => {
                         style={{ width: `${bossPct}%` }}
                       />
                     </div>
+                    {serverBoss && bossDefeated && (
+                      <div className="pt-2">
+                        <ThemeButton
+                          size="sm"
+                          variant="primary"
+                          onClick={handleSpawnNextBoss}
+                        >
+                          Spawn Next Boss
+                        </ThemeButton>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -1441,9 +1541,26 @@ export const HunterSystemView: React.FC = () => {
                     <span>{skin.tabLabels.dungeons} — Active Portals</span>
                   </div>
                   <span className="font-mono text-[11px] text-slate-400">
-                    Keys: {hunter.loot.hidden_dungeon_key || 0}
+                    Keys:{' '}
+                    {isSignedInHunter
+                      ? unifiedServerSnap?.rpgState?.relicInventory?.dungeon_key ??
+                        hunter.loot.hidden_dungeon_key ??
+                        0
+                      : hunter.loot.hidden_dungeon_key || 0}
                   </span>
                 </div>
+
+                {isSignedInHunter && unifiedServerSnap?.rpgState?.activeDungeon && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-400/25 bg-indigo-950/35 px-3 py-2 text-xs">
+                    <span className="font-semibold text-indigo-200">
+                      Server Gate ({unifiedServerSnap.rpgState.activeDungeon.tier.toUpperCase()})
+                    </span>
+                    <span className="font-mono text-indigo-300 tabular-nums">
+                      Floor {unifiedServerSnap.rpgState.activeDungeon.currentFloor} • Max Cleared:{' '}
+                      {unifiedServerSnap.rpgState.activeDungeon.maxClearedFloor}
+                    </span>
+                  </div>
+                )}
 
                 <form onSubmit={handleCreateDungeon} className="space-y-2">
                   <div className="flex flex-wrap gap-2">
@@ -1556,7 +1673,9 @@ export const HunterSystemView: React.FC = () => {
                 </div>
                 <div className="space-y-2 text-xs">
                   {(Object.keys(LOOT_CATALOG) as LootItemId[]).map((id) => {
-                    const count = hunter.loot[id] || 0;
+                    const count = isSignedInHunter
+                      ? unifiedServerSnap?.rpgState?.relicInventory?.[id] ?? hunter.loot[id] ?? 0
+                      : hunter.loot[id] || 0;
                     const displayName =
                       id === 'shadow_stone' ? skin.stoneLabel : LOOT_CATALOG[id].name;
                     return (

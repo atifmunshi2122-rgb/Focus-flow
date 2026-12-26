@@ -219,6 +219,65 @@ export const CORE_SKILL_TREE: readonly SkillNodeSpec[] = [
   { id: 'skill_ult_sovereign', branch: 'ultimate', name: 'Sovereign Resolve', costPoints: 3, rarity: 'legendary', requiresSkillId: 'skill_acad_synthesis' },
 ];
 
+export interface SkillEffectSummary {
+  academicBossDamageBonus: number;
+  combatBossDamageBonus: number;
+  relicDropBonusPct: number;
+  hasSovereignAura: boolean;
+  /** Enforced invariant: skills never multiply Overall XP or Coins. */
+  xpMultiplier: 0;
+  activeEffectLabels: string[];
+}
+
+/**
+ * Resolves actual deterministic gameplay effects from unlocked Skill Tree nodes.
+ * Never multiplies Overall XP or Coins (prevents farming / economy inflation).
+ */
+export function resolveUnlockedSkillEffects(
+  unlockedSkillIds: readonly string[]
+): SkillEffectSummary {
+  const unlocked = new Set(unlockedSkillIds);
+  let academicBossDamageBonus = 0;
+  let combatBossDamageBonus = 0;
+  let relicDropBonusPct = 0;
+  let hasSovereignAura = false;
+  const activeEffectLabels: string[] = [];
+
+  if (unlocked.has('skill_acad_recall')) {
+    academicBossDamageBonus += 2;
+    activeEffectLabels.push('+2 Academic Boss Damage');
+  }
+  if (unlocked.has('skill_acad_synthesis')) {
+    academicBossDamageBonus += 4;
+    relicDropBonusPct += 5;
+    activeEffectLabels.push('+4 Academic Boss Damage, +5% Relic Find');
+  }
+  if (unlocked.has('skill_combat_tempo')) {
+    combatBossDamageBonus += 2;
+    activeEffectLabels.push('+2 Combat Boss Damage');
+  }
+  if (unlocked.has('skill_combat_endurance')) {
+    combatBossDamageBonus += 4;
+    relicDropBonusPct += 5;
+    activeEffectLabels.push('+4 Combat Boss Damage, +5% Relic Find');
+  }
+  if (unlocked.has('skill_ult_sovereign')) {
+    academicBossDamageBonus += 5;
+    combatBossDamageBonus += 5;
+    hasSovereignAura = true;
+    activeEffectLabels.push('+5 All Boss Damage & Sovereign Aura');
+  }
+
+  return {
+    academicBossDamageBonus,
+    combatBossDamageBonus,
+    relicDropBonusPct,
+    hasSovereignAura,
+    xpMultiplier: 0,
+    activeEffectLabels,
+  };
+}
+
 export function unlockSkillNode(
   state: UnifiedCharacterProgress,
   unlockedSkillIds: string[],

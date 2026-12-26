@@ -337,6 +337,10 @@ export async function emitVerifiedProgressionEvent(
       ? params.evidence.repetition ?? ''
       : params.eventType === 'STUDY_STREAK_MILESTONE'
       ? params.evidence.streakDays ?? ''
+      : params.eventType === 'HABIT_COMPLETED'
+      ? (typeof params.evidence.dateStr === 'string' && params.evidence.dateStr.trim()
+          ? params.evidence.dateStr.trim()
+          : (params.occurredAt || new Date().toISOString()).slice(0, 10))
       : undefined;
 
   const event: VerifiedProgressionEvent = {

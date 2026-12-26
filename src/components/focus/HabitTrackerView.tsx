@@ -16,6 +16,7 @@ import {
 } from '../../lib/dateTime.ts';
 import { ThemeCard, ThemeButton } from '../ui/ThemePrimitives.tsx';
 import { playHabitCompleteSound } from '../../lib/sound.ts';
+import { emitVerifiedProgressionEvent } from '../../features/gamification/progressionDispatcher.ts';
 import { triggerHaptic } from '../../lib/haptics.ts';
 import {
   AnimatedCheckmark,
@@ -293,6 +294,24 @@ export const HabitTrackerView: React.FC = () => {
         try {
           await api.toggleHabit(habitId, dateStr);
           triggerRefresh();
+
+          // Phase 1 Checklist #1: Dispatch verified HABIT_COMPLETED event ONLY after
+          // persistence succeeds and ONLY on completion (never uncheck). Preserves actual
+          // completion date so retries remain strictly idempotent per habit + date.
+          if (willComplete) {
+            void emitVerifiedProgressionEvent({
+              ownerUid: activeUserId,
+              eventType: 'HABIT_COMPLETED',
+              sourceModule: 'habits',
+              sourceRecordId: habitId,
+              occurredAt: `${dateStr.slice(0, 10)}T12:00:00.000Z`,
+              evidence: {
+                title: targetHabit?.title,
+                dateStr: dateStr.slice(0, 10),
+                verified: true,
+              },
+            }).catch((progErr) => console.warn('[HabitTracker] Progression dispatch warning:', progErr));
+          }
 
           // Phase 2: Two-way sync writeback to linked Google Sheet / Sheet Hub
           if (targetHabit?.sourceSpreadsheetId) {

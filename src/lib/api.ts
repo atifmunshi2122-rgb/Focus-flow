@@ -4244,8 +4244,9 @@ export const api = {
     name: string;
     origin: string;
     bonusStat: string;
+    requestId?: string;
   }): Promise<{
-    status: 'summoned' | 'insufficient_stones' | 'invalid';
+    status: 'summoned' | 'duplicate' | 'insufficient_stones' | 'invalid';
     ally?: {
       id: string;
       name: string;
@@ -4263,6 +4264,41 @@ export const api = {
       return await request('/gamification/unified-rpg/summon-ally', {
         method: 'POST',
         body: JSON.stringify(params),
+      });
+    } catch {
+      return null;
+    }
+  },
+
+  useUnifiedRelic: async (params: {
+    relicId: string;
+    requestId?: string;
+  }): Promise<{
+    status: 'used' | 'duplicate' | 'insufficient_quantity' | 'invalid';
+    message: string;
+    rpgState: NonNullable<
+      import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot['rpgState']
+    >;
+  } | null> => {
+    try {
+      return await request('/gamification/unified-wallet/use-relic', {
+        method: 'POST',
+        body: JSON.stringify(params),
+      });
+    } catch {
+      return null;
+    }
+  },
+
+  spawnNextUnifiedBoss: async (): Promise<{
+    status: 'spawned' | 'boss_still_active';
+    rpgState: NonNullable<
+      import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot['rpgState']
+    >;
+  } | null> => {
+    try {
+      return await request('/gamification/unified-rpg/spawn-next-boss', {
+        method: 'POST',
       });
     } catch {
       return null;

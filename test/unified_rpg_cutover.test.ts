@@ -22,6 +22,7 @@ if (typeof globalThis.localStorage === 'undefined') {
   });
 }
 
+import { resolveUnlockedSkillEffects } from '../src/features/gamification/unified/unifiedSystemsEngine.ts';
 import type { DatabaseSchema } from '../server/db.ts';
 import {
   COSMETIC_SHOP_CATALOG,
@@ -33,10 +34,12 @@ import {
   equipServerCosmeticItem,
   loadUnifiedServerState,
   migrateServerLegacyHunterCoins,
+  spawnNextServerBoss,
+  summonServerLegionAlly,
+  useServerUnifiedRelic,
   purchaseServerCosmeticItem,
   purchaseServerRelicItem,
   recordServerUnifiedEvent,
-  summonServerLegionAlly,
   syncLegacyAwardIntoUnifiedState,
   unlockServerSkillNode,
 } from '../server/unifiedRpgServerService.ts';
@@ -697,4 +700,70 @@ test('9. Phase 3 & 4 Server Relic Exchange, Skill Tree, Boss/Dungeon & Legion Al
   assert.equal(liveRes.status, 'applied');
   assert.equal(liveRes.profile.rpgState.activeBoss.currentHp, 9);
   assert.equal(liveRes.profile.rpgState.activeDungeon.maxClearedFloor, 1);
+});
+
+test('10. Skill Tree Effects, Legion Ally Idempotency/Allowlist, Relic Consume & Boss Respawn Guard', async () => {
+  clearMemoryUnifiedStatesForTests();
+  const uid = 'uid_phase1_hardening';
+  const db = createEmptyDb();
+
+  // Skill Tree effects never multiply XP or Coins
+  const effects = resolveUnlockedSkillEffects(['skill_acad_recall', 'skill_combat_tempo', 'skill_ult_sovereign']);
+  assert.equal(effects.xpMultiplier, 0);
+  assert.equal(effects.academicBossDamageBonus, 7);
+  assert.equal(effects.combatBossDamageBonus, 7);
+  assert.equal(effects.hasSovereignAura, true);
+
+  // Summon rejects invalid bonusStat allowlist
+  const badStat = await summonServerLegionAlly(db, uid, {
+    name: 'Shadow Test',
+    origin: 'Focus',
+    bonusStat: 'FORGED_999',
+  });
+  assert.equal(badStat.status, 'invalid');
+
+  // Seed 1 shadow_stone + 1 health_potion via server state mutation
+  const state = await loadUnifiedServerState(db, uid);
+  state.rpgState.relicInventory.shadow_stone = 1;
+  state.rpgState.relicInventory.health_potion = 1;
+
+  // Idempotent summon consumes stone ONCE across duplicate requestId
+  const sum1 = await summonServerLegionAlly(db, uid, {
+    name: 'Igris',
+    origin: 'Focus',
+    bonusStat: 'STR',
+    requestId: 'req_sum_1',
+  });
+  assert.equal(sum1.status, 'summoned');
+  assert.equal(sum1.rpgState.relicInventory.shadow_stone, 0);
+  const sumDup = await summonServerLegionAlly(db, uid, {
+    name: 'Igris',
+    origin: 'Focus',
+    bonusStat: 'STR',
+    requestId: 'req_sum_1',
+  });
+  assert.equal(sumDup.status, 'duplicate');
+  assert.equal(sumDup.rpgState.legionSoldiers.length, 1);
+
+  // Relic consume deals bonus boss strike & blocks duplicate requestId
+  const use1 = await useServerUnifiedRelic(db, uid, {
+    relicId: 'health_potion',
+    requestId: 'req_pot_1',
+  });
+  assert.equal(use1.status, 'used');
+  assert.equal(use1.rpgState.relicInventory.health_potion, 0);
+  assert.equal(use1.rpgState.activeBoss.defeated, true);
+
+  const useDup = await useServerUnifiedRelic(db, uid, {
+    relicId: 'health_potion',
+    requestId: 'req_pot_1',
+  });
+  assert.equal(useDup.status, 'duplicate');
+
+  // Spawn next boss succeeds after defeat, then blocks while new boss is active
+  const nextBoss = await spawnNextServerBoss(db, uid);
+  assert.equal(nextBoss.status, 'spawned');
+  assert.equal(nextBoss.rpgState.activeBoss.defeated, false);
+  const blockedSpawn = await spawnNextServerBoss(db, uid);
+  assert.equal(blockedSpawn.status, 'boss_still_active');
 });

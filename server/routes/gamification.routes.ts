@@ -30,6 +30,8 @@ import {
   purchaseServerRelicItem,
   recordServerUnifiedEvent,
   summonServerLegionAlly,
+  useServerUnifiedRelic,
+  spawnNextServerBoss,
   syncLegacyAwardIntoUnifiedState,
   unlockServerSkillNode,
 } from '../unifiedRpgServerService.js';
@@ -442,7 +444,7 @@ gamificationRouter.post('/gamification/unified-rpg/summon-ally', asyncHandler(as
     res.status(401).json({ error: 'Authentication required' });
     return;
   }
-  const { name, origin, bonusStat } = req.body || {};
+  const { name, origin, bonusStat, requestId } = req.body || {};
   if (typeof name !== 'string' || !name.trim()) {
     res.status(400).json({ error: 'Ally name is required' });
     return;
@@ -453,6 +455,7 @@ gamificationRouter.post('/gamification/unified-rpg/summon-ally', asyncHandler(as
       name: name.trim(),
       origin: typeof origin === 'string' ? origin : 'Verified Milestone',
       bonusStat: typeof bonusStat === 'string' ? bonusStat : 'STR',
+      requestId: typeof requestId === 'string' ? requestId : undefined,
     });
     res.setHeader('Cache-Control', 'no-store');
     if (result.status === 'insufficient_stones' || result.status === 'invalid') {
@@ -466,6 +469,62 @@ gamificationRouter.post('/gamification/unified-rpg/summon-ally', asyncHandler(as
       return;
     }
     res.status(500).json({ error: 'Failed to summon legion ally' });
+  }
+}));
+
+gamificationRouter.post('/gamification/unified-wallet/use-relic', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  const { relicId, requestId } = req.body || {};
+  if (typeof relicId !== 'string' || !relicId.trim()) {
+    res.status(400).json({ error: 'relicId is required' });
+    return;
+  }
+  try {
+    const db = dbService.getRawDatabase();
+    const result = await useServerUnifiedRelic(db, userId, {
+      relicId: relicId.trim(),
+      requestId: typeof requestId === 'string' ? requestId : undefined,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    if (result.status === 'invalid' || result.status === 'insufficient_quantity') {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to use relic' });
+  }
+}));
+
+gamificationRouter.post('/gamification/unified-rpg/spawn-next-boss', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  try {
+    const db = dbService.getRawDatabase();
+    const result = await spawnNextServerBoss(db, userId);
+    res.setHeader('Cache-Control', 'no-store');
+    if (result.status === 'boss_still_active') {
+      res.status(409).json(result);
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to spawn next boss' });
   }
 }));
 

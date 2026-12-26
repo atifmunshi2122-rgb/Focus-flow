@@ -1092,6 +1092,11 @@ export const GamificationHubView: React.FC = () => {
                   resetIn={dailyMissionState.resetIn}
                   claimedTodayXP={dailyMissionState.claimedTodayXP}
                   onClaim={handleClaimMission}
+                  onOpenQuestCenter={() => {
+                    document
+                      .getElementById('unified-quest-center')
+                      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }}
                 />
               )}
 

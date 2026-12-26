@@ -9,6 +9,7 @@ interface DailyMissionsPanelProps {
   resetIn: string;
   claimedTodayXP: number;
   onClaim: (mission: DailyMission) => void;
+  onOpenQuestCenter?: () => void;
   compact?: boolean;
 }
 
@@ -24,6 +25,7 @@ export const DailyMissionsPanel: React.FC<DailyMissionsPanelProps> = ({
   resetIn,
   claimedTodayXP,
   onClaim,
+  onOpenQuestCenter,
   compact = false,
 }) => {
   const completedCount = missions.filter((m) => m.completed).length;
@@ -43,7 +45,7 @@ export const DailyMissionsPanel: React.FC<DailyMissionsPanelProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {claimedTodayXP > 0 && (
             <VirusBadge tone="emerald">
               <Sparkles className="w-3 h-3" />
@@ -55,6 +57,15 @@ export const DailyMissionsPanel: React.FC<DailyMissionsPanelProps> = ({
               {claimedCount}/{missions.length} claimed
             </span>
           </VirusBadge>
+          {onOpenQuestCenter && (
+            <button
+              type="button"
+              onClick={onOpenQuestCenter}
+              className="cursor-pointer rounded-lg border border-[var(--virus-accent-border,rgba(152,120,255,0.45))] bg-[var(--virus-accent,#9878FF)]/10 px-2.5 py-1 text-[11px] font-semibold text-[var(--virus-accent-soft,#B8A0FF)] hover:bg-[var(--virus-accent,#9878FF)]/20 transition-colors"
+            >
+              Open Quest Center
+            </button>
+          )}
         </div>
       </div>
 

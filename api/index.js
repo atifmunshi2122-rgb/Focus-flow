@@ -23456,15 +23456,30 @@ async function unlockServerSkillNode(db, userId, skillId) {
     };
   });
 }
+var ALLOWED_ALLY_BONUS_STATS = /* @__PURE__ */ new Set(["STR", "INT", "VIT", "AGI", "SEN", "LUK"]);
 async function summonServerLegionAlly(db, userId, params) {
   const cleanName = params.name.trim().slice(0, 48);
   const cleanOrigin = params.origin.trim().slice(0, 64) || "Verified Milestone";
-  const cleanStat = params.bonusStat.trim().toUpperCase() || "STR";
-  if (!cleanName) {
+  const rawStat = params.bonusStat.trim().toUpperCase();
+  const cleanStat = ALLOWED_ALLY_BONUS_STATS.has(rawStat) ? rawStat : "";
+  const cleanRequestId = typeof params.requestId === "string" && params.requestId.trim() ? params.requestId.trim().slice(0, 96).replace(/[^a-zA-Z0-9_-]/g, "_") : "";
+  if (!cleanName || !cleanStat) {
     const current = await loadUnifiedServerState(db, userId);
     return { status: "invalid", rpgState: current.rpgState };
   }
   return runUnifiedStateMutation(db, userId, (current) => {
+    if (cleanRequestId) {
+      const existingAlly = current.rpgState.legionSoldiers.find(
+        (a) => a.id === `ally_${cleanRequestId}`
+      );
+      if (existingAlly) {
+        return {
+          next: current,
+          changed: false,
+          result: { status: "duplicate", ally: existingAlly, rpgState: current.rpgState }
+        };
+      }
+    }
     const stones = current.rpgState.relicInventory.shadow_stone || 0;
     if (stones < 1) {
       return {
@@ -23475,7 +23490,7 @@ async function summonServerLegionAlly(db, userId, params) {
     }
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
     const ally = {
-      id: `ally_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      id: cleanRequestId ? `ally_${cleanRequestId}` : `ally_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       name: cleanName,
       origin: cleanOrigin,
       rank: current.character.currentStageId,
@@ -23495,6 +23510,99 @@ async function summonServerLegionAlly(db, userId, params) {
       next: { ...current, rpgState: nextRpgState },
       changed: true,
       result: { status: "summoned", ally, rpgState: nextRpgState }
+    };
+  });
+}
+var ALLOWED_CONSUMABLE_RELICS = /* @__PURE__ */ new Set(["shadow_stone", "health_potion", "dungeon_key"]);
+async function useServerUnifiedRelic(db, userId, params) {
+  const relicId = params.relicId.trim().toLowerCase();
+  if (!ALLOWED_CONSUMABLE_RELICS.has(relicId)) {
+    const current = await loadUnifiedServerState(db, userId);
+    return { status: "invalid", message: "Unsupported relic item.", rpgState: current.rpgState };
+  }
+  const cleanRequestId = typeof params.requestId === "string" && params.requestId.trim() ? `relic_use_${params.requestId.trim().slice(0, 96).replace(/[^a-zA-Z0-9_-]/g, "_")}` : "";
+  return runUnifiedStateMutation(db, userId, (current) => {
+    if (cleanRequestId && current.wallet.processedEventIds.includes(cleanRequestId)) {
+      return {
+        next: current,
+        changed: false,
+        result: { status: "duplicate", message: "Relic already used for this request.", rpgState: current.rpgState }
+      };
+    }
+    const owned = current.rpgState.relicInventory[relicId] || 0;
+    if (owned < 1) {
+      return {
+        next: current,
+        changed: false,
+        result: {
+          status: "insufficient_quantity",
+          message: `You do not have enough ${relicId.replace("_", " ")}.`,
+          rpgState: current.rpgState
+        }
+      };
+    }
+    let nextBoss = current.rpgState.activeBoss;
+    let message = `Consumed 1 ${relicId.replace("_", " ")}.`;
+    if (relicId === "health_potion" && !nextBoss.defeated) {
+      const bonusDmg = 10;
+      const dmgRes = applyBossDamageOnce(
+        nextBoss,
+        cleanRequestId || `relic_dmg_${Date.now()}`,
+        bonusDmg
+      );
+      nextBoss = dmgRes.boss;
+      message = `Used Health Potion for a +${bonusDmg} bonus strike against ${nextBoss.name}!`;
+    } else if (relicId === "dungeon_key") {
+      message = "Dungeon Key activated for your next Gate challenge.";
+    }
+    const nextRpgState = {
+      ...current.rpgState,
+      relicInventory: {
+        ...current.rpgState.relicInventory,
+        [relicId]: owned - 1
+      },
+      activeBoss: nextBoss
+    };
+    const nextWallet = cleanRequestId ? {
+      ...current.wallet,
+      processedEventIds: [cleanRequestId, ...current.wallet.processedEventIds].slice(0, 500)
+    } : current.wallet;
+    return {
+      next: { ...current, rpgState: nextRpgState, wallet: nextWallet },
+      changed: true,
+      result: { status: "used", message, rpgState: nextRpgState }
+    };
+  });
+}
+async function spawnNextServerBoss(db, userId) {
+  return runUnifiedStateMutation(db, userId, (current) => {
+    const active = current.rpgState.activeBoss;
+    if (!active.defeated) {
+      return {
+        next: current,
+        changed: false,
+        result: { status: "boss_still_active", rpgState: current.rpgState }
+      };
+    }
+    const nextMaxHp = Math.min(2e3, Math.round(active.maxHp * 1.35));
+    const nextBoss = {
+      bossId: `boss_tier_${current.character.overallLevel}_${Date.now()}`,
+      category: active.category,
+      name: `Ascended ${active.name.replace(/^Ascended\s+/, "")}`,
+      maxHp: nextMaxHp,
+      currentHp: nextMaxHp,
+      phase: "awakening",
+      defeated: false,
+      appliedEventIds: []
+    };
+    const nextRpgState = {
+      ...current.rpgState,
+      activeBoss: nextBoss
+    };
+    return {
+      next: { ...current, rpgState: nextRpgState },
+      changed: true,
+      result: { status: "spawned", rpgState: nextRpgState }
     };
   });
 }
@@ -23919,7 +24027,7 @@ gamificationRouter.post("/gamification/unified-rpg/summon-ally", asyncHandler(as
     res.status(401).json({ error: "Authentication required" });
     return;
   }
-  const { name, origin, bonusStat } = req.body || {};
+  const { name, origin, bonusStat, requestId } = req.body || {};
   if (typeof name !== "string" || !name.trim()) {
     res.status(400).json({ error: "Ally name is required" });
     return;
@@ -23929,7 +24037,8 @@ gamificationRouter.post("/gamification/unified-rpg/summon-ally", asyncHandler(as
     const result = await summonServerLegionAlly(db, userId, {
       name: name.trim(),
       origin: typeof origin === "string" ? origin : "Verified Milestone",
-      bonusStat: typeof bonusStat === "string" ? bonusStat : "STR"
+      bonusStat: typeof bonusStat === "string" ? bonusStat : "STR",
+      requestId: typeof requestId === "string" ? requestId : void 0
     });
     res.setHeader("Cache-Control", "no-store");
     if (result.status === "insufficient_stones" || result.status === "invalid") {
@@ -23943,6 +24052,60 @@ gamificationRouter.post("/gamification/unified-rpg/summon-ally", asyncHandler(as
       return;
     }
     res.status(500).json({ error: "Failed to summon legion ally" });
+  }
+}));
+gamificationRouter.post("/gamification/unified-wallet/use-relic", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: "Authentication required" });
+    return;
+  }
+  const { relicId, requestId } = req.body || {};
+  if (typeof relicId !== "string" || !relicId.trim()) {
+    res.status(400).json({ error: "relicId is required" });
+    return;
+  }
+  try {
+    const db = dbService.getRawDatabase();
+    const result = await useServerUnifiedRelic(db, userId, {
+      relicId: relicId.trim(),
+      requestId: typeof requestId === "string" ? requestId : void 0
+    });
+    res.setHeader("Cache-Control", "no-store");
+    if (result.status === "invalid" || result.status === "insufficient_quantity") {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: "Failed to use relic" });
+  }
+}));
+gamificationRouter.post("/gamification/unified-rpg/spawn-next-boss", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: "Authentication required" });
+    return;
+  }
+  try {
+    const db = dbService.getRawDatabase();
+    const result = await spawnNextServerBoss(db, userId);
+    res.setHeader("Cache-Control", "no-store");
+    if (result.status === "boss_still_active") {
+      res.status(409).json(result);
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: "Failed to spawn next boss" });
   }
 }));
 gamificationRouter.post("/gamification/unified-trial/complete", asyncHandler(async (req, res) => {

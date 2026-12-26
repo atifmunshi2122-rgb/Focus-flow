@@ -167,7 +167,7 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
   };
 
   return (
-    <div className="space-y-4">
+    <div id="unified-quest-center" className="space-y-4">
       <ThemeCard className="p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
