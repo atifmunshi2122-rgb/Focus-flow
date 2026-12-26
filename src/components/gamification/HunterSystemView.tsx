@@ -595,6 +595,7 @@ export const HunterSystemView: React.FC = () => {
         world={world}
         gameMode={gameMode}
         rankCurrent={unifiedRankCurrent}
+        artworkRankId={resolveUnifiedStageArtwork(world.worldId, unifiedVm.rankStageId).artworkRankId}
         rankNext={unifiedRankNext}
         rankProgressPct={unifiedVm.progressPercent}
         level={unifiedVm.overallLevel}
@@ -1037,7 +1038,7 @@ export const HunterSystemView: React.FC = () => {
                     >
                       {hunter.weekendBoss.status === 'defeated'
                         ? 'DEFEATED'
-                        : `${rankInfo.current.rank} RAID`}
+                        : `${unifiedVm.rankLabel} RAID`}
                     </ThemeBadge>
                   </div>
 
@@ -1906,7 +1907,7 @@ export const HunterSystemView: React.FC = () => {
                       },
                       {
                         title: `${skin.name} Standing`,
-                        value: `${rankInfo.current.rank} (${rankInfo.current.title})`,
+                        value: `${unifiedVm.rankLabel} (${unifiedVm.rankTierId}-Tier)`,
                         sub: `Lv.${replay.hunterLevel} • Crest: [${hunter.equippedTitle}]`,
                       },
                     ];

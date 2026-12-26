@@ -81,16 +81,20 @@ export function buildUnifiedMigrationPreview(
       ),
     },
     combat: {
-      verifiedFocusSessions: Math.max(
-        mergedFocusIds.size,
-        snapshot.hunterCombat.totalPomodoros
-      ),
+      // Do NOT blindly treat unverified legacy totalPomodoros as verified Unified focus sessions.
+      verifiedFocusSessions: mergedFocusIds.size,
       verifiedFocusMinutes: Math.max(0, Math.round(snapshot.hunterCombat.verifiedFocusMinutes)),
       tasksCompleted: uniqueStrings(snapshot.studyRpg.completedTaskIds).size,
       habitsCompleted: habitCompletionIds.size,
       streakMilestones: streakMilestoneDays.size,
     },
   };
+
+  if (snapshot.hunterCombat.totalPomodoros > mergedFocusIds.size) {
+    discrepancies.push(
+      `Legacy totalPomodoros (${snapshot.hunterCombat.totalPomodoros}) exceeds verified focus session IDs (${mergedFocusIds.size}) — unverified delta excluded.`
+    );
+  }
 
   if (archivedTopicIds.size > 0) {
     discrepancies.push(

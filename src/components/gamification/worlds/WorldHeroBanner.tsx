@@ -18,6 +18,7 @@ interface WorldHeroBannerProps {
   world: WorldPresentationAdapter;
   gameMode: GameModeSettings;
   rankCurrent: ThemeRankTier;
+  artworkRankId?: string;
   rankNext: ThemeRankTier | null;
   rankProgressPct: number;
   level: number;
@@ -50,6 +51,7 @@ export const WorldHeroBanner: React.FC<WorldHeroBannerProps> = ({
   world,
   gameMode,
   rankCurrent,
+  artworkRankId,
   rankNext,
   rankProgressPct,
   level,
@@ -240,7 +242,7 @@ export const WorldHeroBanner: React.FC<WorldHeroBannerProps> = ({
               <div className="flex items-center gap-3.5 min-w-0">
                 <HunterRankArtwork
                   worldId={world.worldId}
-                  rankId={rankCurrent.rank}
+                  rankId={artworkRankId ?? rankCurrent.rank}
                   size="sm"
                   variant="emblem"
                   isCurrent
@@ -295,7 +297,7 @@ export const WorldHeroBanner: React.FC<WorldHeroBannerProps> = ({
               <div className={`${world.plateClassName} p-3 flex items-center gap-3`}>
                 <HunterRankArtwork
                   worldId={world.worldId}
-                  rankId={rankCurrent.rank}
+                  rankId={artworkRankId ?? rankCurrent.rank}
                   size="sm"
                   variant="card"
                   isCurrent
@@ -347,7 +349,7 @@ export const WorldHeroBanner: React.FC<WorldHeroBannerProps> = ({
             <div className="flex justify-center">
               <HunterRankArtwork
                 worldId={world.worldId}
-                rankId={rankCurrent.rank}
+                rankId={artworkRankId ?? rankCurrent.rank}
                 size="md"
                 variant="showcase"
                 isCurrent
@@ -389,7 +391,7 @@ export const WorldHeroBanner: React.FC<WorldHeroBannerProps> = ({
               <div className="flex items-center gap-3.5">
                 <HunterRankArtwork
                   worldId={world.worldId}
-                  rankId={rankCurrent.rank}
+                  rankId={artworkRankId ?? rankCurrent.rank}
                   size="md"
                   variant={isJjk ? 'badge' : 'emblem'}
                   isCurrent

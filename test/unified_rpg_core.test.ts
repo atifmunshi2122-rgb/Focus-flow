@@ -228,7 +228,7 @@ test('4. Read-only migration preview preserves Lv 10 baseline, rejects naive sum
   assert.equal(preview.overlappingFocusSessionCount, 1); // f2
   assert.equal(preview.retroactiveSkillPoints, 5); // floor(10 / 2)
   assert.equal(preview.proposedBranchStats.academic.topicsMastered, 4); // t1..t4 deduplicated
-  assert.equal(preview.proposedBranchStats.combat.verifiedFocusSessions, 12);
+  assert.equal(preview.proposedBranchStats.combat.verifiedFocusSessions, 3); // f1..f3 only (unverified totalPomodoros=12 excluded)
   assert.ok(preview.discrepancies.length >= 3);
 });
 
