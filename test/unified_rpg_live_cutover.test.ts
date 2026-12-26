@@ -128,6 +128,14 @@ test('3. Live UI integration: Hub, Hunter & SystemQuestsSection all consume cano
   assert.ok(hubSrc.includes('Academic Branch ·'));
   assert.ok(!hubSrc.includes('Hunter Acad. Lv.'));
   assert.ok(hunterSrc.includes('<UnifiedRpgOverviewPanel'));
+  assert.ok(hunterSrc.includes('api\n      .getUnifiedRpgProfile()') || hunterSrc.includes('getUnifiedRpgProfile()'));
+  assert.ok(hunterSrc.includes('level={unifiedVm.overallLevel}'));
+  assert.ok(hunterSrc.includes('xp={unifiedVm.currentLevelXp}'));
+  assert.ok(hunterSrc.includes('rankCurrent={unifiedRankCurrent}'));
+  assert.ok(hunterSrc.includes('coins={unifiedVm.coins}'));
+  // Game Mode OFF must still render UnifiedRpgOverviewPanel in BOTH branches
+  const overviewCount = hunterSrc.split('<UnifiedRpgOverviewPanel').length - 1;
+  assert.ok(overviewCount >= 3, 'Expected UnifiedRpgOverviewPanel in Game Mode OFF (academic & default) and ON');
   assert.ok(questsSrc.includes('getUnifiedRpgViewModel('));
   assert.ok(!questsSrc.includes('Syncing with Server'));
   assert.ok(questsSrc.includes('Loading canonical progression'));

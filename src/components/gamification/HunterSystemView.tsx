@@ -58,6 +58,10 @@ import { DEFAULT_TIMEZONE, formatDateInTimezone, getTodayDateString } from '../.
 import { HunterAcademicProgressPanel } from './HunterAcademicProgressPanel.tsx';
 import { UnifiedRpgOverviewPanel } from './UnifiedRpgOverviewPanel.tsx';
 import {
+  getUnifiedRpgViewModel,
+  saveCachedAuthoritativeStudyXp,
+} from '../../features/gamification/unified/unifiedRpgViewModel.ts';
+import {
   emitSystemToast,
   GAME_MODE_EVENT,
   getThemeSkin,
@@ -144,6 +148,50 @@ export const HunterSystemView: React.FC = () => {
   useEffect(() => {
     setHunter(loadHunterState(uid, todayStr));
   }, [uid, todayStr, refreshKey]);
+
+  // Hydrate canonical Unified profile from authenticated server once per UID/refresh
+  // (zero polling, zero new Firestore listeners, cancelled guard on UID switch).
+  const [unifiedAuthXp, setUnifiedAuthXp] = useState<number | null>(null);
+  const [unifiedHydrated, setUnifiedHydrated] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setUnifiedAuthXp(null);
+    setUnifiedHydrated(false);
+    if (!uid || uid === 'usr_guest' || uid.startsWith('gst_')) {
+      setUnifiedHydrated(true);
+      return;
+    }
+    void api
+      .getUnifiedRpgProfile()
+      .then((profile) => {
+        if (cancelled) return;
+        if (profile && profile.ownerUid === uid && typeof profile.overallXp === 'number') {
+          setUnifiedAuthXp(profile.overallXp);
+          if (profile.overallXp > 0) {
+            saveCachedAuthoritativeStudyXp(uid, profile.overallXp);
+          }
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setUnifiedHydrated(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [uid, refreshKey]);
+
+  const unifiedVm = useMemo(
+    () =>
+      getUnifiedRpgViewModel({
+        uid,
+        worldId: gameMode.activeTheme,
+        authoritativeStudyXp: unifiedAuthXp,
+        authoritativeHydrated: unifiedHydrated,
+        hunterState: hunter,
+      }),
+    [uid, gameMode.activeTheme, unifiedAuthXp, unifiedHydrated, hunter]
+  );
 
   useEffect(() => {
     const onProgressionUpdated = () => {
@@ -301,23 +349,42 @@ export const HunterSystemView: React.FC = () => {
 
     if (gameMode.academicTrackingEnabled || gameMode.trackXpWhileOff) {
       return (
-        <HunterAcademicProgressPanel
-          uid={uid}
-          hunter={hunter}
-          timezone={userTimezone}
-          academicTrackingEnabled={Boolean(gameMode.academicTrackingEnabled || gameMode.trackXpWhileOff)}
-          gameModeEnabled={false}
-          onToggleAcademicTracking={toggleAcademicTracking}
-          onActivateGameMode={activateGameMode}
-          onOpenStudyOs={() => setCurrentTab('study')}
-          onOpenStudyRpg={() => setCurrentTab('gamification')}
-          onImportComplete={(nextState) => setHunter(nextState)}
-        />
+        <div className="space-y-4">
+          <UnifiedRpgOverviewPanel
+            worldId={gameMode.activeTheme}
+            authoritativeStudyXp={unifiedAuthXp}
+            authoritativeHydrated={unifiedHydrated}
+            hunterState={hunter}
+            legacyCoins={hunter.coins}
+            onOpenPassport={() => setCurrentTab('achievement_passport')}
+          />
+          <HunterAcademicProgressPanel
+            uid={uid}
+            hunter={hunter}
+            timezone={userTimezone}
+            academicTrackingEnabled={Boolean(gameMode.academicTrackingEnabled || gameMode.trackXpWhileOff)}
+            gameModeEnabled={false}
+            onToggleAcademicTracking={toggleAcademicTracking}
+            onActivateGameMode={activateGameMode}
+            onOpenStudyOs={() => setCurrentTab('study')}
+            onOpenStudyRpg={() => setCurrentTab('gamification')}
+            onImportComplete={(nextState) => setHunter(nextState)}
+          />
+        </div>
       );
     }
 
     return (
-      <ThemeCard className="p-6 max-w-2xl mx-auto text-center space-y-4">
+      <div className="space-y-4">
+        <UnifiedRpgOverviewPanel
+          worldId={gameMode.activeTheme}
+          authoritativeStudyXp={unifiedAuthXp}
+          authoritativeHydrated={unifiedHydrated}
+          hunterState={hunter}
+          legacyCoins={hunter.coins}
+          onOpenPassport={() => setCurrentTab('achievement_passport')}
+        />
+        <ThemeCard className="p-6 max-w-2xl mx-auto text-center space-y-4">
         <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-500/15 text-slate-700 dark:text-slate-300">
           <Swords className="h-6 w-6" />
         </div>
@@ -338,14 +405,24 @@ export const HunterSystemView: React.FC = () => {
           </ThemeButton>
         </div>
         <p className="text-[11px] opacity-65">
-          Academic Tracking records Study OS progress and Hunter Academic XP while keeping Combat Mode, Coins, and Rank upgrades OFF.
+          Academic Tracking records Study OS progress while keeping Combat immersion OFF. Your Unified Character identity stays visible above.
         </p>
       </ThemeCard>
+      </div>
     );
   }
 
   const xpCap = xpNeededForLevel(hunter.level);
   const xpPct = Math.min(100, Math.round((hunter.xp / xpCap) * 100));
+  const unifiedRankCurrent = {
+    ...rankInfo.current,
+    rank: unifiedVm.rankLabel,
+    title: `${unifiedVm.rankTierId}-Tier · Stage ${unifiedVm.rankStageOrder}/21`,
+  };
+  const unifiedRankNext =
+    unifiedVm.nextStageLabel && rankInfo.next
+      ? { ...rankInfo.next, rank: unifiedVm.nextStageLabel }
+      : rankInfo.next;
   const currentMetaphor = world.tabMetaphors[tab];
 
   // Distinct layout geometry classes per World (P2 composition variety)
@@ -515,15 +592,15 @@ export const HunterSystemView: React.FC = () => {
         skin={skin}
         world={world}
         gameMode={gameMode}
-        rankCurrent={rankInfo.current}
-        rankNext={rankInfo.next}
-        rankProgressPct={rankInfo.progressPct}
-        level={hunter.level}
-        xp={hunter.xp}
-        xpCap={xpCap}
-        xpPct={xpPct}
-        totalPomodoros={hunter.totalPomodoros}
-        coins={hunter.coins}
+        rankCurrent={unifiedRankCurrent}
+        rankNext={unifiedRankNext}
+        rankProgressPct={unifiedVm.progressPercent}
+        level={unifiedVm.overallLevel}
+        xp={unifiedVm.currentLevelXp}
+        xpCap={unifiedVm.levelXpRequired}
+        xpPct={unifiedVm.progressPercent}
+        totalPomodoros={unifiedVm.combat.verifiedFocusSessions}
+        coins={unifiedVm.coins}
         soldiersCount={hunter.soldiers.length}
         equippedTitle={hunter.equippedTitle}
         activeTab={tab}
@@ -903,6 +980,8 @@ export const HunterSystemView: React.FC = () => {
             </div>
             <UnifiedRpgOverviewPanel
               worldId={gameMode.activeTheme}
+              authoritativeStudyXp={unifiedAuthXp}
+              authoritativeHydrated={unifiedHydrated}
               hunterState={hunter}
               legacyCoins={hunter.coins}
               onOpenPassport={() => setCurrentTab('achievement_passport')}
