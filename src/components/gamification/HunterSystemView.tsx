@@ -61,6 +61,8 @@ import {
   getUnifiedRpgViewModel,
   saveCachedAuthoritativeStudyXp,
 } from '../../features/gamification/unified/unifiedRpgViewModel.ts';
+import { UNIFIED_RANK_STAGES } from '../../features/gamification/unified/unifiedRpgEngine.ts';
+import { resolveUnifiedStageArtwork } from '../../features/gamification/unified/unifiedSystemsEngine.ts';
 import {
   emitSystemToast,
   GAME_MODE_EVENT,
@@ -168,9 +170,9 @@ export const HunterSystemView: React.FC = () => {
         if (cancelled) return;
         if (profile && profile.ownerUid === uid && typeof profile.overallXp === 'number') {
           setUnifiedAuthXp(profile.overallXp);
-          if (profile.overallXp > 0) {
-            saveCachedAuthoritativeStudyXp(uid, profile.overallXp);
-          }
+          saveCachedAuthoritativeStudyXp(uid, profile.overallXp, {
+            allowLowerServerCorrection: true,
+          });
         }
       })
       .finally(() => {
@@ -803,18 +805,19 @@ export const HunterSystemView: React.FC = () => {
                 className={`${world.frameClassName} p-5 text-slate-100 space-y-4`}
                 style={{ borderColor: world.palette.borderSubtle }}
                 data-rank-progression-gallery={world.worldId}
+                data-unified-rank-gallery="21-stage"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-sm font-bold text-white">
                     <Crown className="h-4 w-4" style={{ color: world.palette.goldAccent }} />
-                    <span>{skin.name} Rank Progression</span>
+                    <span>{skin.name} Unified Rank Ladder</span>
                   </div>
                   <span className="font-mono text-[11px] text-slate-400 tabular-nums">
-                    {rankProgression.unlockedCount}/7 Unlocked · {hunter.totalPomodoros} Verified Pomodoros
+                    Stage {unifiedVm.rankStageOrder}/21 · Lv.{unifiedVm.overallLevel}
                   </span>
                 </div>
 
-                {/* Current -> Next Rank Summary Strip */}
+                {/* Current -> Next Unified Stage Summary Strip */}
                 <div
                   className="rounded-xl border p-3 flex flex-wrap items-center justify-between gap-3"
                   style={{
@@ -825,7 +828,7 @@ export const HunterSystemView: React.FC = () => {
                   <div className="flex items-center gap-3 min-w-0">
                     <HunterRankArtwork
                       worldId={world.worldId}
-                      rankId={rankProgression.current.rankId}
+                      rankId={resolveUnifiedStageArtwork(world.worldId, unifiedVm.rankStageId).artworkRankId}
                       size="sm"
                       variant="emblem"
                       isCurrent
@@ -833,28 +836,28 @@ export const HunterSystemView: React.FC = () => {
                     />
                     <div className="min-w-0">
                       <div className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
-                        Active Rank ({rankProgression.current.rankOrder} of 7)
+                        Active Stage ({unifiedVm.rankStageOrder} of 21)
                       </div>
                       <div className="text-sm font-extrabold text-white truncate">
-                        {rankProgression.current.rankName} — {rankProgression.current.rankTitle}
+                        {unifiedVm.rankLabel}
                       </div>
                       <div className="text-[11px] text-slate-300 tabular-nums">
-                        {rankProgression.next
-                          ? `${rankProgression.pomodorosToNext} verified Pomodoros to ${rankProgression.next.rankName} (${rankProgression.progressPct}%)`
-                          : 'Maximum rank tier achieved in this world'}
+                        {unifiedVm.nextStageLabel
+                          ? `Next: ${unifiedVm.nextStageLabel}${unifiedVm.eligibleForNextTrial ? ' · Trial Ready' : ''}`
+                          : 'Maximum rank stage (Level continues infinitely)'}
                       </div>
                     </div>
                   </div>
                   <div className="w-full sm:w-32 space-y-1">
                     <div className="flex justify-between font-mono text-[10px] text-slate-300 tabular-nums">
-                      <span>PROGRESS</span>
-                      <span>{rankProgression.progressPct}%</span>
+                      <span>LV XP</span>
+                      <span>{unifiedVm.progressPercent}%</span>
                     </div>
                     <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
                       <div
                         className="h-full rounded-full transition-[width] duration-300"
                         style={{
-                          width: `${rankProgression.progressPct}%`,
+                          width: `${unifiedVm.progressPercent}%`,
                           backgroundColor: world.palette.goldAccent,
                         }}
                       />
@@ -862,15 +865,17 @@ export const HunterSystemView: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Full 7-Rank Visual Gallery */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                  {rankProgression.items.map(({ entry, status, pomodorosRemaining }) => {
-                    const isCurrent = status === 'current';
-                    const isLocked = status === 'locked';
+                {/* Canonical 21-Stage Unified Rank Gallery */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs max-h-96 overflow-y-auto pr-1">
+                  {UNIFIED_RANK_STAGES.map((stage) => {
+                    const art = resolveUnifiedStageArtwork(world.worldId, stage.id);
+                    const isCurrent = stage.stageOrder === unifiedVm.rankStageOrder;
+                    const isLocked = stage.stageOrder > unifiedVm.rankStageOrder;
+                    const status = isCurrent ? 'current' : isLocked ? 'locked' : 'unlocked';
                     return (
                       <div
-                        key={entry.rankId}
-                        data-rank-card={entry.rankId}
+                        key={stage.id}
+                        data-rank-card={stage.id}
                         data-rank-status={status}
                         className="flex items-center gap-2.5 rounded-xl border px-2.5 py-2 transition-colors"
                         style={{
@@ -888,8 +893,8 @@ export const HunterSystemView: React.FC = () => {
                         }}
                       >
                         <HunterRankArtwork
-                          worldId={entry.worldId}
-                          rankId={entry.rankId}
+                          worldId={world.worldId}
+                          rankId={art.artworkRankId}
                           size="xs"
                           variant="card"
                           locked={isLocked}
@@ -909,24 +914,19 @@ export const HunterSystemView: React.FC = () => {
                                   : '#94A3B8',
                               }}
                             >
-                              {entry.rankName}
+                              {art.displayLabel}
                             </span>
                             <span className="shrink-0 font-mono text-[10px] text-slate-400 tabular-nums">
-                              {isCurrent
-                                ? 'CURRENT'
-                                : !isLocked
-                                ? 'UNLOCKED'
-                                : `${entry.minPomodoros}p`}
+                              {stage.stageOrder}/21
                             </span>
                           </div>
                           <div className="truncate text-[11px] font-medium text-slate-200">
-                            {entry.rankTitle}
+                            {isCurrent
+                              ? 'CURRENT'
+                              : !isLocked
+                              ? 'UNLOCKED'
+                              : `Lv.${stage.minLevel}+${stage.trialRequired ? ' · Trial' : ''}`}
                           </div>
-                          {isLocked && pomodorosRemaining > 0 && (
-                            <div className="font-mono text-[10px] text-slate-400 tabular-nums">
-                              {pomodorosRemaining}p remaining
-                            </div>
-                          )}
                         </div>
                       </div>
                     );

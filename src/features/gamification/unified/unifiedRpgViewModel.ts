@@ -57,15 +57,16 @@ const AUTHORITATIVE_XP_CACHE_PREFIX = 'ff_unified_auth_xp_cache_v1_';
 
 export function saveCachedAuthoritativeStudyXp(
   uid: string | null | undefined,
-  totalXp: number
+  totalXp: number,
+  options?: { allowLowerServerCorrection?: boolean }
 ): void {
   if (typeof localStorage === 'undefined') return;
   const safeUid = uid?.trim() || 'usr_guest';
   const safeXp = Math.max(0, Math.floor(Number.isFinite(totalXp) ? totalXp : 0));
   try {
     const prev = loadCachedAuthoritativeStudyXp(safeUid);
-    // Never overwrite a higher legitimate authoritative XP value with a lower stale value
-    if (prev !== null && safeXp < prev) return;
+    // Block stale LOWER local writes unless explicitly confirmed as an authoritative server correction
+    if (!options?.allowLowerServerCorrection && prev !== null && safeXp < prev) return;
     localStorage.setItem(`${AUTHORITATIVE_XP_CACHE_PREFIX}${safeUid}`, String(safeXp));
   } catch {
     // ignore storage quota errors
@@ -110,11 +111,11 @@ export function getUnifiedRpgViewModel(params: {
     params.authoritativeStudyXp >= 0;
 
   // Authoritative baseline preference:
-  // 1) live authoritative Study RPG totalXP (never summed with Hunter XP)
+  // 1) live authoritative server Study RPG totalXP (can legitimately correct stale cache)
   // 2) cached authoritative Study RPG totalXP (prevents Level 1 / 0 XP flash across tabs)
-  // 3) Unified shadow overallXp (only when explicitly higher or no authoritative cache exists)
+  // 3) Unified shadow overallXp (only when no authoritative source exists)
   const baselineXp = hasExplicitAuthXp
-    ? Math.max(Math.floor(params.authoritativeStudyXp!), cachedAuthXp ?? 0)
+    ? Math.floor(params.authoritativeStudyXp!)
     : cachedAuthXp ?? state.overallXp;
 
   const isLoading = params.authoritativeHydrated === false && !hasExplicitAuthXp && cachedAuthXp === null;
@@ -141,15 +142,9 @@ export function getUnifiedRpgViewModel(params: {
   };
 
   const combat = {
-    verifiedFocusSessions: Math.max(
-      state.branchStats.combat.verifiedFocusSessions,
-      params.hunterState?.totalPomodoros ?? 0
-    ),
-    verifiedFocusMinutes: Math.max(
-      state.branchStats.combat.verifiedFocusMinutes,
-      (params.hunterState as (HunterSystemState & { totalVerifiedFocusMinutes?: number }) | null | undefined)
-        ?.totalVerifiedFocusMinutes ?? 0
-    ),
+    // Do NOT blindly treat legacy totalPomodoros as verified Unified focus sessions.
+    verifiedFocusSessions: state.branchStats.combat.verifiedFocusSessions,
+    verifiedFocusMinutes: state.branchStats.combat.verifiedFocusMinutes,
     tasksCompleted: state.branchStats.combat.tasksCompleted,
     habitsCompleted: state.branchStats.combat.habitsCompleted,
     streakMilestones: state.branchStats.combat.streakMilestones,

@@ -28,7 +28,11 @@ import {
   saveCachedAuthoritativeStudyXp,
 } from '../src/features/gamification/unified/unifiedRpgViewModel.ts';
 import { createDefaultHunterState } from '../src/features/gamification/hunterSystemEngine.ts';
-import { UNIFIED_THEME_PRESENTATION } from '../src/features/gamification/unified/unifiedSystemsEngine.ts';
+import {
+  resolveUnifiedStageArtwork,
+  UNIFIED_THEME_PRESENTATION,
+} from '../src/features/gamification/unified/unifiedSystemsEngine.ts';
+import { UNIFIED_RANK_STAGES } from '../src/features/gamification/unified/unifiedRpgEngine.ts';
 
 test('1. Single shared view model returns identical XP, Level, Rank & Coins across all 5 themes', () => {
   lsMap.clear();
@@ -68,12 +72,12 @@ test('1. Single shared view model returns identical XP, Level, Rank & Coins acro
     assert.equal(vm.coins, 275);
     assert.equal(vm.rankStageId, results[0].rankStageId);
     assert.equal(vm.academic.topicsMastered, 8);
-    assert.equal(vm.combat.verifiedFocusSessions, 12);
+    assert.equal(vm.combat.verifiedFocusSessions, 0, 'Unverified legacy totalPomodoros must NOT be blindly trusted');
     assert.equal(vm.skillPointsTotal, 5);
   }
 });
 
-test('2. Hydration guard prevents Level 1 / 0 XP flash & blocks stale lower XP overwrite', () => {
+test('2. Hydration guard prevents Level 1 / 0 XP flash, blocks stale local lower write, allows server correction', () => {
   lsMap.clear();
   const uid = 'uid_hydrate_1';
 
@@ -85,9 +89,15 @@ test('2. Hydration guard prevents Level 1 / 0 XP flash & blocks stale lower XP o
   });
   assert.equal(loadingVm.isLoading, true);
 
-  // Saving higher authoritative XP cannot be overwritten by a lower stale value
+  // Saving higher authoritative XP cannot be overwritten by an unverified lower local write
   saveCachedAuthoritativeStudyXp(uid, 14_103);
   saveCachedAuthoritativeStudyXp(uid, 500);
+  assert.equal(loadCachedAuthoritativeStudyXp(uid), 14_103);
+
+  // Authoritative server correction CAN legitimately lower a stale cache
+  saveCachedAuthoritativeStudyXp(uid, 12_000, { allowLowerServerCorrection: true });
+  assert.equal(loadCachedAuthoritativeStudyXp(uid), 12_000);
+  saveCachedAuthoritativeStudyXp(uid, 14_103, { allowLowerServerCorrection: true });
   assert.equal(loadCachedAuthoritativeStudyXp(uid), 14_103);
 
   // Switching tabs before live fetch resolves still displays cached 14,103 XP (no Lv 1 / 0 XP flash)
@@ -136,7 +146,26 @@ test('3. Live UI integration: Hub, Hunter & SystemQuestsSection all consume cano
   // Game Mode OFF must still render UnifiedRpgOverviewPanel in BOTH branches
   const overviewCount = hunterSrc.split('<UnifiedRpgOverviewPanel').length - 1;
   assert.ok(overviewCount >= 3, 'Expected UnifiedRpgOverviewPanel in Game Mode OFF (academic & default) and ON');
+  // Old 7-rank Pomodoro gallery replaced by canonical 21-stage Unified Rank gallery
+  assert.ok(hunterSrc.includes('data-unified-rank-gallery="21-stage"'));
+  assert.ok(!hunterSrc.includes('/7 Unlocked · {hunter.totalPomodoros} Verified Pomodoros'));
   assert.ok(questsSrc.includes('getUnifiedRpgViewModel('));
   assert.ok(!questsSrc.includes('Syncing with Server'));
   assert.ok(questsSrc.includes('Loading canonical progression'));
+});
+
+test('4. All 21 canonical stages map explicitly to tier_0..tier_6 artwork across all 5 worlds', () => {
+  const worlds = Object.keys(UNIFIED_THEME_PRESENTATION);
+  assert.equal(worlds.length, 5);
+  assert.equal(UNIFIED_RANK_STAGES.length, 21);
+
+  for (const worldId of worlds) {
+    for (const stage of UNIFIED_RANK_STAGES) {
+      const art = resolveUnifiedStageArtwork(worldId, stage.id);
+      const expectedTierIdx = Math.floor((stage.stageOrder - 1) / 3);
+      assert.equal(art.artworkRankId, `tier_${expectedTierIdx}`);
+      assert.equal(art.tierOrder, expectedTierIdx + 1);
+      assert.ok(art.displayLabel.trim().length > 0);
+    }
+  }
 });

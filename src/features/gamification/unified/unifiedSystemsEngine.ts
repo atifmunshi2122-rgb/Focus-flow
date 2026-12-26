@@ -350,6 +350,55 @@ const STAGE_TO_TIER: Record<UnifiedRankStageId, UnifiedRankTierId> = {
   MONARCH_I: 'MONARCH', MONARCH_II: 'MONARCH', MONARCH_III: 'MONARCH',
 };
 
+const TIER_TO_ARTWORK_RANK_ID: Record<UnifiedRankTierId, string> = {
+  E: 'tier_0',
+  D: 'tier_1',
+  C: 'tier_2',
+  B: 'tier_3',
+  A: 'tier_4',
+  S: 'tier_5',
+  MONARCH: 'tier_6',
+};
+
+const TIER_TO_ORDER: Record<UnifiedRankTierId, number> = {
+  E: 1,
+  D: 2,
+  C: 3,
+  B: 4,
+  A: 5,
+  S: 6,
+  MONARCH: 7,
+};
+
+/**
+ * Explicitly maps any of the 21 canonical Unified stages to its exact tier
+ * artwork slot (`tier_0`..`tier_6`) and WebP path across all 5 worlds.
+ * Never guesses from display labels and never silently falls back to E-Rank.
+ */
+export function resolveUnifiedStageArtwork(
+  worldId: string,
+  stageId: UnifiedRankStageId
+): {
+  tierId: UnifiedRankTierId;
+  artworkRankId: string;
+  tierOrder: number;
+  substageLabel: string;
+  displayLabel: string;
+} {
+  const tierId = STAGE_TO_TIER[stageId];
+  const artworkRankId = TIER_TO_ARTWORK_RANK_ID[tierId];
+  const tierOrder = TIER_TO_ORDER[tierId];
+  const substageLabel = SUBSTAGE_SUFFIX[stageId] || 'Base';
+  const displayLabel = getUnifiedStageDisplayLabel(worldId, stageId);
+  return {
+    tierId,
+    artworkRankId,
+    tierOrder,
+    substageLabel,
+    displayLabel,
+  };
+}
+
 /**
  * Resolves a distinct, original theme-inspired display label for EVERY one of the
  * 21 canonical stages across all 5 supported worlds (never claimed as official canon).
