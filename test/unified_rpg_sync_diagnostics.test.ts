@@ -57,6 +57,7 @@ import {
   migrateServerLegacyHunterCoins,
   recordServerUnifiedEvent,
 } from '../server/unifiedRpgServerService.ts';
+import { buildSanitizedSyncDiagnostic } from '../server/gamificationFirestoreStore.ts';
 
 function makeEmptyDb(): DatabaseSchema {
   return {
@@ -311,10 +312,73 @@ test('9. Server XP 0 vs Study RPG XP 14,103 -> SYNC MISMATCH displayed, no autom
     serverSnapshotVerified: true,
     serverProfileError: null,
     serverProfileLoading: false,
+    onRetryServerProfile: () => {},
   });
+  assert.ok(html.includes('Server Reachable'), 'Verified mismatch must show Server Reachable instead of Server Synced');
+  assert.ok(!html.includes('Server Synced'));
   assert.ok(html.includes('SYNC MISMATCH'));
   assert.ok(html.includes('14,103 XP'));
   assert.ok(html.includes('0 XP'));
+  assert.ok(!html.includes('>Retry<'), 'Verified mismatch banner must not render an extra Retry button');
+});
+
+test('16. P1/P2 hardening: 20s safe-read-only GET dedupe, single Firestore state read & Hunter hero parity notice', () => {
+  const apiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/api.ts'), 'utf8');
+  assert.ok(apiSrc.includes('function dedupedSafeReadOnlyGet<T>'));
+  assert.ok(apiSrc.includes("retry: 'safe-read-only'"));
+  assert.ok(apiSrc.includes("dedupedSafeReadOnlyGet('/gamification/unified-profile', 20_000)"));
+  assert.ok(apiSrc.includes("dedupedSafeReadOnlyGet('/gamification/profile', 20_000)"));
+
+  const srvSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'server/unifiedRpgServerService.ts'),
+    'utf8'
+  );
+  assert.ok(srvSrc.includes('readAndHydrateGamificationStateDoc(db, userId)'));
+  assert.ok(!srvSrc.includes('await hydrateUserGamificationFromFirestore(db, userId);'));
+
+  const hunterSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/gamification/HunterSystemView.tsx'),
+    'utf8'
+  );
+  assert.ok(hunterSrc.includes('data-testid="hunter-hero-sync-notice"'));
+  assert.ok(hunterSrc.includes('XP Parity Notice'));
+});
+
+test('17. Read-only sync-diagnostic helper exposes exact state presence without leaking UIDs', () => {
+  const missing = buildSanitizedSyncDiagnostic('secret_uid_123', null, '2026-12-26T15:00:00.000Z');
+  assert.equal(missing.hasPersistedStateDoc, false);
+  assert.equal(missing.hasPersistedProfile, false);
+  assert.equal(missing.profileTotalXP, null);
+  assert.equal(missing.unifiedOverallXp, null);
+  assert.equal(missing.readOnly, true);
+  assert.ok(!JSON.stringify(missing).includes('secret_uid_123'));
+
+  const present = buildSanitizedSyncDiagnostic(
+    'secret_uid_123',
+    {
+      profile: { userId: 'secret_uid_123', totalXP: 14103, level: 10 },
+      recentEventIds: ['ev1', 'ev2'],
+      unifiedState: {
+        ownerUid: 'secret_uid_123',
+        updatedAt: '2026-12-26T14:55:00.000Z',
+        character: { overallXp: 0, overallLevel: 1, lifetimeUniqueSourceKeys: ['task:1'] },
+        wallet: { balance: 0, legacyCoinsMigrated: false },
+      },
+    },
+    '2026-12-26T15:00:00.000Z'
+  );
+  assert.equal(present.hasPersistedStateDoc, true);
+  assert.equal(present.hasPersistedProfile, true);
+  assert.equal(present.profileTotalXP, 14103);
+  assert.equal(present.profileLevel, 10);
+  assert.equal(present.profileUserIdMatchesAuth, true);
+  assert.equal(present.unifiedOverallXp, 0);
+  assert.equal(present.unifiedOwnerUidMatchesAuth, true);
+  assert.equal(present.recentEventIdsCount, 2);
+  assert.equal(present.unifiedLifetimeUniqueSourceKeysCount, 1);
+  assert.equal(present.unifiedWalletBalance, 0);
+  assert.equal(present.unifiedLegacyCoinsMigrated, false);
+  assert.ok(!JSON.stringify(present).includes('secret_uid_123'));
 });
 
 test('10. Matching positive totals -> no mismatch', () => {

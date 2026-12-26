@@ -30,11 +30,11 @@ export class GamificationPersistenceError extends Error {
   }
 }
 
-export async function hydrateUserGamificationFromFirestore(
+export async function readAndHydrateGamificationStateDoc(
   db: DatabaseSchema,
   userId: string
-): Promise<boolean> {
-  if (!isDurableFirebaseUserId(userId)) return false;
+): Promise<{ hydrated: boolean; rawDoc: Record<string, unknown> | null }> {
+  if (!isDurableFirebaseUserId(userId)) return { hydrated: false, rawDoc: null };
 
   if (!hasServiceAccountCredentials()) {
     if (isProductionRuntime()) {
@@ -42,19 +42,20 @@ export async function hydrateUserGamificationFromFirestore(
         'Firebase Admin credentials missing in production; refusing ephemeral JSON storage for authenticated XP.'
       );
     }
-    return false;
+    return { hydrated: false, rawDoc: null };
   }
 
   try {
     const adminDb = getAdminFirestore();
     const stateRef = adminDb.collection('users').doc(userId).collection('gamification').doc('state');
     const stateSnap = await stateRef.get();
-    if (!stateSnap.exists) return true;
+    if (!stateSnap.exists) return { hydrated: true, rawDoc: null };
 
     const data = stateSnap.data() as
       | {
           profile?: UserGamificationProfile;
           recentEventIds?: string[];
+          [key: string]: unknown;
         }
       | undefined;
 
@@ -90,13 +91,96 @@ export async function hydrateUserGamificationFromFirestore(
       }
     }
 
-    return true;
+    return { hydrated: true, rawDoc: data ?? null };
   } catch (err) {
     if (err instanceof GamificationPersistenceError) throw err;
     throw new GamificationPersistenceError(
       `Failed to read authoritative XP state from Firestore: ${err instanceof Error ? err.message : 'unknown error'}`
     );
   }
+}
+
+export async function hydrateUserGamificationFromFirestore(
+  db: DatabaseSchema,
+  userId: string
+): Promise<boolean> {
+  const res = await readAndHydrateGamificationStateDoc(db, userId);
+  return res.hydrated;
+}
+
+export interface SanitizedGamificationSyncDiagnostic {
+  hasPersistedStateDoc: boolean;
+  hasPersistedProfile: boolean;
+  profileTotalXP: number | null;
+  profileLevel: number | null;
+  profileUserIdMatchesAuth: boolean | null;
+  hasPersistedUnifiedState: boolean;
+  unifiedOverallXp: number | null;
+  unifiedOverallLevel: number | null;
+  unifiedUpdatedAt: string | null;
+  unifiedOwnerUidMatchesAuth: boolean | null;
+  recentEventIdsCount: number;
+  unifiedLifetimeUniqueSourceKeysCount: number | null;
+  unifiedWalletBalance: number | null;
+  unifiedLegacyCoinsMigrated: boolean | null;
+  readOnly: true;
+  checkedAt: string;
+}
+
+export function buildSanitizedSyncDiagnostic(
+  userId: string,
+  rawDoc: Record<string, unknown> | null,
+  checkedAt = new Date().toISOString()
+): SanitizedGamificationSyncDiagnostic {
+  const profile =
+    rawDoc?.profile && typeof rawDoc.profile === 'object'
+      ? (rawDoc.profile as Record<string, unknown>)
+      : null;
+  const unifiedState =
+    rawDoc?.unifiedState && typeof rawDoc.unifiedState === 'object'
+      ? (rawDoc.unifiedState as Record<string, unknown>)
+      : null;
+  const unifiedChar =
+    unifiedState?.character && typeof unifiedState.character === 'object'
+      ? (unifiedState.character as Record<string, unknown>)
+      : null;
+  const unifiedWallet =
+    unifiedState?.wallet && typeof unifiedState.wallet === 'object'
+      ? (unifiedState.wallet as Record<string, unknown>)
+      : null;
+
+  const toFiniteNum = (v: unknown): number | null =>
+    typeof v === 'number' && Number.isFinite(v) ? v : null;
+
+  return {
+    hasPersistedStateDoc: rawDoc !== null,
+    hasPersistedProfile: profile !== null,
+    profileTotalXP: profile ? toFiniteNum(profile.totalXP) : null,
+    profileLevel: profile ? toFiniteNum(profile.level) : null,
+    profileUserIdMatchesAuth:
+      profile && typeof profile.userId === 'string' ? profile.userId === userId : null,
+    hasPersistedUnifiedState: unifiedState !== null,
+    unifiedOverallXp: unifiedChar ? toFiniteNum(unifiedChar.overallXp) : null,
+    unifiedOverallLevel: unifiedChar ? toFiniteNum(unifiedChar.overallLevel) : null,
+    unifiedUpdatedAt:
+      unifiedState && typeof unifiedState.updatedAt === 'string' ? unifiedState.updatedAt : null,
+    unifiedOwnerUidMatchesAuth:
+      unifiedState && typeof unifiedState.ownerUid === 'string'
+        ? unifiedState.ownerUid === userId
+        : null,
+    recentEventIdsCount: Array.isArray(rawDoc?.recentEventIds) ? rawDoc.recentEventIds.length : 0,
+    unifiedLifetimeUniqueSourceKeysCount:
+      unifiedChar && Array.isArray(unifiedChar.lifetimeUniqueSourceKeys)
+        ? unifiedChar.lifetimeUniqueSourceKeys.length
+        : null,
+    unifiedWalletBalance: unifiedWallet ? toFiniteNum(unifiedWallet.balance) : null,
+    unifiedLegacyCoinsMigrated:
+      unifiedWallet && typeof unifiedWallet.legacyCoinsMigrated === 'boolean'
+        ? unifiedWallet.legacyCoinsMigrated
+        : null,
+    readOnly: true,
+    checkedAt,
+  };
 }
 
 export async function persistUserGamificationToFirestore(

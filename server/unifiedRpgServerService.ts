@@ -28,8 +28,8 @@ import {
   GamificationPersistenceError,
   hydrateGamificationSourceFromFirestore,
   hydrateUnifiedSourceFromFirestore,
-  hydrateUserGamificationFromFirestore,
   isDurableFirebaseUserId,
+  readAndHydrateGamificationStateDoc,
 } from './gamificationFirestoreStore.js';
 import { STREAK_REWARDS } from '../src/features/gamification/reward-config.js';
 import { DEFAULT_TIMEZONE, formatDateInTimezone } from '../src/lib/dateTime.js';
@@ -541,7 +541,8 @@ export async function loadUnifiedServerState(
   db: DatabaseSchema,
   userId: string
 ): Promise<UnifiedServerState> {
-  await hydrateUserGamificationFromFirestore(db, userId);
+  // Single Firestore doc read hydrates BOTH legacy gamification profile AND unifiedState (halves latency & Spark reads)
+  const { rawDoc } = await readAndHydrateGamificationStateDoc(db, userId);
   const timezone = getUserTimezone(db, userId);
   const baseline = buildBaselineUnifiedServerState(db, userId);
   const mem = MEMORY_UNIFIED_STATES.get(userId);
@@ -557,22 +558,10 @@ export async function loadUnifiedServerState(
     return normalized;
   }
 
-  try {
-    const adminDb = getAdminFirestore();
-    const stateRef = adminDb.collection('users').doc(userId).collection('gamification').doc('state');
-    const snap = await stateRef.get();
-    const docData = snap.exists
-      ? (snap.data() as { unifiedState?: Partial<UnifiedServerState> } | undefined)
-      : undefined;
-    const normalized = normalizeUnifiedServerState(docData?.unifiedState ?? mem, baseline, timezone);
-    MEMORY_UNIFIED_STATES.set(userId, normalized);
-    return normalized;
-  } catch (err) {
-    if (err instanceof GamificationPersistenceError) throw err;
-    throw new GamificationPersistenceError(
-      `Failed to hydrate Unified RPG state from Firestore: ${err instanceof Error ? err.message : 'unknown error'}`
-    );
-  }
+  const docData = rawDoc as { unifiedState?: Partial<UnifiedServerState> } | null;
+  const normalized = normalizeUnifiedServerState(docData?.unifiedState ?? mem, baseline, timezone);
+  MEMORY_UNIFIED_STATES.set(userId, normalized);
+  return normalized;
 }
 
 async function runUnifiedStateMutation<T>(

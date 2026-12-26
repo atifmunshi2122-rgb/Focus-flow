@@ -134,6 +134,26 @@ async function resolveAuthHeaders(): Promise<Record<string, string>> {
   return { 'x-demo-session': getOrCreateGuestSessionId() };
 }
 
+const inFlightReadOnlyGet = new Map<string, Promise<unknown>>();
+
+function dedupedSafeReadOnlyGet<T>(endpoint: string, timeoutMs = 20_000): Promise<T> {
+  const scope = auth.currentUser?.uid || '__guest__';
+  const key = `${scope}:${endpoint}`;
+  const existing = inFlightReadOnlyGet.get(key) as Promise<T> | undefined;
+  if (existing) return existing;
+  const promise = request<T>(
+    endpoint,
+    {},
+    { timeoutMs, retry: 'safe-read-only' }
+  ).finally(() => {
+    if (inFlightReadOnlyGet.get(key) === promise) {
+      inFlightReadOnlyGet.delete(key);
+    }
+  });
+  inFlightReadOnlyGet.set(key, promise);
+  return promise;
+}
+
 async function request<T>(
   endpoint: string,
   options: RequestInit = {},
@@ -4115,7 +4135,7 @@ export const api = {
     achievements: import('../features/gamification/types.ts').Achievement[];
     transactions: import('../features/gamification/types.ts').XPTransaction[];
   } | null> => {
-    return request('/gamification/profile');
+    return dedupedSafeReadOnlyGet('/gamification/profile', 20_000);
   },
 
   getUnifiedRpgProfile: async (): Promise<{
@@ -4171,7 +4191,7 @@ export const api = {
     rpgState?: import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot['rpgState'];
     updatedAt: string;
   } | null> => {
-    return request('/gamification/unified-profile');
+    return dedupedSafeReadOnlyGet('/gamification/unified-profile', 20_000);
   },
 
   recordUnifiedRpgEventWithResult: async (

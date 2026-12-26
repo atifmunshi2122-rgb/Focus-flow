@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
+  AlertTriangle,
   Bell,
   CheckCircle2,
   Clock,
@@ -59,6 +60,7 @@ import { HunterAcademicProgressPanel } from './HunterAcademicProgressPanel.tsx';
 import { UnifiedRpgOverviewPanel } from './UnifiedRpgOverviewPanel.tsx';
 import {
   getUnifiedRpgViewModel,
+  loadCachedAuthoritativeStudyXp,
   saveCachedAuthoritativeStudyXp,
 } from '../../features/gamification/unified/unifiedRpgViewModel.ts';
 import {
@@ -261,7 +263,9 @@ export const HunterSystemView: React.FC = () => {
         ) {
           const safeTotal = Math.floor(rawTotal);
           setStudyRpgXp(safeTotal);
-          saveCachedAuthoritativeStudyXp(uid, safeTotal);
+          if (safeTotal > 0) {
+            saveCachedAuthoritativeStudyXp(uid, safeTotal);
+          }
           setStudyRpgError(null);
         } else {
           setStudyRpgXp(null);
@@ -306,6 +310,40 @@ export const HunterSystemView: React.FC = () => {
       }),
     [uid, gameMode.activeTheme, studyRpgXp, studyRpgHydrated, unifiedHydrated, hunter, unifiedServerSnap, unifiedProfileVerified]
   );
+
+  const cachedStudyRpgXp = useMemo(
+    () => loadCachedAuthoritativeStudyXp(uid),
+    [uid, unifiedRetrySeq, refreshKey, studyRpgXp, unifiedServerSnap]
+  );
+
+  const heroMismatchNotice = useMemo(() => {
+    if (unifiedProfileError) {
+      return {
+        kind: 'error' as const,
+        text: `${
+          unifiedServerSnap ? 'SYNC FAILED — STALE SNAPSHOT' : 'SYNC FAILED'
+        }: ${unifiedProfileError}`,
+      };
+    }
+    if (unifiedVm.xpSyncMismatch && unifiedVm.serverXp !== null && unifiedVm.studyRpgXp !== null) {
+      return {
+        kind: 'mismatch' as const,
+        text: `SYNC MISMATCH — Unified Server: ${unifiedVm.serverXp.toLocaleString()} XP · Study RPG: ${unifiedVm.studyRpgXp.toLocaleString()} XP. Neither balance has been overwritten.`,
+      };
+    }
+    if (
+      unifiedVm.serverXp !== null &&
+      cachedStudyRpgXp !== null &&
+      cachedStudyRpgXp > 0 &&
+      cachedStudyRpgXp !== unifiedVm.serverXp
+    ) {
+      return {
+        kind: 'mismatch' as const,
+        text: `XP Parity Notice — Unified Server: ${unifiedVm.serverXp.toLocaleString()} XP · Study RPG Hub: ${cachedStudyRpgXp.toLocaleString()} XP. Baseline reconciliation pending.`,
+      };
+    }
+    return null;
+  }, [unifiedProfileError, unifiedServerSnap, unifiedVm.xpSyncMismatch, unifiedVm.serverXp, unifiedVm.studyRpgXp, cachedStudyRpgXp]);
 
   useEffect(() => {
     const onProgressionUpdated = () => {
@@ -965,6 +1003,37 @@ export const HunterSystemView: React.FC = () => {
           showToast('Game Mode turned OFF (all progress preserved).', 'info');
         }}
       />
+
+      {/* Compact Cross-Screen XP Parity / Sync Diagnostic Notice (never alters XP) */}
+      {heroMismatchNotice && (
+        <div
+          role={heroMismatchNotice.kind === 'error' ? 'alert' : 'status'}
+          data-testid="hunter-hero-sync-notice"
+          className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-100"
+        >
+          <span className="flex items-center gap-2 min-w-0 flex-1 break-words">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+            <span>{heroMismatchNotice.text}</span>
+          </span>
+          {heroMismatchNotice.kind === 'error' ? (
+            <ThemeButton
+              size="sm"
+              variant="secondary"
+              onClick={() => setUnifiedRetrySeq((n) => n + 1)}
+            >
+              Retry
+            </ThemeButton>
+          ) : (
+            <ThemeButton
+              size="sm"
+              variant="secondary"
+              onClick={() => setCurrentTab('gamification')}
+            >
+              Open Study RPG
+            </ThemeButton>
+          )}
+        </div>
+      )}
 
       {/* Event-Driven Confirmed Feedback Strip (Accessible Live Region) */}
       <div aria-live="polite" aria-atomic="true">

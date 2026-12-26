@@ -254,6 +254,7 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
   }, [vm.serverUpdatedAt]);
 
   const hasCachedServerSnapshot = vm.sourceAuthority === 'server_unified_rpg';
+  // Keep transport reachability distinct from XP parity so the UI never displays "SERVER SYNCED" beside "SYNC MISMATCH".
   const syncBadge = serverProfileError
     ? hasCachedServerSnapshot
       ? { tone: 'warning' as const, label: 'Stale Snapshot' }
@@ -261,7 +262,9 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
     : serverProfileLoading && hasCachedServerSnapshot
       ? { tone: 'info' as const, label: 'Checking Server' }
       : vm.serverSynced
-        ? { tone: 'success' as const, label: 'Server Synced' }
+        ? vm.xpSyncMismatch
+          ? { tone: 'info' as const, label: 'Server Reachable' }
+          : { tone: 'success' as const, label: 'Server Synced' }
         : hasCachedServerSnapshot
           ? { tone: 'warning' as const, label: 'Stale Snapshot' }
           : { tone: 'neutral' as const, label: 'Local / Offline' };
@@ -384,7 +387,8 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
         </div>
       )}
 
-      {/* Explicit Server vs Independent Study RPG XP Mismatch Guard (diagnostic only — never merges) */}
+      {/* Explicit Server vs Independent Study RPG XP Mismatch Guard (diagnostic only — never merges).
+          Retry is reserved strictly for failed/stale reads so two stacked Retry buttons never appear. */}
       {vm.xpSyncMismatch && vm.serverXp !== null && vm.studyRpgXp !== null && (
         <div
           role="status"
@@ -403,12 +407,6 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
               </p>
             </div>
           </div>
-          {onRetryServerProfile && (
-            <ThemeButton size="sm" variant="secondary" onClick={onRetryServerProfile}>
-              <RotateCcw className="w-3.5 h-3.5 mr-1.5" />
-              Retry
-            </ThemeButton>
-          )}
         </div>
       )}
 

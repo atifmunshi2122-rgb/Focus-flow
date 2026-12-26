@@ -21578,21 +21578,21 @@ var GamificationPersistenceError = class extends Error {
     this.name = "GamificationPersistenceError";
   }
 };
-async function hydrateUserGamificationFromFirestore(db, userId) {
-  if (!isDurableFirebaseUserId(userId)) return false;
+async function readAndHydrateGamificationStateDoc(db, userId) {
+  if (!isDurableFirebaseUserId(userId)) return { hydrated: false, rawDoc: null };
   if (!hasServiceAccountCredentials()) {
     if (isProductionRuntime()) {
       throw new GamificationPersistenceError(
         "Firebase Admin credentials missing in production; refusing ephemeral JSON storage for authenticated XP."
       );
     }
-    return false;
+    return { hydrated: false, rawDoc: null };
   }
   try {
     const adminDb = getAdminFirestore();
     const stateRef = adminDb.collection("users").doc(userId).collection("gamification").doc("state");
     const stateSnap = await stateRef.get();
-    if (!stateSnap.exists) return true;
+    if (!stateSnap.exists) return { hydrated: true, rawDoc: null };
     const data = stateSnap.data();
     if (data?.profile && data.profile.userId === userId) {
       db.gamificationProfiles = db.gamificationProfiles || [];
@@ -21624,13 +21624,42 @@ async function hydrateUserGamificationFromFirestore(db, userId) {
         }
       }
     }
-    return true;
+    return { hydrated: true, rawDoc: data ?? null };
   } catch (err) {
     if (err instanceof GamificationPersistenceError) throw err;
     throw new GamificationPersistenceError(
       `Failed to read authoritative XP state from Firestore: ${err instanceof Error ? err.message : "unknown error"}`
     );
   }
+}
+async function hydrateUserGamificationFromFirestore(db, userId) {
+  const res = await readAndHydrateGamificationStateDoc(db, userId);
+  return res.hydrated;
+}
+function buildSanitizedSyncDiagnostic(userId, rawDoc, checkedAt = (/* @__PURE__ */ new Date()).toISOString()) {
+  const profile = rawDoc?.profile && typeof rawDoc.profile === "object" ? rawDoc.profile : null;
+  const unifiedState = rawDoc?.unifiedState && typeof rawDoc.unifiedState === "object" ? rawDoc.unifiedState : null;
+  const unifiedChar = unifiedState?.character && typeof unifiedState.character === "object" ? unifiedState.character : null;
+  const unifiedWallet = unifiedState?.wallet && typeof unifiedState.wallet === "object" ? unifiedState.wallet : null;
+  const toFiniteNum = (v) => typeof v === "number" && Number.isFinite(v) ? v : null;
+  return {
+    hasPersistedStateDoc: rawDoc !== null,
+    hasPersistedProfile: profile !== null,
+    profileTotalXP: profile ? toFiniteNum(profile.totalXP) : null,
+    profileLevel: profile ? toFiniteNum(profile.level) : null,
+    profileUserIdMatchesAuth: profile && typeof profile.userId === "string" ? profile.userId === userId : null,
+    hasPersistedUnifiedState: unifiedState !== null,
+    unifiedOverallXp: unifiedChar ? toFiniteNum(unifiedChar.overallXp) : null,
+    unifiedOverallLevel: unifiedChar ? toFiniteNum(unifiedChar.overallLevel) : null,
+    unifiedUpdatedAt: unifiedState && typeof unifiedState.updatedAt === "string" ? unifiedState.updatedAt : null,
+    unifiedOwnerUidMatchesAuth: unifiedState && typeof unifiedState.ownerUid === "string" ? unifiedState.ownerUid === userId : null,
+    recentEventIdsCount: Array.isArray(rawDoc?.recentEventIds) ? rawDoc.recentEventIds.length : 0,
+    unifiedLifetimeUniqueSourceKeysCount: unifiedChar && Array.isArray(unifiedChar.lifetimeUniqueSourceKeys) ? unifiedChar.lifetimeUniqueSourceKeys.length : null,
+    unifiedWalletBalance: unifiedWallet ? toFiniteNum(unifiedWallet.balance) : null,
+    unifiedLegacyCoinsMigrated: unifiedWallet && typeof unifiedWallet.legacyCoinsMigrated === "boolean" ? unifiedWallet.legacyCoinsMigrated : null,
+    readOnly: true,
+    checkedAt
+  };
 }
 async function persistUserGamificationToFirestore(userId, profile, newTransactions) {
   if (!isDurableFirebaseUserId(userId)) {
@@ -23008,7 +23037,7 @@ function normalizeUnifiedServerState(raw, fallback, timezone = DEFAULT_TIMEZONE)
   };
 }
 async function loadUnifiedServerState(db, userId) {
-  await hydrateUserGamificationFromFirestore(db, userId);
+  const { rawDoc } = await readAndHydrateGamificationStateDoc(db, userId);
   const timezone = getUserTimezone(db, userId);
   const baseline = buildBaselineUnifiedServerState(db, userId);
   const mem = MEMORY_UNIFIED_STATES.get(userId);
@@ -23018,24 +23047,14 @@ async function loadUnifiedServerState(db, userId) {
         "Firebase Admin credentials missing in production; refusing ephemeral storage for Unified RPG state."
       );
     }
-    const normalized = normalizeUnifiedServerState(mem, baseline, timezone);
-    MEMORY_UNIFIED_STATES.set(userId, normalized);
-    return normalized;
+    const normalized2 = normalizeUnifiedServerState(mem, baseline, timezone);
+    MEMORY_UNIFIED_STATES.set(userId, normalized2);
+    return normalized2;
   }
-  try {
-    const adminDb = getAdminFirestore();
-    const stateRef = adminDb.collection("users").doc(userId).collection("gamification").doc("state");
-    const snap = await stateRef.get();
-    const docData = snap.exists ? snap.data() : void 0;
-    const normalized = normalizeUnifiedServerState(docData?.unifiedState ?? mem, baseline, timezone);
-    MEMORY_UNIFIED_STATES.set(userId, normalized);
-    return normalized;
-  } catch (err) {
-    if (err instanceof GamificationPersistenceError) throw err;
-    throw new GamificationPersistenceError(
-      `Failed to hydrate Unified RPG state from Firestore: ${err instanceof Error ? err.message : "unknown error"}`
-    );
-  }
+  const docData = rawDoc;
+  const normalized = normalizeUnifiedServerState(docData?.unifiedState ?? mem, baseline, timezone);
+  MEMORY_UNIFIED_STATES.set(userId, normalized);
+  return normalized;
 }
 async function runUnifiedStateMutation(db, userId, mutator) {
   const timezone = getUserTimezone(db, userId);
@@ -24241,6 +24260,25 @@ gamificationRouter.get("/gamification/unified-profile", asyncHandler(async (req,
       return;
     }
     res.status(500).json({ error: "Failed to load unified RPG profile" });
+  }
+}));
+gamificationRouter.get("/gamification/sync-diagnostic", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: "Authentication required" });
+    return;
+  }
+  try {
+    const db = dbService.getRawDatabase();
+    const { rawDoc } = await readAndHydrateGamificationStateDoc(db, userId);
+    res.setHeader("Cache-Control", "no-store");
+    res.json(buildSanitizedSyncDiagnostic(userId, rawDoc));
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: "Failed to inspect persisted gamification state" });
   }
 }));
 gamificationRouter.post("/gamification/unified-event", asyncHandler(async (req, res) => {

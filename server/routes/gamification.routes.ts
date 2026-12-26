@@ -9,9 +9,11 @@ import {
 } from './shared.js';
 import {
   GamificationPersistenceError,
+  buildSanitizedSyncDiagnostic,
   hydrateGamificationSourceFromFirestore,
   hydrateUserGamificationFromFirestore,
   persistUserGamificationToFirestore,
+  readAndHydrateGamificationStateDoc,
 } from '../gamificationFirestoreStore.js';
 import {
   CANONICAL_CATALOG_VERSION,
@@ -176,6 +178,27 @@ gamificationRouter.get('/gamification/unified-profile', asyncHandler(async (req:
       return;
     }
     res.status(500).json({ error: 'Failed to load unified RPG profile' });
+  }
+}));
+
+gamificationRouter.get('/gamification/sync-diagnostic', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+
+  try {
+    const db = dbService.getRawDatabase();
+    const { rawDoc } = await readAndHydrateGamificationStateDoc(db, userId);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(buildSanitizedSyncDiagnostic(userId, rawDoc));
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to inspect persisted gamification state' });
   }
 }));
 
