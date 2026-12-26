@@ -181,7 +181,7 @@ export const HunterSystemView: React.FC = () => {
     }
     void api
       .getUnifiedRpgProfile()
-      .then(async (profile) => {
+      .then((profile) => {
         if (cancelled) return;
         if (profile && profile.ownerUid === uid && typeof profile.overallXp === 'number') {
           setUnifiedAuthXp(profile.overallXp);
@@ -190,26 +190,6 @@ export const HunterSystemView: React.FC = () => {
           saveCachedAuthoritativeStudyXp(uid, profile.overallXp, {
             allowLowerServerCorrection: true,
           });
-          // Idempotent one-time legacy Hunter Coin migration into Universal Coin Wallet
-          const legacyCoins = Math.max(0, Math.floor(loadHunterState(uid, todayStr).coins ?? 0));
-          if (legacyCoins > 0 && !profile.wallet?.legacyCoinsMigrated) {
-            const mig = await api.migrateLegacyHunterCoins(legacyCoins);
-            if (!cancelled && mig?.wallet) {
-              const updatedSnap: UnifiedServerHydrationSnapshot = {
-                ...profile,
-                wallet: {
-                  balance: mig.wallet.balance,
-                  totalEarned: mig.wallet.totalEarned,
-                  totalSpent: mig.wallet.totalSpent,
-                  migratedLegacyCoins: mig.wallet.migratedLegacyCoins,
-                  legacyCoinsMigrated: Boolean(mig.wallet.legacyCoinsMigrated),
-                  ownedItemIds: mig.wallet.ownedItemIds,
-                },
-              };
-              setUnifiedServerSnap(updatedSnap);
-              saveUnifiedServerSnapshot(uid, updatedSnap);
-            }
-          }
         }
       })
       .finally(() => {
@@ -639,7 +619,7 @@ export const HunterSystemView: React.FC = () => {
         rankCurrent={unifiedRankCurrent}
         artworkRankId={resolveUnifiedStageArtwork(world.worldId, unifiedVm.rankStageId).artworkRankId}
         unifiedNextStage={unifiedVm.nextStage}
-        rankProgressPct={unifiedVm.progressPercent}
+        rankProgressPct={unifiedVm.rankPromotionPercent}
         level={unifiedVm.overallLevel}
         xp={unifiedVm.currentLevelXp}
         xpCap={unifiedVm.levelXpRequired}

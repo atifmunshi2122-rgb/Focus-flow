@@ -28,6 +28,8 @@ import {
   buildUnifiedProfileResponse,
   claimServerUnifiedQuest,
   clearMemoryUnifiedStatesForTests,
+  completeServerPromotionTrial,
+  computeVerifiedLegacyCoinCap,
   equipServerCosmeticItem,
   loadUnifiedServerState,
   migrateServerLegacyHunterCoins,
@@ -35,92 +37,228 @@ import {
   recordServerUnifiedEvent,
   syncLegacyAwardIntoUnifiedState,
 } from '../server/unifiedRpgServerService.ts';
+import { awardAuthoritativeXP } from '../server/gamificationService.ts';
 import { getUnifiedRpgViewModel } from '../src/features/gamification/unified/unifiedRpgViewModel.ts';
 import { createDefaultHunterState } from '../src/features/gamification/hunterSystemEngine.ts';
+import { getUnifiedTotalXpForLevel } from '../src/features/gamification/unified/unifiedRpgEngine.ts';
 
 function createEmptyDb(): DatabaseSchema {
   return {
     users: [],
+    userSettings: [],
     gamificationProfiles: [],
+    xpTransactions: [],
     xpLedger: [],
     studyTopics: [],
+    studyRevisions: [],
+    studyGoals: [],
     focusSessions: [],
     tasks: [],
+    bills: [],
+    savingsGoals: [],
   } as unknown as DatabaseSchema;
 }
 
-test('1. Server recordServerUnifiedEvent enforces idempotency, branch stats, coins & nextStageRequirements', async () => {
+function seedMasteredTopic(db: DatabaseSchema, userId: string, id: string) {
+  (db.studyTopics as unknown as Array<Record<string, unknown>>).push({
+    id,
+    userId,
+    subjectId: 'subj_1',
+    topic: `Topic ${id}`,
+    subtopic: `Subtopic ${id}`,
+    theory: true,
+    practice: true,
+    status: 'mastered',
+    revisionCount: 0,
+    deletedAt: null,
+  });
+}
+
+function seedCompletedFocusSession(
+  db: DatabaseSchema,
+  userId: string,
+  id: string,
+  durationMinutes = 25,
+  source = 'timer'
+) {
+  (db.focusSessions as unknown as Array<Record<string, unknown>>).push({
+    id,
+    userId,
+    mode: 'work',
+    status: 'completed',
+    completed: true,
+    durationMinutes,
+    actualDurationSeconds: durationMinutes * 60,
+    source,
+    deletedAt: null,
+  });
+}
+
+test('1. P0 Event Security: server verifies DB records, ignores forged verified/duration, rejects client achievements', async () => {
   clearMemoryUnifiedStatesForTests();
   const db = createEmptyDb();
-  const uid = 'guest_cutover_srv_1';
+  const uid = 'guest_cutover_sec_1';
 
-  const topicEvent = {
-    eventId: 'evt_topic_1',
-    sourceKey: 'topic:t1',
+  // Missing DB record MUST be rejected even when client sends verified: true
+  const forgedTopic = await recordServerUnifiedEvent(db, uid, {
+    eventId: 'evt_forged_topic',
+    sourceKey: 'topic:nonexistent',
     ownerUid: uid,
-    type: 'STUDY_TOPIC_MASTERED' as const,
-    sourceRecordId: 't1',
+    type: 'STUDY_TOPIC_MASTERED',
+    sourceRecordId: 'nonexistent',
     occurredAt: '2026-12-26T10:00:00.000Z',
     verified: true,
+  });
+  assert.equal(forgedTopic.status, 'ineligible');
+  assert.equal(forgedTopic.reason, 'unverified_source_record');
+  assert.equal(forgedTopic.xpAwarded, 0);
+  assert.equal(forgedTopic.coinsAwarded, 0);
+
+  // Client-submitted ACHIEVEMENT_UNLOCKED MUST always be rejected
+  const forgedAch = await recordServerUnifiedEvent(db, uid, {
+    eventId: 'evt_forged_ach',
+    sourceKey: 'achievement:fake_1',
+    ownerUid: uid,
+    type: 'ACHIEVEMENT_UNLOCKED',
+    sourceRecordId: 'fake_1',
+    occurredAt: '2026-12-26T10:01:00.000Z',
+    verified: true,
+  });
+  assert.equal(forgedAch.status, 'ineligible');
+  assert.equal(forgedAch.xpAwarded, 0);
+
+  // Manual-log focus session MUST be rejected
+  seedCompletedFocusSession(db, uid, 'fs_manual', 30, 'manual_log');
+  const manualFocus = await recordServerUnifiedEvent(db, uid, {
+    eventId: 'evt_manual_focus',
+    sourceKey: 'focus:fs_manual',
+    ownerUid: uid,
+    type: 'VERIFIED_FOCUS_SESSION_COMPLETED',
+    sourceRecordId: 'fs_manual',
+    occurredAt: '2026-12-26T10:02:00.000Z',
+    verified: true,
+  });
+  assert.equal(manualFocus.status, 'ineligible');
+
+  // Load baseline BEFORE seeding new verified records (simulates live user session)
+  await loadUnifiedServerState(db, uid);
+
+  // Real DB topic succeeds once and blocks duplicates
+  seedMasteredTopic(db, uid, 't_real_1');
+  const topicEvent = {
+    eventId: 'evt_topic_1',
+    sourceKey: 'topic:t_real_1',
+    ownerUid: uid,
+    type: 'STUDY_TOPIC_MASTERED' as const,
+    sourceRecordId: 't_real_1',
+    occurredAt: '2026-12-26T10:05:00.000Z',
+    verified: false, // Server derives verification from DB, not client flag
   };
 
   const first = await recordServerUnifiedEvent(db, uid, topicEvent);
   assert.equal(first.status, 'applied');
-  assert.ok(first.xpAwarded > 0);
+  assert.equal(first.xpAwarded, 60);
   assert.equal(first.coinsAwarded, 20);
   assert.equal(first.profile.branchStats.academic.topicsMastered, 1);
   assert.equal(first.profile.wallet.balance, 20);
-  assert.ok(first.profile.nextStageRequirements !== null);
-  assert.equal(first.profile.nextStageRequirements?.academicCurrent, 1);
 
-  // Duplicate eventId is strictly ignored
   const dup = await recordServerUnifiedEvent(db, uid, topicEvent);
   assert.equal(dup.status, 'duplicate');
   assert.equal(dup.xpAwarded, 0);
   assert.equal(dup.coinsAwarded, 0);
-  assert.equal(dup.profile.wallet.balance, 20);
 
-  // Unverified event is rejected
-  const unverified = await recordServerUnifiedEvent(db, uid, {
-    eventId: 'evt_unverified_1',
-    sourceKey: 'focus:manual_1',
+  // Focus session duration MUST come from DB (clamped <= 240m), ignoring client metadata (999m)
+  seedCompletedFocusSession(db, uid, 'fs_real_1', 30, 'timer');
+  const focusRes = await recordServerUnifiedEvent(db, uid, {
+    eventId: 'evt_focus_real_1',
+    sourceKey: 'focus:fs_real_1',
     ownerUid: uid,
     type: 'VERIFIED_FOCUS_SESSION_COMPLETED',
-    sourceRecordId: 'manual_1',
-    occurredAt: '2026-12-26T10:05:00.000Z',
+    sourceRecordId: 'fs_real_1',
+    occurredAt: '2026-12-26T10:10:00.000Z',
     verified: false,
+    metadata: { durationMinutes: 999 },
   });
-  assert.equal(unverified.status, 'ineligible');
-  assert.equal(unverified.xpAwarded, 0);
-  assert.equal(unverified.coinsAwarded, 0);
+  assert.equal(focusRes.status, 'applied');
+  assert.equal(focusRes.xpAwarded, 24, '30 min * 0.8 = 24 XP (not forged 999 min)');
+  assert.equal(focusRes.profile.branchStats.combat.verifiedFocusMinutes, 30);
 });
 
-test('2. syncLegacyAwardIntoUnifiedState keeps XP monotonically aligned and updates branch stats', async () => {
+test('2. P0 Zero Double-Counting: awardAuthoritativeXP + syncLegacyAwardIntoUnifiedState awards exact 1x XP & 1x branch stat', async () => {
   clearMemoryUnifiedStatesForTests();
   const db = createEmptyDb();
-  const uid = 'guest_cutover_sync_1';
+  const uid = 'guest_cutover_nodup_1';
 
+  // Seed a mastered topic in DB (matches real production flow: topic saved in DB BEFORE /gamification/award)
+  seedMasteredTopic(db, uid, 'topic_real_1');
+
+  // Step 1: Legacy authoritative XP award runs first (as in POST /gamification/award)
+  const awardRes = awardAuthoritativeXP(db, uid, {
+    eventId: 'award_topic_real_1',
+    source: 'topic_completion',
+    sourceId: 'topic_real_1',
+  });
+  assert.equal(awardRes.awarded, true);
+  assert.ok(awardRes.xpAdded > 0);
+  const authoritativeTotal = awardRes.profile.totalXP;
+  assert.equal(authoritativeTotal, awardRes.xpAdded);
+
+  // Step 2: Mirror into Unified Server State on cold cache (baseline already sees topic_real_1 & totalXP)
   await syncLegacyAwardIntoUnifiedState(db, uid, {
-    eventId: 'legacy_focus_1',
-    source: 'focus_session',
-    sourceId: 'fs_1',
-    authoritativeTotalXp: 14_103,
+    eventId: 'award_topic_real_1',
+    source: 'topic_completion',
+    sourceId: 'topic_real_1',
+    authoritativeTotalXp: authoritativeTotal,
   });
 
   const state = await loadUnifiedServerState(db, uid);
   const profile = buildUnifiedProfileResponse(state);
-  assert.equal(profile.overallXp, 14_103);
-  assert.equal(profile.overallLevel, 10);
-  assert.equal(profile.branchStats.combat.verifiedFocusSessions, 1);
-  assert.equal(profile.wallet.balance, 15);
-  assert.equal(profile.quests['q_daily_focus_1']?.progress, 1);
+
+  // MUST be exact 1x XP (no +60 double-mint) and exact 1x topicsMastered (NOT 2)
+  assert.equal(profile.overallXp, authoritativeTotal, 'Must NOT double-mint XP on legacy mirror');
+  assert.equal(profile.branchStats.academic.topicsMastered, 1, 'Must NOT double-count topicsMastered');
+  assert.equal(profile.wallet.balance, 20, 'Should award 1x coins for verified topic');
+
+  // Step 3: Replaying the exact same topic via recordServerUnifiedEvent MUST be blocked as duplicate
+  const replay = await recordServerUnifiedEvent(db, uid, {
+    eventId: 'evt_replay_topic_1',
+    sourceKey: 'topic:topic_real_1',
+    ownerUid: uid,
+    type: 'STUDY_TOPIC_MASTERED',
+    sourceRecordId: 'topic_real_1',
+    occurredAt: '2026-12-26T12:00:00.000Z',
+    verified: true,
+  });
+  assert.equal(replay.status, 'duplicate');
+  assert.equal(replay.xpAwarded, 0);
+  assert.equal(replay.profile.overallXp, authoritativeTotal);
+  assert.equal(replay.profile.branchStats.academic.topicsMastered, 1);
 });
 
-test('3. Universal Coin Wallet: idempotent legacy migration, atomic cosmetic purchase & equip', async () => {
+test('3. P0 Coin Migration Security & Wallet: rejects arbitrary claims, enforces server DB cap, atomic purchase & equip', async () => {
   clearMemoryUnifiedStatesForTests();
   const db = createEmptyDb();
   const uid = 'guest_cutover_wallet_1';
 
+  // Empty DB -> cap is 0 -> arbitrary claim MUST be rejected
+  assert.equal(computeVerifiedLegacyCoinCap(db, uid), 0);
+  const forgedMig = await migrateServerLegacyHunterCoins(db, uid, 500);
+  assert.equal(forgedMig.applied, false);
+  assert.equal(forgedMig.reason, 'unverified_legacy_coin_claim');
+  assert.equal(forgedMig.wallet.balance, 0);
+
+  // Seed verified DB records: 10 mastered topics (10*20=200) + 4 focus sessions (4*15=60) = 260 cap
+  for (let i = 1; i <= 10; i++) seedMasteredTopic(db, uid, `mig_t_${i}`);
+  for (let i = 1; i <= 4; i++) seedCompletedFocusSession(db, uid, `mig_f_${i}`, 25, 'timer');
+  assert.equal(computeVerifiedLegacyCoinCap(db, uid), 260);
+
+  // Inflated claim above 260 cap MUST still be rejected
+  const inflatedMig = await migrateServerLegacyHunterCoins(db, uid, 300);
+  assert.equal(inflatedMig.applied, false);
+  assert.equal(inflatedMig.reason, 'unverified_legacy_coin_claim');
+  assert.equal(inflatedMig.wallet.balance, 0);
+
+  // Valid claim <= 260 succeeds once
   const mig1 = await migrateServerLegacyHunterCoins(db, uid, 200);
   assert.equal(mig1.applied, true);
   assert.equal(mig1.wallet.balance, 200);
@@ -129,6 +267,7 @@ test('3. Universal Coin Wallet: idempotent legacy migration, atomic cosmetic pur
   // Second migration attempt is strictly idempotent
   const mig2 = await migrateServerLegacyHunterCoins(db, uid, 200);
   assert.equal(mig2.applied, false);
+  assert.equal(mig2.reason, 'already_migrated');
   assert.equal(mig2.wallet.balance, 200);
 
   // Pick cheapest cosmetic item from catalog
@@ -160,44 +299,62 @@ test('3. Universal Coin Wallet: idempotent legacy migration, atomic cosmetic pur
   assert.equal(poorBuy.status, 'insufficient_funds');
 });
 
-test('4. Unified Quest Center: verified quest awards coins only (0 XP double-mint) and blocks re-claim', async () => {
+test('4. P1 Recurring Quest Reset & 0 XP Double-Mint: daily resets next UTC day, weekly resets next ISO week', async () => {
   clearMemoryUnifiedStatesForTests();
   const db = createEmptyDb();
   const uid = 'guest_cutover_quest_1';
 
+  // Hydrate empty baseline before seeding today's sessions
+  await loadUnifiedServerState(db, uid);
+
   // Claiming before completion is not_ready
-  const early = await claimServerUnifiedQuest(db, uid, 'q_daily_focus_1', 'claim_early');
+  const early = await claimServerUnifiedQuest(
+    db,
+    uid,
+    'q_daily_focus_1',
+    'claim_early',
+    '2026-12-26T10:00:00.000Z'
+  );
   assert.equal(early.status, 'not_ready');
   assert.equal(early.coinsAwarded, 0);
   assert.equal(early.xpAwarded, 0);
 
-  // Record 2 verified focus sessions to complete q_daily_focus_1 (target: 2)
-  await recordServerUnifiedEvent(db, uid, {
+  // Seed & record 2 verified focus sessions on 2026-12-26 (Saturday, ISO week 2026-W52)
+  seedCompletedFocusSession(db, uid, 'q1', 25, 'timer');
+  seedCompletedFocusSession(db, uid, 'q2', 25, 'timer');
+
+  const r1 = await recordServerUnifiedEvent(db, uid, {
     eventId: 'evt_focus_q1',
     sourceKey: 'focus:q1',
     ownerUid: uid,
     type: 'VERIFIED_FOCUS_SESSION_COMPLETED',
     sourceRecordId: 'q1',
     occurredAt: '2026-12-26T11:00:00.000Z',
-    verified: true,
-    metadata: { durationMinutes: 25 },
+    verified: false,
   });
-  await recordServerUnifiedEvent(db, uid, {
+  const r2 = await recordServerUnifiedEvent(db, uid, {
     eventId: 'evt_focus_q2',
     sourceKey: 'focus:q2',
     ownerUid: uid,
     type: 'VERIFIED_FOCUS_SESSION_COMPLETED',
     sourceRecordId: 'q2',
     occurredAt: '2026-12-26T11:30:00.000Z',
-    verified: true,
-    metadata: { durationMinutes: 25 },
+    verified: false,
   });
+  assert.equal(r1.status, 'applied');
+  assert.equal(r2.status, 'applied');
 
   const beforeState = await loadUnifiedServerState(db, uid);
   const xpBeforeClaim = beforeState.character.overallXp;
   const coinsBeforeClaim = beforeState.wallet.balance;
 
-  const claim1 = await claimServerUnifiedQuest(db, uid, 'q_daily_focus_1', 'claim_1');
+  const claim1 = await claimServerUnifiedQuest(
+    db,
+    uid,
+    'q_daily_focus_1',
+    'claim_1',
+    '2026-12-26T12:00:00.000Z'
+  );
   assert.equal(claim1.status, 'claimed');
   assert.ok(claim1.coinsAwarded > 0);
   assert.equal(claim1.xpAwarded, 0, 'Quest claim must NOT double-mint XP');
@@ -206,31 +363,88 @@ test('4. Unified Quest Center: verified quest awards coins only (0 XP double-min
   const afterState = await loadUnifiedServerState(db, uid);
   assert.equal(afterState.character.overallXp, xpBeforeClaim, 'Overall XP unchanged on quest claim');
 
-  // Re-claiming is blocked
-  const claim2 = await claimServerUnifiedQuest(db, uid, 'q_daily_focus_1', 'claim_2');
+  // Re-claiming on same day is blocked
+  const claim2 = await claimServerUnifiedQuest(
+    db,
+    uid,
+    'q_daily_focus_1',
+    'claim_2',
+    '2026-12-26T14:00:00.000Z'
+  );
   assert.equal(claim2.status, 'already_claimed');
   assert.equal(claim2.coinsAwarded, 0);
+
+  // Next UTC day (2026-12-27, still ISO week 2026-W52): daily resets, weekly preserves progress (2)
+  const nextDayProfile = buildUnifiedProfileResponse(afterState, '2026-12-27T08:00:00.000Z');
+  assert.equal(nextDayProfile.quests['q_daily_focus_1']?.progress, 0);
+  assert.equal(nextDayProfile.quests['q_daily_focus_1']?.status, 'active');
+  assert.equal(nextDayProfile.quests['q_weekly_consistency_5']?.progress, 2);
+
+  // Next ISO week (2026-12-28 Monday, 2026-W53): weekly also resets to 0
+  const nextWeekProfile = buildUnifiedProfileResponse(afterState, '2026-12-28T08:00:00.000Z');
+  assert.equal(nextWeekProfile.quests['q_weekly_consistency_5']?.progress, 0);
+  assert.equal(nextWeekProfile.quests['q_weekly_consistency_5']?.status, 'active');
 });
 
-test('5. Canonical ViewModel builds UnifiedNextStageInfo & prefers server wallet balance', async () => {
+test('5. P1 Promotion Trial Completion: server validates eligibility and advances E_PLUS -> D_MINUS', async () => {
+  clearMemoryUnifiedStatesForTests();
+  const db = createEmptyDb();
+  const uid = 'guest_cutover_trial_1';
+
+  // Seed user at Level 12+ with 10 mastered topics and 10 verified focus sessions (meets D_MINUS requirements)
+  (db.gamificationProfiles as unknown as Array<Record<string, unknown>>).push({
+    userId: uid,
+    totalXP: getUnifiedTotalXpForLevel(12) + 50,
+    level: 12,
+    currentStreak: 3,
+    longestStreak: 3,
+  });
+  for (let i = 1; i <= 10; i++) seedMasteredTopic(db, uid, `tr_t_${i}`);
+  for (let i = 1; i <= 10; i++) seedCompletedFocusSession(db, uid, `tr_f_${i}`, 25, 'timer');
+
+  const initialState = await loadUnifiedServerState(db, uid);
+  const initialProfile = buildUnifiedProfileResponse(initialState);
+  assert.equal(initialProfile.rankStageId, 'E_PLUS', 'Trial-gated at E_PLUS before completing trial');
+  assert.equal(initialProfile.eligibleForNextTrial, true);
+
+  // Completing server promotion trial advances to D_MINUS
+  const trialRes = await completeServerPromotionTrial(db, uid);
+  assert.equal(trialRes.status, 'completed');
+  assert.equal(trialRes.promotedToStageId, 'D_MINUS');
+  assert.equal(trialRes.profile.rankStageId, 'D_MINUS');
+  assert.equal(trialRes.profile.eligibleForNextTrial, false);
+
+  // Calling again when not eligible returns not_eligible (no free promotion)
+  const again = await completeServerPromotionTrial(db, uid);
+  assert.equal(again.status, 'not_eligible');
+  assert.equal(again.promotedToStageId, 'D_MINUS');
+});
+
+test('6. P1 Server Rank Authority, True rankPromotionPercent & UI Guardrails', async () => {
   lsMap.clear();
   clearMemoryUnifiedStatesForTests();
   const db = createEmptyDb();
   const uid = 'guest_cutover_vm_1';
 
-  await migrateServerLegacyHunterCoins(db, uid, 333);
+  // Seed 20 topics (cap = 400) so migrating 333 coins is verified
+  for (let i = 1; i <= 20; i++) seedMasteredTopic(db, uid, `vm_t_${i}`);
+  const mig = await migrateServerLegacyHunterCoins(db, uid, 333);
+  assert.equal(mig.applied, true);
+
   await syncLegacyAwardIntoUnifiedState(db, uid, {
     eventId: 'vm_sync_1',
     source: 'topic_completion',
-    sourceId: 'topic_vm_1',
+    sourceId: 'vm_t_1',
     authoritativeTotalXp: 14_103,
   });
   const serverState = await loadUnifiedServerState(db, uid);
   const serverSnap = buildUnifiedProfileResponse(serverState);
 
+  // Local hunter state has stale higher coins (9999) and fake focus sessions — server MUST win
   const hunter = {
     ...createDefaultHunterState(uid, '2026-12-26'),
-    coins: 50, // Stale local coins should be overridden by serverSnap wallet (333 + 20 = 353)
+    coins: 9999,
+    totalPomodoros: 500,
   };
 
   const vm = getUnifiedRpgViewModel({
@@ -242,16 +456,21 @@ test('5. Canonical ViewModel builds UnifiedNextStageInfo & prefers server wallet
     serverSnapshot: serverSnap,
   });
 
+  assert.equal(vm.sourceAuthority, 'server_unified_rpg');
   assert.equal(vm.overallXp, 14_103);
   assert.equal(vm.overallLevel, 10);
-  assert.equal(vm.coins, 353, 'Should prefer authoritative server wallet balance');
+  assert.equal(vm.coins, 353, 'Server wallet (333 + 20) must strictly override stale local 9999 coins');
+  assert.equal(vm.combat.verifiedFocusSessions, 0, 'Must NOT merge unverified local 500 pomodoros');
   assert.ok(vm.nextStage !== null);
-  assert.ok(vm.nextStage.shortBadgeText.length > 0);
-  assert.ok(vm.nextStage.requirementSummary.length > 0);
+  assert.ok(vm.rankPromotionPercent >= 0 && vm.rankPromotionPercent <= 100);
+  assert.notEqual(
+    vm.rankPromotionPercent,
+    vm.progressPercent,
+    'Multi-axis rankPromotionPercent should reflect rank milestones, not just raw level XP percent'
+  );
   assert.ok(!vm.nextStage.shortBadgeText.toLowerCase().includes('pomodoro'));
-});
 
-test('6. UI cutover guardrails: zero legacy minPomodoros in Hero & zero Separate XP Pool label', () => {
+  // Static UI cutover guardrails
   const heroSrc = fs.readFileSync(
     path.resolve(process.cwd(), 'src/components/gamification/worlds/WorldHeroBanner.tsx'),
     'utf8'
@@ -264,10 +483,22 @@ test('6. UI cutover guardrails: zero legacy minPomodoros in Hero & zero Separate
     path.resolve(process.cwd(), 'src/components/gamification/GamificationHubView.tsx'),
     'utf8'
   );
+  const overviewSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/gamification/UnifiedRpgOverviewPanel.tsx'),
+    'utf8'
+  );
+  const hunterViewSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/gamification/HunterSystemView.tsx'),
+    'utf8'
+  );
 
   assert.ok(!heroSrc.includes('minPomodoros'), 'WorldHeroBanner must not depend on legacy minPomodoros');
   assert.ok(heroSrc.includes('unifiedNextStage'), 'WorldHeroBanner must consume canonical unifiedNextStage');
   assert.ok(!academicPanelSrc.includes('Separate XP Pool'), 'Legacy Separate XP Pool label must be retired');
   assert.ok(academicPanelSrc.includes('Historical Archive'), 'Legacy AXP panel must be labeled Historical Archive');
   assert.ok(hubSrc.includes('unifiedRankLabel={unifiedVm.rankLabel}'), 'Hub must pass canonical Unified rank to RankEvolutionSection');
+  assert.ok(!overviewSrc.includes('legacyCoins > vm.coins'), 'Overview must not override server wallet with stale local coins');
+  assert.ok(overviewSrc.includes('completeUnifiedPromotionTrial'), 'Overview must expose Promotion Trial completion UI');
+  assert.ok(hunterViewSrc.includes('unifiedVm.rankPromotionPercent'), 'Hero banner must receive true multi-axis rankPromotionPercent');
+  assert.ok(!hunterViewSrc.includes('migrateLegacyHunterCoins'), 'HunterSystemView must not silently auto-migrate legacy coins on mount');
 });

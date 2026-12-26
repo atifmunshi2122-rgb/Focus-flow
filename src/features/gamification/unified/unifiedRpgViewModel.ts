@@ -6,6 +6,12 @@
  * canonical Overall XP, Overall Level, 21-stage Rank, Coin Wallet, and branch
  * contribution stats — with zero competing Level/XP bars and zero Level 1 / 0 XP
  * flashes while hydrating.
+ *
+ * Authority rule:
+ * - When a signed-in `serverSnapshot` (`sourceAuthority: 'server_unified_rpg'`) is
+ *   present, server `overallXp`, `overallLevel`, `rankStageId/Order`, `branchStats`,
+ *   `nextStageRequirements`, `wallet`, `quests`, and `inventory` are the SOLE authority.
+ *   Local/legacy Hunter counters NEVER override server rank or wallet balances.
  */
 
 import type { UnifiedCharacterProgress, UnifiedRankStageId, UnifiedRankTierId } from './unifiedRpgTypes.ts';
@@ -43,6 +49,8 @@ export interface UnifiedNextStageInfo {
   combatRemaining: number;
   trialRequired: boolean;
   eligibleForTrial: boolean;
+  /** True multi-axis rank promotion progress percentage (0..100), distinct from Level XP %. */
+  promotionProgressPercent: number;
   /** Concise single-line promotion badge suitable for Hero banners across all 5 themes. */
   shortBadgeText: string;
   /** Detailed human-readable promotion requirement summary. */
@@ -54,11 +62,14 @@ export interface UnifiedRpgViewModel {
   worldId: string;
   isLoading: boolean;
   unifiedRpgEnabled: boolean;
+  sourceAuthority: 'server_unified_rpg' | 'local_fallback';
   overallXp: number;
   overallLevel: number;
   currentLevelXp: number;
   levelXpRequired: number;
   progressPercent: number;
+  /** True multi-axis progress toward next 21-stage Rank promotion (0..100). */
+  rankPromotionPercent: number;
   rankStageId: UnifiedRankStageId;
   rankTierId: UnifiedRankTierId;
   rankStageOrder: number;
@@ -124,25 +135,56 @@ export function loadCachedAuthoritativeStudyXp(
   }
 }
 
-function buildCanonicalNextStageInfo(params: {
-  worldId: string;
-  rankRes: ReturnType<typeof resolveUnifiedRankStage>;
+function computePromotionProgressPercent(params: {
   overallLevel: number;
-  state: UnifiedCharacterProgress;
-}): UnifiedNextStageInfo | null {
-  const next = params.rankRes.nextStage;
-  if (!next) return null;
+  minLevel: number;
+  academicCurrent: number;
+  minAcademicCount: number;
+  combatCurrent: number;
+  minCombatCount: number;
+  trialRequired: boolean;
+  eligibleForTrial: boolean;
+}): number {
+  const ratios: number[] = [];
+  if (params.minLevel > 0) {
+    ratios.push(Math.min(1, params.overallLevel / params.minLevel));
+  }
+  if (params.minAcademicCount > 0) {
+    ratios.push(Math.min(1, params.academicCurrent / params.minAcademicCount));
+  }
+  if (params.minCombatCount > 0) {
+    ratios.push(Math.min(1, params.combatCurrent / params.minCombatCount));
+  }
+  const avg = ratios.length > 0 ? ratios.reduce((a, b) => a + b, 0) / ratios.length : 1;
+  const pct = Math.round(avg * 100);
+  // If all stat gates are met and awaiting a Promotion Trial, show 99% until trial cleared
+  if (pct >= 100 && params.trialRequired && params.eligibleForTrial) {
+    return 99;
+  }
+  return Math.max(0, Math.min(100, pct));
+}
 
-  const label = getUnifiedStageDisplayLabel(params.worldId, next.id);
-  const academicCurrent = getAcademicContributionCount(params.state);
-  const combatCurrent = getCombatContributionCount(params.state);
-  const levelsRemaining = Math.max(0, next.minLevel - params.overallLevel);
-  const academicRemaining = Math.max(0, next.minAcademicCount - academicCurrent);
-  const combatRemaining = Math.max(0, next.minCombatCount - combatCurrent);
-  const eligibleForTrial = params.rankRes.eligibleForNextTrial;
+function formatNextStageInfo(params: {
+  worldId: string;
+  stageId: UnifiedRankStageId;
+  tierId: UnifiedRankTierId;
+  stageOrder: number;
+  overallLevel: number;
+  minLevel: number;
+  academicCurrent: number;
+  minAcademicCount: number;
+  combatCurrent: number;
+  minCombatCount: number;
+  trialRequired: boolean;
+  eligibleForTrial: boolean;
+}): UnifiedNextStageInfo {
+  const label = getUnifiedStageDisplayLabel(params.worldId, params.stageId);
+  const levelsRemaining = Math.max(0, params.minLevel - params.overallLevel);
+  const academicRemaining = Math.max(0, params.minAcademicCount - params.academicCurrent);
+  const combatRemaining = Math.max(0, params.minCombatCount - params.combatCurrent);
 
   const missingParts: string[] = [];
-  if (levelsRemaining > 0) missingParts.push(`Lv.${next.minLevel} (+${levelsRemaining})`);
+  if (levelsRemaining > 0) missingParts.push(`Lv.${params.minLevel} (+${levelsRemaining})`);
   if (academicRemaining > 0) missingParts.push(`${academicRemaining} Academic`);
   if (combatRemaining > 0) missingParts.push(`${combatRemaining} Focus/Task`);
 
@@ -150,7 +192,7 @@ function buildCanonicalNextStageInfo(params: {
   let requirementSummary: string;
 
   if (missingParts.length === 0) {
-    if (next.trialRequired) {
+    if (params.trialRequired) {
       shortBadgeText = `Trial Ready → ${label}`;
       requirementSummary = `All requirements met — Promotion Trial ready for ${label}.`;
     } else {
@@ -160,25 +202,37 @@ function buildCanonicalNextStageInfo(params: {
   } else {
     shortBadgeText = `${missingParts[0]} → ${label}`;
     requirementSummary = `Next (${label}): Need ${missingParts.join(' · ')}${
-      next.trialRequired ? ' + Trial' : ''
+      params.trialRequired ? ' + Trial' : ''
     }`;
   }
 
+  const promotionProgressPercent = computePromotionProgressPercent({
+    overallLevel: params.overallLevel,
+    minLevel: params.minLevel,
+    academicCurrent: params.academicCurrent,
+    minAcademicCount: params.minAcademicCount,
+    combatCurrent: params.combatCurrent,
+    minCombatCount: params.minCombatCount,
+    trialRequired: params.trialRequired,
+    eligibleForTrial: params.eligibleForTrial,
+  });
+
   return {
-    stageId: next.id,
-    tierId: next.tierId,
-    stageOrder: next.stageOrder,
+    stageId: params.stageId,
+    tierId: params.tierId,
+    stageOrder: params.stageOrder,
     label,
-    minLevel: next.minLevel,
+    minLevel: params.minLevel,
     levelsRemaining,
-    minAcademicCount: next.minAcademicCount,
-    academicCurrent,
+    minAcademicCount: params.minAcademicCount,
+    academicCurrent: params.academicCurrent,
     academicRemaining,
-    minCombatCount: next.minCombatCount,
-    combatCurrent,
+    minCombatCount: params.minCombatCount,
+    combatCurrent: params.combatCurrent,
     combatRemaining,
-    trialRequired: next.trialRequired,
-    eligibleForTrial,
+    trialRequired: params.trialRequired,
+    eligibleForTrial: params.eligibleForTrial,
+    promotionProgressPercent,
     shortBadgeText,
     requirementSummary,
   };
@@ -202,6 +256,7 @@ export function getUnifiedRpgViewModel(params: {
   const state = params.unifiedState ?? loadUnifiedCharacterProgress(safeUid);
   const cachedAuthXp = loadCachedAuthoritativeStudyXp(safeUid);
   const serverSnap = params.serverSnapshot ?? loadUnifiedServerSnapshot(safeUid);
+  const hasServerAuthority = Boolean(serverSnap && serverSnap.ownerUid === safeUid);
 
   const hasExplicitAuthXp =
     typeof params.authoritativeStudyXp === 'number' &&
@@ -209,66 +264,123 @@ export function getUnifiedRpgViewModel(params: {
     params.authoritativeStudyXp >= 0;
 
   // Authoritative baseline preference:
-  // 1) live authoritative server XP (can legitimately correct stale cache)
-  // 2) cached server Unified snapshot XP or cached authoritative Study RPG XP
-  // 3) Unified local shadow overallXp (only when no authoritative source exists)
-  const baselineXp = hasExplicitAuthXp
+  // 1) live authoritative server snapshot XP (sole authority for signed-in users)
+  // 2) explicit authoritative Study RPG XP
+  // 3) cached authoritative Study RPG XP
+  // 4) Unified local shadow overallXp (guest/offline fallback)
+  const baselineXp = hasServerAuthority
+    ? Math.floor(serverSnap!.overallXp)
+    : hasExplicitAuthXp
     ? Math.floor(params.authoritativeStudyXp!)
-    : serverSnap?.overallXp ?? cachedAuthXp ?? state.overallXp;
+    : cachedAuthXp ?? state.overallXp;
 
   const isLoading =
     params.authoritativeHydrated === false &&
     !hasExplicitAuthXp &&
     cachedAuthXp === null &&
-    serverSnap === null;
+    !hasServerAuthority;
+
   const levelInfo = calculateUnifiedLevelProgress(baselineXp);
 
-  // Merge verified contribution counters conservatively (never inventing progress or counting unverified Pomodoros)
+  // When server snapshot is authoritative, use server branchStats, rank, nextStage, and wallet
+  // directly — NEVER merge local/legacy Hunter counters into server-authoritative rank.
+  if (hasServerAuthority && serverSnap) {
+    const academic = {
+      topicsMastered: serverSnap.branchStats?.academic?.topicsMastered ?? 0,
+      revisionsCompleted: serverSnap.branchStats?.academic?.revisionsCompleted ?? 0,
+      goalsCompleted: serverSnap.branchStats?.academic?.goalsCompleted ?? 0,
+      studySessionsCompleted: serverSnap.branchStats?.academic?.studySessionsCompleted ?? 0,
+    };
+    const combat = {
+      verifiedFocusSessions: serverSnap.branchStats?.combat?.verifiedFocusSessions ?? 0,
+      verifiedFocusMinutes: serverSnap.branchStats?.combat?.verifiedFocusMinutes ?? 0,
+      tasksCompleted: serverSnap.branchStats?.combat?.tasksCompleted ?? 0,
+      habitsCompleted: serverSnap.branchStats?.combat?.habitsCompleted ?? 0,
+      streakMilestones: serverSnap.branchStats?.combat?.streakMilestones ?? 0,
+    };
+
+    const rankLabel = getUnifiedStageDisplayLabel(worldId, serverSnap.rankStageId);
+    const req = serverSnap.nextStageRequirements;
+    const nextStage = req
+      ? formatNextStageInfo({
+          worldId,
+          stageId: req.stageId,
+          tierId: req.tierId,
+          stageOrder: req.stageOrder,
+          overallLevel: serverSnap.overallLevel,
+          minLevel: req.minLevel,
+          academicCurrent: req.academicCurrent,
+          minAcademicCount: req.minAcademicCount,
+          combatCurrent: req.combatCurrent,
+          minCombatCount: req.minCombatCount,
+          trialRequired: req.trialRequired,
+          eligibleForTrial: req.eligibleForTrial,
+        })
+      : null;
+
+    const rankPromotionPercent = serverSnap.isMaxRankStage
+      ? 100
+      : nextStage?.promotionProgressPercent ?? 100;
+
+    return {
+      ownerUid: safeUid,
+      worldId,
+      isLoading,
+      unifiedRpgEnabled: state.unifiedRpgEnabled,
+      sourceAuthority: 'server_unified_rpg',
+      overallXp: baselineXp,
+      overallLevel: serverSnap.overallLevel,
+      currentLevelXp: serverSnap.currentLevelXp ?? levelInfo.currentLevelXp,
+      levelXpRequired: serverSnap.levelXpRequired ?? levelInfo.levelXpRequired,
+      progressPercent: serverSnap.progressPercent ?? levelInfo.progressPercent,
+      rankPromotionPercent,
+      rankStageId: serverSnap.rankStageId,
+      rankTierId: serverSnap.rankTierId,
+      rankStageOrder: serverSnap.rankStageOrder,
+      rankLabel,
+      nextStageLabel: nextStage?.label ?? null,
+      nextStage,
+      eligibleForNextTrial: serverSnap.eligibleForNextTrial,
+      isMaxRankStage: serverSnap.isMaxRankStage,
+      academic,
+      combat,
+      // Strictly use server wallet balance when hydrated (never override spent coins with stale legacy balance)
+      coins: Math.max(0, Math.floor(serverSnap.wallet?.balance ?? 0)),
+      walletHydrated: true,
+      legacyCoinsMigrated: Boolean(serverSnap.wallet?.legacyCoinsMigrated),
+      quests: serverSnap.quests ?? {},
+      inventory: serverSnap.inventory ?? { ownedItemIds: [], equippedBySlot: {} },
+      skillPointsTotal: serverSnap.skillPointsTotal,
+      skillPointsAvailable: serverSnap.skillPointsAvailable,
+    };
+  }
+
+  // Local/guest fallback path when no server snapshot is available
   const academic = {
     topicsMastered: Math.max(
-      serverSnap?.branchStats?.academic?.topicsMastered ?? 0,
       state.branchStats.academic.topicsMastered,
       params.hunterState?.academic?.completedTopicsCount ?? 0
     ),
     revisionsCompleted: Math.max(
-      serverSnap?.branchStats?.academic?.revisionsCompleted ?? 0,
       state.branchStats.academic.revisionsCompleted,
       params.hunterState?.academic?.completedRevisionsCount ?? 0
     ),
     goalsCompleted: Math.max(
-      serverSnap?.branchStats?.academic?.goalsCompleted ?? 0,
       state.branchStats.academic.goalsCompleted,
       params.hunterState?.academic?.completedGoalsCount ?? 0
     ),
     studySessionsCompleted: Math.max(
-      serverSnap?.branchStats?.academic?.studySessionsCompleted ?? 0,
       state.branchStats.academic.studySessionsCompleted,
       params.hunterState?.academic?.studySessionsCount ?? 0
     ),
   };
 
   const combat = {
-    // Do NOT blindly treat legacy totalPomodoros as verified Unified focus sessions.
-    verifiedFocusSessions: Math.max(
-      serverSnap?.branchStats?.combat?.verifiedFocusSessions ?? 0,
-      state.branchStats.combat.verifiedFocusSessions
-    ),
-    verifiedFocusMinutes: Math.max(
-      serverSnap?.branchStats?.combat?.verifiedFocusMinutes ?? 0,
-      state.branchStats.combat.verifiedFocusMinutes
-    ),
-    tasksCompleted: Math.max(
-      serverSnap?.branchStats?.combat?.tasksCompleted ?? 0,
-      state.branchStats.combat.tasksCompleted
-    ),
-    habitsCompleted: Math.max(
-      serverSnap?.branchStats?.combat?.habitsCompleted ?? 0,
-      state.branchStats.combat.habitsCompleted
-    ),
-    streakMilestones: Math.max(
-      serverSnap?.branchStats?.combat?.streakMilestones ?? 0,
-      state.branchStats.combat.streakMilestones
-    ),
+    verifiedFocusSessions: state.branchStats.combat.verifiedFocusSessions,
+    verifiedFocusMinutes: state.branchStats.combat.verifiedFocusMinutes,
+    tasksCompleted: state.branchStats.combat.tasksCompleted,
+    habitsCompleted: state.branchStats.combat.habitsCompleted,
+    streakMilestones: state.branchStats.combat.streakMilestones,
   };
 
   const resolvedState: UnifiedCharacterProgress = {
@@ -280,56 +392,61 @@ export function getUnifiedRpgViewModel(params: {
   };
   const rankRes = resolveUnifiedRankStage(resolvedState);
   const rankLabel = getUnifiedStageDisplayLabel(worldId, rankRes.stage.id);
-  const nextStage = buildCanonicalNextStageInfo({
-    worldId,
-    rankRes,
-    overallLevel: levelInfo.overallLevel,
-    state: resolvedState,
-  });
-  const nextStageLabel = nextStage?.label ?? null;
+  const nextStage = rankRes.nextStage
+    ? formatNextStageInfo({
+        worldId,
+        stageId: rankRes.nextStage.id,
+        tierId: rankRes.nextStage.tierId,
+        stageOrder: rankRes.nextStage.stageOrder,
+        overallLevel: levelInfo.overallLevel,
+        minLevel: rankRes.nextStage.minLevel,
+        academicCurrent: getAcademicContributionCount(resolvedState),
+        minAcademicCount: rankRes.nextStage.minAcademicCount,
+        combatCurrent: getCombatContributionCount(resolvedState),
+        minCombatCount: rankRes.nextStage.minCombatCount,
+        trialRequired: rankRes.nextStage.trialRequired,
+        eligibleForTrial: rankRes.eligibleForNextTrial,
+      })
+    : null;
+
+  const rankPromotionPercent = rankRes.isMaxRankStage
+    ? 100
+    : nextStage?.promotionProgressPercent ?? 100;
 
   const skillPointsTotal = Math.max(
-    serverSnap?.skillPointsTotal ?? 0,
     state.skillPointsTotal,
     computeRetroactiveSkillPoints(levelInfo.overallLevel)
   );
-  const skillPointsSpent = Math.max(serverSnap?.skillPointsSpent ?? 0, state.skillPointsSpent);
-  const skillPointsAvailable = Math.max(0, skillPointsTotal - skillPointsSpent);
-
+  const skillPointsAvailable = Math.max(0, skillPointsTotal - state.skillPointsSpent);
   const legacyCoins = Math.max(0, Math.floor(params.hunterState?.coins ?? 0));
-  const walletHydrated = Boolean(serverSnap?.wallet);
-  const legacyCoinsMigrated = Boolean(serverSnap?.wallet?.legacyCoinsMigrated);
-  const coins = walletHydrated
-    ? legacyCoinsMigrated || serverSnap!.wallet.balance > 0
-      ? serverSnap!.wallet.balance
-      : Math.max(serverSnap!.wallet.balance, legacyCoins)
-    : legacyCoins;
 
   return {
     ownerUid: safeUid,
     worldId,
     isLoading,
     unifiedRpgEnabled: state.unifiedRpgEnabled,
+    sourceAuthority: 'local_fallback',
     overallXp: baselineXp,
     overallLevel: levelInfo.overallLevel,
     currentLevelXp: levelInfo.currentLevelXp,
     levelXpRequired: levelInfo.levelXpRequired,
     progressPercent: levelInfo.progressPercent,
+    rankPromotionPercent,
     rankStageId: rankRes.stage.id,
     rankTierId: rankRes.stage.tierId,
     rankStageOrder: rankRes.stage.stageOrder,
     rankLabel,
-    nextStageLabel,
+    nextStageLabel: nextStage?.label ?? null,
     nextStage,
     eligibleForNextTrial: rankRes.eligibleForNextTrial,
     isMaxRankStage: rankRes.isMaxRankStage,
     academic,
     combat,
-    coins,
-    walletHydrated,
-    legacyCoinsMigrated,
-    quests: serverSnap?.quests ?? {},
-    inventory: serverSnap?.inventory ?? { ownedItemIds: [], equippedBySlot: {} },
+    coins: legacyCoins,
+    walletHydrated: false,
+    legacyCoinsMigrated: false,
+    quests: {},
+    inventory: { ownedItemIds: [], equippedBySlot: {} },
     skillPointsTotal,
     skillPointsAvailable,
   };

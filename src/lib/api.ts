@@ -4178,15 +4178,33 @@ export const api = {
   },
 
   migrateLegacyHunterCoins: async (
-    legacyCoins: number
+    legacyCoins: number,
+    reviewedImport = true
   ): Promise<{
     applied: boolean;
+    reason?: string;
+    maxAllowedLegacyCoins: number;
     wallet: import('../features/gamification/unified/unifiedCoinWallet.ts').UniversalCoinWalletState;
   } | null> => {
     try {
       return await request('/gamification/unified-wallet/migrate-legacy', {
         method: 'POST',
-        body: JSON.stringify({ legacyCoins }),
+        body: JSON.stringify({ legacyCoins, reviewedImport }),
+      });
+    } catch {
+      return null;
+    }
+  },
+
+  completeUnifiedPromotionTrial: async (): Promise<{
+    status: 'completed' | 'not_eligible' | 'already_completed';
+    promotedToStageId: import('../features/gamification/unified/unifiedRpgTypes.ts').UnifiedRankStageId;
+    profile: import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot;
+  } | null> => {
+    try {
+      return await request('/gamification/unified-trial/complete', {
+        method: 'POST',
+        body: JSON.stringify({}),
       });
     } catch {
       return null;

@@ -6,20 +6,22 @@
  * - Overall XP & infinite Overall Level
  * - 21-stage canonical Rank (theme-specific substage label)
  * - Academic & Combat contribution branches (counts only — NO competing XP/Level bars)
- * - Single Universal Coin Wallet readout (legacy Hunter Coins preserved)
- * - Skill Points & Promotion Trial readiness
- *
- * Shows a clean loading skeleton while hydrating (never flashes Level 1 / 0 XP).
- * Zero Firestore reads/writes and zero automatic production migration.
+ * - Single Universal Coin Wallet readout (server-authoritative when signed in; never
+ *   overridden by stale legacy local coins after spending)
+ * - Skill Points & interactive Promotion Trial completion when eligible
  */
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { ShieldCheck, Sparkles, BookOpen, Swords, Coins, Eye } from 'lucide-react';
+import { ShieldCheck, Sparkles, BookOpen, Swords, Coins, Eye, Award } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
+import { api } from '../../lib/api.ts';
 import { ThemeBadge, ThemeButton, ThemeCard } from '../ui/ThemePrimitives.tsx';
 import {
   loadUnifiedCharacterProgress,
+  loadUnifiedServerSnapshot,
+  saveUnifiedServerSnapshot,
   UNIFIED_RPG_UPDATED_EVENT,
+  type UnifiedServerHydrationSnapshot,
 } from '../../features/gamification/unified/unifiedRpgStore.ts';
 import { UNIFIED_THEME_PRESENTATION } from '../../features/gamification/unified/unifiedSystemsEngine.ts';
 import {
@@ -47,29 +49,39 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
   onWorldChange,
   onOpenPassport,
 }) => {
-  const { user, firebaseUser } = useApp();
+  const { user, firebaseUser, showToast } = useApp();
   const uid = firebaseUser?.uid || user?.id || 'usr_guest';
 
   const [unifiedState, setUnifiedState] = useState(() => loadUnifiedCharacterProgress(uid));
+  const [serverSnap, setServerSnap] = useState<UnifiedServerHydrationSnapshot | null>(() =>
+    loadUnifiedServerSnapshot(uid)
+  );
   const [selectedWorld, setSelectedWorld] = useState(worldId);
+  const [trialBusy, setTrialBusy] = useState(false);
 
   useEffect(() => {
     setSelectedWorld(worldId);
   }, [worldId]);
 
   useEffect(() => {
-    if (typeof authoritativeStudyXp === 'number' && Number.isFinite(authoritativeStudyXp) && authoritativeStudyXp > 0) {
+    if (
+      typeof authoritativeStudyXp === 'number' &&
+      Number.isFinite(authoritativeStudyXp) &&
+      authoritativeStudyXp > 0
+    ) {
       saveCachedAuthoritativeStudyXp(uid, authoritativeStudyXp);
     }
   }, [uid, authoritativeStudyXp]);
 
   useEffect(() => {
     setUnifiedState(loadUnifiedCharacterProgress(uid));
+    setServerSnap(loadUnifiedServerSnapshot(uid));
     const handler = (e: Event) => {
       const detail = (e as CustomEvent<{ uid?: string; state?: typeof unifiedState }>).detail;
       if (detail?.uid === uid && detail.state) {
         setUnifiedState(detail.state);
       }
+      setServerSnap(loadUnifiedServerSnapshot(uid));
     };
     window.addEventListener(UNIFIED_RPG_UPDATED_EVENT, handler);
     return () => window.removeEventListener(UNIFIED_RPG_UPDATED_EVENT, handler);
@@ -84,12 +96,40 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
         authoritativeHydrated,
         hunterState,
         unifiedState,
+        serverSnapshot: serverSnap,
       }),
-    [uid, selectedWorld, authoritativeStudyXp, authoritativeHydrated, hunterState, unifiedState]
+    [uid, selectedWorld, authoritativeStudyXp, authoritativeHydrated, hunterState, unifiedState, serverSnap]
   );
 
-  const displayedCoins =
-    typeof legacyCoins === 'number' && legacyCoins > vm.coins ? legacyCoins : vm.coins;
+  // When server wallet is hydrated, ALWAYS trust server balance (never override spent coins with stale legacy balance)
+  const displayedCoins = vm.walletHydrated
+    ? vm.coins
+    : typeof legacyCoins === 'number' && legacyCoins >= 0
+    ? legacyCoins
+    : vm.coins;
+
+  const handleCompleteTrial = async () => {
+    if (trialBusy) return;
+    setTrialBusy(true);
+    try {
+      const res = await api.completeUnifiedPromotionTrial();
+      if (!res) {
+        showToast('Sign in to complete your server-verified Promotion Trial.', 'info');
+        return;
+      }
+      if (res.status === 'completed' && res.profile) {
+        setServerSnap(res.profile);
+        saveUnifiedServerSnapshot(uid, res.profile);
+        showToast('Promotion Trial completed! Your Unified Rank has advanced.', 'success');
+      } else if (res.status === 'already_completed') {
+        showToast('This Promotion Trial is already completed.', 'info');
+      } else {
+        showToast('Promotion Trial requirements are not yet met.', 'info');
+      }
+    } finally {
+      setTrialBusy(false);
+    }
+  };
 
   return (
     <ThemeCard className="p-5 space-y-4">
@@ -115,6 +155,17 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          {vm.eligibleForNextTrial && (
+            <ThemeButton
+              size="sm"
+              variant="primary"
+              disabled={trialBusy}
+              onClick={() => void handleCompleteTrial()}
+            >
+              <Award className="w-3.5 h-3.5 mr-1.5" />
+              {trialBusy ? 'Completing Trial…' : 'Complete Promotion Trial'}
+            </ThemeButton>
+          )}
           <ThemeBadge tone="neutral">
             <Sparkles className="w-3 h-3 mr-1 inline" />
             {vm.skillPointsAvailable} SP available

@@ -2,53 +2,33 @@
 
 ## 1. Base Commit & Scope
 - **Branch:** `main`
-- **Base Commit:** `166e761` (`fix(unified-rpg): explicit hero artworkRankId and strict verified migration count`)
-- **Work Completed:** Full P0 & P1 Unified RPG server cutover, canonical next-rank calculation, persistent Universal Coin Wallet, Unified Quest Center, and legacy progression UI cleanup (local uncommitted changes; no commit, push, or deploy performed).
+- **Previous Pushed Commit:** `4badfe8` / `d2b5c3b` (`feat(unified-rpg): server-authoritative unified profile service, wallet/quest endpoints & full UI cutover`)
+- **Current Pass:** P0 Security & Integrity Hardening + P1 Rank Authority, Promotion Trial Completion, Recurring Quest Reset, Overview Coin Display & Documentation Refresh (local uncommitted changes; no commit, push, or deploy performed in this pass).
 
-## 2. P0 & P1 Fixes Implemented
+## 2. P0 Critical Security & Integrity Fixes Implemented
+1. **Server-Side Event Verification (`server/unifiedRpgServerService.ts`, `server/routes/gamification.routes.ts`):**
+   - `/gamification/unified-event` no longer trusts client-supplied `verified`, XP, or `metadata.durationMinutes`.
+   - Every submitted event is verified server-side against persisted DB/Firestore records (`studyTopics`, `focusSessions`, `tasks`, `studyRevisions`, `studyGoals`, `habits`, `gamificationProfiles`).
+   - Focus duration is derived strictly from the DB session record and clamped to `[5, 240]` minutes; client-submitted `ACHIEVEMENT_UNLOCKED` events are rejected (`403 ineligible`).
+2. **Zero XP & Branch Double-Counting (`server/unifiedRpgServerService.ts`):**
+   - `buildBaselineUnifiedServerState` seeds `lifetimeUniqueSourceKeys` with already-counted verified `topic:<id>`, `focus:<id>`, and `task:<id>` records.
+   - `syncLegacyAwardIntoUnifiedState` uses a zero-XP mirror policy (`overallXp: 0`) and sets `overallXp = Math.max(current.overallXp, authoritativeTotalXp)`, enforcing strict **1 Real Activity → 1 XP Award → 1 Branch Update → 1 Coin Award** even when `/gamification/award` has already updated the baseline DB records.
+3. **Legacy Coin Migration Hardening (`server/unifiedRpgServerService.ts`, `server/routes/gamification.routes.ts`, `HunterSystemView.tsx`):**
+   - Removed automatic silent legacy coin migration on mount in `HunterSystemView.tsx`.
+   - `POST /gamification/unified-wallet/migrate-legacy` now requires `reviewedImport: true` and enforces a strict server-verified cap (`computeVerifiedLegacyCoinCap(db, userId)`, max 2,500) derived solely from verified DB activity; inflated or unverified claims are rejected with `400 unverified_legacy_coin_claim`.
 
-### Priority 1 — Canonical XP + Persisted Unified Profile Backend
-- **`server/unifiedRpgServerService.ts` (New):** Authoritative `UnifiedServerState` persisted inside existing `users/{uid}/gamification/state` (`unifiedState` field) via atomic Firestore transactions (zero new collections, zero extra reads, Spark-plan compliant).
-- **`server/routes/gamification.routes.ts`:**
-  - `/gamification/award` now mirrors every verified award into `unifiedState` (`syncLegacyAwardIntoUnifiedState`), keeping Overall XP monotonically aligned and updating persisted Academic/Combat branch stats, Universal Coins, and verified quest progress.
-  - Added `POST /gamification/unified-event` and upgraded `GET /gamification/unified-profile` to return `overallXp`, `overallLevel`, `rankStageId/Order`, `nextStageRequirements`, `branchStats`, `wallet`, `quests`, and `inventory`.
-- **`src/features/gamification/progressionDispatcher.ts`:** Fires non-blocking `api.recordUnifiedRpgEvent` alongside verified activity dispatch and updates the client hydration cache (`saveUnifiedServerSnapshot` + `saveCachedAuthoritativeStudyXp`).
+## 3. P1 Authority, Progression & UX Fixes Implemented
+1. **Server Rank/Branch/Wallet Sole Authority (`unifiedRpgViewModel.ts`):** When a signed-in `serverSnapshot` is present, `getUnifiedRpgViewModel` uses server `overallXp`, `overallLevel`, `rankStageId/Order`, `branchStats`, `nextStageRequirements`, and `wallet.balance` directly without merging local/legacy Hunter counters.
+2. **True Rank Promotion Progress Bar (`unifiedRpgViewModel.ts`, `HunterSystemView.tsx`, `WorldHeroBanner.tsx`):** Added multi-axis `rankPromotionPercent` (level + academic + combat requirements, capped at 99% while awaiting a Promotion Trial) and passed it to `WorldHeroBanner` instead of Level XP %.
+3. **Server-Backed Promotion Trial Completion (`unifiedRpgServerService.ts`, `gamification.routes.ts`, `api.ts`, `UnifiedRpgOverviewPanel.tsx`):** Added `POST /gamification/unified-trial/complete` and an interactive **Complete Promotion Trial** button when `vm.eligibleForNextTrial` is true.
+4. **Recurring Daily / Weekly Quest Period Reset (`unifiedSystemsEngine.ts`, `unifiedRpgServerService.ts`):** Added `periodKey` (`YYYY-MM-DD` for daily, `YYYY-Www` for weekly) and automatic period rollover via `normalizeQuestEntryForPeriod`.
+5. **Overview Coin Display & Quest Consolidation (`UnifiedRpgOverviewPanel.tsx`, `SystemQuestsSection.tsx`):** Fixed `UnifiedRpgOverviewPanel` to always display authoritative server wallet balance when hydrated (never overridden by stale higher `legacyCoins` after spending); collapsed deprecated legacy non-personal quests under a secondary archive disclosure in `SystemQuestsSection.tsx`.
 
-### Priority 2 — Canonical Hero Next-Stage & Persisted Branch Stats
-- **`src/features/gamification/unified/unifiedRpgViewModel.ts`:** Added `UnifiedNextStageInfo` (`shortBadgeText`, `requirementSummary`, level/academic/combat/trial requirements) and hydrated `overallXp`, `branchStats`, `coins`, `quests`, `inventory`, and `skillPointsAvailable` from `serverSnapshot`.
-- **`src/components/gamification/worlds/WorldHeroBanner.tsx` & `src/components/gamification/HunterSystemView.tsx`:** Removed legacy `rankInfo.next` and all `rankNext.minPomodoros - totalPomodoros` calculations; Hero banners across all 5 worlds now display canonical `unifiedNextStage.shortBadgeText` with full requirement tooltips.
+## 4. Firebase Spark Plan Usage Note
+- `unifiedState` is stored inside the existing `users/{uid}/gamification/state` document (no new Firestore collections).
+- Authenticated requests still perform normal Firestore document reads (hydration / point source verification) and conditional atomic transaction writes on mutations; usage should be monitored on Spark quotas.
 
-### Priority 3 — Persistent Universal Coin Wallet & Cosmetic Shop
-- **`server/routes/gamification.routes.ts` & `src/lib/api.ts`:** Added `GET /gamification/unified-wallet`, `POST /gamification/unified-wallet/migrate-legacy`, `POST /gamification/unified-wallet/purchase`, and `POST /gamification/unified-wallet/equip`.
-- **`src/components/gamification/HunterSystemView.tsx`:** Wired one-time idempotent legacy Hunter Coin migration on profile hydration and added the **Universal Cosmetic Shop (Server Wallet)** inside Tab 5 (cosmetic-only items, 0 XP multipliers, atomic purchase & equip).
-
-### Priority 4 — Unified Quest Center (Zero XP Double-Minting)
-- **`server/routes/gamification.routes.ts` & `src/lib/api.ts`:** Added `GET /gamification/unified-quests` and `POST /gamification/unified-quests/claim`.
-- **`src/components/gamification/SystemQuestsSection.tsx`:** Wired `CORE_UNIFIED_QUESTS` against the server quest endpoints (verified quests award Universal Coins with 0 XP double-minting, clearly separated from 0-verified-XP self-reported personal quests).
-- **`src/components/gamification/GamificationHubView.tsx`:** Retired duplicate `claimDailyMission` XP minting in `handleClaimMission`.
-
-### Priority 5 — Legacy Progression Surfaces Cleanup
-- **`src/components/gamification/RankEvolutionSection.tsx` & `src/components/gamification/GamificationHubView.tsx`:** `RankEvolutionSection` now receives canonical `unifiedVm.overallLevel`, `unifiedVm.overallXp`, `unifiedVm.rankLabel`, and `unifiedVm.rankStageOrder` under the heading **Unified Rank & Title Evolution**.
-- **`src/components/gamification/HunterAcademicProgressPanel.tsx`:** Relabeled legacy `Separate XP Pool` / `Hunter Academic XP` indicators as **Unified Branch · Historical Archive** / **Read-only historical archive**.
-
-## 3. Verification Results
-- **Typecheck (`npm run typecheck`):** Passed with **0 errors**.
-- **Unit Tests (`node --import tsx --import ./test/test_bootstrap.ts --test ...`):** **31/31 passed** across:
-  - `test/unified_rpg_cutover.test.ts` (6/6 — new P0/P1 cutover suite)
-  - `test/unified_rpg_core.test.ts` (5/5 — local default `unifiedRpgEnabled === false` invariant preserved)
-  - `test/unified_rpg_v2_systems.test.ts` (3/3)
-  - `test/unified_rpg_audit_cutover.test.ts` (7/7)
-  - `test/unified_rpg_live_cutover.test.ts` (4/4)
-  - `test/hunter_rank_artwork.test.ts` (6/6)
-- **Production Build (`npm run build`):** Verified clean bundle output.
-- **Git Hygiene (`git diff --check`):** Clean.
-
-## 4. Safety Confirmations
-- `firestore.rules`, Firebase project config, `vercel.json`, `package.json`: **Untouched**
-- Production migration / data backfill: **NOT executed**
-- Penalty System: **Inactive**
-- Git commit / push / Vercel deploy: **NOT performed**
-
-## 5. Remaining Manual QA Items
-- Authenticated browser walkthrough across mobile (`360×800`, `390×844`) and desktop (`1024px`, `1440px`) viewports to visually confirm the Universal Cosmetic Shop, Unified Quest Center, and Hero `nextStage` badge across all 5 themes.
-- Full Firebase Emulator integration test run if verifying live Firestore transaction rules end-to-end.
+## 5. Verification & Remaining Manual QA
+- Automated checks verified locally: `npm run typecheck` (0 errors), unit & real-data regression tests (all passing), `npm run build` (clean frontend + API bundle), `git diff --check` (clean).
+- **Still Pending:** Interactive authenticated browser walkthrough across mobile (`360×800`, `390×844`) and desktop (`1024px`, `1440px`) viewports.
+- **Untouched:** `firestore.rules`, Firebase config, `vercel.json`, `package.json`. No commit, push, or deploy performed.

@@ -326,20 +326,24 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
         </form>
       </ThemeCard>
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        <ThemeCard className="p-5 space-y-3">
-          <h4 className="text-sm font-semibold">Active Quests ({activeQuests.length})</h4>
-          {activeQuests.length === 0 ? (
-            <p className="text-xs opacity-70">
-              Accept an available quest to start tracking objectives.
-            </p>
-          ) : (
-            <div className="space-y-2 text-xs">
-              {activeQuests.map((q) => (
+      {/* Personal Self-Reported Quests (0 Verified XP) */}
+      <ThemeCard className="p-5 space-y-3">
+        <h4 className="text-sm font-semibold">
+          Personal Self-Reported Quests ({activeQuests.filter((q) => q.cadence === 'personal').length})
+        </h4>
+        {activeQuests.filter((q) => q.cadence === 'personal').length === 0 ? (
+          <p className="text-xs opacity-70">
+            Create a personal habit check-in above to track self-reported goals (mints 0 verified XP or Coins).
+          </p>
+        ) : (
+          <div className="grid gap-2 sm:grid-cols-2 text-xs">
+            {activeQuests
+              .filter((q) => q.cadence === 'personal')
+              .map((q) => (
                 <div key={q.id} className="rounded-xl border border-current/10 p-3 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold">{q.title}</span>
-                    <ThemeBadge tone="info">+{q.rewardXP} XP</ThemeBadge>
+                    <ThemeBadge tone="neutral">Self-Reported · 0 XP</ThemeBadge>
                   </div>
                   {q.objectives.map((o) => (
                     <div key={o.id} className="flex items-center justify-between opacity-80">
@@ -349,92 +353,90 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
                       </span>
                     </div>
                   ))}
-                  {q.cadence === 'personal' ? (
-                    <ThemeButton
-                      size="sm"
-                      variant="secondary"
-                      onClick={() =>
-                        setState(recordQuestProgress(uid, q.id, 1, { selfReported: true }))
-                      }
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5" /> Log +1 (SELF-REPORTED)
-                    </ThemeButton>
-                  ) : (
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="text-[11px] opacity-65">
-                        Auto-tracked from real verified completions (no manual claim).
-                      </div>
-                      {(q.id.endsWith('_study_1') || q.id.endsWith('_study_5')) && (
-                        <ThemeButton
-                          size="xs"
-                          variant="secondary"
-                          onClick={() => setCurrentTab('study')}
-                        >
-                          Open Study OS →
-                        </ThemeButton>
-                      )}
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </ThemeCard>
-
-        <ThemeCard className="p-5 space-y-3">
-          <h4 className="text-sm font-semibold">Available Quests ({availableQuests.length})</h4>
-          <div className="space-y-2 text-xs">
-            {availableQuests.slice(0, 6).map((q) => (
-              <div key={q.id} className="flex items-center justify-between gap-2 rounded-xl border border-current/10 p-3">
-                <div>
-                  <div className="font-semibold">{q.title}</div>
-                  <div className="opacity-70">
-                    {q.cadence.toUpperCase()} • +{q.rewardXP} XP
-                  </div>
-                </div>
-                <div className="flex gap-1.5">
-                  {(q.id.endsWith('_study_1') || q.id.endsWith('_study_5')) && (
-                    <ThemeButton
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => setCurrentTab('study')}
-                    >
-                      Study OS →
-                    </ThemeButton>
-                  )}
                   <ThemeButton
                     size="sm"
                     variant="secondary"
                     onClick={() =>
-                      setState(
-                        enqueueSystemNotification(uid, {
-                          dedupeKey: `preview_${q.id}_${Date.now()}`,
-                          kind: 'NEW_QUEST_AVAILABLE',
-                          title: q.title,
-                          description: q.description,
-                          questId: q.id,
-                          objectives: q.objectives,
-                          rewardXP: q.rewardXP,
-                          important: true,
-                        }).state
-                      )
+                      setState(recordQuestProgress(uid, q.id, 1, { selfReported: true }))
                     }
                   >
-                    <Sparkles className="h-3.5 w-3.5" /> Popup
-                  </ThemeButton>
-                  <ThemeButton
-                    size="sm"
-                    variant="primary"
-                    onClick={() => setState(acceptQuest(uid, q.id).state)}
-                  >
-                    Accept
+                    <CheckCircle2 className="h-3.5 w-3.5" /> Log +1 (SELF-REPORTED)
                   </ThemeButton>
                 </div>
-              </div>
-            ))}
+              ))}
           </div>
-        </ThemeCard>
-      </div>
+        )}
+      </ThemeCard>
+
+      {/* Deprecated Legacy Local Quests collapsed so they do not compete with Unified Quest Center */}
+      {(activeQuests.some((q) => q.cadence !== 'personal') || availableQuests.length > 0) && (
+        <details className="rounded-2xl border border-current/10 bg-current/[0.02] p-4 text-xs">
+          <summary className="cursor-pointer font-semibold opacity-75">
+            Legacy Local Quests Archive ({activeQuests.filter((q) => q.cadence !== 'personal').length} active · {availableQuests.length} available — superseded by Unified Quest Center)
+          </summary>
+          <div className="mt-3 grid gap-3 lg:grid-cols-2">
+            <div className="space-y-2">
+              {activeQuests
+                .filter((q) => q.cadence !== 'personal')
+                .map((q) => (
+                  <div key={q.id} className="rounded-xl border border-current/10 p-3 space-y-1.5 opacity-80">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold">{q.title}</span>
+                      <ThemeBadge tone="neutral">Legacy</ThemeBadge>
+                    </div>
+                    {q.objectives.map((o) => (
+                      <div key={o.id} className="flex items-center justify-between opacity-75">
+                        <span>{o.label}</span>
+                        <span>
+                          {o.current}/{o.target}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ))}
+            </div>
+            <div className="space-y-2">
+              {availableQuests.slice(0, 4).map((q) => (
+                <div key={q.id} className="flex items-center justify-between gap-2 rounded-xl border border-current/10 p-3 opacity-80">
+                  <div>
+                    <div className="font-semibold">{q.title}</div>
+                    <div className="opacity-70">{q.cadence.toUpperCase()} · Legacy</div>
+                  </div>
+                  <div className="flex gap-1.5">
+                    <ThemeButton
+                      size="sm"
+                      variant="secondary"
+                      onClick={() =>
+                        setState(
+                          enqueueSystemNotification(uid, {
+                            dedupeKey: `preview_${q.id}_${Date.now()}`,
+                            kind: 'NEW_QUEST_AVAILABLE',
+                            title: q.title,
+                            description: q.description,
+                            questId: q.id,
+                            objectives: q.objectives,
+                            rewardXP: 0,
+                            important: true,
+                          }).state
+                        )
+                      }
+                    >
+                      <Sparkles className="h-3.5 w-3.5" /> Popup
+                    </ThemeButton>
+                    <ThemeButton
+                      size="sm"
+                      variant="primary"
+                      onClick={() => setState(acceptQuest(uid, q.id).state)}
+                    >
+                      Accept
+                    </ThemeButton>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </details>
+      )}
 
       <ThemeCard className="p-5 space-y-2">
         <div className="flex items-center gap-2 text-sm font-semibold">

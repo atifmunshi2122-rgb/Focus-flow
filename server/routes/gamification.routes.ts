@@ -18,6 +18,7 @@ import {
   CORE_UNIFIED_QUESTS,
   buildUnifiedProfileResponse,
   claimServerUnifiedQuest,
+  completeServerPromotionTrial,
   equipServerCosmeticItem,
   loadUnifiedServerState,
   migrateServerLegacyHunterCoins,
@@ -120,6 +121,7 @@ gamificationRouter.post('/gamification/award', asyncHandler(async (req: Request,
         return;
       }
       // Atomically mirror verified award into authoritative Unified RPG profile, branch stats, wallet & quests
+      // (zero-XP mirror so overallXp is never double-minted).
       await syncLegacyAwardIntoUnifiedState(db, userId, {
         eventId: eventId.trim(),
         source: source as XPSource,
@@ -139,7 +141,7 @@ gamificationRouter.post('/gamification/award', asyncHandler(async (req: Request,
 }));
 
 // ----------------------------------------------------
-// Authoritative Unified RPG Profile, Event, Wallet & Quest Endpoints
+// Authoritative Unified RPG Profile, Event, Wallet, Trial & Quest Endpoints
 // ----------------------------------------------------
 gamificationRouter.get('/gamification/unified-profile', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
@@ -169,7 +171,7 @@ gamificationRouter.post('/gamification/unified-event', asyncHandler(async (req: 
     return;
   }
 
-  const { eventId, sourceKey, type, sourceRecordId, occurredAt, verified, metadata } = req.body || {};
+  const { eventId, sourceKey, type, sourceRecordId, occurredAt } = req.body || {};
   if (
     typeof eventId !== 'string' ||
     !eventId.trim() ||
@@ -188,6 +190,7 @@ gamificationRouter.post('/gamification/unified-event', asyncHandler(async (req: 
 
   try {
     const db = dbService.getRawDatabase();
+    // Never trust client `verified` or `metadata.durationMinutes` — server verifies against DB.
     const result = await recordServerUnifiedEvent(db, userId, {
       eventId: eventId.trim(),
       sourceKey: sourceKey.trim(),
@@ -195,10 +198,13 @@ gamificationRouter.post('/gamification/unified-event', asyncHandler(async (req: 
       type: type as UnifiedActivityType,
       sourceRecordId: sourceRecordId.trim(),
       occurredAt: typeof occurredAt === 'string' && occurredAt.trim() ? occurredAt : new Date().toISOString(),
-      verified: verified !== false,
-      metadata: metadata && typeof metadata === 'object' ? metadata : undefined,
+      verified: false,
     });
     res.setHeader('Cache-Control', 'no-store');
+    if (result.status === 'ineligible') {
+      res.status(403).json(result);
+      return;
+    }
     res.json(result);
   } catch (err) {
     if (err instanceof GamificationPersistenceError) {
@@ -239,8 +245,12 @@ gamificationRouter.post('/gamification/unified-wallet/migrate-legacy', asyncHand
     res.status(401).json({ error: 'Authentication required' });
     return;
   }
+  if (req.body?.reviewedImport !== true) {
+    res.status(400).json({ error: 'Explicit reviewedImport confirmation is required for legacy coin import.' });
+    return;
+  }
   const legacyCoins = Number(req.body?.legacyCoins ?? 0);
-  if (!Number.isFinite(legacyCoins) || legacyCoins < 0 || legacyCoins > 1_000_000) {
+  if (!Number.isFinite(legacyCoins) || legacyCoins <= 0 || legacyCoins > 2500) {
     res.status(400).json({ error: 'Invalid legacyCoins value' });
     return;
   }
@@ -248,6 +258,10 @@ gamificationRouter.post('/gamification/unified-wallet/migrate-legacy', asyncHand
     const db = dbService.getRawDatabase();
     const result = await migrateServerLegacyHunterCoins(db, userId, Math.floor(legacyCoins));
     res.setHeader('Cache-Control', 'no-store');
+    if (!result.applied && result.reason === 'unverified_legacy_coin_claim') {
+      res.status(400).json(result);
+      return;
+    }
     res.json(result);
   } catch (err) {
     if (err instanceof GamificationPersistenceError) {
@@ -335,6 +349,30 @@ gamificationRouter.post('/gamification/unified-wallet/equip', asyncHandler(async
   }
 }));
 
+gamificationRouter.post('/gamification/unified-trial/complete', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  try {
+    const db = dbService.getRawDatabase();
+    const result = await completeServerPromotionTrial(db, userId);
+    res.setHeader('Cache-Control', 'no-store');
+    if (result.status === 'not_eligible') {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to complete promotion trial' });
+  }
+}));
+
 gamificationRouter.get('/gamification/unified-quests', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   if (!userId) {
@@ -344,10 +382,11 @@ gamificationRouter.get('/gamification/unified-quests', asyncHandler(async (req: 
   try {
     const db = dbService.getRawDatabase();
     const state = await loadUnifiedServerState(db, userId);
+    const profile = buildUnifiedProfileResponse(state);
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       definitions: CORE_UNIFIED_QUESTS,
-      progress: state.quests,
+      progress: profile.quests,
       walletBalance: state.wallet.balance,
     });
   } catch (err) {

@@ -31,6 +31,9 @@ export interface UnifiedServerHydrationSnapshot {
   ownerUid: string;
   overallXp: number;
   overallLevel: number;
+  currentLevelXp?: number;
+  levelXpRequired?: number;
+  progressPercent?: number;
   rankStageId: UnifiedRankStageId;
   rankTierId: UnifiedRankTierId;
   rankStageOrder: number;
@@ -39,6 +42,22 @@ export interface UnifiedServerHydrationSnapshot {
   skillPointsAvailable: number;
   eligibleForNextTrial: boolean;
   isMaxRankStage: boolean;
+  nextStageRequirements?: {
+    stageId: UnifiedRankStageId;
+    tierId: UnifiedRankTierId;
+    stageOrder: number;
+    defaultLabel: string;
+    minLevel: number;
+    levelsRemaining: number;
+    minAcademicCount: number;
+    academicCurrent: number;
+    academicRemaining: number;
+    minCombatCount: number;
+    combatCurrent: number;
+    combatRemaining: number;
+    trialRequired: boolean;
+    eligibleForTrial: boolean;
+  } | null;
   branchStats: UnifiedCharacterProgress['branchStats'];
   wallet: {
     balance: number;
