@@ -1145,7 +1145,11 @@ export const GamificationHubView: React.FC = () => {
             title="Open Unified Hunter World View"
           >
             <span>
-              Academic Branch · {hunterAcademicSummary.topicsCount} topics
+              Academic Branch ·{' '}
+              {unifiedVm.sourceAuthority === 'server_unified_rpg'
+                ? unifiedVm.academic.topicsMastered
+                : hunterAcademicSummary.topicsCount}{' '}
+              topics
             </span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
