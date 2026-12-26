@@ -33,6 +33,13 @@ export interface HunterAcademicProgressPanelProps {
   timezone?: string;
   academicTrackingEnabled: boolean;
   gameModeEnabled: boolean;
+  /** Optional server-authoritative Unified RPG Academic branch stats (replaces local-only zero counts). */
+  unifiedAcademicStats?: {
+    topicsMastered: number;
+    revisionsCompleted: number;
+    goalsCompleted: number;
+    studySessionsCompleted: number;
+  } | null;
   onToggleAcademicTracking?: (enabled: boolean) => void;
   onActivateGameMode?: () => void;
   onOpenStudyOs: () => void;
@@ -68,6 +75,7 @@ export const HunterAcademicProgressPanel: React.FC<HunterAcademicProgressPanelPr
   timezone = DEFAULT_TIMEZONE,
   academicTrackingEnabled,
   gameModeEnabled,
+  unifiedAcademicStats = null,
   onToggleAcademicTracking,
   onActivateGameMode,
   onOpenStudyOs,
@@ -82,10 +90,19 @@ export const HunterAcademicProgressPanel: React.FC<HunterAcademicProgressPanelPr
   const xpInLevel = Math.max(0, academicXp - levelBaseXp);
   const progressPct = Math.min(100, Math.round((xpInLevel / stepXp) * 100));
 
-  const completedTopics = academic?.completedTopicsCount ?? 0;
-  const completedRevisions = academic?.completedRevisionsCount ?? 0;
-  const completedGoals = academic?.completedGoalsCount ?? 0;
-  const studySessions = academic?.studySessionsCount ?? 0;
+  const useServerAcademicStats = unifiedAcademicStats !== null;
+  const completedTopics = useServerAcademicStats
+    ? unifiedAcademicStats.topicsMastered
+    : (academic?.completedTopicsCount ?? 0);
+  const completedRevisions = useServerAcademicStats
+    ? unifiedAcademicStats.revisionsCompleted
+    : (academic?.completedRevisionsCount ?? 0);
+  const completedGoals = useServerAcademicStats
+    ? unifiedAcademicStats.goalsCompleted
+    : (academic?.completedGoalsCount ?? 0);
+  const studySessions = useServerAcademicStats
+    ? unifiedAcademicStats.studySessionsCompleted
+    : (academic?.studySessionsCount ?? 0);
   const milestones = academic?.unlockedMilestones ?? [];
 
   const [importPreview, setImportPreview] = useState<HistoricalAcademicImportPreview | null>(null);
@@ -279,7 +296,9 @@ export const HunterAcademicProgressPanel: React.FC<HunterAcademicProgressPanelPr
             <Award className="h-3.5 w-3.5 text-sky-400" />
             Academic Milestones ({milestones.length})
           </h3>
-          <span className="text-[11px] opacity-65">Local-first · Verified sources only</span>
+          <span className="text-[11px] opacity-65">
+            {useServerAcademicStats ? 'Server-synced branch stats · Verified sources only' : 'Local-first · Verified sources only'}
+          </span>
         </div>
 
         {milestones.length === 0 ? (

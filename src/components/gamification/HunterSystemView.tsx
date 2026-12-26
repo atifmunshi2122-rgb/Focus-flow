@@ -104,6 +104,7 @@ import {
 import { WorldHeroBanner } from './worlds/WorldHeroBanner.tsx';
 import { HunterRankArtwork } from './HunterRankArtwork.tsx';
 import { PROGRESSION_UPDATED_EVENT } from '../../features/gamification/progressionDispatcher.ts';
+import { getClaimedMissionTransactions } from '../../features/gamification/virusRpgEngine.ts';
 
 function formatCountdownMmSs(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(totalSeconds));
@@ -316,6 +317,15 @@ export const HunterSystemView: React.FC = () => {
     [uid, unifiedRetrySeq, refreshKey, studyRpgXp, unifiedServerSnap]
   );
 
+  const localMissionBonusXp = useMemo(
+    () =>
+      getClaimedMissionTransactions(uid).reduce(
+        (sum, tx) => sum + (Number(tx.amount) > 0 ? Math.floor(tx.amount) : 0),
+        0
+      ),
+    [uid, refreshKey]
+  );
+
   const heroMismatchNotice = useMemo(() => {
     if (unifiedProfileError) {
       return {
@@ -504,6 +514,7 @@ export const HunterSystemView: React.FC = () => {
             authoritativeHydrated={studyRpgHydrated}
             studyRpgError={studyRpgError}
             studyRpgHubDiagnosticXp={cachedStudyRpgXp}
+            localMissionBonusXp={localMissionBonusXp}
             hunterState={hunter}
             legacyCoins={hunter.coins}
             serverSnapshotVerified={unifiedProfileVerified}
@@ -518,6 +529,7 @@ export const HunterSystemView: React.FC = () => {
             timezone={userTimezone}
             academicTrackingEnabled={Boolean(gameMode.academicTrackingEnabled || gameMode.trackXpWhileOff)}
             gameModeEnabled={false}
+            unifiedAcademicStats={unifiedVm.sourceAuthority === 'server_unified_rpg' ? unifiedVm.academic : null}
             onToggleAcademicTracking={toggleAcademicTracking}
             onActivateGameMode={activateGameMode}
             onOpenStudyOs={() => setCurrentTab('study')}
@@ -536,6 +548,7 @@ export const HunterSystemView: React.FC = () => {
           authoritativeHydrated={studyRpgHydrated}
           studyRpgError={studyRpgError}
           studyRpgHubDiagnosticXp={cachedStudyRpgXp}
+          localMissionBonusXp={localMissionBonusXp}
           hunterState={hunter}
           legacyCoins={hunter.coins}
           serverSnapshotVerified={unifiedProfileVerified}
@@ -1391,6 +1404,7 @@ export const HunterSystemView: React.FC = () => {
               authoritativeHydrated={studyRpgHydrated}
               studyRpgError={studyRpgError}
               studyRpgHubDiagnosticXp={cachedStudyRpgXp}
+              localMissionBonusXp={localMissionBonusXp}
               hunterState={hunter}
               legacyCoins={hunter.coins}
               serverSnapshotVerified={unifiedProfileVerified}
@@ -1406,6 +1420,7 @@ export const HunterSystemView: React.FC = () => {
               timezone={userTimezone}
               academicTrackingEnabled={Boolean(gameMode.academicTrackingEnabled)}
               gameModeEnabled={true}
+              unifiedAcademicStats={unifiedVm.sourceAuthority === 'server_unified_rpg' ? unifiedVm.academic : null}
               onOpenStudyOs={() => setCurrentTab('study')}
               onOpenStudyRpg={() => setCurrentTab('gamification')}
               onImportComplete={(nextState) => setHunter(nextState)}

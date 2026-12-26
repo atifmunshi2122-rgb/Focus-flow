@@ -62,6 +62,8 @@ interface UnifiedRpgOverviewPanelProps {
   studyRpgError?: string | null;
   /** Optional cached Study RPG Hub balance for diagnostic parity checking (read-only; never overwrites server XP). */
   studyRpgHubDiagnosticXp?: number | null;
+  /** Browser-only claimed Daily Mission XP excluded from server parity comparison (displayed transparently). */
+  localMissionBonusXp?: number;
   hunterState?: HunterSystemState | null;
   legacyCoins?: number;
   serverSnapshotVerified?: boolean;
@@ -78,6 +80,7 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
   authoritativeHydrated = true,
   studyRpgError = null,
   studyRpgHubDiagnosticXp = null,
+  localMissionBonusXp = 0,
   hunterState,
   legacyCoins,
   serverSnapshotVerified = false,
@@ -806,6 +809,14 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
                 style={{ width: `${vm.progressPercent}%` }}
               />
             </div>
+            {localMissionBonusXp > 0 && (
+              <div
+                className="text-[10px] text-[var(--ff-text-muted)] pt-1"
+                data-testid="local-mission-bonus-note"
+              >
+                +{localMissionBonusXp.toLocaleString()} XP local Daily Missions (browser-only, excluded from server parity)
+              </div>
+            )}
           </div>
 
           <div className="p-4 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)] space-y-1">

@@ -175,6 +175,16 @@ export const GamificationHubView: React.FC = () => {
   const [rawSessions, setRawSessions] = useState<FocusSession[]>([]);
   const [rawTopics, setRawTopics] = useState<StudyTopic[]>([]);
   const [rawRevisions, setRawRevisions] = useState<StudyRevision[]>([]);
+  const [serverComparableXp, setServerComparableXp] = useState<number | null>(() =>
+    typeof cachedSnapshot?.serverComparableXp === 'number'
+      ? cachedSnapshot.serverComparableXp
+      : null
+  );
+  const [localMissionBonusXp, setLocalMissionBonusXp] = useState<number>(() =>
+    typeof cachedSnapshot?.localMissionBonusXp === 'number'
+      ? cachedSnapshot.localMissionBonusXp
+      : 0
+  );
 
   // Virus Personalization, Notifications & Mission claim revision counter
   const [virusPrefs, setVirusPrefs] = useState<VirusPersonalizationPrefs>(() =>
@@ -203,6 +213,16 @@ export const GamificationHubView: React.FC = () => {
       setRawSessions([]);
       setRawTopics([]);
       setRawRevisions([]);
+      setServerComparableXp(
+        typeof cachedSnapshot?.serverComparableXp === 'number'
+          ? cachedSnapshot.serverComparableXp
+          : null
+      );
+      setLocalMissionBonusXp(
+        typeof cachedSnapshot?.localMissionBonusXp === 'number'
+          ? cachedSnapshot.localMissionBonusXp
+          : 0
+      );
       setCelebrationBanner(null);
       setLbEntries([]);
       setLbCurrentUserRank(null);
@@ -303,32 +323,68 @@ export const GamificationHubView: React.FC = () => {
             : [];
 
       const missionTxs = getClaimedMissionTransactions(currentUserId);
+      const missionBonusSum = missionTxs.reduce(
+        (sum, tx) => sum + (Number(tx.amount) > 0 ? Math.floor(tx.amount) : 0),
+        0
+      );
+      const safeTasks = Array.isArray(tasks) ? tasks : [];
+      const safeSessions = Array.isArray(focusSessions) ? focusSessions : [];
+      const safeSubjects = Array.isArray(subjects) ? subjects : [];
+      const safeStudyTopics = Array.isArray(studyTopics) ? studyTopics : [];
+      const safePlanTasks = Array.isArray(studyPlanTasks) ? studyPlanTasks : [];
+      const safeRevisions = Array.isArray(studyRevisions) ? studyRevisions : [];
+      const safeGoals = Array.isArray(studyGoals) ? studyGoals : [];
+      const safeBills = Array.isArray(bills) ? bills : [];
+      const safeSavingsGoals = Array.isArray(savingsGoals) ? savingsGoals : [];
+
       const computed = computeGamificationFromRealData({
         userId: currentUserId,
-        tasks: Array.isArray(tasks) ? tasks : [],
-        focusSessions: Array.isArray(focusSessions) ? focusSessions : [],
-        subjects: Array.isArray(subjects) ? subjects : [],
-        topics: Array.isArray(studyTopics) ? studyTopics : [],
-        studyPlanTasks: Array.isArray(studyPlanTasks) ? studyPlanTasks : [],
-        studyRevisions: Array.isArray(studyRevisions) ? studyRevisions : [],
-        studyGoals: Array.isArray(studyGoals) ? studyGoals : [],
+        tasks: safeTasks,
+        focusSessions: safeSessions,
+        subjects: safeSubjects,
+        topics: safeStudyTopics,
+        studyPlanTasks: safePlanTasks,
+        studyRevisions: safeRevisions,
+        studyGoals: safeGoals,
         habits: resolvedHabits,
-        bills: Array.isArray(bills) ? bills : [],
-        savingsGoals: Array.isArray(savingsGoals) ? savingsGoals : [],
+        bills: safeBills,
+        savingsGoals: safeSavingsGoals,
         leaderboardProfile: lbProfile,
         extraTransactions: missionTxs,
         timezone: settings?.timezone,
       });
+
+      // Exact Firestore-only total for zero-trust parity with the server baseline
+      // (excludes browser-only localStorage claimed Daily Missions and optional leaderboard overrides).
+      const serverOnlyComputed =
+        missionTxs.length > 0 || lbProfile !== null
+          ? computeGamificationFromRealData({
+              userId: currentUserId,
+              tasks: safeTasks,
+              focusSessions: safeSessions,
+              subjects: safeSubjects,
+              topics: safeStudyTopics,
+              studyPlanTasks: safePlanTasks,
+              studyRevisions: safeRevisions,
+              studyGoals: safeGoals,
+              habits: resolvedHabits,
+              bills: safeBills,
+              savingsGoals: safeSavingsGoals,
+              timezone: settings?.timezone,
+            })
+          : computed;
 
       const mergedDailyMap = computed.dailyActivityMap;
       const mergedProgress = computed.progress;
       const mergedProfile = computed.profile;
       const mergedTxs = computed.transactions;
 
-      setRawTasks(Array.isArray(tasks) ? tasks : []);
-      setRawSessions(Array.isArray(focusSessions) ? focusSessions : []);
-      setRawTopics(Array.isArray(studyTopics) ? studyTopics : []);
-      setRawRevisions(Array.isArray(studyRevisions) ? studyRevisions : []);
+      setRawTasks(safeTasks);
+      setRawSessions(safeSessions);
+      setRawTopics(safeStudyTopics);
+      setRawRevisions(safeRevisions);
+      setServerComparableXp(serverOnlyComputed.progress.totalXP);
+      setLocalMissionBonusXp(missionBonusSum);
       setProfile(mergedProfile);
       setProgress(mergedProgress);
       setAchievements(computed.achievements);
@@ -422,11 +478,9 @@ export const GamificationHubView: React.FC = () => {
 
       crossReferenceStudyRpgAchievements(currentUserId, computed.achievements, todayStr);
 
-      const safeSubjects = Array.isArray(subjects) ? subjects : [];
-      const safeTopics = Array.isArray(studyTopics) ? studyTopics : [];
-      if (safeSubjects.length > 0 && safeTopics.length > 0) {
-        const topicMap = new Map(safeTopics.map((t) => [t.id, t]));
-        const skillNodes = buildStudySkillTreesFromSyllabus(safeSubjects, safeTopics).subjectTrees.flatMap(
+      if (safeSubjects.length > 0 && safeStudyTopics.length > 0) {
+        const topicMap = new Map(safeStudyTopics.map((t) => [t.id, t]));
+        const skillNodes = buildStudySkillTreesFromSyllabus(safeSubjects, safeStudyTopics).subjectTrees.flatMap(
           (tr) => tr.nodes
         );
         const completedSkillInputs = skillNodes
@@ -494,6 +548,8 @@ export const GamificationHubView: React.FC = () => {
             achievements: computed.achievements,
             transactions: mergedTxs.slice(0, 60),
             dailyActivityMap: mergedDailyMap,
+            serverComparableXp: serverOnlyComputed.progress.totalXP,
+            localMissionBonusXp: missionBonusSum,
           })
         );
       } catch {
@@ -747,20 +803,20 @@ export const GamificationHubView: React.FC = () => {
     () =>
       getUnifiedRpgViewModel({
         uid: currentUserId,
-        authoritativeStudyXp: progress.totalXP,
-        authoritativeHydrated: !loading,
+        authoritativeStudyXp: serverComparableXp,
+        authoritativeHydrated: !loading && serverComparableXp !== null,
         hunterState: hunterAcademicSummary.hunter,
         serverSnapshot: unifiedServerSnap,
         serverSnapshotVerified: unifiedProfileVerified,
       }),
-    [currentUserId, progress.totalXP, loading, hunterAcademicSummary.hunter, unifiedServerSnap, unifiedProfileVerified]
+    [currentUserId, serverComparableXp, loading, hunterAcademicSummary.hunter, unifiedServerSnap, unifiedProfileVerified]
   );
 
   useEffect(() => {
-    if (progress.totalXP > 0) {
-      saveCachedAuthoritativeStudyXp(currentUserId, progress.totalXP);
+    if (typeof serverComparableXp === 'number' && serverComparableXp > 0) {
+      saveCachedAuthoritativeStudyXp(currentUserId, serverComparableXp);
     }
-  }, [currentUserId, progress.totalXP]);
+  }, [currentUserId, serverComparableXp]);
 
   useEffect(() => {
     setLbPage(1);
@@ -1105,8 +1161,9 @@ export const GamificationHubView: React.FC = () => {
       </div>
 
       <UnifiedRpgOverviewPanel
-        authoritativeStudyXp={progress.totalXP}
-        authoritativeHydrated={!loading}
+        authoritativeStudyXp={serverComparableXp}
+        authoritativeHydrated={!loading && serverComparableXp !== null}
+        localMissionBonusXp={localMissionBonusXp}
         hunterState={hunterAcademicSummary.hunter}
         legacyCoins={hunterAcademicSummary.coins}
         serverSnapshotVerified={unifiedProfileVerified}

@@ -281,3 +281,44 @@ test('Part B — routes, client API, UI & dashboard bar level-span denominator w
     'Dashboard progress bar must use level span (levelXPRequired), not cumulative nextLevelXP'
   );
 });
+
+test('Follow-up fixes — local mission parity separation, server Academic branch stats & Analytics CSP', () => {
+  const hubSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/gamification/GamificationHubView.tsx'),
+    'utf8'
+  );
+  assert.ok(hubSrc.includes('serverComparableXp'));
+  assert.ok(hubSrc.includes('localMissionBonusXp'));
+  assert.ok(hubSrc.includes('saveCachedAuthoritativeStudyXp(currentUserId, serverComparableXp)'));
+
+  const panelSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/gamification/UnifiedRpgOverviewPanel.tsx'),
+    'utf8'
+  );
+  assert.ok(panelSrc.includes('data-testid="local-mission-bonus-note"'));
+
+  const acadSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/gamification/HunterAcademicProgressPanel.tsx'),
+    'utf8'
+  );
+  assert.ok(acadSrc.includes('unifiedAcademicStats'));
+  assert.ok(acadSrc.includes('Server-synced branch stats'));
+
+  const hunterSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/gamification/HunterSystemView.tsx'),
+    'utf8'
+  );
+  assert.equal(
+    (hunterSrc.match(/unifiedAcademicStats=\{unifiedVm\.sourceAuthority === 'server_unified_rpg' \? unifiedVm\.academic : null\}/g) || []).length,
+    2,
+    'Both HunterAcademicProgressPanel mounts must receive server-authoritative academic branch stats'
+  );
+  assert.equal(
+    (hunterSrc.match(/localMissionBonusXp=\{localMissionBonusXp\}/g) || []).length,
+    3,
+    'All 3 UnifiedRpgOverviewPanel mounts in HunterSystemView must receive localMissionBonusXp'
+  );
+
+  const vercelCfg = fs.readFileSync(path.resolve(process.cwd(), 'vercel.json'), 'utf8');
+  assert.ok(vercelCfg.includes('https://www.googletagmanager.com'));
+});
