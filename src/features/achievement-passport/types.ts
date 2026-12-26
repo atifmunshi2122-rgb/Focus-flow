@@ -17,12 +17,14 @@ export interface PassportVisibility {
   habitAggregate: boolean;
   achievements: boolean;
   timeline: boolean;
-  // Passport 3.0 optional owner-controlled visibility categories (default OFF)
+  // Passport 3.0+ optional owner-controlled visibility categories (default OFF)
   rankShowcase?: boolean;
   rankHistory?: boolean;
   personalRecords?: boolean;
   academicArchive?: boolean;
   expandedStats?: boolean;
+  titles?: boolean;
+  loadoutShowcase?: boolean;
 }
 
 export const DEFAULT_PASSPORT_VISIBILITY: PassportVisibility = {
@@ -42,6 +44,8 @@ export const DEFAULT_PASSPORT_VISIBILITY: PassportVisibility = {
   personalRecords: false,
   academicArchive: false,
   expandedStats: false,
+  titles: false,
+  loadoutShowcase: false,
 };
 
 export interface PublicMilestone {
@@ -78,6 +82,29 @@ export interface PublicPersonalRecord {
   category: 'focus' | 'academic' | 'consistency' | 'hunter' | 'achievement';
 }
 
+export interface PublicTitle {
+  id: string;
+  label: string;
+  requirement?: string;
+  rarity: PassportRarity;
+  equipped?: boolean;
+  unlockedAtMonth?: string;
+}
+
+export interface PublicSkillBadge {
+  id: string;
+  name: string;
+  branch: 'academic' | 'combat' | 'universal';
+  rarity: string;
+}
+
+export interface PublicCosmeticBadge {
+  id: string;
+  name: string;
+  slot: string;
+  equipped?: boolean;
+}
+
 export interface AchievementPassportSnapshot {
   schemaVersion: 1;
   publishedAt: string;
@@ -85,17 +112,29 @@ export interface AchievementPassportSnapshot {
   avatarUrl?: string;
   themeId?: PassportThemeId;
   rankId?: string;
+  rankStageId?: string;
+  rankStageOrder?: number;
   rankCode?: string;
   rankTitle?: string;
   equippedTitle?: string;
+  previousRankStageId?: string;
+  previousRankCode?: string;
   nextRankId?: string;
+  nextRankStageId?: string;
   nextRankCode?: string;
   nextRankTitle?: string;
+  // Canonical Unified 21-stage progression fields (distinct from raw pomodoro thresholds)
+  rankProgressCurrent?: number;
+  rankProgressTarget?: number;
+  rankProgressPercent?: number;
+  rankRemainingRequirement?: number;
+  // Legacy raw pomodoro threshold fields retained strictly for backward compatibility
   nextRankRequirementPomodoros?: number;
   currentRankBasePomodoros?: number;
   rankProgressPomodoros?: number;
   rankHistory?: PublicRankHistoryEntry[];
   level?: number;
+  overallXp?: number;
   xp?: number;
   xpToNextLevel?: number;
   totalFocusSessions?: number;
@@ -112,11 +151,15 @@ export interface AchievementPassportSnapshot {
   academicLevel?: number;
   academicXp?: number;
   studyRpgLevel?: number;
+  studyRpgXp?: number;
   academicMilestones?: PublicMilestone[];
   habitConsistencyPct?: number;
   bestStreakDays?: number;
   personalRecords?: PublicPersonalRecord[];
   achievements?: PublicAchievement[];
+  titles?: PublicTitle[];
+  unlockedSkills?: PublicSkillBadge[];
+  ownedCosmetics?: PublicCosmeticBadge[];
   timeline?: PublicMilestone[];
   metricTrust: MetricTrust;
 }

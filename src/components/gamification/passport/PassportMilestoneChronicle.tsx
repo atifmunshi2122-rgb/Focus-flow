@@ -86,7 +86,7 @@ export const PassportMilestoneChronicle: React.FC<PassportMilestoneChronicleProp
           </h2>
         </div>
 
-        {expanded && !compact && (
+        {!compact && (
           <select
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value)}

@@ -68,6 +68,8 @@ const VISIBILITY_FIELDS: Array<{
   { key: 'personalRecords', label: 'Personal Bests', hint: 'Verified record chamber (OFF by default)' },
   { key: 'academicArchive', label: 'Academic Archive', hint: 'Aggregated study counts & stats (OFF by default)' },
   { key: 'expandedStats', label: 'Expanded Telemetry', hint: 'Longest & best daily focus (OFF by default)' },
+  { key: 'titles', label: 'Title Collection', hint: 'Unlocked Hunter Titles separate from trophies (OFF by default)' },
+  { key: 'loadoutShowcase', label: 'Skills & Cosmetics', hint: 'Unlocked skill nodes & cosmetics (OFF by default)' },
 ];
 
 function loadLocalOwnerShare(uid: string | null): StoredOwnerShare | null {
@@ -342,6 +344,9 @@ export function AchievementPassportQrCard({
   };
 
   const enabledCount = Object.values(visibility).filter(Boolean).length;
+  const enabledSectionLabels = VISIBILITY_FIELDS.filter((f) => Boolean(visibility[f.key])).map(
+    (f) => f.label
+  );
 
   return (
     <section
@@ -552,11 +557,17 @@ export function AchievementPassportQrCard({
                         <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-sky-300" />
                         <p>
                           <strong>Public Portal Warning:</strong> Anyone who scans this QR or
-                          opens its URL can inspect the selected fields above in read-only mode
+                          opens its URL can inspect the selected fields below in read-only mode
                           without logging in. Private notes, tasks, diary, and finances remain strictly
                           excluded, and you can revoke access anytime.
                         </p>
                       </div>
+                      <p className="mt-2 rounded-lg border border-sky-400/20 bg-black/30 px-2.5 py-1.5 text-[11px] text-sky-200">
+                        <strong>Publishing ({enabledSectionLabels.length}):</strong>{' '}
+                        {enabledSectionLabels.length > 0
+                          ? enabledSectionLabels.join(' · ')
+                          : 'Minimal timestamp-only shell'}
+                      </p>
                       <div className="mt-3 flex flex-wrap gap-2">
                         <button
                           type="button"
@@ -795,7 +806,13 @@ export function AchievementPassportQrCard({
                 )}
                 {previewSnapshot.level !== undefined && (
                   <p>
-                    Level {previewSnapshot.level} ({previewSnapshot.xp ?? 0} XP)
+                    Overall Lv.{previewSnapshot.level}
+                    {previewSnapshot.overallXp !== undefined
+                      ? ` · ${previewSnapshot.overallXp.toLocaleString()} lifetime XP`
+                      : ''}
+                    {previewSnapshot.xp !== undefined && previewSnapshot.xpToNextLevel !== undefined
+                      ? ` (${previewSnapshot.xp.toLocaleString()} / ${previewSnapshot.xpToNextLevel.toLocaleString()} level XP)`
+                      : ` (${(previewSnapshot.xp ?? 0).toLocaleString()} XP)`}
                   </p>
                 )}
                 {previewSnapshot.totalFocusSessions !== undefined && (
@@ -808,14 +825,23 @@ export function AchievementPassportQrCard({
                   <p>
                     Study Topics: {previewSnapshot.completedStudyTopicsCount}
                     {previewSnapshot.academicLevel !== undefined
-                      ? ` (Acad. Lv.${previewSnapshot.academicLevel})`
+                      ? ` (Acad. Archive Lv.${previewSnapshot.academicLevel})`
                       : previewSnapshot.studyRpgLevel !== undefined
-                        ? ` (Unified Lv.${previewSnapshot.studyRpgLevel})`
+                        ? ` (Study RPG Lv.${previewSnapshot.studyRpgLevel})`
                         : ''}
                   </p>
                 )}
                 {previewSnapshot.achievements && (
                   <p>Achievements: {previewSnapshot.achievements.length} items</p>
+                )}
+                {previewSnapshot.titles && (
+                  <p>Titles: {previewSnapshot.titles.length} unlocked</p>
+                )}
+                {(previewSnapshot.unlockedSkills || previewSnapshot.ownedCosmetics) && (
+                  <p>
+                    Loadout: {previewSnapshot.unlockedSkills?.length ?? 0} skills ·{' '}
+                    {previewSnapshot.ownedCosmetics?.length ?? 0} cosmetics
+                  </p>
                 )}
               </div>
               <p className="mt-2 text-[11px] text-slate-400">

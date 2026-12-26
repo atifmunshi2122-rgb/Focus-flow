@@ -1,8 +1,9 @@
 import React from 'react';
 import { motion } from 'motion/react';
-import { ArrowRight, History, ShieldCheck } from 'lucide-react';
+import { ArrowRight, CheckCircle2, History, Lock, ShieldCheck } from 'lucide-react';
 import type { AchievementPassportSnapshot } from '../../../features/achievement-passport/types.ts';
 import type { WorldPresentationAdapter } from '../../../features/gamification/worlds/worldRegistry.ts';
+import { UNIFIED_RANK_STAGES } from '../../../features/gamification/unified/unifiedRpgEngine.ts';
 import { listWorldRankArtwork } from '../../../features/gamification/hunterRankArtwork.ts';
 import { HunterRankArtwork } from '../HunterRankArtwork.tsx';
 import { resolveRankArtworkEntry } from './artwork/RankArtworkManifest.ts';
@@ -22,8 +23,12 @@ export const HunterRankShowcase: React.FC<HunterRankShowcaseProps> = ({
   reducedMotion,
   compact = false,
 }) => {
-  const hasCurrentRank = Boolean(snapshot.rankCode);
-  const hasNextRank = Boolean(snapshot.nextRankCode && snapshot.nextRankRequirementPomodoros !== undefined);
+  const hasCurrentRank = Boolean(snapshot.rankCode || snapshot.rankStageOrder);
+  const hasCanonicalProgress = snapshot.rankProgressPercent !== undefined;
+  const hasLegacyNextRank =
+    !hasCanonicalProgress &&
+    Boolean(snapshot.nextRankCode && snapshot.nextRankRequirementPomodoros !== undefined);
+  const hasNextRank = Boolean(snapshot.nextRankCode && (hasCanonicalProgress || hasLegacyNextRank));
   const hasRankHistory = Array.isArray(snapshot.rankHistory);
 
   if (!hasCurrentRank && !hasNextRank && !hasRankHistory) {
@@ -35,13 +40,41 @@ export const HunterRankShowcase: React.FC<HunterRankShowcaseProps> = ({
     ? resolveRankArtworkEntry(world.worldId, snapshot.nextRankId || snapshot.nextRankCode)
     : null;
 
-  const base = snapshot.currentRankBasePomodoros ?? currentEntry.minPomodoros;
-  const target = snapshot.nextRankRequirementPomodoros ?? 0;
-  const progress = snapshot.rankProgressPomodoros ?? 0;
-  const span = Math.max(1, target - base);
-  const doneInTier = Math.max(0, progress - base);
-  const remaining = Math.max(0, target - progress);
-  const pct = hasNextRank ? Math.min(100, Math.round((doneInTier / span) * 100)) : 100;
+  // Canonical 21-stage resolution (falls back to stage order from tier only when explicitly present)
+  const resolvedStageOrder =
+    typeof snapshot.rankStageOrder === 'number' && snapshot.rankStageOrder >= 1
+      ? Math.min(21, snapshot.rankStageOrder)
+      : null;
+
+  // Compute progress cleanly WITHOUT treating percentage as raw completed pomodoros
+  let pct = 100;
+  let progressLabelText = '';
+  if (hasCanonicalProgress && hasNextRank) {
+    pct = Math.max(0, Math.min(100, snapshot.rankProgressPercent ?? 0));
+    if (
+      snapshot.rankProgressCurrent !== undefined &&
+      snapshot.rankProgressTarget !== undefined &&
+      snapshot.rankProgressTarget > 0
+    ) {
+      const remaining = Math.max(
+        0,
+        snapshot.rankRemainingRequirement ?? snapshot.rankProgressTarget - snapshot.rankProgressCurrent
+      );
+      progressLabelText = `${snapshot.rankProgressCurrent.toLocaleString()} / ${snapshot.rankProgressTarget.toLocaleString()} (${pct}%) · ${remaining.toLocaleString()} remaining`;
+    } else {
+      const remainingPct = Math.max(0, 100 - pct);
+      progressLabelText = `${pct}% rank promotion progress · ${remainingPct}% remaining`;
+    }
+  } else if (hasLegacyNextRank) {
+    const base = snapshot.currentRankBasePomodoros ?? currentEntry.minPomodoros;
+    const target = snapshot.nextRankRequirementPomodoros ?? 0;
+    const progress = snapshot.rankProgressPomodoros ?? 0;
+    const span = Math.max(1, target - base);
+    const doneInTier = Math.max(0, progress - base);
+    const remaining = Math.max(0, target - progress);
+    pct = Math.min(100, Math.round((doneInTier / span) * 100));
+    progressLabelText = `${progress.toLocaleString()} / ${target.toLocaleString()} verified sessions · ${remaining.toLocaleString()} remaining`;
+  }
 
   return (
     <motion.section
@@ -59,22 +92,41 @@ export const HunterRankShowcase: React.FC<HunterRankShowcaseProps> = ({
             className="font-mono text-[10px] font-bold uppercase tracking-[0.22em]"
             style={{ color: world.palette.primaryAccent }}
           >
-            RANK PROTOCOL
+            RANK PROTOCOL · 21 STAGES
           </p>
           <h2 className="mt-0.5 text-lg font-bold tracking-tight text-white">
-            Hunter Rank Showcase
+            Hunter Rank Evolution
           </h2>
         </div>
         <span className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/5 px-2.5 py-0.5 font-mono text-[10px] text-slate-300">
           <ShieldCheck className="h-3 w-3" style={{ color: world.palette.primaryAccent }} />
-          {world.environmentTag}
+          {resolvedStageOrder ? `Stage ${resolvedStageOrder} / 21` : world.environmentTag}
         </span>
       </div>
 
-      {/* Current -> Next Rank Comparison */}
-      <div className={`grid gap-4 ${hasNextRank ? 'md:grid-cols-[1fr_auto_1fr]' : 'md:grid-cols-1'} items-center`}>
+      {/* Previous -> Current -> Next Stage Comparison */}
+      <div
+        className={`grid gap-3 ${
+          hasNextRank ? (snapshot.previousRankCode && !compact ? 'lg:grid-cols-[0.7fr_1.1fr_auto_1.1fr]' : 'md:grid-cols-[1fr_auto_1fr]') : 'md:grid-cols-1'
+        } items-center`}
+      >
+        {snapshot.previousRankCode && !compact && (
+          <div className="rounded-2xl border border-white/8 bg-black/20 p-3.5 text-xs opacity-80 space-y-0.5">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-slate-500">
+              Previous Stage
+            </span>
+            <div className="font-bold text-slate-200 truncate">{snapshot.previousRankCode}</div>
+          </div>
+        )}
+
         {/* Current Rank */}
-        <div className="flex items-center gap-4 rounded-2xl border border-white/10 bg-black/25 p-4">
+        <div
+          className="flex items-center gap-4 rounded-2xl border p-4"
+          style={{
+            borderColor: world.palette.borderActive,
+            backgroundColor: `${world.palette.primaryAccent}12`,
+          }}
+        >
           <RankArtworkFrame
             entry={currentEntry}
             world={world}
@@ -83,7 +135,7 @@ export const HunterRankShowcase: React.FC<HunterRankShowcaseProps> = ({
             reducedMotion={reducedMotion}
           />
           <div className="min-w-0 space-y-1">
-            <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-slate-300">
               Current Rank
             </span>
             <div className="text-xl font-black text-white">
@@ -94,7 +146,7 @@ export const HunterRankShowcase: React.FC<HunterRankShowcaseProps> = ({
             </div>
             {snapshot.level !== undefined && (
               <div className="text-[11px] font-mono text-slate-400">
-                Hunter Lv.{snapshot.level}
+                Overall Lv.{snapshot.level}
               </div>
             )}
           </div>
@@ -125,7 +177,7 @@ export const HunterRankShowcase: React.FC<HunterRankShowcaseProps> = ({
             />
             <div className="min-w-0 flex-1 space-y-1.5">
               <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
-                Next Rank
+                Next Stage
               </span>
               <div className="text-lg font-bold text-slate-100">
                 {snapshot.nextRankCode || nextEntry.rankLabel}
@@ -133,11 +185,9 @@ export const HunterRankShowcase: React.FC<HunterRankShowcaseProps> = ({
               <div className="text-xs text-slate-300 truncate">
                 {snapshot.nextRankTitle || nextEntry.rankTitle}
               </div>
-              <div className="text-[11px] font-mono text-slate-400">
-                {Boolean(snapshot.rankTitle?.includes('Stage ')) && target === 100 && base === 0
-                  ? `${pct}% rank promotion progress · ${remaining}% remaining`
-                  : `${progress.toLocaleString()} / ${target.toLocaleString()} verified sessions · ${remaining.toLocaleString()} remaining`}
-              </div>
+              {progressLabelText && (
+                <div className="text-[11px] font-mono text-slate-400">{progressLabelText}</div>
+              )}
               <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
                 <motion.div
                   className="h-full rounded-full"
@@ -154,12 +204,68 @@ export const HunterRankShowcase: React.FC<HunterRankShowcaseProps> = ({
         )}
       </div>
 
-      {/* 7-Rank World Progression Showcase (Read-Only Public Projection) */}
+      {/* Full Canonical 21-Stage Ladder (7 Tiers × 3 Substages) */}
+      {resolvedStageOrder !== null && (
+        <div
+          className="border-t border-white/10 pt-4 space-y-3"
+          data-testid="canonical-21-stage-ladder"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-mono text-[10px] font-bold uppercase tracking-[0.2em] text-slate-300">
+              Canonical 21-Stage Progression Ladder
+            </h3>
+            <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+              {resolvedStageOrder} / 21 unlocked
+            </span>
+          </div>
+          <div className="grid grid-cols-3 sm:grid-cols-7 gap-1.5">
+            {UNIFIED_RANK_STAGES.map((stage) => {
+              const isCurrent = stage.stageOrder === resolvedStageOrder;
+              const isUnlocked = stage.stageOrder < resolvedStageOrder;
+              const isLocked = stage.stageOrder > resolvedStageOrder;
+              return (
+                <div
+                  key={stage.id}
+                  data-stage-status={isCurrent ? 'current' : isUnlocked ? 'unlocked' : 'locked'}
+                  className="flex flex-col items-center justify-center rounded-xl border px-1.5 py-2 text-center transition-colors"
+                  style={{
+                    borderColor: isCurrent
+                      ? world.palette.borderActive
+                      : isUnlocked
+                        ? 'rgba(52, 211, 153, 0.35)'
+                        : 'rgba(255,255,255,0.07)',
+                    backgroundColor: isCurrent
+                      ? `${world.palette.primaryAccent}24`
+                      : isUnlocked
+                        ? 'rgba(16, 185, 129, 0.08)'
+                        : 'rgba(2, 6, 23, 0.4)',
+                    opacity: isLocked ? 0.58 : 1,
+                  }}
+                >
+                  <div className="flex items-center gap-1 font-mono text-[10px] font-bold text-white">
+                    {isUnlocked ? (
+                      <CheckCircle2 className="h-2.5 w-2.5 text-emerald-400 shrink-0" aria-hidden="true" />
+                    ) : isLocked ? (
+                      <Lock className="h-2.5 w-2.5 text-slate-500 shrink-0" aria-hidden="true" />
+                    ) : null}
+                    <span className="truncate">{stage.defaultLabel}</span>
+                  </div>
+                  <span className="font-mono text-[9px] text-slate-400">
+                    Lv.{stage.minLevel}+
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* 7-Tier World Artwork Gallery (Preserved & Read-Only) */}
       {hasCurrentRank && (
         <div className="border-t border-white/10 pt-4 space-y-3" data-passport-rank-gallery={world.worldId}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-mono text-[10px] font-bold uppercase tracking-[0.2em] text-slate-300">
-              7-Rank World Ladder
+              7-Tier World Artwork Ladder
             </h3>
             <span className="font-mono text-[10px] text-slate-400 tabular-nums">
               Tier {currentEntry.rankOrder} of 7

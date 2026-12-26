@@ -186,10 +186,12 @@ export const PassportIdentityHero: React.FC<PassportIdentityHeroProps> = ({
           <div className="pt-2 border-t border-white/10">
             <XPProgressReveal
               level={snapshot.level}
+              overallXp={snapshot.overallXp}
               xp={snapshot.xp ?? 0}
               xpToNextLevel={snapshot.xpToNextLevel ?? 100}
               world={world}
               reducedMotion={reducedMotion}
+              compact={compact}
             />
           </div>
         )}

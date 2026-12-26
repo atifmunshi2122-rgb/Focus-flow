@@ -56,6 +56,16 @@ export const PassportProgressionTelemetry: React.FC<PassportProgressionTelemetry
       icon: <Flame className="h-4 w-4" aria-hidden="true" />,
     });
   }
+  if (snapshot.bestDailyFocusMinutes !== undefined) {
+    focusItems.push({
+      label: 'Best Daily Focus',
+      valueText: `${snapshot.bestDailyFocusMinutes.toLocaleString()}m`,
+      numericValue: snapshot.bestDailyFocusMinutes,
+      suffix: 'm',
+      sublabel: 'Peak verified day',
+      icon: <Clock className="h-4 w-4" aria-hidden="true" />,
+    });
+  }
   if (snapshot.bestStreakDays !== undefined) {
     focusItems.push({
       label: 'Best Streak',
@@ -109,10 +119,10 @@ export const PassportProgressionTelemetry: React.FC<PassportProgressionTelemetry
   const academicItems: TelemetryItem[] = [];
   if (snapshot.academicLevel !== undefined) {
     academicItems.push({
-      label: 'Academic Level',
+      label: 'Hunter Academic Archive',
       valueText: `Lv.${snapshot.academicLevel}`,
       numericValue: snapshot.academicLevel,
-      sublabel: 'Hunter Academic progression',
+      sublabel: 'Historical archive progression',
       icon: <BookOpen className="h-4 w-4" aria-hidden="true" />,
     });
   }

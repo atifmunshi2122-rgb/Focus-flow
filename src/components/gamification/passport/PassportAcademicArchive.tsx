@@ -23,6 +23,7 @@ export const PassportAcademicArchive: React.FC<PassportAcademicArchiveProps> = (
     snapshot.academicLevel !== undefined ||
     snapshot.academicXp !== undefined ||
     snapshot.studyRpgLevel !== undefined ||
+    snapshot.studyRpgXp !== undefined ||
     snapshot.completedStudyTopicsCount !== undefined ||
     snapshot.completedRevisionsCount !== undefined ||
     snapshot.completedGoalsCount !== undefined ||
@@ -59,11 +60,11 @@ export const PassportAcademicArchive: React.FC<PassportAcademicArchiveProps> = (
       <div className={`grid gap-3 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`}>
         {snapshot.academicLevel !== undefined && (
           <div className="rounded-2xl border border-sky-400/20 bg-sky-500/5 p-3.5">
-            <div className="text-[11px] text-sky-300">Hunter Academic Lv.</div>
+            <div className="text-[11px] text-sky-300">Hunter Academic Archive</div>
             <div className="mt-1 text-xl font-black text-white">Lv.{snapshot.academicLevel}</div>
             {snapshot.academicXp !== undefined && (
               <div className="text-[10px] font-mono text-slate-400">
-                {snapshot.academicXp.toLocaleString()} Hunter Acad. XP
+                {snapshot.academicXp.toLocaleString()} legacy AXP
               </div>
             )}
           </div>
@@ -72,7 +73,11 @@ export const PassportAcademicArchive: React.FC<PassportAcademicArchiveProps> = (
           <div className="rounded-2xl border border-indigo-400/20 bg-indigo-500/5 p-3.5">
             <div className="text-[11px] text-indigo-300">Study RPG Lv.</div>
             <div className="mt-1 text-xl font-black text-white">Lv.{snapshot.studyRpgLevel}</div>
-            <div className="text-[10px] text-slate-400">Separate RPG balance</div>
+            <div className="text-[10px] font-mono text-slate-400">
+              {snapshot.studyRpgXp !== undefined
+                ? `${snapshot.studyRpgXp.toLocaleString()} Study RPG XP`
+                : 'Separate Study RPG source'}
+            </div>
           </div>
         )}
         {snapshot.completedStudyTopicsCount !== undefined && (

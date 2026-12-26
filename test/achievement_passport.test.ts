@@ -15,6 +15,8 @@ import {
   safePassportMonth,
   validateVisibilityOptions,
 } from '../src/features/achievement-passport/publicProjection.ts';
+import { computeVerifiedFocusRecords } from '../src/features/achievement-passport/passportMetrics.ts';
+import { UNIFIED_RANK_STAGES } from '../src/features/gamification/unified/unifiedRpgEngine.ts';
 import { DEFAULT_PASSPORT_VISIBILITY } from '../src/features/achievement-passport/types.ts';
 import {
   createAchievementPassportRouters,
@@ -1262,4 +1264,271 @@ test('20. Passport Unified sync hydration, branchStats parity, rankCode 32-char 
     'owner-published'
   );
   assert.equal(proj.rankCode, 'Quiet Observatory (+)');
+});
+
+test('21. Passport Redesign FIX 1–7 + Section 12: Lifetime XP vs Level XP, 21-stage canonical progress, Titles vs Achievements separation, loadout gating, and strict focus record hygiene', () => {
+  // FIX 1 + FIX 2 + FIX 3 + FIX 4 + FIX 5 + FIX 6 + Section 12 projection contract
+  const source = {
+    displayName: 'Atif',
+    themeId: 'solo_leveling',
+    rankId: 'e_rank',
+    rankStageId: 'E_PLUS',
+    rankStageOrder: 3,
+    rankCode: 'E-Rank Hunter (+)',
+    rankTitle: 'E-Tier · Stage 3/21',
+    previousRankStageId: 'E',
+    previousRankCode: 'E-Rank Hunter',
+    nextRankId: 'd_rank',
+    nextRankStageId: 'D_MINUS',
+    nextRankCode: 'D-Rank Hunter (−)',
+    nextRankTitle: 'Need Lv.12 (+2)',
+    rankProgressPercent: 83,
+    rankRemainingRequirement: 17,
+    rankHistory: [
+      {
+        id: 'rh_1',
+        fromRankCode: 'E-Rank Hunter',
+        toRankCode: 'Quiet Observatory (+)',
+        promotedAtMonth: '2026-12-26',
+      },
+    ],
+    level: 10,
+    overallXp: 13903,
+    xp: 403,
+    xpToNextLevel: 2750,
+    longestFocusSessionMinutes: 95,
+    bestDailyFocusMinutes: 210,
+    studyRpgLevel: 9,
+    studyRpgXp: 12100,
+    academicLevel: 4,
+    academicXp: 420,
+    achievements: [
+      {
+        id: 'ach_focus_10',
+        title: 'Focus Apprentice',
+        description: 'Complete 10 verified focus sessions',
+        rarity: 'rare',
+        category: 'focus',
+        source: 'Study RPG',
+        unlocked: true,
+        unlockedAtMonth: '2026-12-20',
+      },
+      {
+        id: 'ach_undated',
+        title: 'Early Scholar',
+        rarity: 'common',
+        category: 'academic',
+        source: 'Study RPG',
+        unlocked: true,
+      },
+      {
+        id: 'ach_locked',
+        title: 'Should Be Dropped',
+        rarity: 'divine',
+        unlocked: false,
+      },
+    ],
+    titles: [
+      {
+        id: 'awakened_apprentice',
+        label: 'Awakened Apprentice',
+        requirement: 'Begin the Hunter journey',
+        rarity: 'common',
+        equipped: true,
+        unlockedAtMonth: '2026-12-01',
+      },
+    ],
+    unlockedSkills: [
+      { id: 'skill_acad_recall', name: 'Spaced Recall Insight', branch: 'academic', rarity: 'common' },
+      { id: 'bad_branch', name: 'Invalid', branch: 'hacked', rarity: 'common' },
+    ],
+    ownedCosmetics: [
+      { id: 'frame_monarch_mist', name: 'Shadow Mist Frame', slot: 'frame', equipped: true },
+    ],
+  };
+
+  // Default visibility MUST keep titles, loadoutShowcase, rankShowcase, rankHistory, academicArchive, expandedStats OFF
+  const defSnap = buildPublicPassportProjection(source, DEFAULT_PASSPORT_VISIBILITY, '2026-12-26T18:00:00.000Z');
+  assert.equal(defSnap.overallXp, 13903);
+  assert.equal(defSnap.xp, 403);
+  assert.equal(defSnap.xpToNextLevel, 2750);
+  assert.equal(defSnap.level, 10);
+  assert.equal(defSnap.rankStageId, 'E_PLUS');
+  assert.equal(defSnap.rankStageOrder, 3);
+  assert.equal(defSnap.rankProgressPercent, undefined);
+  assert.equal(defSnap.previousRankCode, undefined);
+  assert.equal(defSnap.rankHistory, undefined);
+  assert.equal(defSnap.titles, undefined);
+  assert.equal(defSnap.unlockedSkills, undefined);
+  assert.equal(defSnap.ownedCosmetics, undefined);
+  assert.equal(defSnap.studyRpgLevel, undefined);
+  assert.equal(defSnap.studyRpgXp, undefined);
+  assert.equal(defSnap.bestDailyFocusMinutes, undefined);
+  assert.equal(defSnap.achievements?.length, 2);
+  assert.equal(defSnap.achievements?.[0]?.unlockedAtMonth, '2026-12');
+  assert.equal(defSnap.achievements?.[1]?.unlockedAtMonth, undefined);
+
+  // Full opt-in visibility includes allowlisted new fields and drops invalid entries
+  const fullSnap = buildPublicPassportProjection(
+    source,
+    {
+      ...DEFAULT_PASSPORT_VISIBILITY,
+      rankShowcase: true,
+      rankHistory: true,
+      academicArchive: true,
+      expandedStats: true,
+      titles: true,
+      loadoutShowcase: true,
+    },
+    '2026-12-26T18:00:00.000Z'
+  );
+  assert.equal(fullSnap.previousRankStageId, 'E');
+  assert.equal(fullSnap.previousRankCode, 'E-Rank Hunter');
+  assert.equal(fullSnap.nextRankStageId, 'D_MINUS');
+  assert.equal(fullSnap.rankProgressPercent, 83);
+  assert.equal(fullSnap.rankRemainingRequirement, 17);
+  assert.equal(fullSnap.rankProgressPomodoros, undefined);
+  assert.equal(fullSnap.nextRankRequirementPomodoros, undefined);
+  assert.equal(fullSnap.rankHistory?.[0]?.toRankCode, 'Quiet Observatory (+)');
+  assert.equal(fullSnap.rankHistory?.[0]?.promotedAtMonth, '2026-12');
+  assert.equal(fullSnap.studyRpgLevel, 9);
+  assert.equal(fullSnap.studyRpgXp, 12100);
+  assert.equal(fullSnap.longestFocusSessionMinutes, 95);
+  assert.equal(fullSnap.bestDailyFocusMinutes, 210);
+  assert.equal(fullSnap.titles?.length, 1);
+  assert.equal(fullSnap.titles?.[0]?.equipped, true);
+  assert.equal(fullSnap.titles?.[0]?.unlockedAtMonth, '2026-12');
+  assert.equal(fullSnap.unlockedSkills?.length, 1);
+  assert.equal(fullSnap.ownedCosmetics?.length, 1);
+  assert.equal(fullSnap.ownedCosmetics?.[0]?.equipped, true);
+  assert.equal(UNIFIED_RANK_STAGES.length, 21);
+
+  // Cross-world consistency: changing themeId never alters XP, level, or rankStageOrder
+  const jjkSnap = buildPublicPassportProjection(
+    { ...source, themeId: 'jujutsu_kaisen' },
+    { ...DEFAULT_PASSPORT_VISIBILITY, rankShowcase: true },
+    '2026-12-26T18:00:00.000Z'
+  );
+  assert.equal(jjkSnap.overallXp, fullSnap.overallXp);
+  assert.equal(jjkSnap.level, fullSnap.level);
+  assert.equal(jjkSnap.rankStageOrder, fullSnap.rankStageOrder);
+
+  // Validate new optional visibility booleans reject malformed values
+  assert.equal(
+    validateVisibilityOptions({ ...DEFAULT_PASSPORT_VISIBILITY, titles: 'true' }),
+    null
+  );
+  assert.equal(
+    validateVisibilityOptions({ ...DEFAULT_PASSPORT_VISIBILITY, loadoutShowcase: 1 }),
+    null
+  );
+
+  // FIX 6: computeVerifiedFocusRecords excludes deleted, breaks, interrupted, manual, and imported sessions
+  const records = computeVerifiedFocusRecords(
+    [
+      {
+        id: 's_valid_1',
+        durationMinutes: 50,
+        actualDurationSeconds: 3000,
+        mode: 'work',
+        status: 'completed',
+        endReason: 'completed',
+        source: 'live_timer',
+        startedAt: '2026-12-25T05:00:00.000Z',
+        endedAt: '2026-12-25T05:50:00.000Z',
+      },
+      {
+        id: 's_valid_2',
+        durationMinutes: 40,
+        actualDurationSeconds: 2400,
+        mode: 'work',
+        status: 'completed',
+        endReason: 'completed',
+        source: 'expired_recovery',
+        startedAt: '2026-12-25T07:00:00.000Z',
+        endedAt: '2026-12-25T07:40:00.000Z',
+      },
+      {
+        id: 's_deleted',
+        durationMinutes: 180,
+        mode: 'work',
+        status: 'completed',
+        deletedAt: '2026-12-26T00:00:00.000Z',
+        startedAt: '2026-12-25T08:00:00.000Z',
+      },
+      {
+        id: 's_break',
+        durationMinutes: 120,
+        mode: 'break',
+        status: 'completed',
+        startedAt: '2026-12-25T09:00:00.000Z',
+      },
+      {
+        id: 's_abandoned',
+        durationMinutes: 120,
+        mode: 'work',
+        status: 'completed',
+        endReason: 'interrupted',
+        startedAt: '2026-12-25T10:00:00.000Z',
+      },
+      {
+        id: 's_manual',
+        durationMinutes: 150,
+        mode: 'work',
+        status: 'completed',
+        source: 'manual',
+        startedAt: '2026-12-25T11:00:00.000Z',
+      },
+      {
+        id: 's_import',
+        durationMinutes: 160,
+        mode: 'work',
+        status: 'completed',
+        source: 'import',
+        startedAt: '2026-12-25T12:00:00.000Z',
+      },
+    ] as unknown as Parameters<typeof computeVerifiedFocusRecords>[0],
+    'Asia/Kolkata'
+  );
+  assert.equal(records.longestFocusSessionMinutes, 50);
+  assert.equal(records.bestDailyFocusMinutes, 90);
+
+  // Pure component isolation check on new Passport components + ModuleView wiring check
+  const repoRoot = path.resolve(import.meta.dirname, '..');
+  for (const rel of [
+    'src/components/gamification/passport/PassportTitleCollection.tsx',
+    'src/components/gamification/passport/PassportLoadoutShowcase.tsx',
+  ]) {
+    const content = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+    assert.equal(content.includes('firestoreService'), false, `${rel} must not use firestoreService`);
+    assert.equal(content.includes('onSnapshot'), false, `${rel} must not use onSnapshot`);
+    assert.equal(content.includes('AppContext'), false, `${rel} must not import AppContext`);
+  }
+
+  const modSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/components/gamification/AchievementPassportModuleView.tsx'),
+    'utf8'
+  );
+  assert.ok(!modSrc.includes('nextRankRequirementPomodoros: 100'));
+  assert.ok(!modSrc.includes('studyRpgLevel: unifiedVm.overallLevel'));
+  assert.ok(modSrc.includes("a.category !== 'finance'"));
+  assert.ok(modSrc.includes('loadSystemPopupState(uid)'));
+  assert.ok(modSrc.includes('CORE_SKILL_TREE'));
+  assert.ok(modSrc.includes('COSMETIC_SHOP_CATALOG'));
+  assert.ok(modSrc.includes('overallXp: unifiedVm.overallXp'));
+
+  const qrSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/components/gamification/AchievementPassportQrCard.tsx'),
+    'utf8'
+  );
+  assert.ok(qrSrc.includes("key: 'titles'"));
+  assert.ok(qrSrc.includes("key: 'loadoutShowcase'"));
+  assert.ok(qrSrc.includes('Publishing ({enabledSectionLabels.length})'));
+
+  const showcaseSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/components/gamification/passport/HunterRankShowcase.tsx'),
+    'utf8'
+  );
+  assert.ok(showcaseSrc.includes('canonical-21-stage-ladder'));
+  assert.ok(showcaseSrc.includes('UNIFIED_RANK_STAGES'));
 });

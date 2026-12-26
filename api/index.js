@@ -29360,9 +29360,9 @@ function projectRankHistoryEntry(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return void 0;
   const item = value;
   const id = safeText(item.id, 64);
-  const toRankCode = safeText(item.toRankCode, 24);
+  const toRankCode = safeText(item.toRankCode, 32);
   if (!id || !toRankCode) return void 0;
-  const fromRankCode = safeText(item.fromRankCode, 24);
+  const fromRankCode = safeText(item.fromRankCode, 32);
   const toRankTitle = safeText(item.toRankTitle, 64);
   const promotedAtMonth = safePassportMonth(item.promotedAt ?? item.promotedAtMonth);
   return {
@@ -29418,6 +29418,44 @@ function projectAchievement(value) {
     ...source ? { source } : {}
   };
 }
+function projectTitle(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return void 0;
+  const item = value;
+  const id = safeText(item.id, 64);
+  const label = safeText(item.label, 64);
+  if (!id || !label) return void 0;
+  const rarity = VALID_RARITIES.has(String(item.rarity)) ? String(item.rarity) : "common";
+  const requirement = safeText(item.requirement, 100);
+  const unlockedAtMonth = safePassportMonth(item.unlockedAt ?? item.unlockedAtMonth);
+  return {
+    id,
+    label,
+    ...requirement ? { requirement } : {},
+    rarity,
+    ...item.equipped === true ? { equipped: true } : {},
+    ...unlockedAtMonth ? { unlockedAtMonth } : {}
+  };
+}
+function projectSkill(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return void 0;
+  const item = value;
+  const id = safeText(item.id, 64);
+  const name = safeText(item.name, 64);
+  const branch = String(item.branch || "");
+  const rarity = safeText(item.rarity, 24) || "common";
+  if (!id || !name) return void 0;
+  if (branch !== "academic" && branch !== "combat" && branch !== "universal") return void 0;
+  return { id, name, branch, rarity };
+}
+function projectCosmetic(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return void 0;
+  const item = value;
+  const id = safeText(item.id, 64);
+  const name = safeText(item.name, 64);
+  const slot = safeText(item.slot, 32);
+  if (!id || !name || !slot) return void 0;
+  return { id, name, slot, ...item.equipped === true ? { equipped: true } : {} };
+}
 function validateVisibilityOptions(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const v = value;
@@ -29444,7 +29482,9 @@ function validateVisibilityOptions(value) {
     "rankHistory",
     "personalRecords",
     "academicArchive",
-    "expandedStats"
+    "expandedStats",
+    "titles",
+    "loadoutShowcase"
   ];
   for (const key of optionalKeys) {
     if (v[key] !== void 0) {
@@ -29473,36 +29513,56 @@ function buildPublicPassportProjection(source, visibility, publishedAt = (/* @__
   }
   if (visibility.rank) {
     const rankId = safeText(source.rankId, 24);
+    const rankStageId = safeText(source.rankStageId, 24);
+    const rankStageOrder = safeCount(source.rankStageOrder, 21);
     const rankCode = safeText(source.rankCode, 32);
     const rankTitle = safeText(source.rankTitle, 64);
     const equippedTitle = safeText(source.equippedTitle, 64);
     if (rankId) snapshot.rankId = rankId;
+    if (rankStageId) snapshot.rankStageId = rankStageId;
+    if (rankStageOrder !== void 0 && rankStageOrder >= 1) snapshot.rankStageOrder = rankStageOrder;
     if (rankCode) snapshot.rankCode = rankCode;
     if (rankTitle) snapshot.rankTitle = rankTitle;
     if (equippedTitle) snapshot.equippedTitle = equippedTitle;
   }
   if (visibility.rankShowcase === true) {
+    const previousRankStageId = safeText(source.previousRankStageId, 24);
+    const previousRankCode = safeText(source.previousRankCode, 32);
     const nextRankId = safeText(source.nextRankId, 24);
-    const nextRankCode = safeText(source.nextRankCode, 24);
-    const nextRankTitle = safeText(source.nextRankTitle, 64);
+    const nextRankStageId = safeText(source.nextRankStageId, 24);
+    const nextRankCode = safeText(source.nextRankCode, 32);
+    const nextRankTitle = safeText(source.nextRankTitle, 96);
+    const rpCurrent = safeCount(source.rankProgressCurrent);
+    const rpTarget = safeCount(source.rankProgressTarget);
+    const rpPercent = safeCount(source.rankProgressPercent, 100);
+    const rpRemaining = safeCount(source.rankRemainingRequirement);
     const reqPomos = safeCount(source.nextRankRequirementPomodoros);
     const basePomos = safeCount(source.currentRankBasePomodoros);
     const progressPomos = safeCount(source.rankProgressPomodoros);
+    if (previousRankStageId) snapshot.previousRankStageId = previousRankStageId;
+    if (previousRankCode) snapshot.previousRankCode = previousRankCode;
     if (nextRankId) snapshot.nextRankId = nextRankId;
+    if (nextRankStageId) snapshot.nextRankStageId = nextRankStageId;
     if (nextRankCode) snapshot.nextRankCode = nextRankCode;
     if (nextRankTitle) snapshot.nextRankTitle = nextRankTitle;
+    if (rpCurrent !== void 0) snapshot.rankProgressCurrent = rpCurrent;
+    if (rpTarget !== void 0) snapshot.rankProgressTarget = rpTarget;
+    if (rpPercent !== void 0) snapshot.rankProgressPercent = rpPercent;
+    if (rpRemaining !== void 0) snapshot.rankRemainingRequirement = rpRemaining;
     if (reqPomos !== void 0) snapshot.nextRankRequirementPomodoros = reqPomos;
     if (basePomos !== void 0) snapshot.currentRankBasePomodoros = basePomos;
     if (progressPomos !== void 0) snapshot.rankProgressPomodoros = progressPomos;
   }
   if (visibility.rankHistory === true && Array.isArray(source.rankHistory)) {
-    snapshot.rankHistory = source.rankHistory.slice(0, 12).map(projectRankHistoryEntry).filter((value) => Boolean(value));
+    snapshot.rankHistory = source.rankHistory.slice(0, 21).map(projectRankHistoryEntry).filter((value) => Boolean(value));
   }
   if (visibility.levelAndXp) {
     const level = safeCount(source.level, 1e5);
+    const overallXp = safeCount(source.overallXp);
     const xp = safeCount(source.xp);
     const xpToNext = safeCount(source.xpToNextLevel);
     if (level !== void 0) snapshot.level = level;
+    if (overallXp !== void 0) snapshot.overallXp = overallXp;
     if (xp !== void 0) snapshot.xp = xp;
     if (xpToNext !== void 0) snapshot.xpToNextLevel = xpToNext;
   }
@@ -29538,11 +29598,13 @@ function buildPublicPassportProjection(source, visibility, publishedAt = (/* @__
   if (visibility.academicArchive === true) {
     const acadXp = safeCount(source.academicXp);
     const studyRpgLevel = safeCount(source.studyRpgLevel, 1e5);
+    const studyRpgXp = safeCount(source.studyRpgXp);
     const revCount = safeCount(source.completedRevisionsCount);
     const goalCount = safeCount(source.completedGoalsCount);
     const studySessCount = safeCount(source.verifiedStudySessionsCount);
     if (acadXp !== void 0) snapshot.academicXp = acadXp;
     if (studyRpgLevel !== void 0) snapshot.studyRpgLevel = studyRpgLevel;
+    if (studyRpgXp !== void 0) snapshot.studyRpgXp = studyRpgXp;
     if (revCount !== void 0) snapshot.completedRevisionsCount = revCount;
     if (goalCount !== void 0) snapshot.completedGoalsCount = goalCount;
     if (studySessCount !== void 0) snapshot.verifiedStudySessionsCount = studySessCount;
@@ -29558,6 +29620,17 @@ function buildPublicPassportProjection(source, visibility, publishedAt = (/* @__
   }
   if (visibility.achievements && Array.isArray(source.achievements)) {
     snapshot.achievements = source.achievements.slice(0, MAX_PASSPORT_ACHIEVEMENTS).map(projectAchievement).filter((value) => Boolean(value));
+  }
+  if (visibility.titles === true && Array.isArray(source.titles)) {
+    snapshot.titles = source.titles.slice(0, 30).map(projectTitle).filter((value) => Boolean(value));
+  }
+  if (visibility.loadoutShowcase === true) {
+    if (Array.isArray(source.unlockedSkills)) {
+      snapshot.unlockedSkills = source.unlockedSkills.slice(0, 20).map(projectSkill).filter((value) => Boolean(value));
+    }
+    if (Array.isArray(source.ownedCosmetics)) {
+      snapshot.ownedCosmetics = source.ownedCosmetics.slice(0, 24).map(projectCosmetic).filter((value) => Boolean(value));
+    }
   }
   if (visibility.timeline && Array.isArray(source.timeline)) {
     snapshot.timeline = source.timeline.slice(0, MAX_PASSPORT_MILESTONES).map(projectMilestone).filter((value) => Boolean(value));

@@ -9,8 +9,10 @@ import { HunterRankShowcase } from './HunterRankShowcase.tsx';
 import { PassportProgressionTelemetry } from './PassportProgressionTelemetry.tsx';
 import { PassportPersonalRecords } from './PassportPersonalRecords.tsx';
 import { PassportAchievementGallery } from './PassportAchievementGallery.tsx';
+import { PassportTitleCollection } from './PassportTitleCollection.tsx';
 import { PassportAcademicArchive } from './PassportAcademicArchive.tsx';
 import { PassportMilestoneChronicle } from './PassportMilestoneChronicle.tsx';
+import { PassportLoadoutShowcase } from './PassportLoadoutShowcase.tsx';
 import { PassportIdentityShareCard } from './PassportIdentityShareCard.tsx';
 
 interface IdentityRevealPanelProps {
@@ -24,18 +26,20 @@ interface IdentityRevealPanelProps {
 }
 
 /**
- * Shared Passport 3.0 Hunter Identity layout used identically by Page Two
- * (Public Read-Only Portal) and Page One (Live Preview inside Passport Forge).
+ * Shared Hunter Identity layout used identically by Page Two (Public Read-Only Portal)
+ * and Page One (Live Preview inside Passport Forge).
  *
- * Section order:
- * 01. Cinematic Identity Hero
- * 02. Hunter Rank Showcase
- * 03. Progression Telemetry
- * 04. Personal Best Records
- * 05. Achievement Trophy Chamber
- * 06. Academic Achievement Archive
- * 07. Milestone Chronicle (initial 5 + View All)
- * 08. Shareable Identity Card
+ * Canonical 13-Section Order:
+ * 01. Cinematic Hunter Identity & 02. Overall Progression (Hero)
+ * 03. Full 21-Stage Rank Evolution & 04. Rank Evolution History
+ * 05. Featured Achievements & 06. Complete Achievement Trophy Chamber
+ * 07. Title Collection (strictly separated from Achievements)
+ * 08. Verified Progression Statistics
+ * 09. Academic Archive (strictly separated Study RPG / Hunter Academic)
+ * 10. Milestone Chronicle (initial 5 + View All + category filters)
+ * 11. Personal Best Records
+ * 12. Skill & Cosmetic Showcase
+ * 13. Public Identity Sharing Card
  */
 export const IdentityRevealPanel: React.FC<IdentityRevealPanelProps> = ({
   snapshot,
@@ -66,21 +70,21 @@ export const IdentityRevealPanel: React.FC<IdentityRevealPanelProps> = ({
         compact={compact}
       />
 
-      <PassportProgressionTelemetry
-        snapshot={snapshot}
-        world={world}
-        reducedMotion={reducedMotion}
-        compact={compact}
-      />
-
-      <PassportPersonalRecords
-        snapshot={snapshot}
-        world={world}
-        reducedMotion={reducedMotion}
-        compact={compact}
-      />
-
       <PassportAchievementGallery
+        snapshot={snapshot}
+        world={world}
+        reducedMotion={reducedMotion}
+        compact={compact}
+      />
+
+      <PassportTitleCollection
+        snapshot={snapshot}
+        world={world}
+        reducedMotion={reducedMotion}
+        compact={compact}
+      />
+
+      <PassportProgressionTelemetry
         snapshot={snapshot}
         world={world}
         reducedMotion={reducedMotion}
@@ -94,6 +98,20 @@ export const IdentityRevealPanel: React.FC<IdentityRevealPanelProps> = ({
       />
 
       <PassportMilestoneChronicle
+        snapshot={snapshot}
+        world={world}
+        reducedMotion={reducedMotion}
+        compact={compact}
+      />
+
+      <PassportPersonalRecords
+        snapshot={snapshot}
+        world={world}
+        reducedMotion={reducedMotion}
+        compact={compact}
+      />
+
+      <PassportLoadoutShowcase
         snapshot={snapshot}
         world={world}
         reducedMotion={reducedMotion}

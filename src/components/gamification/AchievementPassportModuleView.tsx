@@ -20,12 +20,27 @@ import {
   UNIFIED_RPG_UPDATED_EVENT,
 } from '../../features/gamification/unified/unifiedRpgStore.ts';
 import { getUnifiedRpgViewModel } from '../../features/gamification/unified/unifiedRpgViewModel.ts';
-import { resolveUnifiedStageArtwork } from '../../features/gamification/unified/unifiedSystemsEngine.ts';
+import {
+  getUnifiedStageDisplayLabel,
+  CORE_SKILL_TREE,
+  resolveUnifiedStageArtwork,
+} from '../../features/gamification/unified/unifiedSystemsEngine.ts';
+import { UNIFIED_RANK_STAGES } from '../../features/gamification/unified/unifiedRpgEngine.ts';
+import { COSMETIC_SHOP_CATALOG } from '../../features/gamification/unified/unifiedCoinWallet.ts';
+import type { UnifiedRankStageId } from '../../features/gamification/unified/unifiedRpgTypes.ts';
+import { loadSystemPopupState } from '../../features/gamification/systemPopup/systemPopupStore.ts';
+import type { Achievement as StudyRpgAchievement } from '../../features/gamification/types.ts';
 import { resolveWorldPresentation } from '../../features/gamification/worlds/worldRegistry.ts';
 import {
   DEFAULT_PASSPORT_VISIBILITY,
   type PassportVisibility,
+  type PublicAchievement,
+  type PublicCosmeticBadge,
+  type PublicMilestone,
   type PublicPersonalRecord,
+  type PublicRankHistoryEntry,
+  type PublicSkillBadge,
+  type PublicTitle,
 } from '../../features/achievement-passport/types.ts';
 import { resolveRankArtworkEntry } from './passport/artwork/RankArtworkManifest.ts';
 import { RankArtworkFrame } from './passport/artwork/RankArtworkFrame.tsx';
@@ -53,6 +68,68 @@ const NEVER_INCLUDED_ITEMS = [
   'Tasks text, calendar events & notes',
   'Personal Diary, Mistake Memory & Personal Memory OS',
 ];
+
+function mapStudyRpgAchievementCategory(
+  raw: StudyRpgAchievement['category']
+): NonNullable<PublicAchievement['category']> {
+  switch (raw) {
+    case 'tasks':
+      return 'quest';
+    case 'focus':
+      return 'focus';
+    case 'streaks':
+    case 'habits':
+      return 'consistency';
+    case 'academics':
+      return 'academic';
+    case 'milestones':
+    default:
+      return 'milestone';
+  }
+}
+
+interface ParsedStudyRpgCache {
+  studyRpgLevel?: number;
+  studyRpgXp?: number;
+  serverComparableXp?: number | null;
+  achievements: StudyRpgAchievement[];
+}
+
+function loadValidatedStudyRpgCache(uid: string): ParsedStudyRpgCache | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(`focusflow_rpg_cache_${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as {
+      profile?: { userId?: string };
+      progress?: { level?: unknown; totalXP?: unknown };
+      serverComparableXp?: unknown;
+      achievements?: unknown;
+    } | null;
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (parsed.profile?.userId && parsed.profile.userId !== uid) return null;
+    const lvl = parsed.progress?.level;
+    const xp = parsed.progress?.totalXP;
+    const comparable = parsed.serverComparableXp;
+    return {
+      ...(typeof lvl === 'number' && Number.isFinite(lvl) && lvl >= 1
+        ? { studyRpgLevel: Math.floor(lvl) }
+        : {}),
+      ...(typeof xp === 'number' && Number.isFinite(xp) && xp >= 0
+        ? { studyRpgXp: Math.floor(xp) }
+        : {}),
+      serverComparableXp:
+        typeof comparable === 'number' && Number.isFinite(comparable) && comparable >= 0
+          ? Math.floor(comparable)
+          : null,
+      achievements: Array.isArray(parsed.achievements)
+        ? (parsed.achievements as StudyRpgAchievement[])
+        : [],
+    };
+  } catch {
+    return null;
+  }
+}
 
 export const AchievementPassportModuleView: React.FC = () => {
   const { user, firebaseUser, isAuthenticated, settings, showToast, setCurrentTab } = useApp();
@@ -129,17 +206,21 @@ export const AchievementPassportModuleView: React.FC = () => {
   const skin = useMemo(() => getThemeSkin(themeOverride), [themeOverride]);
   const world = useMemo(() => resolveWorldPresentation(themeOverride), [themeOverride]);
 
+  // Read cached Study RPG snapshot strictly for this UID (never substitutes Unified Level for Study RPG Level)
+  const studyRpgCache = useMemo(() => loadValidatedStudyRpgCache(uid), [uid]);
+
   // Canonical Unified 21-stage Rank / Level / XP view model
   const unifiedVm = useMemo(
     () =>
       getUnifiedRpgViewModel({
         uid,
         worldId: themeOverride,
+        authoritativeStudyXp: studyRpgCache?.serverComparableXp ?? null,
         hunterState: hunter,
         serverSnapshot: unifiedServerSnap,
         serverSnapshotVerified: unifiedVerified,
       }),
-    [uid, themeOverride, hunter, unifiedServerSnap, unifiedVerified]
+    [uid, themeOverride, studyRpgCache?.serverComparableXp, hunter, unifiedServerSnap, unifiedVerified]
   );
 
   const unifiedArtwork = useMemo(
@@ -182,31 +263,164 @@ export const AchievementPassportModuleView: React.FC = () => {
 
   const passportSource: PassportSourceInput = useMemo(() => {
     const clearedDungeons = hunter.dungeons.filter((d) => d.status === 'cleared');
-    const unlockedBadges = titleEligibility
+
+    // FIX 4: Real unlocked Study RPG Achievements ONLY (finance achievements strictly excluded)
+    const realAchievements: Array<PublicAchievement & { unlocked: true }> = (
+      studyRpgCache?.achievements || []
+    )
+      .filter((a) => a && a.unlocked === true && a.category !== 'finance')
+      .map((a) => {
+        const unlockedAtMonth =
+          typeof a.unlockedAt === 'number' && Number.isFinite(a.unlockedAt) && a.unlockedAt > 0
+            ? new Date(a.unlockedAt).toISOString().slice(0, 7)
+            : undefined;
+        return {
+          id: a.id,
+          title: a.title,
+          description: a.description,
+          rarity: a.rarity || 'common',
+          category: mapStudyRpgAchievementCategory(a.category),
+          source: 'Study RPG',
+          unlocked: true as const,
+          ...(unlockedAtMonth ? { unlockedAtMonth } : {}),
+        };
+      });
+
+    // FIX 4: Hunter Titles kept strictly separate from Achievements
+    const unlockedTitles: PublicTitle[] = titleEligibility
       .filter((t) => t.unlocked)
       .map((t) => ({
-        id: `title_${t.id}`,
-        title: t.label,
-        description: t.requirement,
+        id: t.id,
+        label: t.label,
+        requirement: t.requirement,
         rarity: t.rarity,
-        unlocked: true,
+        equipped: t.label === hunter.equippedTitle,
         ...(t.unlockedAt ? { unlockedAtMonth: t.unlockedAt.slice(0, 7) } : {}),
       }));
-    const gateMilestones = clearedDungeons.slice(0, 20).map((d) => ({
-      id: `gate_${d.id}`,
-      title: d.title,
-      ...(d.clearedAt ? { occurredAtMonth: d.clearedAt.slice(0, 7) } : {}),
-      publishable: true,
-    }));
 
-    const academicMilestones = (hunter.academic?.unlockedMilestones || [])
+    // FIX 3: Real rank evolution history strictly from persisted RANK_EVOLUTION popup records
+    const popupState = loadSystemPopupState(uid);
+    const seenStages = new Set<string>();
+    const genuineRankHistory: PublicRankHistoryEntry[] = [];
+    for (const entry of popupState.history || []) {
+      if (entry.kind !== 'RANK_EVOLUTION' || !entry.newRankStageId) continue;
+      if (seenStages.has(entry.newRankStageId)) continue;
+      seenStages.add(entry.newRankStageId);
+      const fromRankCode = entry.previousRankStageId
+        ? getUnifiedStageDisplayLabel(themeOverride, entry.previousRankStageId as UnifiedRankStageId)
+        : undefined;
+      const toRankCode =
+        entry.newRankLabel ||
+        getUnifiedStageDisplayLabel(themeOverride, entry.newRankStageId as UnifiedRankStageId);
+      const promotedAtMonth =
+        typeof entry.createdAt === 'string' && /^\d{4}-\d{2}/.test(entry.createdAt)
+          ? entry.createdAt.slice(0, 7)
+          : undefined;
+      genuineRankHistory.push({
+        id: entry.id || `rank_hist_${entry.newRankStageId}`,
+        ...(fromRankCode ? { fromRankCode } : {}),
+        toRankCode,
+        ...(promotedAtMonth ? { promotedAtMonth } : {}),
+      });
+    }
+
+    // Section 12: Real unlocked Skills & Cosmetics from server snapshot matching this UID
+    const matchingServerSnap =
+      unifiedServerSnap && unifiedServerSnap.ownerUid === uid ? unifiedServerSnap : null;
+    const unlockedSkills: PublicSkillBadge[] = (
+      matchingServerSnap?.rpgState?.unlockedSkillIds || []
+    )
+      .map((skillId) => CORE_SKILL_TREE.find((n) => n.id === skillId))
+      .filter((n): n is (typeof CORE_SKILL_TREE)[number] => Boolean(n))
+      .map((node) => ({
+        id: node.id,
+        name: node.name,
+        branch: node.branch === 'ultimate' ? 'universal' : node.branch,
+        rarity: node.rarity,
+      }));
+
+    const equippedValues = new Set(
+      Object.values(matchingServerSnap?.inventory?.equippedBySlot || {}).filter(
+        (v): v is string => typeof v === 'string' && v.length > 0
+      )
+    );
+    const ownedCosmetics: PublicCosmeticBadge[] = (
+      matchingServerSnap?.inventory?.ownedItemIds || []
+    )
+      .map((itemId) => COSMETIC_SHOP_CATALOG.find((c) => c.id === itemId))
+      .filter((c): c is (typeof COSMETIC_SHOP_CATALOG)[number] => Boolean(c))
+      .map((item) => ({
+        id: item.id,
+        name: item.name,
+        slot: item.slot,
+        equipped: equippedValues.has(item.id),
+      }));
+
+    const gateMilestones: Array<PublicMilestone & { publishable: true }> = clearedDungeons
+      .slice(0, 20)
+      .map((d) => ({
+        id: `gate_${d.id}`,
+        title: d.title,
+        category: 'hunter' as const,
+        ...(d.clearedAt ? { occurredAtMonth: d.clearedAt.slice(0, 7) } : {}),
+        publishable: true as const,
+      }));
+
+    const academicMilestones: Array<PublicMilestone & { publishable: true }> = (
+      hunter.academic?.unlockedMilestones || []
+    )
       .slice(0, 20)
       .map((m) => ({
         id: m.id,
         title: m.title,
+        category: 'academic' as const,
         ...(m.unlockedAt ? { occurredAtMonth: m.unlockedAt.slice(0, 7) } : {}),
-        publishable: true,
+        publishable: true as const,
       }));
+
+    const rankMilestones: Array<PublicMilestone & { publishable: true }> = genuineRankHistory.map(
+      (h) => ({
+        id: `rank_${h.id}`,
+        title: `Rank Evolved: ${h.toRankCode}`,
+        category: 'hunter' as const,
+        ...(h.promotedAtMonth ? { occurredAtMonth: h.promotedAtMonth } : {}),
+        publishable: true as const,
+      })
+    );
+
+    const datedAchievementMilestones: Array<PublicMilestone & { publishable: true }> =
+      realAchievements
+        .filter((a) => Boolean(a.unlockedAtMonth))
+        .slice(0, 20)
+        .map((a) => ({
+          id: `ach_${a.id}`,
+          title: a.title,
+          category: 'achievement' as const,
+          occurredAtMonth: a.unlockedAtMonth,
+          publishable: true as const,
+        }));
+
+    // FIX 7: Deduplicated timeline across gates, academic milestones, rank promotions, and dated achievements
+    const seenTimelineIds = new Set<string>();
+    const dedupedTimeline: Array<PublicMilestone & { publishable: true }> = [];
+    for (const item of [
+      ...rankMilestones,
+      ...gateMilestones,
+      ...academicMilestones,
+      ...datedAchievementMilestones,
+    ]) {
+      if (seenTimelineIds.has(item.id)) continue;
+      seenTimelineIds.add(item.id);
+      dedupedTimeline.push(item);
+    }
+    dedupedTimeline.sort((a, b) => {
+      const ma = a.occurredAtMonth || '';
+      const mb = b.occurredAtMonth || '';
+      if (ma && mb) return mb.localeCompare(ma);
+      if (ma) return -1;
+      if (mb) return 1;
+      return 0;
+    });
 
     const useServerStats = unifiedVm.sourceAuthority === 'server_unified_rpg';
     const effectiveTopicsCount = useServerStats
@@ -227,6 +441,30 @@ export const AchievementPassportModuleView: React.FC = () => {
         valueText: `${verifiedMetrics.bestStreakDays} days`,
         description: 'Longest verified active habit streak',
         category: 'consistency',
+      });
+    }
+    if (
+      verifiedMetrics.longestFocusSessionMinutes !== undefined &&
+      verifiedMetrics.longestFocusSessionMinutes > 0
+    ) {
+      personalRecords.push({
+        id: 'rec_longest_focus',
+        label: 'Longest Focus Session',
+        valueText: `${verifiedMetrics.longestFocusSessionMinutes} min`,
+        description: 'Single longest verified completed work session',
+        category: 'focus',
+      });
+    }
+    if (
+      verifiedMetrics.bestDailyFocusMinutes !== undefined &&
+      verifiedMetrics.bestDailyFocusMinutes > 0
+    ) {
+      personalRecords.push({
+        id: 'rec_best_daily_focus',
+        label: 'Best Daily Focus',
+        valueText: `${verifiedMetrics.bestDailyFocusMinutes} min`,
+        description: 'Highest verified focus minutes in a single day',
+        category: 'focus',
       });
     }
     if (effectiveTopicsCount !== undefined && effectiveTopicsCount > 0) {
@@ -257,30 +495,52 @@ export const AchievementPassportModuleView: React.FC = () => {
       });
     }
 
+    const prevStageSpec =
+      unifiedVm.rankStageOrder > 1
+        ? UNIFIED_RANK_STAGES.find((s) => s.stageOrder === unifiedVm.rankStageOrder - 1)
+        : undefined;
+    const hasLegacyAcademic = (hunter.academic?.academicXp ?? 0) > 0;
+
     return {
       displayName: user?.name || firebaseUser?.displayName || 'FocusFlow Hunter',
       avatarUrl: firebaseUser?.photoURL ?? null,
       themeId: themeOverride,
       rankId: unifiedArtwork.artworkRankId,
+      rankStageId: unifiedVm.rankStageId,
+      rankStageOrder: unifiedVm.rankStageOrder,
       rankCode: unifiedVm.rankLabel,
       rankTitle: `${unifiedVm.rankTierId}-Tier · Stage ${unifiedVm.rankStageOrder}/21`,
       equippedTitle: hunter.equippedTitle || undefined,
+      ...(prevStageSpec
+        ? {
+            previousRankStageId: prevStageSpec.id,
+            previousRankCode: getUnifiedStageDisplayLabel(themeOverride, prevStageSpec.id),
+          }
+        : {}),
       ...(unifiedVm.nextStage && unifiedNextArtwork
         ? {
             nextRankId: unifiedNextArtwork.artworkRankId,
+            nextRankStageId: unifiedVm.nextStage.stageId,
             nextRankCode: unifiedVm.nextStage.label,
             nextRankTitle: unifiedVm.nextStage.requirementSummary,
-            nextRankRequirementPomodoros: 100,
-            currentRankBasePomodoros: 0,
-            rankProgressPomodoros: unifiedVm.rankPromotionPercent,
+            rankProgressPercent: unifiedVm.rankPromotionPercent,
+            rankRemainingRequirement: Math.max(0, 100 - unifiedVm.rankPromotionPercent),
           }
         : {}),
-      rankHistory: [],
+      rankHistory: genuineRankHistory,
+      // FIX 1: Explicit separation of Lifetime Overall XP vs current-level XP vs next-level requirement
       level: unifiedVm.overallLevel,
+      overallXp: unifiedVm.overallXp,
       xp: unifiedVm.currentLevelXp,
       xpToNextLevel: unifiedVm.levelXpRequired,
       totalFocusSessions: effectiveFocusSessions,
       totalFocusMinutes: effectiveFocusMinutes,
+      ...(verifiedMetrics.longestFocusSessionMinutes !== undefined
+        ? { longestFocusSessionMinutes: verifiedMetrics.longestFocusSessionMinutes }
+        : {}),
+      ...(verifiedMetrics.bestDailyFocusMinutes !== undefined
+        ? { bestDailyFocusMinutes: verifiedMetrics.bestDailyFocusMinutes }
+        : {}),
       completedQuestsCount: verifiedMetrics.completedQuestsCount,
       todayVerifiedPomodoros: verifiedMetrics.todayVerifiedPomodoros,
       clearedDungeonsCount: clearedDungeons.length,
@@ -288,15 +548,31 @@ export const AchievementPassportModuleView: React.FC = () => {
       completedRevisionsCount: unifiedVm.academic.revisionsCompleted,
       completedGoalsCount: unifiedVm.academic.goalsCompleted,
       verifiedStudySessionsCount: unifiedVm.academic.studySessionsCompleted,
-      studyRpgLevel: unifiedVm.overallLevel,
+      // FIX 5: Strictly separate Hunter Academic archive & real Study RPG cache (never copy unifiedVm.overallLevel)
+      ...(hasLegacyAcademic
+        ? {
+            academicLevel: hunter.academic?.academicLevel,
+            academicXp: hunter.academic?.academicXp,
+          }
+        : {}),
+      ...(studyRpgCache?.studyRpgLevel !== undefined
+        ? { studyRpgLevel: studyRpgCache.studyRpgLevel }
+        : {}),
+      ...(studyRpgCache?.studyRpgXp !== undefined
+        ? { studyRpgXp: studyRpgCache.studyRpgXp }
+        : {}),
       academicMilestones,
       habitConsistencyPct: verifiedMetrics.habitConsistencyPct,
       bestStreakDays: verifiedMetrics.bestStreakDays,
       personalRecords,
-      achievements: unlockedBadges,
-      timeline: gateMilestones,
+      achievements: realAchievements,
+      titles: unlockedTitles,
+      unlockedSkills,
+      ownedCosmetics,
+      timeline: dedupedTimeline,
     };
   }, [
+    uid,
     hunter,
     titleEligibility,
     verifiedMetrics,
@@ -304,6 +580,8 @@ export const AchievementPassportModuleView: React.FC = () => {
     firebaseUser?.displayName,
     firebaseUser?.photoURL,
     themeOverride,
+    studyRpgCache,
+    unifiedServerSnap,
     unifiedVm,
     unifiedArtwork,
     unifiedNextArtwork,

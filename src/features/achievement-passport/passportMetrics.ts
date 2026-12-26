@@ -1,12 +1,14 @@
 import type { FocusSession, Habit } from '../../types/index.ts';
 import type { StudyTopic } from '../../types/study.ts';
-import { addDays, DEFAULT_TIMEZONE, getTodayDateString } from '../../lib/dateTime.ts';
+import { addDays, DEFAULT_TIMEZONE, formatDateInTimezone, getTodayDateString } from '../../lib/dateTime.ts';
 import { computeHabitStreak, isHabitScheduledOnDate } from '../../lib/productivityIntelligence.ts';
 import type { HunterSystemState } from '../gamification/hunterSystemEngine.ts';
 
 export interface VerifiedPassportMetrics {
   totalFocusSessions: number;
   totalFocusMinutes?: number;
+  longestFocusSessionMinutes?: number;
+  bestDailyFocusMinutes?: number;
   focusMinutesStatus: 'verified' | 'incomplete' | 'none';
   completedQuestsCount?: number;
   todayVerifiedPomodoros: number;
@@ -138,6 +140,53 @@ export function computeVerifiedFocusSessionsCount(
 }
 
 /**
+ * Computes longest verified session and best single-day focus total from cached sessions.
+ * Strictly excludes breaks, interrupted/abandoned sessions, manual logs, imports, and deleted rows.
+ */
+export function computeVerifiedFocusRecords(
+  sessions: ReadonlyArray<FocusSession> | null | undefined,
+  timezone = DEFAULT_TIMEZONE
+): { longestFocusSessionMinutes?: number; bestDailyFocusMinutes?: number } {
+  if (!Array.isArray(sessions) || sessions.length === 0) return {};
+  let longestMins = 0;
+  const dailyTotals = new Map<string, number>();
+
+  for (const s of sessions) {
+    if (!s || s.deletedAt) continue;
+    if (s.mode && s.mode !== 'work') continue;
+    const isCompleted = s.status === 'completed' || (s.status === undefined && s.completed === true);
+    if (!isCompleted) continue;
+    if (s.endReason && s.endReason !== 'completed') continue;
+    if (s.source && !VERIFIED_SESSION_SOURCES.has(s.source)) continue;
+
+    let mins = 0;
+    if (typeof s.actualDurationSeconds === 'number' && Number.isFinite(s.actualDurationSeconds) && s.actualDurationSeconds > 0) {
+      mins = Math.floor(s.actualDurationSeconds / 60);
+    } else if (typeof s.durationMinutes === 'number' && Number.isFinite(s.durationMinutes) && s.durationMinutes > 0) {
+      mins = Math.floor(s.durationMinutes);
+    }
+    if (mins <= 0) continue;
+    if (mins > longestMins) longestMins = mins;
+
+    const stamp = s.endedAt || s.startedAt;
+    if (stamp) {
+      const dayKey = formatDateInTimezone(stamp, timezone);
+      dailyTotals.set(dayKey, (dailyTotals.get(dayKey) || 0) + mins);
+    }
+  }
+
+  let bestDaily = 0;
+  for (const v of dailyTotals.values()) {
+    if (v > bestDaily) bestDaily = v;
+  }
+
+  return {
+    ...(longestMins > 0 ? { longestFocusSessionMinutes: longestMins } : {}),
+    ...(bestDaily > 0 ? { bestDailyFocusMinutes: bestDaily } : {}),
+  };
+}
+
+/**
  * Aggregates truthful Passport metrics from local Hunter state + already-cached app data.
  * Never invents missing historical durations, quest counts, study counts, or habit percentages.
  */
@@ -187,10 +236,13 @@ export function computeVerifiedPassportMetrics(params: {
         : undefined;
 
   const habitAgg = computeHabitAggregateMetrics(cachedHabits, timezone, todayStr);
+  const focusRecords = computeVerifiedFocusRecords(cachedFocusSessions, timezone);
 
   return {
     totalFocusSessions,
     totalFocusMinutes,
+    longestFocusSessionMinutes: focusRecords.longestFocusSessionMinutes,
+    bestDailyFocusMinutes: focusRecords.bestDailyFocusMinutes,
     focusMinutesStatus,
     completedQuestsCount,
     todayVerifiedPomodoros: hunter.dailyQuests.pomodorosDone,
