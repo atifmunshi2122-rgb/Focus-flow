@@ -1,5 +1,16 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Bell, CheckCircle2, Coins, Plus, ShieldCheck, Sparkles, Zap } from 'lucide-react';
+import {
+  Bell,
+  CheckCircle2,
+  Coins,
+  Plus,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
+  Volume2,
+  VolumeX,
+  Zap,
+} from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { api } from '../../lib/api.ts';
 import {
@@ -13,6 +24,19 @@ import {
   updateSystemPopupPrefs,
   type SystemPopupState,
 } from '../../features/gamification/systemPopup/systemPopupStore.ts';
+import {
+  getSystemAudioEngineState,
+  listAvailableSystemVoices,
+  loadSystemAudioPrefs,
+  playSystemCue,
+  resetSystemAudioPrefs,
+  saveSystemAudioPrefs,
+  stopAllSystemVoice,
+  subscribeSystemAudioState,
+  unlockSystemAudio,
+  type SystemAudioEngineState,
+  type SystemAudioPrefs,
+} from '../../features/gamification/systemPopup/systemAudioEngine.ts';
 import { resolveOwnerUid } from '../../features/gamification/gameMode/gameModeStore.ts';
 import { getUnifiedRpgViewModel } from '../../features/gamification/unified/unifiedRpgViewModel.ts';
 import {
@@ -52,6 +76,82 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
   const [title, setTitle] = useState('');
   const [objectiveLabel, setObjectiveLabel] = useState('');
   const [target, setTarget] = useState(1);
+  const [audioPrefs, setAudioPrefs] = useState<SystemAudioPrefs>(() => loadSystemAudioPrefs(uid));
+  const [audioEngineState, setAudioEngineState] = useState<SystemAudioEngineState>(() =>
+    getSystemAudioEngineState()
+  );
+  const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [showAudioSettings, setShowAudioSettings] = useState(false);
+  const [audioStatusNote, setAudioStatusNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    setAudioPrefs(loadSystemAudioPrefs(uid));
+    return subscribeSystemAudioState((next) => setAudioEngineState(next));
+  }, [uid]);
+
+  useEffect(() => {
+    if (!showAudioSettings) return;
+    let active = true;
+    void listAvailableSystemVoices(600).then((voices) => {
+      if (active) setAvailableVoices(voices);
+    });
+    return () => {
+      active = false;
+    };
+  }, [showAudioSettings]);
+
+  const updateAudioPref = (patch: Partial<SystemAudioPrefs>) => {
+    const next = saveSystemAudioPrefs(uid, patch);
+    setAudioPrefs(next);
+    if (patch.muted !== undefined) {
+      if (patch.muted) stopAllSystemVoice();
+      setState(updateSystemPopupPrefs(uid, { soundMuted: patch.muted }));
+    }
+  };
+
+  const handleTestSystemSound = async () => {
+    setAudioStatusNote(null);
+    await unlockSystemAudio();
+    const effective = { ...audioPrefs, muted: state.prefs.soundMuted || audioPrefs.muted };
+    const res = await playSystemCue('level_up', effective, { sfxOnly: true });
+    if (effective.muted || !effective.soundEnabled) {
+      setAudioStatusNote('Unmute and enable Sound Effects to hear the chime.');
+    } else if (res.blockedByAutoplay) {
+      setAudioStatusNote('Browser blocked autoplay — click Enable Audio below.');
+    } else if (res.sfxPlayed) {
+      setAudioStatusNote('Played synthesized holographic SFX (0 XP/Coins awarded).');
+    } else {
+      setAudioStatusNote('Web Audio is unavailable in this browser.');
+    }
+  };
+
+  const handleTestSystemVoice = async () => {
+    setAudioStatusNote(null);
+    await unlockSystemAudio();
+    const effective = { ...audioPrefs, muted: state.prefs.soundMuted || audioPrefs.muted };
+    const res = await playSystemCue('system_online', effective, { voiceOnly: true });
+    if (effective.muted || !effective.voiceEnabled) {
+      setAudioStatusNote('Unmute and enable System Voice to test narration.');
+    } else if (res.blockedByAutoplay) {
+      setAudioStatusNote('Browser blocked autoplay — click Enable Audio below.');
+    } else if (res.voicePlayed) {
+      setAudioStatusNote(
+        res.voiceSource === 'mp3'
+          ? 'Played MP3 voice pack through Web Audio reverb (0 XP/Coins awarded).'
+          : 'Played browser TTS fallback (direct speech, no Web Audio reverb; 0 XP/Coins awarded).'
+      );
+    } else {
+      setAudioStatusNote(res.reason || 'Voice synthesis unavailable in this browser.');
+    }
+  };
+
+  const handleRestoreAudioDefaults = () => {
+    stopAllSystemVoice();
+    const defaults = resetSystemAudioPrefs(uid);
+    setAudioPrefs(defaults);
+    setState(updateSystemPopupPrefs(uid, { soundMuted: false }));
+    setAudioStatusNote('Audio preferences restored to defaults.');
+  };
 
   const vm = getUnifiedRpgViewModel({
     uid,
@@ -129,6 +229,16 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
             `Claimed "${questTitle}": +${res.coinsAwarded} Universal Coins (0 duplicate XP).`,
             'success'
           );
+          const periodKey = res.quests?.[questId]?.periodKey || 'current';
+          enqueueSystemNotification(uid, {
+            dedupeKey: `quest_reward_claimed_${questId}_${periodKey}`,
+            kind: 'REWARD_UNLOCKED',
+            title: `Quest Reward Claimed`,
+            description: `"${questTitle}" reward issued from server.`,
+            questId,
+            coinsAwarded: res.coinsAwarded,
+            important: true,
+          });
         } else if (res.status === 'already_claimed') {
           showToast('This quest reward has already been claimed.', 'info');
         } else if (res.status === 'self_reported_no_verified_reward') {
@@ -197,13 +307,25 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
             <ThemeButton
               size="sm"
               variant="secondary"
-              onClick={() =>
-                setState(
-                  updateSystemPopupPrefs(uid, { soundMuted: !state.prefs.soundMuted })
-                )
-              }
+              onClick={() => updateAudioPref({ muted: !state.prefs.soundMuted })}
             >
-              {state.prefs.soundMuted ? 'Sound: Muted' : 'Sound: On'}
+              {state.prefs.soundMuted ? (
+                <>
+                  <VolumeX className="h-3.5 w-3.5 mr-1 inline" /> Sound: Muted
+                </>
+              ) : (
+                <>
+                  <Volume2 className="h-3.5 w-3.5 mr-1 inline" /> Sound: On
+                </>
+              )}
+            </ThemeButton>
+            <ThemeButton
+              size="sm"
+              variant="secondary"
+              onClick={() => setShowAudioSettings((v) => !v)}
+              data-testid="toggle-system-audio-settings"
+            >
+              Audio &amp; Voice
             </ThemeButton>
             <ThemeButton
               size="sm"
@@ -220,6 +342,168 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
             </ThemeButton>
           </div>
         </div>
+
+        {showAudioSettings && (
+          <div
+            data-testid="system-audio-settings-panel"
+            className="rounded-xl border border-cyan-400/25 bg-cyan-500/5 p-4 space-y-3 text-xs"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-semibold flex items-center gap-2">
+                <Volume2 className="h-4 w-4 text-cyan-400" />
+                System Sound &amp; Voice Controls (Local Only)
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <ThemeBadge tone={audioEngineState.contextState === 'running' ? 'success' : 'neutral'}>
+                  Audio: {audioEngineState.contextState}
+                </ThemeBadge>
+                <ThemeBadge tone={audioEngineState.speechSupported ? 'info' : 'neutral'}>
+                  TTS: {audioEngineState.speechSupported ? 'Available' : 'Unsupported'}
+                </ThemeBadge>
+              </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <label className="flex items-center justify-between gap-2 rounded-lg border border-current/10 px-3 py-2 cursor-pointer">
+                <span>Sound Effects</span>
+                <input
+                  type="checkbox"
+                  checked={audioPrefs.soundEnabled && !state.prefs.soundMuted}
+                  onChange={(e) =>
+                    updateAudioPref({
+                      soundEnabled: e.target.checked,
+                      ...(e.target.checked && state.prefs.soundMuted ? { muted: false } : {}),
+                    })
+                  }
+                />
+              </label>
+              <label className="flex items-center justify-between gap-2 rounded-lg border border-current/10 px-3 py-2 cursor-pointer">
+                <span>System Voice</span>
+                <input
+                  type="checkbox"
+                  checked={audioPrefs.voiceEnabled && !state.prefs.soundMuted}
+                  onChange={(e) =>
+                    updateAudioPref({
+                      voiceEnabled: e.target.checked,
+                      ...(e.target.checked && state.prefs.soundMuted ? { muted: false } : {}),
+                    })
+                  }
+                />
+              </label>
+              <div className="rounded-lg border border-current/10 px-3 py-2 space-y-1">
+                <div className="flex justify-between text-[11px] opacity-80">
+                  <span>Master Volume</span>
+                  <span>{Math.round(audioPrefs.masterVolume * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={audioPrefs.masterVolume}
+                  onChange={(e) => updateAudioPref({ masterVolume: Number(e.target.value) })}
+                  className="w-full"
+                />
+              </div>
+              <div className="rounded-lg border border-current/10 px-3 py-2 space-y-1">
+                <div className="flex justify-between text-[11px] opacity-80">
+                  <span>SFX Volume</span>
+                  <span>{Math.round(audioPrefs.soundVolume * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={audioPrefs.soundVolume}
+                  onChange={(e) => updateAudioPref({ soundVolume: Number(e.target.value) })}
+                  className="w-full"
+                />
+              </div>
+              <div className="rounded-lg border border-current/10 px-3 py-2 space-y-1">
+                <div className="flex justify-between text-[11px] opacity-80">
+                  <span>Voice Volume</span>
+                  <span>{Math.round(audioPrefs.voiceVolume * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={audioPrefs.voiceVolume}
+                  onChange={(e) => updateAudioPref({ voiceVolume: Number(e.target.value) })}
+                  className="w-full"
+                />
+              </div>
+              <div className="rounded-lg border border-current/10 px-3 py-2 space-y-1">
+                <label htmlFor="system-voice-select" className="block text-[11px] opacity-80">
+                  Browser TTS Voice Fallback
+                </label>
+                <select
+                  id="system-voice-select"
+                  value={audioPrefs.selectedVoiceURI || ''}
+                  onChange={(e) =>
+                    updateAudioPref({ selectedVoiceURI: e.target.value || null })
+                  }
+                  className="ff-input w-full text-xs py-1"
+                >
+                  <option value="">Auto (best available voice)</option>
+                  {availableVoices.map((v) => (
+                    <option key={v.voiceURI} value={v.voiceURI}>
+                      {v.name} ({v.lang})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <ThemeButton
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => void handleTestSystemSound()}
+                  data-testid="test-system-sound-btn"
+                >
+                  Test System Sound
+                </ThemeButton>
+                <ThemeButton
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => void handleTestSystemVoice()}
+                  data-testid="test-system-voice-btn"
+                >
+                  Test System Voice
+                </ThemeButton>
+                {(audioEngineState.autoplayBlocked || audioEngineState.contextState === 'suspended') && (
+                  <ThemeButton
+                    size="sm"
+                    variant="primary"
+                    onClick={() => void unlockSystemAudio()}
+                  >
+                    Enable Audio
+                  </ThemeButton>
+                )}
+              </div>
+              <ThemeButton
+                size="sm"
+                variant="ghost"
+                onClick={handleRestoreAudioDefaults}
+              >
+                <RotateCcw className="h-3.5 w-3.5 mr-1 inline" /> Restore Defaults
+              </ThemeButton>
+            </div>
+
+            <p className="text-[11px] opacity-70">
+              Optional original MP3 clips placed in <code>public/audio/system/</code> are processed through Web Audio cathedral reverb. Browser <code>speechSynthesis</code> fallback runs directly without Web Audio reverb.
+            </p>
+            {audioStatusNote && (
+              <div className="text-[11px] font-medium text-cyan-700 dark:text-cyan-300">
+                {audioStatusNote}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Canonical Verified Unified Quests (Server-Persisted) */}
         <div className="grid gap-2.5 grid-cols-1 xl:grid-cols-2">

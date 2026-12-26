@@ -4301,6 +4301,15 @@ export const api = {
     } | null;
   }> => {
     try {
+      const uid = auth.currentUser?.uid ?? null;
+      let previousProfile: import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot | null = null;
+      if (uid) {
+        const { loadUnifiedServerSnapshot } = await import(
+          '../features/gamification/unified/unifiedRpgStore.ts'
+        );
+        previousProfile = loadUnifiedServerSnapshot(uid);
+      }
+
       const data = await request<{
         status: 'applied' | 'duplicate' | 'ineligible';
         reason?: string;
@@ -4311,6 +4320,19 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(event),
       });
+
+      if (uid && data?.status === 'applied' && data.profile && data.profile.ownerUid === uid) {
+        const { handleVerifiedUnifiedEventNotification } = await import(
+          '../features/gamification/systemPopup/systemPopupStore.ts'
+        );
+        handleVerifiedUnifiedEventNotification({
+          expectedOwnerUid: uid,
+          event,
+          result: data,
+          previousProfile,
+        });
+      }
+
       return { ok: true, statusCode: 200, retryable: false, data };
     } catch (err) {
       const rawStatus =
@@ -4829,21 +4851,29 @@ export const api = {
         body: JSON.stringify(payload),
       })) as import('../features/gamification/types.ts').AwardXPResponse | null;
       if (result && result.awarded) {
-        const { reconcileAuthoritativeXP, recordVerifiedActivityForQuests } = await import(
-          '../features/gamification/systemPopup/systemPopupStore.ts'
-        );
+        const uid = auth.currentUser?.uid ?? null;
+        const {
+          enqueueSystemNotification,
+          normalizeCanonicalPopupSourceKey,
+          reconcileAuthoritativeXP,
+          recordVerifiedActivityForQuests,
+        } = await import('../features/gamification/systemPopup/systemPopupStore.ts');
         if (result.profile && typeof result.profile.totalXP === 'number') {
-          reconcileAuthoritativeXP(
-            auth.currentUser?.uid ?? null,
-            result.profile.totalXP,
-            result.newLevel
-          );
+          reconcileAuthoritativeXP(uid, result.profile.totalXP, result.newLevel);
         }
-        recordVerifiedActivityForQuests(
-          auth.currentUser?.uid ?? null,
-          payload.source,
-          payload.sourceId
-        );
+        recordVerifiedActivityForQuests(uid, payload.source, payload.sourceId);
+        // Share the canonical source key with Unified event notifications so both handlers never duplicate
+        if (uid && result.xpAdded && result.xpAdded > 0) {
+          const canonicalKey = normalizeCanonicalPopupSourceKey(payload.source, payload.sourceId);
+          enqueueSystemNotification(uid, {
+            dedupeKey: `verified_activity_${canonicalKey}`,
+            kind: 'REWARD_UNLOCKED',
+            title: 'Verified Activity Completed',
+            description: 'Server-verified progress synced to your RPG profile.',
+            earnedXP: Math.floor(result.xpAdded),
+            sourceKey: canonicalKey,
+          });
+        }
       }
       return result;
     } catch {

@@ -1,7 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   CheckCircle2,
+  Coins,
+  Crown,
   Sparkles,
   Volume2,
   VolumeX,
@@ -11,19 +13,37 @@ import {
 import { useApp } from '../../../context/AppContext.tsx';
 import {
   acceptQuest,
-  dismissTopNotification,
+  dismissNotificationById,
   isUserCurrentlyTyping,
   loadSystemPopupState,
+  markNotificationDisplayed,
   SYSTEM_POPUP_EVENT,
   updateSystemPopupPrefs,
   type SystemPopupState,
 } from './systemPopupStore.ts';
+import {
+  getSystemAudioEngineState,
+  installFirstGestureAudioUnlock,
+  loadSystemAudioPrefs,
+  mapNotificationKindToCue,
+  playSystemCue,
+  saveSystemAudioPrefs,
+  stopAllSystemVoice,
+  subscribeSystemAudioState,
+  unlockSystemAudio,
+  type SystemAudioEngineState,
+} from './systemAudioEngine.ts';
 import {
   getThemeSkin,
   loadGameModeSettings,
   resolveOwnerUid,
 } from '../gameMode/gameModeStore.ts';
 import { useMotionPreferences } from '../../../components/ui/MotionPrimitives.tsx';
+
+function isDocumentVisible(): boolean {
+  if (typeof document === 'undefined') return true;
+  return document.visibilityState !== 'hidden';
+}
 
 export const SystemQuestPopup: React.FC = () => {
   const { user, firebaseUser } = useApp();
@@ -32,10 +52,25 @@ export const SystemQuestPopup: React.FC = () => {
 
   const [state, setState] = useState<SystemPopupState>(() => loadSystemPopupState(uid));
   const [typingDeferred, setTypingDeferred] = useState(false);
+  const [pageVisible, setPageVisible] = useState<boolean>(() => isDocumentVisible());
   const [animatedXp, setAnimatedXp] = useState(0);
+  const [audioState, setAudioState] = useState<SystemAudioEngineState>(() =>
+    getSystemAudioEngineState()
+  );
+  const [autoplayNoticeShown, setAutoplayNoticeShown] = useState(false);
+
+  const lastPlayedIdRef = useRef<string | null>(null);
+  const displayedIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    installFirstGestureAudioUnlock();
+    return subscribeSystemAudioState((next) => setAudioState(next));
+  }, []);
 
   useEffect(() => {
     setState(loadSystemPopupState(uid));
+    lastPlayedIdRef.current = null;
+    displayedIdRef.current = null;
     const onUpdate = (e: Event) => {
       const detail = (e as CustomEvent<SystemPopupState>).detail;
       if (detail && detail.uid === (uid?.trim() || 'usr_guest')) {
@@ -48,26 +83,67 @@ export const SystemQuestPopup: React.FC = () => {
 
   const current = state.queue[0] ?? null;
 
-  // Defer showing popup while the user is actively typing in any input/textarea
+  // Defer showing popup while the user is actively typing or tab is hidden.
+  // Re-evaluate on focusin, focusout, visibilitychange, and window focus so
+  // rollover notifications are never dropped or permanently skipped.
   useEffect(() => {
     if (!current) {
       setTypingDeferred(false);
+      setPageVisible(isDocumentVisible());
       return;
     }
-    const check = () => setTypingDeferred(isUserCurrentlyTyping());
-    check();
-    window.addEventListener('focusin', check);
-    window.addEventListener('focusout', check);
+    const recheck = () => {
+      setTypingDeferred(isUserCurrentlyTyping());
+      setPageVisible(isDocumentVisible());
+    };
+    recheck();
+    window.addEventListener('focusin', recheck);
+    window.addEventListener('focusout', recheck);
+    window.addEventListener('focus', recheck);
+    document.addEventListener('visibilitychange', recheck);
     return () => {
-      window.removeEventListener('focusin', check);
-      window.removeEventListener('focusout', check);
+      window.removeEventListener('focusin', recheck);
+      window.removeEventListener('focusout', recheck);
+      window.removeEventListener('focus', recheck);
+      document.removeEventListener('visibilitychange', recheck);
     };
   }, [current?.id]);
 
-  // Animated XP counter when QUEST_COMPLETED or LEVEL_UP appears
+  const isActuallyVisible = Boolean(current && !typingDeferred && pageVisible);
+
+  // Mark notification displayed STRICTLY when actually presented to the user
+  useEffect(() => {
+    if (!isActuallyVisible || !current) return;
+    if (displayedIdRef.current === current.id || current.displayedAt) return;
+    displayedIdRef.current = current.id;
+    markNotificationDisplayed(uid, current.id);
+  }, [isActuallyVisible, current?.id, current?.displayedAt, uid]);
+
+  // Play cinematic sound + optional voice ONCE per visible notification
+  useEffect(() => {
+    if (!isActuallyVisible || !current) return;
+    if (lastPlayedIdRef.current === current.id) return;
+    lastPlayedIdRef.current = current.id;
+
+    const audioPrefs = loadSystemAudioPrefs(uid);
+    const effectiveMuted = state.prefs.soundMuted || audioPrefs.muted;
+    if (effectiveMuted) {
+      stopAllSystemVoice();
+      return;
+    }
+
+    const cue = mapNotificationKindToCue(current.kind);
+    void playSystemCue(cue, { ...audioPrefs, muted: false }).then((res) => {
+      if (res.blockedByAutoplay && !autoplayNoticeShown) {
+        setAutoplayNoticeShown(true);
+      }
+    });
+  }, [isActuallyVisible, current?.id, current?.kind, uid, state.prefs.soundMuted, autoplayNoticeShown]);
+
+  // Animated XP counter when reward/quest/level notification appears
   useEffect(() => {
     const targetXp = current?.earnedXP ?? 0;
-    if (!current || targetXp <= 0) {
+    if (!isActuallyVisible || !current || targetXp <= 0) {
       setAnimatedXp(0);
       return;
     }
@@ -83,18 +159,41 @@ export const SystemQuestPopup: React.FC = () => {
       if (frame >= totalFrames) window.clearInterval(timer);
     }, 22);
     return () => window.clearInterval(timer);
-  }, [current?.id, current?.earnedXP, reducedMotion, state.prefs.animationsDisabled]);
+  }, [isActuallyVisible, current?.id, current?.earnedXP, reducedMotion, state.prefs.animationsDisabled]);
 
-  if (!current || typingDeferred) return null;
+  if (!isActuallyVisible || !current) return null;
 
   const gm = loadGameModeSettings(uid);
   const accentHex = gm.gameModeEnabled ? getThemeSkin(gm.activeTheme).accentHex : '#22D3EE';
   const noAnim = reducedMotion || state.prefs.animationsDisabled;
   const isNewQuest = current.kind === 'NEW_QUEST_AVAILABLE' && Boolean(current.questId);
+  const isRankUp = current.kind === 'RANK_EVOLUTION';
+  const isLevelUp = current.kind === 'LEVEL_UP';
+
+  const handleToggleMute = () => {
+    const nextMuted = !state.prefs.soundMuted;
+    saveSystemAudioPrefs(uid, { muted: nextMuted });
+    if (nextMuted) stopAllSystemVoice();
+    setState(updateSystemPopupPrefs(uid, { soundMuted: nextMuted }));
+  };
+
+  const handleDismiss = () => {
+    stopAllSystemVoice();
+    setState(dismissNotificationById(uid, current.id));
+  };
+
+  const handleEnableAudio = async () => {
+    const ok = await unlockSystemAudio();
+    if (ok && !state.prefs.soundMuted) {
+      const audioPrefs = loadSystemAudioPrefs(uid);
+      const cue = mapNotificationKindToCue(current.kind);
+      await playSystemCue(cue, { ...audioPrefs, muted: false });
+    }
+  };
 
   return (
     <div
-      className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm overflow-y-auto"
+      className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-md overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-label={current.header}
@@ -102,47 +201,97 @@ export const SystemQuestPopup: React.FC = () => {
       <AnimatePresence mode="wait">
         <motion.div
           key={current.id}
-          initial={noAnim ? false : { opacity: 0, scale: 0.92, y: 10 }}
+          initial={noAnim ? false : { opacity: 0, scale: 0.9, y: 14 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={noAnim ? { opacity: 0 } : { opacity: 0, scale: 0.94, y: -8 }}
-          transition={{ duration: noAnim ? 0 : 0.22 }}
-          className="relative my-auto w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-2xl border bg-[#060C1A]/95 p-5 text-slate-100 shadow-2xl"
+          exit={noAnim ? { opacity: 0 } : { opacity: 0, scale: 0.94, y: -10 }}
+          transition={{ duration: noAnim ? 0 : 0.28, ease: [0.16, 1, 0.3, 1] }}
+          className="relative my-auto w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-2xl border bg-[#050B18]/92 p-5 text-slate-100 shadow-2xl"
           style={{
-            borderColor: accentHex,
-            boxShadow: `0 0 32px ${accentHex}33, inset 0 0 24px rgba(59, 130, 246, 0.14)`,
+            borderColor: `${accentHex}CC`,
+            boxShadow: `0 0 42px ${accentHex}40, 0 0 1px ${accentHex}, inset 0 0 28px rgba(56, 189, 248, 0.14)`,
           }}
         >
-          {/* Subtle futuristic scanline texture */}
+          {/* Holographic double-frame inner glow */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 opacity-15"
+            className="pointer-events-none absolute inset-1.5 rounded-xl border opacity-35"
+            style={{ borderColor: accentHex }}
+          />
+
+          {/* Holographic corner brackets */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 left-0 h-5 w-5 rounded-tl-2xl border-t-2 border-l-2"
+            style={{ borderColor: accentHex }}
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 right-0 h-5 w-5 rounded-tr-2xl border-t-2 border-r-2"
+            style={{ borderColor: accentHex }}
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute bottom-0 left-0 h-5 w-5 rounded-bl-2xl border-b-2 border-l-2"
+            style={{ borderColor: accentHex }}
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute bottom-0 right-0 h-5 w-5 rounded-br-2xl border-b-2 border-r-2"
+            style={{ borderColor: accentHex }}
+          />
+
+          {/* Subtle scanline texture */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 rounded-2xl opacity-15"
             style={{
               backgroundImage:
-                'repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(34, 211, 238, 0.12) 2px, rgba(34, 211, 238, 0.12) 4px)',
+                'repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(34, 211, 238, 0.14) 2px, rgba(34, 211, 238, 0.14) 4px)',
             }}
           />
 
+          {/* Controlled holographic particles (disabled under reduced motion) */}
+          {!noAnim && (
+            <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden rounded-2xl">
+              {[0, 1, 2, 3].map((i) => (
+                <motion.span
+                  key={i}
+                  initial={{ opacity: 0.15, y: 12 }}
+                  animate={{ opacity: [0.15, 0.6, 0.15], y: [-6, -26, -6] }}
+                  transition={{ duration: 3.2 + i * 0.6, repeat: Infinity, ease: 'easeInOut', delay: i * 0.45 }}
+                  className="absolute h-1 w-1 rounded-full"
+                  style={{
+                    left: `${18 + i * 21}%`,
+                    bottom: `${14 + (i % 2) * 18}%`,
+                    backgroundColor: accentHex,
+                    boxShadow: `0 0 8px ${accentHex}`,
+                  }}
+                />
+              ))}
+            </div>
+          )}
+
           <div className="relative space-y-4">
-            <div className="flex items-center justify-between gap-2 border-b border-cyan-400/20 pb-2.5">
-              <div className="flex items-center gap-2">
-                <Zap className="h-4 w-4" style={{ color: accentHex }} />
+            <div className="flex items-center justify-between gap-2 border-b border-cyan-400/25 pb-2.5">
+              <div className="flex items-center gap-2 min-w-0">
+                {isRankUp ? (
+                  <Crown className="h-4 w-4 shrink-0" style={{ color: '#FBBF24' }} />
+                ) : (
+                  <Zap className="h-4 w-4 shrink-0" style={{ color: accentHex }} />
+                )}
                 <span
-                  className="font-mono text-xs font-bold tracking-[0.2em]"
-                  style={{ color: accentHex }}
+                  className="font-mono text-xs font-bold tracking-[0.22em] truncate"
+                  style={{ color: isRankUp ? '#FBBF24' : accentHex }}
                 >
                   {current.header}
                 </span>
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
-                  onClick={() =>
-                    setState(
-                      updateSystemPopupPrefs(uid, { soundMuted: !state.prefs.soundMuted })
-                    )
-                  }
-                  className="rounded-lg p-1 text-slate-300 hover:bg-white/10"
-                  title={state.prefs.soundMuted ? 'Unmute System Sound' : 'Mute System Sound'}
+                  onClick={handleToggleMute}
+                  className="rounded-lg p-1 text-slate-300 hover:bg-white/10 transition-colors"
+                  title={state.prefs.soundMuted ? 'Unmute System Sound & Voice' : 'Mute System Sound & Voice'}
                   aria-label="Toggle System Sound"
                 >
                   {state.prefs.soundMuted ? (
@@ -153,8 +302,8 @@ export const SystemQuestPopup: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setState(dismissTopNotification(uid))}
-                  className="rounded-lg p-1 text-slate-300 hover:bg-white/10"
+                  onClick={handleDismiss}
+                  className="rounded-lg p-1 text-slate-300 hover:bg-white/10 transition-colors"
                   aria-label="Dismiss Notification"
                 >
                   <X className="h-4 w-4" />
@@ -163,7 +312,14 @@ export const SystemQuestPopup: React.FC = () => {
             </div>
 
             <div className="space-y-1.5">
-              <div className="inline-flex items-center gap-1.5 rounded-md border border-cyan-400/30 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-widest text-cyan-200">
+              <div
+                className="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-widest"
+                style={{
+                  borderColor: `${accentHex}55`,
+                  backgroundColor: `${accentHex}1A`,
+                  color: isRankUp ? '#FDE68A' : '#A5F3FC',
+                }}
+              >
                 {current.kind.replace(/_/g, ' ')}
               </div>
               <h3 className="text-lg font-bold tracking-tight text-white">{current.title}</h3>
@@ -171,7 +327,7 @@ export const SystemQuestPopup: React.FC = () => {
             </div>
 
             {current.objectives && current.objectives.length > 0 && (
-              <div className="space-y-2 rounded-xl border border-blue-400/20 bg-slate-900/70 p-3 text-xs">
+              <div className="space-y-2 rounded-xl border border-blue-400/25 bg-slate-900/75 p-3 text-xs">
                 <div className="font-mono text-[10px] uppercase tracking-wider text-cyan-300">
                   Objectives
                 </div>
@@ -181,15 +337,15 @@ export const SystemQuestPopup: React.FC = () => {
                   return (
                     <div key={obj.id} className="space-y-1">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="flex items-center gap-1.5 text-slate-200">
+                        <span className="flex items-center gap-1.5 text-slate-200 min-w-0">
                           <CheckCircle2
-                            className={`h-3.5 w-3.5 ${
+                            className={`h-3.5 w-3.5 shrink-0 ${
                               done ? 'text-emerald-400' : 'text-slate-500'
                             }`}
                           />
-                          {obj.label}
+                          <span className="truncate">{obj.label}</span>
                         </span>
-                        <span className="font-mono text-[11px] text-cyan-200">
+                        <span className="font-mono text-[11px] text-cyan-200 shrink-0 tabular-nums">
                           {obj.current}/{obj.target}
                         </span>
                       </div>
@@ -205,20 +361,36 @@ export const SystemQuestPopup: React.FC = () => {
               </div>
             )}
 
-            {(current.rewardXP || current.earnedXP || current.newLevel) && (
+            {(current.rewardXP ||
+              current.earnedXP ||
+              current.coinsAwarded ||
+              current.newLevel ||
+              current.newRankLabel) && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-400/25 bg-cyan-500/10 px-3 py-2 text-xs">
-                {current.earnedXP ? (
-                  <span className="flex items-center gap-1.5 font-mono font-bold text-emerald-300">
-                    <Sparkles className="h-3.5 w-3.5" />+{animatedXp} XP EARNED
-                  </span>
-                ) : (
-                  <span className="font-mono font-semibold text-cyan-200">
-                    REWARD: +{current.rewardXP} XP
-                  </span>
-                )}
-                {current.newLevel && (
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {current.earnedXP ? (
+                    <span className="flex items-center gap-1.5 font-mono font-bold text-emerald-300 tabular-nums">
+                      <Sparkles className="h-3.5 w-3.5" />+{animatedXp} XP
+                    </span>
+                  ) : current.rewardXP ? (
+                    <span className="font-mono font-semibold text-cyan-200 tabular-nums">
+                      REWARD: +{current.rewardXP} XP
+                    </span>
+                  ) : null}
+                  {current.coinsAwarded ? (
+                    <span className="flex items-center gap-1 font-mono font-bold text-amber-300 tabular-nums">
+                      <Coins className="h-3.5 w-3.5" />+{current.coinsAwarded} Coins
+                    </span>
+                  ) : null}
+                </div>
+                {isLevelUp && current.newLevel && (
                   <span className="font-mono font-bold text-amber-300">
                     LV.{current.previousLevel} → LV.{current.newLevel}
+                  </span>
+                )}
+                {isRankUp && current.newRankLabel && (
+                  <span className="font-mono font-bold text-amber-300">
+                    → {current.newRankLabel}
                   </span>
                 )}
                 {state.queue.length > 1 && (
@@ -226,6 +398,20 @@ export const SystemQuestPopup: React.FC = () => {
                     +{state.queue.length - 1} queued
                   </span>
                 )}
+              </div>
+            )}
+
+            {/* One-time subtle prompt only if browser autoplay policy blocked audio */}
+            {audioState.autoplayBlocked && !state.prefs.soundMuted && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200">
+                <span>Browser blocked autoplay audio.</span>
+                <button
+                  type="button"
+                  onClick={() => void handleEnableAudio()}
+                  className="rounded border border-amber-300/50 px-2 py-0.5 font-semibold hover:bg-amber-400/15"
+                >
+                  Enable Audio
+                </button>
               </div>
             )}
 
@@ -249,14 +435,17 @@ export const SystemQuestPopup: React.FC = () => {
                   <>
                     <button
                       type="button"
-                      onClick={() => setState(dismissTopNotification(uid))}
+                      onClick={handleDismiss}
                       className="rounded-lg border border-white/20 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-white/10"
                     >
                       LATER
                     </button>
                     <button
                       type="button"
-                      onClick={() => setState(acceptQuest(uid, current.questId!).state)}
+                      onClick={() => {
+                        stopAllSystemVoice();
+                        setState(acceptQuest(uid, current.questId!).state);
+                      }}
                       className="rounded-lg px-3.5 py-1.5 text-xs font-bold text-slate-950 shadow-lg"
                       style={{ backgroundColor: accentHex }}
                     >
@@ -266,7 +455,7 @@ export const SystemQuestPopup: React.FC = () => {
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setState(dismissTopNotification(uid))}
+                    onClick={handleDismiss}
                     className="rounded-lg px-4 py-1.5 text-xs font-bold text-slate-950"
                     style={{ backgroundColor: accentHex }}
                   >

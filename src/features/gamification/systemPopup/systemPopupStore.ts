@@ -24,6 +24,8 @@ export type SystemNotificationKind =
   | 'REWARD_UNLOCKED'
   | 'ACHIEVEMENT_UNLOCKED'
   | 'LEVEL_UP'
+  | 'RANK_EVOLUTION'
+  | 'SYSTEM_ROLLOVER'
   | 'DAILY_MISSION_UPDATED'
   | 'WEEKLY_MISSION_AVAILABLE';
 
@@ -64,10 +66,16 @@ export interface SystemPopupNotification {
   objectives?: QuestObjective[];
   rewardXP?: number;
   earnedXP?: number;
+  coinsAwarded?: number;
   previousLevel?: number;
   newLevel?: number;
+  previousRankStageId?: string;
+  newRankStageId?: string;
+  newRankLabel?: string;
+  sourceKey?: string;
   important?: boolean;
   createdAt: string;
+  displayedAt?: string;
   dismissedAt?: string;
 }
 
@@ -89,6 +97,8 @@ export interface SystemPopupState {
   pendingOfflineSources?: string[];
   lastDailyKey?: string;
   lastWeeklyKey?: string;
+  lastKnownRankStageId?: string;
+  lastKnownRankStageOrder?: number;
   prefs: SystemPopupPrefs;
   updatedAt: string;
 }
@@ -283,11 +293,31 @@ export function ensureCurrentPeriodQuests(
   const newHistory = [...state.history];
   const seen = new Set(state.seenDedupeKeys);
 
+  // Emit one predictable daily rollover summary notice before individual period quests
+  if (needsDaily && freshDefaults.some((q) => q.cadence === 'daily')) {
+    const rolloverKey = `daily_rollover_${dailyKey}`;
+    if (!seen.has(rolloverKey)) {
+      const rolloverNotice: SystemPopupNotification = {
+        id: `syspop_roll_${dailyKey}`,
+        dedupeKey: rolloverKey,
+        kind: 'SYSTEM_ROLLOVER',
+        header: 'SYSTEM NOTIFICATION',
+        title: 'Daily Cycle Refreshed',
+        description: `New daily objectives are available for ${dailyKey} (${timezone}).`,
+        important: true,
+        createdAt: nowIso,
+      };
+      newQueue.push(rolloverNotice);
+      newHistory.unshift(rolloverNotice);
+      seen.add(rolloverKey);
+    }
+  }
+
   for (const q of freshDefaults) {
     const dedupeKey = `rollover_${q.id}`;
     if (!seen.has(dedupeKey)) {
       const notice: SystemPopupNotification = {
-        id: `syspop_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        id: `syspop_${q.id}`,
         dedupeKey,
         kind: q.cadence === 'weekly' ? 'WEEKLY_MISSION_AVAILABLE' : 'NEW_QUEST_AVAILABLE',
         header: 'SYSTEM NOTIFICATION',
@@ -587,19 +617,54 @@ export function enqueueSystemNotification(
   return { enqueued: true, state: next };
 }
 
-export function dismissTopNotification(uid: string | null | undefined): SystemPopupState {
+export function markNotificationDisplayed(
+  uid: string | null | undefined,
+  notificationId: string
+): SystemPopupState {
   const state = loadSystemPopupState(uid);
-  if (state.queue.length === 0) return state;
-  const [head, ...rest] = state.queue;
-  const dismissedAt = new Date().toISOString();
+  const idx = state.queue.findIndex((n) => n.id === notificationId);
+  if (idx === -1 || state.queue[idx].displayedAt) return state;
+  const displayedAt = new Date().toISOString();
+  const nextQueue = state.queue.map((n) => (n.id === notificationId ? { ...n, displayedAt } : n));
+  const nextHistory = state.history.map((h) =>
+    h.id === notificationId ? { ...h, displayedAt } : h
+  );
   const next: SystemPopupState = {
     ...state,
-    queue: rest,
-    history: state.history.map((h) => (h.id === head.id ? { ...h, dismissedAt } : h)),
+    queue: nextQueue,
+    history: nextHistory,
+    updatedAt: displayedAt,
+  };
+  saveSystemPopupState(next);
+  return next;
+}
+
+export function dismissNotificationById(
+  uid: string | null | undefined,
+  notificationId: string
+): SystemPopupState {
+  const state = loadSystemPopupState(uid);
+  const target = state.queue.find((n) => n.id === notificationId);
+  if (!target) return state;
+  const dismissedAt = new Date().toISOString();
+  const seen = state.seenDedupeKeys.includes(target.dedupeKey)
+    ? state.seenDedupeKeys
+    : [...state.seenDedupeKeys.slice(-250), target.dedupeKey];
+  const next: SystemPopupState = {
+    ...state,
+    queue: state.queue.filter((n) => n.id !== notificationId),
+    history: state.history.map((h) => (h.id === notificationId ? { ...h, dismissedAt } : h)),
+    seenDedupeKeys: seen,
     updatedAt: dismissedAt,
   };
   saveSystemPopupState(next);
   return next;
+}
+
+export function dismissTopNotification(uid: string | null | undefined): SystemPopupState {
+  const state = loadSystemPopupState(uid);
+  if (state.queue.length === 0) return state;
+  return dismissNotificationById(uid, state.queue[0].id);
 }
 
 export function acceptQuest(
@@ -804,9 +869,250 @@ const SOURCE_TO_SUFFIXES: Record<string, string[]> = {
 };
 
 /**
+ * Normalizes legacy `/gamification/award` sources and Unified event `sourceKey` values
+ * into one canonical deduplication key so both paths never produce duplicate popups
+ * for the same underlying user activity.
+ */
+export function normalizeCanonicalPopupSourceKey(sourceOrKey: string, sourceId?: string): string {
+  const raw = sourceId ? `${sourceOrKey}:${sourceId}` : sourceOrKey;
+  const sepIdx = raw.indexOf(':');
+  if (sepIdx === -1) return raw.trim();
+  const prefix = raw.slice(0, sepIdx).trim();
+  const id = raw.slice(sepIdx + 1).trim();
+  if (!id) return raw.trim();
+  switch (prefix) {
+    case 'task_completion':
+      return `task:${id}`;
+    case 'focus_session':
+      return `focus:${id}`;
+    case 'topic_completion':
+      return `topic:${id}`;
+    case 'daily_goal':
+      return `goal:${id}`;
+    case 'streak':
+      return `streak:${id}`;
+    default:
+      return `${prefix}:${id}`;
+  }
+}
+
+export interface UnifiedNotificationProfileSnapshot {
+  ownerUid: string;
+  overallXp: number;
+  overallLevel: number;
+  rankStageId: string;
+  rankStageOrder: number;
+  quests?: Record<string, { status: string; progress?: number; periodKey?: string }>;
+}
+
+const UNIFIED_ACTIVITY_LABELS: Record<string, { title: string; description: string }> = {
+  TASK_COMPLETED: {
+    title: 'Task Completed',
+    description: 'Verified task completion recorded on your Unified RPG profile.',
+  },
+  VERIFIED_FOCUS_SESSION_COMPLETED: {
+    title: 'Focus Session Verified',
+    description: 'Completed focus session synced to your Unified RPG profile.',
+  },
+  VERIFIED_STUDY_SESSION_COMPLETED: {
+    title: 'Study Session Verified',
+    description: 'Completed study session synced to your Unified RPG profile.',
+  },
+  STUDY_TOPIC_MASTERED: {
+    title: 'Study Topic Mastered',
+    description: 'Syllabus topic mastery verified on your Unified RPG profile.',
+  },
+  STUDY_GOAL_COMPLETED: {
+    title: 'Study Goal Completed',
+    description: 'Study goal verified and synced to your Unified RPG profile.',
+  },
+  STUDY_REVISION_COMPLETED: {
+    title: 'Study Revision Verified',
+    description: 'Revision cycle recorded on your Unified RPG profile.',
+  },
+  HABIT_COMPLETED: {
+    title: 'Habit Check-In Verified',
+    description: 'Habit completion confirmed on your Unified RPG profile.',
+  },
+  STREAK_MILESTONE_REACHED: {
+    title: 'Streak Milestone Reached',
+    description: 'Verified study streak milestone unlocked.',
+  },
+  ACHIEVEMENT_UNLOCKED: {
+    title: 'Achievement Unlocked',
+    description: 'A verified milestone achievement has been recorded.',
+  },
+};
+
+function formatRankStageLabel(stageId: string): string {
+  return stageId
+    .replace(/_MINUS/g, ' (−)')
+    .replace(/_PLUS/g, ' (+)')
+    .replace(/_/g, ' ');
+}
+
+/**
+ * Central, strictly server-confirmed Unified RPG -> System Popup bridge.
+ *
+ * Rules:
+ * - Only processes `result.status === 'applied'` (never duplicates, ineligible, or failed calls).
+ * - Requires non-empty matching `ownerUid` between expected caller and returned server profile.
+ * - Uses ONLY actual returned server values (never invents XP/Coins/Levels/Ranks).
+ * - Deduplicates across legacy `/gamification/award` and Unified `/gamification/unified-event`.
+ * - Level Up triggers ONLY on a verified before/after level increase.
+ * - Rank Evolution triggers ONLY on a verified before/after rank stage order increase.
+ */
+export function handleVerifiedUnifiedEventNotification(params: {
+  expectedOwnerUid: string | null | undefined;
+  event: {
+    eventId: string;
+    sourceKey: string;
+    type: string;
+    sourceRecordId: string;
+  };
+  result: {
+    status: 'applied' | 'duplicate' | 'ineligible';
+    xpAwarded: number;
+    coinsAwarded: number;
+    profile: UnifiedNotificationProfileSnapshot | null;
+  };
+  previousProfile?: UnifiedNotificationProfileSnapshot | null;
+}): { enqueuedCount: number; state: SystemPopupState } {
+  const uid = params.expectedOwnerUid?.trim() || '';
+  const state = loadSystemPopupState(uid || 'usr_guest');
+  if (!uid || uid === 'usr_guest' || uid.startsWith('gst_')) {
+    return { enqueuedCount: 0, state };
+  }
+  if (params.result.status !== 'applied') {
+    return { enqueuedCount: 0, state };
+  }
+  const nextProfile = params.result.profile;
+  if (!nextProfile || nextProfile.ownerUid !== uid) {
+    return { enqueuedCount: 0, state };
+  }
+  if (
+    typeof nextProfile.overallXp !== 'number' ||
+    !Number.isFinite(nextProfile.overallXp) ||
+    typeof nextProfile.overallLevel !== 'number' ||
+    !Number.isFinite(nextProfile.overallLevel)
+  ) {
+    return { enqueuedCount: 0, state };
+  }
+
+  let enqueuedCount = 0;
+  const canonicalKey = normalizeCanonicalPopupSourceKey(params.event.sourceKey);
+  const xpEarned = Math.max(0, Math.floor(Number(params.result.xpAwarded) || 0));
+  const coinsEarned = Math.max(0, Math.floor(Number(params.result.coinsAwarded) || 0));
+
+  // 1. Primary verified activity notification (deduped across legacy & Unified paths)
+  const label = UNIFIED_ACTIVITY_LABELS[params.event.type];
+  if (label && (xpEarned > 0 || coinsEarned > 0 || params.event.type === 'ACHIEVEMENT_UNLOCKED')) {
+    const primaryDedupeKey = `verified_activity_${canonicalKey}`;
+    const kind: SystemNotificationKind =
+      params.event.type === 'ACHIEVEMENT_UNLOCKED'
+        ? 'ACHIEVEMENT_UNLOCKED'
+        : 'REWARD_UNLOCKED';
+    const res = enqueueSystemNotification(uid, {
+      dedupeKey: primaryDedupeKey,
+      kind,
+      header: 'SYSTEM NOTIFICATION',
+      title: label.title,
+      description: label.description,
+      earnedXP: xpEarned > 0 ? xpEarned : undefined,
+      coinsAwarded: coinsEarned > 0 ? coinsEarned : undefined,
+      sourceKey: canonicalKey,
+      important: params.event.type === 'ACHIEVEMENT_UNLOCKED',
+    });
+    if (res.enqueued) enqueuedCount += 1;
+  }
+
+  // 2. Newly completed Unified Daily/Weekly Quests (verified before/after comparison)
+  const prevQuests = params.previousProfile?.quests;
+  const nextQuests = nextProfile.quests;
+  if (prevQuests && nextQuests) {
+    for (const [questId, qEntry] of Object.entries(nextQuests)) {
+      if (!qEntry || qEntry.status !== 'completed') continue;
+      const prevStatus = prevQuests[questId]?.status;
+      if (prevStatus === 'completed' || prevStatus === 'claimed') continue;
+      const periodKey = qEntry.periodKey || 'current';
+      const qRes = enqueueSystemNotification(uid, {
+        dedupeKey: `unified_quest_done_${questId}_${periodKey}`,
+        kind: 'QUEST_COMPLETED',
+        header: 'SYSTEM NOTIFICATION',
+        title: `Quest Completed`,
+        description: 'Open Unified Quest Center to claim your verified Coin reward.',
+        questId,
+        important: true,
+      });
+      if (qRes.enqueued) enqueuedCount += 1;
+    }
+  }
+
+  // 3. Verified Level Up (STRICT before/after server profile comparison only)
+  const prevProfile = params.previousProfile;
+  const hasTrustedPrevProfile = Boolean(prevProfile && prevProfile.ownerUid === uid);
+  if (
+    hasTrustedPrevProfile &&
+    typeof prevProfile!.overallLevel === 'number' &&
+    nextProfile.overallLevel > prevProfile!.overallLevel
+  ) {
+    const lvlRes = enqueueSystemNotification(uid, {
+      dedupeKey: `server_lvl_up_${nextProfile.overallLevel}`,
+      kind: 'LEVEL_UP',
+      header: 'SYSTEM NOTIFICATION',
+      title: `Level ${nextProfile.overallLevel} Reached!`,
+      description: `Server-verified progression: Lv.${prevProfile!.overallLevel} → Lv.${nextProfile.overallLevel}`,
+      previousLevel: prevProfile!.overallLevel,
+      newLevel: nextProfile.overallLevel,
+      earnedXP: xpEarned > 0 ? xpEarned : undefined,
+      important: true,
+    });
+    if (lvlRes.enqueued) enqueuedCount += 1;
+  }
+
+  // 4. Verified Rank Evolution (STRICT before/after server stageOrder comparison only)
+  if (
+    hasTrustedPrevProfile &&
+    typeof prevProfile!.rankStageOrder === 'number' &&
+    typeof nextProfile.rankStageOrder === 'number' &&
+    nextProfile.rankStageOrder > prevProfile!.rankStageOrder
+  ) {
+    const nextLabel = formatRankStageLabel(nextProfile.rankStageId);
+    const prevLabel = formatRankStageLabel(prevProfile!.rankStageId);
+    const rankRes = enqueueSystemNotification(uid, {
+      dedupeKey: `server_rank_up_${nextProfile.rankStageId}`,
+      kind: 'RANK_EVOLUTION',
+      header: 'SYSTEM ALERT',
+      title: `Rank Evolved: ${nextLabel}`,
+      description: `Verified 21-stage evolution: ${prevLabel} → ${nextLabel}`,
+      previousRankStageId: prevProfile!.rankStageId,
+      newRankStageId: nextProfile.rankStageId,
+      newRankLabel: nextLabel,
+      important: true,
+    });
+    if (rankRes.enqueued) enqueuedCount += 1;
+  }
+
+  // Persist latest verified baseline snapshots for future safe comparison
+  const latest = loadSystemPopupState(uid);
+  const updatedState: SystemPopupState = {
+    ...latest,
+    totalXP: Math.max(latest.isAuthoritativeXP ? latest.totalXP : 0, Math.floor(nextProfile.overallXp)),
+    level: Math.max(latest.isAuthoritativeXP ? latest.level : 1, Math.floor(nextProfile.overallLevel)),
+    isAuthoritativeXP: true,
+    lastKnownRankStageId: nextProfile.rankStageId,
+    lastKnownRankStageOrder: nextProfile.rankStageOrder,
+    updatedAt: new Date().toISOString(),
+  };
+  saveSystemPopupState(updatedState);
+
+  return { enqueuedCount, state: updatedState };
+}
+
+/**
  * Advances any active System Quests matching a server-verified completion source
  * (task_completion, focus_session, topic_completion, finance_review),
- * deduplicating strictly by (source, sourceId).
+ * deduplicating strictly by canonical (source, sourceId).
  */
 export function recordVerifiedActivityForQuests(
   uid: string | null | undefined,
@@ -818,8 +1124,9 @@ export function recordVerifiedActivityForQuests(
   if (!suffixes || suffixes.length === 0 || !sourceId) return state;
 
   const sourceKey = `${source}:${sourceId}`;
+  const canonicalKey = normalizeCanonicalPopupSourceKey(source, sourceId);
   const processed = state.processedSourceKeys ?? [];
-  if (processed.includes(sourceKey)) {
+  if (processed.includes(sourceKey) || processed.includes(canonicalKey)) {
     return state;
   }
 
@@ -833,8 +1140,10 @@ export function recordVerifiedActivityForQuests(
 
   state = {
     ...state,
-    processedSourceKeys: [...processed, sourceKey].slice(-200),
-    pendingOfflineSources: (state.pendingOfflineSources ?? []).filter((k) => k !== sourceKey),
+    processedSourceKeys: Array.from(new Set([...processed, sourceKey, canonicalKey])).slice(-200),
+    pendingOfflineSources: (state.pendingOfflineSources ?? []).filter(
+      (k) => k !== sourceKey && k !== canonicalKey
+    ),
     updatedAt: new Date().toISOString(),
   };
   saveSystemPopupState(state);

@@ -30,11 +30,13 @@ import {
 } from './gameMode/gameModeStore.ts';
 import type { UnifiedActivityEvent } from './unified/unifiedRpgTypes.ts';
 import {
+  loadUnifiedServerSnapshot,
   mapVerifiedEventToUnifiedEvent,
   recordUnifiedShadowEvent,
   saveUnifiedServerSnapshot,
   type UnifiedServerHydrationSnapshot,
 } from './unified/unifiedRpgStore.ts';
+import { handleVerifiedUnifiedEventNotification } from './systemPopup/systemPopupStore.ts';
 import { saveCachedAuthoritativeStudyXp } from './unified/unifiedRpgViewModel.ts';
 
 export const PROGRESSION_UPDATED_EVENT = 'ff-progression-updated';
@@ -382,10 +384,29 @@ export async function dispatchAndTrackProgressionEvent(
 
       if (mirroredByAwardRoute) {
         unifiedStatus = report.studyRpg.data?.awarded ? 'applied' : 'duplicate';
+        const prevProfile = loadUnifiedServerSnapshot(uid);
+        const mappedMirrorEvent = mapVerifiedEventToUnifiedEvent(event);
         const refreshFn = options?.refreshProfileFn ?? (() => api.getUnifiedRpgProfile());
         void refreshFn()
           .then((profile) => {
             if (profile && profile.ownerUid === uid) {
+              if (report.studyRpg.data?.awarded && mappedMirrorEvent) {
+                handleVerifiedUnifiedEventNotification({
+                  expectedOwnerUid: uid,
+                  event: mappedMirrorEvent,
+                  result: {
+                    status: 'applied',
+                    xpAwarded: Math.max(0, Math.floor(Number(report.studyRpg.data?.xpAdded) || 0)),
+                    coinsAwarded: Math.max(
+                      0,
+                      (profile.wallet?.totalEarned ?? 0) -
+                        (prevProfile?.wallet?.totalEarned ?? profile.wallet?.totalEarned ?? 0)
+                    ),
+                    profile,
+                  },
+                  previousProfile: prevProfile,
+                });
+              }
               saveUnifiedServerSnapshot(uid, profile);
               saveCachedAuthoritativeStudyXp(uid, profile.overallXp, {
                 allowLowerServerCorrection: true,
