@@ -178,28 +178,20 @@ test('Phase 3.2: shadow_stone destructive consume is blocked & hidden_dungeon_ke
   assert.equal(buyNoFunds.status, 'insufficient_funds');
   assert.equal(buyNoFunds.wallet.balance, 0);
 
+  // Hidden Dungeon Key MUST NOT be destructively burned by standalone use-relic
   const useKey = await useServerUnifiedRelic(db, uid, {
     relicId: 'hidden_dungeon_key',
     requestId: 'req_use_key_1',
   });
-  assert.equal(useKey.status, 'used');
-  assert.equal(useKey.rpgState.relicInventory.hidden_dungeon_key, 0);
+  assert.equal(useKey.status, 'invalid');
+  assert.equal(useKey.rpgState.relicInventory.hidden_dungeon_key, 1);
 
-  const useKeyDup = await useServerUnifiedRelic(db, uid, {
-    relicId: 'hidden_dungeon_key',
-    requestId: 'req_use_key_1',
-  });
-  assert.equal(useKeyDup.status, 'duplicate');
-
-  // Legacy dungeon_key alias works safely if inventory holds dungeon_key
-  const st = await loadUnifiedServerState(db, uid);
-  st.rpgState.relicInventory.dungeon_key = 1;
   const useAlias = await useServerUnifiedRelic(db, uid, {
     relicId: 'dungeon_key',
     requestId: 'req_use_alias_1',
   });
-  assert.equal(useAlias.status, 'used');
-  assert.equal(useAlias.rpgState.relicInventory.dungeon_key, 0);
+  assert.equal(useAlias.status, 'invalid');
+  assert.equal(useAlias.rpgState.relicInventory.hidden_dungeon_key, 1);
 });
 
 test('Phase 3.3: unique operation request IDs & HunterSystemView uses canonical catalogs for signed-in users', () => {

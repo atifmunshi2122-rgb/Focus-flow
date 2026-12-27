@@ -558,8 +558,8 @@ gamificationRouter.post('/gamification/unified-rpg/summon-ally', asyncHandler(as
     return;
   }
   const { name, origin, bonusStat, requestId } = req.body || {};
-  if (typeof name !== 'string' || !name.trim()) {
-    res.status(400).json({ error: 'Ally name is required' });
+  if (typeof name !== 'string' || !name.trim() || typeof requestId !== 'string' || !requestId.trim()) {
+    res.status(400).json({ error: 'Ally name and a stable requestId are required' });
     return;
   }
   try {
@@ -592,8 +592,8 @@ gamificationRouter.post('/gamification/unified-wallet/use-relic', asyncHandler(a
     return;
   }
   const { relicId, requestId } = req.body || {};
-  if (typeof relicId !== 'string' || !relicId.trim()) {
-    res.status(400).json({ error: 'relicId is required' });
+  if (typeof relicId !== 'string' || !relicId.trim() || typeof requestId !== 'string' || !requestId.trim()) {
+    res.status(400).json({ error: 'relicId and a stable requestId are required' });
     return;
   }
   try {
@@ -627,9 +627,11 @@ gamificationRouter.post('/gamification/unified-dungeons', asyncHandler(async (re
   if (
     typeof title !== 'string' ||
     !title.trim() ||
-    (grade !== 'normal' && grade !== 'hard' && grade !== 's_rank')
+    (grade !== 'normal' && grade !== 'hard' && grade !== 's_rank') ||
+    typeof requestId !== 'string' ||
+    !requestId.trim()
   ) {
-    res.status(400).json({ error: 'Valid Gate title and grade (normal|hard|s_rank) are required.' });
+    res.status(400).json({ error: 'Valid Gate title, grade (normal|hard|s_rank), and stable requestId are required.' });
     return;
   }
   try {

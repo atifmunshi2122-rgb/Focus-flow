@@ -423,10 +423,13 @@ export const SHOP_CATALOG: Record<ShopItemId, { name: string; priceCoins: number
   },
   shadow_stone: {
     name: 'Shadow Stone',
-    priceCoins: 120,
+    priceCoins:
+      CANONICAL_RELIC_ITEMS.find((i) => i.id === 'shadow_stone')?.costCoins ?? 100,
     effect: 'Used to summon a new Shadow Soldier',
   },
 };
+
+const STORAGE_PREFIX = 'ff_hunter_system_v1_';
 
 export const LOOT_CATALOG: Record<LootItemId, { name: string; effect: string }> = {
   recovery_potion: { name: 'Recovery Potion', effect: '+5 minutes to your next break' },
@@ -437,7 +440,7 @@ export const LOOT_CATALOG: Record<LootItemId, { name: string; effect: string }> 
   hidden_dungeon_key: { name: 'Hidden Dungeon Key', effect: 'Unlocks an S-Rank Red Gate challenge' },
 };
 
-const STORAGE_PREFIX = 'ff_hunter_system_v1_';
+import { CANONICAL_RELIC_ITEMS } from './unified/canonicalCatalog.ts';
 
 function getTodayYmd(timezone: string = DEFAULT_TIMEZONE): string {
   return getTodayDateString(timezone);

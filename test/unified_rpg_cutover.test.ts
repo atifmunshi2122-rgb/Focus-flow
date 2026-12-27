@@ -698,6 +698,7 @@ test('9. Phase 3 & 4 Server Relic Exchange, Skill Tree, Boss/Dungeon & Legion Al
     name: 'Igris',
     origin: 'Algorithm Marathon',
     bonusStat: 'INT',
+    requestId: 'req_summon_igris_cutover',
   });
   assert.equal(summonRes.status, 'summoned');
   assert.equal(summonRes.rpgState.relicInventory.shadow_stone, 0);

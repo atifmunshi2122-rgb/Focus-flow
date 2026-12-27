@@ -90,10 +90,10 @@ export const CANONICAL_RELIC_ITEMS: readonly CanonicalItemDefinition[] = [
   {
     id: 'hidden_dungeon_key',
     displayName: 'Hidden Dungeon Key',
-    description: 'Activates entry eligibility for your next Gate challenge.',
+    description: 'Consumed automatically when creating an eligible S-Rank Gate.',
     category: 'key',
     costCoins: 120,
-    allowedOperations: ['buy', 'use'],
+    allowedOperations: ['buy'],
     effectKey: 'activate_gate_key',
     effectVersion: 1,
     xpMultiplier: 0,

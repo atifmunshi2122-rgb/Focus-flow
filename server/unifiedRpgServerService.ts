@@ -1108,10 +1108,14 @@ async function verifyUnifiedEventAgainstDatabase(
         (r.status === 'mastered' || (r.repetition ?? 0) > 0)
     );
     if (!rev) return { ok: false, reason: 'unverified_source_record' };
+    const authoritativeRep = Math.max(1, Math.floor(Number(rev.repetition ?? 0)));
     const rf = rev as typeof rev & { lastReviewedAt?: string; updatedAt?: string };
     return {
       ok: true,
-      canonicalSourceKey: `revision:${sourceId}`,
+      // Occurrence-scoped identity derived strictly from persisted DB `rev.repetition`
+      // (never client-supplied metadata) so genuine 2nd/3rd revisions reward cleanly
+      // while replays of the same occurrence are permanently blocked.
+      canonicalSourceKey: `revision:${sourceId}:${authoritativeRep}`,
       verifiedOccurredAt: extractValidIsoTimestamp(rf.lastReviewedAt, rf.updatedAt),
     };
   }
@@ -1358,17 +1362,37 @@ export async function recordServerUnifiedEvent(
       };
     }
 
+    const activityPolicy = resolveUnifiedActivityPolicy(normalizedEvent);
+    const canonicalKey = verification.canonicalSourceKey || normalizedEvent.sourceKey;
+    const directCoinEventId = activityPolicy?.lifetimeUnique
+      ? `direct_coin:${canonicalKey}`
+      : `direct_coin:${normalizedEvent.eventId}`;
+
+    // Cross-pipeline idempotency guard: if Legacy Mirror already granted this exact
+    // canonical source key (even under a different eventId), block duplicate XP/Coins/Quests.
+    if (
+      activityPolicy?.lifetimeUnique &&
+      current.wallet.processedEventIds.includes(directCoinEventId)
+    ) {
+      return {
+        next: current,
+        changed: false,
+        result: {
+          status: 'duplicate',
+          reason: 'duplicate_canonical_source_coin_key',
+          xpAwarded: 0,
+          coinsAwarded: 0,
+          profile: buildUnifiedProfileResponse(current, serverOccurredAt, tz, maxAllowedLegacyCoins),
+        },
+      };
+    }
+
     const nextQuests = advanceQuestsForActivity(current.quests, normalizedEvent, tz);
     const nextRpgState = advanceRpgStateForActivity(current.rpgState, normalizedEvent);
     let nextWallet = current.wallet;
     let coinsAwarded = 0;
     const coinPolicy = resolveCoinRewardForActivity(normalizedEvent);
     if (coinPolicy) {
-      const activityPolicy = resolveUnifiedActivityPolicy(normalizedEvent);
-      const canonicalKey = verification.canonicalSourceKey || normalizedEvent.sourceKey;
-      const directCoinEventId = activityPolicy?.lifetimeUnique
-        ? `direct_coin:${canonicalKey}`
-        : `direct_coin:${normalizedEvent.eventId}`;
       const earnRes = earnUniversalCoins(nextWallet, {
         sourceEventId: directCoinEventId,
         amount: coinPolicy.amount,
@@ -1884,67 +1908,75 @@ export async function summonServerLegionAlly(
   const cleanOrigin = params.origin.trim().slice(0, 64) || 'Verified Milestone';
   const rawStat = params.bonusStat.trim().toUpperCase();
   const cleanStat = ALLOWED_ALLY_BONUS_STATS.has(rawStat) ? rawStat : '';
-  const cleanRequestId =
-    typeof params.requestId === 'string' && params.requestId.trim()
-      ? params.requestId.trim().slice(0, 96).replace(/[^a-zA-Z0-9_-]/g, '_')
-      : '';
-  if (!cleanName || !cleanStat) {
+  const rawReqId = typeof params.requestId === 'string' ? params.requestId.trim() : '';
+  if (!rawReqId) {
+    const current = await loadUnifiedServerState(db, userId);
+    return { status: 'invalid', rpgState: current.rpgState };
+  }
+  const cleanRequestId = rawReqId.slice(0, 96).replace(/[^a-zA-Z0-9_-]/g, '_');
+  if (!cleanName || !cleanStat || !cleanRequestId) {
     const current = await loadUnifiedServerState(db, userId);
     return { status: 'invalid', rpgState: current.rpgState };
   }
 
+  const scopedIdemKey = `legion_summon:${userId}:${cleanRequestId}`;
   return runUnifiedStateMutation<{
     status: 'summoned' | 'duplicate' | 'insufficient_stones' | 'invalid';
     ally?: UnifiedLegionAlly;
     rpgState: UnifiedRpgExtendedState;
-  }>(db, userId, (current) => {
-    // Idempotent retry: never consume a second Shadow Stone for the same requestId
-    if (cleanRequestId) {
+  }>(
+    db,
+    userId,
+    (current) => {
+      // Idempotent retry: never consume a second Shadow Stone for the same requestId
       const existingAlly = current.rpgState.legionSoldiers.find(
         (a) => a.id === `ally_${cleanRequestId}`
       );
-      if (existingAlly) {
+      if (existingAlly || current.wallet.processedEventIds.includes(scopedIdemKey)) {
         return {
           next: current,
           changed: false,
           result: { status: 'duplicate', ally: existingAlly, rpgState: current.rpgState },
         };
       }
-    }
-    const stones = current.rpgState.relicInventory.shadow_stone || 0;
-    if (stones < 1) {
-      return {
-        next: current,
-        changed: false,
-        result: { status: 'insufficient_stones', rpgState: current.rpgState },
+      const stones = current.rpgState.relicInventory.shadow_stone || 0;
+      if (stones < 1) {
+        return {
+          next: current,
+          changed: false,
+          result: { status: 'insufficient_stones', rpgState: current.rpgState },
+        };
+      }
+      const nowIso = new Date().toISOString();
+      const ally: UnifiedLegionAlly = {
+        id: `ally_${cleanRequestId}`,
+        name: cleanName,
+        origin: cleanOrigin,
+        rank: current.character.currentStageId,
+        bonusStat: cleanStat,
+        bonusAmount: 1,
+        summonedAt: nowIso,
       };
-    }
-    const nowIso = new Date().toISOString();
-    const ally: UnifiedLegionAlly = {
-      id: cleanRequestId
-        ? `ally_${cleanRequestId}`
-        : `ally_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      name: cleanName,
-      origin: cleanOrigin,
-      rank: current.character.currentStageId,
-      bonusStat: cleanStat,
-      bonusAmount: 1,
-      summonedAt: nowIso,
-    };
-    const nextRpgState: UnifiedRpgExtendedState = {
-      ...current.rpgState,
-      relicInventory: {
-        ...current.rpgState.relicInventory,
-        shadow_stone: stones - 1,
-      },
-      legionSoldiers: [ally, ...current.rpgState.legionSoldiers].slice(0, 100),
-    };
-    return {
-      next: { ...current, rpgState: nextRpgState },
-      changed: true,
-      result: { status: 'summoned', ally, rpgState: nextRpgState },
-    };
-  });
+      const nextRpgState: UnifiedRpgExtendedState = {
+        ...current.rpgState,
+        relicInventory: {
+          ...current.rpgState.relicInventory,
+          shadow_stone: stones - 1,
+        },
+        legionSoldiers: [ally, ...current.rpgState.legionSoldiers].slice(0, 100),
+      };
+      const nextWallet = {
+        ...current.wallet,
+        processedEventIds: [scopedIdemKey, ...current.wallet.processedEventIds],
+      };
+      return {
+        next: { ...current, rpgState: nextRpgState, wallet: nextWallet },
+        changed: true,
+        result: { status: 'summoned', ally, rpgState: nextRpgState },
+      };
+    },
+    { coinIdempotencyCheckKey: scopedIdemKey }
+  );
 }
 
 export async function useServerUnifiedRelic(
@@ -1969,95 +2001,121 @@ export async function useServerUnifiedRelic(
     };
   }
 
+  // Guardrail: Hidden Dungeon Keys are consumed atomically ONLY when creating an S-Rank Gate.
+  if (canonical?.id === 'hidden_dungeon_key') {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: 'invalid',
+      message: 'Hidden Dungeon Keys are consumed automatically when creating an S-Rank Gate.',
+      rpgState: current.rpgState,
+    };
+  }
+
   if (!canonical || !canonical.allowedOperations.includes('use')) {
     const current = await loadUnifiedServerState(db, userId);
     return { status: 'invalid', message: 'Unsupported consumable relic item.', rpgState: current.rpgState };
   }
 
-  const cleanRequestId =
-    typeof params.requestId === 'string' && params.requestId.trim()
-      ? `relic_use_${params.requestId.trim().slice(0, 96).replace(/[^a-zA-Z0-9_-]/g, '_')}`
-      : '';
+  const rawRequestId = typeof params.requestId === 'string' ? params.requestId.trim() : '';
+  if (!rawRequestId) {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: 'invalid',
+      message: 'A stable operation requestId is required to consume a relic.',
+      rpgState: current.rpgState,
+    };
+  }
+  const cleanRequestId = `relic_use:${userId}:${canonical.id}:${rawRequestId
+    .slice(0, 96)
+    .replace(/[^a-zA-Z0-9_-]/g, '_')}`;
 
   return runUnifiedStateMutation<{
     status: 'used' | 'duplicate' | 'insufficient_quantity' | 'invalid';
     message: string;
     rpgState: UnifiedRpgExtendedState;
-  }>(db, userId, (current) => {
-    if (cleanRequestId && current.wallet.processedEventIds.includes(cleanRequestId)) {
-      return {
-        next: current,
-        changed: false,
-        result: { status: 'duplicate' as const, message: 'Relic already used for this request.', rpgState: current.rpgState },
-      };
-    }
+  }>(
+    db,
+    userId,
+    (current) => {
+      if (current.wallet.processedEventIds.includes(cleanRequestId)) {
+        return {
+          next: current,
+          changed: false,
+          result: { status: 'duplicate' as const, message: 'Relic already used for this request.', rpgState: current.rpgState },
+        };
+      }
 
-    // Resolve inventory slot cleanly (supports legacy `dungeon_key` alias for `hidden_dungeon_key`).
-    const inventorySlot =
-      (current.rpgState.relicInventory[canonical.id] || 0) > 0
-        ? canonical.id
-        : canonical.legacyAliases.find((alias) => (current.rpgState.relicInventory[alias] || 0) > 0) ??
-          canonical.id;
+      // Resolve inventory slot cleanly (supports legacy `dungeon_key` alias where applicable).
+      const inventorySlot =
+        (current.rpgState.relicInventory[canonical.id] || 0) > 0
+          ? canonical.id
+          : canonical.legacyAliases.find((alias) => (current.rpgState.relicInventory[alias] || 0) > 0) ??
+            canonical.id;
 
-    const owned = current.rpgState.relicInventory[inventorySlot] || 0;
-    if (owned < 1) {
-      return {
-        next: current,
-        changed: false,
-        result: {
-          status: 'insufficient_quantity' as const,
-          message: `You do not have enough ${canonical.displayName}.`,
-          rpgState: current.rpgState,
-        },
-      };
-    }
+      const owned = current.rpgState.relicInventory[inventorySlot] || 0;
+      if (owned < 1) {
+        return {
+          next: current,
+          changed: false,
+          result: {
+            status: 'insufficient_quantity' as const,
+            message: `You do not have enough ${canonical.displayName}.`,
+            rpgState: current.rpgState,
+          },
+        };
+      }
 
-    let nextBoss = current.rpgState.activeBoss;
-    let message = `Consumed 1 ${canonical.displayName}.`;
+      let nextBoss = current.rpgState.activeBoss;
+      let message = `Consumed 1 ${canonical.displayName}.`;
 
-    if (canonical.id === 'health_potion' && !nextBoss.defeated) {
-      const bonusDmg = 10;
-      const dmgRes = applyBossDamageOnce(
-        nextBoss,
-        cleanRequestId || `relic_dmg_${Date.now()}`,
-        bonusDmg
-      );
-      nextBoss = dmgRes.boss;
-      message = `Used Health Potion for a +${bonusDmg} bonus strike against ${nextBoss.name}!`;
-    } else if (canonical.id === 'hidden_dungeon_key') {
-      message = 'Hidden Dungeon Key activated for your next Gate challenge.';
-    }
-
-    const existingDefeated = Array.isArray(current.rpgState.defeatedBossIds)
-      ? current.rpgState.defeatedBossIds
-      : [];
-    const defeatedBossIds =
-      nextBoss.defeated && !existingDefeated.includes(nextBoss.bossId)
-        ? [nextBoss.bossId, ...existingDefeated].slice(0, 50)
-        : existingDefeated;
-
-    const nextRpgState: UnifiedRpgExtendedState = {
-      ...current.rpgState,
-      relicInventory: {
-        ...current.rpgState.relicInventory,
-        [inventorySlot]: owned - 1,
-      },
-      activeBoss: nextBoss,
-      defeatedBossIds,
-    };
-    const nextWallet = cleanRequestId
-      ? {
-          ...current.wallet,
-          processedEventIds: [cleanRequestId, ...current.wallet.processedEventIds].slice(0, 500),
+      if (canonical.id === 'health_potion') {
+        if (!nextBoss || !nextBoss.bossId || nextBoss.defeated || nextBoss.currentHp <= 0) {
+          return {
+            next: current,
+            changed: false,
+            result: {
+              status: 'invalid' as const,
+              message: 'No active Boss to strike — Health Potion was not consumed.',
+              rpgState: current.rpgState,
+            },
+          };
         }
-      : current.wallet;
+        const bonusDmg = 10;
+        const dmgRes = applyBossDamageOnce(nextBoss, cleanRequestId, bonusDmg);
+        nextBoss = dmgRes.boss;
+        message = `Used Health Potion for a +${bonusDmg} bonus strike against ${nextBoss.name}!`;
+      }
 
-    return {
-      next: { ...current, rpgState: nextRpgState, wallet: nextWallet },
-      changed: true,
-      result: { status: 'used' as const, message, rpgState: nextRpgState },
-    };
-  });
+      const existingDefeated = Array.isArray(current.rpgState.defeatedBossIds)
+        ? current.rpgState.defeatedBossIds
+        : [];
+      const defeatedBossIds =
+        nextBoss.defeated && !existingDefeated.includes(nextBoss.bossId)
+          ? [nextBoss.bossId, ...existingDefeated].slice(0, 50)
+          : existingDefeated;
+
+      const nextRpgState: UnifiedRpgExtendedState = {
+        ...current.rpgState,
+        relicInventory: {
+          ...current.rpgState.relicInventory,
+          [inventorySlot]: owned - 1,
+        },
+        activeBoss: nextBoss,
+        defeatedBossIds,
+      };
+      const nextWallet = {
+        ...current.wallet,
+        processedEventIds: [cleanRequestId, ...current.wallet.processedEventIds],
+      };
+
+      return {
+        next: { ...current, rpgState: nextRpgState, wallet: nextWallet },
+        changed: true,
+        result: { status: 'used' as const, message, rpgState: nextRpgState },
+      };
+    },
+    { coinIdempotencyCheckKey: cleanRequestId }
+  );
 }
 
 const GATE_TARGETS_BY_GRADE: Readonly<Record<UnifiedDungeonGrade, number>> = {
@@ -2083,83 +2141,97 @@ export async function createServerDungeonRun(
     const current = await loadUnifiedServerState(db, userId);
     return { status: 'invalid', reason: 'Valid title and grade are required.', rpgState: current.rpgState };
   }
-  const cleanRequestId =
-    typeof params.requestId === 'string' && params.requestId.trim()
-      ? `run_${params.requestId.trim().slice(0, 96).replace(/[^a-zA-Z0-9_-]/g, '_')}`
-      : '';
+  const rawRequestId = typeof params.requestId === 'string' ? params.requestId.trim() : '';
+  if (!rawRequestId) {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: 'invalid',
+      reason: 'A stable operation requestId is required to create a Gate.',
+      rpgState: current.rpgState,
+    };
+  }
+  const cleanRequestId = `run_${rawRequestId.slice(0, 96).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+  const scopedGateKey = `dungeon_create:${userId}:${cleanRequestId}`;
 
   return runUnifiedStateMutation<{
     status: 'created' | 'duplicate' | 'not_eligible' | 'invalid';
     reason?: string;
     run?: UnifiedDungeonRun;
     rpgState: UnifiedRpgExtendedState;
-  }>(db, userId, (current) => {
-    const runs = Array.isArray(current.rpgState.dungeonRuns) ? current.rpgState.dungeonRuns : [];
-    if (cleanRequestId) {
+  }>(
+    db,
+    userId,
+    (current) => {
+      const runs = Array.isArray(current.rpgState.dungeonRuns) ? current.rpgState.dungeonRuns : [];
       const existing = runs.find((r) => r.runId === cleanRequestId);
-      if (existing) {
+      if (existing || current.wallet.processedEventIds.includes(scopedGateKey)) {
         return {
           next: current,
           changed: false,
           result: { status: 'duplicate', run: existing, rpgState: current.rpgState },
         };
       }
-    }
 
-    let consumedKey = false;
-    const nextInventory = { ...current.rpgState.relicInventory };
-    if (params.grade === 's_rank') {
-      const viaRank =
-        current.character.branchStats.combat.verifiedFocusSessions >=
-        S_RANK_GATE_MIN_VERIFIED_SESSIONS;
-      if (!viaRank) {
-        const keySlot =
-          (nextInventory.hidden_dungeon_key || 0) > 0
-            ? 'hidden_dungeon_key'
-            : (nextInventory.dungeon_key || 0) > 0
-            ? 'dungeon_key'
-            : null;
-        if (!keySlot) {
-          return {
-            next: current,
-            changed: false,
-            result: {
-              status: 'not_eligible',
-              reason: `S-Rank gates require ${S_RANK_GATE_MIN_VERIFIED_SESSIONS} verified focus sessions or 1 Hidden Dungeon Key.`,
-              rpgState: current.rpgState,
-            },
-          };
+      let consumedKey = false;
+      const nextInventory = { ...current.rpgState.relicInventory };
+      if (params.grade === 's_rank') {
+        const viaRank =
+          current.character.branchStats.combat.verifiedFocusSessions >=
+          S_RANK_GATE_MIN_VERIFIED_SESSIONS;
+        if (!viaRank) {
+          const keySlot =
+            (nextInventory.hidden_dungeon_key || 0) > 0
+              ? 'hidden_dungeon_key'
+              : (nextInventory.dungeon_key || 0) > 0
+              ? 'dungeon_key'
+              : null;
+          if (!keySlot) {
+            return {
+              next: current,
+              changed: false,
+              result: {
+                status: 'not_eligible',
+                reason: `S-Rank gates require ${S_RANK_GATE_MIN_VERIFIED_SESSIONS} verified focus sessions or 1 Hidden Dungeon Key.`,
+                rpgState: current.rpgState,
+              },
+            };
+          }
+          nextInventory[keySlot] = (nextInventory[keySlot] || 0) - 1;
+          consumedKey = true;
         }
-        nextInventory[keySlot] = (nextInventory[keySlot] || 0) - 1;
-        consumedKey = true;
       }
-    }
 
-    const newRun: UnifiedDungeonRun = {
-      runId: cleanRequestId || `run_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      title: cleanTitle,
-      grade: params.grade,
-      status: 'active',
-      targetVerifiedSessions: GATE_TARGETS_BY_GRADE[params.grade],
-      completedVerifiedSessions: 0,
-      linkedSourceIds: [],
-      createdAt: new Date().toISOString(),
-      rewardClaimed: false,
-      ...(consumedKey ? { consumedKey: true } : {}),
-    };
+      const newRun: UnifiedDungeonRun = {
+        runId: cleanRequestId,
+        title: cleanTitle,
+        grade: params.grade,
+        status: 'active',
+        targetVerifiedSessions: GATE_TARGETS_BY_GRADE[params.grade],
+        completedVerifiedSessions: 0,
+        linkedSourceIds: [],
+        createdAt: new Date().toISOString(),
+        rewardClaimed: false,
+        ...(consumedKey ? { consumedKey: true } : {}),
+      };
 
-    const nextRpgState: UnifiedRpgExtendedState = {
-      ...current.rpgState,
-      relicInventory: nextInventory,
-      dungeonRuns: [newRun, ...runs].slice(0, MAX_SERVER_DUNGEON_RUNS),
-    };
+      const nextRpgState: UnifiedRpgExtendedState = {
+        ...current.rpgState,
+        relicInventory: nextInventory,
+        dungeonRuns: [newRun, ...runs].slice(0, MAX_SERVER_DUNGEON_RUNS),
+      };
+      const nextWallet = {
+        ...current.wallet,
+        processedEventIds: [scopedGateKey, ...current.wallet.processedEventIds],
+      };
 
-    return {
-      next: { ...current, rpgState: nextRpgState },
-      changed: true,
-      result: { status: 'created', run: newRun, rpgState: nextRpgState },
-    };
-  });
+      return {
+        next: { ...current, rpgState: nextRpgState, wallet: nextWallet },
+        changed: true,
+        result: { status: 'created', run: newRun, rpgState: nextRpgState },
+      };
+    },
+    { coinIdempotencyCheckKey: scopedGateKey }
+  );
 }
 
 export async function claimServerDungeonRun(
