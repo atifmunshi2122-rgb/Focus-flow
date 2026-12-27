@@ -13,7 +13,8 @@ export const sonGeminiRouter = Router();
 // Server-side enforcement of the temporary AI lock (mirrors src/config/aiFeatureFlag.ts).
 // Set `FOCUSFLOW_AI_SERVER_ENABLED=true` ONLY when intentionally re-enabling AI.
 sonGeminiRouter.use((req: Request, res: Response, next) => {
-  if (!req.path.startsWith('/son-gemini')) {
+  const reqPath = typeof req.path === 'string' ? req.path : String(req.url || '').split('?')[0];
+  if (!reqPath.startsWith('/son-gemini')) {
     next();
     return;
   }

@@ -17,7 +17,8 @@ export const intelligenceRouter = Router();
 // Server-side enforcement of the temporary AI lock (mirrors src/config/aiFeatureFlag.ts).
 // Set `FOCUSFLOW_AI_SERVER_ENABLED=true` ONLY when intentionally re-enabling AI.
 intelligenceRouter.use((req: Request, res: Response, next) => {
-  if (!req.path.startsWith('/intelligence')) {
+  const reqPath = typeof req.path === 'string' ? req.path : String(req.url || '').split('?')[0];
+  if (!reqPath.startsWith('/intelligence')) {
     next();
     return;
   }

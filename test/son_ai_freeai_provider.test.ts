@@ -249,6 +249,7 @@ test('5. fetchWithBoundedRetry retries 429 with Retry-After and does NOT retry 4
 test('6. GET /son-gemini/status reports both Gemini & FreeAI readiness without leaking any secret keys', async () => {
   await withEnv(
     {
+      FOCUSFLOW_AI_SERVER_ENABLED: 'true',
       GEMINI_API_KEY: 'AIzaSy_SECRET_GEMINI_KEY_VALUE',
       FREEAI_API_KEY: 'sk-freeai-SECRET_KEY_VALUE',
       FREEAI_MODEL: 'auto/coding:free',
@@ -286,6 +287,7 @@ test('7. Strict no-silent-fallback: Gemini error returns error and NEVER falls b
   try {
     await withEnv(
       {
+        FOCUSFLOW_AI_SERVER_ENABLED: 'true',
         GEMINI_API_KEY: 'AIzaSy_TEST_GEMINI',
         FREEAI_API_KEY: 'sk-freeai-TEST',
         FREEAI_MODEL: 'auto/coding:free',
@@ -369,6 +371,7 @@ test('8. FreeAI POST /son-gemini/chat sends OpenAI-compatible payload with singl
   try {
     await withEnv(
       {
+        FOCUSFLOW_AI_SERVER_ENABLED: 'true',
         FREEAI_API_KEY: 'sk-freeai-test-key',
         FREEAI_MODEL: 'auto/coding:free',
       },
@@ -432,6 +435,7 @@ test('9. GET /son-gemini/models and POST /son-gemini/test-connection work for Fr
   try {
     await withEnv(
       {
+        FOCUSFLOW_AI_SERVER_ENABLED: 'true',
         FREEAI_API_KEY: 'sk-freeai-TOP-SECRET-999',
         FREEAI_MODEL: 'auto/coding:free',
       },

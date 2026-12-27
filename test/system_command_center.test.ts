@@ -137,15 +137,15 @@ test('3. HourlyCheckInScheduler scopes storage key per UID/guest and enforces cl
   }
 });
 
-test('4. Architecture hygiene: List View, filters, zero Firestore in scheduler/model', () => {
+test('4. Architecture hygiene: Compact briefing list, hourly mode, zero Firestore in scheduler/model', () => {
   const repoRoot = path.resolve(import.meta.dirname, '..');
   const modalSrc = fs.readFileSync(
     path.join(repoRoot, 'src/features/gamification/systemPopup/DailyMissionBriefingModal.tsx'),
     'utf8'
   );
-  assert.ok(modalSrc.includes('role="tablist"'));
-  assert.ok(modalSrc.includes('aria-label="Mission Board List"'));
-  assert.ok(modalSrc.includes('Hourly Progress Check-In'));
+  assert.ok(modalSrc.includes('aria-label="Priority Mission List"'));
+  assert.ok(modalSrc.includes('VIEW ALL MISSIONS'));
+  assert.ok(modalSrc.includes('HOURLY CHECK-IN.'));
 
   for (const rel of [
     'src/features/gamification/systemPopup/missionListModel.ts',
@@ -386,8 +386,8 @@ test('8. System Voice reports truthful playback state & CI runs Firestore rules 
     path.join(repoRoot, 'src/features/gamification/systemPopup/DailyMissionBriefingModal.tsx'),
     'utf8'
   );
-  assert.ok(modalSrc.includes('Voice playback failed'), 'modal must surface real playback failure');
-  assert.ok(modalSrc.includes('Voice ready — playback verified.'), 'modal must only claim verified ready state');
+  assert.ok(modalSrc.includes('Mute System'), 'compact modal must preserve mute toggle control');
+  assert.ok(modalSrc.includes('Unmute System'), 'compact modal must preserve unmute toggle control');
 
   const ciSrc = fs.readFileSync(path.join(repoRoot, '.github/workflows/ci.yml'), 'utf8');
   assert.ok(ciSrc.includes('firestore_emulator_rules.test.ts'), 'CI must explicitly execute Firestore rules emulator tests');

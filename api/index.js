@@ -28503,7 +28503,8 @@ vaultRouter.post("/joint-vaults/:vaultId/archive", asyncHandler(async (req, res)
 // server/routes/sonGemini.routes.ts
 var sonGeminiRouter = Router6();
 sonGeminiRouter.use((req, res, next) => {
-  if (!req.path.startsWith("/son-gemini")) {
+  const reqPath = typeof req.path === "string" ? req.path : String(req.url || "").split("?")[0];
+  if (!reqPath.startsWith("/son-gemini")) {
     next();
     return;
   }
@@ -29790,7 +29791,8 @@ async function invokeIntelligenceEmbeddings(params) {
 // server/routes/intelligence.routes.ts
 var intelligenceRouter = Router6();
 intelligenceRouter.use((req, res, next) => {
-  if (!req.path.startsWith("/intelligence")) {
+  const reqPath = typeof req.path === "string" ? req.path : String(req.url || "").split("?")[0];
+  if (!reqPath.startsWith("/intelligence")) {
     next();
     return;
   }
