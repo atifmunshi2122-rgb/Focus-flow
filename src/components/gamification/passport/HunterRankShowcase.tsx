@@ -17,6 +17,7 @@ interface HunterRankShowcaseProps {
   world: WorldPresentationAdapter;
   reducedMotion: boolean;
   compact?: boolean;
+  enable3D?: boolean;
 }
 
 export const HunterRankShowcase: React.FC<HunterRankShowcaseProps> = ({
@@ -24,6 +25,7 @@ export const HunterRankShowcase: React.FC<HunterRankShowcaseProps> = ({
   world,
   reducedMotion,
   compact = false,
+  enable3D = true,
 }) => {
   const hasCurrentRank = Boolean(snapshot.rankCode || snapshot.rankStageOrder);
   const hasCanonicalProgress = snapshot.rankProgressPercent !== undefined;
@@ -207,8 +209,14 @@ export const HunterRankShowcase: React.FC<HunterRankShowcaseProps> = ({
       </div>
 
       {/* Interactive 3D 21-Stage Rank Evolution Chamber */}
-      {resolvedStageOrder !== null && !compact && (
-        <Suspense fallback={null}>
+      {resolvedStageOrder !== null && enable3D && (
+        <Suspense
+          fallback={
+            <div className="grid h-[260px] place-items-center rounded-2xl border border-white/10 bg-slate-950/50 text-xs font-mono text-slate-400">
+              Loading 3D Rank Evolution Chamber…
+            </div>
+          }
+        >
           <LazyPassportRankChamber
             worldId={world.worldId}
             currentStageOrder={resolvedStageOrder}

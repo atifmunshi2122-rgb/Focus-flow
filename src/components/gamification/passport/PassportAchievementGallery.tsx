@@ -15,6 +15,7 @@ interface PassportAchievementGalleryProps {
   world: WorldPresentationAdapter;
   reducedMotion: boolean;
   compact?: boolean;
+  enable3D?: boolean;
 }
 
 const RARITY_ORDER: Record<PassportRarity, number> = {
@@ -53,6 +54,7 @@ export const PassportAchievementGallery: React.FC<PassportAchievementGalleryProp
   world,
   reducedMotion,
   compact = false,
+  enable3D = true,
 }) => {
   const achievements = snapshot.achievements;
   const [rarityFilter, setRarityFilter] = useState<'all' | PassportRarity>('all');
@@ -228,8 +230,14 @@ export const PassportAchievementGallery: React.FC<PassportAchievementGalleryProp
           </div>
         ) : (
           <div className="space-y-4">
-            {!compact && (
-              <Suspense fallback={null}>
+            {enable3D && (
+              <Suspense
+                fallback={
+                  <div className="grid h-[260px] place-items-center rounded-2xl border border-white/10 bg-slate-950/50 text-xs font-mono text-slate-400">
+                    Loading 3D Trophy Chamber…
+                  </div>
+                }
+              >
                 <LazyPassportTrophyChamber
                   worldId={world.worldId}
                   achievements={filtered}

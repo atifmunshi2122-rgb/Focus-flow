@@ -36,37 +36,31 @@ export function PassportCinematicEntrance({
   reducedMotion,
   delayMs = 0,
 }: PassportCinematicEntranceProps) {
-  const reveal = useMemo(() => {
-    if (reducedMotion) return { opacity: 1, transform: "scale(1)" };
-    return {
-      opacity: [0, 1],
-      transform: ["scale(0.85)", "scale(1)"],
-    };
-  }, [reducedMotion]);
-
-  const delay = useMemo(
-    () => ({ duration: 1.2, delay: delayMs / 1000, ease: PASSPORT_EASE }),
-    [delayMs]
-  );
-
   const accentStyle = {
-    "--passport-accent": worldAccentColor,
+    '--passport-accent': worldAccentColor,
   } as React.CSSProperties;
 
   return (
     <section
-      className="passport-cinematic-chamber relative overflow-hidden"
+      className={`passport-cinematic-chamber relative overflow-hidden ${
+        reducedMotion ? 'passport-reduced-motion' : ''
+      }`.trim()}
       style={accentStyle}
     >
       <motion.div
-        className="passport-cinematic-bg-reveal"
+        className="passport-cinematic-bg-reveal visible"
         style={{
           ...accentStyle,
-          background: `radial-gradient(circle at 50% 50%, rgba(255,255,255,0.04) 0%, transparent 70%)`,
+          background:
+            'radial-gradient(circle at 50% 50%, rgba(255,255,255,0.04) 0%, transparent 70%)',
         }}
-        initial={reducedMotion ? false : { opacity: 0, scale: 0.85 }}
-        animate={reveal}
-        transition={delay}
+        initial={reducedMotion ? false : { opacity: 0 }}
+        animate={{ opacity: 1 }}
+        transition={
+          reducedMotion
+            ? { duration: 0.01 }
+            : { duration: 0.65, delay: delayMs / 1000, ease: PASSPORT_EASE }
+        }
       />
       <div className="passport-cinematic-vignette" />
       <div className="relative z-10">{children}</div>
@@ -221,7 +215,7 @@ export function PassportWorldAura({
   delayMs = 0,
 }: PassportWorldAuraProps) {
   const delay = useMemo(
-    () => ({ duration: 1.2, delay: delayMs / 1000, ease: PASSPORT_EASE }),
+    () => ({ duration: 0.75, delay: delayMs / 1000, ease: PASSPORT_EASE }),
     [delayMs]
   );
 
@@ -229,7 +223,8 @@ export function PassportWorldAura({
 
   return (
     <motion.div
-      className={`passport-world-aura ${worldId}`}
+      aria-hidden="true"
+      className={`passport-world-aura visible ${worldId}`}
       initial={{ opacity: 0 }}
       animate={{ opacity: 0.35 }}
       transition={delay}
@@ -246,16 +241,22 @@ interface PassportSectionRevealProps {
   reducedMotion: boolean;
   delayMs?: number;
   threshold?: number;
+  className?: string;
 }
 
 export function PassportSectionReveal({
   children,
   reducedMotion,
   delayMs = 0,
-  threshold = 0.12,
+  threshold = 0.05,
+  className = '',
 }: PassportSectionRevealProps) {
   const ref = useRef<HTMLDivElement>(null);
-  const [isVisible, setIsVisible] = useState(reducedMotion);
+  const [isVisible, setIsVisible] = useState<boolean>(() => {
+    if (reducedMotion) return true;
+    if (typeof window === 'undefined' || !('IntersectionObserver' in window)) return true;
+    return false;
+  });
 
   useEffect(() => {
     if (reducedMotion) {
@@ -265,38 +266,44 @@ export function PassportSectionReveal({
     const el = ref.current;
     if (!el) return;
 
+    if (typeof window === 'undefined' || !('IntersectionObserver' in window)) {
+      setIsVisible(true);
+      return;
+    }
+
     const observer = new IntersectionObserver(
       (entries) => {
-        entries.forEach((entry) => {
-          if (entry.isIntersecting) {
-            setIsVisible(true);
-          }
-        });
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setIsVisible(true);
+          observer.unobserve(el);
+        }
       },
-      { threshold }
+      { threshold, rootMargin: '0px 0px -24px 0px' }
     );
 
     observer.observe(el);
     return () => observer.disconnect();
   }, [reducedMotion, threshold]);
 
+  const delayStyle =
+    !reducedMotion && delayMs > 0
+      ? ({ transitionDelay: `${Math.max(0, Math.min(delayMs, 900))}ms` } as React.CSSProperties)
+      : undefined;
+
   return (
-    <div ref={ref} className="passport-section-reveal">
-      <motion.div
-        initial={{ opacity: 0, y: 22, scale: 0.985 }}
-        animate={{
-          opacity: 1,
-          y: 0,
-          scale: 1,
-        }}
-        transition={{
-          duration: 0.6,
-          delay: delayMs / 1000,
-          ease: PASSPORT_EASE,
-        }}
-      >
-        {children}
-      </motion.div>
+    <div
+      ref={ref}
+      style={delayStyle}
+      className={[
+        'passport-section-reveal',
+        isVisible || reducedMotion ? 'passport-reveal-visible' : '',
+        reducedMotion ? 'passport-reduced-motion' : '',
+        className,
+      ]
+        .filter(Boolean)
+        .join(' ')}
+    >
+      {children}
     </div>
   );
 }
@@ -338,7 +345,8 @@ export function PassportQRBorderGlow({
   return (
     <div className="relative">
       <div
-        className="passport-qr-border-glow"
+        aria-hidden="true"
+        className={`passport-qr-border-glow ${isVisible ? 'visible' : ''}`.trim()}
         style={{ color: accentColor } as React.CSSProperties}
       />
       {children}

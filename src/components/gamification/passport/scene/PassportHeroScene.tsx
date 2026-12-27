@@ -20,6 +20,11 @@ class SceneErrorBoundary extends Component<
   static getDerivedStateFromError() {
     return { hasError: true };
   }
+  componentDidCatch(error: Error) {
+    if (import.meta.env?.DEV) {
+      console.warn('[PassportHeroScene] 3D scene fell back to 2D artwork:', error.message);
+    }
+  }
   render() {
     if (this.state.hasError) return this.props.fallback;
     return this.props.children;
@@ -86,7 +91,17 @@ export const PassportHeroScene: React.FC<PassportHeroSceneProps> = ({
       className={`pointer-events-none absolute inset-0 overflow-hidden ${className}`.trim()}
     >
       {canRenderCanvas && (
-        <SceneErrorBoundary fallback={null}>
+        <SceneErrorBoundary
+          fallback={
+            <div
+              role="status"
+              data-testid="passport-3d-fallback-notice"
+              className="pointer-events-none absolute top-2 right-2 z-20 rounded-full border border-white/15 bg-black/55 px-2.5 py-0.5 font-mono text-[10px] text-slate-300 backdrop-blur-md"
+            >
+              2D Fallback Active
+            </div>
+          }
+        >
           <Canvas
             shadows={quality.shadowMapSize > 0}
             dpr={quality.dpr}

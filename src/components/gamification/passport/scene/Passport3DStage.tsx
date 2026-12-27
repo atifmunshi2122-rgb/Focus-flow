@@ -19,6 +19,11 @@ class StageErrorBoundary extends Component<
   static getDerivedStateFromError() {
     return { hasError: true };
   }
+  componentDidCatch(error: Error) {
+    if (import.meta.env?.DEV) {
+      console.warn('[Passport3DStage] 3D chamber error — falling back cleanly:', error.message);
+    }
+  }
   render() {
     if (this.state.hasError) return this.props.fallback;
     return this.props.children;
@@ -112,7 +117,19 @@ export const Passport3DStage: React.FC<Passport3DStageProps> = ({
       aria-label={ariaLabel}
       className={`relative w-full overflow-hidden rounded-2xl border border-white/12 bg-slate-950/75 shadow-inner ${heightClassName} ${className}`.trim()}
     >
-      <StageErrorBoundary fallback={fallback}>
+      <StageErrorBoundary
+        fallback={
+          fallback ?? (
+            <div
+              role="status"
+              data-testid={`${testId}-fallback`}
+              className="grid h-full w-full place-items-center bg-slate-950/75 px-4 text-center text-xs font-mono text-slate-300"
+            >
+              3D view unavailable — showing full 2D Passport details below.
+            </div>
+          )
+        }
+      >
         <Canvas
           shadows={quality.shadowMapSize > 0}
           dpr={quality.dpr}

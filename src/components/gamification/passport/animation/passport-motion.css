@@ -136,13 +136,14 @@
 
 .passport-world-aura {
   position: absolute;
-  inset: -20%;
+  inset: -12%;
   z-index: 0;
   pointer-events: none;
-  border-radius: 50%;
-  filter: blur(40px);
+  border-radius: inherit;
+  filter: blur(28px);
   opacity: 0;
-  transition: opacity 1.2s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 0.75s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity;
 }
 
 .passport-world-aura.visible {
@@ -205,14 +206,14 @@
 
 .passport-section-reveal {
   opacity: 0;
-  transform: translateY(22px) scale(0.985);
-  transition: opacity 0.6s cubic-bezier(0.22, 1, 0.36, 1),
-              transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+  transform: translate3d(0, 16px, 0);
+  transition: opacity 0.55s cubic-bezier(0.22, 1, 0.36, 1),
+              transform 0.55s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .passport-section-reveal.passport-reveal-visible {
   opacity: 1;
-  transform: translateY(0) scale(1);
+  transform: translate3d(0, 0, 0);
 }
 
 .passport-reduced-motion .passport-section-reveal,

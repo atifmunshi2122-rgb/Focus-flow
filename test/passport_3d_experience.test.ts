@@ -122,3 +122,51 @@ test('6. Passport views lazy-load 3D chambers inside Suspense and preserve QR pi
   );
   assert.ok(qrSrc.includes("imageRendering: 'pixelated'"));
 });
+
+test('7. Blank-preview regression: PassportSectionReveal binds passport-reveal-visible, handles reduced-motion & missing IntersectionObserver', () => {
+  const motionSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'src/components/gamification/passport/animation/PassportMotion.tsx'),
+    'utf8'
+  );
+  assert.ok(motionSrc.includes("'passport-reveal-visible'"), 'Must apply passport-reveal-visible class');
+  assert.ok(motionSrc.includes("isVisible || reducedMotion ? 'passport-reveal-visible'"), 'Must tie visible class to isVisible/reducedMotion');
+  assert.ok(motionSrc.includes("!('IntersectionObserver' in window)"), 'Must handle missing IntersectionObserver');
+  assert.ok(motionSrc.includes('observer.unobserve(el)'), 'Once revealed, must unobserve instead of hiding again');
+  assert.ok(motionSrc.includes("isVisible ? 'visible' : ''"), 'PassportQRBorderGlow must bind visible class');
+});
+
+test('8. Owner preview matches public portal: compact mode does not suppress enable3DChambers & ErrorBoundaries have visible fallbacks', () => {
+  const moduleSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'src/components/gamification/AchievementPassportModuleView.tsx'),
+    'utf8'
+  );
+  assert.ok(moduleSrc.includes('enable3DChambers'), 'Owner preview must explicitly pass enable3DChambers');
+  assert.ok(moduleSrc.includes('Full Preview'), 'Owner preview must expose Full Preview action');
+  assert.ok(moduleSrc.includes('No publishable fields selected'), 'Must show visible empty state when all toggles off');
+
+  const panelSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'src/components/gamification/passport/IdentityRevealPanel.tsx'),
+    'utf8'
+  );
+  assert.ok(panelSrc.includes('enable3D={enable3DChambers}'), 'IdentityRevealPanel must forward enable3DChambers');
+
+  const rankSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'src/components/gamification/passport/HunterRankShowcase.tsx'),
+    'utf8'
+  );
+  assert.ok(rankSrc.includes('resolvedStageOrder !== null && enable3D'), 'Rank chamber must gate on enable3D, not !compact');
+
+  const heroSceneSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'src/components/gamification/passport/scene/PassportHeroScene.tsx'),
+    'utf8'
+  );
+  assert.equal(heroSceneSrc.includes('fallback={null}'), false, 'PassportHeroScene ErrorBoundary must not silently render null');
+  assert.ok(heroSceneSrc.includes('componentDidCatch'));
+
+  const stageSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'src/components/gamification/passport/scene/Passport3DStage.tsx'),
+    'utf8'
+  );
+  assert.ok(stageSrc.includes('componentDidCatch'));
+  assert.ok(stageSrc.includes('3D view unavailable'));
+});

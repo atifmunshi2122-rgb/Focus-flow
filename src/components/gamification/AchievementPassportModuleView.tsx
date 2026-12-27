@@ -1,6 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
-import { Eye, Lock, Palette, RotateCcw, Shield, Sparkles } from 'lucide-react';
+import { Eye, Lock, Maximize2, Palette, RotateCcw, Shield, Sparkles, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { api } from '../../lib/api.ts';
 import { clientDataCache } from '../../lib/dataCache.ts';
@@ -209,6 +209,16 @@ export const AchievementPassportModuleView: React.FC = () => {
   const [liveVisibility, setLiveVisibility] = useState<PassportVisibility>(
     DEFAULT_PASSPORT_VISIBILITY
   );
+  const [fullPreviewOpen, setFullPreviewOpen] = useState(false);
+
+  useEffect(() => {
+    if (!fullPreviewOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFullPreviewOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [fullPreviewOpen]);
 
   const handleVisibilityChange = useCallback((next: PassportVisibility) => {
     setLiveVisibility(next);
@@ -850,10 +860,22 @@ export const AchievementPassportModuleView: React.FC = () => {
               <Eye className="h-4 w-4" style={{ color: world.palette.primaryAccent }} />
               <span>Live Public Identity Portal Preview</span>
             </div>
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/30 bg-emerald-500/10 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-300">
-              <Shield className="h-3 w-3" />
-              Owner-published FocusFlow snapshot
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {previewSnapshot && (
+                <button
+                  type="button"
+                  onClick={() => setFullPreviewOpen(true)}
+                  className="cursor-pointer inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/8 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-white hover:bg-white/15 transition-colors"
+                >
+                  <Maximize2 className="h-3 w-3" aria-hidden="true" />
+                  Full Preview
+                </button>
+              )}
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/30 bg-emerald-500/10 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                <Shield className="h-3 w-3" />
+                Owner-published FocusFlow snapshot
+              </span>
+            </div>
           </div>
 
           <section
@@ -873,32 +895,43 @@ export const AchievementPassportModuleView: React.FC = () => {
 
             <div className="relative z-10">
               {previewSnapshot ? (
-                <PassportSectionReveal reducedMotion={reducedMotion} delayMs={400}>
-                  <IdentityRevealPanel
-                    snapshot={previewSnapshot}
-                    reducedMotion={reducedMotion}
-                    allow3DTilt={false}
-                    compact
-                    showUnavailableMetricsNotice
-                    renderAvatar={(avatarUrl, displayName) => (
-                      <div
-                        className="relative shrink-0 rounded-2xl p-[2px]"
-                        style={{
-                          background: `linear-gradient(135deg, ${world.palette.primaryAccent}, ${world.palette.secondaryAccent})`,
-                        }}
-                      >
-                        <img
-                          src={avatarUrl}
-                          alt={`${displayName || 'FocusFlow hunter'} preview avatar`}
-                          width={52}
-                          height={52}
-                          referrerPolicy="no-referrer"
-                          className="h-12 w-12 rounded-[14px] bg-slate-950 object-cover"
-                        />
-                      </div>
-                    )}
-                  />
-                </PassportSectionReveal>
+                Object.values(liveVisibility).some(Boolean) ? (
+                  <PassportSectionReveal reducedMotion={reducedMotion} delayMs={120}>
+                    <IdentityRevealPanel
+                      snapshot={previewSnapshot}
+                      reducedMotion={reducedMotion}
+                      allow3DTilt={false}
+                      compact
+                      enable3DChambers
+                      showUnavailableMetricsNotice
+                      renderAvatar={(avatarUrl, displayName) => (
+                        <div
+                          className="relative shrink-0 rounded-2xl p-[2px]"
+                          style={{
+                            background: `linear-gradient(135deg, ${world.palette.primaryAccent}, ${world.palette.secondaryAccent})`,
+                          }}
+                        >
+                          <img
+                            src={avatarUrl}
+                            alt={`${displayName || 'FocusFlow hunter'} preview avatar`}
+                            width={52}
+                            height={52}
+                            referrerPolicy="no-referrer"
+                            className="h-12 w-12 rounded-[14px] bg-slate-950 object-cover"
+                          />
+                        </div>
+                      )}
+                    />
+                  </PassportSectionReveal>
+                ) : (
+                  <div
+                    role="status"
+                    className="rounded-2xl border border-dashed border-white/20 bg-black/30 p-6 text-center text-xs text-slate-300"
+                  >
+                    No publishable fields selected. Enable one or more toggles in the Allowlist
+                    Field Matrix to preview your public Hunter Identity.
+                  </div>
+                )
               ) : (
                 <div
                   role="alert"
@@ -933,6 +966,63 @@ export const AchievementPassportModuleView: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Full-Screen Owner Preview matching Public Read-Only Portal */}
+      {fullPreviewOpen && previewSnapshot && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Full-Screen Public Passport Preview"
+          className="fixed inset-0 z-[98] overflow-y-auto bg-black/90 p-4 sm:p-8 backdrop-blur-md"
+          onClick={() => setFullPreviewOpen(false)}
+        >
+          <div
+            className="mx-auto max-w-5xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="sticky top-0 z-30 flex items-center justify-between gap-3 rounded-2xl border border-white/15 bg-slate-950/90 px-4 py-2.5 backdrop-blur-xl">
+              <div className="flex items-center gap-2 font-mono text-xs font-bold uppercase tracking-[0.2em] text-slate-200">
+                <Eye className="h-4 w-4" style={{ color: world.palette.primaryAccent }} />
+                <span>Full-Screen Public Passport Preview</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFullPreviewOpen(false)}
+                aria-label="Close full-screen preview"
+                className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/20"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                Close
+              </button>
+            </div>
+            <IdentityRevealPanel
+              snapshot={previewSnapshot}
+              reducedMotion={reducedMotion}
+              allow3DTilt={passportMotion.allow3DTilt}
+              compact={false}
+              enable3DChambers
+              showUnavailableMetricsNotice
+              renderAvatar={(avatarUrl, displayName) => (
+                <div
+                  className="relative shrink-0 rounded-2xl p-[2px]"
+                  style={{
+                    background: `linear-gradient(135deg, ${world.palette.primaryAccent}, ${world.palette.secondaryAccent})`,
+                  }}
+                >
+                  <img
+                    src={avatarUrl}
+                    alt={`${displayName || 'FocusFlow hunter'} full preview avatar`}
+                    width={76}
+                    height={76}
+                    referrerPolicy="no-referrer"
+                    className="h-16 w-16 rounded-[14px] bg-slate-950 object-cover sm:h-[76px] sm:w-[76px]"
+                  />
+                </div>
+              )}
+            />
+          </div>
+        </div>
+      )}
     </motion.div>
   );
 };

@@ -14,6 +14,7 @@ interface PassportMilestoneChronicleProps {
   world: WorldPresentationAdapter;
   reducedMotion: boolean;
   compact?: boolean;
+  enable3D?: boolean;
 }
 
 const INITIAL_VISIBLE_COUNT = 5;
@@ -27,6 +28,7 @@ export const PassportMilestoneChronicle: React.FC<PassportMilestoneChronicleProp
   world,
   reducedMotion,
   compact = false,
+  enable3D = true,
 }) => {
   const [expanded, setExpanded] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
@@ -105,8 +107,14 @@ export const PassportMilestoneChronicle: React.FC<PassportMilestoneChronicleProp
         )}
       </div>
 
-      {!compact && visibleItems.length > 0 && (
-        <Suspense fallback={null}>
+      {enable3D && visibleItems.length > 0 && (
+        <Suspense
+          fallback={
+            <div className="grid h-[200px] place-items-center rounded-2xl border border-white/10 bg-slate-950/50 text-xs font-mono text-slate-400">
+              Loading 3D Milestone Pathway…
+            </div>
+          }
+        >
           <LazyPassportMilestoneScene
             worldId={world.worldId}
             milestones={visibleItems}

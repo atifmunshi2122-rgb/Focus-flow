@@ -20,6 +20,7 @@ interface IdentityRevealPanelProps {
   reducedMotion: boolean;
   allow3DTilt: boolean;
   compact?: boolean;
+  enable3DChambers?: boolean;
   showUnavailableMetricsNotice?: boolean;
   shareUrl?: string;
   renderAvatar?: (avatarUrl: string, displayName?: string) => React.ReactNode;
@@ -46,6 +47,7 @@ export const IdentityRevealPanel: React.FC<IdentityRevealPanelProps> = ({
   reducedMotion,
   allow3DTilt,
   compact = false,
+  enable3DChambers = true,
   shareUrl,
   renderAvatar,
 }) => {
@@ -68,6 +70,7 @@ export const IdentityRevealPanel: React.FC<IdentityRevealPanelProps> = ({
         world={world}
         reducedMotion={reducedMotion}
         compact={compact}
+        enable3D={enable3DChambers}
       />
 
       <PassportAchievementGallery
@@ -75,6 +78,7 @@ export const IdentityRevealPanel: React.FC<IdentityRevealPanelProps> = ({
         world={world}
         reducedMotion={reducedMotion}
         compact={compact}
+        enable3D={enable3DChambers}
       />
 
       <PassportTitleCollection
@@ -102,6 +106,7 @@ export const IdentityRevealPanel: React.FC<IdentityRevealPanelProps> = ({
         world={world}
         reducedMotion={reducedMotion}
         compact={compact}
+        enable3D={enable3DChambers}
       />
 
       <PassportPersonalRecords
