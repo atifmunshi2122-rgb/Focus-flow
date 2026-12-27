@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   AlertTriangle,
@@ -25,10 +25,17 @@ import type {
   BriefingTasksSummary,
   ClassifiedBriefingTask,
 } from './dailyMissionBriefing.ts';
+import {
+  filterAndSortMissions,
+  getMissionProgressPercent,
+  mapSystemQuestToMissionRow,
+  type MissionFilter,
+  type MissionRow,
+} from './missionListModel.ts';
 import type { SystemAudioEngineState } from './systemAudioEngine.ts';
-import type { SystemQuest } from './systemPopupStore.ts';
 
 export interface DailyMissionBriefingModalProps {
+  mode?: 'launch_briefing' | 'hourly_checkin';
   accentHex: string;
   themeLabel?: string;
   todayStr: string;
@@ -56,61 +63,72 @@ export interface DailyMissionBriefingModalProps {
   onDismiss: () => void;
 }
 
-function renderQuestRow(
-  q: SystemQuest,
+function renderMissionListRow(
+  row: MissionRow,
   accentHex: string,
   onAccept: (id: string) => void
 ) {
-  const obj = q.objectives?.[0];
-  const cur = obj?.current ?? 0;
-  const target = Math.max(1, obj?.target ?? 1);
-  const pct = Math.min(100, Math.round((cur / target) * 100));
-  const done = q.status === 'completed' || cur >= target;
+  const pct = getMissionProgressPercent(row);
+  const done = row.status === 'completed' || row.status === 'claimed' || row.progress >= row.target;
 
   return (
-    <div
-      key={q.id}
-      className="rounded-xl border border-white/10 bg-slate-900/65 p-3 space-y-2 backdrop-blur-md"
+    <li
+      key={row.id}
+      className="flex flex-col gap-1.5 px-3 py-2.5 border-b border-white/8 last:border-b-0 hover:bg-white/[0.03] transition-colors"
     >
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0 space-y-0.5">
+      <div className="flex items-center justify-between gap-2 min-w-0">
+        <div className="min-w-0 flex-1 space-y-0.5">
           <div className="flex flex-wrap items-center gap-1.5">
             <span
               className="rounded px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wider"
               style={{
                 backgroundColor:
-                  q.cadence === 'weekly'
+                  row.cadence === 'weekly'
                     ? 'rgba(168,85,247,0.18)'
                     : `${accentHex}22`,
-                color: q.cadence === 'weekly' ? '#E9D5FF' : '#E0F2FE',
+                color: row.cadence === 'weekly' ? '#E9D5FF' : '#E0F2FE',
               }}
             >
-              {q.cadence}
+              {row.cadence}
+            </span>
+            <span className="rounded border border-white/10 bg-white/5 px-1.5 py-0.5 font-mono text-[9px] uppercase text-slate-300">
+              {row.category}
             </span>
             <span
               className={`rounded-full px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase ${
                 done
                   ? 'bg-emerald-500/20 text-emerald-300'
-                  : q.status === 'active'
+                  : row.status === 'active'
                     ? 'bg-sky-500/20 text-sky-200'
                     : 'bg-white/10 text-slate-300'
               }`}
             >
-              {q.status}
+              {row.status === 'new' ? 'new' : row.status}
             </span>
+            {row.deadlineAt && (
+              <span className="font-mono text-[9px] text-slate-400">
+                {row.deadlineAt}
+              </span>
+            )}
           </div>
-          <h4 className="text-xs sm:text-sm font-bold text-white truncate">{q.title}</h4>
-          <p className="text-[11px] text-slate-400 line-clamp-1">{q.description}</p>
+          <h4 className="text-xs sm:text-sm font-bold text-white truncate">{row.title}</h4>
         </div>
 
-        <div className="shrink-0 text-right space-y-1">
-          <div className="font-mono text-[10px] font-bold text-amber-300">
-            +{q.rewardXP} XP
-          </div>
-          {q.status === 'available' && (
+        <div className="shrink-0 flex items-center gap-2">
+          {row.xpReward !== undefined && (
+            <span className="font-mono text-[10px] font-bold text-amber-300 tabular-nums">
+              +{row.xpReward} XP
+            </span>
+          )}
+          {row.coinReward !== undefined && (
+            <span className="font-mono text-[10px] font-bold text-yellow-200 tabular-nums">
+              +{row.coinReward}c
+            </span>
+          )}
+          {row.status === 'new' && (
             <button
               type="button"
-              onClick={() => onAccept(q.id)}
+              onClick={() => onAccept(row.id)}
               className="cursor-pointer rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold text-slate-950 transition hover:opacity-90"
               style={{ backgroundColor: accentHex, borderColor: accentHex }}
             >
@@ -120,14 +138,8 @@ function renderQuestRow(
         </div>
       </div>
 
-      <div className="space-y-1">
-        <div className="flex items-center justify-between text-[10px] font-mono text-slate-300 tabular-nums">
-          <span className="truncate">{obj?.label || 'Objective'}</span>
-          <span>
-            {cur}/{target} ({pct}%)
-          </span>
-        </div>
-        <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+      <div className="flex items-center gap-2">
+        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/10">
           <div
             className="h-full rounded-full transition-all duration-300"
             style={{
@@ -136,8 +148,11 @@ function renderQuestRow(
             }}
           />
         </div>
+        <span className="shrink-0 font-mono text-[10px] text-slate-300 tabular-nums">
+          {row.progress}/{row.target} ({pct}%)
+        </span>
       </div>
-    </div>
+    </li>
   );
 }
 
@@ -215,6 +230,7 @@ function renderTaskRow(
  * SystemQuestPopup coordinator (single modal slot, zero overlapping dialogs).
  */
 export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps> = ({
+  mode = 'launch_briefing',
   accentHex,
   themeLabel,
   todayStr,
@@ -242,6 +258,8 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
   onDismiss,
 }) => {
   const [showMoreTasks, setShowMoreTasks] = useState(false);
+  const [missionFilter, setMissionFilter] = useState<MissionFilter>('all');
+  const [missionCategory, setMissionCategory] = useState<string>('all');
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -255,11 +273,20 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
     ...tasksSummary.remainingTasks,
     ...tasksSummary.upcomingTasks,
   ];
-  const allDailyShown = [
-    ...quests.activeDaily,
-    ...quests.availableDaily,
-    ...quests.completedDaily,
-  ];
+  const allMissionRows = useMemo(
+    () =>
+      [
+        ...quests.activeDaily,
+        ...quests.availableDaily,
+        ...quests.completedDaily,
+        ...quests.weeklyQuests,
+      ].map(mapSystemQuestToMissionRow),
+    [quests]
+  );
+  const filteredMissionRows = useMemo(
+    () => filterAndSortMissions(allMissionRows, missionFilter, missionCategory),
+    [allMissionRows, missionFilter, missionCategory]
+  );
   const eligibleDailyCount = quests.availableDaily.length;
   const speaking = audioState.isSpeaking && !muted && voiceEnabled;
 
@@ -314,7 +341,9 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
               )}
             </div>
             <h2 className="text-xl sm:text-2xl font-black tracking-tight text-white">
-              Daily Mission Briefing
+              {mode === 'hourly_checkin'
+                ? 'Hourly Progress Check-In'
+                : 'Daily Mission Briefing'}
             </h2>
             <p className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-400">
               <span className="inline-flex items-center gap-1">
@@ -492,19 +521,61 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
               )}
             </div>
 
-            <div className="space-y-2 max-h-[340px] overflow-y-auto pr-0.5">
-              {allDailyShown.map((q) => renderQuestRow(q, accentHex, onAcceptSingleQuest))}
-              {quests.weeklyQuests.length > 0 && (
-                <div className="pt-2 space-y-2 border-t border-white/10">
-                  <div className="font-mono text-[10px] font-bold uppercase tracking-[0.2em] text-purple-300">
-                    Weekly Summary ({quests.weeklyQuests.length})
-                  </div>
-                  {quests.weeklyQuests.map((q) =>
-                    renderQuestRow(q, accentHex, onAcceptSingleQuest)
-                  )}
-                </div>
-              )}
+            {/* Filter Tabs + Category Dropdown (Mission Command Center List View) */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div
+                role="tablist"
+                aria-label="Filter missions by status"
+                className="inline-flex rounded-lg border border-white/10 bg-black/30 p-0.5 text-[10px] font-mono"
+              >
+                {(['all', 'active', 'new', 'completed'] as MissionFilter[]).map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    role="tab"
+                    aria-selected={missionFilter === f}
+                    onClick={() => setMissionFilter(f)}
+                    className={`cursor-pointer rounded-md px-2 py-1 uppercase transition-colors ${
+                      missionFilter === f
+                        ? 'bg-white/15 font-bold text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {f}
+                  </button>
+                ))}
+              </div>
+              <select
+                id="briefing-mission-category"
+                name="briefingMissionCategory"
+                value={missionCategory}
+                onChange={(e) => setMissionCategory(e.target.value)}
+                aria-label="Filter missions by category"
+                className="cursor-pointer rounded-lg border border-white/12 bg-black/35 px-2 py-1 font-mono text-[10px] text-slate-200 focus:outline-none"
+              >
+                <option value="all" className="bg-slate-950 text-white">All Categories</option>
+                <option value="tasks" className="bg-slate-950 text-white">Tasks</option>
+                <option value="study" className="bg-slate-950 text-white">Study</option>
+                <option value="focus" className="bg-slate-950 text-white">Focus</option>
+                <option value="habits" className="bg-slate-950 text-white">Habits</option>
+                <option value="finance" className="bg-slate-950 text-white">Finance</option>
+              </select>
             </div>
+
+            {filteredMissionRows.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-white/15 bg-black/20 p-4 text-center text-xs text-slate-400">
+                No missions match the selected filter.
+              </div>
+            ) : (
+              <ul
+                aria-label="Mission Board List"
+                className="max-h-[320px] overflow-y-auto rounded-2xl border border-white/10 bg-slate-900/65 backdrop-blur-md divide-y divide-white/5"
+              >
+                {filteredMissionRows.map((row) =>
+                  renderMissionListRow(row, accentHex, onAcceptSingleQuest)
+                )}
+              </ul>
+            )}
 
             <p className="flex items-center gap-1.5 text-[10px] text-slate-400">
               <Shield className="h-3 w-3 text-emerald-400 shrink-0" aria-hidden="true" />

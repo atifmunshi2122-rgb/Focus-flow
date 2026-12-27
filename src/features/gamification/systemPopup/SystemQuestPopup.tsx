@@ -46,6 +46,10 @@ import {
   partitionBriefingQuests,
   tryAcquireLaunchBriefingSlot,
 } from './dailyMissionBriefing.ts';
+import {
+  getHourlyCheckInStorageKey,
+  HourlyCheckInScheduler,
+} from './hourlyCheckInScheduler.ts';
 import { DailyMissionBriefingModal } from './DailyMissionBriefingModal.tsx';
 import {
   getThemeSkin,
@@ -75,8 +79,10 @@ export const SystemQuestPopup: React.FC = () => {
   );
   const [autoplayNoticeShown, setAutoplayNoticeShown] = useState(false);
 
-  // Automatic App-Launch Daily Mission Briefing state
+  // Automatic App-Launch Daily Mission Briefing & Hourly Check-In state
   const [briefingOpen, setBriefingOpen] = useState(false);
+  const [briefingMode, setBriefingMode] = useState<'launch_briefing' | 'hourly_checkin'>('launch_briefing');
+  const hourlySchedulerRef = useRef<HourlyCheckInScheduler | null>(null);
   const [briefingTasks, setBriefingTasks] = useState<Task[]>([]);
   const [briefingLoading, setBriefingLoading] = useState(false);
   const [briefingError, setBriefingError] = useState<string | null>(null);
@@ -161,6 +167,26 @@ export const SystemQuestPopup: React.FC = () => {
     };
   }, [uid]);
 
+  // Foreground-only 60-minute Hourly Progress Check-In Scheduler (zero Firestore writes)
+  useEffect(() => {
+    const scheduler = new HourlyCheckInScheduler({
+      storageKey: getHourlyCheckInStorageKey(uid),
+      onDue: () => {
+        briefingNarratedUidRef.current = null;
+        setBriefingMode('hourly_checkin');
+        setBriefingOpen(true);
+      },
+    });
+    hourlySchedulerRef.current = scheduler;
+    scheduler.start();
+    return () => {
+      scheduler.stop();
+      if (hourlySchedulerRef.current === scheduler) {
+        hourlySchedulerRef.current = null;
+      }
+    };
+  }, [uid]);
+
   const importantMap = useMemo<Record<string, boolean>>(() => {
     if (typeof window === 'undefined') return {};
     try {
@@ -220,8 +246,12 @@ export const SystemQuestPopup: React.FC = () => {
 
   const handleDismissBriefing = useCallback(() => {
     stopAllSystemVoice();
+    if (briefingMode === 'hourly_checkin') {
+      hourlySchedulerRef.current?.acknowledge();
+      setBriefingMode('launch_briefing');
+    }
     setBriefingOpen(false);
-  }, []);
+  }, [briefingMode]);
 
   const handleReplayBriefing = useCallback(() => {
     const audioPrefs = loadSystemAudioPrefs(uid);
@@ -357,6 +387,7 @@ export const SystemQuestPopup: React.FC = () => {
   if (briefingOpen && pageVisible) {
     return (
       <DailyMissionBriefingModal
+        mode={briefingMode}
         accentHex={accentHex}
         themeLabel={skin?.name}
         todayStr={todayStr}
