@@ -9,7 +9,7 @@
  *   NO penalty logic, debt, or automatic deduction exists here.
  */
 
-export type CoinTransactionType = 'earn' | 'spend' | 'migration';
+export type CoinTransactionType = 'earn' | 'spend' | 'migration' | 'refund';
 
 export type CoinTransactionReason =
   | 'study_activity'
@@ -21,7 +21,12 @@ export type CoinTransactionReason =
   | 'boss_victory'
   | 'dungeon_milestone'
   | 'rank_promotion'
+  | 'mission_reward'
+  | 'habit_reward'
+  | 'study_reward'
+  | 'milestone_reward'
   | 'shop_purchase'
+  | 'item_refund'
   | 'hunter_coin_migration'
   | 'penalty_redemption'; // reserved for future-only module (inactive)
 
@@ -31,7 +36,11 @@ export interface CoinTransaction {
   type: CoinTransactionType;
   reason: CoinTransactionReason;
   amount: number; // positive integer
+  /** Optional snapshot before this tx (populated on all new transactions; backward-compatible). */
+  balanceBefore?: number;
   balanceAfter: number;
+  /** Optional reference to original txId when type === 'refund'. */
+  relatedTxId?: string;
   note?: string;
   occurredAt: string; // ISO-8601
 }
@@ -41,6 +50,8 @@ export interface UniversalCoinWalletState {
   balance: number;
   totalEarned: number;
   totalSpent: number;
+  /** Cumulative compensating refunds (keeps balance === totalEarned - totalSpent + totalRefunded). */
+  totalRefunded?: number;
   migratedLegacyCoins: number;
   /** Lifetime flag so a genuine >0 legacy coin migration happens at most once even after 500+ txs. */
   legacyCoinsMigrated?: boolean;
@@ -120,6 +131,7 @@ export function createDefaultCoinWallet(ownerUid: string): UniversalCoinWalletSt
     balance: 0,
     totalEarned: 0,
     totalSpent: 0,
+    totalRefunded: 0,
     migratedLegacyCoins: 0,
     legacyCoinsMigrated: false,
     processedEventIds: [],
@@ -150,13 +162,15 @@ export function migrateLegacyHunterCoins(
     return { applied: false, wallet };
   }
 
-  const nextBalance = wallet.balance + safeCoins;
+  const balanceBefore = wallet.balance;
+  const nextBalance = balanceBefore + safeCoins;
   const tx: CoinTransaction = {
     txId: `tx_${eventId}`,
     sourceEventId: eventId,
     type: 'migration',
     reason: 'hunter_coin_migration',
     amount: safeCoins,
+    balanceBefore,
     balanceAfter: nextBalance,
     note: 'Preserved legacy Hunter Combat Coin balance',
     occurredAt,
@@ -199,13 +213,15 @@ export function earnUniversalCoins(
     return { status: 'duplicate', wallet };
   }
 
-  const nextBalance = wallet.balance + safeAmount;
+  const balanceBefore = wallet.balance;
+  const nextBalance = balanceBefore + safeAmount;
   const tx: CoinTransaction = {
     txId: `tx_earn_${eventId}`,
     sourceEventId: eventId,
     type: 'earn',
     reason: params.reason,
     amount: safeAmount,
+    balanceBefore,
     balanceAfter: nextBalance,
     note: params.note,
     occurredAt: params.occurredAt || new Date().toISOString(),
@@ -250,13 +266,15 @@ export function spendUniversalCoins(
     return { status: 'insufficient_funds', wallet };
   }
 
-  const nextBalance = wallet.balance - safeAmount;
+  const balanceBefore = wallet.balance;
+  const nextBalance = balanceBefore - safeAmount;
   const tx: CoinTransaction = {
     txId: `tx_spend_${eventId}`,
     sourceEventId: eventId,
     type: 'spend',
     reason: params.reason,
     amount: safeAmount,
+    balanceBefore,
     balanceAfter: nextBalance,
     note: params.note,
     occurredAt: params.occurredAt || new Date().toISOString(),
@@ -307,6 +325,64 @@ export function purchaseCosmeticItem(
     wallet: {
       ...spend.wallet,
       ownedItemIds: [...spend.wallet.ownedItemIds, item.id],
+    },
+  };
+}
+
+/**
+ * Immutable compensating refund transaction.
+ * - Never edits or deletes the original historical spend transaction.
+ * - Strictly idempotent via `refundEventId`.
+ * - Restores `balance` and increments `totalRefunded` so ledger identity
+ *   `balance === totalEarned - totalSpent + totalRefunded` remains intact.
+ */
+export function refundUniversalCoins(
+  wallet: UniversalCoinWalletState,
+  params: {
+    refundEventId: string;
+    originalTxId: string;
+    amount: number;
+    note?: string;
+    occurredAt?: string;
+  }
+): {
+  status: 'refunded' | 'duplicate' | 'invalid';
+  wallet: UniversalCoinWalletState;
+  transaction?: CoinTransaction;
+} {
+  const eventId = params.refundEventId.trim();
+  const safeAmount = Math.floor(Number.isFinite(params.amount) ? params.amount : 0);
+  if (!eventId || !params.originalTxId.trim() || safeAmount <= 0) {
+    return { status: 'invalid', wallet };
+  }
+  if (wallet.processedEventIds.includes(eventId)) {
+    return { status: 'duplicate', wallet };
+  }
+
+  const balanceBefore = wallet.balance;
+  const nextBalance = balanceBefore + safeAmount;
+  const tx: CoinTransaction = {
+    txId: `tx_refund_${eventId}`,
+    sourceEventId: eventId,
+    type: 'refund',
+    reason: 'item_refund',
+    amount: safeAmount,
+    balanceBefore,
+    balanceAfter: nextBalance,
+    relatedTxId: params.originalTxId,
+    note: params.note || `Compensating refund for ${params.originalTxId}`,
+    occurredAt: params.occurredAt || new Date().toISOString(),
+  };
+
+  return {
+    status: 'refunded',
+    transaction: tx,
+    wallet: {
+      ...wallet,
+      balance: nextBalance,
+      totalRefunded: (wallet.totalRefunded ?? 0) + safeAmount,
+      processedEventIds: [eventId, ...wallet.processedEventIds].slice(0, MAX_WALLET_TX_HISTORY),
+      transactions: [tx, ...wallet.transactions].slice(0, MAX_WALLET_TX_HISTORY),
     },
   };
 }

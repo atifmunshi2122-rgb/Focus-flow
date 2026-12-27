@@ -23106,6 +23106,7 @@ function createDefaultCoinWallet(ownerUid) {
     balance: 0,
     totalEarned: 0,
     totalSpent: 0,
+    totalRefunded: 0,
     migratedLegacyCoins: 0,
     legacyCoinsMigrated: false,
     processedEventIds: [],
@@ -23120,13 +23121,15 @@ function migrateLegacyHunterCoins(wallet, legacyCoins, occurredAt = (/* @__PURE_
   if (wallet.legacyCoinsMigrated || wallet.processedEventIds.includes(eventId) || safeCoins === 0) {
     return { applied: false, wallet };
   }
-  const nextBalance = wallet.balance + safeCoins;
+  const balanceBefore = wallet.balance;
+  const nextBalance = balanceBefore + safeCoins;
   const tx = {
     txId: `tx_${eventId}`,
     sourceEventId: eventId,
     type: "migration",
     reason: "hunter_coin_migration",
     amount: safeCoins,
+    balanceBefore,
     balanceAfter: nextBalance,
     note: "Preserved legacy Hunter Combat Coin balance",
     occurredAt
@@ -23153,13 +23156,15 @@ function earnUniversalCoins(wallet, params) {
   if (wallet.processedEventIds.includes(eventId)) {
     return { status: "duplicate", wallet };
   }
-  const nextBalance = wallet.balance + safeAmount;
+  const balanceBefore = wallet.balance;
+  const nextBalance = balanceBefore + safeAmount;
   const tx = {
     txId: `tx_earn_${eventId}`,
     sourceEventId: eventId,
     type: "earn",
     reason: params.reason,
     amount: safeAmount,
+    balanceBefore,
     balanceAfter: nextBalance,
     note: params.note,
     occurredAt: params.occurredAt || (/* @__PURE__ */ new Date()).toISOString()
@@ -23188,13 +23193,15 @@ function spendUniversalCoins(wallet, params) {
   if (wallet.balance < safeAmount) {
     return { status: "insufficient_funds", wallet };
   }
-  const nextBalance = wallet.balance - safeAmount;
+  const balanceBefore = wallet.balance;
+  const nextBalance = balanceBefore - safeAmount;
   const tx = {
     txId: `tx_spend_${eventId}`,
     sourceEventId: eventId,
     type: "spend",
     reason: params.reason,
     amount: safeAmount,
+    balanceBefore,
     balanceAfter: nextBalance,
     note: params.note,
     occurredAt: params.occurredAt || (/* @__PURE__ */ new Date()).toISOString()

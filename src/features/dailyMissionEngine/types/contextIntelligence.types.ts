@@ -43,6 +43,7 @@ export interface ExamModeReport {
 /* ─── 2. DAY PROFILES ───────────────────────────────────────────────────────── */
 
 export type DayProfileId =
+  | 'normal_day'
   | 'college_day'
   | 'holiday'
   | 'weekend'

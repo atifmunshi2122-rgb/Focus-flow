@@ -41,8 +41,9 @@ import { WeeklyPerformanceReport } from './WeeklyPerformanceReport.tsx';
 import { DailyLifecyclePanel } from './DailyLifecyclePanel.tsx';
 import { TemplatesAndHistoryPanel } from './TemplatesAndHistoryPanel.tsx';
 import { ContextAndRolloutPanel } from './ContextAndRolloutPanel.tsx';
+import { HunterEconomyPanel } from '../../../components/gamification/unified/HunterEconomyPanel.tsx';
 
-type BoardViewTab = 'board' | 'lifecycle' | 'schedule' | 'context' | 'templates' | 'weekly' | 'settings';
+type BoardViewTab = 'board' | 'lifecycle' | 'schedule' | 'context' | 'economy' | 'templates' | 'weekly' | 'settings';
 
 /**
  * FocusFlow Life OS — Daily Mission Control (Full Three-Sector Mission Board)
@@ -286,6 +287,7 @@ export const DailyMissionBoard: React.FC = () => {
               { id: 'lifecycle', label: 'Lifecycle' },
               { id: 'schedule', label: 'Schedule & Recovery' },
               { id: 'context', label: 'Context & Rollout' },
+              { id: 'economy', label: 'Economy' },
               { id: 'templates', label: 'Templates & Log' },
               { id: 'weekly', label: 'Weekly Report' },
               { id: 'settings', label: 'Preferences' },
@@ -812,6 +814,11 @@ export const DailyMissionBoard: React.FC = () => {
           onUpdateRollout={(patch) => void updateRolloutFlags(patch)}
           onRollbackToShadow={() => void rollbackToShadow()}
         />
+      )}
+
+      {/* TAB: AUTHORITATIVE HUNTER ECONOMY & COIN LEDGER */}
+      {viewTab === 'economy' && (
+        <HunterEconomyPanel uid={uid} todayStr={board?.dateStr || ''} />
       )}
 
       {/* TAB: REUSABLE TEMPLATES, SYNC HEALTH & AUDIT LOG */}

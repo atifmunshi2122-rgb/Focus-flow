@@ -14,6 +14,7 @@ import {
   MISSION_CATEGORY_META,
   type DailyMission,
 } from '../types/mission.types.ts';
+import { resolveMissionRewardPreview } from '../../gamification/unified/economyEngine.ts';
 import { MissionCompleteEffect } from './MissionCompleteEffect.tsx';
 
 const PRIORITY_BADGE: Record<DailyMission['priority'], string> = {
@@ -55,6 +56,15 @@ export const MissionCard: React.FC<{
     Boolean(mission.isPartiallyCompleted) ||
     (!isCompleted && mission.progress.target > 1 && mission.progress.current > 0 && mission.progress.current < mission.progress.target);
   const meta = MISSION_CATEGORY_META[mission.category];
+  const rewardPreview =
+    !isCompleted
+      ? resolveMissionRewardPreview({
+          sourceType: mission.sourceType,
+          status: mission.status,
+          stage: mission.completionAction.stage,
+          questRewardXP: mission.rewardReference?.xp ?? null,
+        })
+      : null;
   const isUserConfigured =
     mission.sourceType === 'health_objective' || mission.sourceType === 'maintenance_objective';
 
@@ -155,6 +165,15 @@ export const MissionCard: React.FC<{
             {mission.rewardReference?.xp ? (
               <span className="inline-flex items-center gap-1 rounded border border-amber-400/35 bg-amber-500/12 px-1.5 py-0.5 font-mono text-[9px] font-bold text-amber-200 tabular-nums">
                 <Sparkles className="h-2.5 w-2.5" aria-hidden="true" />+{mission.rewardReference.xp} XP
+              </span>
+            ) : rewardPreview && (rewardPreview.xpPreview || rewardPreview.coinPreview) ? (
+              <span
+                title={rewardPreview.note}
+                className="inline-flex items-center gap-1 rounded border border-amber-400/25 bg-amber-500/8 px-1.5 py-0.5 font-mono text-[9px] text-amber-200/90 tabular-nums"
+              >
+                {rewardPreview.xpPreview ? `~${rewardPreview.xpPreview} XP` : ''}
+                {rewardPreview.xpPreview && rewardPreview.coinPreview ? ' · ' : ''}
+                {rewardPreview.coinPreview ? `~${rewardPreview.coinPreview}c` : ''}
               </span>
             ) : null}
           </div>

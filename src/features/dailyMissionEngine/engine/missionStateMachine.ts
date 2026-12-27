@@ -12,6 +12,7 @@ export type MissionLifecycleState =
   | 'in_progress'
   | 'partially_completed'
   | 'completed'
+  | 'overdue'
   | 'deferred'
   | 'skipped'
   | 'blocked'
@@ -20,15 +21,16 @@ export type MissionLifecycleState =
 export const VALID_MISSION_TRANSITIONS: Readonly<
   Record<MissionLifecycleState, readonly MissionLifecycleState[]>
 > = {
-  available: ['in_progress', 'partially_completed', 'completed', 'deferred', 'skipped', 'blocked', 'failed'],
-  in_progress: ['partially_completed', 'completed', 'deferred', 'skipped', 'blocked', 'failed', 'available'],
-  partially_completed: ['in_progress', 'completed', 'deferred', 'skipped', 'blocked', 'failed'],
+  available: ['in_progress', 'partially_completed', 'completed', 'overdue', 'deferred', 'skipped', 'blocked', 'failed'],
+  in_progress: ['partially_completed', 'completed', 'overdue', 'deferred', 'skipped', 'blocked', 'failed', 'available'],
+  partially_completed: ['in_progress', 'completed', 'overdue', 'deferred', 'skipped', 'blocked', 'failed'],
   // Completed is terminal unless an authoritative source reversal explicitly reconciles it.
   completed: [],
-  deferred: ['available', 'in_progress', 'partially_completed', 'skipped', 'blocked'],
+  overdue: ['in_progress', 'partially_completed', 'completed', 'deferred', 'skipped', 'blocked', 'failed'],
+  deferred: ['available', 'in_progress', 'partially_completed', 'overdue', 'skipped', 'blocked'],
   skipped: ['available', 'in_progress', 'deferred'],
-  blocked: ['available', 'deferred', 'skipped'],
-  failed: ['available', 'in_progress', 'partially_completed', 'deferred', 'skipped', 'completed'],
+  blocked: ['available', 'overdue', 'deferred', 'skipped'],
+  failed: ['available', 'in_progress', 'partially_completed', 'overdue', 'deferred', 'skipped', 'completed'],
 };
 
 export interface StateTransitionContext {
@@ -80,6 +82,7 @@ export function deriveMissionLifecycleState(
     return 'partially_completed';
   }
   if (mission.status === 'in_progress') return 'in_progress';
+  if (mission.isOverdue) return 'overdue';
   return 'available';
 }
 

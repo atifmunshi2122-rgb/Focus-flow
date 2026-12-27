@@ -8,6 +8,26 @@ import type {
  * Profile selection NEVER modifies or removes existing task deadlines.
  */
 export const DEFAULT_DAY_PROFILES: Readonly<Record<DayProfileId, DayProfileConfig>> = {
+  normal_day: {
+    id: 'normal_day',
+    label: 'Normal Day',
+    description: 'Standard balanced schedule across Tasks, Study OS, and Life OS.',
+    availableMinutes: 240,
+    preferredStudyStartHour: 8,
+    preferredStudyEndHour: 22,
+    maxWorkloadLimit: 12,
+    breakMinutes: 10,
+    workloadBufferPercent: 15,
+    isRestProtected: false,
+    enabledCategories: {
+      tasks: true,
+      study: true,
+      hunter: true,
+      habits: true,
+      health: true,
+      maintenance: true,
+    },
+  },
   college_day: {
     id: 'college_day',
     label: 'School / College Day',
@@ -131,6 +151,7 @@ export const DEFAULT_DAY_PROFILES: Readonly<Record<DayProfileId, DayProfileConfi
 };
 
 export const DAY_PROFILE_ORDER: readonly DayProfileId[] = [
+  'normal_day',
   'college_day',
   'holiday',
   'weekend',

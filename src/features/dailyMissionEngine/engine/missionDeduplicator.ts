@@ -27,8 +27,13 @@ function preferMission(existing: DailyMission, candidate: DailyMission): DailyMi
 }
 
 /**
- * Immutably deduplicates DailyMission items by canonical source identity.
- * Also collapses duplicate Task OS entries that mirror the exact same sourceId.
+ * Immutably deduplicates DailyMission items by:
+ * 1. Canonical source identity `(userId, sourceType, sourceId, sourceSubId)`.
+ * 2. Cross-source Task OS <-> Study OS topic linkage: when an active Task carries
+ *    `navigationTarget.topicId` matching a `study_topic` mission's `sourceId`,
+ *    Task OS owns the completion action so the user never sees two independent
+ *    complete buttons for the same underlying objective.
+ *    (Distinct stages of a topic remain supported when no Task owns that topic.)
  */
 export function deduplicateMissions(missions: readonly DailyMission[]): {
   unique: DailyMission[];
@@ -49,8 +54,29 @@ export function deduplicateMissions(missions: readonly DailyMission[]): {
     }
   }
 
+  const stage1 = Array.from(byKey.values());
+  const taskOwnedTopicKeys = new Set<string>();
+  for (const m of stage1) {
+    if (m.sourceType === 'task' && m.navigationTarget.topicId) {
+      taskOwnedTopicKeys.add(`${m.userId}|${m.navigationTarget.topicId}`);
+    }
+  }
+
+  if (taskOwnedTopicKeys.size === 0) {
+    return { unique: stage1, duplicatesRemoved };
+  }
+
+  const unique: DailyMission[] = [];
+  for (const m of stage1) {
+    if (m.sourceType === 'study_topic' && taskOwnedTopicKeys.has(`${m.userId}|${m.sourceId}`)) {
+      duplicatesRemoved += 1;
+      continue;
+    }
+    unique.push(m);
+  }
+
   return {
-    unique: Array.from(byKey.values()),
+    unique,
     duplicatesRemoved,
   };
 }
