@@ -92,6 +92,9 @@ export function mapSystemQuestToMissionRow(quest: SystemQuest): MissionRow {
     target,
     objectiveLabel: obj?.label || 'Objective',
     xpReward: quest.rewardXP > 0 ? quest.rewardXP : undefined,
+    // Intentionally leave coinReward undefined for local SystemQuest rows:
+    // Universal Coins are granted strictly by authoritative server events
+    // (server/unifiedRpgServerService.ts) and never fabricated client-side.
     priorityOrder,
     deadlineAt: quest.periodKey || undefined,
     selfReported: quest.selfReported,

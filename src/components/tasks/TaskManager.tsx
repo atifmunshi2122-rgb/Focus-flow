@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useApp } from '../../context/AppContext.tsx';
 import { api } from '../../lib/api.ts';
-import { announceNewTaskArrived } from '../../features/gamification/systemPopup/systemPopupStore.ts';
 import { syncCoordinator } from '../../lib/syncCoordinator.ts';
 import { SubtaskItem, Task, TaskRecurrence } from '../../types/index.ts';
 import { StudySubject, StudyTopic } from '../../types/study.ts';
@@ -316,7 +315,6 @@ export const TaskManager: React.FC = () => {
         showToast('Task updated successfully', 'success');
       } else {
         savedTask = await api.createTask(payload);
-        announceNewTaskArrived(activeUid, savedTask.id, savedTask.title);
         showToast('Task created successfully', 'success');
       }
       persistImportantFlag(savedTask.id, isImportantDraft);
@@ -550,7 +548,6 @@ export const TaskManager: React.FC = () => {
       if (parsed.important) {
         persistImportantFlag(created.id, true);
       }
-      announceNewTaskArrived(activeUid, created.id, created.title);
       await syncCoordinator.syncMutation(
         'Tasks',
         [

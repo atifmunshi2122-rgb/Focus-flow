@@ -591,7 +591,7 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                 value={missionCategory}
                 onChange={(e) => setMissionCategory(e.target.value)}
                 aria-label="Filter missions by category"
-                className="cursor-pointer rounded-lg border border-white/12 bg-black/35 px-2 py-1 font-mono text-[10px] text-slate-200 focus:outline-none"
+                className="cursor-pointer rounded-lg border border-white/12 bg-black/35 px-2 py-1 font-mono text-[10px] text-slate-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
               >
                 <option value="all" className="bg-slate-950 text-white">All Categories</option>
                 <option value="tasks" className="bg-slate-950 text-white">Tasks</option>
@@ -673,9 +673,13 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                         ? 'Voice narration is disabled in preferences.'
                         : audioState.autoplayBlocked
                           ? 'Autoplay blocked by browser. Tap below to enable voice.'
-                          : speaking
-                            ? 'Narrating today’s mission briefing…'
-                            : 'Ready to narrate your priority tasks and quests.'}
+                          : audioState.lastPlaybackError
+                            ? `Voice playback failed (${audioState.lastPlaybackError}). Try Test Voice.`
+                            : speaking
+                              ? 'Narrating today’s mission briefing…'
+                              : audioState.lastPlaybackSource === 'tts'
+                                ? 'Voice ready — playback verified.'
+                                : 'Waiting for voice playback — tap Test Voice or Replay.'}
                 </p>
               </div>
             </div>

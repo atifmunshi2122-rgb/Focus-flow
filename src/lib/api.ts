@@ -65,6 +65,7 @@ import { auth, getFirebaseIdToken, waitForInitialAuth } from './firebase.ts';
 import { firestoreService } from './firestoreService.ts';
 import { offlineOutbox } from './offlineOutbox.ts';
 import { clientDataCache } from './dataCache.ts';
+import { emitTaskCreatedEvent } from './taskLifecycleEvents.ts';
 import { handleGuestLocalFallback } from './guestLocalStore.ts';
 import {
   fetchWithPolicy,
@@ -950,7 +951,7 @@ export const api = {
       120 * 1000
     ),
 
-  createTask: (task: Partial<Task>) => {
+  createTask: (task: Partial<Task>, options?: { silentNotification?: boolean }) => {
     const clientId = task.id || `tsk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const withId = { ...task, id: clientId };
     return withPrimaryWrite(
@@ -992,7 +993,17 @@ export const api = {
           };
         },
       }
-    );
+    ).then((created) => {
+      if (!options?.silentNotification && created?.id && created?.title) {
+        emitTaskCreatedEvent({
+          taskId: created.id,
+          title: created.title,
+          userId: created.userId,
+          createdAt: created.createdAt || new Date().toISOString(),
+        });
+      }
+      return created;
+    });
   },
 
   updateTask: (id: string, task: Partial<Task>) =>

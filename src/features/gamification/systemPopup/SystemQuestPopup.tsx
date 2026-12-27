@@ -13,10 +13,12 @@ import {
 import { useApp } from '../../../context/AppContext.tsx';
 import { api } from '../../../lib/api.ts';
 import { clientDataCache } from '../../../lib/dataCache.ts';
+import { subscribeTaskCreatedEvents } from '../../../lib/taskLifecycleEvents.ts';
 import { DEFAULT_TIMEZONE, getTodayDateString } from '../../../lib/dateTime.ts';
 import type { Task } from '../../../types/index.ts';
 import {
   acceptQuest,
+  announceNewTaskArrived,
   dismissNotificationById,
   isUserCurrentlyTyping,
   loadSystemPopupState,
@@ -110,8 +112,16 @@ export const SystemQuestPopup: React.FC = () => {
         setState(detail);
       }
     };
+    const unsubscribeTaskCreated = subscribeTaskCreatedEvents((event) => {
+      const safeUid = uid?.trim() || 'usr_guest';
+      if (event.userId && event.userId !== safeUid) return;
+      announceNewTaskArrived(safeUid, event.taskId, event.title);
+    });
     window.addEventListener(SYSTEM_POPUP_EVENT, onUpdate);
-    return () => window.removeEventListener(SYSTEM_POPUP_EVENT, onUpdate);
+    return () => {
+      unsubscribeTaskCreated();
+      window.removeEventListener(SYSTEM_POPUP_EVENT, onUpdate);
+    };
   }, [uid]);
 
   // Automatic once-per-document-boot Daily Mission Briefing trigger.
@@ -328,6 +338,19 @@ export const SystemQuestPopup: React.FC = () => {
 
   // Briefing takes priority over queued notifications (never deletes or drops them).
   const isActuallyVisible = Boolean(!briefingOpen && current && !typingDeferred && pageVisible);
+
+  // Allow keyboard users to dismiss the queued modal notification with Escape.
+  useEffect(() => {
+    if (!isActuallyVisible || !current) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        stopAllSystemVoice();
+        setState(dismissNotificationById(uid, current.id));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isActuallyVisible, current?.id, uid]);
 
   // Mark notification displayed STRICTLY when actually presented to the user
   useEffect(() => {

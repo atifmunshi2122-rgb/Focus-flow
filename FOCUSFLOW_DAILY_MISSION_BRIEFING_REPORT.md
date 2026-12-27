@@ -2,6 +2,7 @@
 
 **Branch:** `main`  
 **Base HEAD:** `0eb8f1f` (`fix(audit): resolve BUG-01, 02, 04, 05, 07, 08, 09, 11 & 13 from full audit`)  
+**Updated:** `2026-12-27` (Reliability Repair pass — see `FOCUSFLOW_COMPLETE_RELIABILITY_REPAIR_REPORT.md`).  
 **Status:** Implemented locally (not pushed, not deployed per user instruction).
 
 ---

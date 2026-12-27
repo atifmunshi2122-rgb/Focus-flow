@@ -157,7 +157,7 @@ test('4. Architecture hygiene: List View, filters, zero Firestore in scheduler/m
   }
 });
 
-test('5. Habit bridge & NEW_TASK_ARRIVED emit deduplicated verified events', () => {
+test('5. Habit bridge, centralized taskLifecycleEvents & silent bulk imports', () => {
   assert.equal(normalizeCanonicalPopupSourceKey('habit_completion', 'h_42'), 'habit:h_42');
 
   const uid = 'uid_new_task_test';
@@ -192,5 +192,204 @@ test('5. Habit bridge & NEW_TASK_ARRIVED emit deduplicated verified events', () 
     'utf8'
   );
   assert.ok(storeSrc.includes("habit_completion: ['_habits_1']"));
-  assert.ok(fs.readFileSync(path.join(repoRoot, 'src/components/tasks/TaskManager.tsx'), 'utf8').includes('announceNewTaskArrived'));
+
+  const apiSrc = fs.readFileSync(path.join(repoRoot, 'src/lib/api.ts'), 'utf8');
+  assert.ok(apiSrc.includes('emitTaskCreatedEvent'), 'api.createTask must emit centralized lifecycle event');
+  assert.ok(apiSrc.includes('silentNotification'), 'api.createTask must support silentNotification for bulk imports');
+
+  const taskMgrSrc = fs.readFileSync(path.join(repoRoot, 'src/components/tasks/TaskManager.tsx'), 'utf8');
+  assert.equal(
+    taskMgrSrc.includes('announceNewTaskArrived'),
+    false,
+    'TaskManager must not emit duplicate direct announceNewTaskArrived calls'
+  );
+
+  const popupSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/features/gamification/systemPopup/SystemQuestPopup.tsx'),
+    'utf8'
+  );
+  assert.ok(popupSrc.includes('subscribeTaskCreatedEvents'), 'SystemQuestPopup must consume centralized task events');
+
+  for (const bulkRel of [
+    'src/components/common/UniversalSheetImportModal.tsx',
+    'src/components/study/SmartSyllabusTaskModal.tsx',
+  ]) {
+    const bulkSrc = fs.readFileSync(path.join(repoRoot, bulkRel), 'utf8');
+    assert.ok(bulkSrc.includes('silentNotification: true'), `${bulkRel} must silence bulk task import notifications`);
+  }
+});
+
+test('6. taskLifecycleEvents delivers typed events and respects unsubscribe', async () => {
+  const {
+    clearTaskCreatedListenersForTests,
+    emitTaskCreatedEvent,
+    subscribeTaskCreatedEvents,
+  } = await import('../src/lib/taskLifecycleEvents.ts');
+
+  clearTaskCreatedListenersForTests();
+  const seen: Array<{ taskId: string; title: string; userId?: string }> = [];
+  const unsub = subscribeTaskCreatedEvents((ev) => {
+    seen.push({ taskId: ev.taskId, title: ev.title, userId: ev.userId });
+  });
+
+  emitTaskCreatedEvent({
+    taskId: 't_1',
+    title: 'Read OS Chapter 3',
+    userId: 'u_a',
+    createdAt: '2026-12-27T06:00:00.000Z',
+  });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].taskId, 't_1');
+  assert.equal(seen[0].userId, 'u_a');
+
+  unsub();
+  emitTaskCreatedEvent({
+    taskId: 't_2',
+    title: 'Should not arrive',
+    userId: 'u_a',
+    createdAt: '2026-12-27T06:01:00.000Z',
+  });
+  assert.equal(seen.length, 1);
+  clearTaskCreatedListenersForTests();
+});
+
+test('7. HourlyCheckInScheduler recovers pending check-in on reload, guards multi-tab, and handles storage errors', () => {
+  const origDoc = globalThis.document;
+  const origWin = globalThis.window;
+  const origLs = globalThis.localStorage;
+  const origBc = (globalThis as { BroadcastChannel?: unknown }).BroadcastChannel;
+  const mem = new Map<string, string>();
+  let fakeNow = 5_000_000;
+
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: {
+      visibilityState: 'visible',
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+  });
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: { setInterval: () => 1, clearInterval: () => {} },
+  });
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => mem.set(k, String(v)),
+      removeItem: (k: string) => mem.delete(k),
+      clear: () => mem.clear(),
+    },
+  });
+  Object.defineProperty(globalThis, 'BroadcastChannel', { configurable: true, value: undefined });
+
+  try {
+    const key = getHourlyCheckInStorageKey('uid_reload_test');
+    const dueEvents: Array<{ recovered?: boolean; dueAt: number }> = [];
+
+    // Tab 1 reaches interval -> enters pending_acknowledgement
+    const tab1 = new HourlyCheckInScheduler({
+      storageKey: key,
+      intervalMs: 4000,
+      maxTickDeltaMs: 2500,
+      now: () => fakeNow,
+      onDue: (ev) => dueEvents.push({ recovered: ev.recovered, dueAt: ev.dueAt }),
+    });
+    tab1.start();
+    fakeNow += 2000;
+    tab1.stepTick();
+    fakeNow += 2000;
+    tab1.stepTick();
+    assert.equal(dueEvents.length, 1);
+    assert.equal(dueEvents[0].recovered, false);
+    assert.equal(tab1.getStatus(), 'pending_acknowledgement');
+    tab1.stop();
+
+    // Reload before acknowledgement -> immediately recovers pending check-in
+    const reloaded = new HourlyCheckInScheduler({
+      storageKey: key,
+      intervalMs: 4000,
+      maxTickDeltaMs: 2500,
+      now: () => fakeNow + 500,
+      onDue: (ev) => dueEvents.push({ recovered: ev.recovered, dueAt: ev.dueAt }),
+    });
+    reloaded.start();
+    assert.equal(dueEvents.length, 2);
+    assert.equal(dueEvents[1].recovered, true);
+    assert.equal(reloaded.getStatus(), 'pending_acknowledgement');
+
+    // Duplicate acknowledge is idempotent
+    reloaded.acknowledge();
+    reloaded.acknowledge();
+    assert.equal(reloaded.getStatus(), 'counting');
+    assert.equal(reloaded.getElapsedMs(), 0);
+    reloaded.stop();
+
+    // Reload after acknowledge -> stays counting, does NOT re-emit onDue
+    const afterAck = new HourlyCheckInScheduler({
+      storageKey: key,
+      intervalMs: 4000,
+      maxTickDeltaMs: 2500,
+      now: () => fakeNow + 1000,
+      onDue: (ev) => dueEvents.push({ recovered: ev.recovered, dueAt: ev.dueAt }),
+    });
+    afterAck.start();
+    assert.equal(dueEvents.length, 2);
+    assert.equal(afterAck.getStatus(), 'counting');
+    afterAck.stop();
+
+    // Throwing localStorage must never crash scheduler
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: () => {
+          throw new Error('SecurityError');
+        },
+        setItem: () => {
+          throw new Error('QuotaExceededError');
+        },
+      },
+    });
+    const safe = new HourlyCheckInScheduler({
+      storageKey: 'ff_hourly_throw_test',
+      intervalMs: 2000,
+      maxTickDeltaMs: 2500,
+      now: () => fakeNow,
+      onDue: () => {},
+    });
+    safe.start();
+    safe.stepTick();
+    safe.stop();
+  } finally {
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: origDoc });
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: origWin });
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: origLs });
+    Object.defineProperty(globalThis, 'BroadcastChannel', { configurable: true, value: origBc });
+  }
+});
+
+test('8. System Voice reports truthful playback state & CI runs Firestore rules emulator', () => {
+  const repoRoot = path.resolve(import.meta.dirname, '..');
+  const audioSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/features/gamification/systemPopup/systemAudioEngine.ts'),
+    'utf8'
+  );
+  assert.ok(audioSrc.includes('lastPlaybackError'), 'audio engine must track real playback errors');
+  assert.ok(audioSrc.includes('voiceschanged'), 'audio engine must preload voices via voiceschanged');
+  assert.ok(
+    audioSrc.includes('Do NOT clear autoplayBlocked optimistically'),
+    'user-gesture speech must wait for onstart before clearing autoplayBlocked'
+  );
+
+  const modalSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/features/gamification/systemPopup/DailyMissionBriefingModal.tsx'),
+    'utf8'
+  );
+  assert.ok(modalSrc.includes('Voice playback failed'), 'modal must surface real playback failure');
+  assert.ok(modalSrc.includes('Voice ready — playback verified.'), 'modal must only claim verified ready state');
+
+  const ciSrc = fs.readFileSync(path.join(repoRoot, '.github/workflows/ci.yml'), 'utf8');
+  assert.ok(ciSrc.includes('firestore_emulator_rules.test.ts'), 'CI must explicitly execute Firestore rules emulator tests');
+  assert.ok(ciSrc.includes('wellbeing_rules_emulator.test.ts'), 'CI must execute Wellbeing rules emulator tests');
 });

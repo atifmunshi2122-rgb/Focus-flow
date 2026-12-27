@@ -22,6 +22,13 @@
  *   Untracked, idle, and missing time are NEVER counted as productive.
  */
 
+import { bumpDeletionGeneration } from './wellbeing/offlineSyncQueue.ts';
+import {
+  createBridgeEnvelope,
+  isAllowedWellbeingOrigin,
+  validateWellbeingEnvelope,
+} from './wellbeing/protocol.ts';
+
 export type WellbeingCategory =
   | 'study'
   | 'productivity'
@@ -564,11 +571,6 @@ export async function clearLocalWellbeingHistoryFull(
   uid: string | null | undefined,
   options?: { extensionTimeoutMs?: number }
 ): Promise<LocalDeletionProtocolResult> {
-  const { bumpDeletionGeneration } = await import('./wellbeing/offlineSyncQueue.ts');
-  const { createBridgeEnvelope, isAllowedWellbeingOrigin, validateWellbeingEnvelope } = await import(
-    './wellbeing/protocol.ts'
-  );
-
   const safeUid = uid || 'guest';
   const deletionGeneration = bumpDeletionGeneration(safeUid);
   const webClearedCount = clearAllLocalWellbeingHistory(uid);

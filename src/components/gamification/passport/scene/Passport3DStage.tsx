@@ -70,6 +70,7 @@ export const Passport3DStage: React.FC<Passport3DStageProps> = ({
   children,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
+  const contextCleanupRef = useRef<(() => void) | null>(null);
   const visible = useSceneVisibility(containerRef);
   const [qualitySelection, setQualitySelection] = useState<VisualQualitySelection>('auto');
   const [contextLost, setContextLost] = useState(false);
@@ -86,6 +87,13 @@ export const Passport3DStage: React.FC<Passport3DStageProps> = ({
       setContextLost(true);
     }
   }, [caps.webglAvailable]);
+
+  useEffect(() => {
+    return () => {
+      contextCleanupRef.current?.();
+      contextCleanupRef.current = null;
+    };
+  }, []);
 
   const canRenderCanvas = caps.webglAvailable && quality.allowWebGLScene && !contextLost;
 
@@ -142,6 +150,8 @@ export const Passport3DStage: React.FC<Passport3DStageProps> = ({
           camera={{ position: cameraPosition, fov, near: 0.1, far: 60 }}
           style={{ width: '100%', height: '100%' }}
           onCreated={({ gl }) => {
+            contextCleanupRef.current?.();
+            const canvas = gl.domElement;
             const handleLost = (e: Event) => {
               e.preventDefault();
               setContextLost(true);
@@ -149,8 +159,12 @@ export const Passport3DStage: React.FC<Passport3DStageProps> = ({
             const handleRestored = () => {
               setContextLost(false);
             };
-            gl.domElement.addEventListener('webglcontextlost', handleLost, false);
-            gl.domElement.addEventListener('webglcontextrestored', handleRestored, false);
+            canvas.addEventListener('webglcontextlost', handleLost, false);
+            canvas.addEventListener('webglcontextrestored', handleRestored, false);
+            contextCleanupRef.current = () => {
+              canvas.removeEventListener('webglcontextlost', handleLost, false);
+              canvas.removeEventListener('webglcontextrestored', handleRestored, false);
+            };
           }}
         >
           {children({ quality, visible, resetSeq })}

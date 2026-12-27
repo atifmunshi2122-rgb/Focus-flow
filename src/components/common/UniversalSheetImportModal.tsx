@@ -398,18 +398,21 @@ export const UniversalSheetImportModal: React.FC<UniversalSheetImportModalProps>
       try {
         if (target === 'tasks') {
           const r = row as ParsedTaskRow;
-          const createdTask = await api.createTask({
-            title: r.title,
-            description: r.description,
-            priority: r.priority,
-            important: r.important,
-            status: r.status,
-            category: r.category,
-            estimatedPomodoros: r.estimatedPomodoros,
-            dueDate: r.dueDate,
-            recurrence: 'none',
-            subtasks: [],
-          });
+          const createdTask = await api.createTask(
+            {
+              title: r.title,
+              description: r.description,
+              priority: r.priority,
+              important: r.important,
+              status: r.status,
+              category: r.category,
+              estimatedPomodoros: r.estimatedPomodoros,
+              dueDate: r.dueDate,
+              recurrence: 'none',
+              subtasks: [],
+            },
+            { silentNotification: true }
+          );
           if (r.important && createdTask?.id && typeof window !== 'undefined') {
             try {
               const impKey = `ff_important_tasks_v1_${activeUid}`;

@@ -2,6 +2,7 @@
 
 **Branch:** `main`  
 **Starting Commit:** `9a5cc5ebce6b61f013253c211ef3b5fee82ceaa2`  
+**Updated:** `2026-12-27` (Reliability Repair pass — see `FOCUSFLOW_COMPLETE_RELIABILITY_REPAIR_REPORT.md`).  
 **Git Status:** Implemented locally (NOT pushed, NOT deployed per prompt instruction).
 
 ---
@@ -36,11 +37,19 @@ All 7 model categories are exposed in the Mission Board List View filter dropdow
 - Existing authoritative XP/Coin systems remain untouched.
 - Accepting missions (`acceptQuest` / `acceptAllEligibleDailyQuests`) never mints XP or Coins.
 - `habit_completion` now maps cleanly to `_habits_1` without creating a second reward transaction.
+- `coinReward` is intentionally omitted on local `SystemQuest` rows because Universal Coins are granted strictly by authoritative server events (`server/unifiedRpgServerService.ts`).
 
 ## 6. Hourly Timer & Multi-Tab Behaviour
+- Explicit persisted state machine (`idle` | `counting` | `pending_acknowledgement`) with reload recovery: reloading while unacknowledged immediately re-emits `onDue({ recovered: true })`.
+- Every persist write preserves `pendingDueAt`, `lastFiredAt`, and `acknowledgedAt`.
 - Counts visible foreground time only (idle visible tabs count; hidden tabs pause; sleep gaps clamped to `2000ms`).
-- `BroadcastChannel` + `lastFiredAt` lease prevents duplicate hourly popups across tabs, with safe fallback when `BroadcastChannel` is unavailable.
+- `BroadcastChannel` + `localStorage` lease prevents duplicate hourly popups across tabs, with safe fallback when `BroadcastChannel` or `localStorage` is unavailable.
 - Dismissal acknowledges the check-in and starts the next 60-minute cycle.
+
+## 6a. Centralized Task Lifecycle Event
+- All normal `api.createTask()` paths emit a typed `taskLifecycleEvents` notification consumed once by `SystemQuestPopup` with UID isolation and deduplication.
+- `TaskManager.tsx` no longer emits duplicate direct `announceNewTaskArrived()` calls.
+- Bulk imports (`UniversalSheetImportModal.tsx`, `SmartSyllabusTaskModal.tsx`) pass `{ silentNotification: true }`.
 
 ## 7. Firebase Spark Audit
 - **New Firestore collections:** 0

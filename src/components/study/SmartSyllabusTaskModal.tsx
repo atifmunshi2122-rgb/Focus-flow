@@ -270,7 +270,9 @@ export const SmartSyllabusTaskModal: React.FC<SmartSyllabusTaskModalProps> = ({
     setErrorMessage(null);
 
     try {
-      const result = await createSyllabusTasks(blueprints, (t) => api.createTask(t));
+      const result = await createSyllabusTasks(blueprints, (t) =>
+        api.createTask(t, { silentNotification: true })
+      );
 
       if (result.failedCount > 0 && result.createdTasks.length === 0) {
         throw new Error(result.errors.join('; '));

@@ -1,17 +1,27 @@
 /**
  * FocusFlow — Foreground-Only Hourly Progress Check-In Scheduler
  *
- * Local-first Spark-safe scheduler:
+ * Local-first Spark-safe state machine:
+ *   idle -> counting -> pending_acknowledgement -> counting (after acknowledge)
+ *
+ * Guarantees:
  * - Accumulates elapsed time ONLY while `document.visibilityState === 'visible'`
  *   (idle users still count as app-open foreground time).
  * - Clamps large tick deltas (sleep / suspended tab) so background time never counts.
- * - Fires `onDue` once per 60 accumulated foreground minutes and waits for `acknowledge()`.
- * - User/guest-scoped localStorage persistence written every 10s (zero Firestore writes).
+ * - Persists `status`, `elapsedMs`, `pendingDueAt`, `lastFiredAt`, and `acknowledgedAt`
+ *   on EVERY write — never erasing pending/lease metadata during periodic saves.
+ * - Reloading while `pending_acknowledgement` immediately recovers and re-emits `onDue`
+ *   instead of getting stuck or requiring another 60 minutes.
+ * - BroadcastChannel + localStorage lease prevents duplicate popups across tabs.
+ * - Zero Firestore reads, writes, or listeners.
  */
+
+export type HourlySchedulerStatus = 'idle' | 'counting' | 'pending_acknowledgement';
 
 export interface HourlyCheckInDueEvent {
   dueAt: number;
   intervalMs: number;
+  recovered?: boolean;
 }
 
 export interface HourlyCheckInSchedulerOptions {
@@ -28,8 +38,11 @@ export interface HourlyCheckInSchedulerOptions {
 
 interface PersistedTimerState {
   version: 1;
+  status: HourlySchedulerStatus;
   elapsedMs: number;
+  pendingDueAt?: number;
   lastFiredAt?: number;
+  acknowledgedAt?: number;
 }
 
 export const DEFAULT_HOURLY_INTERVAL_MS = 60 * 60 * 1000;
@@ -37,38 +50,49 @@ const DEFAULT_TICK_MS = 1000;
 const DEFAULT_MAX_TICK_DELTA_MS = 2000;
 
 function readTimerState(storageKey: string, maxIntervalMs: number): PersistedTimerState {
+  const empty: PersistedTimerState = { version: 1, status: 'idle', elapsedMs: 0 };
   try {
-    if (typeof localStorage === 'undefined') return { version: 1, elapsedMs: 0 };
+    if (typeof localStorage === 'undefined') return empty;
     const raw = localStorage.getItem(storageKey);
-    if (!raw) return { version: 1, elapsedMs: 0 };
+    if (!raw) return empty;
     const parsed = JSON.parse(raw) as Partial<PersistedTimerState>;
-    if (parsed.version !== 1 || typeof parsed.elapsedMs !== 'number') {
-      return { version: 1, elapsedMs: 0 };
-    }
-    if (!Number.isFinite(parsed.elapsedMs) || parsed.elapsedMs < 0) {
-      return { version: 1, elapsedMs: 0 };
-    }
+    if (parsed.version !== 1 || typeof parsed.elapsedMs !== 'number') return empty;
+    if (!Number.isFinite(parsed.elapsedMs) || parsed.elapsedMs < 0) return empty;
+
+    const status: HourlySchedulerStatus =
+      parsed.status === 'pending_acknowledgement' || parsed.status === 'counting' || parsed.status === 'idle'
+        ? parsed.status
+        : parsed.elapsedMs >= maxIntervalMs
+          ? 'pending_acknowledgement'
+          : parsed.elapsedMs > 0
+            ? 'counting'
+            : 'idle';
+
     return {
       version: 1,
+      status,
       elapsedMs: Math.min(parsed.elapsedMs, maxIntervalMs),
+      pendingDueAt:
+        typeof parsed.pendingDueAt === 'number' && Number.isFinite(parsed.pendingDueAt)
+          ? parsed.pendingDueAt
+          : undefined,
       lastFiredAt:
         typeof parsed.lastFiredAt === 'number' && Number.isFinite(parsed.lastFiredAt)
           ? parsed.lastFiredAt
           : undefined,
+      acknowledgedAt:
+        typeof parsed.acknowledgedAt === 'number' && Number.isFinite(parsed.acknowledgedAt)
+          ? parsed.acknowledgedAt
+          : undefined,
     };
   } catch {
-    return { version: 1, elapsedMs: 0 };
+    return empty;
   }
 }
 
-function writeElapsed(storageKey: string, elapsedMs: number, lastFiredAt?: number): void {
+function writeTimerState(storageKey: string, state: PersistedTimerState): void {
   try {
     if (typeof localStorage === 'undefined') return;
-    const state: PersistedTimerState = {
-      version: 1,
-      elapsedMs: Math.max(0, elapsedMs),
-      ...(lastFiredAt !== undefined ? { lastFiredAt } : {}),
-    };
     localStorage.setItem(storageKey, JSON.stringify(state));
   } catch {
     // Storage unavailable or full — in-memory timer still operates.
@@ -85,12 +109,14 @@ export class HourlyCheckInScheduler {
   private readonly tickMs: number;
   private readonly maxTickDeltaMs: number;
   private readonly nowFn: () => number;
+  private status: HourlySchedulerStatus;
   private elapsedMs: number;
-  private lastFiredAt: number;
+  private pendingDueAt?: number;
+  private lastFiredAt?: number;
+  private acknowledgedAt?: number;
   private channel: BroadcastChannel | null = null;
   private intervalId: number | null = null;
   private lastTickAt = 0;
-  private waitingForAcknowledge = false;
   private started = false;
   private lastPersistAt = 0;
 
@@ -100,9 +126,23 @@ export class HourlyCheckInScheduler {
     this.maxTickDeltaMs = options.maxTickDeltaMs ?? DEFAULT_MAX_TICK_DELTA_MS;
     this.nowFn = options.now ?? (() => Date.now());
     const persisted = readTimerState(options.storageKey, this.intervalMs);
+    this.status = persisted.status;
     this.elapsedMs = Math.min(persisted.elapsedMs, this.intervalMs);
-    this.lastFiredAt = persisted.lastFiredAt ?? 0;
+    this.pendingDueAt = persisted.pendingDueAt;
+    this.lastFiredAt = persisted.lastFiredAt;
+    this.acknowledgedAt = persisted.acknowledgedAt;
     this.lastPersistAt = this.nowFn();
+  }
+
+  private persist(): void {
+    writeTimerState(this.options.storageKey, {
+      version: 1,
+      status: this.status,
+      elapsedMs: Math.max(0, this.elapsedMs),
+      ...(this.pendingDueAt !== undefined ? { pendingDueAt: this.pendingDueAt } : {}),
+      ...(this.lastFiredAt !== undefined ? { lastFiredAt: this.lastFiredAt } : {}),
+      ...(this.acknowledgedAt !== undefined ? { acknowledgedAt: this.acknowledgedAt } : {}),
+    });
   }
 
   start(): void {
@@ -111,21 +151,23 @@ export class HourlyCheckInScheduler {
     this.lastTickAt = this.nowFn();
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
 
-    // Lightweight multi-tab coordination (no Firebase dependency; graceful fallback)
     if (typeof BroadcastChannel !== 'undefined') {
       try {
         this.channel = new BroadcastChannel(`ff_hourly_bc_${this.options.storageKey}`);
         this.channel.onmessage = (ev: MessageEvent) => {
           const msg = ev.data as { type?: string; at?: number } | null;
           if (!msg || typeof msg.type !== 'string') return;
-          if (msg.type === 'due' && !this.waitingForAcknowledge) {
-            this.lastFiredAt = typeof msg.at === 'number' ? msg.at : this.nowFn();
-            this.elapsedMs = 0;
-            this.waitingForAcknowledge = true;
+          if (msg.type === 'due') {
+            this.status = 'pending_acknowledgement';
+            this.pendingDueAt = typeof msg.at === 'number' ? msg.at : this.nowFn();
+            this.lastFiredAt = this.pendingDueAt;
+            this.elapsedMs = this.intervalMs;
             this.stopTicker();
           } else if (msg.type === 'ack') {
-            this.waitingForAcknowledge = false;
+            this.status = 'counting';
             this.elapsedMs = 0;
+            this.pendingDueAt = undefined;
+            this.acknowledgedAt = typeof msg.at === 'number' ? msg.at : this.nowFn();
             this.lastTickAt = this.nowFn();
             if (document.visibilityState === 'visible') this.startTicker();
           }
@@ -136,9 +178,18 @@ export class HourlyCheckInScheduler {
     }
 
     if (document.visibilityState === 'visible') {
-      if (this.elapsedMs >= this.intervalMs) {
-        this.triggerDue(this.nowFn());
+      // Reload recovery: if a prior check-in was pending acknowledgement, re-surface it immediately!
+      if (this.status === 'pending_acknowledgement' || this.elapsedMs >= this.intervalMs) {
+        const dueAt = this.pendingDueAt ?? this.lastFiredAt ?? this.nowFn();
+        this.status = 'pending_acknowledgement';
+        this.pendingDueAt = dueAt;
+        this.elapsedMs = this.intervalMs;
+        this.stopTicker();
+        this.persist();
+        this.options.onDue({ dueAt, intervalMs: this.intervalMs, recovered: true });
       } else {
+        this.status = 'counting';
+        this.persist();
         this.startTicker();
       }
     }
@@ -146,11 +197,13 @@ export class HourlyCheckInScheduler {
 
   /** Call when the user dismisses/acknowledges the hourly check-in. */
   acknowledge(): void {
-    if (!this.waitingForAcknowledge) return;
-    this.waitingForAcknowledge = false;
-    this.elapsedMs = 0;
+    if (this.status !== 'pending_acknowledgement') return;
     const now = this.nowFn();
-    writeElapsed(this.options.storageKey, this.elapsedMs, this.lastFiredAt);
+    this.status = 'counting';
+    this.elapsedMs = 0;
+    this.pendingDueAt = undefined;
+    this.acknowledgedAt = now;
+    this.persist();
     this.lastPersistAt = now;
     this.lastTickAt = now;
     try {
@@ -179,7 +232,11 @@ export class HourlyCheckInScheduler {
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     }
-    writeElapsed(this.options.storageKey, this.elapsedMs, this.lastFiredAt);
+    this.persist();
+  }
+
+  getStatus(): HourlySchedulerStatus {
+    return this.status;
   }
 
   getElapsedMs(): number {
@@ -187,7 +244,7 @@ export class HourlyCheckInScheduler {
   }
 
   isWaitingForAcknowledge(): boolean {
-    return this.waitingForAcknowledge;
+    return this.status === 'pending_acknowledgement';
   }
 
   /** Public helper used by the internal ticker and deterministic unit tests. */
@@ -199,20 +256,21 @@ export class HourlyCheckInScheduler {
     const now = this.nowFn();
     this.lastTickAt = now;
     if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-      if (this.waitingForAcknowledge) return;
+      if (this.status === 'pending_acknowledgement') return;
       if (this.elapsedMs >= this.intervalMs) {
         this.triggerDue(now);
       } else {
+        this.status = 'counting';
         this.startTicker();
       }
     } else {
       this.stopTicker();
-      writeElapsed(this.options.storageKey, this.elapsedMs);
+      this.persist();
     }
   };
 
   private startTicker(): void {
-    if (this.intervalId !== null || this.waitingForAcknowledge || !this.started) return;
+    if (this.intervalId !== null || this.status === 'pending_acknowledgement' || !this.started) return;
     if (typeof window === 'undefined') return;
     this.lastTickAt = this.nowFn();
     this.intervalId = window.setInterval(this.tick, this.tickMs);
@@ -225,31 +283,40 @@ export class HourlyCheckInScheduler {
   }
 
   private triggerDue(now: number): void {
-    // Multi-tab lease guard: suppress if another tab fired within the same interval window
     const persisted = readTimerState(this.options.storageKey, this.intervalMs);
-    if (persisted.lastFiredAt && now - persisted.lastFiredAt < Math.max(1_000, this.intervalMs * 0.5)) {
-      this.elapsedMs = 0;
+    // Multi-tab lease guard: suppress if another tab already moved to pending_acknowledgement
+    // or fired within this interval window without being acknowledged yet.
+    const anotherTabAlreadyPending =
+      persisted.status === 'pending_acknowledgement' &&
+      persisted.pendingDueAt !== undefined &&
+      persisted.pendingDueAt !== this.pendingDueAt;
+
+    if (anotherTabAlreadyPending) {
+      this.status = 'pending_acknowledgement';
+      this.pendingDueAt = persisted.pendingDueAt;
       this.lastFiredAt = persisted.lastFiredAt;
-      this.waitingForAcknowledge = true;
+      this.elapsedMs = this.intervalMs;
       this.stopTicker();
       return;
     }
+
+    this.status = 'pending_acknowledgement';
     this.elapsedMs = this.intervalMs;
+    this.pendingDueAt = now;
     this.lastFiredAt = now;
-    this.waitingForAcknowledge = true;
     this.stopTicker();
-    writeElapsed(this.options.storageKey, this.elapsedMs, now);
+    this.persist();
     this.lastPersistAt = now;
     try {
       this.channel?.postMessage({ type: 'due', at: now });
     } catch {
       // ignore
     }
-    this.options.onDue({ dueAt: now, intervalMs: this.intervalMs });
+    this.options.onDue({ dueAt: now, intervalMs: this.intervalMs, recovered: false });
   }
 
   private readonly tick = (): void => {
-    if (!this.started || this.waitingForAcknowledge) return;
+    if (!this.started || this.status === 'pending_acknowledgement') return;
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
 
     const now = this.nowFn();
@@ -265,7 +332,7 @@ export class HourlyCheckInScheduler {
     }
 
     if (now - this.lastPersistAt >= 10_000) {
-      writeElapsed(this.options.storageKey, this.elapsedMs);
+      this.persist();
       this.lastPersistAt = now;
     }
   };

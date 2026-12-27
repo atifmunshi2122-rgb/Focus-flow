@@ -44,6 +44,7 @@ export interface SystemAudioEngineState {
   isSpeaking: boolean;
   availableVoicePackCues: SystemAudioCue[];
   lastPlaybackSource: 'none' | 'mp3' | 'tts' | 'sfx_only' | 'muted' | 'blocked';
+  lastPlaybackError: string | null;
 }
 
 export interface SystemPlaybackResult {
@@ -170,7 +171,9 @@ let reverbBuffer: AudioBuffer | null = null;
 let autoplayBlocked = false;
 let isSpeaking = false;
 let lastPlaybackSource: SystemAudioEngineState['lastPlaybackSource'] = 'none';
+let lastPlaybackError: string | null = null;
 let gestureListenerInstalled = false;
+let voicesPreloadInstalled = false;
 const decodedVoiceCache = new Map<string, AudioBuffer>();
 const missingVoiceUrls = new Set<string>();
 const stateListeners = new Set<(state: SystemAudioEngineState) => void>();
@@ -219,6 +222,7 @@ export function getSystemAudioEngineState(): SystemAudioEngineState {
     isSpeaking,
     availableVoicePackCues,
     lastPlaybackSource,
+    lastPlaybackError,
   };
 }
 
@@ -247,6 +251,7 @@ export function resetSystemAudioEngineForTests(): void {
   autoplayBlocked = false;
   isSpeaking = false;
   lastPlaybackSource = 'none';
+  lastPlaybackError = null;
   decodedVoiceCache.clear();
   missingVoiceUrls.clear();
   stateListeners.clear();
@@ -366,7 +371,26 @@ export async function unlockSystemAudio(): Promise<boolean> {
 }
 
 export function installFirstGestureAudioUnlock(): void {
-  if (typeof window === 'undefined' || gestureListenerInstalled) return;
+  if (typeof window === 'undefined') return;
+  if (!voicesPreloadInstalled && isSpeechSynthesisSupported()) {
+    voicesPreloadInstalled = true;
+    try {
+      // Preload browser voices outside click handlers so user gestures stay synchronous.
+      window.speechSynthesis.getVoices();
+      if (typeof window.speechSynthesis.addEventListener === 'function') {
+        window.speechSynthesis.addEventListener('voiceschanged', () => {
+          try {
+            window.speechSynthesis.getVoices();
+          } catch {
+            // ignore
+          }
+        });
+      }
+    } catch {
+      // ignore
+    }
+  }
+  if (gestureListenerInstalled) return;
   gestureListenerInstalled = true;
   const onFirstGesture = () => {
     window.removeEventListener('pointerdown', onFirstGesture);
@@ -753,12 +777,14 @@ function speakWithBrowserTts(
     utter.volume = clamp01(prefs.masterVolume * prefs.voiceVolume, 0.8);
 
     let started = false;
+    lastPlaybackError = null;
     utter.onstart = () => {
       started = true;
       clearSpeechStartGuard();
       isSpeaking = true;
       autoplayBlocked = false;
       lastPlaybackSource = 'tts';
+      lastPlaybackError = null;
       emitAudioState();
     };
     utter.onend = () => {
@@ -773,6 +799,9 @@ function speakWithBrowserTts(
       if (errCode === 'not-allowed' || (!started && options?.isAutoplayAttempt)) {
         autoplayBlocked = true;
         lastPlaybackSource = 'blocked';
+        lastPlaybackError = null;
+      } else if (errCode && errCode !== 'canceled' && errCode !== 'interrupted') {
+        lastPlaybackError = errCode;
       }
       emitAudioState();
     };
@@ -781,6 +810,7 @@ function speakWithBrowserTts(
 
     // If browser silently suppresses autoplay without firing onstart/onerror,
     // surface the "Tap to Enable System Voice" prompt reliably within 850ms.
+    // Never mark lastPlaybackSource = 'tts' until utter.onstart confirms playback.
     if (options?.isAutoplayAttempt && typeof window !== 'undefined') {
       speechStartGuardTimer = window.setTimeout(() => {
         speechStartGuardTimer = 0;
@@ -793,12 +823,12 @@ function speakWithBrowserTts(
       }, 850);
     }
 
-    lastPlaybackSource = 'tts';
     emitAudioState();
     return { played: true };
   } catch {
     clearSpeechStartGuard();
     isSpeaking = false;
+    lastPlaybackError = 'speech_error';
     emitAudioState();
     return { played: false, reason: 'speech_error' };
   }
@@ -819,7 +849,7 @@ export function speakBriefingOnUserGesture(
     return { played: false, reason: 'speech_unsupported' };
   }
   const voices = window.speechSynthesis.getVoices() || [];
-  autoplayBlocked = false;
+  // Do NOT clear autoplayBlocked optimistically; utter.onstart confirms real playback.
   // Trigger AudioContext resume without awaiting (preserves synchronous TTS gesture!)
   void unlockSystemAudio();
   return speakWithBrowserTts(text, prefs, voices, { isAutoplayAttempt: false });
