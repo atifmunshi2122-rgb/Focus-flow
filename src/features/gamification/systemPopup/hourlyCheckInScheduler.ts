@@ -29,32 +29,45 @@ export interface HourlyCheckInSchedulerOptions {
 interface PersistedTimerState {
   version: 1;
   elapsedMs: number;
+  lastFiredAt?: number;
 }
 
 export const DEFAULT_HOURLY_INTERVAL_MS = 60 * 60 * 1000;
 const DEFAULT_TICK_MS = 1000;
 const DEFAULT_MAX_TICK_DELTA_MS = 2000;
 
-function readElapsed(storageKey: string, maxIntervalMs: number): number {
+function readTimerState(storageKey: string, maxIntervalMs: number): PersistedTimerState {
   try {
-    if (typeof localStorage === 'undefined') return 0;
+    if (typeof localStorage === 'undefined') return { version: 1, elapsedMs: 0 };
     const raw = localStorage.getItem(storageKey);
-    if (!raw) return 0;
+    if (!raw) return { version: 1, elapsedMs: 0 };
     const parsed = JSON.parse(raw) as Partial<PersistedTimerState>;
-    if (parsed.version !== 1 || typeof parsed.elapsedMs !== 'number') return 0;
-    if (!Number.isFinite(parsed.elapsedMs) || parsed.elapsedMs < 0) return 0;
-    return Math.min(parsed.elapsedMs, maxIntervalMs);
+    if (parsed.version !== 1 || typeof parsed.elapsedMs !== 'number') {
+      return { version: 1, elapsedMs: 0 };
+    }
+    if (!Number.isFinite(parsed.elapsedMs) || parsed.elapsedMs < 0) {
+      return { version: 1, elapsedMs: 0 };
+    }
+    return {
+      version: 1,
+      elapsedMs: Math.min(parsed.elapsedMs, maxIntervalMs),
+      lastFiredAt:
+        typeof parsed.lastFiredAt === 'number' && Number.isFinite(parsed.lastFiredAt)
+          ? parsed.lastFiredAt
+          : undefined,
+    };
   } catch {
-    return 0;
+    return { version: 1, elapsedMs: 0 };
   }
 }
 
-function writeElapsed(storageKey: string, elapsedMs: number): void {
+function writeElapsed(storageKey: string, elapsedMs: number, lastFiredAt?: number): void {
   try {
     if (typeof localStorage === 'undefined') return;
     const state: PersistedTimerState = {
       version: 1,
       elapsedMs: Math.max(0, elapsedMs),
+      ...(lastFiredAt !== undefined ? { lastFiredAt } : {}),
     };
     localStorage.setItem(storageKey, JSON.stringify(state));
   } catch {
@@ -73,6 +86,8 @@ export class HourlyCheckInScheduler {
   private readonly maxTickDeltaMs: number;
   private readonly nowFn: () => number;
   private elapsedMs: number;
+  private lastFiredAt: number;
+  private channel: BroadcastChannel | null = null;
   private intervalId: number | null = null;
   private lastTickAt = 0;
   private waitingForAcknowledge = false;
@@ -84,7 +99,9 @@ export class HourlyCheckInScheduler {
     this.tickMs = options.tickMs ?? DEFAULT_TICK_MS;
     this.maxTickDeltaMs = options.maxTickDeltaMs ?? DEFAULT_MAX_TICK_DELTA_MS;
     this.nowFn = options.now ?? (() => Date.now());
-    this.elapsedMs = Math.min(readElapsed(options.storageKey, this.intervalMs), this.intervalMs);
+    const persisted = readTimerState(options.storageKey, this.intervalMs);
+    this.elapsedMs = Math.min(persisted.elapsedMs, this.intervalMs);
+    this.lastFiredAt = persisted.lastFiredAt ?? 0;
     this.lastPersistAt = this.nowFn();
   }
 
@@ -93,6 +110,30 @@ export class HourlyCheckInScheduler {
     this.started = true;
     this.lastTickAt = this.nowFn();
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
+
+    // Lightweight multi-tab coordination (no Firebase dependency; graceful fallback)
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        this.channel = new BroadcastChannel(`ff_hourly_bc_${this.options.storageKey}`);
+        this.channel.onmessage = (ev: MessageEvent) => {
+          const msg = ev.data as { type?: string; at?: number } | null;
+          if (!msg || typeof msg.type !== 'string') return;
+          if (msg.type === 'due' && !this.waitingForAcknowledge) {
+            this.lastFiredAt = typeof msg.at === 'number' ? msg.at : this.nowFn();
+            this.elapsedMs = 0;
+            this.waitingForAcknowledge = true;
+            this.stopTicker();
+          } else if (msg.type === 'ack') {
+            this.waitingForAcknowledge = false;
+            this.elapsedMs = 0;
+            this.lastTickAt = this.nowFn();
+            if (document.visibilityState === 'visible') this.startTicker();
+          }
+        };
+      } catch {
+        this.channel = null;
+      }
+    }
 
     if (document.visibilityState === 'visible') {
       if (this.elapsedMs >= this.intervalMs) {
@@ -109,9 +150,14 @@ export class HourlyCheckInScheduler {
     this.waitingForAcknowledge = false;
     this.elapsedMs = 0;
     const now = this.nowFn();
-    writeElapsed(this.options.storageKey, this.elapsedMs);
+    writeElapsed(this.options.storageKey, this.elapsedMs, this.lastFiredAt);
     this.lastPersistAt = now;
     this.lastTickAt = now;
+    try {
+      this.channel?.postMessage({ type: 'ack', at: now });
+    } catch {
+      // ignore closed channel
+    }
     if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
       this.startTicker();
     }
@@ -122,10 +168,18 @@ export class HourlyCheckInScheduler {
     if (!this.started) return;
     this.started = false;
     this.stopTicker();
+    if (this.channel) {
+      try {
+        this.channel.close();
+      } catch {
+        // ignore
+      }
+      this.channel = null;
+    }
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     }
-    writeElapsed(this.options.storageKey, this.elapsedMs);
+    writeElapsed(this.options.storageKey, this.elapsedMs, this.lastFiredAt);
   }
 
   getElapsedMs(): number {
@@ -171,11 +225,26 @@ export class HourlyCheckInScheduler {
   }
 
   private triggerDue(now: number): void {
+    // Multi-tab lease guard: suppress if another tab fired within the same interval window
+    const persisted = readTimerState(this.options.storageKey, this.intervalMs);
+    if (persisted.lastFiredAt && now - persisted.lastFiredAt < Math.max(1_000, this.intervalMs * 0.5)) {
+      this.elapsedMs = 0;
+      this.lastFiredAt = persisted.lastFiredAt;
+      this.waitingForAcknowledge = true;
+      this.stopTicker();
+      return;
+    }
     this.elapsedMs = this.intervalMs;
+    this.lastFiredAt = now;
     this.waitingForAcknowledge = true;
     this.stopTicker();
-    writeElapsed(this.options.storageKey, this.elapsedMs);
+    writeElapsed(this.options.storageKey, this.elapsedMs, now);
     this.lastPersistAt = now;
+    try {
+      this.channel?.postMessage({ type: 'due', at: now });
+    } catch {
+      // ignore
+    }
     this.options.onDue({ dueAt: now, intervalMs: this.intervalMs });
   }
 

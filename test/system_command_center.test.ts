@@ -12,7 +12,12 @@ import {
   getHourlyCheckInStorageKey,
   HourlyCheckInScheduler,
 } from '../src/features/gamification/systemPopup/hourlyCheckInScheduler.ts';
-import { createDefaultSystemPopupState } from '../src/features/gamification/systemPopup/systemPopupStore.ts';
+import {
+  announceNewTaskArrived,
+  createDefaultSystemPopupState,
+  normalizeCanonicalPopupSourceKey,
+  saveSystemPopupState,
+} from '../src/features/gamification/systemPopup/systemPopupStore.ts';
 
 test('1. getMissionProgressPercent clamps cleanly and handles zero/invalid target', () => {
   assert.equal(getMissionProgressPercent({ progress: 0, target: 3 }), 0);
@@ -150,4 +155,42 @@ test('4. Architecture hygiene: List View, filters, zero Firestore in scheduler/m
     assert.equal(src.includes('firestoreService'), false);
     assert.equal(src.includes('onSnapshot'), false);
   }
+});
+
+test('5. Habit bridge & NEW_TASK_ARRIVED emit deduplicated verified events', () => {
+  assert.equal(normalizeCanonicalPopupSourceKey('habit_completion', 'h_42'), 'habit:h_42');
+
+  const uid = 'uid_new_task_test';
+  const mem = new Map<string, string>();
+  const origLs = globalThis.localStorage;
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => mem.set(k, String(v)),
+      removeItem: (k: string) => mem.delete(k),
+      clear: () => mem.clear(),
+    },
+  });
+
+  try {
+    saveSystemPopupState(createDefaultSystemPopupState(uid, '2026-12-27T05:00:00.000Z', 'Asia/Kolkata'));
+    const first = announceNewTaskArrived(uid, 'task_99', 'Complete OS Assignment');
+    assert.equal(first.enqueued, true);
+    assert.equal(first.state.queue[0].kind, 'NEW_TASK_ARRIVED');
+    assert.equal(first.state.queue[0].title, 'Complete OS Assignment');
+
+    const dup = announceNewTaskArrived(uid, 'task_99', 'Complete OS Assignment');
+    assert.equal(dup.enqueued, false, 'Repeated task ID must not announce twice');
+  } finally {
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: origLs });
+  }
+
+  const repoRoot = path.resolve(import.meta.dirname, '..');
+  const storeSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/features/gamification/systemPopup/systemPopupStore.ts'),
+    'utf8'
+  );
+  assert.ok(storeSrc.includes("habit_completion: ['_habits_1']"));
+  assert.ok(fs.readFileSync(path.join(repoRoot, 'src/components/tasks/TaskManager.tsx'), 'utf8').includes('announceNewTaskArrived'));
 });

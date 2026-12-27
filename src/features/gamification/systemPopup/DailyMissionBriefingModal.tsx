@@ -55,6 +55,7 @@ export interface DailyMissionBriefingModalProps {
   onReadAllTasks: () => void;
   onStopVoice: () => void;
   onEnableVoice: () => void;
+  onTestVoice?: () => void;
   onAcceptAllDaily: () => void;
   onAcceptSingleQuest: (questId: string) => void;
   onStartFocus: () => void;
@@ -250,6 +251,7 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
   onReadAllTasks,
   onStopVoice,
   onEnableVoice,
+  onTestVoice,
   onAcceptAllDaily,
   onAcceptSingleQuest,
   onStartFocus,
@@ -559,6 +561,8 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                 <option value="focus" className="bg-slate-950 text-white">Focus</option>
                 <option value="habits" className="bg-slate-950 text-white">Habits</option>
                 <option value="finance" className="bg-slate-950 text-white">Finance</option>
+                <option value="health" className="bg-slate-950 text-white">Health / Fitness</option>
+                <option value="general" className="bg-slate-950 text-white">General</option>
               </select>
             </div>
 
@@ -646,7 +650,18 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                   className="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-amber-300/60 bg-amber-400/20 px-3 py-1.5 font-mono text-[10px] font-bold uppercase text-amber-100 hover:bg-amber-400/30"
                 >
                   <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  Tap to Enable System Voice
+                  Enable System Voice &amp; Start Briefing
+                </button>
+              )}
+              {onTestVoice && (
+                <button
+                  type="button"
+                  disabled={muted || !voiceEnabled || !audioState.speechSupported}
+                  onClick={onTestVoice}
+                  className="cursor-pointer inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 hover:bg-white/12 disabled:opacity-40"
+                >
+                  <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Test Voice
                 </button>
               )}
               <button

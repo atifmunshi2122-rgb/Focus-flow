@@ -351,7 +351,14 @@ export const SystemQuestPopup: React.FC = () => {
     }
 
     const cue = mapNotificationKindToCue(current.kind);
-    void playSystemCue(cue, { ...audioPrefs, muted: false }).then((res) => {
+    const isTaskArrival = current.kind === 'NEW_TASK_ARRIVED';
+    void playSystemCue(
+      cue,
+      { ...audioPrefs, muted: false },
+      isTaskArrival
+        ? { customVoiceText: `New task arrived. ${current.title}.`, forceTts: true }
+        : undefined
+    ).then((res) => {
       if (res.blockedByAutoplay && !autoplayNoticeShown) {
         setAutoplayNoticeShown(true);
       }
@@ -412,6 +419,14 @@ export const SystemQuestPopup: React.FC = () => {
         onReadAllTasks={handleReadAllTasks}
         onStopVoice={stopAllSystemVoice}
         onEnableVoice={() => void handleEnableBriefingVoice()}
+        onTestVoice={() => {
+          const audioPrefs = loadSystemAudioPrefs(uid);
+          if (state.prefs.soundMuted || audioPrefs.muted || !audioPrefs.voiceEnabled) return;
+          speakBriefingOnUserGesture(
+            'System voice check complete. Your mission briefing voice is ready.',
+            { ...audioPrefs, muted: false }
+          );
+        }}
         onAcceptAllDaily={() => {
           const res = acceptAllEligibleDailyQuests(uid, todayStr);
           setState(res.state);

@@ -27,7 +27,8 @@ export type SystemNotificationKind =
   | 'RANK_EVOLUTION'
   | 'SYSTEM_ROLLOVER'
   | 'DAILY_MISSION_UPDATED'
-  | 'WEEKLY_MISSION_AVAILABLE';
+  | 'WEEKLY_MISSION_AVAILABLE'
+  | 'NEW_TASK_ARRIVED';
 
 export type QuestCadence = 'daily' | 'weekly' | 'personal';
 
@@ -880,6 +881,8 @@ const SOURCE_TO_SUFFIXES: Record<string, string[]> = {
   task_completion: ['_tasks_3', '_tasks_10'],
   topic_completion: ['_study_1', '_study_5'],
   focus_session: ['_focus_1'],
+  habit_completion: ['_habits_1'],
+  habit: ['_habits_1'],
   finance_review: ['_finance_1'],
 };
 
@@ -902,6 +905,8 @@ export function normalizeCanonicalPopupSourceKey(sourceOrKey: string, sourceId?:
       return `focus:${id}`;
     case 'topic_completion':
       return `topic:${id}`;
+    case 'habit_completion':
+      return `habit:${id}`;
     case 'daily_goal':
       return `goal:${id}`;
     case 'streak':
@@ -909,6 +914,30 @@ export function normalizeCanonicalPopupSourceKey(sourceOrKey: string, sourceId?:
     default:
       return `${prefix}:${id}`;
   }
+}
+
+/**
+ * Emits a deduplicated NEW_TASK_ARRIVED notification strictly after a Task has
+ * been successfully persisted. Never fires on failed saves, updates, or reloads.
+ */
+export function announceNewTaskArrived(
+  uid: string | null | undefined,
+  taskId: string,
+  taskTitle: string
+): { enqueued: boolean; state: SystemPopupState } {
+  const cleanId = (taskId || '').trim();
+  const cleanTitle = (taskTitle || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 120);
+  if (!cleanId || !cleanTitle) {
+    return { enqueued: false, state: loadSystemPopupState(uid) };
+  }
+  return enqueueSystemNotification(uid, {
+    dedupeKey: `new_task_arrived_${cleanId}`,
+    kind: 'NEW_TASK_ARRIVED',
+    header: 'SYSTEM NOTIFICATION',
+    title: cleanTitle,
+    description: `New task arrived: ${cleanTitle}`,
+    important: false,
+  });
 }
 
 export interface UnifiedNotificationProfileSnapshot {
