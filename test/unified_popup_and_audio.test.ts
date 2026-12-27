@@ -210,8 +210,10 @@ test('7. Legacy and Unified handlers share canonical source keys (zero duplicate
 test('8-10. Typing deferral keeps rollover pending until displayed; dismissal does not drop future events or reopen', () => {
   memStore.clear();
   const uid = 'uid_rollover_test';
-  const day1 = '2026-12-25T10:00:00.000Z';
-  const day2 = '2026-12-26T10:00:00.000Z';
+  // Use dynamic relative dates so loadSystemPopupState() never triggers a second rollover after midnight
+  const now = new Date();
+  const day2 = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 10, 0, 0)).toISOString();
+  const day1 = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 1, 10, 0, 0)).toISOString();
   const base = createDefaultSystemPopupState(uid, day1, 'Asia/Kolkata');
   const rolled = ensureCurrentPeriodQuests(base, day2, 'Asia/Kolkata');
   assert.equal(rolled.rolledOver, true);

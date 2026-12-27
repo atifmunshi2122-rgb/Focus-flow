@@ -312,6 +312,16 @@ test('4. P1 Recurring Quest Reset & 0 XP Double-Mint: daily resets next UTC day,
   const db = createEmptyDb();
   const uid = 'guest_cutover_quest_1';
 
+  // Compute dynamic UTC timestamps so tests remain deterministic on any calendar date
+  const now = new Date();
+  const todayUtcMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const utcIso = (dayOffset: number, hour: number, minute = 0) =>
+    new Date(todayUtcMs + dayOffset * 86_400_000 + hour * 3_600_000 + minute * 60_000).toISOString();
+  const todayDow = now.getUTCDay(); // 0=Sun..6=Sat
+  const daysToNextMonday = todayDow === 0 ? 1 : 8 - todayDow;
+  // Pick a same-week day offset (if today is Sunday, next day is already next week, so compare against today's ISO week)
+  const sameWeekNextDayOffset = todayDow === 0 ? 0 : 1;
+
   // Hydrate empty baseline before seeding today's sessions
   await loadUnifiedServerState(db, uid);
 
@@ -321,15 +331,15 @@ test('4. P1 Recurring Quest Reset & 0 XP Double-Mint: daily resets next UTC day,
     uid,
     'q_daily_focus_1',
     'claim_early',
-    '2026-12-26T10:00:00.000Z'
+    utcIso(0, 10)
   );
   assert.equal(early.status, 'not_ready');
   assert.equal(early.coinsAwarded, 0);
   assert.equal(early.xpAwarded, 0);
 
-  // Seed & record 2 verified focus sessions on 2026-12-26 (Saturday, ISO week 2026-W52)
-  seedCompletedFocusSession(db, uid, 'q1', 25, 'timer', '2026-12-26T11:00:00.000Z');
-  seedCompletedFocusSession(db, uid, 'q2', 25, 'timer', '2026-12-26T11:30:00.000Z');
+  // Seed & record 2 verified focus sessions today (UTC)
+  seedCompletedFocusSession(db, uid, 'q1', 25, 'timer', utcIso(0, 11, 0));
+  seedCompletedFocusSession(db, uid, 'q2', 25, 'timer', utcIso(0, 11, 30));
 
   const r1 = await recordServerUnifiedEvent(db, uid, {
     eventId: 'evt_focus_q1',
@@ -337,7 +347,7 @@ test('4. P1 Recurring Quest Reset & 0 XP Double-Mint: daily resets next UTC day,
     ownerUid: uid,
     type: 'VERIFIED_FOCUS_SESSION_COMPLETED',
     sourceRecordId: 'q1',
-    occurredAt: '2026-12-26T11:00:00.000Z',
+    occurredAt: utcIso(0, 11, 0),
     verified: false,
   });
   const r2 = await recordServerUnifiedEvent(db, uid, {
@@ -346,7 +356,7 @@ test('4. P1 Recurring Quest Reset & 0 XP Double-Mint: daily resets next UTC day,
     ownerUid: uid,
     type: 'VERIFIED_FOCUS_SESSION_COMPLETED',
     sourceRecordId: 'q2',
-    occurredAt: '2026-12-26T11:30:00.000Z',
+    occurredAt: utcIso(0, 11, 30),
     verified: false,
   });
   assert.equal(r1.status, 'applied');
@@ -361,7 +371,7 @@ test('4. P1 Recurring Quest Reset & 0 XP Double-Mint: daily resets next UTC day,
     uid,
     'q_daily_focus_1',
     'claim_1',
-    '2026-12-26T12:00:00.000Z'
+    utcIso(0, 12)
   );
   assert.equal(claim1.status, 'claimed');
   assert.ok(claim1.coinsAwarded > 0);
@@ -377,19 +387,24 @@ test('4. P1 Recurring Quest Reset & 0 XP Double-Mint: daily resets next UTC day,
     uid,
     'q_daily_focus_1',
     'claim_2',
-    '2026-12-26T14:00:00.000Z'
+    utcIso(0, 14)
   );
   assert.equal(claim2.status, 'already_claimed');
   assert.equal(claim2.coinsAwarded, 0);
 
-  // Next UTC day (2026-12-27, still ISO week 2026-W52): daily resets, weekly preserves progress (2)
-  const nextDayProfile = buildUnifiedProfileResponse(afterState, '2026-12-27T08:00:00.000Z');
+  // Next UTC day: daily resets; weekly preserves progress (2) when still in the same ISO week
+  const nextDayProfile = buildUnifiedProfileResponse(afterState, utcIso(1, 8));
   assert.equal(nextDayProfile.quests['q_daily_focus_1']?.progress, 0);
   assert.equal(nextDayProfile.quests['q_daily_focus_1']?.status, 'active');
-  assert.equal(nextDayProfile.quests['q_weekly_consistency_5']?.progress, 2);
+  if (sameWeekNextDayOffset === 1) {
+    assert.equal(nextDayProfile.quests['q_weekly_consistency_5']?.progress, 2);
+  } else {
+    // On Sunday, today + 1 day crosses into next ISO week so weekly also resets
+    assert.equal(nextDayProfile.quests['q_weekly_consistency_5']?.progress, 0);
+  }
 
-  // Next ISO week (2026-12-28 Monday, 2026-W53): weekly also resets to 0
-  const nextWeekProfile = buildUnifiedProfileResponse(afterState, '2026-12-28T08:00:00.000Z');
+  // Next ISO week (next Monday UTC): weekly also resets to 0
+  const nextWeekProfile = buildUnifiedProfileResponse(afterState, utcIso(daysToNextMonday, 8));
   assert.equal(nextWeekProfile.quests['q_weekly_consistency_5']?.progress, 0);
   assert.equal(nextWeekProfile.quests['q_weekly_consistency_5']?.status, 'active');
 });
@@ -617,8 +632,20 @@ test('8. Phase 1 P1 Timezone Rollover: Asia/Kolkata resets daily quest at IST mi
   });
   await loadUnifiedServerState(db, uid);
 
-  // Completed at 2026-12-26 18:20 UTC = 2026-12-26 23:50 IST
-  seedCompletedFocusSession(db, uid, 'tz_f1', 25, 'timer', '2026-12-26T18:20:00.000Z');
+  // Compute today's IST date dynamically so server event periodKey matches the test's before-midnight check
+  const now = new Date();
+  const istDateStr = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+  const [y, m, d] = istDateStr.split('-').map(Number);
+  const beforeMidnightIstIso = new Date(Date.UTC(y, m - 1, d, 18, 29, 0)).toISOString(); // 23:59 IST
+  const afterMidnightIstIso = new Date(Date.UTC(y, m - 1, d, 18, 31, 0)).toISOString(); // 00:01 IST next day
+  const completedIstIso = new Date(Date.UTC(y, m - 1, d, 18, 20, 0)).toISOString(); // 23:50 IST
+
+  seedCompletedFocusSession(db, uid, 'tz_f1', 25, 'timer', completedIstIso);
   await recordServerUnifiedEvent(db, uid, {
     eventId: 'evt_tz_f1',
     sourceKey: 'focus:tz_f1',
@@ -630,12 +657,12 @@ test('8. Phase 1 P1 Timezone Rollover: Asia/Kolkata resets daily quest at IST mi
   });
 
   const state = await loadUnifiedServerState(db, uid);
-  // 18:29 UTC is still 2026-12-26 23:59 IST -> progress preserved (1)
-  const beforeMidnightIst = buildUnifiedProfileResponse(state, '2026-12-26T18:29:00.000Z', 'Asia/Kolkata');
+  // 18:29 UTC is still 23:59 IST -> progress preserved (1)
+  const beforeMidnightIst = buildUnifiedProfileResponse(state, beforeMidnightIstIso, 'Asia/Kolkata');
   assert.equal(beforeMidnightIst.quests['q_daily_focus_1']?.progress, 1);
 
-  // 18:31 UTC is 2026-12-27 00:01 IST -> daily quest resets to 0
-  const afterMidnightIst = buildUnifiedProfileResponse(state, '2026-12-26T18:31:00.000Z', 'Asia/Kolkata');
+  // 18:31 UTC is 00:01 IST next day -> daily quest resets to 0
+  const afterMidnightIst = buildUnifiedProfileResponse(state, afterMidnightIstIso, 'Asia/Kolkata');
   assert.equal(afterMidnightIst.quests['q_daily_focus_1']?.progress, 0);
 });
 
