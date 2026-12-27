@@ -7,6 +7,8 @@ import {
   loadUserConfiguredObjectives,
   saveUserConfiguredObjectives,
 } from './missionCache.ts';
+import { loadRolloutFlags } from './missionControlsStore.ts';
+import { isActionAllowedByRollout } from '../engine/rolloutControl.ts';
 
 const PREFS_STORAGE_PREFIX = 'ff_life_os_prefs_v1_';
 const SENT_NOTIF_PREFIX = 'ff_life_os_notified_v1_';
@@ -81,6 +83,13 @@ export async function rescheduleMissionToDate(params: {
   targetDate: string; // YYYY-MM-DD
 }): Promise<{ ok: boolean; message: string }> {
   const { userId, mission, targetDate } = params;
+  const rolloutGate = isActionAllowedByRollout(loadRolloutFlags(userId), 'reschedule_source');
+  if (!rolloutGate.allowed) {
+    return {
+      ok: false,
+      message: rolloutGate.reason || 'Read-only shadow preview active.',
+    };
+  }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(targetDate)) {
     return { ok: false, message: 'Invalid target date format (expected YYYY-MM-DD).' };
   }

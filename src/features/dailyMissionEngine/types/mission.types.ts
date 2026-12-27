@@ -6,6 +6,8 @@
  */
 
 import type { MissionSourceType, StudyTopicStage } from './missionSource.types.ts';
+import type { MissionExplainability } from './contextIntelligence.types.ts';
+import type { MissionLifecycleState } from '../engine/missionStateMachine.ts';
 
 /**
  * Three Primary FocusFlow Life OS Sectors (Hunter System runs globally across all three).
@@ -105,6 +107,28 @@ export interface DailyMission {
   blockedReason?: string | null;
   /** Non-null when deferred past today's soft capacity (never discarded!). */
   deferredReason?: string | null;
+  /** Derived User Control flags (never mutates underlying source records). */
+  isPinned?: boolean;
+  originalPriority?: MissionPriorityTier;
+  userPriorityOverride?: MissionPriorityTier | null;
+  estimatedMinutesOverride?: number | null;
+  skippedForDate?: string | null;
+  hiddenForDate?: string | null;
+  postponedUntilDate?: string | null;
+  /** True when user has recorded measurable partial progress without completing yet. */
+  isPartiallyCompleted?: boolean;
+  /** True when source schedule repeats (evaluated safely during carry-forward). */
+  isRecurring?: boolean;
+  /** True when item is optional on a user-selected Rest Day (no overdue penalty framing). */
+  isRestDayProtected?: boolean;
+  /** Linked real StudyExam id when prioritized by Exam Mode. */
+  examLinkedId?: string | null;
+  /** Deterministic explanation of why this mission was selected & prioritized. */
+  explainability?: MissionExplainability;
+  /** Explicit lifecycle state derived from authoritative source + derived flags. */
+  lifecycleState?: MissionLifecycleState;
+  /** True when completed on an earlier local date (kept distinct from today's completions). */
+  isHistorical?: boolean;
   scheduledDate: string | null; // YYYY-MM-DD in user's local timezone
   scheduledStartMinute?: number | null;
   scheduledEndMinute?: number | null;

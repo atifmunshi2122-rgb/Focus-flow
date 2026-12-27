@@ -12,6 +12,8 @@ import type {
   StudyPlan,
   StudyPlanTask,
   StudyGoal,
+  StudyExam,
+  StudySubject,
   RevisionDifficulty,
 } from '../../../types/study.ts';
 import type { SystemQuest } from '../../gamification/systemPopup/systemPopupStore.ts';
@@ -47,6 +49,12 @@ export interface UserConfiguredObjective {
   importance?: 'low' | 'medium' | 'high';
   /** YYYY-MM-DD keys confirmed completed by the user. */
   completedDates: string[];
+  /** Optional measurable target for partial completion tracking (e.g., 30 min, 20 pages). */
+  targetProgress?: number;
+  /** Optional unit label for measurable progress (e.g., 'min', 'pages'). */
+  progressUnit?: string;
+  /** Per-date recorded partial progress (YYYY-MM-DD -> numeric progress). */
+  progressByDate?: Record<string, number>;
   /** Optional archived/deleted flags so old objectives exclude cleanly without data loss. */
   archived?: boolean;
   deletedAt?: string | null;
@@ -65,6 +73,8 @@ export interface MissionSourceSnapshot {
   studyPlans?: readonly StudyPlan[];
   studyPlanTasks?: readonly StudyPlanTask[];
   studyGoals?: readonly StudyGoal[];
+  studyExams?: readonly StudyExam[];
+  studySubjects?: readonly StudySubject[];
   hunterQuests?: readonly SystemQuest[];
   habits?: readonly Habit[];
   healthObjectives?: readonly UserConfiguredObjective[];

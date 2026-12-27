@@ -1,15 +1,26 @@
 import { api } from '../../../lib/api.ts';
 import { clientDataCache } from '../../../lib/dataCache.ts';
+import { googleCalendarClient } from '../../../lib/googleCalendarService.ts';
 import { emitVerifiedProgressionEvent } from '../../gamification/progressionDispatcher.ts';
 import {
   acceptQuest,
   loadSystemPopupState,
 } from '../../gamification/systemPopup/systemPopupStore.ts';
 import { loadUnifiedServerSnapshot } from '../../gamification/unified/unifiedRpgStore.ts';
-import type { RevisionDifficulty, StudyGoal, StudyPlanTask, StudyTopic } from '../../../types/study.ts';
-import type { Habit, Task, TimeBlock } from '../../../types/index.ts';
+import type { RevisionDifficulty, StudyExam, StudyGoal, StudyPlanTask, StudySubject, StudyTopic } from '../../../types/study.ts';
+import type { FocusSession, Habit, Task, TimeBlock } from '../../../types/index.ts';
+import type { GoogleCalendarEntry } from '../../../types/calendar.ts';
 import type { UserConfiguredObjective, UserObjectiveSchedule } from '../types/missionSource.types.ts';
-import type { DailyMission } from '../types/mission.types.ts';
+import {
+  MISSION_CATEGORY_META,
+  MISSION_CATEGORY_ORDER,
+  type DailyMission,
+  type MissionCategoryId,
+} from '../types/mission.types.ts';
+import type {
+  CategorySyncState,
+  PartialProgressResult,
+} from '../types/addendum.types.ts';
 import type { WeeklyPerformanceReport } from '../types/scheduling.types.ts';
 import {
   generateDailyMissionBoard,
@@ -17,6 +28,28 @@ import {
 } from '../engine/missionGenerator.ts';
 import { buildWeeklyPerformanceReport } from '../engine/weeklyReportBuilder.ts';
 import { loadLifeOSPreferences } from './missionSchedulerService.ts';
+import {
+  clearFailedCompletion,
+  loadCategorySyncMeta,
+  loadContextIntelligencePrefs,
+  loadFailedCompletions,
+  loadMissionUserOverrides,
+  loadProcessedCompletionKeys,
+  loadRolloutFlags,
+  loadStaleBoardSnapshot,
+  recordFailedCompletion,
+  recordGenerationDiagnostics,
+  recordMissionAuditEvent,
+  recordProcessedCompletionKey,
+  saveCategorySyncSuccess,
+  saveStaleBoardSnapshot,
+} from './missionControlsStore.ts';
+import { isActionAllowedByRollout } from '../engine/rolloutControl.ts';
+import {
+  buildCanonicalCompletionEventKey,
+  verifyMissionIntegrityBeforeCompletion,
+} from '../engine/dataIntegrityGuardian.ts';
+import type { AuthoritativeSourceRecord } from '../engine/sourceConflictResolver.ts';
 import {
   missionCompletionCoordinator,
   type MissionCompletionDeps,
@@ -78,8 +111,10 @@ export async function loadDailyMissionBoard(params: {
 }): Promise<{
   board: LifeOSMissionBoardSnapshot;
   weeklyReport: WeeklyPerformanceReport | null;
-  source: 'live' | 'cached' | 'partial';
+  source: 'live' | 'cached' | 'partial' | 'offline';
   errors: string[];
+  categorySync: Record<MissionCategoryId, CategorySyncState>;
+  isOffline: boolean;
 }> {
   const { userId, timezone, forceRefresh = false } = params;
   const now = new Date();
@@ -87,21 +122,121 @@ export async function loadDailyMissionBoard(params: {
   const todayStr = resolveLocalDateKey(now, timezone);
   const config = loadMissionScheduleConfig(userId);
   const preferences = loadLifeOSPreferences(userId);
+  const contextPrefs = loadContextIntelligencePrefs(userId);
+  const rolloutFlags = loadRolloutFlags(userId);
+  const overrides = loadMissionUserOverrides(userId);
+  const isOffline =
+    typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean' && !navigator.onLine;
+  const syncMeta = loadCategorySyncMeta(userId);
+  const failedList = loadFailedCompletions(userId);
+
+  const buildCategorySync = (
+    catErrors: Partial<Record<MissionCategoryId, string>>,
+    usedStale: boolean
+  ): Record<MissionCategoryId, CategorySyncState> => {
+    const out = {} as Record<MissionCategoryId, CategorySyncState>;
+    for (const cat of MISSION_CATEGORY_ORDER) {
+      const failedCount = failedList.filter((f) => f.category === cat).length;
+      const errMsg = catErrors[cat] ?? null;
+      const localOnly = cat === 'health' || cat === 'maintenance' || cat === 'hunter';
+      out[cat] = {
+        category: cat,
+        label: MISSION_CATEGORY_META[cat].label,
+        status: localOnly
+          ? 'live'
+          : isOffline
+            ? 'offline'
+            : errMsg
+              ? usedStale
+                ? 'stale'
+                : 'failed'
+              : 'live',
+        lastSyncedAt: localOnly ? nowIso : errMsg ? syncMeta[cat]?.lastSyncedAt ?? null : nowIso,
+        errorMessage: errMsg,
+        failedActionsCount: failedCount,
+        retryAvailable: Boolean(errMsg || isOffline),
+        usingStaleCache: Boolean(usedStale && !localOnly),
+      };
+    }
+    return out;
+  };
 
   if (!forceRefresh) {
     const cached = getCachedMissionBoard(userId, todayStr) as LifeOSMissionBoardSnapshot | null;
-    if (cached && cached.workloadBalance && cached.schedulePlan) {
-      return { board: cached, weeklyReport: null, source: 'cached', errors: [] };
+    if (cached && cached.workloadBalance && cached.schedulePlan && cached.lifecycle) {
+      return {
+        board: cached,
+        weeklyReport: null,
+        source: isOffline ? 'offline' : 'cached',
+        errors: [],
+        categorySync: buildCategorySync({}, isOffline),
+        isOffline,
+      };
+    }
+  }
+
+  // If strictly offline and a persisted UID-scoped stale snapshot exists, surface honestly
+  if (isOffline) {
+    const stale = loadStaleBoardSnapshot(userId, todayStr);
+    if (stale) {
+      return {
+        board: stale.snapshot,
+        weeklyReport: null,
+        source: 'offline',
+        errors: ['Offline — showing last saved snapshot for this device.'],
+        categorySync: buildCategorySync(
+          { tasks: 'Offline', study: 'Offline', habits: 'Offline' },
+          true
+        ),
+        isOffline: true,
+      };
     }
   }
 
   const errors: string[] = [];
-  const safeLoad = async <T>(label: string, fn: () => Promise<T>, fallback: T): Promise<T> => {
+  const catErrors: Partial<Record<MissionCategoryId, string>> = {};
+  const safeLoad = async <T>(
+    label: string,
+    cat: MissionCategoryId | null,
+    fn: () => Promise<T>,
+    fallback: T
+  ): Promise<T> => {
     try {
       return await fn();
-    } catch {
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : `${label} unavailable`;
       errors.push(label);
+      if (cat) catErrors[cat] = msg;
       return fallback;
+    }
+  };
+
+  // Optional strictly READ-ONLY Google Calendar fetch (never writes/modifies/deletes)
+  let googleCalendarConnected = false;
+  let googleCalendarLastSyncAt: string | null = null;
+  let googleCalendarEvents: GoogleCalendarEntry[] = [];
+  let googleCalendarError: string | null = null;
+
+  const loadCalendarReadOnly = async () => {
+    if (isOffline) return;
+    try {
+      const st = await googleCalendarClient.getStatus();
+      googleCalendarConnected = Boolean(st.connected);
+      googleCalendarLastSyncAt = st.lastSyncAt ?? null;
+      if (st.connected) {
+        const startIso = `${todayStr}T00:00:00.000Z`;
+        const endIso = `${todayStr}T23:59:59.999Z`;
+        // Expand +/- 1 day to capture timezone-offset events accurately before local filtering
+        const minDate = new Date(Date.parse(startIso) - 86_400_000).toISOString();
+        const maxDate = new Date(Date.parse(endIso) + 86_400_000).toISOString();
+        googleCalendarEvents = await googleCalendarClient.getEvents({
+          calendarId: st.calendarId || 'primary',
+          timeMin: minDate,
+          timeMax: maxDate,
+        });
+      }
+    } catch (err) {
+      googleCalendarError = err instanceof Error ? err.message : 'Calendar read unavailable';
     }
   };
 
@@ -113,16 +248,23 @@ export async function loadDailyMissionBoard(params: {
     studyPlans,
     studyPlanTasks,
     studyGoals,
+    studyExams,
+    studySubjects,
     timeBlocks,
+    focusSessions,
   ] = await Promise.all([
-    safeLoad<Task[]>('Tasks', () => api.getTasks(), clientDataCache.getTasks() ?? []),
-    safeLoad<Habit[]>('Habits', () => api.getHabits(), []),
-    safeLoad<StudyTopic[]>('Study Topics', () => api.getStudyTopics(), []),
-    safeLoad('Study Revisions', () => api.getStudyRevisions(), []),
-    safeLoad('Study Plans', () => api.getStudyPlans(), []),
-    safeLoad<StudyPlanTask[]>('Study Plan Tasks', () => api.getStudyPlanTasks(), []),
-    safeLoad<StudyGoal[]>('Study Goals', () => api.getStudyGoals(), []),
-    safeLoad<TimeBlock[]>('Time Blocks', () => api.getTimeBlocks(todayStr), []),
+    safeLoad<Task[]>('Tasks', 'tasks', () => api.getTasks(), clientDataCache.getTasks() ?? []),
+    safeLoad<Habit[]>('Habits', 'habits', () => api.getHabits(), []),
+    safeLoad<StudyTopic[]>('Study Topics', 'study', () => api.getStudyTopics(), []),
+    safeLoad('Study Revisions', 'study', () => api.getStudyRevisions(), []),
+    safeLoad('Study Plans', 'study', () => api.getStudyPlans(), []),
+    safeLoad<StudyPlanTask[]>('Study Plan Tasks', 'study', () => api.getStudyPlanTasks(), []),
+    safeLoad<StudyGoal[]>('Study Goals', 'study', () => api.getStudyGoals(), []),
+    safeLoad<StudyExam[]>('Study Exams', 'study', () => api.getStudyExams(), []),
+    safeLoad<StudySubject[]>('Study Subjects', 'study', () => api.getStudySubjects(), []),
+    safeLoad<TimeBlock[]>('Time Blocks', null, () => api.getTimeBlocks(todayStr), []),
+    safeLoad<FocusSession[]>('Focus Sessions', null, () => api.getFocusSessions(), []),
+    loadCalendarReadOnly(),
   ]);
 
   const popupState = loadSystemPopupState(userId);
@@ -144,6 +286,8 @@ export async function loadDailyMissionBoard(params: {
       studyPlans,
       studyPlanTasks,
       studyGoals,
+      studyExams,
+      studySubjects,
       hunterQuests: popupState.quests,
       healthObjectives,
       maintenanceObjectives,
@@ -153,7 +297,15 @@ export async function loadDailyMissionBoard(params: {
     {
       config,
       preferences,
+      contextPrefs,
+      rolloutFlags,
       existingTimeBlocks: timeBlocks,
+      googleCalendarEvents,
+      googleCalendarConnected,
+      googleCalendarLastSyncAt,
+      googleCalendarError,
+      userOverrides: overrides,
+      focusSessions,
     }
   );
 
@@ -174,12 +326,29 @@ export async function loadDailyMissionBoard(params: {
     rankStageId: unifiedSnap?.rankStageId ?? null,
   });
 
+  const healthyCategories = MISSION_CATEGORY_ORDER.filter((c) => !catErrors[c]);
+  if (!isOffline && healthyCategories.length > 0) {
+    saveCategorySyncSuccess(userId, healthyCategories, nowIso);
+  }
   setCachedMissionBoard(board);
+  saveStaleBoardSnapshot(userId, todayStr, board);
+  recordGenerationDiagnostics(userId, board.generationDiagnostics);
+
+  recordMissionAuditEvent({
+    userId,
+    eventType: 'mission_generated',
+    dateStr: todayStr,
+    note: `Generated ${board.missions.length} mission(s) (${board.progress.overdue} overdue).`,
+  });
+
+  const usedStale = Boolean(isOffline || errors.length > 0);
   return {
     board,
     weeklyReport,
-    source: errors.length > 0 ? 'partial' : 'live',
+    source: isOffline ? 'offline' : errors.length > 0 ? 'partial' : 'live',
     errors,
+    categorySync: buildCategorySync(catErrors, usedStale),
+    isOffline,
   };
 }
 
@@ -197,6 +366,8 @@ export function addUserConfiguredObjective(
     scheduledDate?: string;
     estimatedMinutes?: number;
     importance?: 'low' | 'medium' | 'high';
+    targetProgress?: number;
+    progressUnit?: string;
   }
 ): UserConfiguredObjective {
   const cleanTitle = input.title.trim().slice(0, 120);
@@ -204,6 +375,10 @@ export function addUserConfiguredObjective(
     throw new Error('Objective title is required.');
   }
   const nowIso = new Date().toISOString();
+  const targetProgress =
+    typeof input.targetProgress === 'number' && Number.isFinite(input.targetProgress) && input.targetProgress > 1
+      ? Math.min(10_000, Math.round(input.targetProgress))
+      : undefined;
   const created: UserConfiguredObjective = {
     id: `${input.kind}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     userId: uid,
@@ -219,6 +394,9 @@ export function addUserConfiguredObjective(
         : 15,
     importance: input.importance ?? 'medium',
     completedDates: [],
+    targetProgress,
+    progressUnit: targetProgress ? input.progressUnit?.trim().slice(0, 20) || 'min' : undefined,
+    progressByDate: targetProgress ? {} : undefined,
     archived: false,
     deletedAt: null,
     createdAt: nowIso,
@@ -404,19 +582,298 @@ export function createSourceCompletionDeps(
   };
 }
 
+/**
+ * Re-fetches the single authoritative source record before retry/completion so
+ * multi-device updates, deletions, or external reschedules always reconcile first.
+ */
+export async function fetchFreshAuthoritativeSource(
+  mission: DailyMission,
+  userId: string,
+  todayStr: string
+): Promise<AuthoritativeSourceRecord> {
+  switch (mission.sourceType) {
+    case 'task': {
+      const tasks = await api.getTasks();
+      const record = tasks.find((t) => t.id === mission.sourceId);
+      return { kind: 'task', record };
+    }
+    case 'habit': {
+      const habits = await api.getHabits();
+      const record = habits.find((h) => h.id === mission.sourceId);
+      return {
+        kind: 'habit',
+        record,
+        dateStr: mission.completionAction.dateStr || todayStr,
+      };
+    }
+    case 'study_topic': {
+      const topics = await api.getStudyTopics();
+      const record = topics.find((t) => t.id === mission.sourceId);
+      return {
+        kind: 'study_topic',
+        record,
+        stage: mission.completionAction.stage,
+      };
+    }
+    case 'study_revision': {
+      const revs = await api.getStudyRevisions();
+      const record = revs.find((r) => r.id === mission.sourceId);
+      return { kind: 'study_revision', record, todayStr };
+    }
+    case 'study_plan_task': {
+      const pts = await api.getStudyPlanTasks();
+      const record = pts.find((t) => t.id === mission.sourceId);
+      return { kind: 'study_plan_task', record };
+    }
+    case 'study_goal': {
+      const goals = await api.getStudyGoals();
+      const record = goals.find((g) => g.id === mission.sourceId);
+      return { kind: 'study_goal', record };
+    }
+    case 'hunter_quest': {
+      const popupState = loadSystemPopupState(userId);
+      const record = popupState.quests.find((q) => q.id === mission.sourceId);
+      return { kind: 'hunter_quest', record };
+    }
+    default:
+      return { kind: 'none', record: null };
+  }
+}
+
 export async function executeDailyMissionCompletion(params: {
   mission: DailyMission;
   userId: string;
   timezone: string;
   difficulty?: RevisionDifficulty;
 }): Promise<MissionCompletionResult> {
+  const rolloutFlags = loadRolloutFlags(params.userId);
+  const rolloutGate = isActionAllowedByRollout(rolloutFlags, 'complete_source');
+  if (!rolloutGate.allowed) {
+    return {
+      status: 'delegated',
+      message: rolloutGate.reason || 'Read-only shadow preview active.',
+      sourceType: params.mission.sourceType,
+      sourceId: params.mission.sourceId,
+    };
+  }
+  const todayStr = resolveLocalDateKey(new Date(), params.timezone);
+
+  // Reconcile fresh authoritative source state before writing (Data Integrity Guardian)
+  if (
+    params.mission.sourceType !== 'health_objective' &&
+    params.mission.sourceType !== 'maintenance_objective'
+  ) {
+    try {
+      const freshSource = await fetchFreshAuthoritativeSource(params.mission, params.userId, todayStr);
+      const check = verifyMissionIntegrityBeforeCompletion({
+        mission: params.mission,
+        authenticatedUid: params.userId,
+        freshSource,
+        rolloutFlags,
+        processedCompletionKeys: loadProcessedCompletionKeys(params.userId),
+      });
+      if (!check.ok) {
+        if (check.action === 'reconcile_completed' || check.action === 'remove_deleted') {
+          invalidateMissionBoardCache(params.userId);
+          emitDailyMissionsUpdated(params.userId);
+          return {
+            status: 'duplicate',
+            message: check.message,
+            sourceType: params.mission.sourceType,
+            sourceId: params.mission.sourceId,
+          };
+        }
+        return {
+          status: 'failed',
+          message: check.message,
+          sourceType: params.mission.sourceType,
+          sourceId: params.mission.sourceId,
+          error: check.code,
+        };
+      }
+    } catch (err) {
+      return {
+        status: 'failed',
+        message: 'Could not verify authoritative source before completion. Please retry.',
+        sourceType: params.mission.sourceType,
+        sourceId: params.mission.sourceId,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
   const deps = createSourceCompletionDeps(params.userId, params.timezone);
   const res = await missionCompletionCoordinator.execute(params.mission, deps, {
     difficulty: params.difficulty,
   });
   if (res.status === 'completed') {
+    recordProcessedCompletionKey(
+      params.userId,
+      buildCanonicalCompletionEventKey(params.mission, params.userId)
+    );
+    clearFailedCompletion(params.userId, params.mission.missionId);
+    recordMissionAuditEvent({
+      userId: params.userId,
+      eventType: 'mission_completed',
+      dateStr: todayStr,
+      mission: params.mission,
+      note: `Completed: ${params.mission.title}`,
+    });
     invalidateMissionBoardCache(params.userId);
     emitDailyMissionsUpdated(params.userId);
+  } else if (res.status === 'failed') {
+    recordFailedCompletion(params.userId, {
+      missionId: params.mission.missionId,
+      sourceType: params.mission.sourceType,
+      sourceId: params.mission.sourceId,
+      title: params.mission.title,
+      category: params.mission.category,
+      error: res.error || res.message,
+      failedAt: new Date().toISOString(),
+    });
+    recordMissionAuditEvent({
+      userId: params.userId,
+      eventType: 'completion_failed',
+      dateStr: todayStr,
+      mission: params.mission,
+      note: `Completion failed: ${res.error || res.message}`,
+    });
   }
   return res;
+}
+
+/**
+ * Authoritative Partial Progress Updater.
+ *
+ * - Persists partial progress ONLY inside the appropriate source record.
+ * - NEVER falsely marks partially completed work as fully completed.
+ * - Dispatches completion progression ONLY when actual target is reached.
+ */
+export async function updateMissionPartialProgress(params: {
+  mission: DailyMission;
+  userId: string;
+  timezone: string;
+  currentValue: number;
+}): Promise<PartialProgressResult> {
+  const rolloutGate = isActionAllowedByRollout(loadRolloutFlags(params.userId), 'complete_source');
+  if (!rolloutGate.allowed) {
+    return {
+      status: 'unsupported',
+      message: rolloutGate.reason || 'Read-only shadow preview active.',
+    };
+  }
+  const { mission, userId, timezone } = params;
+  const safeValue = Math.max(0, Number(params.currentValue));
+  if (!Number.isFinite(safeValue)) {
+    return { status: 'failed', message: 'Invalid progress value.' };
+  }
+  const todayStr = resolveLocalDateKey(new Date(), timezone);
+
+  try {
+    if (mission.sourceType === 'study_goal') {
+      const goals = await api.getStudyGoals();
+      const goal = goals.find((g) => g.id === mission.sourceId && (!g.userId || g.userId === userId));
+      if (!goal) return { status: 'failed', message: 'Study goal not found.' };
+      const target = Math.max(1, goal.targetValue || 1);
+      const clamped = Math.min(target, safeValue);
+      const isComplete = clamped >= target;
+      const updated: StudyGoal = {
+        ...goal,
+        currentValue: clamped,
+        status: isComplete ? 'completed' : 'active',
+        updatedAt: new Date().toISOString(),
+      };
+      await api.saveStudyGoal(updated);
+      if (isComplete && goal.status !== 'completed') {
+        await emitVerifiedProgressionEvent({
+          ownerUid: userId,
+          eventType: 'STUDY_GOAL_COMPLETED',
+          sourceModule: 'study_os',
+          sourceRecordId: updated.id,
+          occurredAt: updated.updatedAt,
+          evidence: { title: updated.title, timezone, verified: true },
+        }).catch(() => undefined);
+      }
+      recordMissionAuditEvent({
+        userId,
+        eventType: isComplete ? 'mission_completed' : 'progress_updated',
+        dateStr: todayStr,
+        mission,
+        note: `Progress ${clamped}/${target}${goal.unit ? ` ${goal.unit}` : ''} on ${mission.title}`,
+      });
+      invalidateMissionBoardCache(userId);
+      emitDailyMissionsUpdated(userId);
+      return {
+        status: isComplete ? 'completed' : 'updated',
+        message: isComplete ? 'Goal target reached!' : `Saved partial progress (${clamped}/${target}).`,
+        newCurrent: clamped,
+        target,
+        unit: goal.unit,
+      };
+    }
+
+    if (
+      mission.sourceType === 'health_objective' ||
+      mission.sourceType === 'maintenance_objective'
+    ) {
+      const existing = loadUserConfiguredObjectives(userId);
+      const idx = existing.findIndex((o) => o.id === mission.sourceId && o.userId === userId);
+      if (idx < 0) return { status: 'failed', message: 'Objective not found.' };
+      const obj = existing[idx];
+      const target =
+        typeof obj.targetProgress === 'number' && obj.targetProgress > 1
+          ? Math.round(obj.targetProgress)
+          : 1;
+      const clamped = Math.min(target, safeValue);
+      const isComplete = clamped >= target;
+      const progressByDate = { ...(obj.progressByDate ?? {}), [todayStr]: clamped };
+      const completedDates = Array.isArray(obj.completedDates) ? [...obj.completedDates] : [];
+      if (isComplete && !completedDates.includes(todayStr)) {
+        completedDates.push(todayStr);
+      } else if (!isComplete) {
+        const i = completedDates.indexOf(todayStr);
+        if (i >= 0) completedDates.splice(i, 1);
+      }
+      const next = [...existing];
+      next[idx] = {
+        ...obj,
+        progressByDate,
+        completedDates,
+        updatedAt: new Date().toISOString(),
+      };
+      saveUserConfiguredObjectives(userId, next);
+      recordMissionAuditEvent({
+        userId,
+        eventType: isComplete ? 'mission_completed' : 'progress_updated',
+        dateStr: todayStr,
+        mission,
+        note: `Progress ${clamped}/${target}${obj.progressUnit ? ` ${obj.progressUnit}` : ''} on ${mission.title}`,
+      });
+      emitDailyMissionsUpdated(userId);
+      return {
+        status: isComplete ? 'completed' : 'updated',
+        message: isComplete
+          ? 'Objective completed!'
+          : `Saved partial progress (${clamped}/${target}${obj.progressUnit ? ` ${obj.progressUnit}` : ''}).`,
+        newCurrent: clamped,
+        target,
+        unit: obj.progressUnit,
+      };
+    }
+
+    return {
+      status: 'unsupported',
+      message: 'Track partial progress directly inside this item’s source module.',
+    };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : 'Unable to update progress.';
+    recordMissionAuditEvent({
+      userId,
+      eventType: 'completion_failed',
+      dateStr: todayStr,
+      mission,
+      note: `Partial progress update failed: ${error}`,
+    });
+    return { status: 'failed', message: error, error };
+  }
 }

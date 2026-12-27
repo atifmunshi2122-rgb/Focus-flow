@@ -38,8 +38,11 @@ import { MissionCard } from './MissionCard.tsx';
 import { MissionDetails } from './MissionDetails.tsx';
 import { WorkloadSummary } from './WorkloadSummary.tsx';
 import { WeeklyPerformanceReport } from './WeeklyPerformanceReport.tsx';
+import { DailyLifecyclePanel } from './DailyLifecyclePanel.tsx';
+import { TemplatesAndHistoryPanel } from './TemplatesAndHistoryPanel.tsx';
+import { ContextAndRolloutPanel } from './ContextAndRolloutPanel.tsx';
 
-type BoardViewTab = 'board' | 'schedule' | 'weekly' | 'settings';
+type BoardViewTab = 'board' | 'lifecycle' | 'schedule' | 'context' | 'templates' | 'weekly' | 'settings';
 
 /**
  * FocusFlow Life OS — Daily Mission Control (Full Three-Sector Mission Board)
@@ -56,16 +59,33 @@ export const DailyMissionBoard: React.FC = () => {
     board,
     weeklyReport,
     preferences,
+    contextPrefs,
+    rolloutFlags,
+    categorySync,
+    isOffline,
+    failedActions,
+    templates,
+    auditLog,
     loading,
     source,
     errors,
     busyMissionId,
     refresh,
     completeMission,
+    updatePartialProgress,
     rescheduleMission,
+    applyOverride,
+    resetOverride,
     updatePreferences,
+    updateContextPrefs,
+    updateRolloutFlags,
+    rollbackToShadow,
     createObjective,
     removeObjective,
+    createTemplate,
+    removeTemplate,
+    applyTemplateAsObjective,
+    logAuditEvent,
   } = useDailyMissionEngine();
   const progress = useMissionProgress(board);
   const reducedMotion = globalReducedMotion || preferences.reducedMotionOverride;
@@ -89,7 +109,10 @@ export const DailyMissionBoard: React.FC = () => {
   const [objTitle, setObjTitle] = useState('');
   const [objSchedule, setObjSchedule] = useState<UserObjectiveSchedule>('daily');
   const [objMinutes, setObjMinutes] = useState('15');
+  const [objTarget, setObjTarget] = useState('');
+  const [objUnit, setObjUnit] = useState('min');
   const [showDeferred, setShowDeferred] = useState(false);
+  const [showSuppressed, setShowSuppressed] = useState(false);
 
   const unifiedSnap = useMemo(() => loadUnifiedServerSnapshot(uid), [uid]);
   const rankLabel = unifiedSnap?.rankStageId ? unifiedSnap.rankStageId.replace(/_/g, ' ') : '—';
@@ -127,7 +150,17 @@ export const DailyMissionBoard: React.FC = () => {
     }
   };
 
+  const handleOpenDetails = (mission: DailyMission) => {
+    logAuditEvent('mission_viewed', `Viewed "${mission.title}"`, mission);
+    setSelectedMission(mission);
+  };
+
+  const handleTogglePin = (mission: DailyMission) => {
+    void applyOverride(mission, { pinned: !mission.isPinned });
+  };
+
   const handleStartFocus = (mission: DailyMission) => {
+    logAuditEvent('mission_started', `Started Focus for "${mission.title}"`, mission);
     if (mission.navigationTarget.taskId) setActiveTaskId(mission.navigationTarget.taskId);
     if (mission.navigationTarget.subjectCode) setActiveStudySubjectCode(mission.navigationTarget.subjectCode);
     if (mission.navigationTarget.topicId) setActiveStudyTopicId(mission.navigationTarget.topicId);
@@ -168,8 +201,11 @@ export const DailyMissionBoard: React.FC = () => {
         schedule: objSchedule,
         scheduledDate: objSchedule === 'once' ? board?.dateStr : undefined,
         estimatedMinutes: Number(objMinutes) || 15,
+        targetProgress: objTarget && Number(objTarget) > 1 ? Number(objTarget) : undefined,
+        progressUnit: objTarget && Number(objTarget) > 1 ? objUnit.trim() || 'min' : undefined,
       });
       setObjTitle('');
+      setObjTarget('');
       setShowComposer(false);
     } catch (err) {
       showToast?.(err instanceof Error ? err.message : 'Unable to save objective.', 'error');
@@ -177,7 +213,7 @@ export const DailyMissionBoard: React.FC = () => {
   };
 
   return (
-    <div className="mx-auto max-w-6xl space-y-5 pb-14 text-slate-100">
+    <div className="mx-auto max-w-6xl overflow-x-hidden space-y-5 pb-14 text-slate-100">
       {/* HEADER: FOCUSFLOW LIFE OS / DAILY MISSION CONTROL */}
       <header className="rounded-2xl border border-cyan-300/20 bg-gradient-to-br from-[#071329] via-[#060C1C] to-[#0E1128] p-5 sm:p-6 shadow-xl space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -247,7 +283,10 @@ export const DailyMissionBoard: React.FC = () => {
           {(
             [
               { id: 'board', label: 'Mission Board' },
+              { id: 'lifecycle', label: 'Lifecycle' },
               { id: 'schedule', label: 'Schedule & Recovery' },
+              { id: 'context', label: 'Context & Rollout' },
+              { id: 'templates', label: 'Templates & Log' },
               { id: 'weekly', label: 'Weekly Report' },
               { id: 'settings', label: 'Preferences' },
             ] as const
@@ -255,8 +294,9 @@ export const DailyMissionBoard: React.FC = () => {
             <button
               key={t.id}
               type="button"
+              aria-current={viewTab === t.id ? 'page' : undefined}
               onClick={() => setViewTab(t.id)}
-              className={`cursor-pointer rounded-lg px-3 py-1.5 font-mono text-[11px] font-bold uppercase tracking-wider transition ${
+              className={`cursor-pointer min-h-[34px] rounded-lg px-3 py-1.5 font-mono text-[11px] font-bold uppercase tracking-wider transition focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 ${
                 viewTab === t.id
                   ? 'bg-cyan-400/20 text-cyan-100 ring-1 ring-cyan-300/45'
                   : 'text-slate-400 hover:bg-white/5 hover:text-slate-200'
@@ -268,9 +308,59 @@ export const DailyMissionBoard: React.FC = () => {
         </nav>
       </header>
 
-      {errors.length > 0 && (
-        <div role="alert" className="rounded-xl border border-amber-400/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-100">
-          Some modules could not refresh right now: {errors.join(', ')}. Showing available cached data.
+      {/* Safe Rollout / Shadow Preview Banner + Context Strip */}
+      {rolloutFlags.shadowMode && (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/35 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-100">
+          <span>
+            <strong>Shadow Preview Mode (Read-Only):</strong> No source records modified, no XP awarded, and zero duplicate tasks created.
+          </span>
+          <button
+            type="button"
+            onClick={() => setViewTab('context')}
+            className="cursor-pointer rounded-lg border border-amber-300/45 bg-slate-950/60 px-2.5 py-1 font-mono text-[10px] font-bold uppercase text-amber-100 hover:bg-amber-400 hover:text-slate-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+          >
+            Rollout Controls
+          </button>
+        </div>
+      )}
+
+      {board && (
+        <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+          <span className="rounded-lg border border-cyan-300/25 bg-cyan-500/10 px-2.5 py-1 text-cyan-100">
+            Profile: {board.dayProfile.label}
+          </span>
+          <span className="rounded-lg border border-emerald-300/25 bg-emerald-500/10 px-2.5 py-1 capitalize text-emerald-100">
+            Energy: {board.energyAdaptation.energyLevel}
+          </span>
+          {board.examMode.active && board.examMode.nextExam && (
+            <span className="rounded-lg border border-indigo-300/35 bg-indigo-500/15 px-2.5 py-1 text-indigo-100">
+              Exam: {board.examMode.nextExam.title} ({board.examMode.nextExam.daysRemaining}d)
+            </span>
+          )}
+          {board.restProtection.isRestDay && (
+            <span className="rounded-lg border border-emerald-300/40 bg-emerald-500/15 px-2.5 py-1 text-emerald-100">
+              Rest Day Protected
+            </span>
+          )}
+        </div>
+      )}
+
+      {(errors.length > 0 || isOffline || failedActions.length > 0) && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-100">
+          <span>
+            {isOffline
+              ? 'Offline mode active — displaying last saved snapshot for this device.'
+              : errors.length > 0
+                ? `Partial sync: ${errors.join(', ')} unavailable. Healthy categories remain usable.`
+                : `${failedActions.length} completion action(s) failed to save — open Templates & Log to inspect or retry.`}
+          </span>
+          <button
+            type="button"
+            onClick={() => void refresh(true)}
+            className="cursor-pointer rounded-lg border border-amber-300/45 bg-slate-950/60 px-2.5 py-1 font-mono text-[10px] font-bold uppercase text-amber-100 hover:bg-amber-400 hover:text-slate-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+          >
+            Retry
+          </button>
         </div>
       )}
 
@@ -330,17 +420,39 @@ export const DailyMissionBoard: React.FC = () => {
             </select>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <label className="flex items-center gap-2 text-xs text-slate-300">
-              Est. minutes:
+            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
+              <label className="flex items-center gap-2">
+                Est. minutes:
+                <input
+                  type="number"
+                  min={1}
+                  max={240}
+                  value={objMinutes}
+                  onChange={(e) => setObjMinutes(e.target.value)}
+                  className="w-20 rounded-lg border border-white/15 bg-slate-950 px-2 py-1 text-xs text-white"
+                />
+              </label>
+              <label className="flex items-center gap-2">
+                Optional target:
+                <input
+                  type="number"
+                  min={2}
+                  max={10000}
+                  value={objTarget}
+                  onChange={(e) => setObjTarget(e.target.value)}
+                  placeholder="e.g. 30"
+                  className="w-20 rounded-lg border border-white/15 bg-slate-950 px-2 py-1 text-xs text-white placeholder:text-slate-500"
+                />
+              </label>
               <input
-                type="number"
-                min={1}
-                max={240}
-                value={objMinutes}
-                onChange={(e) => setObjMinutes(e.target.value)}
-                className="w-20 rounded-lg border border-white/15 bg-slate-950 px-2 py-1 text-xs text-white"
+                type="text"
+                aria-label="Target unit"
+                value={objUnit}
+                onChange={(e) => setObjUnit(e.target.value)}
+                placeholder="min / pages"
+                className="w-24 rounded-lg border border-white/15 bg-slate-950 px-2 py-1 text-xs text-white placeholder:text-slate-500"
               />
-            </label>
+            </div>
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -381,9 +493,10 @@ export const DailyMissionBoard: React.FC = () => {
                     justCompleted={recentlyCompletedId === m.missionId}
                     reducedMotion={reducedMotion}
                     onComplete={(item) => void handleComplete(item)}
-                    onOpenDetails={setSelectedMission}
+                    onOpenDetails={handleOpenDetails}
                     onStartFocus={handleStartFocus}
                     onOpenSource={handleOpenSource}
+                    onTogglePin={handleTogglePin}
                     onDeleteConfigured={(id) => void removeObjective(id)}
                   />
                 ))}
@@ -497,10 +610,11 @@ export const DailyMissionBoard: React.FC = () => {
                 >
                   <button
                     type="button"
+                    aria-expanded={!isCollapsed}
                     onClick={() =>
                       setCollapsedSectors((prev) => ({ ...prev, [sector]: !prev[sector] }))
                     }
-                    className="cursor-pointer w-full flex flex-wrap items-center justify-between gap-2 text-left"
+                    className="cursor-pointer w-full flex flex-wrap items-center justify-between gap-2 text-left rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
                   >
                     <div className="space-y-0.5 min-w-0">
                       <div className="flex items-center gap-2">
@@ -540,7 +654,7 @@ export const DailyMissionBoard: React.FC = () => {
                             justCompleted={recentlyCompletedId === mission.missionId}
                             reducedMotion={reducedMotion}
                             onComplete={(item) => void handleComplete(item)}
-                            onOpenDetails={setSelectedMission}
+                            onOpenDetails={handleOpenDetails}
                             onStartFocus={handleStartFocus}
                             onOpenSource={handleOpenSource}
                             onDeleteConfigured={(id) => void removeObjective(id)}
@@ -579,6 +693,39 @@ export const DailyMissionBoard: React.FC = () => {
             </div>
           )}
 
+          {/* Hidden / Skipped / Postponed Derived View Items (original sources untouched) */}
+          {board && board.suppressedMissions.length > 0 && (
+            <div className="rounded-xl border border-white/10 bg-slate-950/55 p-3.5 space-y-2">
+              <button
+                type="button"
+                aria-expanded={showSuppressed}
+                onClick={() => setShowSuppressed((v) => !v)}
+                className="cursor-pointer w-full flex items-center justify-between text-xs font-mono text-slate-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 rounded"
+              >
+                <span>
+                  {board.suppressedMissions.length} hidden/skipped/postponed item(s) — original sources untouched
+                </span>
+                <span className="text-cyan-300">{showSuppressed ? 'Hide' : 'Manage'}</span>
+              </button>
+              {showSuppressed && (
+                <div className="space-y-1.5 pt-1">
+                  {board.suppressedMissions.map((s) => (
+                    <div key={`sup-${s.missionId}`} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/8 bg-slate-900/60 px-3 py-2 text-xs">
+                      <span className="text-slate-200 truncate">{s.title}</span>
+                      <button
+                        type="button"
+                        onClick={() => void resetOverride(s.missionId)}
+                        className="cursor-pointer rounded border border-cyan-300/35 px-2 py-0.5 font-mono text-[10px] uppercase text-cyan-200 hover:bg-cyan-500/20"
+                      >
+                        Restore
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Category Progress Rollup */}
           <MissionProgress {...progress} />
 
@@ -597,9 +744,10 @@ export const DailyMissionBoard: React.FC = () => {
                     key={`done-${m.missionId}`}
                     mission={m}
                     onComplete={(item) => void handleComplete(item)}
-                    onOpenDetails={setSelectedMission}
+                    onOpenDetails={handleOpenDetails}
                     onStartFocus={handleStartFocus}
                     onOpenSource={handleOpenSource}
+                    onTogglePin={handleTogglePin}
                     onDeleteConfigured={(id) => void removeObjective(id)}
                   />
                 ))}
@@ -611,15 +759,73 @@ export const DailyMissionBoard: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 2: WORKLOAD BALANCER, SCHEDULE & RECOVERY */}
-      {viewTab === 'schedule' && board && (
-        <WorkloadSummary
-          workload={board.workloadBalance}
-          schedulePlan={board.schedulePlan}
-          recoveryItems={board.recoveryItems}
+      {/* TAB: DAILY LIFECYCLE (MORNING / MIDDAY / EVENING + SMART CARRY-FORWARD) */}
+      {viewTab === 'lifecycle' && board && (
+        <DailyLifecyclePanel
+          lifecycle={board.lifecycle}
+          carryForward={board.carryForwardPlan}
           missions={board.missions}
           busyMissionId={busyMissionId}
           onReschedule={(m, date) => void rescheduleMission(m, date)}
+        />
+      )}
+
+      {/* TAB 2: WORKLOAD BALANCER, SCHEDULE & RECOVERY */}
+      {viewTab === 'schedule' && board && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-300/18 bg-sky-500/8 px-4 py-2.5 text-xs text-sky-100">
+            <span>
+              Google Calendar (read-only):{' '}
+              <strong>
+                {board.calendarStatus.status === 'synced'
+                  ? `Connected (${board.calendarStatus.eventsCount} external event(s) checked)`
+                  : board.calendarStatus.status === 'error'
+                    ? 'Read unavailable'
+                    : 'Not connected'}
+              </strong>
+            </span>
+            <span className="font-mono text-[10px] text-sky-200/80">
+              Calendar events remain distinct from tasks and are never modified
+            </span>
+          </div>
+          <WorkloadSummary
+            workload={board.workloadBalance}
+            schedulePlan={board.schedulePlan}
+            recoveryItems={board.recoveryItems}
+            missions={board.missions}
+            busyMissionId={busyMissionId}
+            onReschedule={(m, date) => void rescheduleMission(m, date)}
+          />
+        </div>
+      )}
+
+      {/* TAB: CONTEXT-AWARE INTELLIGENCE & SAFE ROLLOUT */}
+      {viewTab === 'context' && board && (
+        <ContextAndRolloutPanel
+          examMode={board.examMode}
+          contextPrefs={contextPrefs}
+          energyAdaptation={board.energyAdaptation}
+          restProtection={board.restProtection}
+          rolloutFlags={rolloutFlags}
+          shadowDiagnostics={board.shadowDiagnostics}
+          onUpdateContext={(patch) => void updateContextPrefs(patch)}
+          onUpdateRollout={(patch) => void updateRolloutFlags(patch)}
+          onRollbackToShadow={() => void rollbackToShadow()}
+        />
+      )}
+
+      {/* TAB: REUSABLE TEMPLATES, SYNC HEALTH & AUDIT LOG */}
+      {viewTab === 'templates' && (
+        <TemplatesAndHistoryPanel
+          templates={templates}
+          auditLog={auditLog}
+          categorySync={categorySync}
+          failedActions={failedActions}
+          isOffline={isOffline}
+          onCreateTemplate={createTemplate}
+          onDeleteTemplate={removeTemplate}
+          onApplyTemplate={(tpl) => void applyTemplateAsObjective(tpl)}
+          onRetrySync={() => void refresh(true)}
         />
       )}
 
@@ -766,9 +972,14 @@ export const DailyMissionBoard: React.FC = () => {
 
       <MissionDetails
         mission={selectedMission}
+        todayStr={board?.dateStr || ''}
         busy={Boolean(selectedMission && busyMissionId === selectedMission.missionId)}
         onClose={() => setSelectedMission(null)}
         onComplete={(m, opts) => void handleComplete(m, opts)}
+        onUpdatePartialProgress={(m, val) => void updatePartialProgress(m, val)}
+        onApplyOverride={(m, patch, auditHint) => void applyOverride(m, patch, auditHint)}
+        onResetOverride={(id) => void resetOverride(id)}
+        onReschedule={(m, date) => void rescheduleMission(m, date)}
         onStartFocus={handleStartFocus}
         onOpenSource={handleOpenSource}
       />

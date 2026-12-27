@@ -49,6 +49,16 @@ export function adaptHealthObjectivesToMissions(params: {
       continue;
     }
 
+    const targetProgress =
+      typeof obj.targetProgress === 'number' && Number.isFinite(obj.targetProgress) && obj.targetProgress > 1
+        ? Math.round(obj.targetProgress)
+        : 1;
+    const rawProgress = obj.progressByDate?.[todayStr] ?? 0;
+    const clampedProgress = completedToday
+      ? targetProgress
+      : Math.max(0, Math.min(targetProgress, Number.isFinite(rawProgress) ? rawProgress : 0));
+    const isPartial = !completedToday && targetProgress > 1 && clampedProgress > 0 && clampedProgress < targetProgress;
+
     out.push({
       missionId: `health_objective:${obj.id}:${todayStr}`,
       sourceType: 'health_objective',
@@ -61,7 +71,9 @@ export function adaptHealthObjectivesToMissions(params: {
       priority: 'P3',
       priorityRank: 3,
       importanceScore: obj.importance === 'high' ? 14 : obj.importance === 'medium' ? 8 : 4,
-      status: completedToday ? 'completed' : isOnceOverdue ? 'overdue' : 'pending',
+      status: completedToday ? 'completed' : isOnceOverdue ? 'overdue' : isPartial ? 'in_progress' : 'pending',
+      isPartiallyCompleted: isPartial,
+      isRecurring: obj.schedule !== 'once',
       scheduledDate: obj.schedule === 'once' ? obj.scheduledDate || todayStr : todayStr,
       dueDate: obj.schedule === 'once' ? obj.scheduledDate || todayStr : todayStr,
       isOverdue: isOnceOverdue,
@@ -69,9 +81,10 @@ export function adaptHealthObjectivesToMissions(params: {
       isImportant: obj.importance === 'high',
       estimatedMinutes: obj.estimatedMinutes && obj.estimatedMinutes > 0 ? Math.round(obj.estimatedMinutes) : 15,
       progress: {
-        current: completedToday ? 1 : 0,
-        target: 1,
-        percent: completedToday ? 100 : 0,
+        current: clampedProgress,
+        target: targetProgress,
+        percent: Math.round((clampedProgress / targetProgress) * 100),
+        unit: targetProgress > 1 ? obj.progressUnit || 'units' : undefined,
       },
       completionAction: {
         kind: 'complete_user_objective',

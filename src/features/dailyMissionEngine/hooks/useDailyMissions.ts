@@ -24,7 +24,7 @@ export function useDailyMissions(options?: { autoLoad?: boolean }) {
 
   const [board, setBoard] = useState<DailyMissionBoardSnapshot | null>(null);
   const [loading, setLoading] = useState<boolean>(autoLoad);
-  const [source, setSource] = useState<'live' | 'cached' | 'partial'>('live');
+  const [source, setSource] = useState<'live' | 'cached' | 'partial' | 'offline'>('live');
   const [errors, setErrors] = useState<string[]>([]);
   const [busyMissionId, setBusyMissionId] = useState<string | null>(null);
   const reqIdRef = useRef(0);

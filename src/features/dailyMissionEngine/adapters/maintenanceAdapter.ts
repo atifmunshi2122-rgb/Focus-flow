@@ -51,6 +51,16 @@ export function adaptMaintenanceObjectivesToMissions(params: {
       !completedToday &&
       Boolean(obj.scheduledDate && obj.scheduledDate < todayStr);
 
+    const targetProgress =
+      typeof obj.targetProgress === 'number' && Number.isFinite(obj.targetProgress) && obj.targetProgress > 1
+        ? Math.round(obj.targetProgress)
+        : 1;
+    const rawProgress = obj.progressByDate?.[todayStr] ?? 0;
+    const clampedProgress = completedToday
+      ? targetProgress
+      : Math.max(0, Math.min(targetProgress, Number.isFinite(rawProgress) ? rawProgress : 0));
+    const isPartial = !completedToday && targetProgress > 1 && clampedProgress > 0 && clampedProgress < targetProgress;
+
     out.push({
       missionId: `maintenance_objective:${obj.id}:${todayStr}`,
       sourceType: 'maintenance_objective',
@@ -63,7 +73,9 @@ export function adaptMaintenanceObjectivesToMissions(params: {
       priority: 'P6',
       priorityRank: 6,
       importanceScore: obj.importance === 'high' ? 8 : obj.importance === 'medium' ? 4 : 1,
-      status: completedToday ? 'completed' : isOnceOverdue ? 'overdue' : 'pending',
+      status: completedToday ? 'completed' : isOnceOverdue ? 'overdue' : isPartial ? 'in_progress' : 'pending',
+      isPartiallyCompleted: isPartial,
+      isRecurring: obj.schedule !== 'once',
       scheduledDate: obj.schedule === 'once' ? obj.scheduledDate || todayStr : todayStr,
       dueDate: obj.schedule === 'once' ? obj.scheduledDate || todayStr : todayStr,
       isOverdue: isOnceOverdue,
@@ -71,9 +83,10 @@ export function adaptMaintenanceObjectivesToMissions(params: {
       isImportant: false, // Maintenance stays P6 so it never crowds out overdue academic/task items
       estimatedMinutes: obj.estimatedMinutes && obj.estimatedMinutes > 0 ? Math.round(obj.estimatedMinutes) : 15,
       progress: {
-        current: completedToday ? 1 : 0,
-        target: 1,
-        percent: completedToday ? 100 : 0,
+        current: clampedProgress,
+        target: targetProgress,
+        percent: Math.round((clampedProgress / targetProgress) * 100),
+        unit: targetProgress > 1 ? obj.progressUnit || 'units' : undefined,
       },
       completionAction: {
         kind: 'complete_user_objective',
