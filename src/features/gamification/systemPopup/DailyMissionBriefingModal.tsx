@@ -8,7 +8,9 @@ import {
   Flame,
   Gem,
   Play,
+  RotateCcw,
   Sparkles,
+  Square,
   Volume2,
   VolumeX,
   X,
@@ -21,7 +23,10 @@ import {
   buildCompactBriefingViewModel,
   type CompactPriorityMissionItem,
 } from './compactBriefingModel.ts';
-import type { SystemAudioEngineState } from './systemAudioEngine.ts';
+import {
+  describeSystemVoiceFailure,
+  type SystemAudioEngineState,
+} from './systemAudioEngine.ts';
 import {
   AwakeningCrestSvg,
   FocusFlowEmblemSvg,
@@ -102,10 +107,16 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
   tasksSummary,
   tasksLoading,
   tasksError,
+  audioState,
   muted,
+  voiceEnabled,
   noAnim,
   stats,
   onToggleMute,
+  onReplayBriefing,
+  onStopVoice,
+  onEnableVoice,
+  onTestVoice,
   onAcceptSingleQuest,
   onStartFocus,
   onViewAllTasks,
@@ -141,6 +152,46 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
         : null;
     const dialogEl = dialogRef.current;
     dialogEl?.focus();
+
+    // Lock background page scroll while modal is open and restore exact scroll position on close
+    let restoreBodyScroll: (() => void) | null = null;
+    if (typeof document !== 'undefined' && typeof window !== 'undefined') {
+      const scrollY = window.scrollY;
+      const htmlEl = document.documentElement;
+      const bodyEl = document.body;
+      const scrollbarWidth = Math.max(0, window.innerWidth - htmlEl.clientWidth);
+      const prevHtmlOverflow = htmlEl.style.overflow;
+      const prevBodyOverflow = bodyEl.style.overflow;
+      const prevBodyPosition = bodyEl.style.position;
+      const prevBodyTop = bodyEl.style.top;
+      const prevBodyLeft = bodyEl.style.left;
+      const prevBodyRight = bodyEl.style.right;
+      const prevBodyWidth = bodyEl.style.width;
+      const prevBodyPaddingRight = bodyEl.style.paddingRight;
+
+      htmlEl.style.overflow = 'hidden';
+      bodyEl.style.overflow = 'hidden';
+      bodyEl.style.position = 'fixed';
+      bodyEl.style.top = `-${scrollY}px`;
+      bodyEl.style.left = '0';
+      bodyEl.style.right = '0';
+      bodyEl.style.width = '100%';
+      if (scrollbarWidth > 0) {
+        bodyEl.style.paddingRight = `${scrollbarWidth}px`;
+      }
+
+      restoreBodyScroll = () => {
+        htmlEl.style.overflow = prevHtmlOverflow;
+        bodyEl.style.overflow = prevBodyOverflow;
+        bodyEl.style.position = prevBodyPosition;
+        bodyEl.style.top = prevBodyTop;
+        bodyEl.style.left = prevBodyLeft;
+        bodyEl.style.right = prevBodyRight;
+        bodyEl.style.width = prevBodyWidth;
+        bodyEl.style.paddingRight = prevBodyPaddingRight;
+        window.scrollTo(0, scrollY);
+      };
+    }
 
     const inertedElements: HTMLElement[] = [];
     if (dialogEl && typeof document !== 'undefined') {
@@ -211,6 +262,7 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
       for (const el of inertedElements) {
         el.inert = false;
       }
+      restoreBodyScroll?.();
       previouslyFocused?.focus?.();
     };
   }, [onDismiss]);
@@ -330,6 +382,45 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
   };
 
   const { objective, progress, missions, remainingMissionCount, stats: liveStats } = viewModel;
+  const voiceBlocked =
+    !muted &&
+    voiceEnabled &&
+    audioState.speechSupported &&
+    (audioState.speechAutoplayBlocked || audioState.speechStatus === 'blocked');
+  const voiceFailed =
+    !muted && voiceEnabled && audioState.speechSupported && audioState.speechStatus === 'failed';
+  const voiceSpeaking = !muted && voiceEnabled && audioState.isSpeaking;
+  const voiceQueued = !muted && voiceEnabled && audioState.speechStatus === 'queued';
+  const voiceNeedsRecovery = voiceBlocked || voiceFailed;
+  const voiceControlsDisabled = muted || !voiceEnabled || !audioState.speechSupported;
+
+  const voiceStatusText = !audioState.speechSupported
+    ? 'Speech unsupported in this browser'
+    : muted
+      ? 'Voice muted'
+      : !voiceEnabled
+        ? 'Voice disabled in settings'
+        : voiceBlocked
+          ? describeSystemVoiceFailure(audioState.lastPlaybackError || 'not-allowed')
+          : voiceFailed
+            ? describeSystemVoiceFailure(audioState.lastPlaybackError)
+            : voiceSpeaking
+              ? 'Speaking daily briefing…'
+              : voiceQueued
+                ? 'Starting voice…'
+                : audioState.speechStatus === 'cancelled'
+                  ? 'Voice stopped'
+                  : 'Voice ready';
+
+  const handlePrimaryVoiceClick = () => {
+    if (voiceControlsDisabled) return;
+    if (voiceNeedsRecovery && onEnableVoice) {
+      onEnableVoice();
+      return;
+    }
+    onReplayBriefing?.();
+  };
+
   const remainingBadgeText =
     remainingMissionCount > 0
       ? `+${remainingMissionCount} MORE`
@@ -344,7 +435,7 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: noAnim ? 0 : HUNTER_TIMING.backdrop, ease: HUNTER_EASE_OUT }}
-      className="fixed inset-0 z-[92] flex items-center justify-center bg-[#02050E]/84 p-3 sm:p-5 backdrop-blur-md overflow-hidden"
+      className="fixed inset-0 z-[92] flex items-center justify-center bg-[#02050E]/84 p-3 sm:p-5 backdrop-blur-md overflow-hidden overscroll-contain"
       role="dialog"
       aria-modal="true"
       aria-label="Daily Mission Briefing"
@@ -385,9 +476,9 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
         }}
         onPointerMove={handlePointerMove}
         onPointerLeave={handlePointerLeave}
-        className="relative w-full max-w-[590px] max-h-[calc(100dvh-1.5rem)] pt-5 focus:outline-none will-change-transform"
+        className="relative w-full max-w-[590px] max-h-[calc(100dvh-1.5rem)] pt-6 focus:outline-none will-change-transform"
       >
-        {/* Top-center overlapping Starlight Crest Medallion */}
+        {/* Top-center overlapping Starlight Crest Medallion — anchored above the pinned header */}
         <motion.div
           initial={noAnim ? false : { opacity: 0, scale: 0.65, y: 8 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -418,24 +509,24 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
           </div>
         </motion.div>
 
-        {/* Main Single-Scroll Compact HUD Frame */}
+        {/* Main Compact HUD Frame: clips ALL decor/sweeps (zero horizontal scrollbar)
+            with pinned header + single scrollable middle body + pinned CTA footer */}
         <div
-          className="relative max-h-[calc(100dvh-3rem)] overflow-y-auto scrollbar-thin rounded-[1.35rem] border bg-[#060C1C]/96 text-slate-100 shadow-2xl"
+          className="relative flex max-h-[calc(100dvh-3rem)] w-full min-w-0 flex-col overflow-hidden rounded-[1.35rem] border bg-[#060C1C]/96 text-slate-100 shadow-2xl"
           style={{
             borderColor: `${accentHex}99`,
             boxShadow: `0 0 0 1px rgba(186,230,253,0.16), 0 0 60px ${accentHex}2A, 0 28px 68px rgba(0,0,0,0.78), inset 0 1px 0 rgba(224,242,254,0.22)`,
           }}
         >
-          {/* Ambient HUD decor, border glow, single scan beam & low-density particles */}
+          {/* Ambient HUD decor clipped cleanly inside the non-scrolling outer frame */}
           <HunterBriefingHudDecor
             accentHex={accentHex}
             noAnim={noAnim}
             isTouchDevice={isTouchDevice}
           />
 
-          <div className="relative px-4 pt-6 pb-5 sm:px-7 sm:pt-7 sm:pb-5 space-y-4">
-            {/* 01 / COMPACT SYSTEM HEADER */}
-            <header className="flex items-center justify-between gap-3">
+          {/* 01 / PINNED COMPACT SYSTEM HEADER (never scrolls away; close button always reachable) */}
+          <header className="relative z-10 shrink-0 flex items-center justify-between gap-3 border-b border-sky-300/12 bg-[#060C1C]/88 px-4 pt-6 pb-3 sm:px-7 sm:pt-7 sm:pb-3 backdrop-blur-sm">
               <motion.div
                 initial={noAnim ? false : { opacity: 0, x: -8 }}
                 animate={{ opacity: 1, x: 0 }}
@@ -506,10 +597,12 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
               </motion.div>
             </header>
 
+            {/* SINGLE SCROLLABLE BODY (strictly vertical, zero horizontal overflow, no nested scrolls) */}
+            <div className="relative z-0 flex-1 min-h-0 min-w-0 w-full overflow-y-auto overflow-x-hidden overscroll-contain scrollbar-thin px-4 py-3.5 sm:px-7 sm:py-4 space-y-4">
             {/* 02 / WELCOME TITLE + SINGLE HERO OBJECTIVE CARD */}
-            <section className="space-y-3.5 text-center">
-              <div className="space-y-1 pt-0.5">
-                <h2 className="relative inline-block overflow-hidden px-1">
+            <section className="space-y-3.5 text-center min-w-0">
+              <div className="space-y-1 pt-0.5 min-w-0">
+                <h2 className="relative inline-block max-w-full overflow-hidden px-1">
                   <HunterWordReveal
                     text={mainTitle}
                     noAnim={noAnim}
@@ -597,7 +690,10 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                         >
                           {objective.eyebrow}
                         </div>
-                        <h3 className="text-[15px] sm:text-base font-extrabold leading-snug text-white break-words line-clamp-2">
+                        <h3
+                          title={objective.title}
+                          className="text-[15px] sm:text-base font-extrabold leading-snug text-white break-words line-clamp-2"
+                        >
                           {tasksLoading && objective.sourceKind === 'empty'
                             ? 'Loading today’s priority…'
                             : objective.title}
@@ -810,8 +906,9 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                       >
                         <button
                           type="button"
+                          title={item.title}
                           onClick={() => handleMissionRowActivate(item)}
-                          className={`ff-hunter-row group flex w-full cursor-pointer items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 ${
+                          className={`ff-hunter-row group flex w-full min-w-0 cursor-pointer items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 ${
                             justCompleted
                               ? 'border-emerald-400/45 bg-emerald-950/38'
                               : 'border-sky-300/16 bg-[#0B152C]/88 hover:border-cyan-300/42 hover:bg-[#0E1C38]/92'
@@ -843,10 +940,10 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                             )}
                           </span>
 
-                          {/* Title + Concise Category/Type */}
+                          {/* Title + Concise Category/Type (wraps cleanly to 2 lines; full title in tooltip) */}
                           <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span className="truncate text-[13px] font-bold text-white group-hover:text-sky-50">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+                              <span className="line-clamp-2 break-words text-[13px] font-bold leading-snug text-white group-hover:text-sky-50">
                                 {item.title}
                               </span>
                               {justCompleted && (
@@ -891,8 +988,9 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                 </ul>
               )}
             </motion.section>
+            </div>
 
-            {/* 05 / SINGLE DOMINANT PRIMARY ACTION + SECONDARY LINK */}
+            {/* 05 / PINNED PRIMARY ACTION + SECONDARY LINK (always reachable) */}
             <motion.footer
               initial={noAnim ? false : { opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
@@ -901,15 +999,15 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                 delay: noAnim ? 0 : HUNTER_TIMING.footerDelay,
                 ease: HUNTER_EASE_OUT,
               }}
-              className="pt-1 pb-[env(safe-area-inset-bottom)] space-y-2.5"
+              className="relative z-10 shrink-0 border-t border-sky-300/12 bg-[#060C1C]/90 px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-7 backdrop-blur-sm space-y-2"
             >
-              <div className="relative">
+              <div className="relative overflow-hidden rounded-xl p-[1px]">
                 {!noAnim && (
                   <div
                     aria-hidden="true"
-                    className="ff-hunter-cta-glow pointer-events-none absolute -inset-1 rounded-2xl blur-md"
+                    className="ff-hunter-cta-glow pointer-events-none absolute inset-0 rounded-xl blur-sm"
                     style={{
-                      background: `linear-gradient(90deg, ${accentHex}40, rgba(56,189,248,0.55), ${accentHex}40)`,
+                      background: `linear-gradient(90deg, ${accentHex}55, rgba(56,189,248,0.75), ${accentHex}55)`,
                     }}
                   />
                 )}
@@ -928,6 +1026,78 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                 </HunterEnergyButton>
               </div>
 
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className={`flex items-center gap-1.5 min-w-0 text-[10px] font-mono ${
+                    voiceNeedsRecovery
+                      ? 'text-amber-200'
+                      : voiceSpeaking
+                        ? 'text-cyan-200'
+                        : 'text-slate-400'
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      voiceSpeaking
+                        ? 'bg-cyan-300 shadow-[0_0_6px_#22D3EE]'
+                        : voiceNeedsRecovery
+                          ? 'bg-amber-400'
+                          : voiceControlsDisabled
+                            ? 'bg-slate-600'
+                            : 'bg-emerald-400/80'
+                    }`}
+                  />
+                  <span className="truncate" title={voiceStatusText}>
+                    {voiceStatusText}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    disabled={voiceControlsDisabled}
+                    onClick={handlePrimaryVoiceClick}
+                    className={`cursor-pointer inline-flex min-h-[28px] items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wider transition disabled:cursor-not-allowed disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 ${
+                      voiceNeedsRecovery
+                        ? 'border-amber-300/60 bg-amber-400/20 text-amber-100 hover:bg-amber-400/30'
+                        : 'border-sky-300/20 bg-slate-900/70 text-sky-100 hover:border-cyan-300/45 hover:bg-slate-800/80'
+                    }`}
+                  >
+                    {voiceNeedsRecovery ? (
+                      <>
+                        <Volume2 className="h-3 w-3" aria-hidden="true" />
+                        PLAY VOICE
+                      </>
+                    ) : (
+                      <>
+                        <RotateCcw className="h-2.5 w-2.5" aria-hidden="true" />
+                        REPLAY
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onStopVoice?.()}
+                    disabled={!voiceSpeaking && !voiceQueued}
+                    className="cursor-pointer inline-flex min-h-[28px] items-center gap-1 rounded-md border border-sky-300/20 bg-slate-900/70 px-2 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wider text-slate-200 transition hover:border-cyan-300/45 hover:bg-slate-800/80 disabled:cursor-not-allowed disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
+                  >
+                    <Square className="h-2.5 w-2.5" aria-hidden="true" />
+                    STOP
+                  </button>
+                  <button
+                    type="button"
+                    disabled={voiceControlsDisabled}
+                    onClick={() => onTestVoice?.()}
+                    className="cursor-pointer inline-flex min-h-[28px] items-center gap-1 rounded-md border border-sky-300/20 bg-slate-900/70 px-2 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wider text-slate-200 transition hover:border-cyan-300/45 hover:bg-slate-800/80 disabled:cursor-not-allowed disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
+                  >
+                    <Play className="h-2.5 w-2.5 text-cyan-300" aria-hidden="true" />
+                    TEST VOICE
+                  </button>
+                </div>
+              </div>
+
               <div className="flex items-center justify-center">
                 <button
                   type="button"
@@ -939,7 +1109,6 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                 </button>
               </div>
             </motion.footer>
-          </div>
         </div>
       </motion.div>
     </motion.div>

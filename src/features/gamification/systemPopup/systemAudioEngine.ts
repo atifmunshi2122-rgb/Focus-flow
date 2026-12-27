@@ -1223,6 +1223,18 @@ export async function playBriefingNarration(
     };
   }
 
+  // When browser voices are already cached, trigger speech immediately before
+  // starting the optional Web Audio chime so async SFX setup never delays or drops TTS.
+  const hasCachedVoices = refreshCachedVoicesSync().length > 0;
+  let vRes: Awaited<ReturnType<typeof playSystemVoice>> | null = null;
+
+  if (prefs.voiceEnabled && prefs.voiceVolume > 0 && hasCachedVoices) {
+    vRes = await playSystemVoice('system_online', prefs, text, {
+      forceTts: true,
+      isAutoplayAttempt: true,
+    });
+  }
+
   let sfxPlayed = false;
   let sfxBlocked = false;
   if (options?.playChime !== false && prefs.soundEnabled && prefs.soundVolume > 0) {
@@ -1243,10 +1255,12 @@ export async function playBriefingNarration(
     };
   }
 
-  const vRes = await playSystemVoice('system_online', prefs, text, {
-    forceTts: true,
-    isAutoplayAttempt: true,
-  });
+  if (!vRes) {
+    vRes = await playSystemVoice('system_online', prefs, text, {
+      forceTts: true,
+      isAutoplayAttempt: true,
+    });
+  }
   return {
     sfxPlayed,
     voicePlayed: vRes.played,

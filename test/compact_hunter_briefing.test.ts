@@ -191,5 +191,29 @@ describe('Compact Hunter System Daily Briefing Redesign', () => {
     assert.ok(popupSrc.includes('getGamificationProfile'));
     assert.ok(popupSrc.includes('stats={briefingStats}'));
     assert.ok(popupSrc.includes('onToggleMute={handleToggleMute}'));
+
+    // 5 scrolling/overflow/layout regressions fixed:
+    // 1. Pinned non-scrolling header above scroll body (emblem + close button never overlap/scroll away)
+    assert.ok(modalSrc.includes('shrink-0 flex items-center justify-between gap-3 border-b'));
+    // 2. Single scroll body strictly disables horizontal overflow
+    assert.ok(modalSrc.includes('overflow-y-auto overflow-x-hidden overscroll-contain'));
+    // 3. Background scroll locked and restored cleanly on unmount
+    assert.ok(modalSrc.includes("bodyEl.style.position = 'fixed'"));
+    assert.ok(modalSrc.includes('window.scrollTo(0, scrollY)'));
+    // 4. Decor/glow clipped outside scroll container (no negative inset inside scroll area)
+    assert.equal(modalSrc.includes('-inset-1 rounded-2xl blur-md'), false);
+    // 5. Mission titles wrap up to 2 lines with full-title hover tooltip
+    assert.ok(modalSrc.includes('title={item.title}'));
+    assert.ok(modalSrc.includes('line-clamp-2 break-words text-[13px] font-bold leading-snug'));
+
+    // 6. Compact voice recovery controls (PLAY VOICE / REPLAY / STOP / TEST VOICE + truthful status)
+    assert.ok(modalSrc.includes('PLAY VOICE'));
+    assert.ok(modalSrc.includes('REPLAY'));
+    assert.ok(modalSrc.includes('STOP'));
+    assert.ok(modalSrc.includes('TEST VOICE'));
+    assert.ok(modalSrc.includes('describeSystemVoiceFailure'));
+    assert.ok(modalSrc.includes('Speech unsupported in this browser'));
+    assert.ok(modalSrc.includes('Voice disabled in settings'));
+    assert.ok(modalSrc.includes('Voice muted'));
   });
 });
