@@ -48,6 +48,10 @@ import {
   testLocalAiConnection,
   type LocalAiStatusSnapshot,
 } from '../../features/intelligence/localAiCompanionClient.ts';
+import {
+  isLocalBridgeConnectionError,
+  shouldFallbackLocalToCloud,
+} from '../../features/intelligence/localAiFallback.ts';
 import { ThemeBadge, ThemeButton, ThemeCard } from '../ui/ThemePrimitives.tsx';
 
 const MODE_ICONS: Record<IntelligenceModeId, React.ComponentType<{ className?: string }>> = {
@@ -236,6 +240,10 @@ export const AiCommandCenter: React.FC = () => {
       const controller = new AbortController();
       abortRef.current = controller;
 
+      let acc = '';
+      let fallbackAttempted = false;
+      let usedLocalBridge = localAiStatus.status === 'connected';
+
       try {
         const headers = await buildRequestHeaders();
         const effectiveModel = fastMode ? status?.fastModel || 'auto:fast' : selectedModel;
@@ -247,35 +255,71 @@ export const AiCommandCenter: React.FC = () => {
         });
         const useStream = protocol === 'chat';
 
-        const useLocalBridge = localAiStatus.status === 'connected';
-        const res = useLocalBridge
-          ? await sendLocalAiRequest({
+        const callCloud = () =>
+          fetch('/api/intelligence/chat', {
+            method: 'POST',
+            headers,
+            signal: controller.signal,
+            body: JSON.stringify({
               protocol,
+              mode,
               model: effectiveModel,
+              fastMode,
               stream: useStream,
-              signal: controller.signal,
-              messages: [
-                {
-                  role: 'system',
-                  content: `FocusFlow Intelligence (${mode}). Compact read-only context:\n${contextSummary}`,
-                },
-                ...nextHistory.slice(-16).map((m) => ({ role: m.role, content: m.content })),
-              ],
-            })
-          : await fetch('/api/intelligence/chat', {
-              method: 'POST',
-              headers,
-              signal: controller.signal,
-              body: JSON.stringify({
-                protocol,
-                mode,
-                model: effectiveModel,
-                fastMode,
-                stream: useStream,
-                contextSummary,
-                messages: nextHistory.slice(-16).map((m) => ({ role: m.role, content: m.content })),
-              }),
-            });
+              contextSummary,
+              messages: nextHistory.slice(-16).map((m) => ({ role: m.role, content: m.content })),
+            }),
+          });
+
+        const callLocal = () =>
+          sendLocalAiRequest({
+            protocol,
+            model: effectiveModel,
+            stream: useStream,
+            signal: controller.signal,
+            messages: [
+              {
+                role: 'system',
+                content: `FocusFlow Intelligence (${mode}). Compact read-only context:\n${contextSummary}`,
+              },
+              ...nextHistory.slice(-16).map((m) => ({ role: m.role, content: m.content })),
+            ],
+          });
+
+        let res: Response;
+        let receivedHttpResponse = false;
+        if (usedLocalBridge) {
+          try {
+            res = await callLocal();
+            // Any HTTP Response from the reachable bridge (including 401/403/400/404/422/502/503/504)
+            // MUST NEVER trigger an automatic Cloud retry (avoids duplicate upstream work/quota).
+            receivedHttpResponse = true;
+          } catch (localErr) {
+            const isAbort = localErr instanceof Error && localErr.name === 'AbortError';
+            if (
+              shouldFallbackLocalToCloud({
+                usedLocalBridge: true,
+                fallbackAttempted,
+                aborted: isAbort || controller.signal.aborted,
+                hasPartialContent: acc.length > 0,
+                receivedHttpResponse,
+                isConnectionError: isLocalBridgeConnectionError(localErr),
+              })
+            ) {
+              fallbackAttempted = true;
+              usedLocalBridge = false;
+              setLocalAiStatus({
+                status: 'companion_not_connected',
+                label: 'COMPANION NOT CONNECTED',
+              });
+              res = await callCloud();
+            } else {
+              throw localErr;
+            }
+          }
+        } else {
+          res = await callCloud();
+        }
 
         if (!res.ok) {
           const errBody = (await res.json().catch(() => ({}))) as { error?: string };
@@ -286,7 +330,6 @@ export const AiCommandCenter: React.FC = () => {
           const reader = res.body.getReader();
           const decoder = new TextDecoder();
           let buffer = '';
-          let acc = '';
 
           while (true) {
             const { done, value } = await reader.read();

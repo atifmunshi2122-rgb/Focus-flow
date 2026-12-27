@@ -1,6 +1,9 @@
 import { rateLimiter } from '../security.js';
 import {
+  buildFreeLlmHeaders,
   canContactGateway,
+  classifyUpstreamAuthError,
+  getConfigSecrets,
   invokeIntelligenceChat,
   invokeIntelligenceEmbeddings,
   probeIntelligenceGateway,
@@ -56,12 +59,17 @@ intelligenceRouter.get(
     try {
       const upstream = await fetch(`${cfg.baseUrl}/models`, {
         method: 'GET',
-        headers: { Authorization: `Bearer ${cfg.apiKey}` },
+        headers: buildFreeLlmHeaders(cfg),
         signal: controller.signal,
       });
       if (!upstream.ok) {
-        res.status(upstream.status === 401 || upstream.status === 403 ? 401 : 502).json({
-          error: upstream.status === 401 || upstream.status === 403 ? 'invalid_api_key' : `gateway_http_${upstream.status}`,
+        const errText = upstream.status === 401 || upstream.status === 403 ? await upstream.text().catch(() => '') : '';
+        const isAuth = upstream.status === 401 || upstream.status === 403;
+        const authErr = isAuth
+          ? classifyUpstreamAuthError(upstream.status, errText, upstream.headers.get('cf-mitigated') || '')
+          : null;
+        res.status(isAuth ? upstream.status : 502).json({
+          error: authErr || `gateway_http_${upstream.status}`,
           models: [],
         });
         return;
@@ -162,10 +170,9 @@ intelligenceRouter.post(
       try {
         const upstream = await fetch(`${cfg.baseUrl}/chat/completions`, {
           method: 'POST',
-          headers: {
+          headers: buildFreeLlmHeaders(cfg, {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${cfg.apiKey}`,
-          },
+          }),
           body: JSON.stringify({
             model: requestedModel,
             messages,
@@ -176,11 +183,11 @@ intelligenceRouter.post(
 
         if (!upstream.ok || !upstream.body) {
           const errText = await upstream.text().catch(() => '');
-          res.status(upstream.status === 401 || upstream.status === 403 ? 401 : 502).json({
-            error:
-              upstream.status === 401 || upstream.status === 403
-                ? 'invalid_api_key'
-                : redactSecrets(`gateway_http_${upstream.status}: ${errText.slice(0, 200)}`, cfg.apiKey),
+          const isAuth = upstream.status === 401 || upstream.status === 403;
+          res.status(isAuth ? upstream.status : 502).json({
+            error: isAuth
+              ? classifyUpstreamAuthError(upstream.status, errText, upstream.headers.get('cf-mitigated') || '')
+              : redactSecrets(`gateway_http_${upstream.status}: ${errText.slice(0, 200)}`, getConfigSecrets(cfg)),
           });
           return;
         }
@@ -228,7 +235,9 @@ intelligenceRouter.post(
         if (!res.headersSent) {
           const isAbort = err instanceof Error && err.name === 'AbortError';
           res.status(isAbort ? 504 : 502).json({
-            error: isAbort ? 'gateway_timeout' : redactSecrets(err instanceof Error ? err.message : 'stream_error', cfg.apiKey),
+            error: isAbort
+              ? 'gateway_timeout'
+              : redactSecrets(err instanceof Error ? err.message : 'stream_error', getConfigSecrets(cfg)),
           });
         } else {
           res.end();
@@ -252,14 +261,21 @@ intelligenceRouter.post(
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'gateway_error';
       const status =
-        msg === 'invalid_api_key'
+        msg === 'freellmapi_auth_failed' || msg === 'upstream_auth_failed'
           ? 401
-          : msg === 'gateway_timeout'
-            ? 504
-            : msg === 'api_key_not_configured' || msg === 'local_gateway_not_reachable_in_production'
-              ? 503
-              : 502;
-      res.status(status).json({ error: redactSecrets(msg, cfg.apiKey) });
+          : msg === 'cloudflare_access_auth_failed' ||
+              msg === 'cloudflare_challenge' ||
+              msg === 'cloudflare_security_rule_blocked'
+            ? 403
+            : msg === 'gateway_timeout'
+              ? 504
+              : msg === 'api_key_not_configured' ||
+                  msg === 'local_gateway_not_reachable_in_production' ||
+                  msg === 'cloudflare_access_credentials_required' ||
+                  msg === 'cloudflare_access_credentials_incomplete'
+                ? 503
+                : 502;
+      res.status(status).json({ error: redactSecrets(msg, getConfigSecrets(cfg)) });
     }
   })
 );
@@ -291,14 +307,30 @@ intelligenceRouter.post(
     }
 
     try {
+      const cfg = readIntelligenceConfig();
       const result = await invokeIntelligenceEmbeddings({
         input: validInput,
         model: typeof body.model === 'string' ? body.model : undefined,
+        config: cfg,
       });
       res.json(result);
     } catch (err) {
+      const cfg = readIntelligenceConfig();
       const msg = err instanceof Error ? err.message : 'embeddings_error';
-      res.status(msg === 'invalid_api_key' ? 401 : 502).json({ error: redactSecrets(msg) });
+      const status =
+        msg === 'freellmapi_auth_failed' || msg === 'upstream_auth_failed'
+          ? 401
+          : msg === 'cloudflare_access_auth_failed' ||
+              msg === 'cloudflare_challenge' ||
+              msg === 'cloudflare_security_rule_blocked'
+            ? 403
+            : msg === 'api_key_not_configured' ||
+                msg === 'local_gateway_not_reachable_in_production' ||
+                msg === 'cloudflare_access_credentials_required' ||
+                msg === 'cloudflare_access_credentials_incomplete'
+              ? 503
+              : 502;
+      res.status(status).json({ error: redactSecrets(msg, getConfigSecrets(cfg)) });
     }
   })
 );
