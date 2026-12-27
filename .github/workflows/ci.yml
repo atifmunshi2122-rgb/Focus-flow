@@ -72,5 +72,8 @@ jobs:
       - name: Firestore Security Rules Emulator Tests
         run: npx --yes firebase-tools@15 emulators:exec --project test-rules-project --only firestore "node --import tsx --test test/firestore_emulator_rules.test.ts test/joint_vault_keyless_emulator.test.ts test/sheet_hub_rules_emulator.test.ts test/wellbeing_rules_emulator.test.ts"
 
+      - name: Railway Gateway Security Tests
+        run: node --test railway/freellmapi-gateway/server.test.mjs
+
       - name: Build (regenerates api/index.js from server/)
         run: npm run build:prod
