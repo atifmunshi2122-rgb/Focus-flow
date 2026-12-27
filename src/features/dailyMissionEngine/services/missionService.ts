@@ -49,6 +49,15 @@ import {
   buildCanonicalCompletionEventKey,
   verifyMissionIntegrityBeforeCompletion,
 } from '../engine/dataIntegrityGuardian.ts';
+import type {
+  RotationSourceDataset,
+  RotationSyncEnvelope,
+} from '../types/sequentialRotation.types.ts';
+import {
+  reportRotationCompletionToServer,
+  releaseRotationLockLocally,
+  syncSequentialRotation,
+} from './sequentialRotationStore.ts';
 import type { AuthoritativeSourceRecord } from '../engine/sourceConflictResolver.ts';
 import {
   missionCompletionCoordinator,
@@ -111,6 +120,7 @@ export async function loadDailyMissionBoard(params: {
 }): Promise<{
   board: LifeOSMissionBoardSnapshot;
   weeklyReport: WeeklyPerformanceReport | null;
+  rotation: RotationSyncEnvelope | null;
   source: 'live' | 'cached' | 'partial' | 'offline';
   errors: string[];
   categorySync: Record<MissionCategoryId, CategorySyncState>;
@@ -167,6 +177,7 @@ export async function loadDailyMissionBoard(params: {
       return {
         board: cached,
         weeklyReport: null,
+        rotation: null,
         source: isOffline ? 'offline' : 'cached',
         errors: [],
         categorySync: buildCategorySync({}, isOffline),
@@ -182,6 +193,7 @@ export async function loadDailyMissionBoard(params: {
       return {
         board: stale.snapshot,
         weeklyReport: null,
+        rotation: null,
         source: 'offline',
         errors: ['Offline — showing last saved snapshot for this device.'],
         categorySync: buildCategorySync(
@@ -341,10 +353,28 @@ export async function loadDailyMissionBoard(params: {
     note: `Generated ${board.missions.length} mission(s) (${board.progress.overdue} overdue).`,
   });
 
+  const rotationSources: RotationSourceDataset = {
+    userId,
+    todayStr,
+    timezone,
+    nowIso,
+    studySubjects,
+    studyTopics,
+    studyPlanTasks,
+    studyRevisions,
+    habits,
+    healthObjectives,
+  };
+  const rotation = await syncSequentialRotation({
+    sources: rotationSources,
+    allowServerSync: !isOffline,
+  });
+
   const usedStale = Boolean(isOffline || errors.length > 0);
   return {
     board,
     weeklyReport,
+    rotation,
     source: isOffline ? 'offline' : errors.length > 0 ? 'partial' : 'live',
     errors,
     categorySync: buildCategorySync(catErrors, usedStale),
@@ -876,4 +906,110 @@ export async function updateMissionPartialProgress(params: {
     });
     return { status: 'failed', message: error, error };
   }
+}
+
+/**
+ * Loads the fresh Study OS, Habit OS, and Health OS datasets needed to verify
+ * completion and advance the Sequential Cross-OS Rotation Queue cleanly.
+ */
+export async function loadRotationSourcesDataset(
+  userId: string,
+  timezone: string
+): Promise<RotationSourceDataset> {
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const todayStr = resolveLocalDateKey(now, timezone);
+  const safe = async <T>(fn: () => Promise<T>, fallback: T): Promise<T> => {
+    try {
+      return await fn();
+    } catch {
+      return fallback;
+    }
+  };
+  const [studySubjects, studyTopics, studyPlanTasks, studyRevisions, habits] = await Promise.all([
+    safe<StudySubject[]>(() => api.getStudySubjects(), []),
+    safe<StudyTopic[]>(() => api.getStudyTopics(), []),
+    safe<StudyPlanTask[]>(() => api.getStudyPlanTasks(), []),
+    safe(() => api.getStudyRevisions(), []),
+    safe<Habit[]>(() => api.getHabits(), []),
+  ]);
+  const healthObjectives = loadUserConfiguredObjectives(userId).filter((o) => o.kind === 'health');
+  return {
+    userId,
+    todayStr,
+    timezone,
+    nowIso,
+    studySubjects,
+    studyTopics,
+    studyPlanTasks,
+    studyRevisions,
+    habits,
+    healthObjectives,
+  };
+}
+
+/**
+ * Completes the active Sequential Rotation mission via its authoritative source OS
+ * module FIRST, then verifies & advances the rotation cursor monotonically.
+ */
+export async function completeSequentialRotationMission(params: {
+  mission: DailyMission;
+  canonicalKey: string;
+  userId: string;
+  timezone: string;
+  difficulty?: RevisionDifficulty;
+}): Promise<{
+  completion: MissionCompletionResult;
+  rotation: RotationSyncEnvelope | null;
+}> {
+  const completion = await executeDailyMissionCompletion({
+    mission: params.mission,
+    userId: params.userId,
+    timezone: params.timezone,
+    difficulty: params.difficulty,
+  });
+
+  if (completion.status !== 'completed' && completion.status !== 'duplicate') {
+    return { completion, rotation: null };
+  }
+
+  const sources = await loadRotationSourcesDataset(params.userId, params.timezone);
+  const rotation = await reportRotationCompletionToServer({
+    userId: params.userId,
+    canonicalKey: params.canonicalKey,
+    todayStr: sources.todayStr,
+    timezone: params.timezone,
+    sources,
+    sourceConfirmedCompleted: completion.status === 'completed',
+  });
+  invalidateMissionBoardCache(params.userId);
+  emitDailyMissionsUpdated(params.userId);
+  return { completion, rotation };
+}
+
+export async function releaseSequentialRotationMissionLock(params: {
+  userId: string;
+  timezone: string;
+  action: 'skip' | 'cancel' | 'reschedule';
+  targetDate?: string;
+}): Promise<RotationSyncEnvelope> {
+  const sources = await loadRotationSourcesDataset(params.userId, params.timezone);
+  const released = await releaseRotationLockLocally({
+    sources,
+    action: params.action,
+    targetDate: params.targetDate,
+  });
+  invalidateMissionBoardCache(params.userId);
+  emitDailyMissionsUpdated(params.userId);
+  return {
+    state: released.state,
+    activeMission: released.activeMission,
+    counts: released.queues.counts,
+    skippedOs: released.skippedOs,
+    reason: released.reason,
+    note: released.note,
+    verificationSource: 'client_local',
+    pendingServerSync: true,
+    syncedAt: null,
+  };
 }

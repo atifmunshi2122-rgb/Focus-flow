@@ -44,12 +44,16 @@ import {
 } from '../services/missionControlsStore.ts';
 import {
   addUserConfiguredObjective,
+  completeSequentialRotationMission,
   DAILY_MISSIONS_UPDATED_EVENT,
   deleteUserConfiguredObjective,
   executeDailyMissionCompletion,
   loadDailyMissionBoard,
+  releaseSequentialRotationMissionLock,
   updateMissionPartialProgress,
 } from '../services/missionService.ts';
+import type { RotationSyncEnvelope } from '../types/sequentialRotation.types.ts';
+import { subscribeRotationCrossTab } from '../services/sequentialRotationStore.ts';
 import {
   loadLifeOSPreferences,
   rescheduleMissionToDate,
@@ -81,6 +85,7 @@ export function useDailyMissionEngine(options?: { autoLoad?: boolean }) {
 
   const [board, setBoard] = useState<LifeOSMissionBoardSnapshot | null>(null);
   const [weeklyReport, setWeeklyReport] = useState<WeeklyPerformanceReport | null>(null);
+  const [rotation, setRotation] = useState<RotationSyncEnvelope | null>(null);
   const [preferences, setPreferences] = useState<LifeOSPreferences>(() => loadLifeOSPreferences(uid));
   const [contextPrefs, setContextPrefs] = useState<ContextIntelligencePreferences>(() =>
     loadContextIntelligencePrefs(uid)
@@ -122,6 +127,7 @@ export function useDailyMissionEngine(options?: { autoLoad?: boolean }) {
         if (reqIdRef.current !== reqId) return;
         setBoard(res.board);
         if (res.weeklyReport) setWeeklyReport(res.weeklyReport);
+        if (res.rotation) setRotation(res.rotation);
         setSource(res.source);
         setErrors(res.errors);
         setCategorySync(res.categorySync);
@@ -165,9 +171,13 @@ export function useDailyMissionEngine(options?: { autoLoad?: boolean }) {
     };
     window.addEventListener(DAILY_MISSIONS_UPDATED_EVENT, onUpdated);
     window.addEventListener(SYSTEM_POPUP_EVENT, onUpdated);
+    const unsubTabs = subscribeRotationCrossTab(uid, () => {
+      void refresh(true);
+    });
     return () => {
       window.removeEventListener(DAILY_MISSIONS_UPDATED_EVENT, onUpdated);
       window.removeEventListener(SYSTEM_POPUP_EVENT, onUpdated);
+      unsubTabs();
     };
   }, [uid, timezone, autoLoad]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -194,6 +204,61 @@ export function useDailyMissionEngine(options?: { autoLoad?: boolean }) {
       setAuditLog(next);
     },
     [uid, timezone, board?.dateStr]
+  );
+
+  const completeRotationMission = useCallback(
+    async (
+      mission: DailyMission,
+      canonicalKey: string,
+      opts?: { difficulty?: RevisionDifficulty }
+    ) => {
+      setBusyMissionId(mission.missionId);
+      try {
+        const res = await completeSequentialRotationMission({
+          mission,
+          canonicalKey,
+          userId: uid,
+          timezone,
+          difficulty: opts?.difficulty,
+        });
+        if (res.rotation) setRotation(res.rotation);
+        setFailedActions(loadFailedCompletions(uid));
+        setAuditLog(loadMissionAuditLog(uid));
+        if (res.completion.status === 'completed') {
+          showToast?.(res.completion.message, 'success');
+          await refresh(true);
+        } else if (res.completion.status === 'failed') {
+          showToast?.(res.completion.error || res.completion.message, 'error');
+        } else if (res.completion.status === 'duplicate' || res.completion.status === 'delegated') {
+          showToast?.(res.completion.message, 'info');
+        }
+        return res;
+      } finally {
+        setBusyMissionId((cur) => (cur === mission.missionId ? null : cur));
+      }
+    },
+    [uid, timezone, refresh, showToast]
+  );
+
+  const releaseRotationLock = useCallback(
+    async (action: 'skip' | 'cancel' | 'reschedule', targetDate?: string) => {
+      try {
+        const next = await releaseSequentialRotationMissionLock({
+          userId: uid,
+          timezone,
+          action,
+          targetDate,
+        });
+        setRotation(next);
+        showToast?.(next.note, 'info');
+        await refresh(true);
+        return next;
+      } catch (err) {
+        showToast?.(err instanceof Error ? err.message : 'Unable to release lock.', 'error');
+        return null;
+      }
+    },
+    [uid, timezone, refresh, showToast]
   );
 
   const completeMission = useCallback(
@@ -410,6 +475,7 @@ export function useDailyMissionEngine(options?: { autoLoad?: boolean }) {
     timezone,
     board,
     weeklyReport,
+    rotation,
     preferences,
     contextPrefs,
     rolloutFlags,
@@ -424,6 +490,8 @@ export function useDailyMissionEngine(options?: { autoLoad?: boolean }) {
     busyMissionId,
     refresh,
     completeMission,
+    completeRotationMission,
+    releaseRotationLock,
     updatePartialProgress,
     rescheduleMission,
     applyOverride,

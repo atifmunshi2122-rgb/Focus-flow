@@ -42,6 +42,7 @@ import { DailyLifecyclePanel } from './DailyLifecyclePanel.tsx';
 import { TemplatesAndHistoryPanel } from './TemplatesAndHistoryPanel.tsx';
 import { ContextAndRolloutPanel } from './ContextAndRolloutPanel.tsx';
 import { HunterEconomyPanel } from '../../../components/gamification/unified/HunterEconomyPanel.tsx';
+import { SequentialRotationCard } from './SequentialRotationCard.tsx';
 
 type BoardViewTab = 'board' | 'lifecycle' | 'schedule' | 'context' | 'economy' | 'templates' | 'weekly' | 'settings';
 
@@ -59,6 +60,7 @@ export const DailyMissionBoard: React.FC = () => {
     uid,
     board,
     weeklyReport,
+    rotation,
     preferences,
     contextPrefs,
     rolloutFlags,
@@ -73,6 +75,8 @@ export const DailyMissionBoard: React.FC = () => {
     busyMissionId,
     refresh,
     completeMission,
+    completeRotationMission,
+    releaseRotationLock,
     updatePartialProgress,
     rescheduleMission,
     applyOverride,
@@ -477,6 +481,17 @@ export const DailyMissionBoard: React.FC = () => {
       {/* TAB 1: THREE-SECTOR MISSION BOARD */}
       {viewTab === 'board' && (
         <div className="space-y-6">
+          {/* Deterministic Sequential Cross-OS Rotation Queue (Study -> Habit -> Health) */}
+          <SequentialRotationCard
+            rotation={rotation}
+            busy={Boolean(rotation?.activeMission && busyMissionId === rotation.activeMission.missionId)}
+            onComplete={(mission, canonicalKey) => void completeRotationMission(mission, canonicalKey)}
+            onSkip={() => void releaseRotationLock('skip')}
+            onStartFocus={handleStartFocus}
+            onOpenSource={handleOpenSource}
+            onRefresh={() => void refresh(true)}
+          />
+
           {/* Critical Directives */}
           <section aria-label="Critical Directives" className="space-y-2.5">
             <div className="flex items-center gap-2">
