@@ -132,13 +132,13 @@ export const PassportHeroScene: React.FC<PassportHeroSceneProps> = ({
       )}
 
       {showControls && (
-        <div className="pointer-events-auto absolute bottom-2 right-2 z-20 flex flex-wrap items-center gap-1 rounded-full border border-white/15 bg-black/55 px-2 py-1 text-[10px] backdrop-blur-md">
+        <div className="pointer-events-auto absolute bottom-2.5 right-2.5 z-20 flex max-w-[calc(100%-1.25rem)] flex-nowrap items-center gap-1 overflow-x-auto rounded-full border border-white/15 bg-black/65 px-2.5 py-1 text-[10px] backdrop-blur-md no-scrollbar">
           {BACKDROP_OPTIONS.map((opt) => (
             <button
               key={opt.id}
               type="button"
               onClick={() => setBackdropMode(opt.id)}
-              className={`cursor-pointer rounded-full px-2 py-0.5 font-mono transition-colors ${
+              className={`cursor-pointer shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 font-mono transition-colors ${
                 backdropMode === opt.id
                   ? 'bg-white/20 text-white font-bold'
                   : 'text-slate-300 hover:text-white'
@@ -147,12 +147,12 @@ export const PassportHeroScene: React.FC<PassportHeroSceneProps> = ({
               {opt.label}
             </button>
           ))}
-          <span className="h-3 w-px bg-white/15 mx-0.5" aria-hidden="true" />
+          <span className="h-3 w-px shrink-0 bg-white/15 mx-0.5" aria-hidden="true" />
           <select
             value={qualitySelection}
             onChange={(e) => setQualitySelection(e.target.value as VisualQualitySelection)}
             aria-label="3D Visual Quality"
-            className="cursor-pointer bg-transparent font-mono text-slate-200 focus:outline-none"
+            className="cursor-pointer shrink-0 bg-transparent font-mono text-slate-200 focus:outline-none"
           >
             {QUALITY_OPTIONS.map((q) => (
               <option key={q.id} value={q.id} className="bg-slate-950 text-white">

@@ -661,7 +661,7 @@ export const AchievementPassportModuleView: React.FC = () => {
           delayMs={0}
         />
         <header
-          className="relative z-10 overflow-hidden rounded-3xl border p-5 sm:p-7 backdrop-blur-2xl"
+          className="relative z-10 overflow-hidden rounded-3xl border p-5 pb-14 sm:p-7 sm:pb-12 backdrop-blur-2xl"
           style={{
             background: world.palette.surfaceGlass,
             borderColor: world.palette.borderSubtle,
@@ -834,9 +834,9 @@ export const AchievementPassportModuleView: React.FC = () => {
       </header>
       </PassportCinematicEntrance>
 
-      {/* Main Command Stage: Left = QR Chamber & Controls, Right = Live Identity Portal Preview */}
+      {/* Main Command Stage: Left = QR Chamber & Controls (sticky on desktop), Right = Live Identity Portal Preview */}
       <div className="relative z-10 grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1.06fr)_minmax(0,1fr)] items-start">
-        <div className="min-w-0">
+        <div className="min-w-0 xl:sticky xl:top-6 xl:self-start">
           <PassportQRBorderGlow
             isPublished={false}
             reducedMotion={reducedMotion}

@@ -33,12 +33,12 @@ export const Passport3DQualityController: React.FC<Passport3DQualityControllerPr
 }) => {
   return (
     <div
-      className={`pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-full border border-white/15 bg-black/60 px-2.5 py-1 text-[10px] text-slate-200 backdrop-blur-md shadow-lg ${className}`.trim()}
+      className={`pointer-events-auto flex max-w-full flex-nowrap items-center gap-1.5 overflow-x-auto whitespace-nowrap rounded-full border border-white/15 bg-black/65 px-2.5 py-1 text-[10px] text-slate-200 backdrop-blur-md shadow-lg no-scrollbar ${className}`.trim()}
     >
-      {extraControls}
-      {extraControls && <span className="h-3 w-px bg-white/15" aria-hidden="true" />}
-      <Sparkles className="h-3 w-3 text-sky-300 shrink-0" aria-hidden="true" />
-      <label className="flex items-center gap-1">
+      {extraControls && <span className="shrink-0">{extraControls}</span>}
+      {extraControls && <span className="h-3 w-px shrink-0 bg-white/15" aria-hidden="true" />}
+      <Sparkles className="h-3 w-3 shrink-0 text-sky-300" aria-hidden="true" />
+      <label className="flex shrink-0 items-center gap-1">
         <span className="sr-only">3D Quality Profile</span>
         <select
           value={qualitySelection}
@@ -53,18 +53,18 @@ export const Passport3DQualityController: React.FC<Passport3DQualityControllerPr
           ))}
         </select>
       </label>
-      <span className="hidden sm:inline font-mono text-[9px] uppercase tracking-wider text-slate-400">
+      <span className="hidden md:inline shrink-0 font-mono text-[9px] uppercase tracking-wider text-slate-400">
         ({resolvedQuality.replace('_', ' ')})
       </span>
       {onResetView && (
         <>
-          <span className="h-3 w-px bg-white/15" aria-hidden="true" />
+          <span className="h-3 w-px shrink-0 bg-white/15" aria-hidden="true" />
           <button
             type="button"
             onClick={onResetView}
             title="Return to overview camera"
             aria-label="Return to overview camera"
-            className="cursor-pointer inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 font-mono text-[10px] text-slate-300 hover:bg-white/10 hover:text-white transition-colors"
+            className="cursor-pointer inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 font-mono text-[10px] text-slate-300 hover:bg-white/10 hover:text-white transition-colors"
           >
             <RotateCcw className="h-2.5 w-2.5" aria-hidden="true" />
             <span className="hidden sm:inline">Overview</span>

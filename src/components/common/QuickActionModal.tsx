@@ -1022,7 +1022,7 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
                         }`}
                       >
                         <Plus className="w-3 h-3" />
-                        <span>+ Custom Reason</span>
+                        <span>Custom Reason</span>
                       </button>
                     </div>
                   </div>

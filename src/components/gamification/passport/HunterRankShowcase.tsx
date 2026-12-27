@@ -239,7 +239,7 @@ export const HunterRankShowcase: React.FC<HunterRankShowcaseProps> = ({
               {resolvedStageOrder} / 21 unlocked
             </span>
           </div>
-          <div className="grid grid-cols-3 sm:grid-cols-7 gap-1.5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-7 gap-1.5">
             {UNIFIED_RANK_STAGES.map((stage) => {
               const isCurrent = stage.stageOrder === resolvedStageOrder;
               const isUnlocked = stage.stageOrder < resolvedStageOrder;
@@ -248,7 +248,7 @@ export const HunterRankShowcase: React.FC<HunterRankShowcaseProps> = ({
                 <div
                   key={stage.id}
                   data-stage-status={isCurrent ? 'current' : isUnlocked ? 'unlocked' : 'locked'}
-                  className="flex flex-col items-center justify-center rounded-xl border px-1.5 py-2 text-center transition-colors"
+                  className="min-w-0 overflow-hidden flex flex-col items-center justify-center rounded-xl border px-1.5 py-2 text-center transition-colors"
                   style={{
                     borderColor: isCurrent
                       ? world.palette.borderActive
@@ -263,7 +263,7 @@ export const HunterRankShowcase: React.FC<HunterRankShowcaseProps> = ({
                     opacity: isLocked ? 0.58 : 1,
                   }}
                 >
-                  <div className="flex items-center gap-1 font-mono text-[10px] font-bold text-white">
+                  <div className="flex max-w-full min-w-0 items-center justify-center gap-1 font-mono text-[9px] font-bold leading-tight text-white">
                     {isUnlocked ? (
                       <CheckCircle2 className="h-2.5 w-2.5 text-emerald-400 shrink-0" aria-hidden="true" />
                     ) : isLocked ? (
@@ -271,7 +271,7 @@ export const HunterRankShowcase: React.FC<HunterRankShowcaseProps> = ({
                     ) : null}
                     <span className="truncate">{stage.defaultLabel}</span>
                   </div>
-                  <span className="font-mono text-[9px] text-slate-400">
+                  <span className="font-mono text-[8.5px] text-slate-400">
                     Lv.{stage.minLevel}+
                   </span>
                 </div>
@@ -292,7 +292,7 @@ export const HunterRankShowcase: React.FC<HunterRankShowcaseProps> = ({
               Tier {currentEntry.rankOrder} of 7
             </span>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 2xl:grid-cols-7 gap-2">
             {listWorldRankArtwork(world.worldId).map((rankEntry) => {
               const isCurrent = rankEntry.rankOrder === currentEntry.rankOrder;
               const isLocked = rankEntry.rankOrder > currentEntry.rankOrder;
@@ -301,7 +301,7 @@ export const HunterRankShowcase: React.FC<HunterRankShowcaseProps> = ({
                   key={rankEntry.rankId}
                   data-passport-rank-tier={rankEntry.rankId}
                   data-passport-rank-status={isCurrent ? 'current' : isLocked ? 'locked' : 'unlocked'}
-                  className="flex flex-col items-center rounded-2xl border p-2 text-center transition-colors"
+                  className="min-w-0 flex flex-col items-center rounded-2xl border p-2.5 text-center transition-colors"
                   style={{
                     borderColor: isCurrent
                       ? world.palette.borderActive
@@ -327,7 +327,7 @@ export const HunterRankShowcase: React.FC<HunterRankShowcaseProps> = ({
                     reducedMotion={reducedMotion}
                   />
                   <div
-                    className="mt-2 w-full truncate font-mono text-[11px] font-bold"
+                    className="mt-2 w-full whitespace-normal leading-tight font-mono text-[10px] font-bold"
                     style={{
                       color: isCurrent
                         ? world.palette.goldAccent
@@ -338,7 +338,7 @@ export const HunterRankShowcase: React.FC<HunterRankShowcaseProps> = ({
                   >
                     {rankEntry.rankName}
                   </div>
-                  <div className="w-full truncate text-[10px] text-slate-400">
+                  <div className="mt-0.5 w-full whitespace-normal leading-tight text-[9.5px] text-slate-400">
                     {rankEntry.rankTitle}
                   </div>
                 </div>
