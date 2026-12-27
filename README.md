@@ -38,7 +38,7 @@
 | :--- | :--- |
 | **🧠 100% Deterministic Core** | Every timer, spaced-repetition curve, paise-exact ledger, and RPG unlock runs deterministically with zero external AI dependency. |
 | **💰 Zero-Drift Integer Accounting** | All budgets, bills, envelopes, SIP calculators, and split ledgers compute in exact integer paise ($₹1.00 = 100\text{ paise}$). |
-| **🎛️ Opt-In by Design** | **Game Mode**, **Academic Tracking**, and **Son AI** start **OFF by default** — zero clutter, zero extra reads until enabled. |
+| **🎛️ Opt-In & Locked AI** | **Game Mode** and **Academic Tracking** start **OFF by default**, and all **AI features** are temporarily locked behind `AI_FEATURES_ENABLED = false` (`src/config/aiFeatureFlag.ts`) while preserving code and configs. |
 | **⚡ Firebase Spark Optimized** | Local-first IndexedDB / UID-scoped caching, static lazy-loaded JSON catalogs, zero-polling progression bridges, and hardened Firestore rules. |
 
 ---
@@ -79,11 +79,11 @@
   <tr>
     <td width="50%" valign="top">
 
-### 🪪 Achievement Passport 3.0
+### 🪪 Achievement Passport 3.0 *(3D Interactive)*
 - **Passport Forge (`#achievement_passport`)** — Works even when Game Mode is OFF, with real-time Live Preview mirroring the public portal.
+- **Interactive 3D Chambers** — Shared WebGL stage with Rank, Trophy & Milestone chambers, graceful 2D fallback, and proper context-loss listener cleanup.
 - **Read-Only Public Portal (`/passport/:token`)** — SHA-256 hashed bearer tokens, `no-store` / `no-referrer` headers, strict 25 KB allowlist projection, and zero login required.
 - **Owner-Controlled Visibility** — 5 optional Passport 3.0 sections (`rankShowcase`, `rankHistory`, `personalRecords`, `academicArchive`, `expandedStats`) all **OFF by default**.
-- **5-Event Milestone Chronicle** — Shows latest 5 milestones initially with instant client-side **View All** expansion and category filters.
 
     </td>
     <td width="50%" valign="top">
@@ -106,6 +106,10 @@
 - **Real-Data Gating** — **2,625** activatable titles bound to real FocusFlow metrics; **7,375** honestly tagged pending event sources.
 - **Paginated Explorer** — 48/page grid, secret-safe search, category/rarity/ownership filters, reveal modal, and locked-equip guard.
 
+### 🔒 AI Layer *(Temporarily Locked)*
+- All AI UI entry points (desktop sidebar, mobile drawer, Settings panel, direct routes) are cleanly hidden/locked behind a single flag: `AI_FEATURES_ENABLED = false` in `src/config/aiFeatureFlag.ts`.
+- All existing AI services, server proxies, Local AI Companion bridge, and tests remain preserved intact with zero network calls or API credit usage while locked.
+
     </td>
     <td width="50%" valign="top">
 
@@ -127,10 +131,11 @@
     </td>
     <td width="50%" valign="top">
 
-### 🤖 Son AI Proxy *(Opt-In, Default OFF)*
-- Server-only Express proxy behind Firebase ID token verification (zero API keys in client bundle).
-- Supports **Gemini** (multi-key rotation across `GEMINI_API_KEY`–`_5`) and **FreeAI OpenAI-compatible** providers.
-- Typed module permissions, confirmation prompts for destructive/financial writes, and audit logging.
+### 🎯 Unified Quest Center 2.0 & Mission Briefing
+- **Declarative Quest Mapping** — `q_daily_focus_1` (Focus only), `q_daily_topic_1` (Study), `q_daily_tasks_3` (Tasks), `q_daily_habits_3` (Habits), `q_weekly_consistency_5` (Focus + Study), and self-reported `q_personal_journal` (0 XP double-mint).
+- **Cinematic Daily Mission Briefing** — Auto-opens once per app boot with real overdue/today/upcoming tasks, priority sorting, and unified category filters.
+- **Reload-Safe Hourly Check-In** — Foreground-only `HourlyCheckInScheduler` (`idle` / `counting` / `pending_acknowledgement`) with `BroadcastChannel` multi-tab coordination and zero Firestore polling.
+- **Centralized Task Lifecycle Events** — Single `taskLifecycleEvents` bus fired from `api.createTask()` (bulk imports stay silent) with UID isolation and deduplication.
 
     </td>
   </tr>
@@ -218,6 +223,10 @@ npm run dev                  # Starts Express backend + Vite on http://localhost
 | [ACHIEVEMENT_PASSPORT_RANK_ARTWORK_ARCHITECTURE.md](./ACHIEVEMENT_PASSPORT_RANK_ARTWORK_ARCHITECTURE.md) | 35-slot multi-world rank artwork manifest |
 | [ACHIEVEMENT_PASSPORT_PRIVACY_AUDIT.md](./ACHIEVEMENT_PASSPORT_PRIVACY_AUDIT.md) | Public allowlist, token hashing & Spark audit |
 | [docs/FOCUSFLOW_10000_ACHIEVEMENT_REWARD_TITLES.md](./docs/FOCUSFLOW_10000_ACHIEVEMENT_REWARD_TITLES.md) | 10,000 Reward Titles architecture & quality audit |
+| [FOCUSFLOW_COMPLETE_RELIABILITY_REPAIR_REPORT.md](./FOCUSFLOW_COMPLETE_RELIABILITY_REPAIR_REPORT.md) | P0–P2 reliability repair report (lifecycle, voice, scheduler, CI) |
+| [FOCUSFLOW_CROSS_MODULE_INTEGRITY_AUDIT.md](./FOCUSFLOW_CROSS_MODULE_INTEGRITY_AUDIT.md) | Phase 6 cross-module integrity & WebGL cleanup audit |
+| [UNIFIED_QUEST_CENTER_V2_REPORT.md](./UNIFIED_QUEST_CENTER_V2_REPORT.md) | Unified Quest Center 2.0 event mapping & reward audit |
+| [FOCUSFLOW_DAILY_MISSION_BRIEFING_REPORT.md](./FOCUSFLOW_DAILY_MISSION_BRIEFING_REPORT.md) | Automatic Daily Mission Briefing & Voice Console report |
 | [FOCUSFLOW_FIREBASE_SPARK_COST_REPORT.md](./FOCUSFLOW_FIREBASE_SPARK_COST_REPORT.md) | Firebase Spark zero-cost impact summary |
 | [docs/HUNTER_RANK_ARTWORK_SYSTEM.md](./docs/HUNTER_RANK_ARTWORK_SYSTEM.md) | Multi-world rank emblem system guide |
 
