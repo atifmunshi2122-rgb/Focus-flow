@@ -7,6 +7,7 @@ import { ThemeStudio } from './ThemeStudio.tsx';
 import { DataRecoveryCenter } from './DataRecoveryCenter.tsx';
 import { GoogleCalendarSettings } from './GoogleCalendarSettings.tsx';
 import { PushNotificationSettings } from './PushNotificationSettings.tsx';
+import { AI_FEATURES_ENABLED } from '../../config/aiFeatureFlag.ts';
 import { SonGeminiControlCenter } from '../../features/son-gemini/components/SonGeminiControlCenter.tsx';
 import { getTodayDateString } from '../../lib/dateTime.ts';
 import { detectEmbeddedIframe, getCurrentAppUrl } from '../../lib/authDiagnostics.ts';
@@ -85,14 +86,18 @@ export const SEARCH_INDEX: SearchIndexItem[] = [
     description: 'Display name, email address, avatar, and authentication provider.',
     keywords: ['profile', 'user', 'name', 'email', 'avatar', 'account', 'identity'],
   },
-  {
-    id: 'son_gemini_control',
-    categoryId: 'security',
-    categoryLabel: 'Privacy & Security',
-    title: 'Son Gemini AI Control Center',
-    description: 'Activate/deactivate Son Gemini AI, Firebase 6-digit verification, and module CRUD permissions.',
-    keywords: ['son gemini', 'gemini', 'ai', 'agent', 'activation', 'code', 'deactivate'],
-  },
+  ...(AI_FEATURES_ENABLED
+    ? [
+        {
+          id: 'son_gemini_control',
+          categoryId: 'security' as const,
+          categoryLabel: 'Privacy & Security',
+          title: 'Son Gemini AI Control Center',
+          description: 'Activate/deactivate Son Gemini AI, Firebase 6-digit verification, and module CRUD permissions.',
+          keywords: ['son gemini', 'gemini', 'ai', 'agent', 'activation', 'code', 'deactivate'],
+        },
+      ]
+    : []),
   {
     id: 'google_auth',
     categoryId: 'account',
@@ -1658,7 +1663,7 @@ export const SettingsView: React.FC = () => {
                   </div>
                 </ThemeCard>
 
-                <SonGeminiControlCenter />
+                {AI_FEATURES_ENABLED && <SonGeminiControlCenter />}
               </motion.div>
             )}
 

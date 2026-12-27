@@ -9,6 +9,7 @@
  */
 
 import type { IntelligenceProtocol } from './intelligenceTypes.ts';
+import { AI_FEATURES_ENABLED } from '../../config/aiFeatureFlag.ts';
 
 export const LOCAL_AI_BRIDGE_URL = 'http://127.0.0.1:31416';
 
@@ -44,6 +45,13 @@ export function getLocalAiSessionState(): { connected: boolean; expiresAt: numbe
 }
 
 export async function testLocalAiConnection(): Promise<LocalAiStatusSnapshot> {
+  if (!AI_FEATURES_ENABLED) {
+    return {
+      status: 'disconnected',
+      label: 'AI TEMPORARILY LOCKED',
+      error: 'ai_features_disabled',
+    };
+  }
   try {
     const res = await fetch(`${LOCAL_AI_BRIDGE_URL}/health`, withLoopbackOption({ method: 'GET' }));
     if (!res.ok) {
@@ -75,6 +83,13 @@ export async function testLocalAiConnection(): Promise<LocalAiStatusSnapshot> {
 }
 
 export async function connectLocalAi(pairingCode: string): Promise<LocalAiStatusSnapshot> {
+  if (!AI_FEATURES_ENABLED) {
+    return {
+      status: 'disconnected',
+      label: 'AI TEMPORARILY LOCKED',
+      error: 'ai_features_disabled',
+    };
+  }
   const code = pairingCode.trim();
   if (!/^\d{6}$/.test(code)) {
     return {
@@ -142,6 +157,9 @@ export async function sendLocalAiRequest(params: {
   stream?: boolean;
   signal?: AbortSignal;
 }): Promise<Response> {
+  if (!AI_FEATURES_ENABLED) {
+    throw new Error('ai_features_disabled');
+  }
   if (!activeSessionToken || Date.now() > activeSessionExpiresAt) {
     throw new Error('COMPANION NOT CONNECTED');
   }
