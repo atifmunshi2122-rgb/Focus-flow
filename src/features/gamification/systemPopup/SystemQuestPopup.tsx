@@ -77,6 +77,7 @@ import {
   HunterStreakMilestoneEffect,
 } from './HunterSystemEventEffects.tsx';
 import { calculateXPProgress } from '../xp-calculator.ts';
+import { loadUnifiedServerSnapshot } from '../unified/unifiedRpgStore.ts';
 import {
   getThemeSkin,
   loadGameModeSettings,
@@ -113,6 +114,7 @@ export const SystemQuestPopup: React.FC = () => {
   const [briefingLoading, setBriefingLoading] = useState(false);
   const [briefingError, setBriefingError] = useState<string | null>(null);
   const [briefingSourceLabel, setBriefingSourceLabel] = useState<'live' | 'cached' | 'unavailable'>('live');
+  const [liveStreakDays, setLiveStreakDays] = useState<number | null>(null);
   const [voiceEnabled, setVoiceEnabled] = useState<boolean>(() => loadSystemAudioPrefs(uid).voiceEnabled);
   const briefingAutoAttemptedSessionRef = useRef<number>(0);
   const briefingSessionIdRef = useRef<number>(0);
@@ -298,6 +300,51 @@ export const SystemQuestPopup: React.FC = () => {
     briefingQuestSummary,
     briefingTasksSummary,
   ]);
+
+  // Hydrate real currentStreak once per open briefing via the existing 20s-deduped
+  // `/gamification/profile` endpoint (zero new Firestore listeners or collections).
+  useEffect(() => {
+    if (!briefingOpen) return;
+    if (!uid || uid === 'usr_guest' || uid.startsWith('gst_')) {
+      setLiveStreakDays(null);
+      return;
+    }
+    let cancelled = false;
+    void api
+      .getGamificationProfile()
+      .then((res) => {
+        if (cancelled) return;
+        const streak = res?.profile?.currentStreak;
+        if (typeof streak === 'number' && Number.isFinite(streak) && streak >= 0) {
+          setLiveStreakDays(Math.floor(streak));
+        } else {
+          setLiveStreakDays(null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setLiveStreakDays(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [briefingOpen, uid]);
+
+  const cachedUnifiedSnap = useMemo(() => loadUnifiedServerSnapshot(uid), [uid, briefingOpen]);
+  const briefingStats = useMemo(() => {
+    const isSignedIn = Boolean(uid && uid !== 'usr_guest' && !uid.startsWith('gst_'));
+    if (isSignedIn && cachedUnifiedSnap) {
+      return {
+        level: cachedUnifiedSnap.overallLevel,
+        totalXP: cachedUnifiedSnap.overallXp,
+        streakDays: liveStreakDays,
+      };
+    }
+    return {
+      level: state.level,
+      totalXP: state.totalXP,
+      streakDays: liveStreakDays,
+    };
+  }, [uid, cachedUnifiedSnap, state.level, state.totalXP, liveStreakDays]);
 
   const handleDismissBriefing = useCallback(() => {
     stopAllSystemVoice();
@@ -571,6 +618,7 @@ export const SystemQuestPopup: React.FC = () => {
             muted={state.prefs.soundMuted || loadSystemAudioPrefs(uid).muted}
             voiceEnabled={voiceEnabled}
             noAnim={noAnim}
+            stats={briefingStats}
             onToggleMute={handleToggleMute}
             onToggleVoiceEnabled={handleToggleVoiceEnabled}
             onReplayBriefing={handleReplayBriefing}

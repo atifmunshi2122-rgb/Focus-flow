@@ -23,6 +23,7 @@
 
 import type { DatabaseSchema } from './db.js';
 import type { XPSource } from '../src/features/gamification/types.js';
+import { FieldValue } from 'firebase-admin/firestore';
 import { getAdminFirestore, hasServiceAccountCredentials } from './firebaseAdmin.js';
 import {
   GamificationPersistenceError,
@@ -36,10 +37,13 @@ import { DEFAULT_TIMEZONE, formatDateInTimezone } from '../src/lib/dateTime.js';
 import {
   applyUnifiedActivityOnce,
   calculateUnifiedLevelProgress,
+  compactLifetimeSourceKeys,
   computeRetroactiveSkillPoints,
   createDefaultUnifiedCharacterProgress,
+  estimateDocumentBytes,
   getAcademicContributionCount,
   getCombatContributionCount,
+  MAX_INLINE_LIFETIME_KEYS,
   recordPromotionTrialCompletion,
   resolveUnifiedActivityPolicy,
   resolveUnifiedRankStage,
@@ -578,13 +582,32 @@ export async function loadUnifiedServerState(
   return normalized;
 }
 
+/**
+ * Conservative size guard strictly below Firestore's 1 MiB (1,048,576 byte) limit.
+ */
+export const MAX_UNIFIED_STATE_DOC_BYTES = 800_000;
+
+/**
+ * Deterministic shard bucket (00..15) for archived lifetime unique source keys.
+ */
+export function getLifetimeDedupeShardId(sourceKey: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < sourceKey.length; i++) {
+    hash ^= sourceKey.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const bucket = (hash >>> 0) % 16;
+  return `shard_${String(bucket).padStart(2, '0')}`;
+}
+
 async function runUnifiedStateMutation<T>(
   db: DatabaseSchema,
   userId: string,
   mutator: (
     current: UnifiedServerState,
     timezone: string
-  ) => { next: UnifiedServerState; result: T; changed: boolean }
+  ) => { next: UnifiedServerState; result: T; changed: boolean },
+  options?: { lifetimeCheckSourceKey?: string }
 ): Promise<T> {
   const timezone = getUserTimezone(db, userId);
 
@@ -641,21 +664,81 @@ async function runUnifiedStateMutation<T>(
       }
 
       const baseline = buildBaselineUnifiedServerState(db, userId);
-      const current = normalizeUnifiedServerState(docData?.unifiedState, baseline, timezone);
+      let current = normalizeUnifiedServerState(docData?.unifiedState, baseline, timezone);
+
+      // Replay guard: check sharded archive doc if the incoming lifetime sourceKey
+      // was previously compacted out of the inline array.
+      const checkKey = options?.lifetimeCheckSourceKey;
+      if (
+        checkKey &&
+        !current.character.lifetimeUniqueSourceKeys.includes(checkKey)
+      ) {
+        const shardId = getLifetimeDedupeShardId(checkKey);
+        const shardRef = stateRef.collection('lifetime_dedupe').doc(shardId);
+        const shardSnap = await tx.get(shardRef);
+        const shardKeys = shardSnap.exists ? (shardSnap.data()?.keys as string[] | undefined) : undefined;
+        if (Array.isArray(shardKeys) && shardKeys.includes(checkKey)) {
+          current = {
+            ...current,
+            character: {
+              ...current.character,
+              lifetimeUniqueSourceKeys: [...current.character.lifetimeUniqueSourceKeys, checkKey],
+            },
+          };
+        }
+      }
+
       const { next, result: txResult, changed } = mutator(current, timezone);
       if (changed) {
+        const { inlineKeys, overflowKeys } = compactLifetimeSourceKeys(
+          next.character.lifetimeUniqueSourceKeys,
+          MAX_INLINE_LIFETIME_KEYS
+        );
+
         const stamped: UnifiedServerState = {
           ...next,
+          character: {
+            ...next.character,
+            lifetimeUniqueSourceKeys: inlineKeys,
+          },
           updatedAt: new Date().toISOString(),
         };
-        tx.set(
-          stateRef,
-          {
-            unifiedState: stamped,
-            updatedAt: stamped.updatedAt,
-          },
-          { merge: true }
-        );
+
+        // Hard document-size guard below Firestore's 1 MiB limit.
+        const payload = {
+          unifiedState: stamped,
+          updatedAt: stamped.updatedAt,
+        };
+        const estimatedBytes = estimateDocumentBytes(payload);
+        if (estimatedBytes > MAX_UNIFIED_STATE_DOC_BYTES) {
+          throw new GamificationPersistenceError(
+            `Unified RPG state document (${estimatedBytes} bytes) exceeds safe budget (${MAX_UNIFIED_STATE_DOC_BYTES} bytes).`
+          );
+        }
+
+        // Archive overflow dedupe keys BEFORE replacing inline keys so zero keys are ever lost.
+        if (overflowKeys.length > 0) {
+          const byShard = new Map<string, string[]>();
+          for (const key of overflowKeys) {
+            const shardId = getLifetimeDedupeShardId(key);
+            const bucket = byShard.get(shardId) ?? [];
+            bucket.push(key);
+            byShard.set(shardId, bucket);
+          }
+          for (const [shardId, keys] of byShard.entries()) {
+            const shardRef = stateRef.collection('lifetime_dedupe').doc(shardId);
+            tx.set(
+              shardRef,
+              {
+                keys: FieldValue.arrayUnion(...keys),
+                updatedAt: stamped.updatedAt,
+              },
+              { merge: true }
+            );
+          }
+        }
+
+        tx.set(stateRef, payload, { merge: true });
         committedState = stamped;
       } else {
         committedState = current;
@@ -699,25 +782,78 @@ function advanceQuestsForActivity(
   return nextQuests;
 }
 
+export interface UnifiedLegionBonusSummary {
+  byStat: Record<'STR' | 'INT' | 'VIT' | 'AGI' | 'LUK', number>;
+  totalPassivePoints: number;
+  activeAllyCount: number;
+  academicBossDamageBonus: number;
+  combatBossDamageBonus: number;
+}
+
+const MAX_LEGION_BONUS_PER_STAT = 25;
+
+/**
+ * Authoritative server-side resolver for Shadow Legion passive bonuses.
+ * Deduplicates strictly by `ally.id` so the same ally bonus can never be applied twice.
+ * STR boosts combat Boss damage (+1 per 3 STR); INT boosts academic Boss damage (+1 per 3 INT).
+ */
+export function calculateLegionBonuses(
+  legionSoldiers: readonly UnifiedLegionAlly[] = []
+): UnifiedLegionBonusSummary {
+  const byStat: Record<'STR' | 'INT' | 'VIT' | 'AGI' | 'LUK', number> = {
+    STR: 0,
+    INT: 0,
+    VIT: 0,
+    AGI: 0,
+    LUK: 0,
+  };
+  const seenIds = new Set<string>();
+  let activeAllyCount = 0;
+
+  for (const ally of legionSoldiers) {
+    if (!ally || typeof ally.id !== 'string' || !ally.id || seenIds.has(ally.id)) continue;
+    const statKey = String(ally.bonusStat || '').trim().toUpperCase() as keyof typeof byStat;
+    if (!(statKey in byStat)) continue;
+    const amount = Number(ally.bonusAmount);
+    if (!Number.isFinite(amount) || amount <= 0) continue;
+
+    seenIds.add(ally.id);
+    activeAllyCount += 1;
+    byStat[statKey] = Math.min(MAX_LEGION_BONUS_PER_STAT, byStat[statKey] + Math.round(amount));
+  }
+
+  const totalPassivePoints = byStat.STR + byStat.INT + byStat.VIT + byStat.AGI + byStat.LUK;
+  return {
+    byStat,
+    totalPassivePoints,
+    activeAllyCount,
+    academicBossDamageBonus: Math.floor(byStat.INT / 3),
+    combatBossDamageBonus: Math.floor(byStat.STR / 3),
+  };
+}
+
 /**
  * Versioned server Boss damage policy (Phase 5).
  * Base damage = 1 per qualifying event; adds Skill Tree bonuses from server-owned
- * `unlockedSkillIds`. Client never supplies damage values. XP/Coin multiplier = 0.
+ * `unlockedSkillIds` plus active Shadow Legion passive stat bonuses.
+ * Client never supplies damage values. XP/Coin multiplier = 0.
  */
 export function computeServerBossDamage(
   event: Pick<UnifiedActivityEvent, 'type' | 'verified'>,
-  unlockedSkillIds: readonly string[]
+  unlockedSkillIds: readonly string[],
+  legionSoldiers: readonly UnifiedLegionAlly[] = []
 ): number {
   if (!event.verified) return 0;
   const effects = resolveUnlockedSkillEffects(unlockedSkillIds);
+  const legion = calculateLegionBonuses(legionSoldiers);
   if (event.type === 'STUDY_TOPIC_MASTERED' || event.type === 'STUDY_GOAL_COMPLETED') {
-    return 1 + Math.max(0, effects.academicBossDamageBonus);
+    return 1 + Math.max(0, effects.academicBossDamageBonus) + legion.academicBossDamageBonus;
   }
   if (
     event.type === 'VERIFIED_FOCUS_SESSION_COMPLETED' ||
     event.type === 'VERIFIED_STUDY_SESSION_COMPLETED'
   ) {
-    return 1 + Math.max(0, effects.combatBossDamageBonus);
+    return 1 + Math.max(0, effects.combatBossDamageBonus) + legion.combatBossDamageBonus;
   }
   return 0;
 }
@@ -727,7 +863,7 @@ function advanceRpgStateForActivity(
   event: UnifiedActivityEvent
 ): UnifiedRpgExtendedState {
   if (!event.verified) return rpgState;
-  const damage = computeServerBossDamage(event, rpgState.unlockedSkillIds);
+  const damage = computeServerBossDamage(event, rpgState.unlockedSkillIds, rpgState.legionSoldiers);
   if (damage <= 0) return rpgState;
 
   const bossRes = applyBossDamageOnce(rpgState.activeBoss, event.eventId, damage);
@@ -1200,7 +1336,7 @@ export async function recordServerUnifiedEvent(
         profile: buildUnifiedProfileResponse(nextState, serverOccurredAt, tz, maxAllowedLegacyCoins),
       },
     };
-  });
+  }, { lifetimeCheckSourceKey: verification.canonicalSourceKey || event.sourceKey });
 }
 
 /**
@@ -1328,7 +1464,7 @@ export async function syncLegacyAwardIntoUnifiedState(
       rpgState: nextRpgState,
     };
     return { next: nextState, changed: true, result: undefined };
-  });
+  }, { lifetimeCheckSourceKey: `${sourceKeyPrefix[params.source]}:${params.sourceId}` });
 }
 
 export async function migrateServerLegacyHunterCoins(

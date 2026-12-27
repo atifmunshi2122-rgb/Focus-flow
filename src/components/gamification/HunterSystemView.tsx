@@ -2198,6 +2198,20 @@ export const HunterSystemView: React.FC = () => {
               : hunter.soldiers;
             const canSummonNow =
               (!isSignedInHunter || unifiedVm.walletHydrated) && legionStoneCount >= 1;
+            const activeBonusByStat: Record<string, number> = { STR: 0, INT: 0, VIT: 0, AGI: 0, LUK: 0 };
+            const seenAllyIds = new Set<string>();
+            for (const ally of displayRoster) {
+              if (!ally?.id || seenAllyIds.has(ally.id)) continue;
+              const statKey = String(ally.bonusStat || '').toUpperCase();
+              if (!(statKey in activeBonusByStat)) continue;
+              const amt = Number(ally.bonusAmount);
+              if (!Number.isFinite(amt) || amt <= 0) continue;
+              seenAllyIds.add(ally.id);
+              activeBonusByStat[statKey] = Math.min(25, activeBonusByStat[statKey] + Math.round(amt));
+            }
+            const activeStatEntries = Object.entries(activeBonusByStat).filter(([, v]) => v > 0);
+            const activeCombatBossDmg = Math.floor((activeBonusByStat.STR || 0) / 3);
+            const activeAcademicBossDmg = Math.floor((activeBonusByStat.INT || 0) / 3);
 
             return (
             <div className={`space-y-4 ${isMinimal ? 'max-w-3xl mx-auto' : ''}`}>
@@ -2303,6 +2317,28 @@ export const HunterSystemView: React.FC = () => {
                     </span>
                   )}
                 </div>
+                {activeStatEntries.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-400/25 bg-amber-500/8 px-3 py-2 text-[11px] font-mono">
+                    <span className="font-bold text-amber-300 uppercase tracking-wider">
+                      {isSignedInHunter ? 'Active Server Bonuses:' : 'Local Passive Preview:'}
+                    </span>
+                    {activeStatEntries.map(([stat, val]) => (
+                      <span
+                        key={stat}
+                        className="rounded border border-amber-400/35 bg-slate-950/70 px-1.5 py-0.5 font-bold text-amber-200"
+                      >
+                        +{val} {stat}
+                      </span>
+                    ))}
+                    {(activeCombatBossDmg > 0 || activeAcademicBossDmg > 0) && (
+                      <span className="text-emerald-300 font-semibold">
+                        {activeCombatBossDmg > 0 ? `+${activeCombatBossDmg} Combat Boss DMG` : ''}
+                        {activeCombatBossDmg > 0 && activeAcademicBossDmg > 0 ? ' · ' : ''}
+                        {activeAcademicBossDmg > 0 ? `+${activeAcademicBossDmg} Academic Boss DMG` : ''}
+                      </span>
+                    )}
+                  </div>
+                )}
                 {displayRoster.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-white/15 bg-black/25 p-8 text-center space-y-1.5">
                     <div className="font-mono text-xs font-bold tracking-widest text-slate-400">

@@ -999,8 +999,14 @@ export const firestoreService = {
           category: next.category || 'General',
           subtasks: clonedSubtasks,
           recurrence: rec,
+          order: next.order ?? 0,
           estimatedPomodoros: next.estimatedPomodoros,
           dueDate: nextDue,
+          subjectId: next.subjectId ?? null,
+          subjectCode: next.subjectCode ?? null,
+          topicId: next.topicId ?? null,
+          unit: next.unit ?? null,
+          subtopicTitle: next.subtopicTitle ?? null,
         });
       }
 

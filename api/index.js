@@ -22987,7 +22987,7 @@ function applyUnifiedActivityOnce(state, event, policyOverride) {
     default:
       break;
   }
-  const nextLifetimeKeys = policy.lifetimeUnique ? [...state.lifetimeUniqueSourceKeys, event.sourceKey] : state.lifetimeUniqueSourceKeys;
+  const nextLifetimeKeys = policy.lifetimeUnique && !state.lifetimeUniqueSourceKeys.includes(event.sourceKey) ? [...state.lifetimeUniqueSourceKeys, event.sourceKey] : state.lifetimeUniqueSourceKeys;
   const nextProcessedIds = [event.eventId, ...state.processedEventIds].slice(0, RECENT_EVENT_LIMIT);
   const provisional = {
     ...state,
@@ -23013,6 +23013,30 @@ function applyUnifiedActivityOnce(state, event, policyOverride) {
     skillPointsAwarded,
     state: nextState
   };
+}
+var MAX_INLINE_LIFETIME_KEYS = 2e3;
+function compactLifetimeSourceKeys(keys, maxInline = MAX_INLINE_LIFETIME_KEYS) {
+  const seen = /* @__PURE__ */ new Set();
+  const deduped = [];
+  for (const key of keys) {
+    if (typeof key === "string" && key.length > 0 && !seen.has(key)) {
+      seen.add(key);
+      deduped.push(key);
+    }
+  }
+  const safeMax = Math.max(1, Math.floor(maxInline));
+  if (deduped.length <= safeMax) {
+    return { inlineKeys: deduped, overflowKeys: [] };
+  }
+  const splitIndex = deduped.length - safeMax;
+  return {
+    overflowKeys: deduped.slice(0, splitIndex),
+    inlineKeys: deduped.slice(splitIndex)
+  };
+}
+function estimateDocumentBytes(value) {
+  const serialized = JSON.stringify(value) ?? "";
+  return new TextEncoder().encode(serialized).byteLength;
 }
 function recordPromotionTrialCompletion(state, stageId) {
   const completed = state.completedTrialStageIds.includes(stageId) ? state.completedTrialStageIds : [...state.completedTrialStageIds, stageId];
@@ -23510,6 +23534,7 @@ function equipInventoryItem(inventory, slot, itemId) {
 }
 
 // server/unifiedRpgServerService.ts
+import { FieldValue } from "firebase-admin/firestore";
 init_dateTime();
 
 // src/features/gamification/unified/canonicalCatalog.ts
@@ -23878,7 +23903,17 @@ async function loadUnifiedServerState(db, userId) {
   }
   return normalized;
 }
-async function runUnifiedStateMutation(db, userId, mutator) {
+var MAX_UNIFIED_STATE_DOC_BYTES = 8e5;
+function getLifetimeDedupeShardId(sourceKey) {
+  let hash = 2166136261;
+  for (let i = 0; i < sourceKey.length; i++) {
+    hash ^= sourceKey.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const bucket = (hash >>> 0) % 16;
+  return `shard_${String(bucket).padStart(2, "0")}`;
+}
+async function runUnifiedStateMutation(db, userId, mutator, options) {
   const timezone = getUserTimezone(db, userId);
   if (!isDurableFirebaseUserId(userId) || !hasServiceAccountCredentials()) {
     if (isDurableFirebaseUserId(userId) && isProductionRuntime2()) {
@@ -23922,21 +23957,68 @@ async function runUnifiedStateMutation(db, userId, mutator) {
         }
       }
       const baseline = buildBaselineUnifiedServerState(db, userId);
-      const current = normalizeUnifiedServerState(docData?.unifiedState, baseline, timezone);
+      let current = normalizeUnifiedServerState(docData?.unifiedState, baseline, timezone);
+      const checkKey = options?.lifetimeCheckSourceKey;
+      if (checkKey && !current.character.lifetimeUniqueSourceKeys.includes(checkKey)) {
+        const shardId = getLifetimeDedupeShardId(checkKey);
+        const shardRef = stateRef.collection("lifetime_dedupe").doc(shardId);
+        const shardSnap = await tx.get(shardRef);
+        const shardKeys = shardSnap.exists ? shardSnap.data()?.keys : void 0;
+        if (Array.isArray(shardKeys) && shardKeys.includes(checkKey)) {
+          current = {
+            ...current,
+            character: {
+              ...current.character,
+              lifetimeUniqueSourceKeys: [...current.character.lifetimeUniqueSourceKeys, checkKey]
+            }
+          };
+        }
+      }
       const { next, result: txResult, changed } = mutator(current, timezone);
       if (changed) {
+        const { inlineKeys, overflowKeys } = compactLifetimeSourceKeys(
+          next.character.lifetimeUniqueSourceKeys,
+          MAX_INLINE_LIFETIME_KEYS
+        );
         const stamped = {
           ...next,
+          character: {
+            ...next.character,
+            lifetimeUniqueSourceKeys: inlineKeys
+          },
           updatedAt: (/* @__PURE__ */ new Date()).toISOString()
         };
-        tx.set(
-          stateRef,
-          {
-            unifiedState: stamped,
-            updatedAt: stamped.updatedAt
-          },
-          { merge: true }
-        );
+        const payload = {
+          unifiedState: stamped,
+          updatedAt: stamped.updatedAt
+        };
+        const estimatedBytes = estimateDocumentBytes(payload);
+        if (estimatedBytes > MAX_UNIFIED_STATE_DOC_BYTES) {
+          throw new GamificationPersistenceError(
+            `Unified RPG state document (${estimatedBytes} bytes) exceeds safe budget (${MAX_UNIFIED_STATE_DOC_BYTES} bytes).`
+          );
+        }
+        if (overflowKeys.length > 0) {
+          const byShard = /* @__PURE__ */ new Map();
+          for (const key of overflowKeys) {
+            const shardId = getLifetimeDedupeShardId(key);
+            const bucket = byShard.get(shardId) ?? [];
+            bucket.push(key);
+            byShard.set(shardId, bucket);
+          }
+          for (const [shardId, keys] of byShard.entries()) {
+            const shardRef = stateRef.collection("lifetime_dedupe").doc(shardId);
+            tx.set(
+              shardRef,
+              {
+                keys: FieldValue.arrayUnion(...keys),
+                updatedAt: stamped.updatedAt
+              },
+              { merge: true }
+            );
+          }
+        }
+        tx.set(stateRef, payload, { merge: true });
         committedState = stamped;
       } else {
         committedState = current;
@@ -23972,20 +24054,51 @@ function advanceQuestsForActivity(quests, event, timezone = DEFAULT_TIMEZONE) {
   }
   return nextQuests;
 }
-function computeServerBossDamage(event, unlockedSkillIds) {
+var MAX_LEGION_BONUS_PER_STAT = 25;
+function calculateLegionBonuses(legionSoldiers = []) {
+  const byStat = {
+    STR: 0,
+    INT: 0,
+    VIT: 0,
+    AGI: 0,
+    LUK: 0
+  };
+  const seenIds = /* @__PURE__ */ new Set();
+  let activeAllyCount = 0;
+  for (const ally of legionSoldiers) {
+    if (!ally || typeof ally.id !== "string" || !ally.id || seenIds.has(ally.id)) continue;
+    const statKey = String(ally.bonusStat || "").trim().toUpperCase();
+    if (!(statKey in byStat)) continue;
+    const amount = Number(ally.bonusAmount);
+    if (!Number.isFinite(amount) || amount <= 0) continue;
+    seenIds.add(ally.id);
+    activeAllyCount += 1;
+    byStat[statKey] = Math.min(MAX_LEGION_BONUS_PER_STAT, byStat[statKey] + Math.round(amount));
+  }
+  const totalPassivePoints = byStat.STR + byStat.INT + byStat.VIT + byStat.AGI + byStat.LUK;
+  return {
+    byStat,
+    totalPassivePoints,
+    activeAllyCount,
+    academicBossDamageBonus: Math.floor(byStat.INT / 3),
+    combatBossDamageBonus: Math.floor(byStat.STR / 3)
+  };
+}
+function computeServerBossDamage(event, unlockedSkillIds, legionSoldiers = []) {
   if (!event.verified) return 0;
   const effects = resolveUnlockedSkillEffects(unlockedSkillIds);
+  const legion = calculateLegionBonuses(legionSoldiers);
   if (event.type === "STUDY_TOPIC_MASTERED" || event.type === "STUDY_GOAL_COMPLETED") {
-    return 1 + Math.max(0, effects.academicBossDamageBonus);
+    return 1 + Math.max(0, effects.academicBossDamageBonus) + legion.academicBossDamageBonus;
   }
   if (event.type === "VERIFIED_FOCUS_SESSION_COMPLETED" || event.type === "VERIFIED_STUDY_SESSION_COMPLETED") {
-    return 1 + Math.max(0, effects.combatBossDamageBonus);
+    return 1 + Math.max(0, effects.combatBossDamageBonus) + legion.combatBossDamageBonus;
   }
   return 0;
 }
 function advanceRpgStateForActivity(rpgState, event) {
   if (!event.verified) return rpgState;
-  const damage = computeServerBossDamage(event, rpgState.unlockedSkillIds);
+  const damage = computeServerBossDamage(event, rpgState.unlockedSkillIds, rpgState.legionSoldiers);
   if (damage <= 0) return rpgState;
   const bossRes = applyBossDamageOnce(rpgState.activeBoss, event.eventId, damage);
   const existingDefeated = Array.isArray(rpgState.defeatedBossIds) ? rpgState.defeatedBossIds : [];
@@ -24301,7 +24414,7 @@ async function recordServerUnifiedEvent(db, userId, event) {
         profile: buildUnifiedProfileResponse(nextState, serverOccurredAt, tz, maxAllowedLegacyCoins)
       }
     };
-  });
+  }, { lifetimeCheckSourceKey: verification.canonicalSourceKey || event.sourceKey });
 }
 async function syncLegacyAwardIntoUnifiedState(db, userId, params) {
   const typeMap = {
@@ -24396,7 +24509,7 @@ async function syncLegacyAwardIntoUnifiedState(db, userId, params) {
       rpgState: nextRpgState
     };
     return { next: nextState, changed: true, result: void 0 };
-  });
+  }, { lifetimeCheckSourceKey: `${sourceKeyPrefix[params.source]}:${params.sourceId}` });
 }
 async function migrateServerLegacyHunterCoins(db, userId, legacyCoins) {
   const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId);

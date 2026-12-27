@@ -273,6 +273,25 @@ export const HunterBriefingHudDecor: React.FC<HunterBriefingHudDecorProps> = ({
         <path d="M22 8V20L20 22H8" stroke={accentHex} strokeWidth="1.75" strokeLinecap="square" />
       </svg>
 
+      {/* Subtle lower mountain/citadel horizon silhouette for calm atmospheric depth */}
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 800 180"
+        preserveAspectRatio="xMidYMax slice"
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-36 w-full opacity-[0.14]"
+      >
+        <path
+          d="M0 180 L0 128 L54 114 L92 132 L134 86 L154 112 L198 62 L212 96 L248 118 L314 138 L400 144 L486 138 L552 118 L588 96 L602 62 L646 112 L666 86 L708 132 L746 114 L800 128 L800 180 Z"
+          fill={accentHex}
+          fillOpacity="0.22"
+        />
+        <path
+          d="M0 180 L0 146 L76 134 L126 142 L176 112 L226 142 L320 154 L400 158 L480 154 L574 142 L624 112 L674 142 L724 134 L800 146 L800 180 Z"
+          fill="#020617"
+          fillOpacity="0.72"
+        />
+      </svg>
+
       {/* Bottom centered gold/cyan keystone accent */}
       <div
         aria-hidden="true"
@@ -289,6 +308,41 @@ export const HunterBriefingHudDecor: React.FC<HunterBriefingHudDecorProps> = ({
     </>
   );
 };
+
+/** Subtle atmospheric citadel silhouette inside the TODAY'S OBJECTIVE hero card */
+export const ObjectiveHorizonBackdropSvg: React.FC<{ accentHex: string; className?: string }> = ({
+  accentHex,
+  className = '',
+}) => (
+  <svg
+    aria-hidden="true"
+    viewBox="0 0 560 120"
+    preserveAspectRatio="xMaxYMax slice"
+    className={`pointer-events-none select-none ${className}`}
+  >
+    <defs>
+      <linearGradient id="ffObjSkyGrad" x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0%" stopColor="transparent" />
+        <stop offset="45%" stopColor={accentHex} stopOpacity="0.14" />
+        <stop offset="100%" stopColor="#818CF8" stopOpacity="0.2" />
+      </linearGradient>
+    </defs>
+    <rect x="0" y="0" width="560" height="120" fill="url(#ffObjSkyGrad)" />
+    <path
+      d="M210 120 L256 92 L292 104 L334 62 L364 88 L402 42 L416 66 L440 24 L452 60 L476 74 L512 46 L534 78 L560 66 L560 120 Z"
+      fill="#0B1936"
+      fillOpacity="0.72"
+    />
+    <path
+      d="M268 120 L318 96 L354 106 L396 76 L432 94 L468 68 L508 92 L560 82 L560 120 Z"
+      fill="#050C1F"
+      fillOpacity="0.88"
+    />
+    <circle cx="440" cy="24" r="1.4" fill="#E0F2FE" fillOpacity="0.7" />
+    <circle cx="402" cy="42" r="1.2" fill={accentHex} fillOpacity="0.65" />
+    <circle cx="512" cy="46" r="1.1" fill="#C7D2FE" fillOpacity="0.6" />
+  </svg>
+);
 
 /** Original FocusFlow System Emblem (left hero identity) */
 export const FocusFlowEmblemSvg: React.FC<{ accentHex: string; className?: string }> = ({

@@ -519,6 +519,38 @@ html[data-enhanced-focus='true'] :focus-visible {
   will-change: transform, opacity;
 }
 
+/* Gentle idle emphasis glow for the compact Daily Briefing primary CTA */
+@keyframes ff-hunter-cta-breathe-kf {
+  0%, 100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+.ff-hunter-cta-glow {
+  animation: ff-hunter-cta-breathe-kf 3.6s ease-in-out infinite;
+  will-change: opacity;
+}
+
+/* Subtle crest halo pulse */
+@keyframes ff-hunter-crest-halo-kf {
+  0%, 100% {
+    transform: scale(0.96);
+    opacity: 0.35;
+  }
+  50% {
+    transform: scale(1.1);
+    opacity: 0.72;
+  }
+}
+
+.ff-hunter-crest-halo {
+  animation: ff-hunter-crest-halo-kf 4.2s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ff-hunter-border-glow,
   .ff-hunter-edge-sweep,
@@ -530,7 +562,9 @@ html[data-enhanced-focus='true'] :focus-visible {
   .ff-hunter-complete-sweep,
   .ff-hunter-streak-ring,
   .ff-hunter-important-flash,
-  .ff-hunter-progress-pulse {
+  .ff-hunter-progress-pulse,
+  .ff-hunter-cta-glow,
+  .ff-hunter-crest-halo {
     animation: none !important;
   }
   .ff-hunter-row,

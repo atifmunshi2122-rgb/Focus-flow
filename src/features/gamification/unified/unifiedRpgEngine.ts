@@ -437,9 +437,10 @@ export function applyUnifiedActivityOnce(
       break;
   }
 
-  const nextLifetimeKeys = policy.lifetimeUnique
-    ? [...state.lifetimeUniqueSourceKeys, event.sourceKey]
-    : state.lifetimeUniqueSourceKeys;
+  const nextLifetimeKeys =
+    policy.lifetimeUnique && !state.lifetimeUniqueSourceKeys.includes(event.sourceKey)
+      ? [...state.lifetimeUniqueSourceKeys, event.sourceKey]
+      : state.lifetimeUniqueSourceKeys;
 
   const nextProcessedIds = [event.eventId, ...state.processedEventIds].slice(0, RECENT_EVENT_LIMIT);
 
@@ -469,6 +470,42 @@ export function applyUnifiedActivityOnce(
     skillPointsAwarded,
     state: nextState,
   };
+}
+
+/**
+ * Maximum number of `lifetimeUniqueSourceKeys` retained inline on the main
+ * `users/{uid}/gamification/state` Firestore document. Older keys are archived
+ * into sharded server-side dedupe documents — never discarded — so duplicate
+ * replay protection stays intact while preventing 1 MiB document growth.
+ */
+export const MAX_INLINE_LIFETIME_KEYS = 2_000;
+
+export function compactLifetimeSourceKeys(
+  keys: readonly string[],
+  maxInline: number = MAX_INLINE_LIFETIME_KEYS
+): { inlineKeys: string[]; overflowKeys: string[] } {
+  const seen = new Set<string>();
+  const deduped: string[] = [];
+  for (const key of keys) {
+    if (typeof key === 'string' && key.length > 0 && !seen.has(key)) {
+      seen.add(key);
+      deduped.push(key);
+    }
+  }
+  const safeMax = Math.max(1, Math.floor(maxInline));
+  if (deduped.length <= safeMax) {
+    return { inlineKeys: deduped, overflowKeys: [] };
+  }
+  const splitIndex = deduped.length - safeMax;
+  return {
+    overflowKeys: deduped.slice(0, splitIndex),
+    inlineKeys: deduped.slice(splitIndex),
+  };
+}
+
+export function estimateDocumentBytes(value: unknown): number {
+  const serialized = JSON.stringify(value) ?? '';
+  return new TextEncoder().encode(serialized).byteLength;
 }
 
 /**

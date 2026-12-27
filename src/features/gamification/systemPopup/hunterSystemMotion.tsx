@@ -122,8 +122,17 @@ export const HunterCountUpNumber: React.FC<{
   accentHex: string;
   delay?: number;
   padTwoDigits?: boolean;
+  formatThousands?: boolean;
   className?: string;
-}> = ({ value, noAnim, accentHex, delay = 0.42, padTwoDigits = true, className = '' }) => {
+}> = ({
+  value,
+  noAnim,
+  accentHex,
+  delay = 0.42,
+  padTwoDigits = true,
+  formatThousands = false,
+  className = '',
+}) => {
   const [display, setDisplay] = useState<number | null>(() => (noAnim || value === null ? value : 0));
   const [settledGlow, setSettledGlow] = useState(false);
   const prevRef = useRef<number | null>(noAnim ? value : 0);
@@ -181,9 +190,11 @@ export const HunterCountUpNumber: React.FC<{
   const formatted =
     display === null
       ? '—'
-      : padTwoDigits && display >= 0 && display < 10
-        ? `0${display}`
-        : String(display);
+      : formatThousands
+        ? display.toLocaleString('en-US')
+        : padTwoDigits && display >= 0 && display < 10
+          ? `0${display}`
+          : String(display);
 
   return (
     <span

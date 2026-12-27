@@ -1,0 +1,195 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import {
+  buildCompactBriefingViewModel,
+  buildCompactDailyObjective,
+  buildCompactDailyProgress,
+  buildCompactPriorityMissions,
+  MAX_COMPACT_PRIORITY_MISSIONS,
+} from '../src/features/gamification/systemPopup/compactBriefingModel.ts';
+import { classifyBriefingTasks } from '../src/features/gamification/systemPopup/dailyMissionBriefing.ts';
+import type { Task } from '../src/types/index.ts';
+import type { SystemQuest } from '../src/features/gamification/systemPopup/systemPopupStore.ts';
+
+const ROOT = path.resolve(import.meta.dirname, '..');
+
+function makeTask(partial: Partial<Task> & { id: string; title: string }): Task {
+  return {
+    priority: 'medium',
+    status: 'todo',
+    category: 'Study',
+    createdAt: '2026-12-20T08:00:00.000Z',
+    updatedAt: '2026-12-20T08:00:00.000Z',
+    ...partial,
+  } as Task;
+}
+
+function makeQuest(partial: Partial<SystemQuest> & { id: string; title: string }): SystemQuest {
+  return {
+    cadence: 'daily',
+    description: 'Real daily quest',
+    objectives: [{ id: 'obj_1', label: 'Complete objective', current: 0, target: 2 }],
+    rewardXP: 40,
+    status: 'active',
+    createdAt: '2026-12-27T00:00:00.000Z',
+    periodKey: '2026-12-27',
+    ...partial,
+  };
+}
+
+describe('Compact Hunter System Daily Briefing Redesign', () => {
+  it('promotes real priority task as TODAY\'S OBJECTIVE and caps priority missions at 3 without duplication', () => {
+    const todayStr = '2026-12-27';
+    const tasksSummary = classifyBriefingTasks({
+      tasks: [
+        makeTask({ id: 't1', title: 'Complete DBMS Revision', dueDate: '2026-12-26', priority: 'high' }),
+        makeTask({ id: 't2', title: 'Revise OS Notes', dueDate: todayStr, priority: 'medium' }),
+        makeTask({ id: 't3', title: 'Solve Graphs Set', priority: 'high' }),
+        makeTask({ id: 't4', title: 'Clean Inbox', priority: 'low' }),
+      ],
+      ownerUid: 'uid_compact',
+      todayStr,
+    });
+    const quests = {
+      activeDaily: [makeQuest({ id: 'q1', title: 'Focus Sprint', rewardXP: 50 })],
+      availableDaily: [makeQuest({ id: 'q2', title: 'Habit Streak Check', status: 'available', rewardXP: 30 })],
+      completedDaily: [makeQuest({ id: 'q3', title: 'Morning Plan', status: 'completed', rewardXP: 20 })],
+      weeklyQuests: [],
+    };
+
+    const vm = buildCompactBriefingViewModel({
+      quests,
+      tasksSummary,
+      todayStr,
+      stats: { level: 8, totalXP: 1940, streakDays: 5 },
+    });
+
+    // Objective is top overdue task (with genuine ACTIVE badge)
+    assert.equal(vm.objective.title, 'Complete DBMS Revision');
+    assert.equal(vm.objective.isActive, true);
+    assert.equal(vm.objective.sourceKind, 'task');
+
+    // Progress comes from real daily quests (1 completed / 3 total)
+    assert.equal(vm.progress.completed, 1);
+    assert.equal(vm.progress.total, 3);
+    assert.equal(vm.progress.percent, 33);
+
+    // Strictly capped at 3 non-duplicate rows with exact remaining count
+    assert.equal(vm.missions.length, MAX_COMPACT_PRIORITY_MISSIONS);
+    assert.equal(vm.missions.some((m) => m.id === 'task:t1'), false);
+    assert.equal(vm.totalEligibleMissions, 5); // t2, t3, t4, q1, q2
+    assert.equal(vm.remainingMissionCount, 2);
+
+    // Tasks never fabricate XP rewards
+    assert.equal(vm.missions[0].xpReward, undefined);
+
+    // Live stats preserved accurately
+    assert.deepEqual(vm.stats, { level: 8, totalXP: 1940, streakDays: 5 });
+  });
+
+  it('keeps real rewardXP on daily quests and handles empty/unavailable states honestly without mock values', () => {
+    const todayStr = '2026-12-27';
+    const emptyTasks = classifyBriefingTasks({
+      tasks: [],
+      ownerUid: 'uid_empty',
+      todayStr,
+    });
+    const emptyQuests = { activeDaily: [], availableDaily: [], completedDaily: [], weeklyQuests: [] };
+
+    const emptyVm = buildCompactBriefingViewModel({
+      quests: emptyQuests,
+      tasksSummary: emptyTasks,
+      todayStr,
+      stats: { level: null, totalXP: Number.NaN, streakDays: -1 },
+    });
+
+    assert.equal(emptyVm.objective.sourceKind, 'empty');
+    assert.equal(emptyVm.objective.isActive, false);
+    assert.equal(emptyVm.progress.total, null);
+    assert.equal(emptyVm.missions.length, 0);
+    assert.equal(emptyVm.remainingMissionCount, 0);
+    assert.deepEqual(emptyVm.stats, { level: null, totalXP: null, streakDays: null });
+
+    // Only available daily quest -> objective is NOT falsely flagged active
+    const availObjective = buildCompactDailyObjective({
+      quests: {
+        activeDaily: [],
+        availableDaily: [makeQuest({ id: 'qa', title: 'Read 1 Chapter', status: 'available', rewardXP: 45 })],
+        completedDaily: [],
+        weeklyQuests: [],
+      },
+      tasksSummary: emptyTasks,
+    });
+    assert.equal(availObjective.isActive, false);
+
+    // Quest item surfaces real rewardXP while keeping 0-XP quests undefined
+    const missionBundle = buildCompactPriorityMissions({
+      quests: {
+        activeDaily: [
+          makeQuest({ id: 'q_pos', title: 'Verified Study Block', rewardXP: 60 }),
+          makeQuest({ id: 'q_zero', title: 'Free Practice', rewardXP: 0 }),
+        ],
+        availableDaily: [],
+        completedDaily: [],
+        weeklyQuests: [],
+      },
+      tasksSummary: emptyTasks,
+      todayStr,
+    });
+    assert.equal(missionBundle.items[0].xpReward, 60);
+    assert.equal(missionBundle.items[1].xpReward, undefined);
+
+    // Task completion timestamp fallback works when zero daily quests exist
+    const tsTasks = classifyBriefingTasks({
+      tasks: [
+        makeTask({ id: 'done1', title: 'Done 1', status: 'completed', completedAt: `${todayStr}T04:00:00.000Z` }),
+        makeTask({ id: 'todo1', title: 'Todo 1' }),
+      ],
+      ownerUid: 'uid_empty',
+      todayStr,
+    });
+    const tsProgress = buildCompactDailyProgress({ quests: emptyQuests, tasksSummary: tsTasks });
+    assert.equal(tsProgress.completed, 1);
+    assert.equal(tsProgress.total, 2);
+    assert.equal(tsProgress.percent, 50);
+  });
+
+  it('compact modal removes dashboard clutter, preserves a11y/motion hygiene, and ships zero mockup numbers', () => {
+    const modalSrc = fs.readFileSync(
+      path.join(ROOT, 'src/features/gamification/systemPopup/DailyMissionBriefingModal.tsx'),
+      'utf8'
+    );
+    const popupSrc = fs.readFileSync(
+      path.join(ROOT, 'src/features/gamification/systemPopup/SystemQuestPopup.tsx'),
+      'utf8'
+    );
+
+    // Clutter removed from popup (preserved elsewhere)
+    assert.equal(modalSrc.includes('SYSTEM VOICE CONSOLE'), false);
+    assert.equal(modalSrc.includes('Accept All Daily'), false);
+    assert.equal(modalSrc.includes('briefing-mission-category'), false);
+    assert.equal(modalSrc.includes('ACTIVE QUESTS'), false);
+    assert.equal(modalSrc.includes('max-w-[1280px]'), false);
+
+    // Core compact structure present
+    assert.ok(modalSrc.includes('WELCOME BACK, HUNTER.'));
+    assert.ok(modalSrc.includes('PRIORITY MISSIONS'));
+    assert.ok(modalSrc.includes('START FOCUS SESSION'));
+    assert.ok(modalSrc.includes('VIEW ALL MISSIONS'));
+    assert.ok(modalSrc.includes('ObjectiveHorizonBackdropSvg'));
+
+    // Zero hardcoded mockup values from the PDF illustration
+    assert.equal(modalSrc.includes('2,450'), false);
+    assert.equal(modalSrc.includes('Complete Math Module 1'), false);
+    assert.equal(modalSrc.includes("Revise today's notes"), false);
+    assert.equal(modalSrc.includes('7 DAYS'), false);
+
+    // Preserved live data wiring & mute consent in SystemQuestPopup
+    assert.ok(popupSrc.includes('loadUnifiedServerSnapshot'));
+    assert.ok(popupSrc.includes('getGamificationProfile'));
+    assert.ok(popupSrc.includes('stats={briefingStats}'));
+    assert.ok(popupSrc.includes('onToggleMute={handleToggleMute}'));
+  });
+});
