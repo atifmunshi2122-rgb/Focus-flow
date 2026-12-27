@@ -2167,8 +2167,8 @@ export const StudyView: React.FC = () => {
         const ActiveSecondaryIcon = activeSecondary?.icon || Sparkles;
 
         return (
-          <div className="relative flex items-center justify-between gap-2 border-b border-[var(--ff-border-color)] pb-2.5 min-w-0">
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 min-w-0 flex-1">
+          <div className="relative flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 border-b border-[var(--ff-border-color)] pb-2.5 min-w-0">
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 sm:overflow-x-auto no-scrollbar py-0.5 min-w-0 flex-1">
               {primaryTabs.map((tab) => {
                 const Icon = tab.icon;
                 const isActive = activeSubTab === tab.id;

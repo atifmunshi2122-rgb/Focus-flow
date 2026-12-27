@@ -2160,7 +2160,7 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
 
         {/* Subtab Switcher & Today's Focus Receipt Bar */}
         <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 p-2 rounded-2xl bg-[var(--ff-surface-card)] border border-[var(--ff-border-color)] min-w-0">
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar p-1 rounded-xl bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] max-w-full min-w-0">
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 sm:overflow-x-auto no-scrollbar p-1 rounded-xl bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] max-w-full min-w-0">
             {[
               { id: 'overview', label: 'Overview', icon: Sparkles },
               { id: 'decisions', label: 'Decision Journal', icon: Brain },

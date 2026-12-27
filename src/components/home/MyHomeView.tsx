@@ -3203,7 +3203,7 @@ export const MyHomeView: React.FC = () => {
 
         {/* TOP-RIGHT MODE, LIGHTING & AVATAR CONTROLS (1-row horizontal strip, bounded to prevent overlap) */}
         {!zenPovHud && (
-        <div className="absolute top-3 left-3 right-3 md:top-4 md:left-auto md:right-4 md:max-w-[58%] z-30 flex flex-nowrap overflow-x-auto no-scrollbar items-center justify-start md:justify-end gap-1.5 md:gap-2 pb-0.5">
+        <div className="absolute top-3 left-3 right-3 md:top-4 md:left-auto md:right-4 md:max-w-[48%] z-30 flex flex-nowrap overflow-x-auto no-scrollbar items-center justify-start lg:justify-end gap-1.5 md:gap-2 pb-0.5">
           {/* Auto-Routine vs Manual Toggle */}
           <button
             type="button"

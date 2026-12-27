@@ -635,7 +635,7 @@ export const AchievementPassportModuleView: React.FC = () => {
       initial={reducedMotion ? false : { opacity: 0, y: 12 }}
       animate={reducedMotion ? undefined : { opacity: 1, y: 0 }}
       transition={reducedMotion ? { duration: 0.01 } : { duration: 0.32, ease: PASSPORT_EASE }}
-      className="relative overflow-hidden rounded-[2rem] border p-4 pb-24 sm:p-6 sm:pb-20 lg:p-8 lg:pb-20 text-white space-y-6 shadow-2xl"
+      className="relative overflow-x-clip rounded-[2rem] border p-4 pb-24 sm:p-6 sm:pb-20 lg:p-8 lg:pb-20 text-white space-y-6 shadow-2xl"
       style={{
         backgroundColor: world.palette.voidBg,
         borderColor: world.palette.borderActive,
@@ -800,7 +800,7 @@ export const AchievementPassportModuleView: React.FC = () => {
         </div>
 
         {/* Interactive Hunter World Aesthetic Ribbon */}
-        <div className="relative z-10 mt-5 flex overflow-x-auto gap-1.5 pb-1 pr-6 xl:pr-0 scroll-px-3 no-scrollbar">
+        <div className="relative z-10 mt-5 flex flex-wrap xl:flex-nowrap xl:overflow-x-auto gap-1.5 pb-1 no-scrollbar">
           {THEME_OPTIONS.map((opt) => {
             const w = resolveWorldPresentation(opt.id);
             const selected = opt.id === themeOverride;
