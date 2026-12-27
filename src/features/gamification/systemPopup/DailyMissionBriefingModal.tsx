@@ -157,12 +157,21 @@ function renderMissionListRow(
   );
 }
 
+function getTomorrowDateKey(todayStr: string): string {
+  const [y, m, d] = todayStr.split('-').map(Number);
+  if (!y || !m || !d) return '';
+  return new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
+}
+
 function renderTaskRow(
   item: ClassifiedBriefingTask,
   rankIndex: number,
-  accentHex: string
+  accentHex: string,
+  tomorrowStr?: string
 ) {
-  const { task, isOverdue, isDueToday, isImportant, subtaskDone, subtaskTotal } = item;
+  const { task, isOverdue, isDueToday, isImportant, isUpcoming, subtaskDone, subtaskTotal } = item;
+  const dueKey = typeof task.dueDate === 'string' ? task.dueDate.slice(0, 10) : '';
+  const isTomorrow = Boolean(isUpcoming && tomorrowStr && dueKey === tomorrowStr);
   const prioClass =
     task.priority === 'high'
       ? 'border-rose-400/40 bg-rose-500/15 text-rose-200'
@@ -177,7 +186,7 @@ function renderTaskRow(
     >
       <span
         className="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-md font-mono text-[10px] font-black text-slate-950"
-        style={{ backgroundColor: isOverdue ? '#FB7185' : accentHex }}
+        style={{ backgroundColor: isOverdue ? '#FB7185' : isUpcoming ? '#818CF8' : accentHex }}
       >
         {rankIndex + 1}
       </span>
@@ -194,6 +203,16 @@ function renderTaskRow(
           {isDueToday && !isOverdue && (
             <span className="rounded-full border border-sky-400/40 bg-sky-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase text-sky-200">
               Due Today
+            </span>
+          )}
+          {isTomorrow && (
+            <span className="rounded-full border border-indigo-400/40 bg-indigo-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase text-indigo-200">
+              Tomorrow
+            </span>
+          )}
+          {isUpcoming && !isTomorrow && (
+            <span className="rounded-full border border-violet-400/35 bg-violet-500/15 px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase text-violet-200">
+              Upcoming
             </span>
           )}
           {isImportant && (
@@ -271,10 +290,8 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
     return () => window.removeEventListener('keydown', onKey);
   }, [onDismiss]);
 
-  const allExtraTasks = [
-    ...tasksSummary.remainingTasks,
-    ...tasksSummary.upcomingTasks,
-  ];
+  const tomorrowStr = useMemo(() => getTomorrowDateKey(todayStr), [todayStr]);
+  const allExtraTasks = tasksSummary.remainingTasks;
   const allMissionRows = useMemo(
     () =>
       [
@@ -470,7 +487,7 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
             ) : (
               <div className="space-y-2">
                 {tasksSummary.priorityTasks.map((item, idx) =>
-                  renderTaskRow(item, idx, accentHex)
+                  renderTaskRow(item, idx, accentHex, tomorrowStr)
                 )}
 
                 {allExtraTasks.length > 0 && (
@@ -488,14 +505,35 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                       ) : (
                         <>
                           <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                          Show {allExtraTasks.length} More Unfinished Tasks
+                          Show {allExtraTasks.length} More Active Tasks
                         </>
                       )}
                     </button>
                     {showMoreTasks &&
                       allExtraTasks.map((item, idx) =>
-                        renderTaskRow(item, idx + tasksSummary.priorityTasks.length, accentHex)
+                        renderTaskRow(
+                          item,
+                          idx + tasksSummary.priorityTasks.length,
+                          accentHex,
+                          tomorrowStr
+                        )
                       )}
+                  </div>
+                )}
+
+                {/* Always-visible Tomorrow & Future tasks section */}
+                {tasksSummary.upcomingTasks.length > 0 && (
+                  <div className="pt-2 space-y-2 border-t border-white/10" data-testid="briefing-upcoming-tasks">
+                    <div className="flex items-center justify-between gap-2">
+                      <h4 className="font-mono text-[10px] font-bold uppercase tracking-[0.2em] text-indigo-300">
+                        Upcoming — Tomorrow &amp; Future ({tasksSummary.upcomingTasks.length})
+                      </h4>
+                    </div>
+                    <div className="space-y-2">
+                      {tasksSummary.upcomingTasks.map((item, idx) =>
+                        renderTaskRow(item, idx, accentHex, tomorrowStr)
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
