@@ -1,4 +1,5 @@
 import React from 'react';
+import { AI_FEATURES_ENABLED } from '../../config/aiFeatureFlag.ts';
 import { AnimatePresence, motion } from 'motion/react';
 import { useApp, NavTab } from '../../context/AppContext.tsx';
 import { useTimerStore } from '../../context/timerStore.ts';
@@ -167,8 +168,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'opportunity_os', label: 'Opportunity OS', icon: Compass, section: 'Focus & Productivity', tag: 'New' },
     { id: 'mistake_memory', label: 'Mistake Memory', icon: Brain, section: 'Focus & Productivity', tag: 'New' },
     { id: 'personal_memory', label: 'Personal Memory', icon: BookmarkCheck, section: 'Focus & Productivity', tag: 'New' },
-    { id: 'son_gemini', label: 'Son Gemini AI', icon: Bot, section: 'Focus & Productivity', tag: 'Off' },
-    { id: 'ai_command', label: 'AI Command', icon: Sparkles, section: 'Focus & Productivity', tag: 'AI' },
+    ...(AI_FEATURES_ENABLED
+      ? [
+          { id: 'son_gemini' as NavTab, label: 'Son Gemini AI', icon: Bot, section: 'Focus & Productivity', tag: 'Off' },
+          { id: 'ai_command' as NavTab, label: 'AI Command', icon: Sparkles, section: 'Focus & Productivity', tag: 'AI' },
+        ]
+      : []),
     { id: 'study', label: 'Study OS', icon: GraduationCap, section: 'Focus & Productivity' },
     { id: 'career', label: 'Career & DSA OS', icon: Briefcase, section: 'Focus & Productivity', tag: 'New' },
     { id: 'planner', label: 'Smart Planner', icon: Calendar, section: 'Focus & Productivity', tag: 'Auto' },
