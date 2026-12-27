@@ -230,6 +230,7 @@ export type NavTab =
   | 'opportunity_os'
   | 'mistake_memory'
   | 'personal_memory'
+  | 'ai_command'
   | 'son_gemini'
   | 'study'
   | 'career'
@@ -3698,6 +3699,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       opportunity_os: 'Opportunity OS',
       mistake_memory: 'Mistake Memory OS',
       personal_memory: 'Personal Memory OS',
+      ai_command: 'AI Command',
       son_gemini: 'Son Gemini AI',
       tasks: 'Task Manager',
       study: 'Study Management System',

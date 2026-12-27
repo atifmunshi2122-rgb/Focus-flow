@@ -14,6 +14,8 @@ export type CoinTransactionType = 'earn' | 'spend' | 'migration';
 export type CoinTransactionReason =
   | 'study_activity'
   | 'focus_session'
+  | 'task_completion'
+  | 'habit_completion'
   | 'quest_reward'
   | 'achievement_reward'
   | 'boss_victory'

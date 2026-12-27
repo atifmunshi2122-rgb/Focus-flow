@@ -12,6 +12,7 @@
  */
 
 import type {
+  UnifiedActivityType,
   UnifiedCharacterProgress,
   UnifiedRankStageId,
   UnifiedRankTierId,
@@ -480,15 +481,27 @@ export function getUnifiedStageDisplayLabel(
 
 export type UnifiedQuestCadence = 'daily' | 'weekly' | 'personal' | 'epic' | 'legendary' | 'hidden';
 export type UnifiedQuestStatus = 'active' | 'completed' | 'claimed' | 'expired';
+export type UnifiedQuestCategory =
+  | 'focus'
+  | 'study'
+  | 'tasks'
+  | 'habits'
+  | 'finance'
+  | 'health'
+  | 'weekly'
+  | 'personal';
 
 export interface UnifiedQuestDefinition {
   id: string;
   cadence: UnifiedQuestCadence;
+  category?: UnifiedQuestCategory;
   title: string;
   description: string;
   target: number;
   /** Verified quests may grant Overall XP / Coins. Self-reported personal quests MUST NOT mint verified XP. */
   verificationSource: 'verified_event' | 'self_reported';
+  /** Declarative list of verified UnifiedActivityType events that advance this quest. */
+  eventTypes?: readonly UnifiedActivityType[];
   rewardCoins: number;
   rewardXp: number;
   hiddenUntilUnlocked?: boolean;
@@ -555,36 +568,67 @@ export const CORE_UNIFIED_QUESTS: readonly UnifiedQuestDefinition[] = [
   {
     id: 'q_daily_focus_1',
     cadence: 'daily',
+    category: 'focus',
     title: 'Complete 2 Verified Focus Sessions',
     description: 'Finish two live Pomodoro/focus sessions to build daily momentum.',
     target: 2,
     verificationSource: 'verified_event',
+    eventTypes: ['VERIFIED_FOCUS_SESSION_COMPLETED'],
     rewardCoins: 30,
     rewardXp: 0, // XP comes strictly from the source activity event (no double-mint)
   },
   {
     id: 'q_daily_topic_1',
     cadence: 'daily',
+    category: 'study',
     title: 'Master 1 Study Topic',
     description: 'Persist mastery of one Study OS syllabus topic.',
     target: 1,
     verificationSource: 'verified_event',
+    eventTypes: ['STUDY_TOPIC_MASTERED'],
     rewardCoins: 25,
+    rewardXp: 0,
+  },
+  {
+    id: 'q_daily_tasks_3',
+    cadence: 'daily',
+    category: 'tasks',
+    title: 'Complete 3 Tasks',
+    description: 'Complete three verified tasks owned by your account today.',
+    target: 3,
+    verificationSource: 'verified_event',
+    eventTypes: ['TASK_COMPLETED'],
+    rewardCoins: 15,
+    rewardXp: 0,
+  },
+  {
+    id: 'q_daily_habits_3',
+    cadence: 'daily',
+    category: 'habits',
+    title: 'Build Your Habit Rhythm',
+    description: 'Complete three distinct verified habit check-ins today.',
+    target: 3,
+    verificationSource: 'verified_event',
+    eventTypes: ['HABIT_COMPLETED'],
+    rewardCoins: 15,
     rewardXp: 0,
   },
   {
     id: 'q_weekly_consistency_5',
     cadence: 'weekly',
+    category: 'weekly',
     title: 'Weekly Focus Vanguard',
     description: 'Complete 5 verified focus or study sessions this week.',
     target: 5,
     verificationSource: 'verified_event',
+    eventTypes: ['VERIFIED_FOCUS_SESSION_COMPLETED', 'VERIFIED_STUDY_SESSION_COMPLETED'],
     rewardCoins: 90,
     rewardXp: 0,
   },
   {
     id: 'q_personal_journal',
     cadence: 'personal',
+    category: 'personal',
     title: 'Personal Daily Reflection',
     description: 'Self-reported reflection check-in (tracks habit only — mints 0 verified XP).',
     target: 1,

@@ -168,6 +168,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'mistake_memory', label: 'Mistake Memory', icon: Brain, section: 'Focus & Productivity', tag: 'New' },
     { id: 'personal_memory', label: 'Personal Memory', icon: BookmarkCheck, section: 'Focus & Productivity', tag: 'New' },
     { id: 'son_gemini', label: 'Son Gemini AI', icon: Bot, section: 'Focus & Productivity', tag: 'Off' },
+    { id: 'ai_command', label: 'AI Command', icon: Sparkles, section: 'Focus & Productivity', tag: 'AI' },
     { id: 'study', label: 'Study OS', icon: GraduationCap, section: 'Focus & Productivity' },
     { id: 'career', label: 'Career & DSA OS', icon: Briefcase, section: 'Focus & Productivity', tag: 'New' },
     { id: 'planner', label: 'Smart Planner', icon: Calendar, section: 'Focus & Productivity', tag: 'Auto' },

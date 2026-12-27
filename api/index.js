@@ -23284,10 +23284,12 @@ var CORE_UNIFIED_QUESTS = [
   {
     id: "q_daily_focus_1",
     cadence: "daily",
+    category: "focus",
     title: "Complete 2 Verified Focus Sessions",
     description: "Finish two live Pomodoro/focus sessions to build daily momentum.",
     target: 2,
     verificationSource: "verified_event",
+    eventTypes: ["VERIFIED_FOCUS_SESSION_COMPLETED"],
     rewardCoins: 30,
     rewardXp: 0
     // XP comes strictly from the source activity event (no double-mint)
@@ -23295,26 +23297,55 @@ var CORE_UNIFIED_QUESTS = [
   {
     id: "q_daily_topic_1",
     cadence: "daily",
+    category: "study",
     title: "Master 1 Study Topic",
     description: "Persist mastery of one Study OS syllabus topic.",
     target: 1,
     verificationSource: "verified_event",
+    eventTypes: ["STUDY_TOPIC_MASTERED"],
     rewardCoins: 25,
+    rewardXp: 0
+  },
+  {
+    id: "q_daily_tasks_3",
+    cadence: "daily",
+    category: "tasks",
+    title: "Complete 3 Tasks",
+    description: "Complete three verified tasks owned by your account today.",
+    target: 3,
+    verificationSource: "verified_event",
+    eventTypes: ["TASK_COMPLETED"],
+    rewardCoins: 15,
+    rewardXp: 0
+  },
+  {
+    id: "q_daily_habits_3",
+    cadence: "daily",
+    category: "habits",
+    title: "Build Your Habit Rhythm",
+    description: "Complete three distinct verified habit check-ins today.",
+    target: 3,
+    verificationSource: "verified_event",
+    eventTypes: ["HABIT_COMPLETED"],
+    rewardCoins: 15,
     rewardXp: 0
   },
   {
     id: "q_weekly_consistency_5",
     cadence: "weekly",
+    category: "weekly",
     title: "Weekly Focus Vanguard",
     description: "Complete 5 verified focus or study sessions this week.",
     target: 5,
     verificationSource: "verified_event",
+    eventTypes: ["VERIFIED_FOCUS_SESSION_COMPLETED", "VERIFIED_STUDY_SESSION_COMPLETED"],
     rewardCoins: 90,
     rewardXp: 0
   },
   {
     id: "q_personal_journal",
     cadence: "personal",
+    category: "personal",
     title: "Personal Daily Reflection",
     description: "Self-reported reflection check-in (tracks habit only \u2014 mints 0 verified XP).",
     target: 1,
@@ -23836,8 +23867,7 @@ function advanceQuestsForActivity(quests, event, timezone = DEFAULT_TIMEZONE) {
   const nextQuests = normalizeQuestsMapForPeriod(quests, event.occurredAt, timezone);
   for (const def of CORE_UNIFIED_QUESTS) {
     if (def.verificationSource !== "verified_event") continue;
-    const matches = def.id === "q_daily_focus_1" && (event.type === "VERIFIED_FOCUS_SESSION_COMPLETED" || event.type === "VERIFIED_STUDY_SESSION_COMPLETED") || def.id === "q_daily_topic_1" && event.type === "STUDY_TOPIC_MASTERED" || def.id === "q_weekly_consistency_5" && (event.type === "VERIFIED_FOCUS_SESSION_COMPLETED" || event.type === "VERIFIED_STUDY_SESSION_COMPLETED" || event.type === "STUDY_TOPIC_MASTERED");
-    if (!matches) continue;
+    if (!def.eventTypes || !def.eventTypes.includes(event.type)) continue;
     const res = advanceUnifiedQuestOnce(
       def,
       nextQuests[def.id],
@@ -23911,7 +23941,7 @@ function resolveCoinRewardForActivity(event) {
     case "STUDY_REVISION_COMPLETED":
       return { amount: 10, reason: "study_activity" };
     case "TASK_COMPLETED":
-      return { amount: 10, reason: "focus_session" };
+      return { amount: 10, reason: "task_completion" };
     default:
       return null;
   }
@@ -29251,6 +29281,521 @@ sonGeminiRouter.post(
   })
 );
 
+// server/focusflowIntelligenceService.ts
+function isLoopbackUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    const host = u.hostname.toLowerCase();
+    return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+  } catch {
+    return false;
+  }
+}
+function redactSecrets(input, apiKey) {
+  let out = String(input || "");
+  if (apiKey && apiKey.length >= 6) {
+    out = out.split(apiKey).join("[REDACTED]");
+  }
+  out = out.replace(/freellmapi-[A-Za-z0-9_-]+/gi, "[REDACTED_KEY]");
+  out = out.replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer [REDACTED]");
+  return out;
+}
+function readIntelligenceConfig(env = process.env) {
+  const baseUrl = (env.FOCUSFLOW_AI_BASE_URL || "http://127.0.0.1:31415/v1").trim().replace(/\/+$/, "");
+  const apiKey = (env.FOCUSFLOW_AI_API_KEY || "").trim();
+  const defaultModel = (env.FOCUSFLOW_AI_DEFAULT_MODEL || "auto").trim() || "auto";
+  const fastModel = (env.FOCUSFLOW_AI_FAST_MODEL || "auto:fast").trim() || "auto:fast";
+  const embeddingModel = (env.FOCUSFLOW_AI_EMBEDDING_MODEL || "auto").trim() || "auto";
+  const rawTimeout = Number(env.FOCUSFLOW_AI_TIMEOUT_MS || 3e4);
+  const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout >= 1e3 && rawTimeout <= 12e4 ? Math.floor(rawTimeout) : 3e4;
+  const isLoopback = isLoopbackUrl(baseUrl);
+  const isProduction = env.VERCEL === "1" || env.NODE_ENV === "production";
+  return {
+    baseUrl,
+    apiKey,
+    defaultModel,
+    fastModel,
+    embeddingModel,
+    timeoutMs,
+    isLoopback,
+    isProduction
+  };
+}
+function canContactGateway(cfg) {
+  if (!cfg.apiKey) {
+    return { ok: false, reason: "api_key_not_configured" };
+  }
+  if (cfg.isProduction && cfg.isLoopback) {
+    return { ok: false, reason: "local_gateway_not_reachable_in_production" };
+  }
+  return { ok: true };
+}
+async function probeIntelligenceGateway(cfg = readIntelligenceConfig(), fetchImpl = fetch) {
+  const base = {
+    configured: Boolean(cfg.apiKey),
+    available: false,
+    isLoopback: cfg.isLoopback,
+    isProduction: cfg.isProduction,
+    defaultModel: cfg.defaultModel,
+    fastModel: cfg.fastModel,
+    embeddingModel: cfg.embeddingModel,
+    supportedProtocols: ["chat", "responses", "messages"],
+    endpoints: {
+      chat: "/v1/chat/completions",
+      responses: "/v1/responses",
+      messages: "/v1/messages",
+      embeddings: "/v1/embeddings"
+    }
+  };
+  const gate = canContactGateway(cfg);
+  if (!gate.ok) {
+    return { ...base, reason: gate.reason };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.min(cfg.timeoutMs, 5e3));
+  try {
+    const res = await fetchImpl(`${cfg.baseUrl}/models`, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${cfg.apiKey}` },
+      signal: controller.signal
+    });
+    if (!res.ok) {
+      return {
+        ...base,
+        reason: res.status === 401 || res.status === 403 ? "invalid_api_key" : `gateway_http_${res.status}`
+      };
+    }
+    const json = await res.json();
+    return {
+      ...base,
+      available: true,
+      modelsCount: Array.isArray(json?.data) ? json.data.length : void 0
+    };
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === "AbortError";
+    return {
+      ...base,
+      reason: isAbort ? "gateway_timeout" : "gateway_unreachable"
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+function normalizeProtocolResponse(protocol, payload, requestedModel) {
+  if (!payload || typeof payload !== "object") {
+    throw new Error("Malformed gateway response: expected JSON object.");
+  }
+  const obj = payload;
+  if (protocol === "chat") {
+    const choices = Array.isArray(obj.choices) ? obj.choices : [];
+    const first = choices[0];
+    const text2 = typeof first?.message?.content === "string" ? first.message.content : "";
+    if (!text2) {
+      throw new Error("Malformed chat completion response: missing assistant message content.");
+    }
+    const usage2 = obj.usage;
+    return {
+      text: text2,
+      model: typeof obj.model === "string" ? obj.model : requestedModel,
+      protocol,
+      usage: usage2 ? {
+        promptTokens: usage2.prompt_tokens,
+        completionTokens: usage2.completion_tokens,
+        totalTokens: usage2.total_tokens
+      } : void 0
+    };
+  }
+  if (protocol === "responses") {
+    let text2 = typeof obj.output_text === "string" ? obj.output_text : "";
+    if (!text2 && Array.isArray(obj.output)) {
+      const chunks = [];
+      for (const item of obj.output) {
+        const content = item?.content;
+        if (!Array.isArray(content)) continue;
+        for (const c of content) {
+          const ct = c?.text;
+          if (typeof ct === "string") chunks.push(ct);
+        }
+      }
+      text2 = chunks.join("\n").trim();
+    }
+    if (!text2) {
+      throw new Error("Malformed responses payload: missing output text.");
+    }
+    return {
+      text: text2,
+      model: typeof obj.model === "string" ? obj.model : requestedModel,
+      protocol
+    };
+  }
+  const contentBlocks = Array.isArray(obj.content) ? obj.content : [];
+  const text = contentBlocks.filter((b) => b?.type === "text" && typeof b?.text === "string").map((b) => b.text).join("\n").trim();
+  if (!text) {
+    throw new Error("Malformed messages payload: missing text content block.");
+  }
+  const usage = obj.usage;
+  return {
+    text,
+    model: typeof obj.model === "string" ? obj.model : requestedModel,
+    protocol,
+    usage: usage ? {
+      promptTokens: usage.input_tokens,
+      completionTokens: usage.output_tokens,
+      totalTokens: (usage.input_tokens ?? 0) + (usage.output_tokens ?? 0)
+    } : void 0
+  };
+}
+async function invokeIntelligenceChat(params) {
+  const cfg = params.config ?? readIntelligenceConfig();
+  const gate = canContactGateway(cfg);
+  if (!gate.ok) {
+    throw new Error(gate.reason || "gateway_unavailable");
+  }
+  const fetchImpl = params.fetchImpl ?? fetch;
+  const model = (params.model || cfg.defaultModel).trim();
+  const controller = new AbortController();
+  if (params.signal?.aborted) {
+    throw new Error("request_cancelled");
+  }
+  const onExternalAbort = () => controller.abort();
+  params.signal?.addEventListener("abort", onExternalAbort);
+  const timer = setTimeout(() => controller.abort(), cfg.timeoutMs);
+  try {
+    let url = `${cfg.baseUrl}/chat/completions`;
+    const headers = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${cfg.apiKey}`
+    };
+    let body;
+    if (params.protocol === "chat") {
+      url = `${cfg.baseUrl}/chat/completions`;
+      body = {
+        model,
+        messages: params.messages,
+        stream: false,
+        ...typeof params.temperature === "number" ? { temperature: params.temperature } : {},
+        ...typeof params.maxTokens === "number" ? { max_tokens: params.maxTokens } : {}
+      };
+    } else if (params.protocol === "responses") {
+      url = `${cfg.baseUrl}/responses`;
+      const sys = params.messages.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
+      const nonSys = params.messages.filter((m) => m.role !== "system");
+      body = {
+        model,
+        ...sys ? { instructions: sys } : {},
+        input: nonSys.map((m) => ({ role: m.role, content: m.content })),
+        ...typeof params.maxTokens === "number" ? { max_output_tokens: params.maxTokens } : {}
+      };
+    } else {
+      url = `${cfg.baseUrl}/messages`;
+      headers["anthropic-version"] = "2023-06-01";
+      const sys = params.messages.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
+      const nonSys = params.messages.filter((m) => m.role !== "system");
+      body = {
+        model,
+        max_tokens: params.maxTokens ?? 1024,
+        ...sys ? { system: sys } : {},
+        messages: nonSys.map((m) => ({ role: m.role, content: m.content }))
+      };
+    }
+    const res = await fetchImpl(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      signal: controller.signal
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      const clean = redactSecrets(errText.slice(0, 300), cfg.apiKey);
+      throw new Error(
+        res.status === 401 || res.status === 403 ? "invalid_api_key" : `gateway_http_${res.status}: ${clean || res.statusText}`
+      );
+    }
+    const json = await res.json();
+    return normalizeProtocolResponse(params.protocol, json, model);
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new Error(params.signal?.aborted ? "request_cancelled" : "gateway_timeout");
+    }
+    const msg = err instanceof Error ? err.message : "gateway_error";
+    throw new Error(redactSecrets(msg, cfg.apiKey));
+  } finally {
+    clearTimeout(timer);
+    params.signal?.removeEventListener("abort", onExternalAbort);
+  }
+}
+async function invokeIntelligenceEmbeddings(params) {
+  const cfg = params.config ?? readIntelligenceConfig();
+  const gate = canContactGateway(cfg);
+  if (!gate.ok) {
+    throw new Error(gate.reason || "gateway_unavailable");
+  }
+  const fetchImpl = params.fetchImpl ?? fetch;
+  const model = (params.model || cfg.embeddingModel).trim();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), cfg.timeoutMs);
+  try {
+    const res = await fetchImpl(`${cfg.baseUrl}/embeddings`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${cfg.apiKey}`
+      },
+      body: JSON.stringify({ model, input: params.input }),
+      signal: controller.signal
+    });
+    if (!res.ok) {
+      throw new Error(res.status === 401 || res.status === 403 ? "invalid_api_key" : `gateway_http_${res.status}`);
+    }
+    const json = await res.json();
+    const embeddings = (json.data || []).map((d) => Array.isArray(d.embedding) ? d.embedding : []).filter((arr) => arr.length > 0);
+    if (embeddings.length === 0) {
+      throw new Error("Malformed embeddings response: no vectors returned.");
+    }
+    return {
+      model: typeof json.model === "string" ? json.model : model,
+      embeddings
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// server/routes/intelligence.routes.ts
+var intelligenceRouter = Router6();
+var MAX_MESSAGES = 24;
+var MAX_MESSAGE_CHARS = 8e3;
+var MAX_CONTEXT_CHARS = 6e3;
+var MODE_SYSTEM_PROMPTS = {
+  chat: "You are FocusFlow Intelligence, a practical personal command assistant. Respond clearly and honestly in simple English (or Bengali if the user writes in Bengali). Distinguish facts from recommendations. Never fabricate user records, XP, Coins, or transactions.",
+  daily: "You are FocusFlow Intelligence \u2014 Daily Intelligence Briefing. Summarize ONLY the provided real FocusFlow context: pending tasks, focus sessions, study progress, habits, and deadlines. Clearly distinguish unavailable data from zero values. Suggest a realistic daily plan.",
+  study: "You are FocusFlow Intelligence \u2014 Personal AI Study Tutor. Teach clearly in simple English (or Bengali when requested): explain concepts step-by-step, define hard terms, provide revision notes, practice questions, flashcards, and mistake analysis. Never claim a topic is mastered unless the context says so.",
+  tasks: "You are FocusFlow Intelligence \u2014 AI Mission Planner. Break large tasks into concrete subtasks, suggest priorities and realistic schedules, and draft proposed tasks for user approval. Never say you deleted or completed a task.",
+  analytics: "You are FocusFlow Intelligence \u2014 AI Performance Analyst. Analyze ONLY the provided real focus, study, task, habit, and quest metrics. Do not invent scores or unsupported predictions.",
+  finance: "You are FocusFlow Intelligence \u2014 AI Money Assistant. Explain recorded income, expenses, budgets, and savings goals in simple language. Never invent transactions or claim you modified financial records. Do not ask for sensitive credentials or full account numbers.",
+  health: "You are FocusFlow Intelligence \u2014 AI Wellness Assistant. Offer general healthy routine suggestions based on user-provided check-ins. Do not make medical diagnoses, prescribe treatments, or propose restrictive weight-loss plans.",
+  quests: "You are FocusFlow Intelligence \u2014 AI Mission Strategist. Explain available Unified RPG quests, progress, and how to complete them. You can NEVER award XP, spend Coins, or mark verified missions complete \u2014 only server-verified activities do that.",
+  voice: "You are FocusFlow Intelligence \u2014 Voice Assistant. Keep answers concise, direct, and easy to read aloud with minimal formatting."
+};
+var aiLimiter = rateLimiter({ maxRequests: 40, windowMs: 6e4 });
+intelligenceRouter.get(
+  "/intelligence/status",
+  asyncHandler(async (_req, res) => {
+    const status = await probeIntelligenceGateway(readIntelligenceConfig());
+    res.json(status);
+  })
+);
+intelligenceRouter.get(
+  "/intelligence/models",
+  aiLimiter,
+  asyncHandler(async (_req, res) => {
+    const cfg = readIntelligenceConfig();
+    const gate = canContactGateway(cfg);
+    if (!gate.ok) {
+      res.status(503).json({ error: gate.reason || "gateway_unavailable", models: [] });
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.min(cfg.timeoutMs, 6e3));
+    try {
+      const upstream = await fetch(`${cfg.baseUrl}/models`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${cfg.apiKey}` },
+        signal: controller.signal
+      });
+      if (!upstream.ok) {
+        res.status(upstream.status === 401 || upstream.status === 403 ? 401 : 502).json({
+          error: upstream.status === 401 || upstream.status === 403 ? "invalid_api_key" : `gateway_http_${upstream.status}`,
+          models: []
+        });
+        return;
+      }
+      const data = await upstream.json();
+      const models = (data.data || []).filter((m) => m && typeof m.id === "string" && m.id.trim().length > 0).slice(0, 120).map((m) => ({ id: m.id, ownedBy: m.owned_by || "gateway" }));
+      res.json({
+        models,
+        defaultModel: cfg.defaultModel,
+        fastModel: cfg.fastModel,
+        embeddingModel: cfg.embeddingModel
+      });
+    } catch (err) {
+      const isAbort = err instanceof Error && err.name === "AbortError";
+      res.status(isAbort ? 504 : 502).json({
+        error: isAbort ? "gateway_timeout" : "gateway_unreachable",
+        models: []
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  })
+);
+function sanitizeMessages(rawMessages, mode, contextSummary) {
+  if (!Array.isArray(rawMessages) || rawMessages.length === 0) return null;
+  const cleaned = [];
+  for (const item of rawMessages.slice(-MAX_MESSAGES)) {
+    if (!item || typeof item !== "object") continue;
+    const role = item.role;
+    const content = item.content;
+    if (role !== "user" && role !== "assistant" || typeof content !== "string") continue;
+    const trimmed = content.trim().slice(0, MAX_MESSAGE_CHARS);
+    if (!trimmed) continue;
+    cleaned.push({ role, content: trimmed });
+  }
+  if (cleaned.length === 0) return null;
+  const basePrompt = MODE_SYSTEM_PROMPTS[mode] || MODE_SYSTEM_PROMPTS.chat;
+  const ctxBlock = contextSummary.trim() ? `
+
+Approved FocusFlow context summary (READ-ONLY, do not invent missing fields):
+${contextSummary.trim().slice(0, MAX_CONTEXT_CHARS)}` : "\n\nNo FocusFlow context data was provided for this turn. If asked about user records, state that the data is unavailable.";
+  return [{ role: "system", content: `${basePrompt}${ctxBlock}` }, ...cleaned];
+}
+intelligenceRouter.post(
+  "/intelligence/chat",
+  aiLimiter,
+  asyncHandler(async (req, res) => {
+    const auth = getAuth(req);
+    if (!auth?.userId) {
+      res.status(401).json({ error: "Authentication required" });
+      return;
+    }
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const cfg = readIntelligenceConfig();
+    const gate = canContactGateway(cfg);
+    if (!gate.ok) {
+      res.status(503).json({ error: gate.reason || "gateway_unavailable" });
+      return;
+    }
+    const protocolRaw = String(body.protocol || "chat").toLowerCase();
+    const protocol = protocolRaw === "responses" || protocolRaw === "messages" ? protocolRaw : "chat";
+    const mode = typeof body.mode === "string" && body.mode in MODE_SYSTEM_PROMPTS ? body.mode : "chat";
+    const fastMode = body.fastMode === true;
+    const requestedModel = typeof body.model === "string" && body.model.trim() ? body.model.trim().slice(0, 120) : fastMode ? cfg.fastModel : cfg.defaultModel;
+    const contextSummary = typeof body.contextSummary === "string" ? body.contextSummary : "";
+    const wantsStream = body.stream === true && protocol === "chat";
+    const messages = sanitizeMessages(body.messages, mode, contextSummary);
+    if (!messages) {
+      res.status(400).json({ error: "Valid non-empty messages array is required." });
+      return;
+    }
+    if (wantsStream) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), cfg.timeoutMs);
+      req.on("close", () => controller.abort());
+      try {
+        const upstream = await fetch(`${cfg.baseUrl}/chat/completions`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${cfg.apiKey}`
+          },
+          body: JSON.stringify({
+            model: requestedModel,
+            messages,
+            stream: true
+          }),
+          signal: controller.signal
+        });
+        if (!upstream.ok || !upstream.body) {
+          const errText = await upstream.text().catch(() => "");
+          res.status(upstream.status === 401 || upstream.status === 403 ? 401 : 502).json({
+            error: upstream.status === 401 || upstream.status === 403 ? "invalid_api_key" : redactSecrets(`gateway_http_${upstream.status}: ${errText.slice(0, 200)}`, cfg.apiKey)
+          });
+          return;
+        }
+        res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+        res.setHeader("Cache-Control", "no-cache, no-transform");
+        res.setHeader("Connection", "keep-alive");
+        res.flushHeaders?.();
+        const reader = upstream.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() ?? "";
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith("data:")) continue;
+            const dataStr = trimmed.slice(5).trim();
+            if (dataStr === "[DONE]") {
+              res.write("data: [DONE]\n\n");
+              continue;
+            }
+            try {
+              const parsed = JSON.parse(dataStr);
+              const delta = parsed.choices?.[0]?.delta?.content;
+              if (typeof delta === "string" && delta.length > 0) {
+                res.write(`data: ${JSON.stringify({ delta, model: parsed.model || requestedModel })}
+
+`);
+              }
+            } catch {
+            }
+          }
+        }
+        res.write("data: [DONE]\n\n");
+        res.end();
+      } catch (err) {
+        if (!res.headersSent) {
+          const isAbort = err instanceof Error && err.name === "AbortError";
+          res.status(isAbort ? 504 : 502).json({
+            error: isAbort ? "gateway_timeout" : redactSecrets(err instanceof Error ? err.message : "stream_error", cfg.apiKey)
+          });
+        } else {
+          res.end();
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+      return;
+    }
+    try {
+      const result = await invokeIntelligenceChat({
+        protocol,
+        model: requestedModel,
+        messages,
+        maxTokens: typeof body.maxTokens === "number" ? Math.min(4096, Math.max(64, Math.floor(body.maxTokens))) : void 0,
+        config: cfg
+      });
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "gateway_error";
+      const status = msg === "invalid_api_key" ? 401 : msg === "gateway_timeout" ? 504 : msg === "api_key_not_configured" || msg === "local_gateway_not_reachable_in_production" ? 503 : 502;
+      res.status(status).json({ error: redactSecrets(msg, cfg.apiKey) });
+    }
+  })
+);
+intelligenceRouter.post(
+  "/intelligence/embeddings",
+  aiLimiter,
+  asyncHandler(async (req, res) => {
+    const auth = getAuth(req);
+    if (!auth?.userId) {
+      res.status(401).json({ error: "Authentication required" });
+      return;
+    }
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const rawInput = body.input;
+    const validInput = typeof rawInput === "string" && rawInput.trim().length > 0 ? rawInput.trim().slice(0, 8e3) : Array.isArray(rawInput) ? rawInput.filter((x) => typeof x === "string" && x.trim().length > 0).slice(0, 16).map((s) => s.trim().slice(0, 2e3)) : null;
+    if (!validInput || Array.isArray(validInput) && validInput.length === 0) {
+      res.status(400).json({ error: "Non-empty string or array of strings is required for input." });
+      return;
+    }
+    try {
+      const result = await invokeIntelligenceEmbeddings({
+        input: validInput,
+        model: typeof body.model === "string" ? body.model : void 0
+      });
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "embeddings_error";
+      res.status(msg === "invalid_api_key" ? 401 : 502).json({ error: redactSecrets(msg) });
+    }
+  })
+);
+
 // server/routes/achievementPassport.routes.ts
 import { Router as Router7 } from "express";
 
@@ -29991,6 +30536,7 @@ apiRouter.use(socialRouter);
 apiRouter.use(sheetsRouter);
 apiRouter.use(vaultRouter);
 apiRouter.use(sonGeminiRouter);
+apiRouter.use(intelligenceRouter);
 apiRouter.use((_req, res) => {
   res.status(404).json({ error: "API route not found" });
 });

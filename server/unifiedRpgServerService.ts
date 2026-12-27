@@ -653,17 +653,8 @@ function advanceQuestsForActivity(
   const nextQuests = normalizeQuestsMapForPeriod(quests, event.occurredAt, timezone);
   for (const def of CORE_UNIFIED_QUESTS) {
     if (def.verificationSource !== 'verified_event') continue;
-    const matches =
-      (def.id === 'q_daily_focus_1' &&
-        (event.type === 'VERIFIED_FOCUS_SESSION_COMPLETED' ||
-          event.type === 'VERIFIED_STUDY_SESSION_COMPLETED')) ||
-      (def.id === 'q_daily_topic_1' && event.type === 'STUDY_TOPIC_MASTERED') ||
-      (def.id === 'q_weekly_consistency_5' &&
-        (event.type === 'VERIFIED_FOCUS_SESSION_COMPLETED' ||
-          event.type === 'VERIFIED_STUDY_SESSION_COMPLETED' ||
-          event.type === 'STUDY_TOPIC_MASTERED'));
-
-    if (!matches) continue;
+    // Declarative quest-to-event mapping from CORE_UNIFIED_QUESTS (single source of truth).
+    if (!def.eventTypes || !def.eventTypes.includes(event.type)) continue;
     const res = advanceUnifiedQuestOnce(
       def,
       nextQuests[def.id],
@@ -759,7 +750,7 @@ function advanceRpgStateForActivity(
 
 function resolveCoinRewardForActivity(
   event: UnifiedActivityEvent
-): { amount: number; reason: 'study_activity' | 'focus_session' } | null {
+): { amount: number; reason: 'study_activity' | 'focus_session' | 'task_completion' } | null {
   if (!event.verified) return null;
   switch (event.type) {
     case 'VERIFIED_FOCUS_SESSION_COMPLETED':
@@ -773,7 +764,7 @@ function resolveCoinRewardForActivity(
     case 'STUDY_REVISION_COMPLETED':
       return { amount: 10, reason: 'study_activity' };
     case 'TASK_COMPLETED':
-      return { amount: 10, reason: 'focus_session' };
+      return { amount: 10, reason: 'task_completion' };
     default:
       return null;
   }

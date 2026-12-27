@@ -51,6 +51,7 @@ import {
 } from '../../features/gamification/unified/unifiedRpgStore.ts';
 import {
   CORE_UNIFIED_QUESTS,
+  type UnifiedQuestCategory,
   type UnifiedQuestProgressEntry,
 } from '../../features/gamification/unified/unifiedSystemsEngine.ts';
 import { ThemeBadge, ThemeButton, ThemeCard } from '../ui/ThemePrimitives.tsx';
@@ -77,6 +78,7 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
     Record<string, UnifiedQuestProgressEntry>
   >(() => loadUnifiedServerSnapshot(uid)?.quests ?? {});
   const [claimingQuestId, setClaimingQuestId] = useState<string | null>(null);
+  const [questCategoryFilter, setQuestCategoryFilter] = useState<'all' | UnifiedQuestCategory>('all');
   const [title, setTitle] = useState('');
   const [objectiveLabel, setObjectiveLabel] = useState('');
   const [target, setTarget] = useState(1);
@@ -586,10 +588,46 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
         )}
 
         {/* Canonical Verified Unified Quests (Server-Persisted) */}
+        <div
+          role="tablist"
+          aria-label="Filter unified missions by category"
+          className="flex flex-wrap items-center gap-1.5"
+        >
+          {(
+            [
+              { id: 'all', label: 'All' },
+              { id: 'focus', label: 'Focus' },
+              { id: 'study', label: 'Study' },
+              { id: 'tasks', label: 'Tasks' },
+              { id: 'habits', label: 'Habits' },
+              { id: 'weekly', label: 'Weekly' },
+              { id: 'personal', label: 'Personal' },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={questCategoryFilter === tab.id}
+              onClick={() => setQuestCategoryFilter(tab.id)}
+              className={`cursor-pointer rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                questCategoryFilter === tab.id
+                  ? 'border-cyan-400/60 bg-cyan-500/20 text-cyan-200'
+                  : 'border-current/10 bg-transparent opacity-75 hover:opacity-100'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
         <div className="grid gap-2.5 grid-cols-1 xl:grid-cols-2">
-          {CORE_UNIFIED_QUESTS.map((def) => {
+          {CORE_UNIFIED_QUESTS.filter(
+            (def) => questCategoryFilter === 'all' || (def.category || def.cadence) === questCategoryFilter
+          ).map((def) => {
             const entry = unifiedQuestProgress[def.id];
             const current = entry?.progress ?? 0;
+            const remaining = Math.max(0, def.target - current);
             const pct = Math.min(100, Math.round((current / Math.max(1, def.target)) * 100));
             const isVerified = def.verificationSource === 'verified_event';
             const isClaimed = entry?.status === 'claimed';
@@ -628,11 +666,12 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
                 <div className="space-y-1">
                   <div className="flex flex-wrap justify-between gap-1 text-[11px] opacity-75 font-mono tabular-nums">
                     <span>
-                      {def.cadence.toUpperCase()}
+                      {(def.category || def.cadence).toUpperCase()} · {def.cadence.toUpperCase()}
                       {entry?.periodKey ? ` · ${entry.periodKey}` : ''}
                     </span>
                     <span>
                       {current}/{def.target} ({pct}%)
+                      {remaining > 0 ? ` · ${remaining} left` : ''}
                     </span>
                   </div>
                   <div className="h-1.5 w-full overflow-hidden rounded-full bg-current/10">
@@ -646,7 +685,7 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                   <span className="text-[10px] opacity-65 min-w-0 flex-1">
                     {isVerified
-                      ? 'Auto-tracked from verified activities'
+                      ? 'Auto-tracked from verified server events'
                       : 'Personal habit check-in (no verified rewards)'}
                   </span>
                   {isVerified && (
@@ -670,6 +709,9 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
             );
           })}
         </div>
+        <p className="text-[10px] opacity-65">
+          Finance budget-review &amp; Health wellness check-in missions remain unavailable until server-persisted verified records exist (no fabricated rewards).
+        </p>
 
         <form onSubmit={handleCreatePersonal} className="grid gap-2 grid-cols-1 md:grid-cols-2 xl:grid-cols-4 pt-2 border-t border-current/10">
           <input

@@ -19,6 +19,7 @@ import { socialRouter } from './social.routes.js';
 import { sheetsRouter } from './sheets.routes.js';
 import { vaultRouter } from './vault.routes.js';
 import { sonGeminiRouter } from './sonGemini.routes.js';
+import { intelligenceRouter } from './intelligence.routes.js';
 import {
   achievementPassportPublicRouter,
   achievementPassportOwnerRouter,
@@ -52,6 +53,7 @@ apiRouter.use(socialRouter);
 apiRouter.use(sheetsRouter);
 apiRouter.use(vaultRouter);
 apiRouter.use(sonGeminiRouter);
+apiRouter.use(intelligenceRouter);
 
 // Final 404 handler for unmatched /api routes
 apiRouter.use((_req: Request, res: Response) => {

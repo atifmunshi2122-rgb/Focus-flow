@@ -71,6 +71,7 @@ const OpportunityOSView = lazyWithRetry(() => import('./components/opportunity/O
 const MistakeMemoryView = lazyWithRetry(() => import('./components/mistake-memory/MistakeMemoryView.tsx').then((m) => ({ default: m.MistakeMemoryView })));
 const PersonalMemoryOSView = lazyWithRetry(() => import('./features/personal-memory/components/PersonalMemoryOSView.tsx').then((m) => ({ default: m.PersonalMemoryOSView })));
 const SonGeminiDashboard = lazyWithRetry(() => import('./features/son-gemini/components/SonGeminiDashboard.tsx').then((m) => ({ default: m.SonGeminiDashboard })));
+const AiCommandCenter = lazyWithRetry(() => import('./components/intelligence/AiCommandCenter.tsx').then((m) => ({ default: m.AiCommandCenter })));
 const FinanceOverview = lazyWithRetry(() => import('./components/finance/FinanceOverview.tsx').then((m) => ({ default: m.FinanceOverview })));
 const MonthlyAllowanceView = lazyWithRetry(() => import('./components/finance/MonthlyAllowanceView.tsx').then((m) => ({ default: m.MonthlyAllowanceView })));
 const BillsTracker = lazyWithRetry(() => import('./components/finance/BillsTracker.tsx').then((m) => ({ default: m.BillsTracker })));
@@ -165,6 +166,7 @@ const MOBILE_MORE_SECTIONS: Array<{ title: string; items: MobileMoreItem[] }> = 
       { id: 'fitness', label: 'Fitness & Health', shortLabel: 'Fitness', icon: Dumbbell, badge: 'New' },
       { id: 'diary', label: 'Personal Diary', shortLabel: 'Diary', icon: BookOpen, badge: 'New' },
       { id: 'environment_studio', label: 'Environment Studio', shortLabel: 'Studio', icon: Layers, badge: 'New' },
+      { id: 'ai_command', label: 'AI Command', shortLabel: 'AI Cmd', icon: Sparkles, badge: 'AI' },
       { id: 'opportunity_os', label: 'Opportunity OS', shortLabel: 'Opportunities', icon: Compass, badge: 'New' },
       { id: 'mistake_memory', label: 'Mistake Memory OS', shortLabel: 'Mistakes', icon: Brain, badge: 'New' },
       { id: 'personal_memory', label: 'Personal Memory OS', shortLabel: 'Memory', icon: BookmarkCheck, badge: 'New' },
@@ -877,6 +879,7 @@ const MainContent: React.FC = () => {
                   {currentTab === 'opportunity_os' && <OpportunityOSView />}
                   {currentTab === 'mistake_memory' && <MistakeMemoryView />}
                   {currentTab === 'personal_memory' && <PersonalMemoryOSView />}
+                  {currentTab === 'ai_command' && <AiCommandCenter />}
                   {currentTab === 'son_gemini' && <SonGeminiDashboard />}
 
                   {currentTab === 'finance' && (
