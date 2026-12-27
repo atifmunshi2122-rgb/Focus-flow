@@ -16,7 +16,18 @@ import type { UserGamificationProfile, XPSource, XPTransaction } from '../src/fe
 import { getAdminFirestore, hasServiceAccountCredentials } from './firebaseAdmin.js';
 
 export function isDurableFirebaseUserId(userId: string): boolean {
-  return Boolean(userId && !userId.startsWith('guest_') && userId !== 'default_user');
+  if (!userId || typeof userId !== 'string') return false;
+  const trimmed = userId.trim();
+  if (!trimmed) return false;
+  if (
+    trimmed.startsWith('guest_') ||
+    trimmed.startsWith('gst_') ||
+    trimmed === 'usr_guest' ||
+    trimmed === 'default_user'
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function isProductionRuntime(): boolean {

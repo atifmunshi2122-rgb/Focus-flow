@@ -79,7 +79,14 @@ export const HunterBriefingHudDecor: React.FC<HunterBriefingHudDecorProps> = ({
         {/* Top atmospheric glow plane */}
         <div
           className="absolute inset-x-0 top-0 h-56 transition-transform duration-300 ease-out will-change-transform"
-          style={{ transform: `translate3d(${px}px, ${py}px, 0)` }}
+          style={{
+            transform:
+              noAnim || isTouchDevice
+                ? 'translate3d(0px, 0px, 0)'
+                : parallaxOffset.x !== 0 || parallaxOffset.y !== 0
+                  ? `translate3d(${px}px, ${py}px, 0)`
+                  : 'translate3d(var(--ff-px, 0px), var(--ff-py, 0px), 0)',
+          }}
         >
           <div
             className="absolute -left-16 -top-10 h-52 w-72 rounded-full blur-3xl opacity-28"
@@ -98,7 +105,14 @@ export const HunterBriefingHudDecor: React.FC<HunterBriefingHudDecorProps> = ({
         {/* Deep lower depth glow layer (inverse subtle parallax for dimensional depth) */}
         <div
           className="absolute inset-x-0 bottom-0 h-44 transition-transform duration-300 ease-out will-change-transform"
-          style={{ transform: `translate3d(${-px * 0.65}px, ${-py * 0.65}px, 0)` }}
+          style={{
+            transform:
+              noAnim || isTouchDevice
+                ? 'translate3d(0px, 0px, 0)'
+                : parallaxOffset.x !== 0 || parallaxOffset.y !== 0
+                  ? `translate3d(${-px * 0.65}px, ${-py * 0.65}px, 0)`
+                  : 'translate3d(calc(var(--ff-px, 0px) * -0.65), calc(var(--ff-py, 0px) * -0.65), 0)',
+          }}
         >
           <div
             className="absolute left-1/4 -bottom-16 h-44 w-80 rounded-full blur-3xl opacity-16"
@@ -135,7 +149,13 @@ export const HunterBriefingHudDecor: React.FC<HunterBriefingHudDecorProps> = ({
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 overflow-hidden rounded-[1.5rem] transition-transform duration-300 ease-out will-change-transform"
-          style={{ transform: `translate3d(${px * 0.45}px, ${py * 0.45}px, 0)` }}
+          style={{
+            transform: isTouchDevice
+              ? 'translate3d(0px, 0px, 0)'
+              : parallaxOffset.x !== 0 || parallaxOffset.y !== 0
+                ? `translate3d(${px * 0.45}px, ${py * 0.45}px, 0)`
+                : 'translate3d(calc(var(--ff-px, 0px) * 0.45), calc(var(--ff-py, 0px) * 0.45), 0)',
+          }}
         >
           {dustParticles.map((p, idx) => (
             <span

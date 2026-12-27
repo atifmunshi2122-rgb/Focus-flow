@@ -65,6 +65,13 @@ export function isVercelRuntime(): boolean {
   return process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV);
 }
 
+export function isProductionVercelRuntime(): boolean {
+  return (
+    isVercelRuntime() &&
+    (process.env.VERCEL_ENV === 'production' || process.env.NODE_ENV === 'production')
+  );
+}
+
 export function resolveDefaultDataDir(): string {
   if (process.env.DATA_DIR) {
     return path.resolve(process.env.DATA_DIR);
@@ -843,6 +850,21 @@ export class DatabaseService {
         `Database at ${this.dbFile} is in a degraded read-only state due to earlier write failure: ${this.persistenceError?.message || ''}`,
         this.dbFile,
         this.persistenceError
+      );
+      const rejected = Promise.reject(err);
+      rejected.catch(() => {});
+      return rejected;
+    }
+
+    // Refuse silent writes to ephemeral /tmp JSON storage on Vercel production.
+    if (
+      isProductionVercelRuntime() &&
+      !process.env.DATA_DIR &&
+      !process.env.FOCUSFLOW_ALLOW_EPHEMERAL_JSON_FALLBACK
+    ) {
+      const err = new PersistenceDegradedError(
+        'Ephemeral /tmp JSON fallback persistence is disabled in Vercel production. Configure Firebase Admin credentials for authoritative Cloud Firestore storage.',
+        this.dbFile
       );
       const rejected = Promise.reject(err);
       rejected.catch(() => {});

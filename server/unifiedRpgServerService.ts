@@ -549,7 +549,6 @@ export async function loadUnifiedServerState(
   const { rawDoc } = await readAndHydrateGamificationStateDoc(db, userId);
   const timezone = getUserTimezone(db, userId);
   const baseline = buildBaselineUnifiedServerState(db, userId);
-  const mem = MEMORY_UNIFIED_STATES.get(userId);
 
   if (!isDurableFirebaseUserId(userId) || !hasServiceAccountCredentials()) {
     if (isDurableFirebaseUserId(userId) && isProductionRuntime()) {
@@ -557,14 +556,25 @@ export async function loadUnifiedServerState(
         'Firebase Admin credentials missing in production; refusing ephemeral storage for Unified RPG state.'
       );
     }
+    const mem = MEMORY_UNIFIED_STATES.get(userId);
     const normalized = normalizeUnifiedServerState(mem, baseline, timezone);
     MEMORY_UNIFIED_STATES.set(userId, normalized);
     return normalized;
   }
 
-  const docData = rawDoc as { unifiedState?: Partial<UnifiedServerState> } | null;
-  const normalized = normalizeUnifiedServerState(docData?.unifiedState ?? mem, baseline, timezone);
-  MEMORY_UNIFIED_STATES.set(userId, normalized);
+  // When durable Firestore persistence is active, NEVER fall back to stale in-memory cache
+  // if the document does not exist or lacks `unifiedState`.
+  const docData = rawDoc as {
+    unifiedState?: Partial<UnifiedServerState>;
+    profile?: { totalXP?: number; currentStreak?: number; longestStreak?: number };
+  } | null;
+  if (!docData) {
+    MEMORY_UNIFIED_STATES.delete(userId);
+  }
+  const normalized = normalizeUnifiedServerState(docData?.unifiedState, baseline, timezone);
+  if (docData?.unifiedState) {
+    MEMORY_UNIFIED_STATES.set(userId, normalized);
+  }
   return normalized;
 }
 
@@ -577,7 +587,6 @@ async function runUnifiedStateMutation<T>(
   ) => { next: UnifiedServerState; result: T; changed: boolean }
 ): Promise<T> {
   const timezone = getUserTimezone(db, userId);
-  const baseline = buildBaselineUnifiedServerState(db, userId);
 
   if (!isDurableFirebaseUserId(userId) || !hasServiceAccountCredentials()) {
     if (isDurableFirebaseUserId(userId) && isProductionRuntime()) {
@@ -585,6 +594,7 @@ async function runUnifiedStateMutation<T>(
         'Firebase Admin credentials missing in production; refusing ephemeral write for Unified RPG state.'
       );
     }
+    const baseline = buildBaselineUnifiedServerState(db, userId);
     const current = normalizeUnifiedServerState(MEMORY_UNIFIED_STATES.get(userId), baseline, timezone);
     const { next, result, changed } = mutator(current, timezone);
     if (changed) {
@@ -604,13 +614,34 @@ async function runUnifiedStateMutation<T>(
       committedState = null;
       const snap = await tx.get(stateRef);
       const docData = snap.exists
-        ? (snap.data() as { unifiedState?: Partial<UnifiedServerState> } | undefined)
+        ? (snap.data() as {
+            unifiedState?: Partial<UnifiedServerState>;
+            profile?: { totalXP?: number; currentStreak?: number; longestStreak?: number };
+          } | undefined)
         : undefined;
-      const current = normalizeUnifiedServerState(
-        docData?.unifiedState ?? MEMORY_UNIFIED_STATES.get(userId),
-        baseline,
-        timezone
-      );
+
+      // Hydrate persisted profile.totalXP inside the transaction so serverless cold starts
+      // NEVER overwrite a user's existing Study RPG XP with a 0 XP baseline!
+      if (!snap.exists) {
+        MEMORY_UNIFIED_STATES.delete(userId);
+      } else if (docData?.profile && typeof docData.profile.totalXP === 'number') {
+        db.gamificationProfiles = db.gamificationProfiles || [];
+        const existingIdx = db.gamificationProfiles.findIndex((p) => p.userId === userId);
+        if (existingIdx >= 0) {
+          db.gamificationProfiles[existingIdx] = {
+            ...db.gamificationProfiles[existingIdx],
+            ...docData.profile,
+          } as typeof db.gamificationProfiles[number];
+        } else {
+          db.gamificationProfiles.push({
+            userId,
+            ...docData.profile,
+          } as typeof db.gamificationProfiles[number]);
+        }
+      }
+
+      const baseline = buildBaselineUnifiedServerState(db, userId);
+      const current = normalizeUnifiedServerState(docData?.unifiedState, baseline, timezone);
       const { next, result: txResult, changed } = mutator(current, timezone);
       if (changed) {
         const stamped: UnifiedServerState = {
@@ -973,6 +1004,7 @@ async function verifyUnifiedEventAgainstDatabase(
     ) {
       return { ok: false, reason: 'invalid_streak_milestone' };
     }
+    await readAndHydrateGamificationStateDoc(db, userId);
     const profile = (db.gamificationProfiles || []).find((p) => p.userId === userId);
     if (!profile || Math.max(profile.currentStreak || 0, profile.longestStreak || 0) < milestone) {
       return { ok: false, reason: 'unverified_source_record' };

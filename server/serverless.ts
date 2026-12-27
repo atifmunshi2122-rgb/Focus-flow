@@ -2,7 +2,7 @@ import express from 'express';
 import { apiRouter } from './routes.js';
 import { securityHeaders, corsHandler, errorHandler, configureTrustProxy } from './security.js';
 import { requestContextMiddleware } from './observability.js';
-import { buildHealthPayload, buildReadinessPayload } from './version.js';
+import { buildHealthPayload, evaluateReadiness } from './version.js';
 
 const app = express();
 // Default strictly to 1 hop on Vercel (single edge proxy), or false elsewhere.
@@ -18,8 +18,9 @@ app.use(express.json({ limit: '5mb' }));
 const healthCheck = (_req: express.Request, res: express.Response) => {
   res.status(200).json(buildHealthPayload({ platform: 'vercel-serverless' }));
 };
-const readinessCheck = (_req: express.Request, res: express.Response) => {
-  res.status(200).json(buildReadinessPayload({ platform: 'vercel-serverless' }));
+const readinessCheck = async (_req: express.Request, res: express.Response) => {
+  const { httpStatus, payload } = await evaluateReadiness({ platform: 'vercel-serverless' });
+  res.status(httpStatus).json(payload);
 };
 app.get('/health', healthCheck);
 app.get('/api/health', healthCheck);

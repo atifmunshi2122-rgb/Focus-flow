@@ -856,7 +856,7 @@ export function recordQuestProgress(
       : 'All quest objectives verified and completed!',
     questId,
     objectives: updatedObjectives,
-    earnedXP: isPersonal ? 0 : quest.rewardXP,
+    earnedXP: awardLocalGuestXP ? quest.rewardXP : 0,
     important: true,
   });
   state = completedNotice.state;

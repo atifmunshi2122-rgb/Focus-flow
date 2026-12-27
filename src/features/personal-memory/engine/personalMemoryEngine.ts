@@ -531,6 +531,10 @@ export function buildPersonalMemoryBackup(store: PersonalMemoryStore): Record<st
     relationships: store.relationships.map(({ ownerUid: _u, ...rest }) => rest),
     customCategories: store.customCategories,
     settings: store.settings,
+    unifiedMemories: Array.isArray(store.unifiedMemories)
+      ? store.unifiedMemories.map(({ ownerUid: _u, ...rest }) => rest)
+      : [],
+    deletedIds: Array.isArray(store.deletedIds) ? store.deletedIds : [],
   };
 }
 
@@ -585,6 +589,52 @@ export function restorePersonalMemoryBackup(
     addedLessons += 1;
   }
 
+  const inboxIds = new Set(current.inbox.map((i) => i.id));
+  const mergedInbox = [...current.inbox];
+  for (const i of Array.isArray(parsed.inbox) ? parsed.inbox : []) {
+    if (!i || !i.id || inboxIds.has(i.id)) continue;
+    inboxIds.add(i.id);
+    mergedInbox.push({ ...i, ownerUid });
+  }
+
+  const timelineIds = new Set(current.timeline.map((t) => t.id));
+  const mergedTimeline = [...current.timeline];
+  for (const t of Array.isArray(parsed.timeline) ? parsed.timeline : []) {
+    if (!t || !t.id || timelineIds.has(t.id)) continue;
+    timelineIds.add(t.id);
+    mergedTimeline.push({ ...t, ownerUid });
+  }
+
+  const relIds = new Set(current.relationships.map((r) => r.id));
+  const mergedRelationships = [...current.relationships];
+  for (const r of Array.isArray(parsed.relationships) ? parsed.relationships : []) {
+    if (!r || !r.id || relIds.has(r.id)) continue;
+    relIds.add(r.id);
+    mergedRelationships.push({ ...r, ownerUid });
+  }
+
+  const mergedCustomCategories = Array.from(
+    new Set([
+      ...(current.customCategories || []),
+      ...(Array.isArray(parsed.customCategories) ? parsed.customCategories : []),
+    ])
+  );
+
+  const unifiedIds = new Set((current.unifiedMemories || []).map((u) => u.id));
+  const mergedUnifiedMemories = [...(current.unifiedMemories || [])];
+  for (const u of Array.isArray(parsed.unifiedMemories) ? parsed.unifiedMemories : []) {
+    if (!u || !u.id || deletedSet.has(u.id) || unifiedIds.has(u.id)) continue;
+    unifiedIds.add(u.id);
+    mergedUnifiedMemories.push({ ...u, ownerUid });
+  }
+
+  const mergedDeletedIds = Array.from(
+    new Set([
+      ...(current.deletedIds || []),
+      ...(Array.isArray(parsed.deletedIds) ? parsed.deletedIds : []),
+    ])
+  );
+
   return {
     ok: true,
     addedMemories,
@@ -594,6 +644,13 @@ export function restorePersonalMemoryBackup(
       ...current,
       memories: mergedMemories,
       lessons: mergedLessons,
+      inbox: mergedInbox,
+      timeline: mergedTimeline,
+      relationships: mergedRelationships,
+      customCategories: mergedCustomCategories,
+      unifiedMemories: mergedUnifiedMemories,
+      deletedIds: mergedDeletedIds,
+      settings: parsed.settings ? { ...current.settings, ...parsed.settings } : current.settings,
       lastBackupAt: new Date().toISOString(),
     },
   };

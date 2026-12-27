@@ -27,8 +27,8 @@ import type {
 } from '../../types/mistakeMemory.ts';
 import {
   autoCaptureMemoryEvent,
-  loadPersonalMemoryStore,
-  savePersonalMemoryStore,
+  hydratePersonalMemoryStore,
+  savePersonalMemoryStoreAsync,
 } from '../../features/personal-memory/engine/personalMemoryEngine.ts';
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput } from '../ui/ThemePrimitives.tsx';
 
@@ -69,7 +69,7 @@ export const MistakeMemoryView: React.FC = () => {
     [store.records, todayStr]
   );
 
-  const handleAddManual = (e: React.FormEvent) => {
+  const handleAddManual = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) {
       showToast('Enter a mistake title', 'error');
@@ -97,7 +97,7 @@ export const MistakeMemoryView: React.FC = () => {
     persist(res.store);
     if ((res.action === 'created' || res.action === 'repeated') && res.record) {
       const rec = res.record;
-      const memStore = loadPersonalMemoryStore(uid);
+      const memStore = await hydratePersonalMemoryStore(uid);
       const memCat =
         sourceModule === 'study_revision' || sourceModule === 'exam_simulator' || sourceModule === 'study_quiz'
           ? 'Study Mistakes'
@@ -122,7 +122,7 @@ export const MistakeMemoryView: React.FC = () => {
         todayStr
       );
       if (memRes.captured) {
-        savePersonalMemoryStore(uid, memRes.store);
+        await savePersonalMemoryStoreAsync(uid, memRes.store);
       }
     }
     setTitle('');

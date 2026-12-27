@@ -1,5 +1,5 @@
 import { getAdminFirestore, hasServiceAccountCredentials } from './firebaseAdmin.js';
-import { dbService } from './db.js';
+import { dbService, isProductionVercelRuntime, PersistenceDegradedError } from './db.js';
 import type {
   SkillNode,
   WhiteboardDrawing,
@@ -82,6 +82,19 @@ export class V18StorageService {
     return hasServiceAccountCredentials();
   }
 
+  private assertFallbackAllowed(): void {
+    if (
+      isProductionVercelRuntime() &&
+      !process.env.DATA_DIR &&
+      !process.env.FOCUSFLOW_ALLOW_EPHEMERAL_JSON_FALLBACK
+    ) {
+      throw new PersistenceDegradedError(
+        'Production Vercel persistence requires Firebase Admin credentials; ephemeral /tmp JSON fallback is disabled.',
+        dbService.getDatabaseFile()
+      );
+    }
+  }
+
   private get firestore(): any {
     if (this.customFirestore) return this.customFirestore;
     return getAdminFirestore();
@@ -101,14 +114,20 @@ export class V18StorageService {
           .get();
         return snap.docs.map((d: any) => d.data() as SkillNode);
       } catch (err) {
+        this.assertFallbackAllowed();
         console.warn(`[V18Storage] Firestore getSkillNodes failed for ${userId}:`, err);
       }
+    } else {
+      this.assertFallbackAllowed();
     }
     return dbService.getSkillNodes(userId);
   }
 
   public async getSkillNode(userId: string, id: string): Promise<SkillNode | null> {
     if (!userId || !id) return null;
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       try {
         const docSnap = await this.firestore
@@ -121,6 +140,7 @@ export class V18StorageService {
           return docSnap.data() as SkillNode;
         }
       } catch (err) {
+        this.assertFallbackAllowed();
         console.warn(`[V18Storage] Firestore getSkillNode failed for ${userId}/${id}:`, err);
       }
     }
@@ -134,6 +154,9 @@ export class V18StorageService {
       userId,
     };
 
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       const docRef = this.firestore
         .collection('users')
@@ -171,6 +194,9 @@ export class V18StorageService {
   }
 
   public async deleteSkillNode(userId: string, id: string): Promise<boolean> {
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     let deleted = false;
     // Verify ownership in dbService first (will throw 403 if owned by another user)
     const localDeleted = wrapDbCall(() => dbService.deleteSkillNode(id, userId));
@@ -195,6 +221,9 @@ export class V18StorageService {
   // -------------------------------------------------------------
   public async getWhiteboardDrawings(userId: string): Promise<WhiteboardDrawing[]> {
     if (!userId) return [];
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       try {
         const snap = await this.firestore
@@ -213,6 +242,7 @@ export class V18StorageService {
             .get();
           return snap.docs.map((d: any) => d.data() as WhiteboardDrawing);
         } catch {
+          this.assertFallbackAllowed();
           console.warn(`[V18Storage] Firestore getWhiteboardDrawings failed for ${userId}`);
         }
       }
@@ -222,6 +252,9 @@ export class V18StorageService {
 
   public async getWhiteboardDrawing(userId: string, id: string): Promise<WhiteboardDrawing | null> {
     if (!userId || !id) return null;
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       try {
         const docSnap = await this.firestore
@@ -234,6 +267,7 @@ export class V18StorageService {
           return docSnap.data() as WhiteboardDrawing;
         }
       } catch (err) {
+        this.assertFallbackAllowed();
         console.warn(`[V18Storage] Firestore getWhiteboardDrawing failed for ${userId}/${id}:`, err);
       }
     }
@@ -247,6 +281,9 @@ export class V18StorageService {
       userId,
     };
 
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       const docRef = this.firestore
         .collection('users')
@@ -285,6 +322,9 @@ export class V18StorageService {
   }
 
   public async deleteWhiteboardDrawing(userId: string, id: string): Promise<boolean> {
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     let deleted = false;
     const localDeleted = wrapDbCall(() => dbService.deleteWhiteboardDrawing(id, userId));
 
@@ -308,6 +348,9 @@ export class V18StorageService {
   // -------------------------------------------------------------
   public async getExamSimulations(userId: string): Promise<ExamSimulationState[]> {
     if (!userId) return [];
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       try {
         const snap = await this.firestore
@@ -317,6 +360,7 @@ export class V18StorageService {
           .get();
         return snap.docs.map((d: any) => d.data() as ExamSimulationState);
       } catch (err) {
+        this.assertFallbackAllowed();
         console.warn(`[V18Storage] Firestore getExamSimulations failed for ${userId}:`, err);
       }
     }
@@ -325,6 +369,9 @@ export class V18StorageService {
 
   public async getExamSimulation(userId: string, id: string): Promise<ExamSimulationState | null> {
     if (!userId || !id) return null;
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       try {
         const docSnap = await this.firestore
@@ -337,6 +384,7 @@ export class V18StorageService {
           return docSnap.data() as ExamSimulationState;
         }
       } catch (err) {
+        this.assertFallbackAllowed();
         console.warn(`[V18Storage] Firestore getExamSimulation failed for ${userId}/${id}:`, err);
       }
     }
@@ -353,6 +401,9 @@ export class V18StorageService {
       userId,
     };
 
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       const docRef = this.firestore
         .collection('users')
@@ -394,6 +445,9 @@ export class V18StorageService {
   }
 
   public async deleteExamSimulation(userId: string, id: string): Promise<boolean> {
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     let deleted = false;
     const localDeleted = wrapDbCall(() => dbService.deleteExamSimulation(id, userId));
 
@@ -417,6 +471,9 @@ export class V18StorageService {
   // -------------------------------------------------------------
   public async getDecisionEntries(userId: string): Promise<DecisionEntry[]> {
     if (!userId) return [];
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       try {
         const snap = await this.firestore
@@ -435,6 +492,7 @@ export class V18StorageService {
             .get();
           return snap.docs.map((d: any) => d.data() as DecisionEntry);
         } catch (err) {
+          this.assertFallbackAllowed();
           console.warn(`[V18Storage] Firestore getDecisionEntries failed for ${userId}:`, err);
         }
       }
@@ -444,6 +502,9 @@ export class V18StorageService {
 
   public async getDecisionEntry(userId: string, id: string): Promise<DecisionEntry | null> {
     if (!userId || !id) return null;
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       try {
         const docSnap = await this.firestore
@@ -456,6 +517,7 @@ export class V18StorageService {
           return docSnap.data() as DecisionEntry;
         }
       } catch (err) {
+        this.assertFallbackAllowed();
         console.warn(`[V18Storage] Firestore getDecisionEntry failed for ${userId}/${id}:`, err);
       }
     }
@@ -469,6 +531,9 @@ export class V18StorageService {
       userId,
     };
 
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       const docRef = this.firestore
         .collection('users')
@@ -506,6 +571,9 @@ export class V18StorageService {
   }
 
   public async deleteDecisionEntry(userId: string, id: string): Promise<boolean> {
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     let deleted = false;
     const localDeleted = wrapDbCall(() => dbService.deleteDecisionEntry(id, userId));
 
@@ -529,6 +597,9 @@ export class V18StorageService {
   // -------------------------------------------------------------
   public async getDoomscrollLogs(userId: string): Promise<DoomscrollTaxEntry[]> {
     if (!userId) return [];
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       try {
         const snap = await this.firestore
@@ -556,6 +627,9 @@ export class V18StorageService {
 
   public async getDoomscrollLog(userId: string, id: string): Promise<DoomscrollTaxEntry | null> {
     if (!userId || !id) return null;
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       try {
         const docSnap = await this.firestore
@@ -576,6 +650,9 @@ export class V18StorageService {
 
   public async saveDoomscrollLog(userId: string, log: DoomscrollTaxEntry): Promise<DoomscrollTaxEntry> {
     if (!userId) throw new StorageOwnershipError('Authentication required');
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     const safeLog: DoomscrollTaxEntry = {
       ...log,
       userId,
@@ -610,6 +687,9 @@ export class V18StorageService {
   }
 
   public async deleteDoomscrollLog(userId: string, id: string): Promise<boolean> {
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     let deleted = false;
     const localDeleted = wrapDbCall(() => dbService.deleteDoomscrollLog(id, userId));
 
@@ -630,6 +710,9 @@ export class V18StorageService {
 
   public async clearDoomscrollLogs(userId: string): Promise<boolean> {
     if (!userId) return false;
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       try {
         const snap = await this.firestore
@@ -658,6 +741,9 @@ export class V18StorageService {
   // -------------------------------------------------------------
   public async getLifeMilestones(userId: string): Promise<LifeMilestone[]> {
     if (!userId) return [];
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       try {
         const snap = await this.firestore
@@ -675,6 +761,9 @@ export class V18StorageService {
 
   public async getLifeMilestone(userId: string, id: string): Promise<LifeMilestone | null> {
     if (!userId || !id) return null;
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       try {
         const docSnap = await this.firestore
@@ -695,6 +784,9 @@ export class V18StorageService {
 
   public async saveLifeMilestone(userId: string, milestone: LifeMilestone): Promise<LifeMilestone> {
     if (!userId) throw new StorageOwnershipError('Authentication required');
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     const safeMilestone = {
       ...milestone,
       userId,
@@ -736,6 +828,9 @@ export class V18StorageService {
   }
 
   public async deleteLifeMilestone(userId: string, id: string): Promise<boolean> {
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     let deleted = false;
     const localDeleted = wrapDbCall(() => dbService.deleteLifeMilestone(id, userId));
 
@@ -759,6 +854,9 @@ export class V18StorageService {
   // -------------------------------------------------------------
   public async getTimeCapsules(userId: string): Promise<TimeCapsuleLetter[]> {
     if (!userId) return [];
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       try {
         const snap = await this.firestore
@@ -786,6 +884,9 @@ export class V18StorageService {
 
   public async getTimeCapsule(userId: string, id: string): Promise<TimeCapsuleLetter | null> {
     if (!userId || !id) return null;
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       try {
         const docSnap = await this.firestore
@@ -806,6 +907,9 @@ export class V18StorageService {
 
   public async saveTimeCapsule(userId: string, capsule: TimeCapsuleLetter): Promise<TimeCapsuleLetter> {
     if (!userId) throw new StorageOwnershipError('Authentication required');
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     const safeCapsule: TimeCapsuleLetter = {
       ...capsule,
       userId,
@@ -848,6 +952,9 @@ export class V18StorageService {
   }
 
   public async deleteTimeCapsule(userId: string, id: string): Promise<boolean> {
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     let deleted = false;
     const localDeleted = wrapDbCall(() => dbService.deleteTimeCapsule(id, userId));
 
@@ -871,6 +978,9 @@ export class V18StorageService {
   // -------------------------------------------------------------
   public async getEmergencyProfile(userId: string): Promise<EmergencyAssetProfile | null> {
     if (!userId) return null;
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       try {
         const docSnap = await this.firestore
@@ -894,6 +1004,9 @@ export class V18StorageService {
     profile: EmergencyAssetProfile
   ): Promise<EmergencyAssetProfile> {
     if (!userId) throw new StorageOwnershipError('Authentication required');
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     const safeProfile: EmergencyAssetProfile = {
       ...profile,
       id: `ep_${userId}`,
@@ -918,6 +1031,9 @@ export class V18StorageService {
 
   public async deleteEmergencyProfile(userId: string): Promise<boolean> {
     if (!userId) return false;
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     let deleted = false;
     const localDeleted = wrapDbCall(() => dbService.deleteEmergencyProfile(userId));
 

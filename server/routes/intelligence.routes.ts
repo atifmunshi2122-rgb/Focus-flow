@@ -14,6 +14,29 @@ import type { Request, Response } from './shared.js';
 
 export const intelligenceRouter = Router();
 
+// Server-side enforcement of the temporary AI lock (mirrors src/config/aiFeatureFlag.ts).
+// Set `FOCUSFLOW_AI_SERVER_ENABLED=true` ONLY when intentionally re-enabling AI.
+intelligenceRouter.use((req: Request, res: Response, next) => {
+  if (!req.path.startsWith('/intelligence')) {
+    next();
+    return;
+  }
+  const serverEnabled = String(process.env.FOCUSFLOW_AI_SERVER_ENABLED || '').toLowerCase() === 'true';
+  if (!serverEnabled) {
+    res.status(503).json({
+      error: 'AI_TEMPORARILY_LOCKED',
+      message: 'AI features are temporarily unavailable.',
+    });
+    return;
+  }
+  const auth = getAuth(req);
+  if (!auth?.userId || auth.isGuest) {
+    res.status(403).json({ error: 'Authenticated account required for AI endpoints.' });
+    return;
+  }
+  next();
+});
+
 const MAX_MESSAGES = 24;
 const MAX_MESSAGE_CHARS = 8_000;
 const MAX_CONTEXT_CHARS = 6_000;
@@ -291,14 +314,17 @@ intelligenceRouter.post(
     }
 
     try {
+      const cfg = readIntelligenceConfig();
       const result = await invokeIntelligenceEmbeddings({
         input: validInput,
         model: typeof body.model === 'string' ? body.model : undefined,
+        config: cfg,
       });
       res.json(result);
     } catch (err) {
+      const cfg = readIntelligenceConfig();
       const msg = err instanceof Error ? err.message : 'embeddings_error';
-      res.status(msg === 'invalid_api_key' ? 401 : 502).json({ error: redactSecrets(msg) });
+      res.status(msg === 'invalid_api_key' ? 401 : 502).json({ error: redactSecrets(msg, cfg.apiKey) });
     }
   })
 );

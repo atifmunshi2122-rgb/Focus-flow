@@ -381,6 +381,21 @@ export function rateLimiter(options: RateLimitOptions = {}) {
 
     const store = options.store ?? getSharedRateLimitStore();
     if (!store) {
+      if (failurePolicy === 'fail_closed') {
+        res.setHeader('X-RateLimit-Store', 'unavailable');
+        res.status(503).json({
+          error: 'Rate limit service temporarily unavailable. Please retry shortly.',
+          code: 'RATE_LIMIT_STORE_UNAVAILABLE',
+        });
+        return;
+      }
+
+      if (failurePolicy === 'strict_local_fallback') {
+        const strictLimit = Math.max(1, Math.floor(maxRequests / 2));
+        applyResult(incrementInMemory(key, windowMs), strictLimit, 'local_fallback_strict');
+        return;
+      }
+
       applyResult(incrementInMemory(key, windowMs), maxRequests, 'local_fallback');
       return;
     }

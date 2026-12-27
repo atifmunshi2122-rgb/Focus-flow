@@ -784,7 +784,12 @@ export const wellbeingConnectPublicRouter = Router();
 
 wellbeingConnectPublicRouter.post(
   '/wellbeing/connect/redeem',
-  rateLimiter({ windowMs: 60_000, maxRequests: 20, message: 'Too many code attempts. Please wait a minute.' }),
+  rateLimiter({
+    windowMs: 60_000,
+    maxRequests: 10,
+    keyPrefix: 'wb_connect_redeem',
+    message: 'Too many code attempts. Please wait a minute.',
+  }),
   async (req: Request, res: Response) => {
     try {
       const body = req.body && typeof req.body === 'object' ? req.body : {};

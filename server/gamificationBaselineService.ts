@@ -362,7 +362,7 @@ export function buildSeededBaselineBundle(
       ...completedTasks.map((t) => `task:${t.id}`),
       ...completedPlanTasks.map((pt) => `plan:${pt.id}`),
       ...completedRevisions.map((r) => `revision:${r.id}`),
-      ...completedStudyGoals.map((g) => `study_goal:${g.id}`),
+      ...completedStudyGoals.map((g) => `goal:${g.id}`),
       ...habitSourceKeys,
     ])
   );

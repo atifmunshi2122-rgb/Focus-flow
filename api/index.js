@@ -494,6 +494,9 @@ import os from "os";
 function isVercelRuntime() {
   return process.env.VERCEL === "1" || Boolean(process.env.VERCEL_ENV);
 }
+function isProductionVercelRuntime() {
+  return isVercelRuntime() && (process.env.VERCEL_ENV === "production" || process.env.NODE_ENV === "production");
+}
 function resolveDefaultDataDir() {
   if (process.env.DATA_DIR) {
     return path.resolve(process.env.DATA_DIR);
@@ -828,6 +831,16 @@ var init_db = __esm({
             `Database at ${this.dbFile} is in a degraded read-only state due to earlier write failure: ${this.persistenceError?.message || ""}`,
             this.dbFile,
             this.persistenceError
+          );
+          const rejected = Promise.reject(err);
+          rejected.catch(() => {
+          });
+          return rejected;
+        }
+        if (isProductionVercelRuntime() && !process.env.DATA_DIR && !process.env.FOCUSFLOW_ALLOW_EPHEMERAL_JSON_FALLBACK) {
+          const err = new PersistenceDegradedError(
+            "Ephemeral /tmp JSON fallback persistence is disabled in Vercel production. Configure Firebase Admin credentials for authoritative Cloud Firestore storage.",
+            this.dbFile
           );
           const rejected = Promise.reject(err);
           rejected.catch(() => {
@@ -8878,7 +8891,7 @@ var AVATAR_CATALOG = [
     animationSupport: "embedded_clips",
     supportedPoses: ["standing", "seated"],
     rigStatus: "rigged_full_clips",
-    animationCompatibility: ["idle", "studying", "typing", "reading", "writing", "walking"],
+    animationCompatibility: ["idle", "studying", "typing", "reading", "writing"],
     license: "MIT (FocusFlow Original Rig)",
     available: true,
     supportedCustomization: {
@@ -8886,21 +8899,15 @@ var AVATAR_CATALOG = [
       hairMaterials: ["silky", "matte", "glossy"],
       eyeColors: ["#4f46e5", "#0284c7", "#10b981", "#d97706", "#8b5cf6"],
       outfitColors: ["#312e81", "#0f766e", "#334155", "#7f1d1d", "#6d28d9"],
-      outfitSecondaryColors: ["#e2e8f0", "#cbd5e1", "#fef3c7", "#bfdbfe", "#1e293b"],
-      pantsColors: ["#1e293b", "#111827", "#334155", "#3f3f46", "#1e1b4b"],
-      shoesColors: ["#0f172a", "#334155", "#7c2d12", "#f8fafc", "#1e3a8a"],
-      accessories: ["glasses", "headphones", "watch", "beanie", "halo"]
+      accessories: ["glasses", "headphones", "beanie", "halo"]
     },
     defaults: {
       skinTone: "#fce0c8",
       hairColor: "#1e2438",
       hairHighlight: "#3b4a78",
-      hairMaterial: "silky",
       eyeColor: "#4f46e5",
       outfitColor: "#312e81",
-      outfitSecondary: "#e2e8f0",
-      pantsColor: "#1e293b",
-      shoesColor: "#0f172a"
+      outfitSecondary: "#e2e8f0"
     }
   },
   {
@@ -8916,7 +8923,7 @@ var AVATAR_CATALOG = [
     animationSupport: "embedded_clips",
     supportedPoses: ["standing", "seated"],
     rigStatus: "rigged_full_clips",
-    animationCompatibility: ["idle", "studying", "typing", "reading", "writing", "walking"],
+    animationCompatibility: ["idle", "studying", "typing", "reading", "writing"],
     license: "MIT (FocusFlow Original Rig)",
     available: true,
     supportedCustomization: {
@@ -8924,21 +8931,15 @@ var AVATAR_CATALOG = [
       hairMaterials: ["silky", "matte", "glossy"],
       eyeColors: ["#0284c7", "#4f46e5", "#059669", "#e11d48", "#f59e0b"],
       outfitColors: ["#0f766e", "#1e293b", "#4338ca", "#b45309", "#475569"],
-      outfitSecondaryColors: ["#f1f5f9", "#cbd5e1", "#99f6e4", "#fde68a", "#1e293b"],
-      pantsColors: ["#18181b", "#1e293b", "#334155", "#27272a", "#134e4a"],
-      shoesColors: ["#111827", "#334155", "#f8fafc", "#0f766e", "#78350f"],
-      accessories: ["glasses", "headphones", "watch", "beanie", "halo"]
+      accessories: ["glasses", "headphones", "beanie", "halo"]
     },
     defaults: {
       skinTone: "#f7d5b9",
       hairColor: "#27272a",
       hairHighlight: "#52525b",
-      hairMaterial: "silky",
       eyeColor: "#0284c7",
       outfitColor: "#0f766e",
-      outfitSecondary: "#f1f5f9",
-      pantsColor: "#18181b",
-      shoesColor: "#111827"
+      outfitSecondary: "#f1f5f9"
     }
   },
   {
@@ -8954,7 +8955,7 @@ var AVATAR_CATALOG = [
     animationSupport: "embedded_clips",
     supportedPoses: ["standing", "seated"],
     rigStatus: "rigged_full_clips",
-    animationCompatibility: ["idle", "studying", "typing", "reading", "writing", "walking"],
+    animationCompatibility: ["idle", "studying", "typing", "reading", "writing"],
     license: "MIT (FocusFlow Original Rig)",
     available: true,
     supportedCustomization: {
@@ -8962,19 +8963,15 @@ var AVATAR_CATALOG = [
       hairMaterials: ["silky", "matte", "glossy"],
       eyeColors: ["#8b5cf6", "#ec4899", "#0ea5e9", "#10b981", "#f59e0b"],
       outfitColors: ["#c4b5fd", "#fbcfe8", "#a5f3fc", "#fde68a", "#312e81"],
-      outfitSecondaryColors: ["#f8fafc", "#e2e8f0", "#fce7f3", "#e0e7ff", "#1e1b4b"],
-      shoesColors: ["#1e1b4b", "#312e81", "#831843", "#f8fafc", "#1e293b"],
-      accessories: ["glasses", "headphones", "watch", "ribbon", "cat_ears", "halo"]
+      accessories: ["glasses", "headphones", "ribbon", "cat_ears", "halo"]
     },
     defaults: {
       skinTone: "#fde4d0",
       hairColor: "#3b2436",
       hairHighlight: "#6b3e62",
-      hairMaterial: "silky",
       eyeColor: "#8b5cf6",
       outfitColor: "#c4b5fd",
-      outfitSecondary: "#f8fafc",
-      shoesColor: "#1e1b4b"
+      outfitSecondary: "#f8fafc"
     }
   },
   {
@@ -8990,7 +8987,7 @@ var AVATAR_CATALOG = [
     animationSupport: "embedded_clips",
     supportedPoses: ["standing", "seated"],
     rigStatus: "rigged_full_clips",
-    animationCompatibility: ["idle", "studying", "typing", "reading", "writing", "walking"],
+    animationCompatibility: ["idle", "studying", "typing", "reading", "writing"],
     license: "MIT (FocusFlow Original Rig)",
     available: true,
     supportedCustomization: {
@@ -8998,19 +8995,15 @@ var AVATAR_CATALOG = [
       hairMaterials: ["silky", "matte", "glossy"],
       eyeColors: ["#db2777", "#8b5cf6", "#0284c7", "#10b981", "#d97706"],
       outfitColors: ["#fda4af", "#c4b5fd", "#93c5fd", "#86efac", "#1e293b"],
-      outfitSecondaryColors: ["#fff1f2", "#f8fafc", "#ede9fe", "#fef3c7", "#1e293b"],
-      shoesColors: ["#4c0519", "#1e1b4b", "#1e293b", "#f8fafc", "#78350f"],
-      accessories: ["glasses", "headphones", "watch", "ribbon", "cat_ears", "halo"]
+      accessories: ["glasses", "headphones", "ribbon", "cat_ears", "halo"]
     },
     defaults: {
       skinTone: "#fce1cb",
       hairColor: "#4a2c2a",
       hairHighlight: "#7c4a46",
-      hairMaterial: "silky",
       eyeColor: "#db2777",
       outfitColor: "#fda4af",
-      outfitSecondary: "#fff1f2",
-      shoesColor: "#4c0519"
+      outfitSecondary: "#fff1f2"
     }
   },
   {
@@ -9034,10 +9027,7 @@ var AVATAR_CATALOG = [
       hairMaterials: ["silky", "matte", "glossy"],
       eyeColors: ["#38bdf8", "#4f46e5", "#10b981", "#f59e0b", "#e11d48"],
       outfitColors: ["#1e3a8a", "#0f172a", "#0f766e", "#4338ca", "#7f1d1d"],
-      outfitSecondaryColors: ["#f8fafc", "#cbd5e1", "#e0f2fe", "#fef3c7", "#1e293b"],
-      pantsColors: ["#0f172a", "#1e293b", "#27272a", "#334155", "#1e1b4b"],
-      shoesColors: ["#090d16", "#1e293b", "#475569", "#f8fafc", "#78350f"],
-      accessories: ["glasses", "headphones", "watch", "beanie", "halo"]
+      accessories: ["glasses", "headphones", "beanie", "halo"]
     },
     defaults: {
       skinTone: "#f5cbb0",
@@ -9046,9 +9036,7 @@ var AVATAR_CATALOG = [
       hairMaterial: "silky",
       eyeColor: "#38bdf8",
       outfitColor: "#1e3a8a",
-      outfitSecondary: "#f8fafc",
-      pantsColor: "#0f172a",
-      shoesColor: "#090d16"
+      outfitSecondary: "#f8fafc"
     }
   },
   {
@@ -9072,9 +9060,7 @@ var AVATAR_CATALOG = [
       hairMaterials: ["silky", "matte", "glossy"],
       eyeColors: ["#8b5cf6", "#db2777", "#0ea5e9", "#10b981", "#f59e0b"],
       outfitColors: ["#a78bfa", "#f472b6", "#38bdf8", "#34d399", "#312e81"],
-      outfitSecondaryColors: ["#fff1f2", "#f8fafc", "#ede9fe", "#e0f2fe", "#1e293b"],
-      shoesColors: ["#2e1065", "#4c0519", "#1e293b", "#f8fafc", "#78350f"],
-      accessories: ["glasses", "headphones", "watch", "ribbon", "cat_ears", "halo"]
+      accessories: ["glasses", "headphones", "ribbon", "cat_ears", "halo"]
     },
     defaults: {
       skinTone: "#fce0c8",
@@ -9083,8 +9069,7 @@ var AVATAR_CATALOG = [
       hairMaterial: "silky",
       eyeColor: "#8b5cf6",
       outfitColor: "#a78bfa",
-      outfitSecondary: "#fff1f2",
-      shoesColor: "#2e1065"
+      outfitSecondary: "#fff1f2"
     }
   }
 ];
@@ -9092,31 +9077,6 @@ var DEFAULT_AVATAR_ID = "anime-boy-01";
 var HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 var ALLOWED_ACCESSORIES = /* @__PURE__ */ new Set(["glasses", "headphones", "ribbon", "watch", "cat_ears", "beanie", "halo"]);
 var ALLOWED_HAIR_MATERIALS = /* @__PURE__ */ new Set(["silky", "matte", "glossy"]);
-var ALLOWED_SKIN_SUBSURFACE = /* @__PURE__ */ new Set(["natural", "warm", "porcelain", "off"]);
-var ALLOWED_EYE_STYLES = /* @__PURE__ */ new Set(["natural", "luminous", "cyber", "arcane"]);
-var ALLOWED_EYE_GAZE = /* @__PURE__ */ new Set(["camera", "study", "idle", "off"]);
-var ALLOWED_FABRIC_PRESETS = /* @__PURE__ */ new Set(["cotton", "silk", "techwear", "leather", "royal"]);
-var ALLOWED_ACCESSORY_FINISHES = /* @__PURE__ */ new Set(["standard", "clearcoat", "iridescent", "metallic"]);
-var ALLOWED_EMBLEM_DECALS = /* @__PURE__ */ new Set(["none", "focus_crest", "monarch_sigil", "cyber_node", "scholar_star"]);
-var ALLOWED_AURA_PRESETS = /* @__PURE__ */ new Set([
-  "none",
-  "minimal",
-  "shadow",
-  "arcane",
-  "frost",
-  "flame",
-  "nature",
-  "celestial",
-  "cybernetic"
-]);
-var ALLOWED_STUDIO_ENVS = /* @__PURE__ */ new Set([
-  "premium_studio",
-  "fantasy_studio",
-  "cyberpunk_studio",
-  "warm_editorial",
-  "ocean_studio"
-]);
-var ALLOWED_EXPRESSIONS = /* @__PURE__ */ new Set(["neutral", "smile", "focused", "surprised", "talking"]);
 function getAvatarCatalogEntry(avatarId) {
   return AVATAR_CATALOG.find((e) => e.id === avatarId && e.available) || AVATAR_CATALOG[0];
 }
@@ -9148,46 +9108,24 @@ function validateAndSanitizeAvatarConfig(raw) {
   const hairMat = typeof cust.hairMaterial === "string" && ALLOWED_HAIR_MATERIALS.has(cust.hairMaterial) ? cust.hairMaterial : entry.defaults.hairMaterial || "silky";
   const primaryHex = safeColor(cust.outfitPrimary ?? cust.outfitColor, entry.defaults.outfitColor);
   const eyeHex = safeColor(cust.irisColor ?? cust.eyeColor, entry.defaults.eyeColor);
-  const safeEnum = (val, allowed) => typeof val === "string" && allowed.has(val) ? val : void 0;
-  const hairHighlightIntensity = typeof cust.hairHighlightIntensity === "number" && Number.isFinite(cust.hairHighlightIntensity) ? Math.max(0, Math.min(1, Number(cust.hairHighlightIntensity.toFixed(2)))) : void 0;
-  const customization = {
-    hairstyle: typeof cust.hairstyle === "string" ? cust.hairstyle.slice(0, 32) : void 0,
-    hairColor: safeColor(cust.hairColor, entry.defaults.hairColor),
-    hairMaterial: hairMat,
-    eyeColor: eyeHex,
-    irisColor: eyeHex,
-    outfit: typeof cust.outfit === "string" ? cust.outfit.slice(0, 32) : void 0,
-    outfitColor: primaryHex,
-    outfitPrimary: primaryHex,
-    outfitSecondary: safeOptionalColor(cust.outfitSecondary, entry.defaults.outfitSecondary),
-    pantsColor: safeOptionalColor(cust.pantsColor, entry.defaults.pantsColor),
-    shoesColor: safeOptionalColor(cust.shoesColor, entry.defaults.shoesColor),
-    accessories
-  };
-  if (hairHighlightIntensity !== void 0) customization.hairHighlightIntensity = hairHighlightIntensity;
-  const skinSub = safeEnum(cust.skinSubsurface, ALLOWED_SKIN_SUBSURFACE);
-  if (skinSub) customization.skinSubsurface = skinSub;
-  const eyeStyle = safeEnum(cust.eyeStyle, ALLOWED_EYE_STYLES);
-  if (eyeStyle) customization.eyeStyle = eyeStyle;
-  const eyeGaze = safeEnum(cust.eyeGazeMode, ALLOWED_EYE_GAZE);
-  if (eyeGaze) customization.eyeGazeMode = eyeGaze;
-  const fabric = safeEnum(cust.fabricPreset, ALLOWED_FABRIC_PRESETS);
-  if (fabric) customization.fabricPreset = fabric;
-  const accFinish = safeEnum(cust.accessoryFinish, ALLOWED_ACCESSORY_FINISHES);
-  if (accFinish) customization.accessoryFinish = accFinish;
-  const emblem = safeEnum(cust.emblemDecal, ALLOWED_EMBLEM_DECALS);
-  if (emblem) customization.emblemDecal = emblem;
-  const aura = safeEnum(cust.auraPreset, ALLOWED_AURA_PRESETS);
-  if (aura) customization.auraPreset = aura;
-  const studioEnv = safeEnum(cust.studioEnvironment, ALLOWED_STUDIO_ENVS);
-  if (studioEnv) customization.studioEnvironment = studioEnv;
-  const expression = safeEnum(cust.expression, ALLOWED_EXPRESSIONS);
-  if (expression) customization.expression = expression;
   return {
     avatarId: entry.id,
     modelUrl: entry.modelUrl,
     // Authoritative catalog URL only
-    customization,
+    customization: {
+      hairstyle: typeof cust.hairstyle === "string" ? cust.hairstyle.slice(0, 32) : void 0,
+      hairColor: safeColor(cust.hairColor, entry.defaults.hairColor),
+      hairMaterial: hairMat,
+      eyeColor: eyeHex,
+      irisColor: eyeHex,
+      outfit: typeof cust.outfit === "string" ? cust.outfit.slice(0, 32) : void 0,
+      outfitColor: primaryHex,
+      outfitPrimary: primaryHex,
+      outfitSecondary: safeOptionalColor(cust.outfitSecondary, entry.defaults.outfitSecondary),
+      pantsColor: safeOptionalColor(cust.pantsColor, entry.defaults.pantsColor),
+      shoesColor: safeOptionalColor(cust.shoesColor, entry.defaults.shoesColor),
+      accessories
+    },
     updatedAt: typeof obj.updatedAt === "number" && Number.isFinite(obj.updatedAt) ? obj.updatedAt : Date.now()
   };
 }
@@ -9446,6 +9384,19 @@ function rateLimiter(options = {}) {
     };
     const store = options.store ?? getSharedRateLimitStore();
     if (!store) {
+      if (failurePolicy === "fail_closed") {
+        res.setHeader("X-RateLimit-Store", "unavailable");
+        res.status(503).json({
+          error: "Rate limit service temporarily unavailable. Please retry shortly.",
+          code: "RATE_LIMIT_STORE_UNAVAILABLE"
+        });
+        return;
+      }
+      if (failurePolicy === "strict_local_fallback") {
+        const strictLimit = Math.max(1, Math.floor(maxRequests / 2));
+        applyResult(incrementInMemory(key, windowMs), strictLimit, "local_fallback_strict");
+        return;
+      }
       applyResult(incrementInMemory(key, windowMs), maxRequests, "local_fallback");
       return;
     }
@@ -13158,6 +13109,14 @@ var V18StorageService = class {
     if (this.customFirestore) return true;
     return hasServiceAccountCredentials();
   }
+  assertFallbackAllowed() {
+    if (isProductionVercelRuntime() && !process.env.DATA_DIR && !process.env.FOCUSFLOW_ALLOW_EPHEMERAL_JSON_FALLBACK) {
+      throw new PersistenceDegradedError(
+        "Production Vercel persistence requires Firebase Admin credentials; ephemeral /tmp JSON fallback is disabled.",
+        dbService.getDatabaseFile()
+      );
+    }
+  }
   get firestore() {
     if (this.customFirestore) return this.customFirestore;
     return getAdminFirestore();
@@ -13172,13 +13131,19 @@ var V18StorageService = class {
         const snap = await this.firestore.collection("users").doc(userId).collection("skill_nodes").get();
         return snap.docs.map((d) => d.data());
       } catch (err) {
+        this.assertFallbackAllowed();
         console.warn(`[V18Storage] Firestore getSkillNodes failed for ${userId}:`, err);
       }
+    } else {
+      this.assertFallbackAllowed();
     }
     return dbService.getSkillNodes(userId);
   }
   async getSkillNode(userId, id) {
     if (!userId || !id) return null;
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       try {
         const docSnap = await this.firestore.collection("users").doc(userId).collection("skill_nodes").doc(id).get();
@@ -13186,6 +13151,7 @@ var V18StorageService = class {
           return docSnap.data();
         }
       } catch (err) {
+        this.assertFallbackAllowed();
         console.warn(`[V18Storage] Firestore getSkillNode failed for ${userId}/${id}:`, err);
       }
     }
@@ -13197,6 +13163,9 @@ var V18StorageService = class {
       ...node,
       userId
     };
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       const docRef = this.firestore.collection("users").doc(userId).collection("skill_nodes").doc(safeNode.id);
       const existingDoc = await docRef.get();
@@ -13225,6 +13194,9 @@ var V18StorageService = class {
     return this.saveSkillNode(userId, merged);
   }
   async deleteSkillNode(userId, id) {
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     let deleted = false;
     const localDeleted = wrapDbCall(() => dbService.deleteSkillNode(id, userId));
     if (this.isFirestoreAuthoritative()) {
@@ -13242,6 +13214,9 @@ var V18StorageService = class {
   // -------------------------------------------------------------
   async getWhiteboardDrawings(userId) {
     if (!userId) return [];
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       try {
         const snap = await this.firestore.collection("users").doc(userId).collection("whiteboard_drawings").orderBy("createdAt", "desc").get();
@@ -13251,6 +13226,7 @@ var V18StorageService = class {
           const snap = await this.firestore.collection("users").doc(userId).collection("whiteboard_drawings").get();
           return snap.docs.map((d) => d.data());
         } catch {
+          this.assertFallbackAllowed();
           console.warn(`[V18Storage] Firestore getWhiteboardDrawings failed for ${userId}`);
         }
       }
@@ -13259,6 +13235,9 @@ var V18StorageService = class {
   }
   async getWhiteboardDrawing(userId, id) {
     if (!userId || !id) return null;
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       try {
         const docSnap = await this.firestore.collection("users").doc(userId).collection("whiteboard_drawings").doc(id).get();
@@ -13266,6 +13245,7 @@ var V18StorageService = class {
           return docSnap.data();
         }
       } catch (err) {
+        this.assertFallbackAllowed();
         console.warn(`[V18Storage] Firestore getWhiteboardDrawing failed for ${userId}/${id}:`, err);
       }
     }
@@ -13277,6 +13257,9 @@ var V18StorageService = class {
       ...drawing,
       userId
     };
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       const docRef = this.firestore.collection("users").doc(userId).collection("whiteboard_drawings").doc(safeDrawing.id);
       const existingDoc = await docRef.get();
@@ -13306,6 +13289,9 @@ var V18StorageService = class {
     return this.saveWhiteboardDrawing(userId, merged);
   }
   async deleteWhiteboardDrawing(userId, id) {
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     let deleted = false;
     const localDeleted = wrapDbCall(() => dbService.deleteWhiteboardDrawing(id, userId));
     if (this.isFirestoreAuthoritative()) {
@@ -13323,11 +13309,15 @@ var V18StorageService = class {
   // -------------------------------------------------------------
   async getExamSimulations(userId) {
     if (!userId) return [];
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       try {
         const snap = await this.firestore.collection("users").doc(userId).collection("exam_simulations").get();
         return snap.docs.map((d) => d.data());
       } catch (err) {
+        this.assertFallbackAllowed();
         console.warn(`[V18Storage] Firestore getExamSimulations failed for ${userId}:`, err);
       }
     }
@@ -13335,6 +13325,9 @@ var V18StorageService = class {
   }
   async getExamSimulation(userId, id) {
     if (!userId || !id) return null;
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       try {
         const docSnap = await this.firestore.collection("users").doc(userId).collection("exam_simulations").doc(id).get();
@@ -13342,6 +13335,7 @@ var V18StorageService = class {
           return docSnap.data();
         }
       } catch (err) {
+        this.assertFallbackAllowed();
         console.warn(`[V18Storage] Firestore getExamSimulation failed for ${userId}/${id}:`, err);
       }
     }
@@ -13353,6 +13347,9 @@ var V18StorageService = class {
       ...sim,
       userId
     };
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       const docRef = this.firestore.collection("users").doc(userId).collection("exam_simulations").doc(safeSim.id);
       const existingDoc = await docRef.get();
@@ -13381,6 +13378,9 @@ var V18StorageService = class {
     return this.saveExamSimulation(userId, merged);
   }
   async deleteExamSimulation(userId, id) {
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     let deleted = false;
     const localDeleted = wrapDbCall(() => dbService.deleteExamSimulation(id, userId));
     if (this.isFirestoreAuthoritative()) {
@@ -13398,6 +13398,9 @@ var V18StorageService = class {
   // -------------------------------------------------------------
   async getDecisionEntries(userId) {
     if (!userId) return [];
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       try {
         const snap = await this.firestore.collection("users").doc(userId).collection("decision_entries").orderBy("createdAt", "desc").get();
@@ -13407,6 +13410,7 @@ var V18StorageService = class {
           const snap = await this.firestore.collection("users").doc(userId).collection("decision_entries").get();
           return snap.docs.map((d) => d.data());
         } catch (err) {
+          this.assertFallbackAllowed();
           console.warn(`[V18Storage] Firestore getDecisionEntries failed for ${userId}:`, err);
         }
       }
@@ -13415,6 +13419,9 @@ var V18StorageService = class {
   }
   async getDecisionEntry(userId, id) {
     if (!userId || !id) return null;
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       try {
         const docSnap = await this.firestore.collection("users").doc(userId).collection("decision_entries").doc(id).get();
@@ -13422,6 +13429,7 @@ var V18StorageService = class {
           return docSnap.data();
         }
       } catch (err) {
+        this.assertFallbackAllowed();
         console.warn(`[V18Storage] Firestore getDecisionEntry failed for ${userId}/${id}:`, err);
       }
     }
@@ -13433,6 +13441,9 @@ var V18StorageService = class {
       ...entry,
       userId
     };
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       const docRef = this.firestore.collection("users").doc(userId).collection("decision_entries").doc(safeEntry.id);
       const existingDoc = await docRef.get();
@@ -13461,6 +13472,9 @@ var V18StorageService = class {
     return this.saveDecisionEntry(userId, merged);
   }
   async deleteDecisionEntry(userId, id) {
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     let deleted = false;
     const localDeleted = wrapDbCall(() => dbService.deleteDecisionEntry(id, userId));
     if (this.isFirestoreAuthoritative()) {
@@ -13478,6 +13492,9 @@ var V18StorageService = class {
   // -------------------------------------------------------------
   async getDoomscrollLogs(userId) {
     if (!userId) return [];
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       try {
         const snap = await this.firestore.collection("users").doc(userId).collection("doomscroll_logs").orderBy("createdAt", "desc").get();
@@ -13495,6 +13512,9 @@ var V18StorageService = class {
   }
   async getDoomscrollLog(userId, id) {
     if (!userId || !id) return null;
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       try {
         const docSnap = await this.firestore.collection("users").doc(userId).collection("doomscroll_logs").doc(id).get();
@@ -13509,6 +13529,9 @@ var V18StorageService = class {
   }
   async saveDoomscrollLog(userId, log) {
     if (!userId) throw new StorageOwnershipError("Authentication required");
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     const safeLog = {
       ...log,
       userId
@@ -13534,6 +13557,9 @@ var V18StorageService = class {
     return this.saveDoomscrollLog(userId, merged);
   }
   async deleteDoomscrollLog(userId, id) {
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     let deleted = false;
     const localDeleted = wrapDbCall(() => dbService.deleteDoomscrollLog(id, userId));
     if (this.isFirestoreAuthoritative()) {
@@ -13548,6 +13574,9 @@ var V18StorageService = class {
   }
   async clearDoomscrollLogs(userId) {
     if (!userId) return false;
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       try {
         const snap = await this.firestore.collection("users").doc(userId).collection("doomscroll_logs").get();
@@ -13570,6 +13599,9 @@ var V18StorageService = class {
   // -------------------------------------------------------------
   async getLifeMilestones(userId) {
     if (!userId) return [];
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       try {
         const snap = await this.firestore.collection("users").doc(userId).collection("life_milestones").get();
@@ -13582,6 +13614,9 @@ var V18StorageService = class {
   }
   async getLifeMilestone(userId, id) {
     if (!userId || !id) return null;
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       try {
         const docSnap = await this.firestore.collection("users").doc(userId).collection("life_milestones").doc(id).get();
@@ -13596,6 +13631,9 @@ var V18StorageService = class {
   }
   async saveLifeMilestone(userId, milestone) {
     if (!userId) throw new StorageOwnershipError("Authentication required");
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     const safeMilestone = {
       ...milestone,
       userId
@@ -13627,6 +13665,9 @@ var V18StorageService = class {
     return this.saveLifeMilestone(userId, merged);
   }
   async deleteLifeMilestone(userId, id) {
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     let deleted = false;
     const localDeleted = wrapDbCall(() => dbService.deleteLifeMilestone(id, userId));
     if (this.isFirestoreAuthoritative()) {
@@ -13644,6 +13685,9 @@ var V18StorageService = class {
   // -------------------------------------------------------------
   async getTimeCapsules(userId) {
     if (!userId) return [];
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       try {
         const snap = await this.firestore.collection("users").doc(userId).collection("time_capsules").orderBy("createdAt", "desc").get();
@@ -13661,6 +13705,9 @@ var V18StorageService = class {
   }
   async getTimeCapsule(userId, id) {
     if (!userId || !id) return null;
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       try {
         const docSnap = await this.firestore.collection("users").doc(userId).collection("time_capsules").doc(id).get();
@@ -13675,6 +13722,9 @@ var V18StorageService = class {
   }
   async saveTimeCapsule(userId, capsule) {
     if (!userId) throw new StorageOwnershipError("Authentication required");
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     const safeCapsule = {
       ...capsule,
       userId
@@ -13707,6 +13757,9 @@ var V18StorageService = class {
     return this.saveTimeCapsule(userId, merged);
   }
   async deleteTimeCapsule(userId, id) {
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     let deleted = false;
     const localDeleted = wrapDbCall(() => dbService.deleteTimeCapsule(id, userId));
     if (this.isFirestoreAuthoritative()) {
@@ -13724,6 +13777,9 @@ var V18StorageService = class {
   // -------------------------------------------------------------
   async getEmergencyProfile(userId) {
     if (!userId) return null;
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     if (this.isFirestoreAuthoritative()) {
       try {
         const docSnap = await this.firestore.collection("users").doc(userId).collection("emergency_profile").doc("default").get();
@@ -13738,6 +13794,9 @@ var V18StorageService = class {
   }
   async saveEmergencyProfile(userId, profile) {
     if (!userId) throw new StorageOwnershipError("Authentication required");
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     const safeProfile = {
       ...profile,
       id: `ep_${userId}`,
@@ -13752,6 +13811,9 @@ var V18StorageService = class {
   }
   async deleteEmergencyProfile(userId) {
     if (!userId) return false;
+    if (!this.isFirestoreAuthoritative()) {
+      this.assertFallbackAllowed();
+    }
     let deleted = false;
     const localDeleted = wrapDbCall(() => dbService.deleteEmergencyProfile(userId));
     if (this.isFirestoreAuthoritative()) {
@@ -18329,7 +18391,12 @@ async function syncWithDeviceToken(params) {
 var wellbeingConnectPublicRouter = Router5();
 wellbeingConnectPublicRouter.post(
   "/wellbeing/connect/redeem",
-  rateLimiter({ windowMs: 6e4, maxRequests: 20, message: "Too many code attempts. Please wait a minute." }),
+  rateLimiter({
+    windowMs: 6e4,
+    maxRequests: 10,
+    keyPrefix: "wb_connect_redeem",
+    message: "Too many code attempts. Please wait a minute."
+  }),
   async (req, res) => {
     try {
       const body = req.body && typeof req.body === "object" ? req.body : {};
@@ -21740,7 +21807,13 @@ financeRouter.delete("/subscriptions/:id", asyncHandler(async (req, res, next) =
 
 // server/gamificationFirestoreStore.ts
 function isDurableFirebaseUserId(userId) {
-  return Boolean(userId && !userId.startsWith("guest_") && userId !== "default_user");
+  if (!userId || typeof userId !== "string") return false;
+  const trimmed = userId.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith("guest_") || trimmed.startsWith("gst_") || trimmed === "usr_guest" || trimmed === "default_user") {
+    return false;
+  }
+  return true;
 }
 function isProductionRuntime() {
   return process.env.VERCEL === "1" || Boolean(process.env.VERCEL_ENV);
@@ -23784,31 +23857,36 @@ async function loadUnifiedServerState(db, userId) {
   const { rawDoc } = await readAndHydrateGamificationStateDoc(db, userId);
   const timezone = getUserTimezone(db, userId);
   const baseline = buildBaselineUnifiedServerState(db, userId);
-  const mem = MEMORY_UNIFIED_STATES.get(userId);
   if (!isDurableFirebaseUserId(userId) || !hasServiceAccountCredentials()) {
     if (isDurableFirebaseUserId(userId) && isProductionRuntime2()) {
       throw new GamificationPersistenceError(
         "Firebase Admin credentials missing in production; refusing ephemeral storage for Unified RPG state."
       );
     }
+    const mem = MEMORY_UNIFIED_STATES.get(userId);
     const normalized2 = normalizeUnifiedServerState(mem, baseline, timezone);
     MEMORY_UNIFIED_STATES.set(userId, normalized2);
     return normalized2;
   }
   const docData = rawDoc;
-  const normalized = normalizeUnifiedServerState(docData?.unifiedState ?? mem, baseline, timezone);
-  MEMORY_UNIFIED_STATES.set(userId, normalized);
+  if (!docData) {
+    MEMORY_UNIFIED_STATES.delete(userId);
+  }
+  const normalized = normalizeUnifiedServerState(docData?.unifiedState, baseline, timezone);
+  if (docData?.unifiedState) {
+    MEMORY_UNIFIED_STATES.set(userId, normalized);
+  }
   return normalized;
 }
 async function runUnifiedStateMutation(db, userId, mutator) {
   const timezone = getUserTimezone(db, userId);
-  const baseline = buildBaselineUnifiedServerState(db, userId);
   if (!isDurableFirebaseUserId(userId) || !hasServiceAccountCredentials()) {
     if (isDurableFirebaseUserId(userId) && isProductionRuntime2()) {
       throw new GamificationPersistenceError(
         "Firebase Admin credentials missing in production; refusing ephemeral write for Unified RPG state."
       );
     }
+    const baseline = buildBaselineUnifiedServerState(db, userId);
     const current = normalizeUnifiedServerState(MEMORY_UNIFIED_STATES.get(userId), baseline, timezone);
     const { next, result, changed } = mutator(current, timezone);
     if (changed) {
@@ -23826,11 +23904,25 @@ async function runUnifiedStateMutation(db, userId, mutator) {
       committedState = null;
       const snap = await tx.get(stateRef);
       const docData = snap.exists ? snap.data() : void 0;
-      const current = normalizeUnifiedServerState(
-        docData?.unifiedState ?? MEMORY_UNIFIED_STATES.get(userId),
-        baseline,
-        timezone
-      );
+      if (!snap.exists) {
+        MEMORY_UNIFIED_STATES.delete(userId);
+      } else if (docData?.profile && typeof docData.profile.totalXP === "number") {
+        db.gamificationProfiles = db.gamificationProfiles || [];
+        const existingIdx = db.gamificationProfiles.findIndex((p) => p.userId === userId);
+        if (existingIdx >= 0) {
+          db.gamificationProfiles[existingIdx] = {
+            ...db.gamificationProfiles[existingIdx],
+            ...docData.profile
+          };
+        } else {
+          db.gamificationProfiles.push({
+            userId,
+            ...docData.profile
+          });
+        }
+      }
+      const baseline = buildBaselineUnifiedServerState(db, userId);
+      const current = normalizeUnifiedServerState(docData?.unifiedState, baseline, timezone);
       const { next, result: txResult, changed } = mutator(current, timezone);
       if (changed) {
         const stamped = {
@@ -24053,6 +24145,7 @@ async function verifyUnifiedEventAgainstDatabase(db, userId, event) {
     if (!Number.isInteger(milestone) || !Object.prototype.hasOwnProperty.call(STREAK_REWARDS, milestone)) {
       return { ok: false, reason: "invalid_streak_milestone" };
     }
+    await readAndHydrateGamificationStateDoc(db, userId);
     const profile = (db.gamificationProfiles || []).find((p) => p.userId === userId);
     if (!profile || Math.max(profile.currentStreak || 0, profile.longestStreak || 0) < milestone) {
       return { ok: false, reason: "unverified_source_record" };
@@ -25081,7 +25174,7 @@ function buildSeededBaselineBundle(userId, records, now = /* @__PURE__ */ new Da
       ...completedTasks.map((t) => `task:${t.id}`),
       ...completedPlanTasks.map((pt) => `plan:${pt.id}`),
       ...completedRevisions.map((r) => `revision:${r.id}`),
-      ...completedStudyGoals.map((g) => `study_goal:${g.id}`),
+      ...completedStudyGoals.map((g) => `goal:${g.id}`),
       ...habitSourceKeys
     ])
   );
@@ -28296,6 +28389,26 @@ vaultRouter.post("/joint-vaults/:vaultId/archive", asyncHandler(async (req, res)
 
 // server/routes/sonGemini.routes.ts
 var sonGeminiRouter = Router6();
+sonGeminiRouter.use((req, res, next) => {
+  if (!req.path.startsWith("/son-gemini")) {
+    next();
+    return;
+  }
+  const serverEnabled = String(process.env.FOCUSFLOW_AI_SERVER_ENABLED || "").toLowerCase() === "true";
+  if (!serverEnabled) {
+    res.status(503).json({
+      error: "AI_TEMPORARILY_LOCKED",
+      message: "AI features are temporarily unavailable."
+    });
+    return;
+  }
+  const auth = getAuth(req);
+  if (!auth?.userId || auth.isGuest) {
+    res.status(403).json({ error: "Authenticated account required for AI endpoints." });
+    return;
+  }
+  next();
+});
 var DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
 var DEFAULT_FREEAI_BASE_URL = "https://www.freeai.com/api/v1";
 var DEFAULT_FREEAI_MODEL = "auto/coding:free";
@@ -29563,6 +29676,26 @@ async function invokeIntelligenceEmbeddings(params) {
 
 // server/routes/intelligence.routes.ts
 var intelligenceRouter = Router6();
+intelligenceRouter.use((req, res, next) => {
+  if (!req.path.startsWith("/intelligence")) {
+    next();
+    return;
+  }
+  const serverEnabled = String(process.env.FOCUSFLOW_AI_SERVER_ENABLED || "").toLowerCase() === "true";
+  if (!serverEnabled) {
+    res.status(503).json({
+      error: "AI_TEMPORARILY_LOCKED",
+      message: "AI features are temporarily unavailable."
+    });
+    return;
+  }
+  const auth = getAuth(req);
+  if (!auth?.userId || auth.isGuest) {
+    res.status(403).json({ error: "Authenticated account required for AI endpoints." });
+    return;
+  }
+  next();
+});
 var MAX_MESSAGES = 24;
 var MAX_MESSAGE_CHARS = 8e3;
 var MAX_CONTEXT_CHARS = 6e3;
@@ -29784,14 +29917,17 @@ intelligenceRouter.post(
       return;
     }
     try {
+      const cfg = readIntelligenceConfig();
       const result = await invokeIntelligenceEmbeddings({
         input: validInput,
-        model: typeof body.model === "string" ? body.model : void 0
+        model: typeof body.model === "string" ? body.model : void 0,
+        config: cfg
       });
       res.json(result);
     } catch (err) {
+      const cfg = readIntelligenceConfig();
       const msg = err instanceof Error ? err.message : "embeddings_error";
-      res.status(msg === "invalid_api_key" ? 401 : 502).json({ error: redactSecrets(msg) });
+      res.status(msg === "invalid_api_key" ? 401 : 502).json({ error: redactSecrets(msg, cfg.apiKey) });
     }
   })
 );
@@ -30695,22 +30831,56 @@ function buildHealthPayload(options = {}) {
   }
   return payload;
 }
-function buildReadinessPayload(options = {}) {
+function isProductionDeployment() {
+  return process.env.VERCEL_ENV === "production" || process.env.VERCEL === "1" && process.env.NODE_ENV === "production" || process.env.NODE_ENV === "production";
+}
+async function evaluateReadiness(options = {}) {
   const rlStatus = getRateLimitStoreStatus();
   const sha = getDeploymentSha();
   const firebaseProjectConfigured = Boolean(
     process.env.FIREBASE_PROJECT_ID?.trim() || process.env.VITE_FIREBASE_PROJECT_ID?.trim() || process.env.GCLOUD_PROJECT?.trim()
   );
+  const firebaseAdminConfigured = hasServiceAccountCredentials();
+  const timeoutMs = Math.max(200, Math.min(options.timeoutMs ?? 2500, 1e4));
+  let firestoreReachable = null;
+  if (options.probeFirestore || firebaseAdminConfigured) {
+    let timer;
+    try {
+      const probe = options.probeFirestore ? options.probeFirestore() : getAdminFirestore().doc("_health/readiness").get().then(() => void 0);
+      await Promise.race([
+        probe,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error("readiness_timeout")), timeoutMs);
+        })
+      ]);
+      firestoreReachable = true;
+    } catch {
+      firestoreReachable = false;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  const isProd = isProductionDeployment();
+  const firebaseMissingOrUnreachable = !firebaseProjectConfigured || !firebaseAdminConfigured || firestoreReachable === false;
+  const rateLimitUnavailable = rlStatus.status === "unavailable";
+  const failingRequiredProd = isProd && (firebaseMissingOrUnreachable || rateLimitUnavailable);
+  const httpStatus = failingRequiredProd || rateLimitUnavailable ? 503 : 200;
+  const status = failingRequiredProd ? "not_ready" : rateLimitUnavailable ? "degraded" : "ready";
   return {
-    status: rlStatus.status === "unavailable" ? "degraded" : "ready",
-    timestamp: (/* @__PURE__ */ new Date()).toISOString(),
-    version: getCanonicalAppVersion(),
-    ...options.platform ? { platform: options.platform } : {},
-    ...sha ? { deploymentSha: sha } : {},
-    checks: {
-      firebaseProjectConfigured,
-      rateLimitStore: rlStatus.status,
-      sharedRateLimitConfigured: rlStatus.configured
+    httpStatus,
+    payload: {
+      status,
+      timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+      version: getCanonicalAppVersion(),
+      ...options.platform ? { platform: options.platform } : {},
+      ...sha ? { deploymentSha: sha } : {},
+      checks: {
+        firebaseProjectConfigured,
+        firebaseAdminConfigured,
+        firestoreReachable,
+        rateLimitStore: rlStatus.status,
+        sharedRateLimitConfigured: rlStatus.configured
+      }
     }
   };
 }
@@ -30725,8 +30895,9 @@ app.use(express.json({ limit: "5mb" }));
 var healthCheck = (_req, res) => {
   res.status(200).json(buildHealthPayload({ platform: "vercel-serverless" }));
 };
-var readinessCheck = (_req, res) => {
-  res.status(200).json(buildReadinessPayload({ platform: "vercel-serverless" }));
+var readinessCheck = async (_req, res) => {
+  const { httpStatus, payload } = await evaluateReadiness({ platform: "vercel-serverless" });
+  res.status(httpStatus).json(payload);
 };
 app.get("/health", healthCheck);
 app.get("/api/health", healthCheck);

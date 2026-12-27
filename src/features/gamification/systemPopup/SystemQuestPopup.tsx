@@ -510,7 +510,9 @@ export const SystemQuestPopup: React.FC = () => {
   }, [isActuallyVisible, current, isLevelUp, isAchievementUnlock]);
 
   const handleToggleMute = () => {
-    const nextMuted = !state.prefs.soundMuted;
+    const audioPrefs = loadSystemAudioPrefs(uid);
+    const effectiveMuted = state.prefs.soundMuted || audioPrefs.muted;
+    const nextMuted = !effectiveMuted;
     saveSystemAudioPrefs(uid, { muted: nextMuted });
     if (nextMuted) stopAllSystemVoice();
     setState(updateSystemPopupPrefs(uid, { soundMuted: nextMuted }));
@@ -566,7 +568,7 @@ export const SystemQuestPopup: React.FC = () => {
             tasksError={briefingError}
             tasksSourceLabel={briefingSourceLabel}
             audioState={audioState}
-            muted={state.prefs.soundMuted}
+            muted={state.prefs.soundMuted || loadSystemAudioPrefs(uid).muted}
             voiceEnabled={voiceEnabled}
             noAnim={noAnim}
             onToggleMute={handleToggleMute}

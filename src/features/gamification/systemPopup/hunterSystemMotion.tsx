@@ -147,9 +147,9 @@ export const HunterCountUpNumber: React.FC<{
     const from = hasMountedRef.current ? (prevRef.current ?? 0) : 0;
     const effectiveDelay = hasMountedRef.current ? 0 : delay;
     hasMountedRef.current = true;
-    prevRef.current = value;
 
     if (from === value) {
+      prevRef.current = value;
       setDisplay(value);
       return;
     }
@@ -160,9 +160,12 @@ export const HunterCountUpNumber: React.FC<{
       delay: effectiveDelay,
       ease: HUNTER_EASE_OUT,
       onUpdate: (latest) => {
-        setDisplay(Math.round(latest));
+        const rounded = Math.round(latest);
+        prevRef.current = rounded;
+        setDisplay(rounded);
       },
       onComplete: () => {
+        prevRef.current = value;
         setDisplay(value);
         setSettledGlow(true);
         glowTimer = setTimeout(() => setSettledGlow(false), 620);

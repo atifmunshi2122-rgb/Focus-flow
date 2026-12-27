@@ -386,6 +386,12 @@ export function createLocalAiBridgeServer(options = {}) {
         const json = await upstream.json();
         sendJson(res, 200, json);
       } catch (err) {
+        if (res.headersSent) {
+          if (!res.writableEnded && !res.destroyed) {
+            res.end();
+          }
+          return;
+        }
         const isAbort = err instanceof Error && err.name === 'AbortError';
         sendJson(res, isAbort ? 504 : 502, {
           error: isAbort ? 'gateway_timeout' : 'LOCAL AI OFFLINE',

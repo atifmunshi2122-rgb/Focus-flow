@@ -10,6 +10,29 @@ import type { Request, Response } from './shared.js';
 
 export const sonGeminiRouter = Router();
 
+// Server-side enforcement of the temporary AI lock (mirrors src/config/aiFeatureFlag.ts).
+// Set `FOCUSFLOW_AI_SERVER_ENABLED=true` ONLY when intentionally re-enabling AI.
+sonGeminiRouter.use((req: Request, res: Response, next) => {
+  if (!req.path.startsWith('/son-gemini')) {
+    next();
+    return;
+  }
+  const serverEnabled = String(process.env.FOCUSFLOW_AI_SERVER_ENABLED || '').toLowerCase() === 'true';
+  if (!serverEnabled) {
+    res.status(503).json({
+      error: 'AI_TEMPORARILY_LOCKED',
+      message: 'AI features are temporarily unavailable.',
+    });
+    return;
+  }
+  const auth = getAuth(req);
+  if (!auth?.userId || auth.isGuest) {
+    res.status(403).json({ error: 'Authenticated account required for AI endpoints.' });
+    return;
+  }
+  next();
+});
+
 // ----------------------------------------------------
 // FocusFlow AI (Son Gemini AI) — Server-Side Multi-Provider Proxy
 // Supports TWO deliberate providers (never silently switching on error):

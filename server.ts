@@ -4,7 +4,7 @@ import { fileURLToPath } from 'url';
 import { apiRouter } from './server/routes.js';
 import { securityHeaders, corsHandler, errorHandler, configureTrustProxy } from './server/security.js';
 import { requestContextMiddleware } from './server/observability.js';
-import { buildHealthPayload, buildReadinessPayload } from './server/version.js';
+import { buildHealthPayload, evaluateReadiness } from './server/version.js';
 import { setupGracefulShutdown } from './server/shutdown.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -29,8 +29,9 @@ async function startServer() {
   const healthCheck = (_req: express.Request, res: express.Response) => {
     res.status(200).json(buildHealthPayload({ includeEnvironment: !isProd }));
   };
-  const readinessCheck = (_req: express.Request, res: express.Response) => {
-    res.status(200).json(buildReadinessPayload({ platform: 'local' }));
+  const readinessCheck = async (_req: express.Request, res: express.Response) => {
+    const { httpStatus, payload } = await evaluateReadiness({ platform: 'local' });
+    res.status(httpStatus).json(payload);
   };
   app.get('/health', healthCheck);
   app.get('/api/health', healthCheck);

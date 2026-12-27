@@ -500,26 +500,102 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
   const [showMoreTasks, setShowMoreTasks] = useState(false);
   const [missionFilter, setMissionFilter] = useState<MissionFilter>('all');
   const [missionCategory, setMissionCategory] = useState<string>('all');
-  const [parallaxOffset, setParallaxOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [recentlyCompletedIds, setRecentlyCompletedIds] = useState<Set<string>>(() => new Set());
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const parallaxRafRef = useRef<number | null>(null);
+  const parallaxPendingRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const prevMissionDoneRef = useRef<Map<string, boolean> | null>(null);
+  const completionTimersRef = useRef<Set<number>>(new Set());
+
+  useEffect(() => {
+    const timers = completionTimersRef.current;
+    return () => {
+      for (const t of timers) window.clearTimeout(t);
+      timers.clear();
+      if (parallaxRafRef.current !== null) {
+        window.cancelAnimationFrame(parallaxRafRef.current);
+        parallaxRafRef.current = null;
+      }
+    };
+  }, []);
   const isTouchDevice = useIsTouchDevice();
 
-  // Escape dismissal + focus management (move focus into dialog & restore on unmount)
+  // Escape dismissal, Tab/Shift+Tab focus trap, inert background, and focus restoration
   useEffect(() => {
     const previouslyFocused =
       typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
-    dialogRef.current?.focus();
+    const dialogEl = dialogRef.current;
+    dialogEl?.focus();
+
+    // Mark background siblings along the ancestor chain as inert while the modal is open
+    const inertedElements: HTMLElement[] = [];
+    if (dialogEl && typeof document !== 'undefined') {
+      let current: HTMLElement | null = dialogEl;
+      while (current && current !== document.body) {
+        const parentEl: HTMLElement | null = current.parentElement;
+        if (parentEl) {
+          for (const child of Array.from(parentEl.children)) {
+            if (child instanceof HTMLElement && child !== current && !child.inert) {
+              child.inert = true;
+              inertedElements.push(child);
+            }
+          }
+        }
+        current = parentEl;
+      }
+    }
+
+    const getFocusableElements = (): HTMLElement[] => {
+      if (!dialogEl) return [];
+      const selector = [
+        'a[href]',
+        'button:not([disabled])',
+        'input:not([disabled])',
+        'select:not([disabled])',
+        'textarea:not([disabled])',
+        '[tabindex]:not([tabindex="-1"])',
+      ].join(',');
+      return Array.from(dialogEl.querySelectorAll<HTMLElement>(selector)).filter(
+        (el) => !el.hasAttribute('disabled') && el.getAttribute('aria-hidden') !== 'true' && el.offsetParent !== null
+      );
+    };
 
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onDismiss();
+      if (e.key === 'Escape') {
+        onDismiss();
+        return;
+      }
+      if (e.key !== 'Tab' || !dialogEl) return;
+
+      const focusables = getFocusableElements();
+      if (focusables.length === 0) {
+        e.preventDefault();
+        dialogEl.focus();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+
+      if (e.shiftKey) {
+        if (!active || active === first || active === dialogEl || !dialogEl.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (!active || active === last || !dialogEl.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      }
     };
+
     window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('keydown', onKey);
+      for (const el of inertedElements) {
+        el.inert = false;
+      }
       previouslyFocused?.focus?.();
     };
   }, [onDismiss]);
@@ -566,15 +642,27 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
     });
 
     const timer = window.setTimeout(() => {
+      completionTimersRef.current.delete(timer);
       setRecentlyCompletedIds((prev) => {
         const next = new Set(prev);
         for (const id of newlyCompleted) next.delete(id);
         return next;
       });
     }, 2200);
-
-    return () => window.clearTimeout(timer);
+    completionTimersRef.current.add(timer);
   }, [allMissionRows]);
+
+  const scheduleParallaxCssVars = (offset: { x: number; y: number }) => {
+    parallaxPendingRef.current = offset;
+    if (parallaxRafRef.current !== null) return;
+    parallaxRafRef.current = window.requestAnimationFrame(() => {
+      parallaxRafRef.current = null;
+      const el = dialogRef.current;
+      if (!el) return;
+      el.style.setProperty('--ff-px', `${parallaxPendingRef.current.x}px`);
+      el.style.setProperty('--ff-py', `${parallaxPendingRef.current.y}px`);
+    });
+  };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (noAnim || isTouchDevice || e.pointerType === 'touch') return;
@@ -582,13 +670,11 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
     if (!rect.width || !rect.height) return;
     const normX = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
     const normY = ((e.clientY - rect.top) / rect.height - 0.5) * 2;
-    setParallaxOffset(computeParallaxOffset(normX, normY, { isTouchDevice, noAnim, maxPx: 7 }));
+    scheduleParallaxCssVars(computeParallaxOffset(normX, normY, { isTouchDevice, noAnim, maxPx: 7 }));
   };
 
   const handlePointerLeave = () => {
-    if (parallaxOffset.x !== 0 || parallaxOffset.y !== 0) {
-      setParallaxOffset({ x: 0, y: 0 });
-    }
+    scheduleParallaxCssVars({ x: 0, y: 0 });
   };
 
   const filterCounts = useMemo(
@@ -734,7 +820,6 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
           accentHex={accentHex}
           noAnim={noAnim}
           isTouchDevice={isTouchDevice}
-          parallaxOffset={parallaxOffset}
         />
 
         {/* A. System Hero (Fixed Top Region) */}

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getRateLimitStoreStatus } from './security.js';
+import { getAdminFirestore, hasServiceAccountCredentials } from './firebaseAdmin.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -104,6 +105,7 @@ export function buildReadinessPayload(options: { platform?: 'local' | 'vercel-se
       process.env.VITE_FIREBASE_PROJECT_ID?.trim() ||
       process.env.GCLOUD_PROJECT?.trim()
   );
+  const firebaseAdminConfigured = hasServiceAccountCredentials();
 
   return {
     status: rlStatus.status === 'unavailable' ? 'degraded' : 'ready',
@@ -113,8 +115,99 @@ export function buildReadinessPayload(options: { platform?: 'local' | 'vercel-se
     ...(sha ? { deploymentSha: sha } : {}),
     checks: {
       firebaseProjectConfigured,
+      firebaseAdminConfigured,
       rateLimitStore: rlStatus.status,
       sharedRateLimitConfigured: rlStatus.configured,
+    },
+  };
+}
+
+export interface ReadinessEvaluationOptions {
+  platform?: 'local' | 'vercel-serverless';
+  timeoutMs?: number;
+  probeFirestore?: () => Promise<void>;
+}
+
+export interface ReadinessEvaluationResult {
+  httpStatus: 200 | 503;
+  payload: Record<string, unknown>;
+}
+
+function isProductionDeployment(): boolean {
+  return (
+    process.env.VERCEL_ENV === 'production' ||
+    (process.env.VERCEL === '1' && process.env.NODE_ENV === 'production') ||
+    process.env.NODE_ENV === 'production'
+  );
+}
+
+/**
+ * Secret-safe readiness check that verifies Firebase project config, Admin credentials,
+ * and Firestore connectivity with a bounded timeout. Returns HTTP 503 when a required
+ * production dependency is unavailable.
+ */
+export async function evaluateReadiness(
+  options: ReadinessEvaluationOptions = {}
+): Promise<ReadinessEvaluationResult> {
+  const rlStatus = getRateLimitStoreStatus();
+  const sha = getDeploymentSha();
+  const firebaseProjectConfigured = Boolean(
+    process.env.FIREBASE_PROJECT_ID?.trim() ||
+      process.env.VITE_FIREBASE_PROJECT_ID?.trim() ||
+      process.env.GCLOUD_PROJECT?.trim()
+  );
+  const firebaseAdminConfigured = hasServiceAccountCredentials();
+  const timeoutMs = Math.max(200, Math.min(options.timeoutMs ?? 2500, 10_000));
+
+  let firestoreReachable: boolean | null = null;
+  if (options.probeFirestore || firebaseAdminConfigured) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const probe = options.probeFirestore
+        ? options.probeFirestore()
+        : getAdminFirestore().doc('_health/readiness').get().then(() => undefined);
+      await Promise.race([
+        probe,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('readiness_timeout')), timeoutMs);
+        }),
+      ]);
+      firestoreReachable = true;
+    } catch {
+      firestoreReachable = false;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  const isProd = isProductionDeployment();
+  const firebaseMissingOrUnreachable =
+    !firebaseProjectConfigured || !firebaseAdminConfigured || firestoreReachable === false;
+  const rateLimitUnavailable = rlStatus.status === 'unavailable';
+
+  const failingRequiredProd = isProd && (firebaseMissingOrUnreachable || rateLimitUnavailable);
+  const httpStatus: 200 | 503 = failingRequiredProd || rateLimitUnavailable ? 503 : 200;
+  const status = failingRequiredProd
+    ? 'not_ready'
+    : rateLimitUnavailable
+      ? 'degraded'
+      : 'ready';
+
+  return {
+    httpStatus,
+    payload: {
+      status,
+      timestamp: new Date().toISOString(),
+      version: getCanonicalAppVersion(),
+      ...(options.platform ? { platform: options.platform } : {}),
+      ...(sha ? { deploymentSha: sha } : {}),
+      checks: {
+        firebaseProjectConfigured,
+        firebaseAdminConfigured,
+        firestoreReachable,
+        rateLimitStore: rlStatus.status,
+        sharedRateLimitConfigured: rlStatus.configured,
+      },
     },
   };
 }
