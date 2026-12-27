@@ -277,6 +277,8 @@ let lastPlaybackError: VoiceFailureCode | null = null;
 let gestureListenerInstalled = false;
 let voicesPreloadInstalled = false;
 let cachedVoices: SpeechSynthesisVoice[] = [];
+/** Strong reference prevents Chrome/Safari from garbage-collecting active utterances before onstart/onend. */
+let activeUtterance: SpeechSynthesisUtterance | null = null;
 let userGestureStartTimeoutMs = 1800;
 let autoplayStartTimeoutMs = 850;
 let speechStartGuardTimer: ReturnType<typeof setTimeout> | null = null;
@@ -387,6 +389,7 @@ export function resetSystemAudioEngineForTests(): void {
   lastPlaybackSource = 'none';
   lastPlaybackError = null;
   cachedVoices = [];
+  activeUtterance = null;
   userGestureStartTimeoutMs = 1800;
   autoplayStartTimeoutMs = 850;
   decodedVoiceCache.clear();
@@ -834,19 +837,25 @@ function scoreBrowserVoice(v: SpeechSynthesisVoice): number {
   const name = `${v.name} ${v.voiceURI}`.toLowerCase();
   const lang = (v.lang || '').toLowerCase();
   let score = 0;
+  // Strongly prefer local OS voices (macOS Daniel/Samantha, Windows/Linux local voices)
+  // because remote Chrome/Edge cloud voices frequently hang or fail silently without firing onstart.
+  if (v.localService === true) score += 45;
+  else if (v.localService === false) score -= 15;
   if (lang.startsWith('en-gb')) score += 20;
-  else if (lang.startsWith('en-us')) score += 16;
-  else if (lang.startsWith('en')) score += 10;
-  if (name.includes('natural') || name.includes('online')) score += 30;
-  if (name.includes('neural')) score += 25;
-  if (name.includes('google uk english male')) score += 28;
+  else if (lang.startsWith('en-us')) score += 18;
+  else if (lang.startsWith('en')) score += 12;
+  if (name.includes('natural') || name.includes('enhanced') || name.includes('premium')) score += 20;
+  if (name.includes('neural')) score += 15;
   if (
+    name.includes('daniel') ||
+    name.includes('samantha') ||
+    name.includes('karen') ||
     name.includes('ryan') ||
     name.includes('george') ||
-    name.includes('daniel') ||
     name.includes('arthur') ||
     name.includes('guy') ||
-    name.includes('christopher')
+    name.includes('christopher') ||
+    name.includes('aaron')
   ) {
     score += 18;
   }
@@ -943,7 +952,9 @@ function speakWithBrowserTts(
         // Continue; a failed cancellation must not crash the UI.
       }
     }
-    if (typeof synth.resume === 'function' && synth.paused) {
+    // Unconditionally call resume() when available — Chrome/macOS can silently stay paused
+    // even when synth.paused reports false.
+    if (typeof synth.resume === 'function') {
       try {
         synth.resume();
       } catch {
@@ -952,6 +963,7 @@ function speakWithBrowserTts(
     }
 
     const utter = new SpeechSynthesisUtterance(text);
+    activeUtterance = utter;
     const preferred =
       (prefs.selectedVoiceURI
         ? voices.find((v) => v.voiceURI === prefs.selectedVoiceURI)
@@ -977,6 +989,7 @@ function speakWithBrowserTts(
     };
 
     utter.onend = () => {
+      if (activeUtterance === utter) activeUtterance = null;
       if (!isCurrentAttempt()) return;
       clearSpeechStartGuard();
       isSpeaking = false;
@@ -991,6 +1004,7 @@ function speakWithBrowserTts(
     };
 
     utter.onerror = (ev) => {
+      if (activeUtterance === utter) activeUtterance = null;
       if (!isCurrentAttempt()) return;
       clearSpeechStartGuard();
       isSpeaking = false;
@@ -1104,6 +1118,7 @@ export function speakBriefingOnUserGesture(
 /** Immediately cancels browser speechSynthesis AND stops every active Web Audio SFX/MP3 source. */
 export function stopAllSystemAudio(): void {
   clearSpeechStartGuard();
+  activeUtterance = null;
   const wasActive = speechStatus === 'queued' || speechStatus === 'speaking';
   // Invalidate any in-flight utterance callbacks BEFORE native cancel() fires onerror/onend.
   lastSpeechAttemptId += 1;
