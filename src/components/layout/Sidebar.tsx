@@ -57,7 +57,6 @@ import {
   Home,
   Dumbbell,
   BookOpen,
-  Laptop,
   Briefcase,
   QrCode,
 } from 'lucide-react';
@@ -164,7 +163,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'habits', label: 'Habits & Streaks', icon: Flame, section: 'Focus & Productivity' },
     { id: 'fitness', label: 'Fitness & Health', icon: Dumbbell, section: 'Focus & Productivity', tag: 'New' },
     { id: 'diary', label: 'Personal Diary', icon: BookOpen, section: 'Focus & Productivity', tag: 'New' },
-    { id: 'device_center', label: 'Device Command', icon: Laptop, section: 'Focus & Productivity', tag: 'New' },
     { id: 'environment_studio', label: 'Environment Studio', icon: Layers, section: 'Focus & Productivity', tag: 'New' },
     { id: 'opportunity_os', label: 'Opportunity OS', icon: Compass, section: 'Focus & Productivity', tag: 'New' },
     { id: 'mistake_memory', label: 'Mistake Memory', icon: Brain, section: 'Focus & Productivity', tag: 'New' },

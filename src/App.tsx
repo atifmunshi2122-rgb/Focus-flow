@@ -66,7 +66,6 @@ const TaskManager = lazyWithRetry(() => import('./components/tasks/TaskManager.t
 const HabitTrackerView = lazyWithRetry(() => import('./components/focus/HabitTrackerView.tsx').then((m) => ({ default: m.HabitTrackerView })));
 const FitnessHubView = lazyWithRetry(() => import('./components/fitness/FitnessHubView.tsx').then((m) => ({ default: m.FitnessHubView })));
 const PersonalDiaryView = lazyWithRetry(() => import('./components/diary/PersonalDiaryView.tsx').then((m) => ({ default: m.PersonalDiaryView })));
-const DeviceCommandCenter = lazyWithRetry(() => import('./components/device-center/DeviceCommandCenter.tsx').then((m) => ({ default: m.DeviceCommandCenter })));
 const PersonalEnvironmentStudio = lazyWithRetry(() => import('./components/environment-studio/PersonalEnvironmentStudio.tsx').then((m) => ({ default: m.PersonalEnvironmentStudio })));
 const OpportunityOSView = lazyWithRetry(() => import('./components/opportunity/OpportunityOSView.tsx').then((m) => ({ default: m.OpportunityOSView })));
 const MistakeMemoryView = lazyWithRetry(() => import('./components/mistake-memory/MistakeMemoryView.tsx').then((m) => ({ default: m.MistakeMemoryView })));
@@ -142,7 +141,6 @@ import {
   Home,
   Dumbbell,
   BookOpen,
-  Laptop,
 } from 'lucide-react';
 
 const PRIMARY_MOBILE_TABS: NavTab[] = ['dashboard', 'focus', 'tasks', 'finance'];
@@ -166,7 +164,6 @@ const MOBILE_MORE_SECTIONS: Array<{ title: string; items: MobileMoreItem[] }> = 
       { id: 'planner', label: 'Smart Planner', shortLabel: 'Planner', icon: Calendar, badge: 'Auto' },
       { id: 'fitness', label: 'Fitness & Health', shortLabel: 'Fitness', icon: Dumbbell, badge: 'New' },
       { id: 'diary', label: 'Personal Diary', shortLabel: 'Diary', icon: BookOpen, badge: 'New' },
-      { id: 'device_center', label: 'Device Command Center', shortLabel: 'Devices', icon: Laptop, badge: 'New' },
       { id: 'environment_studio', label: 'Environment Studio', shortLabel: 'Studio', icon: Layers, badge: 'New' },
       { id: 'opportunity_os', label: 'Opportunity OS', shortLabel: 'Opportunities', icon: Compass, badge: 'New' },
       { id: 'mistake_memory', label: 'Mistake Memory OS', shortLabel: 'Mistakes', icon: Brain, badge: 'New' },
@@ -876,7 +873,6 @@ const MainContent: React.FC = () => {
                   {currentTab === 'habits' && <HabitTrackerView />}
                   {currentTab === 'fitness' && <FitnessHubView />}
                   {currentTab === 'diary' && <PersonalDiaryView />}
-                  {currentTab === 'device_center' && <DeviceCommandCenter />}
                   {currentTab === 'environment_studio' && <PersonalEnvironmentStudio />}
                   {currentTab === 'opportunity_os' && <OpportunityOSView />}
                   {currentTab === 'mistake_memory' && <MistakeMemoryView />}

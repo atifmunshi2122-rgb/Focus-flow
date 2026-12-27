@@ -226,7 +226,6 @@ export type NavTab =
   | 'habits'
   | 'fitness'
   | 'diary'
-  | 'device_center'
   | 'environment_studio'
   | 'opportunity_os'
   | 'mistake_memory'
@@ -3695,7 +3694,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       habits: 'Habit Tracker',
       fitness: 'Fitness & Health',
       diary: 'Personal Diary OS',
-      device_center: 'Device Command Center',
       environment_studio: 'Personal Environment Studio',
       opportunity_os: 'Opportunity OS',
       mistake_memory: 'Mistake Memory OS',
