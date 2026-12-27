@@ -671,21 +671,30 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                       ? 'System muted — zero sound & zero voice.'
                       : !voiceEnabled
                         ? 'Voice narration is disabled in preferences.'
-                        : audioState.autoplayBlocked
+                        : audioState.speechAutoplayBlocked || audioState.speechStatus === 'blocked'
                           ? 'Autoplay blocked by browser. Tap below to enable voice.'
-                          : audioState.lastPlaybackError
-                            ? `Voice playback failed (${audioState.lastPlaybackError}). Try Test Voice.`
-                            : speaking
-                              ? 'Narrating today’s mission briefing…'
-                              : audioState.lastPlaybackSource === 'tts'
-                                ? 'Voice ready — playback verified.'
-                                : 'Waiting for voice playback — tap Test Voice or Replay.'}
+                          : audioState.speechStatus === 'failed'
+                            ? `Voice playback failed (${audioState.lastPlaybackError || 'speech_error'}). Try Test Voice.`
+                            : audioState.speechStatus === 'queued'
+                              ? 'Waiting for browser voice confirmation…'
+                              : speaking
+                                ? 'Narrating today’s mission briefing…'
+                                : audioState.speechStatus === 'completed' || audioState.lastPlaybackSource === 'tts'
+                                  ? 'Voice ready — playback verified.'
+                                  : audioState.speechStatus === 'cancelled'
+                                    ? 'Voice playback stopped. Tap Replay or Test Voice.'
+                                    : 'Waiting for voice playback — tap Test Voice or Replay.'}
                 </p>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              {audioState.autoplayBlocked && !muted && voiceEnabled && (
+              {(audioState.speechAutoplayBlocked ||
+                audioState.speechStatus === 'blocked' ||
+                (audioState.speechStatus === 'failed' &&
+                  audioState.lastPlaybackError === 'speech_start_timeout')) &&
+                !muted &&
+                voiceEnabled && (
                 <button
                   type="button"
                   onClick={onEnableVoice}

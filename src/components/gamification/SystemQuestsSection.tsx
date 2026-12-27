@@ -25,14 +25,18 @@ import {
   type SystemPopupState,
 } from '../../features/gamification/systemPopup/systemPopupStore.ts';
 import {
+  describeSystemVoiceFailure,
   getSystemAudioEngineState,
   listAvailableSystemVoices,
   loadSystemAudioPrefs,
   playSystemCue,
   resetSystemAudioPrefs,
   saveSystemAudioPrefs,
+  speakSystemVoiceFromUserGesture,
   stopAllSystemVoice,
+  subscribeSystemAudioPrefsChanged,
   subscribeSystemAudioState,
+  SYSTEM_VOICE_MESSAGES,
   unlockSystemAudio,
   type SystemAudioEngineState,
   type SystemAudioPrefs,
@@ -83,10 +87,18 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
   const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [showAudioSettings, setShowAudioSettings] = useState(false);
   const [audioStatusNote, setAudioStatusNote] = useState<string | null>(null);
+  const [activeVoiceTestAttemptId, setActiveVoiceTestAttemptId] = useState<number | null>(null);
 
   useEffect(() => {
     setAudioPrefs(loadSystemAudioPrefs(uid));
-    return subscribeSystemAudioState((next) => setAudioEngineState(next));
+    const unsubState = subscribeSystemAudioState((next) => setAudioEngineState(next));
+    const unsubPrefs = subscribeSystemAudioPrefsChanged(uid, (nextPrefs) => {
+      setAudioPrefs(nextPrefs);
+    });
+    return () => {
+      unsubState();
+      unsubPrefs();
+    };
   }, [uid]);
 
   useEffect(() => {
@@ -107,17 +119,21 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
       if (patch.muted) stopAllSystemVoice();
       setState(updateSystemPopupPrefs(uid, { soundMuted: patch.muted }));
     }
+    if (patch.voiceEnabled === false) {
+      stopAllSystemVoice();
+    }
   };
 
   const handleTestSystemSound = async () => {
+    setActiveVoiceTestAttemptId(null);
     setAudioStatusNote(null);
     await unlockSystemAudio();
     const effective = { ...audioPrefs, muted: state.prefs.soundMuted || audioPrefs.muted };
     const res = await playSystemCue('level_up', effective, { sfxOnly: true });
     if (effective.muted || !effective.soundEnabled) {
       setAudioStatusNote('Unmute and enable Sound Effects to hear the chime.');
-    } else if (res.blockedByAutoplay) {
-      setAudioStatusNote('Browser blocked autoplay — click Enable Audio below.');
+    } else if (res.audioContextBlocked || res.blockedByAutoplay) {
+      setAudioStatusNote('Browser blocked Web Audio autoplay — click Enable Audio below.');
     } else if (res.sfxPlayed) {
       setAudioStatusNote('Played synthesized holographic SFX (0 XP/Coins awarded).');
     } else {
@@ -125,25 +141,60 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
     }
   };
 
-  const handleTestSystemVoice = async () => {
+  // Strictly synchronous click handler: invokes speechSynthesis.speak() immediately
+  // inside the browser user-gesture stack before any async work or AudioContext await.
+  const handleTestSystemVoice = () => {
     setAudioStatusNote(null);
-    await unlockSystemAudio();
-    const effective = { ...audioPrefs, muted: state.prefs.soundMuted || audioPrefs.muted };
-    const res = await playSystemCue('system_online', effective, { voiceOnly: true });
-    if (effective.muted || !effective.voiceEnabled) {
+    const latest = loadSystemAudioPrefs(uid);
+    const effective: SystemAudioPrefs = {
+      ...latest,
+      muted: state.prefs.soundMuted || latest.muted,
+    };
+    if (effective.muted || !effective.voiceEnabled || effective.masterVolume <= 0 || effective.voiceVolume <= 0) {
+      setActiveVoiceTestAttemptId(null);
       setAudioStatusNote('Unmute and enable System Voice to test narration.');
-    } else if (res.blockedByAutoplay) {
-      setAudioStatusNote('Browser blocked autoplay — click Enable Audio below.');
-    } else if (res.voicePlayed) {
-      setAudioStatusNote(
-        res.voiceSource === 'mp3'
-          ? 'Played MP3 voice pack through Web Audio reverb (0 XP/Coins awarded).'
-          : 'Played browser TTS fallback (direct speech, no Web Audio reverb; 0 XP/Coins awarded).'
-      );
-    } else {
-      setAudioStatusNote(res.reason || 'Voice synthesis unavailable in this browser.');
+      return;
     }
+
+    const attempt = speakSystemVoiceFromUserGesture(
+      SYSTEM_VOICE_MESSAGES.system_online,
+      effective
+    );
+    setActiveVoiceTestAttemptId(attempt.attemptId);
+
+    if (!attempt.accepted) {
+      setAudioStatusNote(describeSystemVoiceFailure(attempt.reason));
+      return;
+    }
+
+    // Do NOT report playback as successful here — wait for utterance.onstart via audioEngineState.
+    setAudioStatusNote('Voice request sent. Waiting for browser confirmation…');
   };
+
+  const liveVoiceStatusText = (() => {
+    if (
+      activeVoiceTestAttemptId !== null &&
+      audioEngineState.lastSpeechAttemptId === activeVoiceTestAttemptId
+    ) {
+      switch (audioEngineState.speechStatus) {
+        case 'queued':
+          return 'Waiting for browser voice confirmation…';
+        case 'speaking':
+          return 'System Voice is speaking (confirmed by browser; 0 XP/Coins awarded).';
+        case 'completed':
+          return 'System Voice playback completed (confirmed by browser; 0 XP/Coins awarded).';
+        case 'cancelled':
+          return 'System Voice playback stopped.';
+        case 'blocked':
+          return describeSystemVoiceFailure(audioEngineState.lastPlaybackError || 'not-allowed');
+        case 'failed':
+          return `${describeSystemVoiceFailure(audioEngineState.lastPlaybackError)} (${audioEngineState.lastPlaybackError || 'speech_error'})`;
+        default:
+          break;
+      }
+    }
+    return audioStatusNote;
+  })();
 
   const handleRestoreAudioDefaults = () => {
     stopAllSystemVoice();
@@ -470,12 +521,32 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
                 <ThemeButton
                   size="sm"
                   variant="secondary"
-                  onClick={() => void handleTestSystemVoice()}
+                  onClick={handleTestSystemVoice}
                   data-testid="test-system-voice-btn"
                 >
                   Test System Voice
                 </ThemeButton>
-                {(audioEngineState.autoplayBlocked || audioEngineState.contextState === 'suspended') && (
+                {(audioEngineState.speechStatus === 'speaking' || audioEngineState.speechStatus === 'queued') && (
+                  <ThemeButton
+                    size="sm"
+                    variant="secondary"
+                    onClick={stopAllSystemVoice}
+                    data-testid="stop-system-voice-btn"
+                  >
+                    Stop Voice
+                  </ThemeButton>
+                )}
+                {audioEngineState.speechAutoplayBlocked && (
+                  <ThemeButton
+                    size="sm"
+                    variant="primary"
+                    onClick={handleTestSystemVoice}
+                    data-testid="enable-system-voice-btn"
+                  >
+                    Enable Voice
+                  </ThemeButton>
+                )}
+                {(audioEngineState.audioContextBlocked || audioEngineState.contextState === 'suspended') && (
                   <ThemeButton
                     size="sm"
                     variant="primary"
@@ -497,9 +568,18 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
             <p className="text-[11px] opacity-70">
               Optional original MP3 clips placed in <code>public/audio/system/</code> are processed through Web Audio cathedral reverb. Browser <code>speechSynthesis</code> fallback runs directly without Web Audio reverb.
             </p>
-            {audioStatusNote && (
-              <div className="text-[11px] font-medium text-cyan-700 dark:text-cyan-300">
-                {audioStatusNote}
+            {liveVoiceStatusText && (
+              <div
+                role="status"
+                aria-live="polite"
+                data-testid="system-voice-status-note"
+                className={`text-[11px] font-medium ${
+                  audioEngineState.speechStatus === 'failed' || audioEngineState.speechStatus === 'blocked'
+                    ? 'text-amber-600 dark:text-amber-300'
+                    : 'text-cyan-700 dark:text-cyan-300'
+                }`}
+              >
+                {liveVoiceStatusText}
               </div>
             )}
           </div>

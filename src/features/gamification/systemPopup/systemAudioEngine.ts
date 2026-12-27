@@ -6,15 +6,38 @@
  *    pads, and a generated stereo convolution reverb impulse response (no clipping).
  * 2. Optional MP3 Voice Pack (`public/audio/system/*.mp3`): loaded on demand and routed
  *    through warm low-shelf EQ + synthesized cathedral reverb + compressor. Missing
- *    assets are cached as absent and gracefully fall back without crashing.
- * 3. Smart Browser Speech Fallback (`window.speechSynthesis`): selects the best
- *    available natural/English voice with voice-enumeration wait and graceful handling
- *    when unsupported.
+ *    assets (including HTML SPA fallback responses) are cached as absent and gracefully
+ *    fall back without crashing.
+ * 3. Reliable Browser SpeechSynthesis Lifecycle (`window.speechSynthesis`):
+ *    - Synchronous user-gesture invocation (`speakSystemVoiceFromUserGesture` /
+ *      `speakBriefingOnUserGesture`) that calls `speechSynthesis.speak()` immediately
+ *      inside the click stack without awaiting AudioContext or voice enumeration.
+ *    - Independent state tracking for Web Audio (`audioContextBlocked`) vs. browser
+ *      SpeechSynthesis (`speechAutoplayBlocked`, `speechStatus`, `lastSpeechAttemptId`).
+ *    - Monotonic attempt IDs so stale callbacks or timers from older utterances can
+ *      never corrupt the status of a newer attempt.
+ *    - Bounded start watchdog for BOTH automatic and explicit user-triggered speech.
+ *    - Playback is confirmed ONLY when `utterance.onstart` fires for the active attempt.
  *
  * IMPORTANT: Browser `speechSynthesis` audio output cannot be routed through the Web
  * Audio graph reliably, so synthesized cathedral reverb applies to MP3 voice-pack clips
  * and Web Audio SFX only — NEVER claimed for direct browser TTS fallback.
  */
+
+import {
+  normalizeAudioPrefsUid,
+  publishSystemAudioPrefsChanged,
+  subscribeSystemAudioPrefsChanged,
+  SYSTEM_AUDIO_PREFS_EVENT,
+  type SystemAudioPreferenceEventDetail,
+} from './systemAudioPreferenceBus.ts';
+
+export {
+  publishSystemAudioPrefsChanged,
+  subscribeSystemAudioPrefsChanged,
+  SYSTEM_AUDIO_PREFS_EVENT,
+  type SystemAudioPreferenceEventDetail,
+};
 
 export type SystemAudioCue =
   | 'quest_arrived'
@@ -24,6 +47,29 @@ export type SystemAudioCue =
   | 'rank_evolution'
   | 'system_rollover'
   | 'system_online';
+
+export type VoiceAttemptStatus =
+  | 'idle'
+  | 'queued'
+  | 'speaking'
+  | 'completed'
+  | 'blocked'
+  | 'failed'
+  | 'cancelled';
+
+export type VoiceFailureCode =
+  | 'speech_unsupported'
+  | 'muted_or_disabled'
+  | 'speech_start_timeout'
+  | 'not-allowed'
+  | 'network'
+  | 'language-unavailable'
+  | 'voice-unavailable'
+  | 'synthesis-failed'
+  | 'audio-busy'
+  | 'invalid-argument'
+  | 'speech_error'
+  | 'ended_without_start';
 
 export interface SystemAudioPrefs {
   soundEnabled: boolean;
@@ -39,12 +85,30 @@ export interface SystemAudioPrefs {
 
 export interface SystemAudioEngineState {
   contextState: 'uninitialized' | 'running' | 'suspended' | 'unsupported';
+  /** Web Audio / AudioContext autoplay block state ONLY (never mutated by TTS). */
+  audioContextBlocked: boolean;
+  /** Browser SpeechSynthesis autoplay / permission block state ONLY (never cleared by AudioContext unlock). */
+  speechAutoplayBlocked: boolean;
+  /** Derived backward-compatible flag (`audioContextBlocked || speechAutoplayBlocked`). */
   autoplayBlocked: boolean;
   speechSupported: boolean;
   isSpeaking: boolean;
+  /** Current SpeechSynthesis lifecycle status for the latest attempt. */
+  speechStatus: VoiceAttemptStatus;
+  /** Monotonic identifier for the active/latest SpeechSynthesis attempt. */
+  lastSpeechAttemptId: number;
   availableVoicePackCues: SystemAudioCue[];
   lastPlaybackSource: 'none' | 'mp3' | 'tts' | 'sfx_only' | 'muted' | 'blocked';
-  lastPlaybackError: string | null;
+  lastPlaybackError: VoiceFailureCode | null;
+}
+
+export interface VoiceAttemptResult {
+  accepted: boolean;
+  /** Backward-compatible alias for `accepted` (means queued with browser, NOT confirmed audible). */
+  played: boolean;
+  attemptId: number;
+  blockedByAutoplay?: boolean;
+  reason?: VoiceFailureCode;
 }
 
 export interface SystemPlaybackResult {
@@ -52,6 +116,9 @@ export interface SystemPlaybackResult {
   voicePlayed: boolean;
   voiceSource: 'mp3' | 'tts' | 'none';
   blockedByAutoplay: boolean;
+  audioContextBlocked?: boolean;
+  speechAutoplayBlocked?: boolean;
+  attemptId?: number;
   reason?: string;
 }
 
@@ -100,7 +167,7 @@ function clampRange(v: unknown, min: number, max: number, fallback: number): num
 }
 
 export function loadSystemAudioPrefs(uid: string | null | undefined): SystemAudioPrefs {
-  const safeUid = uid?.trim() || 'usr_guest';
+  const safeUid = normalizeAudioPrefsUid(uid);
   try {
     if (typeof localStorage === 'undefined') return { ...DEFAULT_SYSTEM_AUDIO_PREFS };
     const raw = localStorage.getItem(`${AUDIO_PREFS_PREFIX}${safeUid}`);
@@ -129,7 +196,7 @@ export function saveSystemAudioPrefs(
   uid: string | null | undefined,
   patch: Partial<SystemAudioPrefs>
 ): SystemAudioPrefs {
-  const safeUid = uid?.trim() || 'usr_guest';
+  const safeUid = normalizeAudioPrefsUid(uid);
   const current = loadSystemAudioPrefs(safeUid);
   const next: SystemAudioPrefs = {
     soundEnabled: patch.soundEnabled ?? current.soundEnabled,
@@ -150,11 +217,12 @@ export function saveSystemAudioPrefs(
   } catch {
     // ignore storage quota errors
   }
+  publishSystemAudioPrefsChanged(safeUid, next, 'save');
   return next;
 }
 
 export function resetSystemAudioPrefs(uid: string | null | undefined): SystemAudioPrefs {
-  const safeUid = uid?.trim() || 'usr_guest';
+  const safeUid = normalizeAudioPrefsUid(uid);
   try {
     if (typeof localStorage !== 'undefined') {
       localStorage.removeItem(`${AUDIO_PREFS_PREFIX}${safeUid}`);
@@ -162,18 +230,57 @@ export function resetSystemAudioPrefs(uid: string | null | undefined): SystemAud
   } catch {
     // ignore
   }
-  return { ...DEFAULT_SYSTEM_AUDIO_PREFS };
+  const defaults = { ...DEFAULT_SYSTEM_AUDIO_PREFS };
+  publishSystemAudioPrefsChanged(safeUid, defaults, 'reset');
+  return defaults;
+}
+
+export function describeSystemVoiceFailure(code: VoiceFailureCode | string | null | undefined): string {
+  switch (code) {
+    case 'muted_or_disabled':
+      return 'Unmute and enable System Voice to hear narration.';
+    case 'speech_unsupported':
+      return 'This browser does not support built-in speech synthesis.';
+    case 'not-allowed':
+      return 'Browser blocked speech playback. Click Enable Voice or Test System Voice again.';
+    case 'speech_start_timeout':
+      return 'The browser did not start speech. Check tab audio/OS voice settings and try Test Voice again.';
+    case 'audio-busy':
+      return 'Speech engine is currently busy. Please try again in a moment.';
+    case 'voice-unavailable':
+      return 'Selected browser voice is unavailable. Switch to Auto or choose another voice.';
+    case 'language-unavailable':
+      return 'Speech language is unavailable in this browser.';
+    case 'network':
+      return 'Browser voice encountered a network error. Try a local system voice.';
+    case 'synthesis-failed':
+      return 'Browser speech synthesis failed. Try another voice or reload the tab.';
+    case 'ended_without_start':
+      return 'Browser ended the speech request before playback started. Check audio settings and retry.';
+    case 'invalid-argument':
+      return 'Speech request parameters were rejected by the browser.';
+    default:
+      return 'Voice synthesis could not start in this browser.';
+  }
 }
 
 // ── Engine Runtime State (singleton per browser tab) ─────────────────────────
 let sharedCtx: AudioContext | null = null;
 let reverbBuffer: AudioBuffer | null = null;
-let autoplayBlocked = false;
+let audioContextBlocked = false;
+let speechAutoplayBlocked = false;
 let isSpeaking = false;
+let speechStatus: VoiceAttemptStatus = 'idle';
+let lastSpeechAttemptId = 0;
 let lastPlaybackSource: SystemAudioEngineState['lastPlaybackSource'] = 'none';
-let lastPlaybackError: string | null = null;
+let lastPlaybackError: VoiceFailureCode | null = null;
 let gestureListenerInstalled = false;
 let voicesPreloadInstalled = false;
+let cachedVoices: SpeechSynthesisVoice[] = [];
+let userGestureStartTimeoutMs = 1800;
+let autoplayStartTimeoutMs = 850;
+let speechStartGuardTimer: ReturnType<typeof setTimeout> | null = null;
+
 const decodedVoiceCache = new Map<string, AudioBuffer>();
 const missingVoiceUrls = new Set<string>();
 const stateListeners = new Set<(state: SystemAudioEngineState) => void>();
@@ -181,6 +288,18 @@ const activePlaybackHandles = new Set<() => void>();
 
 export function getActivePlaybackCountForTests(): number {
   return activePlaybackHandles.size;
+}
+
+export function setSpeechStartTimeoutsForTests(opts: {
+  userGestureMs?: number;
+  autoplayMs?: number;
+}): void {
+  if (typeof opts.userGestureMs === 'number' && opts.userGestureMs > 0) {
+    userGestureStartTimeoutMs = opts.userGestureMs;
+  }
+  if (typeof opts.autoplayMs === 'number' && opts.autoplayMs > 0) {
+    autoplayStartTimeoutMs = opts.autoplayMs;
+  }
 }
 
 export function isSpeechSynthesisSupported(): boolean {
@@ -217,9 +336,13 @@ export function getSystemAudioEngineState(): SystemAudioEngineState {
 
   return {
     contextState,
-    autoplayBlocked,
+    audioContextBlocked,
+    speechAutoplayBlocked,
+    autoplayBlocked: audioContextBlocked || speechAutoplayBlocked,
     speechSupported: isSpeechSynthesisSupported(),
     isSpeaking,
+    speechStatus,
+    lastSpeechAttemptId,
     availableVoicePackCues,
     lastPlaybackSource,
     lastPlaybackError,
@@ -244,14 +367,28 @@ export function subscribeSystemAudioState(cb: (state: SystemAudioEngineState) =>
   };
 }
 
+function clearSpeechStartGuard(): void {
+  if (speechStartGuardTimer !== null) {
+    clearTimeout(speechStartGuardTimer);
+    speechStartGuardTimer = null;
+  }
+}
+
 export function resetSystemAudioEngineForTests(): void {
+  clearSpeechStartGuard();
   stopAllSystemAudio();
   sharedCtx = null;
   reverbBuffer = null;
-  autoplayBlocked = false;
+  audioContextBlocked = false;
+  speechAutoplayBlocked = false;
   isSpeaking = false;
+  speechStatus = 'idle';
+  lastSpeechAttemptId = 0;
   lastPlaybackSource = 'none';
   lastPlaybackError = null;
+  cachedVoices = [];
+  userGestureStartTimeoutMs = 1800;
+  autoplayStartTimeoutMs = 850;
   decodedVoiceCache.clear();
   missingVoiceUrls.clear();
   stateListeners.clear();
@@ -283,7 +420,6 @@ function getOrCreateReverbBuffer(ctx: AudioContext): AudioBuffer {
     const data = buffer.getChannelData(ch);
     for (let i = 0; i < length; i++) {
       const decay = Math.pow(1 - i / length, 2.8);
-      // Slight deterministic stereo spread with smooth high-tail attenuation
       const noise = Math.sin(i * (ch === 0 ? 12.9898 : 78.233)) * 43758.5453;
       const pseudoRandom = (noise - Math.floor(noise)) * 2 - 1;
       data[i] = pseudoRandom * decay * 0.45;
@@ -347,7 +483,8 @@ function createOutputBus(
 
 /**
  * Initializes/resumes AudioContext from a genuine user interaction.
- * Safe to call repeatedly.
+ * Updates `audioContextBlocked` ONLY — NEVER clears `speechAutoplayBlocked`
+ * or `lastPlaybackError` from SpeechSynthesis.
  */
 export async function unlockSystemAudio(): Promise<boolean> {
   const ctx = ensureAudioContext();
@@ -360,14 +497,27 @@ export async function unlockSystemAudio(): Promise<boolean> {
       await ctx.resume();
     }
     const ok = ctx.state === 'running';
-    autoplayBlocked = !ok;
+    audioContextBlocked = !ok;
     emitAudioState();
     return ok;
   } catch {
-    autoplayBlocked = true;
+    audioContextBlocked = true;
     emitAudioState();
     return false;
   }
+}
+
+function refreshCachedVoicesSync(): SpeechSynthesisVoice[] {
+  if (!isSpeechSynthesisSupported()) return cachedVoices;
+  try {
+    const live = window.speechSynthesis.getVoices();
+    if (Array.isArray(live) && live.length > 0) {
+      cachedVoices = live;
+    }
+  } catch {
+    // ignore
+  }
+  return cachedVoices;
 }
 
 export function installFirstGestureAudioUnlock(): void {
@@ -376,14 +526,10 @@ export function installFirstGestureAudioUnlock(): void {
     voicesPreloadInstalled = true;
     try {
       // Preload browser voices outside click handlers so user gestures stay synchronous.
-      window.speechSynthesis.getVoices();
+      refreshCachedVoicesSync();
       if (typeof window.speechSynthesis.addEventListener === 'function') {
         window.speechSynthesis.addEventListener('voiceschanged', () => {
-          try {
-            window.speechSynthesis.getVoices();
-          } catch {
-            // ignore
-          }
+          refreshCachedVoicesSync();
         });
       }
     } catch {
@@ -471,19 +617,17 @@ export async function playSystemSoundEffect(
     try {
       await ctx.resume();
     } catch {
-      autoplayBlocked = true;
-      lastPlaybackSource = 'blocked';
+      audioContextBlocked = true;
       emitAudioState();
       return { played: false, blockedByAutoplay: true };
     }
   }
   if (ctx.state !== 'running') {
-    autoplayBlocked = true;
-    lastPlaybackSource = 'blocked';
+    audioContextBlocked = true;
     emitAudioState();
     return { played: false, blockedByAutoplay: true };
   }
-  autoplayBlocked = false;
+  audioContextBlocked = false;
 
   const effectiveGain = clamp01(prefs.masterVolume * prefs.soundVolume * 0.55, 0.25);
   const reverbMix = cue === 'rank_evolution' ? 0.42 : cue === 'level_up' ? 0.35 : 0.24;
@@ -493,14 +637,12 @@ export async function playSystemSoundEffect(
   let cleanupMs = 1800;
 
   if (cue === 'quest_arrived' || cue === 'weekly_arrived') {
-    // Holographic metallic chime + gentle low pulse
     scheduleTone({ ctx, dest: input, type: 'sine', freqStart: 92, freqEnd: 56, startAt: now, duration: 0.48, peakGain: 0.28, stopList });
     scheduleTone({ ctx, dest: input, type: 'triangle', freqStart: 587.33, startAt: now, duration: 0.55, peakGain: 0.22, pan: -0.35, stopList });
     scheduleTone({ ctx, dest: input, type: 'sine', freqStart: 880, startAt: now + 0.07, duration: 0.65, peakGain: 0.2, pan: 0.35, stopList });
     scheduleTone({ ctx, dest: input, type: 'sine', freqStart: 1318.5, startAt: now + 0.14, duration: 0.72, peakGain: 0.11, pan: 0, stopList });
     cleanupMs = 1900;
   } else if (cue === 'quest_completed') {
-    // Crystalline completion triad
     const notes = [587.33, 739.99, 880, 1174.66];
     notes.forEach((n, idx) => {
       scheduleTone({
@@ -518,7 +660,6 @@ export async function playSystemSoundEffect(
     scheduleTone({ ctx, dest: input, type: 'sine', freqStart: 146.83, startAt: now, duration: 0.75, peakGain: 0.2, stopList });
     cleanupMs = 2100;
   } else if (cue === 'level_up') {
-    // Deep cinematic bass impact + ascending shimmer
     scheduleTone({ ctx, dest: input, type: 'sine', freqStart: 98, freqEnd: 38, startAt: now, duration: 0.85, peakGain: 0.42, stopList });
     scheduleTone({ ctx, dest: input, type: 'triangle', freqStart: 196, freqEnd: 293.66, startAt: now + 0.04, duration: 0.75, peakGain: 0.16, stopList });
     [440, 554.37, 659.25, 880, 1318.51].forEach((f, idx) => {
@@ -536,7 +677,6 @@ export async function playSystemSoundEffect(
     });
     cleanupMs = 2600;
   } else if (cue === 'rank_evolution') {
-    // Layered orchestral-style synthetic resonance
     scheduleTone({ ctx, dest: input, type: 'sine', freqStart: 73.42, freqEnd: 41.2, startAt: now, duration: 1.35, peakGain: 0.4, stopList });
     [146.83, 220, 293.66, 369.99].forEach((f, idx) => {
       scheduleTone({
@@ -567,32 +707,30 @@ export async function playSystemSoundEffect(
     });
     cleanupMs = 3100;
   } else if (cue === 'system_rollover') {
-    // Short atmospheric cyan pulse
     scheduleTone({ ctx, dest: input, type: 'sine', freqStart: 392, freqEnd: 523.25, startAt: now, duration: 0.42, peakGain: 0.16, pan: -0.2, stopList });
     scheduleTone({ ctx, dest: input, type: 'sine', freqStart: 783.99, startAt: now + 0.09, duration: 0.5, peakGain: 0.12, pan: 0.2, stopList });
     cleanupMs = 1500;
   } else {
-    // system_online
     scheduleTone({ ctx, dest: input, type: 'sine', freqStart: 523.25, startAt: now, duration: 0.3, peakGain: 0.18, pan: -0.15, stopList });
     scheduleTone({ ctx, dest: input, type: 'triangle', freqStart: 783.99, startAt: now + 0.08, duration: 0.46, peakGain: 0.16, pan: 0.15, stopList });
     cleanupMs = 1400;
   }
 
   let finished = false;
-  let timerId = 0;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
   const stopNow = () => {
     if (finished) return;
     finished = true;
     activePlaybackHandles.delete(stopNow);
-    if (timerId) {
-      window.clearTimeout(timerId);
-      timerId = 0;
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
     }
     for (const s of stopList) s.stop();
     cleanup();
   };
   activePlaybackHandles.add(stopNow);
-  timerId = window.setTimeout(stopNow, cleanupMs);
+  timerId = setTimeout(stopNow, cleanupMs);
   emitAudioState();
   return { played: true, blockedByAutoplay: false };
 }
@@ -643,12 +781,14 @@ async function playMp3VoiceClip(
     try {
       await ctx.resume();
     } catch {
-      autoplayBlocked = true;
+      audioContextBlocked = true;
+      emitAudioState();
       return { played: false, blockedByAutoplay: true };
     }
   }
   if (ctx.state !== 'running') {
-    autoplayBlocked = true;
+    audioContextBlocked = true;
+    emitAudioState();
     return { played: false, blockedByAutoplay: true };
   }
 
@@ -684,7 +824,7 @@ async function playMp3VoiceClip(
   activePlaybackHandles.add(stopNow);
   src.onended = stopNow;
   src.start();
-  autoplayBlocked = false;
+  audioContextBlocked = false;
   lastPlaybackSource = 'mp3';
   emitAudioState();
   return { played: true, blockedByAutoplay: false };
@@ -717,29 +857,41 @@ function scoreBrowserVoice(v: SpeechSynthesisVoice): number {
 export async function listAvailableSystemVoices(timeoutMs = 600): Promise<SpeechSynthesisVoice[]> {
   if (!isSpeechSynthesisSupported()) return [];
   const synth = window.speechSynthesis;
-  const immediate = synth.getVoices();
-  if (immediate && immediate.length > 0) return immediate;
+  const immediate = refreshCachedVoicesSync();
+  if (immediate.length > 0) return immediate;
 
   return new Promise<SpeechSynthesisVoice[]>((resolve) => {
     let settled = false;
     const done = () => {
       if (settled) return;
       settled = true;
-      synth.removeEventListener('voiceschanged', done);
-      window.clearTimeout(timer);
-      resolve(synth.getVoices() || []);
+      if (typeof synth.removeEventListener === 'function') {
+        synth.removeEventListener('voiceschanged', done);
+      }
+      clearTimeout(timer);
+      resolve(refreshCachedVoicesSync());
     };
-    const timer = window.setTimeout(done, timeoutMs);
-    synth.addEventListener('voiceschanged', done);
+    const timer = setTimeout(done, timeoutMs);
+    if (typeof synth.addEventListener === 'function') {
+      synth.addEventListener('voiceschanged', done);
+    } else {
+      done();
+    }
   });
 }
 
-let speechStartGuardTimer = 0;
-
-function clearSpeechStartGuard(): void {
-  if (speechStartGuardTimer && typeof window !== 'undefined') {
-    window.clearTimeout(speechStartGuardTimer);
-    speechStartGuardTimer = 0;
+function normalizeSpeechErrorCode(code: string | undefined): VoiceFailureCode {
+  switch (code) {
+    case 'not-allowed':
+    case 'network':
+    case 'language-unavailable':
+    case 'voice-unavailable':
+    case 'synthesis-failed':
+    case 'audio-busy':
+    case 'invalid-argument':
+      return code;
+    default:
+      return 'speech_error';
   }
 }
 
@@ -748,21 +900,55 @@ function speakWithBrowserTts(
   prefs: SystemAudioPrefs,
   voices: SpeechSynthesisVoice[],
   options?: { isAutoplayAttempt?: boolean }
-): { played: boolean; blockedByAutoplay?: boolean; reason?: string } {
+): VoiceAttemptResult {
+  const attemptId = ++lastSpeechAttemptId;
+  clearSpeechStartGuard();
+
+  if (prefs.muted || !prefs.voiceEnabled || prefs.masterVolume <= 0 || prefs.voiceVolume <= 0) {
+    isSpeaking = false;
+    speechStatus = 'idle';
+    lastPlaybackSource = prefs.muted ? 'muted' : 'none';
+    lastPlaybackError = 'muted_or_disabled';
+    emitAudioState();
+    return { accepted: false, played: false, attemptId, reason: 'muted_or_disabled' };
+  }
+
   if (!isSpeechSynthesisSupported()) {
     isSpeaking = false;
+    speechStatus = 'failed';
+    lastPlaybackSource = 'none';
+    lastPlaybackError = 'speech_unsupported';
     emitAudioState();
-    return { played: false, reason: 'speech_unsupported' };
+    return { accepted: false, played: false, attemptId, reason: 'speech_unsupported' };
   }
+
+  const isAutoplayAttempt = Boolean(options?.isAutoplayAttempt);
+  const isCurrentAttempt = () => lastSpeechAttemptId === attemptId;
+
   try {
     const synth = window.speechSynthesis;
-    clearSpeechStartGuard();
-    // Only cancel when actually speaking/pending (Chrome drops utterances after needless cancel)
+
+    // Make this attempt current BEFORE cancel(), since native cancel() can synchronously
+    // dispatch an onerror('canceled') or onend callback on the previous utterance.
+    isSpeaking = false;
+    speechStatus = 'queued';
+    lastPlaybackSource = 'none';
+    lastPlaybackError = null;
+    // Do NOT clear autoplayBlocked optimistically; utter.onstart confirms real playback.
+
     if (synth.speaking || synth.pending) {
-      synth.cancel();
+      try {
+        synth.cancel();
+      } catch {
+        // Continue; a failed cancellation must not crash the UI.
+      }
     }
     if (typeof synth.resume === 'function' && synth.paused) {
-      synth.resume();
+      try {
+        synth.resume();
+      } catch {
+        // ignore
+      }
     }
 
     const utter = new SpeechSynthesisUtterance(text);
@@ -777,87 +963,155 @@ function speakWithBrowserTts(
     utter.volume = clamp01(prefs.masterVolume * prefs.voiceVolume, 0.8);
 
     let started = false;
-    lastPlaybackError = null;
+
     utter.onstart = () => {
+      if (!isCurrentAttempt()) return;
       started = true;
       clearSpeechStartGuard();
       isSpeaking = true;
-      autoplayBlocked = false;
+      speechStatus = 'speaking';
+      speechAutoplayBlocked = false;
       lastPlaybackSource = 'tts';
       lastPlaybackError = null;
       emitAudioState();
     };
+
     utter.onend = () => {
+      if (!isCurrentAttempt()) return;
       clearSpeechStartGuard();
       isSpeaking = false;
-      emitAudioState();
-    };
-    utter.onerror = (ev) => {
-      clearSpeechStartGuard();
-      isSpeaking = false;
-      const errCode = (ev as unknown as { error?: string })?.error;
-      if (errCode === 'not-allowed' || (!started && options?.isAutoplayAttempt)) {
-        autoplayBlocked = true;
-        lastPlaybackSource = 'blocked';
-        lastPlaybackError = null;
-      } else if (errCode && errCode !== 'canceled' && errCode !== 'interrupted') {
-        lastPlaybackError = errCode;
+      if (!started) {
+        speechStatus = 'failed';
+        lastPlaybackSource = 'none';
+        lastPlaybackError = 'ended_without_start';
+      } else {
+        speechStatus = 'completed';
       }
       emitAudioState();
     };
 
-    synth.speak(utter);
-
-    // If browser silently suppresses autoplay without firing onstart/onerror,
-    // surface the "Tap to Enable System Voice" prompt reliably within 850ms.
-    // Never mark lastPlaybackSource = 'tts' until utter.onstart confirms playback.
-    if (options?.isAutoplayAttempt && typeof window !== 'undefined') {
-      speechStartGuardTimer = window.setTimeout(() => {
-        speechStartGuardTimer = 0;
-        if (!started && !synth.speaking) {
-          isSpeaking = false;
-          autoplayBlocked = true;
-          lastPlaybackSource = 'blocked';
-          emitAudioState();
-        }
-      }, 850);
-    }
+    utter.onerror = (ev) => {
+      if (!isCurrentAttempt()) return;
+      clearSpeechStartGuard();
+      isSpeaking = false;
+      const errCode = (ev as unknown as { error?: string })?.error;
+      if (errCode === 'canceled' || errCode === 'interrupted') {
+        speechStatus = 'cancelled';
+        lastPlaybackSource = 'none';
+        lastPlaybackError = null;
+      } else if (errCode === 'not-allowed' || (!started && isAutoplayAttempt)) {
+        speechStatus = 'blocked';
+        speechAutoplayBlocked = true;
+        lastPlaybackSource = 'blocked';
+        lastPlaybackError = errCode === 'not-allowed' ? 'not-allowed' : normalizeSpeechErrorCode(errCode);
+      } else {
+        speechStatus = 'failed';
+        lastPlaybackSource = 'none';
+        lastPlaybackError = normalizeSpeechErrorCode(errCode);
+      }
+      emitAudioState();
+    };
 
     emitAudioState();
-    return { played: true };
+
+    // Critical browser user-activation-sensitive call: always invoked synchronously.
+    synth.speak(utter);
+
+    // Bounded start watchdog for BOTH automatic AND explicit user-triggered speech.
+    // Never marks playback as successful; only detects silent browser suppression.
+    const timeoutMs = isAutoplayAttempt ? autoplayStartTimeoutMs : userGestureStartTimeoutMs;
+    speechStartGuardTimer = setTimeout(() => {
+      speechStartGuardTimer = null;
+      if (!isCurrentAttempt() || started) return;
+      isSpeaking = false;
+      if (isAutoplayAttempt) {
+        speechStatus = 'blocked';
+        speechAutoplayBlocked = true;
+        lastPlaybackSource = 'blocked';
+        lastPlaybackError = 'speech_start_timeout';
+      } else {
+        speechStatus = 'failed';
+        speechAutoplayBlocked = false;
+        lastPlaybackSource = 'none';
+        lastPlaybackError = 'speech_start_timeout';
+      }
+      emitAudioState();
+    }, timeoutMs);
+
+    return { accepted: true, played: true, attemptId };
   } catch {
     clearSpeechStartGuard();
     isSpeaking = false;
+    speechStatus = 'failed';
+    lastPlaybackSource = 'none';
     lastPlaybackError = 'speech_error';
     emitAudioState();
-    return { played: false, reason: 'speech_error' };
+    return { accepted: false, played: false, attemptId, reason: 'speech_error' };
   }
 }
 
 /**
  * Synchronous TTS trigger designed to run DIRECTLY inside a user click/tap/keydown handler
  * so Chrome, Safari, Edge, and mobile browsers preserve transient user activation.
+ *
+ * - Calls `speechSynthesis.speak()` synchronously BEFORE any async work.
+ * - Uses synchronous `getVoices()` with module-level cached voices fallback.
+ * - Starts `unlockSystemAudio()` independently afterwards (never awaited, never clears speech errors).
+ */
+export function speakSystemVoiceFromUserGesture(
+  text: string,
+  prefs: SystemAudioPrefs
+): VoiceAttemptResult {
+  if (prefs.muted || !prefs.voiceEnabled || prefs.masterVolume <= 0 || prefs.voiceVolume <= 0) {
+    const attemptId = ++lastSpeechAttemptId;
+    clearSpeechStartGuard();
+    isSpeaking = false;
+    speechStatus = 'idle';
+    lastPlaybackSource = prefs.muted ? 'muted' : 'none';
+    lastPlaybackError = 'muted_or_disabled';
+    emitAudioState();
+    return { accepted: false, played: false, attemptId, reason: 'muted_or_disabled' };
+  }
+  if (!isSpeechSynthesisSupported()) {
+    const attemptId = ++lastSpeechAttemptId;
+    clearSpeechStartGuard();
+    isSpeaking = false;
+    speechStatus = 'failed';
+    lastPlaybackSource = 'none';
+    lastPlaybackError = 'speech_unsupported';
+    emitAudioState();
+    return { accepted: false, played: false, attemptId, reason: 'speech_unsupported' };
+  }
+
+  const voices = refreshCachedVoicesSync();
+  const result = speakWithBrowserTts(text, prefs, voices, { isAutoplayAttempt: false });
+  // Optional Web Audio unlock runs independently after synchronous synth.speak().
+  // It NEVER gates speech and NEVER clears speechAutoplayBlocked or lastPlaybackError.
+  void unlockSystemAudio();
+  return result;
+}
+
+/**
+ * Backward-compatible alias for synchronous user-gesture briefing/test narration.
  */
 export function speakBriefingOnUserGesture(
   text: string,
   prefs: SystemAudioPrefs
-): { played: boolean; reason?: string } {
-  if (prefs.muted || !prefs.voiceEnabled || prefs.masterVolume <= 0 || prefs.voiceVolume <= 0) {
-    return { played: false, reason: 'muted_or_disabled' };
-  }
-  if (!isSpeechSynthesisSupported()) {
-    return { played: false, reason: 'speech_unsupported' };
-  }
-  const voices = window.speechSynthesis.getVoices() || [];
-  // Do NOT clear autoplayBlocked optimistically; utter.onstart confirms real playback.
-  // Trigger AudioContext resume without awaiting (preserves synchronous TTS gesture!)
-  void unlockSystemAudio();
-  return speakWithBrowserTts(text, prefs, voices, { isAutoplayAttempt: false });
+): VoiceAttemptResult {
+  return speakSystemVoiceFromUserGesture(text, prefs);
 }
 
 /** Immediately cancels browser speechSynthesis AND stops every active Web Audio SFX/MP3 source. */
 export function stopAllSystemAudio(): void {
   clearSpeechStartGuard();
+  const wasActive = speechStatus === 'queued' || speechStatus === 'speaking';
+  // Invalidate any in-flight utterance callbacks BEFORE native cancel() fires onerror/onend.
+  lastSpeechAttemptId += 1;
+  isSpeaking = false;
+  if (wasActive) {
+    speechStatus = 'cancelled';
+    lastPlaybackError = null;
+  }
   if (isSpeechSynthesisSupported()) {
     try {
       window.speechSynthesis.cancel();
@@ -865,7 +1119,6 @@ export function stopAllSystemAudio(): void {
       // ignore
     }
   }
-  isSpeaking = false;
   const handles = Array.from(activePlaybackHandles);
   activePlaybackHandles.clear();
   for (const stop of handles) {
@@ -890,8 +1143,14 @@ export async function playSystemVoice(
   cue: SystemAudioCue,
   prefs: SystemAudioPrefs,
   customMessage?: string,
-  options?: { forceTts?: boolean }
-): Promise<{ played: boolean; source: 'mp3' | 'tts' | 'none'; blockedByAutoplay: boolean; reason?: string }> {
+  options?: { forceTts?: boolean; isAutoplayAttempt?: boolean }
+): Promise<{
+  played: boolean;
+  source: 'mp3' | 'tts' | 'none';
+  blockedByAutoplay: boolean;
+  attemptId?: number;
+  reason?: string;
+}> {
   if (prefs.muted || !prefs.voiceEnabled || prefs.masterVolume <= 0 || prefs.voiceVolume <= 0) {
     return { played: false, source: 'none', blockedByAutoplay: false, reason: 'muted_or_disabled' };
   }
@@ -910,21 +1169,22 @@ export async function playSystemVoice(
     customMessage?.trim() || SYSTEM_VOICE_MESSAGES[cue],
     prefs,
     voices,
-    { isAutoplayAttempt: Boolean(options?.forceTts) }
+    { isAutoplayAttempt: options?.isAutoplayAttempt ?? true }
   );
-  if (ttsRes.played) {
-    return { played: true, source: 'tts', blockedByAutoplay: false };
+  if (ttsRes.accepted) {
+    return { played: true, source: 'tts', blockedByAutoplay: false, attemptId: ttsRes.attemptId };
   }
   return {
     played: false,
     source: 'none',
     blockedByAutoplay: Boolean(ttsRes.blockedByAutoplay),
+    attemptId: ttsRes.attemptId,
     reason: ttsRes.reason || 'voice_unavailable',
   };
 }
 
 /**
- * Dedicated dynamic narration entrypoint for the Daily Mission Briefing.
+ * Dedicated dynamic narration entrypoint for the Daily Mission Briefing (automatic effect path).
  * Always prioritizes real dynamically generated task/quest text via browser TTS
  * (never replaced by a generic static MP3 voice clip).
  */
@@ -942,16 +1202,18 @@ export async function playBriefingNarration(
       voicePlayed: false,
       voiceSource: 'none',
       blockedByAutoplay: false,
+      audioContextBlocked: false,
+      speechAutoplayBlocked: false,
       reason: 'muted',
     };
   }
 
   let sfxPlayed = false;
-  let blockedByAutoplay = false;
+  let sfxBlocked = false;
   if (options?.playChime !== false && prefs.soundEnabled && prefs.soundVolume > 0) {
     const sfxRes = await playSystemSoundEffect('system_online', prefs);
     sfxPlayed = sfxRes.played;
-    blockedByAutoplay = sfxRes.blockedByAutoplay;
+    sfxBlocked = sfxRes.blockedByAutoplay;
   }
 
   if (!prefs.voiceEnabled || prefs.voiceVolume <= 0) {
@@ -959,17 +1221,25 @@ export async function playBriefingNarration(
       sfxPlayed,
       voicePlayed: false,
       voiceSource: 'none',
-      blockedByAutoplay,
+      blockedByAutoplay: sfxBlocked,
+      audioContextBlocked: sfxBlocked,
+      speechAutoplayBlocked: false,
       reason: 'voice_disabled',
     };
   }
 
-  const vRes = await playSystemVoice('system_online', prefs, text, { forceTts: true });
+  const vRes = await playSystemVoice('system_online', prefs, text, {
+    forceTts: true,
+    isAutoplayAttempt: true,
+  });
   return {
     sfxPlayed,
     voicePlayed: vRes.played,
     voiceSource: vRes.source,
-    blockedByAutoplay: blockedByAutoplay || vRes.blockedByAutoplay,
+    blockedByAutoplay: sfxBlocked || vRes.blockedByAutoplay,
+    audioContextBlocked: sfxBlocked,
+    speechAutoplayBlocked: vRes.blockedByAutoplay,
+    attemptId: vRes.attemptId,
     reason: vRes.reason,
   };
 }
@@ -978,7 +1248,13 @@ export async function playBriefingNarration(
 export async function playSystemCue(
   cue: SystemAudioCue,
   prefs: SystemAudioPrefs,
-  options?: { customVoiceText?: string; sfxOnly?: boolean; voiceOnly?: boolean; forceTts?: boolean }
+  options?: {
+    customVoiceText?: string;
+    sfxOnly?: boolean;
+    voiceOnly?: boolean;
+    forceTts?: boolean;
+    isAutoplayAttempt?: boolean;
+  }
 ): Promise<SystemPlaybackResult> {
   if (prefs.muted || prefs.masterVolume <= 0) {
     stopAllSystemVoice();
@@ -989,36 +1265,51 @@ export async function playSystemCue(
       voicePlayed: false,
       voiceSource: 'none',
       blockedByAutoplay: false,
+      audioContextBlocked: false,
+      speechAutoplayBlocked: false,
       reason: 'muted',
     };
   }
 
   let sfxPlayed = false;
-  let blockedByAutoplay = false;
+  let sfxBlocked = false;
   if (!options?.voiceOnly) {
     const sfxRes = await playSystemSoundEffect(cue, prefs);
     sfxPlayed = sfxRes.played;
-    blockedByAutoplay = sfxRes.blockedByAutoplay;
+    sfxBlocked = sfxRes.blockedByAutoplay;
   }
 
   let voicePlayed = false;
   let voiceSource: 'mp3' | 'tts' | 'none' = 'none';
+  let voiceBlocked = false;
+  let attemptId: number | undefined;
   let reason: string | undefined;
 
   if (!options?.sfxOnly) {
     const vRes = await playSystemVoice(cue, prefs, options?.customVoiceText, {
       forceTts: options?.forceTts,
+      isAutoplayAttempt: options?.isAutoplayAttempt ?? true,
     });
     voicePlayed = vRes.played;
     voiceSource = vRes.source;
-    blockedByAutoplay = blockedByAutoplay || vRes.blockedByAutoplay;
+    voiceBlocked = vRes.blockedByAutoplay;
+    attemptId = vRes.attemptId;
     reason = vRes.reason;
   } else if (sfxPlayed) {
     lastPlaybackSource = 'sfx_only';
     emitAudioState();
   }
 
-  return { sfxPlayed, voicePlayed, voiceSource, blockedByAutoplay, reason };
+  return {
+    sfxPlayed,
+    voicePlayed,
+    voiceSource,
+    blockedByAutoplay: sfxBlocked || voiceBlocked,
+    audioContextBlocked: sfxBlocked,
+    speechAutoplayBlocked: voiceBlocked,
+    attemptId,
+    reason,
+  };
 }
 
 export function mapNotificationKindToCue(kind: string): SystemAudioCue {

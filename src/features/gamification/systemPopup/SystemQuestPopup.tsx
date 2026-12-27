@@ -36,8 +36,11 @@ import {
   playSystemCue,
   saveSystemAudioPrefs,
   speakBriefingOnUserGesture,
+  speakSystemVoiceFromUserGesture,
   stopAllSystemVoice,
+  subscribeSystemAudioPrefsChanged,
   subscribeSystemAudioState,
+  SYSTEM_VOICE_MESSAGES,
   unlockSystemAudio,
   type SystemAudioEngineState,
 } from './systemAudioEngine.ts';
@@ -90,15 +93,21 @@ export const SystemQuestPopup: React.FC = () => {
   const [briefingError, setBriefingError] = useState<string | null>(null);
   const [briefingSourceLabel, setBriefingSourceLabel] = useState<'live' | 'cached' | 'unavailable'>('live');
   const [voiceEnabled, setVoiceEnabled] = useState<boolean>(() => loadSystemAudioPrefs(uid).voiceEnabled);
-  const briefingNarratedUidRef = useRef<string | null>(null);
+  const briefingAutoAttemptedSessionRef = useRef<number>(0);
+  const briefingSessionIdRef = useRef<number>(0);
   const briefingIntroStartedRef = useRef(false);
+  const briefingFetchTokenRef = useRef<number>(0);
 
   const lastPlayedIdRef = useRef<string | null>(null);
   const displayedIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     installFirstGestureAudioUnlock();
-    return subscribeSystemAudioState((next) => setAudioState(next));
+    const unsub = subscribeSystemAudioState((next) => setAudioState(next));
+    return () => {
+      unsub();
+      stopAllSystemVoice();
+    };
   }, []);
 
   useEffect(() => {
@@ -106,12 +115,19 @@ export const SystemQuestPopup: React.FC = () => {
     setVoiceEnabled(loadSystemAudioPrefs(uid).voiceEnabled);
     lastPlayedIdRef.current = null;
     displayedIdRef.current = null;
+    briefingAutoAttemptedSessionRef.current = 0;
     const onUpdate = (e: Event) => {
       const detail = (e as CustomEvent<SystemPopupState>).detail;
       if (detail && detail.uid === (uid?.trim() || 'usr_guest')) {
         setState(detail);
       }
     };
+    const unsubscribeAudioPrefs = subscribeSystemAudioPrefsChanged(uid, (nextPrefs) => {
+      setVoiceEnabled(nextPrefs.voiceEnabled);
+      if (nextPrefs.muted || !nextPrefs.voiceEnabled) {
+        stopAllSystemVoice();
+      }
+    });
     const unsubscribeTaskCreated = subscribeTaskCreatedEvents((event) => {
       const safeUid = uid?.trim() || 'usr_guest';
       if (event.userId && event.userId !== safeUid) return;
@@ -119,21 +135,14 @@ export const SystemQuestPopup: React.FC = () => {
     });
     window.addEventListener(SYSTEM_POPUP_EVENT, onUpdate);
     return () => {
+      unsubscribeAudioPrefs();
       unsubscribeTaskCreated();
       window.removeEventListener(SYSTEM_POPUP_EVENT, onUpdate);
     };
   }, [uid]);
 
-  // Automatic once-per-document-boot Daily Mission Briefing trigger.
-  // Never uses a permanent daily localStorage key so every fresh app launch opens it.
-  // Never duplicates on StrictMode double-mount, tab switches, or rerenders.
-  useEffect(() => {
-    if (!tryAcquireLaunchBriefingSlot(uid)) return;
-    let cancelled = false;
-
-    briefingNarratedUidRef.current = null;
-    briefingIntroStartedRef.current = false;
-    setBriefingOpen(true);
+  const loadBriefingTasks = useCallback(() => {
+    const fetchToken = ++briefingFetchTokenRef.current;
     setBriefingError(null);
 
     const cachedTasks = clientDataCache.getTasks();
@@ -148,13 +157,13 @@ export const SystemQuestPopup: React.FC = () => {
     void api
       .getTasks()
       .then((rows) => {
-        if (cancelled) return;
+        if (briefingFetchTokenRef.current !== fetchToken) return;
         setBriefingTasks(Array.isArray(rows) ? rows : []);
         setBriefingSourceLabel('live');
         setBriefingError(null);
       })
       .catch((err) => {
-        if (cancelled) return;
+        if (briefingFetchTokenRef.current !== fetchToken) return;
         if (Array.isArray(cachedTasks) && cachedTasks.length > 0) {
           setBriefingTasks(cachedTasks);
           setBriefingSourceLabel('cached');
@@ -169,22 +178,35 @@ export const SystemQuestPopup: React.FC = () => {
         }
       })
       .finally(() => {
-        if (!cancelled) setBriefingLoading(false);
+        if (briefingFetchTokenRef.current === fetchToken) {
+          setBriefingLoading(false);
+        }
       });
+  }, []);
 
-    return () => {
-      cancelled = true;
-    };
-  }, [uid]);
+  // Automatic once-per-document-boot Daily Mission Briefing trigger.
+  // Never uses a permanent daily localStorage key so every fresh app launch opens it.
+  // Never duplicates on StrictMode double-mount, tab switches, or rerenders.
+  useEffect(() => {
+    if (!tryAcquireLaunchBriefingSlot(uid)) return;
+    briefingSessionIdRef.current += 1;
+    briefingAutoAttemptedSessionRef.current = 0;
+    briefingIntroStartedRef.current = false;
+    setBriefingMode('launch_briefing');
+    setBriefingOpen(true);
+    loadBriefingTasks();
+  }, [uid, loadBriefingTasks]);
 
   // Foreground-only 60-minute Hourly Progress Check-In Scheduler (zero Firestore writes)
   useEffect(() => {
     const scheduler = new HourlyCheckInScheduler({
       storageKey: getHourlyCheckInStorageKey(uid),
       onDue: () => {
-        briefingNarratedUidRef.current = null;
+        briefingSessionIdRef.current += 1;
+        briefingAutoAttemptedSessionRef.current = 0;
         setBriefingMode('hourly_checkin');
         setBriefingOpen(true);
+        loadBriefingTasks();
       },
     });
     hourlySchedulerRef.current = scheduler;
@@ -224,11 +246,13 @@ export const SystemQuestPopup: React.FC = () => {
     [briefingTasks, uid, todayStr, timezone, importantMap]
   );
 
-  // Trigger dynamic System Voice narration ONCE when briefing is open & tasks finish loading
+  // Best-effort automatic System Voice narration ONCE per open briefing session.
+  // Does NOT permanently block explicit user-gesture recovery (Enable Voice / Replay / Test Voice).
   useEffect(() => {
     if (!briefingOpen || briefingLoading || !pageVisible) return;
-    if (briefingNarratedUidRef.current === uid) return;
-    briefingNarratedUidRef.current = uid;
+    const sessionId = briefingSessionIdRef.current;
+    if (briefingAutoAttemptedSessionRef.current === sessionId) return;
+    briefingAutoAttemptedSessionRef.current = sessionId;
 
     const audioPrefs = loadSystemAudioPrefs(uid);
     const effectiveMuted = state.prefs.soundMuted || audioPrefs.muted;
@@ -441,11 +465,11 @@ export const SystemQuestPopup: React.FC = () => {
         onReplayBriefing={handleReplayBriefing}
         onReadAllTasks={handleReadAllTasks}
         onStopVoice={stopAllSystemVoice}
-        onEnableVoice={() => void handleEnableBriefingVoice()}
+        onEnableVoice={handleEnableBriefingVoice}
         onTestVoice={() => {
           const audioPrefs = loadSystemAudioPrefs(uid);
           if (state.prefs.soundMuted || audioPrefs.muted || !audioPrefs.voiceEnabled) return;
-          speakBriefingOnUserGesture(
+          speakSystemVoiceFromUserGesture(
             'System voice check complete. Your mission briefing voice is ready.',
             { ...audioPrefs, muted: false }
           );
@@ -500,8 +524,20 @@ export const SystemQuestPopup: React.FC = () => {
     if (ok && !state.prefs.soundMuted) {
       const audioPrefs = loadSystemAudioPrefs(uid);
       const cue = mapNotificationKindToCue(current.kind);
-      await playSystemCue(cue, { ...audioPrefs, muted: false });
+      await playSystemCue(cue, { ...audioPrefs, muted: false }, { sfxOnly: true });
     }
+  };
+
+  const handlePlayNotificationVoice = () => {
+    const audioPrefs = loadSystemAudioPrefs(uid);
+    const effectiveMuted = state.prefs.soundMuted || audioPrefs.muted;
+    if (effectiveMuted || !audioPrefs.voiceEnabled) return;
+    const cue = mapNotificationKindToCue(current.kind);
+    const text =
+      current.kind === 'NEW_TASK_ARRIVED'
+        ? `New task arrived. ${current.title}.`
+        : SYSTEM_VOICE_MESSAGES[cue];
+    speakSystemVoiceFromUserGesture(text, { ...audioPrefs, muted: false });
   };
 
   return (
@@ -714,14 +750,34 @@ export const SystemQuestPopup: React.FC = () => {
               </div>
             )}
 
-            {/* One-time subtle prompt only if browser autoplay policy blocked audio */}
-            {audioState.autoplayBlocked && !state.prefs.soundMuted && (
+            {/* Independent recovery prompts for blocked SpeechSynthesis vs blocked Web Audio */}
+            {(audioState.speechAutoplayBlocked ||
+              audioState.speechStatus === 'blocked' ||
+              audioState.speechStatus === 'failed') &&
+              !state.prefs.soundMuted &&
+              voiceEnabled && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200">
+                  <span>
+                    {audioState.speechAutoplayBlocked || audioState.speechStatus === 'blocked'
+                      ? 'Browser blocked automatic voice narration.'
+                      : `Voice narration did not start (${audioState.lastPlaybackError || 'speech_error'}).`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handlePlayNotificationVoice}
+                    className="shrink-0 rounded border border-amber-300/50 px-2 py-0.5 font-semibold hover:bg-amber-400/15"
+                  >
+                    Play Voice
+                  </button>
+                </div>
+              )}
+            {audioState.audioContextBlocked && !state.prefs.soundMuted && (
               <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200">
-                <span>Browser blocked autoplay audio.</span>
+                <span>Browser blocked Web Audio sound effects.</span>
                 <button
                   type="button"
                   onClick={() => void handleEnableAudio()}
-                  className="rounded border border-amber-300/50 px-2 py-0.5 font-semibold hover:bg-amber-400/15"
+                  className="shrink-0 rounded border border-amber-300/50 px-2 py-0.5 font-semibold hover:bg-amber-400/15"
                 >
                   Enable Audio
                 </button>
