@@ -50,7 +50,7 @@ export const QRHologramFrame: React.FC<QRHologramFrameProps> = ({
             ? undefined
             : { duration: 4.6, repeat: Infinity, ease: 'easeInOut' }
         }
-        className="relative rounded-[1.75rem] border p-4 sm:p-5 backdrop-blur-xl shadow-2xl"
+        className="relative flex flex-col items-center rounded-[1.75rem] border p-4 sm:p-5 backdrop-blur-xl shadow-2xl"
         style={{
           background: `linear-gradient(155deg, ${world.palette.surfaceElevated}, ${world.palette.voidBg})`,
           borderColor: isPublished ? world.palette.borderActive : world.palette.borderSubtle,

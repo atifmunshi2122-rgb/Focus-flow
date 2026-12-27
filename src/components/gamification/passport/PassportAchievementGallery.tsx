@@ -143,6 +143,7 @@ export const PassportAchievementGallery: React.FC<PassportAchievementGalleryProp
               <button
                 key={`feat_${ach.id}`}
                 type="button"
+                aria-label={`Inspect featured achievement: ${ach.title}`}
                 onClick={() => setSelected(ach)}
                 className="cursor-pointer text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300 rounded-2xl"
               >
@@ -184,6 +185,8 @@ export const PassportAchievementGallery: React.FC<PassportAchievementGalleryProp
               <label className="relative flex items-center">
                 <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400" />
                 <input
+                  id="passport-achievement-search"
+                  name="passportAchievementSearch"
                   type="search"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
@@ -193,6 +196,8 @@ export const PassportAchievementGallery: React.FC<PassportAchievementGalleryProp
                 />
               </label>
               <select
+                id="passport-achievement-category"
+                name="passportAchievementCategory"
                 value={categoryFilter}
                 onChange={(e) => setCategoryFilter(e.target.value)}
                 aria-label="Filter achievements by category"
@@ -205,6 +210,8 @@ export const PassportAchievementGallery: React.FC<PassportAchievementGalleryProp
                 ))}
               </select>
               <select
+                id="passport-achievement-rarity"
+                name="passportAchievementRarity"
                 value={rarityFilter}
                 onChange={(e) => setRarityFilter(e.target.value as 'all' | PassportRarity)}
                 aria-label="Filter achievements by rarity"
@@ -252,6 +259,7 @@ export const PassportAchievementGallery: React.FC<PassportAchievementGalleryProp
                 <button
                   key={ach.id}
                   type="button"
+                  aria-label={`Inspect achievement: ${ach.title}`}
                   onClick={() => setSelected(ach)}
                   className="cursor-pointer text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300 rounded-2xl"
                 >

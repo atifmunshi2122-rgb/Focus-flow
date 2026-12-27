@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId } from 'react';
 import { RotateCcw, Sparkles } from 'lucide-react';
 import type { VisualQualityId, VisualQualitySelection } from '../../../../features/visual-effects/qualityProfiles.ts';
 
@@ -31,6 +31,7 @@ export const Passport3DQualityController: React.FC<Passport3DQualityControllerPr
   extraControls,
   className = '',
 }) => {
+  const selectId = useId();
   return (
     <div
       className={`pointer-events-auto flex max-w-full flex-nowrap items-center gap-1.5 overflow-x-auto whitespace-nowrap rounded-full border border-white/15 bg-black/65 px-2.5 py-1 text-[10px] text-slate-200 backdrop-blur-md shadow-lg no-scrollbar ${className}`.trim()}
@@ -41,6 +42,8 @@ export const Passport3DQualityController: React.FC<Passport3DQualityControllerPr
       <label className="flex shrink-0 items-center gap-1">
         <span className="sr-only">3D Quality Profile</span>
         <select
+          id={selectId}
+          name="passport3dFxQuality"
           value={qualitySelection}
           onChange={(e) => onQualityChange(e.target.value as VisualQualitySelection)}
           aria-label="3D Visual Quality"

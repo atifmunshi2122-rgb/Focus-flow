@@ -149,6 +149,8 @@ export const PassportHeroScene: React.FC<PassportHeroSceneProps> = ({
           ))}
           <span className="h-3 w-px shrink-0 bg-white/15 mx-0.5" aria-hidden="true" />
           <select
+            id="passport-hero-fx-quality"
+            name="passportHeroFxQuality"
             value={qualitySelection}
             onChange={(e) => setQualitySelection(e.target.value as VisualQualitySelection)}
             aria-label="3D Visual Quality"

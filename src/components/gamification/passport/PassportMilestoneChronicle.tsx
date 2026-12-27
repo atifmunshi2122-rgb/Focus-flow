@@ -92,6 +92,8 @@ export const PassportMilestoneChronicle: React.FC<PassportMilestoneChronicleProp
 
         {!compact && (
           <select
+            id="passport-milestone-category"
+            name="passportMilestoneCategory"
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value)}
             aria-label="Filter milestones by category"

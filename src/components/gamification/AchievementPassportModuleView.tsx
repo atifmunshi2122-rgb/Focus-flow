@@ -635,7 +635,7 @@ export const AchievementPassportModuleView: React.FC = () => {
       initial={reducedMotion ? false : { opacity: 0, y: 12 }}
       animate={reducedMotion ? undefined : { opacity: 1, y: 0 }}
       transition={reducedMotion ? { duration: 0.01 } : { duration: 0.32, ease: PASSPORT_EASE }}
-      className="relative overflow-hidden rounded-[2rem] border p-4 sm:p-6 lg:p-8 text-white space-y-6 shadow-2xl"
+      className="relative overflow-hidden rounded-[2rem] border p-4 pb-24 sm:p-6 sm:pb-20 lg:p-8 lg:pb-20 text-white space-y-6 shadow-2xl"
       style={{
         backgroundColor: world.palette.voidBg,
         borderColor: world.palette.borderActive,
@@ -771,6 +771,8 @@ export const AchievementPassportModuleView: React.FC = () => {
               <Palette className="h-3.5 w-3.5 shrink-0" style={{ color: world.palette.primaryAccent }} />
               <span className="text-slate-400">World:</span>
               <select
+                id="passport-world-theme-select"
+                name="passportWorldTheme"
                 value={themeOverride}
                 onChange={(e) => setThemeOverride(e.target.value as GameThemeId)}
                 aria-label="Passport Theme Override"
