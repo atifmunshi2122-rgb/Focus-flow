@@ -57,6 +57,27 @@ import {
 } from './hourlyCheckInScheduler.ts';
 import { DailyMissionBriefingModal } from './DailyMissionBriefingModal.tsx';
 import {
+  HUNTER_EASE_OUT,
+  HUNTER_TIMING,
+  HunterEnergyButton,
+  HunterProgressBar,
+  useIsTouchDevice,
+} from './hunterSystemMotion.tsx';
+import {
+  isStreakMilestoneNotification,
+  shouldTriggerAchievementAnimation,
+  shouldTriggerLevelUpAnimation,
+  shouldTriggerXpGainAnimation,
+} from './hunterMotionEffectsModel.ts';
+import {
+  HunterAchievementUnlockEffect,
+  HunterFloatingXpBadge,
+  HunterLevelUpSequence,
+  HunterNotificationStack,
+  HunterStreakMilestoneEffect,
+} from './HunterSystemEventEffects.tsx';
+import { calculateXPProgress } from '../xp-calculator.ts';
+import {
   getThemeSkin,
   loadGameModeSettings,
   resolveOwnerUid,
@@ -438,74 +459,55 @@ export const SystemQuestPopup: React.FC = () => {
   const accentHex = skin ? skin.accentHex : '#22D3EE';
   const noAnim = reducedMotion || state.prefs.animationsDisabled;
 
-  if (briefingOpen && pageVisible) {
-    return (
-      <DailyMissionBriefingModal
-        mode={briefingMode}
-        accentHex={accentHex}
-        themeLabel={skin?.name}
-        todayStr={todayStr}
-        timezone={timezone}
-        quests={briefingQuestSummary}
-        tasksSummary={briefingTasksSummary}
-        tasksLoading={briefingLoading}
-        tasksError={briefingError}
-        tasksSourceLabel={briefingSourceLabel}
-        audioState={audioState}
-        muted={state.prefs.soundMuted}
-        voiceEnabled={voiceEnabled}
-        noAnim={noAnim}
-        onToggleMute={() => {
-          const nextMuted = !state.prefs.soundMuted;
-          saveSystemAudioPrefs(uid, { muted: nextMuted });
-          if (nextMuted) stopAllSystemVoice();
-          setState(updateSystemPopupPrefs(uid, { soundMuted: nextMuted }));
-        }}
-        onToggleVoiceEnabled={handleToggleVoiceEnabled}
-        onReplayBriefing={handleReplayBriefing}
-        onReadAllTasks={handleReadAllTasks}
-        onStopVoice={stopAllSystemVoice}
-        onEnableVoice={handleEnableBriefingVoice}
-        onTestVoice={() => {
-          const audioPrefs = loadSystemAudioPrefs(uid);
-          if (state.prefs.soundMuted || audioPrefs.muted || !audioPrefs.voiceEnabled) return;
-          speakSystemVoiceFromUserGesture(
-            'System voice check complete. Your mission briefing voice is ready.',
-            { ...audioPrefs, muted: false }
-          );
-        }}
-        onAcceptAllDaily={() => {
-          const res = acceptAllEligibleDailyQuests(uid, todayStr);
-          setState(res.state);
-          if (res.acceptedCount > 0) {
-            showToast?.(`Activated ${res.acceptedCount} daily mission${res.acceptedCount === 1 ? '' : 's'}.`, 'success');
-          }
-        }}
-        onAcceptSingleQuest={(questId) => {
-          setState(acceptQuest(uid, questId).state);
-        }}
-        onStartFocus={() => {
-          handleDismissBriefing();
-          setCurrentTab('focus');
-        }}
-        onViewAllTasks={() => {
-          handleDismissBriefing();
-          setCurrentTab('tasks');
-        }}
-        onOpenQuestCenter={() => {
-          handleDismissBriefing();
-          setCurrentTab(gm.gameModeEnabled ? 'hunter_system' : 'gamification');
-        }}
-        onDismiss={handleDismissBriefing}
-      />
-    );
-  }
+  const isTouchDevice = useIsTouchDevice();
+  const animatedEventKeysRef = useRef<Set<string>>(new Set());
 
-  if (!isActuallyVisible || !current) return null;
+  const showBriefing = Boolean(briefingOpen && pageVisible);
+  const isNewQuest = Boolean(current && current.kind === 'NEW_QUEST_AVAILABLE' && current.questId);
+  const isRankUp = Boolean(current && current.kind === 'RANK_EVOLUTION');
+  const isLevelUp = Boolean(
+    current &&
+      current.kind === 'LEVEL_UP' &&
+      typeof current.previousLevel === 'number' &&
+      typeof current.newLevel === 'number' &&
+      current.newLevel > current.previousLevel
+  );
+  const isAchievementUnlock = Boolean(current && current.kind === 'ACHIEVEMENT_UNLOCKED');
+  const isStreakMilestone = Boolean(current && isStreakMilestoneNotification(current));
+  const nextQueuedIsLevelUp = Boolean(state.queue[1] && state.queue[1].kind === 'LEVEL_UP');
+  const xpProgress = useMemo(() => calculateXPProgress(state.totalXP), [state.totalXP]);
 
-  const isNewQuest = current.kind === 'NEW_QUEST_AVAILABLE' && Boolean(current.questId);
-  const isRankUp = current.kind === 'RANK_EVOLUTION';
-  const isLevelUp = current.kind === 'LEVEL_UP';
+  // Mark genuinely triggered one-shot event keys so rerenders/duplicates never replay them
+  useEffect(() => {
+    if (!isActuallyVisible || !current) return;
+    if (
+      isLevelUp &&
+      shouldTriggerLevelUpAnimation(
+        current.previousLevel,
+        current.newLevel,
+        animatedEventKeysRef.current,
+        `lvl_${current.dedupeKey}`
+      )
+    ) {
+      animatedEventKeysRef.current.add(`lvl_${current.dedupeKey}`);
+    }
+    if (
+      isAchievementUnlock &&
+      shouldTriggerAchievementAnimation(current, animatedEventKeysRef.current)
+    ) {
+      animatedEventKeysRef.current.add(current.dedupeKey);
+    }
+    if (
+      current.earnedXP &&
+      shouldTriggerXpGainAnimation(
+        `xp_${current.dedupeKey}`,
+        current.earnedXP,
+        animatedEventKeysRef.current
+      )
+    ) {
+      animatedEventKeysRef.current.add(`xp_${current.dedupeKey}`);
+    }
+  }, [isActuallyVisible, current, isLevelUp, isAchievementUnlock]);
 
   const handleToggleMute = () => {
     const nextMuted = !state.prefs.soundMuted;
@@ -515,11 +517,17 @@ export const SystemQuestPopup: React.FC = () => {
   };
 
   const handleDismiss = () => {
+    if (!current) return;
     stopAllSystemVoice();
     setState(dismissNotificationById(uid, current.id));
   };
 
+  const handleDismissQueuedById = (notificationId: string) => {
+    setState(dismissNotificationById(uid, notificationId));
+  };
+
   const handleEnableAudio = async () => {
+    if (!current) return;
     const ok = await unlockSystemAudio();
     if (ok && !state.prefs.soundMuted) {
       const audioPrefs = loadSystemAudioPrefs(uid);
@@ -529,6 +537,7 @@ export const SystemQuestPopup: React.FC = () => {
   };
 
   const handlePlayNotificationVoice = () => {
+    if (!current) return;
     const audioPrefs = loadSystemAudioPrefs(uid);
     const effectiveMuted = state.prefs.soundMuted || audioPrefs.muted;
     if (effectiveMuted || !audioPrefs.voiceEnabled) return;
@@ -541,301 +550,512 @@ export const SystemQuestPopup: React.FC = () => {
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-md overflow-y-auto"
-      role="dialog"
-      aria-modal="true"
-      aria-label={current.header}
-    >
+    <>
       <AnimatePresence mode="wait">
-        <motion.div
-          key={current.id}
-          initial={noAnim ? false : { opacity: 0, scale: 0.9, y: 14 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={noAnim ? { opacity: 0 } : { opacity: 0, scale: 0.94, y: -10 }}
-          transition={{ duration: noAnim ? 0 : 0.28, ease: [0.16, 1, 0.3, 1] }}
-          className="relative my-auto w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-2xl border bg-[#050B18]/92 p-5 text-slate-100 shadow-2xl"
-          style={{
-            borderColor: `${accentHex}CC`,
-            boxShadow: `0 0 42px ${accentHex}40, 0 0 1px ${accentHex}, inset 0 0 28px rgba(56, 189, 248, 0.14)`,
-          }}
-        >
-          {/* Holographic double-frame inner glow */}
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-1.5 rounded-xl border opacity-35"
-            style={{ borderColor: accentHex }}
-          />
-
-          {/* Holographic corner brackets */}
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute top-0 left-0 h-5 w-5 rounded-tl-2xl border-t-2 border-l-2"
-            style={{ borderColor: accentHex }}
-          />
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute top-0 right-0 h-5 w-5 rounded-tr-2xl border-t-2 border-r-2"
-            style={{ borderColor: accentHex }}
-          />
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute bottom-0 left-0 h-5 w-5 rounded-bl-2xl border-b-2 border-l-2"
-            style={{ borderColor: accentHex }}
-          />
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute bottom-0 right-0 h-5 w-5 rounded-br-2xl border-b-2 border-r-2"
-            style={{ borderColor: accentHex }}
-          />
-
-          {/* Subtle scanline texture */}
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 rounded-2xl opacity-15"
-            style={{
-              backgroundImage:
-                'repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(34, 211, 238, 0.14) 2px, rgba(34, 211, 238, 0.14) 4px)',
+        {showBriefing ? (
+          <DailyMissionBriefingModal
+            key={`briefing-${briefingMode}`}
+            mode={briefingMode}
+            accentHex={accentHex}
+            themeLabel={skin?.name}
+            todayStr={todayStr}
+            timezone={timezone}
+            quests={briefingQuestSummary}
+            tasksSummary={briefingTasksSummary}
+            tasksLoading={briefingLoading}
+            tasksError={briefingError}
+            tasksSourceLabel={briefingSourceLabel}
+            audioState={audioState}
+            muted={state.prefs.soundMuted}
+            voiceEnabled={voiceEnabled}
+            noAnim={noAnim}
+            onToggleMute={handleToggleMute}
+            onToggleVoiceEnabled={handleToggleVoiceEnabled}
+            onReplayBriefing={handleReplayBriefing}
+            onReadAllTasks={handleReadAllTasks}
+            onStopVoice={stopAllSystemVoice}
+            onEnableVoice={handleEnableBriefingVoice}
+            onTestVoice={() => {
+              const audioPrefs = loadSystemAudioPrefs(uid);
+              if (state.prefs.soundMuted || audioPrefs.muted || !audioPrefs.voiceEnabled) return;
+              speakSystemVoiceFromUserGesture(
+                'System voice check complete. Your mission briefing voice is ready.',
+                { ...audioPrefs, muted: false }
+              );
             }}
+            onAcceptAllDaily={() => {
+              const res = acceptAllEligibleDailyQuests(uid, todayStr);
+              setState(res.state);
+              if (res.acceptedCount > 0) {
+                showToast?.(
+                  `Activated ${res.acceptedCount} daily mission${res.acceptedCount === 1 ? '' : 's'}.`,
+                  'success'
+                );
+              }
+            }}
+            onAcceptSingleQuest={(questId) => {
+              setState(acceptQuest(uid, questId).state);
+            }}
+            onStartFocus={() => {
+              handleDismissBriefing();
+              setCurrentTab('focus');
+            }}
+            onViewAllTasks={() => {
+              handleDismissBriefing();
+              setCurrentTab('tasks');
+            }}
+            onOpenQuestCenter={() => {
+              handleDismissBriefing();
+              setCurrentTab(gm.gameModeEnabled ? 'hunter_system' : 'gamification');
+            }}
+            onDismiss={handleDismissBriefing}
           />
-
-          {/* Controlled holographic particles (disabled under reduced motion) */}
-          {!noAnim && (
-            <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden rounded-2xl">
-              {[0, 1, 2, 3].map((i) => (
-                <motion.span
-                  key={i}
-                  initial={{ opacity: 0.15, y: 12 }}
-                  animate={{ opacity: [0.15, 0.6, 0.15], y: [-6, -26, -6] }}
-                  transition={{ duration: 3.2 + i * 0.6, repeat: Infinity, ease: 'easeInOut', delay: i * 0.45 }}
-                  className="absolute h-1 w-1 rounded-full"
-                  style={{
-                    left: `${18 + i * 21}%`,
-                    bottom: `${14 + (i % 2) * 18}%`,
-                    backgroundColor: accentHex,
-                    boxShadow: `0 0 8px ${accentHex}`,
-                  }}
-                />
-              ))}
-            </div>
-          )}
-
-          <div className="relative space-y-4">
-            <div className="flex items-center justify-between gap-2 border-b border-cyan-400/25 pb-2.5">
-              <div className="flex items-center gap-2 min-w-0">
-                {isRankUp ? (
-                  <Crown className="h-4 w-4 shrink-0" style={{ color: '#FBBF24' }} />
-                ) : (
-                  <Zap className="h-4 w-4 shrink-0" style={{ color: accentHex }} />
-                )}
-                <span
-                  className="font-mono text-xs font-bold tracking-[0.22em] truncate"
-                  style={{ color: isRankUp ? '#FBBF24' : accentHex }}
-                >
-                  {current.header}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={handleToggleMute}
-                  className="rounded-lg p-1 text-slate-300 hover:bg-white/10 transition-colors"
-                  title={state.prefs.soundMuted ? 'Unmute System Sound & Voice' : 'Mute System Sound & Voice'}
-                  aria-label="Toggle System Sound"
-                >
-                  {state.prefs.soundMuted ? (
-                    <VolumeX className="h-3.5 w-3.5" />
-                  ) : (
-                    <Volume2 className="h-3.5 w-3.5" />
+        ) : isActuallyVisible && current ? (
+          <motion.div
+            key={`queued-backdrop-${current.id}`}
+            initial={noAnim ? false : { opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={noAnim ? { opacity: 0 } : { opacity: 0 }}
+            transition={{
+              duration: noAnim ? 0 : HUNTER_TIMING.backdrop,
+              ease: HUNTER_EASE_OUT,
+            }}
+            className={`fixed inset-0 z-[90] flex items-center justify-center p-4 backdrop-blur-md overflow-y-auto ${
+              isLevelUp ? 'bg-[#01040B]/88' : 'bg-slate-950/76'
+            }`}
+            role="dialog"
+            aria-modal="true"
+            aria-label={current.header}
+          >
+            <motion.div
+              key={current.id}
+              initial={
+                noAnim
+                  ? false
+                  : {
+                      opacity: 0,
+                      scale: 0.92,
+                      y: 16,
+                      clipPath: 'inset(6% 2% 6% 2% round 16px)',
+                    }
+              }
+              animate={{
+                opacity: 1,
+                scale: 1,
+                y: 0,
+                clipPath: 'inset(0% 0% 0% 0% round 16px)',
+              }}
+              exit={
+                noAnim
+                  ? { opacity: 0 }
+                  : {
+                      opacity: 0,
+                      scale: 0.94,
+                      y: -8,
+                      transition: { duration: HUNTER_TIMING.exit, ease: HUNTER_EASE_OUT },
+                    }
+              }
+              transition={{
+                duration: noAnim ? 0 : HUNTER_TIMING.frame,
+                ease: HUNTER_EASE_OUT,
+              }}
+              className="relative my-auto w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-2xl border bg-[#050B18]/94 p-5 text-slate-100 shadow-2xl will-change-transform"
+              style={{
+                borderColor: isAchievementUnlock || isStreakMilestone ? '#FBBF24CC' : `${accentHex}CC`,
+                boxShadow: `0 0 42px ${accentHex}40, 0 0 1px ${accentHex}, inset 0 0 28px rgba(56, 189, 248, 0.14)`,
+              }}
+            >
+              {/* Animated cyan border glow & moving top edge sweep */}
+              {!noAnim && (
+                <>
+                  <div
+                    aria-hidden="true"
+                    className="ff-hunter-border-glow pointer-events-none absolute -inset-[1px] rounded-2xl border"
+                    style={{
+                      borderColor: `${accentHex}88`,
+                      boxShadow: `0 0 22px ${accentHex}33`,
+                    }}
+                  />
+                  {current.important && (
+                    <div
+                      aria-hidden="true"
+                      className="ff-hunter-important-flash pointer-events-none absolute inset-0 rounded-2xl border-2"
+                      style={{
+                        borderColor: isAchievementUnlock || isStreakMilestone ? '#FBBF24' : accentHex,
+                      }}
+                    />
                   )}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleDismiss}
-                  className="rounded-lg p-1 text-slate-300 hover:bg-white/10 transition-colors"
-                  aria-label="Dismiss Notification"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <div
-                className="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-widest"
-                style={{
-                  borderColor: `${accentHex}55`,
-                  backgroundColor: `${accentHex}1A`,
-                  color: isRankUp ? '#FDE68A' : '#A5F3FC',
-                }}
-              >
-                {current.kind.replace(/_/g, ' ')}
-              </div>
-              <h3 className="text-lg font-bold tracking-tight text-white">{current.title}</h3>
-              <p className="text-xs leading-relaxed text-slate-300">{current.description}</p>
-            </div>
-
-            {current.objectives && current.objectives.length > 0 && (
-              <div className="space-y-2 rounded-xl border border-blue-400/25 bg-slate-900/75 p-3 text-xs">
-                <div className="font-mono text-[10px] uppercase tracking-wider text-cyan-300">
-                  Objectives
-                </div>
-                {current.objectives.map((obj) => {
-                  const pct = Math.min(100, Math.round((obj.current / Math.max(1, obj.target)) * 100));
-                  const done = obj.current >= obj.target;
-                  return (
-                    <div key={obj.id} className="space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="flex items-center gap-1.5 text-slate-200 min-w-0">
-                          <CheckCircle2
-                            className={`h-3.5 w-3.5 shrink-0 ${
-                              done ? 'text-emerald-400' : 'text-slate-500'
-                            }`}
-                          />
-                          <span className="truncate">{obj.label}</span>
-                        </span>
-                        <span className="font-mono text-[11px] text-cyan-200 shrink-0 tabular-nums">
-                          {obj.current}/{obj.target}
-                        </span>
-                      </div>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
-                        <div
-                          className="h-full transition-all"
-                          style={{ width: `${pct}%`, backgroundColor: accentHex }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {(current.rewardXP ||
-              current.earnedXP ||
-              current.coinsAwarded ||
-              current.newLevel ||
-              current.newRankLabel) && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-400/25 bg-cyan-500/10 px-3 py-2 text-xs">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  {current.earnedXP ? (
-                    <span className="flex items-center gap-1.5 font-mono font-bold text-emerald-300 tabular-nums">
-                      <Sparkles className="h-3.5 w-3.5" />+{animatedXp} XP
-                    </span>
-                  ) : current.rewardXP ? (
-                    <span className="font-mono font-semibold text-cyan-200 tabular-nums">
-                      REWARD: +{current.rewardXP} XP
-                    </span>
-                  ) : null}
-                  {current.coinsAwarded ? (
-                    <span className="flex items-center gap-1 font-mono font-bold text-amber-300 tabular-nums">
-                      <Coins className="h-3.5 w-3.5" />+{current.coinsAwarded} Coins
-                    </span>
-                  ) : null}
-                </div>
-                {isLevelUp && current.newLevel && (
-                  <span className="font-mono font-bold text-amber-300">
-                    LV.{current.previousLevel} → LV.{current.newLevel}
-                  </span>
-                )}
-                {isRankUp && current.newRankLabel && (
-                  <span className="font-mono font-bold text-amber-300">
-                    → {current.newRankLabel}
-                  </span>
-                )}
-                {state.queue.length > 1 && (
-                  <span className="font-mono text-[10px] text-slate-300">
-                    +{state.queue.length - 1} queued
-                  </span>
-                )}
-              </div>
-            )}
-
-            {/* Independent recovery prompts for blocked SpeechSynthesis vs blocked Web Audio */}
-            {(audioState.speechAutoplayBlocked ||
-              audioState.speechStatus === 'blocked' ||
-              audioState.speechStatus === 'failed') &&
-              !state.prefs.soundMuted &&
-              voiceEnabled && (
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200">
-                  <span>
-                    {audioState.speechAutoplayBlocked || audioState.speechStatus === 'blocked'
-                      ? 'Browser blocked automatic voice narration.'
-                      : `Voice narration did not start (${audioState.lastPlaybackError || 'speech_error'}).`}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handlePlayNotificationVoice}
-                    className="shrink-0 rounded border border-amber-300/50 px-2 py-0.5 font-semibold hover:bg-amber-400/15"
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-4 top-0 h-[1.5px] overflow-hidden"
                   >
-                    Play Voice
-                  </button>
+                    <div
+                      className="ff-hunter-edge-sweep h-full w-1/3"
+                      style={{
+                        background: `linear-gradient(90deg, transparent, ${accentHex}, transparent)`,
+                      }}
+                    />
+                  </div>
+                  {/* One-shot horizontal scanning beam on materialization */}
+                  <motion.div
+                    aria-hidden="true"
+                    initial={{ y: '-12%', opacity: 0 }}
+                    animate={{ y: '108%', opacity: [0, 0.72, 0] }}
+                    transition={{ duration: HUNTER_TIMING.scanBeam, delay: 0.14, ease: HUNTER_EASE_OUT }}
+                    className="pointer-events-none absolute inset-x-0 top-0 h-14 will-change-transform"
+                    style={{
+                      background: `linear-gradient(180deg, transparent 0%, ${accentHex}2E 52%, transparent 100%)`,
+                    }}
+                  />
+                </>
+              )}
+
+              {/* Holographic double-frame inner glow */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-1.5 rounded-xl border opacity-35"
+                style={{ borderColor: accentHex }}
+              />
+
+              {/* Holographic corner brackets */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute top-0 left-0 h-5 w-5 rounded-tl-2xl border-t-2 border-l-2"
+                style={{ borderColor: accentHex }}
+              />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute top-0 right-0 h-5 w-5 rounded-tr-2xl border-t-2 border-r-2"
+                style={{ borderColor: accentHex }}
+              />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute bottom-0 left-0 h-5 w-5 rounded-bl-2xl border-b-2 border-l-2"
+                style={{ borderColor: accentHex }}
+              />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute bottom-0 right-0 h-5 w-5 rounded-br-2xl border-b-2 border-r-2"
+                style={{ borderColor: accentHex }}
+              />
+
+              {/* Subtle scanline texture */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 rounded-2xl opacity-15"
+                style={{
+                  backgroundImage:
+                    'repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(34, 211, 238, 0.14) 2px, rgba(34, 211, 238, 0.14) 4px)',
+                }}
+              />
+
+              {/* Controlled holographic particles (reduced on touch, disabled under reduced motion) */}
+              {!noAnim && (
+                <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden rounded-2xl">
+                  {(isTouchDevice ? [0, 1] : [0, 1, 2, 3]).map((i) => (
+                    <span
+                      key={i}
+                      className="ff-hunter-dust absolute h-1 w-1 rounded-full"
+                      style={{
+                        left: `${18 + i * 21}%`,
+                        bottom: `${14 + (i % 2) * 18}%`,
+                        backgroundColor: accentHex,
+                        boxShadow: `0 0 8px ${accentHex}`,
+                        animationDuration: `${4.6 + i * 0.9}s`,
+                        animationDelay: `${i * 0.6}s`,
+                      }}
+                    />
+                  ))}
                 </div>
               )}
-            {audioState.audioContextBlocked && !state.prefs.soundMuted && (
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200">
-                <span>Browser blocked Web Audio sound effects.</span>
-                <button
-                  type="button"
-                  onClick={() => void handleEnableAudio()}
-                  className="shrink-0 rounded border border-amber-300/50 px-2 py-0.5 font-semibold hover:bg-amber-400/15"
-                >
-                  Enable Audio
-                </button>
-              </div>
-            )}
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() =>
-                  setState(
-                    updateSystemPopupPrefs(uid, {
-                      animationsDisabled: !state.prefs.animationsDisabled,
-                    })
-                  )
-                }
-                className="text-[11px] text-slate-400 underline hover:text-slate-200"
-              >
-                {state.prefs.animationsDisabled ? 'Enable Animations' : 'Disable Animations'}
-              </button>
-
-              <div className="flex items-center gap-2">
-                {isNewQuest && current.questId ? (
-                  <>
+              <div className="relative space-y-4">
+                <div className="flex items-center justify-between gap-2 border-b border-cyan-400/25 pb-2.5">
+                  <div className="flex items-center gap-2 min-w-0">
+                    {isRankUp ? (
+                      <Crown className="h-4 w-4 shrink-0" style={{ color: '#FBBF24' }} />
+                    ) : (
+                      <Zap className="h-4 w-4 shrink-0" style={{ color: accentHex }} />
+                    )}
+                    <span
+                      className="font-mono text-xs font-bold tracking-[0.22em] truncate"
+                      style={{ color: isRankUp ? '#FBBF24' : accentHex }}
+                    >
+                      {current.header}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleToggleMute}
+                      className="rounded-lg p-1 text-slate-300 hover:bg-white/10 transition-colors"
+                      title={state.prefs.soundMuted ? 'Unmute System Sound & Voice' : 'Mute System Sound & Voice'}
+                      aria-label="Toggle System Sound"
+                    >
+                      {state.prefs.soundMuted ? (
+                        <VolumeX className="h-3.5 w-3.5" />
+                      ) : (
+                        <Volume2 className="h-3.5 w-3.5" />
+                      )}
+                    </button>
                     <button
                       type="button"
                       onClick={handleDismiss}
-                      className="rounded-lg border border-white/20 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-white/10"
+                      className="rounded-lg p-1 text-slate-300 hover:bg-white/10 transition-colors"
+                      aria-label="Dismiss Notification"
                     >
-                      LATER
+                      <X className="h-4 w-4" />
                     </button>
+                  </div>
+                </div>
+
+                {/* Contextual Event-Driven Sequences (Sections 1, 4, 5) */}
+                {isLevelUp && current.previousLevel && current.newLevel ? (
+                  <HunterLevelUpSequence
+                    previousLevel={current.previousLevel}
+                    newLevel={current.newLevel}
+                    totalXP={state.totalXP}
+                    earnedXP={current.earnedXP}
+                    accentHex={accentHex}
+                    noAnim={noAnim}
+                    isTouchDevice={isTouchDevice}
+                  />
+                ) : isAchievementUnlock ? (
+                  <HunterAchievementUnlockEffect
+                    title={current.title}
+                    description={current.description}
+                    earnedXP={current.earnedXP}
+                    coinsAwarded={current.coinsAwarded}
+                    noAnim={noAnim}
+                    isTouchDevice={isTouchDevice}
+                  />
+                ) : isStreakMilestone ? (
+                  <HunterStreakMilestoneEffect notification={current} noAnim={noAnim} />
+                ) : (
+                  <div className="space-y-1.5">
+                    <div
+                      className="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-widest"
+                      style={{
+                        borderColor: `${accentHex}55`,
+                        backgroundColor: `${accentHex}1A`,
+                        color: isRankUp ? '#FDE68A' : '#A5F3FC',
+                      }}
+                    >
+                      {current.kind.replace(/_/g, ' ')}
+                    </div>
+                    <h3 className="text-lg font-bold tracking-tight text-white">{current.title}</h3>
+                    <p className="text-xs leading-relaxed text-slate-300">{current.description}</p>
+                  </div>
+                )}
+
+                {current.objectives && current.objectives.length > 0 && (
+                  <div className="space-y-2 rounded-xl border border-blue-400/25 bg-slate-900/75 p-3 text-xs">
+                    <div className="font-mono text-[10px] uppercase tracking-wider text-cyan-300">
+                      Objectives
+                    </div>
+                    {current.objectives.map((obj, idx) => {
+                      const pct = Math.min(100, Math.round((obj.current / Math.max(1, obj.target)) * 100));
+                      const done = obj.current >= obj.target;
+                      return (
+                        <div key={obj.id} className="space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="flex items-center gap-1.5 text-slate-200 min-w-0">
+                              <CheckCircle2
+                                className={`h-3.5 w-3.5 shrink-0 transition-colors duration-300 ${
+                                  done ? 'text-emerald-400' : 'text-slate-500'
+                                }`}
+                              />
+                              <span className="truncate">{obj.label}</span>
+                            </span>
+                            <span className="font-mono text-[11px] text-cyan-200 shrink-0 tabular-nums">
+                              {obj.current}/{obj.target}
+                            </span>
+                          </div>
+                          <div className="flex items-center">
+                            <HunterProgressBar
+                              percent={pct}
+                              done={done}
+                              accentHex={accentHex}
+                              noAnim={noAnim}
+                              delay={0.22 + idx * 0.06}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Section 2: Legitimate XP Gain Indicator + Live XP Progress Bar */}
+                {!isLevelUp &&
+                  !isAchievementUnlock &&
+                  (current.rewardXP ||
+                    current.earnedXP ||
+                    current.coinsAwarded ||
+                    current.newLevel ||
+                    current.newRankLabel) && (
+                    <div className="relative space-y-2 rounded-xl border border-cyan-400/25 bg-cyan-500/10 px-3 py-2.5 text-xs">
+                      {current.earnedXP && current.earnedXP > 0 ? (
+                        <HunterFloatingXpBadge
+                          eventKey={`popup-xp-${current.dedupeKey}`}
+                          xp={current.earnedXP}
+                          noAnim={noAnim}
+                          className="absolute -top-3.5 right-3"
+                        />
+                      ) : null}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          {current.earnedXP ? (
+                            <span className="flex items-center gap-1.5 font-mono font-bold text-emerald-300 tabular-nums drop-shadow-[0_0_8px_rgba(52,211,153,0.4)]">
+                              <Sparkles className="h-3.5 w-3.5" />+{animatedXp} XP
+                            </span>
+                          ) : current.rewardXP ? (
+                            <span className="font-mono font-semibold text-cyan-200 tabular-nums">
+                              REWARD: +{current.rewardXP} XP
+                            </span>
+                          ) : null}
+                          {current.coinsAwarded ? (
+                            <span className="flex items-center gap-1 font-mono font-bold text-amber-300 tabular-nums drop-shadow-[0_0_8px_rgba(251,191,36,0.38)]">
+                              <Coins className="h-3.5 w-3.5" />+{current.coinsAwarded} Coins
+                            </span>
+                          ) : null}
+                        </div>
+                        {isRankUp && current.newRankLabel && (
+                          <span className="font-mono font-bold text-amber-300">
+                            → {current.newRankLabel}
+                          </span>
+                        )}
+                        {state.queue.length > 1 && (
+                          <span className="font-mono text-[10px] text-slate-300">
+                            +{state.queue.length - 1} queued
+                          </span>
+                        )}
+                      </div>
+
+                      {current.earnedXP && current.earnedXP > 0 ? (
+                        <div className="space-y-1 pt-0.5">
+                          <div className="flex items-center justify-between font-mono text-[10px] text-slate-300 tabular-nums">
+                            <span>LV.{xpProgress.level}</span>
+                            <span>
+                              {xpProgress.currentLevelXP}/{xpProgress.levelXPRequired} XP
+                            </span>
+                          </div>
+                          <div className="flex items-center">
+                            <HunterProgressBar
+                              percent={xpProgress.progressPercent}
+                              accentHex={accentHex}
+                              noAnim={noAnim}
+                              delay={0.18}
+                            />
+                          </div>
+                          {nextQueuedIsLevelUp && (
+                            <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-cyan-200">
+                              Threshold crossed — Level-Up sequence ready next
+                            </div>
+                          )}
+                        </div>
+                      ) : null}
+                    </div>
+                  )}
+
+                {/* Independent recovery prompts for blocked SpeechSynthesis vs blocked Web Audio */}
+                {(audioState.speechAutoplayBlocked ||
+                  audioState.speechStatus === 'blocked' ||
+                  audioState.speechStatus === 'failed') &&
+                  !state.prefs.soundMuted &&
+                  voiceEnabled && (
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200">
+                      <span>
+                        {audioState.speechAutoplayBlocked || audioState.speechStatus === 'blocked'
+                          ? 'Browser blocked automatic voice narration.'
+                          : `Voice narration did not start (${audioState.lastPlaybackError || 'speech_error'}).`}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handlePlayNotificationVoice}
+                        className="shrink-0 rounded border border-amber-300/50 px-2 py-0.5 font-semibold hover:bg-amber-400/15"
+                      >
+                        Play Voice
+                      </button>
+                    </div>
+                  )}
+                {audioState.audioContextBlocked && !state.prefs.soundMuted && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200">
+                    <span>Browser blocked Web Audio sound effects.</span>
                     <button
                       type="button"
-                      onClick={() => {
-                        stopAllSystemVoice();
-                        setState(acceptQuest(uid, current.questId!).state);
-                      }}
-                      className="rounded-lg px-3.5 py-1.5 text-xs font-bold text-slate-950 shadow-lg"
-                      style={{ backgroundColor: accentHex }}
+                      onClick={() => void handleEnableAudio()}
+                      className="shrink-0 rounded border border-amber-300/50 px-2 py-0.5 font-semibold hover:bg-amber-400/15"
                     >
-                      ACCEPT QUEST
+                      Enable Audio
                     </button>
-                  </>
-                ) : (
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={handleDismiss}
-                    className="rounded-lg px-4 py-1.5 text-xs font-bold text-slate-950"
-                    style={{ backgroundColor: accentHex }}
+                    onClick={() =>
+                      setState(
+                        updateSystemPopupPrefs(uid, {
+                          animationsDisabled: !state.prefs.animationsDisabled,
+                        })
+                      )
+                    }
+                    className="text-[11px] text-slate-400 underline hover:text-slate-200"
                   >
-                    DISMISS
+                    {state.prefs.animationsDisabled ? 'Enable Animations' : 'Disable Animations'}
                   </button>
-                )}
+
+                  <div className="flex items-center gap-2">
+                    {isNewQuest && current.questId ? (
+                      <>
+                        <HunterEnergyButton
+                          noAnim={noAnim}
+                          onClick={handleDismiss}
+                          className="rounded-lg border border-white/20 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-white/10"
+                        >
+                          LATER
+                        </HunterEnergyButton>
+                        <HunterEnergyButton
+                          noAnim={noAnim}
+                          onClick={() => {
+                            stopAllSystemVoice();
+                            setState(acceptQuest(uid, current.questId!).state);
+                          }}
+                          className="rounded-lg px-3.5 py-1.5 text-xs font-bold text-slate-950 shadow-lg"
+                          style={{ backgroundColor: accentHex }}
+                        >
+                          ACCEPT QUEST
+                        </HunterEnergyButton>
+                      </>
+                    ) : (
+                      <HunterEnergyButton
+                        noAnim={noAnim}
+                        onClick={handleDismiss}
+                        className="rounded-lg px-4 py-1.5 text-xs font-bold text-slate-950"
+                        style={{ backgroundColor: accentHex }}
+                      >
+                        DISMISS
+                      </HunterEnergyButton>
+                    )}
+                  </div>
+                </div>
               </div>
-            </div>
-          </div>
-        </motion.div>
+            </motion.div>
+          </motion.div>
+        ) : null}
       </AnimatePresence>
-    </div>
+
+      {/* Section 7: Non-overlapping stacked queued notifications preview rail */}
+      {!showBriefing && isActuallyVisible && state.queue.length > 1 && (
+        <HunterNotificationStack
+          notifications={state.queue.slice(1)}
+          accentHex={accentHex}
+          noAnim={noAnim}
+          onDismissItem={handleDismissQueuedById}
+        />
+      )}
+    </>
   );
 };

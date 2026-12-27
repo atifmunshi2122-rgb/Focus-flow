@@ -1,100 +1,244 @@
 import React from 'react';
 import { motion } from 'motion/react';
+import { HUNTER_EASE_OUT, HUNTER_TIMING } from './hunterSystemMotion.tsx';
 
 interface HunterBriefingHudDecorProps {
   accentHex: string;
   noAnim: boolean;
+  isTouchDevice?: boolean;
+  parallaxOffset?: { x: number; y: number };
 }
 
+/** Deterministic ambient energy dust coordinates (zero Math.random in render). */
+const AMBIENT_DUST: ReadonlyArray<{
+  left: string;
+  top: string;
+  size: number;
+  dx: string;
+  dy: string;
+  dur: string;
+  delay: string;
+  violet?: boolean;
+}> = [
+  { left: '8%', top: '18%', size: 2.5, dx: '8px', dy: '-22px', dur: '7.2s', delay: '0s' },
+  { left: '19%', top: '72%', size: 2, dx: '-6px', dy: '-18px', dur: '8.6s', delay: '1.1s', violet: true },
+  { left: '31%', top: '14%', size: 2, dx: '5px', dy: '-16px', dur: '6.8s', delay: '2.2s' },
+  { left: '46%', top: '84%', size: 2.5, dx: '-7px', dy: '-20px', dur: '9.1s', delay: '0.6s' },
+  { left: '58%', top: '12%', size: 2, dx: '7px', dy: '-15px', dur: '7.8s', delay: '1.8s', violet: true },
+  { left: '72%', top: '24%', size: 2.5, dx: '-5px', dy: '-22px', dur: '8.2s', delay: '0.4s' },
+  { left: '84%', top: '66%', size: 2, dx: '6px', dy: '-19px', dur: '7.5s', delay: '2.5s' },
+  { left: '92%', top: '22%', size: 2.5, dx: '-8px', dy: '-16px', dur: '8.9s', delay: '1.4s', violet: true },
+];
+
 /**
- * Original FocusFlow Hunter System HUD framing, corner brackets, subtle energy pulse,
- * and top/bottom diamond crests. Pure CSS + inline SVG + motion/react (zero Three.js,
- * zero heavy continuous animation loops, fully honors reduced motion / noAnim).
+ * Original FocusFlow Hunter System HUD framing, corner brackets, opening energy pulse,
+ * horizontal scanning beam, animated cyan/ice-blue border glow, subtle ambient particles,
+ * floating energy dust, background scan line, multi-layer futuristic depth with desktop
+ * pointer parallax (disabled on touch devices & reduced motion), and occasional perimeter wave.
  */
 export const HunterBriefingHudDecor: React.FC<HunterBriefingHudDecorProps> = ({
   accentHex,
   noAnim,
+  isTouchDevice = false,
+  parallaxOffset = { x: 0, y: 0 },
 }) => {
+  const px = noAnim || isTouchDevice ? 0 : parallaxOffset.x;
+  const py = noAnim || isTouchDevice ? 0 : parallaxOffset.y;
+  const dustParticles = isTouchDevice ? AMBIENT_DUST.slice(0, 3) : AMBIENT_DUST;
+
   return (
     <>
-      {/* Ambient midnight cyan & controlled violet atmospheric glow behind Hero */}
+      {/* Animated cyan/ice-blue outer border glow (GPU opacity breathing) */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 h-56 overflow-hidden rounded-t-[1.5rem]"
+        className={`pointer-events-none absolute -inset-[1px] rounded-[1.5rem] border ${
+          noAnim ? 'opacity-55' : 'ff-hunter-border-glow'
+        }`}
+        style={{
+          borderColor: `${accentHex}99`,
+          boxShadow: `inset 0 0 24px ${accentHex}26, 0 0 26px ${accentHex}28`,
+        }}
+      />
+
+      {/* Occasional low-intensity energy wave around the main frame */}
+      {!noAnim && (
+        <div
+          aria-hidden="true"
+          className="ff-hunter-frame-wave pointer-events-none absolute -inset-1.5 rounded-[1.7rem] border"
+          style={{
+            borderColor: `${accentHex}55`,
+          }}
+        />
+      )}
+
+      {/* Multi-layer futuristic background glow planes with subtle desktop pointer parallax */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 overflow-hidden rounded-[1.5rem]"
       >
+        {/* Top atmospheric glow plane */}
         <div
-          className="absolute -left-16 -top-10 h-52 w-72 rounded-full blur-3xl opacity-30"
-          style={{ background: 'radial-gradient(circle, rgba(124,58,237,0.75) 0%, transparent 72%)' }}
-        />
+          className="absolute inset-x-0 top-0 h-56 transition-transform duration-300 ease-out will-change-transform"
+          style={{ transform: `translate3d(${px}px, ${py}px, 0)` }}
+        >
+          <div
+            className="absolute -left-16 -top-10 h-52 w-72 rounded-full blur-3xl opacity-28"
+            style={{ background: 'radial-gradient(circle, rgba(124,58,237,0.72) 0%, transparent 72%)' }}
+          />
+          <div
+            className="absolute -right-16 -top-10 h-52 w-72 rounded-full blur-3xl opacity-28"
+            style={{ background: 'radial-gradient(circle, rgba(99,102,241,0.72) 0%, transparent 72%)' }}
+          />
+          <div
+            className="absolute left-1/2 -top-12 h-48 w-[30rem] -translate-x-1/2 rounded-full blur-3xl opacity-35"
+            style={{ background: `radial-gradient(circle, ${accentHex} 0%, rgba(56,189,248,0.28) 45%, transparent 72%)` }}
+          />
+        </div>
+
+        {/* Deep lower depth glow layer (inverse subtle parallax for dimensional depth) */}
         <div
-          className="absolute -right-16 -top-10 h-52 w-72 rounded-full blur-3xl opacity-30"
-          style={{ background: 'radial-gradient(circle, rgba(99,102,241,0.75) 0%, transparent 72%)' }}
-        />
-        <div
-          className="absolute left-1/2 -top-14 h-44 w-[28rem] -translate-x-1/2 rounded-full blur-3xl opacity-30"
-          style={{ background: `radial-gradient(circle, ${accentHex} 0%, transparent 70%)` }}
-        />
+          className="absolute inset-x-0 bottom-0 h-44 transition-transform duration-300 ease-out will-change-transform"
+          style={{ transform: `translate3d(${-px * 0.65}px, ${-py * 0.65}px, 0)` }}
+        >
+          <div
+            className="absolute left-1/4 -bottom-16 h-44 w-80 rounded-full blur-3xl opacity-16"
+            style={{ background: `radial-gradient(circle, ${accentHex} 0%, transparent 72%)` }}
+          />
+          <div
+            className="absolute right-1/4 -bottom-16 h-44 w-80 rounded-full blur-3xl opacity-14"
+            style={{ background: 'radial-gradient(circle, rgba(56,189,248,0.6) 0%, transparent 72%)' }}
+          />
+        </div>
       </div>
 
-      {/* Subtle architectural HUD grid texture */}
+      {/* Subtle architectural HUD grid + fine scanning-line texture */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 rounded-[1.5rem] opacity-[0.07]"
+        className="pointer-events-none absolute inset-0 rounded-[1.5rem] opacity-[0.065]"
         style={{
           backgroundImage:
             'linear-gradient(rgba(148,163,184,0.35) 1px, transparent 1px), linear-gradient(90deg, rgba(148,163,184,0.35) 1px, transparent 1px)',
           backgroundSize: '36px 36px',
         }}
       />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 rounded-[1.5rem] opacity-[0.04]"
+        style={{
+          backgroundImage:
+            'repeating-linear-gradient(0deg, transparent, transparent 3px, rgba(186,230,253,0.45) 3px, rgba(186,230,253,0.45) 4px)',
+        }}
+      />
 
-      {/* Restrained one-shot opening energy pulse & perimeter light sweep */}
+      {/* Slow ambient background particles & floating energy dust */}
       {!noAnim && (
-        <>
-          <motion.div
-            aria-hidden="true"
-            initial={{ opacity: 0, scale: 0.72 }}
-            animate={{ opacity: [0, 0.45, 0], scale: [0.72, 1.12, 1.24] }}
-            transition={{ duration: 0.75, ease: [0.16, 1, 0.3, 1] }}
-            className="pointer-events-none absolute left-1/2 top-8 h-36 w-80 -translate-x-1/2 rounded-full blur-2xl"
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 overflow-hidden rounded-[1.5rem] transition-transform duration-300 ease-out will-change-transform"
+          style={{ transform: `translate3d(${px * 0.45}px, ${py * 0.45}px, 0)` }}
+        >
+          {dustParticles.map((p, idx) => (
+            <span
+              key={idx}
+              className="ff-hunter-dust absolute rounded-full"
+              style={
+                {
+                  left: p.left,
+                  top: p.top,
+                  width: `${p.size}px`,
+                  height: `${p.size}px`,
+                  backgroundColor: p.violet ? '#A78BFA' : accentHex,
+                  boxShadow: `0 0 8px ${p.violet ? 'rgba(167,139,250,0.8)' : accentHex}`,
+                  '--ff-dust-dx': p.dx,
+                  '--ff-dust-dy': p.dy,
+                  '--ff-dust-dur': p.dur,
+                  '--ff-dust-delay': p.delay,
+                } as React.CSSProperties
+              }
+            />
+          ))}
+
+          {/* Restrained slow ambient scanning line in the background */}
+          <div
+            className="ff-hunter-ambient-scan absolute inset-x-0 top-0 h-16"
             style={{
-              background: `radial-gradient(ellipse at center, ${accentHex}88 0%, rgba(139,92,246,0.32) 48%, transparent 74%)`,
+              background: `linear-gradient(180deg, transparent 0%, ${accentHex}16 50%, transparent 100%)`,
             }}
           />
+        </div>
+      )}
+
+      {/* Opening sequence: Center blue energy pulse + Horizontal scanning beam + Moving border sweeps */}
+      {!noAnim && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 overflow-hidden rounded-[1.5rem]"
+        >
+          {/* Step 2: Subtle blue energy pulse in the center */}
           <motion.div
-            aria-hidden="true"
-            initial={{ x: '-110%', opacity: 0 }}
-            animate={{ x: '110%', opacity: [0, 0.55, 0] }}
-            transition={{ duration: 0.85, delay: 0.12, ease: [0.22, 1, 0.36, 1] }}
-            className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
+            initial={{ opacity: 0, scale: 0.45 }}
+            animate={{ opacity: [0, 0.52, 0], scale: [0.45, 1.35, 1.65] }}
+            transition={{ duration: HUNTER_TIMING.centerPulse, delay: 0.06, ease: HUNTER_EASE_OUT }}
+            className="absolute left-1/2 top-1/2 h-64 w-64 -translate-x-1/2 -translate-y-1/2 rounded-full blur-2xl"
             style={{
-              background: `linear-gradient(90deg, transparent 0%, ${accentHex} 50%, transparent 100%)`,
+              background: `radial-gradient(circle, ${accentHex}88 0%, rgba(56,189,248,0.28) 45%, transparent 72%)`,
             }}
           />
-        </>
+
+          {/* Step 4: One-shot horizontal scanning beam traveling across the interface */}
+          <motion.div
+            initial={{ y: '-20%', opacity: 0 }}
+            animate={{ y: '1080%', opacity: [0, 0.85, 0.65, 0] }}
+            transition={{ duration: HUNTER_TIMING.scanBeam, delay: 0.16, ease: HUNTER_EASE_OUT }}
+            className="absolute inset-x-0 top-0 h-10 will-change-transform"
+            style={{
+              background: `linear-gradient(180deg, transparent 0%, ${accentHex}2E 45%, rgba(224,242,254,0.65) 52%, transparent 100%)`,
+            }}
+          />
+
+          {/* Moving light sweep along top & bottom panel borders */}
+          <div className="absolute inset-x-0 top-0 h-[2px] overflow-hidden">
+            <div
+              className="ff-hunter-edge-sweep h-full w-1/2"
+              style={{
+                background: `linear-gradient(90deg, transparent 0%, ${accentHex} 50%, transparent 100%)`,
+              }}
+            />
+          </div>
+          <div className="absolute inset-x-0 bottom-0 h-[2px] overflow-hidden">
+            <div
+              className="ff-hunter-edge-sweep h-full w-1/2"
+              style={{
+                animationDelay: '3.8s',
+                background: `linear-gradient(90deg, transparent 0%, #7DD3FC 50%, transparent 100%)`,
+              }}
+            />
+          </div>
+        </div>
       )}
 
       {/* Precision HUD Corner Geometry */}
       <svg
         aria-hidden="true"
-        className="pointer-events-none absolute left-2 top-2 h-6 w-6 opacity-80"
+        className="pointer-events-none absolute left-2 top-2 h-6 w-6 opacity-85"
         viewBox="0 0 24 24"
         fill="none"
       >
         <path d="M2 16V4L4 2H16" stroke={accentHex} strokeWidth="1.75" strokeLinecap="square" />
-        <path d="M6 10V6H10" stroke="rgba(224,242,254,0.65)" strokeWidth="1" />
+        <path d="M6 10V6H10" stroke="rgba(224,242,254,0.7)" strokeWidth="1" />
       </svg>
       <svg
         aria-hidden="true"
-        className="pointer-events-none absolute right-2 top-2 h-6 w-6 opacity-80"
+        className="pointer-events-none absolute right-2 top-2 h-6 w-6 opacity-85"
         viewBox="0 0 24 24"
         fill="none"
       >
         <path d="M22 16V4L20 2H8" stroke={accentHex} strokeWidth="1.75" strokeLinecap="square" />
-        <path d="M18 10V6H14" stroke="rgba(224,242,254,0.65)" strokeWidth="1" />
+        <path d="M18 10V6H14" stroke="rgba(224,242,254,0.7)" strokeWidth="1" />
       </svg>
       <svg
         aria-hidden="true"
-        className="pointer-events-none absolute bottom-2 left-2 h-6 w-6 opacity-75"
+        className="pointer-events-none absolute bottom-2 left-2 h-6 w-6 opacity-80"
         viewBox="0 0 24 24"
         fill="none"
       >
@@ -102,7 +246,7 @@ export const HunterBriefingHudDecor: React.FC<HunterBriefingHudDecorProps> = ({
       </svg>
       <svg
         aria-hidden="true"
-        className="pointer-events-none absolute bottom-2 right-2 h-6 w-6 opacity-75"
+        className="pointer-events-none absolute bottom-2 right-2 h-6 w-6 opacity-80"
         viewBox="0 0 24 24"
         fill="none"
       >
@@ -131,12 +275,7 @@ export const FocusFlowEmblemSvg: React.FC<{ accentHex: string; className?: strin
   accentHex,
   className = 'h-8 w-8',
 }) => (
-  <svg
-    aria-hidden="true"
-    viewBox="0 0 36 36"
-    fill="none"
-    className={className}
-  >
+  <svg aria-hidden="true" viewBox="0 0 36 36" fill="none" className={className}>
     <path
       d="M18 2L31 9.5V26.5L18 34L5 26.5V9.5L18 2Z"
       fill="rgba(8, 22, 46, 0.9)"
@@ -158,12 +297,7 @@ export const AwakeningCrestSvg: React.FC<{ accentHex: string; className?: string
   accentHex,
   className = 'h-11 w-11',
 }) => (
-  <svg
-    aria-hidden="true"
-    viewBox="0 0 48 48"
-    fill="none"
-    className={className}
-  >
+  <svg aria-hidden="true" viewBox="0 0 48 48" fill="none" className={className}>
     <circle
       cx="24"
       cy="24"

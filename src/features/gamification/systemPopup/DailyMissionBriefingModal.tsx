@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { motion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
   BookOpen,
@@ -45,6 +45,21 @@ import {
   FocusFlowEmblemSvg,
   HunterBriefingHudDecor,
 } from './HunterBriefingHudDecor.tsx';
+import {
+  HUNTER_EASE_OUT,
+  HUNTER_SPRING,
+  HUNTER_TIMING,
+  HunterCountUpNumber,
+  HunterEnergyButton,
+  HunterProgressBar,
+  HunterWordReveal,
+  useIsTouchDevice,
+} from './hunterSystemMotion.tsx';
+import {
+  computeParallaxOffset,
+  detectNewlyCompletedMissionIds,
+} from './hunterMotionEffectsModel.ts';
+import { HunterFloatingXpBadge } from './HunterSystemEventEffects.tsx';
 
 export interface DailyMissionBriefingModalProps {
   mode?: 'launch_briefing' | 'hourly_checkin';
@@ -93,11 +108,6 @@ function formatHeroDate(todayStr: string): string {
     .toUpperCase();
 }
 
-function formatMetricValue(val: number | null): string {
-  if (val === null) return '—';
-  return val >= 0 && val < 10 ? `0${val}` : String(val);
-}
-
 function formatRankNumber(index: number): string {
   const n = index + 1;
   return n < 10 ? `0${n}` : String(n);
@@ -131,25 +141,67 @@ function QuestCategoryIcon({ category, accentHex }: { category: MissionCategory;
 
 function renderMissionListRow(
   row: MissionRow,
+  index: number,
   accentHex: string,
-  onAccept: (id: string) => void
+  noAnim: boolean,
+  onAccept: (id: string) => void,
+  justCompleted = false
 ) {
   const pct = getMissionProgressPercent(row);
   const done = row.status === 'completed' || row.status === 'claimed' || row.progress >= row.target;
+  const rowDelay = Math.min(index, 6) * 0.055;
 
   return (
-    <li
+    <motion.li
       key={row.id}
-      className="group flex items-start gap-3 rounded-xl border border-sky-300/12 bg-gradient-to-r from-[#0B152B]/90 via-[#0A1326]/85 to-[#081020]/90 px-3.5 py-3 transition-colors hover:border-cyan-300/30 hover:bg-[#0D1A34]/95"
+      initial={noAnim ? false : { opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={
+        noAnim
+          ? { duration: 0 }
+          : {
+              duration: 0.34,
+              delay: HUNTER_TIMING.panelDelay + 0.1 + rowDelay,
+              ease: HUNTER_EASE_OUT,
+            }
+      }
+      className={`ff-hunter-row group relative flex items-start gap-3 rounded-xl border px-3.5 py-3 transition-colors duration-300 ${
+        done
+          ? 'border-emerald-400/32 bg-gradient-to-r from-emerald-950/42 via-[#0A1728]/90 to-[#081020]/90 hover:border-emerald-300/50'
+          : 'border-sky-300/12 bg-gradient-to-r from-[#0B152B]/90 via-[#0A1326]/85 to-[#081020]/90 hover:border-cyan-300/35 hover:bg-[#0D1A34]/95'
+      }`}
     >
-      {/* Category HUD Medallion */}
+      {/* Section 3: Brief cyan energy sweep when mission genuinely transitions to completed */}
+      {justCompleted && !noAnim && (
+        <span
+          aria-hidden="true"
+          className="ff-hunter-complete-sweep pointer-events-none absolute inset-0 rounded-xl"
+          style={{
+            background: `linear-gradient(90deg, transparent 0%, ${accentHex}40 48%, rgba(52,211,153,0.35) 60%, transparent 100%)`,
+          }}
+        />
+      )}
+
+      {/* Category HUD Medallion / Animated Completion Checkbox */}
       <div
-        className="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-sky-300/20 bg-slate-950/75 shadow-inner"
+        className="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-sky-300/20 bg-slate-950/75 shadow-inner transition-colors duration-300"
         style={{
-          boxShadow: `inset 0 0 12px ${accentHex}18`,
+          borderColor: done ? 'rgba(52,211,153,0.5)' : undefined,
+          boxShadow: `inset 0 0 12px ${done ? 'rgba(52,211,153,0.28)' : `${accentHex}18`}`,
         }}
       >
-        <QuestCategoryIcon category={row.category} accentHex={accentHex} />
+        {done ? (
+          <motion.span
+            initial={justCompleted && !noAnim ? { scale: 0.5, rotate: -18, opacity: 0 } : false}
+            animate={{ scale: 1, rotate: 0, opacity: 1 }}
+            transition={noAnim ? { duration: 0 } : HUNTER_SPRING}
+            className="inline-flex"
+          >
+            <CheckCircle2 className="h-4 w-4 text-emerald-300" aria-hidden="true" />
+          </motion.span>
+        ) : (
+          <QuestCategoryIcon category={row.category} accentHex={accentHex} />
+        )}
       </div>
 
       {/* Main Quest Content */}
@@ -170,7 +222,7 @@ function renderMissionListRow(
                 {row.cadence}
               </span>
               <span
-                className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wider ${
+                className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wider transition-colors duration-300 ${
                   done
                     ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/25'
                     : row.status === 'active'
@@ -180,11 +232,27 @@ function renderMissionListRow(
               >
                 {row.status === 'new' ? 'available' : row.status}
               </span>
+              {justCompleted && (
+                <motion.span
+                  initial={noAnim ? false : { opacity: 0, scale: 0.85 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  transition={{ duration: noAnim ? 0 : 0.24, ease: HUNTER_EASE_OUT }}
+                  className="rounded border border-emerald-300/50 bg-emerald-500/22 px-1.5 py-0.5 font-mono text-[9px] font-extrabold uppercase tracking-[0.14em] text-emerald-200"
+                >
+                  MISSION COMPLETE
+                </motion.span>
+              )}
               {row.deadlineAt && (
                 <span className="font-mono text-[9px] text-slate-400">{row.deadlineAt}</span>
               )}
             </div>
-            <h4 className="text-sm font-bold text-white leading-snug break-words">{row.title}</h4>
+            <h4
+              className={`text-sm font-bold leading-snug break-words transition-colors duration-300 ${
+                done ? 'text-emerald-100/90 line-through decoration-emerald-400/55' : 'text-white'
+              }`}
+            >
+              {row.title}
+            </h4>
             {row.objectiveLabel && (
               <p className="text-[11px] text-slate-400 leading-snug line-clamp-1">
                 {row.objectiveLabel}
@@ -192,51 +260,69 @@ function renderMissionListRow(
             )}
           </div>
 
-          <div className="shrink-0 flex flex-col items-end gap-1.5">
+          <div className="relative shrink-0 flex flex-col items-end gap-1.5">
+            {justCompleted && row.xpReward !== undefined && row.xpReward > 0 && (
+              <HunterFloatingXpBadge
+                eventKey={`mission-complete-${row.id}`}
+                xp={row.xpReward}
+                noAnim={noAnim}
+                className="absolute -top-5 right-0 z-10"
+              />
+            )}
             <div className="flex items-center gap-1.5">
               {row.xpReward !== undefined && (
-                <span className="inline-flex items-center gap-1 rounded-md border border-amber-400/30 bg-amber-500/12 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-300 tabular-nums">
+                <span
+                  className="inline-flex items-center gap-1 rounded-md border border-amber-400/35 bg-amber-500/14 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-300 tabular-nums transition-shadow duration-300"
+                  style={{
+                    boxShadow: justCompleted
+                      ? '0 0 22px rgba(251,191,36,0.55)'
+                      : '0 0 12px rgba(251,191,36,0.18)',
+                  }}
+                >
                   <Sparkles className="h-2.5 w-2.5 text-amber-300" aria-hidden="true" />+{row.xpReward} XP
                 </span>
               )}
               {row.coinReward !== undefined && (
-                <span className="rounded-md border border-yellow-400/30 bg-yellow-500/12 px-1.5 py-0.5 font-mono text-[10px] font-bold text-yellow-200 tabular-nums">
+                <span
+                  className="rounded-md border border-yellow-400/35 bg-yellow-500/14 px-1.5 py-0.5 font-mono text-[10px] font-bold text-yellow-200 tabular-nums transition-shadow duration-300"
+                  style={{
+                    boxShadow: justCompleted
+                      ? '0 0 20px rgba(250,204,21,0.48)'
+                      : '0 0 12px rgba(250,204,21,0.16)',
+                  }}
+                >
                   +{row.coinReward}c
                 </span>
               )}
             </div>
 
             {row.status === 'new' && (
-              <button
-                type="button"
+              <HunterEnergyButton
+                noAnim={noAnim}
                 onClick={() => onAccept(row.id)}
                 className="cursor-pointer rounded-md border border-cyan-300/50 bg-cyan-400/15 px-3 py-1 font-mono text-[10px] font-bold uppercase tracking-wider text-cyan-100 transition hover:bg-cyan-400 hover:text-slate-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
               >
                 Accept
-              </button>
+              </HunterEnergyButton>
             )}
           </div>
         </div>
 
-        {/* Quest Progress Bar */}
+        {/* Animated Quest Progress Bar */}
         <div className="flex items-center gap-2.5">
-          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-800/90 ring-1 ring-white/5">
-            <div
-              className="h-full rounded-full transition-all duration-300"
-              style={{
-                width: `${pct}%`,
-                background: done
-                  ? 'linear-gradient(90deg, #10B981, #34D399)'
-                  : `linear-gradient(90deg, #38BDF8, ${accentHex})`,
-              }}
-            />
-          </div>
+          <HunterProgressBar
+            percent={pct}
+            done={done}
+            accentHex={accentHex}
+            noAnim={noAnim}
+            delay={0.18 + rowDelay}
+          />
           <span className="shrink-0 font-mono text-[10px] font-semibold text-slate-300 tabular-nums">
             {row.progress}/{row.target}
           </span>
         </div>
       </div>
-    </li>
+    </motion.li>
   );
 }
 
@@ -244,7 +330,9 @@ function renderTaskRow(
   item: ClassifiedBriefingTask,
   rankIndex: number,
   accentHex: string,
-  tomorrowStr?: string
+  noAnim: boolean,
+  tomorrowStr?: string,
+  skipInitialStagger = false
 ) {
   const { task, isOverdue, isDueToday, isImportant, isUpcoming, subtaskDone, subtaskTotal } = item;
   const dueKey = typeof task.dueDate === 'string' ? task.dueDate.slice(0, 10) : '';
@@ -269,11 +357,23 @@ function renderTaskRow(
           };
 
   const rankBorderColor = isOverdue ? '#FB7185' : isUpcoming ? '#818CF8' : '#FBBF24';
+  const rowDelay = skipInitialStagger ? 0 : Math.min(rankIndex, 5) * 0.055;
 
   return (
-    <div
+    <motion.div
       key={task.id}
-      className="group flex items-start gap-3 rounded-xl border border-sky-300/12 bg-gradient-to-r from-[#0B152B]/90 via-[#0A1326]/85 to-[#081020]/90 px-3.5 py-3 transition-colors hover:border-cyan-300/30 hover:bg-[#0D1A34]/95"
+      initial={noAnim ? false : { opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={
+        noAnim
+          ? { duration: 0 }
+          : {
+              duration: 0.34,
+              delay: skipInitialStagger ? 0 : HUNTER_TIMING.panelDelay + 0.08 + rowDelay,
+              ease: HUNTER_EASE_OUT,
+            }
+      }
+      className="ff-hunter-row group flex items-start gap-3 rounded-xl border border-sky-300/12 bg-gradient-to-r from-[#0B152B]/90 via-[#0A1326]/85 to-[#081020]/90 px-3.5 py-3 hover:border-cyan-300/35 hover:bg-[#0D1A34]/95"
     >
       {/* Ranked HUD Badge (01, 02, 03...) */}
       <div
@@ -347,28 +447,26 @@ function renderTaskRow(
         {/* Real Subtask Progress Bar — rendered ONLY when real subtasks exist */}
         {subtaskPct !== null && (
           <div className="flex items-center gap-2.5 pt-0.5">
-            <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-800/90 ring-1 ring-white/5">
-              <div
-                className="h-full rounded-full transition-all duration-300"
-                style={{
-                  width: `${subtaskPct}%`,
-                  background: `linear-gradient(90deg, #38BDF8, ${accentHex})`,
-                }}
-              />
-            </div>
+            <HunterProgressBar
+              percent={subtaskPct}
+              done={subtaskPct === 100}
+              accentHex={accentHex}
+              noAnim={noAnim}
+              delay={skipInitialStagger ? 0.05 : 0.22 + rowDelay}
+            />
             <span className="shrink-0 font-mono text-[10px] font-semibold text-slate-300 tabular-nums">
               {subtaskPct}%
             </span>
           </div>
         )}
       </div>
-    </div>
+    </motion.div>
   );
 }
 
 /**
- * FocusFlow Hunter System — Cinematic Daily Mission Briefing modal rendered inside
- * the existing SystemQuestPopup coordinator (single modal slot, zero overlapping dialogs).
+ * FocusFlow Hunter System — Ultra-Premium Animated Daily Mission Briefing modal
+ * rendered inside SystemQuestPopup's AnimatePresence coordinator.
  */
 export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps> = ({
   mode = 'launch_briefing',
@@ -402,7 +500,11 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
   const [showMoreTasks, setShowMoreTasks] = useState(false);
   const [missionFilter, setMissionFilter] = useState<MissionFilter>('all');
   const [missionCategory, setMissionCategory] = useState<string>('all');
+  const [parallaxOffset, setParallaxOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [recentlyCompletedIds, setRecentlyCompletedIds] = useState<Set<string>>(() => new Set());
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const prevMissionDoneRef = useRef<Map<string, boolean> | null>(null);
+  const isTouchDevice = useIsTouchDevice();
 
   // Escape dismissal + focus management (move focus into dialog & restore on unmount)
   useEffect(() => {
@@ -436,6 +538,58 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
       ].map(mapSystemQuestToMissionRow),
     [quests]
   );
+
+  // Track genuine incomplete -> completed mission transitions without delaying completion
+  // or replaying animations on unrelated rerenders.
+  useEffect(() => {
+    const nextMap = new Map<string, boolean>();
+    for (const row of allMissionRows) {
+      const done =
+        row.status === 'completed' || row.status === 'claimed' || row.progress >= row.target;
+      nextMap.set(row.id, done);
+    }
+
+    if (prevMissionDoneRef.current === null) {
+      prevMissionDoneRef.current = nextMap;
+      return;
+    }
+
+    const newlyCompleted = detectNewlyCompletedMissionIds(prevMissionDoneRef.current, allMissionRows);
+    prevMissionDoneRef.current = nextMap;
+
+    if (newlyCompleted.length === 0) return;
+
+    setRecentlyCompletedIds((prev) => {
+      const next = new Set(prev);
+      for (const id of newlyCompleted) next.add(id);
+      return next;
+    });
+
+    const timer = window.setTimeout(() => {
+      setRecentlyCompletedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of newlyCompleted) next.delete(id);
+        return next;
+      });
+    }, 2200);
+
+    return () => window.clearTimeout(timer);
+  }, [allMissionRows]);
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (noAnim || isTouchDevice || e.pointerType === 'touch') return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const normX = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
+    const normY = ((e.clientY - rect.top) / rect.height - 0.5) * 2;
+    setParallaxOffset(computeParallaxOffset(normX, normY, { isTouchDevice, noAnim, maxPx: 7 }));
+  };
+
+  const handlePointerLeave = () => {
+    if (parallaxOffset.x !== 0 || parallaxOffset.y !== 0) {
+      setParallaxOffset({ x: 0, y: 0 });
+    }
+  };
 
   const filterCounts = useMemo(
     () => ({
@@ -485,74 +639,126 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
   const metrics = [
     {
       label: 'ACTIVE QUESTS',
-      value: formatMetricValue(quests.activeDaily.length),
+      value: quests.activeDaily.length as number | null,
       accent: accentHex,
       ringClass: 'border-cyan-400/35 bg-cyan-500/12 text-cyan-300',
       icon: CheckCircle2,
     },
     {
       label: 'AVAILABLE QUESTS',
-      value: formatMetricValue(quests.availableDaily.length),
+      value: quests.availableDaily.length as number | null,
       accent: '#C084FC',
       ringClass: 'border-violet-400/35 bg-violet-500/12 text-violet-300',
       icon: Sparkles,
     },
     {
       label: 'PENDING TASKS',
-      value: formatMetricValue(tasksSummary.totalUnfinished),
+      value: tasksSummary.totalUnfinished as number | null,
       accent: '#FBBF24',
       ringClass: 'border-amber-400/35 bg-amber-500/12 text-amber-300',
       icon: Clock,
     },
     {
       label: 'COMPLETED TODAY',
-      value: formatMetricValue(tasksSummary.completedTodayCount),
+      value: tasksSummary.completedTodayCount,
       accent: '#34D399',
       ringClass: 'border-emerald-400/35 bg-emerald-500/12 text-emerald-300',
       icon: Trophy,
     },
   ];
 
+  const mainTitleText =
+    mode === 'hourly_checkin' ? 'Hourly Progress Check-In' : 'DAILY MISSION BRIEFING';
+
   return (
+    /* Step 1: Smooth cinematic backdrop darken (420ms) & reverse fade exit (290ms) */
     <motion.div
+      key="daily-mission-briefing-backdrop"
       initial={noAnim ? false : { opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
-      transition={{ duration: noAnim ? 0 : 0.22 }}
+      transition={{ duration: noAnim ? 0 : HUNTER_TIMING.backdrop, ease: HUNTER_EASE_OUT }}
       className="fixed inset-0 z-[92] flex items-center justify-center bg-[#02050D]/86 p-2 sm:p-4 lg:p-6 backdrop-blur-md overflow-hidden"
       role="dialog"
       aria-modal="true"
       aria-label="Daily Mission Briefing"
       data-testid="daily-mission-briefing-modal"
     >
+      {/* Step 3: System frame materialization (scale + opacity + clip-path + border-light, 640ms)
+          and reverse collapse exit (290ms) */}
       <motion.div
         ref={dialogRef}
         tabIndex={-1}
-        initial={noAnim ? false : { opacity: 0, scale: 0.96, y: 16 }}
-        animate={{ opacity: 1, scale: 1, y: 0 }}
-        exit={noAnim ? { opacity: 0 } : { opacity: 0, scale: 0.97, y: -10 }}
-        transition={{ duration: noAnim ? 0 : 0.42, ease: [0.16, 1, 0.3, 1] }}
-        className="relative flex w-full max-w-[1280px] max-h-[calc(100dvh-1rem)] sm:max-h-[calc(100dvh-2rem)] lg:h-[min(90dvh,860px)] flex-col overflow-y-auto lg:overflow-hidden rounded-[1.5rem] border bg-[#060C1B]/96 text-slate-100 shadow-2xl focus:outline-none"
+        initial={
+          noAnim
+            ? false
+            : {
+                opacity: 0,
+                scale: 0.94,
+                y: 18,
+                clipPath: 'inset(6% 2% 6% 2% round 1.5rem)',
+              }
+        }
+        animate={{
+          opacity: 1,
+          scale: 1,
+          y: 0,
+          clipPath: 'inset(0% 0% 0% 0% round 1.5rem)',
+        }}
+        exit={
+          noAnim
+            ? { opacity: 0 }
+            : {
+                opacity: 0,
+                scale: 0.94,
+                y: 12,
+                clipPath: 'inset(4% 1% 4% 1% round 1.5rem)',
+                transition: { duration: HUNTER_TIMING.exit, ease: HUNTER_EASE_OUT },
+              }
+        }
+        transition={{
+          duration: noAnim ? 0 : HUNTER_TIMING.frame,
+          delay: noAnim ? 0 : 0.06,
+          ease: HUNTER_EASE_OUT,
+        }}
+        onPointerMove={handlePointerMove}
+        onPointerLeave={handlePointerLeave}
+        className="relative flex w-full max-w-[1280px] max-h-[calc(100dvh-1rem)] sm:max-h-[calc(100dvh-2rem)] lg:h-[min(90dvh,860px)] flex-col overflow-y-auto lg:overflow-hidden rounded-[1.5rem] border bg-[#060C1B]/96 text-slate-100 shadow-2xl focus:outline-none will-change-transform"
         style={{
           borderColor: `${accentHex}88`,
-          boxShadow: `0 0 0 1px rgba(186,230,253,0.12), 0 0 64px ${accentHex}2B, 0 24px 64px rgba(0,0,0,0.72), inset 0 1px 0 rgba(224,242,254,0.18)`,
+          boxShadow: `0 0 0 1px rgba(186,230,253,0.14), 0 0 68px ${accentHex}2E, 0 24px 64px rgba(0,0,0,0.74), inset 0 1px 0 rgba(224,242,254,0.2)`,
         }}
       >
-        <HunterBriefingHudDecor accentHex={accentHex} noAnim={noAnim} />
+        {/* Steps 2 & 4 + Section 2 Energy & Section 6 Background Depth / Parallax */}
+        <HunterBriefingHudDecor
+          accentHex={accentHex}
+          noAnim={noAnim}
+          isTouchDevice={isTouchDevice}
+          parallaxOffset={parallaxOffset}
+        />
 
         {/* A. System Hero (Fixed Top Region) */}
         <header className="relative shrink-0 px-4 pt-4 pb-3 sm:px-6 sm:pt-5 sm:pb-3.5 border-b border-sky-300/15">
-          {/* Top Bar: Identity Left | Crest Center | Status + Controls Right */}
+          {/* Top Bar: Step 5 Identity Left | Step 7 Status + Controls Right */}
           <div className="flex items-start justify-between gap-3">
-            {/* Left: FocusFlow Hunter System Identity */}
-            <div className="flex items-center gap-2.5 min-w-0">
+            {/* Step 5: System logo & FOCUSFLOW SYSTEM label reveal */}
+            <motion.div
+              initial={noAnim ? false : { opacity: 0, x: -10 }}
+              animate={{ opacity: 1, x: 0 }}
+              transition={{
+                duration: noAnim ? 0 : 0.36,
+                delay: noAnim ? 0 : HUNTER_TIMING.logoDelay,
+                ease: HUNTER_EASE_OUT,
+              }}
+              className="flex items-center gap-2.5 min-w-0"
+            >
               <FocusFlowEmblemSvg accentHex={accentHex} className="h-8 w-8 shrink-0" />
               <div className="min-w-0">
                 <div className="font-mono text-xs font-extrabold tracking-[0.22em] text-white truncate">
-                  FOCUSFLOW
+                  FOCUSFLOW SYSTEM
                 </div>
                 <div className="flex items-center gap-1.5 font-mono text-[9px] font-semibold uppercase tracking-[0.26em] text-sky-300/80">
-                  <span>HUNTER SYSTEM</span>
+                  <span>HUNTER INTERFACE</span>
                   {themeLabel && (
                     <span className="hidden sm:inline rounded border border-white/12 bg-white/5 px-1.5 py-0.25 text-[8px] tracking-widest text-slate-300">
                       {themeLabel}
@@ -560,16 +766,39 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                   )}
                 </div>
               </div>
-            </div>
+            </motion.div>
 
-            {/* Right: System Online Telemetry + Audio + Close */}
-            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-emerald-400/35 bg-emerald-500/12 px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-emerald-300">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_8px_#34D399]" />
+            {/* Step 7: Status indicator activates with soft cyan/emerald pulse + Audio + Close */}
+            <motion.div
+              initial={noAnim ? false : { opacity: 0, x: 10 }}
+              animate={{ opacity: 1, x: 0 }}
+              transition={{
+                duration: noAnim ? 0 : 0.34,
+                delay: noAnim ? 0 : HUNTER_TIMING.statusDelay,
+                ease: HUNTER_EASE_OUT,
+              }}
+              className="flex items-center gap-1.5 sm:gap-2 shrink-0"
+            >
+              <span className="hidden sm:inline-flex items-center gap-2 rounded-full border border-cyan-300/35 bg-cyan-500/12 px-3 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-cyan-200">
+                <span className="relative flex h-2 w-2 items-center justify-center">
+                  {!noAnim && (
+                    <span
+                      className="ff-hunter-status-ring absolute inset-0 rounded-full"
+                      style={{ backgroundColor: accentHex }}
+                    />
+                  )}
+                  <span
+                    className="relative h-1.5 w-1.5 rounded-full"
+                    style={{
+                      backgroundColor: '#34D399',
+                      boxShadow: `0 0 8px ${accentHex}`,
+                    }}
+                  />
+                </span>
                 SYSTEM ONLINE
               </span>
-              <button
-                type="button"
+              <HunterEnergyButton
+                noAnim={noAnim}
                 onClick={onToggleMute}
                 aria-label={muted ? 'Unmute System' : 'Mute System'}
                 title={muted ? 'Unmute System' : 'Mute System'}
@@ -580,38 +809,69 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                 ) : (
                   <Volume2 className="h-4 w-4 text-cyan-200" />
                 )}
-              </button>
-              <button
-                type="button"
+              </HunterEnergyButton>
+              <HunterEnergyButton
+                noAnim={noAnim}
                 onClick={onDismiss}
                 aria-label="Close Daily Mission Briefing"
                 className="cursor-pointer grid h-9 w-9 place-items-center rounded-lg border border-sky-300/20 bg-slate-900/70 text-slate-200 transition hover:border-rose-300/45 hover:bg-slate-800/80 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
               >
                 <X className="h-4 w-4" />
-              </button>
-            </div>
+              </HunterEnergyButton>
+            </motion.div>
           </div>
 
-          {/* Centered Awakening Hero Title */}
-          <motion.div
-            initial={noAnim ? false : { opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: noAnim ? 0 : 0.36, delay: noAnim ? 0 : 0.14 }}
-            className="mt-2 sm:-mt-5 flex flex-col items-center text-center"
-          >
-            <div className="mb-1.5 flex items-center justify-center">
+          {/* Step 6: Main Title Reveal with Crest, Word-by-Word Reveal & Holographic Shimmer */}
+          <div className="mt-2 sm:-mt-5 flex flex-col items-center text-center">
+            <motion.div
+              initial={noAnim ? false : { opacity: 0, scale: 0.72 }}
+              animate={{ opacity: 1, scale: 1 }}
+              transition={{
+                duration: noAnim ? 0 : 0.42,
+                delay: noAnim ? 0 : HUNTER_TIMING.logoDelay,
+                ease: HUNTER_EASE_OUT,
+              }}
+              className="mb-1.5 flex items-center justify-center"
+            >
               <AwakeningCrestSvg accentHex={accentHex} className="h-9 w-9 sm:h-10 sm:w-10" />
-            </div>
-            <div
-              className="font-mono text-[10px] font-bold uppercase tracking-[0.32em]"
+            </motion.div>
+            <motion.div
+              initial={noAnim ? false : { opacity: 0, letterSpacing: '0.42em' }}
+              animate={{ opacity: 1, letterSpacing: '0.32em' }}
+              transition={{
+                duration: noAnim ? 0 : 0.4,
+                delay: noAnim ? 0 : HUNTER_TIMING.logoDelay + 0.04,
+                ease: HUNTER_EASE_OUT,
+              }}
+              className="font-mono text-[10px] font-bold uppercase"
               style={{ color: accentHex }}
             >
-              {mode === 'hourly_checkin' ? 'SYSTEM CHECK-IN INITIALIZED' : 'SYSTEM INITIALIZED'}
-            </div>
-            <h2 className="mt-0.5 bg-gradient-to-b from-white via-sky-100 to-sky-300/90 bg-clip-text text-2xl sm:text-3xl font-black italic tracking-[0.12em] text-transparent uppercase">
-              {mode === 'hourly_checkin' ? 'Hourly Progress Check-In' : 'DAILY DIRECTIVE'}
+              {mode === 'hourly_checkin' ? 'SYSTEM CHECK-IN INITIALIZED' : 'DAILY DIRECTIVE • SYSTEM INITIALIZED'}
+            </motion.div>
+            <h2 className="relative mt-0.5 overflow-hidden px-2">
+              <HunterWordReveal
+                text={mainTitleText}
+                noAnim={noAnim}
+                delay={HUNTER_TIMING.titleDelay}
+                className="bg-gradient-to-b from-white via-sky-100 to-sky-300/90 bg-clip-text text-xl sm:text-3xl font-black italic tracking-[0.11em] text-transparent uppercase"
+              />
+              {!noAnim && (
+                <span
+                  aria-hidden="true"
+                  className="ff-hunter-shimmer pointer-events-none absolute inset-y-0 w-1/4 bg-gradient-to-r from-transparent via-cyan-200/35 to-transparent"
+                />
+              )}
             </h2>
-            <p className="mt-1 flex flex-wrap items-center justify-center gap-2 font-mono text-[10px] sm:text-[11px] tracking-[0.16em] text-slate-300/85 uppercase">
+            <motion.p
+              initial={noAnim ? false : { opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{
+                duration: noAnim ? 0 : 0.34,
+                delay: noAnim ? 0 : HUNTER_TIMING.statusDelay,
+                ease: HUNTER_EASE_OUT,
+              }}
+              className="mt-1 flex flex-wrap items-center justify-center gap-2 font-mono text-[10px] sm:text-[11px] tracking-[0.16em] text-slate-300/85 uppercase"
+            >
               <span className="inline-flex items-center gap-1">
                 <Calendar className="h-3 w-3 text-cyan-300" aria-hidden="true" />
                 {heroDateLabel}
@@ -621,33 +881,56 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                 <Clock className="h-3 w-3 text-cyan-300" aria-hidden="true" />
                 {timezone}
               </span>
-            </p>
-          </motion.div>
+            </motion.p>
+          </div>
         </header>
 
-        {/* B. Four Real-Data Metrics (Fixed Strip) */}
-        <motion.section
-          initial={noAnim ? false : { opacity: 0, y: 10 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: noAnim ? 0 : 0.34, delay: noAnim ? 0 : 0.24 }}
+        {/* Step 8: Stat Cards Reveal Sequentially (90ms stagger, count-up + completion glow + hover lift) */}
+        <section
           aria-label="Daily Mission Overview"
           className="relative shrink-0 grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3 px-4 pt-3.5 sm:px-6"
         >
-          {metrics.map((stat) => {
+          {metrics.map((stat, idx) => {
             const Icon = stat.icon;
+            const cardDelay = HUNTER_TIMING.statStartDelay + idx * HUNTER_TIMING.statStagger;
             return (
-              <div
+              <motion.div
                 key={stat.label}
-                className="relative overflow-hidden rounded-xl border border-sky-300/18 bg-gradient-to-b from-[#0C1730]/92 to-[#070E20]/95 px-3.5 py-2.5 shadow-inner"
+                initial={noAnim ? false : { opacity: 0, y: 14 }}
+                animate={{ opacity: 1, y: 0 }}
+                whileHover={
+                  noAnim
+                    ? undefined
+                    : {
+                        y: -2.5,
+                        transition: { duration: HUNTER_TIMING.hover, ease: HUNTER_EASE_OUT },
+                      }
+                }
+                transition={{
+                  duration: noAnim ? 0 : 0.38,
+                  delay: noAnim ? 0 : cardDelay,
+                  ease: HUNTER_EASE_OUT,
+                }}
+                className="group relative overflow-hidden rounded-xl border border-sky-300/18 bg-gradient-to-b from-[#0C1730]/92 to-[#070E20]/95 px-3.5 py-2.5 shadow-inner transition-colors duration-200 hover:border-cyan-300/45"
               >
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-x-3 top-0 h-px opacity-75"
+                  className="pointer-events-none absolute inset-x-3 top-0 h-px opacity-80"
                   style={{
                     background: `linear-gradient(90deg, transparent, ${stat.accent}, transparent)`,
                   }}
                 />
-                <div className="flex items-center gap-3">
+                {!noAnim && (
+                  <span
+                    aria-hidden="true"
+                    className="ff-hunter-shimmer pointer-events-none absolute inset-y-0 w-1/3 opacity-40"
+                    style={{
+                      animationDelay: `${1.8 + idx * 0.7}s`,
+                      background: `linear-gradient(90deg, transparent, ${stat.accent}22, transparent)`,
+                    }}
+                  />
+                )}
+                <div className="relative flex items-center gap-3">
                   <div
                     className={`grid h-9 w-9 shrink-0 place-items-center rounded-full border ${stat.ringClass}`}
                   >
@@ -655,30 +938,37 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                   </div>
                   <div className="min-w-0">
                     <div
-                      className="text-2xl sm:text-[1.65rem] font-black leading-none tracking-tight tabular-nums"
+                      className="text-2xl sm:text-[1.65rem] font-black leading-none tracking-tight"
                       style={{ color: stat.accent }}
                     >
-                      {stat.value}
+                      <HunterCountUpNumber
+                        value={stat.value}
+                        noAnim={noAnim}
+                        accentHex={stat.accent}
+                        delay={cardDelay + 0.06}
+                      />
                     </div>
                     <div className="mt-1 font-mono text-[9px] sm:text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-300/80 truncate">
                       {stat.label}
                     </div>
                   </div>
                 </div>
-              </div>
+              </motion.div>
             );
           })}
-        </motion.section>
+        </section>
 
-        {/* C & D. Balanced Two-Column Mission & Quest Boards (Bounded Scroll on Desktop) */}
-        <motion.div
-          initial={noAnim ? false : { opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: noAnim ? 0 : 0.36, delay: noAnim ? 0 : 0.34 }}
-          className="relative grid grid-cols-1 lg:grid-cols-2 gap-3.5 sm:gap-4 px-4 py-3.5 sm:px-6 lg:min-h-0 lg:flex-1"
-        >
+        {/* Step 9: Balanced Two-Column Mission & Quest Panels (Staggered Reveal + Bounded Scroll) */}
+        <div className="relative grid grid-cols-1 lg:grid-cols-2 gap-3.5 sm:gap-4 px-4 py-3.5 sm:px-6 lg:min-h-0 lg:flex-1">
           {/* C. Priority Mission Board (Left Column) */}
-          <section
+          <motion.section
+            initial={noAnim ? false : { opacity: 0, y: 14 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{
+              duration: noAnim ? 0 : HUNTER_TIMING.panelDuration,
+              delay: noAnim ? 0 : HUNTER_TIMING.panelDelay,
+              ease: HUNTER_EASE_OUT,
+            }}
             aria-label="Priority Task Board"
             className="flex flex-col rounded-2xl border border-sky-300/18 bg-[#070F22]/90 shadow-inner lg:min-h-0 lg:h-full overflow-hidden"
           >
@@ -716,7 +1006,7 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
             </div>
 
             {/* Bounded Scrollable Body on Desktop */}
-            <div className="p-3 sm:p-3.5 space-y-2.5 lg:flex-1 lg:min-h-0 lg:overflow-y-auto">
+            <div className="p-3 sm:p-3.5 space-y-2.5 lg:flex-1 lg:min-h-0 lg:overflow-y-auto scrollbar-thin">
               {tasksLoading ? (
                 <div className="space-y-2.5 animate-pulse">
                   {[1, 2, 3].map((i) => (
@@ -745,14 +1035,14 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                 <>
                   <div className="space-y-2">
                     {tasksSummary.priorityTasks.map((item, idx) =>
-                      renderTaskRow(item, idx, accentHex, tomorrowStr)
+                      renderTaskRow(item, idx, accentHex, noAnim, tomorrowStr)
                     )}
                   </div>
 
                   {allExtraTasks.length > 0 && (
                     <div className="space-y-2">
-                      <button
-                        type="button"
+                      <HunterEnergyButton
+                        noAnim={noAnim}
                         onClick={() => setShowMoreTasks((v) => !v)}
                         className="cursor-pointer inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-sky-300/18 bg-slate-900/70 px-3 py-2 text-xs font-semibold text-sky-100 transition hover:border-cyan-300/40 hover:bg-slate-800/80 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
                       >
@@ -767,19 +1057,32 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                             Show {allExtraTasks.length} More Active Tasks
                           </>
                         )}
-                      </button>
-                      {showMoreTasks && (
-                        <div className="space-y-2">
-                          {allExtraTasks.map((item, idx) =>
-                            renderTaskRow(
-                              item,
-                              idx + tasksSummary.priorityTasks.length,
-                              accentHex,
-                              tomorrowStr
-                            )
-                          )}
-                        </div>
-                      )}
+                      </HunterEnergyButton>
+                      <AnimatePresence initial={false}>
+                        {showMoreTasks && (
+                          <motion.div
+                            key="extra-tasks-collapse"
+                            initial={noAnim ? false : { opacity: 0, height: 0 }}
+                            animate={{ opacity: 1, height: 'auto' }}
+                            exit={noAnim ? { opacity: 0 } : { opacity: 0, height: 0 }}
+                            transition={{ duration: noAnim ? 0 : 0.28, ease: HUNTER_EASE_OUT }}
+                            className="overflow-hidden"
+                          >
+                            <div className="space-y-2 pt-0.5">
+                              {allExtraTasks.map((item, idx) =>
+                                renderTaskRow(
+                                  item,
+                                  idx + tasksSummary.priorityTasks.length,
+                                  accentHex,
+                                  noAnim,
+                                  tomorrowStr,
+                                  true
+                                )
+                              )}
+                            </div>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
                     </div>
                   )}
 
@@ -794,7 +1097,7 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                       </h4>
                       <div className="space-y-2">
                         {tasksSummary.upcomingTasks.map((item, idx) =>
-                          renderTaskRow(item, idx, accentHex, tomorrowStr)
+                          renderTaskRow(item, idx, accentHex, noAnim, tomorrowStr, true)
                         )}
                       </div>
                     </div>
@@ -802,14 +1105,21 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                 </>
               )}
             </div>
-          </section>
+          </motion.section>
 
           {/* D. Daily & Weekly Quest Board (Right Column) */}
-          <section
+          <motion.section
+            initial={noAnim ? false : { opacity: 0, y: 14 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{
+              duration: noAnim ? 0 : HUNTER_TIMING.panelDuration,
+              delay: noAnim ? 0 : HUNTER_TIMING.panelDelay + HUNTER_TIMING.panelStagger,
+              ease: HUNTER_EASE_OUT,
+            }}
             aria-label="Mission Quest Board"
             className="flex flex-col rounded-2xl border border-sky-300/18 bg-[#070F22]/90 shadow-inner lg:min-h-0 lg:h-full overflow-hidden"
           >
-            {/* Fixed Panel Header + Compact Filters */}
+            {/* Fixed Panel Header + Animated Active Tab Indicator */}
             <div className="shrink-0 space-y-2 border-b border-sky-300/12 bg-[#0A152C]/85 px-4 py-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
@@ -825,14 +1135,14 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                   </h3>
                 </div>
                 {eligibleDailyCount > 0 && (
-                  <button
-                    type="button"
+                  <HunterEnergyButton
+                    noAnim={noAnim}
                     onClick={onAcceptAllDaily}
-                    className="cursor-pointer rounded-md px-2.5 py-1 font-mono text-[10px] font-extrabold uppercase tracking-wider text-slate-950 transition hover:opacity-90 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
+                    className="cursor-pointer rounded-md px-2.5 py-1 font-mono text-[10px] font-extrabold uppercase tracking-wider text-slate-950 transition hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
                     style={{ backgroundColor: accentHex }}
                   >
                     Accept All Daily ({eligibleDailyCount})
-                  </button>
+                  </HunterEnergyButton>
                 )}
               </div>
 
@@ -842,22 +1152,33 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                   aria-label="Filter missions by status"
                   className="inline-flex rounded-lg border border-sky-300/15 bg-slate-950/70 p-0.5 text-[10px] font-mono"
                 >
-                  {(['all', 'active', 'new', 'completed'] as MissionFilter[]).map((f) => (
-                    <button
-                      key={f}
-                      type="button"
-                      role="tab"
-                      aria-selected={missionFilter === f}
-                      onClick={() => setMissionFilter(f)}
-                      className={`cursor-pointer rounded-md px-2 py-1 uppercase transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 ${
-                        missionFilter === f
-                          ? 'bg-cyan-400/20 font-bold text-cyan-100 ring-1 ring-cyan-300/40'
-                          : 'text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      {f} ({filterCounts[f]})
-                    </button>
-                  ))}
+                  {(['all', 'active', 'new', 'completed'] as MissionFilter[]).map((f) => {
+                    const selected = missionFilter === f;
+                    return (
+                      <button
+                        key={f}
+                        type="button"
+                        role="tab"
+                        aria-selected={selected}
+                        onClick={() => setMissionFilter(f)}
+                        className={`relative cursor-pointer rounded-md px-2 py-1 uppercase transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 ${
+                          selected ? 'font-bold text-cyan-100' : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {selected && (
+                          <motion.span
+                            layoutId={noAnim ? undefined : 'hunter-quest-filter-pill'}
+                            transition={noAnim ? { duration: 0 } : HUNTER_SPRING}
+                            className="absolute inset-0 rounded-md bg-cyan-400/20 ring-1 ring-cyan-300/45"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span className="relative z-10">
+                          {f} ({filterCounts[f]})
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
 
                 <select
@@ -881,15 +1202,22 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
             </div>
 
             {/* Bounded Scrollable Quest List on Desktop */}
-            <div className="p-3 sm:p-3.5 lg:flex-1 lg:min-h-0 lg:overflow-y-auto">
+            <div className="p-3 sm:p-3.5 lg:flex-1 lg:min-h-0 lg:overflow-y-auto scrollbar-thin">
               {filteredMissionRows.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-sky-300/18 bg-slate-950/40 px-4 py-8 text-center text-xs text-slate-400">
                   No missions match the selected filter.
                 </div>
               ) : (
                 <ul aria-label="Mission Board List" className="space-y-2">
-                  {filteredMissionRows.map((row) =>
-                    renderMissionListRow(row, accentHex, onAcceptSingleQuest)
+                  {filteredMissionRows.map((row, idx) =>
+                    renderMissionListRow(
+                      row,
+                      idx,
+                      accentHex,
+                      noAnim,
+                      onAcceptSingleQuest,
+                      recentlyCompletedIds.has(row.id)
+                    )
                   )}
                 </ul>
               )}
@@ -902,11 +1230,18 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                 Accepting activates quests only. XP &amp; Coins are awarded strictly from verified events.
               </p>
             </div>
-          </section>
-        </motion.div>
+          </motion.section>
+        </div>
 
         {/* E. Compact System Voice Console (Secondary Region) */}
-        <section
+        <motion.section
+          initial={noAnim ? false : { opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{
+            duration: noAnim ? 0 : 0.34,
+            delay: noAnim ? 0 : HUNTER_TIMING.voiceDelay,
+            ease: HUNTER_EASE_OUT,
+          }}
           aria-label="System Voice Console"
           className="relative shrink-0 mx-4 sm:mx-6 rounded-xl border border-sky-300/16 bg-[#081227]/90 px-3.5 py-2.5"
         >
@@ -941,11 +1276,8 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
               </div>
             </div>
 
-            {/* Center: Restrained 16-Bar Holographic Waveform (hidden on very small widths) */}
-            <div
-              aria-hidden="true"
-              className="hidden xl:flex h-7 items-center gap-[3px] px-2"
-            >
+            {/* Center: Restrained 16-Bar Holographic Waveform */}
+            <div aria-hidden="true" className="hidden xl:flex h-7 items-center gap-[3px] px-2">
               {WAVEFORM_BAR_HEIGHTS.map((h, idx) => (
                 <motion.span
                   key={idx}
@@ -970,37 +1302,37 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
             {/* Right: Secondary Voice Controls */}
             <div className="flex flex-wrap items-center gap-1.5">
               {voiceNeedsUnlock && (
-                <button
-                  type="button"
+                <HunterEnergyButton
+                  noAnim={noAnim}
                   onClick={onEnableVoice}
                   className="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-amber-300/55 bg-amber-400/20 px-2.5 py-1.5 font-mono text-[10px] font-bold uppercase text-amber-100 transition hover:bg-amber-400/30 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
                 >
                   <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
                   Enable System Voice &amp; Start Briefing
-                </button>
+                </HunterEnergyButton>
               )}
               {onTestVoice && (
-                <button
-                  type="button"
+                <HunterEnergyButton
+                  noAnim={noAnim}
                   disabled={muted || !voiceEnabled || !audioState.speechSupported}
                   onClick={onTestVoice}
                   className="cursor-pointer inline-flex items-center gap-1 rounded-lg border border-sky-300/18 bg-slate-950/65 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 transition hover:border-cyan-300/40 hover:bg-slate-800/80 disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
                 >
                   <Play className="h-3 w-3 text-cyan-300" aria-hidden="true" />
                   Test Voice
-                </button>
+                </HunterEnergyButton>
               )}
-              <button
-                type="button"
+              <HunterEnergyButton
+                noAnim={noAnim}
                 disabled={muted || !voiceEnabled || !audioState.speechSupported}
                 onClick={onReplayBriefing}
                 className="cursor-pointer inline-flex items-center gap-1 rounded-lg border border-sky-300/18 bg-slate-950/65 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 transition hover:border-cyan-300/40 hover:bg-slate-800/80 disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
               >
                 <RotateCcw className="h-3 w-3 text-sky-300" aria-hidden="true" />
                 Replay
-              </button>
-              <button
-                type="button"
+              </HunterEnergyButton>
+              <HunterEnergyButton
+                noAnim={noAnim}
                 disabled={
                   muted ||
                   !voiceEnabled ||
@@ -1012,24 +1344,24 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
               >
                 <Volume2 className="h-3 w-3 text-sky-300" aria-hidden="true" />
                 Read All Tasks
-              </button>
-              <button
-                type="button"
+              </HunterEnergyButton>
+              <HunterEnergyButton
+                noAnim={noAnim}
                 onClick={onStopVoice}
                 className="cursor-pointer inline-flex items-center gap-1 rounded-lg border border-sky-300/18 bg-slate-950/65 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 transition hover:border-cyan-300/40 hover:bg-slate-800/80 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
               >
                 <Square className="h-3 w-3" aria-hidden="true" />
                 Stop
-              </button>
-              <button
-                type="button"
+              </HunterEnergyButton>
+              <HunterEnergyButton
+                noAnim={noAnim}
                 onClick={onToggleVoiceEnabled}
                 className="cursor-pointer rounded-lg border border-sky-300/18 bg-slate-950/65 px-2.5 py-1.5 text-[11px] font-semibold text-slate-300 transition hover:border-cyan-300/40 hover:bg-slate-800/80 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
               >
                 Voice: {voiceEnabled ? 'ON' : 'OFF'}
-              </button>
-              <button
-                type="button"
+              </HunterEnergyButton>
+              <HunterEnergyButton
+                noAnim={noAnim}
                 onClick={onToggleMute}
                 className="cursor-pointer inline-flex items-center gap-1 rounded-lg border border-sky-300/18 bg-slate-950/65 px-2.5 py-1.5 text-[11px] font-semibold text-slate-300 transition hover:border-cyan-300/40 hover:bg-slate-800/80 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
               >
@@ -1044,18 +1376,28 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                     Mute
                   </>
                 )}
-              </button>
+              </HunterEnergyButton>
             </div>
           </div>
-        </section>
+        </motion.section>
 
-        {/* F. Dominant Action Footer (Fixed Bottom + Safe-Area Aware) */}
-        <footer className="relative shrink-0 mt-3 flex flex-wrap items-center justify-between gap-2.5 border-t border-sky-300/15 bg-[#050A17]/90 px-4 py-3 sm:px-6 pb-[max(0.875rem,env(safe-area-inset-bottom))]">
+        {/* Step 10: Footer Actions Appear Last (Dominant START FOCUS + Secondary Controls) */}
+        <motion.footer
+          initial={noAnim ? false : { opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{
+            duration: noAnim ? 0 : 0.34,
+            delay: noAnim ? 0 : HUNTER_TIMING.footerDelay,
+            ease: HUNTER_EASE_OUT,
+          }}
+          className="relative shrink-0 mt-3 flex flex-wrap items-center justify-between gap-2.5 border-t border-sky-300/15 bg-[#050A17]/90 px-4 py-3 sm:px-6 pb-[max(0.875rem,env(safe-area-inset-bottom))]"
+        >
           <div className="flex flex-wrap items-center gap-2.5 flex-1">
-            <button
-              type="button"
+            <HunterEnergyButton
+              noAnim={noAnim}
+              rippleColor="rgba(255,255,255,0.6)"
               onClick={onStartFocus}
-              className="cursor-pointer inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl px-5 py-2.5 font-mono text-xs font-black uppercase tracking-[0.16em] text-slate-950 transition hover:brightness-110 active:scale-[0.99] focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+              className="cursor-pointer inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl px-5 py-2.5 font-mono text-xs font-black uppercase tracking-[0.16em] text-slate-950 transition hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
               style={{
                 background: `linear-gradient(90deg, ${accentHex} 0%, #7DD3FC 52%, ${accentHex} 100%)`,
                 boxShadow: `0 0 28px ${accentHex}55, inset 0 1px 0 rgba(255,255,255,0.65)`,
@@ -1063,34 +1405,34 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
             >
               <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
               START FOCUS
-            </button>
-            <button
-              type="button"
+            </HunterEnergyButton>
+            <HunterEnergyButton
+              noAnim={noAnim}
               onClick={onViewAllTasks}
               className="cursor-pointer inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-sky-300/22 bg-slate-900/75 px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.12em] text-slate-100 transition hover:border-cyan-300/45 hover:bg-slate-800/85 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
             >
               <ListChecks className="h-3.5 w-3.5 text-cyan-300" aria-hidden="true" />
               VIEW ALL TASKS
-            </button>
-            <button
-              type="button"
+            </HunterEnergyButton>
+            <HunterEnergyButton
+              noAnim={noAnim}
               onClick={onOpenQuestCenter}
               className="cursor-pointer inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-sky-300/22 bg-slate-900/75 px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.12em] text-slate-100 transition hover:border-cyan-300/45 hover:bg-slate-800/85 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
             >
               <Compass className="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />
               OPEN QUEST CENTER
-            </button>
+            </HunterEnergyButton>
           </div>
 
-          <button
-            type="button"
+          <HunterEnergyButton
+            noAnim={noAnim}
             onClick={onDismiss}
             className="cursor-pointer inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-white/18 bg-white/[0.04] px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-[0.14em] text-slate-200 transition hover:border-white/35 hover:bg-white/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
           >
             <X className="h-3.5 w-3.5" aria-hidden="true" />
             DISMISS
-          </button>
-        </footer>
+          </HunterEnergyButton>
+        </motion.footer>
       </motion.div>
     </motion.div>
   );
