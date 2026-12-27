@@ -710,10 +710,20 @@ export async function listAvailableSystemVoices(timeoutMs = 600): Promise<Speech
   });
 }
 
+let speechStartGuardTimer = 0;
+
+function clearSpeechStartGuard(): void {
+  if (speechStartGuardTimer && typeof window !== 'undefined') {
+    window.clearTimeout(speechStartGuardTimer);
+    speechStartGuardTimer = 0;
+  }
+}
+
 function speakWithBrowserTts(
   text: string,
   prefs: SystemAudioPrefs,
-  voices: SpeechSynthesisVoice[]
+  voices: SpeechSynthesisVoice[],
+  options?: { isAutoplayAttempt?: boolean }
 ): { played: boolean; blockedByAutoplay?: boolean; reason?: string } {
   if (!isSpeechSynthesisSupported()) {
     isSpeaking = false;
@@ -722,48 +732,102 @@ function speakWithBrowserTts(
   }
   try {
     const synth = window.speechSynthesis;
-    synth.cancel();
+    clearSpeechStartGuard();
+    // Only cancel when actually speaking/pending (Chrome drops utterances after needless cancel)
+    if (synth.speaking || synth.pending) {
+      synth.cancel();
+    }
+    if (typeof synth.resume === 'function' && synth.paused) {
+      synth.resume();
+    }
+
     const utter = new SpeechSynthesisUtterance(text);
     const preferred =
       (prefs.selectedVoiceURI
         ? voices.find((v) => v.voiceURI === prefs.selectedVoiceURI)
         : undefined) ?? [...voices].sort((a, b) => scoreBrowserVoice(b) - scoreBrowserVoice(a))[0];
     if (preferred) utter.voice = preferred;
+    utter.lang = preferred?.lang || 'en-US';
     utter.rate = clampRange(prefs.voiceRate, 0.65, 1.3, 0.9);
     utter.pitch = clampRange(prefs.voicePitch, 0.5, 1.5, 0.74);
     utter.volume = clamp01(prefs.masterVolume * prefs.voiceVolume, 0.8);
+
+    let started = false;
     utter.onstart = () => {
+      started = true;
+      clearSpeechStartGuard();
       isSpeaking = true;
       autoplayBlocked = false;
+      lastPlaybackSource = 'tts';
       emitAudioState();
     };
     utter.onend = () => {
+      clearSpeechStartGuard();
       isSpeaking = false;
       emitAudioState();
     };
     utter.onerror = (ev) => {
+      clearSpeechStartGuard();
       isSpeaking = false;
       const errCode = (ev as unknown as { error?: string })?.error;
-      if (errCode === 'not-allowed') {
+      if (errCode === 'not-allowed' || (!started && options?.isAutoplayAttempt)) {
         autoplayBlocked = true;
         lastPlaybackSource = 'blocked';
       }
       emitAudioState();
     };
+
     synth.speak(utter);
-    isSpeaking = true;
+
+    // If browser silently suppresses autoplay without firing onstart/onerror,
+    // surface the "Tap to Enable System Voice" prompt reliably within 850ms.
+    if (options?.isAutoplayAttempt && typeof window !== 'undefined') {
+      speechStartGuardTimer = window.setTimeout(() => {
+        speechStartGuardTimer = 0;
+        if (!started && !synth.speaking) {
+          isSpeaking = false;
+          autoplayBlocked = true;
+          lastPlaybackSource = 'blocked';
+          emitAudioState();
+        }
+      }, 850);
+    }
+
     lastPlaybackSource = 'tts';
     emitAudioState();
     return { played: true };
   } catch {
+    clearSpeechStartGuard();
     isSpeaking = false;
     emitAudioState();
     return { played: false, reason: 'speech_error' };
   }
 }
 
+/**
+ * Synchronous TTS trigger designed to run DIRECTLY inside a user click/tap/keydown handler
+ * so Chrome, Safari, Edge, and mobile browsers preserve transient user activation.
+ */
+export function speakBriefingOnUserGesture(
+  text: string,
+  prefs: SystemAudioPrefs
+): { played: boolean; reason?: string } {
+  if (prefs.muted || !prefs.voiceEnabled || prefs.masterVolume <= 0 || prefs.voiceVolume <= 0) {
+    return { played: false, reason: 'muted_or_disabled' };
+  }
+  if (!isSpeechSynthesisSupported()) {
+    return { played: false, reason: 'speech_unsupported' };
+  }
+  const voices = window.speechSynthesis.getVoices() || [];
+  autoplayBlocked = false;
+  // Trigger AudioContext resume without awaiting (preserves synchronous TTS gesture!)
+  void unlockSystemAudio();
+  return speakWithBrowserTts(text, prefs, voices, { isAutoplayAttempt: false });
+}
+
 /** Immediately cancels browser speechSynthesis AND stops every active Web Audio SFX/MP3 source. */
 export function stopAllSystemAudio(): void {
+  clearSpeechStartGuard();
   if (isSpeechSynthesisSupported()) {
     try {
       window.speechSynthesis.cancel();
@@ -815,7 +879,8 @@ export async function playSystemVoice(
   const ttsRes = speakWithBrowserTts(
     customMessage?.trim() || SYSTEM_VOICE_MESSAGES[cue],
     prefs,
-    voices
+    voices,
+    { isAutoplayAttempt: Boolean(options?.forceTts) }
   );
   if (ttsRes.played) {
     return { played: true, source: 'tts', blockedByAutoplay: false };

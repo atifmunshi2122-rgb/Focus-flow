@@ -33,6 +33,7 @@ import {
   playBriefingNarration,
   playSystemCue,
   saveSystemAudioPrefs,
+  speakBriefingOnUserGesture,
   stopAllSystemVoice,
   subscribeSystemAudioState,
   unlockSystemAudio,
@@ -230,7 +231,9 @@ export const SystemQuestPopup: React.FC = () => {
       tasksSummary: briefingTasksSummary,
       mode: 'priority',
     });
-    void playBriefingNarration(script, { ...audioPrefs, muted: false }, { playChime: true });
+    // Synchronous call directly inside click handler preserves browser user gesture!
+    briefingIntroStartedRef.current = true;
+    speakBriefingOnUserGesture(script, { ...audioPrefs, muted: false });
   }, [uid, state.prefs.soundMuted, briefingQuestSummary, briefingTasksSummary]);
 
   const handleReadAllTasks = useCallback(() => {
@@ -242,22 +245,20 @@ export const SystemQuestPopup: React.FC = () => {
       mode: 'all',
       skipIntro: true,
     });
-    void playBriefingNarration(script, { ...audioPrefs, muted: false }, { playChime: false });
+    speakBriefingOnUserGesture(script, { ...audioPrefs, muted: false });
   }, [uid, state.prefs.soundMuted, briefingQuestSummary, briefingTasksSummary]);
 
-  const handleEnableBriefingVoice = useCallback(async () => {
-    const ok = await unlockSystemAudio();
-    if (!ok) return;
+  const handleEnableBriefingVoice = useCallback(() => {
     const audioPrefs = loadSystemAudioPrefs(uid);
     if (state.prefs.soundMuted || audioPrefs.muted || !audioPrefs.voiceEnabled) return;
     const script = buildBriefingNarrationScript({
       quests: briefingQuestSummary,
       tasksSummary: briefingTasksSummary,
       mode: 'priority',
-      skipIntro: briefingIntroStartedRef.current,
+      skipIntro: false,
     });
     briefingIntroStartedRef.current = true;
-    await playBriefingNarration(script, { ...audioPrefs, muted: false }, { playChime: false });
+    speakBriefingOnUserGesture(script, { ...audioPrefs, muted: false });
   }, [uid, state.prefs.soundMuted, briefingQuestSummary, briefingTasksSummary]);
 
   const handleToggleVoiceEnabled = useCallback(() => {
