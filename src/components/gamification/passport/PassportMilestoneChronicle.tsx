@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { Suspense, lazy, useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp, Clock } from 'lucide-react';
 import type {
   AchievementPassportSnapshot,
@@ -6,6 +6,8 @@ import type {
 } from '../../../features/achievement-passport/types.ts';
 import type { WorldPresentationAdapter } from '../../../features/gamification/worlds/worldRegistry.ts';
 import { CinematicTimeline } from './CinematicTimeline.tsx';
+
+const LazyPassportMilestoneScene = lazy(() => import('./scene/PassportMilestoneScene.tsx'));
 
 interface PassportMilestoneChronicleProps {
   snapshot: AchievementPassportSnapshot;
@@ -102,6 +104,16 @@ export const PassportMilestoneChronicle: React.FC<PassportMilestoneChronicleProp
           </select>
         )}
       </div>
+
+      {!compact && visibleItems.length > 0 && (
+        <Suspense fallback={null}>
+          <LazyPassportMilestoneScene
+            worldId={world.worldId}
+            milestones={visibleItems}
+            reducedMotion={reducedMotion}
+          />
+        </Suspense>
+      )}
 
       <CinematicTimeline
         items={visibleItems}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
 import { Lock, RefreshCw, Shield } from 'lucide-react';
 import type {
@@ -10,6 +10,8 @@ import { usePassportMotion, PASSPORT_EASE } from './passport/passportMotion.ts';
 import { AmbientParticleLayer } from './passport/AmbientParticleLayer.tsx';
 import { PassportPortalIntro } from './passport/PassportPortalIntro.tsx';
 import { IdentityRevealPanel } from './passport/IdentityRevealPanel.tsx';
+
+const LazyPassportHeroScene = lazy(() => import('./passport/scene/PassportHeroScene.tsx'));
 
 interface Props {
   token: string;
@@ -211,13 +213,21 @@ export function PublicAchievementPassportView({ token }: Props) {
         reducedMotion={reducedMotion}
       />
 
-      {/* Ambient Atmospheric Layer */}
+      {/* Ambient Atmospheric Layer + Shared Lazy 3D Hunter World Backdrop */}
       <AmbientParticleLayer
         world={world}
         reducedMotion={reducedMotion}
         density={motionState.isTouchDevice ? 'compact' : 'portal'}
         showWorldArtwork={false}
       />
+      <Suspense fallback={null}>
+        <LazyPassportHeroScene
+          worldId={worldId}
+          reducedMotion={reducedMotion}
+          showControls={!motionState.isTouchDevice}
+          className="fixed inset-0 z-0 opacity-65"
+        />
+      </Suspense>
 
       <motion.div
         initial={reducedMotion ? false : { opacity: 0, y: 12 }}

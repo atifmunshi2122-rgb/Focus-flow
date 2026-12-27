@@ -247,6 +247,106 @@ export const PassportWorldEnvironment: React.FC<PassportWorldEnvironmentProps> =
         />
       )}
 
+      {/* World-Specific Distant 3D Architecture Silhouettes */}
+      {backdropMode === 'world' && worldId === 'solo_leveling' && (
+        <group position={[0, -0.8, -5.8]} name="solo_leveling_castle">
+          {[
+            [-3.8, 1.8, -1.2, 0.55, 3.6],
+            [-2.6, 2.4, -2.0, 0.72, 4.8],
+            [2.6, 2.3, -1.9, 0.68, 4.6],
+            [3.9, 1.6, -1.1, 0.52, 3.2],
+            [-1.3, 1.25, -2.9, 0.45, 2.5],
+            [1.3, 1.25, -2.9, 0.45, 2.5],
+          ].map(([x, y, z, w, h], idx) => (
+            <group key={idx} position={[x, y, z]}>
+              <mesh castShadow={false} receiveShadow={false}>
+                <boxGeometry args={[w, h, w]} />
+                <meshPhysicalMaterial
+                  color="#0a1228"
+                  metalness={0.55}
+                  roughness={0.42}
+                  clearcoat={0.35}
+                />
+              </mesh>
+              <mesh position={[0, h / 2 + 0.35, 0]}>
+                <coneGeometry args={[w * 0.72, 0.75, 4]} />
+                <meshPhysicalMaterial
+                  color="#0c1a38"
+                  emissive="#38bdf8"
+                  emissiveIntensity={idx === 1 || idx === 2 ? 0.25 : 0.1}
+                  metalness={0.7}
+                  roughness={0.3}
+                />
+              </mesh>
+            </group>
+          ))}
+        </group>
+      )}
+
+      {backdropMode === 'world' && worldId === 'jujutsu_kaisen' && (
+        <group position={[0, -0.8, -4.8]} name="jjk_domain_shrine">
+          <mesh position={[-1.9, 1.65, 0]}>
+            <cylinderGeometry args={[0.14, 0.18, 3.3, 12]} />
+            <meshPhysicalMaterial color="#1f0a33" emissive="#a855f7" emissiveIntensity={0.22} metalness={0.4} roughness={0.35} />
+          </mesh>
+          <mesh position={[1.9, 1.65, 0]}>
+            <cylinderGeometry args={[0.14, 0.18, 3.3, 12]} />
+            <meshPhysicalMaterial color="#1f0a33" emissive="#a855f7" emissiveIntensity={0.22} metalness={0.4} roughness={0.35} />
+          </mesh>
+          <mesh position={[0, 3.15, 0]}>
+            <boxGeometry args={[4.8, 0.22, 0.32]} />
+            <meshPhysicalMaterial color="#2a0d38" emissive="#f43f5e" emissiveIntensity={0.32} metalness={0.6} roughness={0.28} />
+          </mesh>
+          <mesh position={[0, 2.55, 0]}>
+            <boxGeometry args={[4.1, 0.14, 0.2]} />
+            <meshPhysicalMaterial color="#220b30" emissive="#a855f7" emissiveIntensity={0.28} metalness={0.5} roughness={0.3} />
+          </mesh>
+          <mesh position={[0, 1.9, -0.8]} rotation={[0.18, 0, Math.PI / 4]}>
+            <torusGeometry args={[2.9, 0.024, 12, 64]} />
+            <meshStandardMaterial color="#f43f5e" emissive="#f43f5e" emissiveIntensity={0.7} />
+          </mesh>
+        </group>
+      )}
+
+      {backdropMode === 'world' && worldId === 'soulsborne' && (
+        <group position={[0, -0.8, -5.2]} name="soulsborne_gothic_arches">
+          {[-3.4, -1.8, 1.8, 3.4].map((x, idx) => (
+            <group key={idx} position={[x, 1.5, idx === 0 || idx === 3 ? -0.4 : -1.2]}>
+              <mesh>
+                <boxGeometry args={[0.42, 3.2, 0.42]} />
+                <meshPhysicalMaterial color="#292018" metalness={0.18} roughness={0.78} />
+              </mesh>
+              <mesh position={[0, 1.75, 0]}>
+                <boxGeometry args={[0.58, 0.24, 0.58]} />
+                <meshPhysicalMaterial color="#3b2c1e" emissive="#f59e0b" emissiveIntensity={0.18} metalness={0.3} roughness={0.6} />
+              </mesh>
+            </group>
+          ))}
+          <mesh position={[0, 2.2, -1.2]}>
+            <torusGeometry args={[2.0, 0.14, 12, 36, Math.PI]} />
+            <meshPhysicalMaterial color="#2d2217" emissive="#f59e0b" emissiveIntensity={0.14} metalness={0.22} roughness={0.72} />
+          </mesh>
+          {/* Warm Golden Grace Spire */}
+          <mesh position={[0, 1.5, -1.0]}>
+            <cylinderGeometry args={[0.04, 0.12, 3.2, 16]} />
+            <meshStandardMaterial color="#fde68a" emissive="#f59e0b" emissiveIntensity={1.2} transparent opacity={0.55} />
+          </mesh>
+        </group>
+      )}
+
+      {backdropMode === 'world' && worldId === 'minimal_rpg' && (
+        <group position={[0, 1.1, -3.4]} name="minimal_observatory_rings">
+          <mesh rotation={[Math.PI * 0.35, 0.25, 0]}>
+            <torusGeometry args={[2.6, 0.018, 12, 72]} />
+            <meshStandardMaterial color="#6ee7b7" emissive="#10b981" emissiveIntensity={0.28} metalness={0.9} roughness={0.2} />
+          </mesh>
+          <mesh rotation={[-Math.PI * 0.28, -0.35, 0]}>
+            <torusGeometry args={[3.15, 0.014, 12, 72]} />
+            <meshStandardMaterial color="#99f6e4" emissive="#14b8a6" emissiveIntensity={0.22} metalness={0.85} roughness={0.25} />
+          </mesh>
+        </group>
+      )}
+
       {/* Optional Procedural City Skyline (Cyberpunk default or explicit City mode) */}
       {showCity && (
         <ProceduralCityBackdrop

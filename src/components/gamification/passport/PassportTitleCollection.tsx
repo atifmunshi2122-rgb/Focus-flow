@@ -83,16 +83,33 @@ export const PassportTitleCollection: React.FC<PassportTitleCollectionProps> = (
           {titles.map((t) => {
             const styleClass = RARITY_STYLES[t.rarity] ?? RARITY_STYLES.common;
             return (
-              <div
+              <motion.div
                 key={t.id}
-                className={`rounded-2xl border p-3.5 space-y-1.5 ${
-                  t.equipped ? 'ring-1 ring-amber-300/60' : ''
+                whileHover={reducedMotion ? undefined : { y: -4, rotateX: 3 }}
+                transition={{ duration: 0.25, ease: PASSPORT_EASE }}
+                className={`relative overflow-hidden rounded-2xl border p-4 space-y-1.5 backdrop-blur-xl ${
+                  t.equipped ? 'ring-1 ring-amber-300/60 sm:col-span-2 lg:col-span-1' : ''
                 }`}
                 style={{
-                  borderColor: t.equipped ? world.palette.goldAccent : 'rgba(255,255,255,0.1)',
-                  backgroundColor: 'rgba(6, 10, 24, 0.55)',
+                  borderColor: t.equipped ? world.palette.goldAccent : 'rgba(255,255,255,0.12)',
+                  background: t.equipped
+                    ? `linear-gradient(145deg, ${world.palette.primaryAccent}22, rgba(6,10,24,0.78) 55%, ${world.palette.goldAccent}18)`
+                    : 'linear-gradient(145deg, rgba(15,23,42,0.72), rgba(6,10,24,0.62))',
+                  boxShadow: t.equipped
+                    ? `0 14px 34px rgba(0,0,0,0.48), 0 0 24px ${world.palette.goldAccent}22, inset 0 1px 0 rgba(255,255,255,0.16)`
+                    : '0 8px 22px rgba(0,0,0,0.32), inset 0 1px 0 rgba(255,255,255,0.08)',
+                  transformStyle: 'preserve-3d',
                 }}
               >
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-0 top-0 h-[1.5px] opacity-75"
+                  style={{
+                    background: t.equipped
+                      ? `linear-gradient(90deg, transparent, ${world.palette.goldAccent}, ${world.palette.primaryAccent}, transparent)`
+                      : `linear-gradient(90deg, transparent, ${world.palette.secondaryAccent}99, transparent)`,
+                  }}
+                />
                 <div className="flex items-center justify-between gap-2">
                   <span className={`inline-block rounded-full border px-2 py-0.5 text-[9px] font-bold uppercase tracking-widest ${styleClass}`}>
                     {t.rarity}
@@ -105,7 +122,7 @@ export const PassportTitleCollection: React.FC<PassportTitleCollectionProps> = (
                 {t.requirement && (
                   <p className="text-[11px] text-slate-400 line-clamp-2">{t.requirement}</p>
                 )}
-              </div>
+              </motion.div>
             );
           })}
         </div>

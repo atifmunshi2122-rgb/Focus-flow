@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Award, Search, Sparkles, X } from 'lucide-react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import { Award, Search, Sparkles, Star, X } from 'lucide-react';
 import type {
   AchievementPassportSnapshot,
   PassportRarity,
@@ -7,6 +7,8 @@ import type {
 } from '../../../features/achievement-passport/types.ts';
 import type { WorldPresentationAdapter } from '../../../features/gamification/worlds/worldRegistry.ts';
 import { AchievementTrophyCard } from './AchievementTrophyCard.tsx';
+
+const LazyPassportTrophyChamber = lazy(() => import('./scene/PassportTrophyChamber.tsx'));
 
 interface PassportAchievementGalleryProps {
   snapshot: AchievementPassportSnapshot;
@@ -57,6 +59,7 @@ export const PassportAchievementGallery: React.FC<PassportAchievementGalleryProp
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<PublicAchievement | null>(null);
+  const [pinnedIds, setPinnedIds] = useState<string[]>([]);
 
   useEffect(() => {
     if (!selected) return;
@@ -67,12 +70,25 @@ export const PassportAchievementGallery: React.FC<PassportAchievementGalleryProp
     return () => window.removeEventListener('keydown', onKey);
   }, [selected]);
 
+  const toggleFeaturedPin = (id: string) => {
+    setPinnedIds((prev) => {
+      if (prev.includes(id)) return prev.filter((x) => x !== id);
+      if (prev.length >= 5) return [...prev.slice(1), id];
+      return [...prev, id];
+    });
+  };
+
   const featured = useMemo(() => {
     if (!Array.isArray(achievements) || achievements.length === 0) return [];
+    const byId = new Map(achievements.map((a) => [a.id, a]));
+    const pinned = pinnedIds
+      .map((id) => byId.get(id))
+      .filter((a): a is PublicAchievement => Boolean(a));
+    if (pinned.length > 0) return pinned;
     return [...achievements]
       .sort((a, b) => (RARITY_ORDER[b.rarity] || 0) - (RARITY_ORDER[a.rarity] || 0))
       .slice(0, 3);
-  }, [achievements]);
+  }, [achievements, pinnedIds]);
 
   const filtered = useMemo(() => {
     if (!Array.isArray(achievements)) return [];
@@ -107,9 +123,19 @@ export const PassportAchievementGallery: React.FC<PassportAchievementGalleryProp
             </p>
             <h2 className="mt-0.5 flex items-center gap-2 text-lg font-bold tracking-tight text-white">
               <Sparkles className="h-5 w-5" style={{ color: world.palette.goldAccent }} />
-              Top Unlocked Achievements
+              Top Unlocked Achievements ({featured.length}/5)
             </h2>
           </div>
+          <Suspense fallback={null}>
+            <LazyPassportTrophyChamber
+              worldId={world.worldId}
+              achievements={featured}
+              selectedId={selected?.id ?? null}
+              onSelect={setSelected}
+              reducedMotion={reducedMotion}
+              featuredMode
+            />
+          </Suspense>
           <div className="grid gap-3 sm:grid-cols-3">
             {featured.map((ach, idx) => (
               <button
@@ -201,22 +227,35 @@ export const PassportAchievementGallery: React.FC<PassportAchievementGalleryProp
             No achievements match the current filter.
           </div>
         ) : (
-          <div className={`grid gap-3 ${compact ? 'grid-cols-1' : 'sm:grid-cols-2 lg:grid-cols-3'}`}>
-            {filtered.map((ach, idx) => (
-              <button
-                key={ach.id}
-                type="button"
-                onClick={() => setSelected(ach)}
-                className="cursor-pointer text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300 rounded-2xl"
-              >
-                <AchievementTrophyCard
-                  achievement={ach}
-                  world={world}
-                  index={idx}
+          <div className="space-y-4">
+            {!compact && (
+              <Suspense fallback={null}>
+                <LazyPassportTrophyChamber
+                  worldId={world.worldId}
+                  achievements={filtered}
+                  selectedId={selected?.id ?? null}
+                  onSelect={setSelected}
                   reducedMotion={reducedMotion}
                 />
-              </button>
-            ))}
+              </Suspense>
+            )}
+            <div className={`grid gap-3 ${compact ? 'grid-cols-1' : 'sm:grid-cols-2 lg:grid-cols-3'}`}>
+              {filtered.map((ach, idx) => (
+                <button
+                  key={ach.id}
+                  type="button"
+                  onClick={() => setSelected(ach)}
+                  className="cursor-pointer text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300 rounded-2xl"
+                >
+                  <AchievementTrophyCard
+                    achievement={ach}
+                    world={world}
+                    index={idx}
+                    reducedMotion={reducedMotion}
+                  />
+                </button>
+              ))}
+            </div>
           </div>
         )}
       </section>
@@ -258,6 +297,21 @@ export const PassportAchievementGallery: React.FC<PassportAchievementGalleryProp
               <span>Unlocked: {selected.unlockedAtMonth || 'Date not recorded'}</span>
               {selected.source && <span>Source: {selected.source}</span>}
             </div>
+            {!compact && (
+              <button
+                type="button"
+                onClick={() => toggleFeaturedPin(selected.id)}
+                className="cursor-pointer inline-flex w-full items-center justify-center gap-2 rounded-xl border border-amber-400/35 bg-amber-500/12 px-4 py-2 text-xs font-bold text-amber-100 hover:bg-amber-500/22 transition-colors"
+              >
+                <Star
+                  className={`h-3.5 w-3.5 ${pinnedIds.includes(selected.id) ? 'fill-amber-300 text-amber-300' : ''}`}
+                  aria-hidden="true"
+                />
+                {pinnedIds.includes(selected.id)
+                  ? 'Remove from Featured Pedestal'
+                  : 'Pin to Featured Pedestal (up to 5)'}
+              </button>
+            )}
           </div>
         </div>
       )}

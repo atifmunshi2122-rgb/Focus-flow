@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { motion } from 'motion/react';
 import { ArrowRight, CheckCircle2, History, Lock, ShieldCheck } from 'lucide-react';
 import type { AchievementPassportSnapshot } from '../../../features/achievement-passport/types.ts';
@@ -9,6 +9,8 @@ import { HunterRankArtwork } from '../HunterRankArtwork.tsx';
 import { resolveRankArtworkEntry } from './artwork/RankArtworkManifest.ts';
 import { RankArtworkFrame } from './artwork/RankArtworkFrame.tsx';
 import { PASSPORT_EASE } from './passportMotion.ts';
+
+const LazyPassportRankChamber = lazy(() => import('./scene/PassportRankChamber.tsx'));
 
 interface HunterRankShowcaseProps {
   snapshot: AchievementPassportSnapshot;
@@ -203,6 +205,17 @@ export const HunterRankShowcase: React.FC<HunterRankShowcaseProps> = ({
           </div>
         )}
       </div>
+
+      {/* Interactive 3D 21-Stage Rank Evolution Chamber */}
+      {resolvedStageOrder !== null && !compact && (
+        <Suspense fallback={null}>
+          <LazyPassportRankChamber
+            worldId={world.worldId}
+            currentStageOrder={resolvedStageOrder}
+            reducedMotion={reducedMotion}
+          />
+        </Suspense>
+      )}
 
       {/* Full Canonical 21-Stage Ladder (7 Tiers × 3 Substages) */}
       {resolvedStageOrder !== null && (
