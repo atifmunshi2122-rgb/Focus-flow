@@ -169,7 +169,12 @@ test('Phase 3.2: shadow_stone destructive consume is blocked & hidden_dungeon_ke
   assert.equal(buyKey.wallet.balance, 0);
   assert.equal(buyKey.rpgState.relicInventory.hidden_dungeon_key, 1);
 
-  const buyNoFunds = await purchaseServerRelicItem(db, uid, 'focus_elixir', 'req_no_funds');
+  // Unusable relics (activation pending approval) MUST be rejected without deducting coins
+  const buyElixir = await purchaseServerRelicItem(db, uid, 'focus_elixir', 'req_elixir_blocked');
+  assert.equal(buyElixir.status, 'unavailable');
+  assert.equal(buyElixir.wallet.balance, 0);
+
+  const buyNoFunds = await purchaseServerRelicItem(db, uid, 'shadow_stone', 'req_no_funds');
   assert.equal(buyNoFunds.status, 'insufficient_funds');
   assert.equal(buyNoFunds.wallet.balance, 0);
 

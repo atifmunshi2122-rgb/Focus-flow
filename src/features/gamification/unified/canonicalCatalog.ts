@@ -24,6 +24,9 @@ export interface CanonicalItemDefinition {
   description: string;
   category: CanonicalItemCategory;
   costCoins?: number;
+  /** False when purchase is disabled until the item's active server effect ships. */
+  purchasable?: boolean;
+  unavailableReason?: string;
   allowedOperations: readonly CanonicalItemOperation[];
   effectKey: string;
   effectVersion: number;
@@ -62,6 +65,8 @@ export const CANONICAL_RELIC_ITEMS: readonly CanonicalItemDefinition[] = [
     description: 'Stored focus relic in your Universal Vault (server activation pending balance approval).',
     category: 'consumable',
     costCoins: 75,
+    purchasable: false,
+    unavailableReason: 'Purchase temporarily disabled until Focus Elixir server effect is active.',
     allowedOperations: ['buy'],
     effectKey: 'focus_elixir_reserved',
     effectVersion: 1,
@@ -74,6 +79,8 @@ export const CANONICAL_RELIC_ITEMS: readonly CanonicalItemDefinition[] = [
     description: 'Stored streak protection relic (server activation pending balance approval).',
     category: 'consumable',
     costCoins: 150,
+    purchasable: false,
+    unavailableReason: 'Purchase temporarily disabled until Streak Shield server effect is active.',
     allowedOperations: ['buy'],
     effectKey: 'streak_shield_reserved',
     effectVersion: 1,

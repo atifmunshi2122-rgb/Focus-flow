@@ -52,6 +52,8 @@ export interface UniversalCoinWalletState {
   totalSpent: number;
   /** Cumulative compensating refunds (keeps balance === totalEarned - totalSpent + totalRefunded). */
   totalRefunded?: number;
+  /** Cumulative transactions permanently archived outside the inline 500-entry window. */
+  archivedTransactionsCount?: number;
   migratedLegacyCoins: number;
   /** Lifetime flag so a genuine >0 legacy coin migration happens at most once even after 500+ txs. */
   legacyCoinsMigrated?: boolean;
@@ -123,7 +125,43 @@ export const COSMETIC_SHOP_CATALOG: readonly CosmeticShopItem[] = [
   },
 ];
 
-const MAX_WALLET_TX_HISTORY = 500;
+export const MAX_WALLET_TX_HISTORY = 500;
+
+/**
+ * Separates inline wallet history (kept compact below Firestore's 1 MiB limit)
+ * from overflow transactions & idempotency keys that MUST be archived permanently
+ * into append-only ledger/idempotency subcollections before inline trimming.
+ */
+export function compactWalletLedgerWithOverflow(
+  wallet: UniversalCoinWalletState,
+  maxInline: number = MAX_WALLET_TX_HISTORY
+): {
+  wallet: UniversalCoinWalletState;
+  overflowTransactions: CoinTransaction[];
+  overflowEventIds: string[];
+} {
+  const safeMax = Math.max(1, Math.floor(maxInline));
+  const inlineTx = wallet.transactions.slice(0, safeMax);
+  const overflowTransactions = wallet.transactions.slice(safeMax);
+  const inlineEvents = wallet.processedEventIds.slice(0, safeMax);
+  const overflowEventIds = wallet.processedEventIds.slice(safeMax);
+
+  if (overflowTransactions.length === 0 && overflowEventIds.length === 0) {
+    return { wallet, overflowTransactions: [], overflowEventIds: [] };
+  }
+
+  return {
+    wallet: {
+      ...wallet,
+      archivedTransactionsCount:
+        (wallet.archivedTransactionsCount ?? 0) + overflowTransactions.length,
+      transactions: inlineTx,
+      processedEventIds: inlineEvents,
+    },
+    overflowTransactions,
+    overflowEventIds,
+  };
+}
 
 export function createDefaultCoinWallet(ownerUid: string): UniversalCoinWalletState {
   return {
@@ -184,8 +222,8 @@ export function migrateLegacyHunterCoins(
       totalEarned: wallet.totalEarned + safeCoins,
       migratedLegacyCoins: safeCoins,
       legacyCoinsMigrated: true,
-      processedEventIds: [eventId, ...wallet.processedEventIds].slice(0, MAX_WALLET_TX_HISTORY),
-      transactions: [tx, ...wallet.transactions].slice(0, MAX_WALLET_TX_HISTORY),
+      processedEventIds: [eventId, ...wallet.processedEventIds],
+      transactions: [tx, ...wallet.transactions],
     },
   };
 }
@@ -234,8 +272,8 @@ export function earnUniversalCoins(
       ...wallet,
       balance: nextBalance,
       totalEarned: wallet.totalEarned + safeAmount,
-      processedEventIds: [eventId, ...wallet.processedEventIds].slice(0, MAX_WALLET_TX_HISTORY),
-      transactions: [tx, ...wallet.transactions].slice(0, MAX_WALLET_TX_HISTORY),
+      processedEventIds: [eventId, ...wallet.processedEventIds],
+      transactions: [tx, ...wallet.transactions],
     },
   };
 }
@@ -287,8 +325,8 @@ export function spendUniversalCoins(
       ...wallet,
       balance: nextBalance,
       totalSpent: wallet.totalSpent + safeAmount,
-      processedEventIds: [eventId, ...wallet.processedEventIds].slice(0, MAX_WALLET_TX_HISTORY),
-      transactions: [tx, ...wallet.transactions].slice(0, MAX_WALLET_TX_HISTORY),
+      processedEventIds: [eventId, ...wallet.processedEventIds],
+      transactions: [tx, ...wallet.transactions],
     },
   };
 }
@@ -381,8 +419,8 @@ export function refundUniversalCoins(
       ...wallet,
       balance: nextBalance,
       totalRefunded: (wallet.totalRefunded ?? 0) + safeAmount,
-      processedEventIds: [eventId, ...wallet.processedEventIds].slice(0, MAX_WALLET_TX_HISTORY),
-      transactions: [tx, ...wallet.transactions].slice(0, MAX_WALLET_TX_HISTORY),
+      processedEventIds: [eventId, ...wallet.processedEventIds],
+      transactions: [tx, ...wallet.transactions],
     },
   };
 }

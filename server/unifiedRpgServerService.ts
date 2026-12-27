@@ -56,10 +56,13 @@ import type {
 } from '../src/features/gamification/unified/unifiedRpgTypes.js';
 import {
   COSMETIC_SHOP_CATALOG,
+  MAX_WALLET_TX_HISTORY,
+  compactWalletLedgerWithOverflow,
   createDefaultCoinWallet,
   earnUniversalCoins,
   migrateLegacyHunterCoins,
   purchaseCosmeticItem,
+  spendUniversalCoins,
   type UniversalCoinWalletState,
 } from '../src/features/gamification/unified/unifiedCoinWallet.js';
 import {
@@ -607,7 +610,7 @@ async function runUnifiedStateMutation<T>(
     current: UnifiedServerState,
     timezone: string
   ) => { next: UnifiedServerState; result: T; changed: boolean },
-  options?: { lifetimeCheckSourceKey?: string }
+  options?: { lifetimeCheckSourceKey?: string; coinIdempotencyCheckKey?: string }
 ): Promise<T> {
   const timezone = getUserTimezone(db, userId);
 
@@ -688,6 +691,27 @@ async function runUnifiedStateMutation<T>(
         }
       }
 
+      // Permanent coin idempotency replay guard: check sharded archive doc if an older
+      // event/request ID was compacted outside the inline 500-entry window.
+      const coinCheckKey = options?.coinIdempotencyCheckKey;
+      if (coinCheckKey && !current.wallet.processedEventIds.includes(coinCheckKey)) {
+        const coinShardId = getLifetimeDedupeShardId(coinCheckKey);
+        const coinShardRef = stateRef.collection('coin_idempotency').doc(coinShardId);
+        const coinShardSnap = await tx.get(coinShardRef);
+        const coinShardKeys = coinShardSnap.exists
+          ? (coinShardSnap.data()?.keys as string[] | undefined)
+          : undefined;
+        if (Array.isArray(coinShardKeys) && coinShardKeys.includes(coinCheckKey)) {
+          current = {
+            ...current,
+            wallet: {
+              ...current.wallet,
+              processedEventIds: [...current.wallet.processedEventIds, coinCheckKey],
+            },
+          };
+        }
+      }
+
       const { next, result: txResult, changed } = mutator(current, timezone);
       if (changed) {
         const { inlineKeys, overflowKeys } = compactLifetimeSourceKeys(
@@ -695,12 +719,19 @@ async function runUnifiedStateMutation<T>(
           MAX_INLINE_LIFETIME_KEYS
         );
 
+        const {
+          wallet: inlineWallet,
+          overflowTransactions,
+          overflowEventIds,
+        } = compactWalletLedgerWithOverflow(next.wallet, MAX_WALLET_TX_HISTORY);
+
         const stamped: UnifiedServerState = {
           ...next,
           character: {
             ...next.character,
             lifetimeUniqueSourceKeys: inlineKeys,
           },
+          wallet: inlineWallet,
           updatedAt: new Date().toISOString(),
         };
 
@@ -727,6 +758,34 @@ async function runUnifiedStateMutation<T>(
           }
           for (const [shardId, keys] of byShard.entries()) {
             const shardRef = stateRef.collection('lifetime_dedupe').doc(shardId);
+            tx.set(
+              shardRef,
+              {
+                keys: FieldValue.arrayUnion(...keys),
+                updatedAt: stamped.updatedAt,
+              },
+              { merge: true }
+            );
+          }
+        }
+
+        // Archive overflow coin ledger transactions & idempotency keys permanently (append-only).
+        if (overflowTransactions.length > 0) {
+          for (const overflowTx of overflowTransactions) {
+            const ledgerRef = stateRef.collection('coin_ledger').doc(overflowTx.txId);
+            tx.set(ledgerRef, overflowTx, { merge: false });
+          }
+        }
+        if (overflowEventIds.length > 0) {
+          const coinByShard = new Map<string, string[]>();
+          for (const eventKey of overflowEventIds) {
+            const shardId = getLifetimeDedupeShardId(eventKey);
+            const bucket = coinByShard.get(shardId) ?? [];
+            bucket.push(eventKey);
+            coinByShard.set(shardId, bucket);
+          }
+          for (const [shardId, keys] of coinByShard.entries()) {
+            const shardRef = stateRef.collection('coin_idempotency').doc(shardId);
             tx.set(
               shardRef,
               {
@@ -1305,8 +1364,13 @@ export async function recordServerUnifiedEvent(
     let coinsAwarded = 0;
     const coinPolicy = resolveCoinRewardForActivity(normalizedEvent);
     if (coinPolicy) {
+      const activityPolicy = resolveUnifiedActivityPolicy(normalizedEvent);
+      const canonicalKey = verification.canonicalSourceKey || normalizedEvent.sourceKey;
+      const directCoinEventId = activityPolicy?.lifetimeUnique
+        ? `direct_coin:${canonicalKey}`
+        : `direct_coin:${normalizedEvent.eventId}`;
       const earnRes = earnUniversalCoins(nextWallet, {
-        sourceEventId: `coin_${normalizedEvent.eventId}`,
+        sourceEventId: directCoinEventId,
         amount: coinPolicy.amount,
         reason: coinPolicy.reason,
         note: `Verified ${normalizedEvent.type}`,
@@ -1336,7 +1400,10 @@ export async function recordServerUnifiedEvent(
         profile: buildUnifiedProfileResponse(nextState, serverOccurredAt, tz, maxAllowedLegacyCoins),
       },
     };
-  }, { lifetimeCheckSourceKey: verification.canonicalSourceKey || event.sourceKey });
+  }, {
+    lifetimeCheckSourceKey: verification.canonicalSourceKey || event.sourceKey,
+    coinIdempotencyCheckKey: `direct_coin:${verification.canonicalSourceKey || event.sourceKey}`,
+  });
 }
 
 /**
@@ -1427,9 +1494,22 @@ export async function syncLegacyAwardIntoUnifiedState(
       syncedChar.currentStageId = resolveUnifiedRankStage(syncedChar).stage.id;
     }
 
+    const canonicalSourceKey = `${sourceKeyPrefix[params.source]}:${params.sourceId}`;
+    const directCoinEventId = basePolicy?.lifetimeUnique
+      ? `direct_coin:${canonicalSourceKey}`
+      : `direct_coin:${params.eventId}`;
+
     const alreadyProcessedEvent = current.character.processedEventIds.includes(params.eventId);
-    const shouldGrantEventSideEffects = !alreadyProcessedEvent;
-    if (shouldGrantEventSideEffects && !syncedChar.processedEventIds.includes(params.eventId)) {
+    const alreadyGrantedDirectCoin =
+      current.wallet.processedEventIds.includes(directCoinEventId) ||
+      current.wallet.processedEventIds.includes(`coin_${params.eventId}`);
+
+    // Note: Do NOT gate first-time Coin minting on `character.lifetimeUniqueSourceKeys`
+    // because cold-start baselines seed already-completed DB tasks there for XP protection;
+    // `direct_coin:${canonicalSourceKey}` in `wallet.processedEventIds` (+ permanent
+    // `coin_idempotency` archive shard) is the exact authoritative Coin replay guard.
+    const shouldGrantEventSideEffects = !alreadyProcessedEvent && !alreadyGrantedDirectCoin;
+    if (!alreadyProcessedEvent && !syncedChar.processedEventIds.includes(params.eventId)) {
       syncedChar.processedEventIds = [params.eventId, ...syncedChar.processedEventIds].slice(0, 500);
     }
 
@@ -1445,7 +1525,7 @@ export async function syncLegacyAwardIntoUnifiedState(
     const coinPolicy = shouldGrantEventSideEffects ? resolveCoinRewardForActivity(unifiedEvent) : null;
     if (coinPolicy) {
       const earnRes = earnUniversalCoins(nextWallet, {
-        sourceEventId: `coin_${unifiedEvent.eventId}`,
+        sourceEventId: directCoinEventId,
         amount: coinPolicy.amount,
         reason: coinPolicy.reason,
         note: `Verified ${unifiedEvent.type}`,
@@ -1464,7 +1544,10 @@ export async function syncLegacyAwardIntoUnifiedState(
       rpgState: nextRpgState,
     };
     return { next: nextState, changed: true, result: undefined };
-  }, { lifetimeCheckSourceKey: `${sourceKeyPrefix[params.source]}:${params.sourceId}` });
+  }, {
+    lifetimeCheckSourceKey: `${sourceKeyPrefix[params.source]}:${params.sourceId}`,
+    coinIdempotencyCheckKey: `direct_coin:${sourceKeyPrefix[params.source]}:${params.sourceId}`,
+  });
 }
 
 export async function migrateServerLegacyHunterCoins(
@@ -1638,7 +1721,8 @@ export async function purchaseServerRelicItem(
   relicId: string,
   purchaseRequestId: string
 ): Promise<{
-  status: 'purchased' | 'not_found' | 'duplicate' | 'insufficient_funds' | 'invalid';
+  status: 'purchased' | 'not_found' | 'unavailable' | 'duplicate' | 'insufficient_funds' | 'invalid';
+  reason?: string;
   wallet: UniversalCoinWalletState;
   rpgState: UnifiedRpgExtendedState;
 }> {
@@ -1647,75 +1731,71 @@ export async function purchaseServerRelicItem(
     const current = await loadUnifiedServerState(db, userId);
     return { status: 'not_found', wallet: current.wallet, rpgState: current.rpgState };
   }
+  const canonical = findCanonicalItem(item.id, CANONICAL_RELIC_ITEMS);
+  if (canonical && canonical.purchasable === false) {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: 'unavailable',
+      reason:
+        canonical.unavailableReason ||
+        'Item activation effect is pending approval; purchase disabled.',
+      wallet: current.wallet,
+      rpgState: current.rpgState,
+    };
+  }
   const safeReqId = purchaseRequestId.trim();
   if (!safeReqId) {
     const current = await loadUnifiedServerState(db, userId);
     return { status: 'invalid', wallet: current.wallet, rpgState: current.rpgState };
   }
 
+  const txEventId = `relic_buy_${safeReqId}`;
   return runUnifiedStateMutation<{
-    status: 'purchased' | 'not_found' | 'duplicate' | 'insufficient_funds' | 'invalid';
+    status: 'purchased' | 'not_found' | 'unavailable' | 'duplicate' | 'insufficient_funds' | 'invalid';
+    reason?: string;
     wallet: UniversalCoinWalletState;
     rpgState: UnifiedRpgExtendedState;
-  }>(db, userId, (current) => {
-    const txEventId = `relic_buy_${safeReqId}`;
-    if (current.wallet.processedEventIds.includes(txEventId)) {
-      return {
-        next: current,
-        changed: false,
-        result: { status: 'duplicate', wallet: current.wallet, rpgState: current.rpgState },
-      };
-    }
-    if (current.wallet.balance < item.costCoins) {
-      return {
-        next: current,
-        changed: false,
-        result: { status: 'insufficient_funds', wallet: current.wallet, rpgState: current.rpgState },
-      };
-    }
+  }>(
+    db,
+    userId,
+    (current) => {
+      const spend = spendUniversalCoins(current.wallet, {
+        sourceEventId: txEventId,
+        amount: item.costCoins,
+        reason: 'shop_purchase',
+        note: `Relic Exchange: ${item.name}`,
+        occurredAt: new Date().toISOString(),
+      });
+      if (spend.status !== 'spent') {
+        return {
+          next: current,
+          changed: false,
+          result: { status: spend.status, wallet: current.wallet, rpgState: current.rpgState },
+        };
+      }
 
-    const nowIso = new Date().toISOString();
-    const nextBalance = current.wallet.balance - item.costCoins;
-    const nextWallet: UniversalCoinWalletState = {
-      ...current.wallet,
-      balance: nextBalance,
-      totalSpent: current.wallet.totalSpent + item.costCoins,
-      processedEventIds: [txEventId, ...current.wallet.processedEventIds].slice(0, 500),
-      transactions: [
-        {
-          txId: `tx_spend_${txEventId}`,
-          sourceEventId: txEventId,
-          type: 'spend' as const,
-          reason: 'shop_purchase' as const,
-          amount: item.costCoins,
-          balanceAfter: nextBalance,
-          note: `Relic Exchange: ${item.name}`,
-          occurredAt: nowIso,
+      const nextRpgState: UnifiedRpgExtendedState = {
+        ...current.rpgState,
+        relicInventory: {
+          ...current.rpgState.relicInventory,
+          [item.id]: (current.rpgState.relicInventory[item.id] || 0) + 1,
         },
-        ...current.wallet.transactions,
-      ].slice(0, 500),
-    };
+      };
 
-    const nextRpgState: UnifiedRpgExtendedState = {
-      ...current.rpgState,
-      relicInventory: {
-        ...current.rpgState.relicInventory,
-        [item.id]: (current.rpgState.relicInventory[item.id] || 0) + 1,
-      },
-    };
+      const nextState: UnifiedServerState = {
+        ...current,
+        wallet: spend.wallet,
+        rpgState: nextRpgState,
+      };
 
-    const nextState: UnifiedServerState = {
-      ...current,
-      wallet: nextWallet,
-      rpgState: nextRpgState,
-    };
-
-    return {
-      next: nextState,
-      changed: true,
-      result: { status: 'purchased', wallet: nextWallet, rpgState: nextRpgState },
-    };
-  });
+      return {
+        next: nextState,
+        changed: true,
+        result: { status: 'purchased', wallet: spend.wallet, rpgState: nextRpgState },
+      };
+    },
+    { coinIdempotencyCheckKey: txEventId }
+  );
 }
 
 export async function equipServerCosmeticItem(
@@ -2269,7 +2349,7 @@ export async function claimServerUnifiedQuest(
     let coinsAwarded = 0;
     if (claimRes.status === 'claimed' && claimRes.coinsAwarded > 0) {
       const earnRes = earnUniversalCoins(nextWallet, {
-        sourceEventId: `quest_claim_${questId}_${claimEventId}`,
+        sourceEventId: `quest_reward:${questId}:${claimRes.entry.periodKey}`,
         amount: claimRes.coinsAwarded,
         reason: 'quest_reward',
         note: `Claimed quest: ${def.title}`,

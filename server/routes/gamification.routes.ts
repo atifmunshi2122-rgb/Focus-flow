@@ -500,6 +500,10 @@ gamificationRouter.post('/gamification/unified-wallet/purchase-relic', asyncHand
       res.status(404).json(result);
       return;
     }
+    if (result.status === 'unavailable') {
+      res.status(409).json(result);
+      return;
+    }
     if (result.status === 'insufficient_funds' || result.status === 'invalid') {
       res.status(400).json(result);
       return;

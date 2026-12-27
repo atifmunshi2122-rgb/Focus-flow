@@ -2565,6 +2565,7 @@ export const HunterSystemView: React.FC = () => {
                         const displayName =
                           item.id === 'shadow_stone' ? skin.stoneLabel : item.displayName;
                         const costCoins = item.costCoins ?? 0;
+                        const unavailable = item.purchasable === false;
                         const busy = cosmeticBusyId === `relic_${item.id}`;
                         return (
                           <div
@@ -2581,14 +2582,24 @@ export const HunterSystemView: React.FC = () => {
                               <div className="mt-0.5 text-[11px] text-slate-400">
                                 {item.description}
                               </div>
+                              {unavailable && item.unavailableReason && (
+                                <div className="mt-1 text-[10px] font-semibold text-amber-300/90">
+                                  {item.unavailableReason}
+                                </div>
+                              )}
                             </div>
                             <ThemeButton
                               size="sm"
                               variant="primary"
-                              aria-label={`Buy ${displayName} for ${costCoins} ${skin.currencyLabel}`}
-                              disabled={!unifiedVm.walletHydrated || unifiedVm.coins < costCoins || busy}
+                              aria-label={
+                                unavailable
+                                  ? `${displayName} temporarily unavailable`
+                                  : `Buy ${displayName} for ${costCoins} ${skin.currencyLabel}`
+                              }
+                              title={unavailable ? item.unavailableReason : undefined}
+                              disabled={unavailable || !unifiedVm.walletHydrated || unifiedVm.coins < costCoins || busy}
                               onClick={async () => {
-                                if (cosmeticBusyId) return;
+                                if (unavailable || cosmeticBusyId) return;
                                 setCosmeticBusyId(`relic_${item.id}`);
                                 try {
                                   const reqId = createOperationRequestId(`buy_${item.id}`);

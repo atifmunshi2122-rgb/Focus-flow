@@ -23100,6 +23100,26 @@ var COSMETIC_SHOP_CATALOG = [
   }
 ];
 var MAX_WALLET_TX_HISTORY = 500;
+function compactWalletLedgerWithOverflow(wallet, maxInline = MAX_WALLET_TX_HISTORY) {
+  const safeMax = Math.max(1, Math.floor(maxInline));
+  const inlineTx = wallet.transactions.slice(0, safeMax);
+  const overflowTransactions = wallet.transactions.slice(safeMax);
+  const inlineEvents = wallet.processedEventIds.slice(0, safeMax);
+  const overflowEventIds = wallet.processedEventIds.slice(safeMax);
+  if (overflowTransactions.length === 0 && overflowEventIds.length === 0) {
+    return { wallet, overflowTransactions: [], overflowEventIds: [] };
+  }
+  return {
+    wallet: {
+      ...wallet,
+      archivedTransactionsCount: (wallet.archivedTransactionsCount ?? 0) + overflowTransactions.length,
+      transactions: inlineTx,
+      processedEventIds: inlineEvents
+    },
+    overflowTransactions,
+    overflowEventIds
+  };
+}
 function createDefaultCoinWallet(ownerUid) {
   return {
     ownerUid: ownerUid.trim() || "usr_guest",
@@ -23142,8 +23162,8 @@ function migrateLegacyHunterCoins(wallet, legacyCoins, occurredAt = (/* @__PURE_
       totalEarned: wallet.totalEarned + safeCoins,
       migratedLegacyCoins: safeCoins,
       legacyCoinsMigrated: true,
-      processedEventIds: [eventId, ...wallet.processedEventIds].slice(0, MAX_WALLET_TX_HISTORY),
-      transactions: [tx, ...wallet.transactions].slice(0, MAX_WALLET_TX_HISTORY)
+      processedEventIds: [eventId, ...wallet.processedEventIds],
+      transactions: [tx, ...wallet.transactions]
     }
   };
 }
@@ -23176,8 +23196,8 @@ function earnUniversalCoins(wallet, params) {
       ...wallet,
       balance: nextBalance,
       totalEarned: wallet.totalEarned + safeAmount,
-      processedEventIds: [eventId, ...wallet.processedEventIds].slice(0, MAX_WALLET_TX_HISTORY),
-      transactions: [tx, ...wallet.transactions].slice(0, MAX_WALLET_TX_HISTORY)
+      processedEventIds: [eventId, ...wallet.processedEventIds],
+      transactions: [tx, ...wallet.transactions]
     }
   };
 }
@@ -23213,8 +23233,8 @@ function spendUniversalCoins(wallet, params) {
       ...wallet,
       balance: nextBalance,
       totalSpent: wallet.totalSpent + safeAmount,
-      processedEventIds: [eventId, ...wallet.processedEventIds].slice(0, MAX_WALLET_TX_HISTORY),
-      transactions: [tx, ...wallet.transactions].slice(0, MAX_WALLET_TX_HISTORY)
+      processedEventIds: [eventId, ...wallet.processedEventIds],
+      transactions: [tx, ...wallet.transactions]
     }
   };
 }
@@ -23565,6 +23585,8 @@ var CANONICAL_RELIC_ITEMS = [
     description: "Stored focus relic in your Universal Vault (server activation pending balance approval).",
     category: "consumable",
     costCoins: 75,
+    purchasable: false,
+    unavailableReason: "Purchase temporarily disabled until Focus Elixir server effect is active.",
     allowedOperations: ["buy"],
     effectKey: "focus_elixir_reserved",
     effectVersion: 1,
@@ -23577,6 +23599,8 @@ var CANONICAL_RELIC_ITEMS = [
     description: "Stored streak protection relic (server activation pending balance approval).",
     category: "consumable",
     costCoins: 150,
+    purchasable: false,
+    unavailableReason: "Purchase temporarily disabled until Streak Shield server effect is active.",
     allowedOperations: ["buy"],
     effectKey: "streak_shield_reserved",
     effectVersion: 1,
@@ -23981,18 +24005,40 @@ async function runUnifiedStateMutation(db, userId, mutator, options) {
           };
         }
       }
+      const coinCheckKey = options?.coinIdempotencyCheckKey;
+      if (coinCheckKey && !current.wallet.processedEventIds.includes(coinCheckKey)) {
+        const coinShardId = getLifetimeDedupeShardId(coinCheckKey);
+        const coinShardRef = stateRef.collection("coin_idempotency").doc(coinShardId);
+        const coinShardSnap = await tx.get(coinShardRef);
+        const coinShardKeys = coinShardSnap.exists ? coinShardSnap.data()?.keys : void 0;
+        if (Array.isArray(coinShardKeys) && coinShardKeys.includes(coinCheckKey)) {
+          current = {
+            ...current,
+            wallet: {
+              ...current.wallet,
+              processedEventIds: [...current.wallet.processedEventIds, coinCheckKey]
+            }
+          };
+        }
+      }
       const { next, result: txResult, changed } = mutator(current, timezone);
       if (changed) {
         const { inlineKeys, overflowKeys } = compactLifetimeSourceKeys(
           next.character.lifetimeUniqueSourceKeys,
           MAX_INLINE_LIFETIME_KEYS
         );
+        const {
+          wallet: inlineWallet,
+          overflowTransactions,
+          overflowEventIds
+        } = compactWalletLedgerWithOverflow(next.wallet, MAX_WALLET_TX_HISTORY);
         const stamped = {
           ...next,
           character: {
             ...next.character,
             lifetimeUniqueSourceKeys: inlineKeys
           },
+          wallet: inlineWallet,
           updatedAt: (/* @__PURE__ */ new Date()).toISOString()
         };
         const payload = {
@@ -24015,6 +24061,32 @@ async function runUnifiedStateMutation(db, userId, mutator, options) {
           }
           for (const [shardId, keys] of byShard.entries()) {
             const shardRef = stateRef.collection("lifetime_dedupe").doc(shardId);
+            tx.set(
+              shardRef,
+              {
+                keys: FieldValue.arrayUnion(...keys),
+                updatedAt: stamped.updatedAt
+              },
+              { merge: true }
+            );
+          }
+        }
+        if (overflowTransactions.length > 0) {
+          for (const overflowTx of overflowTransactions) {
+            const ledgerRef = stateRef.collection("coin_ledger").doc(overflowTx.txId);
+            tx.set(ledgerRef, overflowTx, { merge: false });
+          }
+        }
+        if (overflowEventIds.length > 0) {
+          const coinByShard = /* @__PURE__ */ new Map();
+          for (const eventKey of overflowEventIds) {
+            const shardId = getLifetimeDedupeShardId(eventKey);
+            const bucket = coinByShard.get(shardId) ?? [];
+            bucket.push(eventKey);
+            coinByShard.set(shardId, bucket);
+          }
+          for (const [shardId, keys] of coinByShard.entries()) {
+            const shardRef = stateRef.collection("coin_idempotency").doc(shardId);
             tx.set(
               shardRef,
               {
@@ -24392,8 +24464,11 @@ async function recordServerUnifiedEvent(db, userId, event) {
     let coinsAwarded = 0;
     const coinPolicy = resolveCoinRewardForActivity(normalizedEvent);
     if (coinPolicy) {
+      const activityPolicy = resolveUnifiedActivityPolicy(normalizedEvent);
+      const canonicalKey = verification.canonicalSourceKey || normalizedEvent.sourceKey;
+      const directCoinEventId = activityPolicy?.lifetimeUnique ? `direct_coin:${canonicalKey}` : `direct_coin:${normalizedEvent.eventId}`;
       const earnRes = earnUniversalCoins(nextWallet, {
-        sourceEventId: `coin_${normalizedEvent.eventId}`,
+        sourceEventId: directCoinEventId,
         amount: coinPolicy.amount,
         reason: coinPolicy.reason,
         note: `Verified ${normalizedEvent.type}`,
@@ -24421,7 +24496,10 @@ async function recordServerUnifiedEvent(db, userId, event) {
         profile: buildUnifiedProfileResponse(nextState, serverOccurredAt, tz, maxAllowedLegacyCoins)
       }
     };
-  }, { lifetimeCheckSourceKey: verification.canonicalSourceKey || event.sourceKey });
+  }, {
+    lifetimeCheckSourceKey: verification.canonicalSourceKey || event.sourceKey,
+    coinIdempotencyCheckKey: `direct_coin:${verification.canonicalSourceKey || event.sourceKey}`
+  });
 }
 async function syncLegacyAwardIntoUnifiedState(db, userId, params) {
   const typeMap = {
@@ -24487,9 +24565,12 @@ async function syncLegacyAwardIntoUnifiedState(db, userId, params) {
       );
       syncedChar.currentStageId = resolveUnifiedRankStage(syncedChar).stage.id;
     }
+    const canonicalSourceKey = `${sourceKeyPrefix[params.source]}:${params.sourceId}`;
+    const directCoinEventId = basePolicy?.lifetimeUnique ? `direct_coin:${canonicalSourceKey}` : `direct_coin:${params.eventId}`;
     const alreadyProcessedEvent = current.character.processedEventIds.includes(params.eventId);
-    const shouldGrantEventSideEffects = !alreadyProcessedEvent;
-    if (shouldGrantEventSideEffects && !syncedChar.processedEventIds.includes(params.eventId)) {
+    const alreadyGrantedDirectCoin = current.wallet.processedEventIds.includes(directCoinEventId) || current.wallet.processedEventIds.includes(`coin_${params.eventId}`);
+    const shouldGrantEventSideEffects = !alreadyProcessedEvent && !alreadyGrantedDirectCoin;
+    if (!alreadyProcessedEvent && !syncedChar.processedEventIds.includes(params.eventId)) {
       syncedChar.processedEventIds = [params.eventId, ...syncedChar.processedEventIds].slice(0, 500);
     }
     const nextQuests = shouldGrantEventSideEffects ? advanceQuestsForActivity(current.quests, unifiedEvent, tz) : current.quests;
@@ -24498,7 +24579,7 @@ async function syncLegacyAwardIntoUnifiedState(db, userId, params) {
     const coinPolicy = shouldGrantEventSideEffects ? resolveCoinRewardForActivity(unifiedEvent) : null;
     if (coinPolicy) {
       const earnRes = earnUniversalCoins(nextWallet, {
-        sourceEventId: `coin_${unifiedEvent.eventId}`,
+        sourceEventId: directCoinEventId,
         amount: coinPolicy.amount,
         reason: coinPolicy.reason,
         note: `Verified ${unifiedEvent.type}`,
@@ -24516,7 +24597,10 @@ async function syncLegacyAwardIntoUnifiedState(db, userId, params) {
       rpgState: nextRpgState
     };
     return { next: nextState, changed: true, result: void 0 };
-  }, { lifetimeCheckSourceKey: `${sourceKeyPrefix[params.source]}:${params.sourceId}` });
+  }, {
+    lifetimeCheckSourceKey: `${sourceKeyPrefix[params.source]}:${params.sourceId}`,
+    coinIdempotencyCheckKey: `direct_coin:${sourceKeyPrefix[params.source]}:${params.sourceId}`
+  });
 }
 async function migrateServerLegacyHunterCoins(db, userId, legacyCoins) {
   const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId);
@@ -24640,66 +24724,60 @@ async function purchaseServerRelicItem(db, userId, relicId, purchaseRequestId) {
     const current = await loadUnifiedServerState(db, userId);
     return { status: "not_found", wallet: current.wallet, rpgState: current.rpgState };
   }
+  const canonical = findCanonicalItem(item.id, CANONICAL_RELIC_ITEMS);
+  if (canonical && canonical.purchasable === false) {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: "unavailable",
+      reason: canonical.unavailableReason || "Item activation effect is pending approval; purchase disabled.",
+      wallet: current.wallet,
+      rpgState: current.rpgState
+    };
+  }
   const safeReqId = purchaseRequestId.trim();
   if (!safeReqId) {
     const current = await loadUnifiedServerState(db, userId);
     return { status: "invalid", wallet: current.wallet, rpgState: current.rpgState };
   }
-  return runUnifiedStateMutation(db, userId, (current) => {
-    const txEventId = `relic_buy_${safeReqId}`;
-    if (current.wallet.processedEventIds.includes(txEventId)) {
-      return {
-        next: current,
-        changed: false,
-        result: { status: "duplicate", wallet: current.wallet, rpgState: current.rpgState }
-      };
-    }
-    if (current.wallet.balance < item.costCoins) {
-      return {
-        next: current,
-        changed: false,
-        result: { status: "insufficient_funds", wallet: current.wallet, rpgState: current.rpgState }
-      };
-    }
-    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    const nextBalance = current.wallet.balance - item.costCoins;
-    const nextWallet = {
-      ...current.wallet,
-      balance: nextBalance,
-      totalSpent: current.wallet.totalSpent + item.costCoins,
-      processedEventIds: [txEventId, ...current.wallet.processedEventIds].slice(0, 500),
-      transactions: [
-        {
-          txId: `tx_spend_${txEventId}`,
-          sourceEventId: txEventId,
-          type: "spend",
-          reason: "shop_purchase",
-          amount: item.costCoins,
-          balanceAfter: nextBalance,
-          note: `Relic Exchange: ${item.name}`,
-          occurredAt: nowIso
-        },
-        ...current.wallet.transactions
-      ].slice(0, 500)
-    };
-    const nextRpgState = {
-      ...current.rpgState,
-      relicInventory: {
-        ...current.rpgState.relicInventory,
-        [item.id]: (current.rpgState.relicInventory[item.id] || 0) + 1
+  const txEventId = `relic_buy_${safeReqId}`;
+  return runUnifiedStateMutation(
+    db,
+    userId,
+    (current) => {
+      const spend = spendUniversalCoins(current.wallet, {
+        sourceEventId: txEventId,
+        amount: item.costCoins,
+        reason: "shop_purchase",
+        note: `Relic Exchange: ${item.name}`,
+        occurredAt: (/* @__PURE__ */ new Date()).toISOString()
+      });
+      if (spend.status !== "spent") {
+        return {
+          next: current,
+          changed: false,
+          result: { status: spend.status, wallet: current.wallet, rpgState: current.rpgState }
+        };
       }
-    };
-    const nextState = {
-      ...current,
-      wallet: nextWallet,
-      rpgState: nextRpgState
-    };
-    return {
-      next: nextState,
-      changed: true,
-      result: { status: "purchased", wallet: nextWallet, rpgState: nextRpgState }
-    };
-  });
+      const nextRpgState = {
+        ...current.rpgState,
+        relicInventory: {
+          ...current.rpgState.relicInventory,
+          [item.id]: (current.rpgState.relicInventory[item.id] || 0) + 1
+        }
+      };
+      const nextState = {
+        ...current,
+        wallet: spend.wallet,
+        rpgState: nextRpgState
+      };
+      return {
+        next: nextState,
+        changed: true,
+        result: { status: "purchased", wallet: spend.wallet, rpgState: nextRpgState }
+      };
+    },
+    { coinIdempotencyCheckKey: txEventId }
+  );
 }
 async function equipServerCosmeticItem(db, userId, slot, itemId) {
   return runUnifiedStateMutation(db, userId, (current) => {
@@ -25084,7 +25162,7 @@ async function claimServerUnifiedQuest(db, userId, questId, claimEventId, nowIso
     let coinsAwarded = 0;
     if (claimRes.status === "claimed" && claimRes.coinsAwarded > 0) {
       const earnRes = earnUniversalCoins(nextWallet, {
-        sourceEventId: `quest_claim_${questId}_${claimEventId}`,
+        sourceEventId: `quest_reward:${questId}:${claimRes.entry.periodKey}`,
         amount: claimRes.coinsAwarded,
         reason: "quest_reward",
         note: `Claimed quest: ${def.title}`,
@@ -25865,6 +25943,10 @@ gamificationRouter.post("/gamification/unified-wallet/purchase-relic", asyncHand
     res.setHeader("Cache-Control", "no-store");
     if (result.status === "not_found") {
       res.status(404).json(result);
+      return;
+    }
+    if (result.status === "unavailable") {
+      res.status(409).json(result);
       return;
     }
     if (result.status === "insufficient_funds" || result.status === "invalid") {

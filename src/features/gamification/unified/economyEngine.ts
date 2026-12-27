@@ -66,6 +66,88 @@ export const CANONICAL_COIN_ACTIVITY_REWARDS = {
   habit_completed: 0, // Current server rule grants 5 XP, 0 Coins
 } as const;
 
+/**
+ * Explicit approved reward table covering EVERY activity category in FocusFlow.
+ * Activities pending economy approval explicitly declare `coins: 0` (never ambiguous).
+ */
+export const APPROVED_ECONOMY_REWARD_TABLE: Readonly<
+  Record<
+    | 'focus_session'
+    | 'study_session'
+    | 'study_topic_mastered'
+    | 'study_goal_completed'
+    | 'study_revision_completed'
+    | 'task_completed'
+    | 'habit_completed'
+    | 'health_objective'
+    | 'maintenance_objective'
+    | 'boss_victory'
+    | 'dungeon_clear'
+    | 'rank_promotion',
+    { coins: number; xpSource: string; policyId: string; status: 'active' | 'pending_approval' }
+  >
+> = {
+  focus_session: { coins: 25, xpSource: 'XP_REWARDS.focus_session', policyId: 'direct_coin', status: 'active' },
+  study_session: { coins: 25, xpSource: 'XP_REWARDS.focus_session', policyId: 'direct_coin', status: 'active' },
+  study_topic_mastered: { coins: 20, xpSource: 'XP_REWARDS.topic_completion', policyId: 'direct_coin', status: 'active' },
+  study_goal_completed: { coins: 25, xpSource: 'XP_REWARDS.daily_goal', policyId: 'direct_coin', status: 'active' },
+  study_revision_completed: { coins: 10, xpSource: 'UNIFIED_EXTRA_XP_REWARDS.study_revision', policyId: 'direct_coin', status: 'active' },
+  task_completed: { coins: 10, xpSource: 'XP_REWARDS.task_completion', policyId: 'direct_coin', status: 'active' },
+  habit_completed: { coins: 0, xpSource: 'UNIFIED_EXTRA_XP_REWARDS.habit_completion', policyId: 'direct_xp_only', status: 'active' },
+  health_objective: { coins: 0, xpSource: 'none', policyId: 'none', status: 'pending_approval' },
+  maintenance_objective: { coins: 0, xpSource: 'none', policyId: 'none', status: 'pending_approval' },
+  boss_victory: { coins: 0, xpSource: 'none', policyId: 'boss_reward', status: 'pending_approval' },
+  dungeon_clear: { coins: 0, xpSource: 'none', policyId: 'dungeon_reward', status: 'pending_approval' },
+  rank_promotion: { coins: 0, xpSource: 'none', policyId: 'rank_milestone', status: 'pending_approval' },
+};
+
+export interface LegacyCoinMigrationPreview {
+  oldBalance: number;
+  verifiedBalance: number;
+  unverifiedDifference: number;
+  finalMigratedBalance: number;
+  requiresUserConfirmation: true;
+  blockedReason: string | null;
+}
+
+/**
+ * Transparent Legacy Hunter Coin migration preview (never alters old balance automatically).
+ * Shows Old Balance -> Verified Balance -> Unverified Difference -> Final Migrated Balance.
+ */
+export function buildLegacyCoinMigrationPreview(params: {
+  oldBalance: number;
+  verifiedCap: number;
+  alreadyMigrated: boolean;
+}): LegacyCoinMigrationPreview {
+  const oldBalance = Math.max(0, Math.floor(Number.isFinite(params.oldBalance) ? params.oldBalance : 0));
+  const verifiedCap = Math.max(0, Math.floor(Number.isFinite(params.verifiedCap) ? params.verifiedCap : 0));
+
+  if (params.alreadyMigrated) {
+    return {
+      oldBalance,
+      verifiedBalance: 0,
+      unverifiedDifference: oldBalance,
+      finalMigratedBalance: 0,
+      requiresUserConfirmation: true,
+      blockedReason: 'Legacy Hunter Coins were already migrated once for this account.',
+    };
+  }
+
+  const verifiedBalance = Math.min(oldBalance, verifiedCap);
+  const unverifiedDifference = Math.max(0, oldBalance - verifiedBalance);
+  return {
+    oldBalance,
+    verifiedBalance,
+    unverifiedDifference,
+    finalMigratedBalance: verifiedBalance,
+    requiresUserConfirmation: true,
+    blockedReason:
+      oldBalance > verifiedCap
+        ? `Requested ${oldBalance} exceeds verified cap (${verifiedCap}). Only ${verifiedBalance} verified coins are eligible.`
+        : null,
+  };
+}
+
 export interface EconomyConfig {
   /** Informational monitoring threshold (NEVER silently deducts legitimate earned rewards). */
   dailyCoinSoftMonitorCap: number;
