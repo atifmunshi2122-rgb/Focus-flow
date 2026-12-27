@@ -217,6 +217,7 @@ function notifyHunterVerifiedFocusCompletion(params: {
 
 export type NavTab =
   | 'dashboard'
+  | 'daily_missions'
   | 'calendar'
   | 'focus'
   | 'wellbeing'
@@ -258,6 +259,7 @@ export type NavTab =
 
 export const VALID_NAV_TABS: readonly NavTab[] = [
   'dashboard',
+  'daily_missions',
   'calendar',
   'focus',
   'wellbeing',
@@ -3687,6 +3689,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const tabTitles: Record<NavTab, string> = {
       dashboard: 'Executive Dashboard',
+      daily_missions: 'Daily Mission Control',
       calendar: 'Master Calendar',
       timeblocks: 'Daily Time Blocks',
       focus: 'Pomodoro Timer & Focus Lab',

@@ -91,7 +91,7 @@ function isDocumentVisible(): boolean {
 }
 
 export const SystemQuestPopup: React.FC = () => {
-  const { user, firebaseUser, settings, setCurrentTab, showToast } = useApp();
+  const { user, firebaseUser, settings, setCurrentTab, setActiveTaskId, showToast } = useApp();
   const uid = resolveOwnerUid(firebaseUser?.uid, user?.id);
   const timezone = settings?.timezone || DEFAULT_TIMEZONE;
   const todayStr = useMemo(() => getTodayDateString(timezone), [timezone]);
@@ -647,6 +647,10 @@ export const SystemQuestPopup: React.FC = () => {
               setState(acceptQuest(uid, questId).state);
             }}
             onStartFocus={() => {
+              const topTask = briefingTasksSummary.priorityTasks[0]?.task;
+              if (topTask?.id) {
+                setActiveTaskId(topTask.id);
+              }
               handleDismissBriefing();
               setCurrentTab('focus');
             }}
@@ -656,7 +660,7 @@ export const SystemQuestPopup: React.FC = () => {
             }}
             onOpenQuestCenter={() => {
               handleDismissBriefing();
-              setCurrentTab(gm.gameModeEnabled ? 'hunter_system' : 'gamification');
+              setCurrentTab('daily_missions');
             }}
             onDismiss={handleDismissBriefing}
           />

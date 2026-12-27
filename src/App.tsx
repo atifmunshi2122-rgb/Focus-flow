@@ -62,6 +62,7 @@ function lazyWithRetry<T extends React.ComponentType<any>>(
 // Lazy-loaded tab components (loaded on-demand to optimize initial bundle size)
 const RealClock = lazyWithRetry(() => import('./components/focus/RealClock.tsx').then((m) => ({ default: m.RealClock })));
 const FocusAnalytics = lazyWithRetry(() => import('./components/focus/FocusAnalytics.tsx').then((m) => ({ default: m.FocusAnalytics })));
+const DailyMissionBoard = lazyWithRetry(() => import('./features/dailyMissionEngine/components/DailyMissionBoard.tsx').then((m) => ({ default: m.DailyMissionBoard })));
 const TaskManager = lazyWithRetry(() => import('./components/tasks/TaskManager.tsx').then((m) => ({ default: m.TaskManager })));
 const HabitTrackerView = lazyWithRetry(() => import('./components/focus/HabitTrackerView.tsx').then((m) => ({ default: m.HabitTrackerView })));
 const FitnessHubView = lazyWithRetry(() => import('./components/fitness/FitnessHubView.tsx').then((m) => ({ default: m.FitnessHubView })));
@@ -873,6 +874,8 @@ const MainContent: React.FC = () => {
                   {currentTab === 'wellbeing' && <DigitalWellbeingModuleView />}
 
                   {currentTab === 'timeblocks' && <DailyTimeBlockPlanner />}
+
+                  {currentTab === 'daily_missions' && <DailyMissionBoard />}
 
                   {currentTab === 'tasks' && <TaskManager />}
 

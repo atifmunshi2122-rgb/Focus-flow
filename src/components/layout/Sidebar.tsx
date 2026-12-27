@@ -48,6 +48,7 @@ import {
   ShieldCheck,
   Star,
   GraduationCap,
+  Target,
   Trophy,
   Download,
   FileSpreadsheet,
@@ -150,6 +151,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const navItems: NavItem[] = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, section: 'Overview' },
+    { id: 'daily_missions', label: 'Daily Missions', icon: Target, section: 'Overview', tag: 'HUD' },
     { id: 'calendar', label: 'Calendar', icon: Calendar, section: 'Overview' },
     {
       id: 'focus',
