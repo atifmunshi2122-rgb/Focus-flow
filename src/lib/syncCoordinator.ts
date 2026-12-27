@@ -58,20 +58,30 @@ class GoogleSheetsSyncCoordinator {
     });
   }
 
+  private handleOnline = (): void => {
+    this.isOnline = true;
+    this.emitChange();
+    // Auto-drain queue when re-connecting to the internet
+    void this.flushQueueSafe();
+  };
+
+  private handleOffline = (): void => {
+    this.isOnline = false;
+    this.emitChange();
+  };
+
   private setupNetworkListeners(): void {
     if (typeof window === 'undefined') return;
+    window.addEventListener('online', this.handleOnline);
+    window.addEventListener('offline', this.handleOffline);
+  }
 
-    window.addEventListener('online', () => {
-      this.isOnline = true;
-      this.emitChange();
-      // Auto-drain queue when re-connecting to the internet
-      void this.flushQueueSafe();
-    });
-
-    window.addEventListener('offline', () => {
-      this.isOnline = false;
-      this.emitChange();
-    });
+  public dispose(): void {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', this.handleOnline);
+      window.removeEventListener('offline', this.handleOffline);
+    }
+    this.listeners.clear();
   }
 
   public subscribe(listener: SyncStateListener): () => void {

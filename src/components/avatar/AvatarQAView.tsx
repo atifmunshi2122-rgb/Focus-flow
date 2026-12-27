@@ -500,6 +500,21 @@ export const AvatarQAView: React.FC = () => {
                 camera={{ position: [0, 0.28, 3.05], fov: 38 }}
                 onCreated={({ gl }) => {
                   canvasDomRef.current = gl.domElement;
+                  gl.domElement.addEventListener(
+                    'webglcontextlost',
+                    (event) => {
+                      event.preventDefault();
+                      console.warn('[AvatarQAView] WebGL context lost; awaiting restoration.');
+                    },
+                    false
+                  );
+                  gl.domElement.addEventListener(
+                    'webglcontextrestored',
+                    () => {
+                      console.info('[AvatarQAView] WebGL context restored.');
+                    },
+                    false
+                  );
                 }}
               >
                 {/* Studio 3-Point + Facial Fill Lighting */}

@@ -267,7 +267,7 @@ export const SonGeminiControlCenter: React.FC<SonGeminiControlCenterProps> = ({
   const activeModelDisplay =
     providerPref.provider === 'freeai'
       ? providerPref.freeaiModel || proxyStatus.freeai.model || DEFAULT_FREEAI_MODEL_ID
-      : providerPref.geminiModel || proxyStatus.gemini.model || 'gemini-3.5-flash-lite';
+      : providerPref.geminiModel || proxyStatus.gemini.model || 'gemini-2.5-flash';
 
   return (
     <div className="space-y-4">
@@ -390,7 +390,7 @@ export const SonGeminiControlCenter: React.FC<SonGeminiControlCenterProps> = ({
                 </ThemeBadge>
               </div>
               <p className="mt-1 opacity-75">
-                Existing Google Gemini provider ({proxyStatus.gemini.model || 'gemini-3.5-flash-lite'}). Fully preserved.
+                Existing Google Gemini provider ({proxyStatus.gemini.model || 'gemini-2.5-flash'}). Fully preserved.
               </p>
             </button>
 

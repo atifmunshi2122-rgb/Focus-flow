@@ -162,6 +162,8 @@ export interface ProceduralPoseInput {
   activeEmote: AvatarEmote | null;
   elapsedTime: number;
   deltaSeconds: number;
+  reducedMotion?: boolean;
+  enableIK?: boolean;
 }
 
 /**

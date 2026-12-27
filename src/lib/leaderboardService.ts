@@ -895,8 +895,18 @@ export async function updateUserAvatarConfig(
     const snap = await getDoc(ref);
     if (!snap.exists()) return;
 
+    // Compact customization to <= 20 keys to satisfy firestore.rules size() <= 20 on leaderboard_profiles
+    const rawCustom = avatarConfig?.customization;
+    const compactAvatarConfig =
+      rawCustom && typeof rawCustom === 'object' && Object.keys(rawCustom).length > 20
+        ? {
+            ...avatarConfig,
+            customization: Object.fromEntries(Object.entries(rawCustom).slice(0, 20)),
+          }
+        : avatarConfig;
+
     await updateDoc(ref, {
-      avatarConfig,
+      avatarConfig: compactAvatarConfig,
       updatedAt: new Date().toISOString(),
     });
   } catch {

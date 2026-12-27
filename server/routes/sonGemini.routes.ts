@@ -19,7 +19,7 @@ export const sonGeminiRouter = Router();
 //   Optional: SON_AI_DEFAULT_PROVIDER ('gemini' | 'freeai', default: 'gemini')
 // Never exposes API keys or authorization headers to the frontend or logs.
 // ----------------------------------------------------
-const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
 const DEFAULT_FREEAI_BASE_URL = 'https://www.freeai.com/api/v1';
 const DEFAULT_FREEAI_MODEL = 'auto/coding:free';
 const UPSTREAM_TIMEOUT_MS = 25_000;
@@ -550,7 +550,7 @@ sonGeminiRouter.get('/son-gemini/status', asyncHandler(async (_req: Request, res
 // GET /son-gemini/models — Explicit manual model catalogue refresh
 // Never called automatically on app startup.
 // ----------------------------------------------------
-sonGeminiRouter.get('/son-gemini/models', asyncHandler(async (req: Request, res: Response) => {
+sonGeminiRouter.get('/son-gemini/models', rateLimiter({ maxRequests: 10, windowMs: 60_000, keyPrefix: 'son_gemini_models' }), asyncHandler(async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
   const auth = getAuth(req);
   if (!auth?.userId) {
@@ -649,7 +649,7 @@ sonGeminiRouter.get('/son-gemini/models', asyncHandler(async (req: Request, res:
 // POST /son-gemini/test-connection — Deliberate provider connectivity test
 // Never auto-enables Son AI and never returns secret keys.
 // ----------------------------------------------------
-sonGeminiRouter.post('/son-gemini/test-connection', asyncHandler(async (req: Request, res: Response) => {
+sonGeminiRouter.post('/son-gemini/test-connection', rateLimiter({ maxRequests: 10, windowMs: 60_000, keyPrefix: 'son_gemini_test' }), asyncHandler(async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
   const auth = getAuth(req);
   if (!auth?.userId) {

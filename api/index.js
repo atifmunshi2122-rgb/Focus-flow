@@ -8878,7 +8878,7 @@ var AVATAR_CATALOG = [
     animationSupport: "embedded_clips",
     supportedPoses: ["standing", "seated"],
     rigStatus: "rigged_full_clips",
-    animationCompatibility: ["idle", "studying", "typing", "reading", "writing"],
+    animationCompatibility: ["idle", "studying", "typing", "reading", "writing", "walking"],
     license: "MIT (FocusFlow Original Rig)",
     available: true,
     supportedCustomization: {
@@ -8886,15 +8886,21 @@ var AVATAR_CATALOG = [
       hairMaterials: ["silky", "matte", "glossy"],
       eyeColors: ["#4f46e5", "#0284c7", "#10b981", "#d97706", "#8b5cf6"],
       outfitColors: ["#312e81", "#0f766e", "#334155", "#7f1d1d", "#6d28d9"],
-      accessories: ["glasses", "headphones", "beanie", "halo"]
+      outfitSecondaryColors: ["#e2e8f0", "#cbd5e1", "#fef3c7", "#bfdbfe", "#1e293b"],
+      pantsColors: ["#1e293b", "#111827", "#334155", "#3f3f46", "#1e1b4b"],
+      shoesColors: ["#0f172a", "#334155", "#7c2d12", "#f8fafc", "#1e3a8a"],
+      accessories: ["glasses", "headphones", "watch", "beanie", "halo"]
     },
     defaults: {
       skinTone: "#fce0c8",
       hairColor: "#1e2438",
       hairHighlight: "#3b4a78",
+      hairMaterial: "silky",
       eyeColor: "#4f46e5",
       outfitColor: "#312e81",
-      outfitSecondary: "#e2e8f0"
+      outfitSecondary: "#e2e8f0",
+      pantsColor: "#1e293b",
+      shoesColor: "#0f172a"
     }
   },
   {
@@ -8910,7 +8916,7 @@ var AVATAR_CATALOG = [
     animationSupport: "embedded_clips",
     supportedPoses: ["standing", "seated"],
     rigStatus: "rigged_full_clips",
-    animationCompatibility: ["idle", "studying", "typing", "reading", "writing"],
+    animationCompatibility: ["idle", "studying", "typing", "reading", "writing", "walking"],
     license: "MIT (FocusFlow Original Rig)",
     available: true,
     supportedCustomization: {
@@ -8918,15 +8924,21 @@ var AVATAR_CATALOG = [
       hairMaterials: ["silky", "matte", "glossy"],
       eyeColors: ["#0284c7", "#4f46e5", "#059669", "#e11d48", "#f59e0b"],
       outfitColors: ["#0f766e", "#1e293b", "#4338ca", "#b45309", "#475569"],
-      accessories: ["glasses", "headphones", "beanie", "halo"]
+      outfitSecondaryColors: ["#f1f5f9", "#cbd5e1", "#99f6e4", "#fde68a", "#1e293b"],
+      pantsColors: ["#18181b", "#1e293b", "#334155", "#27272a", "#134e4a"],
+      shoesColors: ["#111827", "#334155", "#f8fafc", "#0f766e", "#78350f"],
+      accessories: ["glasses", "headphones", "watch", "beanie", "halo"]
     },
     defaults: {
       skinTone: "#f7d5b9",
       hairColor: "#27272a",
       hairHighlight: "#52525b",
+      hairMaterial: "silky",
       eyeColor: "#0284c7",
       outfitColor: "#0f766e",
-      outfitSecondary: "#f1f5f9"
+      outfitSecondary: "#f1f5f9",
+      pantsColor: "#18181b",
+      shoesColor: "#111827"
     }
   },
   {
@@ -8942,7 +8954,7 @@ var AVATAR_CATALOG = [
     animationSupport: "embedded_clips",
     supportedPoses: ["standing", "seated"],
     rigStatus: "rigged_full_clips",
-    animationCompatibility: ["idle", "studying", "typing", "reading", "writing"],
+    animationCompatibility: ["idle", "studying", "typing", "reading", "writing", "walking"],
     license: "MIT (FocusFlow Original Rig)",
     available: true,
     supportedCustomization: {
@@ -8950,15 +8962,19 @@ var AVATAR_CATALOG = [
       hairMaterials: ["silky", "matte", "glossy"],
       eyeColors: ["#8b5cf6", "#ec4899", "#0ea5e9", "#10b981", "#f59e0b"],
       outfitColors: ["#c4b5fd", "#fbcfe8", "#a5f3fc", "#fde68a", "#312e81"],
-      accessories: ["glasses", "headphones", "ribbon", "cat_ears", "halo"]
+      outfitSecondaryColors: ["#f8fafc", "#e2e8f0", "#fce7f3", "#e0e7ff", "#1e1b4b"],
+      shoesColors: ["#1e1b4b", "#312e81", "#831843", "#f8fafc", "#1e293b"],
+      accessories: ["glasses", "headphones", "watch", "ribbon", "cat_ears", "halo"]
     },
     defaults: {
       skinTone: "#fde4d0",
       hairColor: "#3b2436",
       hairHighlight: "#6b3e62",
+      hairMaterial: "silky",
       eyeColor: "#8b5cf6",
       outfitColor: "#c4b5fd",
-      outfitSecondary: "#f8fafc"
+      outfitSecondary: "#f8fafc",
+      shoesColor: "#1e1b4b"
     }
   },
   {
@@ -8974,7 +8990,7 @@ var AVATAR_CATALOG = [
     animationSupport: "embedded_clips",
     supportedPoses: ["standing", "seated"],
     rigStatus: "rigged_full_clips",
-    animationCompatibility: ["idle", "studying", "typing", "reading", "writing"],
+    animationCompatibility: ["idle", "studying", "typing", "reading", "writing", "walking"],
     license: "MIT (FocusFlow Original Rig)",
     available: true,
     supportedCustomization: {
@@ -8982,15 +8998,19 @@ var AVATAR_CATALOG = [
       hairMaterials: ["silky", "matte", "glossy"],
       eyeColors: ["#db2777", "#8b5cf6", "#0284c7", "#10b981", "#d97706"],
       outfitColors: ["#fda4af", "#c4b5fd", "#93c5fd", "#86efac", "#1e293b"],
-      accessories: ["glasses", "headphones", "ribbon", "cat_ears", "halo"]
+      outfitSecondaryColors: ["#fff1f2", "#f8fafc", "#ede9fe", "#fef3c7", "#1e293b"],
+      shoesColors: ["#4c0519", "#1e1b4b", "#1e293b", "#f8fafc", "#78350f"],
+      accessories: ["glasses", "headphones", "watch", "ribbon", "cat_ears", "halo"]
     },
     defaults: {
       skinTone: "#fce1cb",
       hairColor: "#4a2c2a",
       hairHighlight: "#7c4a46",
+      hairMaterial: "silky",
       eyeColor: "#db2777",
       outfitColor: "#fda4af",
-      outfitSecondary: "#fff1f2"
+      outfitSecondary: "#fff1f2",
+      shoesColor: "#4c0519"
     }
   },
   {
@@ -9014,7 +9034,10 @@ var AVATAR_CATALOG = [
       hairMaterials: ["silky", "matte", "glossy"],
       eyeColors: ["#38bdf8", "#4f46e5", "#10b981", "#f59e0b", "#e11d48"],
       outfitColors: ["#1e3a8a", "#0f172a", "#0f766e", "#4338ca", "#7f1d1d"],
-      accessories: ["glasses", "headphones", "beanie", "halo"]
+      outfitSecondaryColors: ["#f8fafc", "#cbd5e1", "#e0f2fe", "#fef3c7", "#1e293b"],
+      pantsColors: ["#0f172a", "#1e293b", "#27272a", "#334155", "#1e1b4b"],
+      shoesColors: ["#090d16", "#1e293b", "#475569", "#f8fafc", "#78350f"],
+      accessories: ["glasses", "headphones", "watch", "beanie", "halo"]
     },
     defaults: {
       skinTone: "#f5cbb0",
@@ -9023,7 +9046,9 @@ var AVATAR_CATALOG = [
       hairMaterial: "silky",
       eyeColor: "#38bdf8",
       outfitColor: "#1e3a8a",
-      outfitSecondary: "#f8fafc"
+      outfitSecondary: "#f8fafc",
+      pantsColor: "#0f172a",
+      shoesColor: "#090d16"
     }
   },
   {
@@ -9047,7 +9072,9 @@ var AVATAR_CATALOG = [
       hairMaterials: ["silky", "matte", "glossy"],
       eyeColors: ["#8b5cf6", "#db2777", "#0ea5e9", "#10b981", "#f59e0b"],
       outfitColors: ["#a78bfa", "#f472b6", "#38bdf8", "#34d399", "#312e81"],
-      accessories: ["glasses", "headphones", "ribbon", "cat_ears", "halo"]
+      outfitSecondaryColors: ["#fff1f2", "#f8fafc", "#ede9fe", "#e0f2fe", "#1e293b"],
+      shoesColors: ["#2e1065", "#4c0519", "#1e293b", "#f8fafc", "#78350f"],
+      accessories: ["glasses", "headphones", "watch", "ribbon", "cat_ears", "halo"]
     },
     defaults: {
       skinTone: "#fce0c8",
@@ -9056,7 +9083,8 @@ var AVATAR_CATALOG = [
       hairMaterial: "silky",
       eyeColor: "#8b5cf6",
       outfitColor: "#a78bfa",
-      outfitSecondary: "#fff1f2"
+      outfitSecondary: "#fff1f2",
+      shoesColor: "#2e1065"
     }
   }
 ];
@@ -9064,6 +9092,31 @@ var DEFAULT_AVATAR_ID = "anime-boy-01";
 var HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 var ALLOWED_ACCESSORIES = /* @__PURE__ */ new Set(["glasses", "headphones", "ribbon", "watch", "cat_ears", "beanie", "halo"]);
 var ALLOWED_HAIR_MATERIALS = /* @__PURE__ */ new Set(["silky", "matte", "glossy"]);
+var ALLOWED_SKIN_SUBSURFACE = /* @__PURE__ */ new Set(["natural", "warm", "porcelain", "off"]);
+var ALLOWED_EYE_STYLES = /* @__PURE__ */ new Set(["natural", "luminous", "cyber", "arcane"]);
+var ALLOWED_EYE_GAZE = /* @__PURE__ */ new Set(["camera", "study", "idle", "off"]);
+var ALLOWED_FABRIC_PRESETS = /* @__PURE__ */ new Set(["cotton", "silk", "techwear", "leather", "royal"]);
+var ALLOWED_ACCESSORY_FINISHES = /* @__PURE__ */ new Set(["standard", "clearcoat", "iridescent", "metallic"]);
+var ALLOWED_EMBLEM_DECALS = /* @__PURE__ */ new Set(["none", "focus_crest", "monarch_sigil", "cyber_node", "scholar_star"]);
+var ALLOWED_AURA_PRESETS = /* @__PURE__ */ new Set([
+  "none",
+  "minimal",
+  "shadow",
+  "arcane",
+  "frost",
+  "flame",
+  "nature",
+  "celestial",
+  "cybernetic"
+]);
+var ALLOWED_STUDIO_ENVS = /* @__PURE__ */ new Set([
+  "premium_studio",
+  "fantasy_studio",
+  "cyberpunk_studio",
+  "warm_editorial",
+  "ocean_studio"
+]);
+var ALLOWED_EXPRESSIONS = /* @__PURE__ */ new Set(["neutral", "smile", "focused", "surprised", "talking"]);
 function getAvatarCatalogEntry(avatarId) {
   return AVATAR_CATALOG.find((e) => e.id === avatarId && e.available) || AVATAR_CATALOG[0];
 }
@@ -9095,24 +9148,46 @@ function validateAndSanitizeAvatarConfig(raw) {
   const hairMat = typeof cust.hairMaterial === "string" && ALLOWED_HAIR_MATERIALS.has(cust.hairMaterial) ? cust.hairMaterial : entry.defaults.hairMaterial || "silky";
   const primaryHex = safeColor(cust.outfitPrimary ?? cust.outfitColor, entry.defaults.outfitColor);
   const eyeHex = safeColor(cust.irisColor ?? cust.eyeColor, entry.defaults.eyeColor);
+  const safeEnum = (val, allowed) => typeof val === "string" && allowed.has(val) ? val : void 0;
+  const hairHighlightIntensity = typeof cust.hairHighlightIntensity === "number" && Number.isFinite(cust.hairHighlightIntensity) ? Math.max(0, Math.min(1, Number(cust.hairHighlightIntensity.toFixed(2)))) : void 0;
+  const customization = {
+    hairstyle: typeof cust.hairstyle === "string" ? cust.hairstyle.slice(0, 32) : void 0,
+    hairColor: safeColor(cust.hairColor, entry.defaults.hairColor),
+    hairMaterial: hairMat,
+    eyeColor: eyeHex,
+    irisColor: eyeHex,
+    outfit: typeof cust.outfit === "string" ? cust.outfit.slice(0, 32) : void 0,
+    outfitColor: primaryHex,
+    outfitPrimary: primaryHex,
+    outfitSecondary: safeOptionalColor(cust.outfitSecondary, entry.defaults.outfitSecondary),
+    pantsColor: safeOptionalColor(cust.pantsColor, entry.defaults.pantsColor),
+    shoesColor: safeOptionalColor(cust.shoesColor, entry.defaults.shoesColor),
+    accessories
+  };
+  if (hairHighlightIntensity !== void 0) customization.hairHighlightIntensity = hairHighlightIntensity;
+  const skinSub = safeEnum(cust.skinSubsurface, ALLOWED_SKIN_SUBSURFACE);
+  if (skinSub) customization.skinSubsurface = skinSub;
+  const eyeStyle = safeEnum(cust.eyeStyle, ALLOWED_EYE_STYLES);
+  if (eyeStyle) customization.eyeStyle = eyeStyle;
+  const eyeGaze = safeEnum(cust.eyeGazeMode, ALLOWED_EYE_GAZE);
+  if (eyeGaze) customization.eyeGazeMode = eyeGaze;
+  const fabric = safeEnum(cust.fabricPreset, ALLOWED_FABRIC_PRESETS);
+  if (fabric) customization.fabricPreset = fabric;
+  const accFinish = safeEnum(cust.accessoryFinish, ALLOWED_ACCESSORY_FINISHES);
+  if (accFinish) customization.accessoryFinish = accFinish;
+  const emblem = safeEnum(cust.emblemDecal, ALLOWED_EMBLEM_DECALS);
+  if (emblem) customization.emblemDecal = emblem;
+  const aura = safeEnum(cust.auraPreset, ALLOWED_AURA_PRESETS);
+  if (aura) customization.auraPreset = aura;
+  const studioEnv = safeEnum(cust.studioEnvironment, ALLOWED_STUDIO_ENVS);
+  if (studioEnv) customization.studioEnvironment = studioEnv;
+  const expression = safeEnum(cust.expression, ALLOWED_EXPRESSIONS);
+  if (expression) customization.expression = expression;
   return {
     avatarId: entry.id,
     modelUrl: entry.modelUrl,
     // Authoritative catalog URL only
-    customization: {
-      hairstyle: typeof cust.hairstyle === "string" ? cust.hairstyle.slice(0, 32) : void 0,
-      hairColor: safeColor(cust.hairColor, entry.defaults.hairColor),
-      hairMaterial: hairMat,
-      eyeColor: eyeHex,
-      irisColor: eyeHex,
-      outfit: typeof cust.outfit === "string" ? cust.outfit.slice(0, 32) : void 0,
-      outfitColor: primaryHex,
-      outfitPrimary: primaryHex,
-      outfitSecondary: safeOptionalColor(cust.outfitSecondary, entry.defaults.outfitSecondary),
-      pantsColor: safeOptionalColor(cust.pantsColor, entry.defaults.pantsColor),
-      shoesColor: safeOptionalColor(cust.shoesColor, entry.defaults.shoesColor),
-      accessories
-    },
+    customization,
     updatedAt: typeof obj.updatedAt === "number" && Number.isFinite(obj.updatedAt) ? obj.updatedAt : Date.now()
   };
 }
@@ -9419,7 +9494,7 @@ function securityHeaders(req, res, next) {
     res.setHeader("X-Frame-Options", "SAMEORIGIN");
     res.setHeader(
       "Content-Security-Policy",
-      "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://accounts.google.com https://www.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https: wss:; frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://docs.google.com; frame-ancestors 'self';"
+      "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://accounts.google.com https://www.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' blob: https: wss:; frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://docs.google.com; frame-ancestors 'self';"
     );
   } else {
     res.setHeader("Content-Security-Policy", "base-uri 'self'; object-src 'none';");
@@ -28191,7 +28266,7 @@ vaultRouter.post("/joint-vaults/:vaultId/archive", asyncHandler(async (req, res)
 
 // server/routes/sonGemini.routes.ts
 var sonGeminiRouter = Router6();
-var DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+var DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
 var DEFAULT_FREEAI_BASE_URL = "https://www.freeai.com/api/v1";
 var DEFAULT_FREEAI_MODEL = "auto/coding:free";
 var UPSTREAM_TIMEOUT_MS = 25e3;
@@ -28580,7 +28655,7 @@ sonGeminiRouter.get("/son-gemini/status", asyncHandler(async (_req, res) => {
     }
   });
 }));
-sonGeminiRouter.get("/son-gemini/models", asyncHandler(async (req, res) => {
+sonGeminiRouter.get("/son-gemini/models", rateLimiter({ maxRequests: 10, windowMs: 6e4, keyPrefix: "son_gemini_models" }), asyncHandler(async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   const auth = getAuth(req);
   if (!auth?.userId) {
@@ -28652,7 +28727,7 @@ sonGeminiRouter.get("/son-gemini/models", asyncHandler(async (req, res) => {
     });
   }
 }));
-sonGeminiRouter.post("/son-gemini/test-connection", asyncHandler(async (req, res) => {
+sonGeminiRouter.post("/son-gemini/test-connection", rateLimiter({ maxRequests: 10, windowMs: 6e4, keyPrefix: "son_gemini_test" }), asyncHandler(async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   const auth = getAuth(req);
   if (!auth?.userId) {
