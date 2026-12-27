@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   CheckCircle2,
@@ -11,6 +11,10 @@ import {
   Zap,
 } from 'lucide-react';
 import { useApp } from '../../../context/AppContext.tsx';
+import { api } from '../../../lib/api.ts';
+import { clientDataCache } from '../../../lib/dataCache.ts';
+import { DEFAULT_TIMEZONE, getTodayDateString } from '../../../lib/dateTime.ts';
+import type { Task } from '../../../types/index.ts';
 import {
   acceptQuest,
   dismissNotificationById,
@@ -26,6 +30,7 @@ import {
   installFirstGestureAudioUnlock,
   loadSystemAudioPrefs,
   mapNotificationKindToCue,
+  playBriefingNarration,
   playSystemCue,
   saveSystemAudioPrefs,
   stopAllSystemVoice,
@@ -33,6 +38,14 @@ import {
   unlockSystemAudio,
   type SystemAudioEngineState,
 } from './systemAudioEngine.ts';
+import {
+  acceptAllEligibleDailyQuests,
+  buildBriefingNarrationScript,
+  classifyBriefingTasks,
+  partitionBriefingQuests,
+  tryAcquireLaunchBriefingSlot,
+} from './dailyMissionBriefing.ts';
+import { DailyMissionBriefingModal } from './DailyMissionBriefingModal.tsx';
 import {
   getThemeSkin,
   loadGameModeSettings,
@@ -46,8 +59,10 @@ function isDocumentVisible(): boolean {
 }
 
 export const SystemQuestPopup: React.FC = () => {
-  const { user, firebaseUser } = useApp();
+  const { user, firebaseUser, settings, setCurrentTab, showToast } = useApp();
   const uid = resolveOwnerUid(firebaseUser?.uid, user?.id);
+  const timezone = settings?.timezone || DEFAULT_TIMEZONE;
+  const todayStr = useMemo(() => getTodayDateString(timezone), [timezone]);
   const { isDisabled: reducedMotion } = useMotionPreferences();
 
   const [state, setState] = useState<SystemPopupState>(() => loadSystemPopupState(uid));
@@ -59,6 +74,16 @@ export const SystemQuestPopup: React.FC = () => {
   );
   const [autoplayNoticeShown, setAutoplayNoticeShown] = useState(false);
 
+  // Automatic App-Launch Daily Mission Briefing state
+  const [briefingOpen, setBriefingOpen] = useState(false);
+  const [briefingTasks, setBriefingTasks] = useState<Task[]>([]);
+  const [briefingLoading, setBriefingLoading] = useState(false);
+  const [briefingError, setBriefingError] = useState<string | null>(null);
+  const [briefingSourceLabel, setBriefingSourceLabel] = useState<'live' | 'cached' | 'unavailable'>('live');
+  const [voiceEnabled, setVoiceEnabled] = useState<boolean>(() => loadSystemAudioPrefs(uid).voiceEnabled);
+  const briefingNarratedUidRef = useRef<string | null>(null);
+  const briefingIntroStartedRef = useRef(false);
+
   const lastPlayedIdRef = useRef<string | null>(null);
   const displayedIdRef = useRef<string | null>(null);
 
@@ -69,6 +94,7 @@ export const SystemQuestPopup: React.FC = () => {
 
   useEffect(() => {
     setState(loadSystemPopupState(uid));
+    setVoiceEnabled(loadSystemAudioPrefs(uid).voiceEnabled);
     lastPlayedIdRef.current = null;
     displayedIdRef.current = null;
     const onUpdate = (e: Event) => {
@@ -81,13 +107,173 @@ export const SystemQuestPopup: React.FC = () => {
     return () => window.removeEventListener(SYSTEM_POPUP_EVENT, onUpdate);
   }, [uid]);
 
+  // Automatic once-per-document-boot Daily Mission Briefing trigger.
+  // Never uses a permanent daily localStorage key so every fresh app launch opens it.
+  // Never duplicates on StrictMode double-mount, tab switches, or rerenders.
+  useEffect(() => {
+    if (!tryAcquireLaunchBriefingSlot(uid)) return;
+    let cancelled = false;
+
+    briefingNarratedUidRef.current = null;
+    briefingIntroStartedRef.current = false;
+    setBriefingOpen(true);
+    setBriefingError(null);
+
+    const cachedTasks = clientDataCache.getTasks();
+    if (Array.isArray(cachedTasks) && cachedTasks.length > 0) {
+      setBriefingTasks(cachedTasks);
+      setBriefingSourceLabel('cached');
+    } else {
+      setBriefingTasks([]);
+    }
+    setBriefingLoading(true);
+
+    void api
+      .getTasks()
+      .then((rows) => {
+        if (cancelled) return;
+        setBriefingTasks(Array.isArray(rows) ? rows : []);
+        setBriefingSourceLabel('live');
+        setBriefingError(null);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        if (Array.isArray(cachedTasks) && cachedTasks.length > 0) {
+          setBriefingTasks(cachedTasks);
+          setBriefingSourceLabel('cached');
+          setBriefingError(null);
+        } else {
+          setBriefingSourceLabel('unavailable');
+          setBriefingError(
+            err instanceof Error
+              ? err.message
+              : 'Unable to load your Tasks right now. Please open Tasks to retry.'
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setBriefingLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [uid]);
+
+  const importantMap = useMemo<Record<string, boolean>>(() => {
+    if (typeof window === 'undefined') return {};
+    try {
+      const raw = window.localStorage.getItem(`ff_important_tasks_v1_${uid}`);
+      return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
+  }, [uid, briefingOpen]);
+
+  const briefingQuestSummary = useMemo(
+    () => partitionBriefingQuests(state.quests, todayStr),
+    [state.quests, todayStr]
+  );
+
+  const briefingTasksSummary = useMemo(
+    () =>
+      classifyBriefingTasks({
+        tasks: briefingTasks,
+        ownerUid: uid,
+        todayStr,
+        timezone,
+        importantMap,
+      }),
+    [briefingTasks, uid, todayStr, timezone, importantMap]
+  );
+
+  // Trigger dynamic System Voice narration ONCE when briefing is open & tasks finish loading
+  useEffect(() => {
+    if (!briefingOpen || briefingLoading || !pageVisible) return;
+    if (briefingNarratedUidRef.current === uid) return;
+    briefingNarratedUidRef.current = uid;
+
+    const audioPrefs = loadSystemAudioPrefs(uid);
+    const effectiveMuted = state.prefs.soundMuted || audioPrefs.muted;
+    if (effectiveMuted || !audioPrefs.voiceEnabled) {
+      stopAllSystemVoice();
+      return;
+    }
+
+    const script = buildBriefingNarrationScript({
+      quests: briefingQuestSummary,
+      tasksSummary: briefingTasksSummary,
+      mode: 'priority',
+    });
+    briefingIntroStartedRef.current = true;
+    void playBriefingNarration(script, { ...audioPrefs, muted: false }, { playChime: true });
+  }, [
+    briefingOpen,
+    briefingLoading,
+    pageVisible,
+    uid,
+    state.prefs.soundMuted,
+    briefingQuestSummary,
+    briefingTasksSummary,
+  ]);
+
+  const handleDismissBriefing = useCallback(() => {
+    stopAllSystemVoice();
+    setBriefingOpen(false);
+  }, []);
+
+  const handleReplayBriefing = useCallback(() => {
+    const audioPrefs = loadSystemAudioPrefs(uid);
+    if (state.prefs.soundMuted || audioPrefs.muted || !audioPrefs.voiceEnabled) return;
+    const script = buildBriefingNarrationScript({
+      quests: briefingQuestSummary,
+      tasksSummary: briefingTasksSummary,
+      mode: 'priority',
+    });
+    void playBriefingNarration(script, { ...audioPrefs, muted: false }, { playChime: true });
+  }, [uid, state.prefs.soundMuted, briefingQuestSummary, briefingTasksSummary]);
+
+  const handleReadAllTasks = useCallback(() => {
+    const audioPrefs = loadSystemAudioPrefs(uid);
+    if (state.prefs.soundMuted || audioPrefs.muted || !audioPrefs.voiceEnabled) return;
+    const script = buildBriefingNarrationScript({
+      quests: briefingQuestSummary,
+      tasksSummary: briefingTasksSummary,
+      mode: 'all',
+      skipIntro: true,
+    });
+    void playBriefingNarration(script, { ...audioPrefs, muted: false }, { playChime: false });
+  }, [uid, state.prefs.soundMuted, briefingQuestSummary, briefingTasksSummary]);
+
+  const handleEnableBriefingVoice = useCallback(async () => {
+    const ok = await unlockSystemAudio();
+    if (!ok) return;
+    const audioPrefs = loadSystemAudioPrefs(uid);
+    if (state.prefs.soundMuted || audioPrefs.muted || !audioPrefs.voiceEnabled) return;
+    const script = buildBriefingNarrationScript({
+      quests: briefingQuestSummary,
+      tasksSummary: briefingTasksSummary,
+      mode: 'priority',
+      skipIntro: briefingIntroStartedRef.current,
+    });
+    briefingIntroStartedRef.current = true;
+    await playBriefingNarration(script, { ...audioPrefs, muted: false }, { playChime: false });
+  }, [uid, state.prefs.soundMuted, briefingQuestSummary, briefingTasksSummary]);
+
+  const handleToggleVoiceEnabled = useCallback(() => {
+    setVoiceEnabled((prev) => {
+      const next = !prev;
+      saveSystemAudioPrefs(uid, { voiceEnabled: next });
+      if (!next) stopAllSystemVoice();
+      return next;
+    });
+  }, [uid]);
+
   const current = state.queue[0] ?? null;
 
-  // Defer showing popup while the user is actively typing or tab is hidden.
-  // Re-evaluate on focusin, focusout, visibilitychange, and window focus so
-  // rollover notifications are never dropped or permanently skipped.
+  // Defer showing queued popup while the user is actively typing or tab is hidden.
   useEffect(() => {
-    if (!current) {
+    if (!current && !briefingOpen) {
       setTypingDeferred(false);
       setPageVisible(isDocumentVisible());
       return;
@@ -107,9 +293,10 @@ export const SystemQuestPopup: React.FC = () => {
       window.removeEventListener('focus', recheck);
       document.removeEventListener('visibilitychange', recheck);
     };
-  }, [current?.id]);
+  }, [current?.id, briefingOpen]);
 
-  const isActuallyVisible = Boolean(current && !typingDeferred && pageVisible);
+  // Briefing takes priority over queued notifications (never deletes or drops them).
+  const isActuallyVisible = Boolean(!briefingOpen && current && !typingDeferred && pageVisible);
 
   // Mark notification displayed STRICTLY when actually presented to the user
   useEffect(() => {
@@ -161,11 +348,67 @@ export const SystemQuestPopup: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [isActuallyVisible, current?.id, current?.earnedXP, reducedMotion, state.prefs.animationsDisabled]);
 
+  const gm = loadGameModeSettings(uid);
+  const skin = gm.gameModeEnabled ? getThemeSkin(gm.activeTheme) : null;
+  const accentHex = skin ? skin.accentHex : '#22D3EE';
+  const noAnim = reducedMotion || state.prefs.animationsDisabled;
+
+  if (briefingOpen && pageVisible) {
+    return (
+      <DailyMissionBriefingModal
+        accentHex={accentHex}
+        themeLabel={skin?.name}
+        todayStr={todayStr}
+        timezone={timezone}
+        quests={briefingQuestSummary}
+        tasksSummary={briefingTasksSummary}
+        tasksLoading={briefingLoading}
+        tasksError={briefingError}
+        tasksSourceLabel={briefingSourceLabel}
+        audioState={audioState}
+        muted={state.prefs.soundMuted}
+        voiceEnabled={voiceEnabled}
+        noAnim={noAnim}
+        onToggleMute={() => {
+          const nextMuted = !state.prefs.soundMuted;
+          saveSystemAudioPrefs(uid, { muted: nextMuted });
+          if (nextMuted) stopAllSystemVoice();
+          setState(updateSystemPopupPrefs(uid, { soundMuted: nextMuted }));
+        }}
+        onToggleVoiceEnabled={handleToggleVoiceEnabled}
+        onReplayBriefing={handleReplayBriefing}
+        onReadAllTasks={handleReadAllTasks}
+        onStopVoice={stopAllSystemVoice}
+        onEnableVoice={() => void handleEnableBriefingVoice()}
+        onAcceptAllDaily={() => {
+          const res = acceptAllEligibleDailyQuests(uid, todayStr);
+          setState(res.state);
+          if (res.acceptedCount > 0) {
+            showToast?.(`Activated ${res.acceptedCount} daily mission${res.acceptedCount === 1 ? '' : 's'}.`, 'success');
+          }
+        }}
+        onAcceptSingleQuest={(questId) => {
+          setState(acceptQuest(uid, questId).state);
+        }}
+        onStartFocus={() => {
+          handleDismissBriefing();
+          setCurrentTab('focus');
+        }}
+        onViewAllTasks={() => {
+          handleDismissBriefing();
+          setCurrentTab('tasks');
+        }}
+        onOpenQuestCenter={() => {
+          handleDismissBriefing();
+          setCurrentTab(gm.gameModeEnabled ? 'hunter_system' : 'gamification');
+        }}
+        onDismiss={handleDismissBriefing}
+      />
+    );
+  }
+
   if (!isActuallyVisible || !current) return null;
 
-  const gm = loadGameModeSettings(uid);
-  const accentHex = gm.gameModeEnabled ? getThemeSkin(gm.activeTheme).accentHex : '#22D3EE';
-  const noAnim = reducedMotion || state.prefs.animationsDisabled;
   const isNewQuest = current.kind === 'NEW_QUEST_AVAILABLE' && Boolean(current.questId);
   const isRankUp = current.kind === 'RANK_EVOLUTION';
   const isLevelUp = current.kind === 'LEVEL_UP';
