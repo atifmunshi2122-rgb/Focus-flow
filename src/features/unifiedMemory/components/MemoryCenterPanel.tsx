@@ -28,6 +28,11 @@ import {
   detectMemoryContradictions,
   retrieveGovernedMemory,
 } from '../engine/memoryGovernanceEngine.ts';
+import {
+  buildSafeMemoryRecommendations,
+  respondToBehaviourPattern,
+} from '../engine/contextualIntelligenceEngine.ts';
+import { getMetacognitiveDashboardSummary } from '../engine/metacognitiveMemoryEngine.ts';
 import type {
   MemoryLayerKind,
   UnifiedMemoryStore,
@@ -43,6 +48,9 @@ type CenterSection =
   | 'semantic'
   | 'episodic'
   | 'long_term'
+  | 'intelligence'
+  | 'workflows_refs'
+  | 'metacognition'
   | 'conflicts'
   | 'stale';
 
@@ -162,6 +170,51 @@ export const MemoryCenterPanel: React.FC<MemoryCenterPanelProps> = ({ uid }) => 
     [store.longTerm, q]
   );
 
+  const successItems = useMemo(
+    () => Object.values(store.successMemories ?? {}),
+    [store.successMemories]
+  );
+  const boundaryItems = useMemo(
+    () => Object.values(store.personalBoundaries ?? {}),
+    [store.personalBoundaries]
+  );
+  const decisionItems = useMemo(
+    () => Object.values(store.decisionMemories ?? {}),
+    [store.decisionMemories]
+  );
+  const patternItems = useMemo(
+    () => Object.values(store.behaviourPatterns ?? {}),
+    [store.behaviourPatterns]
+  );
+  const safeRecommendations = useMemo(
+    () =>
+      buildSafeMemoryRecommendations(store, {
+        scope: 'global',
+        hour: new Date().getHours(),
+      }),
+    [store]
+  );
+  const proceduralItems = useMemo(
+    () => Object.values(store.proceduralMemories ?? {}).filter((p) => p.status !== 'deleted'),
+    [store.proceduralMemories]
+  );
+  const prospectiveItems = useMemo(
+    () => Object.values(store.prospectiveMemories ?? {}),
+    [store.prospectiveMemories]
+  );
+  const relationshipItems = useMemo(
+    () => Object.values(store.relationshipMemories ?? {}).filter((r) => r.status !== 'deleted'),
+    [store.relationshipMemories]
+  );
+  const referenceItems = useMemo(
+    () => Object.values(store.referenceMemories ?? {}).filter((r) => r.status !== 'deleted'),
+    [store.referenceMemories]
+  );
+  const metacogSummary = useMemo(
+    () => getMetacognitiveDashboardSummary(store),
+    [store]
+  );
+
   const handleExport = () => {
     const exported = exportPermittedMemories(store, uid);
     if (!exported) return;
@@ -279,6 +332,18 @@ export const MemoryCenterPanel: React.FC<MemoryCenterPanelProps> = ({ uid }) => 
               { id: 'semantic', label: `Preferences (${semanticItems.length})` },
               { id: 'episodic', label: `Events (${episodicItems.length})` },
               { id: 'long_term', label: `Long-Term (${longTermItems.length})` },
+              {
+                id: 'intelligence',
+                label: `Patterns & Boundaries (${successItems.length + boundaryItems.length + patternItems.length})`,
+              },
+              {
+                id: 'workflows_refs',
+                label: `Workflows & Refs (${proceduralItems.length + prospectiveItems.length + relationshipItems.length + referenceItems.length})`,
+              },
+              {
+                id: 'metacognition',
+                label: `Awareness & Gaps (${metacogSummary.openKnowledgeGaps.length + metacogSummary.uncertainConcepts.length})`,
+              },
               { id: 'conflicts', label: `Conflicts (${conflictItems.length})` },
               {
                 id: 'stale',
@@ -509,6 +574,225 @@ export const MemoryCenterPanel: React.FC<MemoryCenterPanelProps> = ({ uid }) => 
           {longTermItems.length === 0 && (
             <p className="text-slate-400">No long-term summaries generated yet.</p>
           )}
+        </div>
+      )}
+
+      {section === 'intelligence' && (
+        <div className="space-y-3">
+          {safeRecommendations.length > 0 && (
+            <div className="rounded-xl border border-emerald-400/30 bg-emerald-500/10 p-3 space-y-1.5">
+              <div className="font-mono text-[10px] font-bold uppercase text-emerald-200">
+                Safe Recommendations (Suggestion-Only · Evidence-Backed)
+              </div>
+              {safeRecommendations.map((rec) => (
+                <div key={rec.recommendationId} className="text-xs text-emerald-50">
+                  <span className="font-semibold">{rec.title}</span>{' '}
+                  <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[9px] uppercase">
+                    {rec.epistemicStatus}
+                  </span>
+                  <div className="text-[11px] text-emerald-200/85">{rec.evidenceSummary}</div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="grid gap-2 md:grid-cols-2">
+            <div className="rounded-xl border border-white/10 bg-slate-900/75 p-3 space-y-1.5">
+              <div className="font-mono text-[10px] font-bold uppercase text-indigo-200">
+                Success Memory ({successItems.length})
+              </div>
+              {successItems.map((s) => (
+                <div key={s.successId} className="text-xs text-slate-200">
+                  <span className="font-semibold text-white">{s.title}</span> ·{' '}
+                  <span className="font-mono text-[10px] text-emerald-300">
+                    {s.maturity} ({s.verifiedCount}x)
+                  </span>
+                </div>
+              ))}
+              {successItems.length === 0 && (
+                <p className="text-[11px] text-slate-400">No verified success patterns recorded yet.</p>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-white/10 bg-slate-900/75 p-3 space-y-1.5">
+              <div className="font-mono text-[10px] font-bold uppercase text-amber-200">
+                Personal Boundaries ({boundaryItems.length})
+              </div>
+              {boundaryItems.map((b) => (
+                <div key={b.boundaryId} className="text-xs text-slate-200">
+                  <span className="font-semibold text-white">{b.label}</span> · {b.rule}
+                </div>
+              ))}
+              {boundaryItems.length === 0 && (
+                <p className="text-[11px] text-slate-400">No personal boundaries configured.</p>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-white/10 bg-slate-900/75 p-3 space-y-1.5">
+              <div className="font-mono text-[10px] font-bold uppercase text-cyan-200">
+                Decision Context ({decisionItems.length})
+              </div>
+              {decisionItems.map((d) => (
+                <div key={d.decisionId} className="text-xs text-slate-200">
+                  <span className="font-semibold text-white">{d.decision}</span> ({d.status})
+                  {d.userRationale && (
+                    <div className="text-[11px] text-slate-400">Reason: {d.userRationale}</div>
+                  )}
+                </div>
+              ))}
+              {decisionItems.length === 0 && (
+                <p className="text-[11px] text-slate-400">No decision context records.</p>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-white/10 bg-slate-900/75 p-3 space-y-1.5">
+              <div className="font-mono text-[10px] font-bold uppercase text-violet-200">
+                Behaviour Patterns ({patternItems.length})
+              </div>
+              {patternItems.map((p) => (
+                <div key={p.patternId} className="flex items-center justify-between gap-2 text-xs text-slate-200">
+                  <div>
+                    <div className="font-semibold text-white">{p.description}</div>
+                    <div className="text-[10px] text-slate-400">
+                      {p.status} · correlation-only · {p.sampleSize} events
+                    </div>
+                  </div>
+                  {p.status === 'active' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = { ...store };
+                        respondToBehaviourPattern(next, p.patternId, 'reject', 'User rejected pattern');
+                        commit(next);
+                      }}
+                      className="cursor-pointer rounded border border-white/15 px-2 py-0.5 text-[10px] text-rose-200 hover:bg-rose-500/20"
+                    >
+                      Reject
+                    </button>
+                  )}
+                </div>
+              ))}
+              {patternItems.length === 0 && (
+                <p className="text-[11px] text-slate-400">No behaviour patterns detected.</p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {section === 'workflows_refs' && (
+        <div className="grid gap-2 md:grid-cols-2">
+          <div className="rounded-xl border border-white/10 bg-slate-900/75 p-3 space-y-1.5">
+            <div className="font-mono text-[10px] font-bold uppercase text-indigo-200">
+              Procedural Workflows ({proceduralItems.length})
+            </div>
+            {proceduralItems.map((p) => (
+              <div key={p.procedureId} className="text-xs text-slate-200">
+                <span className="font-semibold text-white">{p.title}</span> · v{p.currentVersion} ({p.origin} · {p.effectivenessStatus})
+              </div>
+            ))}
+            {proceduralItems.length === 0 && (
+              <p className="text-[11px] text-slate-400">No procedural workflows saved.</p>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-white/10 bg-slate-900/75 p-3 space-y-1.5">
+            <div className="font-mono text-[10px] font-bold uppercase text-amber-200">
+              Prospective Intentions ({prospectiveItems.length})
+            </div>
+            {prospectiveItems.map((pr) => (
+              <div key={pr.prospectiveId} className="text-xs text-slate-200">
+                <span className="font-semibold text-white">{pr.intention}</span> · {pr.state} ({pr.triggerKind})
+              </div>
+            ))}
+            {prospectiveItems.length === 0 && (
+              <p className="text-[11px] text-slate-400">No pending intentions or reminders.</p>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-white/10 bg-slate-900/75 p-3 space-y-1.5">
+            <div className="font-mono text-[10px] font-bold uppercase text-cyan-200">
+              Typed Relationships ({relationshipItems.length})
+            </div>
+            {relationshipItems.map((rel) => (
+              <div key={rel.relationshipId} className="text-xs text-slate-200">
+                <span className="font-mono text-[10px] text-cyan-300">{rel.relationshipType}</span> · {rel.sourceMemoryId} → {rel.targetMemoryId}
+              </div>
+            ))}
+            {relationshipItems.length === 0 && (
+              <p className="text-[11px] text-slate-400">No typed relationships recorded.</p>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-white/10 bg-slate-900/75 p-3 space-y-1.5">
+            <div className="font-mono text-[10px] font-bold uppercase text-emerald-200">
+              Reference Memory ({referenceItems.length})
+            </div>
+            {referenceItems.map((ref) => (
+              <div key={ref.resourceId} className="text-xs text-slate-200">
+                <span className="font-semibold text-white">{ref.title}</span> · {ref.resourceType} ({ref.isAvailable ? 'available' : 'unavailable'})
+              </div>
+            ))}
+            {referenceItems.length === 0 && (
+              <p className="text-[11px] text-slate-400">No reference resources saved.</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {section === 'metacognition' && (
+        <div className="grid gap-2 md:grid-cols-2">
+          <div className="rounded-xl border border-white/10 bg-slate-900/75 p-3 space-y-1.5">
+            <div className="font-mono text-[10px] font-bold uppercase text-indigo-200">
+              Confidence Calibration (User Estimate vs Measured Result)
+            </div>
+            <div className="text-xs text-slate-200">
+              Status: <span className="font-semibold text-white">{metacogSummary.calibration.calibrationStatus}</span> · Trend: {metacogSummary.calibration.confidenceTrend}
+            </div>
+            <div className="text-[11px] text-slate-400">
+              User Avg Estimate: {metacogSummary.calibration.averageUserConfidence !== null ? `${Math.round(metacogSummary.calibration.averageUserConfidence * 100)}%` : 'Insufficient data'} · Measured Accuracy: {metacogSummary.calibration.measuredAccuracy !== null ? `${Math.round(metacogSummary.calibration.measuredAccuracy * 100)}%` : 'Insufficient data'}
+            </div>
+            <div className="text-[11px] text-cyan-200">
+              Delayed Recall Retention: {metacogSummary.delayedRecallPassRate !== null ? `${Math.round(metacogSummary.delayedRecallPassRate * 100)}%` : 'Not yet tested'}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-white/10 bg-slate-900/75 p-3 space-y-1.5">
+            <div className="font-mono text-[10px] font-bold uppercase text-emerald-200">
+              Verified Knowledge Coverage
+            </div>
+            <div className="text-[11px] text-slate-300">
+              Sustained Mastery: {metacogSummary.stateCounts.mastery_sustained} · Provisional: {metacogSummary.stateCounts.mastery_provisional} · Recall Verified: {metacogSummary.stateCounts.recall_verified} · Uncertain: {metacogSummary.stateCounts.uncertain}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-white/10 bg-slate-900/75 p-3 space-y-1.5">
+            <div className="font-mono text-[10px] font-bold uppercase text-amber-200">
+              Knowledge Gaps ({metacogSummary.openKnowledgeGaps.length}) & Uncertain Concepts ({metacogSummary.uncertainConcepts.length})
+            </div>
+            {metacogSummary.openKnowledgeGaps.map((g) => (
+              <div key={g.gapId} className="text-xs text-slate-200">
+                <span className="font-semibold text-white">{g.sourceTopicId}</span> ({g.kind}): {g.description}
+              </div>
+            ))}
+            {metacogSummary.openKnowledgeGaps.length === 0 && (
+              <p className="text-[11px] text-slate-400">No open knowledge gaps recorded.</p>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-white/10 bg-slate-900/75 p-3 space-y-1.5">
+            <div className="font-mono text-[10px] font-bold uppercase text-rose-200">
+              False Mastery Signals ({metacogSummary.falseMasterySignals.length})
+            </div>
+            {metacogSummary.falseMasterySignals.map((sig) => (
+              <div key={sig.signalId} className="text-xs text-rose-100">
+                <span className="font-semibold">{sig.patternKind}:</span> {sig.explanation}
+              </div>
+            ))}
+            {metacogSummary.falseMasterySignals.length === 0 && (
+              <p className="text-[11px] text-slate-400">No false mastery patterns detected.</p>
+            )}
+          </div>
         </div>
       )}
 

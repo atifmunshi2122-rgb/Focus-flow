@@ -225,6 +225,589 @@ export interface MemoryPrivacySettings {
   stalePreferenceAfterDays: number;
 }
 
+export type MistakeErrorNature =
+  | 'careless'
+  | 'conceptual'
+  | 'calculation'
+  | 'recall'
+  | 'application';
+
+export interface ErrorFingerprintRecord {
+  fingerprintId: string;
+  signature: string;
+  errorNature: MistakeErrorNature;
+  subjectId?: string;
+  topicId?: string;
+  rootCause: string;
+  questionRef?: string;
+  attemptRef?: string;
+  occurrenceCount: number;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  /** Similar incorrect answers can still have different root causes; collisions never auto-merge. */
+  collisionSafeKeys: string[];
+  failedStrategyIds: string[];
+  delayedVerificationStatus: 'pending' | 'scheduled' | 'passed' | 'failed';
+  delayedVerificationDueAt?: string;
+  independentPracticeCount: number;
+}
+
+export interface NearMissRecord {
+  nearMissId: string;
+  topicId?: string;
+  subjectId?: string;
+  questionRef?: string;
+  attemptRef?: string;
+  selfCorrected: boolean;
+  errorNature: MistakeErrorNature;
+  note?: string;
+  recordedAt: string;
+}
+
+export type PreferenceContextScope =
+  | 'new_topic'
+  | 'revision'
+  | 'limited_time'
+  | 'focus_mode'
+  | 'exam_prep'
+  | 'global';
+
+export interface ContextualPreference {
+  preferenceId: string;
+  key: string;
+  value: string | number | boolean;
+  scope: PreferenceContextScope;
+  origin: 'explicit' | 'inferred';
+  confirmationStatus: 'confirmed' | 'unconfirmed' | 'rejected';
+  priority: number;
+  effectiveFrom: string;
+  effectiveUntil?: string;
+  lastVerifiedAt: string;
+  /** Explicit justification required before any scoped preference can be promoted globally. */
+  globalPromotionJustified?: boolean;
+}
+
+export type PersonalBoundaryKind =
+  | 'dnd_period'
+  | 'unwanted_notification'
+  | 'interaction_limit'
+  | 'scheduling_restriction'
+  | 'rejected_recommendation_style'
+  | 'excluded_activity';
+
+export interface PersonalBoundary {
+  boundaryId: string;
+  kind: PersonalBoundaryKind;
+  label: string;
+  rule: string;
+  hardBoundary: boolean;
+  active: boolean;
+  startHour?: number;
+  endHour?: number;
+  blockedValues?: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DecisionContextRecord {
+  decisionId: string;
+  decision: string;
+  /** Must be user-provided or empty; engine never invents rationales. */
+  userRationale: string;
+  relatedGoalId?: string;
+  effectiveDate: string;
+  status: 'active' | 'superseded' | 'reverted' | 'paused';
+  historicalContext?: string;
+  changes: Array<{
+    changedAt: string;
+    previousStatus: string;
+    nextStatus: string;
+    userNote?: string;
+  }>;
+}
+
+export type SuccessMemoryCategory =
+  | 'study_method'
+  | 'correction_strategy'
+  | 'task_duration'
+  | 'revision_approach'
+  | 'habit_pattern'
+  | 'planning_strategy'
+  | 'mission_config';
+
+export interface SuccessMemoryRecord {
+  successId: string;
+  category: SuccessMemoryCategory;
+  title: string;
+  strategyKey: string;
+  maturity: 'one_time_success' | 'repeatable_pattern';
+  verifiedCount: number;
+  evidenceRefs: string[];
+  userApproved: boolean;
+  firstSucceededAt: string;
+  lastSucceededAt: string;
+  /** Tracks whether it is still working recently. */
+  active: boolean;
+}
+
+export interface BehaviourPatternRecord {
+  patternId: string;
+  description: string;
+  domain: 'study' | 'habit' | 'health' | 'focus' | 'planning';
+  supportingEventRefs: string[];
+  sampleSize: number;
+  confidence: number;
+  /** Always true unless explicitly proven; prevents causal overclaiming. */
+  correlationOnly: true;
+  status: 'active' | 'stale' | 'rejected' | 'corrected';
+  userCorrectionNote?: string;
+  detectedAt: string;
+  lastObservedAt: string;
+}
+
+export interface PersonalChangeDetectionResult {
+  changeId: string;
+  fieldKey: string;
+  previousValue: unknown;
+  observedValue: unknown;
+  ambiguous: boolean;
+  requiresUserConfirmation: boolean;
+  applied: boolean;
+  reason: string;
+  detectedAt: string;
+}
+
+export type CrossMemorySourceKind =
+  | 'mistake'
+  | 'success'
+  | 'learning'
+  | 'personal'
+  | 'behaviour_pattern'
+  | 'episodic';
+
+export interface CrossMemoryLink {
+  linkId: string;
+  fromKind: CrossMemorySourceKind;
+  fromId: string;
+  toKind: CrossMemorySourceKind;
+  toId: string;
+  relationship: 'supports' | 'mitigates' | 'contextualizes' | 'supersedes';
+  provenanceNote: string;
+  createdAt: string;
+}
+
+export interface SafeMemoryRecommendation {
+  recommendationId: string;
+  title: string;
+  suggestion: string;
+  epistemicStatus: 'verified_fact' | 'observed_pattern' | 'hypothesis';
+  evidenceSummary: string;
+  evidenceRefs: string[];
+  respectedBoundaryIds: string[];
+  isSuggestionOnly: true;
+  canMutateSourceCompletion: false;
+  canMutateRotationCursor: false;
+  canAwardRewards: false;
+}
+
+export type ProceduralOrigin = 'user_defined' | 'inferred';
+export type ExtendedMemoryLifecycleStatus =
+  | 'active'
+  | 'archived'
+  | 'expired'
+  | 'deleted';
+
+export interface ProceduralWorkflowVersion {
+  version: number;
+  steps: string[];
+  preferredMethod?: string;
+  updatedAt: string;
+  changeNote?: string;
+}
+
+export interface ProceduralMemoryRecord {
+  procedureId: string;
+  ownerId: string;
+  title: string;
+  category:
+    | 'user_workflow'
+    | 'learning_process'
+    | 'project_workflow'
+    | 'task_template'
+    | 'execution_method';
+  origin: ProceduralOrigin;
+  steps: string[];
+  preferredMethod?: string;
+  relatedTopicOrProject?: string;
+  currentVersion: number;
+  versionHistory: ProceduralWorkflowVersion[];
+  successfulExecutionRefs: string[];
+  /** One successful attempt never proves universal effectiveness. */
+  effectivenessStatus: 'unverified' | 'single_success' | 'proven_effective';
+  status: ExtendedMemoryLifecycleStatus;
+  provenance: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ProspectiveTriggerKind =
+  | 'time_based'
+  | 'event_triggered'
+  | 'condition_based'
+  | 'review_date'
+  | 'follow_up';
+
+export type ProspectiveMemoryState =
+  | 'pending'
+  | 'triggered'
+  | 'completed'
+  | 'cancelled'
+  | 'expired';
+
+export interface ProspectiveMemoryRecord {
+  prospectiveId: string;
+  ownerId: string;
+  intention: string;
+  triggerKind: ProspectiveTriggerKind;
+  triggerCondition: string;
+  dueAtIso?: string;
+  reviewPolicy?: string;
+  state: ProspectiveMemoryState;
+  /** Preserves original Task OS / Calendar identity; never duplicates task DB. */
+  sourceTaskId?: string;
+  calendarEventId?: string;
+  respectAvailability: boolean;
+  respectNotificationSettings: boolean;
+  dedupeKey: string;
+  provenance: string;
+  createdAt: string;
+  updatedAt: string;
+  expiresAtIso?: string;
+}
+
+export type TypedRelationshipKind =
+  | 'concept_to_mistake'
+  | 'mistake_to_correction_strategy'
+  | 'correction_to_verified_success'
+  | 'topic_to_learning_evidence'
+  | 'goal_to_project'
+  | 'project_to_decision'
+  | 'resource_to_topic'
+  | 'preference_to_successful_workflow';
+
+export interface RelationshipMemoryRecord {
+  relationshipId: string;
+  ownerId: string;
+  sourceMemoryId: string;
+  targetMemoryId: string;
+  relationshipType: TypedRelationshipKind;
+  sourceEvidence: string;
+  confidence?: number;
+  effectiveFrom: string;
+  expiresAt?: string;
+  status: ExtendedMemoryLifecycleStatus;
+  provenance: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ReferenceResourceType =
+  | 'note'
+  | 'book'
+  | 'document'
+  | 'pdf'
+  | 'website'
+  | 'project_doc'
+  | 'study_material'
+  | 'saved_explanation';
+
+export interface ReferenceMemoryRecord {
+  resourceId: string;
+  ownerId: string;
+  title: string;
+  sourceRefOrUrl: string;
+  resourceType: ReferenceResourceType;
+  relatedTopicOrProject?: string;
+  tags: string[];
+  userAnnotation?: string;
+  attribution: string;
+  lastAccessedAt: string;
+  usefulnessScore?: number;
+  isAvailable: boolean;
+  lastVerifiedAt: string;
+  visibility: 'private' | 'shared';
+  status: ExtendedMemoryLifecycleStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UnifiedSessionRetrievalResult {
+  sessionKind: 'study_session' | 'project_session' | 'future_reminder';
+  boundedLimit: number;
+  learning: LearningConceptMemory[];
+  mistakes: ErrorFingerprintRecord[];
+  successes: SuccessMemoryRecord[];
+  procedural: ProceduralMemoryRecord[];
+  references: ReferenceMemoryRecord[];
+  personal: SemanticPreferenceMemory[];
+  decisions: DecisionContextRecord[];
+  episodic: EpisodicMemoryEvent[];
+  prospective: ProspectiveMemoryRecord[];
+  respectedBoundaryIds: string[];
+}
+
+export type ReflectionKind =
+  | 'daily'
+  | 'weekly'
+  | 'monthly'
+  | 'goal_based'
+  | 'project_based'
+  | 'learning_based';
+
+export type ReflectionInsightStatus =
+  | 'pending'
+  | 'confirmed'
+  | 'corrected'
+  | 'rejected';
+
+export interface ReflectionInsight {
+  insightId: string;
+  category:
+    | 'achievement'
+    | 'challenge'
+    | 'repeated_mistake'
+    | 'successful_strategy'
+    | 'unfinished_commitment'
+    | 'preference_change'
+    | 'important_decision'
+    | 'lesson_learned'
+    | 'potential_improvement';
+  /** Recorded factual observation vs interpretation */
+  factStatement: string;
+  interpretation?: string;
+  isCorrelationOnly: boolean;
+  supportingMemoryIds: string[];
+  supportingEventIds: string[];
+  status: ReflectionInsightStatus;
+  userContextNote?: string;
+  promotedToPreferenceId?: string;
+}
+
+export interface ReflectionRecord {
+  reflectionId: string;
+  ownerId: string;
+  kind: ReflectionKind;
+  title: string;
+  periodStartIso: string;
+  periodEndIso: string;
+  targetGoalOrProjectId?: string;
+  /** Strictly separated recorded facts vs interpretations */
+  verifiedAchievements: string[];
+  recurringChallenges: string[];
+  repeatedMistakes: string[];
+  successfulStrategies: string[];
+  unfinishedCommitments: string[];
+  goalAndPreferenceChanges: string[];
+  importantDecisions: string[];
+  lessonsLearned: string[];
+  potentialImprovements: string[];
+  insights: ReflectionInsight[];
+  saved: boolean;
+  deleted: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface HistoricalComparisonMetric {
+  metricName: string;
+  previousPeriodValue: number;
+  currentPeriodValue: number;
+  delta: number;
+  /** Only reported when both periods have non-zero/valid comparable evidence */
+  comparable: boolean;
+  evidenceSummary: string;
+}
+
+export interface HistoricalComparisonResult {
+  comparisonType:
+    | 'weekly'
+    | 'monthly'
+    | 'learning_performance'
+    | 'preferences'
+    | 'goal_progress'
+    | 'strategy_effectiveness';
+  previousLabel: string;
+  currentLabel: string;
+  metrics: HistoricalComparisonMetric[];
+  qualitativeNotes: string[];
+  insufficientEvidence: boolean;
+}
+
+export interface PersonalLessonRecord {
+  lessonId: string;
+  ownerId: string;
+  title: string;
+  lessonText: string;
+  dedupeKey: string;
+  consolidatedTargets: Array<
+    'personal' | 'success' | 'mistake' | 'procedural' | 'long_term'
+  >;
+  sourceReflectionId?: string;
+  supportingRefs: string[];
+  confirmedAt: string;
+  updatedAt: string;
+}
+
+export interface ReflectionRecallResponse {
+  query: string;
+  answered: boolean;
+  summary: string;
+  matchingReflections: ReflectionRecord[];
+  supportingMemoryIds: string[];
+  missingEvidenceNote?: string;
+}
+
+export type ReflectionActionTarget =
+  | 'study_revision'
+  | 'mistake_correction'
+  | 'habit_adjustment'
+  | 'goal_review'
+  | 'project_follow_up'
+  | 'mission_recommendation';
+
+export interface ReflectionActionDraft {
+  actionId: string;
+  dedupeKey: string;
+  sourceInsightId: string;
+  target: ReflectionActionTarget;
+  title: string;
+  description: string;
+  createdViaSourceService: true;
+  /** Never mutates source completion, goals, schedules, rewards, or cursors automatically */
+  mutatesGoalsOrSchedules: false;
+  mutatesRewardsOrCursors: false;
+  createdAt: string;
+}
+
+export interface ReflectionPrivacySettings {
+  autoReflectionsEnabled: boolean;
+  hideSensitiveDetailsInNotifications: boolean;
+}
+
+export type MetacognitiveKnowledgeState =
+  | 'not_encountered'
+  | 'introduced'
+  | 'learning'
+  | 'practicing'
+  | 'uncertain'
+  | 'recall_verified'
+  | 'mastery_provisional'
+  | 'mastery_sustained';
+
+export type ConfidenceCalibrationStatus =
+  | 'overconfident'
+  | 'underconfident'
+  | 'accurate'
+  | 'insufficient_evidence';
+
+export type KnowledgeGapKind =
+  | 'not_learned'
+  | 'partially_understood'
+  | 'unanswered_question'
+  | 'weak_prerequisite'
+  | 'uncertain'
+  | 'awaiting_verification';
+
+export type FalseMasteryPatternKind =
+  | 'high_confidence_poor_performance'
+  | 'recognition_without_recall'
+  | 'familiar_only_fragility'
+  | 'immediate_only_decay';
+
+export interface ConfidenceAttemptRecord {
+  attemptId: string;
+  sourceTopicId: string;
+  questionRef?: string;
+  /** Optional pre-attempt user estimate (0..1); never forced on every question. */
+  userConfidence?: number;
+  perceivedDifficulty?: 'easy' | 'medium' | 'hard';
+  expectedCorrectness?: boolean;
+  actualCorrectness: boolean;
+  attemptMode: 'recognition' | 'independent_recall' | 'variation' | 'delayed_recall' | 'standard';
+  errorCategory?: string;
+  confidenceVsResult: 'calibrated' | 'overconfident' | 'underconfident' | 'unrated';
+  supportingEvidence: string;
+  recordedAt: string;
+}
+
+export interface ConceptMetacognitiveStateRecord {
+  sourceTopicId: string;
+  conceptName: string;
+  state: MetacognitiveKnowledgeState;
+  totalAttempts: number;
+  independentRecallSuccesses: number;
+  delayedRecallSuccesses: number;
+  recentCorrectnessHistory: boolean[];
+  lastAttemptAt?: string;
+  updatedAt: string;
+}
+
+export interface KnowledgeGapRecord {
+  gapId: string;
+  sourceTopicId: string;
+  subjectId?: string;
+  prerequisiteTopicId?: string;
+  kind: KnowledgeGapKind;
+  description: string;
+  evidenceRefs: string[];
+  resolved: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FalseMasterySignal {
+  signalId: string;
+  sourceTopicId: string;
+  patternKind: FalseMasteryPatternKind;
+  explanation: string;
+  evidenceRefs: string[];
+  detectedAt: string;
+}
+
+export interface ConfidenceCalibrationSummary {
+  sampleCount: number;
+  /** Explicitly separates user estimate from objectively measured accuracy */
+  averageUserConfidence: number | null;
+  measuredAccuracy: number | null;
+  calibrationStatus: ConfidenceCalibrationStatus;
+  confidenceTrend: 'rising' | 'falling' | 'stable' | 'insufficient_evidence';
+}
+
+export interface MetacognitiveMissionAdvisory {
+  advisoryId: string;
+  sourceTopicId: string;
+  actionType:
+    | 'targeted_revision'
+    | 'independent_recall'
+    | 'variation_practice'
+    | 'prerequisite_review'
+    | 'delayed_verification';
+  reason: string;
+  evidenceRefs: string[];
+  /** Read-only guarantees */
+  canMarkTopicComplete: false;
+  canReduceUserRank: false;
+  canMutateRotationCursor: false;
+  canOverrideStudySequence: false;
+}
+
+export interface MetacognitiveMemoryStoreSlice {
+  attempts: ConfidenceAttemptRecord[];
+  conceptStates: Record<string, ConceptMetacognitiveStateRecord>;
+  knowledgeGaps: Record<string, KnowledgeGapRecord>;
+  falseMasterySignals: Record<string, FalseMasterySignal>;
+}
+
 export interface UnifiedMemoryStore {
   userId: string;
   working: Record<string, WorkingMemoryRecord>;
@@ -236,6 +819,25 @@ export interface UnifiedMemoryStore {
   correctionHistory?: MemoryCorrectionRecord[];
   deletedTombstones?: Record<string, string>;
   retrievalTraces?: MemoryRetrievalTraceEntry[];
+  contextualPreferences?: Record<string, ContextualPreference>;
+  personalBoundaries?: Record<string, PersonalBoundary>;
+  decisionMemories?: Record<string, DecisionContextRecord>;
+  successMemories?: Record<string, SuccessMemoryRecord>;
+  behaviourPatterns?: Record<string, BehaviourPatternRecord>;
+  crossMemoryLinks?: CrossMemoryLink[];
+  mistakeContexts?: {
+    fingerprints: Record<string, ErrorFingerprintRecord>;
+    nearMisses: NearMissRecord[];
+  };
+  proceduralMemories?: Record<string, ProceduralMemoryRecord>;
+  prospectiveMemories?: Record<string, ProspectiveMemoryRecord>;
+  relationshipMemories?: Record<string, RelationshipMemoryRecord>;
+  referenceMemories?: Record<string, ReferenceMemoryRecord>;
+  reflections?: Record<string, ReflectionRecord>;
+  personalLessons?: Record<string, PersonalLessonRecord>;
+  reflectionActions?: Record<string, ReflectionActionDraft>;
+  reflectionPrivacy?: ReflectionPrivacySettings;
+  metacognitiveMemory?: MetacognitiveMemoryStoreSlice;
   privacy: MemoryPrivacySettings;
   version: number;
   updatedAt: string;

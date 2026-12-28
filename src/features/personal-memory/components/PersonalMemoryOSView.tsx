@@ -46,11 +46,12 @@ import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput } from '../../../compone
 import { MemorySyncCenter } from './MemorySyncCenter.tsx';
 import { ImportOlderMemoriesDialog } from './ImportOlderMemoriesDialog.tsx';
 import { UnifiedMemoryLibraryView } from './UnifiedMemoryLibraryView.tsx';
-import { MemoryCenterPanel } from '../../unifiedMemory/index.ts';
+import { MemoryCenterPanel, ReflectionCenterPanel } from '../../unifiedMemory/index.ts';
 
 type MemoryTab =
   | 'overview'
   | 'intelligence'
+  | 'reflections'
   | 'library'
   | 'unified'
   | 'inbox'
@@ -425,6 +426,7 @@ export const PersonalMemoryOSView: React.FC = () => {
             { id: 'unified', label: `Unified (${(store.unifiedMemories || []).length})`, icon: Search },
             { id: 'inbox', label: `Inbox (${insights.inboxPending})`, icon: Inbox },
             { id: 'lessons', label: 'Lessons', icon: Lightbulb },
+            { id: 'reflections', label: 'Reflection Center', icon: Sparkles },
             { id: 'context_map', label: 'Context & Map', icon: GitBranch },
             { id: 'timeline', label: 'Timeline', icon: History },
             { id: 'review', label: `Review (${dueMemories.length})`, icon: RotateCcw },
@@ -445,6 +447,7 @@ export const PersonalMemoryOSView: React.FC = () => {
       </div>
 
       {tab === 'intelligence' && <MemoryCenterPanel uid={uid} />}
+      {tab === 'reflections' && <ReflectionCenterPanel uid={uid} />}
 
       {tab === 'overview' && (
         <ThemeCard className="p-5 space-y-3">
