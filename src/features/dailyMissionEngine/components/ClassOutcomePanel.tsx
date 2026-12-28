@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BookCheck,
@@ -72,6 +72,9 @@ export const ClassOutcomePanel: React.FC<ClassOutcomePanelProps> = ({
   const [store, setStore] = useState<ClassOutcomeStoreState>(() =>
     loadClassOutcomeStore(uid)
   );
+  useEffect(() => {
+    setStore(loadClassOutcomeStore(uid));
+  }, [uid]);
   const [selectedOccurrenceId, setSelectedOccurrenceId] = useState('');
   const [followUpKind, setFollowUpKind] = useState<FollowUpKind>('homework');
   const [followUpTitle, setFollowUpTitle] = useState('');

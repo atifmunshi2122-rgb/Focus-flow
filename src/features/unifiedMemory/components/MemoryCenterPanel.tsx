@@ -33,6 +33,13 @@ import {
   respondToBehaviourPattern,
 } from '../engine/contextualIntelligenceEngine.ts';
 import { getMetacognitiveDashboardSummary } from '../engine/metacognitiveMemoryEngine.ts';
+import { detectAndRecoverMetaMemory } from '../engine/metaMemoryEngine.ts';
+import {
+  createMemoryBudgetGovernor,
+  getMemoryResourceDashboard,
+} from '../engine/memoryBudgetGovernor.ts';
+import { buildSparkSafeCloudCheckpoint } from '../engine/sparkSafeMemoryStorageEngine.ts';
+import { exportUnifiedMemoryBackup } from '../engine/memoryBackupPortabilityEngine.ts';
 import type {
   MemoryLayerKind,
   UnifiedMemoryStore,
@@ -51,6 +58,7 @@ type CenterSection =
   | 'intelligence'
   | 'workflows_refs'
   | 'metacognition'
+  | 'budget'
   | 'conflicts'
   | 'stale';
 
@@ -69,6 +77,7 @@ export const MemoryCenterPanel: React.FC<MemoryCenterPanelProps> = ({ uid }) => 
   const [section, setSection] = useState<CenterSection>('working');
   const [search, setSearch] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [governor] = useState(() => createMemoryBudgetGovernor());
 
   const commit = (next: UnifiedMemoryStore) => {
     const saved = saveUnifiedMemoryStore(uid, next);
@@ -216,7 +225,7 @@ export const MemoryCenterPanel: React.FC<MemoryCenterPanelProps> = ({ uid }) => 
   );
 
   const handleExport = () => {
-    const exported = exportPermittedMemories(store, uid);
+    const exported = exportUnifiedMemoryBackup(store, uid);
     if (!exported) return;
     if (typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
       const blob = new Blob([JSON.stringify(exported, null, 2)], {
@@ -225,11 +234,13 @@ export const MemoryCenterPanel: React.FC<MemoryCenterPanelProps> = ({ uid }) => 
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `focusflow-memory-${uid}.json`;
+      a.download = `focusflow-memory-backup-v${exported.manifest.schemaVersion}-${uid}.json`;
       a.click();
       URL.revokeObjectURL(url);
     }
-    setStatusMessage('Exported permitted memory data (secrets excluded).');
+    setStatusMessage(
+      `Exported portable backup archive v${exported.manifest.schemaVersion} (checksum ${exported.manifest.checksum}, secrets excluded).`
+    );
   };
 
   return (
@@ -298,6 +309,20 @@ export const MemoryCenterPanel: React.FC<MemoryCenterPanelProps> = ({ uid }) => 
             </button>
           );
         })}
+        <button
+          type="button"
+          onClick={() => {
+            const next = { ...store };
+            const rep = detectAndRecoverMetaMemory(next);
+            commit(next);
+            setStatusMessage(
+              `Meta-Memory index verified (${rep.rebuiltIndexCount} indexed, ${rep.recoveredSummaryIds.length} summaries recovered).`
+            );
+          }}
+          className="cursor-pointer inline-flex items-center gap-1 rounded-lg border border-indigo-400/35 bg-indigo-500/15 px-2 py-1 font-mono text-[10px] font-bold text-indigo-100 hover:bg-indigo-500/25"
+        >
+          Verify &amp; Rebuild Index ({Object.keys(store.metaMemory?.indexByMemoryId ?? {}).length})
+        </button>
       </div>
 
       {/* Mission Engine Advisory & Retrieval Traceability */}
@@ -343,6 +368,10 @@ export const MemoryCenterPanel: React.FC<MemoryCenterPanelProps> = ({ uid }) => 
               {
                 id: 'metacognition',
                 label: `Awareness & Gaps (${metacogSummary.openKnowledgeGaps.length + metacogSummary.uncertainConcepts.length})`,
+              },
+              {
+                id: 'budget',
+                label: `Spark Budget (${governor.pressureState})`,
               },
               { id: 'conflicts', label: `Conflicts (${conflictItems.length})` },
               {
@@ -795,6 +824,38 @@ export const MemoryCenterPanel: React.FC<MemoryCenterPanelProps> = ({ uid }) => 
           </div>
         </div>
       )}
+
+      {section === 'budget' && (() => {
+        const dash = getMemoryResourceDashboard(governor);
+        const checkpoint = buildSparkSafeCloudCheckpoint(store);
+        return (
+          <div className="space-y-3">
+            <div className="rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-100">
+              <strong>Local Estimate Only:</strong> Metrics below are locally calculated Memory estimates, not actual Firebase Console billing measurements.
+            </div>
+            <div className="grid gap-2 md:grid-cols-3">
+              <div className="rounded-xl border border-white/10 bg-slate-900/75 p-3">
+                <div className="font-mono text-[10px] uppercase text-slate-400">Pressure State</div>
+                <div className="mt-1 font-bold uppercase text-white">
+                  {dash.pressureState} {dash.circuitOpen ? '(Circuit Open)' : ''}
+                </div>
+              </div>
+              <div className="rounded-xl border border-white/10 bg-slate-900/75 p-3">
+                <div className="font-mono text-[10px] uppercase text-slate-400">Checkpoint Size</div>
+                <div className="mt-1 font-bold text-emerald-300">
+                  {(checkpoint.byteSize / 1024).toFixed(1)} KB / 750 KB cap
+                </div>
+              </div>
+              <div className="rounded-xl border border-white/10 bg-slate-900/75 p-3">
+                <div className="font-mono text-[10px] uppercase text-slate-400">Sync &amp; Prevention</div>
+                <div className="mt-1 text-xs text-slate-200">
+                  Pending: {dash.pendingSyncCount} · Deferred: {dash.optionalOperationsDeferred} · Dupes Blocked: {dash.duplicateWritesPrevented}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {section === 'conflicts' && (
         <div className="space-y-2">

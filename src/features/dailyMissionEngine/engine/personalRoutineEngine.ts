@@ -383,10 +383,22 @@ export function resolvePersonalRoutineForDate(
         .filter((e) => e.type === 'skip_block' && e.targetBlockId)
         .map((e) => e.targetBlockId as string)
     );
+    const overriddenPrev = new Map<string, RoutineBlockConfig>();
+    for (const ex of prevExceptions) {
+      if (ex.type === 'override_block' && ex.targetBlockId && ex.overrideBlock) {
+        overriddenPrev.set(ex.targetBlockId, ex.overrideBlock);
+      }
+    }
     for (const baseBlk of routineConfig.blocks) {
       if (skippedPrev.has(baseBlk.id)) continue;
-      if (!blockMatchesDate(baseBlk, prev.dateStr, prev.weekday)) continue;
-      pushBlockForToday(baseBlk, true);
+      const effectivePrevBlk = overriddenPrev.get(baseBlk.id) ?? baseBlk;
+      if (!blockMatchesDate(effectivePrevBlk, prev.dateStr, prev.weekday)) continue;
+      pushBlockForToday(effectivePrevBlk, true);
+    }
+    for (const ex of prevExceptions) {
+      if (ex.type === 'add_block' && ex.overrideBlock) {
+        pushBlockForToday(ex.overrideBlock, true);
+      }
     }
   }
 

@@ -831,10 +831,10 @@ const MainContent: React.FC = () => {
               </div>
             </div>
           )}
-          <LazyChunkErrorBoundary key={currentTab} onReset={() => setCurrentTab('dashboard')}>
+          <LazyChunkErrorBoundary key={`${user?.id || 'guest'}:${currentTab}`} onReset={() => setCurrentTab('dashboard')}>
             <Suspense fallback={<TabLoadingFallback />}>
               <AnimatePresence mode="wait" initial={false}>
-                <MotionPage key={currentTab} routeKey={currentTab}>
+                <MotionPage key={`${user?.id || 'guest'}:${currentTab}`} routeKey={`${user?.id || 'guest'}:${currentTab}`}>
                   {currentTab === 'dashboard' && (
                     <UnifiedDashboard onOpenQuickAction={() => handleOpenQuickAction('expense', undefined, 'finance')} />
                   )}

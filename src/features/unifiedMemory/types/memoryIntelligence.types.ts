@@ -808,6 +808,146 @@ export interface MetacognitiveMemoryStoreSlice {
   falseMasterySignals: Record<string, FalseMasterySignal>;
 }
 
+export type MetaMemoryPriority =
+  | 'critical'
+  | 'high'
+  | 'normal'
+  | 'historical'
+  | 'temporary';
+
+export type MetaMemoryValidityState =
+  | 'valid'
+  | 'stale'
+  | 'permanently_invalid'
+  | 'historical_preserved';
+
+export type MetaMemoryUtilityDomain =
+  | 'study_recommendation'
+  | 'mistake_correction'
+  | 'mission_scheduling'
+  | 'personalization'
+  | 'project_decision';
+
+export type MetaMemoryFeedbackKind =
+  | 'useful'
+  | 'not_relevant'
+  | 'incorrect'
+  | 'outdated'
+  | 'important'
+  | 'do_not_use_for_purpose';
+
+export interface MetaMemoryIndexEntry {
+  memoryId: string;
+  layer: MemoryLayerKind;
+  sourceOs?: string;
+  priority: MetaMemoryPriority;
+  importanceScore: number;
+  validityState: MetaMemoryValidityState;
+  userImportanceOverride?: MetaMemoryPriority;
+  relevantToActiveGoal: boolean;
+  explicitlyConfirmed: boolean;
+  historicalSignificant: boolean;
+  /** Frequent access alone never promotes permanent importance */
+  accessCount: number;
+  retrievedCount: number;
+  helpedCount: number;
+  notHelpedCount: number;
+  utilityScore: number;
+  relevanceScore: number;
+  excludedPurposes: string[];
+  updatedAt: string;
+}
+
+export interface MetaMemoryRetrievalStats {
+  totalRequests: number;
+  successfulRetrievals: number;
+  failedSearches: number;
+  frequentlyNeededIds: Record<string, number>;
+  lastFailedQueries: string[];
+}
+
+export interface MetaMemoryFeedbackRecord {
+  feedbackId: string;
+  memoryId: string;
+  kind: MetaMemoryFeedbackKind;
+  purposeTag?: string;
+  note?: string;
+  recordedAt: string;
+}
+
+export interface MetaMemoryRecoveryReport {
+  corruptedIndexesDetected: boolean;
+  rebuiltIndexCount: number;
+  corruptedSummaryIds: string[];
+  recoveredSummaryIds: string[];
+  unrecoverableSummaryIds: string[];
+  recoveredAt: string;
+}
+
+export interface MetaMemorySlice {
+  indexByMemoryId: Record<string, MetaMemoryIndexEntry>;
+  byLayer: Record<MemoryLayerKind, string[]>;
+  byPriority: Record<MetaMemoryPriority, string[]>;
+  indexChecksum: string;
+  retrievalStats: MetaMemoryRetrievalStats;
+  feedbackHistory: MetaMemoryFeedbackRecord[];
+  lastRecoveryReport?: MetaMemoryRecoveryReport;
+}
+
+export interface SparkMemoryQuotaConfig {
+  maxDailyEstimatedReads: number;
+  maxDailyEstimatedWrites: number;
+  maxDailyEstimatedDeletes: number;
+  maxDocBytes: number;
+  warningRatio: number;
+}
+
+export interface SparkMemoryUsageSnapshot {
+  dateKey: string;
+  /** Locally estimated memory operations (distinct from actual Firebase billing metrics) */
+  estimatedReads: number;
+  estimatedWrites: number;
+  estimatedDeletes: number;
+  estimatedStoredBytes: number;
+  activeListeners: number;
+  warningTriggered: boolean;
+  quotaExhausted: boolean;
+  degradedMode: boolean;
+}
+
+export interface OfflineMemorySyncItem {
+  syncId: string;
+  idempotencyKey: string;
+  userId: string;
+  category: 'personal' | 'mistake' | 'learning' | 'success' | 'episodic' | 'long_term';
+  payloadHash: string;
+  essential: boolean;
+  queuedAt: string;
+  attempts: number;
+}
+
+export interface SparkSafeCloudCheckpoint {
+  schemaVersion: 1;
+  userId: string;
+  payloadHash: string;
+  byteSize: number;
+  /** Only minimal meaningful cloud records; excludes working context & drafts */
+  confirmedPersonal: Record<string, SemanticPreferenceMemory>;
+  decisions: Record<string, DecisionContextRecord>;
+  mistakeFingerprints: Record<string, ErrorFingerprintRecord>;
+  learningSummaries: Record<string, LearningConceptMemory>;
+  successPatterns: Record<string, SuccessMemoryRecord>;
+  episodicPage: EpisodicMemoryEvent[];
+  longTermSummaries: Record<string, LongTermMemorySummary>;
+  aggregatedMetaStats: {
+    totalRequests: number;
+    successfulRetrievals: number;
+    failedSearches: number;
+    indexedCount: number;
+  };
+  checkpointedAt: string;
+}
+
 export interface UnifiedMemoryStore {
   userId: string;
   working: Record<string, WorkingMemoryRecord>;
@@ -838,6 +978,7 @@ export interface UnifiedMemoryStore {
   reflectionActions?: Record<string, ReflectionActionDraft>;
   reflectionPrivacy?: ReflectionPrivacySettings;
   metacognitiveMemory?: MetacognitiveMemoryStoreSlice;
+  metaMemory?: MetaMemorySlice;
   privacy: MemoryPrivacySettings;
   version: number;
   updatedAt: string;
@@ -860,6 +1001,167 @@ export interface MemoryRetrievalResult {
   longTerm: LongTermMemorySummary[];
   staleDetectedIds: string[];
   totalReturned: number;
+}
+
+export type MemoryOperationPriorityClass =
+  | 'essential'
+  | 'important'
+  | 'optional'
+  | 'regenerable';
+
+export type QuotaPressureState =
+  | 'normal'
+  | 'elevated'
+  | 'high'
+  | 'critical'
+  | 'quota_exhausted';
+
+export interface MemoryBudgetConfig {
+  maxDailyReads: number;
+  maxDailyWrites: number;
+  maxDailyDeletes: number;
+  maxStorageBytes: number;
+  perCategoryMaxBytes: number;
+  maxPendingSyncQueue: number;
+  maxDocBytes: number;
+  /** Reserves headroom for non-memory Firestore collections sharing Spark quotas */
+  sharedProjectHeadroomRatio: number;
+  stormWindowMs: number;
+  maxEventsPerModuleWindow: number;
+}
+
+export interface GovernorCategoryMetrics {
+  reads: number;
+  writes: number;
+  estimatedBytes: number;
+}
+
+export interface GovernedOfflineQueueItem {
+  syncId: string;
+  idempotencyKey: string;
+  userId: string;
+  moduleId: string;
+  category: string;
+  priorityClass: MemoryOperationPriorityClass;
+  payloadHash: string;
+  expectedSourceRevision?: number;
+  status: 'pending' | 'synced' | 'failed';
+  queuedAt: string;
+  attempts: number;
+  lastError?: string;
+}
+
+export interface MemoryResourceDashboardSnapshot {
+  /** Explicitly distinguishes local estimates from actual Firebase Console billing metrics */
+  isLocalEstimate: true;
+  actualFirebaseUsageAvailable: false;
+  pressureState: QuotaPressureState;
+  circuitOpen: boolean;
+  estimatedStorageBytes: number;
+  estimatedReads: number;
+  estimatedWrites: number;
+  estimatedDeletes: number;
+  outboundTransferBytes: number;
+  activeListeners: number;
+  pendingSyncCount: number;
+  syncedCount: number;
+  failedSyncCount: number;
+  optionalOperationsDeferred: number;
+  duplicateWritesPrevented: number;
+  blockedStormModules: string[];
+  unsyncedAtRiskWarning: boolean;
+  byCategory: Record<string, GovernorCategoryMetrics>;
+}
+
+export type MemoryBackupCategory =
+  | 'personal'
+  | 'learning'
+  | 'mistake'
+  | 'success'
+  | 'long_term'
+  | 'episodic'
+  | 'procedural'
+  | 'reference'
+  | 'reflections'
+  | 'relationships';
+
+export type MemoryRecoveryMode =
+  | 'full'
+  | 'selected_categories'
+  | 'selected_records'
+  | 'local_cache_rebuild'
+  | 'pending_sync_recovery';
+
+export interface UnifiedMemoryBackupManifest {
+  archiveId: string;
+  schemaVersion: number;
+  exportedAt: string;
+  ownerUid: string;
+  selectedCategories: MemoryBackupCategory[];
+  recordCounts: Partial<Record<MemoryBackupCategory, number>>;
+  checksum: string;
+  encrypted: boolean;
+  isAuthoritativeCloudBackup: false;
+  localOnlyUnsyncedIds: string[];
+}
+
+export interface UnifiedMemoryBackupArchive {
+  manifest: UnifiedMemoryBackupManifest;
+  records: {
+    personal?: Record<string, SemanticPreferenceMemory>;
+    learning?: Record<string, LearningConceptMemory>;
+    mistake?: Record<string, ErrorFingerprintRecord>;
+    success?: Record<string, SuccessMemoryRecord>;
+    long_term?: Record<string, LongTermMemorySummary>;
+    episodic?: EpisodicMemoryEvent[];
+    procedural?: Record<string, ProceduralMemoryRecord>;
+    reference?: Record<string, ReferenceMemoryRecord>;
+    reflections?: Record<string, ReflectionRecord>;
+    relationships?: Record<string, RelationshipMemoryRecord>;
+  };
+}
+
+export interface EncryptedMemoryBackupEnvelope {
+  format: 'focusflow_encrypted_memory_backup_v1';
+  algorithm: 'AES-GCM';
+  kdf: 'PBKDF2-SHA256';
+  iterations: number;
+  saltBase64: string;
+  ivBase64: string;
+  ciphertextBase64: string;
+  ownerUid: string;
+  exportedAt: string;
+}
+
+export interface MemoryImportPreviewResult {
+  valid: boolean;
+  integrityValid: boolean;
+  ownershipValid: boolean;
+  unsupportedSchemaVersion: boolean;
+  requiresExplicitConfirmation: true;
+  newRecords: number;
+  existingDuplicates: number;
+  conflictingRecords: Array<{
+    category: MemoryBackupCategory;
+    recordId: string;
+    reason: string;
+  }>;
+  invalidRecords: number;
+  missingSourceRefs: string[];
+  errorReason?: string;
+}
+
+export interface MemoryRestoreExecutionResult {
+  applied: boolean;
+  interrupted: boolean;
+  mode: MemoryRecoveryMode;
+  restoredCount: number;
+  skippedDuplicateCount: number;
+  skippedOlderConflictCount: number;
+  pendingRemainingCount: number;
+  rebuiltLocalIndexCount: number;
+  authoritativeCloudConfirmed: boolean;
+  errorReason?: string;
 }
 
 export interface MissionMemoryAdvisory {

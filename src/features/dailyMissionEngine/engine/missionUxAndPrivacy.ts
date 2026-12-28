@@ -376,6 +376,13 @@ export function planMissionAccountDeletion(userId: string): MissionAccountDeleti
       `ff_seq_rot_v1_${cleanUid}`,
       `ff_mission_exec_v1_${cleanUid}`,
       `ff_life_os_prefs_v1_${cleanUid}`,
+      `ff_health_objectives_v1_${cleanUid}`,
+      `ff_maintenance_objectives_v1_${cleanUid}`,
+      `ff_mission_config_v1_${cleanUid}`,
+      `focusflow:college_schedule:${cleanUid}`,
+      `focusflow:personal_routine:${cleanUid}`,
+      `focusflow:class_outcomes:${cleanUid}`,
+      `focusflow:unified_memory_intel:${cleanUid}`,
     ],
     preservesSharedRecords: true,
   };

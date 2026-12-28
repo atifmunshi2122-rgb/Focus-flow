@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   CalendarClock,
@@ -133,7 +133,11 @@ export const CollegeSchedulePanel: React.FC<CollegeSchedulePanelProps> = ({
   const [reschedMode, setReschedMode] = useState<'offline' | 'online' | 'hybrid'>('offline');
   const [reschedConfirmPerm, setReschedConfirmPerm] = useState(false);
 
-  const now = useMemo(() => new Date(), []);
+  const [now, setNow] = useState<Date>(() => new Date());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
 
   const todayResolved = useMemo(
     () => resolveCollegeDaySchedule(config, now, uid || 'guest'),

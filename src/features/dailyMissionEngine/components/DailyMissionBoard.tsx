@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Plus,
@@ -132,30 +132,41 @@ export const DailyMissionBoard: React.FC = () => {
   const [objUnit, setObjUnit] = useState('min');
   const [showDeferred, setShowDeferred] = useState(false);
   const [showSuppressed, setShowSuppressed] = useState(false);
+  const [now, setNow] = useState<Date>(() => new Date());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
+
   const [collegeConfig, setCollegeConfig] = useState<CollegeScheduleConfig>(() =>
     loadCollegeScheduleConfig(uid)
   );
+  const [routineConfig, setRoutineConfig] = useState<PersonalRoutineConfig>(() =>
+    loadPersonalRoutineConfig(uid)
+  );
+  useEffect(() => {
+    setCollegeConfig(loadCollegeScheduleConfig(uid));
+    setRoutineConfig(loadPersonalRoutineConfig(uid));
+  }, [uid]);
+
   const collegeAvailability = useMemo(
-    () => evaluateCollegeAvailability(collegeConfig, new Date(), uid || 'guest'),
-    [collegeConfig, uid]
+    () => evaluateCollegeAvailability(collegeConfig, now, uid || 'guest'),
+    [collegeConfig, now, uid]
   );
   const handleUpdateCollegeConfig = (next: CollegeScheduleConfig) => {
     const saved = saveCollegeScheduleConfig(uid, next);
     setCollegeConfig(saved);
   };
-  const [routineConfig, setRoutineConfig] = useState<PersonalRoutineConfig>(() =>
-    loadPersonalRoutineConfig(uid)
-  );
   const unifiedAvailability = useMemo(
     () =>
       evaluateUnifiedAvailability({
         routineConfig,
         collegeConfig,
         pendingWorkloadMinutes: board?.workloadBalance?.totalEstimatedMinutes ?? 0,
-        now: new Date(),
+        now,
         uid: uid || 'guest',
       }),
-    [routineConfig, collegeConfig, board?.workloadBalance?.totalEstimatedMinutes, uid]
+    [routineConfig, collegeConfig, board?.workloadBalance?.totalEstimatedMinutes, now, uid]
   );
   const handleUpdateRoutineConfig = (next: PersonalRoutineConfig) => {
     const saved = savePersonalRoutineConfig(uid, next);

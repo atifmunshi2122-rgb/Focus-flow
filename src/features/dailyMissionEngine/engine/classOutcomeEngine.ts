@@ -599,7 +599,11 @@ export function buildSubjectAcademicHistory(
   );
 }
 
-/* ─── Persistence & Multi-Device Sync ──────────────────────────────────────── */
+/* ─── Local Persistence & Merge Helpers (Local-Only Storage) ────────────────── */
+/**
+ * Note: loadClassOutcomeStore / saveClassOutcomeStore persist to browser localStorage only.
+ * mergeClassOutcomeStores provides deterministic conflict resolution when bridged by a sync layer.
+ */
 
 const OUTCOME_STORAGE_PREFIX = 'focusflow:class_outcomes:';
 
