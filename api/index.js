@@ -9155,7 +9155,11 @@ var ATOMIC_INCR_PEXPIRE_LUA = 'local c = redis.call("INCR", KEYS[1]); local t = 
 function isValidUpstashUrl(rawUrl) {
   try {
     const parsed = new URL(rawUrl);
-    return parsed.protocol === "https:" || parsed.protocol === "http:";
+    if (parsed.protocol === "https:") return true;
+    if (parsed.protocol === "http:" && process.env.NODE_ENV !== "production" && (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")) {
+      return true;
+    }
+    return false;
   } catch {
     return false;
   }
@@ -33075,6 +33079,60 @@ function selectManualRotationOverride(params) {
     note: `Manual override assigned ${sourceModule.toUpperCase()} OS task; normal rotation resumes at ${ROTATION_OS_ORDER[resumeOsIndex].toUpperCase()} OS after completion.`
   };
 }
+function doesCanonicalKeyExistInSources(canonicalKey, sources) {
+  const parts = canonicalKey.split(":");
+  const mod = parts[0];
+  const recordId = parts[1];
+  if (!mod || !recordId) return false;
+  if (mod === "study") {
+    return Boolean(
+      sources.studyTopics?.some((t) => t.id === recordId && !t.deletedAt) || sources.studyPlanTasks?.some((pt) => pt.id === recordId && !pt.deletedAt) || sources.studyRevisions?.some((r) => r.id === recordId && !r.deletedAt)
+    );
+  }
+  if (mod === "habit") {
+    return Boolean(sources.habits?.some((h) => h.id === recordId && !h.deletedAt));
+  }
+  if (mod === "health") {
+    return Boolean(
+      sources.healthObjectives?.some((o) => o.id === recordId && !o.deletedAt)
+    );
+  }
+  return false;
+}
+function isVerifiedCompletedInSources(canonicalKey, sources) {
+  if (!doesCanonicalKeyExistInSources(canonicalKey, sources)) {
+    return false;
+  }
+  const parts = canonicalKey.split(":");
+  const mod = parts[0];
+  const recordId = parts[1];
+  const occ = parts.slice(2).join(":");
+  if (mod === "study") {
+    const topic = sources.studyTopics?.find((t) => t.id === recordId && !t.deletedAt);
+    if (topic) {
+      if (occ === "topic_stage:theory") return Boolean(topic.theory);
+      if (occ === "topic_stage:practice") return Boolean(topic.practice);
+      if (occ === "topic_stage:pyq") return Boolean(topic.pyq);
+      return false;
+    }
+    const planTask = sources.studyPlanTasks?.find((pt) => pt.id === recordId && !pt.deletedAt);
+    if (planTask) return planTask.status === "completed";
+    const rev = sources.studyRevisions?.find((r) => r.id === recordId && !r.deletedAt);
+    if (rev) return rev.status === "mastered";
+    return false;
+  }
+  if (mod === "habit") {
+    const habit = sources.habits?.find((h) => h.id === recordId && !h.deletedAt);
+    if (!habit) return false;
+    return Array.isArray(habit.completedDates) && habit.completedDates.includes(occ);
+  }
+  if (mod === "health") {
+    const obj = sources.healthObjectives?.find((o) => o.id === recordId && !o.deletedAt);
+    if (!obj) return false;
+    return Array.isArray(obj.completedDates) && obj.completedDates.includes(occ);
+  }
+  return false;
+}
 function completeRotationOccurrenceAndAdvance(params) {
   const {
     canonicalKey,
@@ -33120,6 +33178,20 @@ function completeRotationOccurrenceAndAdvance(params) {
         };
       }
     } else {
+      const existsInSource = doesCanonicalKeyExistInSources(canonicalKey, sources);
+      if (!existsInSource) {
+        const resolved2 = resolveSequentialRotation({
+          currentState: baseState,
+          sources,
+          deviceId
+        });
+        return {
+          ...resolved2,
+          changed: false,
+          reason: "retained_active",
+          note: "Cannot complete: target occurrence does not exist in authoritative source OS."
+        };
+      }
       const pendingQueues = buildAllRotationQueues(sources, {});
       const stillPendingInSource = ROTATION_OS_ORDER.some(
         (os2) => pendingQueues[os2].some((c) => c.identity.canonicalKey === canonicalKey)
@@ -33188,8 +33260,24 @@ function completeRotationOccurrenceAndAdvance(params) {
 // server/dailyMissionRotationService.ts
 init_db();
 var ROTATION_DOC_ID = "daily_mission_rotation";
+var SOURCE_SNAPSHOT_CACHE_TTL_MS = 15e3;
 var memoryRotationStates = /* @__PURE__ */ new Map();
+var sourceSnapshotCache = /* @__PURE__ */ new Map();
 var serverUserLocks = /* @__PURE__ */ new Map();
+function assertProductionPersistenceAvailable(userId) {
+  if (process.env.NODE_ENV === "production" && isDurableFirebaseUserId(userId) && !hasServiceAccountCredentials()) {
+    throw new Error(
+      "Rotation persistence unavailable: Firebase Admin credentials are required for durable users in production."
+    );
+  }
+}
+function clearRotationSourceSnapshotCache(userId) {
+  if (userId) {
+    sourceSnapshotCache.delete(userId);
+  } else {
+    sourceSnapshotCache.clear();
+  }
+}
 var MISSION_QUERY_LIMITS = {
   studySubjects: 100,
   studyTopics: 500,
@@ -33291,6 +33379,20 @@ async function loadAuthoritativeServerSources(params) {
   const { userId, todayStr, timezone, nowIso } = params;
   const healthObjectives = normalizeMinimalHealthInputs(userId, params.healthObjectives);
   if (isDurableFirebaseUserId(userId) && hasServiceAccountCredentials()) {
+    const cached = !params.bypassCache ? sourceSnapshotCache.get(userId) : void 0;
+    if (cached && Date.now() - cached.cachedAtMs < SOURCE_SNAPSHOT_CACHE_TTL_MS) {
+      return {
+        verificationSource: "server_firestore",
+        dbReads: 0,
+        dataset: {
+          ...cached.dataset,
+          todayStr,
+          timezone,
+          nowIso,
+          healthObjectives
+        }
+      };
+    }
     const adminDb = getAdminFirestore();
     const userRef = adminDb.collection("users").doc(userId);
     const [subjSnap, topicSnap, planTaskSnap, revSnap, habitSnap] = await Promise.all([
@@ -33301,27 +33403,29 @@ async function loadAuthoritativeServerSources(params) {
       userRef.collection("habits").limit(MISSION_QUERY_LIMITS.habits).get()
     ]);
     const dbReads = subjSnap.size + topicSnap.size + planTaskSnap.size + revSnap.size + habitSnap.size;
+    const dataset = {
+      userId,
+      todayStr,
+      timezone,
+      nowIso,
+      studySubjects: subjSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+      studyTopics: topicSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+      studyPlanTasks: planTaskSnap.docs.map((d) => ({
+        id: d.id,
+        ...d.data()
+      })),
+      studyRevisions: revSnap.docs.map((d) => ({
+        id: d.id,
+        ...d.data()
+      })),
+      habits: habitSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+      healthObjectives
+    };
+    sourceSnapshotCache.set(userId, { cachedAtMs: Date.now(), dataset });
     return {
       verificationSource: "server_firestore",
       dbReads,
-      dataset: {
-        userId,
-        todayStr,
-        timezone,
-        nowIso,
-        studySubjects: subjSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
-        studyTopics: topicSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
-        studyPlanTasks: planTaskSnap.docs.map((d) => ({
-          id: d.id,
-          ...d.data()
-        })),
-        studyRevisions: revSnap.docs.map((d) => ({
-          id: d.id,
-          ...d.data()
-        })),
-        habits: habitSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
-        healthObjectives
-      }
+      dataset
     };
   }
   const dbAny = dbService;
@@ -33344,6 +33448,7 @@ async function loadAuthoritativeServerSources(params) {
   };
 }
 async function getServerRotationState(userId, todayStr) {
+  assertProductionPersistenceAvailable(userId);
   if (isDurableFirebaseUserId(userId) && hasServiceAccountCredentials()) {
     const adminDb = getAdminFirestore();
     const snap = await adminDb.collection("users").doc(userId).collection("settings").doc(ROTATION_DOC_ID).get();
@@ -33360,14 +33465,23 @@ async function getServerRotationState(userId, todayStr) {
 }
 async function runAtomicRotationMutation(params) {
   const { userId, todayStr, mutate } = params;
+  assertProductionPersistenceAvailable(userId);
   const startedAtMs = performance.now();
   if (isDurableFirebaseUserId(userId) && hasServiceAccountCredentials()) {
     const adminDb = getAdminFirestore();
-    const ref = adminDb.collection("users").doc(userId).collection("settings").doc(ROTATION_DOC_ID);
+    const userRef = adminDb.collection("users").doc(userId);
+    const ref = userRef.collection("settings").doc(ROTATION_DOC_ID);
     let writes = 0;
+    let txReads = 1;
     const result = await adminDb.runTransaction(async (tx) => {
       const snap = await tx.get(ref);
       const current = snap.exists ? sanitizeRotationState(snap.data(), userId, todayStr) : createInitialRotationState(userId, todayStr);
+      const ptr = current.activePointer;
+      if (ptr && (ptr.sourceModule === "study" || ptr.sourceModule === "habit")) {
+        const colName = ptr.sourceKind === "study_plan_task" ? "study_plan_tasks" : ptr.sourceKind === "study_revision" ? "study_revisions" : ptr.sourceModule === "habit" ? "habits" : "study_topics";
+        await tx.get(userRef.collection(colName).doc(ptr.sourceRecordId));
+        txReads += 1;
+      }
       const res = mutate(current);
       if (res.changed || !snap.exists) {
         tx.set(ref, res.state);
@@ -33377,7 +33491,7 @@ async function runAtomicRotationMutation(params) {
     });
     recordRotationOperationTelemetry({
       latencyMs: performance.now() - startedAtMs,
-      dbReads: (params.dbReads ?? 0) + 1,
+      dbReads: (params.dbReads ?? 0) + txReads,
       dbWrites: writes,
       result
     });
@@ -33402,6 +33516,7 @@ async function runAtomicRotationMutation(params) {
 }
 async function syncServerSequentialRotation(params) {
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  clearRotationSourceSnapshotCache(params.userId);
   const loaded = params.sourcesOverride ? {
     dataset: { ...params.sourcesOverride, userId: params.userId },
     verificationSource: "server_local_db",
@@ -33411,7 +33526,8 @@ async function syncServerSequentialRotation(params) {
     todayStr: params.todayStr,
     timezone: params.timezone,
     nowIso,
-    healthObjectives: params.healthObjectives
+    healthObjectives: params.healthObjectives,
+    bypassCache: true
   });
   const clientSanitized = params.clientState ? sanitizeRotationState(params.clientState, params.userId, params.todayStr, nowIso) : null;
   const { result, verificationSource } = await runAtomicRotationMutation({
@@ -33419,7 +33535,18 @@ async function syncServerSequentialRotation(params) {
     todayStr: params.todayStr,
     dbReads: loaded.dbReads,
     mutate: (current) => {
-      const merged = clientSanitized ? mergeRotationStatesMonotonic(current, clientSanitized) : current;
+      const verifiedClient = clientSanitized ? (() => {
+        const verifiedMap = {};
+        for (const [key, ts] of Object.entries(
+          clientSanitized.completedOccurrences
+        )) {
+          if (current.completedOccurrences[key] || isVerifiedCompletedInSources(key, loaded.dataset)) {
+            verifiedMap[key] = ts;
+          }
+        }
+        return { ...clientSanitized, completedOccurrences: verifiedMap };
+      })() : null;
+      const merged = verifiedClient ? mergeRotationStatesMonotonic(current, verifiedClient) : current;
       return resolveSequentialRotation({
         currentState: merged,
         sources: loaded.dataset,
@@ -33428,14 +33555,16 @@ async function syncServerSequentialRotation(params) {
       });
     }
   });
+  const effectiveSource = result.activeMission?.category === "health" ? "client_local" : verificationSource === "server_firestore" ? "server_firestore" : loaded.verificationSource;
   return {
     result,
-    verificationSource: verificationSource === "server_firestore" ? "server_firestore" : loaded.verificationSource,
+    verificationSource: effectiveSource,
     syncedAt: nowIso
   };
 }
 async function releaseServerRotationLock(params) {
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  clearRotationSourceSnapshotCache(params.userId);
   const loaded = params.sourcesOverride ? {
     dataset: { ...params.sourcesOverride, userId: params.userId },
     verificationSource: "server_local_db",
@@ -33445,7 +33574,8 @@ async function releaseServerRotationLock(params) {
     todayStr: params.todayStr,
     timezone: params.timezone,
     nowIso,
-    healthObjectives: params.healthObjectives
+    healthObjectives: params.healthObjectives,
+    bypassCache: true
   });
   const { result, verificationSource } = await runAtomicRotationMutation({
     userId: params.userId,
@@ -33468,6 +33598,7 @@ async function releaseServerRotationLock(params) {
 }
 async function overrideServerRotationMission(params) {
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  clearRotationSourceSnapshotCache(params.userId);
   const loaded = params.sourcesOverride ? {
     dataset: { ...params.sourcesOverride, userId: params.userId },
     verificationSource: "server_local_db",
@@ -33477,7 +33608,8 @@ async function overrideServerRotationMission(params) {
     todayStr: params.todayStr,
     timezone: params.timezone,
     nowIso,
-    healthObjectives: params.healthObjectives
+    healthObjectives: params.healthObjectives,
+    bypassCache: true
   });
   const { result, verificationSource } = await runAtomicRotationMutation({
     userId: params.userId,
@@ -33502,6 +33634,7 @@ async function overrideServerRotationMission(params) {
 }
 async function completeServerSequentialRotationOccurrence(params) {
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  clearRotationSourceSnapshotCache(params.userId);
   const loaded = params.sourcesOverride ? {
     dataset: { ...params.sourcesOverride, userId: params.userId },
     verificationSource: "server_local_db",
@@ -33511,7 +33644,8 @@ async function completeServerSequentialRotationOccurrence(params) {
     todayStr: params.todayStr,
     timezone: params.timezone,
     nowIso,
-    healthObjectives: params.healthObjectives
+    healthObjectives: params.healthObjectives,
+    bypassCache: true
   });
   const clientSanitized = params.clientState ? sanitizeRotationState(params.clientState, params.userId, params.todayStr, nowIso) : null;
   const { result, verificationSource } = await runAtomicRotationMutation({
@@ -33543,6 +33677,7 @@ async function completeServerSequentialRotationOccurrence(params) {
 }
 async function reopenServerRotationOccurrence(params) {
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  clearRotationSourceSnapshotCache(params.userId);
   const loaded = params.sourcesOverride ? {
     dataset: { ...params.sourcesOverride, userId: params.userId },
     verificationSource: "server_local_db",
@@ -33552,7 +33687,8 @@ async function reopenServerRotationOccurrence(params) {
     todayStr: params.todayStr,
     timezone: params.timezone,
     nowIso,
-    healthObjectives: params.healthObjectives
+    healthObjectives: params.healthObjectives,
+    bypassCache: true
   });
   const { result, verificationSource } = await runAtomicRotationMutation({
     userId: params.userId,

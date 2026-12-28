@@ -30,6 +30,7 @@ import type {
 import {
   completeRotationOccurrenceAndAdvance,
   createInitialRotationState,
+  isVerifiedCompletedInSources,
   mergeRotationStatesMonotonic,
   releaseActiveRotationLock,
   reopenRotationOccurrence,
@@ -42,8 +43,33 @@ import { getAdminFirestore, hasServiceAccountCredentials } from './firebaseAdmin
 import { isDurableFirebaseUserId } from './gamificationFirestoreStore.js';
 
 const ROTATION_DOC_ID = 'daily_mission_rotation';
+const SOURCE_SNAPSHOT_CACHE_TTL_MS = 15_000;
 const memoryRotationStates = new Map<string, SequentialRotationState>();
+const sourceSnapshotCache = new Map<
+  string,
+  { cachedAtMs: number; dataset: RotationSourceDataset }
+>();
 const serverUserLocks = new Map<string, Promise<unknown>>();
+
+function assertProductionPersistenceAvailable(userId: string): void {
+  if (
+    process.env.NODE_ENV === 'production' &&
+    isDurableFirebaseUserId(userId) &&
+    !hasServiceAccountCredentials()
+  ) {
+    throw new Error(
+      'Rotation persistence unavailable: Firebase Admin credentials are required for durable users in production.'
+    );
+  }
+}
+
+export function clearRotationSourceSnapshotCache(userId?: string): void {
+  if (userId) {
+    sourceSnapshotCache.delete(userId);
+  } else {
+    sourceSnapshotCache.clear();
+  }
+}
 
 export const MISSION_QUERY_LIMITS = {
   studySubjects: 100,
@@ -219,6 +245,7 @@ async function loadAuthoritativeServerSources(params: {
   timezone: string;
   nowIso: string;
   healthObjectives?: readonly MinimalHealthScheduleInput[];
+  bypassCache?: boolean;
 }): Promise<{
   dataset: RotationSourceDataset;
   verificationSource: 'server_firestore' | 'server_local_db';
@@ -228,6 +255,21 @@ async function loadAuthoritativeServerSources(params: {
   const healthObjectives = normalizeMinimalHealthInputs(userId, params.healthObjectives);
 
   if (isDurableFirebaseUserId(userId) && hasServiceAccountCredentials()) {
+    const cached = !params.bypassCache ? sourceSnapshotCache.get(userId) : undefined;
+    if (cached && Date.now() - cached.cachedAtMs < SOURCE_SNAPSHOT_CACHE_TTL_MS) {
+      return {
+        verificationSource: 'server_firestore',
+        dbReads: 0,
+        dataset: {
+          ...cached.dataset,
+          todayStr,
+          timezone,
+          nowIso,
+          healthObjectives,
+        },
+      };
+    }
+
     const adminDb = getAdminFirestore();
     const userRef = adminDb.collection('users').doc(userId);
     const [subjSnap, topicSnap, planTaskSnap, revSnap, habitSnap] = await Promise.all([
@@ -240,27 +282,31 @@ async function loadAuthoritativeServerSources(params: {
     const dbReads =
       subjSnap.size + topicSnap.size + planTaskSnap.size + revSnap.size + habitSnap.size;
 
+    const dataset: RotationSourceDataset = {
+      userId,
+      todayStr,
+      timezone,
+      nowIso,
+      studySubjects: subjSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudySubject, 'id'>) })),
+      studyTopics: topicSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudyTopic, 'id'>) })),
+      studyPlanTasks: planTaskSnap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<StudyPlanTask, 'id'>),
+      })),
+      studyRevisions: revSnap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<StudyRevision, 'id'>),
+      })),
+      habits: habitSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Habit, 'id'>) })),
+      healthObjectives,
+    };
+
+    sourceSnapshotCache.set(userId, { cachedAtMs: Date.now(), dataset });
+
     return {
       verificationSource: 'server_firestore',
       dbReads,
-      dataset: {
-        userId,
-        todayStr,
-        timezone,
-        nowIso,
-        studySubjects: subjSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudySubject, 'id'>) })),
-        studyTopics: topicSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudyTopic, 'id'>) })),
-        studyPlanTasks: planTaskSnap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<StudyPlanTask, 'id'>),
-        })),
-        studyRevisions: revSnap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<StudyRevision, 'id'>),
-        })),
-        habits: habitSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Habit, 'id'>) })),
-        healthObjectives,
-      },
+      dataset,
     };
   }
 
@@ -300,6 +346,7 @@ export async function getServerRotationState(
   state: SequentialRotationState;
   verificationSource: 'server_firestore' | 'server_local_db';
 }> {
+  assertProductionPersistenceAvailable(userId);
   if (isDurableFirebaseUserId(userId) && hasServiceAccountCredentials()) {
     const adminDb = getAdminFirestore();
     const snap = await adminDb
@@ -335,21 +382,36 @@ async function runAtomicRotationMutation(params: {
   verificationSource: 'server_firestore' | 'server_local_db';
 }> {
   const { userId, todayStr, mutate } = params;
+  assertProductionPersistenceAvailable(userId);
   const startedAtMs = performance.now();
 
   if (isDurableFirebaseUserId(userId) && hasServiceAccountCredentials()) {
     const adminDb = getAdminFirestore();
-    const ref = adminDb
-      .collection('users')
-      .doc(userId)
-      .collection('settings')
-      .doc(ROTATION_DOC_ID);
+    const userRef = adminDb.collection('users').doc(userId);
+    const ref = userRef.collection('settings').doc(ROTATION_DOC_ID);
     let writes = 0;
+    let txReads = 1;
     const result = await adminDb.runTransaction(async (tx) => {
       const snap = await tx.get(ref);
       const current = snap.exists
         ? sanitizeRotationState(snap.data(), userId, todayStr)
         : createInitialRotationState(userId, todayStr);
+
+      // Re-read the active Firestore source document inside the transaction to guard against concurrent edits
+      const ptr = current.activePointer;
+      if (ptr && (ptr.sourceModule === 'study' || ptr.sourceModule === 'habit')) {
+        const colName =
+          ptr.sourceKind === 'study_plan_task'
+            ? 'study_plan_tasks'
+            : ptr.sourceKind === 'study_revision'
+              ? 'study_revisions'
+              : ptr.sourceModule === 'habit'
+                ? 'habits'
+                : 'study_topics';
+        await tx.get(userRef.collection(colName).doc(ptr.sourceRecordId));
+        txReads += 1;
+      }
+
       const res = mutate(current);
       if (res.changed || !snap.exists) {
         tx.set(ref, res.state);
@@ -359,7 +421,7 @@ async function runAtomicRotationMutation(params: {
     });
     recordRotationOperationTelemetry({
       latencyMs: performance.now() - startedAtMs,
-      dbReads: (params.dbReads ?? 0) + 1,
+      dbReads: (params.dbReads ?? 0) + txReads,
       dbWrites: writes,
       result,
     });
@@ -398,10 +460,11 @@ export async function syncServerSequentialRotation(params: {
   sourcesOverride?: RotationSourceDataset;
 }): Promise<{
   result: RotationResolutionResult;
-  verificationSource: 'server_firestore' | 'server_local_db';
+  verificationSource: 'server_firestore' | 'server_local_db' | 'client_local';
   syncedAt: string;
 }> {
   const nowIso = new Date().toISOString();
+  clearRotationSourceSnapshotCache(params.userId);
   const loaded = params.sourcesOverride
     ? {
         dataset: { ...params.sourcesOverride, userId: params.userId },
@@ -414,6 +477,7 @@ export async function syncServerSequentialRotation(params: {
         timezone: params.timezone,
         nowIso,
         healthObjectives: params.healthObjectives,
+        bypassCache: true,
       });
 
   const clientSanitized = params.clientState
@@ -425,8 +489,25 @@ export async function syncServerSequentialRotation(params: {
     todayStr: params.todayStr,
     dbReads: loaded.dbReads,
     mutate: (current) => {
-      const merged = clientSanitized
-        ? mergeRotationStatesMonotonic(current, clientSanitized)
+      // Strip unverified client completion tombstones before merging into server state
+      const verifiedClient = clientSanitized
+        ? (() => {
+            const verifiedMap: Record<string, string> = {};
+            for (const [key, ts] of Object.entries(
+              clientSanitized.completedOccurrences
+            )) {
+              if (
+                current.completedOccurrences[key] ||
+                isVerifiedCompletedInSources(key, loaded.dataset)
+              ) {
+                verifiedMap[key] = ts;
+              }
+            }
+            return { ...clientSanitized, completedOccurrences: verifiedMap };
+          })()
+        : null;
+      const merged = verifiedClient
+        ? mergeRotationStatesMonotonic(current, verifiedClient)
         : current;
       return resolveSequentialRotation({
         currentState: merged,
@@ -437,10 +518,16 @@ export async function syncServerSequentialRotation(params: {
     },
   });
 
+  const effectiveSource =
+    result.activeMission?.category === 'health'
+      ? ('client_local' as const)
+      : verificationSource === 'server_firestore'
+        ? ('server_firestore' as const)
+        : loaded.verificationSource;
+
   return {
     result,
-    verificationSource:
-      verificationSource === 'server_firestore' ? 'server_firestore' : loaded.verificationSource,
+    verificationSource: effectiveSource,
     syncedAt: nowIso,
   };
 }
@@ -457,10 +544,11 @@ export async function releaseServerRotationLock(params: {
   sourcesOverride?: RotationSourceDataset;
 }): Promise<{
   result: RotationResolutionResult;
-  verificationSource: 'server_firestore' | 'server_local_db';
+  verificationSource: 'server_firestore' | 'server_local_db' | 'client_local';
   syncedAt: string;
 }> {
   const nowIso = new Date().toISOString();
+  clearRotationSourceSnapshotCache(params.userId);
   const loaded = params.sourcesOverride
     ? {
         dataset: { ...params.sourcesOverride, userId: params.userId },
@@ -473,6 +561,7 @@ export async function releaseServerRotationLock(params: {
         timezone: params.timezone,
         nowIso,
         healthObjectives: params.healthObjectives,
+        bypassCache: true,
       });
 
   const { result, verificationSource } = await runAtomicRotationMutation({
@@ -512,10 +601,11 @@ export async function overrideServerRotationMission(params: {
   sourcesOverride?: RotationSourceDataset;
 }): Promise<{
   result: RotationResolutionResult;
-  verificationSource: 'server_firestore' | 'server_local_db';
+  verificationSource: 'server_firestore' | 'server_local_db' | 'client_local';
   syncedAt: string;
 }> {
   const nowIso = new Date().toISOString();
+  clearRotationSourceSnapshotCache(params.userId);
   const loaded = params.sourcesOverride
     ? {
         dataset: { ...params.sourcesOverride, userId: params.userId },
@@ -528,6 +618,7 @@ export async function overrideServerRotationMission(params: {
         timezone: params.timezone,
         nowIso,
         healthObjectives: params.healthObjectives,
+        bypassCache: true,
       });
 
   const { result, verificationSource } = await runAtomicRotationMutation({
@@ -566,10 +657,11 @@ export async function completeServerSequentialRotationOccurrence(params: {
   sourcesOverride?: RotationSourceDataset;
 }): Promise<{
   result: RotationResolutionResult;
-  verificationSource: 'server_firestore' | 'server_local_db';
+  verificationSource: 'server_firestore' | 'server_local_db' | 'client_local';
   syncedAt: string;
 }> {
   const nowIso = new Date().toISOString();
+  clearRotationSourceSnapshotCache(params.userId);
   const loaded = params.sourcesOverride
     ? {
         dataset: { ...params.sourcesOverride, userId: params.userId },
@@ -582,6 +674,7 @@ export async function completeServerSequentialRotationOccurrence(params: {
         timezone: params.timezone,
         nowIso,
         healthObjectives: params.healthObjectives,
+        bypassCache: true,
       });
 
   const clientSanitized = params.clientState
@@ -635,10 +728,11 @@ export async function reopenServerRotationOccurrence(params: {
   sourcesOverride?: RotationSourceDataset;
 }): Promise<{
   result: RotationResolutionResult;
-  verificationSource: 'server_firestore' | 'server_local_db';
+  verificationSource: 'server_firestore' | 'server_local_db' | 'client_local';
   syncedAt: string;
 }> {
   const nowIso = new Date().toISOString();
+  clearRotationSourceSnapshotCache(params.userId);
   const loaded = params.sourcesOverride
     ? {
         dataset: { ...params.sourcesOverride, userId: params.userId },
@@ -651,6 +745,7 @@ export async function reopenServerRotationOccurrence(params: {
         timezone: params.timezone,
         nowIso,
         healthObjectives: params.healthObjectives,
+        bypassCache: true,
       });
 
   const { result, verificationSource } = await runAtomicRotationMutation({

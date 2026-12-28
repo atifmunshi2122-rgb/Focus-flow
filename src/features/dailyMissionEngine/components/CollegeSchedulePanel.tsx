@@ -29,7 +29,13 @@ import {
   suggestAfterClassRevision,
   suggestBeforeClassPreparation,
 } from '../engine/classAwareAcademicEngine.ts';
+import {
+  replaceClassOccurrence,
+  rescheduleClassOccurrence,
+  type RescheduleScope,
+} from '../engine/classReschedulingEngine.ts';
 import { ClassOutcomePanel } from './ClassOutcomePanel.tsx';
+import { TimetableImporterPanel } from './TimetableImporterPanel.tsx';
 
 interface CollegeSchedulePanelProps {
   uid?: string | null;
@@ -117,6 +123,15 @@ export const CollegeSchedulePanel: React.FC<CollegeSchedulePanelProps> = ({
   const [extraClassStart, setExtraClassStart] = useState('16:30');
   const [extraClassEnd, setExtraClassEnd] = useState('17:30');
   const [scheduleNotice, setScheduleNotice] = useState<string | null>(null);
+  const [reschedBlockId, setReschedBlockId] = useState('');
+  const [reschedScope, setReschedScope] = useState<RescheduleScope>('today_only');
+  const [reschedDate, setReschedDate] = useState('');
+  const [reschedStart, setReschedStart] = useState('15:00');
+  const [reschedEnd, setReschedEnd] = useState('16:00');
+  const [reschedReplaceSubject, setReschedReplaceSubject] = useState('');
+  const [reschedRoom, setReschedRoom] = useState('');
+  const [reschedMode, setReschedMode] = useState<'offline' | 'online' | 'hybrid'>('offline');
+  const [reschedConfirmPerm, setReschedConfirmPerm] = useState(false);
 
   const now = useMemo(() => new Date(), []);
 
@@ -874,6 +889,168 @@ export const CollegeSchedulePanel: React.FC<CollegeSchedulePanelProps> = ({
         </form>
       </section>
 
+      {/* Class Rescheduling, Replacement, Venue & Change History */}
+      <section className="rounded-2xl border border-white/10 bg-slate-950/65 p-4 space-y-3">
+        <h3 className="font-mono text-[11px] font-bold uppercase tracking-[0.16em] text-indigo-200">
+          Reschedule, Replace Class &amp; Venue Overrides
+        </h3>
+        <div className="grid grid-cols-1 sm:grid-cols-6 gap-2">
+          <select
+            aria-label="Class to reschedule"
+            value={reschedBlockId}
+            onChange={(e) => setReschedBlockId(e.target.value)}
+            className="sm:col-span-2 rounded-lg border border-white/12 bg-slate-900 px-2 py-1.5 text-xs text-white"
+          >
+            <option value="">Select class block</option>
+            {daySchedule.blocks
+              .filter((b) => b.kind === 'college_class')
+              .map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.subjectName || b.title} ({b.startTime}–{b.endTime})
+                </option>
+              ))}
+          </select>
+          <select
+            aria-label="Override scope"
+            value={reschedScope}
+            onChange={(e) => setReschedScope(e.target.value as RescheduleScope)}
+            className="rounded-lg border border-white/12 bg-slate-900 px-2 py-1.5 text-xs text-white"
+          >
+            <option value="today_only">Only Today</option>
+            <option value="selected_future_occurrence">Selected Future Date</option>
+            <option value="recurring_weekly">Recurring Weekly</option>
+            <option value="remaining_semester">Remaining Semester</option>
+          </select>
+          <input
+            type="date"
+            aria-label="Target reschedule date"
+            value={reschedDate || todayResolved.dateStr}
+            onChange={(e) => setReschedDate(e.target.value)}
+            className="rounded-lg border border-white/12 bg-slate-900 px-2 py-1.5 text-xs text-white"
+          />
+          <input
+            type="time"
+            aria-label="New start time"
+            value={reschedStart}
+            onChange={(e) => setReschedStart(e.target.value)}
+            className="rounded-lg border border-white/12 bg-slate-900 px-2 py-1.5 text-xs text-white"
+          />
+          <input
+            type="time"
+            aria-label="New end time"
+            value={reschedEnd}
+            onChange={(e) => setReschedEnd(e.target.value)}
+            className="rounded-lg border border-white/12 bg-slate-900 px-2 py-1.5 text-xs text-white"
+          />
+          <input
+            type="text"
+            value={reschedReplaceSubject}
+            onChange={(e) => setReschedReplaceSubject(e.target.value)}
+            placeholder="Replacement subject (optional)"
+            className="sm:col-span-2 rounded-lg border border-white/12 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+          />
+          <input
+            type="text"
+            value={reschedRoom}
+            onChange={(e) => setReschedRoom(e.target.value)}
+            placeholder="New room / venue (optional)"
+            className="rounded-lg border border-white/12 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+          />
+          <select
+            aria-label="Delivery mode"
+            value={reschedMode}
+            onChange={(e) =>
+              setReschedMode(e.target.value as 'offline' | 'online' | 'hybrid')
+            }
+            className="rounded-lg border border-white/12 bg-slate-900 px-2 py-1.5 text-xs text-white"
+          >
+            <option value="offline">Offline</option>
+            <option value="online">Online</option>
+            <option value="hybrid">Hybrid</option>
+          </select>
+          {(reschedScope === 'recurring_weekly' ||
+            reschedScope === 'remaining_semester') && (
+            <label className="flex items-center gap-1.5 text-[11px] text-amber-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={reschedConfirmPerm}
+                onChange={(e) => setReschedConfirmPerm(e.target.checked)}
+              />
+              <span>Confirm permanent</span>
+            </label>
+          )}
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (!reschedBlockId) return;
+                const result = reschedReplaceSubject.trim()
+                  ? replaceClassOccurrence({
+                      config,
+                      uid: uid || 'guest',
+                      sourceBlockId: reschedBlockId,
+                      dateStr: reschedDate || todayResolved.dateStr,
+                      replacementSubjectName: reschedReplaceSubject.trim(),
+                      scope: reschedScope,
+                      confirmPermanentChange: reschedConfirmPerm,
+                      venue: {
+                        room: reschedRoom.trim() || undefined,
+                        deliveryMode: reschedMode,
+                      },
+                    })
+                  : rescheduleClassOccurrence({
+                      config,
+                      uid: uid || 'guest',
+                      sourceBlockId: reschedBlockId,
+                      originalDateStr: todayResolved.dateStr,
+                      targetDateStr: reschedDate || todayResolved.dateStr,
+                      newStartTime: reschedStart,
+                      newEndTime: reschedEnd,
+                      scope: reschedScope,
+                      confirmPermanentChange: reschedConfirmPerm,
+                      venue: {
+                        room: reschedRoom.trim() || undefined,
+                        deliveryMode: reschedMode,
+                      },
+                    });
+                if (result.saved) {
+                  onUpdateConfig(result.config);
+                }
+                setScheduleNotice(result.reason);
+              }}
+              className="cursor-pointer rounded-lg bg-indigo-500 px-3 py-1.5 font-mono text-[11px] font-bold uppercase text-white hover:bg-indigo-400"
+            >
+              Apply Change
+            </button>
+          </div>
+        </div>
+
+        {(config.changeHistory?.length ?? 0) > 0 && (
+          <div className="space-y-1.5 border-t border-white/8 pt-2.5">
+            <div className="font-mono text-[10px] font-bold uppercase text-slate-400">
+              Schedule Change History
+            </div>
+            {(config.changeHistory ?? []).slice(-6).reverse().map((chg) => (
+              <div
+                key={chg.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/8 bg-slate-900/70 px-3 py-1.5 text-[11px]"
+              >
+                <span>
+                  <strong className="text-cyan-200">{chg.originalSchedule.subjectName}</strong>:{' '}
+                  {chg.originalSchedule.dateStr} {chg.originalSchedule.startTime}–{chg.originalSchedule.endTime} →{' '}
+                  <strong className="text-emerald-200">
+                    {chg.newSchedule.subjectName} ({chg.newSchedule.dateStr} {chg.newSchedule.startTime}–{chg.newSchedule.endTime})
+                  </strong>
+                </span>
+                <span className="font-mono text-[10px] text-slate-400">
+                  {chg.scope.replace(/_/g, ' ')} · {chg.initiatedByUid}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
       {/* Subject-Wise Schedule */}
       {subjectSchedule.length > 0 && (
         <section className="rounded-2xl border border-white/10 bg-slate-950/65 p-4 space-y-3">
@@ -1403,6 +1580,13 @@ export const CollegeSchedulePanel: React.FC<CollegeSchedulePanelProps> = ({
           </div>
         </section>
       </div>
+
+      {/* Smart College Timetable Importer */}
+      <TimetableImporterPanel
+        config={config}
+        studySubjects={studySubjects}
+        onApplyConfig={onUpdateConfig}
+      />
     </div>
   );
 };

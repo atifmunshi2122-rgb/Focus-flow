@@ -18,6 +18,10 @@ import {
   loadMistakeMemoryStore,
   saveMistakeMemoryStore,
 } from '../../lib/mistakeMemory/mistakeMemoryEngine.ts';
+import {
+  buildMistakeMissionSuggestions,
+  computeMistakeAnalytics as computeDetailedMistakeAnalytics,
+} from '../../lib/mistakeMemory/mistakeIntelligenceEngine.ts';
 import type {
   MistakeClassification,
   MistakeMemoryStore,
@@ -161,6 +165,11 @@ export const MistakeMemoryView: React.FC = () => {
   const repeatedRecords = store.records.filter(
     (r) => r.status !== 'archived' && (r.occurrenceCount >= 2 || r.status === 'repeated')
   );
+  const intelAnalytics = useMemo(() => computeDetailedMistakeAnalytics(store), [store]);
+  const practiceSuggestions = useMemo(
+    () => buildMistakeMissionSuggestions({ store }),
+    [store]
+  );
 
   return (
     <div className="space-y-5">
@@ -180,7 +189,7 @@ export const MistakeMemoryView: React.FC = () => {
           <ThemeBadge tone="info">{analytics.dueTodayCount} review(s) due</ThemeBadge>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
           <div className="p-3 rounded-xl bg-[var(--ff-surface-muted)]/40 border border-[var(--ff-border-color)]">
             <div className="text-[10px] uppercase text-[var(--ff-text-muted)]">Total Notes</div>
             <div className="text-lg font-mono font-bold text-[var(--ff-text-primary)]">{analytics.total}</div>
@@ -197,7 +206,21 @@ export const MistakeMemoryView: React.FC = () => {
             <div className="text-[10px] uppercase text-[var(--ff-text-muted)]">Missed Commitments</div>
             <div className="text-lg font-mono font-bold text-sky-700 dark:text-sky-300">{analytics.missedCommitmentsCount}</div>
           </div>
+          <div className="p-3 rounded-xl bg-[var(--ff-surface-muted)]/40 border border-[var(--ff-border-color)]">
+            <div className="text-[10px] uppercase text-[var(--ff-text-muted)]">Reopened</div>
+            <div className="text-lg font-mono font-bold text-rose-600 dark:text-rose-300">{intelAnalytics.recentlyReopened.length}</div>
+          </div>
+          <div className="p-3 rounded-xl bg-[var(--ff-surface-muted)]/40 border border-[var(--ff-border-color)]">
+            <div className="text-[10px] uppercase text-[var(--ff-text-muted)]">Improvement Rate</div>
+            <div className="text-lg font-mono font-bold text-emerald-700 dark:text-emerald-300">{intelAnalytics.improvementRatePct}%</div>
+          </div>
         </div>
+        {practiceSuggestions.length > 0 && (
+          <div className="rounded-xl border border-indigo-400/25 bg-indigo-500/8 px-3 py-2 text-xs text-[var(--ff-text-primary)]">
+            <strong>Targeted Practice Suggestions:</strong>{' '}
+            {practiceSuggestions.slice(0, 3).map((s) => s.title).join(' · ')}
+          </div>
+        )}
       </ThemeCard>
 
       <div className="flex flex-wrap gap-2">

@@ -72,6 +72,11 @@ export interface CollegeScheduleBlock {
   subjectName?: string;
   teacherName?: string;
   room?: string;
+  building?: string;
+  campusLocation?: string;
+  deliveryMode?: 'online' | 'offline' | 'hybrid';
+  replacesBlockId?: string;
+  replacesOccurrenceId?: string;
   classType?: ClassType;
   linkedSubjectCode?: string;
   linkedTopicIds?: string[];
@@ -177,6 +182,41 @@ export interface CollegeScheduleConfig {
   holidays: CollegeHolidayEntry[];
   examDays: CollegeExamDayEntry[];
   exceptions: CollegeScheduleException[];
+  changeHistory?: Array<{
+    id: string;
+    changedOccurrenceId: string;
+    sourceBlockId: string;
+    scope: 'today_only' | 'selected_future_occurrence' | 'recurring_weekly' | 'remaining_semester';
+    changeKind: 'reschedule' | 'replace' | 'venue_change' | 'cancel';
+    originalSchedule: {
+      dateStr: string;
+      startTime: string;
+      endTime: string;
+      subjectName: string;
+      subjectCode?: string;
+      classType?: ClassType;
+      room?: string;
+      building?: string;
+      campusLocation?: string;
+      deliveryMode?: 'online' | 'offline' | 'hybrid';
+    };
+    newSchedule: {
+      dateStr: string;
+      startTime: string;
+      endTime: string;
+      subjectName: string;
+      subjectCode?: string;
+      classType?: ClassType;
+      room?: string;
+      building?: string;
+      campusLocation?: string;
+      deliveryMode?: 'online' | 'offline' | 'hybrid';
+    };
+    changedAtIso: string;
+    reason?: string;
+    initiatedByUid: string;
+    version: number;
+  }>;
   version: number;
   updatedAt: string;
 }
@@ -198,6 +238,11 @@ export interface ResolvedCollegeBlock {
   subjectName?: string;
   teacherName?: string;
   room?: string;
+  building?: string;
+  campusLocation?: string;
+  deliveryMode?: 'online' | 'offline' | 'hybrid';
+  replacesBlockId?: string;
+  replacesOccurrenceId?: string;
   classType?: ClassType;
   linkedSubjectCode?: string;
   linkedTopicIds?: string[];
@@ -1330,6 +1375,13 @@ export function mergeCollegeScheduleConfigs(
   for (const h of secondary.holidays) holidayMap.set(h.id, h);
   for (const h of primary.holidays) holidayMap.set(h.id, h);
 
+  const historyMap = new Map<
+    string,
+    NonNullable<CollegeScheduleConfig['changeHistory']>[number]
+  >();
+  for (const item of secondary.changeHistory ?? []) historyMap.set(item.id, item);
+  for (const item of primary.changeHistory ?? []) historyMap.set(item.id, item);
+
   return normalizeCollegeScheduleConfig({
     ...primary,
     version: Math.max(local.version, incoming.version),
@@ -1337,6 +1389,7 @@ export function mergeCollegeScheduleConfigs(
       incomingTime >= localTime ? incoming.updatedAt : local.updatedAt,
     exceptions: Array.from(exceptionMap.values()),
     holidays: Array.from(holidayMap.values()),
+    changeHistory: Array.from(historyMap.values()),
   });
 }
 

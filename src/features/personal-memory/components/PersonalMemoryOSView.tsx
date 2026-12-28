@@ -46,9 +46,11 @@ import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput } from '../../../compone
 import { MemorySyncCenter } from './MemorySyncCenter.tsx';
 import { ImportOlderMemoriesDialog } from './ImportOlderMemoriesDialog.tsx';
 import { UnifiedMemoryLibraryView } from './UnifiedMemoryLibraryView.tsx';
+import { MemoryCenterPanel } from '../../unifiedMemory/index.ts';
 
 type MemoryTab =
   | 'overview'
+  | 'intelligence'
   | 'library'
   | 'unified'
   | 'inbox'
@@ -418,6 +420,7 @@ export const PersonalMemoryOSView: React.FC = () => {
         {(
           [
             { id: 'overview', label: 'Quick Add', icon: Plus },
+            { id: 'intelligence', label: 'Memory Center', icon: Sparkles },
             { id: 'library', label: 'Library', icon: BookmarkCheck },
             { id: 'unified', label: `Unified (${(store.unifiedMemories || []).length})`, icon: Search },
             { id: 'inbox', label: `Inbox (${insights.inboxPending})`, icon: Inbox },
@@ -440,6 +443,8 @@ export const PersonalMemoryOSView: React.FC = () => {
           );
         })}
       </div>
+
+      {tab === 'intelligence' && <MemoryCenterPanel uid={uid} />}
 
       {tab === 'overview' && (
         <ThemeCard className="p-5 space-y-3">

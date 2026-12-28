@@ -336,12 +336,18 @@ export function ensureCurrentPeriodQuests(
     }
   }
 
+  const MAX_EXPIRED_QUESTS_RETENTION = 20;
+  const activeOrCompleted = updatedExisting.filter((q) => q.status !== 'expired');
+  const retainedExpired = updatedExisting
+    .filter((q) => q.status === 'expired')
+    .slice(0, MAX_EXPIRED_QUESTS_RETENTION);
+
   return {
     rolledOver: true,
     state: {
       ...state,
-      quests: [...freshDefaults, ...updatedExisting],
-      queue: newQueue,
+      quests: [...freshDefaults, ...activeOrCompleted, ...retainedExpired],
+      queue: boundPopupQueue(newQueue),
       history: newHistory.slice(0, 100),
       seenDedupeKeys: Array.from(seen).slice(-250),
       lastDailyKey: dailyKey,

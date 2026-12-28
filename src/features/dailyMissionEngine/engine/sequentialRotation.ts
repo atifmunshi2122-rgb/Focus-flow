@@ -4175,6 +4175,75 @@ export function selectManualRotationOverride(params: {
  *
  * Returns `changed: false` with `reason: 'already_completed_idempotent'` on duplicate retries.
  */
+export function doesCanonicalKeyExistInSources(
+  canonicalKey: string,
+  sources: RotationSourceDataset
+): boolean {
+  const parts = canonicalKey.split(':');
+  const mod = parts[0];
+  const recordId = parts[1];
+  if (!mod || !recordId) return false;
+
+  if (mod === 'study') {
+    return Boolean(
+      sources.studyTopics?.some((t) => t.id === recordId && !t.deletedAt) ||
+        sources.studyPlanTasks?.some((pt) => pt.id === recordId && !pt.deletedAt) ||
+        sources.studyRevisions?.some((r) => r.id === recordId && !r.deletedAt)
+    );
+  }
+  if (mod === 'habit') {
+    return Boolean(sources.habits?.some((h) => h.id === recordId && !h.deletedAt));
+  }
+  if (mod === 'health') {
+    return Boolean(
+      sources.healthObjectives?.some((o) => o.id === recordId && !o.deletedAt)
+    );
+  }
+  return false;
+}
+
+export function isVerifiedCompletedInSources(
+  canonicalKey: string,
+  sources: RotationSourceDataset
+): boolean {
+  if (!doesCanonicalKeyExistInSources(canonicalKey, sources)) {
+    return false;
+  }
+  const parts = canonicalKey.split(':');
+  const mod = parts[0];
+  const recordId = parts[1];
+  const occ = parts.slice(2).join(':');
+
+  if (mod === 'study') {
+    const topic = sources.studyTopics?.find((t) => t.id === recordId && !t.deletedAt);
+    if (topic) {
+      if (occ === 'topic_stage:theory') return Boolean(topic.theory);
+      if (occ === 'topic_stage:practice') return Boolean(topic.practice);
+      if (occ === 'topic_stage:pyq') return Boolean(topic.pyq);
+      return false;
+    }
+    const planTask = sources.studyPlanTasks?.find((pt) => pt.id === recordId && !pt.deletedAt);
+    if (planTask) return planTask.status === 'completed';
+    const rev = sources.studyRevisions?.find((r) => r.id === recordId && !r.deletedAt);
+    if (rev) return rev.status === 'mastered';
+    return false;
+  }
+
+  if (mod === 'habit') {
+    const habit = sources.habits?.find((h) => h.id === recordId && !h.deletedAt);
+    if (!habit) return false;
+    return Array.isArray(habit.completedDates) && habit.completedDates.includes(occ);
+  }
+
+  if (mod === 'health') {
+    const obj = sources.healthObjectives?.find((o) => o.id === recordId && !o.deletedAt);
+    if (!obj) return false;
+    return Array.isArray(obj.completedDates) && obj.completedDates.includes(occ);
+  }
+
+  return false;
+}
+
 export function completeRotationOccurrenceAndAdvance(params: {
   currentState: SequentialRotationState | null | undefined;
   canonicalKey: string;
@@ -4235,6 +4304,20 @@ export function completeRotationOccurrenceAndAdvance(params: {
         };
       }
     } else {
+      const existsInSource = doesCanonicalKeyExistInSources(canonicalKey, sources);
+      if (!existsInSource) {
+        const resolved = resolveSequentialRotation({
+          currentState: baseState,
+          sources,
+          deviceId,
+        });
+        return {
+          ...resolved,
+          changed: false,
+          reason: 'retained_active',
+          note: 'Cannot complete: target occurrence does not exist in authoritative source OS.',
+        };
+      }
       const pendingQueues = buildAllRotationQueues(sources, {});
       const stillPendingInSource = ROTATION_OS_ORDER.some((os) =>
         pendingQueues[os].some((c) => c.identity.canonicalKey === canonicalKey)

@@ -40,6 +40,8 @@ export * from './engine/classAwareAcademicEngine.ts';
 export * from './engine/classOutcomeEngine.ts';
 export * from './engine/campusMicroMissionEngine.ts';
 export * from './engine/personalRoutineEngine.ts';
+export * from './engine/classReschedulingEngine.ts';
+export * from './engine/timetableImporterEngine.ts';
 export * from './engine/syncConsistency.ts';
 export * from './engine/sourceConflictResolver.ts';
 export * from './engine/generationHistory.ts';

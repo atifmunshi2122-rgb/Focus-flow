@@ -66,6 +66,54 @@ export interface MistakeReviewLog {
   nextReviewAt: string | null; // YYYY-MM-DD
 }
 
+export type AcademicMistakeCategory =
+  | 'conceptual_misunderstanding'
+  | 'knowledge_gap'
+  | 'formula_misunderstanding'
+  | 'calculation_error'
+  | 'sign_or_notation_error'
+  | 'recall_failure'
+  | 'misreading_question'
+  | 'incorrect_method_application'
+  | 'repeated_exam_mistake'
+  | 'incomplete_revision';
+
+export type ExecutionMistakeCategory =
+  | 'repeated_task_abandonment'
+  | 'incorrect_task_sequencing'
+  | 'unrealistic_planning'
+  | 'repeated_scheduling_conflict'
+  | 'routine_adherence_failure';
+
+export type DetailedMistakeCategory =
+  | AcademicMistakeCategory
+  | ExecutionMistakeCategory;
+
+export type RootCauseConfidence =
+  | 'confirmed_root_cause'
+  | 'probable_cause'
+  | 'unknown_cause';
+
+export type MistakeResolutionState =
+  | 'detected'
+  | 'under_analysis'
+  | 'correction_pending'
+  | 'practicing'
+  | 'verification_pending'
+  | 'resolved'
+  | 'reopened'
+  | 'archived';
+
+export interface CorrectionStrategyRecord {
+  id: string;
+  methodText: string;
+  linkedMaterialRefs?: string[];
+  practiceSuggestion?: string;
+  workedCount: number;
+  failedCount: number;
+  lastUsedAt?: string;
+}
+
 export interface MistakeRecord {
   id: string;
   userId: string;
@@ -94,6 +142,19 @@ export interface MistakeRecord {
   reviewHistory: MistakeReviewLog[];
   createdAt: string;
   updatedAt: string;
+  /** Extended Mistake Intelligence fields (backward-compatible) */
+  detailedCategory?: DetailedMistakeCategory;
+  subjectCode?: string;
+  conceptName?: string;
+  occurrenceReference?: string;
+  rootCauseConfidence?: RootCauseConfidence;
+  rootCauseSummary?: string;
+  resolutionState?: MistakeResolutionState;
+  correctionStrategy?: CorrectionStrategyRecord;
+  verificationSuccessCount?: number;
+  requiredVerifications?: number;
+  reopenCount?: number;
+  trend?: 'increasing' | 'decreasing' | 'stable';
   schemaVersion: 1;
 }
 

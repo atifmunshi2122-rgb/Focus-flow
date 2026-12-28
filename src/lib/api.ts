@@ -4902,6 +4902,54 @@ export const api = {
     }
   },
 
+  replayPendingOfflineXP: async (uidOverride?: string | null): Promise<{
+    attempted: number;
+    replayed: number;
+    remaining: number;
+  }> => {
+    const uid = uidOverride ?? auth.currentUser?.uid ?? null;
+    const {
+      loadSystemPopupState,
+      reconcileAuthoritativeXP,
+      recordVerifiedActivityForQuests,
+    } = await import('../features/gamification/systemPopup/systemPopupStore.ts');
+    const state = loadSystemPopupState(uid);
+    const pending = [...(state.pendingOfflineSources ?? [])];
+    if (pending.length === 0) {
+      return { attempted: 0, replayed: 0, remaining: 0 };
+    }
+
+    let replayed = 0;
+    for (const canonical of pending) {
+      const idx = canonical.indexOf(':');
+      if (idx <= 0) continue;
+      const source = canonical.slice(0, idx) as import('../features/gamification/types.ts').XPSource;
+      const sourceId = canonical.slice(idx + 1);
+      try {
+        const res = (await request('/gamification/award', {
+          method: 'POST',
+          body: JSON.stringify({ source, sourceId }),
+        })) as import('../features/gamification/types.ts').AwardXPResponse | null;
+        if (res && res.awarded) {
+          if (res.profile && typeof res.profile.totalXP === 'number') {
+            reconcileAuthoritativeXP(uid, res.profile.totalXP, res.newLevel);
+          }
+          recordVerifiedActivityForQuests(uid, source, sourceId);
+          replayed += 1;
+        }
+      } catch {
+        // Still offline or transient error; leave in pendingOfflineSources for next retry
+      }
+    }
+
+    const updated = loadSystemPopupState(uid);
+    return {
+      attempted: pending.length,
+      replayed,
+      remaining: updated.pendingOfflineSources?.length ?? 0,
+    };
+  },
+
   getGamificationLeaderboard: async (params?: {
     category?: import('../features/gamification/types.ts').GamificationLeaderboardCategory;
     page?: number;
@@ -5094,5 +5142,11 @@ export const api = {
       }
     ),
 };
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('online', () => {
+    void api.replayPendingOfflineXP().catch(() => undefined);
+  });
+}
 
 void auth;
