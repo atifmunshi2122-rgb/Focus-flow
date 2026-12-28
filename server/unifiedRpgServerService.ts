@@ -328,12 +328,24 @@ function extractValidIsoTimestamp(...candidates: Array<unknown>): string {
  * server-persisted records (matching legacy Hunter's 25 Coins/focus session +
  * 20/mastered topic + 10/completed task, capped at 2,500).
  */
-export function computeVerifiedLegacyCoinCap(db: DatabaseSchema, userId: string): number {
+export function computeVerifiedLegacyCoinCap(
+  db: DatabaseSchema,
+  userId: string,
+  state?: UnifiedServerState | null
+): number {
   const verifiedTopics = getVerifiedTopics(db, userId);
   const verifiedFocus = getVerifiedFocusSessions(db, userId);
   const verifiedTasks = getVerifiedTasks(db, userId);
-  const derived =
+  const dbDerived =
     verifiedFocus.length * 25 + verifiedTopics.length * 20 + verifiedTasks.length * 10;
+
+  const stateDerived = state
+    ? Math.max(0, Number(state.character.branchStats.combat.verifiedFocusSessions || 0)) * 25 +
+      Math.max(0, Number(state.character.branchStats.academic.topicsMastered || 0)) * 20 +
+      Math.max(0, Number(state.character.branchStats.combat.tasksCompleted || 0)) * 10
+    : 0;
+
+  const derived = Math.max(dbDerived, stateDerived);
   return Math.min(MAX_LEGACY_COIN_MIGRATION_CEILING, Math.max(0, Math.floor(derived)));
 }
 
@@ -1584,7 +1596,7 @@ export async function migrateServerLegacyHunterCoins(
   maxAllowedLegacyCoins: number;
   wallet: UniversalCoinWalletState;
 }> {
-  const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId);
+  const initialCap = computeVerifiedLegacyCoinCap(db, userId);
   const requested = Math.max(0, Math.floor(Number.isFinite(legacyCoins) ? legacyCoins : 0));
 
   return runUnifiedStateMutation<{
@@ -1593,6 +1605,10 @@ export async function migrateServerLegacyHunterCoins(
     maxAllowedLegacyCoins: number;
     wallet: UniversalCoinWalletState;
   }>(db, userId, (current) => {
+    const maxAllowedLegacyCoins = Math.max(
+      initialCap,
+      computeVerifiedLegacyCoinCap(db, userId, current)
+    );
     if (current.wallet.legacyCoinsMigrated) {
       return {
         next: current,

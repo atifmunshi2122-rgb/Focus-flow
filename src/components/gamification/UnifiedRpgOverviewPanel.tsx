@@ -14,6 +14,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  RefreshCw,
   ShieldCheck,
   Sparkles,
   BookOpen,
@@ -113,6 +114,8 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
   const [baselinePreview, setBaselinePreview] = useState<ServerBaselinePreview | null>(null);
   const [seedBusy, setSeedBusy] = useState(false);
   const [seedError, setSeedError] = useState<string | null>(null);
+  const [reconciling, setReconciling] = useState(false);
+  const reconciledMismatchKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     setDiagLoading(false);
@@ -423,6 +426,49 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
     validHubDiagnosticXp !== vm.serverXp;
   const anyXpMismatch = vm.xpSyncMismatch || hasDiagnosticHubMismatch;
   const effectiveDisplayStudyXp = vm.xpSyncMismatch ? vm.studyRpgXp : validHubDiagnosticXp;
+
+  const handleReconcileServerState = async () => {
+    if (reconciling || !firebaseUser?.uid) return;
+    const requestedUid = uid;
+    setReconciling(true);
+    try {
+      const fresh = await api.getUnifiedRpgProfile();
+      if (activeUidRef.current !== requestedUid) return;
+      if (fresh) {
+        setServerSnap(fresh);
+        saveUnifiedServerSnapshot(requestedUid, fresh);
+      }
+      onRetryServerProfile?.();
+      showToast('Refreshed Unified Server RPG baseline.', 'success');
+    } catch {
+      if (activeUidRef.current === requestedUid) {
+        showToast('Could not refresh Unified Server state. Please retry.', 'error');
+      }
+    } finally {
+      if (activeUidRef.current === requestedUid) {
+        setReconciling(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!anyXpMismatch || !firebaseUser?.uid || vm.serverXp === null || effectiveDisplayStudyXp === null) {
+      return;
+    }
+    const key = `${uid}:${vm.serverXp}:${effectiveDisplayStudyXp}`;
+    if (reconciledMismatchKeyRef.current === key) return;
+    reconciledMismatchKeyRef.current = key;
+    void api
+      .getUnifiedRpgProfile()
+      .then((fresh) => {
+        if (activeUidRef.current !== uid || !fresh) return;
+        setServerSnap(fresh);
+        saveUnifiedServerSnapshot(uid, fresh);
+      })
+      .catch(() => {
+        // Non-fatal; user can still click Reconcile & Refresh manually
+      });
+  }, [anyXpMismatch, firebaseUser?.uid, uid, vm.serverXp, effectiveDisplayStudyXp]);
   const mismatchSourceLabel = vm.xpSyncMismatch ? 'Study RPG XP' : 'Study RPG Hub XP';
 
   // Keep transport reachability distinct from XP parity so the UI never displays "SERVER SYNCED" beside "SYNC MISMATCH".
@@ -591,6 +637,18 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
               </p>
             </div>
           </div>
+          {firebaseUser?.uid && (
+            <ThemeButton
+              size="sm"
+              variant="secondary"
+              data-testid="reconcile-sync-mismatch-btn"
+              disabled={reconciling}
+              onClick={() => void handleReconcileServerState()}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${reconciling ? 'animate-spin' : ''}`} />
+              {reconciling ? 'Syncing…' : 'Reconcile & Refresh'}
+            </ThemeButton>
+          )}
         </div>
       )}
 

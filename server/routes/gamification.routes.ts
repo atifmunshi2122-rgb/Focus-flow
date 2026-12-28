@@ -173,7 +173,7 @@ gamificationRouter.get('/gamification/unified-profile', asyncHandler(async (req:
     const db = dbService.getRawDatabase();
     const state = await loadUnifiedServerState(db, userId);
     const timezone = getUserTimezone(db, userId);
-    const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId);
+    const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId, state);
     res.setHeader('Cache-Control', 'no-store');
     res.json(buildUnifiedProfileResponse(state, new Date().toISOString(), timezone, maxAllowedLegacyCoins));
   } catch (err) {
@@ -755,7 +755,7 @@ gamificationRouter.get('/gamification/unified-quests', asyncHandler(async (req: 
     const db = dbService.getRawDatabase();
     const state = await loadUnifiedServerState(db, userId);
     const timezone = getUserTimezone(db, userId);
-    const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId);
+    const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId, state);
     const profile = buildUnifiedProfileResponse(state, new Date().toISOString(), timezone, maxAllowedLegacyCoins);
     res.setHeader('Cache-Control', 'no-store');
     res.json({
