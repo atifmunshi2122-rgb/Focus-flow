@@ -9,32 +9,11 @@ interface HunterBriefingHudDecorProps {
   parallaxOffset?: { x: number; y: number };
 }
 
-/** Deterministic ambient energy dust coordinates (zero Math.random in render). */
-const AMBIENT_DUST: ReadonlyArray<{
-  left: string;
-  top: string;
-  size: number;
-  dx: string;
-  dy: string;
-  dur: string;
-  delay: string;
-  violet?: boolean;
-}> = [
-  { left: '8%', top: '18%', size: 2.5, dx: '8px', dy: '-22px', dur: '7.2s', delay: '0s' },
-  { left: '19%', top: '72%', size: 2, dx: '-6px', dy: '-18px', dur: '8.6s', delay: '1.1s', violet: true },
-  { left: '31%', top: '14%', size: 2, dx: '5px', dy: '-16px', dur: '6.8s', delay: '2.2s' },
-  { left: '46%', top: '84%', size: 2.5, dx: '-7px', dy: '-20px', dur: '9.1s', delay: '0.6s' },
-  { left: '58%', top: '12%', size: 2, dx: '7px', dy: '-15px', dur: '7.8s', delay: '1.8s', violet: true },
-  { left: '72%', top: '24%', size: 2.5, dx: '-5px', dy: '-22px', dur: '8.2s', delay: '0.4s' },
-  { left: '84%', top: '66%', size: 2, dx: '6px', dy: '-19px', dur: '7.5s', delay: '2.5s' },
-  { left: '92%', top: '22%', size: 2.5, dx: '-8px', dy: '-16px', dur: '8.9s', delay: '1.4s', violet: true },
-];
-
 /**
- * Original FocusFlow Hunter System HUD framing, corner brackets, opening energy pulse,
- * horizontal scanning beam, animated cyan/ice-blue border glow, subtle ambient particles,
- * floating energy dust, background scan line, multi-layer futuristic depth with desktop
- * pointer parallax (disabled on touch devices & reduced motion), and occasional perimeter wave.
+ * Original FocusFlow Hunter System HUD framing, angular corner brackets, one-shot
+ * opening energy ignition, one-shot horizontal scanning beam, thin luminous border,
+ * and restrained multi-layer depth with desktop pointer parallax (zero constant
+ * particle loops, disabled on touch devices & reduced motion).
  */
 export const HunterBriefingHudDecor: React.FC<HunterBriefingHudDecorProps> = ({
   accentHex,
@@ -44,41 +23,27 @@ export const HunterBriefingHudDecor: React.FC<HunterBriefingHudDecorProps> = ({
 }) => {
   const px = noAnim || isTouchDevice ? 0 : parallaxOffset.x;
   const py = noAnim || isTouchDevice ? 0 : parallaxOffset.y;
-  const dustParticles = isTouchDevice ? AMBIENT_DUST.slice(0, 3) : AMBIENT_DUST;
 
   return (
     <>
-      {/* Animated cyan/ice-blue outer border glow (GPU opacity breathing) */}
+      {/* Thin luminous HUD outer border */}
       <div
         aria-hidden="true"
-        className={`pointer-events-none absolute -inset-[1px] rounded-[1.5rem] border ${
-          noAnim ? 'opacity-55' : 'ff-hunter-border-glow'
-        }`}
+        className="pointer-events-none absolute -inset-[1px] rounded-[1.35rem] border opacity-75"
         style={{
-          borderColor: `${accentHex}99`,
-          boxShadow: `inset 0 0 24px ${accentHex}26, 0 0 26px ${accentHex}28`,
+          borderColor: `${accentHex}80`,
+          boxShadow: `inset 0 0 18px ${accentHex}1A`,
         }}
       />
 
-      {/* Occasional low-intensity energy wave around the main frame */}
-      {!noAnim && (
-        <div
-          aria-hidden="true"
-          className="ff-hunter-frame-wave pointer-events-none absolute -inset-1.5 rounded-[1.7rem] border"
-          style={{
-            borderColor: `${accentHex}55`,
-          }}
-        />
-      )}
-
-      {/* Multi-layer futuristic background glow planes with subtle desktop pointer parallax */}
+      {/* Restrained multi-layer glass-metal depth planes with subtle desktop pointer parallax */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 overflow-hidden rounded-[1.5rem]"
+        className="pointer-events-none absolute inset-0 overflow-hidden rounded-[1.35rem]"
       >
-        {/* Top atmospheric glow plane */}
+        {/* Top atmospheric horizon plane */}
         <div
-          className="absolute inset-x-0 top-0 h-56 transition-transform duration-300 ease-out will-change-transform"
+          className="absolute inset-x-0 top-0 h-48 transition-transform duration-300 ease-out will-change-transform"
           style={{
             transform:
               noAnim || isTouchDevice
@@ -89,22 +54,22 @@ export const HunterBriefingHudDecor: React.FC<HunterBriefingHudDecorProps> = ({
           }}
         >
           <div
-            className="absolute -left-16 -top-10 h-52 w-72 rounded-full blur-3xl opacity-28"
-            style={{ background: 'radial-gradient(circle, rgba(124,58,237,0.72) 0%, transparent 72%)' }}
+            className="absolute -left-16 -top-12 h-44 w-64 rounded-full blur-2xl opacity-16"
+            style={{ background: 'radial-gradient(circle, rgba(99,102,241,0.55) 0%, transparent 72%)' }}
           />
           <div
-            className="absolute -right-16 -top-10 h-52 w-72 rounded-full blur-3xl opacity-28"
-            style={{ background: 'radial-gradient(circle, rgba(99,102,241,0.72) 0%, transparent 72%)' }}
+            className="absolute -right-16 -top-12 h-44 w-64 rounded-full blur-2xl opacity-16"
+            style={{ background: 'radial-gradient(circle, rgba(124,58,237,0.52) 0%, transparent 72%)' }}
           />
           <div
-            className="absolute left-1/2 -top-12 h-48 w-[30rem] -translate-x-1/2 rounded-full blur-3xl opacity-35"
-            style={{ background: `radial-gradient(circle, ${accentHex} 0%, rgba(56,189,248,0.28) 45%, transparent 72%)` }}
+            className="absolute left-1/2 -top-14 h-40 w-[26rem] -translate-x-1/2 rounded-full blur-2xl opacity-22"
+            style={{ background: `radial-gradient(circle, ${accentHex} 0%, rgba(56,189,248,0.22) 45%, transparent 72%)` }}
           />
         </div>
 
-        {/* Deep lower depth glow layer (inverse subtle parallax for dimensional depth) */}
+        {/* Deep lower depth plane (inverse subtle parallax for dimensional depth) */}
         <div
-          className="absolute inset-x-0 bottom-0 h-44 transition-transform duration-300 ease-out will-change-transform"
+          className="absolute inset-x-0 bottom-0 h-36 transition-transform duration-300 ease-out will-change-transform"
           style={{
             transform:
               noAnim || isTouchDevice
@@ -115,12 +80,8 @@ export const HunterBriefingHudDecor: React.FC<HunterBriefingHudDecorProps> = ({
           }}
         >
           <div
-            className="absolute left-1/4 -bottom-16 h-44 w-80 rounded-full blur-3xl opacity-16"
+            className="absolute left-1/4 -bottom-16 h-36 w-72 rounded-full blur-2xl opacity-12"
             style={{ background: `radial-gradient(circle, ${accentHex} 0%, transparent 72%)` }}
-          />
-          <div
-            className="absolute right-1/4 -bottom-16 h-44 w-80 rounded-full blur-3xl opacity-14"
-            style={{ background: 'radial-gradient(circle, rgba(56,189,248,0.6) 0%, transparent 72%)' }}
           />
         </div>
       </div>
@@ -128,7 +89,7 @@ export const HunterBriefingHudDecor: React.FC<HunterBriefingHudDecorProps> = ({
       {/* Subtle architectural HUD grid + fine scanning-line texture */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 rounded-[1.5rem] opacity-[0.065]"
+        className="pointer-events-none absolute inset-0 rounded-[1.35rem] opacity-[0.045]"
         style={{
           backgroundImage:
             'linear-gradient(rgba(148,163,184,0.35) 1px, transparent 1px), linear-gradient(90deg, rgba(148,163,184,0.35) 1px, transparent 1px)',
@@ -137,103 +98,40 @@ export const HunterBriefingHudDecor: React.FC<HunterBriefingHudDecorProps> = ({
       />
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 rounded-[1.5rem] opacity-[0.04]"
+        className="pointer-events-none absolute inset-0 rounded-[1.35rem] opacity-[0.03]"
         style={{
           backgroundImage:
             'repeating-linear-gradient(0deg, transparent, transparent 3px, rgba(186,230,253,0.45) 3px, rgba(186,230,253,0.45) 4px)',
         }}
       />
 
-      {/* Slow ambient background particles & floating energy dust */}
+      {/* One-shot opening sequence: subtle energy ignition + single horizontal scanning beam */}
       {!noAnim && (
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 overflow-hidden rounded-[1.5rem] transition-transform duration-300 ease-out will-change-transform"
-          style={{
-            transform: isTouchDevice
-              ? 'translate3d(0px, 0px, 0)'
-              : parallaxOffset.x !== 0 || parallaxOffset.y !== 0
-                ? `translate3d(${px * 0.45}px, ${py * 0.45}px, 0)`
-                : 'translate3d(calc(var(--ff-px, 0px) * 0.45), calc(var(--ff-py, 0px) * 0.45), 0)',
-          }}
+          className="pointer-events-none absolute inset-0 overflow-hidden rounded-[1.35rem]"
         >
-          {dustParticles.map((p, idx) => (
-            <span
-              key={idx}
-              className="ff-hunter-dust absolute rounded-full"
-              style={
-                {
-                  left: p.left,
-                  top: p.top,
-                  width: `${p.size}px`,
-                  height: `${p.size}px`,
-                  backgroundColor: p.violet ? '#A78BFA' : accentHex,
-                  boxShadow: `0 0 8px ${p.violet ? 'rgba(167,139,250,0.8)' : accentHex}`,
-                  '--ff-dust-dx': p.dx,
-                  '--ff-dust-dy': p.dy,
-                  '--ff-dust-dur': p.dur,
-                  '--ff-dust-delay': p.delay,
-                } as React.CSSProperties
-              }
-            />
-          ))}
-
-          {/* Restrained slow ambient scanning line in the background */}
-          <div
-            className="ff-hunter-ambient-scan absolute inset-x-0 top-0 h-16"
-            style={{
-              background: `linear-gradient(180deg, transparent 0%, ${accentHex}16 50%, transparent 100%)`,
-            }}
-          />
-        </div>
-      )}
-
-      {/* Opening sequence: Center blue energy pulse + Horizontal scanning beam + Moving border sweeps */}
-      {!noAnim && (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 overflow-hidden rounded-[1.5rem]"
-        >
-          {/* Step 2: Subtle blue energy pulse in the center */}
+          {/* Step 2: Subtle one-shot energy ignition in the center */}
           <motion.div
-            initial={{ opacity: 0, scale: 0.45 }}
-            animate={{ opacity: [0, 0.52, 0], scale: [0.45, 1.35, 1.65] }}
-            transition={{ duration: HUNTER_TIMING.centerPulse, delay: 0.06, ease: HUNTER_EASE_OUT }}
-            className="absolute left-1/2 top-1/2 h-64 w-64 -translate-x-1/2 -translate-y-1/2 rounded-full blur-2xl"
+            initial={{ opacity: 0, scale: 0.5 }}
+            animate={{ opacity: [0, 0.38, 0], scale: [0.5, 1.25, 1.5] }}
+            transition={{ duration: HUNTER_TIMING.centerPulse, delay: 0.04, ease: HUNTER_EASE_OUT }}
+            className="absolute left-1/2 top-1/2 h-56 w-56 -translate-x-1/2 -translate-y-1/2 rounded-full blur-2xl"
             style={{
-              background: `radial-gradient(circle, ${accentHex}88 0%, rgba(56,189,248,0.28) 45%, transparent 72%)`,
+              background: `radial-gradient(circle, ${accentHex}70 0%, rgba(56,189,248,0.22) 45%, transparent 72%)`,
             }}
           />
 
-          {/* Step 4: One-shot horizontal scanning beam traveling across the interface */}
+          {/* Step 3: One-shot horizontal scanning beam traveling across the HUD frame */}
           <motion.div
             initial={{ y: '-20%', opacity: 0 }}
-            animate={{ y: '1080%', opacity: [0, 0.85, 0.65, 0] }}
-            transition={{ duration: HUNTER_TIMING.scanBeam, delay: 0.16, ease: HUNTER_EASE_OUT }}
-            className="absolute inset-x-0 top-0 h-10 will-change-transform"
+            animate={{ y: '1080%', opacity: [0, 0.72, 0.45, 0] }}
+            transition={{ duration: HUNTER_TIMING.scanBeam, delay: 0.12, ease: HUNTER_EASE_OUT }}
+            className="absolute inset-x-0 top-0 h-8 will-change-transform"
             style={{
-              background: `linear-gradient(180deg, transparent 0%, ${accentHex}2E 45%, rgba(224,242,254,0.65) 52%, transparent 100%)`,
+              background: `linear-gradient(180deg, transparent 0%, ${accentHex}26 45%, rgba(224,242,254,0.5) 52%, transparent 100%)`,
             }}
           />
-
-          {/* Moving light sweep along top & bottom panel borders */}
-          <div className="absolute inset-x-0 top-0 h-[2px] overflow-hidden">
-            <div
-              className="ff-hunter-edge-sweep h-full w-1/2"
-              style={{
-                background: `linear-gradient(90deg, transparent 0%, ${accentHex} 50%, transparent 100%)`,
-              }}
-            />
-          </div>
-          <div className="absolute inset-x-0 bottom-0 h-[2px] overflow-hidden">
-            <div
-              className="ff-hunter-edge-sweep h-full w-1/2"
-              style={{
-                animationDelay: '3.8s',
-                background: `linear-gradient(90deg, transparent 0%, #7DD3FC 50%, transparent 100%)`,
-              }}
-            />
-          </div>
         </div>
       )}
 

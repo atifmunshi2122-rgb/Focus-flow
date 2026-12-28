@@ -34,7 +34,10 @@ export interface CompactPriorityMissionItem {
   sourceKind: 'task' | 'quest';
   title: string;
   typeLabel: string;
+  categoryLabel?: string;
   sourceModuleLabel?: string;
+  priorityLabel?: string;
+  dueLabel?: string;
   subtaskProgressLabel?: string;
   completed: boolean;
   status: 'active' | 'available' | 'completed';
@@ -105,8 +108,8 @@ export function buildCompactDailyObjective(params: {
     const category = (topTask.task.category || '').trim();
     const description =
       qualifiers.length > 0 && category
-        ? `${category} • ${qualifiers[0]}`
-        : qualifiers[0] || (category ? `${category} • Your main priority for today.` : 'Your main priority for today.');
+        ? `${category} · ${qualifiers[0]}`
+        : qualifiers[0] || (category ? `${category} · Your main priority for today.` : 'Your main priority for today.');
 
     return {
       eyebrow,
@@ -148,7 +151,7 @@ export function buildCompactDailyObjective(params: {
       eyebrow,
       title: upcomingTask.task.title,
       description: upcomingTask.task.dueDate
-        ? `Upcoming • ${upcomingTask.task.dueDate.slice(0, 10)}`
+        ? `Upcoming · ${upcomingTask.task.dueDate.slice(0, 10)}`
         : 'Upcoming mission queued for you.',
       isActive: false,
       sourceKind: 'upcoming',
@@ -226,6 +229,22 @@ function resolveTaskSourceModule(task: {
   return cat || 'Task';
 }
 
+function resolveDistinctCategory(rawCategory: string | undefined, sourceModuleLabel: string): string | undefined {
+  const trimmed = (rawCategory || '').trim();
+  if (!trimmed) return undefined;
+  const lower = trimmed.toLowerCase();
+  const moduleLower = sourceModuleLabel.toLowerCase();
+  if (
+    lower === moduleLower ||
+    (moduleLower === 'study os' && (lower === 'study' || lower === 'learning')) ||
+    (moduleLower === 'habit os' && (lower === 'habit' || lower === 'habits')) ||
+    (moduleLower === 'health os' && (lower === 'health' || lower === 'fitness' || lower === 'wellness'))
+  ) {
+    return undefined;
+  }
+  return trimmed;
+}
+
 export function buildCompactPriorityMissions(params: {
   quests: BriefingQuestSummary;
   tasksSummary: BriefingTasksSummary;
@@ -242,30 +261,49 @@ export function buildCompactPriorityMissions(params: {
   const tomorrowStr = getTomorrowDateKey(todayStr);
 
   const candidates: CompactPriorityMissionItem[] = [];
+  const seenIds = new Set<string>();
+  const pushUnique = (candidate: CompactPriorityMissionItem) => {
+    if (seenIds.has(candidate.id)) return;
+    seenIds.add(candidate.id);
+    candidates.push(candidate);
+  };
 
   // 1. Live active/overdue/due-today/high-priority unfinished tasks (no fabricated XP!)
   const activeTaskList = [...tasksSummary.priorityTasks, ...tasksSummary.remainingTasks];
   for (const item of activeTaskList) {
+    if (item.task.status === 'completed') continue;
     const dueKey = typeof item.task.dueDate === 'string' ? item.task.dueDate.slice(0, 10) : '';
     const isTomorrow = Boolean(item.isUpcoming && tomorrowStr && dueKey === tomorrowStr);
     const sourceModuleLabel = resolveTaskSourceModule(
       item.task as { category?: string; topicId?: string; subjectCode?: string }
     );
+    const categoryLabel = resolveDistinctCategory(item.task.category, sourceModuleLabel);
+    const dueLabel = item.isOverdue
+      ? 'Overdue'
+      : item.isDueToday
+        ? 'Due Today'
+        : isTomorrow
+          ? 'Due Tomorrow'
+          : dueKey || undefined;
+    const priorityLabel = item.task.priority === 'high' ? 'High Priority' : undefined;
     const subtaskProgressLabel =
       item.subtaskTotal > 0 ? `${item.subtaskDone}/${item.subtaskTotal} subtasks` : undefined;
+
     const typeParts = [sourceModuleLabel];
-    if (item.isOverdue) typeParts.push('Overdue');
-    else if (item.isDueToday) typeParts.push('Today');
-    else if (isTomorrow) typeParts.push('Tomorrow');
-    else if (item.task.priority === 'high') typeParts.push('High');
+    if (categoryLabel) typeParts.push(categoryLabel);
+    if (dueLabel) typeParts.push(dueLabel);
+    if (priorityLabel) typeParts.push(priorityLabel);
     if (subtaskProgressLabel) typeParts.push(subtaskProgressLabel);
 
-    candidates.push({
+    pushUnique({
       id: `task:${item.task.id}`,
       sourceKind: 'task',
       title: item.task.title,
-      typeLabel: typeParts.join(' • '),
+      typeLabel: typeParts.join(' · '),
+      categoryLabel,
       sourceModuleLabel,
+      priorityLabel,
+      dueLabel,
       subtaskProgressLabel,
       completed: false,
       status: 'active',
@@ -281,12 +319,13 @@ export function buildCompactPriorityMissions(params: {
 
   // 2. Live daily quests (carrying genuine quest rewardXP only when > 0)
   for (const quest of [...quests.activeDaily, ...quests.availableDaily]) {
+    if (quest.status === 'completed') continue;
     const { progress, target } = getQuestProgressCounts(quest);
-    candidates.push({
+    pushUnique({
       id: `quest:${quest.id}`,
       sourceKind: 'quest',
       title: quest.title,
-      typeLabel: quest.status === 'active' ? 'Quest Center • Active' : 'Quest Center • Daily',
+      typeLabel: quest.status === 'active' ? 'Quest Center · Active' : 'Quest Center · Daily',
       sourceModuleLabel: 'Quest Center',
       completed: false,
       status: quest.status === 'active' ? 'active' : 'available',
@@ -299,26 +338,38 @@ export function buildCompactPriorityMissions(params: {
 
   // 3. Upcoming tasks only if still helpful after active tasks and daily quests
   for (const item of tasksSummary.upcomingTasks) {
+    if (item.task.status === 'completed') continue;
     const dueKey = typeof item.task.dueDate === 'string' ? item.task.dueDate.slice(0, 10) : '';
     const isTomorrow = Boolean(tomorrowStr && dueKey === tomorrowStr);
     const sourceModuleLabel = resolveTaskSourceModule(
       item.task as { category?: string; topicId?: string; subjectCode?: string }
     );
+    const categoryLabel = resolveDistinctCategory(item.task.category, sourceModuleLabel);
+    const dueLabel = isTomorrow ? 'Due Tomorrow' : dueKey || 'Upcoming';
+    const priorityLabel = item.task.priority === 'high' ? 'High Priority' : undefined;
     const subtaskProgressLabel =
       item.subtaskTotal > 0 ? `${item.subtaskDone}/${item.subtaskTotal} subtasks` : undefined;
-    const typeParts = [sourceModuleLabel, isTomorrow ? 'Tomorrow' : dueKey || 'Upcoming'];
+
+    const typeParts = [sourceModuleLabel];
+    if (categoryLabel) typeParts.push(categoryLabel);
+    typeParts.push(dueLabel);
+    if (priorityLabel) typeParts.push(priorityLabel);
     if (subtaskProgressLabel) typeParts.push(subtaskProgressLabel);
 
-    candidates.push({
+    pushUnique({
       id: `task:${item.task.id}`,
       sourceKind: 'task',
       title: item.task.title,
-      typeLabel: typeParts.join(' • '),
+      typeLabel: typeParts.join(' · '),
+      categoryLabel,
       sourceModuleLabel,
+      priorityLabel,
+      dueLabel,
       subtaskProgressLabel,
       completed: false,
       status: 'active',
       isTomorrow,
+      isHighPriority: item.task.priority === 'high',
       progress: item.subtaskTotal > 0 ? item.subtaskDone : 0,
       target: item.subtaskTotal > 0 ? item.subtaskTotal : 1,
       deadlineAt: dueKey || undefined,

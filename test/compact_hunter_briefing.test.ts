@@ -9,9 +9,17 @@ import {
   buildCompactPriorityMissions,
   MAX_COMPACT_PRIORITY_MISSIONS,
 } from '../src/features/gamification/systemPopup/compactBriefingModel.ts';
-import { classifyBriefingTasks } from '../src/features/gamification/systemPopup/dailyMissionBriefing.ts';
+import {
+  acceptAllEligibleDailyQuests,
+  classifyBriefingTasks,
+} from '../src/features/gamification/systemPopup/dailyMissionBriefing.ts';
+import {
+  acceptQuest,
+  createDefaultSystemPopupState,
+  saveSystemPopupState,
+  type SystemQuest,
+} from '../src/features/gamification/systemPopup/systemPopupStore.ts';
 import type { Task } from '../src/types/index.ts';
-import type { SystemQuest } from '../src/features/gamification/systemPopup/systemPopupStore.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -89,6 +97,58 @@ describe('Compact Hunter System Daily Briefing Redesign', () => {
     assert.deepEqual(vm.stats, { level: 8, totalXP: 1940, streakDays: 5 });
   });
 
+  it('handles 0, 1, 2, and >3 priority missions plus long titles and hourly_checkin mode cleanly', () => {
+    const todayStr = '2026-12-27';
+    const emptyQuests = { activeDaily: [], availableDaily: [], completedDaily: [], weeklyQuests: [] };
+
+    // 1 mission total -> promoted to objective, still shown once cleanly when it is the sole candidate
+    const oneTaskSummary = classifyBriefingTasks({
+      tasks: [
+        makeTask({
+          id: 't_long',
+          title: 'Complete Distributed Systems Consensus Protocol Paper Reading & Verification Notes for Seminar',
+          dueDate: todayStr,
+          priority: 'high',
+        }),
+      ],
+      ownerUid: 'uid_counts',
+      todayStr,
+    });
+    const oneVm = buildCompactBriefingViewModel({
+      quests: emptyQuests,
+      tasksSummary: oneTaskSummary,
+      todayStr,
+      mode: 'hourly_checkin',
+      stats: { level: 3, totalXP: 420, streakDays: 1 },
+    });
+    assert.equal(oneVm.objective.eyebrow, 'CURRENT FOCUS CHECK');
+    assert.equal(oneVm.missions.length, 1);
+    assert.equal(oneVm.remainingMissionCount, 0);
+    assert.equal(oneVm.missions[0].dueLabel, 'Due Today');
+    assert.equal(oneVm.missions[0].priorityLabel, 'High Priority');
+    assert.ok(oneVm.missions[0].typeLabel.includes('Due Today'));
+    assert.ok(oneVm.missions[0].typeLabel.includes('High Priority'));
+
+    // 2 additional missions beyond objective -> shows 2 rows, 0 remaining
+    const threeTasksSummary = classifyBriefingTasks({
+      tasks: [
+        makeTask({ id: 't_main', title: 'Main Objective', dueDate: '2026-12-26', priority: 'high' }),
+        makeTask({ id: 't_a', title: 'Second Task', dueDate: todayStr }),
+        makeTask({ id: 't_b', title: 'Third Task', priority: 'high' }),
+      ],
+      ownerUid: 'uid_counts',
+      todayStr,
+    });
+    const twoVm = buildCompactBriefingViewModel({
+      quests: emptyQuests,
+      tasksSummary: threeTasksSummary,
+      todayStr,
+      stats: { level: 3, totalXP: 420, streakDays: 2 },
+    });
+    assert.equal(twoVm.missions.length, 2);
+    assert.equal(twoVm.remainingMissionCount, 0);
+  });
+
   it('keeps real rewardXP on daily quests and handles empty/unavailable states honestly without mock values', () => {
     const todayStr = '2026-12-27';
     const emptyTasks = classifyBriefingTasks({
@@ -156,9 +216,50 @@ describe('Compact Hunter System Daily Briefing Redesign', () => {
     assert.equal(tsProgress.percent, 50);
   });
 
-  it('compact modal removes dashboard clutter, preserves a11y/motion hygiene, and ships zero mockup numbers', () => {
+  it('accepting a single quest or accepting all daily quests never awards XP or Coins', () => {
+    const mem = new Map<string, string>();
+    const origLs = globalThis.localStorage;
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => mem.get(k) ?? null,
+        setItem: (k: string, v: string) => mem.set(k, String(v)),
+        removeItem: (k: string) => mem.delete(k),
+        clear: () => mem.clear(),
+      },
+    });
+
+    try {
+      const uid = 'uid_accept_zero_xp';
+      const initial = createDefaultSystemPopupState(uid, new Date().toISOString(), 'Asia/Kolkata');
+      saveSystemPopupState(initial);
+
+      const firstDaily = initial.quests.find((q) => q.cadence === 'daily' && q.status === 'available');
+      assert.ok(firstDaily, 'expected an available daily quest');
+
+      const single = acceptQuest(uid, firstDaily.id);
+      assert.equal(single.state.totalXP, initial.totalXP);
+      assert.equal(single.state.level, initial.level);
+      assert.equal(
+        single.state.quests.find((q) => q.id === firstDaily.id)?.status,
+        'active'
+      );
+
+      const all = acceptAllEligibleDailyQuests(uid, firstDaily.periodKey ?? '');
+      assert.equal(all.state.totalXP, initial.totalXP);
+      assert.equal(all.state.level, initial.level);
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: origLs });
+    }
+  });
+
+  it('compact modal enforces 5-section hierarchy, removes voice console & dashboard clutter, and preserves a11y/motion hygiene', () => {
     const modalSrc = fs.readFileSync(
       path.join(ROOT, 'src/features/gamification/systemPopup/DailyMissionBriefingModal.tsx'),
+      'utf8'
+    );
+    const decorSrc = fs.readFileSync(
+      path.join(ROOT, 'src/features/gamification/systemPopup/HunterBriefingHudDecor.tsx'),
       'utf8'
     );
     const popupSrc = fs.readFileSync(
@@ -166,21 +267,28 @@ describe('Compact Hunter System Daily Briefing Redesign', () => {
       'utf8'
     );
 
-    // Clutter removed from popup (preserved elsewhere)
+    // Clutter removed from popup (preserved in dedicated destinations)
     assert.equal(modalSrc.includes('SYSTEM VOICE CONSOLE'), false);
+    assert.equal(modalSrc.includes('TEST VOICE'), false);
     assert.equal(modalSrc.includes('Accept All Daily'), false);
     assert.equal(modalSrc.includes('briefing-mission-category'), false);
     assert.equal(modalSrc.includes('ACTIVE QUESTS'), false);
     assert.equal(modalSrc.includes('max-w-[1280px]'), false);
 
-    // Core compact structure present
+    // No constant ambient particle loops in briefing HUD decor
+    assert.equal(decorSrc.includes('AMBIENT_DUST'), false);
+    assert.equal(decorSrc.includes('ff-hunter-dust'), false);
+
+    // Core 5-section compact structure & balanced desktop width (900px) present
+    assert.ok(modalSrc.includes('lg:max-w-[900px]'));
     assert.ok(modalSrc.includes('WELCOME BACK, HUNTER.'));
     assert.ok(modalSrc.includes('PRIORITY MISSIONS'));
     assert.ok(modalSrc.includes('START FOCUS SESSION'));
     assert.ok(modalSrc.includes('VIEW ALL MISSIONS'));
     assert.ok(modalSrc.includes('ObjectiveHorizonBackdropSvg'));
+    assert.ok(modalSrc.includes('ACCEPTED'));
 
-    // Zero hardcoded mockup values from the PDF illustration
+    // Zero hardcoded mockup values from the visual concept
     assert.equal(modalSrc.includes('2,450'), false);
     assert.equal(modalSrc.includes('Complete Math Module 1'), false);
     assert.equal(modalSrc.includes("Revise today's notes"), false);
@@ -192,40 +300,28 @@ describe('Compact Hunter System Daily Briefing Redesign', () => {
     assert.ok(popupSrc.includes('stats={briefingStats}'));
     assert.ok(popupSrc.includes('onToggleMute={handleToggleMute}'));
 
-    // 5 scrolling/overflow/layout regressions fixed:
-    // 1. Pinned non-scrolling header above scroll body (emblem + close button never overlap/scroll away)
+    // Scrolling/overflow/layout invariants preserved
     assert.ok(modalSrc.includes('shrink-0 flex items-center justify-between gap-3 border-b'));
-    // 2. Single scroll body strictly disables horizontal overflow
     assert.ok(modalSrc.includes('overflow-y-auto overflow-x-hidden overscroll-contain'));
-    // 3. Background scroll locked and restored cleanly on unmount
     assert.ok(modalSrc.includes("bodyEl.style.position = 'fixed'"));
     assert.ok(modalSrc.includes('window.scrollTo(0, scrollY)'));
-    // 4. Decor/glow clipped outside scroll container (no negative inset inside scroll area)
-    assert.equal(modalSrc.includes('-inset-1 rounded-2xl blur-md'), false);
-    // 5. Mission titles wrap up to 2 lines with full-title hover tooltip
     assert.ok(modalSrc.includes('title={item.title}'));
-    assert.ok(modalSrc.includes('line-clamp-2 break-words text-[13px] font-bold leading-snug'));
+    assert.ok(modalSrc.includes('line-clamp-2 break-words'));
 
-    // 6. Compact voice recovery controls (PLAY VOICE / REPLAY / STOP / TEST VOICE + truthful status)
-    assert.ok(modalSrc.includes('PLAY VOICE'));
-    assert.ok(modalSrc.includes('REPLAY'));
-    assert.ok(modalSrc.includes('STOP'));
-    assert.ok(modalSrc.includes('TEST VOICE'));
-    assert.ok(modalSrc.includes('describeSystemVoiceFailure'));
-    assert.ok(modalSrc.includes('Speech unsupported in this browser'));
-    assert.ok(modalSrc.includes('Voice disabled in settings'));
-    assert.ok(modalSrc.includes('Voice muted'));
-
-    // 7. Truthful online/cached status gating, date/timezone header, SYSTEM INITIALIZED, and 01/02/03 ordinals
+    // Truthful online/cached status gating, date/timezone header, SYSTEM INITIALIZED, and 01/02/03 ordinals
     assert.ok(modalSrc.includes("const showOnlineBadge = tasksSourceLabel === 'live' && !tasksError;"));
     assert.ok(modalSrc.includes("const showCachedBadge = tasksSourceLabel === 'cached' && !tasksError;"));
     assert.ok(modalSrc.includes('SYSTEM INITIALIZED'));
     assert.ok(modalSrc.includes("String(idx + 1).padStart(2, '0')"));
     assert.ok(modalSrc.includes('{todayStr}'));
     assert.ok(modalSrc.includes('{timezone}'));
+
+    // Conditional autoplay recovery preserved in header without cluttering footer
+    assert.ok(modalSrc.includes('PLAY VOICE'));
+    assert.ok(modalSrc.includes('describeSystemVoiceFailure'));
   });
 
-  it('attributes Study OS, Habit OS, Health OS, and Quest Center source modules plus real subtask progress', () => {
+  it('attributes Study OS, Habit OS, Health OS, and Quest Center source modules plus distinct category & subtask progress', () => {
     const todayStr = '2026-12-27';
     const tasksSummary = classifyBriefingTasks({
       tasks: [
@@ -233,14 +329,16 @@ describe('Compact Hunter System Daily Briefing Redesign', () => {
         makeTask({
           id: 't_study',
           title: 'Revise B-Trees',
-          category: 'Study',
+          category: 'Revision',
+          subjectCode: 'DBMS',
           dueDate: todayStr,
+          priority: 'high',
           subtasks: [
             { id: 's1', title: 'Read notes', done: true },
             { id: 's2', title: 'Solve 5 problems', done: false },
             { id: 's3', title: 'Flashcards', done: false },
           ],
-        }),
+        } as Partial<Task> & { id: string; title: string }),
         makeTask({ id: 't_habit', title: 'Evening Reading Habit', category: 'Habit', priority: 'high' }),
         makeTask({ id: 't_health', title: '30m Mobility Session', category: 'Health', priority: 'medium' }),
       ],
@@ -263,8 +361,14 @@ describe('Compact Hunter System Daily Briefing Redesign', () => {
 
     assert.equal(vm.missions.length, 3);
     assert.equal(vm.missions[0].sourceModuleLabel, 'Study OS');
+    assert.equal(vm.missions[0].categoryLabel, 'Revision');
+    assert.equal(vm.missions[0].priorityLabel, 'High Priority');
+    assert.equal(vm.missions[0].dueLabel, 'Due Today');
     assert.equal(vm.missions[0].subtaskProgressLabel, '1/3 subtasks');
     assert.ok(vm.missions[0].typeLabel.includes('Study OS'));
+    assert.ok(vm.missions[0].typeLabel.includes('Revision'));
+    assert.ok(vm.missions[0].typeLabel.includes('Due Today'));
+    assert.ok(vm.missions[0].typeLabel.includes('High Priority'));
     assert.ok(vm.missions[0].typeLabel.includes('1/3 subtasks'));
 
     assert.equal(vm.missions[1].sourceModuleLabel, 'Habit OS');
