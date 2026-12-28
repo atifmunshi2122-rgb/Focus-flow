@@ -13,7 +13,6 @@ import {
 import { useStudyAvatarAnimation } from '../../features/study-room/useStudyAvatarAnimation.ts';
 import {
   applyHumanoidProceduralPose,
-  inspectRigCapabilities,
   type ProceduralPoseActivity,
   type RigCapabilities,
 } from '../../features/study-room/humanoidRigController.ts';
@@ -22,7 +21,20 @@ import {
   disposeClonedAvatarMaterials,
   inferMaterialProfile,
 } from '../../features/avatar/avatarMaterialService.ts';
+import {
+  applyAvatarAccessories,
+  disposeAvatarAccessories,
+} from '../../features/avatar/avatarAccessoryBuilder.ts';
+import {
+  inspectAvatarCapabilities,
+  type AvatarModelCapabilities,
+} from '../../features/avatar/avatarCapabilities.ts';
+import {
+  createExpressionRuntimeState,
+  updateAvatarExpressionsAndGaze,
+} from '../../features/avatar/avatarExpressionController.ts';
 import type { UserAvatarCustomization } from '../../features/avatar/avatar-catalog.ts';
+import type { VisualQualityId } from '../../features/visual-effects/qualityProfiles.ts';
 import './StudyAvatar.css';
 
 export type { StudyActivity };
@@ -44,6 +56,9 @@ export interface StudyAvatarProps {
   poseMode?: 'standing' | 'seated' | 'sleeping';
   animationOverrides?: Partial<Record<StudyActivity, string>>;
   customization?: UserAvatarCustomization;
+  qualityId?: VisualQualityId;
+  reducedMotion?: boolean;
+  visible?: boolean;
   isLive?: boolean;
   isSelected?: boolean;
   subtitle?: string;
@@ -52,6 +67,7 @@ export interface StudyAvatarProps {
   emoteEvent?: AvatarEmoteEvent | null;
   onSelect?: () => void;
   onRigInspected?: (capabilities: RigCapabilities) => void;
+  onCapabilitiesInspected?: (capabilities: AvatarModelCapabilities) => void;
   onLoadError?: (errorMessage: string) => void;
 }
 
@@ -125,6 +141,9 @@ function StudyAvatarMesh({
   poseMode = 'standing',
   animationOverrides,
   customization,
+  qualityId,
+  reducedMotion = false,
+  visible = true,
   isLive = false,
   isSelected = false,
   subtitle,
@@ -133,154 +152,40 @@ function StudyAvatarMesh({
   emoteEvent = null,
   onSelect,
   onRigInspected,
+  onCapabilitiesInspected,
 }: StudyAvatarProps) {
   const rootRef = useRef<Group>(null!);
   const modelGroupRef = useRef<Group>(null!);
   const seenEmotesRef = useRef<Set<string>>(new Set());
+  const exprStateRef = useRef(createExpressionRuntimeState());
   const [activeEmote, setActiveEmote] = useState<AvatarEmote | null>(null);
 
   const { scene, animations } = useGLTF(modelUrl);
 
   // Clone models safely so multiple users can share the same cached GLB without sharing skeleton or material state.
   const clonedScene = useMemo(() => SkeletonUtils.clone(scene) as THREE.Group, [scene]);
-  const rigCapabilities = useMemo(() => inspectRigCapabilities(clonedScene), [clonedScene]);
+  const modelCapabilities = useMemo(
+    () => inspectAvatarCapabilities(clonedScene, animations, modelUrl),
+    [clonedScene, animations, modelUrl]
+  );
+  const rigCapabilities = modelCapabilities.rig;
 
   useEffect(() => {
     onRigInspected?.(rigCapabilities);
-  }, [rigCapabilities, onRigInspected]);
+    onCapabilitiesInspected?.(modelCapabilities);
+  }, [rigCapabilities, modelCapabilities, onRigInspected, onCapabilitiesInspected]);
 
-  // Apply anime lighting material enhancements, user-specific colors & accessories onto cloned scene
+  // Apply upgraded PBR/MeshPhysicalMaterial enhancements, user-specific colors & accessories onto cloned scene
   useEffect(() => {
     const profileId = inferMaterialProfile(modelUrl);
-    applyAvatarMaterialCustomization(clonedScene, profileId, customization);
-
-    // Attach optional 3D accessories onto Head (supports both Bone in rigged GLB and Mesh in unrigged GLB)
-    const headObj = clonedScene.getObjectByName('Head');
-    if (headObj) {
-      const prevAcc = headObj.getObjectByName('CustomAccessories');
-      if (prevAcc) headObj.remove(prevAcc);
-
-      const accList = customization?.accessories || [];
-      if (accList.length > 0) {
-        const accGroup = new THREE.Group();
-        accGroup.name = 'CustomAccessories';
-
-        // Compute head anchor offset: for Mesh heads (unrigged), geometry vertices live in world space
-        let anchorX = 0;
-        let anchorY = 0.115;
-        let anchorZ = 0.135;
-        let headRadius = 0.155;
-        if ((headObj as THREE.Mesh).isMesh) {
-          const box = new THREE.Box3().setFromObject(headObj);
-          const center = new THREE.Vector3();
-          const size = new THREE.Vector3();
-          box.getCenter(center);
-          box.getSize(size);
-          headObj.worldToLocal(center);
-          anchorX = center.x;
-          anchorY = center.y + size.y * 0.04;
-          anchorZ = center.z + size.z * 0.46;
-          headRadius = Math.max(0.12, size.x * 0.52);
-        }
-
-        if (accList.includes('glasses')) {
-          const frameMat = new THREE.MeshStandardMaterial({ color: '#1e293b', metalness: 0.7, roughness: 0.25 });
-          [-0.046, 0.046].forEach((lx) => {
-            const lens = new THREE.Mesh(new THREE.TorusGeometry(0.024, 0.0038, 8, 18), frameMat);
-            lens.position.set(anchorX + lx, anchorY, anchorZ);
-            accGroup.add(lens);
-          });
-          const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.004, 0.004), frameMat);
-          bridge.position.set(anchorX, anchorY, anchorZ + 0.003);
-          accGroup.add(bridge);
-        }
-
-        if (accList.includes('headphones')) {
-          const hpMat = new THREE.MeshStandardMaterial({ color: '#6366f1', metalness: 0.5, roughness: 0.3 });
-          const band = new THREE.Mesh(new THREE.TorusGeometry(headRadius, 0.011, 10, 24, Math.PI), hpMat);
-          band.position.set(anchorX, anchorY + 0.015, anchorZ - headRadius * 0.85);
-          accGroup.add(band);
-          [-headRadius, headRadius].forEach((ex) => {
-            const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.022, 14), hpMat);
-            cup.rotation.z = Math.PI / 2;
-            cup.position.set(anchorX + ex, anchorY - 0.005, anchorZ - headRadius * 0.85);
-            accGroup.add(cup);
-          });
-        }
-
-        if (accList.includes('ribbon')) {
-          const ribbonMat = new THREE.MeshStandardMaterial({ color: '#f43f5e', roughness: 0.4, metalness: 0.1 });
-          const knot = new THREE.Mesh(new THREE.SphereGeometry(0.018, 10, 10), ribbonMat);
-          knot.position.set(anchorX + headRadius * 0.58, anchorY + headRadius * 0.72, anchorZ - headRadius * 0.55);
-          accGroup.add(knot);
-          [-1, 1].forEach((side) => {
-            const wing = new THREE.Mesh(new THREE.ConeGeometry(0.028, 0.055, 8), ribbonMat);
-            wing.rotation.z = side * 1.15;
-            wing.position.set(
-              anchorX + headRadius * 0.58 + side * 0.026,
-              anchorY + headRadius * 0.72,
-              anchorZ - headRadius * 0.55
-            );
-            accGroup.add(wing);
-          });
-        }
-
-        if (accList.includes('cat_ears')) {
-          const outerMat = new THREE.MeshStandardMaterial({
-            color: customization?.hairColor || '#1e293b',
-            roughness: 0.45,
-          });
-          const innerMat = new THREE.MeshStandardMaterial({ color: '#fda4af', roughness: 0.5 });
-          [-1, 1].forEach((side) => {
-            const ear = new THREE.Mesh(new THREE.ConeGeometry(0.038, 0.085, 4), outerMat);
-            ear.position.set(anchorX + side * headRadius * 0.56, anchorY + headRadius * 0.92, anchorZ - headRadius * 0.65);
-            ear.rotation.z = -side * 0.28;
-            ear.rotation.y = side * 0.25;
-            accGroup.add(ear);
-            const inner = new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.055, 4), innerMat);
-            inner.position.set(anchorX + side * headRadius * 0.56, anchorY + headRadius * 0.91, anchorZ - headRadius * 0.61);
-            inner.rotation.z = -side * 0.28;
-            accGroup.add(inner);
-          });
-        }
-
-        if (accList.includes('beanie')) {
-          const beanieColor = customization?.outfitPrimary || customization?.outfitColor || '#334155';
-          const beanieMat = new THREE.MeshStandardMaterial({ color: beanieColor, roughness: 0.82 });
-          const dome = new THREE.Mesh(
-            new THREE.SphereGeometry(headRadius * 1.04, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.52),
-            beanieMat
-          );
-          dome.position.set(anchorX, anchorY + 0.02, anchorZ - headRadius * 0.82);
-          accGroup.add(dome);
-          const cuff = new THREE.Mesh(new THREE.TorusGeometry(headRadius * 1.03, 0.02, 8, 24), beanieMat);
-          cuff.rotation.x = Math.PI / 2;
-          cuff.position.set(anchorX, anchorY + 0.025, anchorZ - headRadius * 0.82);
-          accGroup.add(cuff);
-        }
-
-        if (accList.includes('halo')) {
-          const haloMat = new THREE.MeshStandardMaterial({
-            color: '#fbbf24',
-            emissive: '#f59e0b',
-            emissiveIntensity: 1.4,
-            metalness: 0.6,
-            roughness: 0.2,
-          });
-          const halo = new THREE.Mesh(new THREE.TorusGeometry(headRadius * 0.82, 0.011, 10, 32), haloMat);
-          halo.rotation.x = Math.PI / 2;
-          halo.position.set(anchorX, anchorY + headRadius * 1.38, anchorZ - headRadius * 0.8);
-          accGroup.add(halo);
-        }
-
-        headObj.add(accGroup);
-      }
-    }
+    applyAvatarMaterialCustomization(clonedScene, profileId, customization, { qualityId });
+    applyAvatarAccessories(clonedScene, customization);
 
     return () => {
+      disposeAvatarAccessories(clonedScene);
       disposeClonedAvatarMaterials(clonedScene);
     };
-  }, [clonedScene, modelUrl, customization]);
+  }, [clonedScene, modelUrl, customization, qualityId]);
 
   const { actions, names } = useAnimations(animations, rootRef);
 
@@ -323,27 +228,44 @@ function StudyAvatarMesh({
     activity: clipActivity,
     preferredAnimation: animationOverrides?.[clipActivity],
     activeEmote,
-    enabled: !forceProceduralPose,
+    enabled: !forceProceduralPose && !reducedMotion,
   });
 
-  // Reusable rig-capability-aware animation controller
-  useFrame(({ clock }, delta) => {
-    if (!modelGroupRef.current) return;
-    if (animationName && !forceProceduralPose) {
+  // Reusable rig-capability-aware animation + eye-tracking + expression controller
+  useFrame(({ clock, camera }, delta) => {
+    if (!modelGroupRef.current || !visible) return;
+    const elapsedTime = clock.getElapsedTime();
+
+    if (animationName && !forceProceduralPose && !reducedMotion) {
       modelGroupRef.current.position.y = modelPosition[1];
       modelGroupRef.current.rotation.x = 0;
       modelGroupRef.current.rotation.z = 0;
-      return;
+    } else {
+      applyHumanoidProceduralPose({
+        modelGroup: modelGroupRef.current,
+        basePositionY: modelPosition[1],
+        capabilities: rigCapabilities,
+        activity,
+        poseMode,
+        activeEmote,
+        elapsedTime,
+        deltaSeconds: delta,
+        reducedMotion,
+        enableIK: modelCapabilities.supportsIK,
+      });
     }
-    applyHumanoidProceduralPose({
-      modelGroup: modelGroupRef.current,
-      basePositionY: modelPosition[1],
-      capabilities: rigCapabilities,
-      activity,
-      poseMode,
-      activeEmote,
-      elapsedTime: clock.getElapsedTime(),
+
+    updateAvatarExpressionsAndGaze({
+      root: clonedScene,
+      capabilities: modelCapabilities,
+      state: exprStateRef.current,
+      expression: customization?.expression ?? 'neutral',
+      gazeMode: customization?.eyeGazeMode ?? 'camera',
+      cameraPosition: camera.position,
+      elapsedTime,
       deltaSeconds: delta,
+      visible,
+      reducedMotion,
     });
   });
 
