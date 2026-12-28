@@ -1,6 +1,8 @@
 import React from 'react';
+import { motion } from 'motion/react';
 import { CheckCircle2, Crown, Gift, Lock, Shield, Sparkles } from 'lucide-react';
 import { buildRankEvolutionLadder } from '../../features/gamification/virusRpgEngine.ts';
+import { useMotionPreferences } from '../ui/MotionPrimitives.tsx';
 import { VirusBadge, VirusCard, VirusProgressBar } from './VirusPrimitives.tsx';
 import { VIRUS_UI } from './virusTheme.ts';
 import { TrophyArtIcon, type TrophyArtVariant } from './TrophyArtIcons.tsx';
@@ -34,6 +36,7 @@ export const RankEvolutionSection: React.FC<RankEvolutionSectionProps> = ({
   activeCustomTitle,
   onSelectTitle,
 }) => {
+  const { isDisabled } = useMotionPreferences();
   const ladder = buildRankEvolutionLadder(currentLevel);
   const unlockedCount = ladder.filter((t) => t.status !== 'upcoming').length;
   const nextTier = ladder.find((t) => t.status === 'upcoming') || null;
@@ -41,7 +44,7 @@ export const RankEvolutionSection: React.FC<RankEvolutionSectionProps> = ({
 
   return (
     <section aria-label="Rank Evolution" className="space-y-4">
-      <VirusCard className="p-5 space-y-4">
+      <VirusCard className="p-5 space-y-4 border-violet-400/20 bg-gradient-to-br from-[#0B1021] via-[#090D1B] to-[#0E1428]">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-[#F4F5FA] flex items-center gap-2">
@@ -104,16 +107,27 @@ export const RankEvolutionSection: React.FC<RankEvolutionSectionProps> = ({
           const tierArt = RANK_TIER_ARTS[Math.min(idx, RANK_TIER_ARTS.length - 1)];
 
           return (
-            <div
+            <motion.div
               key={tier.level}
-              className={`group ${VIRUS_UI.card} p-4 flex flex-col justify-between gap-3 transition-colors ${
+              initial={isDisabled ? false : { opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={
+                isDisabled ? { duration: 0 } : { duration: 0.25, delay: Math.min(idx * 0.03, 0.2) }
+              }
+              className={`group relative overflow-hidden ${VIRUS_UI.card} p-4 flex flex-col justify-between gap-3 transition-all ${
                 isCurrent
-                  ? 'border-[var(--virus-accent-border,rgba(152,120,255,0.5))] bg-[#182238]/75'
+                  ? 'border-violet-400/55 bg-gradient-to-br from-[#131B36] via-[#0E1428] to-[#0B1021] shadow-[0_0_28px_-10px_rgba(152,120,255,0.45)]'
                   : isUnlocked
-                    ? 'border-emerald-500/25'
-                    : 'opacity-80'
+                    ? 'border-emerald-500/25 hover:border-violet-400/30'
+                    : 'opacity-70 bg-[#080C18]/90'
               }`}
             >
+              {isCurrent && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-violet-400/70 to-transparent"
+                />
+              )}
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-mono font-semibold text-[#929CB1] uppercase tracking-wider">
@@ -176,7 +190,7 @@ export const RankEvolutionSection: React.FC<RankEvolutionSectionProps> = ({
                   </span>
                 )}
               </div>
-            </div>
+            </motion.div>
           );
         })}
       </div>

@@ -171,7 +171,9 @@ export default function AchievementCard({
   return (
     <div
       className={`group w-full text-left p-4 ${VIRUS_UI.cardInteractive} ${
-        isCompleted ? 'border-emerald-500/30' : ''
+        isCompleted
+          ? 'border-violet-400/35 bg-gradient-to-br from-[#101730] via-[#0B1021] to-[#080D1B] shadow-[0_0_24px_-12px_rgba(152,120,255,0.35)]'
+          : 'opacity-75 bg-[#070B16]/90 border-[#1A233A]'
       }`}
     >
       <div className="flex items-start gap-3.5">

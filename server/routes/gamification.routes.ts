@@ -17,6 +17,7 @@ import {
 } from '../gamificationFirestoreStore.js';
 import {
   getServerBaselinePreview,
+  reconcileServerUnifiedXpWithBaseline,
   seedBaselineGamificationStateOnce,
 } from '../gamificationBaselineService.js';
 import {
@@ -271,6 +272,37 @@ gamificationRouter.post('/gamification/seed-baseline', asyncHandler(async (req: 
       return;
     }
     res.status(500).json({ error: 'Failed to seed server gamification baseline' });
+  }
+}));
+
+gamificationRouter.post('/gamification/reconcile-baseline', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+
+  try {
+    const db = dbService.getRawDatabase();
+    const rec = await reconcileServerUnifiedXpWithBaseline(db, userId);
+    const state = await loadUnifiedServerState(db, userId);
+    const timezone = getUserTimezone(db, userId);
+    const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId, state);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      reconciled: rec.reconciled,
+      xpDelta: rec.xpDelta,
+      previousOverallXp: rec.previousOverallXp,
+      currentOverallXp: rec.currentOverallXp,
+      authoritativeBaselineXp: rec.authoritativeBaselineXp,
+      profile: buildUnifiedProfileResponse(state, new Date().toISOString(), timezone, maxAllowedLegacyCoins),
+    });
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to reconcile gamification baseline' });
   }
 }));
 

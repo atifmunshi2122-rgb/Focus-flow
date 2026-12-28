@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { motion, useReducedMotion } from 'motion/react';
 import {
   Bell,
   CheckCircle2,
@@ -69,6 +70,7 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
 }) => {
   const { user, firebaseUser, showToast, setCurrentTab } = useApp();
   const uid = resolveOwnerUid(firebaseUser?.uid, user?.id);
+  const osReducedMotion = useReducedMotion();
 
   const [state, setState] = useState<SystemPopupState>(() => loadSystemPopupState(uid));
   const [serverSnap, setServerSnap] = useState<UnifiedServerHydrationSnapshot | null>(() =>
@@ -331,7 +333,7 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
 
   return (
     <div id="unified-quest-center" className="space-y-4">
-      <ThemeCard className="p-5 space-y-4">
+      <ThemeCard className="p-5 space-y-4 border-violet-400/20 bg-gradient-to-br from-[#0B1021] via-[#090D1B] to-[#0D1326]">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-base font-bold flex items-center gap-2">
@@ -632,14 +634,43 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
             const isVerified = def.verificationSource === 'verified_event';
             const isClaimed = entry?.status === 'claimed';
             const isReady = entry?.status === 'completed';
+            const questTier =
+              def.cadence === 'weekly'
+                ? 'Main Quest'
+                : def.category === 'habits' || def.category === 'personal'
+                ? 'Side Quest'
+                : 'Daily Quest';
+            const questTierTone =
+              questTier === 'Main Quest'
+                ? 'border-violet-400/35 bg-violet-500/15 text-violet-200'
+                : questTier === 'Daily Quest'
+                ? 'border-sky-400/35 bg-sky-500/15 text-sky-200'
+                : 'border-slate-500/35 bg-slate-500/15 text-slate-300';
 
             return (
-              <div
+              <motion.div
                 key={def.id}
-                className="min-w-0 overflow-hidden rounded-xl border border-current/10 p-3.5 space-y-2 text-xs"
+                layout={!state.prefs.animationsDisabled && !osReducedMotion}
+                transition={{
+                  duration: state.prefs.animationsDisabled || osReducedMotion ? 0 : 0.22,
+                }}
+                className={`min-w-0 overflow-hidden rounded-xl border p-3.5 space-y-2 text-xs transition-all ${
+                  isClaimed
+                    ? 'border-emerald-500/35 bg-emerald-500/[0.06]'
+                    : isReady
+                    ? 'border-violet-400/50 bg-[#121933]/90 shadow-[0_0_24px_-12px_rgba(152,120,255,0.5)]'
+                    : 'border-white/10 bg-[#0A0F1F]/75 hover:border-violet-400/30'
+                }`}
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0 flex-1 basis-[180px]">
+                    <div className="flex items-center gap-1.5 flex-wrap mb-1">
+                      <span
+                        className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${questTierTone}`}
+                      >
+                        {questTier}
+                      </span>
+                    </div>
                     <div className="font-semibold flex items-center gap-1.5 min-w-0">
                       {isVerified ? (
                         <ShieldCheck className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
@@ -674,9 +705,15 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
                       {remaining > 0 ? ` · ${remaining} left` : ''}
                     </span>
                   </div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-current/10">
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
                     <div
-                      className="h-full rounded-full bg-cyan-400 transition-all duration-300"
+                      className={`h-full rounded-full transition-all duration-300 ${
+                        isClaimed
+                          ? 'bg-emerald-400'
+                          : isReady
+                          ? 'bg-gradient-to-r from-violet-400 to-sky-400'
+                          : 'bg-cyan-400'
+                      }`}
                       style={{ width: `${pct}%` }}
                     />
                   </div>
@@ -684,7 +721,9 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                   <span className="text-[10px] opacity-65 min-w-0 flex-1">
-                    {isVerified
+                    {isClaimed
+                      ? 'Verified & rewarded by server'
+                      : isVerified
                       ? 'Auto-tracked from verified server events'
                       : 'Personal habit check-in (no verified rewards)'}
                   </span>
@@ -705,7 +744,7 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
                     </ThemeButton>
                   )}
                 </div>
-              </div>
+              </motion.div>
             );
           })}
         </div>

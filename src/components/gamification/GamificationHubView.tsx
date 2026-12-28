@@ -1013,8 +1013,12 @@ export const GamificationHubView: React.FC = () => {
   return (
     <div
       style={getVirusAccentStyle(virusPrefs.accentId)}
-      className={`${VIRUS_UI.canvas} rounded-2xl border border-[#1E2942] p-3.5 sm:p-6 space-y-5`}
+      className={`${VIRUS_UI.canvas} relative overflow-hidden rounded-2xl border border-violet-400/15 p-3.5 sm:p-6 space-y-5 shadow-[0_20px_50px_-24px_rgba(0,0,0,0.9)]`}
     >
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 h-64 bg-[radial-gradient(ellipse_at_top,rgba(139,92,246,0.12),transparent_68%)]"
+      />
       {/* Celebration Banner */}
       <AnimatePresence>
         {celebrationBanner && (
@@ -1069,34 +1073,26 @@ export const GamificationHubView: React.FC = () => {
         </div>
       )}
 
-      {/* Player Hero */}
-      {loading && !profile ? (
-        <div className="h-40 rounded-2xl border border-[#1E2942] bg-[#121A2B] animate-pulse" />
-      ) : (
-        <GamificationHUD
-          progress={progress}
-          streak={profile?.currentStreak ?? 0}
-          dailyXP={profile?.dailyXP ?? 0}
-          leaderboardRank={lbCurrentUserRank}
-          playerName={firebaseUser?.displayName || user?.name}
-          playerAvatarUrl={firebaseUser?.photoURL || user?.avatarUrl}
-          customTitle={virusPrefs.customTitle}
-          favoriteAchievements={favoriteAchievements}
-          unreadNotifications={unreadNotifications}
-          onOpenAchievements={() => setSubTab('achievements')}
-          onOpenLeaderboard={() => setSubTab('leaderboard')}
-          onOpenNotifications={() => setNotifOpen(true)}
-          onOpenPersonalize={() => setPersonalizeOpen(true)}
-          onSelectAchievement={setSelectedAchievement}
-        />
-      )}
+      {/* 1. Primary Hero: Unified Character Identity */}
+      <UnifiedRpgOverviewPanel
+        authoritativeStudyXp={serverComparableXp}
+        authoritativeHydrated={!loading && serverComparableXp !== null}
+        localMissionBonusXp={localMissionBonusXp}
+        hunterState={hunterAcademicSummary.hunter}
+        legacyCoins={hunterAcademicSummary.coins}
+        serverSnapshotVerified={unifiedProfileVerified}
+        serverProfileError={unifiedProfileError}
+        serverProfileLoading={unifiedProfileLoading}
+        onRetryServerProfile={() => setUnifiedRetrySeq((n) => n + 1)}
+        onOpenPassport={() => setCurrentTab('achievement_passport')}
+      />
 
       {/* Sub-Navigation */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div
           role="tablist"
           aria-label="Virus Study RPG sections"
-          className="flex items-center gap-1 overflow-x-auto no-scrollbar bg-[#121A2B] p-1 rounded-xl border border-[#1E2942] max-w-full"
+          className="flex items-center gap-1 overflow-x-auto no-scrollbar bg-[#0B1021]/95 p-1 rounded-xl border border-[#1E2942] max-w-full"
         >
           {(
             [
@@ -1126,8 +1122,8 @@ export const GamificationHubView: React.FC = () => {
                 onClick={() => setSubTab(t.id)}
                 className={`cursor-pointer px-3 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
                   active
-                    ? 'bg-[var(--virus-accent,#9878FF)] text-[#0B1020]'
-                    : 'text-[#929CB1] hover:text-[#F4F5FA] hover:bg-[#182238]'
+                    ? 'bg-[var(--virus-accent,#9878FF)] text-[#060913]'
+                    : 'text-[#929CB1] hover:text-[#F4F5FA] hover:bg-[#131B33]'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -1164,18 +1160,27 @@ export const GamificationHubView: React.FC = () => {
         </div>
       </div>
 
-      <UnifiedRpgOverviewPanel
-        authoritativeStudyXp={serverComparableXp}
-        authoritativeHydrated={!loading && serverComparableXp !== null}
-        localMissionBonusXp={localMissionBonusXp}
-        hunterState={hunterAcademicSummary.hunter}
-        legacyCoins={hunterAcademicSummary.coins}
-        serverSnapshotVerified={unifiedProfileVerified}
-        serverProfileError={unifiedProfileError}
-        serverProfileLoading={unifiedProfileLoading}
-        onRetryServerProfile={() => setUnifiedRetrySeq((n) => n + 1)}
-        onOpenPassport={() => setCurrentTab('achievement_passport')}
-      />
+      {/* 2. Study RPG & Quick Actions Strip */}
+      {loading && !profile ? (
+        <div className="h-32 rounded-2xl border border-[#1E2942] bg-[#0B1021] animate-pulse" />
+      ) : (
+        <GamificationHUD
+          progress={progress}
+          streak={profile?.currentStreak ?? 0}
+          dailyXP={profile?.dailyXP ?? 0}
+          leaderboardRank={lbCurrentUserRank}
+          playerName={firebaseUser?.displayName || user?.name}
+          playerAvatarUrl={firebaseUser?.photoURL || user?.avatarUrl}
+          customTitle={virusPrefs.customTitle}
+          favoriteAchievements={favoriteAchievements}
+          unreadNotifications={unreadNotifications}
+          onOpenAchievements={() => setSubTab('achievements')}
+          onOpenLeaderboard={() => setSubTab('leaderboard')}
+          onOpenNotifications={() => setNotifOpen(true)}
+          onOpenPersonalize={() => setPersonalizeOpen(true)}
+          onSelectAchievement={setSelectedAchievement}
+        />
+      )}
 
       {/* Section Stage */}
       <AnimatePresence mode="wait">

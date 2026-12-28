@@ -1,6 +1,8 @@
 import React from 'react';
+import { motion } from 'motion/react';
 import { BookOpen, CheckCircle2, Clock, Flame, Sparkles, Target } from 'lucide-react';
 import type { DailyMission } from '../../features/gamification/virusRpgEngine.ts';
+import { useMotionPreferences } from '../ui/MotionPrimitives.tsx';
 import { VirusBadge, VirusCard, VirusProgressBar } from './VirusPrimitives.tsx';
 import { VIRUS_UI } from './virusTheme.ts';
 
@@ -28,11 +30,12 @@ export const DailyMissionsPanel: React.FC<DailyMissionsPanelProps> = ({
   onOpenQuestCenter,
   compact = false,
 }) => {
+  const { isDisabled } = useMotionPreferences();
   const completedCount = missions.filter((m) => m.completed).length;
   const claimedCount = missions.filter((m) => m.claimed).length;
 
   return (
-    <VirusCard className="p-4 sm:p-5 space-y-4">
+    <VirusCard className="p-4 sm:p-5 space-y-4 border-violet-400/15 bg-gradient-to-br from-[#0B1021] via-[#090D1B] to-[#0D1326]">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-sm font-semibold text-[#F4F5FA] flex items-center gap-2">
@@ -75,13 +78,15 @@ export const DailyMissionsPanel: React.FC<DailyMissionsPanelProps> = ({
           const canClaim = m.completed && !m.claimed;
 
           return (
-            <div
+            <motion.div
               key={m.id}
-              className={`${VIRUS_UI.elevated} p-3.5 flex flex-col justify-between gap-3 transition-colors ${
+              layout={!isDisabled}
+              transition={isDisabled ? { duration: 0 } : { duration: 0.22 }}
+              className={`${VIRUS_UI.elevated} p-3.5 flex flex-col justify-between gap-3 transition-all hover:border-violet-400/35 ${
                 m.claimed
-                  ? 'border-emerald-500/30 bg-emerald-500/[0.04]'
+                  ? 'border-emerald-500/35 bg-emerald-500/[0.06]'
                   : canClaim
-                    ? 'border-[var(--virus-accent-border,rgba(152,120,255,0.45))]'
+                    ? 'border-violet-400/50 shadow-[0_0_20px_-10px_rgba(152,120,255,0.45)]'
                     : ''
               }`}
             >
@@ -136,7 +141,7 @@ export const DailyMissionsPanel: React.FC<DailyMissionsPanelProps> = ({
                   )}
                 </div>
               </div>
-            </div>
+            </motion.div>
           );
         })}
       </div>

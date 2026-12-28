@@ -17,9 +17,6 @@ import {
   RefreshCw,
   ShieldCheck,
   Sparkles,
-  BookOpen,
-  Swords,
-  Coins,
   Eye,
   Award,
   ChevronDown,
@@ -38,7 +35,7 @@ import {
   type SanitizedGamificationSyncDiagnostic,
   type ServerBaselinePreview,
 } from '../../lib/api.ts';
-import { ThemeBadge, ThemeButton, ThemeCard } from '../ui/ThemePrimitives.tsx';
+import { ThemeBadge, ThemeButton } from '../ui/ThemePrimitives.tsx';
 import {
   loadUnifiedCharacterProgress,
   loadUnifiedServerSnapshot,
@@ -54,7 +51,9 @@ import {
   getUnifiedRpgViewModel,
   saveCachedAuthoritativeStudyXp,
 } from '../../features/gamification/unified/unifiedRpgViewModel.ts';
+import type { GameThemeId } from '../../features/gamification/gameMode/gameModeStore.ts';
 import type { HunterSystemState } from '../../features/gamification/hunterSystemEngine.ts';
+import { HunterIdentityHeroFrame } from './HunterIdentityHeroFrame.tsx';
 
 interface UnifiedRpgOverviewPanelProps {
   worldId?: string;
@@ -432,17 +431,22 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
     const requestedUid = uid;
     setReconciling(true);
     try {
-      const fresh = await api.getUnifiedRpgProfile();
+      const res = await api.reconcileGamificationBaseline();
       if (activeUidRef.current !== requestedUid) return;
-      if (fresh) {
-        setServerSnap(fresh);
-        saveUnifiedServerSnapshot(requestedUid, fresh);
+      if (res?.profile) {
+        setServerSnap(res.profile);
+        saveUnifiedServerSnapshot(requestedUid, res.profile);
       }
       onRetryServerProfile?.();
-      showToast('Refreshed Unified Server RPG baseline.', 'success');
+      showToast(
+        res?.reconciled
+          ? `Reconciled Unified Server XP (+${res.xpDelta.toLocaleString()} XP) from verified Firestore records.`
+          : 'Refreshed Unified Server RPG baseline.',
+        'success'
+      );
     } catch {
       if (activeUidRef.current === requestedUid) {
-        showToast('Could not refresh Unified Server state. Please retry.', 'error');
+        showToast('Could not reconcile Unified Server state. Please retry.', 'error');
       }
     } finally {
       if (activeUidRef.current === requestedUid) {
@@ -459,11 +463,11 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
     if (reconciledMismatchKeyRef.current === key) return;
     reconciledMismatchKeyRef.current = key;
     void api
-      .getUnifiedRpgProfile()
-      .then((fresh) => {
-        if (activeUidRef.current !== uid || !fresh) return;
-        setServerSnap(fresh);
-        saveUnifiedServerSnapshot(uid, fresh);
+      .reconcileGamificationBaseline()
+      .then((res) => {
+        if (activeUidRef.current !== uid || !res?.profile) return;
+        setServerSnap(res.profile);
+        saveUnifiedServerSnapshot(uid, res.profile);
       })
       .catch(() => {
         // Non-fatal; user can still click Reconcile & Refresh manually
@@ -487,105 +491,128 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
           : { tone: 'neutral' as const, label: 'Local / Offline' };
 
   return (
-    <ThemeCard className="p-5 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-indigo-500/15 text-indigo-300 shrink-0">
-            <ShieldCheck className="w-5 h-5" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <h3 className="text-base font-bold text-[var(--ff-text-primary)]">
-                Unified Character Identity
-              </h3>
-              <ThemeBadge tone="info">21-Stage Rank</ThemeBadge>
-              <ThemeBadge tone={syncBadge.tone}>{syncBadge.label}</ThemeBadge>
-              {anyXpMismatch && (
-                <ThemeBadge tone="warning">SYNC MISMATCH</ThemeBadge>
-              )}
-              {formattedUpdatedAt && hasCachedServerSnapshot && (
-                <span className="text-[10px] font-mono text-[var(--ff-text-muted)]">
-                  Snapshot: {formattedUpdatedAt}
-                </span>
-              )}
-              {vm.eligibleForNextTrial && (
-                <ThemeBadge tone="warning">Trial Ready</ThemeBadge>
-              )}
+    <div className="space-y-4">
+      <HunterIdentityHeroFrame
+        worldId={(selectedWorld as GameThemeId) || 'solo_leveling'}
+        playerName={firebaseUser?.displayName || user?.name}
+        playerAvatarUrl={firebaseUser?.photoURL || user?.avatarUrl}
+        rankId={vm.rankTierId}
+        rankLabel={vm.rankLabel}
+        rankStageOrder={vm.rankStageOrder}
+        overallLevel={vm.overallLevel}
+        overallXp={vm.overallXp}
+        currentLevelXp={vm.currentLevelXp}
+        levelXpRequired={vm.levelXpRequired}
+        progressPercent={vm.progressPercent}
+        nextStageLabel={vm.nextStageLabel}
+        coins={displayedCoins}
+        academicStats={vm.academic}
+        combatStats={vm.combat}
+        localMissionBonusXp={localMissionBonusXp}
+        footerSlot={
+          localMissionBonusXp > 0 ? (
+            <div
+              className="text-[11px] text-slate-400 pt-1 border-t border-white/5"
+              data-testid="local-mission-bonus-note"
+            >
+              +{localMissionBonusXp.toLocaleString()} XP local Daily Missions (browser-only, excluded from server parity)
             </div>
-            <p className="text-xs text-[var(--ff-text-muted)]">
-              Single Overall XP, infinite Level &amp; Coin Wallet — Academic &amp; Combat are contribution branches.
-            </p>
+          ) : undefined
+        }
+        isLoading={vm.isLoading}
+        headerBadges={
+          <>
+            <div className="w-8 h-8 rounded-lg flex items-center justify-center bg-violet-500/15 border border-violet-400/25 text-violet-300 shrink-0">
+              <ShieldCheck className="w-4 h-4" />
+            </div>
+            <h3 className="text-base font-bold text-[#F4F5FA]">
+              Unified Character Identity
+            </h3>
+            <ThemeBadge tone="info">21-Stage Rank</ThemeBadge>
+            <ThemeBadge tone={syncBadge.tone}>{syncBadge.label}</ThemeBadge>
+            {anyXpMismatch && (
+              <ThemeBadge tone="warning">SYNC MISMATCH</ThemeBadge>
+            )}
+            {formattedUpdatedAt && hasCachedServerSnapshot && (
+              <span className="text-[10px] font-mono text-slate-400">
+                Snapshot: {formattedUpdatedAt}
+              </span>
+            )}
+            {vm.eligibleForNextTrial && (
+              <ThemeBadge tone="warning">Trial Ready</ThemeBadge>
+            )}
+          </>
+        }
+        headerActions={
+          <>
+            {vm.eligibleForNextTrial && (
+              <ThemeButton
+                size="sm"
+                variant="primary"
+                disabled={trialBusy || mutationsBlocked}
+                title={mutationsBlocked ? 'Refresh and verify the server profile before completing a trial.' : undefined}
+                onClick={() => void handleCompleteTrial()}
+              >
+                <Award className="w-3.5 h-3.5 mr-1.5" />
+                {trialBusy ? 'Completing Trial…' : 'Complete Promotion Trial'}
+              </ThemeButton>
+            )}
+            <ThemeBadge tone="neutral">
+              <Sparkles className="w-3 h-3 mr-1 inline" />
+              {vm.skillPointsAvailable} SP available
+            </ThemeBadge>
+            {Boolean(firebaseUser?.uid) && (
+              <ThemeButton
+                size="sm"
+                variant="secondary"
+                disabled={diagLoading}
+                data-testid="inspect-server-state-btn"
+                title="Read-only check of users/{uid}/gamification/state (1 Firestore doc read, zero UIDs or tokens exposed)."
+                onClick={() => void handleInspectServerState()}
+              >
+                <Search className="w-3.5 h-3.5 mr-1.5" />
+                {diagLoading ? 'Inspecting…' : 'Inspect Server State'}
+              </ThemeButton>
+            )}
+            {onOpenPassport && (
+              <ThemeButton size="sm" variant="ghost" onClick={onOpenPassport}>
+                <Eye className="w-3.5 h-3.5 mr-1.5" />
+                QR Passport
+              </ThemeButton>
+            )}
+          </>
+        }
+        worldSelector={
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+            {Object.values(UNIFIED_THEME_PRESENTATION).map((w) => {
+              const prettyLabel =
+                w.worldId === 'minimal_rpg'
+                  ? 'Minimal RPG'
+                  : w.worldId
+                      .split('_')
+                      .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+                      .join(' ');
+              return (
+                <button
+                  key={w.worldId}
+                  type="button"
+                  onClick={() => {
+                    setSelectedWorld(w.worldId);
+                    onWorldChange?.(w.worldId);
+                  }}
+                  className={`cursor-pointer px-3 py-1.5 rounded-lg text-xs font-medium border shrink-0 whitespace-nowrap transition-colors ${
+                    selectedWorld === w.worldId
+                      ? 'border-violet-400/50 bg-violet-500/20 text-[#F4F5FA]'
+                      : 'border-white/10 bg-[#0A0F1F]/70 text-slate-400 hover:text-slate-200 hover:border-white/20'
+                  }`}
+                >
+                  {prettyLabel}
+                </button>
+              );
+            })}
           </div>
-        </div>
-
-        <div className="flex items-center gap-2 flex-wrap">
-          {vm.eligibleForNextTrial && (
-            <ThemeButton
-              size="sm"
-              variant="primary"
-              disabled={trialBusy || mutationsBlocked}
-              title={mutationsBlocked ? 'Refresh and verify the server profile before completing a trial.' : undefined}
-              onClick={() => void handleCompleteTrial()}
-            >
-              <Award className="w-3.5 h-3.5 mr-1.5" />
-              {trialBusy ? 'Completing Trial…' : 'Complete Promotion Trial'}
-            </ThemeButton>
-          )}
-          <ThemeBadge tone="neutral">
-            <Sparkles className="w-3 h-3 mr-1 inline" />
-            {vm.skillPointsAvailable} SP available
-          </ThemeBadge>
-          {Boolean(firebaseUser?.uid) && (
-            <ThemeButton
-              size="sm"
-              variant="secondary"
-              disabled={diagLoading}
-              data-testid="inspect-server-state-btn"
-              title="Read-only check of users/{uid}/gamification/state (1 Firestore doc read, zero UIDs or tokens exposed)."
-              onClick={() => void handleInspectServerState()}
-            >
-              <Search className="w-3.5 h-3.5 mr-1.5" />
-              {diagLoading ? 'Inspecting…' : 'Inspect Server State'}
-            </ThemeButton>
-          )}
-          {onOpenPassport && (
-            <ThemeButton size="sm" variant="ghost" onClick={onOpenPassport}>
-              <Eye className="w-3.5 h-3.5 mr-1.5" />
-              QR Passport
-            </ThemeButton>
-          )}
-        </div>
-      </div>
-
-      {/* World / Theme selector — changes presentation labels ONLY, never XP/Level/Rank/Coins */}
-      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-        {Object.values(UNIFIED_THEME_PRESENTATION).map((w) => {
-          const prettyLabel =
-            w.worldId === 'minimal_rpg'
-              ? 'Minimal RPG'
-              : w.worldId
-                  .split('_')
-                  .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-                  .join(' ');
-          return (
-            <button
-              key={w.worldId}
-              type="button"
-              onClick={() => {
-                setSelectedWorld(w.worldId);
-                onWorldChange?.(w.worldId);
-              }}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium border shrink-0 whitespace-nowrap transition-colors ${
-                selectedWorld === w.worldId
-                  ? 'border-[var(--ff-accent)] bg-[var(--ff-accent)]/15 text-[var(--ff-text-primary)]'
-                  : 'border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)] text-[var(--ff-text-muted)]'
-              }`}
-            >
-              {prettyLabel}
-            </button>
-          );
-        })}
-      </div>
+        }
+      />
 
       {/* Explicit API Error Banner (never masquerade a failed fetch as Server Synced) */}
       {serverProfileError && (
@@ -852,77 +879,6 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
         </div>
       )}
 
-      {/* Single Player Status Plate (loading skeleton prevents Level 1 / 0 XP flash) */}
-      {vm.isLoading ? (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 animate-pulse">
-          <div className="h-24 rounded-xl bg-slate-700/25 border border-[var(--ff-border-color)]" />
-          <div className="h-24 rounded-xl bg-slate-700/25 border border-[var(--ff-border-color)]" />
-          <div className="h-24 rounded-xl bg-slate-700/25 border border-[var(--ff-border-color)]" />
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <div className="p-4 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)] space-y-1">
-            <div className="text-[11px] uppercase tracking-wider text-[var(--ff-text-muted)] font-semibold">
-              Overall Level &amp; Rank
-            </div>
-            <div
-              className="text-lg sm:text-xl font-black text-[var(--ff-text-primary)] break-words"
-              data-testid="unified-level-rank"
-            >
-              Lv.{vm.overallLevel} · {vm.rankLabel}
-            </div>
-            <div className="text-xs text-[var(--ff-text-muted)]" data-testid="unified-xp-readout">
-              {vm.overallXp.toLocaleString()} XP · {vm.currentLevelXp.toLocaleString()} /{' '}
-              {vm.levelXpRequired.toLocaleString()} ({vm.progressPercent}%)
-            </div>
-            <div className="w-full h-1.5 rounded-full bg-slate-700/40 overflow-hidden mt-2">
-              <div
-                className="h-full bg-indigo-400 transition-all"
-                style={{ width: `${vm.progressPercent}%` }}
-              />
-            </div>
-            {localMissionBonusXp > 0 && (
-              <div
-                className="text-[10px] text-[var(--ff-text-muted)] pt-1"
-                data-testid="local-mission-bonus-note"
-              >
-                +{localMissionBonusXp.toLocaleString()} XP local Daily Missions (browser-only, excluded from server parity)
-              </div>
-            )}
-          </div>
-
-          <div className="p-4 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)] space-y-1">
-            <div className="text-[11px] uppercase tracking-wider text-[var(--ff-text-muted)] font-semibold flex items-center gap-1.5">
-              <BookOpen className="w-3.5 h-3.5 text-sky-400" />
-              Academic Branch (Stats Only)
-            </div>
-            <div className="text-sm font-semibold text-[var(--ff-text-primary)]">
-              {vm.academic.topicsMastered} topics · {vm.academic.revisionsCompleted} revisions
-            </div>
-            <div className="text-xs text-[var(--ff-text-muted)]">
-              {vm.academic.goalsCompleted} goals · {vm.academic.studySessionsCompleted} study sessions
-            </div>
-          </div>
-
-          <div className="p-4 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)] space-y-1">
-            <div className="text-[11px] uppercase tracking-wider text-[var(--ff-text-muted)] font-semibold flex items-center gap-1.5">
-              <Swords className="w-3.5 h-3.5 text-amber-400" />
-              Combat Branch &amp; Wallet
-            </div>
-            <div className="text-sm font-semibold text-[var(--ff-text-primary)]">
-              {vm.combat.verifiedFocusSessions} focus · {vm.combat.tasksCompleted} tasks
-            </div>
-            <div
-              className="text-xs text-amber-300 flex items-center gap-1"
-              data-testid="unified-coin-wallet"
-            >
-              <Coins className="w-3.5 h-3.5" />
-              {displayedCoins.toLocaleString()} Universal Coins
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Reviewed Legacy Coin Import Flow (one-time, server-capped, never automatic) */}
       {showLegacyImportPanel && (
         <div
@@ -958,7 +914,7 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
 
       {/* Compact Collapsible Unified Skill Tree & Server RPG Sync */}
       {vm.walletHydrated && (
-        <div className="rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)] overflow-hidden">
+        <div className="rounded-xl border border-violet-400/20 bg-[#0A0F1F]/90 overflow-hidden">
           <button
             type="button"
             onClick={() => setShowRpgSyncPanel((prev) => !prev)}
@@ -1035,6 +991,6 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
           )}
         </div>
       )}
-    </ThemeCard>
+    </div>
   );
 };

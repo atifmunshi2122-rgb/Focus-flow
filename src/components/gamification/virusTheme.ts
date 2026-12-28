@@ -76,11 +76,11 @@ export function getVirusAccentStyle(accentId: VirusAccentId = 'electric_violet')
 }
 
 export const VIRUS_UI = {
-  canvas: 'bg-[#0B1020] text-[#F4F5FA]',
-  card: 'rounded-2xl bg-[#121A2B] border border-[#1E2942] text-[#F4F5FA]',
+  canvas: 'bg-[#060913] text-[#F4F5FA]',
+  card: 'rounded-2xl bg-[#0B1021]/95 border border-[#1E2942]/90 text-[#F4F5FA] shadow-[0_14px_38px_-22px_rgba(0,0,0,0.85)]',
   cardInteractive:
-    'rounded-2xl bg-[#121A2B] border border-[#1E2942] text-[#F4F5FA] transition-all duration-200 hover:bg-[#182238] hover:border-[#2B3A5A] hover:-translate-y-0.5',
-  elevated: 'rounded-xl bg-[#182238] border border-[#24324F] text-[#F4F5FA]',
+    'rounded-2xl bg-[#0B1021]/95 border border-[#1E2942]/90 text-[#F4F5FA] transition-all duration-200 hover:bg-[#111932] hover:border-violet-400/35 hover:-translate-y-0.5 shadow-[0_14px_38px_-22px_rgba(0,0,0,0.85)]',
+  elevated: 'rounded-xl bg-[#10182E]/90 border border-[#24324F]/90 text-[#F4F5FA]',
   divider: 'border-[#1E2942]',
   textPrimary: 'text-[#F4F5FA]',
   textSecondary: 'text-[#929CB1]',

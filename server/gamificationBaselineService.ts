@@ -597,3 +597,172 @@ export async function seedBaselineGamificationStateOnce(
     );
   }
 }
+
+export interface BaselineReconciliationResult {
+  reconciled: boolean;
+  xpDelta: number;
+  previousOverallXp: number;
+  currentOverallXp: number;
+  authoritativeBaselineXp: number;
+  nextUnifiedState: UnifiedServerState | null;
+  nextProfile: UserGamificationProfile | null;
+}
+
+/**
+ * Pure monotonic reconciliation of persisted Unified RPG state & Study RPG profile
+ * against the server-computed authoritative baseline from Firestore source records.
+ * - Never subtracts or resets earned XP, coins, quests, or rank history.
+ * - Never mints fake coins.
+ * - Idempotent: repeated calls with identical inputs produce reconciled=false, xpDelta=0.
+ */
+export function computeMonotonicBaselineReconciliation(params: {
+  userId: string;
+  records: BaselineSourceRecords;
+  existingUnifiedState: UnifiedServerState | null;
+  existingProfile: UserGamificationProfile | null;
+  now?: Date;
+}): BaselineReconciliationResult {
+  const now = params.now ?? new Date();
+  const nowIso = now.toISOString();
+  const computed = computeGamificationFromRealData({
+    userId: params.userId,
+    tasks: params.records.tasks,
+    focusSessions: params.records.focusSessions,
+    subjects: params.records.subjects,
+    topics: params.records.topics,
+    studyPlanTasks: params.records.studyPlanTasks,
+    studyRevisions: params.records.studyRevisions,
+    studyGoals: params.records.studyGoals,
+    habits: params.records.habits,
+    bills: params.records.bills,
+    savingsGoals: params.records.savingsGoals,
+    timezone: params.records.timezone || DEFAULT_TIMEZONE,
+    now,
+  });
+
+  const authoritativeBaselineXp = Math.max(0, Math.floor(computed.profile.totalXP));
+  const prevUnifiedXp = Math.max(
+    0,
+    Math.floor(params.existingUnifiedState?.character?.overallXp ?? 0)
+  );
+  const prevProfileXp = Math.max(0, Math.floor(params.existingProfile?.totalXP ?? 0));
+  const targetXp = Math.max(prevUnifiedXp, prevProfileXp, authoritativeBaselineXp);
+
+  const xpDelta = targetXp - prevUnifiedXp;
+  if (xpDelta <= 0 && prevProfileXp >= targetXp) {
+    return {
+      reconciled: false,
+      xpDelta: 0,
+      previousOverallXp: prevUnifiedXp,
+      currentOverallXp: prevUnifiedXp,
+      authoritativeBaselineXp,
+      nextUnifiedState: params.existingUnifiedState,
+      nextProfile: params.existingProfile,
+    };
+  }
+
+  const levelInfo = calculateUnifiedLevelProgress(targetXp);
+  const baseUnified = params.existingUnifiedState ?? buildSeededBaselineBundle(params.userId, params.records, now).bundle.unifiedState;
+  const nextChar: UnifiedCharacterProgress = {
+    ...baseUnified.character,
+    overallXp: targetXp,
+    overallLevel: levelInfo.overallLevel,
+    skillPointsTotal: Math.max(
+      baseUnified.character.skillPointsTotal,
+      computeRetroactiveSkillPoints(levelInfo.overallLevel)
+    ),
+  };
+  nextChar.currentStageId = resolveUnifiedRankStage(nextChar).stage.id;
+
+  const nextUnifiedState: UnifiedServerState = {
+    ...baseUnified,
+    character: nextChar,
+    updatedAt: nowIso,
+  };
+
+  const baseProfile = params.existingProfile ?? computed.profile;
+  const nextProfile: UserGamificationProfile = {
+    ...baseProfile,
+    totalXP: Math.max(baseProfile.totalXP, targetXp),
+    level: Math.max(baseProfile.level, levelInfo.overallLevel),
+  };
+
+  return {
+    reconciled: true,
+    xpDelta,
+    previousOverallXp: prevUnifiedXp,
+    currentOverallXp: targetXp,
+    authoritativeBaselineXp,
+    nextUnifiedState,
+    nextProfile,
+  };
+}
+
+export async function reconcileServerUnifiedXpWithBaseline(
+  db: DatabaseSchema,
+  userId: string
+): Promise<BaselineReconciliationResult> {
+  if (!isDurableFirebaseUserId(userId) || !hasServiceAccountCredentials()) {
+    return {
+      reconciled: false,
+      xpDelta: 0,
+      previousOverallXp: 0,
+      currentOverallXp: 0,
+      authoritativeBaselineXp: 0,
+      nextUnifiedState: null,
+      nextProfile: null,
+    };
+  }
+
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const { records } = await loadUserBaselineSourceRecordsFromFirestore(userId);
+  const adminDb = getAdminFirestore();
+  const stateRef = adminDb.collection('users').doc(userId).collection('gamification').doc('state');
+
+  const txResult = await adminDb.runTransaction(async (tx) => {
+    const snap = await tx.get(stateRef);
+    const rawDoc = snap.exists ? (snap.data() as Record<string, unknown>) : null;
+    const existingUnifiedState =
+      rawDoc?.unifiedState && typeof rawDoc.unifiedState === 'object'
+        ? (rawDoc.unifiedState as UnifiedServerState)
+        : null;
+    const existingProfile =
+      rawDoc?.profile && typeof rawDoc.profile === 'object'
+        ? (rawDoc.profile as UserGamificationProfile)
+        : null;
+
+    const rec = computeMonotonicBaselineReconciliation({
+      userId,
+      records,
+      existingUnifiedState,
+      existingProfile,
+      now,
+    });
+
+    if (rec.reconciled && rec.nextUnifiedState && rec.nextProfile) {
+      tx.set(
+        stateRef,
+        {
+          profile: rec.nextProfile,
+          unifiedState: rec.nextUnifiedState,
+          lastBaselineReconciledAt: nowIso,
+          updatedAt: nowIso,
+        },
+        { merge: true }
+      );
+    }
+
+    return rec;
+  });
+
+  if (txResult.reconciled && txResult.nextUnifiedState && txResult.nextProfile) {
+    db.gamificationProfiles = db.gamificationProfiles || [];
+    const idx = db.gamificationProfiles.findIndex((p) => p.userId === userId);
+    if (idx >= 0) db.gamificationProfiles[idx] = txResult.nextProfile;
+    else db.gamificationProfiles.push(txResult.nextProfile);
+    cacheMemoryUnifiedState(userId, txResult.nextUnifiedState);
+  }
+
+  return txResult;
+}

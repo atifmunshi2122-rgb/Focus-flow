@@ -4296,6 +4296,24 @@ export const api = {
     );
   },
 
+  reconcileGamificationBaseline: async (): Promise<{
+    reconciled: boolean;
+    xpDelta: number;
+    previousOverallXp: number;
+    currentOverallXp: number;
+    authoritativeBaselineXp: number;
+    profile?: import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot;
+  }> => {
+    return request(
+      '/gamification/reconcile-baseline',
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      },
+      { timeoutMs: 25_000, retry: 'never' }
+    );
+  },
+
   recordUnifiedRpgEventWithResult: async (
     event: import('../features/gamification/unified/unifiedRpgTypes.ts').UnifiedActivityEvent
   ): Promise<{
