@@ -99,6 +99,9 @@ export function buildErrorFingerprint(
   for (const fp of Object.values(store.mistakeContexts!.fingerprints)) {
     if (fp.collisionSafeKeys.includes(collisionKey) && !fp.collisionSafeKeys.includes(fingerprintId)) {
       fp.collisionSafeKeys.push(fingerprintId);
+      if (fp.collisionSafeKeys.length > 50) {
+        fp.collisionSafeKeys = fp.collisionSafeKeys.slice(-50);
+      }
     }
   }
 
@@ -231,6 +234,9 @@ export function trackFailedCorrectionStrategy(
   if (!fp) return null;
   if (!fp.failedStrategyIds.includes(strategyId)) {
     fp.failedStrategyIds.push(strategyId);
+    if (fp.failedStrategyIds.length > 50) {
+      fp.failedStrategyIds = fp.failedStrategyIds.slice(-50);
+    }
   }
   bumpStore(store, nowIso);
   return fp;
@@ -560,6 +566,9 @@ export function updateDecisionStatus(
     nextStatus,
     userNote,
   });
+  if (record.changes.length > 50) {
+    record.changes = record.changes.slice(-50);
+  }
   record.status = nextStatus;
   bumpStore(store, nowIso);
   return record;
@@ -592,6 +601,9 @@ export function recordSuccessEvidence(
   if (existing) {
     if (!existing.evidenceRefs.includes(input.evidenceRef)) {
       existing.evidenceRefs.push(input.evidenceRef);
+      if (existing.evidenceRefs.length > 100) {
+        existing.evidenceRefs = existing.evidenceRefs.slice(-100);
+      }
       existing.verifiedCount += 1;
     }
     if (existing.verifiedCount >= 2) {
@@ -825,6 +837,9 @@ export function linkCrossMemoryRecords(
   const exists = store.crossMemoryLinks!.some((l) => l.linkId === link.linkId);
   if (!exists) {
     store.crossMemoryLinks!.push(link);
+    if (store.crossMemoryLinks!.length > 500) {
+      store.crossMemoryLinks = store.crossMemoryLinks!.slice(-500);
+    }
   }
   bumpStore(store, nowIso);
   return link;

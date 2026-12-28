@@ -138,6 +138,7 @@ export const TaskManager: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [priorityFilter, setPriorityFilter] = useState<'all' | Task['priority']>('all');
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'manual' | 'study' | 'habit' | 'health' | 'overdue'>('all');
   const [draggedTaskId, setDraggedTaskId] = useState<string | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
@@ -729,18 +730,32 @@ export const TaskManager: React.FC = () => {
 
   const todayStr = getTodayDateString(settings?.timezone);
 
+  const classifyTaskSource = (t: Task): 'manual' | 'study' | 'habit' | 'health' => {
+    if (t.topicId || t.subjectCode) return 'study';
+    const cat = (t.category || '').toLowerCase();
+    if (cat === 'study' || cat === 'learning' || cat === 'engineering') return 'study';
+    if (cat === 'habit' || cat === 'habits') return 'habit';
+    if (cat === 'health' || cat === 'fitness' || cat === 'wellness') return 'health';
+    return 'manual';
+  };
+
   const baseFiltered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return tasks.filter((t) => {
       if (categoryFilter !== 'ALL' && (t.category || 'General') !== categoryFilter) return false;
       if (priorityFilter !== 'all' && t.priority !== priorityFilter) return false;
+      if (sourceFilter === 'overdue') {
+        if (t.status === 'completed' || !t.dueDate || t.dueDate >= todayStr) return false;
+      } else if (sourceFilter !== 'all') {
+        if (classifyTaskSource(t) !== sourceFilter) return false;
+      }
       if (q) {
         const hay = `${t.title} ${t.description} ${t.category || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [tasks, searchQuery, categoryFilter, priorityFilter]);
+  }, [tasks, searchQuery, categoryFilter, priorityFilter, sourceFilter, todayStr]);
 
   const [isCarryingForward, setIsCarryingForward] = useState(false);
   const overdueTasks = useMemo(() => getOverdueTasks(tasks, todayStr), [tasks, todayStr]);
@@ -1374,6 +1389,34 @@ export const TaskManager: React.FC = () => {
             <option value="medium">Medium Priority</option>
             <option value="low">Low Priority</option>
           </ThemeSelect>
+        </div>
+        <div className="md:col-span-12 flex flex-wrap items-center gap-1.5 pt-1 border-t border-[var(--ff-border-color)]/60">
+          {(
+            [
+              { id: 'all', label: 'All Sources' },
+              { id: 'manual', label: 'Manual' },
+              { id: 'study', label: 'Study' },
+              { id: 'habit', label: 'Habit' },
+              { id: 'health', label: 'Health' },
+              { id: 'overdue', label: 'Overdue' },
+            ] as const
+          ).map((src) => {
+            const active = sourceFilter === src.id;
+            return (
+              <button
+                key={src.id}
+                type="button"
+                onClick={() => setSourceFilter(src.id)}
+                className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[var(--ff-accent-soft)] border-[var(--ff-accent-border)] text-[var(--ff-accent-text)]'
+                    : 'bg-[var(--ff-surface-subtle)] border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:bg-[var(--ff-surface-hover)]'
+                }`}
+              >
+                {src.label}
+              </button>
+            );
+          })}
         </div>
       </ThemeCard>
 

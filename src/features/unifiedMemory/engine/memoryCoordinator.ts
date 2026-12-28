@@ -154,6 +154,9 @@ export function upsertWorkingMemory(
 
 /* ─── B. Episodic Memory ───────────────────────────────────────────────────── */
 
+export const MAX_UNIFIED_EPISODIC_WINDOW = 500;
+export const MAX_SEEN_EPISODIC_KEYS = 2000;
+
 export function recordEpisodicEvent(
   store: UnifiedMemoryStore,
   actorUid: string,
@@ -169,7 +172,13 @@ export function recordEpisodicEvent(
     metadata?: Record<string, string | number | boolean>;
     now?: Date;
   }
-): { ok: boolean; duplicate: boolean; store: UnifiedMemoryStore; reason?: string } {
+): {
+  ok: boolean;
+  duplicate: boolean;
+  store: UnifiedMemoryStore;
+  archivedOverflowEvents?: EpisodicMemoryEvent[];
+  reason?: string;
+} {
   if (!assertOwner(store, actorUid)) {
     return {
       ok: false,
@@ -187,18 +196,27 @@ export function recordEpisodicEvent(
     };
   }
 
-  // Idempotency check: never duplicate or silently rewrite historical events
+  const resolvedEventId =
+    input.eventId && input.eventId.trim()
+      ? input.eventId.trim()
+      : `ep_${input.idempotencyKey}`;
+
+  // Idempotency check across active window AND archived key ledger
   const existing = store.episodic.find(
     (e) =>
-      e.idempotencyKey === input.idempotencyKey || e.eventId === input.eventId
+      e.idempotencyKey === input.idempotencyKey ||
+      e.eventId === resolvedEventId
   );
-  if (existing) {
+  const seenArchived =
+    store.seenEpisodicIdempotencyKeys?.includes(input.idempotencyKey) ||
+    store.seenEpisodicIdempotencyKeys?.includes(resolvedEventId);
+  if (existing || seenArchived) {
     return { ok: true, duplicate: true, store };
   }
 
   const nowIso = (input.now ?? new Date()).toISOString();
   const nextEvent: EpisodicMemoryEvent = {
-    eventId: input.eventId,
+    eventId: resolvedEventId,
     idempotencyKey: input.idempotencyKey,
     userId: store.userId,
     sourceOs: input.sourceOs,
@@ -212,18 +230,64 @@ export function recordEpisodicEvent(
   };
 
   // Preserve chronological order even for delayed/out-of-order events
-  const nextList = [...store.episodic, nextEvent].sort(
+  const sortedList = [...store.episodic, nextEvent].sort(
     (a, b) =>
       (Date.parse(a.occurredAtIso) || 0) - (Date.parse(b.occurredAtIso) || 0) ||
       a.eventId.localeCompare(b.eventId)
   );
 
+  // Bounded recent-history window with safe archival into compact aggregate summary
+  let boundedList = sortedList;
+  let archivedOverflowEvents: EpisodicMemoryEvent[] | undefined;
+  let nextArchiveSummary = store.episodicArchiveSummary;
+  let nextSeenKeys = store.seenEpisodicIdempotencyKeys;
+
+  if (sortedList.length > MAX_UNIFIED_EPISODIC_WINDOW) {
+    const overflowCount = sortedList.length - MAX_UNIFIED_EPISODIC_WINDOW;
+    archivedOverflowEvents = sortedList.slice(0, overflowCount);
+    boundedList = sortedList.slice(overflowCount);
+
+    const bySourceOs = { ...(nextArchiveSummary?.bySourceOs ?? {}) };
+    const byEventType = { ...(nextArchiveSummary?.byEventType ?? {}) };
+    const keySet = new Set(nextSeenKeys ?? []);
+
+    for (const ev of archivedOverflowEvents) {
+      bySourceOs[ev.sourceOs] = (bySourceOs[ev.sourceOs] ?? 0) + 1;
+      byEventType[ev.eventType] = (byEventType[ev.eventType] ?? 0) + 1;
+      keySet.add(ev.idempotencyKey);
+      keySet.add(ev.eventId);
+    }
+
+    const oldestOverflow = archivedOverflowEvents[0]?.occurredAtIso;
+    const newestOverflow =
+      archivedOverflowEvents[archivedOverflowEvents.length - 1]?.occurredAtIso;
+
+    nextArchiveSummary = {
+      archivedCount: (nextArchiveSummary?.archivedCount ?? 0) + archivedOverflowEvents.length,
+      bySourceOs,
+      byEventType,
+      oldestArchivedAtIso:
+        nextArchiveSummary?.oldestArchivedAtIso &&
+        oldestOverflow &&
+        nextArchiveSummary.oldestArchivedAtIso < oldestOverflow
+          ? nextArchiveSummary.oldestArchivedAtIso
+          : oldestOverflow ?? nextArchiveSummary?.oldestArchivedAtIso,
+      newestArchivedAtIso: newestOverflow ?? nextArchiveSummary?.newestArchivedAtIso,
+      lastArchivedAtIso: nowIso,
+      archiveChunkIds: [...(nextArchiveSummary?.archiveChunkIds ?? [])].slice(-100),
+    };
+    nextSeenKeys = Array.from(keySet).slice(-MAX_SEEN_EPISODIC_KEYS);
+  }
+
   return {
     ok: true,
     duplicate: false,
+    archivedOverflowEvents,
     store: {
       ...store,
-      episodic: nextList,
+      episodic: boundedList,
+      episodicArchiveSummary: nextArchiveSummary,
+      seenEpisodicIdempotencyKeys: nextSeenKeys,
       version: store.version + 1,
       updatedAt: nowIso,
     },

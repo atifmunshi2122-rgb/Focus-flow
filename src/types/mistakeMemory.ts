@@ -155,6 +155,9 @@ export interface MistakeRecord {
   requiredVerifications?: number;
   reopenCount?: number;
   trend?: 'increasing' | 'decreasing' | 'stable';
+  /** Bounded-history overflow counters (preserves historical evidence without unbounded arrays) */
+  archivedEventIdsCount?: number;
+  archivedReviewCount?: number;
   schemaVersion: 1;
 }
 
@@ -176,5 +179,10 @@ export interface MistakeMemoryStore {
   processedEventIds: string[];
   shownPopupKeys: string[];
   settings: MistakeCaptureSettings;
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
+  /** Optimistic concurrency & persistence metadata (backward-compatible) */
+  userId?: string;
+  version?: number;
+  updatedAt?: string;
+  archivedRecordsCount?: number;
 }

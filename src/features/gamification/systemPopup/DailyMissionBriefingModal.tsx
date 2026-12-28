@@ -103,10 +103,12 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
   accentHex,
   themeLabel,
   todayStr,
+  timezone,
   quests,
   tasksSummary,
   tasksLoading,
   tasksError,
+  tasksSourceLabel,
   audioState,
   muted,
   voiceEnabled,
@@ -423,10 +425,13 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
 
   const remainingBadgeText =
     remainingMissionCount > 0
-      ? `+${remainingMissionCount} MORE`
+      ? `+${remainingMissionCount} MORE ${remainingMissionCount === 1 ? 'MISSION' : 'MISSIONS'}`
       : missions.length > 0
         ? `${missions.length} SHOWN`
         : '';
+
+  const showOnlineBadge = tasksSourceLabel === 'live' && !tasksError;
+  const showCachedBadge = tasksSourceLabel === 'cached' && !tasksError;
 
   return (
     <motion.div
@@ -542,10 +547,16 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                   <div className="font-mono text-[11px] font-extrabold tracking-[0.2em] text-white truncate">
                     FOCUSFLOW <span style={{ color: accentHex }}>SYSTEM</span>
                   </div>
-                  <div className="flex items-center gap-1.5 font-mono text-[9px] font-semibold uppercase tracking-[0.24em] text-sky-300/75">
+                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.2em] text-sky-300/75">
                     <span>DAILY BRIEFING</span>
+                    {todayStr && (
+                      <span className="text-slate-400/85 tabular-nums">· {todayStr}</span>
+                    )}
+                    {timezone && (
+                      <span className="hidden sm:inline text-slate-400/75">· {timezone}</span>
+                    )}
                     {themeLabel && (
-                      <span className="hidden sm:inline text-slate-400/80">• {themeLabel}</span>
+                      <span className="hidden md:inline text-slate-400/70">· {themeLabel}</span>
                     )}
                   </div>
                 </div>
@@ -561,18 +572,26 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                 }}
                 className="flex items-center gap-1.5 shrink-0"
               >
-                <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-cyan-300/25 bg-cyan-500/10 px-2.5 py-1 font-mono text-[9px] font-bold uppercase tracking-[0.18em] text-cyan-200/90">
-                  <span className="relative flex h-1.5 w-1.5 items-center justify-center">
-                    {!noAnim && (
-                      <span
-                        className="ff-hunter-status-ring absolute inset-0 rounded-full"
-                        style={{ backgroundColor: '#34D399' }}
-                      />
-                    )}
-                    <span className="relative h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                {showOnlineBadge && (
+                  <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-cyan-300/25 bg-cyan-500/10 px-2.5 py-1 font-mono text-[9px] font-bold uppercase tracking-[0.18em] text-cyan-200/90">
+                    <span className="relative flex h-1.5 w-1.5 items-center justify-center">
+                      {!noAnim && (
+                        <span
+                          className="ff-hunter-status-ring absolute inset-0 rounded-full"
+                          style={{ backgroundColor: '#34D399' }}
+                        />
+                      )}
+                      <span className="relative h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                    </span>
+                    ONLINE
                   </span>
-                  ONLINE
-                </span>
+                )}
+                {showCachedBadge && (
+                  <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-amber-300/30 bg-amber-500/12 px-2.5 py-1 font-mono text-[9px] font-bold uppercase tracking-[0.18em] text-amber-200/90">
+                    <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                    CACHED
+                  </span>
+                )}
                 <HunterEnergyButton
                   noAnim={noAnim}
                   onClick={onToggleMute}
@@ -602,6 +621,18 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
             {/* 02 / WELCOME TITLE + SINGLE HERO OBJECTIVE CARD */}
             <section className="space-y-3.5 text-center min-w-0">
               <div className="space-y-1 pt-0.5 min-w-0">
+                <motion.div
+                  initial={noAnim ? false : { opacity: 0, y: -4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{
+                    duration: noAnim ? 0 : 0.28,
+                    delay: noAnim ? 0 : HUNTER_TIMING.logoDelay,
+                    ease: HUNTER_EASE_OUT,
+                  }}
+                  className="font-mono text-[9px] font-bold uppercase tracking-[0.28em] text-cyan-300/75"
+                >
+                  SYSTEM INITIALIZED
+                </motion.div>
                 <h2 className="relative inline-block max-w-full overflow-hidden px-1">
                   <HunterWordReveal
                     text={mainTitle}
@@ -924,7 +955,10 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                             />
                           )}
 
-                          {/* Status Ring / Animated Checkmark */}
+                          {/* Compact Ordinal + Status Ring / Animated Checkmark */}
+                          <span className="shrink-0 font-mono text-[10px] font-extrabold tracking-[0.14em] text-cyan-300/70 tabular-nums">
+                            {String(idx + 1).padStart(2, '0')}
+                          </span>
                           <span className="relative grid h-5 w-5 shrink-0 place-items-center text-sky-300/70 group-hover:text-cyan-300 transition-colors">
                             {justCompleted || item.completed ? (
                               <motion.span

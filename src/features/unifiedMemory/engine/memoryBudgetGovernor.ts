@@ -51,6 +51,10 @@ export interface MemoryBudgetGovernorState {
   moduleWindowTimestamps: Map<string, number[]>;
   blockedStormModules: Set<string>;
   offlineQueue: GovernedOfflineQueueItem[];
+  /** Explicit channel counters separating IndexedDB/localStorage/Drive from Firestore */
+  localIndexedDbOps: { reads: number; writes: number; deletes: number; estimatedBytes: number };
+  localStorageFallbackOps: { reads: number; writes: number; deletes: number };
+  driveBackupOps: { uploads: number; downloads: number };
 }
 
 export function createMemoryBudgetGovernor(
@@ -75,7 +79,114 @@ export function createMemoryBudgetGovernor(
     moduleWindowTimestamps: new Map<string, number[]>(),
     blockedStormModules: new Set<string>(),
     offlineQueue: [],
+    localIndexedDbOps: { reads: 0, writes: 0, deletes: 0, estimatedBytes: 0 },
+    localStorageFallbackOps: { reads: 0, writes: 0, deletes: 0 },
+    driveBackupOps: { uploads: 0, downloads: 0 },
   };
+}
+
+const GOVERNOR_STORAGE_PREFIX = 'ff_memory_budget_governor_v1_';
+
+export function serializeMemoryBudgetGovernor(governor: MemoryBudgetGovernorState): string {
+  return JSON.stringify({
+    dateKey: new Date().toISOString().slice(0, 10),
+    pressureState: governor.pressureState,
+    circuitOpen: governor.circuitOpen,
+    circuitReason: governor.circuitReason,
+    sharedProjectUsageRatio: governor.sharedProjectUsageRatio,
+    estimatedReads: governor.estimatedReads,
+    estimatedWrites: governor.estimatedWrites,
+    estimatedDeletes: governor.estimatedDeletes,
+    estimatedStorageBytes: governor.estimatedStorageBytes,
+    outboundTransferBytes: governor.outboundTransferBytes,
+    activeListeners: governor.activeListeners,
+    optionalOperationsDeferred: governor.optionalOperationsDeferred,
+    duplicateWritesPrevented: governor.duplicateWritesPrevented,
+    byCategory: governor.byCategory,
+    seenIdempotencyKeys: Array.from(governor.seenIdempotencyKeys).slice(-500),
+    blockedStormModules: Array.from(governor.blockedStormModules),
+    offlineQueue: governor.offlineQueue.slice(-100),
+    localIndexedDbOps: governor.localIndexedDbOps,
+    localStorageFallbackOps: governor.localStorageFallbackOps,
+    driveBackupOps: governor.driveBackupOps,
+  });
+}
+
+export function loadPersistentMemoryBudgetGovernor(
+  uid: string,
+  config: Partial<MemoryBudgetConfig> = {}
+): MemoryBudgetGovernorState {
+  const base = createMemoryBudgetGovernor(config);
+  const cleanUid = (uid || 'usr_guest').trim() || 'usr_guest';
+  if (typeof localStorage === 'undefined') return base;
+  try {
+    const raw = localStorage.getItem(`${GOVERNOR_STORAGE_PREFIX}${cleanUid}`);
+    if (!raw) return base;
+    const parsed = JSON.parse(raw) as Record<string, any>;
+    const todayKey = new Date().toISOString().slice(0, 10);
+    if (parsed.dateKey && parsed.dateKey !== todayKey) {
+      return base;
+    }
+    base.pressureState = parsed.pressureState ?? base.pressureState;
+    base.circuitOpen = Boolean(parsed.circuitOpen);
+    base.circuitReason = typeof parsed.circuitReason === 'string' ? parsed.circuitReason : undefined;
+    base.sharedProjectUsageRatio = Number(parsed.sharedProjectUsageRatio) || 0;
+    base.estimatedReads = Number(parsed.estimatedReads) || 0;
+    base.estimatedWrites = Number(parsed.estimatedWrites) || 0;
+    base.estimatedDeletes = Number(parsed.estimatedDeletes) || 0;
+    base.estimatedStorageBytes = Number(parsed.estimatedStorageBytes) || 0;
+    base.outboundTransferBytes = Number(parsed.outboundTransferBytes) || 0;
+    base.activeListeners = Number(parsed.activeListeners) || 0;
+    base.optionalOperationsDeferred = Number(parsed.optionalOperationsDeferred) || 0;
+    base.duplicateWritesPrevented = Number(parsed.duplicateWritesPrevented) || 0;
+    base.byCategory = parsed.byCategory && typeof parsed.byCategory === 'object' ? parsed.byCategory : {};
+    base.seenIdempotencyKeys = new Set(Array.isArray(parsed.seenIdempotencyKeys) ? parsed.seenIdempotencyKeys : []);
+    base.blockedStormModules = new Set(Array.isArray(parsed.blockedStormModules) ? parsed.blockedStormModules : []);
+    base.offlineQueue = Array.isArray(parsed.offlineQueue) ? parsed.offlineQueue : [];
+    if (parsed.localIndexedDbOps) base.localIndexedDbOps = { ...base.localIndexedDbOps, ...parsed.localIndexedDbOps };
+    if (parsed.localStorageFallbackOps) base.localStorageFallbackOps = { ...base.localStorageFallbackOps, ...parsed.localStorageFallbackOps };
+    if (parsed.driveBackupOps) base.driveBackupOps = { ...base.driveBackupOps, ...parsed.driveBackupOps };
+    recomputePressureState(base);
+    return base;
+  } catch {
+    return base;
+  }
+}
+
+export function savePersistentMemoryBudgetGovernor(
+  uid: string,
+  governor: MemoryBudgetGovernorState
+): boolean {
+  const cleanUid = (uid || 'usr_guest').trim() || 'usr_guest';
+  if (typeof localStorage === 'undefined') return false;
+  try {
+    localStorage.setItem(`${GOVERNOR_STORAGE_PREFIX}${cleanUid}`, serializeMemoryBudgetGovernor(governor));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function recordStorageChannelOp(
+  governor: MemoryBudgetGovernorState,
+  channel: 'indexeddb' | 'localstorage_fallback' | 'drive_backup',
+  kind: 'read' | 'write' | 'delete' | 'upload' | 'download',
+  bytes = 0
+): void {
+  if (channel === 'indexeddb') {
+    if (kind === 'read') governor.localIndexedDbOps.reads += 1;
+    else if (kind === 'write') {
+      governor.localIndexedDbOps.writes += 1;
+      governor.localIndexedDbOps.estimatedBytes += Math.max(0, bytes);
+    } else if (kind === 'delete') governor.localIndexedDbOps.deletes += 1;
+  } else if (channel === 'localstorage_fallback') {
+    if (kind === 'read') governor.localStorageFallbackOps.reads += 1;
+    else if (kind === 'write') governor.localStorageFallbackOps.writes += 1;
+    else if (kind === 'delete') governor.localStorageFallbackOps.deletes += 1;
+  } else if (channel === 'drive_backup') {
+    if (kind === 'upload') governor.driveBackupOps.uploads += 1;
+    else if (kind === 'download') governor.driveBackupOps.downloads += 1;
+  }
 }
 
 export function updateSharedProjectContention(
@@ -497,5 +608,16 @@ export function getMemoryResourceDashboard(
     blockedStormModules: Array.from(governor.blockedStormModules),
     unsyncedAtRiskWarning: pendingSyncCount > 0 || failedSyncCount > 0,
     byCategory: { ...governor.byCategory },
+    localIndexedDbOps: { ...governor.localIndexedDbOps },
+    localStorageFallbackOps: { ...governor.localStorageFallbackOps },
+    driveBackupOps: { ...governor.driveBackupOps },
+    firestoreOps: {
+      reads: 0,
+      writes: 0,
+      deletes: 0,
+      note: 'Personal, Mistake, and Unified Memory perform 0 normal Firestore operations (IndexedDB + optional Drive backup only).',
+    },
+    storageChannelNote:
+      'Local IndexedDB/localStorage/Drive estimates are tracked separately from Firebase Console Spark quotas.',
   };
 }

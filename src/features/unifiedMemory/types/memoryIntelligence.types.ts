@@ -948,10 +948,24 @@ export interface SparkSafeCloudCheckpoint {
   checkpointedAt: string;
 }
 
+export interface EpisodicArchiveSummary {
+  archivedCount: number;
+  bySourceOs: Record<string, number>;
+  byEventType: Record<string, number>;
+  oldestArchivedAtIso?: string;
+  newestArchivedAtIso?: string;
+  lastArchivedAtIso?: string;
+  archiveChunkIds: string[];
+}
+
 export interface UnifiedMemoryStore {
   userId: string;
   working: Record<string, WorkingMemoryRecord>;
   episodic: EpisodicMemoryEvent[];
+  /** Compact aggregate preserving historical evidence when episodic window rotates */
+  episodicArchiveSummary?: EpisodicArchiveSummary;
+  /** Bounded recent idempotency keys for archived episodic events */
+  seenEpisodicIdempotencyKeys?: string[];
   semantic: Record<string, SemanticPreferenceMemory>;
   learning: Record<string, LearningConceptMemory>;
   longTerm: Record<string, LongTermMemorySummary>;
@@ -1071,6 +1085,12 @@ export interface MemoryResourceDashboardSnapshot {
   blockedStormModules: string[];
   unsyncedAtRiskWarning: boolean;
   byCategory: Record<string, GovernorCategoryMetrics>;
+  /** Explicit channel separation: IndexedDB/localStorage/Drive vs Firestore (0 normal Memory ops) */
+  localIndexedDbOps?: { reads: number; writes: number; deletes: number; estimatedBytes: number };
+  localStorageFallbackOps?: { reads: number; writes: number; deletes: number };
+  driveBackupOps?: { uploads: number; downloads: number };
+  firestoreOps?: { reads: number; writes: number; deletes: number; note: string };
+  storageChannelNote?: string;
 }
 
 export type MemoryBackupCategory =

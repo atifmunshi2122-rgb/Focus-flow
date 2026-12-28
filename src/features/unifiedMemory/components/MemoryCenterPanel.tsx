@@ -35,11 +35,25 @@ import {
 import { getMetacognitiveDashboardSummary } from '../engine/metacognitiveMemoryEngine.ts';
 import { detectAndRecoverMetaMemory } from '../engine/metaMemoryEngine.ts';
 import {
-  createMemoryBudgetGovernor,
   getMemoryResourceDashboard,
+  loadPersistentMemoryBudgetGovernor,
+  type MemoryBudgetGovernorState,
 } from '../engine/memoryBudgetGovernor.ts';
 import { buildSparkSafeCloudCheckpoint } from '../engine/sparkSafeMemoryStorageEngine.ts';
-import { exportUnifiedMemoryBackup } from '../engine/memoryBackupPortabilityEngine.ts';
+import {
+  exportMasterMemoryBackup,
+  exportUnifiedMemoryBackup,
+  verifyMasterMemoryBackup,
+} from '../engine/memoryBackupPortabilityEngine.ts';
+import {
+  collectMemorySystemHealthSnapshot,
+  hydrateMistakeMemoryStoreAsync,
+  hydrateUnifiedMemoryStoreAsync,
+  markBackupCompletedMetadata,
+  saveUnifiedMemoryStoreAsync,
+  type MemorySystemHealthSnapshot,
+} from '../engine/memoryPersistenceCoordinator.ts';
+import { hydratePersonalMemoryStore } from '../../personal-memory/engine/personalMemoryEngine.ts';
 import type {
   MemoryLayerKind,
   UnifiedMemoryStore,
@@ -77,17 +91,63 @@ export const MemoryCenterPanel: React.FC<MemoryCenterPanelProps> = ({ uid }) => 
   const [section, setSection] = useState<CenterSection>('working');
   const [search, setSearch] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [governor] = useState(() => createMemoryBudgetGovernor());
+  const [persistenceError, setPersistenceError] = useState<string | null>(null);
+  const [pendingRetryStore, setPendingRetryStore] = useState<UnifiedMemoryStore | null>(null);
+  const [governor, setGovernor] = useState<MemoryBudgetGovernorState>(() =>
+    loadPersistentMemoryBudgetGovernor(uid)
+  );
+  const [healthSnapshot, setHealthSnapshot] = useState<MemorySystemHealthSnapshot | null>(null);
+
+  const refreshHealth = async (liveStore?: UnifiedMemoryStore) => {
+    const snap = await collectMemorySystemHealthSnapshot(uid, liveStore);
+    setHealthSnapshot(snap);
+  };
 
   useEffect(() => {
+    let cancelled = false;
     setStore(loadUnifiedMemoryStore(uid));
+    setGovernor(loadPersistentMemoryBudgetGovernor(uid));
     setStatusMessage(null);
+    setPersistenceError(null);
+    setPendingRetryStore(null);
+
+    void (async () => {
+      const hydrated = await hydrateUnifiedMemoryStoreAsync(uid);
+      if (cancelled) return;
+      setStore(hydrated.store);
+      if (!hydrated.ok && hydrated.error) {
+        setPersistenceError(`Hydration warning: ${hydrated.error}`);
+      }
+      await refreshHealth(hydrated.store);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [uid]);
 
-  const commit = (next: UnifiedMemoryStore) => {
+  const commit = (next: UnifiedMemoryStore, successToast?: string) => {
     if (next.userId && uid && next.userId !== uid) return;
-    const saved = saveUnifiedMemoryStore(uid, next);
-    setStore(saved);
+    setStore(next);
+    void (async () => {
+      const res = await saveUnifiedMemoryStoreAsync(uid, next, {
+        governor,
+        priorityClass: 'essential',
+      });
+      if (res.ok) {
+        setStore(res.store);
+        setPersistenceError(null);
+        setPendingRetryStore(null);
+        if (successToast) {
+          setStatusMessage(`${successToast} (Saved to ${res.storageBackend}).`);
+        }
+      } else {
+        setStatusMessage(null);
+        setPersistenceError(res.error);
+        setPendingRetryStore(next);
+      }
+      await refreshHealth(res.ok ? res.store : next);
+    })();
   };
 
   const nowMs = Date.now();
@@ -231,7 +291,7 @@ export const MemoryCenterPanel: React.FC<MemoryCenterPanelProps> = ({ uid }) => 
   );
 
   const handleExport = () => {
-    const exported = exportUnifiedMemoryBackup(store, uid);
+    const exported = exportUnifiedMemoryBackup(store, uid, { governor });
     if (!exported) return;
     if (typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
       const blob = new Blob([JSON.stringify(exported, null, 2)], {
@@ -245,8 +305,63 @@ export const MemoryCenterPanel: React.FC<MemoryCenterPanelProps> = ({ uid }) => 
       URL.revokeObjectURL(url);
     }
     setStatusMessage(
-      `Exported portable backup archive v${exported.manifest.schemaVersion} (checksum ${exported.manifest.checksum}, secrets excluded).`
+      `Exported Unified Memory backup v${exported.manifest.schemaVersion} (checksum ${exported.manifest.checksum}, secrets excluded).`
     );
+  };
+
+  const handleExportMasterBackup = async () => {
+    const [personalRes, mistakeRes, unifiedRes] = await Promise.all([
+      hydratePersonalMemoryStore(uid),
+      hydrateMistakeMemoryStoreAsync(uid),
+      hydrateUnifiedMemoryStoreAsync(uid),
+    ]);
+    const master = exportMasterMemoryBackup(
+      {
+        personalMemory: personalRes,
+        mistakeMemory: mistakeRes.store,
+        unifiedMemory: unifiedRes.store,
+        migrationMetadata: {
+          mistake: mistakeRes.migrationCheckpoint,
+          unified: unifiedRes.migrationCheckpoint,
+        },
+      },
+      uid,
+      { governor }
+    );
+    const verify = verifyMasterMemoryBackup(master, uid);
+    if (verify.valid && typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
+      const blob = new Blob([JSON.stringify(master, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `focusflow-master-memory-backup-v${master.manifest.schemaVersion}-${uid}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      await markBackupCompletedMetadata(uid, master.manifest.exportedAt);
+      await refreshHealth(store);
+    }
+    setStatusMessage(
+      verify.valid
+        ? `Master backup verified (${verify.includedStores.join(', ')}; complete=${verify.isCompleteBackup ? 'yes' : 'no'}; checksum ${master.manifest.masterChecksum}).`
+        : `Master backup verification failed: ${verify.errors.join(' ')}`
+    );
+  };
+
+  const handleMigrationRecovery = async () => {
+    const [uRes, mRes] = await Promise.all([
+      hydrateUnifiedMemoryStoreAsync(uid),
+      hydrateMistakeMemoryStoreAsync(uid),
+    ]);
+    setStore(uRes.store);
+    await refreshHealth(uRes.store);
+    if (uRes.ok && mRes.ok) {
+      setPersistenceError(null);
+      setStatusMessage(
+        `Migration check complete: Unified (${uRes.storageBackend}), Mistake (${mRes.storageBackend}).`
+      );
+    } else {
+      setPersistenceError(uRes.error || mRes.error || 'Migration recovery encountered an error.');
+    }
   };
 
   return (
@@ -284,6 +399,23 @@ export const MemoryCenterPanel: React.FC<MemoryCenterPanelProps> = ({ uid }) => 
           </button>
         </div>
       </div>
+
+      {persistenceError && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-400/40 bg-rose-500/15 px-3 py-2 text-xs text-rose-100">
+          <div>
+            <strong>Persistence Error (Not Saved):</strong> {persistenceError}
+          </div>
+          {pendingRetryStore && (
+            <button
+              type="button"
+              onClick={() => commit(pendingRetryStore, 'Retry succeeded')}
+              className="cursor-pointer rounded border border-rose-300/40 bg-rose-500/25 px-2.5 py-1 font-mono text-[10px] font-bold uppercase text-white hover:bg-rose-500/40"
+            >
+              Retry Save
+            </button>
+          )}
+        </div>
+      )}
 
       {statusMessage && (
         <div className="rounded-lg border border-cyan-400/30 bg-cyan-500/10 px-3 py-1.5 text-xs text-cyan-100">
@@ -837,28 +969,103 @@ export const MemoryCenterPanel: React.FC<MemoryCenterPanelProps> = ({ uid }) => 
         return (
           <div className="space-y-3">
             <div className="rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-100">
-              <strong>Local Estimate Only:</strong> Metrics below are locally calculated Memory estimates, not actual Firebase Console billing measurements.
+              <strong>Local Estimate Only (0 Normal Memory Firestore Ops):</strong> Metrics below track local IndexedDB, localStorage fallback, and Google Drive backup estimates separately from Firebase Console Spark quotas.
             </div>
-            <div className="grid gap-2 md:grid-cols-3">
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleMigrationRecovery()}
+                className="cursor-pointer rounded-lg border border-indigo-400/40 bg-indigo-500/15 px-3 py-1.5 font-mono text-[10px] font-bold uppercase text-indigo-100 hover:bg-indigo-500/25"
+              >
+                Run Migration Recovery
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleExportMasterBackup()}
+                className="cursor-pointer rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-3 py-1.5 font-mono text-[10px] font-bold uppercase text-emerald-100 hover:bg-emerald-500/25"
+              >
+                Export &amp; Verify Master Backup (All 3 Stores)
+              </button>
+            </div>
+
+            <div className="grid gap-2 md:grid-cols-4">
               <div className="rounded-xl border border-white/10 bg-slate-900/75 p-3">
                 <div className="font-mono text-[10px] uppercase text-slate-400">Pressure State</div>
                 <div className="mt-1 font-bold uppercase text-white">
                   {dash.pressureState} {dash.circuitOpen ? '(Circuit Open)' : ''}
                 </div>
-              </div>
-              <div className="rounded-xl border border-white/10 bg-slate-900/75 p-3">
-                <div className="font-mono text-[10px] uppercase text-slate-400">Checkpoint Size</div>
-                <div className="mt-1 font-bold text-emerald-300">
-                  {(checkpoint.byteSize / 1024).toFixed(1)} KB / 750 KB cap
+                <div className="text-[10px] text-slate-400">
+                  IndexedDB: {healthSnapshot?.indexedDbAvailable ? 'Active' : 'Unavailable'}
                 </div>
               </div>
               <div className="rounded-xl border border-white/10 bg-slate-900/75 p-3">
-                <div className="font-mono text-[10px] uppercase text-slate-400">Sync &amp; Prevention</div>
-                <div className="mt-1 text-xs text-slate-200">
-                  Pending: {dash.pendingSyncCount} · Deferred: {dash.optionalOperationsDeferred} · Dupes Blocked: {dash.duplicateWritesPrevented}
+                <div className="font-mono text-[10px] uppercase text-slate-400">Checkpoint / Total</div>
+                <div className="mt-1 font-bold text-emerald-300">
+                  {(checkpoint.byteSize / 1024).toFixed(1)} KB / 750 KB
+                </div>
+                <div className="text-[10px] text-slate-400">
+                  All stores: {((healthSnapshot?.totalEstimatedBytes ?? checkpoint.byteSize) / 1024).toFixed(1)} KB
+                </div>
+              </div>
+              <div className="rounded-xl border border-white/10 bg-slate-900/75 p-3">
+                <div className="font-mono text-[10px] uppercase text-slate-400">Storage Channels</div>
+                <div className="mt-1 text-[11px] text-slate-200">
+                  IDB writes: {dash.localIndexedDbOps?.writes ?? 0} · LS fallback: {dash.localStorageFallbackOps?.writes ?? 0}
+                </div>
+                <div className="text-[10px] text-emerald-300">
+                  Firestore Memory Ops: {dash.firestoreOps?.writes ?? 0}
+                </div>
+              </div>
+              <div className="rounded-xl border border-white/10 bg-slate-900/75 p-3">
+                <div className="font-mono text-[10px] uppercase text-slate-400">Backup &amp; Pending</div>
+                <div className="mt-1 text-[11px] text-slate-200">
+                  Pending: {dash.pendingSyncCount + (healthSnapshot?.totalPendingLocalUpdates ?? 0)} · Deferred: {dash.optionalOperationsDeferred}
+                </div>
+                <div className="text-[10px] text-slate-400">
+                  Last Backup: {healthSnapshot?.lastBackupAt ? healthSnapshot.lastBackupAt.slice(0, 16).replace('T', ' ') : 'Never'}
                 </div>
               </div>
             </div>
+
+            {healthSnapshot && (
+              <div className="grid gap-2 md:grid-cols-3">
+                {healthSnapshot.stores.map((s) => (
+                  <div
+                    key={s.storeKind}
+                    className="rounded-xl border border-white/10 bg-slate-900/75 p-3 space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[10px] font-bold uppercase text-cyan-200">
+                        {s.label}
+                      </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 font-mono text-[9px] uppercase ${
+                          s.storageBackend === 'indexeddb'
+                            ? 'bg-emerald-500/20 text-emerald-200'
+                            : 'bg-amber-500/20 text-amber-200'
+                        }`}
+                      >
+                        {s.storageBackend === 'indexeddb' ? 'IndexedDB' : 'LS Fallback'}
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-slate-400">{s.authoritativeFor}</div>
+                    <div className="text-[11px] text-slate-200">
+                      {(s.estimatedBytes / 1024).toFixed(1)} KB · {s.recordCount} records
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      Migration: {s.migrationStatus} · Pending: {s.pendingLocalUpdates}
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      Last Saved: {s.lastPersistedAt ? s.lastPersistedAt.slice(0, 19).replace('T', ' ') : 'Not yet'}
+                    </div>
+                    {s.lastError && (
+                      <div className="text-[10px] text-rose-300">Error: {s.lastError}</div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         );
       })()}

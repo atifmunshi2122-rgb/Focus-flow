@@ -21,6 +21,8 @@ import type {
 } from '../types/memoryIntelligence.types.ts';
 
 const MAX_RELATIONSHIPS = 250;
+export const MAX_PROCEDURAL_VERSION_HISTORY = 25;
+export const MAX_SUCCESSFUL_EXECUTION_REFS = 100;
 
 function hashShort(input: string): string {
   let h = 2166136261;
@@ -92,6 +94,9 @@ export function upsertProceduralMemory(
       updatedAt: nowIso,
       changeNote: input.changeNote ?? 'Updated procedure',
     });
+    if (existing.versionHistory.length > MAX_PROCEDURAL_VERSION_HISTORY) {
+      existing.versionHistory = existing.versionHistory.slice(-MAX_PROCEDURAL_VERSION_HISTORY);
+    }
     existing.title = input.title.trim();
     existing.steps = [...cleanSteps];
     existing.preferredMethod = input.preferredMethod;
@@ -152,6 +157,9 @@ export function recordProcedureExecutionSuccess(
 
   if (!proc.successfulExecutionRefs.includes(executionRef)) {
     proc.successfulExecutionRefs.push(executionRef);
+    if (proc.successfulExecutionRefs.length > MAX_SUCCESSFUL_EXECUTION_REFS) {
+      proc.successfulExecutionRefs = proc.successfulExecutionRefs.slice(-MAX_SUCCESSFUL_EXECUTION_REFS);
+    }
   }
   const count = proc.successfulExecutionRefs.length;
   proc.effectivenessStatus =

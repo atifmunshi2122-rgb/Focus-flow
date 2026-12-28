@@ -15,34 +15,45 @@ export function autoScheduleTasksIntoFreeSlots(params: {
   date: string;
   tasks: Task[];
   existingBlocks: TimeBlock[];
+  /** Hard busy intervals (College, Coaching, Sleep, Commute, Personal commitments). */
+  busyIntervals?: readonly { id?: string; title?: string; startMinute: number; endMinute: number }[];
   workStartMinute?: number;
   workEndMinute?: number;
   bufferMinutes?: number;
+  /** Optional daily maximum productive minutes cap. */
+  dailyMaxProductiveMinutes?: number;
 }): AutoScheduledSlot[] {
   const {
     date,
     tasks,
     existingBlocks,
+    busyIntervals = [],
     workStartMinute = 9 * 60,
     workEndMinute = 21 * 60,
     bufferMinutes = 5,
+    dailyMaxProductiveMinutes,
   } = params;
 
-  const occupied = existingBlocks
-    .filter((b) => !b.deletedAt && b.date === date && b.endMinute > b.startMinute)
-    .map((b) => ({ start: b.startMinute, end: b.endMinute }))
-    .sort((a, b) => a.start - b.start);
+  const occupied = [
+    ...existingBlocks
+      .filter((b) => !b.deletedAt && b.date === date && b.endMinute > b.startMinute)
+      .map((b) => ({ start: b.startMinute, end: b.endMinute })),
+    ...busyIntervals
+      .filter((b) => b && Number.isFinite(b.startMinute) && Number.isFinite(b.endMinute) && b.endMinute > b.startMinute)
+      .map((b) => ({ start: Math.max(0, b.startMinute), end: Math.min(1440, b.endMinute) })),
+  ].sort((a, b) => a.start - b.start);
 
-  // Merge overlapping occupied intervals and compute free gaps
+  // Merge overlapping occupied intervals and compute free gaps strictly outside busy blocks
   const freeGaps: Array<{ start: number; end: number }> = [];
   let cursor = workStartMinute;
   for (const seg of occupied) {
     const s = Math.max(workStartMinute, seg.start);
     const e = Math.min(workEndMinute, seg.end);
+    if (e <= workStartMinute || s >= workEndMinute) continue;
     if (s > cursor) {
       freeGaps.push({ start: cursor, end: s });
     }
-    cursor = Math.max(cursor, e + bufferMinutes);
+    cursor = Math.max(cursor, e + (bufferMinutes > 0 ? Math.min(bufferMinutes, 5) : 0));
   }
   if (cursor < workEndMinute) {
     freeGaps.push({ start: cursor, end: workEndMinute });
@@ -61,15 +72,25 @@ export function autoScheduleTasksIntoFreeSlots(params: {
       return (a.dueDate || '9999-99-99').localeCompare(b.dueDate || '9999-99-99');
     });
 
+  const maxCap =
+    typeof dailyMaxProductiveMinutes === 'number' && dailyMaxProductiveMinutes > 0
+      ? Math.round(dailyMaxProductiveMinutes)
+      : null;
+  let scheduledMinutes = 0;
+
   const scheduled: AutoScheduledSlot[] = [];
   for (const task of candidates) {
     const needed = Math.max(25, Math.min(120, (task.estimatedPomodoros || 1) * 25));
+    if (maxCap !== null && scheduledMinutes + needed > maxCap) {
+      continue;
+    }
     for (let i = 0; i < freeGaps.length; i++) {
       const gap = freeGaps[i];
       if (gap.end - gap.start >= needed) {
         const startMinute = gap.start;
         const endMinute = startMinute + needed;
         scheduled.push({ task, date, startMinute, endMinute });
+        scheduledMinutes += needed;
         gap.start = endMinute + bufferMinutes;
         break;
       }

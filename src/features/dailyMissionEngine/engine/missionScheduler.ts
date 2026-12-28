@@ -45,25 +45,43 @@ function intervalsOverlap(aStart: number, aEnd: number, bStart: number, bEnd: nu
 export function scheduleMissionsIntoTimeBlocks(params: {
   missions: readonly DailyMission[];
   existingBlocks?: readonly TimeBlock[];
+  /** Optional busy time intervals from PersonalRoutine / CollegeSchedule (treated as hard unavailable). */
+  busyIntervals?: readonly { id: string; title: string; startMinute: number; endMinute: number }[];
   dateStr: string;
   preferredStartHour?: number;
   preferredEndHour?: number;
+  /** Optional exact preferred window start in minutes (overrides preferredStartHour). */
+  preferredStartMinute?: number;
+  /** Optional exact preferred window end in minutes (overrides preferredEndHour). */
+  preferredEndMinute?: number;
   breakMinutes?: number;
+  /** Optional daily maximum productive minutes cap across scheduled missions. */
+  dailyMaxProductiveMinutes?: number;
 }): DailySchedulePlan {
   const {
     missions,
     existingBlocks = [],
+    busyIntervals = [],
     dateStr,
     preferredStartHour = 8,
     preferredEndHour = 22,
+    preferredStartMinute,
+    preferredEndMinute,
     breakMinutes = 10,
+    dailyMaxProductiveMinutes,
   } = params;
 
-  const startBound = Math.max(0, Math.min(23, Math.floor(preferredStartHour))) * 60;
-  const endBound = Math.max(startBound + 30, Math.min(24, Math.floor(preferredEndHour)) * 60);
+  const startBound =
+    typeof preferredStartMinute === 'number' && Number.isFinite(preferredStartMinute)
+      ? Math.max(0, Math.min(1410, Math.round(preferredStartMinute)))
+      : Math.max(0, Math.min(23, Math.floor(preferredStartHour))) * 60;
+  const endBound =
+    typeof preferredEndMinute === 'number' && Number.isFinite(preferredEndMinute)
+      ? Math.max(startBound + 30, Math.min(1440, Math.round(preferredEndMinute)))
+      : Math.max(startBound + 30, Math.min(24, Math.floor(preferredEndHour)) * 60);
   const safeBreak = Math.max(0, Math.min(60, Math.round(breakMinutes)));
 
-  // Active occupied slots from real existing calendar TimeBlocks for this exact date
+  // Active occupied slots from real existing calendar TimeBlocks + hard busy intervals
   const occupied: Array<{ id: string; title: string; start: number; end: number }> = [];
   for (const blk of existingBlocks) {
     if (!blk || blk.deletedAt || blk.date !== dateStr) continue;
@@ -76,11 +94,26 @@ export function scheduleMissionsIntoTimeBlocks(params: {
       end: Math.min(1440, Math.round(blk.endMinute)),
     });
   }
+  for (const busy of busyIntervals) {
+    if (!busy || !Number.isFinite(busy.startMinute) || !Number.isFinite(busy.endMinute)) continue;
+    if (busy.endMinute <= busy.startMinute) continue;
+    occupied.push({
+      id: busy.id,
+      title: busy.title,
+      start: Math.max(0, Math.round(busy.startMinute)),
+      end: Math.min(1440, Math.round(busy.endMinute)),
+    });
+  }
   occupied.sort((a, b) => a.start - b.start);
 
   const scheduledBlocks: ScheduledMissionBlock[] = [];
   const unscheduledQueue: DailyMission[] = [];
   const conflicts: ScheduleConflict[] = [];
+  let scheduledMinutesTotal = 0;
+  const maxMinutesCap =
+    typeof dailyMaxProductiveMinutes === 'number' && dailyMaxProductiveMinutes > 0
+      ? Math.round(dailyMaxProductiveMinutes)
+      : null;
 
   for (const mission of missions) {
     if (mission.status === 'completed') continue;
@@ -101,6 +134,11 @@ export function scheduleMissionsIntoTimeBlocks(params: {
       )
     );
 
+    if (maxMinutesCap !== null && scheduledMinutesTotal + duration > maxMinutesCap) {
+      unscheduledQueue.push(mission);
+      continue;
+    }
+
     let cursor = startBound;
     let placed: ScheduledMissionBlock | null = null;
 
@@ -117,6 +155,7 @@ export function scheduleMissionsIntoTimeBlocks(params: {
           endMinute: candidateEnd,
           estimatedMinutes: duration,
         };
+        scheduledMinutesTotal += duration;
         occupied.push({
           id: mission.missionId,
           title: mission.title,

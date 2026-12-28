@@ -34,6 +34,8 @@ export interface CompactPriorityMissionItem {
   sourceKind: 'task' | 'quest';
   title: string;
   typeLabel: string;
+  sourceModuleLabel?: string;
+  subtaskProgressLabel?: string;
   completed: boolean;
   status: 'active' | 'available' | 'completed';
   xpReward?: number;
@@ -205,6 +207,25 @@ export function buildCompactDailyProgress(params: {
   };
 }
 
+function resolveTaskSourceModule(task: {
+  category?: string;
+  topicId?: string;
+  subjectCode?: string;
+}): string {
+  const cat = (task.category || '').trim();
+  const catLower = cat.toLowerCase();
+  if (task.topicId || task.subjectCode || catLower === 'study' || catLower === 'learning') {
+    return 'Study OS';
+  }
+  if (catLower === 'habit' || catLower === 'habits') {
+    return 'Habit OS';
+  }
+  if (catLower === 'health' || catLower === 'fitness' || catLower === 'wellness') {
+    return 'Health OS';
+  }
+  return cat || 'Task';
+}
+
 export function buildCompactPriorityMissions(params: {
   quests: BriefingQuestSummary;
   tasksSummary: BriefingTasksSummary;
@@ -227,18 +248,25 @@ export function buildCompactPriorityMissions(params: {
   for (const item of activeTaskList) {
     const dueKey = typeof item.task.dueDate === 'string' ? item.task.dueDate.slice(0, 10) : '';
     const isTomorrow = Boolean(item.isUpcoming && tomorrowStr && dueKey === tomorrowStr);
-    const category = (item.task.category || '').trim() || 'Task';
-    const typeParts = [category];
+    const sourceModuleLabel = resolveTaskSourceModule(
+      item.task as { category?: string; topicId?: string; subjectCode?: string }
+    );
+    const subtaskProgressLabel =
+      item.subtaskTotal > 0 ? `${item.subtaskDone}/${item.subtaskTotal} subtasks` : undefined;
+    const typeParts = [sourceModuleLabel];
     if (item.isOverdue) typeParts.push('Overdue');
     else if (item.isDueToday) typeParts.push('Today');
     else if (isTomorrow) typeParts.push('Tomorrow');
     else if (item.task.priority === 'high') typeParts.push('High');
+    if (subtaskProgressLabel) typeParts.push(subtaskProgressLabel);
 
     candidates.push({
       id: `task:${item.task.id}`,
       sourceKind: 'task',
       title: item.task.title,
       typeLabel: typeParts.join(' • '),
+      sourceModuleLabel,
+      subtaskProgressLabel,
       completed: false,
       status: 'active',
       isOverdue: item.isOverdue,
@@ -258,7 +286,8 @@ export function buildCompactPriorityMissions(params: {
       id: `quest:${quest.id}`,
       sourceKind: 'quest',
       title: quest.title,
-      typeLabel: quest.status === 'active' ? 'Daily Quest • Active' : 'Daily Quest',
+      typeLabel: quest.status === 'active' ? 'Quest Center • Active' : 'Quest Center • Daily',
+      sourceModuleLabel: 'Quest Center',
       completed: false,
       status: quest.status === 'active' ? 'active' : 'available',
       xpReward: quest.rewardXP > 0 ? quest.rewardXP : undefined,
@@ -272,11 +301,21 @@ export function buildCompactPriorityMissions(params: {
   for (const item of tasksSummary.upcomingTasks) {
     const dueKey = typeof item.task.dueDate === 'string' ? item.task.dueDate.slice(0, 10) : '';
     const isTomorrow = Boolean(tomorrowStr && dueKey === tomorrowStr);
+    const sourceModuleLabel = resolveTaskSourceModule(
+      item.task as { category?: string; topicId?: string; subjectCode?: string }
+    );
+    const subtaskProgressLabel =
+      item.subtaskTotal > 0 ? `${item.subtaskDone}/${item.subtaskTotal} subtasks` : undefined;
+    const typeParts = [sourceModuleLabel, isTomorrow ? 'Tomorrow' : dueKey || 'Upcoming'];
+    if (subtaskProgressLabel) typeParts.push(subtaskProgressLabel);
+
     candidates.push({
       id: `task:${item.task.id}`,
       sourceKind: 'task',
       title: item.task.title,
-      typeLabel: isTomorrow ? 'Upcoming • Tomorrow' : dueKey ? `Upcoming • ${dueKey}` : 'Upcoming Task',
+      typeLabel: typeParts.join(' • '),
+      sourceModuleLabel,
+      subtaskProgressLabel,
       completed: false,
       status: 'active',
       isTomorrow,

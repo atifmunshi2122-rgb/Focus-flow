@@ -17,6 +17,11 @@ import type {
 
 const MISTAKE_STORAGE_PREFIX = 'ff_mistake_memory_v1_';
 const REVIEW_LADDER_DAYS = [1, 3, 7, 14, 30];
+export const MAX_MISTAKE_EVENT_IDS = 100;
+export const MAX_MISTAKE_SOURCE_RECORD_IDS = 100;
+export const MAX_MISTAKE_REVIEW_HISTORY = 50;
+export const MAX_MISTAKE_PROCESSED_EVENT_IDS = 1000;
+export const MAX_MISTAKE_RECORDS = 500;
 
 export function defaultMistakeMemoryStore(): MistakeMemoryStore {
   return {
@@ -39,10 +44,25 @@ export function defaultMistakeMemoryStore(): MistakeMemoryStore {
   };
 }
 
-export function loadMistakeMemoryStore(uid?: string | null): MistakeMemoryStore {
-  if (typeof window === 'undefined') return defaultMistakeMemoryStore();
+function getMistakeStorage(): Storage | null {
   try {
-    const raw = window.localStorage.getItem(`${MISTAKE_STORAGE_PREFIX}${uid || 'usr_guest'}`);
+    if (typeof window !== 'undefined' && window.localStorage) return window.localStorage;
+  } catch {
+    // ignore
+  }
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage) return localStorage;
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export function loadMistakeMemoryStore(uid?: string | null): MistakeMemoryStore {
+  const storage = getMistakeStorage();
+  if (!storage) return defaultMistakeMemoryStore();
+  try {
+    const raw = storage.getItem(`${MISTAKE_STORAGE_PREFIX}${uid || 'usr_guest'}`);
     if (!raw) return defaultMistakeMemoryStore();
     const parsed = JSON.parse(raw) as Partial<MistakeMemoryStore>;
     const defaults = defaultMistakeMemoryStore();
@@ -51,7 +71,7 @@ export function loadMistakeMemoryStore(uid?: string | null): MistakeMemoryStore 
       processedEventIds: Array.isArray(parsed.processedEventIds) ? parsed.processedEventIds : [],
       shownPopupKeys: Array.isArray(parsed.shownPopupKeys) ? parsed.shownPopupKeys : [],
       settings: { ...defaults.settings, ...(parsed.settings || {}) },
-      schemaVersion: 1,
+      schemaVersion: parsed.schemaVersion === 2 ? 2 : 1,
     };
   } catch {
     return defaultMistakeMemoryStore();
@@ -62,9 +82,10 @@ export function saveMistakeMemoryStore(
   uid: string | null | undefined,
   store: MistakeMemoryStore
 ): void {
-  if (typeof window === 'undefined') return;
+  const storage = getMistakeStorage();
+  if (!storage) return;
   try {
-    window.localStorage.setItem(
+    storage.setItem(
       `${MISTAKE_STORAGE_PREFIX}${uid || 'usr_guest'}`,
       JSON.stringify(store)
     );
@@ -115,7 +136,7 @@ function addDaysToYmd(ymd: string, days: number): string {
 export function captureMistakeEvent(
   store: MistakeMemoryStore,
   event: NormalizedMistakeEvent,
-  todayStr: string
+  todayStr: string = (event?.occurredAt || new Date().toISOString()).slice(0, 10)
 ): {
   store: MistakeMemoryStore;
   action: 'ignored_invalid' | 'ignored_system_error' | 'ignored_duplicate' | 'created' | 'repeated';
@@ -139,12 +160,17 @@ export function captureMistakeEvent(
 
   if (existingIdx >= 0) {
     const prev = store.records[existingIdx];
+    const combinedEventIds = [...prev.eventIds, event.eventId];
+    const overflowEvents = Math.max(0, combinedEventIds.length - MAX_MISTAKE_EVENT_IDS);
+    const boundedEventIds = combinedEventIds.slice(-MAX_MISTAKE_EVENT_IDS);
+    const boundedSourceIds = Array.from(new Set([...prev.sourceRecordIds, event.sourceRecordId])).slice(-MAX_MISTAKE_SOURCE_RECORD_IDS);
     const updated: MistakeRecord = {
       ...prev,
       occurrenceCount: prev.occurrenceCount + 1,
       lastOccurredAt: event.occurredAt,
-      eventIds: [...prev.eventIds, event.eventId],
-      sourceRecordIds: Array.from(new Set([...prev.sourceRecordIds, event.sourceRecordId])),
+      eventIds: boundedEventIds,
+      archivedEventIdsCount: (prev.archivedEventIdsCount ?? 0) + overflowEvents,
+      sourceRecordIds: boundedSourceIds,
       userAnswer: event.userAnswer ?? prev.userAnswer,
       correctAnswer: event.correctAnswer ?? prev.correctAnswer,
       status: 'repeated',
@@ -160,7 +186,7 @@ export function captureMistakeEvent(
       store: {
         ...store,
         records: nextRecords,
-        processedEventIds: [...store.processedEventIds, event.eventId].slice(-1000),
+        processedEventIds: [...store.processedEventIds, event.eventId].slice(-MAX_MISTAKE_PROCESSED_EVENT_IDS),
       },
     };
   }
@@ -247,10 +273,17 @@ export function applyMistakeReview(
         status: nextStatus,
         reviewIntervalDays: nextInterval,
         nextReviewAt,
-        reviewHistory: [
-          ...r.reviewHistory,
-          { id: `rev_${Date.now()}`, outcome, reviewedAt: nowIso, nextReviewAt },
-        ],
+        ...(() => {
+          const nextHist = [
+            ...r.reviewHistory,
+            { id: `rev_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`, outcome, reviewedAt: nowIso, nextReviewAt },
+          ];
+          const overflowRev = Math.max(0, nextHist.length - MAX_MISTAKE_REVIEW_HISTORY);
+          return {
+            reviewHistory: nextHist.slice(-MAX_MISTAKE_REVIEW_HISTORY),
+            archivedReviewCount: (r.archivedReviewCount ?? 0) + overflowRev,
+          };
+        })(),
         updatedAt: nowIso,
       };
     }),

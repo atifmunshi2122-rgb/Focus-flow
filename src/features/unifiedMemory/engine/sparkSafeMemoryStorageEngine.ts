@@ -383,39 +383,155 @@ export function runApplicationLevelExpiration(
 }
 
 /**
+ * Resolves a timestamp into local calendar date parts (`YYYY-MM-DD`, `YYYY-MM`, ISO week `YYYY-Www`)
+ * within the configured IANA timezone (defaulting to UTC for deterministic cross-environment behavior).
+ */
+export function resolveCalendarPeriodKeys(
+  isoTimestamp: string,
+  timeZone = 'UTC'
+): { ymd: string; monthKey: string; isoWeekKey: string } | null {
+  const ms = Date.parse(isoTimestamp);
+  if (!Number.isFinite(ms)) return null;
+
+  let year: number;
+  let month: number;
+  let day: number;
+  try {
+    const dtf = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    const parts = dtf.formatToParts(new Date(ms));
+    year = Number(parts.find((p) => p.type === 'year')?.value);
+    month = Number(parts.find((p) => p.type === 'month')?.value);
+    day = Number(parts.find((p) => p.type === 'day')?.value);
+    if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) {
+      return null;
+    }
+  } catch {
+    const d = new Date(ms);
+    year = d.getUTCFullYear();
+    month = d.getUTCMonth() + 1;
+    day = d.getUTCDate();
+  }
+
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const ymd = `${year}-${pad2(month)}-${pad2(day)}`;
+  const monthKey = `${year}-${pad2(month)}`;
+
+  // Compute ISO-8601 week-year and week number (Monday = 1 .. Sunday = 7)
+  const utcDate = new Date(Date.UTC(year, month - 1, day));
+  const isoDay = utcDate.getUTCDay() || 7;
+  // Move to Thursday of this ISO week to determine the ISO week-year
+  utcDate.setUTCDate(utcDate.getUTCDate() + 4 - isoDay);
+  const isoYear = utcDate.getUTCFullYear();
+  const yearStart = new Date(Date.UTC(isoYear, 0, 1));
+  const weekNo = Math.ceil(((utcDate.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
+  const isoWeekKey = `${isoYear}-W${pad2(weekNo)}`;
+
+  return { ymd, monthKey, isoWeekKey };
+}
+
+function normalizeTargetPeriodKey(
+  periodKind: 'weekly' | 'monthly',
+  periodKey: string
+): string | null {
+  const clean = periodKey.trim();
+  if (periodKind === 'monthly') {
+    const m = clean.match(/^(\d{4})-(\d{2})/);
+    return m ? `${m[1]}-${m[2]}` : null;
+  }
+  const isoWeekMatch = clean.match(/^(\d{4})-W(\d{1,2})$/i);
+  if (isoWeekMatch) {
+    return `${isoWeekMatch[1]}-W${isoWeekMatch[2].padStart(2, '0')}`;
+  }
+  // Allow passing a YYYY-MM-DD anchor date and normalize it to its ISO week
+  const ymdMatch = clean.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (ymdMatch) {
+    const resolved = resolveCalendarPeriodKeys(`${clean}T12:00:00.000Z`, 'UTC');
+    return resolved?.isoWeekKey ?? null;
+  }
+  return null;
+}
+
+/**
  * Consolidates verified period events into a single compact Long-Term summary
- * only when new events exist (prevents continuous intermediate writes).
+ * using exact weekly (ISO week Mon-Sun) or monthly (`YYYY-MM`) date-range boundaries
+ * in the configured timezone. Deduplicates events and skips unchanged summaries.
  */
 export function consolidatePeriodSummaryCheckpoint(
   store: UnifiedMemoryStore,
   periodKind: 'weekly' | 'monthly',
   periodKey: string,
-  nowIso = new Date().toISOString()
-): { createdOrUpdated: boolean; summaryId: string } {
-  const summaryId = `lt_${periodKind}_${periodKey}`;
-  const matchingEvents = store.episodic.filter((e) =>
-    e.occurredAtIso.startsWith(periodKey.slice(0, 7))
-  );
+  nowIso = new Date().toISOString(),
+  options: { timeZone?: string } = {}
+): { createdOrUpdated: boolean; summaryId: string; matchedEventCount: number } {
+  const timeZone = options.timeZone || 'UTC';
+  const targetKey = normalizeTargetPeriodKey(periodKind, periodKey);
+  const summaryId = `lt_${periodKind}_${targetKey ?? periodKey}`;
+
+  if (!targetKey) {
+    return { createdOrUpdated: false, summaryId, matchedEventCount: 0 };
+  }
+
+  const seenIds = new Set<string>();
+  const matchingEvents = store.episodic.filter((e) => {
+    if (seenIds.has(e.eventId)) return false;
+    const keys = resolveCalendarPeriodKeys(e.occurredAtIso, timeZone);
+    if (!keys) return false;
+    const matches =
+      periodKind === 'monthly'
+        ? keys.monthKey === targetKey
+        : keys.isoWeekKey === targetKey;
+    if (matches) {
+      seenIds.add(e.eventId);
+      return true;
+    }
+    return false;
+  });
+
+  const nextSourceIds = matchingEvents.slice(-50).map((e) => e.eventId);
+  const nextSummaryText = `Consolidated ${matchingEvents.length} verified events for ${targetKey} (${timeZone}).`;
   const existing = store.longTerm[summaryId];
 
-  if (existing && existing.sourceEventIds.length >= matchingEvents.length) {
-    return { createdOrUpdated: false, summaryId };
+  const unchanged =
+    Boolean(existing) &&
+    existing.summaryText === nextSummaryText &&
+    existing.sourceEventIds.length === nextSourceIds.length &&
+    existing.sourceEventIds.every((id, idx) => id === nextSourceIds[idx]);
+
+  if (unchanged) {
+    return {
+      createdOrUpdated: false,
+      summaryId,
+      matchedEventCount: matchingEvents.length,
+    };
+  }
+
+  if (matchingEvents.length === 0 && !existing) {
+    return { createdOrUpdated: false, summaryId, matchedEventCount: 0 };
   }
 
   store.longTerm[summaryId] = {
     id: summaryId,
     userId: store.userId,
     kind: 'progress_summary',
-    title: `${periodKind.toUpperCase()} Summary (${periodKey})`,
-    summaryText: `Consolidated ${matchingEvents.length} verified events for ${periodKey}.`,
-    sourceEventIds: matchingEvents.slice(-50).map((e) => e.eventId),
+    title: `${periodKind.toUpperCase()} Summary (${targetKey})`,
+    summaryText: nextSummaryText,
+    sourceEventIds: nextSourceIds,
     createdAtIso: existing?.createdAtIso ?? nowIso,
     refreshedAtIso: nowIso,
     version: (existing?.version ?? 0) + 1,
   };
   store.version += 1;
   store.updatedAt = nowIso;
-  return { createdOrUpdated: true, summaryId };
+  return {
+    createdOrUpdated: true,
+    summaryId,
+    matchedEventCount: matchingEvents.length,
+  };
 }
 
 /**

@@ -4,6 +4,9 @@ import {
   flushGovernedOfflineQueue,
   type MemoryBudgetGovernorState,
 } from './memoryBudgetGovernor.ts';
+import type { MistakeMemoryStore } from '../../../types/mistakeMemory.ts';
+import type { PersonalMemoryStore } from '../../personal-memory/types/personalMemory.ts';
+import type { StoreMigrationCheckpoint } from './memoryPersistenceCoordinator.ts';
 import type {
   EncryptedMemoryBackupEnvelope,
   MemoryBackupCategory,
@@ -760,5 +763,612 @@ export function applyUnifiedMemoryRestore(
     pendingRemainingCount,
     rebuiltLocalIndexCount: Object.keys(rebuilt.indexByMemoryId).length,
     authoritativeCloudConfirmed: false,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* 4. PHASE 6 — MASTER BACKUP MANIFEST & CROSS-STORE RESTORE UNIFICATION      */
+/* -------------------------------------------------------------------------- */
+
+export const MASTER_BACKUP_SCHEMA_VERSION = 1;
+export type MasterBackupStoreKind = 'personal' | 'mistake' | 'unified';
+export const ALL_MASTER_BACKUP_STORES: readonly MasterBackupStoreKind[] = [
+  'personal',
+  'mistake',
+  'unified',
+] as const;
+
+export interface MasterMemoryBackupManifest {
+  archiveId: string;
+  schemaVersion: number;
+  exportedAt: string;
+  ownerUid: string;
+  includedStores: MasterBackupStoreKind[];
+  missingStores: MasterBackupStoreKind[];
+  /** Strictly false whenever any of personal, mistake, or unified is omitted */
+  isCompleteBackup: boolean;
+  completenessWarning: string | null;
+  storeSchemaVersions: Partial<Record<MasterBackupStoreKind, number>>;
+  storeChecksums: Partial<Record<MasterBackupStoreKind, string>>;
+  masterChecksum: string;
+  localOnlyUnsyncedIds: string[];
+  migrationMetadata: Partial<Record<MasterBackupStoreKind, StoreMigrationCheckpoint | null>>;
+  encrypted: boolean;
+}
+
+export interface MasterMemoryBackupArchive {
+  format: 'focusflow_master_memory_backup_v1';
+  manifest: MasterMemoryBackupManifest;
+  personalMemory?: PersonalMemoryStore;
+  mistakeMemory?: MistakeMemoryStore;
+  unifiedMemory?: UnifiedMemoryBackupArchive;
+}
+
+export interface ExportMasterBackupInput {
+  personalMemory?: PersonalMemoryStore | null;
+  mistakeMemory?: MistakeMemoryStore | null;
+  unifiedMemory?: UnifiedMemoryStore | null;
+  migrationMetadata?: Partial<Record<MasterBackupStoreKind, StoreMigrationCheckpoint | null>>;
+}
+
+export interface ExportMasterBackupOptions {
+  stores?: MasterBackupStoreKind[];
+  unifiedCategories?: MemoryBackupCategory[];
+  governor?: MemoryBudgetGovernorState;
+  nowIso?: string;
+}
+
+function computeMasterChecksum(
+  ownerUid: string,
+  schemaVersion: number,
+  storeChecksums: Partial<Record<MasterBackupStoreKind, string>>,
+  includedStores: MasterBackupStoreKind[]
+): string {
+  return hashString(
+    JSON.stringify({ ownerUid, schemaVersion, includedStores, storeChecksums })
+  );
+}
+
+/**
+ * Exports a unified Master Backup Archive spanning Personal Memory, Mistake Memory,
+ * Unified Memory Intelligence (learning, long-term, reflections, relationships, etc.),
+ * and migration metadata. Never reports `isCompleteBackup: true` if any store is missing.
+ */
+export function exportMasterMemoryBackup(
+  input: ExportMasterBackupInput,
+  actorUid: string,
+  options: ExportMasterBackupOptions = {}
+): MasterMemoryBackupArchive {
+  const nowIso = options.nowIso ?? new Date().toISOString();
+  const requestedStores = new Set<MasterBackupStoreKind>(
+    options.stores && options.stores.length > 0
+      ? options.stores
+      : [...ALL_MASTER_BACKUP_STORES]
+  );
+
+  const includedStores: MasterBackupStoreKind[] = [];
+  const missingStores: MasterBackupStoreKind[] = [];
+  const storeSchemaVersions: Partial<Record<MasterBackupStoreKind, number>> = {};
+  const storeChecksums: Partial<Record<MasterBackupStoreKind, string>> = {};
+
+  let personalPayload: PersonalMemoryStore | undefined;
+  let mistakePayload: MistakeMemoryStore | undefined;
+  let unifiedPayload: UnifiedMemoryBackupArchive | undefined;
+
+  if (requestedStores.has('personal') && input.personalMemory) {
+    const clean = stripSecretsFromRecord(input.personalMemory);
+    if (clean) {
+      personalPayload = clean;
+      includedStores.push('personal');
+      storeSchemaVersions.personal = clean.schemaVersion ?? 2;
+      storeChecksums.personal = hashString(JSON.stringify(clean));
+    } else {
+      missingStores.push('personal');
+    }
+  } else {
+    missingStores.push('personal');
+  }
+
+  if (requestedStores.has('mistake') && input.mistakeMemory) {
+    if (input.mistakeMemory.userId && input.mistakeMemory.userId !== actorUid) {
+      throw new Error('Cross-user Mistake Memory export denied.');
+    }
+    const clean = stripSecretsFromRecord(input.mistakeMemory);
+    if (clean) {
+      mistakePayload = clean;
+      includedStores.push('mistake');
+      storeSchemaVersions.mistake = clean.schemaVersion ?? 2;
+      storeChecksums.mistake = hashString(JSON.stringify(clean));
+    } else {
+      missingStores.push('mistake');
+    }
+  } else {
+    missingStores.push('mistake');
+  }
+
+  if (requestedStores.has('unified') && input.unifiedMemory) {
+    unifiedPayload = exportUnifiedMemoryBackup(input.unifiedMemory, actorUid, {
+      categories: options.unifiedCategories,
+      governor: options.governor,
+      nowIso,
+    });
+    includedStores.push('unified');
+    storeSchemaVersions.unified = unifiedPayload.manifest.schemaVersion;
+    storeChecksums.unified = unifiedPayload.manifest.checksum;
+  } else {
+    missingStores.push('unified');
+  }
+
+  const isCompleteBackup = missingStores.length === 0;
+  const completenessWarning = isCompleteBackup
+    ? null
+    : `Partial backup: missing store(s): ${missingStores.join(', ')}.`;
+
+  const localOnlyUnsyncedIds = Array.from(
+    new Set([
+      ...(unifiedPayload?.manifest.localOnlyUnsyncedIds ?? []),
+      ...((options.governor?.offlineQueue ?? [])
+        .filter((q) => q.status !== 'synced')
+        .map((q) => q.syncId)),
+    ])
+  );
+
+  const masterChecksum = computeMasterChecksum(
+    actorUid,
+    MASTER_BACKUP_SCHEMA_VERSION,
+    storeChecksums,
+    includedStores
+  );
+
+  return {
+    format: 'focusflow_master_memory_backup_v1',
+    manifest: {
+      archiveId: `mbk_${hashString(`${actorUid}:${nowIso}:${masterChecksum}`)}`,
+      schemaVersion: MASTER_BACKUP_SCHEMA_VERSION,
+      exportedAt: nowIso,
+      ownerUid: actorUid,
+      includedStores,
+      missingStores,
+      isCompleteBackup,
+      completenessWarning,
+      storeSchemaVersions,
+      storeChecksums,
+      masterChecksum,
+      localOnlyUnsyncedIds,
+      migrationMetadata: input.migrationMetadata ?? {},
+      encrypted: false,
+    },
+    personalMemory: personalPayload,
+    mistakeMemory: mistakePayload,
+    unifiedMemory: unifiedPayload,
+  };
+}
+
+export interface MasterBackupVerificationResult {
+  valid: boolean;
+  integrityValid: boolean;
+  ownershipValid: boolean;  
+  isCompleteBackup: boolean;
+  includedStores: MasterBackupStoreKind[];
+  missingStores: MasterBackupStoreKind[];
+  corruptedStores: MasterBackupStoreKind[];
+  errors: string[];
+}
+
+export function verifyMasterMemoryBackup(
+  archive: MasterMemoryBackupArchive,
+  expectedOwnerUid?: string
+): MasterBackupVerificationResult {
+  const errors: string[] = [];
+  const corruptedStores: MasterBackupStoreKind[] = [];
+
+  if (!archive || archive.format !== 'focusflow_master_memory_backup_v1' || !archive.manifest) {
+    return {
+      valid: false,
+      integrityValid: false,
+      ownershipValid: false,
+      isCompleteBackup: false,
+      includedStores: [],
+      missingStores: [...ALL_MASTER_BACKUP_STORES],
+      corruptedStores: [],
+      errors: ['Invalid master backup format or missing manifest.'],
+    };
+  }
+
+  if (containsDangerousKeys(archive)) {
+    return {
+      valid: false,
+      integrityValid: false,
+      ownershipValid: false,
+      isCompleteBackup: false,
+      includedStores: [],
+      missingStores: [...ALL_MASTER_BACKUP_STORES],
+      corruptedStores: [],
+      errors: ['Archive rejected due to unsafe keys.'],
+    };
+  }
+
+  const { manifest } = archive;
+  const ownershipValid = !expectedOwnerUid || manifest.ownerUid === expectedOwnerUid;
+  if (!ownershipValid) {
+    errors.push(`Owner mismatch: archive belongs to "${manifest.ownerUid}", not "${expectedOwnerUid}".`);
+  }
+
+  const actualIncluded: MasterBackupStoreKind[] = [];
+  if (archive.personalMemory) {
+    actualIncluded.push('personal');
+    const actualHash = hashString(JSON.stringify(archive.personalMemory));
+    if (manifest.storeChecksums.personal !== actualHash) {
+      corruptedStores.push('personal');
+      errors.push('Personal Memory checksum mismatch.');
+    }
+  } else if (manifest.includedStores.includes('personal')) {
+    corruptedStores.push('personal');
+    errors.push('Manifest claims Personal Memory is included, but payload is missing.');
+  }
+
+  if (archive.mistakeMemory) {
+    actualIncluded.push('mistake');
+    const actualHash = hashString(JSON.stringify(archive.mistakeMemory));
+    if (manifest.storeChecksums.mistake !== actualHash) {
+      corruptedStores.push('mistake');
+      errors.push('Mistake Memory checksum mismatch.');
+    }
+  } else if (manifest.includedStores.includes('mistake')) {
+    corruptedStores.push('mistake');
+    errors.push('Manifest claims Mistake Memory is included, but payload is missing.');
+  }
+
+  if (archive.unifiedMemory) {
+    actualIncluded.push('unified');
+    const expectedUnified = computeArchiveChecksum(
+      archive.unifiedMemory.manifest.ownerUid,
+      archive.unifiedMemory.manifest.schemaVersion,
+      archive.unifiedMemory.records
+    );
+    if (
+      expectedUnified !== archive.unifiedMemory.manifest.checksum ||
+      manifest.storeChecksums.unified !== archive.unifiedMemory.manifest.checksum
+    ) {
+      corruptedStores.push('unified');
+      errors.push('Unified Memory checksum mismatch.');
+    }
+  } else if (manifest.includedStores.includes('unified')) {
+    corruptedStores.push('unified');
+    errors.push('Manifest claims Unified Memory is included, but payload is missing.');
+  }
+
+  const expectedMaster = computeMasterChecksum(
+    manifest.ownerUid,
+    manifest.schemaVersion,
+    manifest.storeChecksums,
+    manifest.includedStores
+  );
+  if (expectedMaster !== manifest.masterChecksum) {
+    errors.push('Master manifest checksum mismatch.');
+  }
+
+  const missingStores = ALL_MASTER_BACKUP_STORES.filter((s) => !actualIncluded.includes(s));
+  const isCompleteBackup = missingStores.length === 0;
+  const integrityValid = corruptedStores.length === 0 && expectedMaster === manifest.masterChecksum;
+
+  return {
+    valid: integrityValid && ownershipValid && errors.length === 0,
+    integrityValid,
+    ownershipValid,
+    isCompleteBackup,
+    includedStores: actualIncluded,
+    missingStores,
+    corruptedStores,
+    errors,
+  };
+}
+
+export interface MasterRestoreTargets {
+  personalMemory?: PersonalMemoryStore;
+  mistakeMemory?: MistakeMemoryStore;
+  unifiedMemory?: UnifiedMemoryStore;
+}
+
+export interface MasterRestoreStoreOutcome {
+  storeKind: MasterBackupStoreKind;
+  status: 'restored' | 'skipped_not_in_backup' | 'skipped_not_selected' | 'failed';
+  restoredCount: number;
+  skippedDuplicateCount: number;
+  skippedNewerLocalConflictCount: number;
+  error?: string;
+}
+
+export interface MasterMemoryRestoreResult {
+  applied: boolean;
+  partialFailure: boolean;
+  isCompleteBackup: boolean;
+  storeOutcomes: Record<MasterBackupStoreKind, MasterRestoreStoreOutcome>;
+  personalMemory?: PersonalMemoryStore;
+  mistakeMemory?: MistakeMemoryStore;
+  unifiedMemory?: UnifiedMemoryStore;
+  errors: string[];
+}
+
+export interface MasterRestoreOptions {
+  confirmed: boolean;
+  selectedStores?: MasterBackupStoreKind[];
+  selectedUnifiedCategories?: MemoryBackupCategory[];
+  governor?: MemoryBudgetGovernorState;
+  nowIso?: string;
+  /** Optional async persistence hooks per store to surface partial persistence failures truthfully */
+  persistStore?: (storeKind: MasterBackupStoreKind, payload: unknown) => Promise<{ ok: boolean; error?: string }>;
+}
+
+/**
+ * Restores a Master Memory Backup across Personal, Mistake, and Unified stores.
+ * - Never silently overwrites newer local records.
+ * - Supports store-level and category-level selection.
+ * - Reports partial restore failures truthfully per store.
+ */
+export async function applyMasterMemoryRestore(
+  targets: MasterRestoreTargets,
+  actorUid: string,
+  archive: MasterMemoryBackupArchive,
+  options: MasterRestoreOptions
+): Promise<MasterMemoryRestoreResult> {
+  const verification = verifyMasterMemoryBackup(archive, actorUid);
+  const defaultOutcome = (storeKind: MasterBackupStoreKind): MasterRestoreStoreOutcome => ({
+    storeKind,
+    status: 'skipped_not_in_backup',
+    restoredCount: 0,
+    skippedDuplicateCount: 0,
+    skippedNewerLocalConflictCount: 0,
+  });
+
+  const storeOutcomes: Record<MasterBackupStoreKind, MasterRestoreStoreOutcome> = {
+    personal: defaultOutcome('personal'),
+    mistake: defaultOutcome('mistake'),
+    unified: defaultOutcome('unified'),
+  };
+
+  if (!options.confirmed) {
+    return {
+      applied: false,
+      partialFailure: false,
+      isCompleteBackup: verification.isCompleteBackup,
+      storeOutcomes,
+      errors: ['Explicit user confirmation is required before applying master restore.'],
+    };
+  }
+
+  if (!verification.valid) {
+    return {
+      applied: false,
+      partialFailure: true,
+      isCompleteBackup: verification.isCompleteBackup,
+      storeOutcomes,
+      errors: verification.errors,
+    };
+  }
+
+  const selected = new Set<MasterBackupStoreKind>(
+    options.selectedStores && options.selectedStores.length > 0
+      ? options.selectedStores
+      : [...ALL_MASTER_BACKUP_STORES]
+  );
+  const errors: string[] = [];
+  const nowIso = options.nowIso ?? new Date().toISOString();
+
+  let nextPersonal = targets.personalMemory;
+  let nextMistake = targets.mistakeMemory;
+  let nextUnified = targets.unifiedMemory;
+
+  // 1. Personal Memory merge (never overwrite newer local memory items)
+  if (!selected.has('personal')) {
+    storeOutcomes.personal.status = 'skipped_not_selected';
+  } else if (archive.personalMemory && targets.personalMemory) {
+    const localById = new Map(targets.personalMemory.memories.map((m) => [m.id, m]));
+    const mergedMemories = [...targets.personalMemory.memories];
+    let restored = 0;
+    let dupes = 0;
+    let conflicts = 0;
+
+    for (const incoming of archive.personalMemory.memories) {
+      const existing = localById.get(incoming.id);
+      if (!existing) {
+        mergedMemories.push(incoming);
+        localById.set(incoming.id, incoming);
+        restored += 1;
+      } else if (existing.updatedAt === incoming.updatedAt && existing.content === incoming.content) {
+        dupes += 1;
+      } else if (existing.updatedAt > incoming.updatedAt) {
+        conflicts += 1;
+      } else {
+        const idx = mergedMemories.findIndex((m) => m.id === incoming.id);
+        if (idx >= 0) mergedMemories[idx] = incoming;
+        restored += 1;
+      }
+    }
+
+    const candidatePersonal: PersonalMemoryStore = {
+      ...targets.personalMemory,
+      memories: mergedMemories,
+      updatedAt: nowIso,
+    };
+
+    if (options.persistStore) {
+      const pRes = await options.persistStore('personal', candidatePersonal);
+      if (!pRes.ok) {
+        storeOutcomes.personal = {
+          storeKind: 'personal',
+          status: 'failed',
+          restoredCount: 0,
+          skippedDuplicateCount: dupes,
+          skippedNewerLocalConflictCount: conflicts,
+          error: pRes.error || 'Personal Memory persistence failed during restore.',
+        };
+        errors.push(storeOutcomes.personal.error!);
+      } else {
+        nextPersonal = candidatePersonal;
+        storeOutcomes.personal = {
+          storeKind: 'personal',
+          status: 'restored',
+          restoredCount: restored,
+          skippedDuplicateCount: dupes,
+          skippedNewerLocalConflictCount: conflicts,
+        };
+      }
+    } else {
+      nextPersonal = candidatePersonal;
+      storeOutcomes.personal = {
+        storeKind: 'personal',
+        status: 'restored',
+        restoredCount: restored,
+        skippedDuplicateCount: dupes,
+        skippedNewerLocalConflictCount: conflicts,
+      };
+    }
+  }
+
+  // 2. Mistake Memory merge (never overwrite newer local mistake records)
+  if (!selected.has('mistake')) {
+    storeOutcomes.mistake.status = 'skipped_not_selected';
+  } else if (archive.mistakeMemory && targets.mistakeMemory) {
+    const localById = new Map(targets.mistakeMemory.records.map((r) => [r.id, r]));
+    const mergedRecords = [...targets.mistakeMemory.records];
+    let restored = 0;
+    let dupes = 0;
+    let conflicts = 0;
+
+    for (const incoming of archive.mistakeMemory.records) {
+      const existing = localById.get(incoming.id);
+      if (!existing) {
+        mergedRecords.push(incoming);
+        localById.set(incoming.id, incoming);
+        restored += 1;
+      } else if (
+        existing.lastOccurredAt === incoming.lastOccurredAt &&
+        existing.occurrenceCount === incoming.occurrenceCount
+      ) {
+        dupes += 1;
+      } else if (existing.lastOccurredAt > incoming.lastOccurredAt) {
+        conflicts += 1;
+      } else {
+        const idx = mergedRecords.findIndex((r) => r.id === incoming.id);
+        if (idx >= 0) mergedRecords[idx] = incoming;
+        restored += 1;
+      }
+    }
+
+    const candidateMistake: MistakeMemoryStore = {
+      ...targets.mistakeMemory,
+      records: mergedRecords,
+      processedEventIds: Array.from(
+        new Set([
+          ...targets.mistakeMemory.processedEventIds,
+          ...archive.mistakeMemory.processedEventIds,
+        ])
+      ).slice(-1000),
+      updatedAt: nowIso,
+    };
+
+    if (options.persistStore) {
+      const pRes = await options.persistStore('mistake', candidateMistake);
+      if (!pRes.ok) {
+        storeOutcomes.mistake = {
+          storeKind: 'mistake',
+          status: 'failed',
+          restoredCount: 0,
+          skippedDuplicateCount: dupes,
+          skippedNewerLocalConflictCount: conflicts,
+          error: pRes.error || 'Mistake Memory persistence failed during restore.',
+        };
+        errors.push(storeOutcomes.mistake.error!);
+      } else {
+        nextMistake = candidateMistake;
+        storeOutcomes.mistake = {
+          storeKind: 'mistake',
+          status: 'restored',
+          restoredCount: restored,
+          skippedDuplicateCount: dupes,
+          skippedNewerLocalConflictCount: conflicts,
+        };
+      }
+    } else {
+      nextMistake = candidateMistake;
+      storeOutcomes.mistake = {
+        storeKind: 'mistake',
+        status: 'restored',
+        restoredCount: restored,
+        skippedDuplicateCount: dupes,
+        skippedNewerLocalConflictCount: conflicts,
+      };
+    }
+  }
+
+  // 3. Unified Memory merge (reuses applyUnifiedMemoryRestore)
+  if (!selected.has('unified')) {
+    storeOutcomes.unified.status = 'skipped_not_selected';
+  } else if (archive.unifiedMemory && targets.unifiedMemory) {
+    const clonedUnified: UnifiedMemoryStore = JSON.parse(JSON.stringify(targets.unifiedMemory));
+    const res = applyUnifiedMemoryRestore(clonedUnified, actorUid, archive.unifiedMemory, {
+      confirmed: true,
+      mode: options.selectedUnifiedCategories ? 'selected_categories' : 'full',
+      selectedCategories: options.selectedUnifiedCategories,
+      governor: options.governor,
+      nowIso,
+    });
+    if (res.errorReason) {
+      storeOutcomes.unified = {
+        storeKind: 'unified',
+        status: 'failed',
+        restoredCount: 0,
+        skippedDuplicateCount: res.skippedDuplicateCount,
+        skippedNewerLocalConflictCount: res.skippedOlderConflictCount,
+        error: res.errorReason,
+      };
+      errors.push(res.errorReason);
+    } else if (options.persistStore) {
+      const pRes = await options.persistStore('unified', clonedUnified);
+      if (!pRes.ok) {
+        storeOutcomes.unified = {
+          storeKind: 'unified',
+          status: 'failed',
+          restoredCount: 0,
+          skippedDuplicateCount: res.skippedDuplicateCount,
+          skippedNewerLocalConflictCount: res.skippedOlderConflictCount,
+          error: pRes.error || 'Unified Memory persistence failed during restore.',
+        };
+        errors.push(storeOutcomes.unified.error!);
+      } else {
+        nextUnified = clonedUnified;
+        storeOutcomes.unified = {
+          storeKind: 'unified',
+          status: 'restored',
+          restoredCount: res.restoredCount,
+          skippedDuplicateCount: res.skippedDuplicateCount,
+          skippedNewerLocalConflictCount: res.skippedOlderConflictCount,
+        };
+      }
+    } else {
+      nextUnified = clonedUnified;
+      storeOutcomes.unified = {
+        storeKind: 'unified',
+        status: 'restored',
+        restoredCount: res.restoredCount,
+        skippedDuplicateCount: res.skippedDuplicateCount,
+        skippedNewerLocalConflictCount: res.skippedOlderConflictCount,
+      };
+    }
+  }
+
+  const restoredAny = Object.values(storeOutcomes).some((o) => o.status === 'restored');
+  const failedAny = Object.values(storeOutcomes).some((o) => o.status === 'failed');
+
+  return {
+    applied: restoredAny,
+    partialFailure: failedAny,
+    isCompleteBackup: verification.isCompleteBackup,
+    storeOutcomes,
+    personalMemory: nextPersonal,
+    mistakeMemory: nextMistake,
+    unifiedMemory: nextUnified,
+    errors,
   };
 }

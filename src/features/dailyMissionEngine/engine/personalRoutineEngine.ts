@@ -55,6 +55,13 @@ export type RoutineProtectionType =
 
 export type RoutineRecurrence = 'daily' | 'weekdays' | 'once';
 
+export type BusyScheduleRepeatType =
+  | 'once'
+  | 'daily'
+  | 'weekdays'
+  | 'weekly'
+  | 'custom_range';
+
 export interface RoutineBlockConfig {
   id: string;
   title: string;
@@ -62,6 +69,8 @@ export interface RoutineBlockConfig {
   customCategoryLabel?: string;
   protectionType: RoutineProtectionType;
   recurrence: RoutineRecurrence;
+  /** Optional richer repeat metadata (backward-compatible with recurrence) */
+  repeatType?: BusyScheduleRepeatType;
   /** Applicable when recurrence === 'weekdays' */
   weekdays?: WeekdayIndex[];
   /** Applicable when recurrence === 'once' (YYYY-MM-DD) */
@@ -74,6 +83,16 @@ export interface RoutineBlockConfig {
   startTime: string;
   /** 24h HH:mm (may be <= startTime for overnight blocks like 23:00–07:00) */
   endTime: string;
+  /** Optional travel/prep buffer before the block (minutes) */
+  bufferBeforeMinutes?: number;
+  /** Optional cooldown/travel buffer after the block (minutes) */
+  bufferAfterMinutes?: number;
+  /** Optional description or venue note */
+  description?: string;
+  /** Temporary pause flag (keeps schedule intact without deleting) */
+  paused?: boolean;
+  /** Optional YYYY-MM-DD date after which a paused schedule auto-resumes */
+  pausedUntilDate?: string;
   /** Explicit user approval to allow missions inside a protected_flexible block */
   userApprovedException?: boolean;
   enabled: boolean;
@@ -125,12 +144,54 @@ export interface QuickBusyOverride {
   version: number;
 }
 
+export type RoutineEnergyLevel = 'high' | 'medium' | 'low';
+
+export interface EnergyWindowConfig {
+  id: string;
+  label: string;
+  level: RoutineEnergyLevel;
+  /** 24h HH:mm */
+  startTime: string;
+  /** 24h HH:mm */
+  endTime: string;
+}
+
+export interface ExamModeConfig {
+  enabled: boolean;
+  examName?: string;
+  /** YYYY-MM-DD */
+  examDate?: string;
+  prioritySubjects?: string[];
+  /** Extra daily study cap minutes while Exam Mode is active */
+  dailyStudyBoostMinutes?: number;
+  /** When true, marks low-priority non-study optional tasks as deferred during preview */
+  suppressNonEssentialTasks?: boolean;
+}
+
 export interface PersonalRoutineConfig {
   enabled: boolean;
   timezone: string;
   blocks: RoutineBlockConfig[];
   exceptions: RoutineExceptionEntry[];
   quickBusyOverrides?: QuickBusyOverride[];
+  /** Optional typical waking time (24h HH:mm) */
+  wakeTime?: string;
+  /** Optional typical sleeping time (24h HH:mm) */
+  sleepTime?: string;
+  /** Optional preferred study/work start time (24h HH:mm) */
+  preferredStudyStartTime?: string;
+  /** Optional preferred study/work end time (24h HH:mm) */
+  preferredStudyEndTime?: string;
+  /** Optional weekdays normally available for productive planning */
+  availableWeekdays?: WeekdayIndex[];
+  /** Optional minimum break between demanding tasks (minutes) */
+  minBreakBetweenDemandingMinutes?: number;
+  /** Optional user-defined energy windows (no health inference) */
+  energyWindows?: EnergyWindowConfig[];
+  /** Optional temporary Exam Mode priority overlay */
+  examMode?: ExamModeConfig;
+  /** Opt-in flag for bounded actual-vs-planned duration adaptation */
+  adaptiveDurationEnabled?: boolean;
   /** Daily workload cap in minutes; prevents forced catch-up after sleep */
   dailyWorkloadLimitMinutes: number;
   transitionBufferMinutes: number;
@@ -263,6 +324,11 @@ function blockMatchesDate(
   weekday: WeekdayIndex
 ): boolean {
   if (!blk.enabled) return false;
+  if (blk.paused) {
+    if (!blk.pausedUntilDate || dateStr <= blk.pausedUntilDate) {
+      return false;
+    }
+  }
   if (blk.startDate && dateStr < blk.startDate) return false;
   if (blk.endDate && dateStr > blk.endDate) return false;
   if (blk.recurrence === 'daily') return true;
@@ -368,6 +434,48 @@ export function resolvePersonalRoutineForDate(
         allowsMissionsNow: isFlexibleAllowed,
         suppressNotifications: blk.protectionType === 'hard_block',
       });
+
+      // Emit optional before/after travel/transition buffers (skip sleep & spillover segments)
+      if (!isFromYesterdaySpillover && blk.category !== 'sleep' && !isFlexibleAllowed) {
+        const beforeBuf = Math.max(0, Math.round(blk.bufferBeforeMinutes ?? 0));
+        if (beforeBuf > 0 && segStart > 0) {
+          const bufStart = Math.max(0, segStart - beforeBuf);
+          if (bufStart < segStart) {
+            intervals.push({
+              id: `routine:${uid}:${dateStr}:${blk.id}:buf_before`,
+              sourceBlockId: blk.id,
+              source: 'personal_routine',
+              title: `${blk.title} (Buffer)`,
+              category: 'commute',
+              protectionType: 'hard_block',
+              startMinute: bufStart,
+              endMinute: segStart,
+              crossesMidnightSegment: false,
+              allowsMissionsNow: false,
+              suppressNotifications: true,
+            });
+          }
+        }
+        const afterBuf = Math.max(0, Math.round(blk.bufferAfterMinutes ?? 0));
+        if (afterBuf > 0 && segEnd < 1440 && !crossesMidnight) {
+          const bufEnd = Math.min(1440, segEnd + afterBuf);
+          if (bufEnd > segEnd) {
+            intervals.push({
+              id: `routine:${uid}:${dateStr}:${blk.id}:buf_after`,
+              sourceBlockId: blk.id,
+              source: 'personal_routine',
+              title: `${blk.title} (Buffer)`,
+              category: 'commute',
+              protectionType: 'hard_block',
+              startMinute: segEnd,
+              endMinute: bufEnd,
+              crossesMidnightSegment: false,
+              allowsMissionsNow: false,
+              suppressNotifications: true,
+            });
+          }
+        }
+      }
     };
 
     // Today's blocks (applying one-day exceptions without mutating routineConfig.blocks)
@@ -410,8 +518,14 @@ export function resolvePersonalRoutineForDate(
     }
   }
 
-  // Merge College Schedule hard blocks (College & Commute)
-  if (collegeConfig?.enabled && !collegeConfig.collegeModePaused) {
+  const isHolidayModeToday =
+    routineConfig.enabled &&
+    routineConfig.exceptions.some(
+      (e) => e.date === dateStr && e.type === 'holiday_mode' && !e.targetBlockId
+    );
+
+  // Merge College Schedule hard blocks (College & Commute) unless holiday_mode is active for dateStr
+  if (collegeConfig?.enabled && !collegeConfig.collegeModePaused && !isHolidayModeToday) {
     const collegeDay = resolveCollegeDaySchedule(collegeConfig, now, uid);
     for (const cBlk of collegeDay.hardBusyBlocks) {
       intervals.push({
@@ -783,15 +897,30 @@ export function getPersonalRoutineStorageKey(uid?: string | null): string {
   return `${ROUTINE_STORAGE_PREFIX}${(uid || 'guest').trim() || 'guest'}`;
 }
 
+function getRoutineStorage(): Storage | null {
+  try {
+    if (typeof window !== 'undefined' && window && window.localStorage) {
+      return window.localStorage;
+    }
+    if (typeof localStorage !== 'undefined' && localStorage !== null) {
+      return localStorage;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function loadPersonalRoutineConfig(
   uid?: string | null,
   fallbackTimezone = 'Asia/Kolkata'
 ): PersonalRoutineConfig {
-  if (typeof localStorage === 'undefined') {
+  const storage = getRoutineStorage();
+  if (!storage) {
     return createDefaultPersonalRoutineConfig(fallbackTimezone);
   }
   try {
-    const raw = localStorage.getItem(getPersonalRoutineStorageKey(uid));
+    const raw = storage.getItem(getPersonalRoutineStorageKey(uid));
     if (!raw) return createDefaultPersonalRoutineConfig(fallbackTimezone);
     const parsed = JSON.parse(raw) as Partial<PersonalRoutineConfig>;
     return {
@@ -819,9 +948,10 @@ export function savePersonalRoutineConfig(
     version: Math.max(1, config.version || 1),
     updatedAt: config.updatedAt || new Date().toISOString(),
   };
-  if (typeof localStorage !== 'undefined') {
+  const storage = getRoutineStorage();
+  if (storage) {
     try {
-      localStorage.setItem(
+      storage.setItem(
         getPersonalRoutineStorageKey(uid),
         JSON.stringify(normalized)
       );
@@ -1052,3 +1182,869 @@ export function recalculateAvailabilityAfterClassAdjustment(input: {
     fixedEventsPreserved: true,
   };
 }
+
+/* ─── Recurring Edit Scopes, Pause/Resume & One-Time Cancellation ─────────── */
+
+export type RecurringEditScope = 'this_only' | 'this_and_future' | 'entire_series';
+
+function addDaysIso(dateStr: string, days: number): string {
+  const ms = Date.parse(`${dateStr}T12:00:00Z`) + days * 86_400_000;
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+/**
+ * Edits a recurring or one-time busy block safely without unnecessarily overwriting history.
+ * - `this_only`: adds a one-day `override_block` exception for `dateStr`.
+ * - `this_and_future`: ends the original series the day before `dateStr` and starts a new series at `dateStr`.
+ * - `entire_series`: updates the block definition in place.
+ */
+export function editRoutineBlockOccurrence(
+  config: PersonalRoutineConfig,
+  input: {
+    blockId: string;
+    dateStr: string;
+    patch: Partial<Omit<RoutineBlockConfig, 'id'>>;
+    scope: RecurringEditScope;
+    note?: string;
+    now?: Date;
+  }
+): PersonalRoutineConfig {
+  const nowIso = (input.now ?? new Date()).toISOString();
+  const target = config.blocks.find((b) => b.id === input.blockId);
+  if (!target) return config;
+
+  if (input.scope === 'this_only') {
+    const excId = `rtexc_ovr_${input.dateStr}_${input.blockId}`;
+    const overrideBlock: RoutineBlockConfig = {
+      ...target,
+      ...input.patch,
+      id: target.id,
+      recurrence: 'once',
+      onceDate: input.dateStr,
+      startDate: undefined,
+      endDate: undefined,
+    };
+    const nextExc: RoutineExceptionEntry = {
+      id: excId,
+      date: input.dateStr,
+      type: 'override_block',
+      targetBlockId: target.id,
+      overrideBlock,
+      note: input.note?.trim() || `Modified occurrence on ${input.dateStr}`,
+      updatedAt: nowIso,
+    };
+    return {
+      ...config,
+      exceptions: [...config.exceptions.filter((e) => e.id !== excId), nextExc],
+      version: (config.version || 1) + 1,
+      updatedAt: nowIso,
+    };
+  }
+
+  if (input.scope === 'this_and_future' && target.recurrence !== 'once') {
+    const previousDay = addDaysIso(input.dateStr, -1);
+    const keepOriginal = !target.startDate || target.startDate <= previousDay;
+    const splitId = `${target.id}_from_${input.dateStr.replace(/-/g, '')}`;
+    const updatedOriginal: RoutineBlockConfig = {
+      ...target,
+      endDate: previousDay,
+    };
+    const futureSeries: RoutineBlockConfig = {
+      ...target,
+      ...input.patch,
+      id: splitId,
+      startDate: input.dateStr,
+      endDate: input.patch.endDate ?? target.endDate,
+    };
+    const nextBlocks = keepOriginal
+      ? config.blocks.flatMap((b) =>
+          b.id === target.id ? [updatedOriginal, futureSeries] : [b]
+        )
+      : config.blocks.map((b) =>
+          b.id === target.id ? { ...target, ...input.patch, startDate: input.dateStr } : b
+        );
+    return {
+      ...config,
+      blocks: nextBlocks,
+      version: (config.version || 1) + 1,
+      updatedAt: nowIso,
+    };
+  }
+
+  return {
+    ...config,
+    blocks: config.blocks.map((b) =>
+      b.id === target.id ? { ...b, ...input.patch, id: target.id } : b
+    ),
+    version: (config.version || 1) + 1,
+    updatedAt: nowIso,
+  };
+}
+
+/**
+ * Cancels a single occurrence (e.g., holiday or cancelled coaching class) on `dateStr`
+ * without altering the recurring schedule definition.
+ */
+export function cancelRoutineOccurrenceForDate(
+  config: PersonalRoutineConfig,
+  input: { blockId: string; dateStr: string; note?: string; now?: Date }
+): PersonalRoutineConfig {
+  const nowIso = (input.now ?? new Date()).toISOString();
+  const excId = `rtexc_skip_${input.dateStr}_${input.blockId}`;
+  const entry: RoutineExceptionEntry = {
+    id: excId,
+    date: input.dateStr,
+    type: 'skip_block',
+    targetBlockId: input.blockId,
+    note: input.note?.trim() || 'Cancelled / Holiday',
+    updatedAt: nowIso,
+  };
+  return {
+    ...config,
+    exceptions: [...config.exceptions.filter((e) => e.id !== excId), entry],
+    version: (config.version || 1) + 1,
+    updatedAt: nowIso,
+  };
+}
+
+export function pauseRoutineBlock(
+  config: PersonalRoutineConfig,
+  blockId: string,
+  pausedUntilDate?: string,
+  now: Date = new Date()
+): PersonalRoutineConfig {
+  return {
+    ...config,
+    blocks: config.blocks.map((b) =>
+      b.id === blockId ? { ...b, paused: true, pausedUntilDate: pausedUntilDate || undefined } : b
+    ),
+    version: (config.version || 1) + 1,
+    updatedAt: now.toISOString(),
+  };
+}
+
+export function resumeRoutineBlock(
+  config: PersonalRoutineConfig,
+  blockId: string,
+  now: Date = new Date()
+): PersonalRoutineConfig {
+  return {
+    ...config,
+    blocks: config.blocks.map((b) =>
+      b.id === blockId ? { ...b, paused: false, pausedUntilDate: undefined } : b
+    ),
+    version: (config.version || 1) + 1,
+    updatedAt: now.toISOString(),
+  };
+}
+
+/* ─── Existing Task Conflict Detection & Feasibility Analysis ─────────────── */
+
+export interface BusyTimeTaskConflict {
+  id: string;
+  taskId: string | null;
+  timeBlockId: string;
+  title: string;
+  dateStr: string;
+  startMinute: number;
+  endMinute: number;
+  conflictingBusyId: string;
+  conflictingBusyTitle: string;
+  conflictingBusyStartMinute: number;
+  conflictingBusyEndMinute: number;
+  recommendedSlot: { startMinute: number; endMinute: number } | null;
+  isManual: boolean;
+  requiresUserApproval: true;
+  preservesCompletionHistory: true;
+  reason: string;
+}
+
+/**
+ * Detects existing scheduled TimeBlocks/tasks that overlap active busy intervals on `dateStr`.
+ * Never modifies or deletes tasks; completed items are always ignored.
+ */
+export function detectTaskConflictsWithBusySchedule(input: {
+  dateStr: string;
+  timeBlocks: ReadonlyArray<{
+    id: string;
+    taskId?: string | null;
+    title: string;
+    date: string;
+    startMinute: number;
+    endMinute: number;
+    completed?: boolean;
+    deletedAt?: string | null;
+    notes?: string | null;
+  }>;
+  routineConfig: PersonalRoutineConfig;
+  collegeConfig?: CollegeScheduleConfig | null;
+  uid?: string;
+}): BusyTimeTaskConflict[] {
+  const noon = new Date(`${input.dateStr}T12:00:00Z`);
+  const resolved = resolvePersonalRoutineForDate(
+    input.routineConfig,
+    input.collegeConfig,
+    noon,
+    input.uid ?? 'guest'
+  );
+  const busy = resolved.intervals.filter((i) => !i.allowsMissionsNow);
+  if (busy.length === 0) return [];
+
+  const prefStart = parseTimeToMinute(
+    input.routineConfig.preferredStudyStartTime || '07:00',
+    7 * 60
+  );
+  const prefEnd = parseTimeToMinute(
+    input.routineConfig.preferredStudyEndTime || '22:00',
+    22 * 60
+  );
+  const freeWindows = computeFreeTimeWindows({
+    intervals: busy.map((b) => ({
+      intervalId: b.id,
+      startMinute: b.startMinute,
+      endMinute: b.endMinute,
+      kind: 'hard_block' as const,
+    })),
+    workStartMinute: prefStart,
+    workEndMinute: prefEnd > prefStart ? prefEnd : 1320,
+  });
+
+  const fallbackWindows =
+    freeWindows.length > 0
+      ? freeWindows
+      : computeFreeTimeWindows({
+          intervals: busy.map((b) => ({
+            intervalId: b.id,
+            startMinute: b.startMinute,
+            endMinute: b.endMinute,
+            kind: 'hard_block' as const,
+          })),
+          workStartMinute: 360,
+          workEndMinute: 1380,
+        });
+
+  const conflicts: BusyTimeTaskConflict[] = [];
+  for (const tb of input.timeBlocks) {
+    if (!tb || tb.deletedAt || tb.completed || tb.date !== input.dateStr) continue;
+    if (tb.endMinute <= tb.startMinute) continue;
+
+    const hit = busy.find(
+      (b) => tb.startMinute < b.endMinute && b.startMinute < tb.endMinute
+    );
+    if (!hit) continue;
+
+    const duration = Math.max(10, tb.endMinute - tb.startMinute);
+    const rec =
+      fallbackWindows.find((w) => w.durationMinutes >= duration) ?? null;
+
+    conflicts.push({
+      id: `tb_conflict_${tb.id}_${hit.id}`,
+      taskId: tb.taskId ?? null,
+      timeBlockId: tb.id,
+      title: tb.title,
+      dateStr: input.dateStr,
+      startMinute: tb.startMinute,
+      endMinute: tb.endMinute,
+      conflictingBusyId: hit.id,
+      conflictingBusyTitle: hit.title,
+      conflictingBusyStartMinute: hit.startMinute,
+      conflictingBusyEndMinute: hit.endMinute,
+      recommendedSlot: rec
+        ? { startMinute: rec.startMinute, endMinute: rec.startMinute + duration }
+        : null,
+      isManual: !(tb.notes || '').includes('[Auto]'),
+      requiresUserApproval: true,
+      preservesCompletionHistory: true,
+      reason: `"${tb.title}" (${formatMinuteToTime(tb.startMinute)}–${formatMinuteToTime(tb.endMinute)}) overlaps busy block "${hit.title}" (${formatMinuteToTime(hit.startMinute)}–${formatMinuteToTime(hit.endMinute)}).`,
+    });
+  }
+
+  return conflicts;
+}
+
+export interface ScheduleFeasibilityReport {
+  feasible: boolean;
+  requiredMinutes: number;
+  availableMinutes: number;
+  shortfallMinutes: number;
+  explanation: string;
+  suggestions: string[];
+}
+
+/**
+ * Explains truthfully when available time is insufficient to fit requested workload
+ * instead of silently squeezing tasks into busy periods.
+ */
+export function analyzeScheduleFeasibility(input: {
+  requiredMinutes: number;
+  availableMinutes: number;
+  daysRemaining?: number;
+  dailyCapMinutes?: number;
+}): ScheduleFeasibilityReport {
+  const required = Math.max(0, Math.round(input.requiredMinutes));
+  const available = Math.max(0, Math.round(input.availableMinutes));
+  const days = Math.max(1, Math.round(input.daysRemaining ?? 1));
+  const effectiveAvailable =
+    typeof input.dailyCapMinutes === 'number' && input.dailyCapMinutes > 0
+      ? Math.min(available, Math.round(input.dailyCapMinutes) * days)
+      : available;
+
+  if (required <= effectiveAvailable) {
+    return {
+      feasible: true,
+      requiredMinutes: required,
+      availableMinutes: effectiveAvailable,
+      shortfallMinutes: 0,
+      explanation: `Plan fits within available time (${required}m required / ${effectiveAvailable}m available).`,
+      suggestions: [],
+    };
+  }
+
+  const shortfall = required - effectiveAvailable;
+  return {
+    feasible: false,
+    requiredMinutes: required,
+    availableMinutes: effectiveAvailable,
+    shortfallMinutes: shortfall,
+    explanation: `Cannot fit ${required}m of tasks into ${effectiveAvailable}m of available time (short by ${shortfall}m). Busy blocks were strictly preserved.`,
+    suggestions: [
+      `Extend the goal deadline to spread the extra ${shortfall}m across more days.`,
+      'Increase your preferred study/work window or daily maximum productive hours.',
+      'Reduce optional activities or lower-priority tasks for today.',
+      'Enable an additional working day (e.g., Sunday) or rebalance workload.',
+    ],
+  };
+}
+
+export interface BusyTimeNotificationCandidate {
+  dedupeKey: string;
+  kind: 'upcoming_busy' | 'task_conflict';
+  title: string;
+  description: string;
+  scheduledAtMinute: number;
+}
+
+/**
+ * Builds duplicate-safe notification candidates for upcoming busy blocks and active conflicts.
+ * Respects user notification consent and suppresses duplicates via caller-provided seen keys.
+ */
+export function collectBusyTimeNotificationCandidates(input: {
+  dateStr: string;
+  minuteOfDay: number;
+  routineConfig: PersonalRoutineConfig;
+  collegeConfig?: CollegeScheduleConfig | null;
+  notificationsEnabled: boolean;
+  leadMinutes?: number;
+  conflicts?: readonly BusyTimeTaskConflict[];
+  seenDedupeKeys?: ReadonlySet<string>;
+  uid?: string;
+}): BusyTimeNotificationCandidate[] {
+  if (!input.notificationsEnabled) return [];
+  const lead = Math.max(5, Math.min(60, Math.round(input.leadMinutes ?? 15)));
+  const seen = input.seenDedupeKeys;
+  const noon = new Date(`${input.dateStr}T12:00:00Z`);
+  const resolved = resolvePersonalRoutineForDate(
+    input.routineConfig,
+    input.collegeConfig,
+    noon,
+    input.uid ?? 'guest'
+  );
+
+  const out: BusyTimeNotificationCandidate[] = [];
+  for (const blk of resolved.intervals) {
+    if (blk.allowsMissionsNow || blk.category === 'sleep') continue;
+    const minsUntil = blk.startMinute - input.minuteOfDay;
+    if (minsUntil > 0 && minsUntil <= lead) {
+      const dedupeKey = `busy:${input.dateStr}:${blk.sourceBlockId}:${blk.startMinute}`;
+      if (seen?.has(dedupeKey)) continue;
+      out.push({
+        dedupeKey,
+        kind: 'upcoming_busy',
+        title: `Upcoming: ${blk.title}`,
+        description: `Starts in ${minsUntil}m (${formatMinuteToTime(blk.startMinute)}–${formatMinuteToTime(blk.endMinute)})`,
+        scheduledAtMinute: blk.startMinute,
+      });
+    }
+  }
+
+  for (const c of input.conflicts ?? []) {
+    const dedupeKey = `busy_conflict:${input.dateStr}:${c.timeBlockId}:${c.conflictingBusyId}`;
+    if (seen?.has(dedupeKey)) continue;
+    out.push({
+      dedupeKey,
+      kind: 'task_conflict',
+      title: `Schedule Conflict: ${c.title}`,
+      description: c.reason,
+      scheduledAtMinute: c.startMinute,
+    });
+  }
+
+  return out;
+}
+
+/* ─── Energy-Aware Slot Matching (Optional, User-Configured Only) ──────────── */
+
+export interface EnergyMatchResult {
+  score: number;
+  matchedLevel: RoutineEnergyLevel | null;
+  matchedLabel: string | null;
+}
+
+/**
+ * Scores a candidate minute-of-day slot against optional user-defined energy windows.
+ * Never infers health or personal state; returns neutral score 0 when no windows exist.
+ */
+export function matchTaskToEnergyWindow(input: {
+  slotStartMinute: number;
+  taskDemand: RoutineEnergyLevel;
+  energyWindows?: readonly EnergyWindowConfig[];
+}): EnergyMatchResult {
+  const windows = input.energyWindows ?? [];
+  if (windows.length === 0) {
+    return { score: 0, matchedLevel: null, matchedLabel: null };
+  }
+  const hit = windows.find((w) => {
+    const start = parseTimeToMinute(w.startTime, -1);
+    const end = parseTimeToMinute(w.endTime, -1);
+    if (start < 0 || end <= start) return false;
+    return input.slotStartMinute >= start && input.slotStartMinute < end;
+  });
+  if (!hit) {
+    return { score: 0, matchedLevel: null, matchedLabel: null };
+  }
+  const rank: Record<RoutineEnergyLevel, number> = { low: 1, medium: 2, high: 3 };
+  const diff = Math.abs(rank[hit.level] - rank[input.taskDemand]);
+  const score = diff === 0 ? 10 : diff === 1 ? 4 : -4;
+  return { score, matchedLevel: hit.level, matchedLabel: hit.label };
+}
+
+/* ─── Explicit Task Splitting vs Non-Splittable Enforcement ────────────────── */
+
+export interface SplitTaskSessionInput {
+  taskId: string;
+  title: string;
+  totalMinutes: number;
+  splittable: boolean;
+  minSessionMinutes?: number;
+  maxSessionMinutes?: number;
+}
+
+export interface PlannedTaskSession {
+  sessionId: string;
+  taskId: string;
+  title: string;
+  partIndex: number;
+  totalParts: number;
+  durationMinutes: number;
+}
+
+/**
+ * Splits a task into ordered focus sessions only when `splittable === true`.
+ * Non-splittable tasks are returned as a single intact session.
+ */
+export function planTaskSessionsWithSplitting(
+  input: SplitTaskSessionInput
+): PlannedTaskSession[] {
+  const total = Math.max(5, Math.round(input.totalMinutes));
+  if (!input.splittable) {
+    return [
+      {
+        sessionId: `${input.taskId}:part_1`,
+        taskId: input.taskId,
+        title: input.title,
+        partIndex: 1,
+        totalParts: 1,
+        durationMinutes: total,
+      },
+    ];
+  }
+
+  const maxChunk = Math.max(15, Math.round(input.maxSessionMinutes ?? 60));
+  const minChunk = Math.max(10, Math.min(maxChunk, Math.round(input.minSessionMinutes ?? 20)));
+  if (total <= maxChunk) {
+    return [
+      {
+        sessionId: `${input.taskId}:part_1`,
+        taskId: input.taskId,
+        title: input.title,
+        partIndex: 1,
+        totalParts: 1,
+        durationMinutes: total,
+      },
+    ];
+  }
+
+  const chunks: number[] = [];
+  let remaining = total;
+  while (remaining > 0) {
+    if (remaining <= maxChunk) {
+      if (chunks.length > 0 && remaining < minChunk) {
+        chunks[chunks.length - 1] += remaining;
+      } else {
+        chunks.push(remaining);
+      }
+      break;
+    }
+    chunks.push(maxChunk);
+    remaining -= maxChunk;
+  }
+
+  return chunks.map((durationMinutes, idx) => ({
+    sessionId: `${input.taskId}:part_${idx + 1}`,
+    taskId: input.taskId,
+    title: chunks.length > 1 ? `${input.title} (Part ${idx + 1}/${chunks.length})` : input.title,
+    partIndex: idx + 1,
+    totalParts: chunks.length,
+    durationMinutes,
+  }));
+}
+
+/* ─── Bounded Actual vs Planned Duration Adaptation ────────────────────────── */
+
+export interface DurationAdaptationResult {
+  plannedMinutes: number;
+  adaptedEstimateMinutes: number;
+  sampleCount: number;
+  adjustmentApplied: boolean;
+  reason: string;
+}
+
+/**
+ * Computes a separate, bounded duration estimate from historical actual session lengths.
+ * Never overwrites the user's planned duration and caps shift within ±35%.
+ */
+export function computeBoundedDurationEstimate(input: {
+  plannedMinutes: number;
+  actualSamplesMinutes: readonly number[];
+  enabled: boolean;
+}): DurationAdaptationResult {
+  const planned = Math.max(5, Math.round(input.plannedMinutes));
+  if (!input.enabled) {
+    return {
+      plannedMinutes: planned,
+      adaptedEstimateMinutes: planned,
+      sampleCount: 0,
+      adjustmentApplied: false,
+      reason: 'Adaptive duration disabled — using planned duration.',
+    };
+  }
+  const valid = input.actualSamplesMinutes.filter(
+    (n) => Number.isFinite(n) && n >= 5 && n <= 480
+  );
+  if (valid.length < 2) {
+    return {
+      plannedMinutes: planned,
+      adaptedEstimateMinutes: planned,
+      sampleCount: valid.length,
+      adjustmentApplied: false,
+      reason: 'Need at least 2 completed sessions before adapting estimate.',
+    };
+  }
+  const avg = valid.reduce((sum, n) => sum + n, 0) / valid.length;
+  const blended = planned * 0.6 + avg * 0.4;
+  const minAllowed = Math.max(5, Math.round(planned * 0.65));
+  const maxAllowed = Math.round(planned * 1.35);
+  const clamped = Math.max(minAllowed, Math.min(maxAllowed, Math.round(blended)));
+  return {
+    plannedMinutes: planned,
+    adaptedEstimateMinutes: clamped,
+    sampleCount: valid.length,
+    adjustmentApplied: clamped !== planned,
+    reason: `Bounded estimate (${clamped}m vs ${planned}m planned) from ${valid.length} completed sessions.`,
+  };
+}
+
+/* ─── Weekly Schedule Preview (Read-Only, Before Approval) ─────────────────── */
+
+export interface WeeklySchedulePreviewDay {
+  dateStr: string;
+  weekday: WeekdayIndex;
+  busyMinutes: number;
+  availableMinutes: number;
+  effectiveDailyCapMinutes: number;
+  busyBlockCount: number;
+  conflictCount: number;
+  freeWindows: FreeTimeWindow[];
+  examModeActive: boolean;
+}
+
+export interface WeeklySchedulePreviewReport {
+  startDateStr: string;
+  days: WeeklySchedulePreviewDay[];
+  totalBusyMinutes: number;
+  totalAvailableMinutes: number;
+  totalCapacityMinutes: number;
+  feasibility: ScheduleFeasibilityReport;
+}
+
+/**
+ * Generates a read-only 7-day availability & capacity preview without mutating live tasks or blocks.
+ */
+export function buildWeeklySchedulePreview(input: {
+  startDateStr: string;
+  routineConfig: PersonalRoutineConfig;
+  collegeConfig?: CollegeScheduleConfig | null;
+  pendingWorkloadMinutes?: number;
+  uid?: string;
+}): WeeklySchedulePreviewReport {
+  const uid = input.uid ?? 'guest';
+  const days: WeeklySchedulePreviewDay[] = [];
+  const examActive = Boolean(input.routineConfig.examMode?.enabled);
+  const examBoost = examActive
+    ? Math.max(0, Math.round(input.routineConfig.examMode?.dailyStudyBoostMinutes ?? 0))
+    : 0;
+  const baseCap = Math.max(
+    30,
+    Math.round(input.routineConfig.dailyWorkloadLimitMinutes || 240)
+  );
+  const prefStart = parseTimeToMinute(
+    input.routineConfig.preferredStudyStartTime || '07:00',
+    7 * 60
+  );
+  const prefEnd = parseTimeToMinute(
+    input.routineConfig.preferredStudyEndTime || '22:00',
+    22 * 60
+  );
+  const windowEnd = prefEnd > prefStart ? prefEnd : 1320;
+
+  let totalBusyMinutes = 0;
+  let totalAvailableMinutes = 0;
+  let totalCapacityMinutes = 0;
+
+  for (let i = 0; i < 7; i++) {
+    const dateStr = addDaysIso(input.startDateStr, i);
+    const noon = new Date(`${dateStr}T12:00:00Z`);
+    const resolved = resolvePersonalRoutineForDate(
+      input.routineConfig,
+      input.collegeConfig,
+      noon,
+      uid
+    );
+    const allowedDays = input.routineConfig.availableWeekdays;
+    const isWorkingDay =
+      !Array.isArray(allowedDays) ||
+      allowedDays.length === 0 ||
+      allowedDays.includes(resolved.weekday);
+
+    const hardBusy = resolved.intervals.filter((x) => !x.allowsMissionsNow);
+    const busyMinutes = hardBusy.reduce(
+      (sum, b) => sum + Math.max(0, b.endMinute - b.startMinute),
+      0
+    );
+    const freeWindows = isWorkingDay
+      ? computeFreeTimeWindows({
+          intervals: hardBusy.map((b) => ({
+            intervalId: b.id,
+            startMinute: b.startMinute,
+            endMinute: b.endMinute,
+            kind: 'hard_block' as const,
+          })),
+          workStartMinute: prefStart,
+          workEndMinute: windowEnd,
+        })
+      : [];
+    const availableMinutes = freeWindows.reduce((sum, w) => sum + w.durationMinutes, 0);
+    const effectiveCap = isWorkingDay ? Math.min(availableMinutes, baseCap + examBoost) : 0;
+
+    totalBusyMinutes += busyMinutes;
+    totalAvailableMinutes += availableMinutes;
+    totalCapacityMinutes += effectiveCap;
+
+    days.push({
+      dateStr,
+      weekday: resolved.weekday,
+      busyMinutes,
+      availableMinutes,
+      effectiveDailyCapMinutes: effectiveCap,
+      busyBlockCount: hardBusy.length,
+      conflictCount: resolved.conflicts.length,
+      freeWindows,
+      examModeActive: examActive,
+    });
+  }
+
+  return {
+    startDateStr: input.startDateStr,
+    days,
+    totalBusyMinutes,
+    totalAvailableMinutes,
+    totalCapacityMinutes,
+    feasibility: analyzeScheduleFeasibility({
+      requiredMinutes: input.pendingWorkloadMinutes ?? 0,
+      availableMinutes: totalCapacityMinutes,
+      daysRemaining: 7,
+    }),
+  };
+}
+
+/* ─── Future-Only Idempotent Rescheduling ──────────────────────────────────── */
+
+export interface ReschedulableSlotTask {
+  id: string;
+  title: string;
+  date: string;
+  startMinute: number;
+  endMinute: number;
+  completed?: boolean;
+  isManual?: boolean;
+}
+
+export interface FutureRescheduleResult {
+  preservedPastOrCompleted: ReschedulableSlotTask[];
+  preservedManual: ReschedulableSlotTask[];
+  rescheduledFuture: Array<{
+    taskId: string;
+    title: string;
+    previousDate: string;
+    previousStartMinute: number;
+    newDate: string;
+    newStartMinute: number;
+    newEndMinute: number;
+  }>;
+  unplacedTaskIds: string[];
+}
+
+/**
+ * Recalculates only future/missed non-manual, non-completed tasks idempotently.
+ * Past/completed items and manual tasks are strictly preserved untouched.
+ */
+export function recalculateFutureSchedule(input: {
+  nowDateStr: string;
+  nowMinuteOfDay: number;
+  items: readonly ReschedulableSlotTask[];
+  routineConfig: PersonalRoutineConfig;
+  collegeConfig?: CollegeScheduleConfig | null;
+  maxLookaheadDays?: number;
+  uid?: string;
+}): FutureRescheduleResult {
+  const uid = input.uid ?? 'guest';
+  const lookahead = Math.max(1, Math.min(14, Math.round(input.maxLookaheadDays ?? 7)));
+  const preservedPastOrCompleted: ReschedulableSlotTask[] = [];
+  const preservedManual: ReschedulableSlotTask[] = [];
+  const toMove: ReschedulableSlotTask[] = [];
+
+  for (const item of input.items) {
+    if (item.completed || item.date < input.nowDateStr) {
+      // Past completed kept; past incomplete only eligible if non-manual
+      if (item.completed || item.isManual) {
+        preservedPastOrCompleted.push(item);
+      } else {
+        toMove.push(item);
+      }
+      continue;
+    }
+    if (item.isManual) {
+      preservedManual.push(item);
+      continue;
+    }
+    const isFutureToday =
+      item.date === input.nowDateStr && item.startMinute >= input.nowMinuteOfDay;
+    const isFutureDay = item.date > input.nowDateStr;
+    if (isFutureToday || isFutureDay) {
+      toMove.push(item);
+    } else {
+      toMove.push(item);
+    }
+  }
+
+  // Deterministic ordering by original date, start minute, then ID
+  toMove.sort(
+    (a, b) =>
+      a.date.localeCompare(b.date) ||
+      a.startMinute - b.startMinute ||
+      a.id.localeCompare(b.id)
+  );
+
+  const rescheduledFuture: FutureRescheduleResult['rescheduledFuture'] = [];
+  const unplacedTaskIds: string[] = [];
+  const occupiedByDay = new Map<string, Array<{ startMinute: number; endMinute: number }>>();
+
+  for (const m of preservedManual) {
+    const arr = occupiedByDay.get(m.date) ?? [];
+    arr.push({ startMinute: m.startMinute, endMinute: m.endMinute });
+    occupiedByDay.set(m.date, arr);
+  }
+
+  const breakMins = Math.max(
+    0,
+    Math.round(
+      input.routineConfig.minBreakBetweenDemandingMinutes ??
+        input.routineConfig.transitionBufferMinutes ??
+        0
+    )
+  );
+
+  for (const task of toMove) {
+    const duration = Math.max(15, task.endMinute - task.startMinute);
+    let placed = false;
+
+    for (let d = 0; d < lookahead && !placed; d++) {
+      const candidateDate = addDaysIso(input.nowDateStr, d);
+      const noon = new Date(`${candidateDate}T12:00:00Z`);
+      const resolved = resolvePersonalRoutineForDate(
+        input.routineConfig,
+        input.collegeConfig,
+        noon,
+        uid
+      );
+      const hardBusy = resolved.intervals
+        .filter((x) => !x.allowsMissionsNow)
+        .map((b) => ({ startMinute: b.startMinute, endMinute: b.endMinute }));
+      const extraBusy = occupiedByDay.get(candidateDate) ?? [];
+      const workStart =
+        d === 0
+          ? Math.max(
+              input.nowMinuteOfDay,
+              parseTimeToMinute(input.routineConfig.preferredStudyStartTime || '07:00', 420)
+            )
+          : parseTimeToMinute(input.routineConfig.preferredStudyStartTime || '07:00', 420);
+      const workEnd = parseTimeToMinute(
+        input.routineConfig.preferredStudyEndTime || '22:00',
+        1320
+      );
+
+      const freeWindows = computeFreeTimeWindows({
+        intervals: [...hardBusy, ...extraBusy].map((b, idx) => ({
+          intervalId: `busy_${candidateDate}_${idx}`,
+          startMinute: b.startMinute,
+          endMinute: b.endMinute,
+          kind: 'hard_block' as const,
+        })),
+        workStartMinute: workStart,
+        workEndMinute: workEnd > workStart ? workEnd : 1320,
+      });
+
+      const fit = freeWindows.find((w) => w.durationMinutes >= duration);
+      if (fit) {
+        const newStart = fit.startMinute;
+        const newEnd = newStart + duration;
+        const arr = occupiedByDay.get(candidateDate) ?? [];
+        arr.push({ startMinute: newStart, endMinute: Math.min(1440, newEnd + breakMins) });
+        occupiedByDay.set(candidateDate, arr);
+        rescheduledFuture.push({
+          taskId: task.id,
+          title: task.title,
+          previousDate: task.date,
+          previousStartMinute: task.startMinute,
+          newDate: candidateDate,
+          newStartMinute: newStart,
+          newEndMinute: newEnd,
+        });
+        placed = true;
+      }
+    }
+
+    if (!placed) {
+      unplacedTaskIds.push(task.id);
+    }
+  }
+
+  return {
+    preservedPastOrCompleted,
+    preservedManual,
+    rescheduledFuture,
+    unplacedTaskIds,
+  };
+}
+
+

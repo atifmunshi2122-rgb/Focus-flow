@@ -210,12 +210,15 @@ export function recordDetailedMistakeEvent(
         ? 'correction_pending'
         : existing.resolutionState ?? 'detected';
 
+    const combinedEventIds = [...existing.eventIds, input.eventId];
+    const overflowEventIds = Math.max(0, combinedEventIds.length - 100);
     const updated: MistakeRecord = {
       ...existing,
       sourceRecordIds: Array.from(
         new Set([...existing.sourceRecordIds, input.sourceRecordId])
-      ),
-      eventIds: [...existing.eventIds, input.eventId],
+      ).slice(-100),
+      eventIds: combinedEventIds.slice(-100),
+      archivedEventIdsCount: (existing.archivedEventIdsCount ?? 0) + overflowEventIds,
       userAnswer: input.observedIncorrectResult ?? existing.userAnswer,
       correctAnswer: input.expectedCorrectResult ?? existing.correctAnswer,
       explanation: input.evidenceSummary ?? existing.explanation,
@@ -240,7 +243,7 @@ export function recordDetailedMistakeEvent(
       store: {
         ...store,
         records: store.records.map((r) => (r.id === updated.id ? updated : r)),
-        processedEventIds: [...store.processedEventIds, input.eventId],
+        processedEventIds: [...store.processedEventIds, input.eventId].slice(-1000),
       },
       record: updated,
       duplicatePrevented: false,
@@ -293,11 +296,14 @@ export function recordDetailedMistakeEvent(
     schemaVersion: 1,
   };
 
+  const combinedRecords = [created, ...store.records];
+  const overflowRecords = Math.max(0, combinedRecords.length - 500);
   return {
     store: {
       ...store,
-      records: [created, ...store.records],
-      processedEventIds: [...store.processedEventIds, input.eventId],
+      records: combinedRecords.slice(0, 500),
+      archivedRecordsCount: (store.archivedRecordsCount ?? 0) + overflowRecords,
+      processedEventIds: [...store.processedEventIds, input.eventId].slice(-1000),
     },
     record: created,
     duplicatePrevented: false,
@@ -453,24 +459,37 @@ export function reclassifyMistakeCategory(
 export function syncMistakeToUnifiedMemory(
   mistake: MistakeRecord,
   unifiedStore: UnifiedMemoryStore,
-  actorUid: string
+  actorUid: string,
+  options?: { canonicalEventId?: string }
 ): UnifiedMemoryStore {
-  let next = recordEpisodicEvent(unifiedStore, actorUid, {
-    eventId: `ep_mst_${mistake.id}_${mistake.occurrenceCount}`,
-    idempotencyKey: `idem_mst_${mistake.compositeKey}_${mistake.occurrenceCount}`,
+  const canonicalEventId =
+    options?.canonicalEventId?.trim() ||
+    mistake.eventIds[mistake.eventIds.length - 1] ||
+    `${mistake.id}_occ_${mistake.occurrenceCount}`;
+
+  // Compact reference event — never duplicates full mistake answer/explanation payload
+  const epRes = recordEpisodicEvent(unifiedStore, actorUid, {
+    eventId: `ep_mst_${canonicalEventId}`,
+    idempotencyKey: `idem_mst_${mistake.compositeKey}_${canonicalEventId}`,
     sourceOs: 'study',
-    sourceRecordId: mistake.topicId || mistake.sourceRecordIds[0] || mistake.id,
-    occurrenceId: mistake.occurrenceReference,
+    sourceRecordId: mistake.id,
+    occurrenceId: mistake.occurrenceReference || canonicalEventId,
     eventType: 'learning_mistake_recorded',
     occurredAtIso: mistake.lastOccurredAt,
     sourceVersion: mistake.occurrenceCount,
     metadata: {
       mistakeId: mistake.id,
+      compositeKey: mistake.compositeKey,
+      sourceModule: mistake.sourceModule,
       category: mistake.detailedCategory || mistake.classification,
+      occurrenceCount: mistake.occurrenceCount,
+      ...(mistake.topicId ? { topicId: mistake.topicId } : {}),
     },
-  }).store;
+  });
+  let next = epRes.store;
 
-  if (mistake.topicId) {
+  // Strictly idempotent: only record learning recall evidence when this event is NOT a duplicate
+  if (!epRes.duplicate && mistake.topicId) {
     next = recordLearningRecallEvidence(next, actorUid, {
       topicId: mistake.topicId,
       subjectCode: mistake.subjectCode || 'GENERAL',

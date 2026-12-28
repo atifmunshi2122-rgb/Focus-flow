@@ -100,41 +100,89 @@ export async function syncStudyProgressFromTask(
   const processedTopicIds = new Set<string>();
   const subjectDeltaMap = new Map<string, number>();
 
-  // Helper to mark a single topic complete (strictly idempotent within a sync run)
-  const markTopicComplete = async (topic: StudyTopic) => {
-    if (topic.deletedAt || processedTopicIds.has(topic.id)) {
-      return;
-    }
-    processedTopicIds.add(topic.id);
+  // Infer activity dimension from explicit metadata or title/subtask suffix
+  const inferActivityType = (label?: string): 'learning' | 'practice' | 'revision' | 'all' => {
+    const raw = (label || '').trim().toLowerCase();
+    if (/^(?:\[[^\]]+\]\s*)?revise\b|\(revision\)\s*$/i.test(raw)) return 'revision';
+    if (/^(?:\[[^\]]+\]\s*)?practice\b|\(practice\)\s*$/i.test(raw)) return 'practice';
+    if (/^(?:\[[^\]]+\]\s*)?learn\b|\(theory\)\s*$|\(learning\)\s*$/i.test(raw)) return 'learning';
+    return 'all';
+  };
 
-    // If already mastered under canonical rule, do nothing (idempotent, no double counting)
-    if (isStudyTopicMastered(topic)) {
+  // Helper to update a single topic dimension safely and idempotently
+  const applyDimensionUpdate = async (
+    topic: StudyTopic,
+    activityType: 'learning' | 'practice' | 'revision' | 'all'
+  ) => {
+    if (topic.deletedAt || processedTopicIds.has(`${topic.id}:${activityType}`)) {
       return;
     }
+    processedTopicIds.add(`${topic.id}:${activityType}`);
 
     const before: StudyTopic = { ...topic };
-    const after: StudyTopic = {
-      ...topic,
-      theory: true,
-      practice: true,
-      updatedAt: new Date().toISOString(),
-    };
+    let after: StudyTopic | null = null;
+    let countsAsMasteryDelta = false;
 
+    if (activityType === 'learning') {
+      if (topic.theory) return;
+      after = { ...topic, theory: true, updatedAt: new Date().toISOString() };
+      countsAsMasteryDelta = Boolean(topic.practice);
+    } else if (activityType === 'practice') {
+      if (topic.practice) return;
+      after = { ...topic, practice: true, updatedAt: new Date().toISOString() };
+      countsAsMasteryDelta = Boolean(topic.theory);
+    } else if (activityType === 'revision') {
+      after = {
+        ...topic,
+        revisionCount: (topic.revisionCount || 0) + 1,
+        updatedAt: new Date().toISOString(),
+      };
+      countsAsMasteryDelta = false;
+    } else {
+      // Legacy untagged task: preserve existing full-topic mastery behavior
+      if (isStudyTopicMastered(topic)) return;
+      after = {
+        ...topic,
+        theory: true,
+        practice: true,
+        updatedAt: new Date().toISOString(),
+      };
+      countsAsMasteryDelta = true;
+    }
+
+    if (!after) return;
     await topicSaver(after);
     updatedTopicIds.push(topic.id);
     transitions.push({ before, after });
 
-    const sCode = topic.subjectCode;
-    const currentDelta = subjectDeltaMap.get(sCode) || 0;
-    subjectDeltaMap.set(sCode, currentDelta + 1);
+    if (countsAsMasteryDelta) {
+      const sCode = topic.subjectCode;
+      const currentDelta = subjectDeltaMap.get(sCode) || 0;
+      subjectDeltaMap.set(sCode, currentDelta + 1);
+    }
   };
+
+  const explicitActivity = (task as any).activityType as
+    | 'learning'
+    | 'practice'
+    | 'revision'
+    | 'mistake_review'
+    | undefined;
+  const resolvedTaskActivity: 'learning' | 'practice' | 'revision' | 'all' =
+    explicitActivity === 'learning' ||
+    explicitActivity === 'practice' ||
+    explicitActivity === 'revision'
+      ? explicitActivity
+      : explicitActivity === 'mistake_review'
+        ? 'revision'
+        : inferActivityType(task.title);
 
   // Case 1: Individual task with direct topicId (strictly reject soft-deleted topics)
   if (task.status === 'completed' && (task as any).topicId) {
     const topicId = (task as any).topicId as string;
     const targetTopic = allTopics.find((t) => t.id === topicId && !t.deletedAt);
     if (targetTopic) {
-      await markTopicComplete(targetTopic);
+      await applyDimensionUpdate(targetTopic, resolvedTaskActivity);
     }
   }
 
@@ -146,8 +194,9 @@ export async function syncStudyProgressFromTask(
     for (const sub of task.subtasks) {
       // If parent is marked completed or this specific subtask is done
       if (isParentCompleted || sub.done) {
+        const subActivity = inferActivityType(sub.title);
         const cleanSubTitle = sub.title
-          .replace(/\s*\((?:Practice|Theory|Revision)\)\s*$/i, '')
+          .replace(/\s*\((?:Practice|Theory|Learning|Revision)\)\s*$/i, '')
           .trim()
           .toLowerCase();
 
@@ -161,7 +210,7 @@ export async function syncStudyProgressFromTask(
         });
 
         if (matched) {
-          await markTopicComplete(matched);
+          await applyDimensionUpdate(matched, subActivity);
         }
       }
     }
@@ -180,7 +229,7 @@ export async function syncStudyProgressFromTask(
           t.subtopic.trim().toLowerCase() === subtopicTitle
       );
       if (matched) {
-        await markTopicComplete(matched);
+        await applyDimensionUpdate(matched, resolvedTaskActivity);
       }
     }
   }

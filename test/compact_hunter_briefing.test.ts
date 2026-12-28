@@ -215,5 +215,68 @@ describe('Compact Hunter System Daily Briefing Redesign', () => {
     assert.ok(modalSrc.includes('Speech unsupported in this browser'));
     assert.ok(modalSrc.includes('Voice disabled in settings'));
     assert.ok(modalSrc.includes('Voice muted'));
+
+    // 7. Truthful online/cached status gating, date/timezone header, SYSTEM INITIALIZED, and 01/02/03 ordinals
+    assert.ok(modalSrc.includes("const showOnlineBadge = tasksSourceLabel === 'live' && !tasksError;"));
+    assert.ok(modalSrc.includes("const showCachedBadge = tasksSourceLabel === 'cached' && !tasksError;"));
+    assert.ok(modalSrc.includes('SYSTEM INITIALIZED'));
+    assert.ok(modalSrc.includes("String(idx + 1).padStart(2, '0')"));
+    assert.ok(modalSrc.includes('{todayStr}'));
+    assert.ok(modalSrc.includes('{timezone}'));
+  });
+
+  it('attributes Study OS, Habit OS, Health OS, and Quest Center source modules plus real subtask progress', () => {
+    const todayStr = '2026-12-27';
+    const tasksSummary = classifyBriefingTasks({
+      tasks: [
+        makeTask({ id: 't_obj', title: 'Primary Objective', dueDate: '2026-12-26', priority: 'high' }),
+        makeTask({
+          id: 't_study',
+          title: 'Revise B-Trees',
+          category: 'Study',
+          dueDate: todayStr,
+          subtasks: [
+            { id: 's1', title: 'Read notes', done: true },
+            { id: 's2', title: 'Solve 5 problems', done: false },
+            { id: 's3', title: 'Flashcards', done: false },
+          ],
+        }),
+        makeTask({ id: 't_habit', title: 'Evening Reading Habit', category: 'Habit', priority: 'high' }),
+        makeTask({ id: 't_health', title: '30m Mobility Session', category: 'Health', priority: 'medium' }),
+      ],
+      ownerUid: 'uid_modules',
+      todayStr,
+    });
+    const quests = {
+      activeDaily: [makeQuest({ id: 'q_center', title: 'Complete 2 Focus Blocks', rewardXP: 40 })],
+      availableDaily: [],
+      completedDaily: [],
+      weeklyQuests: [],
+    };
+
+    const vm = buildCompactBriefingViewModel({
+      quests,
+      tasksSummary,
+      todayStr,
+      stats: { level: 4, totalXP: 620, streakDays: 3 },
+    });
+
+    assert.equal(vm.missions.length, 3);
+    assert.equal(vm.missions[0].sourceModuleLabel, 'Study OS');
+    assert.equal(vm.missions[0].subtaskProgressLabel, '1/3 subtasks');
+    assert.ok(vm.missions[0].typeLabel.includes('Study OS'));
+    assert.ok(vm.missions[0].typeLabel.includes('1/3 subtasks'));
+
+    assert.equal(vm.missions[1].sourceModuleLabel, 'Habit OS');
+    assert.equal(vm.missions[2].sourceModuleLabel, 'Health OS');
+
+    // Quest Center attribution when quest is included
+    const questOnlyBundle = buildCompactPriorityMissions({
+      quests,
+      tasksSummary: classifyBriefingTasks({ tasks: [], ownerUid: 'uid_modules', todayStr }),
+      todayStr,
+    });
+    assert.equal(questOnlyBundle.items[0].sourceModuleLabel, 'Quest Center');
+    assert.ok(questOnlyBundle.items[0].typeLabel.includes('Quest Center'));
   });
 });

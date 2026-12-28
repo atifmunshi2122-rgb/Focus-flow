@@ -10,6 +10,7 @@ import {
   IncomeTransaction,
   ExpenseTransaction,
   Habit,
+  TimeBlock,
 } from '../../types/index.ts';
 import {
   DEFAULT_TIMEZONE,
@@ -30,6 +31,24 @@ import {
   buildIcsCalendarContent,
   downloadIcsFile,
 } from '../../lib/calendarExport.ts';
+import { BusyTimeManagerModal } from './BusyTimeManagerModal.tsx';
+import {
+  analyzeScheduleFeasibility,
+  detectTaskConflictsWithBusySchedule,
+  loadPersonalRoutineConfig,
+  resolvePersonalRoutineForDate,
+  savePersonalRoutineConfig,
+  type PersonalRoutineConfig,
+  type ResolvedRoutineInterval,
+  type RoutineBlockConfig,
+} from '../../features/dailyMissionEngine/engine/personalRoutineEngine.ts';
+import {
+  formatMinuteToTime,
+  loadCollegeScheduleConfig,
+  parseTimeToMinute,
+  type CollegeScheduleConfig,
+} from '../../features/dailyMissionEngine/engine/collegeScheduleEngine.ts';
+import { computeFreeTimeWindows } from '../../features/dailyMissionEngine/engine/calendarMissionAllocator.ts';
 import {
   Calendar as CalendarIcon,
   ChevronLeft,
@@ -81,7 +100,8 @@ interface DaySummary {
 }
 
 export const ProductivityCalendar: React.FC<ProductivityCalendarProps> = ({ onOpenQuickAction }) => {
-  const { currency, settings, refreshKey, triggerRefresh, showToast } = useApp();
+  const { user, currency, settings, refreshKey, triggerRefresh, showToast } = useApp();
+  const uid = user?.id || 'guest';
   const { intensity, isDisabled } = useMotionPreferences();
   const tz = settings?.timezone || DEFAULT_TIMEZONE;
   const todayStr = useMemo(() => getTodayDateString(tz), [tz]);
@@ -96,7 +116,8 @@ export const ProductivityCalendar: React.FC<ProductivityCalendarProps> = ({ onOp
   const currentMonth = viewYearMonth.month;
 
   const [activeWeekStart, setActiveWeekStart] = useState(() => getStartOfWeek(todayStr, tz));
-  const [viewMode, setViewMode] = useState<'month' | 'week'>('month');
+  const [activeDayStr, setActiveDayStr] = useState<string>(todayStr);
+  const [viewMode, setViewMode] = useState<'month' | 'week' | 'day'>('month');
   const [selectedDateStr, setSelectedDateStr] = useState<string | null>(null);
 
   // Data state
@@ -123,18 +144,139 @@ export const ProductivityCalendar: React.FC<ProductivityCalendarProps> = ({ onOp
   const [showGoogleEvents, setShowGoogleEvents] = useState<boolean>(true);
   const [autoScheduling, setAutoScheduling] = useState<boolean>(false);
   const [sheetImportOpen, setSheetImportOpen] = useState<boolean>(false);
+  const [timeBlocks, setTimeBlocks] = useState<TimeBlock[]>([]);
+  const [routineConfig, setRoutineConfig] = useState<PersonalRoutineConfig>(() =>
+    loadPersonalRoutineConfig(uid, tz)
+  );
+  const [collegeConfig, setCollegeConfig] = useState<CollegeScheduleConfig>(() =>
+    loadCollegeScheduleConfig(uid)
+  );
+  const [busyModalOpen, setBusyModalOpen] = useState<boolean>(false);
+  const [busyModalTab, setBusyModalTab] = useState<'schedule' | 'preferences'>('schedule');
+  const [editingBusyBlock, setEditingBusyBlock] = useState<RoutineBlockConfig | null>(null);
+  const [busyModalDateStr, setBusyModalDateStr] = useState<string>(todayStr);
+  const [feasibilityWarning, setFeasibilityWarning] = useState<string | null>(null);
+
+  useEffect(() => {
+    setRoutineConfig(loadPersonalRoutineConfig(uid, tz));
+    setCollegeConfig(loadCollegeScheduleConfig(uid));
+  }, [uid, tz]);
+
+  const handleSaveRoutineConfig = (next: PersonalRoutineConfig) => {
+    const saved = savePersonalRoutineConfig(uid, next);
+    setRoutineConfig(saved);
+    showToast('Availability & busy time schedule updated.', 'success');
+  };
+
+  const openAddBusyModal = (dateStr: string = todayStr, tab: 'schedule' | 'preferences' = 'schedule') => {
+    setEditingBusyBlock(null);
+    setBusyModalDateStr(dateStr);
+    setBusyModalTab(tab);
+    setBusyModalOpen(true);
+  };
+
+  const openEditBusyBlock = (interval: ResolvedRoutineInterval, dateStr: string) => {
+    if (interval.source !== 'personal_routine') {
+      showToast(`"${interval.title}" comes from your College Schedule.`, 'info');
+      return;
+    }
+    const raw = routineConfig.blocks.find((b) => b.id === interval.sourceBlockId) || null;
+    if (!raw) return;
+    setEditingBusyBlock(raw);
+    setBusyModalDateStr(dateStr);
+    setBusyModalTab('schedule');
+    setBusyModalOpen(true);
+  };
+
+  const getBusyIntervalsForDate = (dateStr: string): ResolvedRoutineInterval[] => {
+    const noon = new Date(`${dateStr}T12:00:00Z`);
+    const resolved = resolvePersonalRoutineForDate(routineConfig, collegeConfig, noon, uid);
+    return resolved.intervals.filter((i) => !i.allowsMissionsNow);
+  };
 
   const handleAutoFillToday = async () => {
     setAutoScheduling(true);
+    setFeasibilityWarning(null);
     try {
-      const existingBlocks = await api.getTimeBlocks(todayStr).catch(() => []);
-      const slots = autoScheduleTasksIntoFreeSlots({
-        date: todayStr,
-        tasks,
-        existingBlocks: Array.isArray(existingBlocks) ? existingBlocks : [],
+      const targetDate = viewMode === 'day' ? activeDayStr : todayStr;
+      const existingBlocks = await api.getTimeBlocks(targetDate).catch(() => []);
+      const safeBlocks = Array.isArray(existingBlocks) ? existingBlocks : [];
+      const busyIntervals = getBusyIntervalsForDate(targetDate);
+      const workStartMinute = parseTimeToMinute(
+        routineConfig.preferredStudyStartTime || routineConfig.wakeTime || '07:00',
+        7 * 60
+      );
+      const workEndMinute = parseTimeToMinute(
+        routineConfig.preferredStudyEndTime || routineConfig.sleepTime || '22:00',
+        22 * 60
+      );
+      const bufferMinutes =
+        routineConfig.minBreakBetweenDemandingMinutes ?? routineConfig.transitionBufferMinutes ?? 10;
+      const dailyCap = routineConfig.dailyWorkloadLimitMinutes || undefined;
+
+      const freeWindows = computeFreeTimeWindows({
+        intervals: [
+          ...busyIntervals.map((b) => ({
+            intervalId: b.id,
+            startMinute: b.startMinute,
+            endMinute: b.endMinute,
+            kind: 'hard_block' as const,
+          })),
+          ...safeBlocks
+            .filter((tb) => !tb.deletedAt)
+            .map((tb) => ({
+              intervalId: tb.id,
+              startMinute: tb.startMinute,
+              endMinute: tb.endMinute,
+              kind: 'hard_block' as const,
+            })),
+        ],
+        workStartMinute,
+        workEndMinute: workEndMinute > workStartMinute ? workEndMinute : 1320,
       });
+      const availableMinutes = freeWindows.reduce((sum, w) => sum + w.durationMinutes, 0);
+      const pendingTasks = tasks.filter(
+        (t) => !t.deletedAt && t.status !== 'completed' && !safeBlocks.some((b) => !b.deletedAt && b.taskId === t.id)
+      );
+      const requiredMinutes = pendingTasks.reduce(
+        (sum, t) => sum + Math.max(25, Math.min(120, (t.estimatedPomodoros || 1) * 25)),
+        0
+      );
+      const feasibility = analyzeScheduleFeasibility({
+        requiredMinutes,
+        availableMinutes,
+        dailyCapMinutes: dailyCap,
+      });
+
+      const slots = autoScheduleTasksIntoFreeSlots({
+        date: targetDate,
+        tasks,
+        existingBlocks: safeBlocks,
+        busyIntervals: busyIntervals.map((b) => ({
+          id: b.id,
+          title: b.title,
+          startMinute: b.startMinute,
+          endMinute: b.endMinute,
+        })),
+        workStartMinute,
+        workEndMinute: workEndMinute > workStartMinute ? workEndMinute : 1320,
+        bufferMinutes,
+        dailyMaxProductiveMinutes: dailyCap,
+      });
+
+      if (!feasibility.feasible) {
+        setFeasibilityWarning(
+          `${feasibility.explanation} Try extending your deadline, raising your daily cap, or adjusting preferred hours.`
+        );
+      }
+
       if (slots.length === 0) {
-        showToast('No free slots or unscheduled tasks available for today.', 'info');
+        showToast(
+          feasibility.feasible
+            ? 'No free slots or unscheduled tasks available for this day.'
+            : feasibility.explanation,
+          feasibility.feasible ? 'info' : 'error'
+        );
         return;
       }
       await Promise.all(
@@ -146,10 +288,11 @@ export const ProductivityCalendar: React.FC<ProductivityCalendarProps> = ({ onOp
             startMinute: slot.startMinute,
             endMinute: slot.endMinute,
             taskId: slot.task.id,
+            notes: '[Auto]',
           })
         )
       );
-      showToast(`Auto-scheduled ${slots.length} priority task(s) into free slots today!`, 'success');
+      showToast(`Auto-scheduled ${slots.length} priority task(s) into free slots around busy time!`, 'success');
       triggerRefresh();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to auto-schedule tasks', 'error');
@@ -189,8 +332,12 @@ export const ProductivityCalendar: React.FC<ProductivityCalendarProps> = ({ onOp
       api.getStudyExams().catch(() => []),
       api.getStudyRevisions().catch(() => []),
       api.getSubscriptions().catch(() => []),
+      api.getTimeBlocks().catch(() => []),
     ])
-      .then(([t, b, s, inc, exp, h, studyExams, studyRevs, subs]) => {
+      .then(([t, b, s, inc, exp, h, studyExams, studyRevs, subs, tb]) => {
+        setTimeBlocks(Array.isArray(tb) ? tb.filter((item) => !item.deletedAt) : []);
+        setRoutineConfig(loadPersonalRoutineConfig(uid, tz));
+        setCollegeConfig(loadCollegeScheduleConfig(uid));
         const examCalendarTasks: Task[] = (Array.isArray(studyExams) ? studyExams : [])
           .filter((ex) => ex.examDate)
           .map((ex) => ({
@@ -364,9 +511,33 @@ export const ProductivityCalendar: React.FC<ProductivityCalendarProps> = ({ onOp
     );
   }, [selectedDateStr, monthDays, weekDays, todayStr, tz, tasks, bills, sessions, incomes, expenses, habits]);
 
-  // Month & Week navigation handlers (atomic, prevents desync)
+  // Active day conflicts for warning banner
+  const activeCheckDate = viewMode === 'day' ? activeDayStr : todayStr;
+  const activeConflicts = useMemo(
+    () =>
+      detectTaskConflictsWithBusySchedule({
+        dateStr: activeCheckDate,
+        timeBlocks,
+        routineConfig,
+        collegeConfig,
+        uid,
+      }),
+    [activeCheckDate, timeBlocks, routineConfig, collegeConfig, uid]
+  );
+
+  // Month & Week & Day navigation handlers (atomic, prevents desync)
   const handlePrev = () => {
-    if (viewMode === 'week') {
+    if (viewMode === 'day') {
+      const d = new Date(`${activeDayStr}T12:00:00Z`);
+      d.setUTCDate(d.getUTCDate() - 1);
+      const nextStr = d.toISOString().slice(0, 10);
+      setActiveDayStr(nextStr);
+      setViewYearMonth({
+        year: parseInt(nextStr.slice(0, 4), 10),
+        month: parseInt(nextStr.slice(5, 7), 10),
+      });
+      setActiveWeekStart(getStartOfWeek(nextStr, tz));
+    } else if (viewMode === 'week') {
       const d = new Date(`${activeWeekStart}T12:00:00Z`);
       d.setUTCDate(d.getUTCDate() - 7);
       const newWeekStart = formatDateInTimezone(d, tz);
@@ -387,7 +558,17 @@ export const ProductivityCalendar: React.FC<ProductivityCalendarProps> = ({ onOp
   };
 
   const handleNext = () => {
-    if (viewMode === 'week') {
+    if (viewMode === 'day') {
+      const d = new Date(`${activeDayStr}T12:00:00Z`);
+      d.setUTCDate(d.getUTCDate() + 1);
+      const nextStr = d.toISOString().slice(0, 10);
+      setActiveDayStr(nextStr);
+      setViewYearMonth({
+        year: parseInt(nextStr.slice(0, 4), 10),
+        month: parseInt(nextStr.slice(5, 7), 10),
+      });
+      setActiveWeekStart(getStartOfWeek(nextStr, tz));
+    } else if (viewMode === 'week') {
       const d = new Date(`${activeWeekStart}T12:00:00Z`);
       d.setUTCDate(d.getUTCDate() + 7);
       const newWeekStart = formatDateInTimezone(d, tz);
@@ -412,6 +593,7 @@ export const ProductivityCalendar: React.FC<ProductivityCalendarProps> = ({ onOp
     const m = parseInt(todayStr.slice(5, 7), 10);
     setViewYearMonth({ year: y, month: m });
     setActiveWeekStart(getStartOfWeek(todayStr, tz));
+    setActiveDayStr(todayStr);
   };
 
   const handleToggleTaskStatus = async (task: Task) => {
@@ -461,6 +643,65 @@ export const ProductivityCalendar: React.FC<ProductivityCalendarProps> = ({ onOp
     return `${m1} ${d1.getUTCDate()} – ${m2} ${d2.getUTCDate()}, ${d2.getUTCFullYear()}`;
   }, [weekDays]);
 
+  const activeDayLabel = useMemo(() => {
+    const d = new Date(`${activeDayStr}T12:00:00Z`);
+    return d.toLocaleDateString('en-US', {
+      timeZone: 'UTC',
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
+  }, [activeDayStr]);
+
+  const activeDayBusyBlocks = useMemo(
+    () => getBusyIntervalsForDate(activeDayStr),
+    [activeDayStr, routineConfig, collegeConfig, uid]
+  );
+
+  const activeDayFreeWindows = useMemo(() => {
+    const start = parseTimeToMinute(
+      routineConfig.preferredStudyStartTime || routineConfig.wakeTime || '07:00',
+      7 * 60
+    );
+    const end = parseTimeToMinute(
+      routineConfig.preferredStudyEndTime || routineConfig.sleepTime || '22:00',
+      22 * 60
+    );
+    const dayBlocks = timeBlocks.filter((tb) => !tb.deletedAt && tb.date === activeDayStr);
+    return computeFreeTimeWindows({
+      intervals: [
+        ...activeDayBusyBlocks.map((b) => ({
+          intervalId: b.id,
+          startMinute: b.startMinute,
+          endMinute: b.endMinute,
+          kind: 'hard_block' as const,
+        })),
+        ...dayBlocks.map((tb) => ({
+          intervalId: tb.id,
+          startMinute: tb.startMinute,
+          endMinute: tb.endMinute,
+          kind: 'hard_block' as const,
+        })),
+      ],
+      workStartMinute: start,
+      workEndMinute: end > start ? end : 1320,
+    });
+  }, [activeDayStr, activeDayBusyBlocks, timeBlocks, routineConfig]);
+
+  const activeDayTimeBlocks = useMemo(
+    () =>
+      timeBlocks
+        .filter((tb) => !tb.deletedAt && tb.date === activeDayStr)
+        .sort((a, b) => a.startMinute - b.startMinute),
+    [timeBlocks, activeDayStr]
+  );
+
+  const activeDayTasks = useMemo(
+    () => tasks.filter((t) => !t.deletedAt && (t.dueDate?.slice(0, 10) === activeDayStr || (activeDayStr === todayStr && t.dueDate && t.dueDate.slice(0, 10) < todayStr && t.status !== 'completed'))),
+    [tasks, activeDayStr, todayStr]
+  );
+
   return (
     <div className="flex flex-col gap-6">
       {/* Google Calendar Two-Way Sync Header Panel */}
@@ -485,18 +726,27 @@ export const ProductivityCalendar: React.FC<ProductivityCalendarProps> = ({ onOp
               Productivity Calendar
             </h1>
             <p className="text-xs text-[var(--ff-text-muted)]">
-              Unified schedule of tasks, bills, focus cycles, cashflows, and daily entries
+              Unified schedule of busy times, tasks, bills, focus cycles, and cashflows
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <ThemeButton
+            variant="primary"
+            size="sm"
+            onClick={() => openAddBusyModal(viewMode === 'day' ? activeDayStr : todayStr, 'schedule')}
+            title="Define College, Coaching, Sleep, Commute or personal busy blocks"
+          >
+            <Clock className="w-3.5 h-3.5 mr-1" />
+            <span>Add Busy Time</span>
+          </ThemeButton>
+          <ThemeButton
             variant="secondary"
             size="sm"
             onClick={() => void handleAutoFillToday()}
             disabled={autoScheduling}
-            title="Auto-schedule today's uncompleted tasks into free time slots"
+            title="Auto-schedule uncompleted tasks into free time slots around busy blocks"
           >
             <Layers className="w-3.5 h-3.5 mr-1" />
             <span>{autoScheduling ? 'Scheduling...' : 'Auto-Fill Today'}</span>
@@ -545,6 +795,16 @@ export const ProductivityCalendar: React.FC<ProductivityCalendarProps> = ({ onOp
             >
               Week
             </button>
+            <button
+              onClick={() => setViewMode('day')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                viewMode === 'day'
+                  ? 'bg-[var(--ff-accent)] text-white shadow-xs'
+                  : 'text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)]'
+              }`}
+            >
+              Day
+            </button>
           </div>
 
           <div className="flex items-center gap-1 bg-[var(--ff-card-bg)] border ff-divider rounded-lg p-1">
@@ -552,19 +812,23 @@ export const ProductivityCalendar: React.FC<ProductivityCalendarProps> = ({ onOp
               variant="ghost"
               size="sm"
               onClick={handlePrev}
-              aria-label={viewMode === 'week' ? 'Previous week' : 'Previous month'}
+              aria-label={viewMode === 'day' ? 'Previous day' : viewMode === 'week' ? 'Previous week' : 'Previous month'}
               className="p-1.5"
             >
               <ChevronLeft className="w-4 h-4" />
             </ThemeButton>
             <span className="text-xs font-bold font-mono px-2 min-w-[140px] text-center text-[var(--ff-text-primary)] select-none">
-              {viewMode === 'week' ? weekRangeLabel : `${monthNames[currentMonth - 1]} ${currentYear}`}
+              {viewMode === 'day'
+                ? activeDayLabel
+                : viewMode === 'week'
+                  ? weekRangeLabel
+                  : `${monthNames[currentMonth - 1]} ${currentYear}`}
             </span>
             <ThemeButton
               variant="ghost"
               size="sm"
               onClick={handleNext}
-              aria-label={viewMode === 'week' ? 'Next week' : 'Next month'}
+              aria-label={viewMode === 'day' ? 'Next day' : viewMode === 'week' ? 'Next week' : 'Next month'}
               className="p-1.5"
             >
               <ChevronRight className="w-4 h-4" />
@@ -576,6 +840,51 @@ export const ProductivityCalendar: React.FC<ProductivityCalendarProps> = ({ onOp
           </ThemeButton>
         </div>
       </div>
+
+      {/* Busy Time Conflict Warning Banner */}
+      {activeConflicts.length > 0 && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400 text-xs">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <span className="font-semibold">
+                {activeConflicts.length} task conflict(s) detected on {activeCheckDate}:
+              </span>
+              <p className="text-[11px] opacity-90">
+                {activeConflicts[0].reason}
+                {activeConflicts[0].recommendedSlot
+                  ? ` Recommended free slot: ${formatMinuteToTime(activeConflicts[0].recommendedSlot.startMinute)}–${formatMinuteToTime(activeConflicts[0].recommendedSlot.endMinute)}.`
+                  : ' No open slot fits today without adjusting busy time or deadline.'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => openAddBusyModal(activeCheckDate, 'schedule')}
+            className="px-2.5 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 font-semibold shrink-0 cursor-pointer"
+          >
+            Manage Busy Time
+          </button>
+        </div>
+      )}
+
+      {/* Feasibility Warning Banner (when auto-fill cannot fit all tasks) */}
+      {feasibilityWarning && (
+        <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-400 text-xs">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{feasibilityWarning}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFeasibilityWarning(null)}
+            className="p-1 rounded hover:bg-rose-500/20 cursor-pointer"
+            aria-label="Dismiss warning"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Stale Cache Notice */}
       {isStale && (
@@ -613,6 +922,186 @@ export const ProductivityCalendar: React.FC<ProductivityCalendarProps> = ({ onOp
             </ThemeButton>
           </div>
         </div>
+      ) : viewMode === 'day' ? (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          {/* Day Timeline Column */}
+          <div className="lg:col-span-2 rounded-2xl border border-[var(--ff-border)] bg-[var(--ff-card-bg)] p-4 space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-sm font-bold text-[var(--ff-text-primary)]">
+                  Day Timeline — {activeDayLabel}
+                </h2>
+                <p className="text-[11px] text-[var(--ff-text-muted)]">
+                  Click any busy block to edit, cancel for this date, pause, or delete.
+                </p>
+              </div>
+              <ThemeButton
+                variant="secondary"
+                size="sm"
+                onClick={() => openAddBusyModal(activeDayStr, 'preferences')}
+              >
+                Preferences
+              </ThemeButton>
+            </div>
+
+            {/* Busy Blocks */}
+            <div className="space-y-2">
+              <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Busy Blocks ({activeDayBusyBlocks.length})
+              </h3>
+              {activeDayBusyBlocks.length === 0 ? (
+                <p className="text-xs text-[var(--ff-text-muted)] italic">
+                  No busy blocks active on this day.
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {activeDayBusyBlocks.map((b) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => openEditBusyBlock(b, activeDayStr)}
+                      className="w-full text-left flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-purple-500/30 bg-purple-500/10 hover:bg-purple-500/20 transition-colors cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-purple-700 dark:text-purple-300 truncate">
+                          {b.title}
+                        </div>
+                        <div className="text-[10px] text-purple-600/80 dark:text-purple-300/80 capitalize">
+                          {b.category.replace('_', ' ')} • {b.source === 'college_schedule' ? 'College Schedule' : 'Click to manage'}
+                        </div>
+                      </div>
+                      <span className="text-[11px] font-mono font-bold text-purple-700 dark:text-purple-300 shrink-0">
+                        {formatMinuteToTime(b.startMinute)}–{formatMinuteToTime(b.endMinute)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Scheduled TimeBlocks (Manual vs Auto-scheduled) */}
+            <div className="space-y-2">
+              <h3 className="text-[11px] font-bold uppercase tracking-wider text-[var(--ff-accent-text)]">
+                Scheduled Tasks ({activeDayTimeBlocks.length})
+              </h3>
+              {activeDayTimeBlocks.length === 0 ? (
+                <p className="text-xs text-[var(--ff-text-muted)] italic">
+                  No time blocks scheduled yet. Use Auto-Fill Today or add a task.
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {activeDayTimeBlocks.map((tb) => {
+                    const isAuto = (tb.notes || '').includes('[Auto]');
+                    const hasConflict = activeConflicts.some((c) => c.timeBlockId === tb.id);
+                    return (
+                      <div
+                        key={tb.id}
+                        className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border ${
+                          hasConflict
+                            ? 'border-amber-500/50 bg-amber-500/10'
+                            : isAuto
+                              ? 'border-sky-500/30 bg-sky-500/10'
+                              : 'border-[var(--ff-border)] bg-[var(--ff-surface-card)]'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className={`text-xs font-semibold truncate ${tb.completed ? 'line-through opacity-70' : 'text-[var(--ff-text-primary)]'}`}>
+                              {tb.title}
+                            </span>
+                            <span className="text-[9px] px-1.5 py-0.5 rounded font-mono uppercase bg-[var(--ff-muted)]/60 text-[var(--ff-text-secondary)]">
+                              {isAuto ? 'Auto' : 'Manual'}
+                            </span>
+                            {hasConflict && (
+                              <span className="text-[9px] px-1.5 py-0.5 rounded font-mono uppercase bg-amber-500/20 text-amber-600 dark:text-amber-400">
+                                Conflict
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <span className="text-[11px] font-mono text-[var(--ff-text-secondary)] shrink-0">
+                          {formatMinuteToTime(tb.startMinute)}–{formatMinuteToTime(tb.endMinute)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Free Windows */}
+            <div className="space-y-2">
+              <h3 className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                Available Free Windows ({activeDayFreeWindows.length})
+              </h3>
+              {activeDayFreeWindows.length === 0 ? (
+                <p className="text-xs text-[var(--ff-text-muted)] italic">
+                  No open windows inside your preferred hours for this day.
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {activeDayFreeWindows.map((w, idx) => (
+                    <span
+                      key={idx}
+                      className="text-[11px] font-mono px-2.5 py-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                    >
+                      {formatMinuteToTime(w.startMinute)}–{formatMinuteToTime(w.endMinute)} ({w.durationMinutes}m)
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Right Summary Sidebar for Day View */}
+          <div className="rounded-2xl border border-[var(--ff-border)] bg-[var(--ff-card-bg)] p-4 space-y-3">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--ff-text-secondary)]">
+              Tasks Due / Overdue ({activeDayTasks.length})
+            </h3>
+            {activeDayTasks.length === 0 ? (
+              <p className="text-xs text-[var(--ff-text-muted)] italic">No tasks due on this day.</p>
+            ) : (
+              <div className="space-y-2">
+                {activeDayTasks.map((t) => {
+                  const isDone = t.status === 'completed';
+                  const isOverdue = !isDone && Boolean(t.dueDate && t.dueDate.slice(0, 10) < todayStr);
+                  return (
+                    <div
+                      key={t.id}
+                      className={`flex items-center justify-between gap-2 p-2.5 rounded-xl border ${
+                        isDone
+                          ? 'border-emerald-500/20 bg-emerald-500/5'
+                          : isOverdue
+                            ? 'border-rose-500/30 bg-rose-500/10'
+                            : 'border-[var(--ff-border)] bg-[var(--ff-surface-card)]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleToggleTaskStatus(t)}
+                        className="flex items-center gap-2 min-w-0 text-left cursor-pointer"
+                      >
+                        {isDone ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                        ) : (
+                          <Circle className="w-3.5 h-3.5 text-[var(--ff-text-muted)] shrink-0" />
+                        )}
+                        <span className={`text-xs truncate ${isDone ? 'line-through opacity-70' : 'text-[var(--ff-text-primary)]'}`}>
+                          {t.title}
+                        </span>
+                      </button>
+                      {isOverdue && (
+                        <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-600 dark:text-rose-400 shrink-0">
+                          Overdue
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
       ) : (
         <>
           {/* Weekday Header */}
@@ -640,6 +1129,7 @@ export const ProductivityCalendar: React.FC<ProductivityCalendarProps> = ({ onOp
           const dayGoogleEvents = showGoogleEvents
             ? googleEvents.filter((ge) => (ge.start.date || ge.start.dateTime?.slice(0, 10)) === day.date)
             : [];
+          const dayBusyBlocks = getBusyIntervalsForDate(day.date).filter((b) => b.category !== 'sleep');
 
           return (
             <button
@@ -686,6 +1176,9 @@ export const ProductivityCalendar: React.FC<ProductivityCalendarProps> = ({ onOp
 
               {/* Mobile Compact Indicator Dots (< 640px) */}
               <div className="flex sm:hidden flex-wrap items-center gap-1 mt-auto pt-1">
+                {dayBusyBlocks.length > 0 && (
+                  <span className="w-2 h-2 rounded-full bg-purple-500" title={`${dayBusyBlocks.length} busy block(s)`} />
+                )}
                 {day.bills.length > 0 && (
                   <span className="w-2 h-2 rounded-full bg-rose-500" title={`${day.bills.length} bill(s)`} />
                 )}
@@ -708,6 +1201,32 @@ export const ProductivityCalendar: React.FC<ProductivityCalendarProps> = ({ onOp
 
               {/* Desktop Event Indicators (>= 640px) */}
               <div className="hidden sm:flex flex-col gap-1 w-full flex-1 overflow-hidden">
+                {/* Busy Blocks (clickable to edit/cancel/pause/delete) */}
+                {dayBusyBlocks.slice(0, viewMode === 'week' ? 3 : 1).map((bb) => (
+                  <div
+                    key={bb.id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openEditBusyBlock(bb, day.date);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.stopPropagation();
+                        openEditBusyBlock(bb, day.date);
+                      }
+                    }}
+                    title={`${bb.title} (${formatMinuteToTime(bb.startMinute)}–${formatMinuteToTime(bb.endMinute)}) — Click to manage`}
+                    className="flex items-center justify-between gap-1 text-[10px] px-1.5 py-0.5 rounded truncate bg-purple-500/12 text-purple-700 dark:text-purple-300 font-medium hover:bg-purple-500/25 transition-colors"
+                  >
+                    <span className="truncate">{bb.title}</span>
+                    <span className="font-mono text-[9px] opacity-80 shrink-0">
+                      {formatMinuteToTime(bb.startMinute)}
+                    </span>
+                  </div>
+                ))}
+
                 {/* Bills Due */}
                 {day.bills.slice(0, viewMode === 'week' ? 3 : 2).map((b) => (
                   <div
@@ -1308,6 +1827,16 @@ export const ProductivityCalendar: React.FC<ProductivityCalendarProps> = ({ onOp
         onClose={() => setSheetImportOpen(false)}
         target="timeblocks"
         onImported={() => fetchCalendarData()}
+      />
+
+      <BusyTimeManagerModal
+        isOpen={busyModalOpen}
+        initialTab={busyModalTab}
+        selectedDateStr={busyModalDateStr}
+        editingBlock={editingBusyBlock}
+        config={routineConfig}
+        onSaveConfig={handleSaveRoutineConfig}
+        onClose={() => setBusyModalOpen(false)}
       />
     </div>
   );
