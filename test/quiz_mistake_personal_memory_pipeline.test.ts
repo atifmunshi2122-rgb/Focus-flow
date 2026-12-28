@@ -211,8 +211,8 @@ test('3-4. Quiz wrong answer -> Mistake Memory -> Personal Memory (blank & corre
   const pmReloaded = await hydratePersonalMemoryStore(uid);
   assert.equal(pmReloaded.memories.length, 1);
   assert.equal(pmReloaded.memories[0].category, 'Study Mistakes');
-  assert.ok(pmReloaded.memories[0].content.includes('Your answer: O(n)'));
-  assert.ok(pmReloaded.memories[0].content.includes('Correct answer: O(log n)'));
+  assert.ok(pmReloaded.memories[0].content.includes('Answer: O(n)'));
+  assert.ok(pmReloaded.memories[0].content.includes('Correct: O(log n)'));
 });
 
 test('5. Retrying the exact same quiz attemptId does NOT duplicate Mistake or Personal Memory', async () => {

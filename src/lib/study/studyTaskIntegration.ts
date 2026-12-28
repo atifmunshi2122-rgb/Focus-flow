@@ -98,6 +98,7 @@ export async function syncStudyProgressFromTask(
   const updatedTopicIds: string[] = [];
   const transitions: TopicTransitionRecord[] = [];
   const processedTopicIds = new Set<string>();
+  const latestTopicById = new Map<string, StudyTopic>();
   const subjectDeltaMap = new Map<string, number>();
 
   // Infer activity dimension from explicit metadata or title/subtask suffix
@@ -111,9 +112,10 @@ export async function syncStudyProgressFromTask(
 
   // Helper to update a single topic dimension safely and idempotently
   const applyDimensionUpdate = async (
-    topic: StudyTopic,
+    rawTopic: StudyTopic,
     activityType: 'learning' | 'practice' | 'revision' | 'all'
   ) => {
+    const topic = latestTopicById.get(rawTopic.id) ?? rawTopic;
     if (topic.deletedAt || processedTopicIds.has(`${topic.id}:${activityType}`)) {
       return;
     }
@@ -151,8 +153,11 @@ export async function syncStudyProgressFromTask(
     }
 
     if (!after) return;
-    await topicSaver(after);
-    updatedTopicIds.push(topic.id);
+    const saved = await topicSaver(after);
+    latestTopicById.set(topic.id, saved ?? after);
+    if (!updatedTopicIds.includes(topic.id)) {
+      updatedTopicIds.push(topic.id);
+    }
     transitions.push({ before, after });
 
     if (countsAsMasteryDelta) {

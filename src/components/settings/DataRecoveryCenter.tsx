@@ -5,6 +5,7 @@ import { AuditLogEntry } from '../../types/index.ts';
 import { ThemeCard, ThemeButton, ThemeBadge, ThemeInput } from '../ui/ThemePrimitives.tsx';
 import { OutboxInspectorModal } from '../common/OutboxInspectorModal.tsx';
 import { getTodayDateString } from '../../lib/dateTime.ts';
+import { loadMigrationCheckpoint } from '../../features/dailyMissionEngine/services/lifeOsCloudSync.ts';
 import {
   ShieldAlert,
   Download,
@@ -18,7 +19,11 @@ import {
 } from 'lucide-react';
 
 export const DataRecoveryCenter: React.FC = () => {
-  const { showToast, refreshKey, triggerRefresh, offlineOutboxCount, reconcileOutboxNow, isOnline, settings, confirmAction } = useApp();
+  const { user, showToast, refreshKey, triggerRefresh, offlineOutboxCount, reconcileOutboxNow, isOnline, settings, confirmAction } = useApp();
+  const uid = user?.id || 'guest';
+  const migrationCp = loadMigrationCheckpoint(uid);
+  const hasIdb = typeof indexedDB !== 'undefined';
+  const hasLocal = typeof localStorage !== 'undefined';
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [loadingLogs, setLoadingLogs] = useState(true);
   const [loadingMoreLogs, setLoadingMoreLogs] = useState(false);
@@ -283,6 +288,68 @@ export const DataRecoveryCenter: React.FC = () => {
           </label>
         </div>
       </div>
+
+      {/* Persistence & Sync Status Matrix */}
+      <ThemeCard className="p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-bold text-[var(--ff-text-primary)]">
+            <Database className="w-4 h-4 text-indigo-400" />
+            <span>Storage, Cloud Sync &amp; Migration Status</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+            <ThemeBadge tone={isOnline ? 'success' : 'warning'}>
+              {isOnline ? 'Cloud Online' : 'Offline Mode'}
+            </ThemeBadge>
+            <ThemeBadge tone={hasIdb ? 'info' : 'warning'}>
+              {hasIdb ? 'IndexedDB Ready' : 'IndexedDB Unavailable'}
+            </ThemeBadge>
+            <ThemeBadge tone={hasLocal ? 'info' : 'warning'}>
+              {hasLocal ? 'LocalStorage Ready' : 'LocalStorage Unavailable'}
+            </ThemeBadge>
+            <ThemeBadge tone={migrationCp.complete ? 'success' : 'warning'}>
+              {uid === 'guest'
+                ? 'Local Only (Guest)'
+                : migrationCp.complete
+                ? 'Migration Verified'
+                : 'Migration Required'}
+            </ThemeBadge>
+          </div>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2 text-[11px]">
+          {[
+            { name: 'College Schedule', cat: 'college_schedule' },
+            { name: 'Personal Routine', cat: 'personal_routine' },
+            { name: 'Class Outcomes', cat: 'class_outcomes' },
+            { name: 'Life OS Config', cat: 'life_os_preferences' },
+          ].map((item) => {
+            const synced = migrationCp.completedCategories.includes(item.cat);
+            const failed = migrationCp.failedCategories.includes(item.cat);
+            return (
+              <div
+                key={item.cat}
+                className="rounded-lg border border-[var(--ff-border-color)] px-2.5 py-2"
+              >
+                <div className="font-semibold text-[var(--ff-text-primary)]">{item.name}</div>
+                <div className="text-[10px] text-[var(--ff-text-muted)]">
+                  {uid === 'guest'
+                    ? 'Local Only'
+                    : failed
+                    ? 'Failed'
+                    : synced
+                    ? 'Synced'
+                    : 'Pending'}
+                </div>
+              </div>
+            );
+          })}
+          <div className="rounded-lg border border-[var(--ff-border-color)] px-2.5 py-2">
+            <div className="font-semibold text-[var(--ff-text-primary)]">Memory OS</div>
+            <div className="text-[10px] text-[var(--ff-text-muted)]">
+              Local-First + Encrypted Drive
+            </div>
+          </div>
+        </div>
+      </ThemeCard>
 
       {/* Restore Statistics Banner */}
       {restoreStats && (

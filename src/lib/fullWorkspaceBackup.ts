@@ -9,9 +9,22 @@
 import { api } from './api.ts';
 import { getTodayDateString } from './dateTime.ts';
 
+export interface WorkspaceBackupManifest {
+  schemaVersion: 2;
+  exportedAt: string;
+  ownerUid: string;
+  categories: string[];
+  recordCounts: Record<string, number>;
+  checksum: string;
+  completenessStatus: 'complete' | 'incomplete';
+  unavailableCategories: string[];
+  memoryBackupPolicy: 'excluded_use_encrypted_memory_backup';
+}
+
 export interface FullWorkspaceBackupPayload {
   schema: 'focusflow_full_backup_v2';
   exportedAt: string;
+  manifest?: WorkspaceBackupManifest;
   localStorageSnapshot: Record<string, string>;
   fullApiBackup?: Record<string, unknown>;
   workspaceData: {
@@ -58,7 +71,175 @@ const INCLUDED_LOCAL_PREFIXES = [
   'ff_split_ledger_',
   'ff_my_upi_id_',
   'ff_sub_audit_unused_',
+  // P0 College, Routine, Class Outcomes & Life OS keys
+  'focusflow:college_schedule:',
+  'focusflow:personal_routine:',
+  'focusflow:class_outcomes:',
+  'ff_life_os_prefs_v1_',
+  'ff_daily_mission_goals_v1_',
+  'ff_daily_mission_cfg_v1_',
+  'ff_life_os_overrides_v1_',
+  'ff_life_os_templates_v1_',
+  'ff_life_os_context_v1_',
+  'ff_life_os_rollout_v1_',
+  'ff_health_objectives_v1_',
+  'ff_maintenance_objectives_v1_',
+  'ff_mission_config_v1_',
 ];
+
+const BACKUP_SECRET_PATTERN =
+  /(bearer\s+[a-z0-9\-._~+/]+=*|sk-[a-z0-9]{16,}|aiza[0-9a-z\-_]{20,}|ghp_[a-z0-9]{20,}|"accessToken"|"refreshToken")/i;
+
+function computeBackupChecksum(input: unknown): string {
+  const s = JSON.stringify(input);
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
+export function buildWorkspaceBackupManifest(
+  ownerUid: string,
+  localStorageSnapshot: Record<string, string>,
+  workspaceData: FullWorkspaceBackupPayload['workspaceData'],
+  unavailableCategories: string[] = [],
+  exportedAt = new Date().toISOString()
+): WorkspaceBackupManifest {
+  const recordCounts: Record<string, number> = {
+    localStorageKeys: Object.keys(localStorageSnapshot).length,
+    tasks: workspaceData.tasks.length,
+    incomes: workspaceData.incomes.length,
+    expenses: workspaceData.expenses.length,
+    bills: workspaceData.bills.length,
+    envelopes: workspaceData.envelopes.length,
+    subscriptions: workspaceData.subscriptions.length,
+    habits: workspaceData.habits.length,
+    timeBlocks: workspaceData.timeBlocks.length,
+    studySubjects: workspaceData.studySubjects.length,
+    studyTopics: workspaceData.studyTopics.length,
+    studyExams: workspaceData.studyExams.length,
+  };
+  const categories = Object.keys(recordCounts).filter((k) => recordCounts[k] > 0);
+  const checksum = computeBackupChecksum({ ownerUid, localStorageSnapshot, workspaceData });
+  return {
+    schemaVersion: 2,
+    exportedAt,
+    ownerUid,
+    categories,
+    recordCounts,
+    checksum,
+    completenessStatus: unavailableCategories.length === 0 ? 'complete' : 'incomplete',
+    unavailableCategories,
+    memoryBackupPolicy: 'excluded_use_encrypted_memory_backup',
+  };
+}
+
+export interface WorkspaceRestorePreview {
+  valid: boolean;
+  checksumValid: boolean;
+  ownerMatches: boolean;
+  localKeysCount: number;
+  existingDuplicateKeys: number;
+  newerLocalPreservedCount: number;
+  errorReason?: string;
+}
+
+export function previewFullWorkspaceBackupRestore(
+  jsonText: string,
+  currentUid: string
+): WorkspaceRestorePreview {
+  let parsed: Partial<FullWorkspaceBackupPayload>;
+  try {
+    parsed = JSON.parse(jsonText) as Partial<FullWorkspaceBackupPayload>;
+  } catch {
+    return {
+      valid: false,
+      checksumValid: false,
+      ownerMatches: false,
+      localKeysCount: 0,
+      existingDuplicateKeys: 0,
+      newerLocalPreservedCount: 0,
+      errorReason: 'Corrupt backup JSON.',
+    };
+  }
+  if (parsed.schema !== 'focusflow_full_backup_v2') {
+    return {
+      valid: false,
+      checksumValid: false,
+      ownerMatches: false,
+      localKeysCount: 0,
+      existingDuplicateKeys: 0,
+      newerLocalPreservedCount: 0,
+      errorReason: 'Unsupported backup schema.',
+    };
+  }
+  if (BACKUP_SECRET_PATTERN.test(jsonText)) {
+    return {
+      valid: false,
+      checksumValid: false,
+      ownerMatches: false,
+      localKeysCount: 0,
+      existingDuplicateKeys: 0,
+      newerLocalPreservedCount: 0,
+      errorReason: 'Backup contains disallowed secret/token patterns.',
+    };
+  }
+
+  let checksumValid = true;
+  let ownerMatches = true;
+  if (parsed.manifest) {
+    const expected = computeBackupChecksum({
+      ownerUid: parsed.manifest.ownerUid,
+      localStorageSnapshot: parsed.localStorageSnapshot ?? {},
+      workspaceData: parsed.workspaceData,
+    });
+    checksumValid = expected === parsed.manifest.checksum;
+    ownerMatches = !parsed.manifest.ownerUid || parsed.manifest.ownerUid === currentUid;
+  }
+
+  const snapshot = parsed.localStorageSnapshot ?? {};
+  let existingDuplicateKeys = 0;
+  let newerLocalPreservedCount = 0;
+
+  if (typeof localStorage !== 'undefined') {
+    for (const [k, v] of Object.entries(snapshot)) {
+      const existing = localStorage.getItem(k);
+      if (existing === v) {
+        existingDuplicateKeys += 1;
+      } else if (existing) {
+        try {
+          const exObj = JSON.parse(existing) as { version?: number };
+          const bkObj = JSON.parse(v) as { version?: number };
+          if (
+            typeof exObj.version === 'number' &&
+            typeof bkObj.version === 'number' &&
+            exObj.version > bkObj.version
+          ) {
+            newerLocalPreservedCount += 1;
+          }
+        } catch {
+          // non-JSON value
+        }
+      }
+    }
+  }
+
+  return {
+    valid: checksumValid && ownerMatches,
+    checksumValid,
+    ownerMatches,
+    localKeysCount: Object.keys(snapshot).length,
+    existingDuplicateKeys,
+    newerLocalPreservedCount,
+    errorReason: !checksumValid
+      ? 'Checksum mismatch.'
+      : !ownerMatches
+      ? 'Backup owner UID does not match signed-in account.'
+      : undefined,
+  };
+}
 
 export async function exportFullWorkspaceBackupJson(): Promise<{
   filename: string;
@@ -177,9 +358,26 @@ export async function restoreFullWorkspaceBackupJson(
     for (const [key, value] of Object.entries(parsed.localStorageSnapshot)) {
       if (
         typeof value === 'string' &&
+        !BACKUP_SECRET_PATTERN.test(value) &&
         INCLUDED_LOCAL_PREFIXES.some((prefix) => key.startsWith(prefix))
       ) {
         try {
+          const existing = window.localStorage.getItem(key);
+          if (existing) {
+            try {
+              const exObj = JSON.parse(existing) as { version?: number };
+              const bkObj = JSON.parse(value) as { version?: number };
+              if (
+                typeof exObj.version === 'number' &&
+                typeof bkObj.version === 'number' &&
+                exObj.version > bkObj.version
+              ) {
+                continue; // Never overwrite newer local version
+              }
+            } catch {
+              // proceed for non-versioned keys
+            }
+          }
           window.localStorage.setItem(key, value);
           restoredLocalKeys++;
         } catch {

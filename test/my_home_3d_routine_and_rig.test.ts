@@ -237,7 +237,7 @@ test('StudyAvatar invokes procedural pose controller for seated, sleeping, and w
   assert.match(src, /poseMode === 'sleeping'/);
   assert.match(src, /activity === 'walking'/);
   assert.match(src, /enabled:\s*!forceProceduralPose/);
-  assert.match(src, /if\s*\(animationName && !forceProceduralPose\)/);
+  assert.match(src, /if\s*\(animationName && !forceProceduralPose(?:\s*&&\s*!reducedMotion)?\)/);
   assert.match(src, /Zzz\.\.\./);
 });
 

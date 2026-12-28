@@ -2173,6 +2173,86 @@ service cloud.firestore {
       match /notification_delivery_ledger/{entryId} {
         allow read, write: if false;
       }
+
+      // Life OS, College Schedule & Class Outcomes (strict owner-only + schema validation)
+      match /class_outcomes/{occurrenceId} {
+        allow read: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && isValidId(occurrenceId)
+          && request.resource.data.keys().hasAll([
+            'occurrenceId', 'dateStr', 'status', 'version', 'updatedAt'
+          ])
+          && request.resource.data.occurrenceId == occurrenceId
+          && isIsoDate(request.resource.data.dateStr)
+          && (request.resource.data.status in [
+            'scheduled', 'attended', 'partially_attended', 'absent', 'cancelled'
+          ])
+          && isBoundedInt(request.resource.data.version, 1, 1000000)
+          && isIsoDate(request.resource.data.updatedAt)
+          && wellbeingNoForbiddenFields(request.resource.data);
+        allow delete: if false;
+      }
+
+      match /class_follow_ups/{followUpId} {
+        allow read: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && isValidId(followUpId)
+          && request.resource.data.keys().hasAll([
+            'id', 'occurrenceId', 'kind', 'title', 'status', 'version', 'updatedAt'
+          ])
+          && request.resource.data.id == followUpId
+          && (request.resource.data.kind in [
+            'lecture_notes', 'topic_revision', 'homework', 'assignment', 'lab_report'
+          ])
+          && isNonEmptyString(request.resource.data.title, 200)
+          && (request.resource.data.status in [
+            'pending', 'active', 'completed', 'submitted', 'cancelled'
+          ])
+          && isBoundedInt(request.resource.data.version, 1, 1000000)
+          && isIsoDate(request.resource.data.updatedAt)
+          && wellbeingNoForbiddenFields(request.resource.data);
+        allow delete: if false;
+      }
+
+      match /life_os_objectives/{objectiveId} {
+        allow read: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && isValidId(objectiveId)
+          && request.resource.data.uid == userId
+          && request.resource.data.id == objectiveId
+          && (request.resource.data.domain in ['health', 'maintenance', 'life_os'])
+          && isNonEmptyString(request.resource.data.title, 200)
+          && isBoundedInt(request.resource.data.version, 1, 1000000)
+          && isIsoDate(request.resource.data.updatedAt);
+        allow delete: if isOwner(userId);
+      }
+
+      match /life_os_templates/{templateId} {
+        allow read: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && isValidId(templateId)
+          && request.resource.data.uid == userId
+          && request.resource.data.id == templateId
+          && isNonEmptyString(request.resource.data.title, 200)
+          && isNonEmptyString(request.resource.data.category, 64)
+          && isBoundedInt(request.resource.data.version, 1, 1000000)
+          && isIsoDate(request.resource.data.updatedAt);
+        allow delete: if isOwner(userId);
+      }
+
+      match /life_os_overrides/{missionId} {
+        allow read: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && isValidId(missionId)
+          && request.resource.data.uid == userId
+          && request.resource.data.missionId == missionId
+          && (request.resource.data.action in [
+            'pin', 'postpone', 'hide', 'skip', 'duration_override'
+          ])
+          && isBoundedInt(request.resource.data.version, 1, 1000000)
+          && isIsoDate(request.resource.data.updatedAt);
+        allow delete: if isOwner(userId);
+      }
     }
 
     // ==========================================

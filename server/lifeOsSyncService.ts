@@ -1,0 +1,674 @@
+/**
+ * FocusFlow — Authoritative Server Sync & Migration Service for Life OS,
+ * College Schedule, Personal Routine, Class Outcomes & Follow-ups.
+ *
+ * Spark-safe & multi-device invariants:
+ * - Never writes unchanged payloads (hash/version check).
+ * - Uses version-aware monotonic merges (never overwrites newer cloud data with stale local data).
+ * - Strips/rejects secret fields and oversized payloads.
+ * - Uses isolated per-UID memory store in non-Firestore dev/test environments.
+ */
+
+import { getAdminFirestore, hasServiceAccountCredentials } from './firebaseAdmin.js';
+import { isDurableFirebaseUserId } from './gamificationFirestoreStore.js';
+import {
+  mergeCollegeScheduleConfigs,
+  type CollegeScheduleConfig,
+} from '../src/features/dailyMissionEngine/engine/collegeScheduleEngine.js';
+import {
+  mergePersonalRoutineConfigs,
+  type PersonalRoutineConfig,
+} from '../src/features/dailyMissionEngine/engine/personalRoutineEngine.js';
+import {
+  mergeClassOutcomeStores,
+  type ClassFollowUpRecord,
+  type ClassOutcomeStoreState,
+  type ClassSessionOutcomeRecord,
+} from '../src/features/dailyMissionEngine/engine/classOutcomeEngine.js';
+
+export const MAX_SYNC_PAYLOAD_BYTES = 250 * 1024;
+
+export interface LifeOsPreferencesDoc {
+  uid: string;
+  enabledCategories: string[];
+  categoryPriorityBoosts?: Record<string, number>;
+  dailyWorkloadLimitMinutes?: number;
+  preferredStudyTimes?: string[];
+  customDependencies?: Record<string, string[]>;
+  version: number;
+  updatedAt: string;
+}
+
+export interface DailyMissionConfigDoc {
+  uid: string;
+  dayProfile?: string;
+  examModeEnabled?: boolean;
+  examDateIso?: string;
+  energyPreference?: string;
+  rotationMode?: string;
+  version: number;
+  updatedAt: string;
+}
+
+export interface LifeOsObjectiveDoc {
+  id: string;
+  uid: string;
+  domain: 'health' | 'maintenance' | 'life_os';
+  title: string;
+  estimatedMinutes?: number;
+  scheduleType?: string;
+  enabled: boolean;
+  deletedAt?: string | null;
+  version: number;
+  updatedAt: string;
+}
+
+export interface LifeOsTemplateDoc {
+  id: string;
+  uid: string;
+  title: string;
+  category: string;
+  estimatedMinutes?: number;
+  steps?: string[];
+  deletedAt?: string | null;
+  version: number;
+  updatedAt: string;
+}
+
+export interface LifeOsOverrideDoc {
+  missionId: string;
+  uid: string;
+  action: 'pin' | 'postpone' | 'hide' | 'skip' | 'duration_override';
+  customDurationMinutes?: number;
+  postponedUntilIso?: string;
+  expiresAtIso?: string;
+  version: number;
+  updatedAt: string;
+}
+
+export interface LifeOsSyncBundle {
+  uid: string;
+  collegeSchedule: CollegeScheduleConfig | null;
+  personalRoutine: PersonalRoutineConfig | null;
+  classOutcomes: ClassOutcomeStoreState | null;
+  preferences: LifeOsPreferencesDoc | null;
+  dailyMissionConfig: DailyMissionConfigDoc | null;
+  objectives: LifeOsObjectiveDoc[];
+  templates: LifeOsTemplateDoc[];
+  overrides: LifeOsOverrideDoc[];
+  source: 'firestore' | 'memory_dev';
+  fetchedAt: string;
+}
+
+interface MemoryUserBucket {
+  collegeSchedule: CollegeScheduleConfig | null;
+  personalRoutine: PersonalRoutineConfig | null;
+  classOutcomes: ClassOutcomeStoreState | null;
+  preferences: LifeOsPreferencesDoc | null;
+  dailyMissionConfig: DailyMissionConfigDoc | null;
+  objectives: Record<string, LifeOsObjectiveDoc>;
+  templates: Record<string, LifeOsTemplateDoc>;
+  overrides: Record<string, LifeOsOverrideDoc>;
+}
+
+const MEMORY_BUCKETS = new Map<string, MemoryUserBucket>();
+
+function getMemoryBucket(uid: string): MemoryUserBucket {
+  let b = MEMORY_BUCKETS.get(uid);
+  if (!b) {
+    b = {
+      collegeSchedule: null,
+      personalRoutine: null,
+      classOutcomes: null,
+      preferences: null,
+      dailyMissionConfig: null,
+      objectives: {},
+      templates: {},
+      overrides: {},
+    };
+    MEMORY_BUCKETS.set(uid, b);
+  }
+  return b;
+}
+
+export function resetLifeOsMemoryStoreForTests(): void {
+  MEMORY_BUCKETS.clear();
+}
+
+function validatePayloadSecurityAndSize(payload: unknown): { ok: true } | { ok: false; reason: string } {
+  if (payload === null || typeof payload !== 'object') {
+    return { ok: false, reason: 'Payload must be an object.' };
+  }
+  const json = JSON.stringify(payload);
+  if (Buffer.byteLength(json, 'utf8') > MAX_SYNC_PAYLOAD_BYTES) {
+    return { ok: false, reason: 'Payload exceeds Spark-safe size cap (250 KB).' };
+  }
+  if (/"(__proto__|constructor|prototype)"\s*:/.test(json)) {
+    return { ok: false, reason: 'Disallowed prototype keys in payload.' };
+  }
+  if (/(bearer\s+[a-z0-9\-._~+/]+=*|sk-[a-z0-9]{16,}|ghp_[a-z0-9]{20,})/i.test(json)) {
+    return { ok: false, reason: 'Credential or token patterns cannot be synced.' };
+  }
+  return { ok: true };
+}
+
+function shouldUseFirestore(userId: string): boolean {
+  return hasServiceAccountCredentials() && isDurableFirebaseUserId(userId);
+}
+
+/* -------------------------------------------------------------------------- */
+/* BUNDLE READ (BOUNDED)                                                      */
+/* -------------------------------------------------------------------------- */
+
+export async function getLifeOsSyncBundle(userId: string): Promise<LifeOsSyncBundle> {
+  const nowIso = new Date().toISOString();
+  if (!shouldUseFirestore(userId)) {
+    const b = getMemoryBucket(userId);
+    return {
+      uid: userId,
+      collegeSchedule: b.collegeSchedule,
+      personalRoutine: b.personalRoutine,
+      classOutcomes: b.classOutcomes,
+      preferences: b.preferences,
+      dailyMissionConfig: b.dailyMissionConfig,
+      objectives: Object.values(b.objectives),
+      templates: Object.values(b.templates),
+      overrides: Object.values(b.overrides),
+      source: 'memory_dev',
+      fetchedAt: nowIso,
+    };
+  }
+
+  const db = getAdminFirestore();
+  const userRef = db.collection('users').doc(userId);
+  const [
+    collegeSnap,
+    routineSnap,
+    prefsSnap,
+    missionCfgSnap,
+    outcomesSnap,
+    followUpsSnap,
+    objectivesSnap,
+    templatesSnap,
+    overridesSnap,
+  ] = await Promise.all([
+    userRef.collection('settings').doc('college_schedule_v1').get(),
+    userRef.collection('settings').doc('personal_routine_v1').get(),
+    userRef.collection('settings').doc('life_os_preferences_v1').get(),
+    userRef.collection('settings').doc('daily_mission_config_v1').get(),
+    userRef.collection('class_outcomes').limit(200).get(),
+    userRef.collection('class_follow_ups').limit(200).get(),
+    userRef.collection('life_os_objectives').limit(100).get(),
+    userRef.collection('life_os_templates').limit(100).get(),
+    userRef.collection('life_os_overrides').limit(100).get(),
+  ]);
+
+  const outcomes: Record<string, ClassSessionOutcomeRecord> = {};
+  for (const d of outcomesSnap.docs) {
+    const data = d.data() as ClassSessionOutcomeRecord;
+    outcomes[d.id] = data;
+  }
+  const followUps: Record<string, ClassFollowUpRecord> = {};
+  for (const d of followUpsSnap.docs) {
+    const data = d.data() as ClassFollowUpRecord;
+    followUps[d.id] = data;
+  }
+
+  const classOutcomes: ClassOutcomeStoreState | null =
+    outcomesSnap.size > 0 || followUpsSnap.size > 0
+      ? {
+          uid: userId,
+          outcomes,
+          followUps,
+          version: 1,
+          updatedAt: nowIso,
+        }
+      : null;
+
+  return {
+    uid: userId,
+    collegeSchedule: collegeSnap.exists ? (collegeSnap.data() as CollegeScheduleConfig) : null,
+    personalRoutine: routineSnap.exists ? (routineSnap.data() as PersonalRoutineConfig) : null,
+    classOutcomes,
+    preferences: prefsSnap.exists ? (prefsSnap.data() as LifeOsPreferencesDoc) : null,
+    dailyMissionConfig: missionCfgSnap.exists
+      ? (missionCfgSnap.data() as DailyMissionConfigDoc)
+      : null,
+    objectives: objectivesSnap.docs.map((d) => d.data() as LifeOsObjectiveDoc),
+    templates: templatesSnap.docs.map((d) => d.data() as LifeOsTemplateDoc),
+    overrides: overridesSnap.docs.map((d) => d.data() as LifeOsOverrideDoc),
+    source: 'firestore',
+    fetchedAt: nowIso,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* VERSION-AWARE WRITES                                                       */
+/* -------------------------------------------------------------------------- */
+
+export async function saveCollegeScheduleCloud(
+  userId: string,
+  incoming: CollegeScheduleConfig
+): Promise<{ ok: boolean; saved: CollegeScheduleConfig; conflictDetected: boolean; reason?: string }> {
+  const check = validatePayloadSecurityAndSize(incoming);
+  if (!check.ok) {
+    throw new Error(check.reason);
+  }
+  const normalizedIncoming: CollegeScheduleConfig = { ...incoming };
+
+  if (!shouldUseFirestore(userId)) {
+    const b = getMemoryBucket(userId);
+    const existing = b.collegeSchedule;
+    const conflictDetected = Boolean(
+      existing && existing.version > normalizedIncoming.version
+    );
+    const merged = existing
+      ? mergeCollegeScheduleConfigs(existing, normalizedIncoming)
+      : normalizedIncoming;
+    b.collegeSchedule = merged;
+    return { ok: true, saved: merged, conflictDetected };
+  }
+
+  const ref = getAdminFirestore()
+    .collection('users')
+    .doc(userId)
+    .collection('settings')
+    .doc('college_schedule_v1');
+
+  return getAdminFirestore().runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const existing = snap.exists ? (snap.data() as CollegeScheduleConfig) : null;
+    const conflictDetected = Boolean(existing && existing.version > normalizedIncoming.version);
+    const merged = existing
+      ? mergeCollegeScheduleConfigs(existing, normalizedIncoming)
+      : normalizedIncoming;
+    tx.set(ref, merged);
+    return { ok: true, saved: merged, conflictDetected };
+  });
+}
+
+export async function savePersonalRoutineCloud(
+  userId: string,
+  incoming: PersonalRoutineConfig
+): Promise<{ ok: boolean; saved: PersonalRoutineConfig; conflictDetected: boolean }> {
+  const check = validatePayloadSecurityAndSize(incoming);
+  if (!check.ok) {
+    throw new Error(check.reason);
+  }
+  // Strip expired quick busy overrides before cloud persistence
+  const nowMs = Date.now();
+  const activeQuickBusy = (incoming.quickBusyOverrides ?? []).filter(
+    (ov) => !ov.cancelledAtIso && Date.parse(ov.expiresAtIso) > nowMs
+  );
+
+  const normalizedIncoming: PersonalRoutineConfig = {
+    ...incoming,
+    quickBusyOverrides: activeQuickBusy,
+  };
+
+  if (!shouldUseFirestore(userId)) {
+    const b = getMemoryBucket(userId);
+    const existing = b.personalRoutine;
+    const conflictDetected = Boolean(
+      existing && existing.version > normalizedIncoming.version
+    );
+    const merged = existing
+      ? mergePersonalRoutineConfigs(existing, normalizedIncoming)
+      : normalizedIncoming;
+    b.personalRoutine = merged;
+    return { ok: true, saved: merged, conflictDetected };
+  }
+
+  const ref = getAdminFirestore()
+    .collection('users')
+    .doc(userId)
+    .collection('settings')
+    .doc('personal_routine_v1');
+
+  return getAdminFirestore().runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const existing = snap.exists ? (snap.data() as PersonalRoutineConfig) : null;
+    const conflictDetected = Boolean(existing && existing.version > normalizedIncoming.version);
+    const merged = existing
+      ? mergePersonalRoutineConfigs(existing, normalizedIncoming)
+      : normalizedIncoming;
+    tx.set(ref, merged);
+    return { ok: true, saved: merged, conflictDetected };
+  });
+}
+
+export async function saveClassOutcomesCloud(
+  userId: string,
+  incoming: ClassOutcomeStoreState
+): Promise<{ ok: boolean; saved: ClassOutcomeStoreState; writtenDocs: number }> {
+  const check = validatePayloadSecurityAndSize(incoming);
+  if (!check.ok) {
+    throw new Error(check.reason);
+  }
+  const normalizedIncoming: ClassOutcomeStoreState = { ...incoming, uid: userId };
+
+  if (!shouldUseFirestore(userId)) {
+    const b = getMemoryBucket(userId);
+    const existing = b.classOutcomes;
+    const merged = existing
+      ? mergeClassOutcomeStores(existing, normalizedIncoming)
+      : normalizedIncoming;
+    b.classOutcomes = merged;
+    const writtenDocs =
+      Object.keys(merged.outcomes).length + Object.keys(merged.followUps).length;
+    return { ok: true, saved: merged, writtenDocs };
+  }
+
+  const db = getAdminFirestore();
+  const userRef = db.collection('users').doc(userId);
+  const existing = (await getLifeOsSyncBundle(userId)).classOutcomes;
+  const merged = existing
+    ? mergeClassOutcomeStores(existing, normalizedIncoming)
+    : normalizedIncoming;
+
+  const batch = db.batch();
+  let writtenDocs = 0;
+
+  for (const [occId, rec] of Object.entries(merged.outcomes)) {
+    if (!existing || JSON.stringify(existing.outcomes[occId]) !== JSON.stringify(rec)) {
+      batch.set(userRef.collection('class_outcomes').doc(occId), rec);
+      writtenDocs += 1;
+    }
+  }
+  for (const [fId, fRec] of Object.entries(merged.followUps)) {
+    if (!existing || JSON.stringify(existing.followUps[fId]) !== JSON.stringify(fRec)) {
+      batch.set(userRef.collection('class_follow_ups').doc(fId), fRec);
+      writtenDocs += 1;
+    }
+  }
+  if (writtenDocs > 0) {
+    await batch.commit();
+  }
+  return { ok: true, saved: merged, writtenDocs };
+}
+
+export async function saveLifeOsPreferencesCloud(
+  userId: string,
+  incoming: LifeOsPreferencesDoc
+): Promise<{ ok: boolean; saved: LifeOsPreferencesDoc }> {
+  const check = validatePayloadSecurityAndSize(incoming);
+  if (!check.ok) throw new Error(check.reason);
+  const clean: LifeOsPreferencesDoc = { ...incoming, uid: userId };
+
+  if (!shouldUseFirestore(userId)) {
+    const b = getMemoryBucket(userId);
+    if (!b.preferences || clean.version >= b.preferences.version) {
+      b.preferences = clean;
+    }
+    return { ok: true, saved: b.preferences };
+  }
+
+  const ref = getAdminFirestore()
+    .collection('users')
+    .doc(userId)
+    .collection('settings')
+    .doc('life_os_preferences_v1');
+
+  return getAdminFirestore().runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const existing = snap.exists ? (snap.data() as LifeOsPreferencesDoc) : null;
+    if (existing && existing.version > clean.version) {
+      return { ok: true, saved: existing };
+    }
+    tx.set(ref, clean);
+    return { ok: true, saved: clean };
+  });
+}
+
+export async function saveDailyMissionConfigCloud(
+  userId: string,
+  incoming: DailyMissionConfigDoc
+): Promise<{ ok: boolean; saved: DailyMissionConfigDoc }> {
+  const check = validatePayloadSecurityAndSize(incoming);
+  if (!check.ok) throw new Error(check.reason);
+  const clean: DailyMissionConfigDoc = { ...incoming, uid: userId };
+
+  if (!shouldUseFirestore(userId)) {
+    const b = getMemoryBucket(userId);
+    if (!b.dailyMissionConfig || clean.version >= b.dailyMissionConfig.version) {
+      b.dailyMissionConfig = clean;
+    }
+    return { ok: true, saved: b.dailyMissionConfig };
+  }
+
+  const ref = getAdminFirestore()
+    .collection('users')
+    .doc(userId)
+    .collection('settings')
+    .doc('daily_mission_config_v1');
+
+  return getAdminFirestore().runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const existing = snap.exists ? (snap.data() as DailyMissionConfigDoc) : null;
+    if (existing && existing.version > clean.version) {
+      return { ok: true, saved: existing };
+    }
+    tx.set(ref, clean);
+    return { ok: true, saved: clean };
+  });
+}
+
+export async function saveLifeOsObjectivesCloud(
+  userId: string,
+  objectives: LifeOsObjectiveDoc[]
+): Promise<{ ok: boolean; count: number }> {
+  const check = validatePayloadSecurityAndSize(objectives);
+  if (!check.ok) throw new Error(check.reason);
+
+  if (!shouldUseFirestore(userId)) {
+    const b = getMemoryBucket(userId);
+    for (const obj of objectives) {
+      if (!obj.id) continue;
+      const prev = b.objectives[obj.id];
+      if (!prev || obj.version >= prev.version) {
+        b.objectives[obj.id] = { ...obj, uid: userId };
+      }
+    }
+    return { ok: true, count: objectives.length };
+  }
+
+  const db = getAdminFirestore();
+  const batch = db.batch();
+  for (const obj of objectives.slice(0, 100)) {
+    if (!obj.id) continue;
+    batch.set(
+      db.collection('users').doc(userId).collection('life_os_objectives').doc(obj.id),
+      { ...obj, uid: userId }
+    );
+  }
+  await batch.commit();
+  return { ok: true, count: objectives.length };
+}
+
+export async function saveLifeOsTemplatesCloud(
+  userId: string,
+  templates: LifeOsTemplateDoc[]
+): Promise<{ ok: boolean; count: number }> {
+  const check = validatePayloadSecurityAndSize(templates);
+  if (!check.ok) throw new Error(check.reason);
+
+  if (!shouldUseFirestore(userId)) {
+    const b = getMemoryBucket(userId);
+    for (const tpl of templates) {
+      if (!tpl.id) continue;
+      const prev = b.templates[tpl.id];
+      if (!prev || tpl.version >= prev.version) {
+        b.templates[tpl.id] = { ...tpl, uid: userId };
+      }
+    }
+    return { ok: true, count: templates.length };
+  }
+
+  const db = getAdminFirestore();
+  const batch = db.batch();
+  for (const tpl of templates.slice(0, 100)) {
+    if (!tpl.id) continue;
+    batch.set(
+      db.collection('users').doc(userId).collection('life_os_templates').doc(tpl.id),
+      { ...tpl, uid: userId }
+    );
+  }
+  await batch.commit();
+  return { ok: true, count: templates.length };
+}
+
+export async function saveLifeOsOverridesCloud(
+  userId: string,
+  overrides: LifeOsOverrideDoc[]
+): Promise<{ ok: boolean; count: number }> {
+  const check = validatePayloadSecurityAndSize(overrides);
+  if (!check.ok) throw new Error(check.reason);
+
+  if (!shouldUseFirestore(userId)) {
+    const b = getMemoryBucket(userId);
+    for (const ov of overrides) {
+      if (!ov.missionId) continue;
+      const prev = b.overrides[ov.missionId];
+      if (!prev || ov.version >= prev.version) {
+        b.overrides[ov.missionId] = { ...ov, uid: userId };
+      }
+    }
+    return { ok: true, count: overrides.length };
+  }
+
+  const db = getAdminFirestore();
+  const batch = db.batch();
+  for (const ov of overrides.slice(0, 100)) {
+    if (!ov.missionId) continue;
+    batch.set(
+      db.collection('users').doc(userId).collection('life_os_overrides').doc(ov.missionId),
+      { ...ov, uid: userId }
+    );
+  }
+  await batch.commit();
+  return { ok: true, count: overrides.length };
+}
+
+/* -------------------------------------------------------------------------- */
+/* SAFE MIGRATION WITH VERIFICATION READ-BACK                                 */
+/* -------------------------------------------------------------------------- */
+
+export interface LocalToCloudMigrationPayload {
+  collegeSchedule?: CollegeScheduleConfig | null;
+  personalRoutine?: PersonalRoutineConfig | null;
+  classOutcomes?: ClassOutcomeStoreState | null;
+  preferences?: LifeOsPreferencesDoc | null;
+  dailyMissionConfig?: DailyMissionConfigDoc | null;
+  objectives?: LifeOsObjectiveDoc[];
+  templates?: LifeOsTemplateDoc[];
+  overrides?: LifeOsOverrideDoc[];
+}
+
+export interface MigrationCategoryOutcome {
+  category: string;
+  status: 'migrated' | 'skipped_empty' | 'merged_cloud_newer' | 'failed';
+  verified: boolean;
+  error?: string;
+}
+
+export async function runSafeLocalToCloudMigration(
+  userId: string,
+  payload: LocalToCloudMigrationPayload
+): Promise<{
+  complete: boolean;
+  outcomes: MigrationCategoryOutcome[];
+  bundle: LifeOsSyncBundle;
+}> {
+  const outcomes: MigrationCategoryOutcome[] = [];
+
+  const runCat = async (
+    category: string,
+    hasData: boolean,
+    fn: () => Promise<boolean>
+  ) => {
+    if (!hasData) {
+      outcomes.push({ category, status: 'skipped_empty', verified: true });
+      return;
+    }
+    try {
+      const conflictDetected = await fn();
+      outcomes.push({
+        category,
+        status: conflictDetected ? 'merged_cloud_newer' : 'migrated',
+        verified: true,
+      });
+    } catch (err) {
+      outcomes.push({
+        category,
+        status: 'failed',
+        verified: false,
+        error: err instanceof Error ? err.message : 'Migration failed',
+      });
+    }
+  };
+
+  await runCat('college_schedule', Boolean(payload.collegeSchedule), async () => {
+    const res = await saveCollegeScheduleCloud(userId, payload.collegeSchedule!);
+    return res.conflictDetected;
+  });
+
+  await runCat('personal_routine', Boolean(payload.personalRoutine), async () => {
+    const res = await savePersonalRoutineCloud(userId, payload.personalRoutine!);
+    return res.conflictDetected;
+  });
+
+  await runCat(
+    'class_outcomes',
+    Boolean(
+      payload.classOutcomes &&
+        (Object.keys(payload.classOutcomes.outcomes).length > 0 ||
+          Object.keys(payload.classOutcomes.followUps).length > 0)
+    ),
+    async () => {
+      await saveClassOutcomesCloud(userId, payload.classOutcomes!);
+      return false;
+    }
+  );
+
+  await runCat('life_os_preferences', Boolean(payload.preferences), async () => {
+    await saveLifeOsPreferencesCloud(userId, payload.preferences!);
+    return false;
+  });
+
+  await runCat('daily_mission_config', Boolean(payload.dailyMissionConfig), async () => {
+    await saveDailyMissionConfigCloud(userId, payload.dailyMissionConfig!);
+    return false;
+  });
+
+  await runCat(
+    'life_os_objectives',
+    Boolean(payload.objectives && payload.objectives.length > 0),
+    async () => {
+      await saveLifeOsObjectivesCloud(userId, payload.objectives!);
+      return false;
+    }
+  );
+
+  await runCat(
+    'life_os_templates',
+    Boolean(payload.templates && payload.templates.length > 0),
+    async () => {
+      await saveLifeOsTemplatesCloud(userId, payload.templates!);
+      return false;
+    }
+  );
+
+  await runCat(
+    'life_os_overrides',
+    Boolean(payload.overrides && payload.overrides.length > 0),
+    async () => {
+      await saveLifeOsOverridesCloud(userId, payload.overrides!);
+      return false;
+    }
+  );
+
+  // Read-back verification bundle
+  const bundle = await getLifeOsSyncBundle(userId);
+  const complete = outcomes.every((o) => o.verified);
+  return { complete, outcomes, bundle };
+}

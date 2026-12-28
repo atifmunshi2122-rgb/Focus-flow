@@ -21,6 +21,7 @@ import { vaultRouter } from './vault.routes.js';
 import { sonGeminiRouter } from './sonGemini.routes.js';
 import { intelligenceRouter } from './intelligence.routes.js';
 import { dailyMissionRotationRouter } from './dailyMissionRotation.routes.js';
+import { lifeOsSyncRouter } from './lifeOsSync.routes.js';
 import {
   achievementPassportPublicRouter,
   achievementPassportOwnerRouter,
@@ -56,6 +57,7 @@ apiRouter.use(vaultRouter);
 apiRouter.use(sonGeminiRouter);
 apiRouter.use(intelligenceRouter);
 apiRouter.use(dailyMissionRotationRouter);
+apiRouter.use(lifeOsSyncRouter);
 
 // Final 404 handler for unmatched /api routes
 apiRouter.use((_req: Request, res: Response) => {
