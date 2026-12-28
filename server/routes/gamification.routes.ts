@@ -254,7 +254,7 @@ gamificationRouter.post('/gamification/seed-baseline', asyncHandler(async (req: 
       return;
     }
     const timezone = getUserTimezone(db, userId);
-    const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId);
+    const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId, result.unifiedState);
     res.json({
       status: result.status,
       seeded: true,
@@ -278,14 +278,18 @@ gamificationRouter.post('/gamification/seed-baseline', asyncHandler(async (req: 
 gamificationRouter.post('/gamification/reconcile-baseline', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
   if (!userId) {
-    res.status(401).json({ error: 'Authentication required' });
+    res.status(401).json({ error: 'Authentication required', code: 'AUTH_REQUIRED' });
     return;
   }
 
   try {
     const db = dbService.getRawDatabase();
     const rec = await reconcileServerUnifiedXpWithBaseline(db, userId);
-    const state = await loadUnifiedServerState(db, userId);
+    const state = rec.nextUnifiedState ?? (await loadUnifiedServerState(db, userId));
+    if (state.ownerUid && state.ownerUid !== userId) {
+      res.status(403).json({ error: 'Account ownership mismatch', code: 'OWNERSHIP_MISMATCH' });
+      return;
+    }
     const timezone = getUserTimezone(db, userId);
     const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId, state);
     res.setHeader('Cache-Control', 'no-store');
@@ -299,10 +303,19 @@ gamificationRouter.post('/gamification/reconcile-baseline', asyncHandler(async (
     });
   } catch (err) {
     if (err instanceof GamificationPersistenceError) {
-      res.status(503).json({ error: err.message });
+      const lower = err.message.toLowerCase();
+      if (lower.includes('ownership mismatch')) {
+        res.status(403).json({ error: err.message, code: 'OWNERSHIP_MISMATCH' });
+        return;
+      }
+      if (lower.includes('aborted') || lower.includes('conflict') || lower.includes('contention')) {
+        res.status(409).json({ error: err.message, code: 'RECONCILIATION_CONFLICT' });
+        return;
+      }
+      res.status(503).json({ error: err.message, code: 'SERVER_STATE_UNAVAILABLE' });
       return;
     }
-    res.status(500).json({ error: 'Failed to reconcile gamification baseline' });
+    res.status(500).json({ error: 'Failed to reconcile gamification baseline', code: 'RECONCILIATION_FAILED' });
   }
 }));
 
@@ -387,7 +400,7 @@ gamificationRouter.get('/gamification/unified-wallet', asyncHandler(async (req: 
       relicCatalog: RELIC_EXCHANGE_CATALOG,
       canonicalCatalog: CANONICAL_ITEM_CATALOG,
       catalogVersion: CANONICAL_CATALOG_VERSION,
-      maxAllowedLegacyCoins: computeVerifiedLegacyCoinCap(db, userId),
+      maxAllowedLegacyCoins: computeVerifiedLegacyCoinCap(db, userId, state),
     });
   } catch (err) {
     if (err instanceof GamificationPersistenceError) {

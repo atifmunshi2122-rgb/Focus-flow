@@ -51,6 +51,11 @@ import {
   getUnifiedRpgViewModel,
   saveCachedAuthoritativeStudyXp,
 } from '../../features/gamification/unified/unifiedRpgViewModel.ts';
+import {
+  classifyReconcileError,
+  executeCoalescedReconcile,
+  type ReconcileBaselineResponse,
+} from '../../features/gamification/unified/reconcileClient.ts';
 import type { GameThemeId } from '../../features/gamification/gameMode/gameModeStore.ts';
 import type { HunterSystemState } from '../../features/gamification/hunterSystemEngine.ts';
 import { HunterIdentityHeroFrame } from './HunterIdentityHeroFrame.tsx';
@@ -114,7 +119,9 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
   const [seedBusy, setSeedBusy] = useState(false);
   const [seedError, setSeedError] = useState<string | null>(null);
   const [reconciling, setReconciling] = useState(false);
+  const [reconcileError, setReconcileError] = useState<string | null>(null);
   const reconciledMismatchKeyRef = useRef<string | null>(null);
+  const inFlightReconcileRef = useRef<Map<string, Promise<ReconcileBaselineResponse>>>(new Map());
 
   useEffect(() => {
     setDiagLoading(false);
@@ -126,6 +133,8 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
     setBaselinePreview(null);
     setSeedBusy(false);
     setSeedError(null);
+    setReconciling(false);
+    setReconcileError(null);
   }, [uid]);
 
   useEffect(() => {
@@ -430,23 +439,30 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
     if (reconciling || !firebaseUser?.uid) return;
     const requestedUid = uid;
     setReconciling(true);
+    setReconcileError(null);
     try {
-      const res = await api.reconcileGamificationBaseline();
+      const res = await executeCoalescedReconcile(
+        inFlightReconcileRef.current,
+        requestedUid,
+        () => api.reconcileGamificationBaseline()
+      );
       if (activeUidRef.current !== requestedUid) return;
-      if (res?.profile) {
+      if (res.profile) {
         setServerSnap(res.profile);
         saveUnifiedServerSnapshot(requestedUid, res.profile);
       }
       onRetryServerProfile?.();
       showToast(
-        res?.reconciled
+        res.reconciled
           ? `Reconciled Unified Server XP (+${res.xpDelta.toLocaleString()} XP) from verified Firestore records.`
           : 'Refreshed Unified Server RPG baseline.',
         'success'
       );
-    } catch {
+    } catch (err) {
       if (activeUidRef.current === requestedUid) {
-        showToast('Could not reconcile Unified Server state. Please retry.', 'error');
+        const classified = classifyReconcileError(err);
+        setReconcileError(classified.userMessage);
+        showToast(classified.userMessage, 'error');
       }
     } finally {
       if (activeUidRef.current === requestedUid) {
@@ -459,15 +475,20 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
     if (!anyXpMismatch || !firebaseUser?.uid || vm.serverXp === null || effectiveDisplayStudyXp === null) {
       return;
     }
-    const key = `${uid}:${vm.serverXp}:${effectiveDisplayStudyXp}`;
+    const requestedUid = uid;
+    const key = `${requestedUid}:${vm.serverXp}:${effectiveDisplayStudyXp}`;
     if (reconciledMismatchKeyRef.current === key) return;
     reconciledMismatchKeyRef.current = key;
-    void api
-      .reconcileGamificationBaseline()
+    void executeCoalescedReconcile(
+      inFlightReconcileRef.current,
+      requestedUid,
+      () => api.reconcileGamificationBaseline()
+    )
       .then((res) => {
-        if (activeUidRef.current !== uid || !res?.profile) return;
+        if (activeUidRef.current !== requestedUid || !res.profile) return;
+        setReconcileError(null);
         setServerSnap(res.profile);
-        saveUnifiedServerSnapshot(uid, res.profile);
+        saveUnifiedServerSnapshot(requestedUid, res.profile);
       })
       .catch(() => {
         // Non-fatal; user can still click Reconcile & Refresh manually
@@ -662,6 +683,14 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
                 {formattedUpdatedAt ? ` · Server updatedAt: ${formattedUpdatedAt}` : ''}.
                 Neither balance has been overwritten or summed. Reconcile only after inspecting the authenticated server baseline.
               </p>
+              {reconcileError && (
+                <p
+                  className="text-rose-300 font-medium break-words pt-0.5"
+                  data-testid="reconcile-error-message"
+                >
+                  {reconcileError}
+                </p>
+              )}
             </div>
           </div>
           {firebaseUser?.uid && (

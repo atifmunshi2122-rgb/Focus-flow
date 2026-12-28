@@ -702,16 +702,17 @@ export async function reconcileServerUnifiedXpWithBaseline(
   db: DatabaseSchema,
   userId: string
 ): Promise<BaselineReconciliationResult> {
-  if (!isDurableFirebaseUserId(userId) || !hasServiceAccountCredentials()) {
-    return {
-      reconciled: false,
-      xpDelta: 0,
-      previousOverallXp: 0,
-      currentOverallXp: 0,
-      authoritativeBaselineXp: 0,
-      nextUnifiedState: null,
-      nextProfile: null,
-    };
+  if (!isDurableFirebaseUserId(userId)) {
+    throw new GamificationPersistenceError(
+      'Authenticated user ID is required to reconcile server baseline.'
+    );
+  }
+  if (!hasServiceAccountCredentials()) {
+    throw new GamificationPersistenceError(
+      isProductionRuntime()
+        ? 'Firebase Admin credentials missing in production; cannot reconcile server baseline.'
+        : 'Firebase Admin credentials are not configured in this environment.'
+    );
   }
 
   const now = new Date();
@@ -720,41 +721,53 @@ export async function reconcileServerUnifiedXpWithBaseline(
   const adminDb = getAdminFirestore();
   const stateRef = adminDb.collection('users').doc(userId).collection('gamification').doc('state');
 
-  const txResult = await adminDb.runTransaction(async (tx) => {
-    const snap = await tx.get(stateRef);
-    const rawDoc = snap.exists ? (snap.data() as Record<string, unknown>) : null;
-    const existingUnifiedState =
-      rawDoc?.unifiedState && typeof rawDoc.unifiedState === 'object'
-        ? (rawDoc.unifiedState as UnifiedServerState)
-        : null;
-    const existingProfile =
-      rawDoc?.profile && typeof rawDoc.profile === 'object'
-        ? (rawDoc.profile as UserGamificationProfile)
-        : null;
+  let txResult: BaselineReconciliationResult;
+  try {
+    txResult = await adminDb.runTransaction(async (tx) => {
+      const snap = await tx.get(stateRef);
+      const rawDoc = snap.exists ? (snap.data() as Record<string, unknown>) : null;
+      const existingUnifiedState =
+        rawDoc?.unifiedState && typeof rawDoc.unifiedState === 'object'
+          ? (rawDoc.unifiedState as UnifiedServerState)
+          : null;
+      if (existingUnifiedState?.ownerUid && existingUnifiedState.ownerUid !== userId) {
+        throw new GamificationPersistenceError(
+          'Cross-user gamification state ownership mismatch detected.'
+        );
+      }
+      const existingProfile =
+        rawDoc?.profile && typeof rawDoc.profile === 'object'
+          ? (rawDoc.profile as UserGamificationProfile)
+          : null;
 
-    const rec = computeMonotonicBaselineReconciliation({
-      userId,
-      records,
-      existingUnifiedState,
-      existingProfile,
-      now,
+      const rec = computeMonotonicBaselineReconciliation({
+        userId,
+        records,
+        existingUnifiedState,
+        existingProfile,
+        now,
+      });
+
+      if (rec.reconciled && rec.nextUnifiedState && rec.nextProfile) {
+        tx.set(
+          stateRef,
+          {
+            profile: rec.nextProfile,
+            unifiedState: rec.nextUnifiedState,
+            lastBaselineReconciledAt: nowIso,
+            updatedAt: nowIso,
+          },
+          { merge: true }
+        );
+      }
+
+      return rec;
     });
-
-    if (rec.reconciled && rec.nextUnifiedState && rec.nextProfile) {
-      tx.set(
-        stateRef,
-        {
-          profile: rec.nextProfile,
-          unifiedState: rec.nextUnifiedState,
-          lastBaselineReconciledAt: nowIso,
-          updatedAt: nowIso,
-        },
-        { merge: true }
-      );
-    }
-
-    return rec;
-  });
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) throw err;
+    const msg = err instanceof Error ? err.message : 'unknown transaction error';
+    throw new GamificationPersistenceError(`Reconciliation transaction failed: ${msg}`);
+  }
 
   if (txResult.reconciled && txResult.nextUnifiedState && txResult.nextProfile) {
     db.gamificationProfiles = db.gamificationProfiles || [];

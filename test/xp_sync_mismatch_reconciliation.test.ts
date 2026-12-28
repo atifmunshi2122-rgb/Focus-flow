@@ -7,7 +7,13 @@ import {
 import {
   computeVerifiedLegacyCoinCap,
   createDefaultRpgExtendedState,
+  migrateServerLegacyHunterCoins,
 } from '../server/unifiedRpgServerService.ts';
+import {
+  classifyReconcileError,
+  executeCoalescedReconcile,
+  validateReconcileResponse,
+} from '../src/features/gamification/unified/reconcileClient.ts';
 import { getUnifiedRpgViewModel } from '../src/features/gamification/unified/unifiedRpgViewModel.ts';
 import {
   createDefaultUnifiedCharacterProgress,
@@ -244,4 +250,116 @@ test('11. Legacy coin cap uses hydrated branchStats on cold-start empty DB array
   });
   // 47*25 + 263*20 + 5*10 = 6485, capped at 2500 ceiling
   assert.equal(cap, 2500);
+});
+
+test('12. Reconcile error classification: 401 auth, 403 UID mismatch, 409 conflict, 503 unavailable, parse, network, 500', () => {
+  const authErr = Object.assign(new Error('Authentication required'), { status: 401, code: 'AUTH_REQUIRED' });
+  assert.equal(classifyReconcileError(authErr).category, 'auth_required');
+
+  const uidErr = Object.assign(new Error('Account ownership mismatch'), { status: 403, code: 'OWNERSHIP_MISMATCH' });
+  assert.equal(classifyReconcileError(uidErr).category, 'ownership_mismatch');
+
+  const conflictErr = Object.assign(new Error('Aborted due to conflict'), { status: 409, code: 'RECONCILIATION_CONFLICT' });
+  assert.equal(classifyReconcileError(conflictErr).category, 'conflict');
+
+  const unavailErr = Object.assign(new Error('Server state unavailable'), { status: 503, code: 'SERVER_STATE_UNAVAILABLE' });
+  assert.equal(classifyReconcileError(unavailErr).category, 'server_unavailable');
+
+  const parseErr = Object.assign(new Error('Failed to parse'), { code: 'API_PARSE_ERROR', category: 'PARSE' });
+  assert.equal(classifyReconcileError(parseErr).category, 'invalid_response');
+
+  const netErr = Object.assign(new Error('Failed to fetch'), { category: 'NETWORK' });
+  assert.equal(classifyReconcileError(netErr).category, 'network_failed');
+
+  const srvErr = Object.assign(new Error('Internal error'), { status: 500 });
+  assert.equal(classifyReconcileError(srvErr).category, 'temporary_server_error');
+});
+
+test('13. Response validation rejects unexpected shapes & wrong UID, and coalesces concurrent clicks', async () => {
+  assert.throws(() => validateReconcileResponse(null, 'uid_a'), /Unexpected empty/);
+  assert.throws(() => validateReconcileResponse({ ok: true }, 'uid_a'), /Unexpected reconciliation payload/);
+  assert.throws(
+    () =>
+      validateReconcileResponse(
+        {
+          reconciled: true,
+          xpDelta: 35,
+          previousOverallXp: 13943,
+          currentOverallXp: 13978,
+          authoritativeBaselineXp: 13978,
+          profile: { ownerUid: 'uid_other' },
+        },
+        'uid_a'
+      ),
+    /does not match authenticated user/
+  );
+
+  // Concurrent clicks share one in-flight request; retry after temporary failure succeeds
+  const inFlight = new Map<string, Promise<any>>();
+  const failingFetcher = async () => {
+    throw Object.assign(new Error('Unavailable'), { status: 503 });
+  };
+  await assert.rejects(() => executeCoalescedReconcile(inFlight, 'uid_a', failingFetcher), /Unavailable/);
+  assert.equal(inFlight.size, 0);
+
+  let okCalls = 0;
+  const slowOkFetcher = async () => {
+    okCalls += 1;
+    await new Promise((r) => setTimeout(r, 10));
+    return {
+      reconciled: true,
+      xpDelta: 35,
+      previousOverallXp: 13943,
+      currentOverallXp: 13978,
+      authoritativeBaselineXp: 13978,
+      profile: { ownerUid: 'uid_a' },
+    };
+  };
+  const [r1, r2] = await Promise.all([
+    executeCoalescedReconcile(inFlight, 'uid_a', slowOkFetcher),
+    executeCoalescedReconcile(inFlight, 'uid_a', slowOkFetcher),
+  ]);
+  assert.equal(okCalls, 1);
+  assert.equal(r1.currentOverallXp, 13978);
+  assert.equal(r2.currentOverallXp, 13978);
+  assert.equal(inFlight.size, 0);
+});
+
+test('14. Account switching isolates in-flight reconciliation by UID', async () => {
+  const inFlight = new Map<string, Promise<any>>();
+  const [a, b] = await Promise.all([
+    executeCoalescedReconcile(inFlight, 'uid_1', async () => ({
+      reconciled: false,
+      xpDelta: 0,
+      previousOverallXp: 100,
+      currentOverallXp: 100,
+      authoritativeBaselineXp: 100,
+      profile: { ownerUid: 'uid_1' },
+    })),
+    executeCoalescedReconcile(inFlight, 'uid_2', async () => ({
+      reconciled: true,
+      xpDelta: 35,
+      previousOverallXp: 13943,
+      currentOverallXp: 13978,
+      authoritativeBaselineXp: 13978,
+      profile: { ownerUid: 'uid_2' },
+    })),
+  ]);
+  assert.equal(a.profile?.ownerUid, 'uid_1');
+  assert.equal(b.profile?.ownerUid, 'uid_2');
+});
+
+test('15. Legacy coin import count=0 does not mark migrated or destroy unverified local coins', async () => {
+  const uid = 'u_legacy_zero';
+  const db = {
+    studyTopics: [],
+    focusSessions: [],
+    tasks: [],
+    gamificationProfiles: [],
+    unifiedRpgStates: {},
+  } as any;
+  const res = await migrateServerLegacyHunterCoins(db, uid, 0);
+  assert.equal(res.applied, false);
+  assert.equal(res.wallet.legacyCoinsMigrated, false);
+  assert.equal(res.wallet.balance, 0);
 });
