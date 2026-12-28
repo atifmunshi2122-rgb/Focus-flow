@@ -88,12 +88,12 @@
     </td>
     <td width="50%" valign="top">
 
-### ⚔️ Unified RPG System v2.1
-- **One Character Identity** — Single Overall XP, Infinite Level (`O(log L)` binary search), 21-stage Rank gallery, Universal Coin Wallet & Unified Quest Center via `getUnifiedRpgViewModel()`.
+### ⚔️ Unified RPG & Hunter System v2.1
+- **Cinematic Hunter Identity Hero (`HunterIdentityHeroFrame`)** — Midnight-obsidian glass hero with `AmbientParticleLayer`, `HunterRankArtwork` crest + avatar medallion, smooth GPU-accelerated XP bar, Academic/Combat contribution branches, and reduced-motion/offscreen pausing.
+- **One Character Identity & Baseline Reconciliation** — Single Overall XP, Infinite Level (`O(log L)` binary search), 21-stage Rank gallery, Universal Coin Wallet, and transactional `/api/gamification/reconcile-baseline` parity recovery via `getUnifiedRpgViewModel()`.
 - **Server-Authoritative Cutover** — `GET /gamification/unified-profile` + `unifiedRpgServerService.ts` with idempotent events, strict UID isolation, IST (`Asia/Kolkata`) quest rollover, and **35/35 rank emblem WebPs** across all 5 worlds.
 - **Server Legion, Relics, Boss & Gates** — Idempotent `summon-ally` (`bonusStat` allowlist), atomic `use-relic`, `spawn-next-boss` guard, server-tracked Boss HP & Gate progress, and non-XP-multiplying Skill Tree effects.
 - **Canonical Bridges & Memory Pipeline** — Strict save-order `topicProgressionBridge.ts`, per-date `HABIT_COMPLETED` dispatch, and automatic **Study Quiz → Mistake Memory → Personal Memory** capture.
-- **Independent Academic Tracking & Safe Import** — Enable verified academic tracking with Game Mode OFF, plus topic-level preview, explicit confirmation, and honest `"Date unavailable"` historical import.
 
     </td>
   </tr>
@@ -131,10 +131,10 @@
     </td>
     <td width="50%" valign="top">
 
-### 🎯 Unified Quest Center 2.0 & Mission Briefing
-- **Declarative Quest Mapping** — `q_daily_focus_1` (Focus only), `q_daily_topic_1` (Study), `q_daily_tasks_3` (Tasks), `q_daily_habits_3` (Habits), `q_weekly_consistency_5` (Focus + Study), and self-reported `q_personal_journal` (0 XP double-mint).
-- **Cinematic Daily Mission Briefing** — Auto-opens once per app boot with real overdue/today/upcoming tasks, priority sorting, and unified category filters.
-- **Reload-Safe Hourly Check-In** — Foreground-only `HourlyCheckInScheduler` (`idle` / `counting` / `pending_acknowledgement`) with `BroadcastChannel` multi-tab coordination and zero Firestore polling.
+### 🎯 Intelligent Daily Mission Engine & Quest Center 2.0
+- **Sequential Cross-OS Mission Engine** — Deterministic, cursor-backed rotation across Study OS, Habit OS, and Health OS with active mission locks, Exam Mode, Day Profiles, Energy-Aware ordering, and College/Personal Routine hard-block protection.
+- **Main, Daily & Side Quest Center** — Categorized quest cards (`Main Quest`, `Daily Quest`, `Side Quest`) with server-verified Coin rewards, zero XP double-minting, and IST (`Asia/Kolkata`) rollover.
+- **Cinematic Daily Mission Briefing** — Auto-opens once per app boot with real overdue/today/upcoming tasks, priority sorting, and reload-safe `HourlyCheckInScheduler` (`BroadcastChannel` multi-tab coordination, zero Firestore polling).
 - **Centralized Task Lifecycle Events** — Single `taskLifecycleEvents` bus fired from `api.createTask()` (bulk imports stay silent) with UID isolation and deduplication.
 
     </td>
