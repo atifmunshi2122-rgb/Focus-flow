@@ -43,8 +43,22 @@ import { TemplatesAndHistoryPanel } from './TemplatesAndHistoryPanel.tsx';
 import { ContextAndRolloutPanel } from './ContextAndRolloutPanel.tsx';
 import { HunterEconomyPanel } from '../../../components/gamification/unified/HunterEconomyPanel.tsx';
 import { SequentialRotationCard } from './SequentialRotationCard.tsx';
+import { CollegeSchedulePanel } from './CollegeSchedulePanel.tsx';
+import { PersonalRoutinePanel, QuickBusyControlBar } from './PersonalRoutinePanel.tsx';
+import {
+  evaluateCollegeAvailability,
+  loadCollegeScheduleConfig,
+  saveCollegeScheduleConfig,
+  type CollegeScheduleConfig,
+} from '../engine/collegeScheduleEngine.ts';
+import {
+  evaluateUnifiedAvailability,
+  loadPersonalRoutineConfig,
+  savePersonalRoutineConfig,
+  type PersonalRoutineConfig,
+} from '../engine/personalRoutineEngine.ts';
 
-type BoardViewTab = 'board' | 'lifecycle' | 'schedule' | 'context' | 'economy' | 'templates' | 'weekly' | 'settings';
+type BoardViewTab = 'board' | 'lifecycle' | 'schedule' | 'college' | 'routine' | 'context' | 'economy' | 'templates' | 'weekly' | 'settings';
 
 /**
  * FocusFlow Life OS — Daily Mission Control (Full Three-Sector Mission Board)
@@ -118,6 +132,35 @@ export const DailyMissionBoard: React.FC = () => {
   const [objUnit, setObjUnit] = useState('min');
   const [showDeferred, setShowDeferred] = useState(false);
   const [showSuppressed, setShowSuppressed] = useState(false);
+  const [collegeConfig, setCollegeConfig] = useState<CollegeScheduleConfig>(() =>
+    loadCollegeScheduleConfig(uid)
+  );
+  const collegeAvailability = useMemo(
+    () => evaluateCollegeAvailability(collegeConfig, new Date(), uid || 'guest'),
+    [collegeConfig, uid]
+  );
+  const handleUpdateCollegeConfig = (next: CollegeScheduleConfig) => {
+    const saved = saveCollegeScheduleConfig(uid, next);
+    setCollegeConfig(saved);
+  };
+  const [routineConfig, setRoutineConfig] = useState<PersonalRoutineConfig>(() =>
+    loadPersonalRoutineConfig(uid)
+  );
+  const unifiedAvailability = useMemo(
+    () =>
+      evaluateUnifiedAvailability({
+        routineConfig,
+        collegeConfig,
+        pendingWorkloadMinutes: board?.workloadBalance?.totalEstimatedMinutes ?? 0,
+        now: new Date(),
+        uid: uid || 'guest',
+      }),
+    [routineConfig, collegeConfig, board?.workloadBalance?.totalEstimatedMinutes, uid]
+  );
+  const handleUpdateRoutineConfig = (next: PersonalRoutineConfig) => {
+    const saved = savePersonalRoutineConfig(uid, next);
+    setRoutineConfig(saved);
+  };
 
   const unifiedSnap = useMemo(() => loadUnifiedServerSnapshot(uid), [uid]);
   const rankLabel = unifiedSnap?.rankStageId ? unifiedSnap.rankStageId.replace(/_/g, ' ') : '—';
@@ -165,6 +208,20 @@ export const DailyMissionBoard: React.FC = () => {
   };
 
   const handleStartFocus = (mission: DailyMission) => {
+    if (!unifiedAvailability.canStartFocusSession) {
+      showToast(
+        `${unifiedAvailability.reason} Next available: ${unifiedAvailability.nextAvailableAtLabel ?? 'later today'}.`,
+        'info'
+      );
+      return;
+    }
+    if (collegeAvailability.isCollegeModeActive) {
+      showToast(
+        `${collegeAvailability.reason} Next mission slot: ${collegeAvailability.nextAvailableAtLabel ?? 'after college'}.`,
+        'info'
+      );
+      return;
+    }
     logAuditEvent('mission_started', `Started Focus for "${mission.title}"`, mission);
     if (mission.navigationTarget.taskId) setActiveTaskId(mission.navigationTarget.taskId);
     if (mission.navigationTarget.subjectCode) setActiveStudySubjectCode(mission.navigationTarget.subjectCode);
@@ -290,6 +347,8 @@ export const DailyMissionBoard: React.FC = () => {
               { id: 'board', label: 'Mission Board' },
               { id: 'lifecycle', label: 'Lifecycle' },
               { id: 'schedule', label: 'Schedule & Recovery' },
+              { id: 'college', label: 'College Timetable' },
+              { id: 'routine', label: 'Routine & Availability' },
               { id: 'context', label: 'Context & Rollout' },
               { id: 'economy', label: 'Economy' },
               { id: 'templates', label: 'Templates & Log' },
@@ -332,6 +391,15 @@ export const DailyMissionBoard: React.FC = () => {
 
       {board && (
         <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+          {collegeAvailability.isCollegeModeActive && (
+            <button
+              type="button"
+              onClick={() => setViewTab('college')}
+              className="cursor-pointer rounded-lg border border-amber-400/45 bg-amber-500/15 px-2.5 py-1 text-amber-100 hover:bg-amber-500/25"
+            >
+              College Mode Active · Next slot {collegeAvailability.nextAvailableAtLabel ?? 'after college'}
+            </button>
+          )}
           <span className="rounded-lg border border-cyan-300/25 bg-cyan-500/10 px-2.5 py-1 text-cyan-100">
             Profile: {board.dayProfile.label}
           </span>
@@ -481,10 +549,17 @@ export const DailyMissionBoard: React.FC = () => {
       {/* TAB 1: THREE-SECTOR MISSION BOARD */}
       {viewTab === 'board' && (
         <div className="space-y-6">
+          <QuickBusyControlBar
+            config={routineConfig}
+            dashboard={unifiedAvailability}
+            onUpdateConfig={handleUpdateRoutineConfig}
+          />
+
           {/* Deterministic Sequential Cross-OS Rotation Queue (Study -> Habit -> Health) */}
           <SequentialRotationCard
             rotation={rotation}
             busy={Boolean(rotation?.activeMission && busyMissionId === rotation.activeMission.missionId)}
+            collegeAvailability={collegeAvailability}
             onComplete={(mission, canonicalKey) => void completeRotationMission(mission, canonicalKey)}
             onSkip={() => void releaseRotationLock('skip')}
             onStartFocus={handleStartFocus}
@@ -814,6 +889,25 @@ export const DailyMissionBoard: React.FC = () => {
             onReschedule={(m, date) => void rescheduleMission(m, date)}
           />
         </div>
+      )}
+
+      {/* TAB: COLLEGE SCHEDULE & ACADEMIC TIMETABLE OS */}
+      {viewTab === 'college' && (
+        <CollegeSchedulePanel
+          uid={uid}
+          config={collegeConfig}
+          availability={collegeAvailability}
+          onUpdateConfig={handleUpdateCollegeConfig}
+        />
+      )}
+
+      {/* TAB: PERSONAL ROUTINE & PROTECTED AVAILABILITY */}
+      {viewTab === 'routine' && (
+        <PersonalRoutinePanel
+          config={routineConfig}
+          dashboard={unifiedAvailability}
+          onUpdateConfig={handleUpdateRoutineConfig}
+        />
       )}
 
       {/* TAB: CONTEXT-AWARE INTELLIGENCE & SAFE ROLLOUT */}

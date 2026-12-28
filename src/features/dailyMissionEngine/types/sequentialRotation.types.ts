@@ -9,6 +9,8 @@
 
 import type { Habit } from '../../../types/index.ts';
 import type {
+  StudyExam,
+  StudyGoal,
   StudyPlanTask,
   StudyRevision,
   StudySubject,
@@ -92,18 +94,199 @@ export interface ActiveRotationPointer extends RotationOccurrenceIdentity {
   carriedOverFromDateStr?: string | null;
 }
 
+export type ExcludedCandidateReason =
+  | 'already_completed'
+  | 'prerequisite_blocked'
+  | 'dependency_cycle'
+  | 'duplicate_source_across_os'
+  | 'skipped_by_user'
+  | 'snoozed_by_user'
+  | 'paused_by_user'
+  | 'rescheduled_later'
+  | 'not_scheduled_today'
+  | 'archived_or_deleted'
+  | 'lower_manual_order'
+  | 'parent_child_deduped'
+  | 'rest_day_protected'
+  | 'paused_os'
+  | 'capacity_overflow'
+  | 'retry_cooldown'
+  | 'stale_source_deferred';
+
 export interface ExcludedCandidateAudit {
   sourceOs: RotationOsId;
   sourceTaskId: string;
   occurrenceKey: string;
-  exclusionReason:
-    | 'already_completed'
-    | 'prerequisite_blocked'
-    | 'skipped_by_user'
-    | 'rescheduled_later'
-    | 'not_scheduled_today'
-    | 'archived_or_deleted'
-    | 'lower_manual_order';
+  exclusionReason: ExcludedCandidateReason;
+}
+
+export interface RotationQueueRevisionEntry {
+  revisionHash: string;
+  version: number;
+  updatedAt: string;
+}
+
+export type RotationBlockCategory =
+  | 'prerequisite'
+  | 'schedule'
+  | 'missing_source'
+  | 'paused_os'
+  | 'unavailable_data'
+  | 'dependency_cycle'
+  | 'capacity_overflow'
+  | 'retry_cooldown';
+
+export interface RotationBlockedTaskRecord {
+  canonicalKey: string;
+  sourceOs: RotationOsId;
+  sourceTaskId: string;
+  blockCategory?: RotationBlockCategory;
+  skips: number;
+  blocks: number;
+  failedAssignments: number;
+  lastAttemptAt: string;
+  cooldownUntilIso?: string | null;
+  reason: string;
+}
+
+export interface RotationOsParticipationEntry {
+  enabled: boolean;
+  pausedUntilDate?: string | null;
+  perOsSequenceCursor: number;
+}
+
+export type RotationOccurrenceBucket =
+  | 'current_scheduled'
+  | 'carry_forward'
+  | 'overdue'
+  | 'snoozed'
+  | 'blocked';
+
+export interface RotationBacklogPolicy {
+  mode: 'fair_interleave' | 'current_first' | 'backlog_first';
+  /** Max consecutive backlog (overdue/carry_forward) picks before preferring current_scheduled. */
+  maxConsecutiveBacklog?: number;
+}
+export type RotationUserFeedbackKind =
+  | 'too_difficult'
+  | 'too_easy'
+  | 'wrong_time'
+  | 'not_relevant'
+  | 'need_more_time';
+
+export interface RotationUserFeedbackRecord {
+  canonicalKey: string;
+  sourceOs: RotationOsId;
+  sourceRecordId: string;
+  feedback: RotationUserFeedbackKind;
+  recordedAt: string;
+  deferUntilIso?: string | null;
+  extraMinutesHint?: number;
+}
+
+export interface GoalCoverageEntry {
+  goalId: string;
+  sourceOs: RotationOsId;
+  title: string;
+  status: 'active' | 'paused' | 'completed' | 'cancelled' | 'archived';
+  subjectCode?: string | null;
+  endDate: string | null;
+  progressRatio: number;
+  expectedRatio: number;
+  isFallingBehind: boolean;
+  daysRemaining: number | null;
+}
+
+export interface WorkloadDeadlineConflictReport {
+  conflictDetected: boolean;
+  availableMinutes: number | null;
+  requiredDeadlineMinutes: number;
+  shortfallMinutes: number;
+  preservedCount: number;
+  deferredItems: Array<{
+    sourceOs: RotationOsId;
+    sourceTaskId: string;
+    dueDate: string | null;
+    estimatedMinutes: number;
+    reason: string;
+  }>;
+  explanation: string | null;
+}
+
+export interface MissionTransparencySummary {
+  whySelected: string;
+  supportedGoal: {
+    goalId: string;
+    title: string;
+    sourceOs: RotationOsId;
+    isFallingBehind: boolean;
+  } | null;
+  deadlineOrSchedule: string | null;
+  deferredCompetitors: Array<{
+    sourceOs: RotationOsId;
+    sourceTaskId: string;
+    reason: string;
+  }>;
+  expectedNextTask: {
+    sourceOs: RotationOsId;
+    sourceTaskId: string;
+    occurrenceKey: string;
+  } | null;
+  workloadConflict: WorkloadDeadlineConflictReport | null;
+}
+
+export interface RotationDistributionTracker {
+  bySubject: Record<string, number>;
+  byChapter: Record<string, number>;
+  consecutiveSubject: { subjectCode: string | null; count: number };
+  consecutiveCategory: { category: string | null; count: number };
+}
+export interface RotationCapacityPolicy {
+  maxDailyMissions?: number;
+  maxDailyMinutes?: number;
+}
+
+export interface RotationPendingTransaction {
+  txId: string;
+  status: 'prepared' | 'committed' | 'rolled_back';
+  targetCanonicalKey: string;
+  cursorBefore: number;
+  startedAt: string;
+}
+
+export type RotationLifecycleEventType =
+  | 'assignment'
+  | 'completion'
+  | 'completion_reversed'
+  | 'skip'
+  | 'cancel'
+  | 'reschedule'
+  | 'reopen'
+  | 'rollback'
+  | 'deferred_stale';
+
+export interface RotationLifecycleAuditEntry {
+  eventId: string;
+  eventType: RotationLifecycleEventType;
+  sourceOs?: RotationOsId;
+  sourceTaskId?: string;
+  occurrenceKey?: string;
+  cursorBefore: number;
+  cursorAfter: number;
+  timestamp: string;
+  note: string;
+}
+
+export interface RotationAvailabilityPolicy {
+  isRestDay?: boolean;
+  blockedOs?: readonly RotationOsId[];
+  /** Explicit mandatory source keys (`${os}:${id}`) preserved even on Rest Days. */
+  mandatorySourceKeys?: readonly string[];
+}
+export interface RotationDiagnosticCandidateRef {
+  sourceOs: RotationOsId;
+  sourceTaskId: string;
+  occurrenceKey: string;
 }
 
 export interface RotationSelectionAuditEntry {
@@ -116,6 +299,14 @@ export interface RotationSelectionAuditEntry {
   selectionReason: string;
   excludedCandidates: ExcludedCandidateAudit[];
   requestId: string;
+  /** Deterministic replay & diagnostics fields (privacy-minimal: zero titles/notes). */
+  eligibleCandidates?: RotationDiagnosticCandidateRef[];
+  sourceVersionsUsed?: Record<RotationOsId, number>;
+  perOsSequencePositions?: Record<RotationOsId, number>;
+  tieBreakRule?: string;
+  finalDecision?: string;
+  eligibleOsQueues?: RotationOsId[];
+  cursorUpdateResult?: 'committed' | 'unchanged' | 'rolled_back';
 }
 
 export interface RotationStarvationWarning {
@@ -145,6 +336,10 @@ export interface RotationUserOverrides {
   manualPriorityBySource: Record<string, 'high' | 'normal' | 'low'>;
   /** Explicitly skipped occurrence keys -> ISO timestamp. */
   skippedOccurrences: Record<string, string>;
+  /** Explicitly snoozed occurrence keys -> ISO snoozeUntil timestamp. */
+  snoozedOccurrences?: Record<string, string>;
+  /** Explicitly paused occurrence keys -> ISO timestamp. */
+  pausedOccurrences?: Record<string, string>;
   /** Explicitly cancelled occurrence keys -> ISO timestamp. */
   cancelledOccurrences: Record<string, string>;
   /** Explicitly rescheduled occurrence keys -> target YYYY-MM-DD. */
@@ -171,14 +366,34 @@ export interface SequentialRotationState {
   assignedOccurrenceKeys: string[];
   /** Monotonic tombstone map: canonicalKey -> ISO completedAt timestamp (bounded). */
   completedOccurrences: Record<string, string>;
+  /** Monotonic reopen timestamps: canonicalKey -> ISO reopenedAt timestamp (bounded). */
+  reopenedOccurrences?: Record<string, string>;
   /** Incomplete occurrence keys carried forward from earlier local dates. */
   previousDayIncompleteKeys?: string[];
+  /** Per-OS deterministic queue version & revision hash (rebuilt only for changed OS). */
+  queueRevisions?: Record<RotationOsId, RotationQueueRevisionEntry>;
+  /** Retry, skip, and block diagnostics with cooldowns (never silently drops tasks). */
+  blockedTasks?: Record<string, RotationBlockedTaskRecord>;
+  /** Per-OS participation & preserved individual sequence cursor. */
+  osParticipation?: Record<RotationOsId, RotationOsParticipationEntry>;
+  /** Daily workload tracking per YYYY-MM-DD (count & estimated minutes). */
+  dailyWorkload?: Record<string, { assignedCount: number; assignedMinutes: number }>;
+  /** Consecutive backlog (overdue / carry-forward) assignments for starvation prevention. */
+  consecutiveBacklogSelections?: number;
+  /** User feedback records per canonicalKey (never deletes or completes source tasks). */
+  userFeedbackByKey?: Record<string, RotationUserFeedbackRecord>;
+  /** Subject, chapter & category distribution tracker for variety without breaking sequence. */
+  distributionTracker?: RotationDistributionTracker;
+  /** Crash-recovery transaction journal for interrupted assignments. */
+  pendingTransaction?: RotationPendingTransaction | null;
   /** User overrides: manual ordering, priority, skip, cancel, reschedule. */
   userOverrides?: RotationUserOverrides;
   /** Fairness & starvation tracking (never alters selection order randomly). */
   fairness?: RotationFairnessAnalytics;
   /** Privacy-minimal bounded explainability audit log (zero personal titles/notes). */
   selectionAuditLog?: RotationSelectionAuditEntry[];
+  /** Auditable lifecycle history of assignment, completion, skip, reopen & reschedule. */
+  lifecycleAuditLog?: RotationLifecycleAuditEntry[];
   /** Bounded list of processed idempotent request IDs (server + client retries). */
   processedRequestIds: string[];
   /** Strictly monotonic version integer incremented on state transitions. */
@@ -212,10 +427,38 @@ export interface RotationSourceDataset {
   studyTopics?: readonly StudyTopic[];
   studyPlanTasks?: readonly StudyPlanTask[];
   studyRevisions?: readonly StudyRevision[];
+  studyGoals?: readonly StudyGoal[];
+  studyExams?: readonly StudyExam[];
   habits?: readonly Habit[];
   healthObjectives?: readonly UserConfiguredObjective[];
+  /** Optional policy for Study subject/chapter variety among independently eligible tasks. */
+  studyDistributionPolicy?: { maxConsecutiveSameSubject?: number };
+  /** Optional policy for category variety among independently eligible tasks. */
+  varietyPolicy?: { maxConsecutiveSameCategory?: number };
+  /** Optional difficulty progression preference (only applied when source difficulty exists). */
+  difficultyPreference?: 'easy_first' | 'hard_first' | 'balanced';
   /** Optional prerequisite map: `${sourceModule}:${sourceRecordId}` -> required `${sourceModule}:${sourceRecordId}`[] */
   prerequisiteSourceKeys?: Readonly<Record<string, readonly string[]>>;
+  /** Optional parent -> child source keys (`${os}:${id}` -> child `${os}:${id}`[]). */
+  parentChildLinks?: Readonly<Record<string, readonly string[]>>;
+  /** Optional Rest Day & availability constraints (never fabricates filler tasks). */
+  availability?: RotationAvailabilityPolicy;
+  /** Optional daily count & time budget policy (overflow stays pending). */
+  capacityPolicy?: RotationCapacityPolicy;
+  /** Optional backlog isolation policy (prevents old tasks from starving current occurrences). */
+  backlogPolicy?: RotationBacklogPolicy;
+  /** Enforce strict source sequence before priority (default: true for Study OS). */
+  strictSequenceEnforcement?: boolean;
+  /** Optional pre-commit fresh source provider to simulate/guard mid-selection source changes. */
+  revalidateSourcesBeforeCommit?: () => RotationSourceDataset;
+  /** Source freshness guard: true when snapshot is stale/unverified so assignment defers. */
+  isSourceDataStale?: boolean;
+  sourceDataVerified?: boolean;
+  /** Minimum expected source updatedAt ISO per OS for freshness verification. */
+  expectedMinSourceUpdatedAt?: Partial<Record<RotationOsId, string>>;
+  /** Retry cooldown window in milliseconds (default 5 minutes after repeated skips/blocks). */
+  retryCooldownMs?: number;
+  maxImmediateRetries?: number;
 }
 
 export type RotationResolutionReason =
@@ -225,8 +468,14 @@ export type RotationResolutionReason =
   | 'selected_next'
   | 'manual_override_selected'
   | 'lock_released_skipped'
+  | 'lock_released_snoozed'
+  | 'lock_released_paused'
   | 'lock_released_cancelled'
   | 'lock_released_rescheduled'
+  | 'reopened_occurrence'
+  | 'deferred_stale_source'
+  | 'deferred_daily_capacity'
+  | 'recovered_interrupted_tx'
   | 'advanced_after_source_completion'
   | 'advanced_after_completion'
   | 'advanced_after_source_removed'
@@ -247,6 +496,8 @@ export interface RotationResolutionResult {
   note: string;
   /** Optional completed occurrence when source verification detected a completion. */
   completedCanonicalKey?: string | null;
+  /** User-facing transparency breakdown for the active/selected mission. */
+  transparency?: MissionTransparencySummary | null;
 }
 
 /**
@@ -275,6 +526,7 @@ export interface RotationSyncEnvelope {
   skippedOs: RotationOsId[];
   reason: RotationResolutionReason;
   note: string;
+  transparency?: MissionTransparencySummary | null;
   verificationSource: 'server_firestore' | 'server_local_db' | 'client_local';
   pendingServerSync: boolean;
   syncedAt: string | null;

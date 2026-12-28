@@ -136,21 +136,54 @@ export async function rescheduleMissionToDate(params: {
   }
 }
 
+export function isWithinQuietHours(
+  currentHour: number | undefined,
+  quietHours: { startHour: number; endHour: number } | null | undefined
+): boolean {
+  if (typeof currentHour !== 'number' || !Number.isFinite(currentHour) || !quietHours) {
+    return false;
+  }
+  const h = ((Math.floor(currentHour) % 24) + 24) % 24;
+  const start = ((Math.floor(quietHours.startHour) % 24) + 24) % 24;
+  const end = ((Math.floor(quietHours.endHour) % 24) + 24) % 24;
+  if (start === end) return false;
+  if (start < end) {
+    return h >= start && h < end;
+  }
+  // Overnight quiet hours (e.g., 22:00 -> 07:00)
+  return h >= start || h < end;
+}
+
 /**
  * Controlled, duplicate-safe notification candidate planner.
- * Strictly honors user consent (`notificationsEnabled`) and deduplicates alerts per day.
+ * Strictly honors user consent (`notificationsEnabled`), quiet hours,
+ * completed/paused/cancelled/ineligible suppression, and stable dedupe keys.
  */
 export function collectLifeOSNotificationCandidates(params: {
   uid: string;
   todayStr: string;
   missions: readonly DailyMission[];
   notificationsEnabled: boolean;
+  quietHours?: { startHour: number; endHour: number } | null;
+  currentHour?: number;
+  suppressedMissionIds?: ReadonlySet<string>;
+  seenDedupeKeys?: ReadonlySet<string>;
 }): LifeOSNotificationCandidate[] {
   if (!params.notificationsEnabled) return [];
+  if (isWithinQuietHours(params.currentHour, params.quietHours)) return [];
   const candidates: LifeOSNotificationCandidate[] = [];
 
   for (const m of params.missions) {
-    if (m.status === 'completed') continue;
+    if (
+      m.status === 'completed' ||
+      m.skippedForDate === params.todayStr ||
+      m.dependencyStatus === 'locked' ||
+      Boolean(m.deferredReason) ||
+      Boolean(m.postponedUntilDate && m.postponedUntilDate > params.todayStr) ||
+      params.suppressedMissionIds?.has(m.missionId)
+    ) {
+      continue;
+    }
     if (m.priority === 'P0' && m.isOverdue) {
       candidates.push({
         dedupeKey: `lifeos:${params.todayStr}:overdue:${m.missionId}`,
@@ -178,18 +211,26 @@ export function collectLifeOSNotificationCandidates(params: {
     }
   }
 
+  const externalSeen = params.seenDedupeKeys;
+
   // Filter already-emitted alerts today (capped strictly at 3 alerts per day to prevent spam)
   if (typeof window !== 'undefined' && window.localStorage) {
     try {
       const storageKey = `${SENT_NOTIF_PREFIX}${safeUid(params.uid)}_${params.todayStr}`;
       const raw = window.localStorage.getItem(storageKey);
       const seen = new Set<string>(raw ? (JSON.parse(raw) as string[]) : []);
-      return candidates.filter((c) => !seen.has(c.dedupeKey)).slice(0, 3);
+      return candidates
+        .filter((c) => !seen.has(c.dedupeKey) && !externalSeen?.has(c.dedupeKey))
+        .slice(0, 3);
     } catch {
-      return candidates.slice(0, 3);
+      return candidates
+        .filter((c) => !externalSeen?.has(c.dedupeKey))
+        .slice(0, 3);
     }
   }
-  return candidates.slice(0, 3);
+  return candidates
+    .filter((c) => !externalSeen?.has(c.dedupeKey))
+    .slice(0, 3);
 }
 
 export function markLifeOSNotificationSent(

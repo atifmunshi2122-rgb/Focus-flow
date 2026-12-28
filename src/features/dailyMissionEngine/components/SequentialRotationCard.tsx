@@ -17,10 +17,12 @@ import {
   type RotationOsId,
   type RotationSyncEnvelope,
 } from '../types/sequentialRotation.types.ts';
+import type { CollegeAvailabilityStatus } from '../engine/collegeScheduleEngine.ts';
 
 interface SequentialRotationCardProps {
   rotation: RotationSyncEnvelope | null;
   busy?: boolean;
+  collegeAvailability?: CollegeAvailabilityStatus | null;
   onComplete: (mission: DailyMission, canonicalKey: string) => void;
   onSkip?: () => void;
   onStartFocus: (mission: DailyMission) => void;
@@ -49,6 +51,7 @@ const SYNC_BADGE: Record<
 export const SequentialRotationCard: React.FC<SequentialRotationCardProps> = ({
   rotation,
   busy = false,
+  collegeAvailability = null,
   onComplete,
   onSkip,
   onStartFocus,
@@ -95,7 +98,7 @@ export const SequentialRotationCard: React.FC<SequentialRotationCardProps> = ({
             aria-label="Refresh rotation queue"
             className="cursor-pointer inline-flex items-center gap-1 rounded-lg border border-white/12 bg-slate-900/70 px-2 py-1 font-mono text-[10px] uppercase text-slate-300 hover:border-cyan-300/40"
           >
-            <RefreshCw className={`h-3 w-3 ${busy ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-3 w-3 ${busy ? 'animate-spin motion-reduce:animate-none' : ''}`} />
             Sync
           </button>
         </div>
@@ -219,9 +222,55 @@ export const SequentialRotationCard: React.FC<SequentialRotationCardProps> = ({
             </button>
           </div>
         </div>
+      ) : rotation.reason === 'deferred_stale_source' ? (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="rounded-xl border border-rose-400/35 bg-rose-500/12 px-3.5 py-3 text-xs text-rose-100 flex items-center justify-between gap-2"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 text-rose-300 shrink-0" />
+            <span>{rotation.note || 'Source data could not be verified. Retry sync to resume.'}</span>
+          </div>
+          <button
+            type="button"
+            onClick={onRefresh}
+            className="cursor-pointer rounded-lg border border-rose-300/40 bg-rose-500/20 px-2.5 py-1 font-mono text-[10px] font-bold uppercase text-rose-100 hover:bg-rose-500/30 focus-visible:outline-2 focus-visible:outline-rose-300"
+          >
+            Retry Sync
+          </button>
+        </div>
       ) : (
-        <div className="rounded-xl border border-dashed border-emerald-400/25 bg-emerald-500/8 px-3.5 py-3 text-xs text-emerald-100">
+        <div
+          role="status"
+          aria-live="polite"
+          className="rounded-xl border border-dashed border-emerald-400/25 bg-emerald-500/8 px-3.5 py-3 text-xs text-emerald-100"
+        >
           {rotation.note || 'All pending tasks across Study OS, Habit OS, and Health OS are complete.'}
+        </div>
+      )}
+
+      {rotation.transparency && active && (
+        <div className="rounded-lg border border-cyan-400/20 bg-cyan-500/5 px-3 py-2 text-[11px] text-slate-200 space-y-1">
+          <div className="font-medium text-cyan-200">
+            Why selected: <span className="font-normal text-slate-200">{rotation.transparency.whySelected}</span>
+          </div>
+          {rotation.transparency.supportedGoal && (
+            <div className="text-slate-300">
+              Goal: {rotation.transparency.supportedGoal.title}
+              {rotation.transparency.supportedGoal.isFallingBehind ? ' (Falling behind)' : ''}
+            </div>
+          )}
+          {rotation.transparency.workloadConflict && (
+            <div className="text-amber-200">
+              Workload conflict: {rotation.transparency.workloadConflict.explanation}
+            </div>
+          )}
+          {rotation.transparency.expectedNextTask && (
+            <div className="text-slate-400 font-mono text-[10px]">
+              Next in queue: {rotation.transparency.expectedNextTask.sourceOs.toUpperCase()} · {rotation.transparency.expectedNextTask.sourceTaskId}
+            </div>
+          )}
         </div>
       )}
 
@@ -231,6 +280,37 @@ export const SequentialRotationCard: React.FC<SequentialRotationCardProps> = ({
           <span>{starvationWarnings[0].message}</span>
         </div>
       )}
+
+      {collegeAvailability?.isCollegeModeActive && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-400/35 bg-indigo-500/12 px-3 py-2 text-[11px] text-indigo-100">
+          <span>
+            <strong>College Mode Active:</strong> {collegeAvailability.reason} New mission assignments &amp; Focus Sessions are paused.
+          </span>
+          {collegeAvailability.nextAvailableAtLabel && (
+            <span className="font-mono text-[10px] font-bold text-indigo-200">
+              Resumes at {collegeAvailability.nextAvailableAtLabel}
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Privacy-minimal Developer / Replay Diagnostics */}
+      <details className="rounded-lg border border-white/8 bg-slate-950/45 px-3 py-2 text-[10px] font-mono text-slate-400">
+        <summary className="cursor-pointer select-none uppercase tracking-wider text-slate-300">
+          Rotation Diagnostics (Cursor #{rotation.state.nextOsIndex} · v{rotation.state.version})
+        </summary>
+        <div className="mt-2 grid grid-cols-1 sm:grid-cols-3 gap-2 text-[10px]">
+          <div>
+            Queue Versions: S:{rotation.state.queueRevisions?.study.version ?? 0} · H:{rotation.state.queueRevisions?.habit.version ?? 0} · L:{rotation.state.queueRevisions?.health.version ?? 0}
+          </div>
+          <div>
+            Blocked: {Object.keys(rotation.state.blockedTasks ?? {}).length} · Audit Entries: {rotation.state.selectionAuditLog?.length ?? 0}
+          </div>
+          <div>
+            Last Decision: {rotation.state.selectionAuditLog?.slice(-1)[0]?.finalDecision ?? 'none'} ({rotation.state.selectionAuditLog?.slice(-1)[0]?.cursorUpdateResult ?? 'n/a'})
+          </div>
+        </div>
+      </details>
     </section>
   );
 };

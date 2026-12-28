@@ -174,7 +174,7 @@ test('5. Habit bridge, centralized taskLifecycleEvents & silent bulk imports', (
   });
 
   try {
-    saveSystemPopupState(createDefaultSystemPopupState(uid, '2026-12-27T05:00:00.000Z', 'Asia/Kolkata'));
+    saveSystemPopupState(createDefaultSystemPopupState(uid, new Date().toISOString(), 'Asia/Kolkata'));
     const first = announceNewTaskArrived(uid, 'task_99', 'Complete OS Assignment');
     assert.equal(first.enqueued, true);
     assert.equal(first.state.queue[0].kind, 'NEW_TASK_ARRIVED');

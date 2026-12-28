@@ -30,10 +30,21 @@ import {
   ROTATION_OS_ORDER,
   type ActiveRotationPointer,
   type ExcludedCandidateAudit,
+  type GoalCoverageEntry,
+  type MissionTransparencySummary,
+  type RotationBlockCategory,
+  type RotationBlockedTaskRecord,
   type RotationCandidate,
+  type RotationDiagnosticCandidateRef,
+  type RotationDistributionTracker,
   type RotationFairnessAnalytics,
+  type RotationLifecycleAuditEntry,
+  type RotationLifecycleEventType,
   type RotationOccurrenceIdentity,
   type RotationOsId,
+  type RotationOsParticipationEntry,
+  type RotationPendingTransaction,
+  type RotationQueueRevisionEntry,
   type RotationQueueSnapshot,
   type RotationResolutionReason,
   type RotationResolutionResult,
@@ -41,16 +52,22 @@ import {
   type RotationSourceDataset,
   type RotationSourceKind,
   type RotationStarvationWarning,
+  type RotationUserFeedbackKind,
+  type RotationUserFeedbackRecord,
   type RotationUserOverrides,
   type SequentialRotationState,
+  type WorkloadDeadlineConflictReport,
 } from '../types/sequentialRotation.types.ts';
 
 export const MAX_ASSIGNED_OCCURRENCE_KEYS = 250;
 export const MAX_COMPLETED_OCCURRENCES = 500;
 export const MAX_PROCESSED_REQUEST_IDS = 120;
 export const MAX_SELECTION_AUDIT_ENTRIES = 100;
+export const MAX_LIFECYCLE_AUDIT_ENTRIES = 150;
 export const MAX_EXCLUDED_CANDIDATES_PER_AUDIT = 12;
 export const DEFAULT_ROTATION_SLOT_ID = 'primary';
+export const DEFAULT_RETRY_COOLDOWN_MS = 300_000;
+export const DEFAULT_MAX_IMMEDIATE_RETRIES = 2;
 
 const STAGE_ORDER: readonly StudyTopicStage[] = ['theory', 'practice', 'pyq'];
 
@@ -89,6 +106,17 @@ function getDayOfWeekForDateKey(dateStr: string, timezone: string): number {
   const [y, m, d] = dateStr.split('-').map(Number);
   if (!y || !m || !d) return getZonedDateParts(new Date(), timezone).dayOfWeek;
   return new Date(Date.UTC(y, m - 1, d, 12, 0, 0)).getUTCDay();
+}
+
+function getIsoWeekKey(dateStr: string): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  if (!y || !m || !d) return `week:${dateStr}`;
+  const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  const dayNum = dt.getUTCDay() || 7;
+  dt.setUTCDate(dt.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(dt.getUTCFullYear(), 0, 1, 12, 0, 0));
+  const weekNo = Math.ceil(((dt.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
+  return `week:${dt.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
 }
 
 function getWeekDatesUpToToday(todayStr: string): string[] {
@@ -143,9 +171,35 @@ export function createEmptyUserOverrides(): RotationUserOverrides {
     manualOrderBySource: {},
     manualPriorityBySource: {},
     skippedOccurrences: {},
+    snoozedOccurrences: {},
+    pausedOccurrences: {},
     cancelledOccurrences: {},
     rescheduledOccurrences: {},
   };
+}
+
+export function createEmptyOsParticipation(): Record<RotationOsId, RotationOsParticipationEntry> {
+  return {
+    study: { enabled: true, pausedUntilDate: null, perOsSequenceCursor: 0 },
+    habit: { enabled: true, pausedUntilDate: null, perOsSequenceCursor: 0 },
+    health: { enabled: true, pausedUntilDate: null, perOsSequenceCursor: 0 },
+  };
+}
+
+export function createEmptyDistributionTracker(): RotationDistributionTracker {
+  return {
+    bySubject: {},
+    byChapter: {},
+    consecutiveSubject: { subjectCode: null, count: 0 },
+    consecutiveCategory: { category: null, count: 0 },
+  };
+}
+
+export function buildMissionRewardIdempotencyKey(
+  canonicalKey: string,
+  rewardType: 'xp' | 'coins' | 'quest'
+): string {
+  return `reward:${rewardType}:${String(canonicalKey || '').trim()}`;
 }
 
 export function createEmptyFairnessAnalytics(): RotationFairnessAnalytics {
@@ -181,6 +235,75 @@ export function buildStableSourceKey(sourceModule: RotationOsId, sourceRecordId:
   return `${sourceModule}:${String(sourceRecordId || '').trim()}`;
 }
 
+export function createEmptyQueueRevisions(
+  nowIso: string = new Date().toISOString()
+): Record<RotationOsId, RotationQueueRevisionEntry> {
+  return {
+    study: { revisionHash: '00000000', version: 0, updatedAt: nowIso },
+    habit: { revisionHash: '00000000', version: 0, updatedAt: nowIso },
+    health: { revisionHash: '00000000', version: 0, updatedAt: nowIso },
+  };
+}
+
+function fnv1aHex(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+export function computeOsQueueRevisionHash(candidates: readonly RotationCandidate[]): string {
+  const sig = candidates
+    .map(
+      (c) =>
+        `${c.identity.canonicalKey}@${c.sortOrder}@${c.sourceUpdatedAt ?? ''}@${c.mission.priorityRank}`
+    )
+    .join(';');
+  return fnv1aHex(sig);
+}
+
+export function updateQueueRevisionsPerOs(params: {
+  prevRevisions: Record<RotationOsId, RotationQueueRevisionEntry> | undefined;
+  queues: RotationQueueSnapshot;
+  nowIso: string;
+}): {
+  revisions: Record<RotationOsId, RotationQueueRevisionEntry>;
+  changedOs: RotationOsId[];
+} {
+  const prev = params.prevRevisions ?? createEmptyQueueRevisions(params.nowIso);
+  const next = { ...prev };
+  const changedOs: RotationOsId[] = [];
+  for (const os of ROTATION_OS_ORDER) {
+    const hash = computeOsQueueRevisionHash(params.queues[os]);
+    const cur = prev[os] ?? { revisionHash: '00000000', version: 0, updatedAt: params.nowIso };
+    if (cur.revisionHash !== hash) {
+      changedOs.push(os);
+      next[os] = {
+        revisionHash: hash,
+        version: cur.version + 1,
+        updatedAt: params.nowIso,
+      };
+    } else {
+      next[os] = cur;
+    }
+  }
+  return { revisions: next, changedOs };
+}
+
+function appendLifecycleAudit(
+  existing: readonly RotationLifecycleAuditEntry[] | undefined,
+  entry: Omit<RotationLifecycleAuditEntry, 'eventId'>
+): RotationLifecycleAuditEntry[] {
+  const list = Array.isArray(existing) ? existing : [];
+  const full: RotationLifecycleAuditEntry = {
+    eventId: `evt_${fnv1aHex(`${entry.eventType}|${entry.timestamp}|${entry.occurrenceKey ?? ''}|${list.length}`)}`,
+    ...entry,
+  };
+  return [...list, full].slice(-MAX_LIFECYCLE_AUDIT_ENTRIES);
+}
+
 export function createInitialRotationState(
   userId: string,
   dateStr: string,
@@ -198,10 +321,20 @@ export function createInitialRotationState(
     dateStr,
     assignedOccurrenceKeys: [],
     completedOccurrences: {},
+    reopenedOccurrences: {},
     previousDayIncompleteKeys: [],
+    queueRevisions: createEmptyQueueRevisions(nowIso),
+    osParticipation: createEmptyOsParticipation(),
+    dailyWorkload: {},
+    consecutiveBacklogSelections: 0,
+    userFeedbackByKey: {},
+    distributionTracker: createEmptyDistributionTracker(),
+    blockedTasks: {},
+    pendingTransaction: null,
     userOverrides: createEmptyUserOverrides(),
     fairness: createEmptyFairnessAnalytics(),
     selectionAuditLog: [],
+    lifecycleAuditLog: [],
     processedRequestIds: [],
     version: 0,
     updatedAt: nowIso,
@@ -361,6 +494,8 @@ function sanitizeUserOverrides(raw: unknown): RotationUserOverrides {
     }
   }
   base.skippedOccurrences = sanitizeStringRecord(obj.skippedOccurrences);
+  base.snoozedOccurrences = sanitizeStringRecord(obj.snoozedOccurrences);
+  base.pausedOccurrences = sanitizeStringRecord(obj.pausedOccurrences);
   base.cancelledOccurrences = sanitizeStringRecord(obj.cancelledOccurrences);
   base.rescheduledOccurrences = sanitizeStringRecord(obj.rescheduledOccurrences);
   return base;
@@ -466,9 +601,100 @@ export function sanitizeRotationState(
     v === 'study' || v === 'habit' || v === 'health';
 
   const completedMap = sanitizeStringRecord(obj.completedOccurrences);
+  const reopenedMap = sanitizeStringRecord(obj.reopenedOccurrences);
   const activePointer = sanitizePointer(obj.activePointer);
   const versionRaw = Number(obj.version);
   const version = Number.isFinite(versionRaw) && versionRaw >= 0 ? Math.floor(versionRaw) : 0;
+
+  const blockedTasks: Record<string, RotationBlockedTaskRecord> = {};
+  if (obj.blockedTasks && typeof obj.blockedTasks === 'object' && !Array.isArray(obj.blockedTasks)) {
+    for (const [k, v] of Object.entries(obj.blockedTasks as Record<string, unknown>)) {
+      if (!v || typeof v !== 'object') continue;
+      const rec = v as Partial<RotationBlockedTaskRecord>;
+      if (
+        (rec.sourceOs === 'study' || rec.sourceOs === 'habit' || rec.sourceOs === 'health') &&
+        typeof rec.sourceTaskId === 'string'
+      ) {
+        blockedTasks[k] = {
+          canonicalKey: k,
+          sourceOs: rec.sourceOs,
+          sourceTaskId: rec.sourceTaskId,
+          ...(rec.blockCategory ? { blockCategory: rec.blockCategory } : {}),
+          skips: Math.max(0, Number(rec.skips) || 0),
+          blocks: Math.max(0, Number(rec.blocks) || 0),
+          failedAssignments: Math.max(0, Number(rec.failedAssignments) || 0),
+          lastAttemptAt: typeof rec.lastAttemptAt === 'string' ? rec.lastAttemptAt : nowIso,
+          cooldownUntilIso: typeof rec.cooldownUntilIso === 'string' ? rec.cooldownUntilIso : null,
+          reason: typeof rec.reason === 'string' ? rec.reason : 'Blocked',
+        };
+      }
+    }
+  }
+
+  const rawTx = obj.pendingTransaction as Partial<RotationPendingTransaction> | null | undefined;
+  const pendingTransaction: RotationPendingTransaction | null =
+    rawTx &&
+    typeof rawTx === 'object' &&
+    typeof rawTx.txId === 'string' &&
+    (rawTx.status === 'prepared' || rawTx.status === 'committed' || rawTx.status === 'rolled_back') &&
+    typeof rawTx.targetCanonicalKey === 'string'
+      ? {
+          txId: rawTx.txId,
+          status: rawTx.status,
+          targetCanonicalKey: rawTx.targetCanonicalKey,
+          cursorBefore: Math.max(0, Number(rawTx.cursorBefore) || 0),
+          startedAt: typeof rawTx.startedAt === 'string' ? rawTx.startedAt : nowIso,
+        }
+      : null;
+
+  const lifecycleAuditLog: RotationLifecycleAuditEntry[] = Array.isArray(obj.lifecycleAuditLog)
+    ? (obj.lifecycleAuditLog as RotationLifecycleAuditEntry[])
+        .filter((e) => e && typeof e.eventId === 'string' && typeof e.eventType === 'string')
+        .slice(-MAX_LIFECYCLE_AUDIT_ENTRIES)
+    : [];
+
+  const queueRevisions = createEmptyQueueRevisions(nowIso);
+  if (obj.queueRevisions && typeof obj.queueRevisions === 'object') {
+    const qr = obj.queueRevisions as Partial<Record<RotationOsId, RotationQueueRevisionEntry>>;
+    for (const os of ROTATION_OS_ORDER) {
+      if (qr[os] && typeof qr[os]!.revisionHash === 'string') {
+        queueRevisions[os] = {
+          revisionHash: qr[os]!.revisionHash,
+          version: Math.max(0, Number(qr[os]!.version) || 0),
+          updatedAt: typeof qr[os]!.updatedAt === 'string' ? qr[os]!.updatedAt : nowIso,
+        };
+      }
+    }
+  }
+
+  const osParticipation = createEmptyOsParticipation();
+  if (obj.osParticipation && typeof obj.osParticipation === 'object') {
+    const rawPart = obj.osParticipation as Partial<Record<RotationOsId, Partial<RotationOsParticipationEntry>>>;
+    for (const os of ROTATION_OS_ORDER) {
+      if (rawPart[os]) {
+        osParticipation[os] = {
+          enabled: rawPart[os]!.enabled !== false,
+          pausedUntilDate:
+            typeof rawPart[os]!.pausedUntilDate === 'string' && rawPart[os]!.pausedUntilDate
+              ? rawPart[os]!.pausedUntilDate
+              : null,
+          perOsSequenceCursor: Math.max(0, Math.floor(Number(rawPart[os]!.perOsSequenceCursor) || 0)),
+        };
+      }
+    }
+  }
+
+  const dailyWorkload: Record<string, { assignedCount: number; assignedMinutes: number }> = {};
+  if (obj.dailyWorkload && typeof obj.dailyWorkload === 'object' && !Array.isArray(obj.dailyWorkload)) {
+    for (const [dKey, val] of Object.entries(obj.dailyWorkload as Record<string, unknown>)) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dKey) || !val || typeof val !== 'object') continue;
+      const v = val as { assignedCount?: unknown; assignedMinutes?: unknown };
+      dailyWorkload[dKey] = {
+        assignedCount: Math.max(0, Math.floor(Number(v.assignedCount) || 0)),
+        assignedMinutes: Math.max(0, Math.floor(Number(v.assignedMinutes) || 0)),
+      };
+    }
+  }
 
   return {
     schemaVersion: 1,
@@ -490,15 +716,36 @@ export function sanitizeRotationState(
       MAX_ASSIGNED_OCCURRENCE_KEYS
     ),
     completedOccurrences: boundCompletedOccurrences(completedMap, activePointer?.canonicalKey),
+    reopenedOccurrences: reopenedMap,
     previousDayIncompleteKeys: boundStringList(
       Array.isArray(obj.previousDayIncompleteKeys)
         ? (obj.previousDayIncompleteKeys as string[])
         : [],
       MAX_ASSIGNED_OCCURRENCE_KEYS
     ),
+    queueRevisions,
+    osParticipation,
+    dailyWorkload,
+    consecutiveBacklogSelections:
+      typeof obj.consecutiveBacklogSelections === 'number' &&
+      Number.isFinite(obj.consecutiveBacklogSelections) &&
+      obj.consecutiveBacklogSelections >= 0
+        ? Math.floor(obj.consecutiveBacklogSelections)
+        : 0,
+    userFeedbackByKey:
+      obj.userFeedbackByKey && typeof obj.userFeedbackByKey === 'object' && !Array.isArray(obj.userFeedbackByKey)
+        ? (obj.userFeedbackByKey as Record<string, RotationUserFeedbackRecord>)
+        : {},
+    distributionTracker:
+      obj.distributionTracker && typeof obj.distributionTracker === 'object'
+        ? (obj.distributionTracker as RotationDistributionTracker)
+        : createEmptyDistributionTracker(),
+    blockedTasks,
+    pendingTransaction,
     userOverrides: sanitizeUserOverrides(obj.userOverrides),
     fairness: sanitizeFairness(obj.fairness),
     selectionAuditLog: sanitizeAuditLog(obj.selectionAuditLog),
+    lifecycleAuditLog,
     processedRequestIds: boundStringList(
       Array.isArray(obj.processedRequestIds) ? (obj.processedRequestIds as string[]) : [],
       MAX_PROCESSED_REQUEST_IDS
@@ -529,12 +776,28 @@ export function mergeRotationStatesMonotonic(
     return current;
   }
 
-  // Merge monotonic completed tombstones (preserve newest confirmed completion timestamp)
+  // Merge monotonic completed & reopened tombstones: newer timestamp wins per occurrence
+  const mergedReopened: Record<string, string> = { ...(current.reopenedOccurrences ?? {}) };
+  for (const [key, ts] of Object.entries(incoming.reopenedOccurrences ?? {})) {
+    const existingTs = mergedReopened[key];
+    if (!existingTs || parseIsoMs(ts) > parseIsoMs(existingTs)) {
+      mergedReopened[key] = ts;
+    }
+  }
+
   const mergedCompleted: Record<string, string> = { ...current.completedOccurrences };
   for (const [key, ts] of Object.entries(incoming.completedOccurrences)) {
     const existingTs = mergedCompleted[key];
     if (!existingTs || parseIsoMs(ts) > parseIsoMs(existingTs)) {
       mergedCompleted[key] = ts;
+    }
+  }
+
+  // If an occurrence was explicitly reopened AFTER its completion timestamp, allow reopening
+  for (const [key, reopenTs] of Object.entries(mergedReopened)) {
+    const compTs = mergedCompleted[key];
+    if (compTs && parseIsoMs(reopenTs) > parseIsoMs(compTs)) {
+      delete mergedCompleted[key];
     }
   }
 
@@ -574,6 +837,8 @@ export function mergeRotationStatesMonotonic(
     manualOrderBySource: { ...loseOv.manualOrderBySource, ...winOv.manualOrderBySource },
     manualPriorityBySource: { ...loseOv.manualPriorityBySource, ...winOv.manualPriorityBySource },
     skippedOccurrences: { ...curOv.skippedOccurrences, ...incOv.skippedOccurrences },
+    snoozedOccurrences: { ...(curOv.snoozedOccurrences ?? {}), ...(incOv.snoozedOccurrences ?? {}) },
+    pausedOccurrences: { ...(curOv.pausedOccurrences ?? {}), ...(incOv.pausedOccurrences ?? {}) },
     cancelledOccurrences: { ...curOv.cancelledOccurrences, ...incOv.cancelledOccurrences },
     rescheduledOccurrences: { ...loseOv.rescheduledOccurrences, ...winOv.rescheduledOccurrences },
   };
@@ -620,6 +885,20 @@ export function mergeRotationStatesMonotonic(
     MAX_ASSIGNED_OCCURRENCE_KEYS
   );
 
+  // Merge lifecycle audit log monotonically
+  const lifecycleSeen = new Set<string>();
+  const mergedLifecycle: RotationLifecycleAuditEntry[] = [];
+  for (const entry of [
+    ...(current.lifecycleAuditLog ?? []),
+    ...(incoming.lifecycleAuditLog ?? []),
+  ]) {
+    if (!lifecycleSeen.has(entry.eventId)) {
+      lifecycleSeen.add(entry.eventId);
+      mergedLifecycle.push(entry);
+    }
+  }
+  mergedLifecycle.sort((a, b) => parseIsoMs(a.timestamp) - parseIsoMs(b.timestamp));
+
   return {
     schemaVersion: 1,
     userId: current.userId,
@@ -631,10 +910,25 @@ export function mergeRotationStatesMonotonic(
     dateStr: winner.dateStr >= loser.dateStr ? winner.dateStr : loser.dateStr,
     assignedOccurrenceKeys: mergedAssigned,
     completedOccurrences: boundCompletedOccurrences(mergedCompleted, activePointer?.canonicalKey),
+    reopenedOccurrences: mergedReopened,
     previousDayIncompleteKeys: mergedPrevIncomplete,
+    queueRevisions: winner.queueRevisions ?? loser.queueRevisions ?? createEmptyQueueRevisions(winner.updatedAt),
+    osParticipation: winner.osParticipation ?? loser.osParticipation ?? createEmptyOsParticipation(),
+    dailyWorkload: { ...(loser.dailyWorkload ?? {}), ...(winner.dailyWorkload ?? {}) },
+    consecutiveBacklogSelections:
+      winner.consecutiveBacklogSelections ?? loser.consecutiveBacklogSelections ?? 0,
+    userFeedbackByKey: {
+      ...(loser.userFeedbackByKey ?? {}),
+      ...(winner.userFeedbackByKey ?? {}),
+    },
+    distributionTracker:
+      winner.distributionTracker ?? loser.distributionTracker ?? createEmptyDistributionTracker(),
+    blockedTasks: { ...(loser.blockedTasks ?? {}), ...(winner.blockedTasks ?? {}) },
+    pendingTransaction: winner.pendingTransaction ?? null,
     userOverrides: mergedOverrides,
     fairness: winner.fairness ?? loser.fairness ?? createEmptyFairnessAnalytics(),
     selectionAuditLog: mergedAudit.slice(-MAX_SELECTION_AUDIT_ENTRIES),
+    lifecycleAuditLog: mergedLifecycle.slice(-MAX_LIFECYCLE_AUDIT_ENTRIES),
     processedRequestIds: mergedRequestIds,
     version: Math.max(current.version, incoming.version),
     updatedAt:
@@ -1197,11 +1491,18 @@ export function buildOrderedHealthQueue(params: {
     if (!isHealthObjectiveScheduledForDate(obj, todayStr)) continue;
     const completedDates = Array.isArray(obj.completedDates) ? obj.completedDates : [];
 
-    // For `once`, the occurrence identity is anchored to its original scheduledDate
-    // so completing it once excludes it permanently (never re-appears tomorrow).
-    const occKey = obj.schedule === 'once' ? obj.scheduledDate || todayStr : todayStr;
+    // For `once`, anchor to scheduledDate; for `weekly`, anchor to ISO week key (`week:YYYY-Www`);
+    // for daily/weekdays/weekends, anchor to `todayStr`.
+    const occKey =
+      obj.schedule === 'once'
+        ? obj.scheduledDate || todayStr
+        : obj.schedule === 'weekly'
+          ? getIsoWeekKey(todayStr)
+          : todayStr;
     if (obj.schedule === 'once') {
       if (completedDates.includes(occKey) || completedDates.includes(todayStr)) continue;
+    } else if (obj.schedule === 'weekly') {
+      if (completedDates.some((d: string) => getIsoWeekKey(d) === occKey)) continue;
     } else if (completedDates.includes(todayStr)) {
       continue;
     }
@@ -1418,6 +1719,18 @@ export function verifyRotationPointerInSources(
         if (obj.scheduledDate && obj.scheduledDate > todayStr) return 'not_scheduled_today';
         return 'pending';
       }
+      if (obj.schedule === 'weekly') {
+        const weekKey = getIsoWeekKey(todayStr);
+        if (
+          completedDates.some((d) => getIsoWeekKey(d) === weekKey) ||
+          pointer.occurrenceKey !== weekKey
+        ) {
+          return completedDates.some((d) => getIsoWeekKey(d) === weekKey)
+            ? 'completed'
+            : 'not_scheduled_today';
+        }
+        return 'pending';
+      }
       if (completedDates.includes(pointer.occurrenceKey) || completedDates.includes(todayStr)) {
         return 'completed';
       }
@@ -1445,13 +1758,16 @@ function isSourceKeyCompletedInSources(
   const [mod, id] = sourceKey.split(':');
   if (!mod || !id) return false;
   if (mod === 'study') {
+    const hasPrefixTombstone = Object.keys(completedOccurrences).some((k) => k.startsWith(prefix));
     const topic = (sources.studyTopics ?? []).find((t) => t && t.id === id);
-    if (topic) return isStudyTopicCompleted(topic);
+    if (topic) {
+      return isStudyTopicCompleted(topic) || Boolean(completedOccurrences[`${sourceKey}:topic_stage:pyq`]);
+    }
     const pt = (sources.studyPlanTasks ?? []).find((t) => t && t.id === id);
-    if (pt) return pt.status === 'completed';
+    if (pt) return pt.status === 'completed' || hasPrefixTombstone;
     const rev = (sources.studyRevisions ?? []).find((r) => r && r.id === id);
-    if (rev) return rev.status === 'mastered';
-    return Object.keys(completedOccurrences).some((k) => k.startsWith(prefix));
+    if (rev) return rev.status === 'mastered' || hasPrefixTombstone;
+    return hasPrefixTombstone;
   }
   if (mod === 'habit') {
     const h = (sources.habits ?? []).find((x) => x && x.id === id);
@@ -1473,21 +1789,412 @@ function isSourceKeyCompletedInSources(
   return false;
 }
 
+function classifyCandidateBacklogBucket(
+  candidate: RotationCandidate,
+  state: SequentialRotationState
+): 'current_scheduled' | 'backlog' {
+  if (
+    candidate.mission.isOverdue ||
+    state.previousDayIncompleteKeys?.includes(candidate.identity.canonicalKey)
+  ) {
+    return 'backlog';
+  }
+  return 'current_scheduled';
+}
+
+function daysBetweenIsoDateKeys(fromStr: string, toStr: string): number {
+  const [y1, m1, d1] = fromStr.split('-').map(Number);
+  const [y2, m2, d2] = toStr.split('-').map(Number);
+  if (!y1 || !m1 || !d1 || !y2 || !m2 || !d2) return 0;
+  const t1 = Date.UTC(y1, m1 - 1, d1, 12, 0, 0);
+  const t2 = Date.UTC(y2, m2 - 1, d2, 12, 0, 0);
+  return Math.round((t2 - t1) / 86_400_000);
+}
+
+export function evaluateGoalCoverage(sources: RotationSourceDataset): GoalCoverageEntry[] {
+  const out: GoalCoverageEntry[] = [];
+  const todayStr = sources.todayStr;
+
+  // 1. Study OS Goals
+  for (const g of sources.studyGoals ?? []) {
+    if (!g || g.deletedAt) continue;
+    if (g.userId && g.userId !== sources.userId) continue;
+    const status =
+      g.status === 'paused' || g.status === 'cancelled' || g.status === 'completed'
+        ? g.status
+        : 'active';
+    const target = Math.max(1, Number(g.targetValue) || 1);
+    const current = Math.max(0, Number(g.currentValue) || 0);
+    const progressRatio = Math.min(1, current / target);
+    const startKey = toLocalDateKey(g.startDate, sources.timezone);
+    const endKey = toLocalDateKey(g.endDate, sources.timezone);
+    let expectedRatio = 0;
+    let daysRemaining: number | null = null;
+    if (startKey && endKey && endKey > startKey) {
+      const totalDays = Math.max(1, daysBetweenIsoDateKeys(startKey, endKey));
+      const elapsedDays = Math.max(0, Math.min(totalDays, daysBetweenIsoDateKeys(startKey, todayStr)));
+      expectedRatio = elapsedDays / totalDays;
+      daysRemaining = daysBetweenIsoDateKeys(todayStr, endKey);
+    } else if (endKey) {
+      daysRemaining = daysBetweenIsoDateKeys(todayStr, endKey);
+      expectedRatio = daysRemaining <= 0 ? 1 : 0.5;
+    }
+    const isFallingBehind =
+      status === 'active' &&
+      progressRatio < 1 &&
+      (progressRatio + 0.1 < expectedRatio || (daysRemaining !== null && daysRemaining <= 3));
+    out.push({
+      goalId: g.id,
+      sourceOs: 'study',
+      title: g.title,
+      status,
+      subjectCode: g.subjectCode ?? null,
+      endDate: endKey,
+      progressRatio,
+      expectedRatio,
+      isFallingBehind,
+      daysRemaining,
+    });
+  }
+
+  // 2. Study Exams (treated as active deadline goals until examDate)
+  for (const ex of sources.studyExams ?? []) {
+    if (!ex || ex.deletedAt) continue;
+    if (ex.userId && ex.userId !== sources.userId) continue;
+    const examKey = toLocalDateKey(ex.examDate, sources.timezone);
+    const daysRemaining = examKey ? daysBetweenIsoDateKeys(todayStr, examKey) : null;
+    if (daysRemaining !== null && daysRemaining < 0) continue;
+    const status = ex.preparationStatus === 'completed' ? 'completed' : 'active';
+    out.push({
+      goalId: `exam:${ex.id}`,
+      sourceOs: 'study',
+      title: ex.title,
+      status,
+      subjectCode: null,
+      endDate: examKey,
+      progressRatio: ex.preparationStatus === 'ready' ? 0.9 : 0.3,
+      expectedRatio: daysRemaining !== null && daysRemaining <= 7 ? 0.8 : 0.5,
+      isFallingBehind: status === 'active' && daysRemaining !== null && daysRemaining <= 7,
+      daysRemaining,
+    });
+  }
+
+  // 3. Habit OS weekly goals
+  const weekKeys = new Set(getWeekDatesUpToToday(todayStr));
+  for (const h of sources.habits ?? []) {
+    if (!h) continue;
+    if (h.userId && h.userId !== sources.userId) continue;
+    if (h.frequency !== 'weekly') continue;
+    const status = h.deletedAt || h.archived ? 'archived' : 'active';
+    const target = Math.max(1, Math.min(7, Number(h.targetDaysPerWeek) || 1));
+    const doneThisWeek = (h.completedDates ?? []).filter((d) => weekKeys.has(d)).length;
+    const progressRatio = Math.min(1, doneThisWeek / target);
+    const dow = getDayOfWeekForDateKey(todayStr, sources.timezone);
+    const mondayOffset = dow === 0 ? 6 : dow - 1;
+    const expectedRatio = (mondayOffset + 1) / 7;
+    out.push({
+      goalId: `habit_goal:${h.id}`,
+      sourceOs: 'habit',
+      title: h.title,
+      status,
+      endDate: null,
+      progressRatio,
+      expectedRatio,
+      isFallingBehind: status === 'active' && progressRatio + 0.15 < expectedRatio,
+      daysRemaining: 6 - mondayOffset,
+    });
+  }
+
+  // 4. Health OS configured goals
+  for (const o of sources.healthObjectives ?? []) {
+    if (!o || o.kind !== 'health') continue;
+    if (o.userId && o.userId !== sources.userId) continue;
+    const status = o.deletedAt || o.archived ? 'archived' : 'active';
+    const endKey = o.schedule === 'once' ? o.scheduledDate ?? null : null;
+    const daysRemaining = endKey ? daysBetweenIsoDateKeys(todayStr, endKey) : null;
+    const completed =
+      o.schedule === 'once'
+        ? Boolean(endKey && o.completedDates.includes(endKey))
+        : o.completedDates.includes(todayStr);
+    out.push({
+      goalId: `health_goal:${o.id}`,
+      sourceOs: 'health',
+      title: o.title,
+      status,
+      endDate: endKey,
+      progressRatio: completed ? 1 : 0,
+      expectedRatio: 0.5,
+      isFallingBehind: status === 'active' && !completed && daysRemaining !== null && daysRemaining <= 0,
+      daysRemaining,
+    });
+  }
+
+  return out;
+}
+
+function getCandidateSubjectCode(
+  candidate: RotationCandidate,
+  sources: RotationSourceDataset
+): string | null {
+  if (candidate.identity.sourceKind === 'study_topic') {
+    const t = (sources.studyTopics ?? []).find((x) => x.id === candidate.identity.sourceRecordId);
+    return t?.subjectCode ?? null;
+  }
+  if (candidate.identity.sourceKind === 'study_revision') {
+    const r = (sources.studyRevisions ?? []).find((x) => x.id === candidate.identity.sourceRecordId);
+    return r?.subjectCode ?? null;
+  }
+  if (candidate.identity.sourceKind === 'study_plan_task') {
+    const pt = (sources.studyPlanTasks ?? []).find((x) => x.id === candidate.identity.sourceRecordId);
+    if (pt?.subjectId) {
+      const sub = (sources.studySubjects ?? []).find((s) => s.id === pt.subjectId);
+      return sub?.code ?? null;
+    }
+  }
+  return null;
+}
+
+function getCandidateDifficulty(
+  candidate: RotationCandidate,
+  sources: RotationSourceDataset
+): 'easy' | 'medium' | 'hard' | null {
+  if (candidate.identity.sourceKind === 'study_revision') {
+    const rev = (sources.studyRevisions ?? []).find((x) => x.id === candidate.identity.sourceRecordId);
+    return rev?.difficulty ?? null;
+  }
+  const anyTopic = (sources.studyTopics ?? []).find((x) => x.id === candidate.identity.sourceRecordId) as
+    | (StudyTopic & { difficulty?: 'easy' | 'medium' | 'hard' })
+    | undefined;
+  if (anyTopic?.difficulty === 'easy' || anyTopic?.difficulty === 'medium' || anyTopic?.difficulty === 'hard') {
+    return anyTopic.difficulty;
+  }
+  return null;
+}
+
+function findMatchingGoalForCandidate(
+  candidate: RotationCandidate,
+  goals: readonly GoalCoverageEntry[],
+  sources: RotationSourceDataset
+): GoalCoverageEntry | null {
+  const activeGoals = goals.filter((g) => g.status === 'active');
+  if (candidate.identity.sourceModule === 'study') {
+    const subj = getCandidateSubjectCode(candidate, sources);
+    const matchedStudyGoal = activeGoals.find(
+      (g) => g.sourceOs === 'study' && g.subjectCode && subj && g.subjectCode === subj
+    );
+    if (matchedStudyGoal) return matchedStudyGoal;
+    // Also match StudyExam by syllabusTopicIds or subjectIds
+    for (const ex of sources.studyExams ?? []) {
+      if (ex.deletedAt || ex.preparationStatus === 'completed') continue;
+      if (
+        ex.syllabusTopicIds?.includes(candidate.identity.sourceRecordId) ||
+        (subj && ex.subjectIds?.includes(subj))
+      ) {
+        return activeGoals.find((g) => g.goalId === `exam:${ex.id}`) ?? null;
+      }
+    }
+    return null;
+  }
+  if (candidate.identity.sourceModule === 'habit') {
+    return activeGoals.find((g) => g.goalId === `habit_goal:${candidate.identity.sourceRecordId}`) ?? null;
+  }
+  if (candidate.identity.sourceModule === 'health') {
+    return activeGoals.find((g) => g.goalId === `health_goal:${candidate.identity.sourceRecordId}`) ?? null;
+  }
+  return null;
+}
+
+export function detectWorkloadAndDeadlineConflicts(params: {
+  queues: RotationQueueSnapshot;
+  state: SequentialRotationState;
+  sources: RotationSourceDataset;
+}): WorkloadDeadlineConflictReport {
+  const availableMinutes =
+    typeof params.sources.capacityPolicy?.maxDailyMinutes === 'number'
+      ? Math.max(0, params.sources.capacityPolicy.maxDailyMinutes)
+      : null;
+
+  const deadlineCandidates: RotationCandidate[] = [];
+  for (const os of ROTATION_OS_ORDER) {
+    for (const c of params.queues[os]) {
+      if (
+        c.mission.dueDate ||
+        c.mission.isOverdue ||
+        c.mission.isDueToday ||
+        (c.mission.scheduledDate && c.mission.scheduledDate <= params.sources.todayStr)
+      ) {
+        const elig = evaluateCandidateEligibility(c, params.state, params.sources);
+        if (elig.eligible) deadlineCandidates.push(c);
+      }
+    }
+  }
+
+  const requiredDeadlineMinutes = deadlineCandidates.reduce(
+    (sum, c) => sum + (c.mission.estimatedMinutes ?? 15),
+    0
+  );
+
+  if (availableMinutes === null || requiredDeadlineMinutes <= availableMinutes) {
+    return {
+      conflictDetected: false,
+      availableMinutes,
+      requiredDeadlineMinutes,
+      shortfallMinutes: 0,
+      preservedCount: deadlineCandidates.length,
+      deferredItems: [],
+      explanation: null,
+    };
+  }
+
+  const sorted = [...deadlineCandidates].sort((a, b) => {
+    if (a.mission.priorityRank !== b.mission.priorityRank) {
+      return a.mission.priorityRank - b.mission.priorityRank;
+    }
+    return (a.mission.dueDate || '9999-99-99').localeCompare(b.mission.dueDate || '9999-99-99');
+  });
+
+  let used = 0;
+  let preservedCount = 0;
+  const deferredItems: WorkloadDeadlineConflictReport['deferredItems'] = [];
+  for (const c of sorted) {
+    const mins = c.mission.estimatedMinutes ?? 15;
+    if (used + mins <= availableMinutes) {
+      used += mins;
+      preservedCount += 1;
+    } else {
+      deferredItems.push({
+        sourceOs: c.identity.sourceModule,
+        sourceTaskId: c.identity.sourceRecordId,
+        dueDate: c.mission.dueDate,
+        estimatedMinutes: mins,
+        reason: 'Deferred to pending backlog due to insufficient daily time budget.',
+      });
+    }
+  }
+
+  const shortfallMinutes = requiredDeadlineMinutes - availableMinutes;
+  return {
+    conflictDetected: deferredItems.length > 0,
+    availableMinutes,
+    requiredDeadlineMinutes,
+    shortfallMinutes,
+    preservedCount,
+    deferredItems,
+    explanation: `Available time (${availableMinutes}m) is ${shortfallMinutes}m short of eligible deadlines (${requiredDeadlineMinutes}m). Preserved ${preservedCount} highest-priority task(s); ${deferredItems.length} item(s) remain pending.`,
+  };
+}
+
+/**
+ * Records explicit user feedback without completing or deleting the source record.
+ * Adjusts future scheduling strictly within the user's configured preferences.
+ */
+export function recordMissionFeedback(params: {
+  currentState: SequentialRotationState | null | undefined;
+  userId: string;
+  todayStr: string;
+  canonicalKey: string;
+  sourceOs: RotationOsId;
+  sourceRecordId: string;
+  feedback: RotationUserFeedbackKind;
+  deferMinutes?: number;
+  extraMinutesHint?: number;
+  nowIso?: string;
+}): SequentialRotationState {
+  const nowIso = params.nowIso || new Date().toISOString();
+  const base = params.currentState
+    ? sanitizeRotationState(params.currentState, params.userId, params.todayStr, nowIso)
+    : createInitialRotationState(params.userId, params.todayStr, nowIso);
+  const overrides = base.userOverrides ?? createEmptyUserOverrides();
+  const sourceKey = buildStableSourceKey(params.sourceOs, params.sourceRecordId);
+
+  let nextOverrides = { ...overrides };
+  let deferUntilIso: string | null = null;
+
+  if (params.feedback === 'not_relevant') {
+    nextOverrides = {
+      ...nextOverrides,
+      manualPriorityBySource: { ...nextOverrides.manualPriorityBySource, [sourceKey]: 'low' },
+    };
+  } else if (params.feedback === 'wrong_time') {
+    deferUntilIso = new Date(
+      parseIsoMs(nowIso) + (params.deferMinutes ?? 60) * 60_000
+    ).toISOString();
+    nextOverrides = {
+      ...nextOverrides,
+      snoozedOccurrences: {
+        ...(nextOverrides.snoozedOccurrences ?? {}),
+        [params.canonicalKey]: deferUntilIso,
+      },
+    };
+  }
+
+  const record: RotationUserFeedbackRecord = {
+    canonicalKey: params.canonicalKey,
+    sourceOs: params.sourceOs,
+    sourceRecordId: params.sourceRecordId,
+    feedback: params.feedback,
+    recordedAt: nowIso,
+    deferUntilIso,
+    extraMinutesHint: params.feedback === 'need_more_time' ? params.extraMinutesHint ?? 15 : undefined,
+  };
+
+  return {
+    ...base,
+    userOverrides: nextOverrides,
+    userFeedbackByKey: {
+      ...(base.userFeedbackByKey ?? {}),
+      [params.canonicalKey]: record,
+    },
+    lifecycleAuditLog: appendLifecycleAudit(base.lifecycleAuditLog, {
+      eventType: 'reschedule',
+      sourceOs: params.sourceOs,
+      sourceTaskId: params.sourceRecordId,
+      occurrenceKey: params.canonicalKey,
+      cursorBefore: base.nextOsIndex,
+      cursorAfter: base.nextOsIndex,
+      timestamp: nowIso,
+      note: `Recorded user feedback (${params.feedback}); source record unchanged.`,
+    }),
+    version: base.version + 1,
+    updatedAt: nowIso,
+  };
+}
+
 function applyManualOrderingAndPriority(
   candidates: readonly RotationCandidate[],
-  overrides: RotationUserOverrides
+  overrides: RotationUserOverrides,
+  opts?: {
+    os?: RotationOsId;
+    strictSequence?: boolean;
+    state?: SequentialRotationState;
+    sources?: RotationSourceDataset;
+    goals?: readonly GoalCoverageEntry[];
+  }
 ): RotationCandidate[] {
-  const priorityRank = (p: 'high' | 'normal' | 'low' | undefined): number =>
+  const manualPrioRank = (p: 'high' | 'normal' | 'low' | undefined): number =>
     p === 'high' ? 0 : p === 'low' ? 2 : 1;
+  const strictStudySeq = (opts?.strictSequence ?? true) && opts?.os === 'study';
+  const backlogPolicy = opts?.sources?.backlogPolicy;
+  const maxConsecutiveBacklog = backlogPolicy?.maxConsecutiveBacklog ?? 2;
+  const consecutiveBacklog = opts?.state?.consecutiveBacklogSelections ?? 0;
+  const goals = opts?.goals ?? (opts?.sources ? evaluateGoalCoverage(opts.sources) : []);
+  const dist = opts?.state?.distributionTracker;
+  const maxSameSubj = opts?.sources?.studyDistributionPolicy?.maxConsecutiveSameSubject;
+  const maxSameCat = opts?.sources?.varietyPolicy?.maxConsecutiveSameCategory;
+  const diffPref = opts?.sources?.difficultyPreference;
+
+  const diffScore = (d: 'easy' | 'medium' | 'hard' | null): number => {
+    if (!d || !diffPref) return 1;
+    if (diffPref === 'easy_first') return d === 'easy' ? 0 : d === 'medium' ? 1 : 2;
+    if (diffPref === 'hard_first') return d === 'hard' ? 0 : d === 'medium' ? 1 : 2;
+    return d === 'medium' ? 0 : 1;
+  };
 
   return [...candidates].sort((a, b) => {
     const keyA = buildStableSourceKey(a.identity.sourceModule, a.identity.sourceRecordId);
     const keyB = buildStableSourceKey(b.identity.sourceModule, b.identity.sourceRecordId);
 
-    const prioA = priorityRank(overrides.manualPriorityBySource[keyA]);
-    const prioB = priorityRank(overrides.manualPriorityBySource[keyB]);
-    if (prioA !== prioB) return prioA - prioB;
-
+    // 1. Explicit user-defined manual ordering always comes first
     const ordA = overrides.manualOrderBySource[keyA];
     const ordB = overrides.manualOrderBySource[keyB];
     const hasA = typeof ordA === 'number' && Number.isFinite(ordA);
@@ -1496,41 +2203,358 @@ function applyManualOrderingAndPriority(
     if (hasA && !hasB) return -1;
     if (!hasA && hasB) return 1;
 
-    return a.sortOrder - b.sortOrder;
+    // 2. Strict source sequence for Study OS within the same subject (never bypass mandatory topic sequence)
+    if (strictStudySeq && a.sortOrder !== b.sortOrder) {
+      const subjA = opts?.sources ? getCandidateSubjectCode(a, opts.sources) : null;
+      const subjB = opts?.sources ? getCandidateSubjectCode(b, opts.sources) : null;
+      const sameSubjectOrUnscoped = (subjA && subjB && subjA === subjB) || (!subjA && !subjB);
+      if (sameSubjectOrUnscoped) {
+        return a.sortOrder - b.sortOrder;
+      }
+    }
+
+    // 3. Backlog isolation policy
+    if (opts?.state && backlogPolicy) {
+      const bucketA = classifyCandidateBacklogBucket(a, opts.state);
+      const bucketB = classifyCandidateBacklogBucket(b, opts.state);
+      if (bucketA !== bucketB) {
+        if (
+          backlogPolicy.mode === 'current_first' ||
+          (backlogPolicy.mode === 'fair_interleave' && consecutiveBacklog >= maxConsecutiveBacklog)
+        ) {
+          return bucketA === 'current_scheduled' ? -1 : 1;
+        }
+        if (backlogPolicy.mode === 'backlog_first') {
+          return bucketA === 'backlog' ? -1 : 1;
+        }
+      }
+    }
+
+    // 4. Explicit priority (manual override -> mission priorityRank)
+    const prioA = manualPrioRank(overrides.manualPriorityBySource[keyA]);
+    const prioB = manualPrioRank(overrides.manualPriorityBySource[keyB]);
+    if (prioA !== prioB) return prioA - prioB;
+
+    if (a.mission.priorityRank !== b.mission.priorityRank) {
+      return a.mission.priorityRank - b.mission.priorityRank;
+    }
+
+    // 5. Goal Coverage & Deadline Awareness (falling-behind active goals + real deadlines)
+    if (opts?.sources && goals.length > 0) {
+      const gA = findMatchingGoalForCandidate(a, goals, opts.sources);
+      const gB = findMatchingGoalForCandidate(b, goals, opts.sources);
+      const behindA = gA?.isFallingBehind ? 0 : 1;
+      const behindB = gB?.isFallingBehind ? 0 : 1;
+      if (behindA !== behindB) return behindA - behindB;
+      const gDueA = gA?.endDate || '9999-99-99';
+      const gDueB = gB?.endDate || '9999-99-99';
+      if (gDueA !== gDueB) return gDueA.localeCompare(gDueB);
+    }
+
+    // 6. Study Subject Distribution & Category Variety (only when independently eligible!)
+    if (opts?.sources && dist) {
+      if (maxSameSubj && dist.consecutiveSubject.subjectCode && dist.consecutiveSubject.count >= maxSameSubj) {
+        const sA = getCandidateSubjectCode(a, opts.sources);
+        const sB = getCandidateSubjectCode(b, opts.sources);
+        const sameA = sA === dist.consecutiveSubject.subjectCode ? 1 : 0;
+        const sameB = sB === dist.consecutiveSubject.subjectCode ? 1 : 0;
+        if (sameA !== sameB) return sameA - sameB;
+      }
+      if (maxSameCat && dist.consecutiveCategory.category && dist.consecutiveCategory.count >= maxSameCat) {
+        const catA = a.mission.tags?.[0] ?? a.mission.category;
+        const catB = b.mission.tags?.[0] ?? b.mission.category;
+        const sameA = catA === dist.consecutiveCategory.category ? 1 : 0;
+        const sameB = catB === dist.consecutiveCategory.category ? 1 : 0;
+        if (sameA !== sameB) return sameA - sameB;
+      }
+    }
+
+    // 7. Difficulty Progression (only when source difficulty metadata exists)
+    if (opts?.sources && diffPref) {
+      const dA = diffScore(getCandidateDifficulty(a, opts.sources));
+      const dB = diffScore(getCandidateDifficulty(b, opts.sources));
+      if (dA !== dB) return dA - dB;
+    }
+
+    // 7b. Cross-subject Study sequence tie-breaker when goal/distribution/difficulty did not decide
+    if (strictStudySeq && a.sortOrder !== b.sortOrder) {
+      return a.sortOrder - b.sortOrder;
+    }
+
+    // 8. Due-date policy
+    const dueA = a.mission.dueDate || '9999-99-99';
+    const dueB = b.mission.dueDate || '9999-99-99';
+    if (dueA !== dueB) return dueA.localeCompare(dueB);
+
+    // 9. Source OS sequence (`sortOrder`)
+    if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+
+    // 10. Creation timestamp
+    const createdCmp = compareStringAsc(a.mission.createdAt, b.mission.createdAt);
+    if (createdCmp !== 0) return createdCmp;
+
+    // 11. Stable source ID final tie-breaker (never random)
+    return compareStringAsc(a.identity.sourceRecordId, b.identity.sourceRecordId);
   });
+}
+
+function hasIncompleteLinkedChild(
+  sourceKey: string,
+  sources: RotationSourceDataset,
+  completedOccurrences: Readonly<Record<string, string>>
+): boolean {
+  const explicitChildren = sources.parentChildLinks?.[sourceKey];
+  if (Array.isArray(explicitChildren) && explicitChildren.length > 0) {
+    return explicitChildren.some(
+      (childKey) => !isSourceKeyCompletedInSources(childKey, sources, completedOccurrences)
+    );
+  }
+  return false;
+}
+
+function verifySourceFreshness(sources: RotationSourceDataset): {
+  fresh: boolean;
+  reason?: string;
+} {
+  if (sources.isSourceDataStale || sources.sourceDataVerified === false) {
+    return { fresh: false, reason: 'Source snapshot marked stale or unverified.' };
+  }
+  const minExpected = sources.expectedMinSourceUpdatedAt;
+  if (minExpected) {
+    const checkList = (os: RotationOsId, items: readonly { updatedAt?: string }[] | undefined) => {
+      const expected = minExpected[os];
+      if (!expected) return true;
+      const expectedMs = parseIsoMs(expected);
+      if (expectedMs <= 0) return true;
+      const maxActualMs = (items ?? []).reduce(
+        (max, item) => Math.max(max, parseIsoMs(item?.updatedAt)),
+        0
+      );
+      return maxActualMs >= expectedMs;
+    };
+    if (!checkList('study', sources.studyTopics) && !checkList('study', sources.studyPlanTasks)) {
+      return { fresh: false, reason: 'Study OS snapshot is older than expected revision.' };
+    }
+    if (!checkList('habit', sources.habits)) {
+      return { fresh: false, reason: 'Habit OS snapshot is older than expected revision.' };
+    }
+    if (!checkList('health', sources.healthObjectives)) {
+      return { fresh: false, reason: 'Health OS snapshot is older than expected revision.' };
+    }
+  }
+  return { fresh: true };
+}
+
+export function detectDependencyCycles(
+  prerequisiteSourceKeys: Readonly<Record<string, readonly string[]>> | undefined
+): Set<string> {
+  const cyclic = new Set<string>();
+  if (!prerequisiteSourceKeys) return cyclic;
+  const color = new Map<string, 0 | 1 | 2>(); // 0=unvisited, 1=visiting, 2=done
+
+  const dfs = (node: string, stack: string[]) => {
+    color.set(node, 1);
+    stack.push(node);
+    const deps = prerequisiteSourceKeys[node] ?? [];
+    for (const dep of deps) {
+      const c = color.get(dep) ?? 0;
+      if (c === 1) {
+        const idx = stack.indexOf(dep);
+        for (let i = idx >= 0 ? idx : 0; i < stack.length; i++) {
+          cyclic.add(stack[i]);
+        }
+        cyclic.add(dep);
+      } else if (c === 0) {
+        dfs(dep, stack);
+      }
+    }
+    stack.pop();
+    color.set(node, 2);
+  };
+
+  for (const key of Object.keys(prerequisiteSourceKeys)) {
+    if ((color.get(key) ?? 0) === 0) dfs(key, []);
+  }
+  return cyclic;
+}
+
+export function detectCrossOsDuplicateSources(
+  queues: RotationQueueSnapshot
+): Set<string> {
+  const seenSourceOccurrence = new Set<string>();
+  const duplicateCanonicalKeys = new Set<string>();
+  for (const os of ROTATION_OS_ORDER) {
+    for (const c of queues[os]) {
+      const sourceIdentity = `${c.identity.sourceKind}:${c.identity.sourceRecordId}:${c.identity.occurrenceKey}`;
+      if (seenSourceOccurrence.has(sourceIdentity)) {
+        duplicateCanonicalKeys.add(c.identity.canonicalKey);
+      } else {
+        seenSourceOccurrence.add(sourceIdentity);
+      }
+    }
+  }
+  return duplicateCanonicalKeys;
+}
+
+export function setOsParticipation(params: {
+  currentState: SequentialRotationState | null | undefined;
+  userId: string;
+  todayStr: string;
+  os: RotationOsId;
+  enabled: boolean;
+  pausedUntilDate?: string | null;
+  nowIso?: string;
+}): SequentialRotationState {
+  const nowIso = params.nowIso || new Date().toISOString();
+  const base = params.currentState
+    ? sanitizeRotationState(params.currentState, params.userId, params.todayStr, nowIso)
+    : createInitialRotationState(params.userId, params.todayStr, nowIso);
+  const prevPart = base.osParticipation ?? createEmptyOsParticipation();
+  const curOs = prevPart[params.os] ?? { enabled: true, pausedUntilDate: null, perOsSequenceCursor: 0 };
+
+  return {
+    ...base,
+    osParticipation: {
+      ...prevPart,
+      [params.os]: {
+        enabled: params.enabled,
+        pausedUntilDate: params.pausedUntilDate ?? null,
+        // Preserve per-OS sequence cursor untouched when disabling or re-enabling!
+        perOsSequenceCursor: curOs.perOsSequenceCursor,
+      },
+    },
+    version: base.version + 1,
+    updatedAt: nowIso,
+  };
 }
 
 function evaluateCandidateEligibility(
   candidate: RotationCandidate,
   state: SequentialRotationState,
-  sources: RotationSourceDataset
+  sources: RotationSourceDataset,
+  ctx?: {
+    cyclicKeys?: ReadonlySet<string>;
+    crossOsDuplicates?: ReadonlySet<string>;
+  }
 ): {
   eligible: boolean;
   exclusionReason?: ExcludedCandidateAudit['exclusionReason'];
+  blockCategory?: RotationBlockCategory;
 } {
   const ck = candidate.identity.canonicalKey;
+  const os = candidate.identity.sourceModule;
   const overrides = state.userOverrides ?? createEmptyUserOverrides();
+  const sourceKey = buildStableSourceKey(os, candidate.identity.sourceRecordId);
+
+  // OS Participation check
+  const part = state.osParticipation?.[os];
+  if (part && (!part.enabled || (part.pausedUntilDate && part.pausedUntilDate >= sources.todayStr))) {
+    return { eligible: false, exclusionReason: 'paused_os', blockCategory: 'paused_os' };
+  }
+
+  if (ctx?.crossOsDuplicates?.has(ck)) {
+    return { eligible: false, exclusionReason: 'duplicate_source_across_os' };
+  }
 
   if (state.completedOccurrences[ck]) {
     return { eligible: false, exclusionReason: 'already_completed' };
   }
   if (overrides.skippedOccurrences[ck] || overrides.cancelledOccurrences[ck]) {
-    return { eligible: false, exclusionReason: 'skipped_by_user' };
+    return { eligible: false, exclusionReason: 'skipped_by_user', blockCategory: 'schedule' };
+  }
+  if (overrides.pausedOccurrences?.[ck]) {
+    return { eligible: false, exclusionReason: 'paused_by_user', blockCategory: 'paused_os' };
+  }
+  const snoozedUntil = overrides.snoozedOccurrences?.[ck];
+  if (snoozedUntil && parseIsoMs(snoozedUntil) > parseIsoMs(sources.nowIso)) {
+    return { eligible: false, exclusionReason: 'snoozed_by_user', blockCategory: 'schedule' };
   }
   const rescheduledUntil = overrides.rescheduledOccurrences[ck];
   if (rescheduledUntil && rescheduledUntil > sources.todayStr) {
-    return { eligible: false, exclusionReason: 'rescheduled_later' };
+    return { eligible: false, exclusionReason: 'rescheduled_later', blockCategory: 'schedule' };
   }
 
-  const sourceKey = buildStableSourceKey(
-    candidate.identity.sourceModule,
-    candidate.identity.sourceRecordId
-  );
+  // Daily capacity & time budget check (overflow stays pending, never deleted)
+  if (sources.capacityPolicy) {
+    const todayLoad = state.dailyWorkload?.[sources.todayStr] ?? {
+      assignedCount: 0,
+      assignedMinutes: 0,
+    };
+    const estMin = candidate.mission.estimatedMinutes ?? 15;
+    if (
+      typeof sources.capacityPolicy.maxDailyMissions === 'number' &&
+      todayLoad.assignedCount >= sources.capacityPolicy.maxDailyMissions
+    ) {
+      return {
+        eligible: false,
+        exclusionReason: 'capacity_overflow',
+        blockCategory: 'capacity_overflow',
+      };
+    }
+    if (
+      typeof sources.capacityPolicy.maxDailyMinutes === 'number' &&
+      todayLoad.assignedMinutes + estMin > sources.capacityPolicy.maxDailyMinutes
+    ) {
+      return {
+        eligible: false,
+        exclusionReason: 'capacity_overflow',
+        blockCategory: 'capacity_overflow',
+      };
+    }
+  }
+
+  // Retry & blocked task cooldown protection
+  const blockRec = state.blockedTasks?.[ck];
+  const maxRetries = sources.maxImmediateRetries ?? DEFAULT_MAX_IMMEDIATE_RETRIES;
+  if (blockRec) {
+    if (blockRec.cooldownUntilIso && parseIsoMs(blockRec.cooldownUntilIso) > parseIsoMs(sources.nowIso)) {
+      return { eligible: false, exclusionReason: 'retry_cooldown', blockCategory: 'retry_cooldown' };
+    }
+    if (blockRec.failedAssignments >= maxRetries && !blockRec.cooldownUntilIso) {
+      return { eligible: false, exclusionReason: 'retry_cooldown', blockCategory: 'retry_cooldown' };
+    }
+  }
+
+  // Rest Day & availability constraints (never manufactures filler tasks)
+  const avail = sources.availability;
+  if (avail) {
+    if (avail.blockedOs?.includes(os)) {
+      return { eligible: false, exclusionReason: 'rest_day_protected', blockCategory: 'paused_os' };
+    }
+    if (avail.isRestDay) {
+      const isMandatory =
+        Boolean(avail.mandatorySourceKeys?.includes(sourceKey)) ||
+        candidate.mission.priorityRank === 0;
+      if (!isMandatory) {
+        return { eligible: false, exclusionReason: 'rest_day_protected', blockCategory: 'schedule' };
+      }
+    }
+  }
+
+  // Parent & child integrity: never assign both a parent and its incomplete child simultaneously
+  if (hasIncompleteLinkedChild(sourceKey, sources, state.completedOccurrences)) {
+    return { eligible: false, exclusionReason: 'parent_child_deduped' };
+  }
+
+  // Cross-OS dependency cycle check
+  const cyclicKeys = ctx?.cyclicKeys ?? detectDependencyCycles(sources.prerequisiteSourceKeys);
+  if (cyclicKeys.has(sourceKey)) {
+    return {
+      eligible: false,
+      exclusionReason: 'dependency_cycle',
+      blockCategory: 'dependency_cycle',
+    };
+  }
+
   const prereqs = sources.prerequisiteSourceKeys?.[sourceKey];
   if (Array.isArray(prereqs) && prereqs.length > 0) {
     for (const reqKey of prereqs) {
       if (!isSourceKeyCompletedInSources(reqKey, sources, state.completedOccurrences)) {
-        return { eligible: false, exclusionReason: 'prerequisite_blocked' };
+        return {
+          eligible: false,
+          exclusionReason: 'prerequisite_blocked',
+          blockCategory: 'prerequisite',
+        };
       }
     }
   }
@@ -1628,16 +2652,28 @@ function selectNextCandidateRoundRobin(params: {
   candidate: RotationCandidate | null;
   selectedOsIndex: number | null;
   skippedOs: RotationOsId[];
+  eligibleCandidates: RotationDiagnosticCandidateRef[];
   excludedCandidates: ExcludedCandidateAudit[];
   eligibleCounts: Record<RotationOsId, number>;
   blockedInPass: number;
+  updatedBlockedTasks: Record<string, RotationBlockedTaskRecord>;
+  orderedByOs: Record<RotationOsId, RotationCandidate[]>;
+  goals: GoalCoverageEntry[];
 } {
   const { startOsIndex, queues, state, sources } = params;
   const overrides = state.userOverrides ?? createEmptyUserOverrides();
+  const goals = evaluateGoalCoverage(sources);
   const skippedOs: RotationOsId[] = [];
+  const eligibleCandidates: RotationDiagnosticCandidateRef[] = [];
   const excludedCandidates: ExcludedCandidateAudit[] = [];
   const eligibleCounts: Record<RotationOsId, number> = { study: 0, habit: 0, health: 0 };
   let blockedInPass = 0;
+
+  const cyclicKeys = detectDependencyCycles(sources.prerequisiteSourceKeys);
+  const crossOsDuplicates = detectCrossOsDuplicateSources(queues);
+  const updatedBlockedTasks: Record<string, RotationBlockedTaskRecord> = {
+    ...(state.blockedTasks ?? {}),
+  };
 
   const orderedByOs: Record<RotationOsId, RotationCandidate[]> = {
     study: [],
@@ -1646,14 +2682,60 @@ function selectNextCandidateRoundRobin(params: {
   };
 
   for (const os of ROTATION_OS_ORDER) {
-    const sorted = applyManualOrderingAndPriority(queues[os], overrides);
+    const sorted = applyManualOrderingAndPriority(queues[os], overrides, {
+      os,
+      strictSequence: sources.strictSequenceEnforcement ?? true,
+      state,
+      sources,
+      goals,
+    });
     for (const c of sorted) {
-      const check = evaluateCandidateEligibility(c, state, sources);
+      const check = evaluateCandidateEligibility(c, state, sources, {
+        cyclicKeys,
+        crossOsDuplicates,
+      });
       if (check.eligible) {
         orderedByOs[os].push(c);
         eligibleCounts[os] += 1;
+        eligibleCandidates.push({
+          sourceOs: c.identity.sourceModule,
+          sourceTaskId: c.identity.sourceRecordId,
+          occurrenceKey: c.identity.occurrenceKey,
+        });
+        // Automatic blocked task recovery: if previously blocked for prerequisite/paused_os/unavailable_data, clear!
+        const prevBlock = updatedBlockedTasks[c.identity.canonicalKey];
+        if (
+          prevBlock &&
+          (prevBlock.blockCategory === 'prerequisite' ||
+            prevBlock.blockCategory === 'paused_os' ||
+            prevBlock.blockCategory === 'unavailable_data' ||
+            prevBlock.blockCategory === 'dependency_cycle' ||
+            prevBlock.blockCategory === 'capacity_overflow')
+        ) {
+          delete updatedBlockedTasks[c.identity.canonicalKey];
+        }
       } else if (check.exclusionReason) {
-        if (check.exclusionReason === 'prerequisite_blocked') blockedInPass += 1;
+        if (
+          check.exclusionReason === 'prerequisite_blocked' ||
+          check.exclusionReason === 'dependency_cycle'
+        ) {
+          blockedInPass += 1;
+        }
+        if (check.blockCategory && check.blockCategory !== 'schedule' && check.blockCategory !== 'retry_cooldown') {
+          const prevBlock = updatedBlockedTasks[c.identity.canonicalKey];
+          updatedBlockedTasks[c.identity.canonicalKey] = {
+            canonicalKey: c.identity.canonicalKey,
+            sourceOs: c.identity.sourceModule,
+            sourceTaskId: c.identity.sourceRecordId,
+            blockCategory: check.blockCategory,
+            skips: prevBlock?.skips ?? 0,
+            blocks: (prevBlock?.blocks ?? 0) + 1,
+            failedAssignments: prevBlock?.failedAssignments ?? 0,
+            lastAttemptAt: sources.nowIso,
+            cooldownUntilIso: prevBlock?.cooldownUntilIso ?? null,
+            reason: `Blocked: ${check.exclusionReason}`,
+          };
+        }
         if (excludedCandidates.length < MAX_EXCLUDED_CANDIDATES_PER_AUDIT) {
           excludedCandidates.push({
             sourceOs: c.identity.sourceModule,
@@ -1680,9 +2762,13 @@ function selectNextCandidateRoundRobin(params: {
         candidate: eligible,
         selectedOsIndex: idx,
         skippedOs,
+        eligibleCandidates,
         excludedCandidates,
         eligibleCounts,
         blockedInPass,
+        updatedBlockedTasks,
+        orderedByOs,
+        goals,
       };
     }
     skippedOs.push(os);
@@ -1692,9 +2778,166 @@ function selectNextCandidateRoundRobin(params: {
     candidate: null,
     selectedOsIndex: null,
     skippedOs,
+    eligibleCandidates,
     excludedCandidates,
     eligibleCounts,
     blockedInPass,
+    updatedBlockedTasks,
+    orderedByOs,
+    goals,
+  };
+}
+
+function buildMissionTransparencySummary(params: {
+  candidate: RotationCandidate;
+  selectedOsIndex: number;
+  queues: RotationQueueSnapshot;
+  orderedByOs?: Record<RotationOsId, RotationCandidate[]>;
+  goals?: GoalCoverageEntry[];
+  state: SequentialRotationState;
+  sources: RotationSourceDataset;
+  reason: string;
+}): MissionTransparencySummary {
+  const { candidate, selectedOsIndex, queues, state, sources, reason } = params;
+  const goals = params.goals ?? evaluateGoalCoverage(sources);
+  const matchedGoal = findMatchingGoalForCandidate(candidate, goals, sources);
+  const conflictReport = detectWorkloadAndDeadlineConflicts({
+    queues,
+    state,
+    sources,
+  });
+
+  const whyParts: string[] = [];
+  if (reason === 'manual_override') {
+    whyParts.push('Manually selected by user override');
+  } else {
+    whyParts.push(
+      `Next eligible task in ${candidate.identity.sourceModule.toUpperCase()} OS round-robin turn`
+    );
+  }
+  if (matchedGoal?.isFallingBehind) {
+    whyParts.push(`supports falling-behind goal "${matchedGoal.title}"`);
+  } else if (matchedGoal) {
+    whyParts.push(`supports goal "${matchedGoal.title}"`);
+  }
+  if (candidate.mission.isOverdue) {
+    whyParts.push('overdue deadline');
+  } else if (candidate.mission.isDueToday) {
+    whyParts.push('due today');
+  } else if (candidate.mission.dueDate) {
+    whyParts.push(`due ${candidate.mission.dueDate}`);
+  }
+
+  const orderedByOs = params.orderedByOs;
+  const deferredCompetitors: MissionTransparencySummary['deferredCompetitors'] = [];
+  let expectedNextTask: MissionTransparencySummary['expectedNextTask'] = null;
+
+  if (orderedByOs) {
+    // Next OS in round-robin order that has an eligible candidate
+    for (let offset = 1; offset <= ROTATION_OS_ORDER.length; offset++) {
+      const nextIdx = (selectedOsIndex + offset) % ROTATION_OS_ORDER.length;
+      const nextOs = ROTATION_OS_ORDER[nextIdx];
+      const pool = orderedByOs[nextOs];
+      const nextCand =
+        nextOs === candidate.identity.sourceModule
+          ? pool.find((c) => c.identity.canonicalKey !== candidate.identity.canonicalKey)
+          : pool[0];
+      if (nextCand && !expectedNextTask) {
+        expectedNextTask = {
+          sourceOs: nextCand.identity.sourceModule,
+          sourceTaskId: nextCand.identity.sourceRecordId,
+          occurrenceKey: nextCand.identity.occurrenceKey,
+        };
+      }
+    }
+
+    for (const os of ROTATION_OS_ORDER) {
+      for (const other of orderedByOs[os]) {
+        if (other.identity.canonicalKey === candidate.identity.canonicalKey) continue;
+        if (deferredCompetitors.length >= 3) break;
+        deferredCompetitors.push({
+          sourceOs: other.identity.sourceModule,
+          sourceTaskId: other.identity.sourceRecordId,
+          reason:
+            other.identity.sourceModule !== candidate.identity.sourceModule
+              ? 'Waiting for next OS round-robin turn'
+              : 'Lower priority, sequence, or distribution rank',
+        });
+      }
+      if (deferredCompetitors.length >= 3) break;
+    }
+  }
+
+  return {
+    whySelected: whyParts.join('; '),
+    supportedGoal: matchedGoal
+      ? {
+          goalId: matchedGoal.goalId,
+          title: matchedGoal.title,
+          sourceOs: matchedGoal.sourceOs,
+          isFallingBehind: matchedGoal.isFallingBehind,
+        }
+      : null,
+    deadlineOrSchedule:
+      candidate.mission.dueDate ?? candidate.mission.scheduledDate ?? null,
+    deferredCompetitors,
+    expectedNextTask,
+    workloadConflict: conflictReport.conflictDetected ? conflictReport : null,
+  };
+}
+
+/**
+ * Deterministic replay helper for diagnostics: given an earlier `stateBefore` and
+ * the same `sources`, verifies that `resolveSequentialRotation` reproduces the
+ * exact `sourceTaskId`, `occurrenceKey`, `cursorBefore`, and `cursorAfter`.
+ */
+export function replaySequentialSelectionFromAudit(params: {
+  stateBefore: SequentialRotationState | null | undefined;
+  sources: RotationSourceDataset;
+  expectedAudit: RotationSelectionAuditEntry;
+}): {
+  matches: boolean;
+  replayedAudit: RotationSelectionAuditEntry | null;
+} {
+  const replayed = resolveSequentialRotation({
+    currentState: params.stateBefore,
+    sources: params.sources,
+    requestId: params.expectedAudit.requestId,
+  });
+  const log = replayed.state.selectionAuditLog ?? [];
+  const last = log[log.length - 1] ?? null;
+  const matches = Boolean(
+    last &&
+      last.sourceOs === params.expectedAudit.sourceOs &&
+      last.sourceTaskId === params.expectedAudit.sourceTaskId &&
+      last.occurrenceKey === params.expectedAudit.occurrenceKey &&
+      last.cursorBefore === params.expectedAudit.cursorBefore &&
+      last.cursorAfter === params.expectedAudit.cursorAfter
+  );
+  return { matches, replayedAudit: last };
+}
+
+export function getRotationDiagnosticsSnapshot(
+  state: SequentialRotationState,
+  sources: RotationSourceDataset
+) {
+  const preview = previewSequentialRotation({ currentState: state, sources });
+  const latestAudit =
+    (state.selectionAuditLog && state.selectionAuditLog[state.selectionAuditLog.length - 1]) ??
+    null;
+  return {
+    globalCursor: state.nextOsIndex,
+    osParticipation: state.osParticipation ?? createEmptyOsParticipation(),
+    queueRevisions: state.queueRevisions ?? createEmptyQueueRevisions(sources.nowIso),
+    dailyWorkload: state.dailyWorkload?.[sources.todayStr] ?? {
+      assignedCount: 0,
+      assignedMinutes: 0,
+    },
+    eligibleCounts: preview.eligibleCounts,
+    excludedCandidates: preview.excludedCandidates,
+    blockedTasks: Object.values(state.blockedTasks ?? {}),
+    latestAudit,
+    fairness: preview.fairness,
   };
 }
 
@@ -1825,6 +3068,146 @@ export function updateRotationManualOrdering(params: {
 }
 
 /**
+ * Recovers cleanly from an interrupted (`prepared`) assignment transaction
+ * after a crash or partial write without advancing the rotation cursor.
+ */
+export function recoverInterruptedRotationTransaction(params: {
+  currentState: SequentialRotationState;
+  nowIso?: string;
+}): { state: SequentialRotationState; recovered: boolean } {
+  const nowIso = params.nowIso || new Date().toISOString();
+  const tx = params.currentState.pendingTransaction;
+  if (!tx || tx.status !== 'prepared') {
+    return { state: params.currentState, recovered: false };
+  }
+  const cooldownUntilIso = new Date(parseIsoMs(nowIso) + DEFAULT_RETRY_COOLDOWN_MS).toISOString();
+  const prevBlocked = params.currentState.blockedTasks?.[tx.targetCanonicalKey];
+  const parsedOs = (tx.targetCanonicalKey.split(':')[0] || 'study') as RotationOsId;
+  const parsedId = tx.targetCanonicalKey.split(':')[1] || tx.targetCanonicalKey;
+
+  return {
+    recovered: true,
+    state: {
+      ...params.currentState,
+      nextOsIndex: tx.cursorBefore,
+      pendingTransaction: {
+        ...tx,
+        status: 'rolled_back',
+      },
+      blockedTasks: {
+        ...(params.currentState.blockedTasks ?? {}),
+        [tx.targetCanonicalKey]: {
+          canonicalKey: tx.targetCanonicalKey,
+          sourceOs: parsedOs === 'study' || parsedOs === 'habit' || parsedOs === 'health' ? parsedOs : 'study',
+          sourceTaskId: parsedId,
+          skips: prevBlocked?.skips ?? 0,
+          blocks: prevBlocked?.blocks ?? 0,
+          failedAssignments: (prevBlocked?.failedAssignments ?? 0) + 1,
+          lastAttemptAt: nowIso,
+          cooldownUntilIso,
+          reason: `Recovered interrupted transaction ${tx.txId}.`,
+        },
+      },
+      lifecycleAuditLog: appendLifecycleAudit(params.currentState.lifecycleAuditLog, {
+        eventType: 'rollback',
+        sourceOs: parsedOs === 'study' || parsedOs === 'habit' || parsedOs === 'health' ? parsedOs : 'study',
+        sourceTaskId: parsedId,
+        occurrenceKey: tx.targetCanonicalKey,
+        cursorBefore: params.currentState.nextOsIndex,
+        cursorAfter: tx.cursorBefore,
+        timestamp: nowIso,
+        note: `Rolled back interrupted transaction ${tx.txId}.`,
+      }),
+      version: params.currentState.version + 1,
+      updatedAt: nowIso,
+    },
+  };
+}
+
+/**
+ * Explicitly reopens an incorrectly completed occurrence so it becomes eligible
+ * again according to its original sequence and schedule, while preserving
+ * the previous completion event in `lifecycleAuditLog`.
+ */
+export function reopenRotationOccurrence(params: {
+  currentState: SequentialRotationState | null | undefined;
+  canonicalKey: string;
+  sources: RotationSourceDataset;
+  requestId?: string | null;
+  sourceConfirmedReopened?: boolean;
+}): RotationResolutionResult {
+  const { canonicalKey, sources, requestId, sourceConfirmedReopened = false } = params;
+  const uid = (sources.userId || '').trim();
+  const base = params.currentState
+    ? sanitizeRotationState(params.currentState, uid, sources.todayStr, sources.nowIso)
+    : createInitialRotationState(uid, sources.todayStr, sources.nowIso);
+
+  const queues = buildAllRotationQueues(sources, {});
+  const targetCandidate =
+    queues.study.find((c) => c.identity.canonicalKey === canonicalKey) ??
+    queues.habit.find((c) => c.identity.canonicalKey === canonicalKey) ??
+    queues.health.find((c) => c.identity.canonicalKey === canonicalKey) ??
+    null;
+
+  if (!sourceConfirmedReopened && !targetCandidate) {
+    return {
+      state: base,
+      activeMission: null,
+      queues: buildAllRotationQueues(sources, base.completedOccurrences),
+      skippedOs: [],
+      changed: false,
+      reason: 'override_rejected_ineligible',
+      note: 'Cannot reopen: authoritative source record is still marked completed or deleted.',
+    };
+  }
+
+  const nextCompleted = { ...base.completedOccurrences };
+  delete nextCompleted[canonicalKey];
+  const nextReopened = {
+    ...(base.reopenedOccurrences ?? {}),
+    [canonicalKey]: sources.nowIso,
+  };
+
+  const [modStr, recId, ...rest] = canonicalKey.split(':');
+  const sourceOs: RotationOsId =
+    modStr === 'habit' || modStr === 'health' ? modStr : 'study';
+
+  const cleanReq = typeof requestId === 'string' && requestId.trim() ? requestId.trim() : null;
+  const updatedState: SequentialRotationState = {
+    ...base,
+    completedOccurrences: nextCompleted,
+    reopenedOccurrences: nextReopened,
+    lifecycleAuditLog: appendLifecycleAudit(base.lifecycleAuditLog, {
+      eventType: 'reopen',
+      sourceOs,
+      sourceTaskId: recId || canonicalKey,
+      occurrenceKey: rest.join(':') || canonicalKey,
+      cursorBefore: base.nextOsIndex,
+      cursorAfter: base.nextOsIndex,
+      timestamp: sources.nowIso,
+      note: `Reopened ${sourceOs.toUpperCase()} occurrence without duplicating source task.`,
+    }),
+    processedRequestIds: cleanReq
+      ? boundStringList([...base.processedRequestIds, cleanReq], MAX_PROCESSED_REQUEST_IDS)
+      : base.processedRequestIds,
+    version: base.version + 1,
+    updatedAt: sources.nowIso,
+  };
+
+  const resolved = resolveSequentialRotation({
+    currentState: updatedState,
+    sources,
+  });
+
+  return {
+    ...resolved,
+    changed: true,
+    reason: 'reopened_occurrence',
+    note: `Reopened ${sourceOs.toUpperCase()} occurrence; previous completion preserved in audit history.`,
+  };
+}
+
+/**
  * Resolves the current Sequential Cross-OS active mission deterministically:
  * 1. Re-verifies the existing `activePointer` against live source OS records.
  * 2. If still incomplete and eligible (even across refreshes, edits, or repeated runs), RETAINS it!
@@ -1843,11 +3226,22 @@ export function resolveSequentialRotation(params: {
 }): RotationResolutionResult {
   const { sources, requestId, deviceId } = params;
   const uid = (sources.userId || '').trim();
-  const baseState = params.currentState
+  const sanitizedInput = params.currentState
     ? sanitizeRotationState(params.currentState, uid, sources.todayStr, sources.nowIso)
     : createInitialRotationState(uid, sources.todayStr, sources.nowIso, params.slotId);
+  const { state: baseState, recovered: recoveredInterrupted } =
+    recoverInterruptedRotationTransaction({
+      currentState: sanitizedInput,
+      nowIso: sources.nowIso,
+    });
 
   const queues = buildAllRotationQueues(sources, baseState.completedOccurrences);
+  const { revisions: updatedQueueRevisions, changedOs: queueChangedOs } =
+    updateQueueRevisionsPerOs({
+      prevRevisions: baseState.queueRevisions,
+      queues,
+      nowIso: sources.nowIso,
+    });
 
   const cleanRequestId =
     typeof requestId === 'string' && requestId.trim()
@@ -1859,7 +3253,10 @@ export function resolveSequentialRotation(params: {
       baseState.processedRequestIds.includes(requestId.trim())
   );
 
-  let nextState: SequentialRotationState = { ...baseState };
+  let nextState: SequentialRotationState = {
+    ...baseState,
+    queueRevisions: updatedQueueRevisions,
+  };
   let startOsIndex = baseState.nextOsIndex;
   let completedCanonicalKey: string | null = null;
   let advancedReason: RotationResolutionReason | null = null;
@@ -1881,8 +3278,19 @@ export function resolveSequentialRotation(params: {
       overrides.skippedOccurrences[ptr.canonicalKey] ||
         overrides.cancelledOccurrences[ptr.canonicalKey]
     );
+    const activeOsPart = baseState.osParticipation?.[ptr.sourceModule];
+    const isActiveOsPaused = Boolean(
+      activeOsPart &&
+        (!activeOsPart.enabled ||
+          (activeOsPart.pausedUntilDate && activeOsPart.pausedUntilDate >= sources.todayStr))
+    );
 
-    if (verification === 'pending' && !isRescheduledLater && !isSkippedOrCancelled) {
+    if (
+      verification === 'pending' &&
+      !isRescheduledLater &&
+      !isSkippedOrCancelled &&
+      !isActiveOsPaused
+    ) {
       // Retain active mission across refreshes, edits (same stable ID!), day rollovers,
       // and repeated engine runs!
       const candidate = hydrateCandidateForPointer(ptr, queues);
@@ -1908,8 +3316,9 @@ export function resolveSequentialRotation(params: {
           );
           const carriedChanged =
             dateBoundaryCrossed && ptr.carriedOverFromDateStr !== ptr.assignedDateStr;
+          const queueRevChanged = queueChangedOs.length > 0 || recoveredInterrupted;
 
-          if (!fingerprintChanged && !carriedChanged && (!requestId || alreadyProcessedReq)) {
+          if (!fingerprintChanged && !carriedChanged && !queueRevChanged && (!requestId || alreadyProcessedReq)) {
             return {
               state: nextState,
               activeMission: candidate.mission,
@@ -1921,6 +3330,14 @@ export function resolveSequentialRotation(params: {
                   ? 'retained_abandoned_session'
                   : 'retained_active',
               note: `Retained incomplete active mission from ${ptr.sourceModule.toUpperCase()} OS.`,
+              transparency: buildMissionTransparencySummary({
+                candidate,
+                selectedOsIndex: ptr.osIndex,
+                queues,
+                state: nextState,
+                sources,
+                reason: 'retained_active',
+              }),
             };
           }
 
@@ -1942,16 +3359,21 @@ export function resolveSequentialRotation(params: {
                     MAX_PROCESSED_REQUEST_IDS
                   )
                 : nextState.processedRequestIds,
-            version: fingerprintChanged || carriedChanged ? baseState.version + 1 : baseState.version,
+            version:
+              fingerprintChanged || carriedChanged || queueRevChanged
+                ? baseState.version + 1
+                : baseState.version,
             updatedAt:
-              fingerprintChanged || carriedChanged ? sources.nowIso : baseState.updatedAt,
+              fingerprintChanged || carriedChanged || queueRevChanged
+                ? sources.nowIso
+                : baseState.updatedAt,
           };
           return {
             state: nextState,
             activeMission: candidate.mission,
             queues,
             skippedOs: [],
-            changed: fingerprintChanged || carriedChanged,
+            changed: fingerprintChanged || carriedChanged || queueRevChanged,
             reason:
               ptr.sessionStatus === 'abandoned'
                 ? 'retained_abandoned_session'
@@ -1959,6 +3381,14 @@ export function resolveSequentialRotation(params: {
             note: fingerprintChanged
               ? `Preserved active ${ptr.sourceModule.toUpperCase()} mission identity across source edit.`
               : `Retained incomplete active mission from ${ptr.sourceModule.toUpperCase()} OS.`,
+            transparency: buildMissionTransparencySummary({
+              candidate,
+              selectedOsIndex: ptr.osIndex,
+              queues,
+              state: nextState,
+              sources,
+              reason: 'retained_active',
+            }),
           };
         }
 
@@ -2004,6 +3434,14 @@ export function resolveSequentialRotation(params: {
           changed: true,
           reason: 'retained_rolled_day',
           note: `Retained incomplete ${ptr.sourceModule.toUpperCase()} mission on new scheduled date ${sources.todayStr}.`,
+          transparency: buildMissionTransparencySummary({
+            candidate,
+            selectedOsIndex: ptr.osIndex,
+            queues,
+            state: nextState,
+            sources,
+            reason: 'retained_rolled_day',
+          }),
         };
       }
     }
@@ -2046,7 +3484,12 @@ export function resolveSequentialRotation(params: {
       };
       advancedReason = 'advanced_after_source_removed';
       advancedNote = `Active ${ptr.sourceModule.toUpperCase()} record was archived or deleted; moving to next eligible task.`;
-    } else if (verification === 'not_scheduled_today' || isRescheduledLater || isSkippedOrCancelled) {
+    } else if (
+      verification === 'not_scheduled_today' ||
+      isRescheduledLater ||
+      isSkippedOrCancelled ||
+      isActiveOsPaused
+    ) {
       startOsIndex =
         ptr.isManualOverride && typeof ptr.resumeOsIndex === 'number'
           ? ptr.resumeOsIndex
@@ -2059,8 +3502,40 @@ export function resolveSequentialRotation(params: {
       advancedReason = isSkippedOrCancelled
         ? 'lock_released_skipped'
         : 'advanced_after_source_unscheduled';
-      advancedNote = `Previous ${ptr.sourceModule.toUpperCase()} task is not scheduled for ${sources.todayStr}; advancing rotation.`;
+      advancedNote = isActiveOsPaused
+        ? `${ptr.sourceModule.toUpperCase()} OS was paused/disabled; releasing active lock without completing task and advancing rotation.`
+        : `Previous ${ptr.sourceModule.toUpperCase()} task is not scheduled for ${sources.todayStr}; advancing rotation.`;
     }
+  }
+
+  // Source Data Freshness guard: defer assignment rather than guessing from stale/unverified snapshot
+  const freshness = verifySourceFreshness(sources);
+  if (!freshness.fresh) {
+    const deferredState: SequentialRotationState = {
+      ...nextState,
+      activePointer: null,
+      nextOsIndex: startOsIndex,
+      dateStr: sources.todayStr,
+      lifecycleAuditLog: appendLifecycleAudit(nextState.lifecycleAuditLog, {
+        eventType: 'deferred_stale',
+        cursorBefore: baseState.nextOsIndex,
+        cursorAfter: startOsIndex,
+        timestamp: sources.nowIso,
+        note: freshness.reason || 'Deferred assignment due to stale/unverified source snapshot.',
+      }),
+      version: baseState.version + 1,
+      updatedAt: sources.nowIso,
+    };
+    return {
+      state: deferredState,
+      activeMission: null,
+      queues,
+      skippedOs: [],
+      changed: true,
+      reason: 'deferred_stale_source',
+      note: freshness.reason || 'Source data is stale or unverified; assignment deferred.',
+      completedCanonicalKey,
+    };
   }
 
   // Re-filter queues using updated completedOccurrences (after any source completion detection)
@@ -2068,15 +3543,24 @@ export function resolveSequentialRotation(params: {
     completedCanonicalKey !== null
       ? buildAllRotationQueues(sources, nextState.completedOccurrences)
       : queues;
+  const { revisions: freshRevisions } = updateQueueRevisionsPerOs({
+    prevRevisions: nextState.queueRevisions,
+    queues: freshQueues,
+    nowIso: sources.nowIso,
+  });
 
   const cursorBefore = startOsIndex;
   const {
     candidate,
     selectedOsIndex,
     skippedOs,
+    eligibleCandidates,
     excludedCandidates,
     eligibleCounts,
     blockedInPass,
+    updatedBlockedTasks,
+    orderedByOs,
+    goals,
   } = selectNextCandidateRoundRobin({
     startOsIndex,
     queues: freshQueues,
@@ -2098,11 +3582,15 @@ export function resolveSequentialRotation(params: {
       selectedAt: null,
       blockedIncrement: blockedInPass,
     });
+    const hasCapacityOverflow = excludedCandidates.some(
+      (e) => e.exclusionReason === 'capacity_overflow'
+    );
     const finalState: SequentialRotationState = {
       ...nextState,
       activePointer: null,
       nextOsIndex: startOsIndex,
       dateStr: sources.todayStr,
+      blockedTasks: updatedBlockedTasks,
       fairness,
       processedRequestIds: requestId
         ? boundStringList(
@@ -2119,10 +3607,64 @@ export function resolveSequentialRotation(params: {
       queues: freshQueues,
       skippedOs,
       changed: didChange,
-      reason: 'all_queues_empty',
-      note: advancedNote || 'No eligible pending tasks across Study OS, Habit OS, or Health OS.',
+      reason: hasCapacityOverflow ? 'deferred_daily_capacity' : 'all_queues_empty',
+      note:
+        advancedNote ||
+        (hasCapacityOverflow
+          ? 'Daily mission capacity reached; overflow tasks remain pending.'
+          : 'No eligible pending tasks across Study OS, Habit OS, or Health OS.'),
       completedCanonicalKey,
     };
+  }
+
+  // Step 11: Pre-commit atomic source revalidation (guards mid-selection changes)
+  if (sources.revalidateSourcesBeforeCommit) {
+    const freshSources = sources.revalidateSourcesBeforeCommit();
+    const freshPtr: ActiveRotationPointer = {
+      ...candidate.identity,
+      osIndex: selectedOsIndex,
+      assignedDateStr: freshSources.todayStr,
+      assignedAt: freshSources.nowIso,
+      assignedVersion: baseState.version,
+    };
+    const recheck = verifyRotationPointerInSources(freshPtr, freshSources);
+    const freshQueuesRecheck = buildAllRotationQueues(freshSources, nextState.completedOccurrences);
+    const recheckCandidate = hydrateCandidateForPointer(freshPtr, freshQueuesRecheck);
+    const versionChanged = Boolean(
+      recheckCandidate &&
+        candidate.sourceUpdatedAt &&
+        recheckCandidate.sourceUpdatedAt &&
+        recheckCandidate.sourceUpdatedAt !== candidate.sourceUpdatedAt
+    );
+    const recheckEligibility = recheckCandidate
+      ? evaluateCandidateEligibility(recheckCandidate, nextState, freshSources)
+      : { eligible: false };
+
+    if (recheck !== 'pending' || versionChanged || !recheckEligibility.eligible) {
+      // Do NOT advance cursor on pre-commit failure; recompute from fresh data without infinite recursion!
+      const rolledBackState: SequentialRotationState = {
+        ...nextState,
+        nextOsIndex: cursorBefore,
+        lifecycleAuditLog: appendLifecycleAudit(nextState.lifecycleAuditLog, {
+          eventType: 'rollback',
+          sourceOs: candidate.identity.sourceModule,
+          sourceTaskId: candidate.identity.sourceRecordId,
+          occurrenceKey: candidate.identity.occurrenceKey,
+          cursorBefore,
+          cursorAfter: cursorBefore,
+          timestamp: freshSources.nowIso,
+          note: `Pre-commit revalidation failed (${recheck}${versionChanged ? ', source_version_changed' : ''}); cursor unchanged and recomputing.`,
+        }),
+        version: baseState.version + 1,
+        updatedAt: freshSources.nowIso,
+      };
+      return resolveSequentialRotation({
+        currentState: rolledBackState,
+        sources: { ...freshSources, revalidateSourcesBeforeCommit: undefined },
+        requestId,
+        deviceId,
+      });
+    }
   }
 
   const nextVersion = baseState.version + 1;
@@ -2159,6 +3701,89 @@ export function resolveSequentialRotation(params: {
     blockedIncrement: blockedInPass,
   });
 
+  const prevPart = nextState.osParticipation ?? createEmptyOsParticipation();
+  const selectedOs = candidate.identity.sourceModule;
+  const nextPart: Record<RotationOsId, RotationOsParticipationEntry> = {
+    ...prevPart,
+    [selectedOs]: {
+      ...(prevPart[selectedOs] ?? { enabled: true, pausedUntilDate: null, perOsSequenceCursor: 0 }),
+      perOsSequenceCursor: (prevPart[selectedOs]?.perOsSequenceCursor ?? 0) + 1,
+    },
+  };
+
+  const prevLoad = nextState.dailyWorkload?.[sources.todayStr] ?? {
+    assignedCount: 0,
+    assignedMinutes: 0,
+  };
+  const nextDailyWorkload = {
+    ...(nextState.dailyWorkload ?? {}),
+    [sources.todayStr]: {
+      assignedCount: prevLoad.assignedCount + 1,
+      assignedMinutes: prevLoad.assignedMinutes + (candidate.mission.estimatedMinutes ?? 15),
+    },
+  };
+
+  const isBacklogPick =
+    classifyCandidateBacklogBucket(candidate, nextState) === 'backlog';
+  const nextConsecutiveBacklog = isBacklogPick
+    ? (nextState.consecutiveBacklogSelections ?? 0) + 1
+    : 0;
+  const eligibleOsQueues = ROTATION_OS_ORDER.filter((o) => (eligibleCounts[o] ?? 0) > 0);
+
+  // Update study subject/chapter & category variety distribution tracker
+  const prevDist = nextState.distributionTracker ?? createEmptyDistributionTracker();
+  const pickedSubj =
+    candidate.identity.sourceModule === 'study'
+      ? getCandidateSubjectCode(candidate, sources)
+      : null;
+  const pickedChapter =
+    candidate.identity.sourceModule === 'study'
+      ? (sources.studyTopics?.find((t) => t.id === candidate.identity.sourceRecordId)
+          ?.unit ?? null)
+      : null;
+  const pickedCat = candidate.mission.category;
+  const nextDistributionTracker: RotationDistributionTracker = {
+    bySubject:
+      pickedSubj !== null
+        ? { ...prevDist.bySubject, [pickedSubj]: (prevDist.bySubject[pickedSubj] ?? 0) + 1 }
+        : prevDist.bySubject,
+    byChapter:
+      pickedChapter !== null
+        ? {
+            ...prevDist.byChapter,
+            [pickedChapter]: (prevDist.byChapter[pickedChapter] ?? 0) + 1,
+          }
+        : prevDist.byChapter,
+    consecutiveSubject:
+      pickedSubj !== null
+        ? {
+            subjectCode: pickedSubj,
+            count:
+              pickedSubj === prevDist.consecutiveSubject.subjectCode
+                ? prevDist.consecutiveSubject.count + 1
+                : 1,
+          }
+        : prevDist.consecutiveSubject,
+    consecutiveCategory: {
+      category: pickedCat,
+      count:
+        pickedCat === prevDist.consecutiveCategory.category
+          ? prevDist.consecutiveCategory.count + 1
+          : 1,
+    },
+  };
+
+  const transparency = buildMissionTransparencySummary({
+    candidate,
+    selectedOsIndex,
+    queues: freshQueues,
+    orderedByOs,
+    goals,
+    state: nextState,
+    sources,
+    reason,
+  });
+
   const auditEntry: RotationSelectionAuditEntry = {
     sourceOs: candidate.identity.sourceModule,
     sourceTaskId: candidate.identity.sourceRecordId,
@@ -2169,6 +3794,21 @@ export function resolveSequentialRotation(params: {
     selectionReason: reason,
     excludedCandidates,
     requestId: cleanRequestId,
+    eligibleCandidates: eligibleCandidates.slice(0, MAX_EXCLUDED_CANDIDATES_PER_AUDIT),
+    sourceVersionsUsed: {
+      study: freshRevisions.study.version,
+      habit: freshRevisions.habit.version,
+      health: freshRevisions.health.version,
+    },
+    perOsSequencePositions: {
+      study: nextPart.study.perOsSequenceCursor,
+      habit: nextPart.habit.perOsSequenceCursor,
+      health: nextPart.health.perOsSequenceCursor,
+    },
+    tieBreakRule: 'manual_order -> strict_sequence -> backlog_policy -> priority_due -> createdAt -> sourceId',
+    finalDecision: `${candidate.identity.sourceModule}:${candidate.identity.sourceRecordId}`,
+    eligibleOsQueues,
+    cursorUpdateResult: 'committed',
   };
 
   // While this mission is active and incomplete, keep `nextOsIndex` pointing at its OS slot
@@ -2179,11 +3819,34 @@ export function resolveSequentialRotation(params: {
     nextOsIndex: selectedOsIndex,
     lastSelectedOs: candidate.identity.sourceModule,
     dateStr: sources.todayStr,
+    queueRevisions: freshRevisions,
+    osParticipation: nextPart,
+    dailyWorkload: nextDailyWorkload,
+    consecutiveBacklogSelections: nextConsecutiveBacklog,
+    distributionTracker: nextDistributionTracker,
+    blockedTasks: updatedBlockedTasks,
+    pendingTransaction: {
+      txId: cleanRequestId,
+      status: 'committed',
+      targetCanonicalKey: newPointer.canonicalKey,
+      cursorBefore,
+      startedAt: sources.nowIso,
+    },
     fairness,
     selectionAuditLog: [
       ...(nextState.selectionAuditLog ?? []),
       auditEntry,
     ].slice(-MAX_SELECTION_AUDIT_ENTRIES),
+    lifecycleAuditLog: appendLifecycleAudit(nextState.lifecycleAuditLog, {
+      eventType: 'assignment',
+      sourceOs: candidate.identity.sourceModule,
+      sourceTaskId: candidate.identity.sourceRecordId,
+      occurrenceKey: candidate.identity.occurrenceKey,
+      cursorBefore,
+      cursorAfter: selectedOsIndex,
+      timestamp: sources.nowIso,
+      note,
+    }),
     assignedOccurrenceKeys: boundStringList(
       [...nextState.assignedOccurrenceKeys, newPointer.canonicalKey],
       MAX_ASSIGNED_OCCURRENCE_KEYS
@@ -2207,6 +3870,7 @@ export function resolveSequentialRotation(params: {
     reason,
     note,
     completedCanonicalKey,
+    transparency,
   };
 }
 
@@ -2217,12 +3881,13 @@ export function resolveSequentialRotation(params: {
 export function releaseActiveRotationLock(params: {
   currentState: SequentialRotationState;
   sources: RotationSourceDataset;
-  action: 'skip' | 'cancel' | 'reschedule';
+  action: 'skip' | 'cancel' | 'reschedule' | 'snooze' | 'pause';
   targetDate?: string;
+  snoozeUntilIso?: string;
   requestId?: string | null;
   deviceId?: string | null;
 }): RotationResolutionResult {
-  const { currentState, sources, action, targetDate, requestId, deviceId } = params;
+  const { currentState, sources, action, targetDate, snoozeUntilIso, requestId, deviceId } = params;
   const uid = (sources.userId || '').trim();
   const base = sanitizeRotationState(currentState, uid, sources.todayStr, sources.nowIso);
   const ptr = base.activePointer;
@@ -2237,6 +3902,19 @@ export function releaseActiveRotationLock(params: {
       action === 'skip'
         ? { ...overrides.skippedOccurrences, [ptr.canonicalKey]: sources.nowIso }
         : overrides.skippedOccurrences,
+    snoozedOccurrences:
+      action === 'snooze'
+        ? {
+            ...(overrides.snoozedOccurrences ?? {}),
+            [ptr.canonicalKey]:
+              snoozeUntilIso ||
+              new Date(parseIsoMs(sources.nowIso) + (sources.retryCooldownMs ?? DEFAULT_RETRY_COOLDOWN_MS)).toISOString(),
+          }
+        : overrides.snoozedOccurrences,
+    pausedOccurrences:
+      action === 'pause'
+        ? { ...(overrides.pausedOccurrences ?? {}), [ptr.canonicalKey]: sources.nowIso }
+        : overrides.pausedOccurrences,
     cancelledOccurrences:
       action === 'cancel'
         ? { ...overrides.cancelledOccurrences, [ptr.canonicalKey]: sources.nowIso }
@@ -2253,15 +3931,46 @@ export function releaseActiveRotationLock(params: {
       : getNextRotationOsIndex(ptr.sourceModule);
 
   const prevFairness = base.fairness ?? createEmptyFairnessAnalytics();
+  const prevBlocked = base.blockedTasks?.[ptr.canonicalKey];
+  const nextSkips = (prevBlocked?.skips ?? 0) + (action === 'skip' || action === 'cancel' ? 1 : 0);
+  const cooldownUntilIso =
+    nextSkips >= (sources.maxImmediateRetries ?? DEFAULT_MAX_IMMEDIATE_RETRIES)
+      ? new Date(parseIsoMs(sources.nowIso) + (sources.retryCooldownMs ?? DEFAULT_RETRY_COOLDOWN_MS)).toISOString()
+      : null;
+
   const releasedState: SequentialRotationState = {
     ...base,
     activePointer: null,
     nextOsIndex,
     userOverrides: nextOverrides,
+    blockedTasks: {
+      ...(base.blockedTasks ?? {}),
+      [ptr.canonicalKey]: {
+        canonicalKey: ptr.canonicalKey,
+        sourceOs: ptr.sourceModule,
+        sourceTaskId: ptr.sourceRecordId,
+        skips: nextSkips,
+        blocks: prevBlocked?.blocks ?? 0,
+        failedAssignments: prevBlocked?.failedAssignments ?? 0,
+        lastAttemptAt: sources.nowIso,
+        cooldownUntilIso,
+        reason: action === 'reschedule' ? `Rescheduled to ${targetDate || 'later'}.` : `Explicitly ${action}ed by user.`,
+      },
+    },
     fairness: {
       ...prevFairness,
       skippedCount: prevFairness.skippedCount + (action === 'skip' || action === 'cancel' ? 1 : 0),
     },
+    lifecycleAuditLog: appendLifecycleAudit(base.lifecycleAuditLog, {
+      eventType: action === 'snooze' || action === 'pause' ? 'skip' : action,
+      sourceOs: ptr.sourceModule,
+      sourceTaskId: ptr.sourceRecordId,
+      occurrenceKey: ptr.occurrenceKey,
+      cursorBefore: base.nextOsIndex,
+      cursorAfter: nextOsIndex,
+      timestamp: sources.nowIso,
+      note: `Released lock (${action})${targetDate ? ` -> ${targetDate}` : ''}.`,
+    }),
     version: base.version + 1,
     updatedAt: sources.nowIso,
   };
@@ -2276,9 +3985,13 @@ export function releaseActiveRotationLock(params: {
   const reason: RotationResolutionReason =
     action === 'skip'
       ? 'lock_released_skipped'
-      : action === 'cancel'
-        ? 'lock_released_cancelled'
-        : 'lock_released_rescheduled';
+      : action === 'snooze'
+        ? 'lock_released_snoozed'
+        : action === 'pause'
+          ? 'lock_released_paused'
+          : action === 'cancel'
+            ? 'lock_released_cancelled'
+            : 'lock_released_rescheduled';
 
   return {
     ...resolved,
@@ -2504,21 +4217,41 @@ export function completeRotationOccurrenceAndAdvance(params: {
 
   // Verify completion against live source OS unless caller already confirmed source write
   const active = baseState.activePointer;
-  if (active && active.canonicalKey === canonicalKey && !sourceConfirmedCompleted) {
-    const check = verifyRotationPointerInSources(active, sources);
-    if (check === 'pending') {
-      // Source OS says NOT completed yet — refuse to fake-complete or advance!
-      const resolved = resolveSequentialRotation({
-        currentState: baseState,
-        sources,
-        deviceId,
-      });
-      return {
-        ...resolved,
-        changed: false,
-        reason: 'retained_active',
-        note: `Cannot advance: ${active.sourceModule.toUpperCase()} OS source record is still incomplete.`,
-      };
+  if (!sourceConfirmedCompleted) {
+    if (active && active.canonicalKey === canonicalKey) {
+      const check = verifyRotationPointerInSources(active, sources);
+      if (check === 'pending') {
+        // Source OS says NOT completed yet — refuse to fake-complete or advance!
+        const resolved = resolveSequentialRotation({
+          currentState: baseState,
+          sources,
+          deviceId,
+        });
+        return {
+          ...resolved,
+          changed: false,
+          reason: 'retained_active',
+          note: `Cannot advance: ${active.sourceModule.toUpperCase()} OS source record is still incomplete.`,
+        };
+      }
+    } else {
+      const pendingQueues = buildAllRotationQueues(sources, {});
+      const stillPendingInSource = ROTATION_OS_ORDER.some((os) =>
+        pendingQueues[os].some((c) => c.identity.canonicalKey === canonicalKey)
+      );
+      if (stillPendingInSource) {
+        const resolved = resolveSequentialRotation({
+          currentState: baseState,
+          sources,
+          deviceId,
+        });
+        return {
+          ...resolved,
+          changed: false,
+          reason: 'retained_active',
+          note: 'Cannot complete: target source record is still incomplete in source OS.',
+        };
+      }
     }
   }
 
@@ -2551,6 +4284,16 @@ export function completeRotationOccurrenceAndAdvance(params: {
       },
       null
     ),
+    lifecycleAuditLog: appendLifecycleAudit(baseState.lifecycleAuditLog, {
+      eventType: 'completion',
+      sourceOs: targetModule,
+      sourceTaskId: canonicalKey.split(':')[1] || canonicalKey,
+      occurrenceKey: canonicalKey.split(':').slice(2).join(':') || canonicalKey,
+      cursorBefore: baseState.nextOsIndex,
+      cursorAfter: nextOsIndex,
+      timestamp: sources.nowIso,
+      note: `Verified completion for ${canonicalKey}.`,
+    }),
     previousDayIncompleteKeys: (baseState.previousDayIncompleteKeys ?? []).filter(
       (k) => k !== canonicalKey
     ),
