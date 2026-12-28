@@ -18,6 +18,10 @@ import type {
   UnifiedRankTierId,
 } from './unifiedRpgTypes.ts';
 import type { UnifiedRarity } from './unifiedAnimationQueue.ts';
+import {
+  calculateUnifiedLevelProgress,
+  computeRetroactiveSkillPoints,
+} from './unifiedRpgEngine.ts';
 import { DEFAULT_TIMEZONE, formatDateInTimezone } from '../../../lib/dateTime.ts';
 
 // ── 1. Multi-stage Achievement Evolution ────────────────────────────────────
@@ -294,7 +298,17 @@ export function unlockSkillNode(
   if (node.requiresSkillId && !unlockedSkillIds.includes(node.requiresSkillId)) {
     return { status: 'missing_dependency', state, unlockedSkillIds };
   }
-  const available = state.skillPointsTotal - state.skillPointsSpent;
+  const levelInfo = calculateUnifiedLevelProgress(state.overallXp);
+  const effectiveTotal = Math.max(
+    0,
+    Math.floor(Number.isFinite(state.skillPointsTotal) ? state.skillPointsTotal : 0),
+    computeRetroactiveSkillPoints(levelInfo.overallLevel)
+  );
+  const safeSpent = Math.max(
+    0,
+    Math.floor(Number.isFinite(state.skillPointsSpent) ? state.skillPointsSpent : 0)
+  );
+  const available = Math.max(0, effectiveTotal - safeSpent);
   if (available < node.costPoints) {
     return { status: 'insufficient_points', state, unlockedSkillIds };
   }
@@ -302,7 +316,8 @@ export function unlockSkillNode(
     status: 'unlocked',
     state: {
       ...state,
-      skillPointsSpent: state.skillPointsSpent + node.costPoints,
+      skillPointsTotal: effectiveTotal,
+      skillPointsSpent: safeSpent + node.costPoints,
     },
     unlockedSkillIds: [...unlockedSkillIds, node.id],
   };

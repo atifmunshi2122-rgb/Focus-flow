@@ -1873,19 +1873,19 @@ export async function unlockServerSkillNode(
   status: 'unlocked' | 'already_unlocked' | 'missing_dependency' | 'insufficient_points' | 'not_found';
   profile: UnifiedProfileApiResponse;
 }> {
-  const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId);
   return runUnifiedStateMutation<{
     status: 'unlocked' | 'already_unlocked' | 'missing_dependency' | 'insufficient_points' | 'not_found';
     profile: UnifiedProfileApiResponse;
   }>(db, userId, (current, tz) => {
     const res = unlockSkillNode(current.character, current.rpgState.unlockedSkillIds, skillId);
     if (res.status !== 'unlocked') {
+      const cap = computeVerifiedLegacyCoinCap(db, userId, current);
       return {
         next: current,
         changed: false,
         result: {
           status: res.status,
-          profile: buildUnifiedProfileResponse(current, new Date().toISOString(), tz, maxAllowedLegacyCoins),
+          profile: buildUnifiedProfileResponse(current, new Date().toISOString(), tz, cap),
         },
       };
     }
@@ -1897,12 +1897,13 @@ export async function unlockServerSkillNode(
         unlockedSkillIds: res.unlockedSkillIds,
       },
     };
+    const cap = computeVerifiedLegacyCoinCap(db, userId, nextState);
     return {
       next: nextState,
       changed: true,
       result: {
         status: 'unlocked',
-        profile: buildUnifiedProfileResponse(nextState, new Date().toISOString(), tz, maxAllowedLegacyCoins),
+        profile: buildUnifiedProfileResponse(nextState, new Date().toISOString(), tz, cap),
       },
     };
   });

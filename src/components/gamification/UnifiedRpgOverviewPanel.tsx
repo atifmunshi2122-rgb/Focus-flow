@@ -133,6 +133,7 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
     setBaselinePreview(null);
     setSeedBusy(false);
     setSeedError(null);
+    setSkillBusyId(null);
     setReconciling(false);
     setReconcileError(null);
   }, [uid]);
@@ -267,25 +268,51 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
   };
 
   const handleUnlockSkill = async (skillId: string) => {
-    if (skillBusyId) return;
+    if (skillBusyId || !firebaseUser?.uid || mutationsBlocked) {
+      if (!firebaseUser?.uid) {
+        showToast('Sign in to unlock server-synced skills.', 'info');
+      } else if (mutationsBlocked) {
+        showToast('Verify your server profile before unlocking skills.', 'info');
+      }
+      return;
+    }
+    const requestedUid = uid;
     setSkillBusyId(skillId);
     try {
-      const res = await api.unlockUnifiedSkill(skillId);
-      if (!res) {
-        showToast('Sign in to unlock server-synced skills.', 'info');
+      const res = await api.unlockUnifiedSkillWithResult(skillId);
+      if (activeUidRef.current !== requestedUid) return;
+      if (!res.ok || !res.data) {
+        if (res.statusCode === 401) {
+          showToast('Authentication expired. Please sign in again.', 'error');
+        } else if (res.statusCode === 0) {
+          showToast('You appear to be offline. Skill unlocks require server verification.', 'error');
+        } else {
+          showToast(res.error || 'Could not unlock skill on server. Please retry.', 'error');
+        }
         return;
       }
-      if (res.status === 'unlocked' && res.profile) {
-        setServerSnap(res.profile);
-        saveUnifiedServerSnapshot(uid, res.profile);
+
+      const payload = res.data;
+      if (payload.profile && payload.profile.ownerUid === requestedUid) {
+        setServerSnap(payload.profile);
+        saveUnifiedServerSnapshot(requestedUid, payload.profile);
+      }
+
+      if (payload.status === 'unlocked') {
         showToast('Skill unlocked and synced to your Unified RPG profile!', 'success');
-      } else if (res.status === 'missing_dependency') {
+      } else if (payload.status === 'already_unlocked') {
+        showToast('This skill is already unlocked.', 'info');
+      } else if (payload.status === 'missing_dependency') {
         showToast('Unlock the prerequisite skill first.', 'info');
-      } else if (res.status === 'insufficient_points') {
+      } else if (payload.status === 'insufficient_points') {
         showToast('Not enough Skill Points available.', 'info');
+      } else {
+        showToast('Skill node not found on server.', 'error');
       }
     } finally {
-      setSkillBusyId(null);
+      if (activeUidRef.current === requestedUid) {
+        setSkillBusyId(null);
+      }
     }
   };
 
@@ -980,9 +1007,20 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                 {CORE_SKILL_TREE.map((node) => {
                   const unlocked = unlockedSkillIds.includes(node.id);
+                  const prereqNode = node.requiresSkillId
+                    ? CORE_SKILL_TREE.find((n) => n.id === node.requiresSkillId)
+                    : undefined;
                   const prereqMet = !node.requiresSkillId || unlockedSkillIds.includes(node.requiresSkillId);
                   const canAfford = vm.skillPointsAvailable >= node.costPoints;
                   const busy = skillBusyId === node.id;
+                  const anyUnlockBusy = Boolean(skillBusyId);
+                  const disabledReason = mutationsBlocked
+                    ? 'Verify server profile before unlocking skills.'
+                    : !prereqMet && prereqNode
+                    ? `Requires ${prereqNode.name}`
+                    : !canAfford
+                    ? `Requires ${node.costPoints} SP (${vm.skillPointsAvailable} SP available)`
+                    : undefined;
                   return (
                     <div
                       key={node.id}
@@ -992,6 +1030,7 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
                         <div className="font-bold text-[var(--ff-text-primary)]">{node.name}</div>
                         <div className="text-[11px] text-[var(--ff-text-muted)] capitalize">
                           {node.rarity} · {node.branch} mastery
+                          {prereqNode && !unlocked ? ` · Req: ${prereqNode.name}` : ''}
                         </div>
                       </div>
                       <div className="flex items-center justify-between gap-2">
@@ -1004,11 +1043,19 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
                           <ThemeButton
                             size="sm"
                             variant="secondary"
-                            disabled={!prereqMet || !canAfford || busy || mutationsBlocked}
-                            title={mutationsBlocked ? 'Verify server profile before unlocking skills.' : undefined}
+                            disabled={!prereqMet || !canAfford || anyUnlockBusy || mutationsBlocked || vm.isLoading}
+                            title={disabledReason}
                             onClick={() => void handleUnlockSkill(node.id)}
                           >
-                            {busy ? 'Unlocking…' : !prereqMet ? 'Locked' : `Unlock (${node.costPoints} SP)`}
+                            {busy
+                              ? 'Unlocking…'
+                              : mutationsBlocked
+                              ? 'Offline / Unverified'
+                              : !prereqMet
+                              ? 'Locked (Prereq)'
+                              : !canAfford
+                              ? `Need ${node.costPoints} SP`
+                              : `Unlock (${node.costPoints} SP)`}
                           </ThemeButton>
                         )}
                       </div>

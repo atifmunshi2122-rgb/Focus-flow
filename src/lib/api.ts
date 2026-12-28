@@ -4512,12 +4512,53 @@ export const api = {
     profile: import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot;
   } | null> => {
     try {
-      return await request('/gamification/unified-skills/unlock', {
-        method: 'POST',
-        body: JSON.stringify({ skillId }),
-      });
+      return await request(
+        '/gamification/unified-skills/unlock',
+        {
+          method: 'POST',
+          body: JSON.stringify({ skillId }),
+        },
+        { timeoutMs: 20_000, retry: 'never' }
+      );
     } catch {
       return null;
+    }
+  },
+
+  unlockUnifiedSkillWithResult: async (
+    skillId: string
+  ): Promise<{
+    ok: boolean;
+    statusCode: number;
+    error?: string;
+    data?: {
+      status: 'unlocked' | 'already_unlocked' | 'missing_dependency' | 'insufficient_points' | 'not_found';
+      profile?: import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot;
+    };
+  }> => {
+    try {
+      const data = await request<{
+        status: 'unlocked' | 'already_unlocked' | 'missing_dependency' | 'insufficient_points' | 'not_found';
+        profile?: import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot;
+      }>(
+        '/gamification/unified-skills/unlock',
+        {
+          method: 'POST',
+          body: JSON.stringify({ skillId }),
+        },
+        { timeoutMs: 20_000, retry: 'never' }
+      );
+      return { ok: true, statusCode: 200, data };
+    } catch (err) {
+      const anyErr = (err && typeof err === 'object' ? err : {}) as {
+        status?: number;
+        message?: string;
+      };
+      return {
+        ok: false,
+        statusCode: typeof anyErr.status === 'number' ? anyErr.status : 0,
+        error: err instanceof Error ? err.message : 'Failed to unlock skill node.',
+      };
     }
   },
 
