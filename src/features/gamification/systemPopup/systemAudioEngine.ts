@@ -83,6 +83,21 @@ export interface SystemAudioPrefs {
   muted: boolean;
 }
 
+export interface VoiceStartupDiagnostics {
+  attemptId: number;
+  voicesCount: number;
+  selectedVoiceName: string | null;
+  selectedVoiceLang: string | null;
+  synthPausedBefore: boolean;
+  synthPendingBefore: boolean;
+  synthSpeakingBefore: boolean;
+  onstartLatencyMs: number | null;
+  errorCode: string | null;
+  timedOut: boolean;
+  isAutoplayAttempt: boolean;
+  recordedAt: string;
+}
+
 export interface SystemAudioEngineState {
   contextState: 'uninitialized' | 'running' | 'suspended' | 'unsupported';
   /** Web Audio / AudioContext autoplay block state ONLY (never mutated by TTS). */
@@ -100,6 +115,7 @@ export interface SystemAudioEngineState {
   availableVoicePackCues: SystemAudioCue[];
   lastPlaybackSource: 'none' | 'mp3' | 'tts' | 'sfx_only' | 'muted' | 'blocked';
   lastPlaybackError: VoiceFailureCode | null;
+  lastVoiceDiagnostics?: VoiceStartupDiagnostics | null;
 }
 
 export interface VoiceAttemptResult {
@@ -243,8 +259,12 @@ export function describeSystemVoiceFailure(code: VoiceFailureCode | string | nul
       return 'This browser does not support built-in speech synthesis.';
     case 'not-allowed':
       return 'Browser blocked speech playback. Click Enable Voice or Test System Voice again.';
-    case 'speech_start_timeout':
-      return 'The browser did not start speech. Check tab audio/OS voice settings and try Test Voice again.';
+    case 'speech_start_timeout': {
+      const diag = lastVoiceDiagnostics
+        ? ` (${formatVoiceStartupDiagnostics(lastVoiceDiagnostics)})`
+        : '';
+      return `The browser did not start speech. Check tab audio/OS voice settings and try Test Voice again.${diag}`;
+    }
     case 'audio-busy':
       return 'Speech engine is currently busy. Please try again in a moment.';
     case 'voice-unavailable':
@@ -274,6 +294,7 @@ let speechStatus: VoiceAttemptStatus = 'idle';
 let lastSpeechAttemptId = 0;
 let lastPlaybackSource: SystemAudioEngineState['lastPlaybackSource'] = 'none';
 let lastPlaybackError: VoiceFailureCode | null = null;
+let lastVoiceDiagnostics: VoiceStartupDiagnostics | null = null;
 let gestureListenerInstalled = false;
 let voicesPreloadInstalled = false;
 let cachedVoices: SpeechSynthesisVoice[] = [];
@@ -348,7 +369,25 @@ export function getSystemAudioEngineState(): SystemAudioEngineState {
     availableVoicePackCues,
     lastPlaybackSource,
     lastPlaybackError,
+    lastVoiceDiagnostics,
   };
+}
+
+export function getLastVoiceStartupDiagnostics(): VoiceStartupDiagnostics | null {
+  return lastVoiceDiagnostics ? { ...lastVoiceDiagnostics } : null;
+}
+
+export function formatVoiceStartupDiagnostics(diag: VoiceStartupDiagnostics): string {
+  const parts = [
+    `voices=${diag.voicesCount}`,
+    `voice=${diag.selectedVoiceName || 'default'}`,
+    `paused=${diag.synthPausedBefore}`,
+    `pending=${diag.synthPendingBefore}`,
+  ];
+  if (diag.onstartLatencyMs !== null) parts.push(`start=${diag.onstartLatencyMs}ms`);
+  if (diag.errorCode) parts.push(`err=${diag.errorCode}`);
+  if (diag.timedOut) parts.push('timedOut=true');
+  return parts.join(', ');
 }
 
 function emitAudioState(): void {
@@ -383,6 +422,7 @@ export function resetSystemAudioEngineForTests(): void {
   reverbBuffer = null;
   audioContextBlocked = false;
   speechAutoplayBlocked = false;
+  lastVoiceDiagnostics = null;
   isSpeaking = false;
   speechStatus = 'idle';
   lastSpeechAttemptId = 0;
@@ -936,6 +976,9 @@ function speakWithBrowserTts(
 
   try {
     const synth = window.speechSynthesis;
+    const synthPausedBefore = Boolean((synth as unknown as { paused?: boolean }).paused);
+    const synthPendingBefore = Boolean(synth.pending);
+    const synthSpeakingBefore = Boolean(synth.speaking);
 
     // Make this attempt current BEFORE cancel(), since native cancel() can synchronously
     // dispatch an onerror('canceled') or onend callback on the previous utterance.
@@ -945,7 +988,7 @@ function speakWithBrowserTts(
     lastPlaybackError = null;
     // Do NOT clear autoplayBlocked optimistically; utter.onstart confirms real playback.
 
-    if (synth.speaking || synth.pending) {
+    if (synthSpeakingBefore || synthPendingBefore) {
       try {
         synth.cancel();
       } catch {
@@ -974,11 +1017,33 @@ function speakWithBrowserTts(
     utter.pitch = clampRange(prefs.voicePitch, 0.5, 1.5, 0.74);
     utter.volume = clamp01(prefs.masterVolume * prefs.voiceVolume, 0.8);
 
+    const speakIssuedAtMs = Date.now();
+    lastVoiceDiagnostics = {
+      attemptId,
+      voicesCount: voices.length,
+      selectedVoiceName: preferred?.name ?? null,
+      selectedVoiceLang: utter.lang ?? null,
+      synthPausedBefore,
+      synthPendingBefore,
+      synthSpeakingBefore,
+      onstartLatencyMs: null,
+      errorCode: null,
+      timedOut: false,
+      isAutoplayAttempt,
+      recordedAt: new Date(speakIssuedAtMs).toISOString(),
+    };
+
     let started = false;
 
     utter.onstart = () => {
       if (!isCurrentAttempt()) return;
       started = true;
+      if (lastVoiceDiagnostics && lastVoiceDiagnostics.attemptId === attemptId) {
+        lastVoiceDiagnostics = {
+          ...lastVoiceDiagnostics,
+          onstartLatencyMs: Math.max(0, Date.now() - speakIssuedAtMs),
+        };
+      }
       clearSpeechStartGuard();
       isSpeaking = true;
       speechStatus = 'speaking';
@@ -1009,6 +1074,12 @@ function speakWithBrowserTts(
       clearSpeechStartGuard();
       isSpeaking = false;
       const errCode = (ev as unknown as { error?: string })?.error;
+      if (lastVoiceDiagnostics && lastVoiceDiagnostics.attemptId === attemptId) {
+        lastVoiceDiagnostics = {
+          ...lastVoiceDiagnostics,
+          errorCode: errCode ?? 'unknown',
+        };
+      }
       if (errCode === 'canceled' || errCode === 'interrupted') {
         speechStatus = 'cancelled';
         lastPlaybackSource = 'none';
@@ -1037,6 +1108,12 @@ function speakWithBrowserTts(
     speechStartGuardTimer = setTimeout(() => {
       speechStartGuardTimer = null;
       if (!isCurrentAttempt() || started) return;
+      if (lastVoiceDiagnostics && lastVoiceDiagnostics.attemptId === attemptId) {
+        lastVoiceDiagnostics = {
+          ...lastVoiceDiagnostics,
+          timedOut: true,
+        };
+      }
       isSpeaking = false;
       if (isAutoplayAttempt) {
         speechStatus = 'blocked';
