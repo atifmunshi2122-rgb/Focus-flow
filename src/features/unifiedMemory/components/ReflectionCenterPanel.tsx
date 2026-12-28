@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bookmark,
   CheckCircle2,
@@ -50,7 +50,13 @@ export const ReflectionCenterPanel: React.FC<ReflectionCenterPanelProps> = ({ ui
   const [lessonText, setLessonText] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
+  useEffect(() => {
+    setStore(loadUnifiedMemoryStore(uid));
+    setStatusMessage(null);
+  }, [uid]);
+
   const commit = (next: UnifiedMemoryStore, msg?: string) => {
+    if (next.userId && uid && next.userId !== uid) return;
     saveUnifiedMemoryStore(uid, next);
     setStore({ ...next });
     if (msg) setStatusMessage(msg);

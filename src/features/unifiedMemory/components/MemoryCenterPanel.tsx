@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -79,7 +79,13 @@ export const MemoryCenterPanel: React.FC<MemoryCenterPanelProps> = ({ uid }) => 
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [governor] = useState(() => createMemoryBudgetGovernor());
 
+  useEffect(() => {
+    setStore(loadUnifiedMemoryStore(uid));
+    setStatusMessage(null);
+  }, [uid]);
+
   const commit = (next: UnifiedMemoryStore) => {
+    if (next.userId && uid && next.userId !== uid) return;
     const saved = saveUnifiedMemoryStore(uid, next);
     setStore(saved);
   };

@@ -4912,6 +4912,7 @@ export const api = {
       loadSystemPopupState,
       reconcileAuthoritativeXP,
       recordVerifiedActivityForQuests,
+      removePendingOfflineActivity,
     } = await import('../features/gamification/systemPopup/systemPopupStore.ts');
     const state = loadSystemPopupState(uid);
     const pending = [...(state.pendingOfflineSources ?? [])];
@@ -4930,12 +4931,16 @@ export const api = {
           method: 'POST',
           body: JSON.stringify({ source, sourceId }),
         })) as import('../features/gamification/types.ts').AwardXPResponse | null;
-        if (res && res.awarded) {
-          if (res.profile && typeof res.profile.totalXP === 'number') {
-            reconcileAuthoritativeXP(uid, res.profile.totalXP, res.newLevel);
+        if (res) {
+          if (res.awarded) {
+            if (res.profile && typeof res.profile.totalXP === 'number') {
+              reconcileAuthoritativeXP(uid, res.profile.totalXP, res.newLevel);
+            }
+            recordVerifiedActivityForQuests(uid, source, sourceId);
+            replayed += 1;
           }
-          recordVerifiedActivityForQuests(uid, source, sourceId);
-          replayed += 1;
+          // Always remove from pendingOfflineSources once server responds authoritatively (including already-processed)
+          removePendingOfflineActivity(uid, source, sourceId);
         }
       } catch {
         // Still offline or transient error; leave in pendingOfflineSources for next retry

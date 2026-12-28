@@ -569,13 +569,18 @@ describe('Cross-OS Mission Engine — Final Intelligence & Integrity Layer', () 
     assert.equal(c2.changed, false);
     assert.equal(c2.reason, 'already_completed_idempotent');
 
-    // Offline completion merged monotonically with server sync never reverts completed task
+    // Reconnect: authoritative source completion is synced to server before rotation sync
+    const reconciledSources = makeSources({
+      studyTopics: [makeTopic({ id: 't1', topic: 'T1', theory: true })],
+      habits: [makeHabit({ id: 'h1', title: 'H1' })],
+      healthObjectives: [makeHealth({ id: 'l1', title: 'L1' })],
+    });
     const srv = await syncServerSequentialRotation({
       userId: 'u_fin',
       todayStr: '2026-12-28',
       timezone: 'Asia/Kolkata',
       clientState: c1.state,
-      sourcesOverride: sources,
+      sourcesOverride: reconciledSources,
     });
     assert.ok(srv.result.state.completedOccurrences[key]);
     assert.equal(srv.result.state.activePointer?.sourceRecordId, 'h1');

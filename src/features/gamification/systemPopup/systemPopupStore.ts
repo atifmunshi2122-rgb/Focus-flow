@@ -1204,6 +1204,26 @@ export function recordVerifiedActivityForQuests(
   return state;
 }
 
+export function removePendingOfflineActivity(
+  uid: string | null | undefined,
+  source: string,
+  sourceId: string
+): SystemPopupState {
+  const state = loadSystemPopupState(uid);
+  const sourceKey = `${source}:${sourceId}`;
+  const canonicalKey = normalizeCanonicalPopupSourceKey(source, sourceId);
+  const prev = state.pendingOfflineSources ?? [];
+  const filtered = prev.filter((k) => k !== sourceKey && k !== canonicalKey);
+  if (filtered.length === prev.length) return state;
+  const next: SystemPopupState = {
+    ...state,
+    pendingOfflineSources: filtered,
+    updatedAt: new Date().toISOString(),
+  };
+  saveSystemPopupState(next);
+  return next;
+}
+
 export function updateSystemPopupPrefs(
   uid: string | null | undefined,
   patch: Partial<SystemPopupPrefs>

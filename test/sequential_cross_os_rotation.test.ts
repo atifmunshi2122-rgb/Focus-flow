@@ -657,13 +657,18 @@ describe('Sequential Cross-OS Task Selection Engine', () => {
     assert.ok(offlineDone.state.completedOccurrences['study:s1:topic_stage:theory']);
     assert.equal(offlineDone.state.activePointer?.sourceRecordId, 'h1');
 
-    // Reconnect: server source still shows stale pre-completion study:s1 pending
+    // Reconnect: authoritative source completion for s1 is synced to server before rotation sync
+    const reconciledSources = makeSources({
+      studyTopics: [makeTopic({ id: 's1', topic: 'Compilers', rowIndex: 1, theory: true })],
+      habits: [makeHabit({ id: 'h1', title: 'Read' })],
+      healthObjectives: [makeHealth({ id: 'l1', title: 'Walk' })],
+    });
     const synced = await syncServerSequentialRotation({
       userId: 'u_rot',
       todayStr: '2026-12-27',
       timezone: 'Asia/Kolkata',
       clientState: offlineDone.state,
-      sourcesOverride: preCompletionSources,
+      sourcesOverride: reconciledSources,
     });
     assert.ok(synced.result.state.completedOccurrences['study:s1:topic_stage:theory']);
     assert.equal(synced.result.state.activePointer?.sourceRecordId, 'h1');

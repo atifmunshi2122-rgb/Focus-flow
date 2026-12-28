@@ -313,6 +313,11 @@ export function resolvePersonalRoutineForDate(
         .filter((e) => e.type === 'allow_flexible_block' && e.targetBlockId)
         .map((e) => e.targetBlockId as string)
     );
+    const allowedFlexiblePrev = new Set(
+      prevExceptions
+        .filter((e) => e.type === 'allow_flexible_block' && e.targetBlockId)
+        .map((e) => e.targetBlockId as string)
+    );
     const overriddenToday = new Map<string, RoutineBlockConfig>();
     for (const ex of todayExceptions) {
       if (ex.type === 'override_block' && ex.targetBlockId && ex.overrideBlock) {
@@ -345,7 +350,10 @@ export function resolvePersonalRoutineForDate(
       const isFlexibleAllowed =
         blk.protectionType === 'available_window' ||
         (blk.protectionType === 'protected_flexible' &&
-          (Boolean(blk.userApprovedException) || allowedFlexibleToday.has(blk.id)));
+          (Boolean(blk.userApprovedException) ||
+            (isFromYesterdaySpillover
+              ? allowedFlexiblePrev.has(blk.id)
+              : allowedFlexibleToday.has(blk.id))));
 
       intervals.push({
         id: `routine:${uid}:${dateStr}:${blk.id}${isFromYesterdaySpillover ? ':cont' : ''}`,

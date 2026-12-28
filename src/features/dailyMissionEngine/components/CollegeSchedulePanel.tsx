@@ -800,8 +800,16 @@ export const CollegeSchedulePanel: React.FC<CollegeSchedulePanelProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            const nowZoned = new Date();
-                            const hhmm = `${String(nowZoned.getHours()).padStart(2, '0')}:${String(nowZoned.getMinutes()).padStart(2, '0')}`;
+                            const tz = config.timezone || 'Asia/Kolkata';
+                            const parts = new Intl.DateTimeFormat('en-GB', {
+                              timeZone: tz,
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              hour12: false,
+                            }).formatToParts(new Date());
+                            const hh = parts.find((p) => p.type === 'hour')?.value ?? '00';
+                            const mm = parts.find((p) => p.type === 'minute')?.value ?? '00';
+                            const hhmm = `${hh}:${mm}`;
                             const next = applyClassDelayOrEarlyFinish(config, {
                               dateStr: todayResolved.dateStr,
                               targetBlockId: blk.sourceBlockId,
