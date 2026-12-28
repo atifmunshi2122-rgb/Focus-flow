@@ -311,6 +311,7 @@ test('4. P1 Recurring Quest Reset & 0 XP Double-Mint: daily resets next UTC day,
   clearMemoryUnifiedStatesForTests();
   const db = createEmptyDb();
   const uid = 'guest_cutover_quest_1';
+  db.userSettings.push({ userId: uid, timezone: 'UTC' } as never);
 
   // Compute dynamic UTC timestamps so tests remain deterministic on any calendar date
   const now = new Date();

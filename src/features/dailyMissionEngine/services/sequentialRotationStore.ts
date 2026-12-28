@@ -24,14 +24,21 @@ import {
   markRotationSessionAbandoned,
   mergeRotationStatesMonotonic,
   releaseActiveRotationLock,
+  reopenRotationOccurrence,
   resolveSequentialRotation,
   sanitizeRotationState,
   selectManualRotationOverride,
   updateRotationManualOrdering,
 } from '../engine/sequentialRotation.ts';
+import {
+  DEFAULT_SEQUENTIAL_SELECTOR_FLAG,
+  triggerEmergencyKillSwitch,
+  type SequentialSelectorFeatureFlag,
+} from '../engine/sequentialRolloutAndSimulation.ts';
 
 const ROTATION_STORAGE_PREFIX = 'ff_life_os_seq_rotation_v1_';
 const ROTATION_PENDING_PREFIX = 'ff_life_os_seq_rotation_pending_v1_';
+const ROTATION_FLAG_PREFIX = 'ff_life_os_seq_flag_v1_';
 const ROTATION_CHANNEL_NAME = 'ff_seq_rotation_sync_v1';
 export const ROTATION_UPDATED_EVENT = 'ff-sequential-rotation-updated';
 
@@ -202,6 +209,61 @@ export function hasPendingRotationServerSync(uid: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function loadSequentialSelectorFlag(uid: string): SequentialSelectorFeatureFlag {
+  const owner = safeUid(uid);
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return { ...DEFAULT_SEQUENTIAL_SELECTOR_FLAG };
+  }
+  try {
+    const raw = window.localStorage.getItem(`${ROTATION_FLAG_PREFIX}${owner}`);
+    if (!raw) return { ...DEFAULT_SEQUENTIAL_SELECTOR_FLAG };
+    const parsed = JSON.parse(raw) as Partial<SequentialSelectorFeatureFlag>;
+    const validModes = new Set(['development', 'test', 'shadow', 'active', 'legacy_fallback']);
+    return {
+      mode: parsed.mode && validModes.has(parsed.mode) ? parsed.mode : 'shadow',
+      killSwitch: Boolean(parsed.killSwitch),
+      enabledUserIds: Array.isArray(parsed.enabledUserIds) ? parsed.enabledUserIds : undefined,
+      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
+    };
+  } catch {
+    return { ...DEFAULT_SEQUENTIAL_SELECTOR_FLAG };
+  }
+}
+
+export function saveSequentialSelectorFlag(
+  uid: string,
+  patch: Partial<Omit<SequentialSelectorFeatureFlag, 'updatedAt'>>
+): SequentialSelectorFeatureFlag {
+  const owner = safeUid(uid);
+  const current = loadSequentialSelectorFlag(owner);
+  const next: SequentialSelectorFeatureFlag = {
+    ...current,
+    ...patch,
+    updatedAt: new Date().toISOString(),
+  };
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.setItem(`${ROTATION_FLAG_PREFIX}${owner}`, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  }
+  return next;
+}
+
+export function engageSequentialKillSwitch(uid: string): SequentialSelectorFeatureFlag {
+  const owner = safeUid(uid);
+  const next = triggerEmergencyKillSwitch(loadSequentialSelectorFlag(owner));
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.setItem(`${ROTATION_FLAG_PREFIX}${owner}`, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  }
+  return next;
 }
 
 export function toMinimalHealthScheduleInputs(
@@ -393,6 +455,31 @@ export async function markSessionAbandonedLocally(params: {
   });
 }
 
+export async function reopenOccurrenceLocally(params: {
+  canonicalKey: string;
+  sources: RotationSourceDataset;
+  requestId?: string | null;
+  sourceConfirmedReopened?: boolean;
+}): Promise<RotationResolutionResult> {
+  const owner = safeUid(params.sources.userId);
+  return withRotationMutex(owner, async () => {
+    const current = loadPersistedRotationState(owner, params.sources.todayStr);
+    const res = reopenRotationOccurrence({
+      currentState: current,
+      canonicalKey: params.canonicalKey,
+      sources: { ...params.sources, userId: owner },
+      requestId: params.requestId,
+      sourceConfirmedReopened: params.sourceConfirmedReopened,
+    });
+    if (!res.changed) return res;
+    const persisted = savePersistedRotationState(owner, res.state, {
+      pendingServerSync: true,
+      notifyTabs: true,
+    });
+    return { ...res, state: persisted };
+  });
+}
+
 /**
  * Local atomic completion + cursor advance (used after source OS confirms completion).
  */
@@ -454,6 +541,7 @@ export async function syncSequentialRotation(params: {
       skippedOs: localResult.skippedOs,
       reason: localResult.reason,
       note: localResult.note,
+      transparency: localResult.transparency ?? null,
       verificationSource: 'client_local',
       pendingServerSync: hasPendingRotationServerSync(owner),
       syncedAt: null,
@@ -508,6 +596,7 @@ export async function syncSequentialRotation(params: {
       skippedOs: reconciled.skippedOs,
       reason: reconciled.reason,
       note: reconciled.note,
+      transparency: reconciled.transparency ?? null,
       verificationSource: data.verificationSource ?? 'server_local_db',
       pendingServerSync: false,
       syncedAt: data.syncedAt ?? params.sources.nowIso,
@@ -524,6 +613,7 @@ export async function syncSequentialRotation(params: {
       skippedOs: localResult.skippedOs,
       reason: localResult.reason,
       note: localResult.note,
+      transparency: localResult.transparency ?? null,
       verificationSource: 'client_local',
       pendingServerSync: true,
       syncedAt: null,
@@ -569,6 +659,7 @@ export async function reportRotationCompletionToServer(params: {
       skippedOs: localDone.skippedOs,
       reason: localDone.reason,
       note: localDone.note,
+      transparency: localDone.transparency ?? null,
       verificationSource: 'client_local',
       pendingServerSync: true,
       syncedAt: null,
@@ -619,6 +710,7 @@ export async function reportRotationCompletionToServer(params: {
       skippedOs: reconciled.skippedOs,
       reason: reconciled.reason,
       note: reconciled.note,
+      transparency: reconciled.transparency ?? null,
       verificationSource: data.verificationSource ?? 'server_local_db',
       pendingServerSync: false,
       syncedAt: data.syncedAt ?? params.sources.nowIso,
@@ -631,6 +723,7 @@ export async function reportRotationCompletionToServer(params: {
       skippedOs: localDone.skippedOs,
       reason: localDone.reason,
       note: localDone.note,
+      transparency: localDone.transparency ?? null,
       verificationSource: 'client_local',
       pendingServerSync: true,
       syncedAt: null,

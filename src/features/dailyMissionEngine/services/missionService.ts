@@ -54,10 +54,16 @@ import type {
   RotationSyncEnvelope,
 } from '../types/sequentialRotation.types.ts';
 import {
+  loadPersistedRotationState,
+  loadSequentialSelectorFlag,
   reportRotationCompletionToServer,
   releaseRotationLockLocally,
   syncSequentialRotation,
 } from './sequentialRotationStore.ts';
+import {
+  resolveEffectiveSelectorMode,
+  runSequentialShadowEvaluation,
+} from '../engine/sequentialRolloutAndSimulation.ts';
 import type { AuthoritativeSourceRecord } from '../engine/sourceConflictResolver.ts';
 import {
   missionCompletionCoordinator,
@@ -365,10 +371,41 @@ export async function loadDailyMissionBoard(params: {
     habits,
     healthObjectives,
   };
-  const rotation = await syncSequentialRotation({
-    sources: rotationSources,
-    allowServerSync: !isOffline,
+  const selectorMode = resolveEffectiveSelectorMode({
+    flag: loadSequentialSelectorFlag(userId),
+    userId,
   });
+  let rotation: RotationSyncEnvelope | null = null;
+  if (selectorMode.activeOwner === 'sequential') {
+    rotation = await syncSequentialRotation({
+      sources: rotationSources,
+      allowServerSync: !isOffline,
+    });
+  } else if (selectorMode.isShadowOnly) {
+    const existingState = loadPersistedRotationState(userId, todayStr);
+    const shadow = runSequentialShadowEvaluation({
+      currentState: existingState,
+      sources: rotationSources,
+      activeLegacyMissionId: board.criticalDirectives[0]?.missionId ?? null,
+    });
+    rotation = {
+      state: existingState,
+      activeMission: null,
+      counts: {
+        study: studyTopics.filter((t) => !t.deletedAt && !(t.theory && t.practice && t.pyq)).length,
+        habit: habits.filter((h) => !h.archived && !h.deletedAt).length,
+        health: healthObjectives.filter((o) => !o.archived && !o.deletedAt).length,
+      },
+      skippedOs: [],
+      reason: 'retained_active',
+      note: shadow.predictedCanonicalKey
+        ? `Shadow preview: next predicted ${shadow.predictedOs?.toUpperCase()} (${shadow.predictedSourceId}); legacy board remains active.`
+        : 'Shadow preview active; legacy board remains active.',
+      verificationSource: 'client_local',
+      pendingServerSync: false,
+      syncedAt: null,
+    };
+  }
 
   const usedStale = Boolean(isOffline || errors.length > 0);
   return {

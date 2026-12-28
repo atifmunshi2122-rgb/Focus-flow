@@ -32,6 +32,7 @@ import {
   createInitialRotationState,
   mergeRotationStatesMonotonic,
   releaseActiveRotationLock,
+  reopenRotationOccurrence,
   resolveSequentialRotation,
   sanitizeRotationState,
   selectManualRotationOverride,
@@ -43,6 +44,94 @@ import { isDurableFirebaseUserId } from './gamificationFirestoreStore.js';
 const ROTATION_DOC_ID = 'daily_mission_rotation';
 const memoryRotationStates = new Map<string, SequentialRotationState>();
 const serverUserLocks = new Map<string, Promise<unknown>>();
+
+export const MISSION_QUERY_LIMITS = {
+  studySubjects: 100,
+  studyTopics: 500,
+  studyPlanTasks: 300,
+  studyRevisions: 300,
+  habits: 200,
+} as const;
+
+export interface MissionRotationTelemetrySnapshot {
+  totalSelections: number;
+  assignmentSuccessCount: number;
+  assignmentFailureCount: number;
+  duplicatePreventedCount: number;
+  staleRejectedCount: number;
+  shadowDivergenceCount: number;
+  totalDbReads: number;
+  totalDbWrites: number;
+  lastLatencyMs: number;
+  avgLatencyMs: number;
+  maxLatencyMs: number;
+  lastCandidateQueueSize: number;
+  perOsDistribution: Record<RotationOsId, number>;
+}
+
+const telemetryState: MissionRotationTelemetrySnapshot = {
+  totalSelections: 0,
+  assignmentSuccessCount: 0,
+  assignmentFailureCount: 0,
+  duplicatePreventedCount: 0,
+  staleRejectedCount: 0,
+  shadowDivergenceCount: 0,
+  totalDbReads: 0,
+  totalDbWrites: 0,
+  lastLatencyMs: 0,
+  avgLatencyMs: 0,
+  maxLatencyMs: 0,
+  lastCandidateQueueSize: 0,
+  perOsDistribution: { study: 0, habit: 0, health: 0 },
+};
+
+export function getMissionRotationTelemetrySnapshot(): MissionRotationTelemetrySnapshot {
+  return {
+    ...telemetryState,
+    perOsDistribution: { ...telemetryState.perOsDistribution },
+  };
+}
+
+export function recordShadowDivergenceTelemetry(diverged: boolean): void {
+  if (diverged) telemetryState.shadowDivergenceCount += 1;
+}
+
+function recordRotationOperationTelemetry(params: {
+  latencyMs: number;
+  dbReads: number;
+  dbWrites: number;
+  result: RotationResolutionResult;
+}): void {
+  const { latencyMs, dbReads, dbWrites, result } = params;
+  telemetryState.totalSelections += 1;
+  telemetryState.totalDbReads += dbReads;
+  telemetryState.totalDbWrites += dbWrites;
+  telemetryState.lastLatencyMs = Math.round(latencyMs * 100) / 100;
+  telemetryState.maxLatencyMs = Math.max(telemetryState.maxLatencyMs, telemetryState.lastLatencyMs);
+  telemetryState.avgLatencyMs =
+    Math.round(
+      ((telemetryState.avgLatencyMs * (telemetryState.totalSelections - 1) + latencyMs) /
+        telemetryState.totalSelections) *
+        100
+    ) / 100;
+  telemetryState.lastCandidateQueueSize =
+    result.queues.counts.study + result.queues.counts.habit + result.queues.counts.health;
+
+  if (result.reason === 'deferred_stale_source') {
+    telemetryState.staleRejectedCount += 1;
+    telemetryState.assignmentFailureCount += 1;
+  } else if (result.reason === 'already_completed_idempotent' || result.reason === 'retained_active') {
+    telemetryState.duplicatePreventedCount += 1;
+  } else if (result.activeMission) {
+    telemetryState.assignmentSuccessCount += 1;
+    const os = result.state.activePointer?.sourceModule;
+    if (os) {
+      telemetryState.perOsDistribution[os] += 1;
+    }
+  } else if (result.reason === 'blocked_by_active_lock' || result.reason === 'override_rejected_ineligible') {
+    telemetryState.assignmentFailureCount += 1;
+  }
+}
 
 async function withServerUserLock<T>(userId: string, fn: () => Promise<T>): Promise<T> {
   const prev = serverUserLocks.get(userId) ?? Promise.resolve();
@@ -67,6 +156,19 @@ async function withServerUserLock<T>(userId: string, fn: () => Promise<T>): Prom
 export function resetMemoryRotationStatesForTests(): void {
   memoryRotationStates.clear();
   serverUserLocks.clear();
+  telemetryState.totalSelections = 0;
+  telemetryState.assignmentSuccessCount = 0;
+  telemetryState.assignmentFailureCount = 0;
+  telemetryState.duplicatePreventedCount = 0;
+  telemetryState.staleRejectedCount = 0;
+  telemetryState.shadowDivergenceCount = 0;
+  telemetryState.totalDbReads = 0;
+  telemetryState.totalDbWrites = 0;
+  telemetryState.lastLatencyMs = 0;
+  telemetryState.avgLatencyMs = 0;
+  telemetryState.maxLatencyMs = 0;
+  telemetryState.lastCandidateQueueSize = 0;
+  telemetryState.perOsDistribution = { study: 0, habit: 0, health: 0 };
 }
 
 export function normalizeMinimalHealthInputs(
@@ -120,6 +222,7 @@ async function loadAuthoritativeServerSources(params: {
 }): Promise<{
   dataset: RotationSourceDataset;
   verificationSource: 'server_firestore' | 'server_local_db';
+  dbReads: number;
 }> {
   const { userId, todayStr, timezone, nowIso } = params;
   const healthObjectives = normalizeMinimalHealthInputs(userId, params.healthObjectives);
@@ -128,15 +231,18 @@ async function loadAuthoritativeServerSources(params: {
     const adminDb = getAdminFirestore();
     const userRef = adminDb.collection('users').doc(userId);
     const [subjSnap, topicSnap, planTaskSnap, revSnap, habitSnap] = await Promise.all([
-      userRef.collection('study_subjects').get(),
-      userRef.collection('study_topics').get(),
-      userRef.collection('study_plan_tasks').get(),
-      userRef.collection('study_revisions').get(),
-      userRef.collection('habits').get(),
+      userRef.collection('study_subjects').limit(MISSION_QUERY_LIMITS.studySubjects).get(),
+      userRef.collection('study_topics').limit(MISSION_QUERY_LIMITS.studyTopics).get(),
+      userRef.collection('study_plan_tasks').limit(MISSION_QUERY_LIMITS.studyPlanTasks).get(),
+      userRef.collection('study_revisions').limit(MISSION_QUERY_LIMITS.studyRevisions).get(),
+      userRef.collection('habits').limit(MISSION_QUERY_LIMITS.habits).get(),
     ]);
+    const dbReads =
+      subjSnap.size + topicSnap.size + planTaskSnap.size + revSnap.size + habitSnap.size;
 
     return {
       verificationSource: 'server_firestore',
+      dbReads,
       dataset: {
         userId,
         todayStr,
@@ -171,6 +277,7 @@ async function loadAuthoritativeServerSources(params: {
 
   return {
     verificationSource: 'server_local_db',
+    dbReads: 5,
     dataset: {
       userId,
       todayStr,
@@ -221,12 +328,14 @@ export async function getServerRotationState(
 async function runAtomicRotationMutation(params: {
   userId: string;
   todayStr: string;
+  dbReads?: number;
   mutate: (current: SequentialRotationState) => RotationResolutionResult;
 }): Promise<{
   result: RotationResolutionResult;
   verificationSource: 'server_firestore' | 'server_local_db';
 }> {
   const { userId, todayStr, mutate } = params;
+  const startedAtMs = performance.now();
 
   if (isDurableFirebaseUserId(userId) && hasServiceAccountCredentials()) {
     const adminDb = getAdminFirestore();
@@ -235,6 +344,7 @@ async function runAtomicRotationMutation(params: {
       .doc(userId)
       .collection('settings')
       .doc(ROTATION_DOC_ID);
+    let writes = 0;
     const result = await adminDb.runTransaction(async (tx) => {
       const snap = await tx.get(ref);
       const current = snap.exists
@@ -243,8 +353,15 @@ async function runAtomicRotationMutation(params: {
       const res = mutate(current);
       if (res.changed || !snap.exists) {
         tx.set(ref, res.state);
+        writes = 1;
       }
       return res;
+    });
+    recordRotationOperationTelemetry({
+      latencyMs: performance.now() - startedAtMs,
+      dbReads: (params.dbReads ?? 0) + 1,
+      dbWrites: writes,
+      result,
     });
     return { result, verificationSource: 'server_firestore' };
   }
@@ -255,7 +372,16 @@ async function runAtomicRotationMutation(params: {
       ? sanitizeRotationState(existing, userId, todayStr)
       : createInitialRotationState(userId, todayStr);
     const result = mutate(current);
-    memoryRotationStates.set(userId, result.state);
+    const wrote = result.changed || !existing ? 1 : 0;
+    if (wrote) {
+      memoryRotationStates.set(userId, result.state);
+    }
+    recordRotationOperationTelemetry({
+      latencyMs: performance.now() - startedAtMs,
+      dbReads: (params.dbReads ?? 0) + 1,
+      dbWrites: wrote,
+      result,
+    });
     return { result, verificationSource: 'server_local_db' as const };
   });
 }
@@ -280,6 +406,7 @@ export async function syncServerSequentialRotation(params: {
     ? {
         dataset: { ...params.sourcesOverride, userId: params.userId },
         verificationSource: 'server_local_db' as const,
+        dbReads: 0,
       }
     : await loadAuthoritativeServerSources({
         userId: params.userId,
@@ -296,6 +423,7 @@ export async function syncServerSequentialRotation(params: {
   const { result, verificationSource } = await runAtomicRotationMutation({
     userId: params.userId,
     todayStr: params.todayStr,
+    dbReads: loaded.dbReads,
     mutate: (current) => {
       const merged = clientSanitized
         ? mergeRotationStatesMonotonic(current, clientSanitized)
@@ -337,6 +465,7 @@ export async function releaseServerRotationLock(params: {
     ? {
         dataset: { ...params.sourcesOverride, userId: params.userId },
         verificationSource: 'server_local_db' as const,
+        dbReads: 0,
       }
     : await loadAuthoritativeServerSources({
         userId: params.userId,
@@ -349,6 +478,7 @@ export async function releaseServerRotationLock(params: {
   const { result, verificationSource } = await runAtomicRotationMutation({
     userId: params.userId,
     todayStr: params.todayStr,
+    dbReads: loaded.dbReads,
     mutate: (current) =>
       releaseActiveRotationLock({
         currentState: current,
@@ -390,6 +520,7 @@ export async function overrideServerRotationMission(params: {
     ? {
         dataset: { ...params.sourcesOverride, userId: params.userId },
         verificationSource: 'server_local_db' as const,
+        dbReads: 0,
       }
     : await loadAuthoritativeServerSources({
         userId: params.userId,
@@ -402,6 +533,7 @@ export async function overrideServerRotationMission(params: {
   const { result, verificationSource } = await runAtomicRotationMutation({
     userId: params.userId,
     todayStr: params.todayStr,
+    dbReads: loaded.dbReads,
     mutate: (current) =>
       selectManualRotationOverride({
         currentState: current,
@@ -442,6 +574,7 @@ export async function completeServerSequentialRotationOccurrence(params: {
     ? {
         dataset: { ...params.sourcesOverride, userId: params.userId },
         verificationSource: 'server_local_db' as const,
+        dbReads: 0,
       }
     : await loadAuthoritativeServerSources({
         userId: params.userId,
@@ -458,6 +591,7 @@ export async function completeServerSequentialRotationOccurrence(params: {
   const { result, verificationSource } = await runAtomicRotationMutation({
     userId: params.userId,
     todayStr: params.todayStr,
+    dbReads: loaded.dbReads,
     mutate: (current) => {
       // Do not let an unverified client tombstone bypass server-side verification
       // of the target occurrence during explicit /complete requests.
@@ -481,6 +615,56 @@ export async function completeServerSequentialRotationOccurrence(params: {
         sourceConfirmedCompleted: false,
       });
     },
+  });
+
+  return {
+    result,
+    verificationSource:
+      verificationSource === 'server_firestore' ? 'server_firestore' : loaded.verificationSource,
+    syncedAt: nowIso,
+  };
+}
+
+export async function reopenServerRotationOccurrence(params: {
+  userId: string;
+  canonicalKey: string;
+  todayStr: string;
+  timezone: string;
+  requestId?: string | null;
+  healthObjectives?: readonly MinimalHealthScheduleInput[];
+  sourcesOverride?: RotationSourceDataset;
+}): Promise<{
+  result: RotationResolutionResult;
+  verificationSource: 'server_firestore' | 'server_local_db';
+  syncedAt: string;
+}> {
+  const nowIso = new Date().toISOString();
+  const loaded = params.sourcesOverride
+    ? {
+        dataset: { ...params.sourcesOverride, userId: params.userId },
+        verificationSource: 'server_local_db' as const,
+        dbReads: 0,
+      }
+    : await loadAuthoritativeServerSources({
+        userId: params.userId,
+        todayStr: params.todayStr,
+        timezone: params.timezone,
+        nowIso,
+        healthObjectives: params.healthObjectives,
+      });
+
+  const { result, verificationSource } = await runAtomicRotationMutation({
+    userId: params.userId,
+    todayStr: params.todayStr,
+    dbReads: loaded.dbReads,
+    mutate: (current) =>
+      reopenRotationOccurrence({
+        currentState: current,
+        canonicalKey: params.canonicalKey,
+        sources: loaded.dataset,
+        requestId: params.requestId,
+        sourceConfirmedReopened: false,
+      }),
   });
 
   return {

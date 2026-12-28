@@ -32,6 +32,7 @@ import {
 } from '../src/features/gamification/systemPopup/dailyMissionBriefing.ts';
 import {
   createDefaultSystemPopupState,
+  getDateKeyInTimezone,
   loadSystemPopupState,
   saveSystemPopupState,
 } from '../src/features/gamification/systemPopup/systemPopupStore.ts';
@@ -123,8 +124,9 @@ test('3. Empty task list yields truthful empty state and null completedTodayCoun
 
 test('4. acceptAllEligibleDailyQuests activates available daily quests only with 0 XP mutation', () => {
   const uid = 'uid_accept_all_test';
-  const todayStr = '2026-12-27';
-  const base = createDefaultSystemPopupState(uid, `${todayStr}T05:00:00.000Z`, 'Asia/Kolkata');
+  const nowIso = new Date().toISOString();
+  const todayStr = getDateKeyInTimezone(nowIso, 'Asia/Kolkata');
+  const base = createDefaultSystemPopupState(uid, nowIso, 'Asia/Kolkata');
   saveSystemPopupState(base);
 
   const beforeXp = loadSystemPopupState(uid).totalXP;
