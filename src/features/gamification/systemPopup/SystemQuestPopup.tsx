@@ -56,6 +56,7 @@ import {
   HourlyCheckInScheduler,
 } from './hourlyCheckInScheduler.ts';
 import { DailyMissionBriefingModal } from './DailyMissionBriefingModal.tsx';
+import { evaluateSystemPopupEligibility } from './popupEligibility.ts';
 import {
   HUNTER_EASE_OUT,
   HUNTER_TIMING,
@@ -91,8 +92,14 @@ function isDocumentVisible(): boolean {
 }
 
 export const SystemQuestPopup: React.FC = () => {
-  const { user, firebaseUser, settings, setCurrentTab, setActiveTaskId, showToast } = useApp();
+  const { user, firebaseUser, authStatus, settings, setCurrentTab, setActiveTaskId, showToast } = useApp();
   const uid = resolveOwnerUid(firebaseUser?.uid, user?.id);
+  const popupEligibility = evaluateSystemPopupEligibility({
+    authStatus,
+    firebaseUid: firebaseUser?.uid,
+    pathname: typeof window !== 'undefined' ? window.location.pathname : undefined,
+  });
+  const isPopupEligible = popupEligibility.eligible;
   const timezone = settings?.timezone || DEFAULT_TIMEZONE;
   const todayStr = useMemo(() => getTodayDateString(timezone), [timezone]);
   const { isDisabled: reducedMotion } = useMotionPreferences();
@@ -138,7 +145,18 @@ export const SystemQuestPopup: React.FC = () => {
     setVoiceEnabled(loadSystemAudioPrefs(uid).voiceEnabled);
     lastPlayedIdRef.current = null;
     displayedIdRef.current = null;
+    animatedEventKeysRef.current.clear();
     briefingAutoAttemptedSessionRef.current = 0;
+
+    if (!isPopupEligible) {
+      setBriefingOpen(false);
+      setBriefingTasks([]);
+      setBriefingError(null);
+      setLiveStreakDays(null);
+      stopAllSystemVoice();
+      return;
+    }
+
     const onUpdate = (e: Event) => {
       const detail = (e as CustomEvent<SystemPopupState>).detail;
       if (detail && detail.uid === (uid?.trim() || 'usr_guest')) {
@@ -162,7 +180,7 @@ export const SystemQuestPopup: React.FC = () => {
       unsubscribeTaskCreated();
       window.removeEventListener(SYSTEM_POPUP_EVENT, onUpdate);
     };
-  }, [uid]);
+  }, [uid, isPopupEligible]);
 
   const loadBriefingTasks = useCallback(() => {
     const fetchToken = ++briefingFetchTokenRef.current;
@@ -208,9 +226,10 @@ export const SystemQuestPopup: React.FC = () => {
   }, []);
 
   // Automatic once-per-document-boot Daily Mission Briefing trigger.
-  // Never uses a permanent daily localStorage key so every fresh app launch opens it.
-  // Never duplicates on StrictMode double-mount, tab switches, or rerenders.
+  // Strictly gated to resolved authenticated sessions (`isPopupEligible`).
+  // Never opens during auth loading, on guest/public pages, or after logout.
   useEffect(() => {
+    if (!isPopupEligible) return;
     if (!tryAcquireLaunchBriefingSlot(uid)) return;
     briefingSessionIdRef.current += 1;
     briefingAutoAttemptedSessionRef.current = 0;
@@ -218,10 +237,15 @@ export const SystemQuestPopup: React.FC = () => {
     setBriefingMode('launch_briefing');
     setBriefingOpen(true);
     loadBriefingTasks();
-  }, [uid, loadBriefingTasks]);
+  }, [uid, isPopupEligible, loadBriefingTasks]);
 
   // Foreground-only 60-minute Hourly Progress Check-In Scheduler (zero Firestore writes)
   useEffect(() => {
+    if (!isPopupEligible) {
+      hourlySchedulerRef.current?.stop();
+      hourlySchedulerRef.current = null;
+      return;
+    }
     const scheduler = new HourlyCheckInScheduler({
       storageKey: getHourlyCheckInStorageKey(uid),
       onDue: () => {
@@ -240,7 +264,7 @@ export const SystemQuestPopup: React.FC = () => {
         hourlySchedulerRef.current = null;
       }
     };
-  }, [uid]);
+  }, [uid, isPopupEligible, loadBriefingTasks]);
 
   const importantMap = useMemo<Record<string, boolean>>(() => {
     if (typeof window === 'undefined') return {};
@@ -429,7 +453,9 @@ export const SystemQuestPopup: React.FC = () => {
   }, [current?.id, briefingOpen]);
 
   // Briefing takes priority over queued notifications (never deletes or drops them).
-  const isActuallyVisible = Boolean(!briefingOpen && current && !typingDeferred && pageVisible);
+  const isActuallyVisible = Boolean(
+    isPopupEligible && !briefingOpen && current && !typingDeferred && pageVisible
+  );
 
   // Allow keyboard users to dismiss the queued modal notification with Escape.
   useEffect(() => {
@@ -509,7 +535,7 @@ export const SystemQuestPopup: React.FC = () => {
   const isTouchDevice = useIsTouchDevice();
   const animatedEventKeysRef = useRef<Set<string>>(new Set());
 
-  const showBriefing = Boolean(briefingOpen && pageVisible);
+  const showBriefing = Boolean(isPopupEligible && briefingOpen && pageVisible);
   const isNewQuest = Boolean(current && current.kind === 'NEW_QUEST_AVAILABLE' && current.questId);
   const isRankUp = Boolean(current && current.kind === 'RANK_EVOLUTION');
   const isLevelUp = Boolean(

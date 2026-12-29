@@ -36,6 +36,10 @@ import {
   saveMemorySparkUsage,
 } from '../gatekeeper/memoryUsageTracker.ts';
 import { estimatePersonalMemoryStorageBytes } from '../engine/personalMemoryIndexedDb.ts';
+import {
+  hydrateMistakeMemoryStoreAsync,
+  hydrateUnifiedMemoryStoreAsync,
+} from '../../unifiedMemory/engine/memoryPersistenceCoordinator.ts';
 import { analyzeMemoryStorage } from '../gatekeeper/memoryStorageOptimizer.ts';
 import { ThemeBadge, ThemeButton, ThemeCard } from '../../../components/ui/ThemePrimitives.tsx';
 
@@ -114,6 +118,10 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
       setBackupStatus('syncing');
       try {
         const nextVersion = usage.backupVersion + 1;
+        const [unifiedRes, mistakeRes] = await Promise.all([
+          hydrateUnifiedMemoryStoreAsync(uid),
+          hydrateMistakeMemoryStoreAsync(uid),
+        ]);
         const envelope = await buildVerifiedBackupEnvelope({
           ownerUid: uid,
           backupVersion: nextVersion,
@@ -121,6 +129,8 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
           lessons: store.lessons as unknown as Array<Record<string, unknown>>,
           inbox: store.inbox as unknown as Array<Record<string, unknown>>,
           deletedIds: store.deletedIds,
+          unifiedMemory: unifiedRes.store as unknown as Record<string, unknown>,
+          mistakeMemory: mistakeRes.store as unknown as Record<string, unknown>,
           storeUpdatedAt: store.updatedAt,
         });
 
@@ -131,6 +141,7 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
             existingFolderId: usage.lastMasterFolderId,
             lastSyncedChecksum: usage.lastSyncedChecksum,
             envelope,
+            verifyReadBack: true,
           })
         );
 

@@ -6,6 +6,7 @@ import {
 } from './shared.js';
 import type { Request, Response } from './shared.js';
 import {
+  LifeOsPersistenceError,
   getLifeOsSyncBundle,
   runSafeLocalToCloudMigration,
   saveClassOutcomesCloud,
@@ -54,6 +55,10 @@ lifeOsSyncRouter.put(
       const result = await saveCollegeScheduleCloud(authUser.userId, req.body);
       res.json(result);
     } catch (err) {
+      if (err instanceof LifeOsPersistenceError) {
+        res.status(503).json({ error: err.message, code: 'PERSISTENCE_UNAVAILABLE' });
+        return;
+      }
       res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid payload' });
     }
   })
@@ -69,6 +74,10 @@ lifeOsSyncRouter.put(
       const result = await savePersonalRoutineCloud(authUser.userId, req.body);
       res.json(result);
     } catch (err) {
+      if (err instanceof LifeOsPersistenceError) {
+        res.status(503).json({ error: err.message, code: 'PERSISTENCE_UNAVAILABLE' });
+        return;
+      }
       res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid payload' });
     }
   })
@@ -84,6 +93,10 @@ lifeOsSyncRouter.put(
       const result = await saveClassOutcomesCloud(authUser.userId, req.body);
       res.json(result);
     } catch (err) {
+      if (err instanceof LifeOsPersistenceError) {
+        res.status(503).json({ error: err.message, code: 'PERSISTENCE_UNAVAILABLE' });
+        return;
+      }
       res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid payload' });
     }
   })

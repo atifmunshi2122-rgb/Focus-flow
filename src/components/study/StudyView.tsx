@@ -126,6 +126,7 @@ import {
   PenTool,
   SlidersHorizontal,
   Layers,
+  PlayCircle,
 } from 'lucide-react';
 import { CoaMathMicroLab } from './CoaMathMicroLab.tsx';
 import { SkillTreeLab } from './SkillTreeLab.tsx';
@@ -134,6 +135,7 @@ import { ExamHallSimulator } from './ExamHallSimulator.tsx';
 import { LiveExamCountdownBanner } from './LiveExamCountdownBanner.tsx';
 import { StudyAttendanceAndGpaTab } from './StudyAttendanceAndGpaTab.tsx';
 import { StudyPowerupsPanel } from './StudyPowerupsPanel.tsx';
+import { LearningHubView } from './learningHub/LearningHubView.tsx';
 
 type StudySubTab =
   | 'overview'
@@ -155,6 +157,7 @@ type StudySubTab =
   | 'skilltree'
   | 'whiteboard'
   | 'powerups'
+  | 'learning_hub'
   | 'simulator';
 
 export const StudyView: React.FC = () => {
@@ -2143,6 +2146,7 @@ export const StudyView: React.FC = () => {
               },
               { id: 'notes', label: 'Notes', icon: FileText },
               { id: 'resources', label: 'Resources', icon: Link2 },
+              { id: 'learning_hub', label: 'Learning Hub', icon: PlayCircle },
               { id: 'quizzes', label: 'Quizzes', icon: HelpCircle },
               { id: 'habits', label: 'Academic Habits', icon: CheckSquare },
             ],
@@ -3746,6 +3750,11 @@ export const StudyView: React.FC = () => {
       {/* SUB-VIEW 18: STUDY POWERUPS (SNIPPET VAULT, PLAYLIST/BOOK ETA, CLOZE, MIND-MAP) */}
       {activeSubTab === 'powerups' && (
         <StudyPowerupsPanel />
+      )}
+
+      {/* SUB-VIEW 19: YOUTUBE LEARNING HUB V2 */}
+      {activeSubTab === 'learning_hub' && (
+        <LearningHubView />
       )}
 
       {/* MODALS */}

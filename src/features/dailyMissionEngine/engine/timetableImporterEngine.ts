@@ -543,6 +543,160 @@ function readUint32LE(buf: Uint8Array, offset: number): number {
   );
 }
 
+const MAX_INFLATED_ENTRY_BYTES = 10 * 1024 * 1024;
+
+/**
+ * Pure-JS RFC 1951 raw DEFLATE decompressor (fallback when DecompressionStream('deflate-raw')
+ * is unavailable). Zero Node.js built-in imports so browser bundles stay clean.
+ */
+function inflateRawPureJs(src: Uint8Array): Uint8Array {
+  let bitPos = 0;
+  const readBits = (n: number): number => {
+    let val = 0;
+    for (let i = 0; i < n; i++) {
+      const byteIdx = bitPos >> 3;
+      if (byteIdx >= src.length) throw new Error('Unexpected end of deflate stream.');
+      val |= ((src[byteIdx] >> (bitPos & 7)) & 1) << i;
+      bitPos += 1;
+    }
+    return val;
+  };
+  const alignByte = () => {
+    bitPos = (bitPos + 7) & ~7;
+  };
+
+  interface HuffTree {
+    counts: Int32Array;
+    symbols: Int32Array;
+  }
+  const buildTree = (lengths: number[]): HuffTree => {
+    const counts = new Int32Array(16);
+    for (const l of lengths) if (l > 0) counts[l] += 1;
+    const offsets = new Int32Array(16);
+    for (let i = 1; i < 15; i++) offsets[i + 1] = offsets[i] + counts[i];
+    const symbols = new Int32Array(lengths.length);
+    for (let sym = 0; sym < lengths.length; sym++) {
+      const l = lengths[sym];
+      if (l > 0) symbols[offsets[l]++] = sym;
+    }
+    return { counts, symbols };
+  };
+  const decodeSym = (tree: HuffTree): number => {
+    let code = 0;
+    let first = 0;
+    let index = 0;
+    for (let len = 1; len <= 15; len++) {
+      code |= readBits(1);
+      const count = tree.counts[len];
+      if (code - count < first) return tree.symbols[index + (code - first)];
+      index += count;
+      first += count;
+      first <<= 1;
+      code <<= 1;
+    }
+    throw new Error('Invalid Huffman code in deflate stream.');
+  };
+
+  const fixedLitLengths = Array.from({ length: 288 }, (_, i) =>
+    i <= 143 ? 8 : i <= 255 ? 9 : i <= 279 ? 7 : 8
+  );
+  const fixedDistLengths = Array.from({ length: 32 }, () => 5);
+  const fixedLitTree = buildTree(fixedLitLengths);
+  const fixedDistTree = buildTree(fixedDistLengths);
+
+  const LEN_BASE = [
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59,
+    67, 83, 99, 115, 131, 163, 195, 227, 258,
+  ];
+  const LEN_EXTRA = [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5,
+    5, 5, 5, 0,
+  ];
+  const DIST_BASE = [
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513,
+    769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+  ];
+  const DIST_EXTRA = [
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10,
+    11, 11, 12, 12, 13, 13,
+  ];
+  const CL_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
+  const out: number[] = [];
+  let bfinal = 0;
+  do {
+    bfinal = readBits(1);
+    const btype = readBits(2);
+    if (btype === 0) {
+      alignByte();
+      const bytePos = bitPos >> 3;
+      if (bytePos + 4 > src.length) throw new Error('Truncated stored block.');
+      const len = src[bytePos] | (src[bytePos + 1] << 8);
+      bitPos += 32;
+      const start = bitPos >> 3;
+      if (start + len > src.length) throw new Error('Truncated stored payload.');
+      for (let i = 0; i < len; i++) {
+        out.push(src[start + i]);
+        if (out.length > MAX_INFLATED_ENTRY_BYTES) {
+          throw new Error('Decompressed entry exceeds 10 MB safety limit.');
+        }
+      }
+      bitPos += len * 8;
+    } else if (btype === 1 || btype === 2) {
+      let litTree = fixedLitTree;
+      let distTree = fixedDistTree;
+      if (btype === 2) {
+        const hlit = readBits(5) + 257;
+        const hdist = readBits(5) + 1;
+        const hclen = readBits(4) + 4;
+        const clLengths = new Array(19).fill(0);
+        for (let i = 0; i < hclen; i++) clLengths[CL_ORDER[i]] = readBits(3);
+        const clTree = buildTree(clLengths);
+        const allLengths: number[] = [];
+        while (allLengths.length < hlit + hdist) {
+          const sym = decodeSym(clTree);
+          if (sym < 16) {
+            allLengths.push(sym);
+          } else {
+            const prev = sym === 16 ? allLengths[allLengths.length - 1] ?? 0 : 0;
+            const rep =
+              sym === 16 ? 3 + readBits(2) : sym === 17 ? 3 + readBits(3) : 11 + readBits(7);
+            for (let r = 0; r < rep; r++) allLengths.push(prev);
+          }
+        }
+        litTree = buildTree(allLengths.slice(0, hlit));
+        distTree = buildTree(allLengths.slice(hlit));
+      }
+      while (true) {
+        const sym = decodeSym(litTree);
+        if (sym < 256) {
+          out.push(sym);
+          if (out.length > MAX_INFLATED_ENTRY_BYTES) {
+            throw new Error('Decompressed entry exceeds 10 MB safety limit.');
+          }
+        } else if (sym === 256) {
+          break;
+        } else {
+          const lenIdx = sym - 257;
+          const length = LEN_BASE[lenIdx] + readBits(LEN_EXTRA[lenIdx]);
+          const distIdx = decodeSym(distTree);
+          const dist = DIST_BASE[distIdx] + readBits(DIST_EXTRA[distIdx]);
+          for (let i = 0; i < length; i++) {
+            out.push(out[out.length - dist] ?? 0);
+            if (out.length > MAX_INFLATED_ENTRY_BYTES) {
+              throw new Error('Decompressed entry exceeds 10 MB safety limit.');
+            }
+          }
+        }
+      }
+    } else {
+      throw new Error('Unsupported deflate block type.');
+    }
+  } while (!bfinal);
+
+  return new Uint8Array(out);
+}
+
 async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
   if (typeof DecompressionStream !== 'undefined') {
     const ds = new DecompressionStream('deflate-raw');
@@ -550,16 +704,64 @@ async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
     await writer.write(new Uint8Array(compressed));
     await writer.close();
     const ab = await new Response(ds.readable).arrayBuffer();
+    if (ab.byteLength > MAX_INFLATED_ENTRY_BYTES) {
+      throw new Error('Decompressed entry exceeds 10 MB safety limit.');
+    }
     return new Uint8Array(ab);
   }
-  const zlib = await import('node:zlib');
-  return new Uint8Array(zlib.inflateRawSync(compressed));
+  return inflateRawPureJs(compressed);
 }
 
 async function extractZipEntries(
   bytes: Uint8Array
 ): Promise<Map<string, Uint8Array>> {
   const files = new Map<string, Uint8Array>();
+
+  // Prefer End of Central Directory (0x06054b50) so bit-3 data-descriptor ZIPs work cleanly
+  let eocdOffset = -1;
+  const minScan = Math.max(0, bytes.length - 65_557);
+  for (let i = bytes.length - 22; i >= minScan; i--) {
+    if (readUint32LE(bytes, i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+
+  if (eocdOffset >= 0) {
+    const cdSize = readUint32LE(bytes, eocdOffset + 12);
+    const cdOffset = readUint32LE(bytes, eocdOffset + 16);
+    let pos = cdOffset;
+    const cdEnd = Math.min(bytes.length, cdOffset + cdSize);
+    while (pos + 46 <= cdEnd && readUint32LE(bytes, pos) === 0x02014b50) {
+      const method = readUint16LE(bytes, pos + 10);
+      const compSize = readUint32LE(bytes, pos + 20);
+      const uncompSize = readUint32LE(bytes, pos + 24);
+      const nameLen = readUint16LE(bytes, pos + 28);
+      const extraLen = readUint16LE(bytes, pos + 30);
+      const commentLen = readUint16LE(bytes, pos + 32);
+      const localHeaderOffset = readUint32LE(bytes, pos + 42);
+      const name = new TextDecoder().decode(bytes.slice(pos + 46, pos + 46 + nameLen));
+      pos += 46 + nameLen + extraLen + commentLen;
+
+      if (uncompSize > MAX_INFLATED_ENTRY_BYTES) {
+        throw new Error(`ZIP entry ${name} exceeds 10 MB safety limit.`);
+      }
+      if (localHeaderOffset + 30 <= bytes.length && readUint32LE(bytes, localHeaderOffset) === 0x04034b50) {
+        const lNameLen = readUint16LE(bytes, localHeaderOffset + 26);
+        const lExtraLen = readUint16LE(bytes, localHeaderOffset + 28);
+        const dataStart = localHeaderOffset + 30 + lNameLen + lExtraLen;
+        const rawData = bytes.slice(dataStart, dataStart + compSize);
+        if (method === 0) {
+          files.set(name, rawData);
+        } else if (method === 8) {
+          files.set(name, await inflateRawBytes(rawData));
+        }
+      }
+    }
+    if (files.size > 0) return files;
+  }
+
+  // Fallback: sequential local file headers
   let offset = 0;
   while (offset + 30 <= bytes.length) {
     const sig = readUint32LE(bytes, offset);

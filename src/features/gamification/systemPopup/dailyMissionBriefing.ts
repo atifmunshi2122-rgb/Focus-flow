@@ -21,6 +21,7 @@ import {
   type SystemPopupState,
   type SystemQuest,
 } from './systemPopupStore.ts';
+import { isGuestOrEmptyUid } from './popupEligibility.ts';
 
 // ── Document-boot Launch Coordinator ─────────────────────────────────────────
 // Lives purely in memory for the current document boot (never persisted in localStorage).
@@ -37,6 +38,9 @@ export function normalizeBriefingUid(uid: string | null | undefined): string {
  * StrictMode double-invocations, tab switches, or lazy remounts.
  */
 export function tryAcquireLaunchBriefingSlot(uid: string | null | undefined): boolean {
+  if (isGuestOrEmptyUid(uid)) {
+    return false;
+  }
   const safeUid = normalizeBriefingUid(uid);
   if (launchedBriefingUids.has(safeUid)) {
     return false;

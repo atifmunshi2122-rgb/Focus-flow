@@ -414,3 +414,69 @@ test('Firebase Spark isolation: Personal Memory OS has zero Firestore imports or
     );
   }
 });
+
+test('Complete Memory Drive Backup includes Unified + Mistake Memory and enforces read-back verification', async () => {
+  const { buildVerifiedBackupEnvelope, verifyBackupEnvelope } = await import(
+    '../src/features/personal-memory/gatekeeper/memoryIntegrity.ts'
+  );
+  const { uploadOrUpdateMasterBackupOnDrive } = await import(
+    '../src/features/personal-memory/gatekeeper/driveMemoryBackupService.ts'
+  );
+
+  const uid = 'uid_complete_drive';
+  const env = await buildVerifiedBackupEnvelope({
+    ownerUid: uid,
+    backupVersion: 3,
+    memories: [{ id: 'm1', title: 'Exam Goal' }],
+    lessons: [{ id: 'l1', title: 'Revise weekly' }],
+    inbox: [],
+    unifiedMemory: {
+      userId: uid,
+      learning: { topic_1: { masteryState: 'practicing' } },
+      reflections: { ref_1: { kind: 'weekly' } },
+    },
+    mistakeMemory: {
+      schemaVersion: 1,
+      userId: uid,
+      records: [{ id: 'mk1', topicId: 'topic_1' }],
+    },
+  });
+
+  assert.deepEqual(env.includedStores, ['personal', 'unified', 'learning', 'reflection', 'mistake']);
+  assert.equal(env.recordCounts.mistakes, 1);
+  assert.equal(env.recordCounts.unifiedCategories, 3);
+
+  const verifiedLocal = await verifyBackupEnvelope(env, uid);
+  assert.equal(verifiedLocal.ok, true);
+
+  // Upload with verifyReadBack: true succeeds when Drive returns identical envelope
+  const okRes = await uploadOrUpdateMasterBackupOnDrive({
+    accessToken: 'tok_test',
+    existingFileId: 'drive_file_1',
+    existingFolderId: 'drive_folder_1',
+    envelope: env,
+    verifyReadBack: true,
+    fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
+      if (init?.method === 'PATCH') return new Response('', { status: 200 });
+      return new Response(JSON.stringify(env), { status: 200 });
+    }) as typeof fetch,
+  });
+  assert.equal(okRes.verifiedReadBack, true);
+
+  // Upload with verifyReadBack: true fails when Drive read-back is corrupted
+  await assert.rejects(
+    () =>
+      uploadOrUpdateMasterBackupOnDrive({
+        accessToken: 'tok_test',
+        existingFileId: 'drive_file_1',
+        existingFolderId: 'drive_folder_1',
+        envelope: env,
+        verifyReadBack: true,
+        fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
+          if (init?.method === 'PATCH') return new Response('', { status: 200 });
+          return new Response(JSON.stringify({ ...env, checksum: 'tampered' }), { status: 200 });
+        }) as typeof fetch,
+      }),
+    /checksum mismatch/i
+  );
+});

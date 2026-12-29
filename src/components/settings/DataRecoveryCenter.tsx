@@ -5,7 +5,10 @@ import { AuditLogEntry } from '../../types/index.ts';
 import { ThemeCard, ThemeButton, ThemeBadge, ThemeInput } from '../ui/ThemePrimitives.tsx';
 import { OutboxInspectorModal } from '../common/OutboxInspectorModal.tsx';
 import { getTodayDateString } from '../../lib/dateTime.ts';
-import { loadMigrationCheckpoint } from '../../features/dailyMissionEngine/services/lifeOsCloudSync.ts';
+import {
+  executeSafeLocalToCloudMigration,
+  loadMigrationCheckpoint,
+} from '../../features/dailyMissionEngine/services/lifeOsCloudSync.ts';
 import {
   ShieldAlert,
   Download,
@@ -19,9 +22,11 @@ import {
 } from 'lucide-react';
 
 export const DataRecoveryCenter: React.FC = () => {
-  const { user, showToast, refreshKey, triggerRefresh, offlineOutboxCount, reconcileOutboxNow, isOnline, settings, confirmAction } = useApp();
-  const uid = user?.id || 'guest';
-  const migrationCp = loadMigrationCheckpoint(uid);
+  const { user, firebaseUser, showToast, refreshKey, triggerRefresh, offlineOutboxCount, reconcileOutboxNow, isOnline, settings, confirmAction } = useApp();
+  const uid = firebaseUser?.uid || user?.id || 'guest';
+  const canCloudSyncLifeOs = Boolean(firebaseUser?.uid && uid !== 'guest' && !uid.startsWith('gst_'));
+  const [migrationCp, setMigrationCp] = useState(() => loadMigrationCheckpoint(uid));
+  const [syncingLifeOs, setSyncingLifeOs] = useState(false);
   const hasIdb = typeof indexedDB !== 'undefined';
   const hasLocal = typeof localStorage !== 'undefined';
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
@@ -42,6 +47,50 @@ export const DataRecoveryCenter: React.FC = () => {
   // Restore file input
   const [restoring, setRestoring] = useState(false);
   const [restoreStats, setRestoreStats] = useState<Record<string, number> | null>(null);
+
+  useEffect(() => {
+    setMigrationCp(loadMigrationCheckpoint(uid));
+  }, [uid]);
+
+  const handleSyncLifeOsToCloud = async () => {
+    if (syncingLifeOs) return;
+    if (!canCloudSyncLifeOs) {
+      showToast('Sign in to sync Life OS data to the cloud.', 'info');
+      return;
+    }
+    if (!isOnline) {
+      showToast('You are offline. Local Life OS data is safe until you reconnect.', 'info');
+      return;
+    }
+    const confirmed = await confirmAction({
+      title: 'Sync Life OS Data to Cloud?',
+      message:
+        'Only changed local College Schedule, Personal Routine, and Class Outcomes will be uploaded and verified against Firestore. Your local records will be preserved.',
+      confirmLabel: 'Sync to Cloud',
+      tone: 'primary',
+    });
+    if (!confirmed) return;
+
+    setSyncingLifeOs(true);
+    try {
+      const nextCp = await executeSafeLocalToCloudMigration(uid, {
+        migrate: (payload) => api.migrateLifeOsToCloud(payload),
+      });
+      setMigrationCp(nextCp);
+      if (nextCp.complete) {
+        showToast('Life OS cloud sync verified cleanly.', 'success');
+      } else {
+        showToast(
+          `Life OS sync partially completed (${nextCp.failedCategories.length} failed).`,
+          'error'
+        );
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Life OS cloud sync failed.', 'error');
+    } finally {
+      setSyncingLifeOs(false);
+    }
+  };
 
   useEffect(() => {
     let isMounted = true;
@@ -313,6 +362,16 @@ export const DataRecoveryCenter: React.FC = () => {
                 ? 'Migration Verified'
                 : 'Migration Required'}
             </ThemeBadge>
+            <ThemeButton
+              size="xs"
+              variant="secondary"
+              disabled={!canCloudSyncLifeOs || !isOnline || syncingLifeOs}
+              data-testid="sync-life-os-cloud-btn"
+              onClick={() => void handleSyncLifeOsToCloud()}
+            >
+              <RefreshCw className={`w-3 h-3 mr-1 ${syncingLifeOs ? 'animate-spin' : ''}`} />
+              {syncingLifeOs ? 'Syncing…' : 'Sync Life OS to Cloud'}
+            </ThemeButton>
           </div>
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2 text-[11px]">

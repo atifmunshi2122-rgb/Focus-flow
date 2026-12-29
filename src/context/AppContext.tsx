@@ -445,6 +445,7 @@ interface AppContextType {
 
   // Firebase Auth
   firebaseUser: FirebaseUser | null;
+  authStatus: 'loading' | 'guest' | 'authenticated';
   isAuthenticated: boolean;
   isSigningIn: boolean;
   authError: AuthDiagnostic | null;
@@ -640,6 +641,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Firebase Auth state
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [authStatus, setAuthStatus] = useState<'loading' | 'guest' | 'authenticated'>('loading');
   const [googleAccessToken, setGoogleAccessToken] = useState<string | null>(null);
   const [isSigningIn, setIsSigningIn] = useState<boolean>(false);
   const [authError, setAuthError] = useState<AuthDiagnostic | null>(null);
@@ -1305,6 +1307,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         authGenerationRef.current += 1;
         const gen = authGenerationRef.current;
         setFirebaseUser(fbUser);
+        setAuthStatus('authenticated');
         clientDataCache.setActiveUser(fbUser.uid);
         if (token) setGoogleAccessToken(token);
 
@@ -1438,6 +1441,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       () => {
         const hadFbUser = restoredFirebaseUidRef.current !== null;
         clearUserScopedState();
+        setAuthStatus('guest');
         if (hadFbUser) {
           triggerRefresh();
         }
@@ -3833,6 +3837,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         // Firebase Auth
         firebaseUser,
+        authStatus,
         isAuthenticated: !!firebaseUser,
         isSigningIn,
         authError,

@@ -51,8 +51,34 @@ export const ReflectionCenterPanel: React.FC<ReflectionCenterPanelProps> = ({ ui
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    setStore(loadUnifiedMemoryStore(uid));
+    const loaded = loadUnifiedMemoryStore(uid);
+    setStore(loaded);
     setStatusMessage(null);
+
+    // Honor `autoReflectionsEnabled`: generate today's local daily summary once on open if none exists yet
+    const autoOn = loaded.reflectionPrivacy?.autoReflectionsEnabled ?? true;
+    const hasVerifiedEvents = (loaded.episodic?.length ?? 0) > 0;
+    if (autoOn && hasVerifiedEvents) {
+      const now = new Date();
+      const todayPrefix = now.toISOString().slice(0, 10);
+      const hasTodayDaily = Object.values(loaded.reflections ?? {}).some(
+        (r) => !r.deleted && r.kind === 'daily' && r.periodEndIso.startsWith(todayPrefix)
+      );
+      if (!hasTodayDaily) {
+        const start = new Date(now.getTime() - 24 * 3600 * 1000).toISOString();
+        const next = { ...loaded };
+        const created = generateReflection(next, {
+          kind: 'daily',
+          periodStartIso: start,
+          periodEndIso: now.toISOString(),
+          isAutomatic: true,
+        });
+        if (created) {
+          saveUnifiedMemoryStore(uid, next);
+          setStore({ ...next });
+        }
+      }
+    }
   }, [uid]);
 
   const commit = (next: UnifiedMemoryStore, msg?: string) => {
@@ -256,7 +282,7 @@ export const ReflectionCenterPanel: React.FC<ReflectionCenterPanelProps> = ({ ui
           }}
           className="cursor-pointer rounded-lg border border-white/15 bg-slate-900 px-2.5 py-1 text-[11px] text-slate-200"
         >
-          Auto-Reflections: {autoEnabled ? 'Enabled' : 'Paused'}
+          Auto Daily Summary (on open): {autoEnabled ? 'Enabled' : 'Paused'}
         </button>
       </div>
 

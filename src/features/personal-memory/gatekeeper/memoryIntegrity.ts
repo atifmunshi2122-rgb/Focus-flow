@@ -22,7 +22,10 @@ export interface MemoryBackupEnvelope {
     memories: number;
     lessons: number;
     inbox: number;
+    unifiedCategories?: number;
+    mistakes?: number;
   };
+  includedStores?: string[];
   checksum: string;
   storeUpdatedAt?: string;
   payload: {
@@ -30,6 +33,8 @@ export interface MemoryBackupEnvelope {
     lessons: Array<Record<string, unknown>>;
     inbox: Array<Record<string, unknown>>;
     deletedIds?: string[];
+    unifiedMemory?: Record<string, unknown>;
+    mistakeMemory?: Record<string, unknown>;
   };
 }
 
@@ -40,6 +45,8 @@ export async function buildVerifiedBackupEnvelope(params: {
   lessons: Array<Record<string, unknown>>;
   inbox: Array<Record<string, unknown>>;
   deletedIds?: string[];
+  unifiedMemory?: Record<string, unknown> | null;
+  mistakeMemory?: Record<string, unknown> | null;
   storeUpdatedAt?: string;
 }): Promise<MemoryBackupEnvelope> {
   const payload = {
@@ -47,9 +54,18 @@ export async function buildVerifiedBackupEnvelope(params: {
     lessons: params.lessons,
     inbox: params.inbox,
     ...(params.deletedIds && params.deletedIds.length > 0 ? { deletedIds: params.deletedIds } : {}),
+    ...(params.unifiedMemory ? { unifiedMemory: params.unifiedMemory } : {}),
+    ...(params.mistakeMemory ? { mistakeMemory: params.mistakeMemory } : {}),
   };
+  const includedStores = ['personal'];
+  if (params.unifiedMemory) includedStores.push('unified', 'learning', 'reflection');
+  if (params.mistakeMemory) includedStores.push('mistake');
+
   const checksum = await computeSha256Hex(JSON.stringify(payload));
   const now = new Date().toISOString();
+  const mistakeRecords = Array.isArray((params.mistakeMemory as { records?: unknown[] } | null)?.records)
+    ? ((params.mistakeMemory as { records: unknown[] }).records.length)
+    : 0;
   return {
     backupId: `bkp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     format: 'focusflow-personal-memory-drive-v2',
@@ -59,10 +75,13 @@ export async function buildVerifiedBackupEnvelope(params: {
     createdAt: now,
     exportedAt: now,
     storeUpdatedAt: params.storeUpdatedAt || now,
+    includedStores,
     recordCounts: {
       memories: params.memories.length,
       lessons: params.lessons.length,
       inbox: params.inbox.length,
+      ...(params.unifiedMemory ? { unifiedCategories: Object.keys(params.unifiedMemory).length } : {}),
+      ...(params.mistakeMemory ? { mistakes: mistakeRecords } : {}),
     },
     checksum,
     payload,

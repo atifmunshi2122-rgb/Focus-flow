@@ -4314,6 +4314,102 @@ export const api = {
     );
   },
 
+  getLifeOsSyncBundle: async (): Promise<{
+    uid: string;
+    collegeSchedule: import('../features/dailyMissionEngine/engine/collegeScheduleEngine.ts').CollegeScheduleConfig | null;
+    personalRoutine: import('../features/dailyMissionEngine/engine/personalRoutineEngine.ts').PersonalRoutineConfig | null;
+    classOutcomes: import('../features/dailyMissionEngine/engine/classOutcomeEngine.ts').ClassOutcomeStoreState | null;
+    source: 'firestore' | 'memory_dev';
+    fetchedAt: string;
+  }> => {
+    return request('/life-os/sync/bundle', { method: 'GET' }, { timeoutMs: 20_000, retry: 'never' });
+  },
+
+  migrateLifeOsToCloud: async (payload: {
+    collegeSchedule?: import('../features/dailyMissionEngine/engine/collegeScheduleEngine.ts').CollegeScheduleConfig | null;
+    personalRoutine?: import('../features/dailyMissionEngine/engine/personalRoutineEngine.ts').PersonalRoutineConfig | null;
+    classOutcomes?: import('../features/dailyMissionEngine/engine/classOutcomeEngine.ts').ClassOutcomeStoreState | null;
+  }): Promise<{
+    complete: boolean;
+    outcomes: Array<{ category: string; status: string; verified: boolean; error?: string }>;
+    bundle: {
+      collegeSchedule: import('../features/dailyMissionEngine/engine/collegeScheduleEngine.ts').CollegeScheduleConfig | null;
+      personalRoutine: import('../features/dailyMissionEngine/engine/personalRoutineEngine.ts').PersonalRoutineConfig | null;
+      classOutcomes: import('../features/dailyMissionEngine/engine/classOutcomeEngine.ts').ClassOutcomeStoreState | null;
+    };
+  }> => {
+    return request(
+      '/life-os/sync/migrate',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      { timeoutMs: 25_000, retry: 'never' }
+    );
+  },
+
+  fetchYouTubePlaylistMetadata: async (
+    playlistId: string,
+    refresh = false
+  ): Promise<
+    import('../features/learningHub/types.ts').YouTubePlaylistEnrichmentClientResult
+  > => {
+    try {
+      const qs = new URLSearchParams({ playlistId });
+      if (refresh) qs.set('refresh', '1');
+      return await request(
+        `/learning-hub/youtube/playlist?${qs.toString()}`,
+        { method: 'GET' },
+        { timeoutMs: 20_000, retry: 'never' }
+      );
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      if (status === 401) {
+        return {
+          available: false,
+          reason: 'auth_required',
+          message: 'Sign in to enable YouTube Data API v3 metadata enrichment.',
+        };
+      }
+      return {
+        available: false,
+        reason: 'upstream_error',
+        message: err instanceof Error ? err.message : 'Unable to fetch playlist metadata.',
+      };
+    }
+  },
+
+  fetchYouTubeVideoMetadata: async (
+    videoId: string,
+    refresh = false
+  ): Promise<
+    import('../features/learningHub/types.ts').YouTubeVideoEnrichmentClientResult
+  > => {
+    try {
+      const qs = new URLSearchParams({ videoId });
+      if (refresh) qs.set('refresh', '1');
+      return await request(
+        `/learning-hub/youtube/video?${qs.toString()}`,
+        { method: 'GET' },
+        { timeoutMs: 20_000, retry: 'never' }
+      );
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      if (status === 401) {
+        return {
+          available: false,
+          reason: 'auth_required',
+          message: 'Sign in to enable YouTube Data API v3 metadata enrichment.',
+        };
+      }
+      return {
+        available: false,
+        reason: 'upstream_error',
+        message: err instanceof Error ? err.message : 'Unable to fetch video metadata.',
+      };
+    }
+  },
+
   recordUnifiedRpgEventWithResult: async (
     event: import('../features/gamification/unified/unifiedRpgTypes.ts').UnifiedActivityEvent
   ): Promise<{

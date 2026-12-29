@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
+  LifeOsPersistenceError,
   resetLifeOsMemoryStoreForTests,
   getLifeOsSyncBundle,
   saveCollegeScheduleCloud,
@@ -263,4 +266,79 @@ test('5. Full workspace backup manifest, checksum, UID check, and newer-local pr
   const previewTampered = previewFullWorkspaceBackupRestore(tampered, uid);
   assert.equal(previewTampered.valid, false);
   assert.equal(previewTampered.checksumValid, false);
+});
+
+test('6. Production fail-closed persistence, empty class-outcomes 0-write short-circuit & hash-skipped re-migration', async () => {
+  const ls = setupMockLocalStorage();
+  resetLifeOsMemoryStoreForTests();
+
+  // Empty class outcomes returns 0 writes cleanly
+  const emptyRes = await saveClassOutcomesCloud('dev_uid_1', {
+    uid: 'dev_uid_1',
+    outcomes: {},
+    followUps: {},
+    version: 1,
+    updatedAt: '2026-12-29T00:00:00.000Z',
+  });
+  assert.equal(emptyRes.writtenDocs, 0);
+
+  // Production runtime without Admin credentials fails closed for durable UIDs
+  const prevVercel = process.env.VERCEL;
+  process.env.VERCEL = '1';
+  try {
+    await assert.rejects(
+      () => getLifeOsSyncBundle('durable_firebase_uid_12345'),
+      (err: unknown) => err instanceof LifeOsPersistenceError && err.statusCode === 503
+    );
+  } finally {
+    if (prevVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = prevVercel;
+  }
+
+  // Second migration with unchanged local config skips re-uploading college_schedule
+  const uid = 'mig_hash_user';
+  const col = createDefaultCollegeScheduleConfig(uid);
+  col.enabled = true;
+  col.collegeName = 'Verified Campus';
+  col.version = 2;
+  saveCollegeScheduleConfig(uid, col);
+
+  const first = await executeSafeLocalToCloudMigration(uid, {
+    migrate: (p) => runSafeLocalToCloudMigration(uid, p),
+  });
+  assert.equal(first.complete, true);
+  assert.ok(first.completedCategories.includes('college_schedule'));
+
+  let secondSawCollege = false;
+  const second = await executeSafeLocalToCloudMigration(uid, {
+    migrate: async (p) => {
+      secondSawCollege = Boolean(p.collegeSchedule);
+      return runSafeLocalToCloudMigration(uid, p);
+    },
+  });
+  assert.equal(second.complete, true);
+  assert.equal(secondSawCollege, false);
+  assert.ok(ls.get(`focusflow:college_schedule:${uid}`));
+});
+
+test('7. DataRecoveryCenter & api.ts wire explicit user-approved Life OS cloud sync (no auto-upload)', () => {
+  const apiSrc = fs.readFileSync(path.join(process.cwd(), 'src/lib/api.ts'), 'utf8');
+  const drcSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/components/settings/DataRecoveryCenter.tsx'),
+    'utf8'
+  );
+
+  assert.match(apiSrc, /getLifeOsSyncBundle/);
+  assert.match(apiSrc, /migrateLifeOsToCloud/);
+  assert.match(apiSrc, /\/life-os\/sync\/migrate/);
+
+  assert.match(drcSrc, /executeSafeLocalToCloudMigration/);
+  assert.match(drcSrc, /data-testid="sync-life-os-cloud-btn"/);
+  assert.match(drcSrc, /confirmAction\(/);
+  // Ensure executeSafeLocalToCloudMigration is inside handleSyncLifeOsToCloud, not a mount useEffect
+  assert.match(
+    drcSrc,
+    /const handleSyncLifeOsToCloud = async \(\) => \{[\s\S]*?executeSafeLocalToCloudMigration/
+  );
+  assert.doesNotMatch(drcSrc, /useEffect\(\(\) => \{\s*[^}]*executeSafeLocalToCloudMigration/);
 });

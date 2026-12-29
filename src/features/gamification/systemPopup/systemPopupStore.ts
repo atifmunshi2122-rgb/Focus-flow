@@ -13,6 +13,7 @@
  */
 
 import { calculateLevel } from '../xp-calculator.ts';
+import { isGuestOrEmptyUid } from './popupEligibility.ts';
 
 export const DEFAULT_QUEST_TIMEZONE = 'Asia/Kolkata';
 
@@ -618,6 +619,9 @@ export function enqueueSystemNotification(
   uid: string | null | undefined,
   input: Omit<SystemPopupNotification, 'id' | 'createdAt' | 'header'> & { header?: string }
 ): { enqueued: boolean; state: SystemPopupState } {
+  if (isGuestOrEmptyUid(uid)) {
+    return { enqueued: false, state: loadSystemPopupState('usr_guest') };
+  }
   const state = loadSystemPopupState(uid);
   if (state.seenDedupeKeys.includes(input.dedupeKey)) {
     return { enqueued: false, state };

@@ -152,8 +152,28 @@ function validatePayloadSecurityAndSize(payload: unknown): { ok: true } | { ok: 
   return { ok: true };
 }
 
+export class LifeOsPersistenceError extends Error {
+  statusCode = 503;
+  constructor(message: string) {
+    super(message);
+    this.name = 'LifeOsPersistenceError';
+  }
+}
+
+function isProductionRuntime(): boolean {
+  return process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV);
+}
+
 function shouldUseFirestore(userId: string): boolean {
-  return hasServiceAccountCredentials() && isDurableFirebaseUserId(userId);
+  if (hasServiceAccountCredentials() && isDurableFirebaseUserId(userId)) {
+    return true;
+  }
+  if (isDurableFirebaseUserId(userId) && isProductionRuntime()) {
+    throw new LifeOsPersistenceError(
+      'Firebase Admin credentials missing in production; refusing volatile in-memory fallback for Life OS sync.'
+    );
+  }
+  return false;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -347,6 +367,12 @@ export async function saveClassOutcomesCloud(
   }
   const normalizedIncoming: ClassOutcomeStoreState = { ...incoming, uid: userId };
 
+  const incomingOutcomeKeys = Object.keys(normalizedIncoming.outcomes);
+  const incomingFollowUpKeys = Object.keys(normalizedIncoming.followUps);
+  if (incomingOutcomeKeys.length === 0 && incomingFollowUpKeys.length === 0) {
+    return { ok: true, saved: normalizedIncoming, writtenDocs: 0 };
+  }
+
   if (!shouldUseFirestore(userId)) {
     const b = getMemoryBucket(userId);
     const existing = b.classOutcomes;
@@ -361,7 +387,29 @@ export async function saveClassOutcomesCloud(
 
   const db = getAdminFirestore();
   const userRef = db.collection('users').doc(userId);
-  const existing = (await getLifeOsSyncBundle(userId)).classOutcomes;
+  const [outcomesSnap, followUpsSnap] = await Promise.all([
+    userRef.collection('class_outcomes').limit(200).get(),
+    userRef.collection('class_follow_ups').limit(200).get(),
+  ]);
+  const existingOutcomes: Record<string, ClassSessionOutcomeRecord> = {};
+  for (const d of outcomesSnap.docs) {
+    existingOutcomes[d.id] = d.data() as ClassSessionOutcomeRecord;
+  }
+  const existingFollowUps: Record<string, ClassFollowUpRecord> = {};
+  for (const d of followUpsSnap.docs) {
+    existingFollowUps[d.id] = d.data() as ClassFollowUpRecord;
+  }
+  const existing: ClassOutcomeStoreState | null =
+    outcomesSnap.size > 0 || followUpsSnap.size > 0
+      ? {
+          uid: userId,
+          outcomes: existingOutcomes,
+          followUps: existingFollowUps,
+          version: 1,
+          updatedAt: new Date().toISOString(),
+        }
+      : null;
+
   const merged = existing
     ? mergeClassOutcomeStores(existing, normalizedIncoming)
     : normalizedIncoming;
@@ -580,11 +628,13 @@ export async function runSafeLocalToCloudMigration(
   bundle: LifeOsSyncBundle;
 }> {
   const outcomes: MigrationCategoryOutcome[] = [];
+  const pendingVerify = new Map<string, () => boolean>();
 
   const runCat = async (
     category: string,
     hasData: boolean,
-    fn: () => Promise<boolean>
+    fn: () => Promise<boolean>,
+    verifyAgainstBundle: (bundle: LifeOsSyncBundle) => boolean
   ) => {
     if (!hasData) {
       outcomes.push({ category, status: 'skipped_empty', verified: true });
@@ -595,8 +645,9 @@ export async function runSafeLocalToCloudMigration(
       outcomes.push({
         category,
         status: conflictDetected ? 'merged_cloud_newer' : 'migrated',
-        verified: true,
+        verified: false,
       });
+      pendingVerify.set(category, () => verifyAgainstBundle(latestBundle));
     } catch (err) {
       outcomes.push({
         category,
@@ -607,15 +658,37 @@ export async function runSafeLocalToCloudMigration(
     }
   };
 
-  await runCat('college_schedule', Boolean(payload.collegeSchedule), async () => {
-    const res = await saveCollegeScheduleCloud(userId, payload.collegeSchedule!);
-    return res.conflictDetected;
-  });
+  let latestBundle!: LifeOsSyncBundle;
 
-  await runCat('personal_routine', Boolean(payload.personalRoutine), async () => {
-    const res = await savePersonalRoutineCloud(userId, payload.personalRoutine!);
-    return res.conflictDetected;
-  });
+  await runCat(
+    'college_schedule',
+    Boolean(payload.collegeSchedule),
+    async () => {
+      const res = await saveCollegeScheduleCloud(userId, payload.collegeSchedule!);
+      return res.conflictDetected;
+    },
+    (b) =>
+      Boolean(
+        b.uid === userId &&
+          b.collegeSchedule &&
+          b.collegeSchedule.version >= payload.collegeSchedule!.version
+      )
+  );
+
+  await runCat(
+    'personal_routine',
+    Boolean(payload.personalRoutine),
+    async () => {
+      const res = await savePersonalRoutineCloud(userId, payload.personalRoutine!);
+      return res.conflictDetected;
+    },
+    (b) =>
+      Boolean(
+        b.uid === userId &&
+          b.personalRoutine &&
+          b.personalRoutine.version >= payload.personalRoutine!.version
+      )
+  );
 
   await runCat(
     'class_outcomes',
@@ -627,18 +700,49 @@ export async function runSafeLocalToCloudMigration(
     async () => {
       await saveClassOutcomesCloud(userId, payload.classOutcomes!);
       return false;
+    },
+    (b) => {
+      if (b.uid !== userId || !b.classOutcomes) return false;
+      const inOutcomes = Object.keys(payload.classOutcomes!.outcomes);
+      const inFollowUps = Object.keys(payload.classOutcomes!.followUps);
+      return (
+        inOutcomes.every((k) => Boolean(b.classOutcomes!.outcomes[k])) &&
+        inFollowUps.every((k) => Boolean(b.classOutcomes!.followUps[k]))
+      );
     }
   );
 
-  await runCat('life_os_preferences', Boolean(payload.preferences), async () => {
-    await saveLifeOsPreferencesCloud(userId, payload.preferences!);
-    return false;
-  });
+  await runCat(
+    'life_os_preferences',
+    Boolean(payload.preferences),
+    async () => {
+      await saveLifeOsPreferencesCloud(userId, payload.preferences!);
+      return false;
+    },
+    (b) =>
+      Boolean(
+        b.uid === userId &&
+          b.preferences &&
+          b.preferences.uid === userId &&
+          b.preferences.version >= payload.preferences!.version
+      )
+  );
 
-  await runCat('daily_mission_config', Boolean(payload.dailyMissionConfig), async () => {
-    await saveDailyMissionConfigCloud(userId, payload.dailyMissionConfig!);
-    return false;
-  });
+  await runCat(
+    'daily_mission_config',
+    Boolean(payload.dailyMissionConfig),
+    async () => {
+      await saveDailyMissionConfigCloud(userId, payload.dailyMissionConfig!);
+      return false;
+    },
+    (b) =>
+      Boolean(
+        b.uid === userId &&
+          b.dailyMissionConfig &&
+          b.dailyMissionConfig.uid === userId &&
+          b.dailyMissionConfig.version >= payload.dailyMissionConfig!.version
+      )
+  );
 
   await runCat(
     'life_os_objectives',
@@ -646,6 +750,11 @@ export async function runSafeLocalToCloudMigration(
     async () => {
       await saveLifeOsObjectivesCloud(userId, payload.objectives!);
       return false;
+    },
+    (b) => {
+      if (b.uid !== userId) return false;
+      const ids = new Set(b.objectives.filter((o) => o.uid === userId).map((o) => o.id));
+      return payload.objectives!.every((o) => !o.id || ids.has(o.id));
     }
   );
 
@@ -655,6 +764,11 @@ export async function runSafeLocalToCloudMigration(
     async () => {
       await saveLifeOsTemplatesCloud(userId, payload.templates!);
       return false;
+    },
+    (b) => {
+      if (b.uid !== userId) return false;
+      const ids = new Set(b.templates.filter((t) => t.uid === userId).map((t) => t.id));
+      return payload.templates!.every((t) => !t.id || ids.has(t.id));
     }
   );
 
@@ -664,11 +778,30 @@ export async function runSafeLocalToCloudMigration(
     async () => {
       await saveLifeOsOverridesCloud(userId, payload.overrides!);
       return false;
+    },
+    (b) => {
+      if (b.uid !== userId) return false;
+      const ids = new Set(b.overrides.filter((ov) => ov.uid === userId).map((ov) => ov.missionId));
+      return payload.overrides!.every((ov) => !ov.missionId || ids.has(ov.missionId));
     }
   );
 
-  // Read-back verification bundle
-  const bundle = await getLifeOsSyncBundle(userId);
+  // Genuine read-back verification against persisted cloud bundle
+  latestBundle = await getLifeOsSyncBundle(userId);
+  for (const outcome of outcomes) {
+    const checkFn = pendingVerify.get(outcome.category);
+    if (!checkFn) continue;
+    const ok = checkFn();
+    if (ok) {
+      outcome.verified = true;
+    } else {
+      outcome.verified = false;
+      outcome.status = 'failed';
+      outcome.error =
+        'Read-back verification failed: persisted cloud record missing or version/UID mismatch.';
+    }
+  }
+
   const complete = outcomes.every((o) => o.verified);
-  return { complete, outcomes, bundle };
+  return { complete, outcomes, bundle: latestBundle };
 }

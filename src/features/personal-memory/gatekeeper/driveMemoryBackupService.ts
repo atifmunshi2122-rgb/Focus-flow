@@ -162,6 +162,28 @@ export async function downloadMasterBackupFromDrive(params: {
 }
 
 /**
+ * Verifies an uploaded Drive backup by reading it back and checking owner UID + SHA-256 checksum.
+ */
+export async function verifyUploadedDriveBackupReadBack(params: {
+  accessToken: string;
+  fileId: string;
+  authenticatedUid: string;
+  expectedChecksum: string;
+  fetchImpl?: FetchLike;
+}): Promise<{ verified: boolean; envelope: MemoryBackupEnvelope }> {
+  const envelope = await downloadMasterBackupFromDrive({
+    accessToken: params.accessToken,
+    fileId: params.fileId,
+    authenticatedUid: params.authenticatedUid,
+    fetchImpl: params.fetchImpl,
+  });
+  if (envelope.checksum !== params.expectedChecksum) {
+    throw new Error('Drive read-back verification failed: uploaded checksum mismatch.');
+  }
+  return { verified: true, envelope };
+}
+
+/**
  * Compares local store vs remote Drive backup before restoring so newer local data
  * is never silently overwritten.
  */
@@ -407,12 +429,14 @@ export async function uploadOrUpdateMasterBackupOnDrive(params: {
   existingFolderId?: string | null;
   lastSyncedChecksum?: string | null;
   envelope: MemoryBackupEnvelope;
+  verifyReadBack?: boolean;
   fetchImpl?: FetchLike;
 }): Promise<{
   fileId: string;
   folderId?: string;
   updatedExisting: boolean;
   skippedUnchanged: boolean;
+  verifiedReadBack: boolean;
 }> {
   if (params.lastSyncedChecksum && params.lastSyncedChecksum === params.envelope.checksum) {
     return {
@@ -420,6 +444,7 @@ export async function uploadOrUpdateMasterBackupOnDrive(params: {
       folderId: params.existingFolderId || undefined,
       updatedExisting: true,
       skippedUnchanged: true,
+      verifiedReadBack: true,
     };
   }
 
@@ -439,11 +464,23 @@ export async function uploadOrUpdateMasterBackupOnDrive(params: {
       }
     );
     assertDriveResponseOk(res, 'backup update');
+    let verifiedReadBack = false;
+    if (params.verifyReadBack) {
+      await verifyUploadedDriveBackupReadBack({
+        accessToken: params.accessToken,
+        fileId: params.existingFileId,
+        authenticatedUid: params.envelope.ownerUid,
+        expectedChecksum: params.envelope.checksum,
+        fetchImpl,
+      });
+      verifiedReadBack = true;
+    }
     return {
       fileId: params.existingFileId,
       folderId: params.existingFolderId || undefined,
       updatedExisting: true,
       skippedUnchanged: false,
+      verifiedReadBack,
     };
   }
 
@@ -469,11 +506,23 @@ export async function uploadOrUpdateMasterBackupOnDrive(params: {
       }
     );
     assertDriveResponseOk(patchRes, 'backup update');
+    let verifiedReadBack = false;
+    if (params.verifyReadBack) {
+      await verifyUploadedDriveBackupReadBack({
+        accessToken: params.accessToken,
+        fileId: existingInFolder.fileId,
+        authenticatedUid: params.envelope.ownerUid,
+        expectedChecksum: params.envelope.checksum,
+        fetchImpl,
+      });
+      verifiedReadBack = true;
+    }
     return {
       fileId: existingInFolder.fileId,
       folderId,
       updatedExisting: true,
       skippedUnchanged: false,
+      verifiedReadBack,
     };
   }
 
@@ -504,7 +553,18 @@ export async function uploadOrUpdateMasterBackupOnDrive(params: {
   assertDriveResponseOk(res, 'backup upload');
   const data = (await res.json()) as { id?: string };
   if (!data.id) throw new Error('Drive API did not return a file ID.');
-  return { fileId: data.id, folderId, updatedExisting: false, skippedUnchanged: false };
+  let verifiedReadBack = false;
+  if (params.verifyReadBack) {
+    await verifyUploadedDriveBackupReadBack({
+      accessToken: params.accessToken,
+      fileId: data.id,
+      authenticatedUid: params.envelope.ownerUid,
+      expectedChecksum: params.envelope.checksum,
+      fetchImpl,
+    });
+    verifiedReadBack = true;
+  }
+  return { fileId: data.id, folderId, updatedExisting: false, skippedUnchanged: false, verifiedReadBack };
 }
 
 /**

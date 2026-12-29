@@ -195,27 +195,40 @@ export async function executeSafeLocalToCloudMigration(
       Object.keys(localOutcomes.outcomes).length > 0 ||
       Object.keys(localOutcomes.followUps).length > 0;
 
+    const uploadCollege =
+      hasLocalCollege &&
+      shouldUploadChangedPayload(cleanUid, 'college_schedule', localCollege).changed;
+    const uploadRoutine =
+      hasLocalRoutine &&
+      shouldUploadChangedPayload(cleanUid, 'personal_routine', localRoutine).changed;
+    const uploadOutcomes =
+      hasLocalOutcomes &&
+      shouldUploadChangedPayload(cleanUid, 'class_outcomes', localOutcomes).changed;
+
     const res = await transport.migrate({
-      collegeSchedule: hasLocalCollege ? localCollege : null,
-      personalRoutine: hasLocalRoutine ? localRoutine : null,
-      classOutcomes: hasLocalOutcomes ? localOutcomes : null,
+      collegeSchedule: uploadCollege ? localCollege : null,
+      personalRoutine: uploadRoutine ? localRoutine : null,
+      classOutcomes: uploadOutcomes ? localOutcomes : null,
     });
 
     // Hydrate merged cloud baseline back into local working cache without erasing legacy keys
+    let nextLocalCollege = localCollege;
     if (res.bundle.collegeSchedule) {
-      saveCollegeScheduleConfig(
+      nextLocalCollege = saveCollegeScheduleConfig(
         cleanUid,
         mergeCollegeScheduleConfigs(localCollege, res.bundle.collegeSchedule)
       );
     }
+    let nextLocalRoutine = localRoutine;
     if (res.bundle.personalRoutine) {
-      savePersonalRoutineConfig(
+      nextLocalRoutine = savePersonalRoutineConfig(
         cleanUid,
         mergePersonalRoutineConfigs(localRoutine, res.bundle.personalRoutine)
       );
     }
+    let nextLocalOutcomes = localOutcomes;
     if (res.bundle.classOutcomes) {
-      saveClassOutcomeStore(
+      nextLocalOutcomes = saveClassOutcomeStore(
         cleanUid,
         mergeClassOutcomeStores(localOutcomes, res.bundle.classOutcomes)
       );
@@ -238,13 +251,13 @@ export async function executeSafeLocalToCloudMigration(
       lastSyncedHashes: {
         ...prevCheckpoint.lastSyncedHashes,
         ...(res.bundle.collegeSchedule
-          ? { college_schedule: hashPayload(res.bundle.collegeSchedule) }
+          ? { college_schedule: hashPayload(nextLocalCollege) }
           : {}),
         ...(res.bundle.personalRoutine
-          ? { personal_routine: hashPayload(res.bundle.personalRoutine) }
+          ? { personal_routine: hashPayload(nextLocalRoutine) }
           : {}),
         ...(res.bundle.classOutcomes
-          ? { class_outcomes: hashPayload(res.bundle.classOutcomes) }
+          ? { class_outcomes: hashPayload(nextLocalOutcomes) }
           : {}),
       },
       lastSyncedAt: nowIso,
