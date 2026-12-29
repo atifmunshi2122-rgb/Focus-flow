@@ -29,6 +29,7 @@ import { PomodoroTimer } from './components/focus/PomodoroTimer.tsx';
 import { getStyleDefinition } from './theme/stylesRegistry.ts';
 import { ThemeButton } from './components/ui/ThemePrimitives.tsx';
 import { prefetchCoreRoutesOnIdle } from './lib/routePrefetcher.ts';
+import { loadWorkspaceMode } from './lib/workspaceModes.ts';
 import { applyAccessibilityPrefsToDom, loadAccessibilityPrefs } from './lib/accessibilityPreferences.ts';
 import { MotionPage } from './components/ui/MotionPrimitives.tsx';
 import { MOTION_EASING, MOTION_DURATION, getIntensityFactor, getThemeMotionProfile } from './theme/motionTokens.ts';
@@ -643,8 +644,9 @@ const MainContent: React.FC = () => {
   // Apply persisted accessibility preferences & idle-prefetch core route chunks
   useEffect(() => {
     applyAccessibilityPrefsToDom(loadAccessibilityPrefs());
-    return prefetchCoreRoutesOnIdle();
-  }, []);
+    const activeMode = loadWorkspaceMode(firebaseUser?.uid || user?.id || 'usr_guest');
+    return prefetchCoreRoutesOnIdle([], activeMode);
+  }, [firebaseUser?.uid, user?.id]);
 
   // PWA Service Worker Update Banner detection
   const [waitingSw, setWaitingSw] = useState<ServiceWorker | null>(null);
@@ -730,7 +732,7 @@ const MainContent: React.FC = () => {
               ? 'true'
               : undefined
           }
-          className={`ff-viewport-shell flex-1 px-3 py-3.5 sm:p-6 lg:p-8 w-full max-w-[1920px] mx-auto min-w-0 pb-[calc(7.5rem+env(safe-area-inset-bottom))] lg:pb-20 ${mobileMoreOpen ? 'ff-depth-scaled' : ''}`}
+          className={`ff-viewport-shell flex-1 px-3 py-3.5 sm:p-6 lg:p-8 w-full max-w-[1920px] mx-auto min-w-0 pb-[calc(8.5rem+env(safe-area-inset-bottom))] lg:pb-24 ${mobileMoreOpen ? 'ff-depth-scaled' : ''}`}
           style={{ paddingBottom: isFullAppPreview ? '8.5rem' : undefined }}
         >
           {!isAuthenticated && Boolean(user) && !guestBannerDismissed && (
@@ -778,8 +780,8 @@ const MainContent: React.FC = () => {
             </div>
           )}
           <LazyChunkErrorBoundary key={`${user?.id || 'guest'}:${currentTab}`} onReset={() => setCurrentTab('dashboard')}>
-            <Suspense fallback={<TabLoadingFallback />}>
-              <AnimatePresence mode="wait" initial={false}>
+            <Suspense fallback={<TabLoadingFallback tab={currentTab} />}>
+              <AnimatePresence initial={false}>
                 <MotionPage key={`${user?.id || 'guest'}:${currentTab}`} routeKey={`${user?.id || 'guest'}:${currentTab}`}>
                   {currentTab === 'dashboard' && (
                     <UnifiedDashboard onOpenQuickAction={() => handleOpenQuickAction('expense', undefined, 'finance')} />

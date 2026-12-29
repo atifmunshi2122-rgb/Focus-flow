@@ -427,6 +427,7 @@ interface AppContextType {
   unreadNotificationCount: number;
   markNotificationAsRead: (id: string) => void;
   markAllNotificationsAsRead: () => void;
+  snoozeNotification: (id: string, minutes?: number) => void;
   clearNotifications: () => void;
 
   // Smart Navigation & Shortcuts
@@ -730,6 +731,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return [];
     }
   });
+  const [snoozedNotifications, setSnoozedNotifications] = useState<Record<string, number>>(() => {
+    try {
+      const stored = localStorage.getItem('focusflow_snoozed_notifications');
+      return stored ? (JSON.parse(stored) as Record<string, number>) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const snoozeNotification = useCallback((id: string, minutes = 30) => {
+    const safeMinutes = Math.max(1, Math.min(1440, Math.round(minutes)));
+    const until = Date.now() + safeMinutes * 60_000;
+    setSnoozedNotifications((prev) => {
+      const next = { ...prev, [id]: until };
+      try {
+        localStorage.setItem('focusflow_snoozed_notifications', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  }, []);
 
   const markNotificationAsRead = useCallback((id: string) => {
     setReadNotificationIds((prev) => {
@@ -763,8 +784,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [notifications]);
 
   const activeNotifications = useMemo<AppNotificationItem[]>(() => {
-    return notifications.filter((n: AppNotificationItem) => !dismissedNotificationIds.includes(n.id));
-  }, [notifications, dismissedNotificationIds]);
+    const nowMs = Date.now();
+    return notifications.filter((n: AppNotificationItem) => {
+      if (dismissedNotificationIds.includes(n.id)) return false;
+      const snoozedUntil = snoozedNotifications[n.id];
+      if (typeof snoozedUntil === 'number' && snoozedUntil > nowMs) return false;
+      return true;
+    });
+  }, [notifications, dismissedNotificationIds, snoozedNotifications]);
 
   const unreadNotificationCount = useMemo<number>(() => {
     return activeNotifications.filter((n: AppNotificationItem) => !readNotificationIds.includes(n.id)).length;
@@ -881,6 +908,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     clientDataCache.setActiveUser(null);
     clientDataCache.clear();
     googleSheetsService.resetForUserSwitch();
+    setNotifications([]);
+    setReadNotificationIds([]);
+    setDismissedNotificationIds([]);
+    setSnoozedNotifications({});
+    setSyncLastError(null);
+    try {
+      localStorage.removeItem('focusflow_read_notifications');
+      localStorage.removeItem('focusflow_dismissed_notifications');
+      localStorage.removeItem('focusflow_snoozed_notifications');
+      sessionStorage.removeItem('focusflow_study_initial_subtab');
+    } catch {}
     restoredFirebaseUidRef.current = null;
     setThemeSyncState('local');
     setAuthError(null);
@@ -1253,13 +1291,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     timerModeRef.current = timerMode;
   }, [isRunning, timerMode]);
 
-  // Load user & settings from API
+  // Load user & settings from API on mount and auth user change (decoupled from refreshKey)
   useEffect(() => {
+    let cancelled = false;
     const gen = authGenerationRef.current;
     api
       .getMe()
       .then(({ user: u, settings: s }) => {
-        if (authGenerationRef.current !== gen) return;
+        if (cancelled || authGenerationRef.current !== gen) return;
         setUser((prev) => prev || u);
         setSettings(s);
 
@@ -1296,9 +1335,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       })
       .catch((err) => {
-        console.error('Failed to load user info:', err);
+        if (!cancelled) console.error('Failed to load user info:', err);
       });
-  }, [refreshKey]);
+    return () => {
+      cancelled = true;
+    };
+  }, [firebaseUser?.uid]);
 
   // Listen to Firebase Auth state & restore user's last selected theme on login
   useEffect(() => {
@@ -3819,6 +3861,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         unreadNotificationCount,
         markNotificationAsRead,
         markAllNotificationsAsRead,
+        snoozeNotification,
         clearNotifications,
 
         // Smart Navigation & Shortcuts

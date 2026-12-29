@@ -527,6 +527,56 @@ export const DataRecoveryCenter: React.FC = () => {
         )}
       </ThemeCard>
 
+      {/* Personal Data Control & Privacy Transparency */}
+      <ThemeCard>
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-[var(--ff-text-primary)]">
+                Privacy, Ownership &amp; Data Control
+              </h3>
+              <p className="text-xs text-[var(--ff-text-muted)]">
+                Every module enforces strict user-UID isolation. Sensitive tokens and passwords are never exported or logged.
+              </p>
+            </div>
+            <ThemeButton
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                try {
+                  localStorage.removeItem('focusflow_read_notifications');
+                  localStorage.removeItem('focusflow_dismissed_notifications');
+                  localStorage.removeItem('focusflow_snoozed_notifications');
+                } catch {}
+                showToast('Local notification & session cache cleared safely (cloud data untouched)', 'success');
+              }}
+            >
+              Clear Local Cache
+            </ThemeButton>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+            <div className="p-2.5 rounded-xl border ff-divider bg-[var(--ff-surface-muted)]/40">
+              <div className="font-bold text-[var(--ff-text-primary)]">Tasks, Study, Habits &amp; Finance</div>
+              <div className="text-[11px] text-[var(--ff-text-muted)] mt-0.5">
+                Stored under owner-scoped Firestore collections + authenticated API with offline outbox.
+              </div>
+            </div>
+            <div className="p-2.5 rounded-xl border ff-divider bg-[var(--ff-surface-muted)]/40">
+              <div className="font-bold text-[var(--ff-text-primary)]">Personal Diary &amp; Memory</div>
+              <div className="text-[11px] text-[var(--ff-text-muted)] mt-0.5">
+                Diary and Personal Memory are strictly separated and UID-scoped locally with optional encrypted Drive backup.
+              </div>
+            </div>
+            <div className="p-2.5 rounded-xl border ff-divider bg-[var(--ff-surface-muted)]/40">
+              <div className="font-bold text-[var(--ff-text-primary)]">Career, Life Review &amp; Health</div>
+              <div className="text-[11px] text-[var(--ff-text-muted)] mt-0.5">
+                UID-scoped local stores; included in checksum-verified workspace backups with pre-restore dry-run.
+              </div>
+            </div>
+          </div>
+        </div>
+      </ThemeCard>
+
       {/* Historical Audit Trail */}
       <ThemeCard noPadding>
         <div className="p-4 border-b ff-divider flex flex-col sm:flex-row sm:items-center justify-between gap-3">

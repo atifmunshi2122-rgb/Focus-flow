@@ -3,6 +3,7 @@ import {
   BarChart3,
   Bell,
   CalendarDays,
+  GitBranch,
   GraduationCap,
   RefreshCw,
   Settings2,
@@ -28,8 +29,9 @@ import { suggestReschedule, type RescheduleSuggestion } from '../../features/pla
 import { calculateDaysRemaining, isExamOverdue } from '../../features/planner/exam-types.ts';
 import WeeklyStudyPlanner from './WeeklyStudyPlanner.tsx';
 import PlannerSettingsPanel from './PlannerSettingsPanel.tsx';
+import { FlowAutomationStudioPanel } from './FlowAutomationStudioPanel.tsx';
 
-type PlannerSubTab = 'planner' | 'exams' | 'revision' | 'analytics' | 'reminders' | 'settings';
+type PlannerSubTab = 'planner' | 'automations' | 'exams' | 'revision' | 'analytics' | 'reminders' | 'settings';
 
 function getMondayOfWeek(d: Date): Date {
   const copy = new Date(d);
@@ -249,7 +251,7 @@ export const SmartPlannerHubView: React.FC = () => {
     } catch {
       // ignore storage write errors
     }
-    void updateSettings({ studyPlannerSettings: clean }, { silent: true }).catch(() => {});
+    void updateSettings({ studyPlannerSettings: clean }, { silent: true }).catch(() => { });
     showToast('Planner settings saved', 'success');
   };
 
@@ -447,6 +449,7 @@ export const SmartPlannerHubView: React.FC = () => {
           {(
             [
               { id: 'planner', label: 'Weekly Planner', icon: CalendarDays },
+              { id: 'automations', label: 'Flow Studio', icon: GitBranch },
               { id: 'exams', label: `Exams (${exams.length})`, icon: GraduationCap },
               { id: 'revision', label: `Revision (${dueRevisions.length})`, icon: RefreshCw },
               { id: 'analytics', label: 'Analytics', icon: BarChart3 },
@@ -461,11 +464,10 @@ export const SmartPlannerHubView: React.FC = () => {
                 key={t.id}
                 type="button"
                 onClick={() => setSubTab(t.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
-                  active
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${active
                     ? 'bg-[var(--ff-accent)] text-white shadow-xs'
                     : 'text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)]'
-                }`}
+                  }`}
               >
                 <Icon className="w-3.5 h-3.5" />
                 <span>{t.label}</span>
@@ -563,11 +565,10 @@ export const SmartPlannerHubView: React.FC = () => {
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-sm font-bold text-[var(--ff-text-primary)]">{ex.title}</span>
                     <span
-                      className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
-                        overdue
+                      className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${overdue
                           ? 'bg-rose-500/15 text-rose-400'
                           : 'bg-indigo-500/15 text-indigo-300'
-                      }`}
+                        }`}
                     >
                       {overdue ? 'Completed / Past' : `${daysLeft}d left`}
                     </span>
@@ -645,11 +646,10 @@ export const SmartPlannerHubView: React.FC = () => {
                 key={days}
                 type="button"
                 onClick={() => setAnalyticsRangeDays(days)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-semibold border ${
-                  analyticsRangeDays === days
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold border ${analyticsRangeDays === days
                     ? 'bg-[var(--ff-accent)] text-white border-[var(--ff-accent)]'
                     : 'bg-[var(--ff-surface-card)] text-[var(--ff-text-muted)] border-[var(--ff-border-color)]'
-                }`}
+                  }`}
               >
                 Last {days} days
               </button>
@@ -748,6 +748,9 @@ export const SmartPlannerHubView: React.FC = () => {
       {subTab === 'settings' && (
         <PlannerSettingsPanel value={plannerSettings} onChange={handleUpdateSettings} />
       )}
+
+      {/* Sub-tab 7: Flow Automation Studio */}
+      {subTab === 'automations' && <FlowAutomationStudioPanel />}
     </div>
   );
 };

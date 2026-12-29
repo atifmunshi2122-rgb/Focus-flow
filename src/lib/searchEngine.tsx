@@ -22,6 +22,8 @@ import { loadPersonalMemoryStore } from '../features/personal-memory/engine/pers
 import { loadCollegeScheduleConfig } from '../features/dailyMissionEngine/engine/collegeScheduleEngine.ts';
 import { loadPersonalRoutineConfig } from '../features/dailyMissionEngine/engine/personalRoutineEngine.ts';
 import { loadUnifiedMemoryStore } from '../features/unifiedMemory/engine/memoryCoordinator.ts';
+import { loadOpportunityStore } from './opportunity/opportunityEngine.ts';
+import { loadDiaryStore } from './diary/diaryEngine.ts';
 
 import { NavTab } from '../context/AppContext.tsx';
 import { getVisibleNavigationItems } from '../config/navigationConfig.ts';
@@ -32,6 +34,7 @@ export type SearchFilterType =
   | 'navigation'
   | 'tasks'
   | 'study'
+  | 'career'
   | 'schedule'
   | 'memory'
   | 'finance'
@@ -830,6 +833,48 @@ export function searchUniversalWorkspace(
         }
       }
     } catch {}
+
+    try {
+      const oppStore = loadOpportunityStore(uid);
+      for (const opp of (oppStore.opportunities || []).slice(0, 50)) {
+        if (opp.deletedAt) continue;
+        addHit({
+          id: `opp_${opp.id}`,
+          filterGroup: 'career',
+          groupLabel: 'Career & Opportunities',
+          title: opp.title,
+          subtitle: `${opp.organization || opp.subcategory} • ${opp.status.replace('_', ' ')}${opp.applicationDeadline ? ` • Due ${opp.applicationDeadline}` : ''}`,
+          badge: opp.subcategory || opp.category,
+          badgeTone: opp.status === 'applied' || opp.status === 'accepted' ? 'success' : 'accent',
+          category: opp.category,
+          date: opp.applicationDeadline,
+          iconName: 'Target',
+          score: 0,
+          run: () => sources.onNavigate('opportunity_os'),
+        });
+      }
+    } catch {}
+
+    try {
+      const diaryStore = loadDiaryStore(uid);
+      for (const entry of (diaryStore.entries || []).slice(0, 50)) {
+        if (entry.deletedAt) continue;
+        addHit({
+          id: `diary_${entry.id}`,
+          filterGroup: 'memory',
+          groupLabel: 'Personal Diary',
+          title: entry.title || `Diary Entry (${entry.entryDate})`,
+          subtitle: `${entry.entryDate} • ${entry.category}${entry.moodLabel ? ` • ${entry.moodLabel}` : ''}`,
+          badge: entry.category || 'Diary',
+          badgeTone: 'neutral',
+          category: entry.category || 'Diary',
+          date: entry.entryDate,
+          iconName: 'FileSpreadsheet',
+          score: 0,
+          run: () => sources.onNavigate('diary'),
+        });
+      }
+    } catch {}
   }
 
   // 8. Settings Categories
@@ -937,6 +982,81 @@ export function getContextualCommandSuggestions(sources: {
   });
 
   return suggestions;
+}
+
+export interface ModuleContextualAction {
+  id: string;
+  title: string;
+  subtitle: string;
+  iconName: string;
+  badge: string;
+  badgeTone: 'accent' | 'success' | 'warning' | 'danger';
+  action: () => void;
+}
+
+export function getModuleContextualActions(
+  currentTab: NavTab,
+  callbacks: {
+    onNavigate: (tab: NavTab) => void;
+    onOpenQuickAction: (initialType?: 'task' | 'expense' | 'income' | 'bill' | 'habit' | 'envelope' | 'goal') => void;
+    onStartTimer?: () => void;
+  }
+): ModuleContextualAction[] {
+  const openStudySubtab = (subtab: string) => {
+    try {
+      sessionStorage.setItem('focusflow_study_initial_subtab', subtab);
+    } catch {}
+    callbacks.onNavigate('study');
+  };
+
+  switch (currentTab) {
+    case 'study':
+      return [
+        { id: 'ctx_study_task', title: 'Add Study / Practice Task', subtitle: 'Create a prioritized study task', iconName: 'CheckSquare', badge: 'Study', badgeTone: 'accent', action: () => callbacks.onOpenQuickAction('task') },
+        { id: 'ctx_study_rev', title: 'Open Spaced Revisions', subtitle: 'Review due Ebbinghaus topics', iconName: 'GraduationCap', badge: 'Study OS', badgeTone: 'accent', action: () => openStudySubtab('revisions') },
+        { id: 'ctx_study_mistakes', title: 'Open Mistake Notebook', subtitle: 'Review academic error log', iconName: 'ShieldAlert', badge: 'Study OS', badgeTone: 'warning', action: () => openStudySubtab('mistakes') },
+        { id: 'ctx_study_syllabus', title: 'Open Syllabus Tracker', subtitle: 'Inspect subjects & topic mastery', iconName: 'GraduationCap', badge: 'Study OS', badgeTone: 'success', action: () => openStudySubtab('syllabus') },
+      ];
+    case 'finance':
+    case 'transactions':
+    case 'bills':
+    case 'envelopes':
+    case 'allowance':
+      return [
+        { id: 'ctx_fin_expense', title: 'Log New Expense', subtitle: 'Record expense & sync to ledger', iconName: 'Wallet', badge: 'Quick Add', badgeTone: 'accent', action: () => callbacks.onOpenQuickAction('expense') },
+        { id: 'ctx_fin_ledger', title: 'View Transactions', subtitle: 'Open full searchable ledger', iconName: 'ReceiptText', badge: 'Finance', badgeTone: 'accent', action: () => callbacks.onNavigate('transactions') },
+        { id: 'ctx_fin_budgets', title: 'Open Envelope Budgets', subtitle: 'Check category caps & utilization', iconName: 'Layers', badge: 'Budgets', badgeTone: 'success', action: () => callbacks.onNavigate('envelopes') },
+        { id: 'ctx_fin_bills', title: 'View Upcoming Bills', subtitle: 'Review due dates & payments', iconName: 'CreditCard', badge: 'Bills', badgeTone: 'warning', action: () => callbacks.onNavigate('bills') },
+      ];
+    case 'habits':
+      return [
+        { id: 'ctx_hab_add', title: 'Add New Habit', subtitle: 'Create daily or weekday habit', iconName: 'Flame', badge: 'Quick Add', badgeTone: 'accent', action: () => callbacks.onOpenQuickAction('habit') },
+        { id: 'ctx_hab_missions', title: 'Open Daily Missions HUD', subtitle: 'Complete today’s scheduled habits', iconName: 'Target', badge: 'HUD', badgeTone: 'success', action: () => callbacks.onNavigate('daily_missions') },
+      ];
+    case 'calendar':
+    case 'timeblocks':
+    case 'planner':
+      return [
+        { id: 'ctx_cal_task', title: 'Add Scheduled Task', subtitle: 'Create task with due date', iconName: 'CheckSquare', badge: 'Quick Add', badgeTone: 'accent', action: () => callbacks.onOpenQuickAction('task') },
+        { id: 'ctx_cal_planner', title: 'Open Smart Planner', subtitle: 'Long-term academic & project plan', iconName: 'Calendar', badge: 'Planner', badgeTone: 'accent', action: () => callbacks.onNavigate('planner') },
+        { id: 'ctx_cal_blocks', title: 'View Today’s Time Blocks', subtitle: 'Hourly schedule & timeline', iconName: 'Clock', badge: 'Schedule', badgeTone: 'success', action: () => callbacks.onNavigate('timeblocks') },
+      ];
+    case 'career':
+    case 'opportunity_os':
+      return [
+        { id: 'ctx_car_opp', title: 'Open Opportunity OS', subtitle: 'Add or review verified opportunities', iconName: 'Target', badge: 'Career', badgeTone: 'accent', action: () => callbacks.onNavigate('opportunity_os') },
+        { id: 'ctx_car_dsa', title: 'Open Career & DSA OS', subtitle: 'Placements pipeline & daily DSA sheet', iconName: 'Sparkles', badge: 'Career', badgeTone: 'success', action: () => callbacks.onNavigate('career') },
+      ];
+    default:
+      return [
+        { id: 'ctx_dash_task', title: 'Add New Task', subtitle: 'Capture a prioritized task', iconName: 'CheckSquare', badge: 'Quick Add', badgeTone: 'accent', action: () => callbacks.onOpenQuickAction('task') },
+        ...(callbacks.onStartTimer
+          ? [{ id: 'ctx_dash_focus', title: 'Start Focus Session', subtitle: 'Launch Pomodoro timer', iconName: 'Timer', badge: 'Focus', badgeTone: 'success' as const, action: callbacks.onStartTimer }]
+          : []),
+        { id: 'ctx_dash_cal', title: 'Open Calendar', subtitle: 'View today’s schedule & events', iconName: 'Calendar', badge: 'Schedule', badgeTone: 'accent', action: () => callbacks.onNavigate('calendar') },
+        { id: 'ctx_dash_study', title: 'Open Study OS', subtitle: 'Resume syllabus & revisions', iconName: 'GraduationCap', badge: 'Study', badgeTone: 'accent', action: () => callbacks.onNavigate('study') },
+      ];
+  }
 }
 
 export const HighlightMatch: React.FC<{ text: string; query: string }> = ({ text, query }) => {

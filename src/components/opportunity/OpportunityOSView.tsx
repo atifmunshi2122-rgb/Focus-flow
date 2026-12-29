@@ -46,6 +46,7 @@ export const OpportunityOSView: React.FC = () => {
 
   const [store, setStore] = useState<OpportunityStore>(() => loadOpportunityStore(uid));
   const [tab, setTab] = useState<OppTab>('overview');
+  const [showAddForm, setShowAddForm] = useState(false);
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState<'all' | OpportunityCategory>('all');
 
@@ -251,54 +252,115 @@ export const OpportunityOSView: React.FC = () => {
       </div>
 
       {tab === 'overview' && (
-        <ThemeCard className="p-5 space-y-3">
-          <h3 className="text-sm font-bold text-[var(--ff-text-primary)]">
-            Add Verified Opportunity (Manual Entry)
-          </h3>
-          <form onSubmit={handleAdd} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
-            <ThemeInput placeholder="Title *" value={title} onChange={(e) => setTitle(e.target.value)} />
-            <ThemeInput placeholder="Organization" value={org} onChange={(e) => setOrg(e.target.value)} />
-            <select
-              value={category}
-              onChange={(e) => {
-                const c = e.target.value as OpportunityCategory;
-                setCategory(c);
-                const meta = OPPORTUNITY_CATEGORIES.find((x) => x.id === c);
-                if (meta) setSubcategory(meta.subcategories[0]);
-              }}
-              className="h-10 rounded-xl px-3 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
-            >
-              {OPPORTUNITY_CATEGORIES.map((c) => (
-                <option key={c.id} value={c.id}>{c.label}</option>
-              ))}
-            </select>
-            <select
-              value={subcategory}
-              onChange={(e) => setSubcategory(e.target.value)}
-              className="h-10 rounded-xl px-3 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
-            >
-              {(OPPORTUNITY_CATEGORIES.find((x) => x.id === category)?.subcategories || []).map((sub) => (
-                <option key={sub} value={sub}>{sub}</option>
-              ))}
-            </select>
-            <ThemeInput type="date" value={deadline} onChange={(e) => setDeadline(e.target.value)} aria-label="Application deadline" />
-            <ThemeInput placeholder="Official URL (https://...)" value={url} onChange={(e) => setUrl(e.target.value)} />
-            <select
-              value={verification}
-              onChange={(e) => setVerification(e.target.value as VerificationStatus)}
-              className="h-10 rounded-xl px-3 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
-            >
-              <option value="needs_verification">Needs Verification</option>
-              <option value="official_source">Official Source Available</option>
-              <option value="verified_by_user">Verified by User</option>
-            </select>
-            <ThemeInput placeholder="Req Branch (optional)" value={reqBranch} onChange={(e) => setReqBranch(e.target.value)} />
-            <ThemeInput type="number" min="1" max="6" placeholder="Min Year (optional)" value={reqMinYear} onChange={(e) => setReqMinYear(e.target.value)} />
-            <ThemeButton type="submit" variant="primary" size="sm">
-              <Plus className="w-4 h-4" /> Save Opportunity
-            </ThemeButton>
-          </form>
-        </ThemeCard>
+        <div className="space-y-4">
+          <ThemeCard className="p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-[var(--ff-text-primary)]">
+                  Add Verified Opportunity (Manual Entry)
+                </h3>
+                <p className="text-xs text-[var(--ff-text-muted)]">
+                  Record scholarships, hackathons, fellowships, or deadlines with verification status.
+                </p>
+              </div>
+              <ThemeButton
+                type="button"
+                variant={showAddForm ? 'secondary' : 'primary'}
+                size="sm"
+                aria-expanded={showAddForm}
+                onClick={() => setShowAddForm((prev) => !prev)}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{showAddForm ? 'Hide Form' : 'Add Opportunity'}</span>
+              </ThemeButton>
+            </div>
+            {showAddForm && (
+              <form onSubmit={handleAdd} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs pt-2 border-t border-[var(--ff-border-color)]/60">
+                <ThemeInput placeholder="Title *" value={title} onChange={(e) => setTitle(e.target.value)} />
+                <ThemeInput placeholder="Organization" value={org} onChange={(e) => setOrg(e.target.value)} />
+                <select
+                  value={category}
+                  onChange={(e) => {
+                    const c = e.target.value as OpportunityCategory;
+                    setCategory(c);
+                    const meta = OPPORTUNITY_CATEGORIES.find((x) => x.id === c);
+                    if (meta) setSubcategory(meta.subcategories[0]);
+                  }}
+                  className="h-10 rounded-xl px-3 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+                >
+                  {OPPORTUNITY_CATEGORIES.map((c) => (
+                    <option key={c.id} value={c.id}>{c.label}</option>
+                  ))}
+                </select>
+                <select
+                  value={subcategory}
+                  onChange={(e) => setSubcategory(e.target.value)}
+                  className="h-10 rounded-xl px-3 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+                >
+                  {(OPPORTUNITY_CATEGORIES.find((x) => x.id === category)?.subcategories || []).map((sub) => (
+                    <option key={sub} value={sub}>{sub}</option>
+                  ))}
+                </select>
+                <ThemeInput type="date" value={deadline} onChange={(e) => setDeadline(e.target.value)} aria-label="Application deadline" />
+                <ThemeInput placeholder="Official URL (https://...)" value={url} onChange={(e) => setUrl(e.target.value)} />
+                <select
+                  value={verification}
+                  onChange={(e) => setVerification(e.target.value as VerificationStatus)}
+                  className="h-10 rounded-xl px-3 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
+                >
+                  <option value="needs_verification">Needs Verification</option>
+                  <option value="official_source">Official Source Available</option>
+                  <option value="verified_by_user">Verified by User</option>
+                </select>
+                <ThemeInput placeholder="Req Branch (optional)" value={reqBranch} onChange={(e) => setReqBranch(e.target.value)} />
+                <ThemeInput type="number" min="1" max="6" placeholder="Min Year (optional)" value={reqMinYear} onChange={(e) => setReqMinYear(e.target.value)} />
+                <ThemeButton type="submit" variant="primary" size="sm">
+                  <Plus className="w-4 h-4" /> Save Opportunity
+                </ThemeButton>
+              </form>
+            )}
+          </ThemeCard>
+
+          <ThemeCard className="p-4 sm:p-5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--ff-text-muted)]">
+                Recent Opportunities ({visibleOpps.length})
+              </h3>
+              <button
+                type="button"
+                onClick={() => setTab('list')}
+                className="text-xs font-semibold text-[var(--ff-accent-text)] hover:underline cursor-pointer"
+              >
+                View All →
+              </button>
+            </div>
+            {visibleOpps.length === 0 ? (
+              <p className="text-xs text-[var(--ff-text-muted)]">
+                No opportunities saved yet. Click &ldquo;Add Opportunity&rdquo; above to add one.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {visibleOpps.slice(0, 4).map((opp) => (
+                  <div
+                    key={opp.id}
+                    className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-[var(--ff-surface-muted)]/50 border border-[var(--ff-border-color)] text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-[var(--ff-text-primary)] truncate">{opp.title}</div>
+                      <div className="text-[11px] text-[var(--ff-text-muted)] truncate">
+                        {opp.organization || opp.subcategory}
+                        {opp.applicationDeadline ? ` • Due ${opp.applicationDeadline}` : ''}
+                      </div>
+                    </div>
+                    <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-[var(--ff-accent-soft)] text-[var(--ff-accent-text)] shrink-0">
+                      {opp.status.replace('_', ' ')}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </ThemeCard>
+        </div>
       )}
 
       {tab === 'list' && (

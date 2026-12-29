@@ -30,7 +30,21 @@ if (typeof globalThis.window === 'undefined') {
   };
 }
 
-import { searchUniversalWorkspace, type UniversalSearchDataSources } from '../src/lib/searchEngine.tsx';
+import {
+  getModuleContextualActions,
+  searchUniversalWorkspace,
+  type UniversalSearchDataSources,
+} from '../src/lib/searchEngine.tsx';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  loadOpportunityStore,
+  saveOpportunityStore,
+} from '../src/lib/opportunity/opportunityEngine.ts';
+import {
+  loadDiaryStore,
+  saveDiaryStore,
+} from '../src/lib/diary/diaryEngine.ts';
 import { saveLearningHubSnapshot } from '../src/features/learningHub/learningHubStore.ts';
 import { loadPersonalMemoryStore, savePersonalMemoryStore } from '../src/features/personal-memory/engine/personalMemoryEngine.ts';
 import {
@@ -283,5 +297,79 @@ describe('Global Search Completeness', () => {
 
     const routineHits = searchUniversalWorkspace('Evening Gym', 'schedule', sources);
     assert.ok(routineHits.some((h) => h.id === 'routine_rt_1'));
+
+    const oppStore = loadOpportunityStore(uid);
+    oppStore.opportunities.push({
+      id: 'opp_search_1',
+      userId: uid,
+      title: 'Summer Research Fellowship',
+      category: 'academic',
+      subcategory: 'Fellowship',
+      organization: 'IIT Bombay',
+      description: 'Research fellowship',
+      mode: 'offline',
+      cost: 'free',
+      applicationDeadline: '2026-12-31',
+      status: 'saved',
+      verificationStatus: 'official_source',
+      tags: [],
+      createdAt: '2026-12-29T00:00:00.000Z',
+      updatedAt: '2026-12-29T00:00:00.000Z',
+    } as never);
+    saveOpportunityStore(uid, oppStore);
+
+    const diaryStore = loadDiaryStore(uid);
+    diaryStore.entries.push({
+      id: 'diary_search_1',
+      userId: uid,
+      title: 'Year-End Reflection',
+      content: 'Reviewed semester goals.',
+      entryDate: '2026-12-29',
+      timezone: 'Asia/Kolkata',
+      tags: ['reflection'],
+      category: 'Personal',
+      templateId: null,
+      attachments: [],
+      isPinned: false,
+      isArchived: false,
+      createdAt: '2026-12-29T00:00:00.000Z',
+      updatedAt: '2026-12-29T00:00:00.000Z',
+    } as never);
+    saveDiaryStore(uid, diaryStore);
+
+    const oppHits = searchUniversalWorkspace('Research Fellowship', 'career', sources);
+    assert.ok(oppHits.some((h) => h.id === 'opp_opp_search_1'));
+
+    const diaryHits = searchUniversalWorkspace('Year-End Reflection', 'memory', sources);
+    assert.ok(diaryHits.some((h) => h.id === 'diary_diary_search_1'));
+  });
+
+  it('returns module-aware contextual actions and enforces debounce/stale-guard in CommandCenter', () => {
+    const studyActions = getModuleContextualActions('study', {
+      onNavigate: () => {},
+      onOpenQuickAction: () => {},
+    });
+    assert.ok(studyActions.some((a) => a.id === 'ctx_study_rev'));
+
+    const financeActions = getModuleContextualActions('finance', {
+      onNavigate: () => {},
+      onOpenQuickAction: () => {},
+    });
+    assert.ok(financeActions.some((a) => a.id === 'ctx_fin_expense'));
+
+    const cmdSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/common/CommandCenter.tsx'),
+      'utf8'
+    );
+    assert.match(cmdSrc, /debouncedQuery/);
+    assert.match(cmdSrc, /let cancelled = false/);
+    assert.match(cmdSrc, /e\.key === 'Escape'/);
+    assert.match(cmdSrc, /HighlightMatch/);
+
+    const qaSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/common/QuickActionModal.tsx'),
+      'utf8'
+    );
+    assert.match(qaSrc, /disabled=\{loading\}/);
   });
 });

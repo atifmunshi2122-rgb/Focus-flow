@@ -38,6 +38,15 @@ import {
   MotionStaggerItem,
 } from '../ui/MotionPrimitives.tsx';
 import { GraphStudioView } from '../graph-studio/GraphStudioView.tsx';
+import { WeeklyLifeReviewPanel } from './WeeklyLifeReviewPanel.tsx';
+import { WhatIfSimulatorPanel } from './WhatIfSimulatorPanel.tsx';
+import { ExecutiveOverviewPanel } from './ExecutiveOverviewPanel.tsx';
+import {
+  DataTrustAndMethodologyPanel,
+  PerformanceHistoryPanel,
+  PersonalReportBuilderCard,
+} from './Analytics2Panels.tsx';
+import type { AnalyticsTimeframe } from '../../lib/analyticsIntelligenceEngine.ts';
 import { MonthlyWrappedCard } from './MonthlyWrappedCard.tsx';
 import { UnifiedLifeHeatmapCard } from './UnifiedLifeHeatmapCard.tsx';
 import { FocusFlowWrappedModal } from './FocusFlowWrappedModal.tsx';
@@ -46,11 +55,15 @@ import type { Habit } from '../../types/index.ts';
 
 export const AnalyticsReportsView: React.FC = () => {
   const { user, currency, refreshKey, showToast, settings, setCurrentTab } = useApp();
-  const [viewMode, setViewMode] = useState<'studio' | 'reports'>('studio');
+  const [viewMode, setViewMode] = useState<
+    'overview' | 'history' | 'trust' | 'studio' | 'reports' | 'life_review' | 'simulator'
+  >('overview');
   const [wrappedOpen, setWrappedOpen] = useState(false);
   const [habits, setHabits] = useState<Habit[]>([]);
-  const [filter, setFilter] = useState<string>('this_month');
+  const [filter, setFilter] = useState<AnalyticsTimeframe>('this_month');
   const [financeSummary, setFinanceSummary] = useState<FinanceSummaryData | null>(null);
+  const [financeFailed, setFinanceFailed] = useState(false);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
   const [focusStats, setFocusStats] = useState<FocusStatsData | null>(null);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [sessions, setSessions] = useState<FocusSession[]>([]);
@@ -62,7 +75,7 @@ export const AnalyticsReportsView: React.FC = () => {
   useEffect(() => {
     let active = true;
     Promise.all([
-      api.getFinanceSummary(filter).catch(() => null),
+      api.getFinanceSummary(filter).then((res) => ({ ok: true as const, res })).catch(() => ({ ok: false as const, res: null })),
       api.getFocusStats().catch(() => null),
       api.getTasks().catch(() => [] as Task[]),
       api.getFocusSessions().catch(() => [] as FocusSession[]),
@@ -72,9 +85,10 @@ export const AnalyticsReportsView: React.FC = () => {
       api.getSavingsGoals().catch(() => [] as SavingsGoal[]),
       api.getHabits().catch(() => [] as Habit[]),
     ])
-      .then(([fs, foc, t, s, inc, exp, b, sg, hab]) => {
+      .then(([fsWrap, foc, t, s, inc, exp, b, sg, hab]) => {
         if (!active) return;
-        setFinanceSummary(fs);
+        setFinanceFailed(!fsWrap.ok);
+        setFinanceSummary(fsWrap.res);
         setFocusStats(foc);
         setTasks((t || []).filter((item) => !item.deletedAt));
         setSessions(s || []);
@@ -83,6 +97,7 @@ export const AnalyticsReportsView: React.FC = () => {
         setBills((b || []).filter((item) => !item.deletedAt));
         setGoals((sg || []).filter((item) => !(item as { deletedAt?: string | null }).deletedAt));
         setHabits((hab || []).filter((item) => !item.deletedAt));
+        setLastUpdatedAt(new Date().toISOString());
       })
       .catch(console.error);
     return () => {
@@ -158,12 +173,11 @@ export const AnalyticsReportsView: React.FC = () => {
   };
 
   const isPeriodEmpty =
-    !financeSummary ||
-    (financeSummary.totalIncomePaise === 0 &&
-      financeSummary.totalExpensePaise === 0 &&
-      periodFocusMinutes === 0 &&
-      filteredTasks.length === 0 &&
-      filteredWorkSessions.length === 0);
+    (financeSummary ? financeSummary.totalIncomePaise === 0 && financeSummary.totalExpensePaise === 0 : true) &&
+    periodFocusMinutes === 0 &&
+    filteredTasks.length === 0 &&
+    filteredWorkSessions.length === 0 &&
+    habits.length === 0;
 
   const correlationInsights = useMemo(
     () => computeCrossDomainCorrelations({ sessions, tasks, habits, expenses }),
@@ -254,23 +268,87 @@ export const AnalyticsReportsView: React.FC = () => {
         expenses={expenses}
       />
 
-      {/* View Mode Switcher: Graph Studio vs Executive Reports */}
+      {/* View Mode Switcher: Executive Overview (default), Performance History, Data Trust, Graph Studio, Reports, Review, Simulator */}
       <div className="flex items-center justify-between gap-3 flex-wrap">
-        <ThemeSegmentedControl<'studio' | 'reports'>
+        <ThemeSegmentedControl<
+          'overview' | 'history' | 'trust' | 'studio' | 'reports' | 'life_review' | 'simulator'
+        >
           ariaLabel="Analytics view mode"
           value={viewMode}
           onChange={setViewMode}
           options={[
+            { id: 'overview', label: 'Executive Overview' },
+            { id: 'history', label: 'Performance History' },
+            { id: 'trust', label: 'Data Trust & Methodology' },
             { id: 'studio', label: 'Advanced Graph Studio' },
             { id: 'reports', label: 'Executive Reports & Statements' },
+            { id: 'life_review', label: 'Weekly Life Review' },
+            { id: 'simulator', label: 'What-If Simulator' },
           ]}
         />
       </div>
 
-      {viewMode === 'studio' ? (
+      {viewMode === 'overview' ? (
+        <ExecutiveOverviewPanel
+          timeframe={filter}
+          onTimeframeChange={setFilter}
+          sessions={sessions}
+          tasks={tasks}
+          habits={habits}
+          expenses={expenses}
+          goals={goals}
+          financeSummary={financeSummary}
+          financeFailed={financeFailed}
+          currency={currency}
+          lastUpdatedAt={lastUpdatedAt}
+          onOpenSection={(sec) => setViewMode(sec)}
+        />
+      ) : viewMode === 'history' ? (
+        <PerformanceHistoryPanel sessions={sessions} tasks={tasks} habits={habits} />
+      ) : viewMode === 'trust' ? (
+        <DataTrustAndMethodologyPanel
+          sessions={sessions}
+          tasks={tasks}
+          habits={habits}
+          incomes={incomes}
+          expenses={expenses}
+          financeFailed={financeFailed}
+        />
+      ) : viewMode === 'studio' ? (
         <GraphStudioView />
+      ) : viewMode === 'life_review' ? (
+        <WeeklyLifeReviewPanel
+          tasks={tasks}
+          sessions={sessions}
+          habits={habits}
+          incomes={incomes}
+          expenses={expenses}
+          bills={bills}
+          goals={goals}
+          currency={currency}
+        />
+      ) : viewMode === 'simulator' ? (
+        <WhatIfSimulatorPanel
+          habits={habits}
+          incomes={incomes}
+          expenses={expenses}
+          currency={currency}
+        />
       ) : (
         <>
+          <PersonalReportBuilderCard
+            periodLabel={filter.replace('_', ' ').toUpperCase()}
+            sessions={sessions}
+            tasks={tasks}
+            habits={habits}
+            incomes={incomes}
+            expenses={expenses}
+            bills={bills}
+            goals={goals}
+            financeSummary={financeSummary}
+            financeFailed={financeFailed}
+            currency={currency}
+          />
           {/* Export & Date Filter Header */}
           <ThemeCard className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div className="space-y-1">
@@ -316,7 +394,7 @@ export const AnalyticsReportsView: React.FC = () => {
 
           {/* Cross-Domain KPI Comparison */}
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <ThemeSegmentedControl<string>
+            <ThemeSegmentedControl<AnalyticsTimeframe>
               ariaLabel="Analytics timeframe"
               value={filter}
               onChange={setFilter}
@@ -415,7 +493,7 @@ export const AnalyticsReportsView: React.FC = () => {
                 </MotionStaggerItem>
               </MotionStaggerGrid>
 
-              <AnalyticsCharts data={financeSummary} />
+              {financeSummary && <AnalyticsCharts data={financeSummary} />}
               <PeakHourAndCorrelationCard
                 sessions={sessions}
                 expenses={expenses}

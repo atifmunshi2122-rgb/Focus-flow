@@ -462,83 +462,33 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
       setLoading(true);
     }
     setLoadError(null);
+    let cancelled = false;
     const staleCheck = clientDataCache.getWithStale<DashboardData>('dashboard');
     if (staleCheck.data) {
       setIsStale(staleCheck.isStale);
     }
 
-    const shouldLoadStudy = needsStudyData;
+    // Priority 1 — Initial visible content (Command Header, Priorities, Schedule, Focus)
     Promise.all([
       api.getDashboard(),
-      api.getFocusSessions().catch(() => [] as FocusSession[]),
       api.getTasks().catch(() => [] as Task[]),
-      api.getBills().catch(() => [] as Bill[]),
-      api.getSavingsGoals().catch(() => [] as SavingsGoal[]),
-      api.getHabits().catch(() => [] as Habit[]),
       api.getTimeBlocks(todayStr).catch(() => [] as TimeBlock[]),
-      api.getAuditLogs(15).catch(() => [] as AuditLogEntry[]),
-      shouldLoadStudy
-        ? api.getStudyTopics().catch(() => [] as StudyTopic[])
-        : Promise.resolve(clientDataCache.getStudyTopics() || []),
-      shouldLoadStudy
-        ? api.getStudyTopicsForXp().catch(() => null)
-        : Promise.resolve(clientDataCache.get<StudyTopic[]>('study_topics_xp')),
-      shouldLoadStudy
-        ? api.getStudyRevisions().catch(() => [] as StudyRevision[])
-        : Promise.resolve(clientDataCache.getStudyRevisions() || []),
-      shouldLoadStudy
-        ? api.getStudyMistakes().catch(() => [] as StudyMistake[])
-        : Promise.resolve(clientDataCache.getStudyMistakes() || []),
-      shouldLoadStudy
-        ? api.getStudySubjects().catch(() => [] as StudySubject[])
-        : Promise.resolve(clientDataCache.getStudySubjects() || []),
-      shouldLoadStudy
-        ? api.getStudyPlanTasks().catch(() => [] as StudyPlanTask[])
-        : Promise.resolve(clientDataCache.getStudyPlanTasks() || []),
-      shouldLoadStudy
-        ? api.getStudyExams().catch(() => [] as StudyExam[])
-        : Promise.resolve(clientDataCache.getStudyExams() || []),
-      shouldLoadStudy
-        ? api.getStudyGoals().catch(() => null)
-        : Promise.resolve(clientDataCache.get<StudyGoal[]>('study_goals')),
+      api.getFocusSessions().catch(() => [] as FocusSession[]),
     ])
-      .then(([dash, sess, tsk, b, sg, hab, blocks, logs, st, stXp, sr, sm, ssub, spt, sexams, sgoals]) => {
+      .then(([dash, tsk, blocks, sess]) => {
+        if (cancelled) return;
         clientDataCache.setDashboardData(dash);
-        clientDataCache.setFocusSessions(sess);
         clientDataCache.setTasks(tsk);
-        clientDataCache.setBills(b);
-        clientDataCache.setHabits(hab);
-        clientDataCache.setSavingsGoals(sg);
         clientDataCache.setTimeBlocks(blocks, todayStr);
-        clientDataCache.setAuditLogs(logs);
-        if (shouldLoadStudy) {
-          studyFetchedForRefreshRef.current = refreshKey;
-          clientDataCache.setStudyTopics(st);
-          clientDataCache.setStudyRevisions(sr);
-          clientDataCache.setStudyMistakes(sm);
-          clientDataCache.setStudySubjects(ssub);
-          clientDataCache.setStudyPlanTasks(spt);
-          clientDataCache.setStudyExams(sexams);
-        }
+        clientDataCache.setFocusSessions(sess);
         setData(dash);
-        setSessions(sess);
         setTasks(tsk);
-        setBills(b);
-        setSavingsGoals(sg);
-        setHabits(hab);
         setTimeBlocks(blocks);
-        setAuditLogs(logs);
-        setStudyTopics(st);
-        if (stXp !== null) setStudyTopicsForXp(stXp);
-        setStudyRevisions(sr);
-        setStudyMistakes(sm);
-        setStudySubjects(ssub);
-        setStudyPlanTasks(spt);
-        setStudyExams(sexams);
-        if (sgoals !== null) setStudyGoals(sgoals);
+        setSessions(sess);
         setIsStale(false);
       })
       .catch((err) => {
+        if (cancelled) return;
         console.error('Failed to load dashboard:', err);
         if (!data && !clientDataCache.getDashboardData()) {
           setLoadError('Failed to load dashboard metrics. Please check your network connection.');
@@ -546,8 +496,53 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
           setIsStale(true);
         }
       })
-      .finally(() => setLoading(false));
-  }, [needsStudyData, refreshKey, todayStr]);
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    // Priority 2 — Secondary summaries (Habits, Bills, Savings Goals) — non-blocking
+    api.getHabits()
+      .then((hab) => {
+        if (cancelled) return;
+        clientDataCache.setHabits(hab);
+        setHabits(hab);
+      })
+      .catch(() => undefined);
+
+    api.getBills()
+      .then((b) => {
+        if (cancelled) return;
+        clientDataCache.setBills(b);
+        setBills(b);
+      })
+      .catch(() => undefined);
+
+    api.getSavingsGoals()
+      .then((sg) => {
+        if (cancelled) return;
+        clientDataCache.setSavingsGoals(sg);
+        setSavingsGoals(sg);
+      })
+      .catch(() => undefined);
+
+    // Priority 3 — Study progress & optional audit logs — non-blocking
+    if (needsStudyData) {
+      studyFetchedForRefreshRef.current = refreshKey;
+      void fetchStudyBundle().catch(() => undefined);
+    }
+
+    api.getAuditLogs(15)
+      .then((logs) => {
+        if (cancelled) return;
+        clientDataCache.setAuditLogs(logs);
+        setAuditLogs(logs);
+      })
+      .catch(() => undefined);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [needsStudyData, refreshKey, todayStr, fetchStudyBundle]);
 
   useEffect(() => {
     loadDashboardData();

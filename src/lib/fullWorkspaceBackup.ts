@@ -7,6 +7,7 @@
  */
 
 import { api } from './api.ts';
+import { computeBackupDiff, type BackupDiffSummary } from './backupDiffEngine.ts';
 import { getTodayDateString } from './dateTime.ts';
 
 export interface WorkspaceBackupManifest {
@@ -238,6 +239,66 @@ export function previewFullWorkspaceBackupRestore(
       : !ownerMatches
       ? 'Backup owner UID does not match signed-in account.'
       : undefined,
+  };
+}
+
+export interface WorkspaceRestoreDryRunReport {
+  valid: boolean;
+  schemaVersion: number | null;
+  checksumValid: boolean;
+  ownerMatches: boolean;
+  categories: string[];
+  localKeysCount: number;
+  existingDuplicateKeys: number;
+  newerLocalPreservedCount: number;
+  invalidRecordsCount: number;
+  diff: BackupDiffSummary;
+  errorReason?: string;
+}
+
+/**
+ * Non-destructive restore dry-run: validates backup integrity, schema version,
+ * ownership, and computes collection-level diffs without modifying any user data.
+ */
+export function previewFullWorkspaceRestoreDryRun(
+  parsed: FullWorkspaceBackupPayload | null | undefined,
+  currentUid: string,
+  localWorkspaceData: Record<string, unknown> = {}
+): WorkspaceRestoreDryRunReport {
+  const validation = previewFullWorkspaceBackupRestore(JSON.stringify(parsed || {}), currentUid);
+  const incomingWorkspace: Record<string, unknown> =
+    parsed && parsed.workspaceData && typeof parsed.workspaceData === 'object'
+      ? (parsed.workspaceData as unknown as Record<string, unknown>)
+      : {};
+
+  let invalidRecordsCount = 0;
+  const categories = Object.keys(incomingWorkspace).filter((k) => {
+    const val = incomingWorkspace[k];
+    if (!Array.isArray(val)) return false;
+    for (const rec of val) {
+      if (!rec || typeof rec !== 'object') {
+        invalidRecordsCount += 1;
+      }
+    }
+    return true;
+  });
+
+  const diff = computeBackupDiff(localWorkspaceData, incomingWorkspace, categories);
+
+  return {
+    valid: validation.valid && invalidRecordsCount === 0,
+    schemaVersion: parsed?.manifest?.schemaVersion ?? null,
+    checksumValid: validation.checksumValid,
+    ownerMatches: validation.ownerMatches,
+    categories,
+    localKeysCount: validation.localKeysCount,
+    existingDuplicateKeys: validation.existingDuplicateKeys,
+    newerLocalPreservedCount: validation.newerLocalPreservedCount,
+    invalidRecordsCount,
+    diff,
+    errorReason:
+      validation.errorReason ||
+      (invalidRecordsCount > 0 ? `${invalidRecordsCount} malformed record(s) detected.` : undefined),
   };
 }
 

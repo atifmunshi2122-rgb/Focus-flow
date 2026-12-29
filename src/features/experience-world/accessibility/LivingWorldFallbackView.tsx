@@ -4,7 +4,11 @@ import {
   type LivingWorldRoomDefinition,
 } from '../catalog/worldCatalog.ts';
 import type { ExperienceActionCallbacks } from '../adapters/experienceAdapters.ts';
-import type { InteractiveCollectibleDescriptor } from '../objects/interactiveObjects.ts';
+import {
+  LIVING_WORLD_INTERACTIVE_OBJECTS,
+  activateInteractiveObject,
+  type InteractiveCollectibleDescriptor,
+} from '../objects/interactiveObjects.ts';
 import type { AvatarCosmeticPresentation } from '../avatar/avatarEvolutionAdapter.ts';
 
 export interface LivingWorldFallbackViewProps {
@@ -78,6 +82,26 @@ export const LivingWorldFallbackView: React.FC<LivingWorldFallbackViewProps> = (
             <div className="mt-1 text-xs text-slate-400">{room.description}</div>
           </button>
         ))}
+      </div>
+
+      <div className="space-y-2">
+        <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+          Interactive Room Objects (2D Keyboard Shortcuts)
+        </h3>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+          {LIVING_WORLD_INTERACTIVE_OBJECTS.map((obj) => (
+            <button
+              key={obj.id}
+              type="button"
+              onClick={() => activateInteractiveObject(obj.id, callbacks)}
+              className="text-left rounded-xl border border-slate-700/60 bg-slate-800/40 p-2.5 hover:border-sky-400/60 focus:outline-none focus:ring-2 focus:ring-sky-400"
+            >
+              <div className="text-xs font-semibold text-slate-100">{obj.label}</div>
+              <div className="text-[10px] text-sky-300/80">{obj.roomLabel}</div>
+              <div className="mt-0.5 text-[11px] text-slate-400">{obj.description}</div>
+            </button>
+          ))}
+        </div>
       </div>
 
       {collectibles.length > 0 && (

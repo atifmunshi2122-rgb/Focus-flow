@@ -332,13 +332,13 @@ export const FloatingMiniChat: React.FC = () => {
   };
 
   return (
-    <div className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] lg:bottom-5 right-3 sm:right-5 z-40 flex flex-col items-end gap-2.5">
+    <div className="pointer-events-none fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] lg:bottom-5 right-2.5 sm:right-5 z-30 flex flex-col items-end gap-2.5">
       {isOpen && (
         <div
           className={
             isExpanded
-              ? 'fixed inset-0 sm:inset-6 z-[70] flex flex-col rounded-none sm:rounded-2xl pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] sm:p-0 border-0 sm:border sm:border-[var(--ff-border-color)] bg-[var(--ff-surface-card)] shadow-2xl overflow-hidden animate-in fade-in duration-150'
-              : 'fixed inset-0 z-[70] rounded-none pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] sm:static sm:inset-auto sm:z-auto sm:p-0 sm:w-[375px] sm:max-w-[calc(100vw-1.5rem)] sm:max-h-[calc(100dvh-10rem)] flex flex-col sm:rounded-2xl sm:border sm:border-[var(--ff-border-color)] bg-[var(--ff-surface-card)] shadow-2xl overflow-hidden animate-in fade-in slide-in-from-bottom-3 duration-200'
+              ? 'pointer-events-auto fixed inset-0 sm:inset-6 z-[70] flex flex-col rounded-none sm:rounded-2xl pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] sm:p-0 border-0 sm:border sm:border-[var(--ff-border-color)] bg-[var(--ff-surface-card)] shadow-2xl overflow-hidden animate-in fade-in duration-150'
+              : 'pointer-events-auto fixed inset-0 z-[70] rounded-none pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] sm:static sm:inset-auto sm:z-auto sm:p-0 sm:w-[375px] sm:max-w-[calc(100vw-1.5rem)] sm:max-h-[calc(100dvh-10rem)] flex flex-col sm:rounded-2xl sm:border sm:border-[var(--ff-border-color)] bg-[var(--ff-surface-card)] shadow-2xl overflow-hidden animate-in fade-in slide-in-from-bottom-3 duration-200'
           }
         >
           {/* Channel Switcher Header */}
@@ -470,7 +470,8 @@ export const FloatingMiniChat: React.FC = () => {
       <button
         type="button"
         onClick={() => setIsOpen((v) => !v)}
-        className={`relative inline-flex items-center gap-2 p-2.5 sm:px-3.5 sm:py-2.5 rounded-full shadow-lg border transition-all ${
+        aria-expanded={isOpen}
+        className={`pointer-events-auto relative inline-flex items-center gap-2 p-2.5 sm:px-3.5 sm:py-2.5 rounded-full shadow-lg border transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ff-accent)] ${
           isInDeepFocus
             ? 'bg-slate-900/85 border-amber-500/40 text-amber-200 hover:bg-slate-900'
             : 'bg-[var(--ff-accent)] border-indigo-400/50 text-white hover:opacity-95'

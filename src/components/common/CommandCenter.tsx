@@ -43,6 +43,7 @@ import { useMotionPreferences } from '../ui/MotionPrimitives.tsx';
 import {
   clearRecentSearches,
   getContextualCommandSuggestions,
+  getModuleContextualActions,
   getRecentActions,
   getRecentSearches,
   HighlightMatch,
@@ -76,6 +77,7 @@ const FILTER_TABS: Array<{ id: SearchFilterType; label: string }> = [
   { id: 'navigation', label: 'Pages' },
   { id: 'tasks', label: 'Tasks' },
   { id: 'study', label: 'Study' },
+  { id: 'career', label: 'Career' },
   { id: 'schedule', label: 'Schedule' },
   { id: 'memory', label: 'Memory' },
   { id: 'finance', label: 'Finance' },
@@ -88,6 +90,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
   const {
     commandCenterOpen,
     setCommandCenterOpen,
+    currentTab,
     setCurrentTab,
     isRunning,
     startTimer,
@@ -110,8 +113,18 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
 
   const { isDisabled, profile } = useMotionPreferences();
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
   const [activeFilter, setActiveFilter] = useState<SearchFilterType>('all');
   const [selectedIndex, setSelectedIndex] = useState(0);
+
+  useEffect(() => {
+    if (!query.trim()) {
+      setDebouncedQuery('');
+      return;
+    }
+    const timer = setTimeout(() => setDebouncedQuery(query), 100);
+    return () => clearTimeout(timer);
+  }, [query]);
 
   // Data caches
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -134,10 +147,12 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
   const inputRef = useRef<HTMLInputElement>(null);
   const resultsContainerRef = useRef<HTMLDivElement>(null);
 
-  // Load data on open
+  // Load data on open (with cancellation guard against stale results)
   useEffect(() => {
     if (!commandCenterOpen) return;
+    let cancelled = false;
     setQuery('');
+    setDebouncedQuery('');
     setActiveFilter('all');
     setSelectedIndex(0);
     setRecentSearchesList(getRecentSearches());
@@ -159,6 +174,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
       api.getStudyFlashcards().catch(() => [] as StudyFlashcard[]),
     ])
       .then(([t, b, i, e, h, env, sg, tb, sub, sSub, sTop, fc]) => {
+        if (cancelled) return;
         setTasks(t);
         setBills(b);
         setIncomes(i);
@@ -173,12 +189,17 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
         setFlashcards(fc);
       })
       .catch(console.error);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(focusTimer);
+    };
   }, [commandCenterOpen]);
 
   const raycastHits = useMemo<UniversalSearchHit[]>(
     () => {
       const smart = buildRaycastSmartHits({
-        query,
+        query: debouncedQuery,
         closePalette: () => setCommandCenterOpen(false),
         openCinemaZen: () => setFullScreenFocus(true),
         triggerRefresh,
@@ -284,7 +305,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
 
   // Search Results
   const searchResults = useMemo<UniversalSearchHit[]>(() => {
-    const base = searchUniversalWorkspace(query, activeFilter, {
+    const base = searchUniversalWorkspace(debouncedQuery, activeFilter, {
       tasks,
       bills,
       incomes,
@@ -349,7 +370,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
     });
     return [...raycastHits, ...base];
   }, [raycastHits,
-    query,
+    debouncedQuery,
     activeFilter,
     tasks,
     bills,
@@ -381,7 +402,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
     showToast,
   ]);
 
-  // Contextual rule-based suggestions when query is empty
+  // Contextual rule-based suggestions & module-aware actions when query is empty
   const contextualSuggestions = useMemo(() => {
     return getContextualCommandSuggestions({
       tasks,
@@ -390,6 +411,23 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
       isTimerRunning: isRunning,
     });
   }, [tasks, expenses, habits, isRunning]);
+
+  const moduleContextualActions = useMemo(() => {
+    return getModuleContextualActions(currentTab, {
+      onNavigate: (tab) => {
+        setCommandCenterOpen(false);
+        setCurrentTab(tab);
+      },
+      onOpenQuickAction: (initialType) => {
+        setCommandCenterOpen(false);
+        onOpenQuickAction(initialType);
+      },
+      onStartTimer: () => {
+        setCommandCenterOpen(false);
+        startTimer();
+      },
+    });
+  }, [currentTab, setCommandCenterOpen, setCurrentTab, onOpenQuickAction, startTimer]);
 
   // Reset selected index on query/filter change
   useEffect(() => {
@@ -573,6 +611,32 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
                       <span className="text-[10px] text-[var(--ff-text-muted)]">Based on live data</span>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {moduleContextualActions.slice(0, 4).map((act) => (
+                        <button
+                          key={act.id}
+                          type="button"
+                          onClick={() => {
+                            recordRecentAction(act.id);
+                            act.action();
+                          }}
+                          className="p-2.5 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-card)] hover:border-[var(--ff-accent-border)] transition-all flex items-start gap-2.5 text-left cursor-pointer"
+                        >
+                          <div className="mt-0.5 text-[var(--ff-accent-text)]">
+                            {renderIcon(act.iconName)}
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-xs font-bold truncate text-[var(--ff-text-primary)]">
+                                {act.title}
+                              </span>
+                              <ThemeBadge tone={act.badgeTone}>{act.badge}</ThemeBadge>
+                            </div>
+                            <p className="text-[11px] text-[var(--ff-text-muted)] line-clamp-1 mt-0.5">
+                              {act.subtitle}
+                            </p>
+                          </div>
+                        </button>
+                      ))}
                       {contextualSuggestions.map((sugg) => (
                         <div
                           key={sugg.id}
