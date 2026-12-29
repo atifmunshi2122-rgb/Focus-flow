@@ -17,6 +17,11 @@ import { SETTINGS_CATEGORIES } from '../components/settings/settingsCategories.t
 import { COMPLETE_THEME_COLLECTION } from '../theme/presetThemes.ts';
 import type { StudyFlashcard, StudySubject, StudyTopic } from '../types/study.ts';
 import { loadSnippets } from './snippetVaultEngine.ts';
+import { loadLearningHubSnapshot } from '../features/learningHub/learningHubStore.ts';
+import { loadPersonalMemoryStore } from '../features/personal-memory/engine/personalMemoryEngine.ts';
+import { loadCollegeScheduleConfig } from '../features/dailyMissionEngine/engine/collegeScheduleEngine.ts';
+import { loadPersonalRoutineConfig } from '../features/dailyMissionEngine/engine/personalRoutineEngine.ts';
+import { loadUnifiedMemoryStore } from '../features/unifiedMemory/engine/memoryCoordinator.ts';
 
 import { NavTab } from '../context/AppContext.tsx';
 
@@ -26,6 +31,8 @@ export type SearchFilterType =
   | 'navigation'
   | 'tasks'
   | 'study'
+  | 'schedule'
+  | 'memory'
   | 'finance'
   | 'habits'
   | 'budgets'
@@ -62,6 +69,7 @@ export interface UniversalSearchDataSources {
   studyTopics?: StudyTopic[];
   flashcards?: StudyFlashcard[];
   settings?: UserSettings | null;
+  uid?: string | null;
   onNavigate: (tab: NavTab) => void;
   onOpenQuickAction: (initialType?: 'task' | 'expense' | 'income' | 'bill' | 'habit' | 'envelope' | 'goal') => void;
   onStartTimer?: () => void;
@@ -362,22 +370,47 @@ export function searchUniversalWorkspace(
   });
 
   // 2. Navigation
-  const navTabs: Array<{ tab: NavTab; label: string; desc: string; shortcut?: string; icon: string }> = [
+  const navTabs: Array<{ tab: NavTab; label: string; desc: string; shortcut?: string; icon: string; onBeforeNavigate?: () => void }> = [
     { tab: 'dashboard', label: 'Executive Dashboard', desc: 'Personalized daily productivity & wealth overview', shortcut: 'Alt+1', icon: 'LayoutDashboard' },
+    { tab: 'daily_missions', label: 'Daily Missions HUD & Schedule', desc: 'Daily missions, College Schedule, Personal Routine & Quick Busy', icon: 'Target' },
     { tab: 'calendar', label: 'Productivity Calendar', desc: 'Schedule activities & financial transaction calendar', shortcut: 'Alt+C', icon: 'Calendar' },
     { tab: 'focus', label: 'Focus & Pomodoro Timer', desc: 'Deep work sessions, break intervals & focus analytics', shortcut: 'Alt+2', icon: 'Timer' },
+    { tab: 'wellbeing', label: 'Digital Wellbeing 2.0', desc: 'Screen time limits, focus hygiene & digital balance', icon: 'ShieldAlert' },
     { tab: 'clock', label: 'Real Clock & World Time', desc: 'Live analog & digital clock, sweep hand & world timezones', shortcut: 'Alt+0', icon: 'Clock' },
     { tab: 'timeblocks', label: 'Daily Time-Block Planner', desc: 'Hourly schedule timeline & task distribution', shortcut: 'Alt+B', icon: 'Clock' },
     { tab: 'tasks', label: 'Task Management Workspace', desc: 'Priority matrix, checklists & drag-and-drop tasks', shortcut: 'Alt+3', icon: 'CheckSquare' },
     { tab: 'habits', label: 'Habit Tracker & Streaks', desc: 'Daily completion calendar & consistency scores', shortcut: 'Alt+H', icon: 'Flame' },
+    { tab: 'fitness', label: 'Fitness & Health OS', desc: 'Workouts, health logs, sleep & recovery metrics', icon: 'Heart' },
+    { tab: 'diary', label: 'Personal Diary & Reflections', desc: 'Daily journal entries, reflections & life notes', icon: 'FileSpreadsheet' },
+    { tab: 'environment_studio', label: 'Environment Studio', desc: 'Ambient soundscapes, focus rooms & atmosphere presets', icon: 'Palette' },
+    { tab: 'opportunity_os', label: 'Opportunity OS', desc: 'Track scholarships, hackathons, fellowships & deadlines', icon: 'Target' },
+    { tab: 'mistake_memory', label: 'Mistake Memory & Error Intelligence', desc: 'Recurring error patterns, root causes & correction strategies', icon: 'ShieldAlert' },
+    { tab: 'personal_memory', label: 'Personal Memory & Knowledge Vault', desc: 'Confirmed facts, lessons learned, memory inbox & timeline', icon: 'Sparkles' },
     { tab: 'finance', label: 'Financial Command Center', desc: 'Daily expense tracker, cashflow & category breakdown', shortcut: 'Alt+4', icon: 'Wallet' },
+    { tab: 'allowance', label: 'Monthly Allowance Tracker', desc: 'Monthly allowance allocation, spending pace & remaining balance', icon: 'Wallet' },
     { tab: 'transactions', label: 'Transaction Ledger', desc: 'Full searchable transaction history & CSV exports', shortcut: 'Alt+5', icon: 'ReceiptText' },
     { tab: 'bills', label: 'Bills & Payments Tracker', desc: 'Due dates, recurring schedules & payment status', shortcut: 'Alt+6', icon: 'CreditCard' },
     { tab: 'envelopes', label: 'Envelope Budgeting System', desc: 'Category-wise spending caps & real-time utilization', shortcut: 'Alt+E', icon: 'Layers' },
     { tab: 'subscriptions', label: 'Recurring Subscriptions', desc: 'Monthly renewals, subscription audits & leak alerts', shortcut: 'Alt+S', icon: 'Repeat' },
     { tab: 'vaults', label: 'Couple Shared Vaults', desc: 'Shared savings goals, partner splits & contributions', icon: 'Heart' },
     { tab: 'study', label: 'Study OS & Academic Intelligence', desc: 'Syllabus mastery, Ebbinghaus spaced repetitions & mistake notebook', shortcut: 'Alt+9', icon: 'GraduationCap' },
-    { tab: 'career', label: 'Career OS · Placements & DSA', desc: 'Internship/job Kanban pipeline, company prep notes & daily DSA sheet', icon: 'Briefcase' },
+    {
+      tab: 'study',
+      label: 'YouTube Learning Hub',
+      desc: 'Playlists, lecture progress tracking & video study sessions',
+      icon: 'GraduationCap',
+      onBeforeNavigate: () => {
+        try {
+          sessionStorage.setItem('focusflow_study_initial_subtab', 'learning_hub');
+        } catch {}
+      },
+    },
+    { tab: 'career', label: 'Career OS · Placements & DSA', desc: 'Internship/job Kanban pipeline, company prep notes & daily DSA sheet', icon: 'Sparkles' },
+    { tab: 'planner', label: 'Smart Planner', desc: 'Long-term academic & project planning workspace', icon: 'Calendar' },
+    { tab: 'gamification', label: 'Study RPG & Unified Character', desc: 'Authoritative XP, Skill Tree, Daily Missions & character identity', icon: 'Trophy' },
+    { tab: 'hunter_system', label: 'Hunter System (Solo Leveling)', desc: 'Hunter ranks, quests, coin shop, titles & Sunday replay', icon: 'Sparkles' },
+    { tab: 'achievement_passport', label: 'Achievement Passport & QR', desc: 'Verified badges, milestones & shareable QR passport', icon: 'Trophy' },
+    { tab: 'social', label: 'Social & Study Squads', desc: 'Accountability squads, squad chat & live study rooms', icon: 'Heart' },
     { tab: 'leaderboard', label: 'Study Leaderboard & Squads', desc: 'Private study squads, live presence, weekly challenges & subject rankings', shortcut: 'Alt+L', icon: 'Trophy' },
     { tab: 'my_home', label: 'My Home (Virtual Life Room)', desc: 'Interactive 3D apartment synced with your live focus & daily schedule', icon: 'Home' },
     { tab: 'avatar_studio', label: '3D Avatar Studio', desc: 'Customize your 3D study & home character appearance', icon: 'Sparkles' },
@@ -390,7 +423,7 @@ export function searchUniversalWorkspace(
 
   for (const n of navTabs) {
     addHit({
-      id: `nav_${n.tab}`,
+      id: `nav_${n.tab}_${n.label.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
       filterGroup: 'navigation',
       groupLabel: 'Workspace Pages',
       title: n.label,
@@ -400,7 +433,10 @@ export function searchUniversalWorkspace(
       iconName: n.icon,
       shortcut: n.shortcut,
       score: 0,
-      run: () => sources.onNavigate(n.tab),
+      run: () => {
+        n.onBeforeNavigate?.();
+        sources.onNavigate(n.tab);
+      },
     });
   }
 
@@ -628,6 +664,201 @@ export function searchUniversalWorkspace(
       score: 0,
       run: () => sources.onNavigate('finance'),
     });
+  }
+
+  // 7b. Time Blocks
+  const formatMinuteHhMm = (minute: number) => {
+    const clamped = Math.max(0, Math.min(1440, Math.round(minute)));
+    const h = String(Math.floor(clamped / 60)).padStart(2, '0');
+    const m = String(clamped % 60).padStart(2, '0');
+    return `${h}:${m}`;
+  };
+  for (const tb of (sources.timeBlocks || []).slice(0, 60)) {
+    if (tb.deletedAt) continue;
+    const startLabel = formatMinuteHhMm(tb.startMinute);
+    const endLabel = formatMinuteHhMm(tb.endMinute);
+    addHit({
+      id: `tb_${tb.id}`,
+      filterGroup: 'schedule',
+      groupLabel: 'Time Blocks & Schedule',
+      title: tb.title,
+      subtitle: `${tb.date} • ${startLabel}–${endLabel} • ${tb.category}`,
+      badge: tb.completed ? 'Done' : startLabel,
+      badgeTone: tb.completed ? 'success' : 'accent',
+      category: tb.category,
+      date: tb.date,
+      iconName: 'Clock',
+      score: 0,
+      run: () => sources.onNavigate('timeblocks'),
+    });
+  }
+
+  // 7c. Local-first Feature Stores (Learning Hub, Personal Memory, Mistake Memory, College & Routine)
+  if (sources.uid) {
+    const uid = sources.uid;
+
+    try {
+      const learningSnapshot = loadLearningHubSnapshot(uid);
+      for (const pl of (learningSnapshot.playlists || []).slice(0, 40)) {
+        addHit({
+          id: `lh_pl_${pl.id}`,
+          filterGroup: 'study',
+          groupLabel: 'Learning Hub',
+          title: pl.title,
+          subtitle: `${pl.kind === 'playlist' ? 'Playlist' : 'Video'} • ${pl.channelTitle || 'YouTube'} • ${pl.videoCount} lectures`,
+          badge: pl.kind === 'playlist' ? 'Playlist' : 'Video',
+          badgeTone: 'accent',
+          category: 'Learning Hub',
+          iconName: 'GraduationCap',
+          score: 0,
+          run: () => {
+            try {
+              sessionStorage.setItem('focusflow_study_initial_subtab', 'learning_hub');
+            } catch {}
+            sources.onNavigate('study');
+          },
+        });
+        for (const lec of (pl.lectures || []).slice(0, 20)) {
+          addHit({
+            id: `lh_lec_${pl.id}_${lec.videoId}`,
+            filterGroup: 'study',
+            groupLabel: 'Learning Hub Lectures',
+            title: lec.title,
+            subtitle: `Lecture #${lec.position + 1} • ${pl.title} • ${lec.completionStatus.replace('_', ' ')}`,
+            badge: lec.completionStatus === 'completed' ? 'Done' : 'Lecture',
+            badgeTone: lec.completionStatus === 'completed' ? 'success' : 'neutral',
+            category: 'Learning Hub',
+            iconName: 'GraduationCap',
+            score: 0,
+            run: () => {
+              try {
+                sessionStorage.setItem('focusflow_study_initial_subtab', 'learning_hub');
+              } catch {}
+              sources.onNavigate('study');
+            },
+          });
+        }
+      }
+    } catch {}
+
+    try {
+      const pmStore = loadPersonalMemoryStore(uid);
+      for (const mem of (pmStore.memories || []).slice(0, 60)) {
+        if (mem.archived) continue;
+        addHit({
+          id: `pm_mem_${mem.id}`,
+          filterGroup: 'memory',
+          groupLabel: 'Personal Memory',
+          title: mem.title,
+          subtitle: `${mem.category} • ${mem.content.slice(0, 90)}`,
+          badge: mem.category,
+          badgeTone: 'accent',
+          category: mem.category,
+          iconName: 'Sparkles',
+          score: 0,
+          run: () => sources.onNavigate('personal_memory'),
+        });
+      }
+      for (const lesson of (pmStore.lessons || []).slice(0, 40)) {
+        if (lesson.archived) continue;
+        addHit({
+          id: `pm_lesson_${lesson.id}`,
+          filterGroup: 'memory',
+          groupLabel: 'Lessons Learned',
+          title: lesson.title,
+          subtitle: lesson.whatIShouldRemember || lesson.whatHappened,
+          badge: lesson.important ? 'Key Lesson' : 'Lesson',
+          badgeTone: lesson.important ? 'warning' : 'neutral',
+          category: 'Lessons',
+          iconName: 'Sparkles',
+          score: 0,
+          run: () => sources.onNavigate('personal_memory'),
+        });
+      }
+      for (const inboxItem of (pmStore.inbox || []).slice(0, 30)) {
+        if (inboxItem.archived) continue;
+        addHit({
+          id: `pm_inbox_${inboxItem.id}`,
+          filterGroup: 'memory',
+          groupLabel: 'Memory Inbox',
+          title: inboxItem.title,
+          subtitle: inboxItem.content.slice(0, 90),
+          badge: inboxItem.tag || 'Inbox',
+          badgeTone: 'neutral',
+          category: inboxItem.tag || 'Inbox',
+          iconName: 'Sparkles',
+          score: 0,
+          run: () => sources.onNavigate('personal_memory'),
+        });
+      }
+    } catch {}
+
+    try {
+      const unified = loadUnifiedMemoryStore(uid);
+      const fingerprints = Object.values(unified.mistakeContexts?.fingerprints || {});
+      for (const fp of fingerprints.slice(0, 50)) {
+        addHit({
+          id: `mm_fp_${fp.fingerprintId}`,
+          filterGroup: 'memory',
+          groupLabel: 'Mistake Memory',
+          title: fp.rootCause || fp.signature,
+          subtitle: `${fp.errorNature} • ${fp.occurrenceCount}x occurrences${fp.subjectId ? ` • ${fp.subjectId}` : ''}`,
+          badge: fp.errorNature,
+          badgeTone: 'danger',
+          category: fp.errorNature,
+          iconName: 'ShieldAlert',
+          score: 0,
+          run: () => sources.onNavigate('mistake_memory'),
+        });
+      }
+    } catch {}
+
+    try {
+      const college = loadCollegeScheduleConfig(uid);
+      if (college.enabled) {
+        const weekdayLabels = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+        for (const [dayKey, daySched] of Object.entries(college.weekdaySchedules || {})) {
+          if (!daySched?.enabled) continue;
+          const dayLabel = weekdayLabels[Number(dayKey)] || `Day ${dayKey}`;
+          for (const block of daySched.blocks || []) {
+            addHit({
+              id: `college_${dayKey}_${block.id}`,
+              filterGroup: 'schedule',
+              groupLabel: 'College Timetable',
+              title: block.subjectName || block.title,
+              subtitle: `${dayLabel} • ${block.startTime}–${block.endTime}${block.room ? ` • Room ${block.room}` : ''}${block.teacherName ? ` • ${block.teacherName}` : ''}`,
+              badge: block.kind.replace('_', ' '),
+              badgeTone: 'accent',
+              category: 'College',
+              iconName: 'GraduationCap',
+              score: 0,
+              run: () => sources.onNavigate('daily_missions'),
+            });
+          }
+        }
+      }
+    } catch {}
+
+    try {
+      const routine = loadPersonalRoutineConfig(uid);
+      if (routine.enabled) {
+        for (const block of (routine.blocks || []).slice(0, 40)) {
+          addHit({
+            id: `routine_${block.id}`,
+            filterGroup: 'schedule',
+            groupLabel: 'Personal Routine',
+            title: block.title,
+            subtitle: `${block.category} • ${block.startTime}–${block.endTime} • ${block.protectionType.replace('_', ' ')}`,
+            badge: block.category,
+            badgeTone: 'neutral',
+            category: block.category,
+            iconName: 'Clock',
+            score: 0,
+            run: () => sources.onNavigate('daily_missions'),
+          });
+        }
+      }
+    } catch {}
   }
 
   // 8. Settings Categories

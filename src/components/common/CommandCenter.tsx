@@ -76,6 +76,8 @@ const FILTER_TABS: Array<{ id: SearchFilterType; label: string }> = [
   { id: 'navigation', label: 'Pages' },
   { id: 'tasks', label: 'Tasks' },
   { id: 'study', label: 'Study' },
+  { id: 'schedule', label: 'Schedule' },
+  { id: 'memory', label: 'Memory' },
   { id: 'finance', label: 'Finance' },
   { id: 'habits', label: 'Habits' },
   { id: 'budgets', label: 'Budgets' },
@@ -295,6 +297,8 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
       studySubjects,
       studyTopics,
       flashcards,
+      settings,
+      uid: firebaseUser?.uid || user?.id || 'usr_guest',
       onNavigate: (tab: NavTab) => {
         setCommandCenterOpen(false);
         setCurrentTab(tab);
@@ -359,6 +363,9 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
     studySubjects,
     studyTopics,
     flashcards,
+    settings,
+    firebaseUser?.uid,
+    user?.id,
     isRunning,
     theme,
     themeConfig,
