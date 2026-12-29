@@ -42,6 +42,11 @@ import {
   type ReportDomainKey,
   type ReportTemplateId,
 } from '../../lib/analyticsIntelligence2Engine.ts';
+import {
+  buildDecisionReportSummary,
+  sanitizeDecisionEntries,
+} from '../../lib/decisionIntelligenceEngine.ts';
+import type { DecisionEntry } from '../../types/features15.ts';
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput } from '../ui/ThemePrimitives.tsx';
 
 interface PerformanceHistoryPanelProps {
@@ -386,6 +391,29 @@ export const PersonalReportBuilderCard: React.FC<PersonalReportBuilderCardProps>
     [sessions, tasks, habits, incomes, expenses, studyTopics, studyRevisions, studyExams, financeFailed, settings?.monthlyBudgetPaise]
   );
 
+  const [includeDecisions, setIncludeDecisions] = useState(false);
+  const [includeSensitiveDecisions, setIncludeSensitiveDecisions] = useState(false);
+
+  const decisionSummary = useMemo(() => {
+    if (!includeDecisions) return null;
+    try {
+      const uid = user?.id || 'usr_guest';
+      const raw = localStorage.getItem(`focusflow_${uid}_decision_journal_v1`);
+      const parsed: DecisionEntry[] = raw ? JSON.parse(raw) : [];
+      const sanitized = sanitizeDecisionEntries(
+        Array.isArray(parsed) ? parsed : [],
+        uid,
+        settings?.timezone || DEFAULT_TIMEZONE
+      );
+      return buildDecisionReportSummary(sanitized, {
+        includeSensitiveDetails: includeSensitiveDecisions,
+        timezone: settings?.timezone || DEFAULT_TIMEZONE,
+      });
+    } catch {
+      return null;
+    }
+  }, [includeDecisions, includeSensitiveDecisions, user?.id, settings?.timezone]);
+
   const preview = useMemo(
     () =>
       buildCustomReportPreview(
@@ -472,13 +500,39 @@ export const PersonalReportBuilderCard: React.FC<PersonalReportBuilderCardProps>
             <span className="capitalize">{dom}</span>
           </ThemeButton>
         ))}
+        <ThemeButton
+          variant={includeDecisions ? 'primary' : 'secondary'}
+          size="sm"
+          onClick={() => setIncludeDecisions((v) => !v)}
+        >
+          {includeDecisions && <CheckCircle2 className="w-3 h-3" />}
+          <span>Decisions</span>
+        </ThemeButton>
       </div>
+
+      {includeDecisions && (
+        <label className="flex items-center gap-2 text-[11px] text-[var(--ff-text-muted)] cursor-pointer">
+          <input
+            type="checkbox"
+            checked={includeSensitiveDecisions}
+            onChange={(e) => setIncludeSensitiveDecisions(e.target.checked)}
+          />
+          <span>
+            Explicitly include Financial, Health &amp; Personal decision lessons in report preview
+          </span>
+        </label>
+      )}
 
       <div className="p-3 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)]/40 text-xs space-y-1">
         <div className="font-bold text-[var(--ff-text-primary)]">Preview: {preview.title}</div>
         <div className="text-[var(--ff-text-muted)]">
           Period: {preview.periodLabel} • Included: {preview.includedDomains.join(', ') || 'None'} • Annotations: {preview.annotationsCount}
         </div>
+        {decisionSummary && (
+          <div className="text-[11px] text-[var(--ff-text-primary)] pt-1">
+            Decisions: {decisionSummary.totalDecisions} total · {decisionSummary.reviewedCount} reviewed · {decisionSummary.pendingCount} pending ({decisionSummary.overdueCount} overdue) · Lessons shared: {decisionSummary.lessonsLearnedSnippets.length}
+          </div>
+        )}
         {preview.excludedDomains.map((ex) => (
           <div key={ex.domain} className="text-amber-400 flex items-center gap-1.5 text-[11px]">
             <ShieldAlert className="w-3.5 h-3.5 shrink-0" />

@@ -25,7 +25,7 @@ interface SignatureThemeCollectionProps {
 }
 
 const CATEGORY_TABS: Array<{ id: string; label: string; count: number }> = [
-  { id: 'all', label: 'All 20 Themes', count: COMPLETE_THEME_COLLECTION.length },
+  { id: 'all', label: `All ${COMPLETE_THEME_COLLECTION.length} Themes`, count: COMPLETE_THEME_COLLECTION.length },
   { id: 'Modern & Glass', label: 'Modern & Glass', count: COMPLETE_THEME_COLLECTION.filter((t) => t.category === 'Modern & Glass').length },
   { id: '3D & Tactile', label: '3D & Tactile', count: COMPLETE_THEME_COLLECTION.filter((t) => t.category === '3D & Tactile').length },
   { id: 'Dark & Neon', label: 'Dark & Neon', count: COMPLETE_THEME_COLLECTION.filter((t) => t.category === 'Dark & Neon').length },

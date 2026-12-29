@@ -3,6 +3,12 @@ import { DecisionEntry } from '../../types/features15.ts';
 import { useApp } from '../../context/AppContext.tsx';
 import { api } from '../../lib/api.ts';
 import { DEFAULT_TIMEZONE, formatDateInTimezone, getTodayDateString } from '../../lib/dateTime.ts';
+import {
+  OUTCOME_CLASSIFICATION_LABELS,
+  encodeStructuredReflection,
+  parseStructuredReflection,
+  type OutcomeClassification,
+} from '../../lib/decisionIntelligenceEngine.ts';
 import { ThemeButton, ThemeBadge } from '../ui/ThemePrimitives.tsx';
 import {
   Scale,
@@ -116,6 +122,11 @@ export const DecisionJournal: React.FC = () => {
   // Review Reflection Form State
   const [actualOutcome, setActualOutcome] = useState('');
   const [lessonsLearned, setLessonsLearned] = useState('');
+  const [successRating, setSuccessRating] = useState<number | ''>('');
+  const [outcomeClassification, setOutcomeClassification] = useState<OutcomeClassification | ''>('');
+  const [incorrectAssumptions, setIncorrectAssumptions] = useState('');
+  const [externalFactors, setExternalFactors] = useState('');
+  const [whatWouldChange, setWhatWouldChange] = useState('');
 
   const saveState = (updated: DecisionEntry[]) => {
     setDecisions(updated);
@@ -158,6 +169,15 @@ export const DecisionJournal: React.FC = () => {
     e.preventDefault();
     if (!reviewModalEntry) return;
 
+    const encodedReflection = encodeStructuredReflection({
+      outcomeClassification: outcomeClassification || undefined,
+      prompts: {
+        incorrectAssumptions: incorrectAssumptions.trim() || undefined,
+        externalFactors: externalFactors.trim() || undefined,
+        whatWouldChange: whatWouldChange.trim() || undefined,
+      },
+    });
+
     let updatedEntry: DecisionEntry | null = null;
     const updated = decisions.map((d) => {
       if (d.id === reviewModalEntry.id) {
@@ -166,6 +186,8 @@ export const DecisionJournal: React.FC = () => {
           status: 'reviewed' as const,
           actualOutcome: actualOutcome.trim(),
           lessonsLearned: lessonsLearned.trim(),
+          successRating: typeof successRating === 'number' ? successRating : undefined,
+          reflection: encodedReflection || d.reflection,
           reviewedAt: new Date().toISOString(),
         };
         return updatedEntry;
@@ -180,6 +202,11 @@ export const DecisionJournal: React.FC = () => {
     setReviewModalEntry(null);
     setActualOutcome('');
     setLessonsLearned('');
+    setSuccessRating('');
+    setOutcomeClassification('');
+    setIncorrectAssumptions('');
+    setExternalFactors('');
+    setWhatWouldChange('');
   };
 
   const dueForReviewDecisions = useMemo(
@@ -355,26 +382,43 @@ export const DecisionJournal: React.FC = () => {
                 </div>
 
                 {/* If already reviewed, display outcome reflection */}
-                {entry.status === 'reviewed' && (
-                  <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs space-y-2">
-                    <div className="flex items-center gap-2 text-emerald-400 font-bold">
-                      <CheckCircle2 className="w-4 h-4" />
-                      <span>Retrospective Reflection (Reviewed on {entry.reviewedAt?.split('T')[0]})</span>
+                {entry.status === 'reviewed' && (() => {
+                  const parsedRef = parseStructuredReflection(entry.reflection);
+                  return (
+                    <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-emerald-400 font-bold">
+                        <div className="flex items-center gap-2">
+                          <CheckCircle2 className="w-4 h-4" />
+                          <span>Retrospective Reflection (Reviewed on {entry.reviewedAt?.split('T')[0]})</span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {parsedRef.outcomeClassification && (
+                            <ThemeBadge tone="success">
+                              {OUTCOME_CLASSIFICATION_LABELS[parsedRef.outcomeClassification]}
+                            </ThemeBadge>
+                          )}
+                          {typeof entry.successRating === 'number' && entry.successRating >= 1 && (
+                            <ThemeBadge tone="accent">
+                              Outcome: {entry.successRating}/5
+                            </ThemeBadge>
+                          )}
+                        </div>
+                      </div>
+                      {entry.actualOutcome && (
+                        <div>
+                          <strong className="text-emerald-300">Actual Result:</strong>{' '}
+                          <span className="text-[var(--ff-text-primary)]">{entry.actualOutcome}</span>
+                        </div>
+                      )}
+                      {entry.lessonsLearned && (
+                        <div>
+                          <strong className="text-emerald-300">Key Lessons:</strong>{' '}
+                          <span className="text-[var(--ff-text-primary)]">{entry.lessonsLearned}</span>
+                        </div>
+                      )}
                     </div>
-                    {entry.actualOutcome && (
-                      <div>
-                        <strong className="text-emerald-300">Actual Result:</strong>{' '}
-                        <span className="text-[var(--ff-text-primary)]">{entry.actualOutcome}</span>
-                      </div>
-                    )}
-                    {entry.lessonsLearned && (
-                      <div>
-                        <strong className="text-emerald-300">Key Lessons:</strong>{' '}
-                        <span className="text-[var(--ff-text-primary)]">{entry.lessonsLearned}</span>
-                      </div>
-                    )}
-                  </div>
-                )}
+                  );
+                })()}
 
                 {/* If pending review, show trigger button */}
                 {entry.status === 'pending_review' && (
@@ -514,14 +558,52 @@ export const DecisionJournal: React.FC = () => {
               <p className="text-[var(--ff-text-primary)]">{reviewModalEntry.expectedOutcome}</p>
             </div>
 
-            <form onSubmit={handleCompleteReview} className="space-y-4 text-xs">
+            <form onSubmit={handleCompleteReview} className="space-y-3 text-xs max-h-[70vh] overflow-y-auto pr-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="font-medium text-[var(--ff-text-muted)] block mb-1">
+                    Outcome Classification (Optional)
+                  </label>
+                  <select
+                    value={outcomeClassification}
+                    onChange={(e) => setOutcomeClassification(e.target.value as OutcomeClassification | '')}
+                    className="w-full px-3 py-2 rounded-xl bg-[var(--ff-surface-muted)] border border-[var(--ff-border)] text-[var(--ff-text-primary)]"
+                  >
+                    <option value="">Not specified</option>
+                    <option value="better_than_expected">Better than expected</option>
+                    <option value="as_expected">As expected</option>
+                    <option value="worse_than_expected">Worse than expected</option>
+                    <option value="inconclusive">Inconclusive</option>
+                    <option value="not_applicable">Not applicable</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="font-medium text-[var(--ff-text-muted)] block mb-1">
+                    Outcome Rating 1–5 (Optional)
+                  </label>
+                  <select
+                    value={successRating}
+                    onChange={(e) => setSuccessRating(e.target.value ? Number(e.target.value) : '')}
+                    className="w-full px-3 py-2 rounded-xl bg-[var(--ff-surface-muted)] border border-[var(--ff-border)] text-[var(--ff-text-primary)]"
+                  >
+                    <option value="">Leave unrated</option>
+                    <option value="1">1 — Much worse than hoped</option>
+                    <option value="2">2 — Below expectations</option>
+                    <option value="3">3 — Mixed / neutral</option>
+                    <option value="4">4 — Solid outcome</option>
+                    <option value="5">5 — Strong outcome</option>
+                  </select>
+                </div>
+              </div>
+
               <div>
                 <label className="font-medium text-[var(--ff-text-muted)] block mb-1">
                   What actually happened in reality?
                 </label>
                 <textarea
                   required
-                  rows={3}
+                  rows={2}
                   placeholder="Record what actually transpired without hindsight rationalization..."
                   value={actualOutcome}
                   onChange={(e) => setActualOutcome(e.target.value)}
@@ -529,14 +611,54 @@ export const DecisionJournal: React.FC = () => {
                 />
               </div>
 
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="font-medium text-[var(--ff-text-muted)] block mb-1">
+                    Which assumption was incorrect? (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Possible hindsight check..."
+                    value={incorrectAssumptions}
+                    onChange={(e) => setIncorrectAssumptions(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-[var(--ff-surface-muted)] border border-[var(--ff-border)] text-[var(--ff-text-primary)]"
+                  />
+                </div>
+                <div>
+                  <label className="font-medium text-[var(--ff-text-muted)] block mb-1">
+                    External factors involved? (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Timing, external events..."
+                    value={externalFactors}
+                    onChange={(e) => setExternalFactors(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-[var(--ff-surface-muted)] border border-[var(--ff-border)] text-[var(--ff-text-primary)]"
+                  />
+                </div>
+              </div>
+
               <div>
                 <label className="font-medium text-[var(--ff-text-muted)] block mb-1">
-                  What key lessons or cognitive biases did you observe?
+                  What would you change next time? (Optional)
+                </label>
+                <input
+                  type="text"
+                  placeholder="Process adjustment for future decisions"
+                  value={whatWouldChange}
+                  onChange={(e) => setWhatWouldChange(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-[var(--ff-surface-muted)] border border-[var(--ff-border)] text-[var(--ff-text-primary)]"
+                />
+              </div>
+
+              <div>
+                <label className="font-medium text-[var(--ff-text-muted)] block mb-1">
+                  What key lessons did you learn?
                 </label>
                 <textarea
                   required
-                  rows={3}
-                  placeholder="e.g. Underestimated friction, optimism bias, or verified hypothesis..."
+                  rows={2}
+                  placeholder="e.g. Underestimated friction, or verified hypothesis..."
                   value={lessonsLearned}
                   onChange={(e) => setLessonsLearned(e.target.value)}
                   className="w-full px-3 py-2 rounded-xl bg-[var(--ff-surface-muted)] border border-[var(--ff-border)] text-[var(--ff-text-primary)] resize-none"

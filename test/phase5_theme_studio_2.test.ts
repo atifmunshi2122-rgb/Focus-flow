@@ -11,11 +11,11 @@ import {
 } from '../src/theme/motionTokens.ts';
 import { ThemeConfig } from '../src/types/theme.ts';
 
-test('Phase 5 — Theme Studio 2.0: Exact 20 Signature Themes Collection Integrity', () => {
+test('Phase 5 — Theme Studio 2.0: Signature Themes Collection Integrity', () => {
   assert.equal(
     COMPLETE_THEME_COLLECTION.length,
-    20,
-    'COMPLETE_THEME_COLLECTION must contain exactly 20 distinct signature themes'
+    21,
+    'COMPLETE_THEME_COLLECTION must contain all 21 distinct signature themes'
   );
 
   const expectedNames = [
@@ -39,6 +39,7 @@ test('Phase 5 — Theme Studio 2.0: Exact 20 Signature Themes Collection Integri
     'Holographic',
     'Material Design',
     'Soft 3D',
+    'Eclipse Sovereign',
   ];
 
   const presentNames = COMPLETE_THEME_COLLECTION.map((t) => t.name);

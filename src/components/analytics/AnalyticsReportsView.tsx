@@ -46,6 +46,9 @@ import {
   PerformanceHistoryPanel,
   PersonalReportBuilderCard,
 } from './Analytics2Panels.tsx';
+import { AnomalyCenterPanel } from './AnomalyCenterPanel.tsx';
+import { DecisionIntelligencePanel } from './DecisionIntelligencePanel.tsx';
+import { clientDataCache } from '../../lib/dataCache.ts';
 import type { AnalyticsTimeframe } from '../../lib/analyticsIntelligenceEngine.ts';
 import { MonthlyWrappedCard } from './MonthlyWrappedCard.tsx';
 import { UnifiedLifeHeatmapCard } from './UnifiedLifeHeatmapCard.tsx';
@@ -56,7 +59,7 @@ import type { Habit } from '../../types/index.ts';
 export const AnalyticsReportsView: React.FC = () => {
   const { user, currency, refreshKey, showToast, settings, setCurrentTab } = useApp();
   const [viewMode, setViewMode] = useState<
-    'overview' | 'history' | 'trust' | 'studio' | 'reports' | 'life_review' | 'simulator'
+    'overview' | 'history' | 'trust' | 'anomalies' | 'decisions' | 'studio' | 'reports' | 'life_review' | 'simulator'
   >('overview');
   const [wrappedOpen, setWrappedOpen] = useState(false);
   const [habits, setHabits] = useState<Habit[]>([]);
@@ -268,10 +271,10 @@ export const AnalyticsReportsView: React.FC = () => {
         expenses={expenses}
       />
 
-      {/* View Mode Switcher: Executive Overview (default), Performance History, Data Trust, Graph Studio, Reports, Review, Simulator */}
+      {/* View Mode Switcher: Executive Overview (default), Performance History, Data Trust, Anomalies, Graph Studio, Reports, Review, Simulator */}
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <ThemeSegmentedControl<
-          'overview' | 'history' | 'trust' | 'studio' | 'reports' | 'life_review' | 'simulator'
+          'overview' | 'history' | 'trust' | 'anomalies' | 'decisions' | 'studio' | 'reports' | 'life_review' | 'simulator'
         >
           ariaLabel="Analytics view mode"
           value={viewMode}
@@ -280,6 +283,8 @@ export const AnalyticsReportsView: React.FC = () => {
             { id: 'overview', label: 'Executive Overview' },
             { id: 'history', label: 'Performance History' },
             { id: 'trust', label: 'Data Trust & Methodology' },
+            { id: 'anomalies', label: 'Anomalies & Changes' },
+            { id: 'decisions', label: 'Decision Intelligence' },
             { id: 'studio', label: 'Advanced Graph Studio' },
             { id: 'reports', label: 'Executive Reports & Statements' },
             { id: 'life_review', label: 'Weekly Life Review' },
@@ -313,6 +318,27 @@ export const AnalyticsReportsView: React.FC = () => {
           incomes={incomes}
           expenses={expenses}
           financeFailed={financeFailed}
+        />
+      ) : viewMode === 'anomalies' ? (
+        <AnomalyCenterPanel
+          uid={user?.id || 'guest'}
+          sessions={sessions}
+          tasks={tasks}
+          habits={habits}
+          incomes={incomes}
+          expenses={expenses}
+          studyTopics={clientDataCache.getStudyTopics() || []}
+          studyRevisions={clientDataCache.getStudyRevisions() || []}
+          studyExams={clientDataCache.getStudyExams() || []}
+          financeUnavailable={financeFailed}
+          monthlyBudgetConfigured={(settings?.monthlyBudgetPaise || 0) > 0}
+          onNavigateTab={(tabId) => setCurrentTab(tabId as any)}
+        />
+      ) : viewMode === 'decisions' ? (
+        <DecisionIntelligencePanel
+          onOpenDecisionJournal={() => {
+            setCurrentTab('dashboard');
+          }}
         />
       ) : viewMode === 'studio' ? (
         <GraphStudioView />
