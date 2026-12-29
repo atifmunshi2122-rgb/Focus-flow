@@ -17,6 +17,7 @@ import { GodRayController } from '../../scene-effects/GodRayController.tsx';
 import { AmbientParticleSystem } from '../../scene-effects/AmbientParticleSystem.tsx';
 import { ReflectionSurface } from '../../scene-effects/ReflectionSurface.tsx';
 import { ScenePostProcessing } from '../../scene-effects/ScenePostProcessing.tsx';
+import { SCENE_POSTPROCESSING_CONFIGS } from '../../../features/rendering/postprocessing/postProcessingConfig.ts';
 
 export type HomeBackdropMode = 'city' | 'ocean' | 'off';
 
@@ -182,6 +183,11 @@ export const HomeWorldEnvironment: React.FC<HomeWorldEnvironmentProps> = ({
         tintHex={isSunset ? '#fb923c' : preset.grading.tintHex}
         tintStrength={isSunset ? 0.04 : preset.grading.tintStrength}
         allowSsr={preset.reflection.ssrEnabled}
+        bloomEnabled={SCENE_POSTPROCESSING_CONFIGS.study_room.bloomEnabled}
+        bloomStrength={SCENE_POSTPROCESSING_CONFIGS.study_room.bloomStrength}
+        bloomRadius={SCENE_POSTPROCESSING_CONFIGS.study_room.bloomRadius}
+        bloomThreshold={SCENE_POSTPROCESSING_CONFIGS.study_room.bloomThreshold}
+        vignetteStrength={SCENE_POSTPROCESSING_CONFIGS.study_room.vignetteStrength}
       />
     </group>
   );

@@ -13,16 +13,39 @@ export default function RoomWeatherEffects({
   ambientEffects,
 }: RoomWeatherEffectsProps) {
   const weatherRef = useRef<THREE.Points>(null);
+  const rainRef = useRef<THREE.LineSegments>(null);
   const dustRef = useRef<THREE.Points>(null);
 
   const isMobile = typeof window !== 'undefined' && window.innerWidth < 640;
   const particleCount = weather === 'clear' ? 0 : isMobile ? 80 : 160;
   const dustCount = ambientEffects ? (isMobile ? 25 : 45) : 0;
 
-  // Weather particles (outside back window for rain/snow/sakura, ambient room-wide for fireflies)
+  // Diagonal rain streak geometry (2 vertices per streak)
+  const rainGeo = useMemo(() => {
+    const geo = new THREE.BufferGeometry();
+    if (weather !== 'rain' || particleCount === 0) return geo;
+    const positions = new Float32Array(particleCount * 6);
+    for (let i = 0; i < particleCount; i++) {
+      const x = (Math.random() - 0.5) * 4.8;
+      const y = 0.6 + Math.random() * 3.8;
+      const z = -4.55 - Math.random() * 1.4;
+      const idx = i * 6;
+      positions[idx] = x;
+      positions[idx + 1] = y;
+      positions[idx + 2] = z;
+      // Diagonal streak tail
+      positions[idx + 3] = x - 0.055;
+      positions[idx + 4] = y - 0.24;
+      positions[idx + 5] = z;
+    }
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    return geo;
+  }, [particleCount, weather]);
+
+  // Weather particles (outside back window for snow/sakura, ambient room-wide for fireflies)
   const weatherGeo = useMemo(() => {
     const geo = new THREE.BufferGeometry();
-    if (particleCount === 0) return geo;
+    if (weather === 'rain' || particleCount === 0) return geo;
     const positions = new Float32Array(particleCount * 3);
     const isFireflies = weather === 'fireflies';
     for (let i = 0; i < particleCount; i++) {
@@ -50,6 +73,12 @@ export default function RoomWeatherEffects({
 
   useEffect(() => {
     return () => {
+      rainGeo.dispose();
+    };
+  }, [rainGeo]);
+
+  useEffect(() => {
+    return () => {
       weatherGeo.dispose();
     };
   }, [weatherGeo]);
@@ -62,7 +91,28 @@ export default function RoomWeatherEffects({
 
   useFrame(({ clock }, delta) => {
     const t = clock.getElapsedTime();
-    if (weatherRef.current && particleCount > 0) {
+    if (weather === 'rain' && rainRef.current && particleCount > 0) {
+      const posAttr = rainRef.current.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const arr = posAttr.array as Float32Array;
+      const speedY = 7.4;
+      const driftX = -1.7;
+      for (let i = 0; i < particleCount; i++) {
+        const idx = i * 6;
+        arr[idx] += driftX * delta;
+        arr[idx + 1] -= speedY * delta;
+        arr[idx + 3] = arr[idx] - 0.055;
+        arr[idx + 4] = arr[idx + 1] - 0.24;
+        if (arr[idx + 1] < 0.4) {
+          arr[idx + 1] = 4.4;
+          arr[idx] = (Math.random() - 0.5) * 4.8;
+          arr[idx + 3] = arr[idx] - 0.055;
+          arr[idx + 4] = arr[idx + 1] - 0.24;
+        }
+      }
+      posAttr.needsUpdate = true;
+    }
+
+    if (weather !== 'rain' && weatherRef.current && particleCount > 0) {
       const posAttr = weatherRef.current.geometry.getAttribute('position') as THREE.BufferAttribute;
       const arr = posAttr.array as Float32Array;
       if (weather === 'fireflies') {
@@ -72,11 +122,9 @@ export default function RoomWeatherEffects({
           arr[i * 3 + 2] += Math.sin(t * 0.5 + i * 0.6) * 0.14 * delta;
         }
       } else {
-        const speedY = weather === 'rain' ? 6.5 : weather === 'sakura' ? 0.75 : 1.15;
+        const speedY = weather === 'sakura' ? 0.75 : 1.15;
         const driftX =
-          weather === 'rain'
-            ? -0.35
-            : weather === 'sakura'
+          weather === 'sakura'
             ? 0.42 + Math.sin(t * 1.4) * 0.35
             : Math.sin(t * 0.9) * 0.3;
 
@@ -115,13 +163,24 @@ export default function RoomWeatherEffects({
 
   return (
     <group>
-      {particleCount > 0 && (
+      {particleCount > 0 && weather === 'rain' && (
+        <lineSegments ref={rainRef} geometry={rainGeo}>
+          <lineBasicMaterial
+            color="#93c5fd"
+            transparent
+            opacity={0.58}
+            depthWrite={false}
+          />
+        </lineSegments>
+      )}
+
+      {particleCount > 0 && weather !== 'rain' && (
         <points ref={weatherRef} geometry={weatherGeo}>
           <pointsMaterial
             color={weatherColor}
             size={weatherSize}
             transparent
-            opacity={weather === 'rain' ? 0.65 : weather === 'fireflies' ? 0.9 : 0.85}
+            opacity={weather === 'fireflies' ? 0.9 : 0.85}
             sizeAttenuation
             depthWrite={false}
           />

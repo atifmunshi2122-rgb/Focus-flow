@@ -20,6 +20,7 @@ import {
   type DeskStyle,
   type RoomCustomization,
 } from '../../features/study-room/customization-types.ts';
+import { usePbrTextureSet } from '../../features/rendering/materials/pbrTextureLoader.ts';
 
 export const DESK_SLOTS: Array<{ x: number; z: number; rotY: number }> = [
   { x: -3.45, z: -1.65, rotY: 0 },
@@ -67,6 +68,7 @@ function DeskStation({
   onSelect,
 }: DeskStationProps) {
   const matCfg = DESK_MATERIALS[deskStyle] || DESK_MATERIALS.wood;
+  const woodTex = usePbrTextureSet(deskStyle === 'wood' ? 'walnut_wood' : null, [2, 1]);
 
   return (
     <group
@@ -90,6 +92,10 @@ function DeskStation({
       >
         <meshStandardMaterial
           color={isSelected ? '#5b56a8' : matCfg.top}
+          map={woodTex?.map ?? null}
+          normalMap={woodTex?.normalMap ?? null}
+          roughnessMap={woodTex?.roughnessMap ?? null}
+          aoMap={woodTex?.aoMap ?? null}
           roughness={deskStyle === 'modern' ? 0.35 : 0.55}
           metalness={deskStyle === 'neon' ? 0.25 : 0.04}
         />
@@ -382,6 +388,7 @@ export default function StudyRoomEnvironment({
   customization = defaultRoomCustomization,
 }: StudyRoomEnvironmentProps) {
   const palette = ROOM_THEME_PALETTES[customization.theme] || ROOM_THEME_PALETTES.cozy;
+  const floorTex = usePbrTextureSet('interior_tiles', [5, 4]);
   const isNightWindow = customization.lighting === 'night' || customization.theme === 'midnight' || customization.theme === 'neon';
   const isSunsetWindow = customization.lighting === 'sunset';
   const visibleEntries = useMemo(() => entries.slice(0, DESK_SLOTS.length), [entries]);
@@ -400,7 +407,14 @@ export default function StudyRoomEnvironment({
       {/* Room Floor & Beveled Plinth */}
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 0]} receiveShadow>
         <planeGeometry args={[12.4, 8.8]} />
-        <meshStandardMaterial color={palette.floorColor} roughness={0.82} />
+        <meshStandardMaterial
+          color={palette.floorColor}
+          map={floorTex?.map ?? null}
+          normalMap={floorTex?.normalMap ?? null}
+          roughnessMap={floorTex?.roughnessMap ?? null}
+          aoMap={floorTex?.aoMap ?? null}
+          roughness={0.82}
+        />
       </mesh>
       <RoundedBox args={[12.6, 0.22, 9.0]} radius={0.08} position={[0, -0.12, 0]} receiveShadow>
         <meshStandardMaterial color={palette.plinthColor} roughness={0.85} />

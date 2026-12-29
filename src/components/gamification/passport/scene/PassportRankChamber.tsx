@@ -10,6 +10,7 @@ import { HDRILightingRig } from '../../../scene-effects/HDRILightingRig.tsx';
 import { ReflectionSurface } from '../../../scene-effects/ReflectionSurface.tsx';
 import { AmbientParticleSystem } from '../../../scene-effects/AmbientParticleSystem.tsx';
 import { ScenePostProcessing } from '../../../scene-effects/ScenePostProcessing.tsx';
+import { SCENE_POSTPROCESSING_CONFIGS } from '../../../../features/rendering/postprocessing/postProcessingConfig.ts';
 import { Passport3DStage } from './Passport3DStage.tsx';
 import {
   Passport3DCameraController,
@@ -326,6 +327,13 @@ const RankChamberSceneContent: React.FC<{
         tintHex={preset.grading.tintHex}
         tintStrength={preset.grading.tintStrength}
         allowSsr={false}
+        bloomEnabled={SCENE_POSTPROCESSING_CONFIGS.hunter_portal.bloomEnabled}
+        bloomStrength={SCENE_POSTPROCESSING_CONFIGS.hunter_portal.bloomStrength}
+        bloomRadius={SCENE_POSTPROCESSING_CONFIGS.hunter_portal.bloomRadius}
+        bloomThreshold={SCENE_POSTPROCESSING_CONFIGS.hunter_portal.bloomThreshold}
+        vignetteStrength={SCENE_POSTPROCESSING_CONFIGS.hunter_portal.vignetteStrength}
+        chromaticAberration={SCENE_POSTPROCESSING_CONFIGS.hunter_portal.chromaticAberration}
+        filmGrain={SCENE_POSTPROCESSING_CONFIGS.hunter_portal.filmGrain}
       />
     </>
   );

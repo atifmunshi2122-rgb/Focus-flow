@@ -246,3 +246,21 @@ test('8. Modular rendering architecture: extended PBR materials, volumetric labe
   const backend = detectRendererBackend();
   assert.equal(backend.activeBackend === 'webgl2' || backend.activeBackend === 'webgl1' || backend.activeBackend === 'none', true);
 });
+
+test('9. Poly Haven CC0 1K PBR texture maps exist locally and loader uses zero external URLs', async () => {
+  const repoRoot = path.resolve(import.meta.dirname, '..');
+  for (const setId of ['interior_tiles', 'walnut_wood', 'brushed_metal', 'marble']) {
+    for (const file of ['diffuse.jpg', 'normal.jpg', 'roughness.jpg', 'ao.jpg']) {
+      const full = path.join(repoRoot, 'public', 'textures', 'pbr', setId, file);
+      assert.ok(fs.existsSync(full), `Missing local PBR texture: ${full}`);
+      assert.ok(fs.statSync(full).size > 10_000, `Empty/corrupt PBR texture: ${full}`);
+    }
+  }
+  const loaderSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/features/rendering/materials/pbrTextureLoader.ts'),
+    'utf8'
+  );
+  assert.equal(loaderSrc.includes('https://'), false, 'pbrTextureLoader must not fetch external URLs');
+  const { loadPbrTextureSet } = await import('../src/features/rendering/index.ts');
+  assert.equal(typeof loadPbrTextureSet, 'function');
+});

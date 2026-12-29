@@ -10,6 +10,8 @@ import { HDRILightingRig } from '../../../scene-effects/HDRILightingRig.tsx';
 import { ReflectionSurface } from '../../../scene-effects/ReflectionSurface.tsx';
 import { AmbientParticleSystem } from '../../../scene-effects/AmbientParticleSystem.tsx';
 import { ScenePostProcessing } from '../../../scene-effects/ScenePostProcessing.tsx';
+import { SCENE_POSTPROCESSING_CONFIGS } from '../../../../features/rendering/postprocessing/postProcessingConfig.ts';
+import { usePbrTextureSet } from '../../../../features/rendering/materials/pbrTextureLoader.ts';
 import { Passport3DStage } from './Passport3DStage.tsx';
 import {
   Passport3DCameraController,
@@ -57,6 +59,7 @@ const TrophyPedestalItem: React.FC<{
   const floatRef = useRef<THREE.Group>(null);
   const spec = TROPHY_RARITY_MATERIALS[achievement.rarity] ?? TROPHY_RARITY_MATERIALS.common;
   const form = useMemo(() => resolveTrophyForm(achievement.category), [achievement.category]);
+  const marbleTex = usePbrTextureSet('marble', [1, 1]);
   const phase = useMemo(
     () => (achievement.id.charCodeAt(0) + achievement.id.length * 13) * 0.27,
     [achievement.id]
@@ -99,6 +102,9 @@ const TrophyPedestalItem: React.FC<{
         <cylinderGeometry args={[0.42, 0.5, 0.52, 24]} />
         <meshPhysicalMaterial
           color={obsidianColor}
+          normalMap={marbleTex?.normalMap ?? null}
+          roughnessMap={marbleTex?.roughnessMap ?? null}
+          aoMap={marbleTex?.aoMap ?? null}
           metalness={0.52}
           roughness={0.28}
           clearcoat={0.75}
@@ -282,6 +288,11 @@ const TrophyChamberContent: React.FC<{
         tintHex={preset.grading.tintHex}
         tintStrength={preset.grading.tintStrength}
         allowSsr={false}
+        bloomEnabled={SCENE_POSTPROCESSING_CONFIGS.achievement_passport.bloomEnabled}
+        bloomStrength={SCENE_POSTPROCESSING_CONFIGS.achievement_passport.bloomStrength}
+        bloomRadius={SCENE_POSTPROCESSING_CONFIGS.achievement_passport.bloomRadius}
+        bloomThreshold={SCENE_POSTPROCESSING_CONFIGS.achievement_passport.bloomThreshold}
+        vignetteStrength={SCENE_POSTPROCESSING_CONFIGS.achievement_passport.vignetteStrength}
       />
     </>
   );

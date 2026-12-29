@@ -9,6 +9,7 @@ import type { VisualQualityProfile } from '../../../../features/visual-effects/q
 import { HDRILightingRig } from '../../../scene-effects/HDRILightingRig.tsx';
 import { AmbientParticleSystem } from '../../../scene-effects/AmbientParticleSystem.tsx';
 import { ScenePostProcessing } from '../../../scene-effects/ScenePostProcessing.tsx';
+import { SCENE_POSTPROCESSING_CONFIGS } from '../../../../features/rendering/postprocessing/postProcessingConfig.ts';
 import { Passport3DStage } from './Passport3DStage.tsx';
 import {
   Passport3DCameraController,
@@ -223,6 +224,11 @@ const MilestonePathwayContent: React.FC<{
         tintHex={preset.grading.tintHex}
         tintStrength={preset.grading.tintStrength}
         allowSsr={false}
+        bloomEnabled={SCENE_POSTPROCESSING_CONFIGS.achievement_passport.bloomEnabled}
+        bloomStrength={SCENE_POSTPROCESSING_CONFIGS.achievement_passport.bloomStrength}
+        bloomRadius={SCENE_POSTPROCESSING_CONFIGS.achievement_passport.bloomRadius}
+        bloomThreshold={SCENE_POSTPROCESSING_CONFIGS.achievement_passport.bloomThreshold}
+        vignetteStrength={SCENE_POSTPROCESSING_CONFIGS.achievement_passport.vignetteStrength}
       />
     </>
   );
