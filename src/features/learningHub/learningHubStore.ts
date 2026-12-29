@@ -5,6 +5,7 @@ import type {
   YouTubeApiPlaylistMetadataDto,
   YouTubeApiVideoMetadataDto,
 } from './types.ts';
+import { notifyMasterBackupDirty } from '../personal-memory/gatekeeper/backupChangeBus.ts';
 
 const STORAGE_PREFIX = 'ff_learning_hub_v1_';
 const IDB_NAME = 'focusflow_learning_hub_db';
@@ -24,13 +25,20 @@ export function createEmptyLearningHubSnapshot(uid: string | null | undefined): 
   };
 }
 
+function getLearningHubStorage(): Storage | null {
+  if (typeof window !== 'undefined' && window.localStorage) return window.localStorage;
+  if (typeof localStorage !== 'undefined') return localStorage;
+  return null;
+}
+
 export function loadLearningHubSnapshot(uid: string | null | undefined): LearningHubStoreSnapshot {
   const safeUid = normalizeUid(uid);
-  if (typeof localStorage === 'undefined') {
+  const ls = getLearningHubStorage();
+  if (!ls) {
     return createEmptyLearningHubSnapshot(safeUid);
   }
   try {
-    const raw = localStorage.getItem(`${STORAGE_PREFIX}${safeUid}`);
+    const raw = ls.getItem(`${STORAGE_PREFIX}${safeUid}`);
     if (!raw) return createEmptyLearningHubSnapshot(safeUid);
     const parsed = JSON.parse(raw) as Partial<LearningHubStoreSnapshot>;
     if (!parsed || !Array.isArray(parsed.playlists)) {
@@ -47,7 +55,10 @@ export function loadLearningHubSnapshot(uid: string | null | undefined): Learnin
   }
 }
 
-export function saveLearningHubSnapshot(snapshot: LearningHubStoreSnapshot): LearningHubStoreSnapshot {
+export function saveLearningHubSnapshot(
+  snapshot: LearningHubStoreSnapshot,
+  options?: { suppressBackupNotify?: boolean }
+): LearningHubStoreSnapshot {
   const safeUid = normalizeUid(snapshot.uid);
   const next: LearningHubStoreSnapshot = {
     ...snapshot,
@@ -55,14 +66,18 @@ export function saveLearningHubSnapshot(snapshot: LearningHubStoreSnapshot): Lea
     uid: safeUid,
     updatedAt: new Date().toISOString(),
   };
-  if (typeof localStorage !== 'undefined') {
+  const ls = getLearningHubStorage();
+  if (ls) {
     try {
-      localStorage.setItem(`${STORAGE_PREFIX}${safeUid}`, JSON.stringify(next));
+      ls.setItem(`${STORAGE_PREFIX}${safeUid}`, JSON.stringify(next));
     } catch {
       // ignore quota errors
     }
   }
   void writeLearningHubSnapshotToIdb(next);
+  if (!options?.suppressBackupNotify) {
+    notifyMasterBackupDirty(safeUid, 'learningHub', next.updatedAt);
+  }
   return next;
 }
 

@@ -9,6 +9,7 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
+import { useApp } from '../../../context/AppContext.tsx';
 import {
   loadUnifiedMemoryStore,
   saveUnifiedMemoryStore,
@@ -18,7 +19,9 @@ import {
   consolidateConfirmedLesson,
   deleteReflection,
   generateReflection,
+  hasDailyReflectionForLocalDate,
   recallReflections,
+  resolveLocalDayReflectionWindow,
   setReflectionPrivacy,
   toggleSaveReflection,
   verifyReflectionInsight,
@@ -43,6 +46,8 @@ type ReflectionViewTab =
   | 'saved';
 
 export const ReflectionCenterPanel: React.FC<ReflectionCenterPanelProps> = ({ uid }) => {
+  const { settings } = useApp();
+  const userTimezone = settings?.timezone;
   const [store, setStore] = useState<UnifiedMemoryStore>(() => loadUnifiedMemoryStore(uid));
   const [tab, setTab] = useState<ReflectionViewTab>('daily');
   const [recallQuery, setRecallQuery] = useState('');
@@ -58,19 +63,16 @@ export const ReflectionCenterPanel: React.FC<ReflectionCenterPanelProps> = ({ ui
     // Honor `autoReflectionsEnabled`: generate today's local daily summary once on open if none exists yet
     const autoOn = loaded.reflectionPrivacy?.autoReflectionsEnabled ?? true;
     const hasVerifiedEvents = (loaded.episodic?.length ?? 0) > 0;
-    if (autoOn && hasVerifiedEvents) {
-      const now = new Date();
-      const todayPrefix = now.toISOString().slice(0, 10);
-      const hasTodayDaily = Object.values(loaded.reflections ?? {}).some(
-        (r) => !r.deleted && r.kind === 'daily' && r.periodEndIso.startsWith(todayPrefix)
-      );
+    if (autoOn && hasVerifiedEvents && (!loaded.userId || loaded.userId === uid)) {
+      const { timezone, localDateKey, periodStartIso, periodEndIso } =
+        resolveLocalDayReflectionWindow(new Date(), userTimezone);
+      const hasTodayDaily = hasDailyReflectionForLocalDate(loaded, localDateKey, timezone);
       if (!hasTodayDaily) {
-        const start = new Date(now.getTime() - 24 * 3600 * 1000).toISOString();
         const next = { ...loaded };
         const created = generateReflection(next, {
           kind: 'daily',
-          periodStartIso: start,
-          periodEndIso: now.toISOString(),
+          periodStartIso,
+          periodEndIso,
           isAutomatic: true,
         });
         if (created) {
@@ -79,7 +81,7 @@ export const ReflectionCenterPanel: React.FC<ReflectionCenterPanelProps> = ({ ui
         }
       }
     }
-  }, [uid]);
+  }, [uid, userTimezone]);
 
   const commit = (next: UnifiedMemoryStore, msg?: string) => {
     if (next.userId && uid && next.userId !== uid) return;

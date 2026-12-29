@@ -516,3 +516,137 @@ test('Complete Memory Drive Backup includes Unified + Mistake Memory and enforce
   });
   assert.deepEqual(extra.restoredStores, ['unified', 'learning', 'reflection', 'mistake']);
 });
+
+test('Phase 2: Learning Hub backup/restore, nested validation, unchanged-checksum freshness, and dirty bus', async () => {
+  const uid = 'uid_p2_drive';
+  const { saveLearningHubSnapshot, loadLearningHubSnapshot } = await import(
+    '../src/features/learningHub/learningHubStore.ts'
+  );
+  const { subscribeMasterBackupDirty } = await import(
+    '../src/features/personal-memory/gatekeeper/backupChangeBus.ts'
+  );
+  const { restoreUnifiedAndMistakeFromEnvelope } = await import(
+    '../src/features/personal-memory/gatekeeper/driveMemoryBackupService.ts'
+  );
+
+  // 1. Dirty bus triggers on Learning Hub save
+  let dirtyCount = 0;
+  const unsub = subscribeMasterBackupDirty(uid, () => {
+    dirtyCount += 1;
+  });
+  const lhSnap = saveLearningHubSnapshot({
+    schemaVersion: 1,
+    uid,
+    playlists: [
+      {
+        id: 'pl_1',
+        kind: 'playlist',
+        playlistId: 'PL123',
+        sourceUrl: 'https://www.youtube.com/playlist?list=PL123',
+        title: 'DSA',
+        isCustomTitle: false,
+        channelTitle: 'CS',
+        thumbnailUrl: null,
+        videoCount: 1,
+        totalDurationSeconds: 100,
+        discoveredVideoIds: ['vid1'],
+        lectures: [
+          {
+            videoId: 'vid1',
+            title: 'Lec 1',
+            position: 0,
+            thumbnailUrl: null,
+            durationSeconds: 100,
+            embedRestricted: false,
+            actualPlaybackSeconds: 40,
+            contentCoveredSeconds: 40,
+            watchedSegments: [{ startSecond: 0, endSecond: 40 }],
+            lastPositionSeconds: 40,
+            completionStatus: 'in_progress',
+          },
+        ],
+        metadataFetchedAt: null,
+        metadataSource: 'iframe_v1',
+        createdAt: '2026-12-29T00:00:00.000Z',
+        updatedAt: '2026-12-29T00:00:00.000Z',
+      },
+    ],
+    updatedAt: '2026-12-29T00:00:00.000Z',
+  });
+  assert.equal(dirtyCount, 1);
+  unsub();
+
+  // 2. Learning Hub included in envelope and validated
+  const env = await buildVerifiedBackupEnvelope({
+    ownerUid: uid,
+    backupVersion: 4,
+    memories: [],
+    lessons: [],
+    inbox: [],
+    learningHub: lhSnap as unknown as Record<string, unknown>,
+  });
+  assert.ok(env.includedStores?.includes('learningHub'));
+  assert.equal(env.recordCounts.learningHubPlaylists, 1);
+  const verifiedOk = await verifyBackupEnvelope(env, uid);
+  assert.equal(verifiedOk.ok, true);
+
+  // 3. Nested cross-account UID in learningHub is rejected
+  const crossEnv = await buildVerifiedBackupEnvelope({
+    ownerUid: uid,
+    backupVersion: 4,
+    memories: [],
+    lessons: [],
+    inbox: [],
+    learningHub: { ...lhSnap, uid: 'other_user' } as unknown as Record<string, unknown>,
+  });
+  const verifiedCross = await verifyBackupEnvelope(crossEnv, uid);
+  assert.equal(verifiedCross.ok, false);
+
+  // 4. Merge restore does not duplicate playlist/lecture and preserves higher progress
+  saveLearningHubSnapshot(
+    {
+      ...lhSnap,
+      playlists: [
+        {
+          ...lhSnap.playlists[0],
+          lectures: [
+            {
+              ...lhSnap.playlists[0].lectures[0],
+              actualPlaybackSeconds: 60,
+              contentCoveredSeconds: 60,
+              watchedSegments: [{ startSecond: 0, endSecond: 60 }],
+              lastPositionSeconds: 60,
+            },
+          ],
+        },
+      ],
+    },
+    { suppressBackupNotify: true }
+  );
+  const restoreRes = await restoreUnifiedAndMistakeFromEnvelope({
+    authenticatedUid: uid,
+    remoteEnvelope: env,
+    strategy: 'merge',
+  });
+  assert.ok(restoreRes.restoredStores.includes('learningHub'));
+  assert.equal(restoreRes.failedStores.length, 0);
+  const afterHub = loadLearningHubSnapshot(uid);
+  assert.equal(afterHub.playlists.length, 1);
+  assert.equal(afterHub.playlists[0].lectures.length, 1);
+  assert.equal(afterHub.playlists[0].lectures[0].contentCoveredSeconds, 60);
+
+  // 5. Unchanged checksum skips upload and does NOT claim fresh verifiedReadBack
+  const skippedRes = await uploadOrUpdateMasterBackupOnDrive({
+    accessToken: 'tok',
+    existingFileId: 'file_1',
+    lastSyncedChecksum: env.checksum,
+    envelope: env,
+    verifyReadBack: true,
+    fetchImpl: (async () => {
+      throw new Error('Should not call Drive API when locally unchanged');
+    }) as typeof fetch,
+  });
+  assert.equal(skippedRes.skippedUnchanged, true);
+  assert.equal(skippedRes.locallyUnchanged, true);
+  assert.equal(skippedRes.verifiedReadBack, false);
+});

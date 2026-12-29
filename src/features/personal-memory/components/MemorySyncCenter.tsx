@@ -41,6 +41,8 @@ import {
   hydrateMistakeMemoryStoreAsync,
   hydrateUnifiedMemoryStoreAsync,
 } from '../../unifiedMemory/engine/memoryPersistenceCoordinator.ts';
+import { hydrateLearningHubSnapshotFromIdb } from '../../learningHub/learningHubStore.ts';
+import { subscribeMasterBackupDirty } from '../gatekeeper/backupChangeBus.ts';
 import { analyzeMemoryStorage } from '../gatekeeper/memoryStorageOptimizer.ts';
 import { ThemeBadge, ThemeButton, ThemeCard } from '../../../components/ui/ThemePrimitives.tsx';
 
@@ -119,9 +121,10 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
       setBackupStatus('syncing');
       try {
         const nextVersion = usage.backupVersion + 1;
-        const [unifiedRes, mistakeRes] = await Promise.all([
+        const [unifiedRes, mistakeRes, learningHubSnap] = await Promise.all([
           hydrateUnifiedMemoryStoreAsync(uid),
           hydrateMistakeMemoryStoreAsync(uid),
+          hydrateLearningHubSnapshotFromIdb(uid),
         ]);
         const envelope = await buildVerifiedBackupEnvelope({
           ownerUid: uid,
@@ -132,6 +135,7 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
           deletedIds: store.deletedIds,
           unifiedMemory: unifiedRes.store as unknown as Record<string, unknown>,
           mistakeMemory: mistakeRes.store as unknown as Record<string, unknown>,
+          learningHub: learningHubSnap as unknown as Record<string, unknown>,
           storeUpdatedAt: store.updatedAt,
         });
 
@@ -208,17 +212,30 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
     [driveToken, onStoreUpdated, persistUsage, showToast, store, uid, usage]
   );
 
-  // Debounced batched backup when Google Drive Backup is enabled and store changes
+  const [extraDirtyTick, setExtraDirtyTick] = useState(0);
+
+  useEffect(() => {
+    return subscribeMasterBackupDirty(uid, () => {
+      setExtraDirtyTick((t) => t + 1);
+    });
+  }, [uid]);
+
+  // Debounced batched backup when Google Drive Backup is enabled and any included store changes
   useEffect(() => {
     if (!store.settings.googleDriveBackupEnabled || !driveToken) return;
-    if (!store.updatedAt || (store.lastBackupAt && store.updatedAt <= store.lastBackupAt)) return;
+    const personalDirty = Boolean(
+      store.updatedAt && (!store.lastBackupAt || store.updatedAt > store.lastBackupAt)
+    );
+    if (!personalDirty && extraDirtyTick === 0) return;
     const delayMs = Math.max(3000, Math.min(store.settings.driveSyncIntervalMs || 300_000, 60_000));
     const timer = window.setTimeout(() => {
+      setExtraDirtyTick(0);
       void handleBackupNow(true);
     }, delayMs);
     return () => window.clearTimeout(timer);
   }, [
     driveToken,
+    extraDirtyTick,
     handleBackupNow,
     store.lastBackupAt,
     store.settings.driveSyncIntervalMs,
@@ -294,21 +311,32 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
         lastMasterFolderId: pendingRestore.folderId ?? usage.lastMasterFolderId,
         lastImportAt: report.completedAt,
       });
+      const hasFailures = extraRestore.failedStores.length > 0;
+      const failedNames = extraRestore.failedStores.map((f) => f.store).join(', ');
       setAuditLog(
         appendGatekeeperAuditLog(uid, {
-          decision: 'ALLOWED',
+          decision: hasFailures ? 'REJECTED' : 'ALLOWED',
           recordType: 'memory',
           recordId: pendingRestore.fileId,
-          reason: `Drive restore (${strategy}, ${allRestored.join('+')}): +${report.imported}, skipped ${report.duplicatesSkipped}, conflicts ${report.conflictsPreserved}`,
+          reason: hasFailures
+            ? `Drive partial restore (${strategy}): restored [${allRestored.join('+')}], failed [${failedNames}]`
+            : `Drive restore (${strategy}, ${allRestored.join('+')}): +${report.imported}, skipped ${report.duplicatesSkipped}, conflicts ${report.conflictsPreserved}`,
         })
       );
       setPendingRestore(null);
-      showToast(
-        strategy === 'keep_local'
-          ? 'Kept local Memory databases unchanged.'
-          : `Drive restore (${strategy}): +${report.imported} items (${allRestored.join(', ')})`,
-        'success'
-      );
+      if (hasFailures) {
+        showToast(
+          `Partial restore (${strategy}): restored ${allRestored.join(', ')}, failed: ${failedNames}`,
+          'error'
+        );
+      } else {
+        showToast(
+          strategy === 'keep_local'
+            ? 'Kept local Memory databases unchanged.'
+            : `Drive restore (${strategy}): +${report.imported} items (${allRestored.join(', ')})`,
+          'success'
+        );
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Apply restore failed', 'error');
     } finally {

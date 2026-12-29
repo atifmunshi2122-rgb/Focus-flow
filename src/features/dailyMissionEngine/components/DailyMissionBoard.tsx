@@ -253,15 +253,21 @@ export const DailyMissionBoard: React.FC = () => {
 
   const handlePlayVoice = () => {
     if (!board || voiceDisabled) return;
-    speakBriefingOnUserGesture(buildEngineVoiceSummary(board), audioPrefs);
+    speakBriefingOnUserGesture(
+      buildEngineVoiceSummary(board, audioPrefs.voiceLanguage),
+      audioPrefs
+    );
   };
 
   const handleTestVoice = () => {
     if (voiceDisabled) return;
-    speakSystemVoiceFromUserGesture(
-      'Life OS system voice check complete. Your briefing voice is ready.',
-      audioPrefs
-    );
+    const msg =
+      audioPrefs.voiceLanguage === 'hi'
+        ? 'लाइफ ओएस सिस्टम वॉइस जांच पूरी हुई। आपकी ब्रीफिंग वॉइस तैयार है।'
+        : audioPrefs.voiceLanguage === 'bn'
+          ? 'লাইফ ওএস সিস্টেম ভয়েস পরীক্ষা সম্পূর্ণ। আপনার ব্রিফিং ভয়েস প্রস্তুত।'
+          : 'Life OS system voice check complete. Your briefing voice is ready.';
+    speakSystemVoiceFromUserGesture(msg, audioPrefs);
   };
 
   const handleSubmitObjective = async (e: React.FormEvent) => {

@@ -32,6 +32,7 @@ import {
   installFirstGestureAudioUnlock,
   loadSystemAudioPrefs,
   mapNotificationKindToCue,
+  getSystemVoiceCueMessage,
   playBriefingNarration,
   playSystemCue,
   saveSystemAudioPrefs,
@@ -40,7 +41,6 @@ import {
   stopAllSystemVoice,
   subscribeSystemAudioPrefsChanged,
   subscribeSystemAudioState,
-  SYSTEM_VOICE_MESSAGES,
   unlockSystemAudio,
   type SystemAudioEngineState,
 } from './systemAudioEngine.ts';
@@ -312,6 +312,7 @@ export const SystemQuestPopup: React.FC = () => {
       quests: briefingQuestSummary,
       tasksSummary: briefingTasksSummary,
       mode: 'priority',
+      language: audioPrefs.voiceLanguage,
     });
     briefingIntroStartedRef.current = true;
     void playBriefingNarration(script, { ...audioPrefs, muted: false }, { playChime: true });
@@ -386,6 +387,7 @@ export const SystemQuestPopup: React.FC = () => {
       quests: briefingQuestSummary,
       tasksSummary: briefingTasksSummary,
       mode: 'priority',
+      language: audioPrefs.voiceLanguage,
     });
     // Synchronous call directly inside click handler preserves browser user gesture!
     briefingIntroStartedRef.current = true;
@@ -400,6 +402,7 @@ export const SystemQuestPopup: React.FC = () => {
       tasksSummary: briefingTasksSummary,
       mode: 'all',
       skipIntro: true,
+      language: audioPrefs.voiceLanguage,
     });
     speakBriefingOnUserGesture(script, { ...audioPrefs, muted: false });
   }, [uid, state.prefs.soundMuted, briefingQuestSummary, briefingTasksSummary]);
@@ -412,6 +415,7 @@ export const SystemQuestPopup: React.FC = () => {
       tasksSummary: briefingTasksSummary,
       mode: 'priority',
       skipIntro: false,
+      language: audioPrefs.voiceLanguage,
     });
     briefingIntroStartedRef.current = true;
     speakBriefingOnUserGesture(script, { ...audioPrefs, muted: false });
@@ -617,10 +621,16 @@ export const SystemQuestPopup: React.FC = () => {
     const effectiveMuted = state.prefs.soundMuted || audioPrefs.muted;
     if (effectiveMuted || !audioPrefs.voiceEnabled) return;
     const cue = mapNotificationKindToCue(current.kind);
+    const newTaskPrefix =
+      audioPrefs.voiceLanguage === 'hi'
+        ? 'नया टास्क आया है।'
+        : audioPrefs.voiceLanguage === 'bn'
+          ? 'নতুন টাস্ক এসেছে।'
+          : 'New task arrived.';
     const text =
       current.kind === 'NEW_TASK_ARRIVED'
-        ? `New task arrived. ${current.title}.`
-        : SYSTEM_VOICE_MESSAGES[cue];
+        ? `${newTaskPrefix} ${current.title}.`
+        : getSystemVoiceCueMessage(cue, audioPrefs.voiceLanguage);
     speakSystemVoiceFromUserGesture(text, { ...audioPrefs, muted: false });
   };
 

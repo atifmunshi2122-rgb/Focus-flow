@@ -40,6 +40,7 @@ export interface MigrationCheckpointRecord {
   uid: string;
   schemaVersion: 1;
   completedCategories: string[];
+  skippedCategories?: string[];
   failedCategories: string[];
   lastSyncedHashes: Record<string, string>;
   lastSyncAt: string | null;
@@ -61,15 +62,16 @@ function hashPayload(input: unknown): string {
 
 export function loadMigrationCheckpoint(uid: string): MigrationCheckpointRecord {
   const clean = uid.trim();
-  const empty: MigrationCheckpointRecord = {
-    uid: clean,
-    schemaVersion: 1,
-    completedCategories: [],
-    failedCategories: [],
-    lastSyncedHashes: {},
-    lastSyncAt: null,
-    complete: false,
-  };
+    const empty: MigrationCheckpointRecord = {
+      uid: clean,
+      schemaVersion: 1,
+      completedCategories: [],
+      skippedCategories: [],
+      failedCategories: [],
+      lastSyncedHashes: {},
+      lastSyncAt: null,
+      complete: false,
+    };
   if (typeof localStorage === 'undefined' || !clean || clean === 'guest') return empty;
   try {
     const raw = localStorage.getItem(`${CHECKPOINT_PREFIX}${clean}`);
@@ -234,35 +236,64 @@ export async function executeSafeLocalToCloudMigration(
       );
     }
 
-    const completedCategories = res.outcomes
-      .filter((o) => o.verified && (o.status === 'migrated' || o.status === 'merged_cloud_newer'))
-      .map((o) => o.category);
-    const failedCategories = res.outcomes
-      .filter((o) => o.status === 'failed' || (o.status !== 'skipped_empty' && !o.verified))
-      .map((o) => o.category);
+    const completedSet = new Set<string>();
+    const skippedSet = new Set<string>();
+    const failedSet = new Set<string>();
+
+    const localPresence: Record<string, { hasLocal: boolean; uploaded: boolean }> = {
+      college_schedule: { hasLocal: hasLocalCollege, uploaded: uploadCollege },
+      personal_routine: { hasLocal: hasLocalRoutine, uploaded: uploadRoutine },
+      class_outcomes: { hasLocal: hasLocalOutcomes, uploaded: uploadOutcomes },
+    };
+
+    for (const o of res.outcomes) {
+      if (o.status === 'skipped_empty') {
+        const localInfo = localPresence[o.category];
+        // If local data exists and wasn't uploaded because its hash already matched a verified prior sync, preserve it as completed;
+        // otherwise it's genuinely empty/skipped.
+        if (
+          localInfo?.hasLocal &&
+          !localInfo.uploaded &&
+          prevCheckpoint.completedCategories.includes(o.category)
+        ) {
+          completedSet.add(o.category);
+        } else {
+          skippedSet.add(o.category);
+        }
+      } else if (o.verified && (o.status === 'migrated' || o.status === 'merged_cloud_newer')) {
+        completedSet.add(o.category);
+      } else {
+        failedSet.add(o.category);
+      }
+    }
+
+    const nextHashes: Record<string, string> = { ...prevCheckpoint.lastSyncedHashes };
+    if (completedSet.has('college_schedule') && res.bundle.collegeSchedule) {
+      nextHashes.college_schedule = hashPayload(nextLocalCollege);
+    } else if (failedSet.has('college_schedule')) {
+      delete nextHashes.college_schedule;
+    }
+    if (completedSet.has('personal_routine') && res.bundle.personalRoutine) {
+      nextHashes.personal_routine = hashPayload(nextLocalRoutine);
+    } else if (failedSet.has('personal_routine')) {
+      delete nextHashes.personal_routine;
+    }
+    if (completedSet.has('class_outcomes') && res.bundle.classOutcomes) {
+      nextHashes.class_outcomes = hashPayload(nextLocalOutcomes);
+    } else if (failedSet.has('class_outcomes')) {
+      delete nextHashes.class_outcomes;
+    }
 
     const nextCheckpoint: MigrationCheckpointRecord = {
       uid: cleanUid,
       schemaVersion: 1,
-      completedCategories: Array.from(
-        new Set([...prevCheckpoint.completedCategories, ...completedCategories])
-      ),
-      failedCategories,
-      lastSyncedHashes: {
-        ...prevCheckpoint.lastSyncedHashes,
-        ...(res.bundle.collegeSchedule
-          ? { college_schedule: hashPayload(nextLocalCollege) }
-          : {}),
-        ...(res.bundle.personalRoutine
-          ? { personal_routine: hashPayload(nextLocalRoutine) }
-          : {}),
-        ...(res.bundle.classOutcomes
-          ? { class_outcomes: hashPayload(nextLocalOutcomes) }
-          : {}),
-      },
+      completedCategories: Array.from(completedSet),
+      skippedCategories: Array.from(skippedSet),
+      failedCategories: Array.from(failedSet),
+      lastSyncedHashes: nextHashes,
       lastSyncedAt: nowIso,
       lastSyncAt: nowIso,
-      complete: res.complete && failedCategories.length === 0,
+      complete: res.complete && failedSet.size === 0,
     } as MigrationCheckpointRecord;
 
     saveMigrationCheckpoint(cleanUid, nextCheckpoint);

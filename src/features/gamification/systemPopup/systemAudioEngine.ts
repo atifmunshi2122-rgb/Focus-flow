@@ -30,7 +30,10 @@ import {
   subscribeSystemAudioPrefsChanged,
   SYSTEM_AUDIO_PREFS_EVENT,
   type SystemAudioPreferenceEventDetail,
+  type SystemVoiceLanguage,
 } from './systemAudioPreferenceBus.ts';
+
+export type { SystemVoiceLanguage };
 
 export {
   publishSystemAudioPrefsChanged,
@@ -78,6 +81,7 @@ export interface SystemAudioPrefs {
   soundVolume: number; // 0..1
   voiceVolume: number; // 0..1
   selectedVoiceURI: string | null;
+  voiceLanguage: SystemVoiceLanguage;
   voiceRate: number; // 0.65..1.3
   voicePitch: number; // 0.5..1.5
   muted: boolean;
@@ -145,6 +149,7 @@ export const DEFAULT_SYSTEM_AUDIO_PREFS: SystemAudioPrefs = {
   soundVolume: 0.75,
   voiceVolume: 0.9,
   selectedVoiceURI: null,
+  voiceLanguage: 'en',
   voiceRate: 0.9,
   voicePitch: 0.74,
   muted: false,
@@ -169,6 +174,54 @@ export const SYSTEM_VOICE_MESSAGES: Record<SystemAudioCue, string> = {
   system_rollover: 'Daily cycle refreshed. New quests are available.',
   system_online: 'System online. Your progress is synchronized.',
 };
+
+export const LOCALIZED_SYSTEM_VOICE_MESSAGES: Record<
+  SystemVoiceLanguage,
+  Record<SystemAudioCue, string>
+> = {
+  en: SYSTEM_VOICE_MESSAGES,
+  hi: {
+    quest_arrived: 'सूचना। एक नया दैनिक क्वेस्ट आया है।',
+    weekly_arrived: 'सूचना। एक साप्ताहिक मिशन जारी किया गया है।',
+    quest_completed: 'क्वेस्ट पूरा हुआ। आपके सत्यापित पुरस्कार जारी कर दिए गए हैं।',
+    level_up: 'बधाई हो, प्लेयर। आपका लेवल बढ़ गया है।',
+    rank_evolution: 'सिस्टम अलर्ट। आपकी रैंक उन्नत हो गई है।',
+    system_rollover: 'दैनिक चक्र रीफ़्रेश हो गया है। नए क्वेस्ट उपलब्ध हैं।',
+    system_online: 'सिस्टम ऑनलाइन है। आपकी प्रगति सिंक हो चुकी है।',
+  },
+  bn: {
+    quest_arrived: 'বিজ্ঞপ্তি। একটি নতুন দৈনিক কোয়েস্ট এসেছে।',
+    weekly_arrived: 'বিজ্ঞপ্তি। একটি সাপ্তাহিক মিশন জারি করা হয়েছে।',
+    quest_completed: 'কোয়েস্ট সম্পূর্ণ হয়েছে। আপনার যাচাইকৃত পুরস্কার প্রদান করা হয়েছে।',
+    level_up: 'অভিনন্দন, প্লেয়ার। আপনার লেভেল বেড়েছে।',
+    rank_evolution: 'সিস্টেম অ্যালার্ট। আপনার র‍্যাঙ্ক উন্নত হয়েছে।',
+    system_rollover: 'দৈনিক চক্র রিফ্রেশ হয়েছে। নতুন কোয়েস্ট উপলব্ধ।',
+    system_online: 'সিস্টেম অনলাইন। আপনার অগ্রগতি সিঙ্ক করা হয়েছে।',
+  },
+};
+
+export function normalizeSystemVoiceLanguage(value: unknown): SystemVoiceLanguage {
+  return value === 'hi' || value === 'bn' ? value : 'en';
+}
+
+export function getSystemVoiceLangTag(language: SystemVoiceLanguage | undefined): string {
+  switch (normalizeSystemVoiceLanguage(language)) {
+    case 'hi':
+      return 'hi-IN';
+    case 'bn':
+      return 'bn-IN';
+    default:
+      return 'en-US';
+  }
+}
+
+export function getSystemVoiceCueMessage(
+  cue: SystemAudioCue,
+  language: SystemVoiceLanguage | undefined
+): string {
+  const lang = normalizeSystemVoiceLanguage(language);
+  return LOCALIZED_SYSTEM_VOICE_MESSAGES[lang][cue];
+}
 
 const AUDIO_PREFS_PREFIX = 'ff_system_audio_prefs_v1_';
 
@@ -199,6 +252,7 @@ export function loadSystemAudioPrefs(uid: string | null | undefined): SystemAudi
         typeof parsed.selectedVoiceURI === 'string' && parsed.selectedVoiceURI.trim()
           ? parsed.selectedVoiceURI
           : null,
+      voiceLanguage: normalizeSystemVoiceLanguage(parsed.voiceLanguage),
       voiceRate: clampRange(parsed.voiceRate, 0.65, 1.3, DEFAULT_SYSTEM_AUDIO_PREFS.voiceRate),
       voicePitch: clampRange(parsed.voicePitch, 0.5, 1.5, DEFAULT_SYSTEM_AUDIO_PREFS.voicePitch),
       muted: parsed.muted === true,
@@ -222,6 +276,7 @@ export function saveSystemAudioPrefs(
     voiceVolume: clamp01(patch.voiceVolume ?? current.voiceVolume, DEFAULT_SYSTEM_AUDIO_PREFS.voiceVolume),
     selectedVoiceURI:
       patch.selectedVoiceURI === undefined ? current.selectedVoiceURI : patch.selectedVoiceURI,
+    voiceLanguage: normalizeSystemVoiceLanguage(patch.voiceLanguage ?? current.voiceLanguage),
     voiceRate: clampRange(patch.voiceRate ?? current.voiceRate, 0.65, 1.3, DEFAULT_SYSTEM_AUDIO_PREFS.voiceRate),
     voicePitch: clampRange(patch.voicePitch ?? current.voicePitch, 0.5, 1.5, DEFAULT_SYSTEM_AUDIO_PREFS.voicePitch),
     muted: patch.muted ?? current.muted,
@@ -873,7 +928,10 @@ async function playMp3VoiceClip(
   return { played: true, blockedByAutoplay: false };
 }
 
-function scoreBrowserVoice(v: SpeechSynthesisVoice): number {
+function scoreBrowserVoice(
+  v: SpeechSynthesisVoice,
+  targetLanguage: SystemVoiceLanguage = 'en'
+): number {
   const name = `${v.name} ${v.voiceURI}`.toLowerCase();
   const lang = (v.lang || '').toLowerCase();
   let score = 0;
@@ -881,9 +939,22 @@ function scoreBrowserVoice(v: SpeechSynthesisVoice): number {
   // because remote Chrome/Edge cloud voices frequently hang or fail silently without firing onstart.
   if (v.localService === true) score += 45;
   else if (v.localService === false) score -= 15;
-  if (lang.startsWith('en-gb')) score += 20;
-  else if (lang.startsWith('en-us')) score += 18;
-  else if (lang.startsWith('en')) score += 12;
+  if (targetLanguage === 'hi') {
+    if (lang.startsWith('hi-in') || lang === 'hi') score += 70;
+    else if (lang.startsWith('hi')) score += 60;
+    else if (lang.startsWith('en-in')) score += 15;
+    else if (lang.startsWith('en')) score += 4;
+  } else if (targetLanguage === 'bn') {
+    if (lang.startsWith('bn-in') || lang.startsWith('bn-bd') || lang === 'bn') score += 70;
+    else if (lang.startsWith('bn')) score += 60;
+    else if (lang.startsWith('hi')) score += 15;
+    else if (lang.startsWith('en-in')) score += 10;
+    else if (lang.startsWith('en')) score += 4;
+  } else {
+    if (lang.startsWith('en-gb')) score += 20;
+    else if (lang.startsWith('en-us')) score += 18;
+    else if (lang.startsWith('en')) score += 12;
+  }
   if (name.includes('natural') || name.includes('enhanced') || name.includes('premium')) score += 20;
   if (name.includes('neural')) score += 15;
   if (
@@ -1007,12 +1078,20 @@ function speakWithBrowserTts(
 
     const utter = new SpeechSynthesisUtterance(text);
     activeUtterance = utter;
+    const targetLang = normalizeSystemVoiceLanguage(prefs.voiceLanguage);
+    const autoVoicePool =
+      targetLang === 'en'
+        ? voices
+        : voices.filter((v) => (v.lang || '').toLowerCase().startsWith(targetLang));
+    const autoBest = [...autoVoicePool].sort(
+      (a, b) => scoreBrowserVoice(b, targetLang) - scoreBrowserVoice(a, targetLang)
+    )[0];
     const preferred =
       (prefs.selectedVoiceURI
         ? voices.find((v) => v.voiceURI === prefs.selectedVoiceURI)
-        : undefined) ?? [...voices].sort((a, b) => scoreBrowserVoice(b) - scoreBrowserVoice(a))[0];
+        : undefined) ?? autoBest;
     if (preferred) utter.voice = preferred;
-    utter.lang = preferred?.lang || 'en-US';
+    utter.lang = preferred?.lang || getSystemVoiceLangTag(targetLang);
     utter.rate = clampRange(prefs.voiceRate, 0.65, 1.3, 0.9);
     utter.pitch = clampRange(prefs.voicePitch, 0.5, 1.5, 0.74);
     utter.volume = clamp01(prefs.masterVolume * prefs.voiceVolume, 0.8);
@@ -1258,7 +1337,7 @@ export async function playSystemVoice(
   }
   const voices = await listAvailableSystemVoices(600);
   const ttsRes = speakWithBrowserTts(
-    customMessage?.trim() || SYSTEM_VOICE_MESSAGES[cue],
+    customMessage?.trim() || getSystemVoiceCueMessage(cue, prefs.voiceLanguage),
     prefs,
     voices,
     { isAutoplayAttempt: options?.isAutoplayAttempt ?? true }

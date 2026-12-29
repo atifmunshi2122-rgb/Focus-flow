@@ -345,3 +345,42 @@ test('7. DataRecoveryCenter & api.ts wire explicit user-approved Life OS cloud s
   );
   assert.doesNotMatch(drcSrc, /useEffect\(\(\) => \{\s*[^}]*executeSafeLocalToCloudMigration/);
 });
+
+test('8. Phase 3 & 4: skipped_empty stays out of completedCategories, failed retry clears stale state, and bundle supports includeCategories + completeness', async () => {
+  const uid = 'uid_p3_p4_verify';
+  const baseCollege = createDefaultCollegeScheduleConfig(uid);
+  saveCollegeScheduleConfig(uid, { ...baseCollege, enabled: true, collegeName: 'NIT', version: 2 });
+
+  // 1. Populated college & default routine migrate; empty outcomes is skipped_empty (not completed)
+  const first = await executeSafeLocalToCloudMigration(uid, {
+    migrate: async (p) => runSafeLocalToCloudMigration(uid, p),
+  });
+  assert.equal(first.complete, true);
+  assert.deepEqual(first.completedCategories, ['college_schedule', 'personal_routine']);
+  assert.ok(first.skippedCategories?.includes('class_outcomes'));
+  assert.ok(!first.completedCategories.includes('class_outcomes'));
+  assert.ok(!first.completedCategories.includes('life_os_preferences'));
+
+  // 2. Local edit + failed migration removes college_schedule from completedCategories and preserves old hash
+  saveCollegeScheduleConfig(uid, { ...baseCollege, enabled: true, collegeName: 'NIT Updated', version: 3 });
+  const failed = await executeSafeLocalToCloudMigration(uid, {
+    migrate: async () => ({
+      complete: false,
+      outcomes: [
+        { category: 'college_schedule', status: 'failed', verified: false, error: 'Read-back mismatch' },
+        { category: 'personal_routine', status: 'skipped_empty', verified: false },
+        { category: 'class_outcomes', status: 'skipped_empty', verified: false },
+      ],
+      bundle: { collegeSchedule: null, personalRoutine: null, classOutcomes: null },
+    }),
+  });
+  assert.equal(failed.complete, false);
+  assert.ok(!failed.completedCategories.includes('college_schedule'));
+  assert.ok(failed.failedCategories.includes('college_schedule'));
+
+  // 3. Targeted getLifeOsSyncBundle only returns requested categories and includes completeness metadata
+  const partialBundle = await getLifeOsSyncBundle(uid, { includeCategories: ['college_schedule'] });
+  assert.equal(partialBundle.completeness?.complete, true);
+  assert.ok(partialBundle.collegeSchedule);
+  assert.equal(partialBundle.personalRoutine, null);
+});

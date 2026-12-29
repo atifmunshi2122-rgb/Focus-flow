@@ -4,6 +4,7 @@ import {
   DEFAULT_SYSTEM_AUDIO_PREFS,
   describeSystemVoiceFailure,
   getSystemAudioEngineState,
+  getSystemVoiceCueMessage,
   loadSystemAudioPrefs,
   playBriefingNarration,
   playSystemCue,
@@ -23,6 +24,7 @@ import {
   loadSystemPopupState,
   saveSystemPopupState,
 } from '../src/features/gamification/systemPopup/systemPopupStore.ts';
+import { buildBriefingNarrationScript } from '../src/features/gamification/systemPopup/dailyMissionBriefing.ts';
 
 interface MockUtterance {
   text: string;
@@ -441,6 +443,50 @@ test('14. Voice playback & preference updates have zero XP/Coin side effects and
     assert.equal(afterXp, beforeXp, 'Voice playback must never mutate XP');
   } finally {
     globalThis.fetch = origFetch;
+    env.restore();
+  }
+});
+
+test('12. Hindi (hi) and Bangla (bn) voiceLanguage selects matching voice/lang and localizes scripts', () => {
+  const env = installMockBrowserEnv();
+  try {
+    const uid = 'uid_lang_test';
+    const hiSaved = saveSystemAudioPrefs(uid, { voiceLanguage: 'hi', muted: false, voiceEnabled: true });
+    assert.equal(hiSaved.voiceLanguage, 'hi');
+    assert.equal(loadSystemAudioPrefs(uid).voiceLanguage, 'hi');
+
+    const hiCue = getSystemVoiceCueMessage('system_online', 'hi');
+    assert.ok(hiCue.includes('सिस्टम ऑनलाइन'));
+    const bnCue = getSystemVoiceCueMessage('system_online', 'bn');
+    assert.ok(bnCue.includes('সিস্টেম অনলাইন'));
+
+    const hiRes = speakSystemVoiceFromUserGesture(hiCue, hiSaved);
+    assert.equal(hiRes.accepted, true);
+    assert.equal(env.utterances[0].lang, 'hi-IN');
+
+    const bnSaved = saveSystemAudioPrefs(uid, { voiceLanguage: 'bn' });
+    const bnRes = speakSystemVoiceFromUserGesture(bnCue, bnSaved);
+    assert.equal(bnRes.accepted, true);
+    assert.equal(env.utterances[1].lang, 'bn-IN');
+
+    const bnScript = buildBriefingNarrationScript({
+      quests: { activeDaily: [], availableDaily: [], completedDaily: [], weeklyQuests: [] },
+      tasksSummary: {
+        totalUnfinished: 0,
+        overdueCount: 0,
+        dueTodayCount: 0,
+        highPriorityCount: 0,
+        completedTodayCount: null,
+        priorityTasks: [],
+        remainingTasks: [],
+        upcomingTasks: [],
+      },
+      mode: 'priority',
+      language: 'bn',
+    });
+    assert.ok(bnScript.includes('সিস্টেম অনলাইন'));
+    assert.ok(bnScript.includes('মিশন ব্রিফিং'));
+  } finally {
     env.restore();
   }
 });

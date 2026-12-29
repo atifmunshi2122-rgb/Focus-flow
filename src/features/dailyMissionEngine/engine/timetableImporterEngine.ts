@@ -545,6 +545,7 @@ function readUint32LE(buf: Uint8Array, offset: number): number {
 
 const MAX_INFLATED_ENTRY_BYTES = 10 * 1024 * 1024;
 const MAX_TOTAL_ARCHIVE_BYTES = 25 * 1024 * 1024;
+const MAX_ZIP_ENTRY_COUNT = 2000;
 
 /**
  * Pure-JS RFC 1951 raw DEFLATE decompressor (fallback when DecompressionStream('deflate-raw')
@@ -703,13 +704,32 @@ async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
     try {
       const ds = new DecompressionStream('deflate-raw');
       const writer = ds.writable.getWriter();
-      await writer.write(new Uint8Array(compressed));
-      await writer.close();
-      const ab = await new Response(ds.readable).arrayBuffer();
-      if (ab.byteLength > MAX_INFLATED_ENTRY_BYTES) {
-        throw new Error('Decompressed entry exceeds 10 MB safety limit.');
+      const writePromise = writer.write(new Uint8Array(compressed)).then(() => writer.close());
+      const reader = ds.readable.getReader();
+      const chunks: Uint8Array[] = [];
+      let totalBytes = 0;
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        totalBytes += value.byteLength;
+        if (totalBytes > MAX_INFLATED_ENTRY_BYTES) {
+          await reader.cancel().catch(() => {});
+          await writePromise.catch(() => {});
+          throw new Error('Decompressed entry exceeds 10 MB safety limit.');
+        }
+        chunks.push(value);
       }
-      return new Uint8Array(ab);
+      await writePromise;
+
+      const out = new Uint8Array(totalBytes);
+      let offset = 0;
+      for (const chunk of chunks) {
+        out.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return out;
     } catch (err) {
       if (err instanceof Error && err.message.includes('safety limit')) {
         throw err;
@@ -727,6 +747,9 @@ async function extractZipEntries(
   const files = new Map<string, Uint8Array>();
   let totalInflatedBytes = 0;
   const recordEntry = (name: string, data: Uint8Array) => {
+    if (files.size >= MAX_ZIP_ENTRY_COUNT) {
+      throw new Error(`ZIP archive exceeds maximum entry count (${MAX_ZIP_ENTRY_COUNT}).`);
+    }
     totalInflatedBytes += data.byteLength;
     if (totalInflatedBytes > MAX_TOTAL_ARCHIVE_BYTES) {
       throw new Error('Total decompressed archive size exceeds 25 MB safety limit.');

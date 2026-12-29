@@ -305,3 +305,39 @@ test('8. Reflection privacy disables automatic reflections and isolates owners o
   assert.equal(deleteReflection(storeA, manual.reflectionId), true);
   assert.equal(manual.deleted, true);
 });
+
+test('Phase 6: Reflection timezone correctness handles IST midnight and DST transitions accurately', async () => {
+  const {
+    resolveLocalDayReflectionWindow,
+    hasDailyReflectionForLocalDate,
+  } = await import('../src/features/unifiedMemory/engine/reflectiveMemoryEngine.ts');
+
+  // 2026-12-28T19:00:00Z is 2026-12-29 00:30:00 IST (+05:30)!
+  const istPostMidnight = new Date('2026-12-28T19:00:00.000Z');
+  const istWin = resolveLocalDayReflectionWindow(istPostMidnight, 'Asia/Kolkata');
+  assert.equal(istWin.timezone, 'Asia/Kolkata');
+  assert.equal(istWin.localDateKey, '2026-12-29');
+  // 2026-12-29 00:00 IST is 2026-12-28T18:30:00.000Z
+  assert.equal(istWin.periodStartIso, '2026-12-28T18:30:00.000Z');
+
+  let store = createUnifiedMemoryStore('uid_tz');
+  store = recordEpisodicEvent(store, 'uid_tz', {
+    eventId: 'ev_tz_1',
+    idempotencyKey: 'k_tz_1',
+    sourceOs: 'study',
+    sourceRecordId: 'top_tz_1',
+    eventType: 'study_session_completed',
+    occurredAtIso: '2026-12-28T18:45:00.000Z',
+    sourceVersion: 1,
+  }).store;
+  const created = generateReflection(store, {
+    kind: 'daily',
+    periodStartIso: istWin.periodStartIso,
+    periodEndIso: istWin.periodEndIso,
+    isAutomatic: true,
+  });
+  assert.ok(created);
+  assert.equal(hasDailyReflectionForLocalDate(store, '2026-12-29', 'Asia/Kolkata'), true);
+  // In UTC it's still 2026-12-28, so checking 2026-12-28 in UTC shouldn't falsely match 2026-12-29 IST
+  assert.equal(hasDailyReflectionForLocalDate(store, '2026-12-29', 'UTC'), false);
+});

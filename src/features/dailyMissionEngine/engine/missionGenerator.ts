@@ -375,10 +375,49 @@ export function generateDailyMissionBoard(
 /**
  * Concise, calm System Voice narration summarizing real top directives (never reads the whole board).
  */
-export function buildEngineVoiceSummary(board: DailyMissionBoardSnapshot): string {
+export function buildEngineVoiceSummary(
+  board: DailyMissionBoardSnapshot,
+  language: 'en' | 'hi' | 'bn' = 'en'
+): string {
   const top = board.criticalDirectives;
   if (top.length === 0) {
+    if (language === 'hi') {
+      return 'सिस्टम सूचना। आज के सभी योग्य दैनिक मिशन पूरे हो चुके हैं। जब आप चाहें, फ़ोकस सत्र शुरू कर सकते हैं।';
+    }
+    if (language === 'bn') {
+      return 'সিস্টেম বিজ্ঞপ্তি। আজকের সমস্ত যোগ্য দৈনিক মিশন সম্পূর্ণ হয়েছে। আপনি যখন চাইবেন ফোকাস সেশন শুরু করতে পারেন।';
+    }
     return 'System notification. All eligible daily missions are complete. Ready for a focus session whenever you choose.';
+  }
+
+  if (language === 'hi') {
+    const parts: string[] = [
+      'सिस्टम सूचना।',
+      `आज आपके पास ${board.progress.remaining} उद्देश्य बाकी हैं।`,
+    ];
+    if (board.progress.overdue > 0) {
+      parts.push(`${board.progress.overdue} आइटम ओवरड्यू हैं।`);
+    }
+    top.forEach((m) => {
+      const cleanTitle = m.title.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+      parts.push(m.isOverdue ? `${cleanTitle} ओवरड्यू है।` : `${cleanTitle} लंबित है।`);
+    });
+    return parts.join(' ');
+  }
+
+  if (language === 'bn') {
+    const parts: string[] = [
+      'সিস্টেম বিজ্ঞপ্তি।',
+      `আজ আপনার ${board.progress.remaining}টি লক্ষ্য বাকি রয়েছে।`,
+    ];
+    if (board.progress.overdue > 0) {
+      parts.push(`${board.progress.overdue}টি আইটেম সময় পার হয়েছে।`);
+    }
+    top.forEach((m) => {
+      const cleanTitle = m.title.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+      parts.push(m.isOverdue ? `${cleanTitle} সময় পার হয়েছে।` : `${cleanTitle} বাকি আছে।`);
+    });
+    return parts.join(' ');
   }
 
   const parts: string[] = [

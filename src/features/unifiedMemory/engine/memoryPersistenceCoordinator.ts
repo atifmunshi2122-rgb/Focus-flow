@@ -21,6 +21,8 @@
  * - Zero Firestore operations (100% Spark-safe local-first persistence).
  */
 
+import { notifyMasterBackupDirty } from '../../personal-memory/gatekeeper/backupChangeBus.ts';
+
 import type { MistakeMemoryStore } from '../../../types/mistakeMemory.ts';
 import type {
   EpisodicMemoryEvent,
@@ -824,6 +826,10 @@ export async function saveUnifiedMemoryStoreAsync(
       migrationCheckpoint: existingMeta?.migrationCheckpoint ?? null,
     });
 
+    if (options?.moduleId !== 'drive_restore') {
+      notifyMasterBackupDirty(cleanUid, 'unified', nowIso);
+    }
+
     return {
       ok: true,
       store: stamped,
@@ -1169,6 +1175,10 @@ export async function saveMistakeMemoryStoreAsync(
       lastBackupAt: existingMeta?.lastBackupAt ?? null,
       migrationCheckpoint: existingMeta?.migrationCheckpoint ?? null,
     });
+
+    if (options?.moduleId !== 'drive_restore') {
+      notifyMasterBackupDirty(cleanUid, 'mistake', nowIso);
+    }
 
     return {
       ok: true,

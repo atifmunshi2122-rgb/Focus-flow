@@ -1,5 +1,6 @@
 import { recordSuccessEvidence } from './contextualIntelligenceEngine.ts';
 import { upsertProceduralMemory } from './extendedMemoryEngine.ts';
+import { formatDateInTimezone } from '../../../lib/dateTime.ts';
 import type {
   HistoricalComparisonMetric,
   HistoricalComparisonResult,
@@ -697,4 +698,79 @@ export function deleteReflection(
   store.deletedTombstones[reflectionId] = nowIso;
   bump(store, nowIso);
   return true;
+}
+
+export function resolveReflectionTimezone(preferredTimezone?: string | null): string {
+  const candidate = typeof preferredTimezone === 'string' ? preferredTimezone.trim() : '';
+  if (candidate) {
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: candidate }).format(new Date());
+      return candidate;
+    } catch {
+      // fall through to browser local timezone
+    }
+  }
+  try {
+    const localTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (localTz) return localTz;
+  } catch {
+    // ignore
+  }
+  return 'UTC';
+}
+
+/**
+ * Resolves the local calendar day boundaries (00:00:00 in `timezone` -> `now`)
+ * safely across timezones (including IST +05:30 and DST transitions).
+ */
+export function resolveLocalDayReflectionWindow(
+  now: Date = new Date(),
+  preferredTimezone?: string | null
+): {
+  timezone: string;
+  localDateKey: string;
+  periodStartIso: string;
+  periodEndIso: string;
+} {
+  const timezone = resolveReflectionTimezone(preferredTimezone);
+  const localDateKey = formatDateInTimezone(now, timezone);
+
+  // Find the exact UTC instant corresponding to 00:00:00 of `localDateKey` in `timezone`.
+  // Start with a 24h-bounded binary/hour scan around `now` so DST 23h/25h days are exact.
+  const endMs = now.getTime();
+  let startMs = endMs;
+  for (let probeMs = endMs; probeMs >= endMs - 26 * 3600 * 1000; probeMs -= 15 * 60 * 1000) {
+    if (formatDateInTimezone(probeMs, timezone) === localDateKey) {
+      startMs = probeMs;
+    } else if (startMs < endMs) {
+      break;
+    }
+  }
+  // Refine down to the minute boundary where localDateKey starts
+  while (startMs > endMs - 26 * 3600 * 1000 && formatDateInTimezone(startMs - 60_000, timezone) === localDateKey) {
+    startMs -= 60_000;
+  }
+  const startDate = new Date(startMs);
+  startDate.setSeconds(0, 0);
+
+  return {
+    timezone,
+    localDateKey,
+    periodStartIso: startDate.toISOString(),
+    periodEndIso: now.toISOString(),
+  };
+}
+
+export function hasDailyReflectionForLocalDate(
+  store: UnifiedMemoryStore,
+  localDateKey: string,
+  timezone: string
+): boolean {
+  return Object.values(store.reflections ?? {}).some(
+    (r) =>
+      !r.deleted &&
+      r.ownerId === store.userId &&
+      r.kind === 'daily' &&
+      formatDateInTimezone(r.periodEndIso, timezone) === localDateKey
+  );
 }

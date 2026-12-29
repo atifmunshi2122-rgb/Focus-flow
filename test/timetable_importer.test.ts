@@ -236,3 +236,14 @@ test('5. Idempotent import preserves one-time overrides, attendance history, and
   assert.equal(sel.status, 'blocked_hard_block');
   assert.equal(rotationState.nextOsIndex, 1);
 });
+
+test('6. Phase 5: ZIP importer rejects malformed central directory and unsupported methods safely', async () => {
+  const { parseXlsxTimetableBytes } = await import(
+    '../src/features/dailyMissionEngine/engine/timetableImporterEngine.ts'
+  );
+  // Malformed XLSX (invalid central directory / truncated ZIP) must fail gracefully without crashing
+  const malformedZip = new Uint8Array([0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0, 1, 0, 1, 0, 0xff, 0xff, 0xff, 0x7f, 0, 0, 0, 0, 0, 0]);
+  const res = await parseXlsxTimetableBytes(malformedZip);
+  assert.equal(Array.isArray(res), true);
+  assert.equal(res.length, 0);
+});

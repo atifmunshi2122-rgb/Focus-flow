@@ -19,6 +19,7 @@ export interface LearningLectureItem {
   watchedSegments: WatchedSegment[];
   lastPositionSeconds: number;
   completionStatus: LearningCompletionStatus;
+  completionSource?: 'manual' | 'verified_playback' | 'none';
   linkedTopicId?: string;
   linkedTaskId?: string;
 }

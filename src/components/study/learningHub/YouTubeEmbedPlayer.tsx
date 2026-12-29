@@ -1,16 +1,89 @@
 import React, { useEffect, useRef } from 'react';
 import { ExternalLink, ShieldAlert } from 'lucide-react';
+import type { PlaybackSample, YouTubePlayerStateCode } from '../../../features/learningHub/playbackTracker.ts';
+
+interface YTPlayerInstance {
+  getCurrentTime?: () => number;
+  getDuration?: () => number;
+  getPlayerState?: () => number;
+  getVideoData?: () => { video_id?: string };
+  destroy?: () => void;
+}
+
+interface YTGlobal {
+  Player: new (
+    element: HTMLElement,
+    options: {
+      videoId?: string;
+      host?: string;
+      playerVars?: Record<string, unknown>;
+      events?: {
+        onReady?: (e: { target: YTPlayerInstance }) => void;
+        onStateChange?: (e: { data: number; target: YTPlayerInstance }) => void;
+        onError?: (e: { data: number }) => void;
+      };
+    }
+  ) => YTPlayerInstance;
+}
+
+declare global {
+  interface Window {
+    YT?: YTGlobal;
+    onYouTubeIframeAPIReady?: () => void;
+  }
+}
+
+let ytApiPromise: Promise<YTGlobal | null> | null = null;
+
+function loadYouTubeIframeApi(): Promise<YTGlobal | null> {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return Promise.resolve(null);
+  }
+  if (window.YT && typeof window.YT.Player === 'function') {
+    return Promise.resolve(window.YT);
+  }
+  if (ytApiPromise) return ytApiPromise;
+
+  ytApiPromise = new Promise<YTGlobal | null>((resolve) => {
+    const prevReady = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {
+      if (typeof prevReady === 'function') prevReady();
+      resolve(window.YT ?? null);
+    };
+
+    const existing = document.querySelector<HTMLScriptElement>(
+      'script[src="https://www.youtube.com/iframe_api"]'
+    );
+    if (!existing) {
+      const tag = document.createElement('script');
+      tag.src = 'https://www.youtube.com/iframe_api';
+      tag.async = true;
+      tag.onerror = () => resolve(null);
+      document.head.appendChild(tag);
+    }
+
+    window.setTimeout(() => {
+      if (window.YT && typeof window.YT.Player === 'function') {
+        resolve(window.YT);
+      }
+    }, 3000);
+  });
+
+  return ytApiPromise;
+}
+
+function normalizeStateCode(raw: number): YouTubePlayerStateCode {
+  if (raw === 0 || raw === 1 || raw === 2 || raw === 3 || raw === 5) return raw;
+  return -1;
+}
 
 interface YouTubeEmbedPlayerProps {
   videoId?: string | null;
   playlistId?: string | null;
   title?: string;
   embedRestricted?: boolean;
-  onPlaybackProgress?: (info: {
-    currentTimeSeconds: number;
-    durationSeconds: number;
-    isPlaying: boolean;
-  }) => void;
+  onPlaybackProgress?: (sample: PlaybackSample) => void;
+  onPlayerError?: (errorCode: number) => void;
 }
 
 export const YouTubeEmbedPlayer: React.FC<YouTubeEmbedPlayerProps> = ({
@@ -19,75 +92,127 @@ export const YouTubeEmbedPlayer: React.FC<YouTubeEmbedPlayerProps> = ({
   title = 'YouTube Lecture Player',
   embedRestricted = false,
   onPlaybackProgress,
+  onPlayerError,
 }) => {
-  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const progressCbRef = useRef(onPlaybackProgress);
+  const errorCbRef = useRef(onPlayerError);
   progressCbRef.current = onPlaybackProgress;
+  errorCbRef.current = onPlayerError;
 
   useEffect(() => {
-    if (embedRestricted || (!videoId && !playlistId) || typeof window === 'undefined') return;
-    let lastKnownPlaying = false;
-    let lastKnownDuration = 0;
+    if (embedRestricted || !videoId || typeof window === 'undefined' || !containerRef.current) {
+      return;
+    }
 
-    const handleMessage = (event: MessageEvent) => {
+    let disposed = false;
+    let player: YTPlayerInstance | null = null;
+    let pollTimer: number | null = null;
+    let currentState: YouTubePlayerStateCode = -1;
+
+    const clearPoll = () => {
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    };
+
+    const emitSample = (stateOverride?: YouTubePlayerStateCode) => {
+      if (disposed || !player) return;
+      const loadedVideoId = player.getVideoData?.()?.video_id;
+      if (loadedVideoId && loadedVideoId !== videoId) return;
+
+      const playerState =
+        stateOverride ??
+        normalizeStateCode(typeof player.getPlayerState === 'function' ? player.getPlayerState() : currentState);
+      const currentTimeSeconds =
+        typeof player.getCurrentTime === 'function' ? Number(player.getCurrentTime() || 0) : 0;
+      const durationSeconds =
+        typeof player.getDuration === 'function' ? Number(player.getDuration() || 0) : 0;
+
+      progressCbRef.current?.({
+        videoId,
+        playerState,
+        currentTimeSeconds: Number.isFinite(currentTimeSeconds) ? Math.max(0, currentTimeSeconds) : 0,
+        durationSeconds: Number.isFinite(durationSeconds) ? Math.max(0, durationSeconds) : 0,
+        wallTimeMs: Date.now(),
+        isDocumentVisible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
+      });
+    };
+
+    const syncPolling = (state: YouTubePlayerStateCode) => {
+      clearPoll();
       if (
-        event.origin !== 'https://www.youtube-nocookie.com' &&
-        event.origin !== 'https://www.youtube.com'
+        !disposed &&
+        state === 1 &&
+        (typeof document === 'undefined' || document.visibilityState === 'visible')
       ) {
-        return;
-      }
-      if (iframeRef.current?.contentWindow && event.source !== iframeRef.current.contentWindow) {
-        return;
-      }
-      let payload: unknown = event.data;
-      if (typeof payload === 'string') {
-        try {
-          payload = JSON.parse(payload);
-        } catch {
-          return;
-        }
-      }
-      if (!payload || typeof payload !== 'object') return;
-      const msg = payload as {
-        event?: string;
-        info?: {
-          playerState?: number;
-          currentTime?: number;
-          duration?: number;
-        };
-      };
-      if (msg.event === 'infoDelivery' && msg.info) {
-        if (typeof msg.info.playerState === 'number') {
-          lastKnownPlaying = msg.info.playerState === 1;
-        }
-        if (typeof msg.info.duration === 'number' && Number.isFinite(msg.info.duration)) {
-          lastKnownDuration = msg.info.duration;
-        }
-        if (typeof msg.info.currentTime === 'number' && Number.isFinite(msg.info.currentTime)) {
-          progressCbRef.current?.({
-            currentTimeSeconds: Math.max(0, msg.info.currentTime),
-            durationSeconds: Math.max(0, lastKnownDuration),
-            isPlaying: lastKnownPlaying,
-          });
-        }
+        pollTimer = window.setInterval(() => emitSample(1), 1000);
       }
     };
 
-    window.addEventListener('message', handleMessage);
-    const subscribe = () => {
-      try {
-        iframeRef.current?.contentWindow?.postMessage(
-          JSON.stringify({ event: 'listening', id: videoId || playlistId || 'ff_yt' }),
-          '*'
-        );
-      } catch {
-        // ignore cross-origin postMessage errors before iframe loads
+    const handleVisibilityChange = () => {
+      if (disposed) return;
+      if (document.visibilityState !== 'visible') {
+        clearPoll();
+        emitSample(2);
+      } else {
+        emitSample();
+        syncPolling(currentState);
       }
     };
-    const timer = window.setInterval(subscribe, 2000);
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    void loadYouTubeIframeApi().then((YT) => {
+      if (disposed || !YT || !containerRef.current) return;
+      const mountEl = document.createElement('div');
+      mountEl.className = 'h-full w-full';
+      containerRef.current.innerHTML = '';
+      containerRef.current.appendChild(mountEl);
+
+      player = new YT.Player(mountEl, {
+        videoId,
+        host: 'https://www.youtube-nocookie.com',
+        playerVars: {
+          rel: 0,
+          enablejsapi: 1,
+          origin: window.location.origin,
+          ...(playlistId ? { listType: 'playlist', list: playlistId } : {}),
+        },
+        events: {
+          onReady: () => {
+            if (!disposed) emitSample(-1);
+          },
+          onStateChange: (event) => {
+            if (disposed) return;
+            currentState = normalizeStateCode(event.data);
+            emitSample(currentState);
+            syncPolling(currentState);
+          },
+          onError: (event) => {
+            if (disposed) return;
+            clearPoll();
+            currentState = -1;
+            emitSample(-1);
+            errorCbRef.current?.(event.data);
+          },
+        },
+      });
+    });
+
     return () => {
-      window.clearInterval(timer);
-      window.removeEventListener('message', handleMessage);
+      disposed = true;
+      clearPoll();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      try {
+        player?.destroy?.();
+      } catch {
+        // ignore YT destroy errors during unmount
+      }
+      if (containerRef.current) {
+        containerRef.current.innerHTML = '';
+      }
     };
   }, [videoId, playlistId, embedRestricted]);
 
@@ -134,23 +259,13 @@ export const YouTubeEmbedPlayer: React.FC<YouTubeEmbedPlayerProps> = ({
     );
   }
 
-  const embedSrc = videoId
-    ? `https://www.youtube-nocookie.com/embed/${encodeURIComponent(videoId)}?rel=0&enablejsapi=1`
-    : `https://www.youtube-nocookie.com/embed/videoseries?list=${encodeURIComponent(playlistId!)}&enablejsapi=1`;
-
   return (
     <div className="space-y-2">
-      <div className="aspect-video w-full overflow-hidden rounded-xl border border-[var(--ff-border-color)] bg-black">
-        <iframe
-          ref={iframeRef}
-          src={embedSrc}
-          title={title}
-          className="h-full w-full"
-          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-          allowFullScreen
-          referrerPolicy="strict-origin-when-cross-origin"
-        />
-      </div>
+      <div
+        ref={containerRef}
+        aria-label={title}
+        className="aspect-video w-full overflow-hidden rounded-xl border border-[var(--ff-border-color)] bg-black"
+      />
       {watchUrl && (
         <div className="flex justify-end">
           <a

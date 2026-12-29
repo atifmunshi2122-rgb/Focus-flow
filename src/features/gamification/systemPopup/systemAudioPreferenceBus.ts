@@ -5,6 +5,8 @@
 
 export const SYSTEM_AUDIO_PREFS_EVENT = 'ff:system-audio-prefs-changed';
 
+export type SystemVoiceLanguage = 'en' | 'hi' | 'bn';
+
 export interface SystemAudioPreferenceSnapshot {
   soundEnabled: boolean;
   voiceEnabled: boolean;
@@ -12,6 +14,7 @@ export interface SystemAudioPreferenceSnapshot {
   soundVolume: number;
   voiceVolume: number;
   selectedVoiceURI: string | null;
+  voiceLanguage?: SystemVoiceLanguage;
   voiceRate: number;
   voicePitch: number;
   muted: boolean;

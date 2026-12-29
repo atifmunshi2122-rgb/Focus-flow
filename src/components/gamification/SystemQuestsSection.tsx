@@ -28,6 +28,7 @@ import {
 import {
   describeSystemVoiceFailure,
   getSystemAudioEngineState,
+  getSystemVoiceCueMessage,
   listAvailableSystemVoices,
   loadSystemAudioPrefs,
   playSystemCue,
@@ -37,10 +38,10 @@ import {
   stopAllSystemVoice,
   subscribeSystemAudioPrefsChanged,
   subscribeSystemAudioState,
-  SYSTEM_VOICE_MESSAGES,
   unlockSystemAudio,
   type SystemAudioEngineState,
   type SystemAudioPrefs,
+  type SystemVoiceLanguage,
 } from '../../features/gamification/systemPopup/systemAudioEngine.ts';
 import { resolveOwnerUid } from '../../features/gamification/gameMode/gameModeStore.ts';
 import { getUnifiedRpgViewModel } from '../../features/gamification/unified/unifiedRpgViewModel.ts';
@@ -97,7 +98,10 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
     setAudioPrefs(loadSystemAudioPrefs(uid));
     const unsubState = subscribeSystemAudioState((next) => setAudioEngineState(next));
     const unsubPrefs = subscribeSystemAudioPrefsChanged(uid, (nextPrefs) => {
-      setAudioPrefs(nextPrefs);
+      setAudioPrefs({
+        ...nextPrefs,
+        voiceLanguage: nextPrefs.voiceLanguage ?? 'en',
+      });
     });
     return () => {
       unsubState();
@@ -161,7 +165,7 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
     }
 
     const attempt = speakSystemVoiceFromUserGesture(
-      SYSTEM_VOICE_MESSAGES.system_online,
+      getSystemVoiceCueMessage('system_online', effective.voiceLanguage),
       effective
     );
     setActiveVoiceTestAttemptId(attempt.attemptId);
@@ -489,6 +493,34 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
                   onChange={(e) => updateAudioPref({ voiceVolume: Number(e.target.value) })}
                   className="w-full"
                 />
+              </div>
+              <div className="rounded-lg border border-current/10 px-3 py-2 space-y-1">
+                <label htmlFor="system-voice-language-select" className="block text-[11px] opacity-80">
+                  Voice Language
+                </label>
+                <select
+                  id="system-voice-language-select"
+                  value={audioPrefs.voiceLanguage || 'en'}
+                  onChange={(e) =>
+                    updateAudioPref({
+                      voiceLanguage: e.target.value as SystemVoiceLanguage,
+                      selectedVoiceURI: null,
+                    })
+                  }
+                  className="ff-input w-full text-xs py-1"
+                >
+                  <option value="en">English (en-US)</option>
+                  <option value="hi">Hindi (हिन्दी · hi-IN)</option>
+                  <option value="bn">Bangla (বাংলা · bn-IN)</option>
+                </select>
+                {audioPrefs.voiceLanguage !== 'en' &&
+                !availableVoices.some((v) =>
+                  (v.lang || '').toLowerCase().startsWith(audioPrefs.voiceLanguage)
+                ) ? (
+                  <p className="text-[10px] text-amber-300/90">
+                    No {audioPrefs.voiceLanguage === 'hi' ? 'Hindi' : 'Bangla'} OS voice detected yet — macOS users can download one in System Settings → Accessibility → Spoken Content → System Voice.
+                  </p>
+                ) : null}
               </div>
               <div className="rounded-lg border border-current/10 px-3 py-2 space-y-1">
                 <label htmlFor="system-voice-select" className="block text-[11px] opacity-80">

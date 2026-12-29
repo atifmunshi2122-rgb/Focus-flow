@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   CheckCircle2,
@@ -27,6 +27,11 @@ import type {
   LearningLectureItem,
   LearningPlaylistItem,
 } from '../../../features/learningHub/types.ts';
+import {
+  applyPlaybackSample,
+  createPlaybackTrackerSession,
+  type PlaybackSample,
+} from '../../../features/learningHub/playbackTracker.ts';
 import { YouTubeEmbedPlayer } from './YouTubeEmbedPlayer.tsx';
 
 const REFRESH_COOLDOWN_MS = 15_000;
@@ -46,6 +51,15 @@ export const LearningHubView: React.FC = () => {
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
   const [selectedVideoId, setSelectedVideoId] = useState<string | null>(null);
   const lastRefreshAtRef = useRef<Record<string, number>>({});
+  const snapshotRef = useRef(snapshot);
+  snapshotRef.current = snapshot;
+  const selectedPlaylistIdRef = useRef(selectedPlaylistId);
+  selectedPlaylistIdRef.current = selectedPlaylistId;
+  const selectedVideoIdRef = useRef(selectedVideoId);
+  selectedVideoIdRef.current = selectedVideoId;
+  const trackerSessionRef = useRef(createPlaybackTrackerSession(null));
+  const lastPersistedPlaybackMsRef = useRef<number>(0);
+  const dirtyPlaybackRef = useRef<boolean>(false);
 
   useEffect(() => {
     let active = true;
@@ -63,47 +77,8 @@ export const LearningHubView: React.FC = () => {
         );
       }
     });
-    const handlePlaybackProgress = (info: {
-    currentTimeSeconds: number;
-    durationSeconds: number;
-    isPlaying: boolean;
-  }) => {
-    if (!selectedPlaylist || !selectedLecture || !info.isPlaying) return;
-    const pos = Math.floor(info.currentTimeSeconds);
-    if (pos <= 0 || Math.abs(pos - selectedLecture.lastPositionSeconds) < 3) return;
-    const delta = Math.min(10, Math.max(0, pos - selectedLecture.lastPositionSeconds));
-    const effectiveDuration = selectedLecture.durationSeconds || Math.floor(info.durationSeconds) || 0;
-    const nextActual = selectedLecture.actualPlaybackSeconds + delta;
-    const nextStatus: LearningLectureItem['completionStatus'] =
-      selectedLecture.completionStatus === 'completed' ||
-      (effectiveDuration > 0 && nextActual / effectiveDuration >= 0.9)
-        ? 'completed'
-        : 'in_progress';
 
-    const updatedLectures = selectedPlaylist.lectures.map((l) =>
-      l.videoId === selectedLecture.videoId
-        ? {
-            ...l,
-            durationSeconds: effectiveDuration,
-            lastPositionSeconds: pos,
-            actualPlaybackSeconds: nextActual,
-            contentCoveredSeconds: Math.max(l.contentCoveredSeconds, pos),
-            completionStatus: nextStatus,
-          }
-        : l
-    );
-    const updated: LearningPlaylistItem = {
-      ...selectedPlaylist,
-      lectures: updatedLectures,
-      updatedAt: new Date().toISOString(),
-    };
-    commitSnapshot({
-      ...snapshot,
-      playlists: snapshot.playlists.map((p) => (p.id === selectedPlaylist.id ? updated : p)),
-    });
-  };
-
-  return () => {
+    return () => {
       active = false;
     };
   }, [uid]);
@@ -115,47 +90,7 @@ export const LearningHubView: React.FC = () => {
 
   const selectedLecture = useMemo(() => {
     if (!selectedPlaylist) return null;
-    const handlePlaybackProgress = (info: {
-    currentTimeSeconds: number;
-    durationSeconds: number;
-    isPlaying: boolean;
-  }) => {
-    if (!selectedPlaylist || !selectedLecture || !info.isPlaying) return;
-    const pos = Math.floor(info.currentTimeSeconds);
-    if (pos <= 0 || Math.abs(pos - selectedLecture.lastPositionSeconds) < 3) return;
-    const delta = Math.min(10, Math.max(0, pos - selectedLecture.lastPositionSeconds));
-    const effectiveDuration = selectedLecture.durationSeconds || Math.floor(info.durationSeconds) || 0;
-    const nextActual = selectedLecture.actualPlaybackSeconds + delta;
-    const nextStatus: LearningLectureItem['completionStatus'] =
-      selectedLecture.completionStatus === 'completed' ||
-      (effectiveDuration > 0 && nextActual / effectiveDuration >= 0.9)
-        ? 'completed'
-        : 'in_progress';
-
-    const updatedLectures = selectedPlaylist.lectures.map((l) =>
-      l.videoId === selectedLecture.videoId
-        ? {
-            ...l,
-            durationSeconds: effectiveDuration,
-            lastPositionSeconds: pos,
-            actualPlaybackSeconds: nextActual,
-            contentCoveredSeconds: Math.max(l.contentCoveredSeconds, pos),
-            completionStatus: nextStatus,
-          }
-        : l
-    );
-    const updated: LearningPlaylistItem = {
-      ...selectedPlaylist,
-      lectures: updatedLectures,
-      updatedAt: new Date().toISOString(),
-    };
-    commitSnapshot({
-      ...snapshot,
-      playlists: snapshot.playlists.map((p) => (p.id === selectedPlaylist.id ? updated : p)),
-    });
-  };
-
-  return (
+    return (
       selectedPlaylist.lectures.find((l) => l.videoId === selectedVideoId) ??
       selectedPlaylist.lectures[0] ??
       null
@@ -312,7 +247,13 @@ export const LearningHubView: React.FC = () => {
     const nextStatus: LearningLectureItem['completionStatus'] =
       lecture.completionStatus === 'completed' ? 'not_started' : 'completed';
     const updatedLectures = playlist.lectures.map((l) =>
-      l.videoId === lecture.videoId ? { ...l, completionStatus: nextStatus } : l
+      l.videoId === lecture.videoId
+        ? {
+            ...l,
+            completionStatus: nextStatus,
+            completionSource: (nextStatus === 'completed' ? 'manual' : 'none') as LearningLectureItem['completionSource'],
+          }
+        : l
     );
     const updated: LearningPlaylistItem = {
       ...playlist,
@@ -334,45 +275,76 @@ export const LearningHubView: React.FC = () => {
     }
   };
 
-  const handlePlaybackProgress = (info: {
-    currentTimeSeconds: number;
-    durationSeconds: number;
-    isPlaying: boolean;
-  }) => {
-    if (!selectedPlaylist || !selectedLecture || !info.isPlaying) return;
-    const pos = Math.floor(info.currentTimeSeconds);
-    if (pos <= 0 || Math.abs(pos - selectedLecture.lastPositionSeconds) < 3) return;
-    const delta = Math.min(10, Math.max(0, pos - selectedLecture.lastPositionSeconds));
-    const effectiveDuration = selectedLecture.durationSeconds || Math.floor(info.durationSeconds) || 0;
-    const nextActual = selectedLecture.actualPlaybackSeconds + delta;
-    const nextStatus: LearningLectureItem['completionStatus'] =
-      selectedLecture.completionStatus === 'completed' ||
-      (effectiveDuration > 0 && nextActual / effectiveDuration >= 0.9)
-        ? 'completed'
-        : 'in_progress';
-
-    const updatedLectures = selectedPlaylist.lectures.map((l) =>
-      l.videoId === selectedLecture.videoId
-        ? {
-            ...l,
-            durationSeconds: effectiveDuration,
-            lastPositionSeconds: pos,
-            actualPlaybackSeconds: nextActual,
-            contentCoveredSeconds: Math.max(l.contentCoveredSeconds, pos),
-            completionStatus: nextStatus,
-          }
-        : l
-    );
-    const updated: LearningPlaylistItem = {
-      ...selectedPlaylist,
-      lectures: updatedLectures,
-      updatedAt: new Date().toISOString(),
+  useEffect(() => {
+    const flushDirty = () => {
+      if (!dirtyPlaybackRef.current) return;
+      dirtyPlaybackRef.current = false;
+      lastPersistedPlaybackMsRef.current = Date.now();
+      saveLearningHubSnapshot(snapshotRef.current);
     };
-    commitSnapshot({
-      ...snapshot,
-      playlists: snapshot.playlists.map((p) => (p.id === selectedPlaylist.id ? updated : p)),
-    });
-  };
+    const onPageHide = () => flushDirty();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', onPageHide);
+    }
+    return () => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('pagehide', onPageHide);
+      }
+      flushDirty();
+    };
+  }, []);
+
+  const handlePlaybackProgress = useCallback(
+    (sample: PlaybackSample) => {
+      const currentSnapshot = snapshotRef.current;
+      const targetPlaylist =
+        currentSnapshot.playlists.find((p) => p.id === selectedPlaylistIdRef.current) ??
+        currentSnapshot.playlists[0] ??
+        null;
+      if (!targetPlaylist) return;
+      const targetLecture =
+        targetPlaylist.lectures.find((l) => l.videoId === (selectedVideoIdRef.current ?? sample.videoId)) ??
+        targetPlaylist.lectures[0] ??
+        null;
+      if (!targetLecture || targetLecture.videoId !== sample.videoId) return;
+
+      const result = applyPlaybackSample(targetLecture, sample, trackerSessionRef.current);
+      trackerSessionRef.current = result.session;
+      if (!result.changed) return;
+
+      const updated: LearningPlaylistItem = {
+        ...targetPlaylist,
+        lectures: targetPlaylist.lectures.map((l) =>
+          l.videoId === targetLecture.videoId ? result.lecture : l
+        ),
+        updatedAt: new Date().toISOString(),
+      };
+      const nextSnapshot: LearningHubStoreSnapshot = {
+        ...currentSnapshot,
+        uid,
+        playlists: currentSnapshot.playlists.map((p) => (p.id === targetPlaylist.id ? updated : p)),
+        updatedAt: new Date().toISOString(),
+      };
+      snapshotRef.current = nextSnapshot;
+      setSnapshot(nextSnapshot);
+
+      const nowMs = Date.now();
+      const shouldFlushNow =
+        sample.playerState !== 1 ||
+        !sample.isDocumentVisible ||
+        result.lecture.completionStatus !== targetLecture.completionStatus ||
+        nowMs - lastPersistedPlaybackMsRef.current >= 5000;
+
+      if (shouldFlushNow) {
+        dirtyPlaybackRef.current = false;
+        lastPersistedPlaybackMsRef.current = nowMs;
+        saveLearningHubSnapshot(nextSnapshot);
+      } else {
+        dirtyPlaybackRef.current = true;
+      }
+    },
+    [uid]
+  );
 
   return (
     <div className="space-y-4">
@@ -436,47 +408,8 @@ export const LearningHubView: React.FC = () => {
             {snapshot.playlists.map((pl) => {
               const active = selectedPlaylist?.id === pl.id;
               const completedCount = pl.lectures.filter((l) => l.completionStatus === 'completed').length;
-              const handlePlaybackProgress = (info: {
-    currentTimeSeconds: number;
-    durationSeconds: number;
-    isPlaying: boolean;
-  }) => {
-    if (!selectedPlaylist || !selectedLecture || !info.isPlaying) return;
-    const pos = Math.floor(info.currentTimeSeconds);
-    if (pos <= 0 || Math.abs(pos - selectedLecture.lastPositionSeconds) < 3) return;
-    const delta = Math.min(10, Math.max(0, pos - selectedLecture.lastPositionSeconds));
-    const effectiveDuration = selectedLecture.durationSeconds || Math.floor(info.durationSeconds) || 0;
-    const nextActual = selectedLecture.actualPlaybackSeconds + delta;
-    const nextStatus: LearningLectureItem['completionStatus'] =
-      selectedLecture.completionStatus === 'completed' ||
-      (effectiveDuration > 0 && nextActual / effectiveDuration >= 0.9)
-        ? 'completed'
-        : 'in_progress';
 
-    const updatedLectures = selectedPlaylist.lectures.map((l) =>
-      l.videoId === selectedLecture.videoId
-        ? {
-            ...l,
-            durationSeconds: effectiveDuration,
-            lastPositionSeconds: pos,
-            actualPlaybackSeconds: nextActual,
-            contentCoveredSeconds: Math.max(l.contentCoveredSeconds, pos),
-            completionStatus: nextStatus,
-          }
-        : l
-    );
-    const updated: LearningPlaylistItem = {
-      ...selectedPlaylist,
-      lectures: updatedLectures,
-      updatedAt: new Date().toISOString(),
-    };
-    commitSnapshot({
-      ...snapshot,
-      playlists: snapshot.playlists.map((p) => (p.id === selectedPlaylist.id ? updated : p)),
-    });
-  };
-
-  return (
+              return (
                 <div
                   key={pl.id}
                   onClick={() => {
@@ -564,47 +497,8 @@ export const LearningHubView: React.FC = () => {
                   <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
                     {selectedPlaylist.lectures.map((lec, idx) => {
                       const isSel = selectedLecture?.videoId === lec.videoId;
-                      const handlePlaybackProgress = (info: {
-    currentTimeSeconds: number;
-    durationSeconds: number;
-    isPlaying: boolean;
-  }) => {
-    if (!selectedPlaylist || !selectedLecture || !info.isPlaying) return;
-    const pos = Math.floor(info.currentTimeSeconds);
-    if (pos <= 0 || Math.abs(pos - selectedLecture.lastPositionSeconds) < 3) return;
-    const delta = Math.min(10, Math.max(0, pos - selectedLecture.lastPositionSeconds));
-    const effectiveDuration = selectedLecture.durationSeconds || Math.floor(info.durationSeconds) || 0;
-    const nextActual = selectedLecture.actualPlaybackSeconds + delta;
-    const nextStatus: LearningLectureItem['completionStatus'] =
-      selectedLecture.completionStatus === 'completed' ||
-      (effectiveDuration > 0 && nextActual / effectiveDuration >= 0.9)
-        ? 'completed'
-        : 'in_progress';
 
-    const updatedLectures = selectedPlaylist.lectures.map((l) =>
-      l.videoId === selectedLecture.videoId
-        ? {
-            ...l,
-            durationSeconds: effectiveDuration,
-            lastPositionSeconds: pos,
-            actualPlaybackSeconds: nextActual,
-            contentCoveredSeconds: Math.max(l.contentCoveredSeconds, pos),
-            completionStatus: nextStatus,
-          }
-        : l
-    );
-    const updated: LearningPlaylistItem = {
-      ...selectedPlaylist,
-      lectures: updatedLectures,
-      updatedAt: new Date().toISOString(),
-    };
-    commitSnapshot({
-      ...snapshot,
-      playlists: snapshot.playlists.map((p) => (p.id === selectedPlaylist.id ? updated : p)),
-    });
-  };
-
-  return (
+                      return (
                         <div
                           key={lec.videoId}
                           onClick={() => setSelectedVideoId(lec.videoId)}
@@ -639,6 +533,11 @@ export const LearningHubView: React.FC = () => {
                             {lec.embedRestricted && (
                               <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300 shrink-0">
                                 <ShieldAlert className="w-3 h-3" /> Embed Restricted
+                              </span>
+                            )}
+                            {lec.completionStatus === 'completed' && (
+                              <span className="inline-flex items-center rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300 shrink-0">
+                                {lec.completionSource === 'verified_playback' ? 'Verified' : 'Manual'}
                               </span>
                             )}
                           </div>

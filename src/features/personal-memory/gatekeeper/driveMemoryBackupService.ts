@@ -17,6 +17,20 @@ import type {
 } from '../types/personalMemory.ts';
 import type { MistakeMemoryStore } from '../../../types/mistakeMemory.ts';
 import type { UnifiedMemoryStore } from '../../unifiedMemory/types/memoryIntelligence.types.ts';
+import type {
+  LearningHubStoreSnapshot,
+  LearningLectureItem,
+  LearningPlaylistItem,
+} from '../../learningHub/types.ts';
+import {
+  hydrateLearningHubSnapshotFromIdb,
+  loadLearningHubSnapshot,
+  saveLearningHubSnapshot,
+} from '../../learningHub/learningHubStore.ts';
+import {
+  computeContentCoveredSeconds,
+  mergeWatchedSegments,
+} from '../../learningHub/playbackTracker.ts';
 import {
   hydrateMistakeMemoryStoreAsync,
   hydrateUnifiedMemoryStoreAsync,
@@ -445,50 +459,139 @@ export async function safeMergeImportFromBackup(params: {
   };
 }
 
+function mergeLearningLecture(
+  localLec: LearningLectureItem,
+  remoteLec: LearningLectureItem
+): LearningLectureItem {
+  const durationSeconds = Math.max(localLec.durationSeconds || 0, remoteLec.durationSeconds || 0);
+  const mergedSegments = mergeWatchedSegments(
+    [...(localLec.watchedSegments || []), ...(remoteLec.watchedSegments || [])],
+    durationSeconds
+  );
+  const contentCoveredSeconds = Math.max(
+    localLec.contentCoveredSeconds || 0,
+    remoteLec.contentCoveredSeconds || 0,
+    computeContentCoveredSeconds(mergedSegments, durationSeconds)
+  );
+  const actualPlaybackSeconds = Math.max(
+    localLec.actualPlaybackSeconds || 0,
+    remoteLec.actualPlaybackSeconds || 0
+  );
+  const completionStatus =
+    localLec.completionStatus === 'completed' || remoteLec.completionStatus === 'completed'
+      ? 'completed'
+      : localLec.completionStatus === 'in_progress' || remoteLec.completionStatus === 'in_progress'
+        ? 'in_progress'
+        : 'not_started';
+  return {
+    ...remoteLec,
+    ...localLec,
+    durationSeconds,
+    watchedSegments: mergedSegments,
+    contentCoveredSeconds,
+    actualPlaybackSeconds,
+    lastPositionSeconds: Math.max(localLec.lastPositionSeconds || 0, remoteLec.lastPositionSeconds || 0),
+    completionStatus,
+    completionSource:
+      localLec.completionStatus === 'completed'
+        ? localLec.completionSource
+        : remoteLec.completionSource ?? localLec.completionSource,
+    linkedTopicId: localLec.linkedTopicId || remoteLec.linkedTopicId,
+    linkedTaskId: localLec.linkedTaskId || remoteLec.linkedTaskId,
+  };
+}
+
+function mergeLearningPlaylist(
+  localPl: LearningPlaylistItem,
+  remotePl: LearningPlaylistItem
+): LearningPlaylistItem {
+  const lecMap = new Map<string, LearningLectureItem>();
+  for (const lec of localPl.lectures || []) {
+    lecMap.set(lec.videoId, lec);
+  }
+  for (const rLec of remotePl.lectures || []) {
+    const existing = lecMap.get(rLec.videoId);
+    lecMap.set(rLec.videoId, existing ? mergeLearningLecture(existing, rLec) : rLec);
+  }
+  const lectures = Array.from(lecMap.values()).sort((a, b) => a.position - b.position);
+  return {
+    ...remotePl,
+    ...localPl,
+    title: localPl.isCustomTitle ? localPl.title : remotePl.isCustomTitle ? remotePl.title : localPl.title || remotePl.title,
+    isCustomTitle: Boolean(localPl.isCustomTitle || remotePl.isCustomTitle),
+    lectures,
+    linkedTopicId: localPl.linkedTopicId || remotePl.linkedTopicId,
+    linkedTaskId: localPl.linkedTaskId || remotePl.linkedTaskId,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 /**
- * Restores Unified Memory (including Learning & Reflection Memory) and Mistake Memory
- * from a verified Drive backup envelope without overwriting newer local data during `merge`.
+ * Restores Unified Memory (including Learning & Reflection Memory), Mistake Memory,
+ * and Learning Hub from a verified Drive backup envelope without overwriting newer local data during `merge`.
+ * Verifies persistence read-back and reports partial failures truthfully.
  */
 export async function restoreUnifiedAndMistakeFromEnvelope(params: {
   authenticatedUid: string;
   remoteEnvelope: MemoryBackupEnvelope;
   strategy: 'merge' | 'keep_local' | 'replace_with_remote';
-}): Promise<{ restoredStores: string[] }> {
+}): Promise<{
+  restoredStores: string[];
+  skippedStores: string[];
+  failedStores: Array<{ store: string; error: string }>;
+}> {
   if (params.strategy === 'keep_local') {
-    return { restoredStores: [] };
+    return { restoredStores: [], skippedStores: ['unified', 'mistake', 'learningHub'], failedStores: [] };
   }
   const restoredStores: string[] = [];
+  const skippedStores: string[] = [];
+  const failedStores: Array<{ store: string; error: string }> = [];
 
   const remoteUnified = params.remoteEnvelope.payload.unifiedMemory as unknown as
     | Partial<UnifiedMemoryStore>
     | undefined;
   if (remoteUnified && (!remoteUnified.userId || remoteUnified.userId === params.authenticatedUid)) {
-    const localUnified = (await hydrateUnifiedMemoryStoreAsync(params.authenticatedUid)).store;
-    const nextUnified: UnifiedMemoryStore =
-      params.strategy === 'replace_with_remote'
-        ? {
-            ...localUnified,
-            ...(remoteUnified as UnifiedMemoryStore),
-            userId: params.authenticatedUid,
-          }
-        : {
-            ...localUnified,
-            semantic: { ...(remoteUnified.semantic ?? {}), ...(localUnified.semantic ?? {}) },
-            learning: { ...(remoteUnified.learning ?? {}), ...(localUnified.learning ?? {}) },
-            longTerm: { ...(remoteUnified.longTerm ?? {}), ...(localUnified.longTerm ?? {}) },
-            reflections: { ...(remoteUnified.reflections ?? {}), ...(localUnified.reflections ?? {}) },
-            proceduralMemories: { ...(remoteUnified.proceduralMemories ?? {}), ...(localUnified.proceduralMemories ?? {}) },
-            prospectiveMemories: { ...(remoteUnified.prospectiveMemories ?? {}), ...(localUnified.prospectiveMemories ?? {}) },
-            relationshipMemories: { ...(remoteUnified.relationshipMemories ?? {}), ...(localUnified.relationshipMemories ?? {}) },
-            referenceMemories: { ...(remoteUnified.referenceMemories ?? {}), ...(localUnified.referenceMemories ?? {}) },
-            successMemories: { ...(remoteUnified.successMemories ?? {}), ...(localUnified.successMemories ?? {}) },
-            updatedAt: new Date().toISOString(),
-          };
-    await saveUnifiedMemoryStoreAsync(params.authenticatedUid, nextUnified, {
-      priorityClass: 'essential',
-      moduleId: 'drive_restore',
-    });
-    restoredStores.push('unified', 'learning', 'reflection');
+    try {
+      const localUnified = (await hydrateUnifiedMemoryStoreAsync(params.authenticatedUid)).store;
+      const nextUnified: UnifiedMemoryStore =
+        params.strategy === 'replace_with_remote'
+          ? {
+              ...localUnified,
+              ...(remoteUnified as UnifiedMemoryStore),
+              userId: params.authenticatedUid,
+            }
+          : {
+              ...localUnified,
+              semantic: { ...(remoteUnified.semantic ?? {}), ...(localUnified.semantic ?? {}) },
+              learning: { ...(remoteUnified.learning ?? {}), ...(localUnified.learning ?? {}) },
+              longTerm: { ...(remoteUnified.longTerm ?? {}), ...(localUnified.longTerm ?? {}) },
+              reflections: { ...(remoteUnified.reflections ?? {}), ...(localUnified.reflections ?? {}) },
+              proceduralMemories: { ...(remoteUnified.proceduralMemories ?? {}), ...(localUnified.proceduralMemories ?? {}) },
+              prospectiveMemories: { ...(remoteUnified.prospectiveMemories ?? {}), ...(localUnified.prospectiveMemories ?? {}) },
+              relationshipMemories: { ...(remoteUnified.relationshipMemories ?? {}), ...(localUnified.relationshipMemories ?? {}) },
+              referenceMemories: { ...(remoteUnified.referenceMemories ?? {}), ...(localUnified.referenceMemories ?? {}) },
+              successMemories: { ...(remoteUnified.successMemories ?? {}), ...(localUnified.successMemories ?? {}) },
+              updatedAt: new Date().toISOString(),
+            };
+      const saveRes = await saveUnifiedMemoryStoreAsync(params.authenticatedUid, nextUnified, {
+        priorityClass: 'essential',
+        moduleId: 'drive_restore',
+      });
+      if (!saveRes.ok) {
+        failedStores.push({ store: 'unified', error: saveRes.error || 'Save failed' });
+      } else {
+        const readBack = await hydrateUnifiedMemoryStoreAsync(params.authenticatedUid);
+        if (readBack.store.userId !== params.authenticatedUid) {
+          failedStores.push({ store: 'unified', error: 'Read-back verification failed' });
+        } else {
+          restoredStores.push('unified', 'learning', 'reflection');
+        }
+      }
+    } catch (err) {
+      failedStores.push({ store: 'unified', error: err instanceof Error ? err.message : 'Unified restore failed' });
+    }
+  } else {
+    skippedStores.push('unified');
   }
 
   const remoteMistake = params.remoteEnvelope.payload.mistakeMemory as unknown as
@@ -499,43 +602,107 @@ export async function restoreUnifiedAndMistakeFromEnvelope(params: {
     Array.isArray(remoteMistake.records) &&
     (!remoteMistake.userId || remoteMistake.userId === params.authenticatedUid)
   ) {
-    const localMistake = (await hydrateMistakeMemoryStoreAsync(params.authenticatedUid)).store;
-    let mergedRecords = [...localMistake.records];
-    if (params.strategy === 'replace_with_remote') {
-      mergedRecords = remoteMistake.records;
-    } else {
-      const byId = new Map(localMistake.records.map((r) => [r.id, r]));
-      for (const inc of remoteMistake.records) {
-        if (!inc?.id) continue;
-        const prev = byId.get(inc.id);
-        if (!prev) {
-          mergedRecords.push(inc);
-        } else if (Date.parse(inc.updatedAt || '') > Date.parse(prev.updatedAt || '')) {
-          const idx = mergedRecords.findIndex((r) => r.id === inc.id);
-          if (idx >= 0) mergedRecords[idx] = inc;
+    try {
+      const localMistake = (await hydrateMistakeMemoryStoreAsync(params.authenticatedUid)).store;
+      let mergedRecords = [...localMistake.records];
+      if (params.strategy === 'replace_with_remote') {
+        mergedRecords = remoteMistake.records;
+      } else {
+        const byId = new Map(localMistake.records.map((r) => [r.id, r]));
+        for (const inc of remoteMistake.records) {
+          if (!inc?.id) continue;
+          const prev = byId.get(inc.id);
+          if (!prev) {
+            mergedRecords.push(inc);
+          } else if (Date.parse(inc.updatedAt || '') > Date.parse(prev.updatedAt || '')) {
+            const idx = mergedRecords.findIndex((r) => r.id === inc.id);
+            if (idx >= 0) mergedRecords[idx] = inc;
+          }
         }
       }
+      const nextMistake: MistakeMemoryStore = {
+        ...localMistake,
+        userId: params.authenticatedUid,
+        records: mergedRecords,
+        processedEventIds: Array.from(
+          new Set([
+            ...localMistake.processedEventIds,
+            ...(remoteMistake.processedEventIds ?? []),
+          ])
+        ).slice(-500),
+        updatedAt: new Date().toISOString(),
+      };
+      const saveRes = await saveMistakeMemoryStoreAsync(params.authenticatedUid, nextMistake, {
+        priorityClass: 'essential',
+        moduleId: 'drive_restore',
+      });
+      if (!saveRes.ok) {
+        failedStores.push({ store: 'mistake', error: saveRes.error || 'Save failed' });
+      } else {
+        const readBack = await hydrateMistakeMemoryStoreAsync(params.authenticatedUid);
+        if (readBack.store.records.length < nextMistake.records.length && params.strategy === 'replace_with_remote') {
+          failedStores.push({ store: 'mistake', error: 'Read-back count mismatch' });
+        } else {
+          restoredStores.push('mistake');
+        }
+      }
+    } catch (err) {
+      failedStores.push({ store: 'mistake', error: err instanceof Error ? err.message : 'Mistake restore failed' });
     }
-    const nextMistake: MistakeMemoryStore = {
-      ...localMistake,
-      userId: params.authenticatedUid,
-      records: mergedRecords,
-      processedEventIds: Array.from(
-        new Set([
-          ...localMistake.processedEventIds,
-          ...(remoteMistake.processedEventIds ?? []),
-        ])
-      ).slice(-500),
-      updatedAt: new Date().toISOString(),
-    };
-    await saveMistakeMemoryStoreAsync(params.authenticatedUid, nextMistake, {
-      priorityClass: 'essential',
-      moduleId: 'drive_restore',
-    });
-    restoredStores.push('mistake');
+  } else {
+    skippedStores.push('mistake');
   }
 
-  return { restoredStores };
+  const remoteLearningHub = params.remoteEnvelope.payload.learningHub as unknown as
+    | Partial<LearningHubStoreSnapshot>
+    | undefined;
+  if (
+    remoteLearningHub &&
+    Array.isArray(remoteLearningHub.playlists) &&
+    (!remoteLearningHub.uid || remoteLearningHub.uid === params.authenticatedUid)
+  ) {
+    try {
+      const localHub = await hydrateLearningHubSnapshotFromIdb(params.authenticatedUid);
+      let nextPlaylists: LearningPlaylistItem[];
+      if (params.strategy === 'replace_with_remote') {
+        nextPlaylists = remoteLearningHub.playlists;
+      } else {
+        const byId = new Map<string, LearningPlaylistItem>();
+        for (const pl of localHub.playlists) {
+          byId.set(pl.id, pl);
+        }
+        for (const rPl of remoteLearningHub.playlists) {
+          const existing = byId.get(rPl.id);
+          byId.set(rPl.id, existing ? mergeLearningPlaylist(existing, rPl) : rPl);
+        }
+        nextPlaylists = Array.from(byId.values());
+      }
+      const savedHub = saveLearningHubSnapshot(
+        {
+          schemaVersion: 1,
+          uid: params.authenticatedUid,
+          playlists: nextPlaylists,
+          updatedAt: new Date().toISOString(),
+        },
+        { suppressBackupNotify: true }
+      );
+      const readBack = loadLearningHubSnapshot(params.authenticatedUid);
+      if (readBack.uid !== params.authenticatedUid || readBack.playlists.length !== savedHub.playlists.length) {
+        failedStores.push({ store: 'learningHub', error: 'Learning Hub read-back verification failed' });
+      } else {
+        restoredStores.push('learningHub');
+      }
+    } catch (err) {
+      failedStores.push({
+        store: 'learningHub',
+        error: err instanceof Error ? err.message : 'Learning Hub restore failed',
+      });
+    }
+  } else {
+    skippedStores.push('learningHub');
+  }
+
+  return { restoredStores, skippedStores, failedStores };
 }
 
 /**
@@ -577,6 +744,8 @@ export async function uploadOrUpdateMasterBackupOnDrive(params: {
   existingFileId?: string | null;
   existingFolderId?: string | null;
   lastSyncedChecksum?: string | null;
+  lastVerifiedRemoteChecksum?: string | null;
+  verifyRemoteOnUnchanged?: boolean;
   envelope: MemoryBackupEnvelope;
   verifyReadBack?: boolean;
   fetchImpl?: FetchLike;
@@ -585,19 +754,33 @@ export async function uploadOrUpdateMasterBackupOnDrive(params: {
   folderId?: string;
   updatedExisting: boolean;
   skippedUnchanged: boolean;
+  locallyUnchanged: boolean;
   verifiedReadBack: boolean;
 }> {
+  const fetchImpl = params.fetchImpl ?? fetch;
+
   if (params.lastSyncedChecksum && params.lastSyncedChecksum === params.envelope.checksum) {
+    let verifiedReadBack = false;
+    if (params.verifyRemoteOnUnchanged && params.existingFileId) {
+      await verifyUploadedDriveBackupReadBack({
+        accessToken: params.accessToken,
+        fileId: params.existingFileId,
+        authenticatedUid: params.envelope.ownerUid,
+        expectedChecksum: params.envelope.checksum,
+        fetchImpl,
+      });
+      verifiedReadBack = true;
+    }
     return {
       fileId: params.existingFileId || 'unchanged',
       folderId: params.existingFolderId || undefined,
       updatedExisting: true,
       skippedUnchanged: true,
-      verifiedReadBack: true,
+      locallyUnchanged: true,
+      verifiedReadBack,
     };
   }
 
-  const fetchImpl = params.fetchImpl ?? fetch;
   const body = JSON.stringify(params.envelope, null, 2);
   const headers = {
     Authorization: `Bearer ${params.accessToken}`,
@@ -629,6 +812,7 @@ export async function uploadOrUpdateMasterBackupOnDrive(params: {
       folderId: params.existingFolderId || undefined,
       updatedExisting: true,
       skippedUnchanged: false,
+      locallyUnchanged: false,
       verifiedReadBack,
     };
   }
@@ -671,6 +855,7 @@ export async function uploadOrUpdateMasterBackupOnDrive(params: {
       folderId,
       updatedExisting: true,
       skippedUnchanged: false,
+      locallyUnchanged: false,
       verifiedReadBack,
     };
   }
@@ -713,7 +898,7 @@ export async function uploadOrUpdateMasterBackupOnDrive(params: {
     });
     verifiedReadBack = true;
   }
-  return { fileId: data.id, folderId, updatedExisting: false, skippedUnchanged: false, verifiedReadBack };
+  return { fileId: data.id, folderId, updatedExisting: false, skippedUnchanged: false, locallyUnchanged: false, verifiedReadBack };
 }
 
 /**

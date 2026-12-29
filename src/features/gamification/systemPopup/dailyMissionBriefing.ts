@@ -276,7 +276,13 @@ function sanitizeSpokenTitle(raw: string | undefined): string {
   return raw.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 90);
 }
 
-function ordinals(index: number): string {
+function ordinals(index: number, lang: 'en' | 'hi' | 'bn' = 'en'): string {
+  if (lang === 'hi') {
+    return ['पहली', 'दूसरी', 'तीसरी', 'चौथी', 'पांचवीं'][index] ?? `नंबर ${index + 1}`;
+  }
+  if (lang === 'bn') {
+    return ['প্রথম', 'দ্বিতীয়', 'তৃতীয়', 'চতুর্থ', 'পঞ্চম'][index] ?? `${index + 1} নম্বর`;
+  }
   return ['first', 'second', 'third', 'fourth', 'fifth'][index] ?? `number ${index + 1}`;
 }
 
@@ -285,29 +291,54 @@ export function buildBriefingNarrationScript(params: {
   tasksSummary: BriefingTasksSummary;
   mode?: 'priority' | 'all';
   skipIntro?: boolean;
+  language?: 'en' | 'hi' | 'bn';
 }): string {
-  const { quests, tasksSummary, mode = 'priority', skipIntro = false } = params;
+  const { quests, tasksSummary, mode = 'priority', skipIntro = false, language = 'en' } = params;
   const lines: string[] = [];
 
   const dailyCount = quests.activeDaily.length + quests.availableDaily.length;
   const totalUnfinished = tasksSummary.totalUnfinished;
 
   if (!skipIntro) {
-    lines.push('System online. Welcome back. Your daily mission briefing is ready.');
-    if (dailyCount > 0 && totalUnfinished > 0) {
-      lines.push(
-        `You have ${dailyCount} daily ${dailyCount === 1 ? 'quest' : 'quests'} and ${totalUnfinished} unfinished ${totalUnfinished === 1 ? 'task' : 'tasks'}.`
-      );
-    } else if (dailyCount > 0) {
-      lines.push(
-        `You have ${dailyCount} daily ${dailyCount === 1 ? 'quest' : 'quests'} and no unfinished tasks waiting.`
-      );
-    } else if (totalUnfinished > 0) {
-      lines.push(
-        `You have ${totalUnfinished} unfinished ${totalUnfinished === 1 ? 'task' : 'tasks'} ready.`
-      );
+    if (language === 'hi') {
+      lines.push('सिस्टम ऑनलाइन है। स्वागत है। आपकी दैनिक मिशन ब्रीफिंग तैयार है।');
+      if (dailyCount > 0 && totalUnfinished > 0) {
+        lines.push(`आपके पास ${dailyCount} दैनिक क्वेस्ट और ${totalUnfinished} अधूरे टास्क हैं।`);
+      } else if (dailyCount > 0) {
+        lines.push(`आपके पास ${dailyCount} दैनिक क्वेस्ट हैं और कोई अधूरा टास्क नहीं है।`);
+      } else if (totalUnfinished > 0) {
+        lines.push(`आपके पास ${totalUnfinished} अधूरे टास्क तैयार हैं।`);
+      } else {
+        lines.push('सब पूरा हो चुका है। कोई अधूरा टास्क बाकी नहीं है।');
+      }
+    } else if (language === 'bn') {
+      lines.push('সিস্টেম অনলাইন। স্বাগতম। আপনার দৈনিক মিশন ব্রিফিং প্রস্তুত।');
+      if (dailyCount > 0 && totalUnfinished > 0) {
+        lines.push(`আপনার ${dailyCount}টি দৈনিক কোয়েস্ট এবং ${totalUnfinished}টি অসমাপ্ত টাস্ক রয়েছে।`);
+      } else if (dailyCount > 0) {
+        lines.push(`আপনার ${dailyCount}টি দৈনিক কোয়েস্ট রয়েছে এবং কোনো অসমাপ্ত টাস্ক নেই।`);
+      } else if (totalUnfinished > 0) {
+        lines.push(`আপনার ${totalUnfinished}টি অসমাপ্ত টাস্ক প্রস্তুত রয়েছে।`);
+      } else {
+        lines.push('সব কাজ শেষ। কোনো অসমাপ্ত টাস্ক বাকি নেই।');
+      }
     } else {
-      lines.push('All caught up. Zero unfinished tasks are pending.');
+      lines.push('System online. Welcome back. Your daily mission briefing is ready.');
+      if (dailyCount > 0 && totalUnfinished > 0) {
+        lines.push(
+          `You have ${dailyCount} daily ${dailyCount === 1 ? 'quest' : 'quests'} and ${totalUnfinished} unfinished ${totalUnfinished === 1 ? 'task' : 'tasks'}.`
+        );
+      } else if (dailyCount > 0) {
+        lines.push(
+          `You have ${dailyCount} daily ${dailyCount === 1 ? 'quest' : 'quests'} and no unfinished tasks waiting.`
+        );
+      } else if (totalUnfinished > 0) {
+        lines.push(
+          `You have ${totalUnfinished} unfinished ${totalUnfinished === 1 ? 'task' : 'tasks'} ready.`
+        );
+      } else {
+        lines.push('All caught up. Zero unfinished tasks are pending.');
+      }
     }
   }
 
@@ -322,21 +353,51 @@ export function buildBriefingNarrationScript(params: {
 
   if (listToRead.length > 0) {
     if (mode === 'all' && skipIntro) {
-      lines.push(`Reading all ${listToRead.length} unfinished tasks.`);
+      if (language === 'hi') {
+        lines.push(`सभी ${listToRead.length} अधूरे टास्क पढ़े जा रहे हैं।`);
+      } else if (language === 'bn') {
+        lines.push(`সব ${listToRead.length}টি অসমাপ্ত টাস্ক পড়া হচ্ছে।`);
+      } else {
+        lines.push(`Reading all ${listToRead.length} unfinished tasks.`);
+      }
     }
     listToRead.forEach((item, idx) => {
       const title = sanitizeSpokenTitle(item.task.title);
       const qualifiers: string[] = [];
-      if (item.isOverdue) qualifiers.push('overdue');
-      else if (item.isDueToday) qualifiers.push('due today');
-      if (item.task.priority === 'high') qualifiers.push('marked high priority');
-      else if (item.isImportant) qualifiers.push('marked important');
-
-      const suffix = qualifiers.length > 0 ? `. This task is ${qualifiers.join(' and ')}.` : '.';
-      if (mode === 'priority' && idx < 5) {
-        lines.push(`Your ${ordinals(idx)} priority is ${title}${suffix}`);
+      if (language === 'hi') {
+        if (item.isOverdue) qualifiers.push('ओवरड्यू');
+        else if (item.isDueToday) qualifiers.push('आज की समय-सीमा');
+        if (item.task.priority === 'high') qualifiers.push('उच्च प्राथमिकता');
+        else if (item.isImportant) qualifiers.push('महत्वपूर्ण');
+        const suffix = qualifiers.length > 0 ? `। यह टास्क ${qualifiers.join(' और ')} है।` : '।';
+        if (mode === 'priority' && idx < 5) {
+          lines.push(`आपकी ${ordinals(idx, 'hi')} प्राथमिकता ${title}${suffix}`);
+        } else {
+          lines.push(`${title}${suffix}`);
+        }
+      } else if (language === 'bn') {
+        if (item.isOverdue) qualifiers.push('সময় পার হয়েছে');
+        else if (item.isDueToday) qualifiers.push('আজ শেষ তারিখ');
+        if (item.task.priority === 'high') qualifiers.push('উচ্চ অগ্রাধিকার');
+        else if (item.isImportant) qualifiers.push('গুরুত্বপূর্ণ');
+        const suffix = qualifiers.length > 0 ? `। এই টাস্কটি ${qualifiers.join(' এবং ')}।` : '।';
+        if (mode === 'priority' && idx < 5) {
+          lines.push(`আপনার ${ordinals(idx, 'bn')} অগ্রাধিকার হলো ${title}${suffix}`);
+        } else {
+          lines.push(`${title}${suffix}`);
+        }
       } else {
-        lines.push(`${title}${suffix}`);
+        if (item.isOverdue) qualifiers.push('overdue');
+        else if (item.isDueToday) qualifiers.push('due today');
+        if (item.task.priority === 'high') qualifiers.push('marked high priority');
+        else if (item.isImportant) qualifiers.push('marked important');
+
+        const suffix = qualifiers.length > 0 ? `. This task is ${qualifiers.join(' and ')}.` : '.';
+        if (mode === 'priority' && idx < 5) {
+          lines.push(`Your ${ordinals(idx, 'en')} priority is ${title}${suffix}`);
+        } else {
+          lines.push(`${title}${suffix}`);
+        }
       }
     });
   }
@@ -345,13 +406,31 @@ export function buildBriefingNarrationScript(params: {
     q.title.toLowerCase().includes('knowledge') || q.description.toLowerCase().includes('study')
   );
   if (hasStudyQuest && mode === 'priority') {
-    lines.push('You also have a Study OS objective waiting.');
+    if (language === 'hi') {
+      lines.push('आपके पास एक स्टडी ओएस लक्ष्य भी प्रतीक्षा में है।');
+    } else if (language === 'bn') {
+      lines.push('আপনার একটি স্টাডি ওএস লক্ষ্যও অপেক্ষায় রয়েছে।');
+    } else {
+      lines.push('You also have a Study OS objective waiting.');
+    }
   }
 
   if (mode === 'priority') {
-    lines.push('Your mission briefing is complete. Choose your first task and begin.');
+    if (language === 'hi') {
+      lines.push('आपकी मिशन ब्रीफिंग पूरी हुई। अपना पहला टास्क चुनें और शुरू करें।');
+    } else if (language === 'bn') {
+      lines.push('আপনার মিশন ব্রিফিং সম্পন্ন হয়েছে। প্রথম টাস্ক বেছে নিয়ে শুরু করুন।');
+    } else {
+      lines.push('Your mission briefing is complete. Choose your first task and begin.');
+    }
   } else {
-    lines.push('End of task list.');
+    if (language === 'hi') {
+      lines.push('टास्क सूची समाप्त।');
+    } else if (language === 'bn') {
+      lines.push('টাস্ক তালিকা শেষ।');
+    } else {
+      lines.push('End of task list.');
+    }
   }
 
   return lines.join(' ');

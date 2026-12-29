@@ -28,11 +28,28 @@ export default defineConfig(() => {
       rollupOptions: {
         output: {
           manualChunks(id) {
-            if (id.includes('node_modules/three') || id.includes('node_modules/@react-three')) {
-              return 'vendor-three';
+            if (id.includes('node_modules/@react-three/fiber')) {
+              return 'vendor-r3f';
+            }
+            if (
+              id.includes('node_modules/@react-three/drei') ||
+              id.includes('node_modules/three-stdlib') ||
+              id.includes('node_modules/three-mesh-bvh') ||
+              id.includes('node_modules/troika-')
+            ) {
+              return 'vendor-drei';
+            }
+            if (id.includes('node_modules/three/')) {
+              return 'vendor-three-core';
+            }
+            if (id.includes('node_modules/@firebase/firestore')) {
+              return 'vendor-firebase-firestore';
+            }
+            if (id.includes('node_modules/@firebase/auth')) {
+              return 'vendor-firebase-auth';
             }
             if (id.includes('node_modules/firebase') || id.includes('node_modules/@firebase')) {
-              return 'vendor-firebase';
+              return 'vendor-firebase-core';
             }
             if (id.includes('node_modules/motion')) {
               return 'vendor-motion';

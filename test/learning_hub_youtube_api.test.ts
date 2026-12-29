@@ -248,3 +248,163 @@ test('6. Security check: YOUTUBE_DATA_API_KEY and VITE_YOUTUBE_API_KEY are never
   }
   assert.deepEqual(violations, []);
 });
+
+test('7. Playback tracker separates actualPlaybackSeconds from unique contentCoveredSeconds and rejects seeks/hidden/restricted', async () => {
+  const { applyPlaybackSample, createPlaybackTrackerSession } = await import(
+    '../src/features/learningHub/playbackTracker.ts'
+  );
+  const baseLecture = {
+    videoId: 'vid00000001',
+    title: 'Lecture 1',
+    position: 0,
+    thumbnailUrl: null,
+    durationSeconds: 100,
+    embedRestricted: false,
+    actualPlaybackSeconds: 0,
+    contentCoveredSeconds: 0,
+    watchedSegments: [],
+    lastPositionSeconds: 0,
+    completionStatus: 'not_started' as const,
+  };
+
+  let lec: import('../src/features/learningHub/types.ts').LearningLectureItem = baseLecture;
+  let session = createPlaybackTrackerSession(null);
+
+  // Start playing at t=0, wall=1000
+  let res = applyPlaybackSample(
+    lec,
+    { videoId: 'vid00000001', playerState: 1, currentTimeSeconds: 0, durationSeconds: 100, wallTimeMs: 1000, isDocumentVisible: true },
+    session
+  );
+  lec = res.lecture;
+  session = res.session;
+
+  // Advance 3s continuously (0 -> 3s)
+  res = applyPlaybackSample(
+    lec,
+    { videoId: 'vid00000001', playerState: 1, currentTimeSeconds: 3, durationSeconds: 100, wallTimeMs: 4000, isDocumentVisible: true },
+    session
+  );
+  lec = res.lecture;
+  session = res.session;
+  assert.equal(lec.actualPlaybackSeconds, 3);
+  assert.equal(lec.contentCoveredSeconds, 3);
+
+  // Buffering / paused / hidden tab must NOT add playback or coverage
+  res = applyPlaybackSample(
+    lec,
+    { videoId: 'vid00000001', playerState: 3, currentTimeSeconds: 10, durationSeconds: 100, wallTimeMs: 7000, isDocumentVisible: true },
+    session
+  );
+  lec = res.lecture;
+  session = res.session;
+  assert.equal(lec.actualPlaybackSeconds, 3);
+  assert.equal(lec.contentCoveredSeconds, 3);
+
+  res = applyPlaybackSample(
+    lec,
+    { videoId: 'vid00000001', playerState: 1, currentTimeSeconds: 20, durationSeconds: 100, wallTimeMs: 9000, isDocumentVisible: false },
+    session
+  );
+  lec = res.lecture;
+  session = res.session;
+  assert.equal(lec.actualPlaybackSeconds, 3);
+  assert.equal(lec.contentCoveredSeconds, 3);
+
+  // Forward seek 30s -> 95s while playing: re-anchors without marking [30..95] as watched!
+  res = applyPlaybackSample(
+    lec,
+    { videoId: 'vid00000001', playerState: 1, currentTimeSeconds: 30, durationSeconds: 100, wallTimeMs: 10000, isDocumentVisible: true },
+    session
+  );
+  lec = res.lecture;
+  session = res.session;
+  res = applyPlaybackSample(
+    lec,
+    { videoId: 'vid00000001', playerState: 1, currentTimeSeconds: 95, durationSeconds: 100, wallTimeMs: 11000, isDocumentVisible: true },
+    session
+  );
+  lec = res.lecture;
+  session = res.session;
+  assert.equal(lec.contentCoveredSeconds, 3);
+  assert.equal(lec.completionStatus, 'in_progress');
+
+  // Backward seek / replay [0..3]: actualPlaybackSeconds increases, unique coverage stays 3!
+  res = applyPlaybackSample(
+    lec,
+    { videoId: 'vid00000001', playerState: 1, currentTimeSeconds: 0, durationSeconds: 100, wallTimeMs: 12000, isDocumentVisible: true },
+    session
+  );
+  lec = res.lecture;
+  session = res.session;
+  res = applyPlaybackSample(
+    lec,
+    { videoId: 'vid00000001', playerState: 1, currentTimeSeconds: 3, durationSeconds: 100, wallTimeMs: 15000, isDocumentVisible: true },
+    session
+  );
+  lec = res.lecture;
+  session = res.session;
+  assert.equal(lec.contentCoveredSeconds, 3);
+  assert.ok(lec.actualPlaybackSeconds >= 7);
+
+  // Wrong videoId & restricted embedding never track
+  const wrongVid = applyPlaybackSample(
+    lec,
+    { videoId: 'other_video', playerState: 1, currentTimeSeconds: 10, durationSeconds: 100, wallTimeMs: 16000, isDocumentVisible: true },
+    session
+  );
+  assert.equal(wrongVid.changed, false);
+
+  const restricted = applyPlaybackSample(
+    { ...lec, embedRestricted: true },
+    { videoId: 'vid00000001', playerState: 1, currentTimeSeconds: 10, durationSeconds: 100, wallTimeMs: 16000, isDocumentVisible: true },
+    session
+  );
+  assert.equal(restricted.changed, false);
+});
+
+test('8. Verified completion triggers only at >=90% unique content coverage and removes duplicate handlers in LearningHubView', async () => {
+  const { applyPlaybackSample, createPlaybackTrackerSession } = await import(
+    '../src/features/learningHub/playbackTracker.ts'
+  );
+  let lec: import('../src/features/learningHub/types.ts').LearningLectureItem = {
+    videoId: 'vid_comp',
+    title: 'Complete Me',
+    position: 0,
+    thumbnailUrl: null,
+    durationSeconds: 10,
+    embedRestricted: false,
+    actualPlaybackSeconds: 0,
+    contentCoveredSeconds: 0,
+    watchedSegments: [],
+    lastPositionSeconds: 0,
+    completionStatus: 'not_started',
+  };
+  let session = createPlaybackTrackerSession(null);
+  for (let t = 0; t <= 9; t += 3) {
+    const res = applyPlaybackSample(
+      lec,
+      {
+        videoId: 'vid_comp',
+        playerState: 1,
+        currentTimeSeconds: t,
+        durationSeconds: 10,
+        wallTimeMs: 1000 + t * 1000,
+        isDocumentVisible: true,
+      },
+      session
+    );
+    lec = res.lecture;
+    session = res.session;
+  }
+  assert.equal(lec.contentCoveredSeconds, 9);
+  assert.equal(lec.completionStatus, 'completed');
+  assert.equal(lec.completionSource, 'verified_playback');
+
+  const viewSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/components/study/learningHub/LearningHubView.tsx'),
+    'utf8'
+  );
+  const matches = viewSrc.match(/const handlePlaybackProgress\s*=/g) ?? [];
+  assert.equal(matches.length, 1, 'LearningHubView must have exactly one handlePlaybackProgress');
+});

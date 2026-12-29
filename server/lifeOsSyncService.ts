@@ -86,6 +86,22 @@ export interface LifeOsOverrideDoc {
   updatedAt: string;
 }
 
+export type LifeOsBundleCategory =
+  | 'college_schedule'
+  | 'personal_routine'
+  | 'class_outcomes'
+  | 'life_os_preferences'
+  | 'daily_mission_config'
+  | 'life_os_objectives'
+  | 'life_os_templates'
+  | 'life_os_overrides';
+
+export interface LifeOsBundleCompleteness {
+  complete: boolean;
+  truncatedCategories: LifeOsBundleCategory[];
+  nextCursors: Partial<Record<LifeOsBundleCategory, string | null>>;
+}
+
 export interface LifeOsSyncBundle {
   uid: string;
   collegeSchedule: CollegeScheduleConfig | null;
@@ -96,6 +112,7 @@ export interface LifeOsSyncBundle {
   objectives: LifeOsObjectiveDoc[];
   templates: LifeOsTemplateDoc[];
   overrides: LifeOsOverrideDoc[];
+  completeness?: LifeOsBundleCompleteness;
   source: 'firestore' | 'memory_dev';
   fetchedAt: string;
 }
@@ -180,20 +197,43 @@ function shouldUseFirestore(userId: string): boolean {
 /* BUNDLE READ (BOUNDED)                                                      */
 /* -------------------------------------------------------------------------- */
 
-export async function getLifeOsSyncBundle(userId: string): Promise<LifeOsSyncBundle> {
+export async function getLifeOsSyncBundle(
+  userId: string,
+  options: {
+    includeCategories?: LifeOsBundleCategory[];
+    pageSize?: number;
+    cursors?: Partial<Record<LifeOsBundleCategory, string | null>>;
+  } = {}
+): Promise<LifeOsSyncBundle> {
   const nowIso = new Date().toISOString();
+  const include = new Set<LifeOsBundleCategory>(
+    options.includeCategories && options.includeCategories.length > 0
+      ? options.includeCategories
+      : [
+          'college_schedule',
+          'personal_routine',
+          'class_outcomes',
+          'life_os_preferences',
+          'daily_mission_config',
+          'life_os_objectives',
+          'life_os_templates',
+          'life_os_overrides',
+        ]
+  );
+
   if (!shouldUseFirestore(userId)) {
     const b = getMemoryBucket(userId);
     return {
       uid: userId,
-      collegeSchedule: b.collegeSchedule,
-      personalRoutine: b.personalRoutine,
-      classOutcomes: b.classOutcomes,
-      preferences: b.preferences,
-      dailyMissionConfig: b.dailyMissionConfig,
-      objectives: Object.values(b.objectives),
-      templates: Object.values(b.templates),
-      overrides: Object.values(b.overrides),
+      collegeSchedule: include.has('college_schedule') ? b.collegeSchedule : null,
+      personalRoutine: include.has('personal_routine') ? b.personalRoutine : null,
+      classOutcomes: include.has('class_outcomes') ? b.classOutcomes : null,
+      preferences: include.has('life_os_preferences') ? b.preferences : null,
+      dailyMissionConfig: include.has('daily_mission_config') ? b.dailyMissionConfig : null,
+      objectives: include.has('life_os_objectives') ? Object.values(b.objectives) : [],
+      templates: include.has('life_os_templates') ? Object.values(b.templates) : [],
+      overrides: include.has('life_os_overrides') ? Object.values(b.overrides) : [],
+      completeness: { complete: true, truncatedCategories: [], nextCursors: {} },
       source: 'memory_dev',
       fetchedAt: nowIso,
     };
@@ -201,41 +241,74 @@ export async function getLifeOsSyncBundle(userId: string): Promise<LifeOsSyncBun
 
   const db = getAdminFirestore();
   const userRef = db.collection('users').doc(userId);
+  const pageSize = Math.max(1, Math.min(200, options.pageSize ?? 100));
+  const cursors = options.cursors ?? {};
+
+  const queryPaged = async (colName: string, cursorKey: LifeOsBundleCategory) => {
+    let q: FirebaseFirestore.Query = userRef.collection(colName).orderBy('__name__');
+    const cursor = cursors[cursorKey];
+    if (cursor) {
+      q = q.startAfter(cursor);
+    }
+    const snap = await q.limit(pageSize + 1).get();
+    const hasMore = snap.docs.length > pageSize;
+    const docs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    const nextCursor = hasMore && docs.length > 0 ? docs[docs.length - 1].id : null;
+    return { docs, hasMore, nextCursor };
+  };
+
   const [
     collegeSnap,
     routineSnap,
     prefsSnap,
     missionCfgSnap,
-    outcomesSnap,
-    followUpsSnap,
-    objectivesSnap,
-    templatesSnap,
-    overridesSnap,
+    outcomesPage,
+    followUpsPage,
+    objectivesPage,
+    templatesPage,
+    overridesPage,
   ] = await Promise.all([
-    userRef.collection('settings').doc('college_schedule_v1').get(),
-    userRef.collection('settings').doc('personal_routine_v1').get(),
-    userRef.collection('settings').doc('life_os_preferences_v1').get(),
-    userRef.collection('settings').doc('daily_mission_config_v1').get(),
-    userRef.collection('class_outcomes').limit(200).get(),
-    userRef.collection('class_follow_ups').limit(200).get(),
-    userRef.collection('life_os_objectives').limit(100).get(),
-    userRef.collection('life_os_templates').limit(100).get(),
-    userRef.collection('life_os_overrides').limit(100).get(),
+    include.has('college_schedule') ? userRef.collection('settings').doc('college_schedule_v1').get() : Promise.resolve(null),
+    include.has('personal_routine') ? userRef.collection('settings').doc('personal_routine_v1').get() : Promise.resolve(null),
+    include.has('life_os_preferences') ? userRef.collection('settings').doc('life_os_preferences_v1').get() : Promise.resolve(null),
+    include.has('daily_mission_config') ? userRef.collection('settings').doc('daily_mission_config_v1').get() : Promise.resolve(null),
+    include.has('class_outcomes') ? queryPaged('class_outcomes', 'class_outcomes') : Promise.resolve(null),
+    include.has('class_outcomes') ? queryPaged('class_follow_ups', 'class_outcomes') : Promise.resolve(null),
+    include.has('life_os_objectives') ? queryPaged('life_os_objectives', 'life_os_objectives') : Promise.resolve(null),
+    include.has('life_os_templates') ? queryPaged('life_os_templates', 'life_os_templates') : Promise.resolve(null),
+    include.has('life_os_overrides') ? queryPaged('life_os_overrides', 'life_os_overrides') : Promise.resolve(null),
   ]);
 
+  const truncatedCategories: LifeOsBundleCategory[] = [];
+  const nextCursors: Partial<Record<LifeOsBundleCategory, string | null>> = {};
+
   const outcomes: Record<string, ClassSessionOutcomeRecord> = {};
-  for (const d of outcomesSnap.docs) {
-    const data = d.data() as ClassSessionOutcomeRecord;
-    outcomes[d.id] = data;
+  for (const d of outcomesPage?.docs ?? []) {
+    outcomes[d.id] = d.data() as ClassSessionOutcomeRecord;
   }
   const followUps: Record<string, ClassFollowUpRecord> = {};
-  for (const d of followUpsSnap.docs) {
-    const data = d.data() as ClassFollowUpRecord;
-    followUps[d.id] = data;
+  for (const d of followUpsPage?.docs ?? []) {
+    followUps[d.id] = d.data() as ClassFollowUpRecord;
+  }
+  if (outcomesPage?.hasMore || followUpsPage?.hasMore) {
+    truncatedCategories.push('class_outcomes');
+    nextCursors.class_outcomes = outcomesPage?.nextCursor || followUpsPage?.nextCursor || null;
+  }
+  if (objectivesPage?.hasMore) {
+    truncatedCategories.push('life_os_objectives');
+    nextCursors.life_os_objectives = objectivesPage.nextCursor;
+  }
+  if (templatesPage?.hasMore) {
+    truncatedCategories.push('life_os_templates');
+    nextCursors.life_os_templates = templatesPage.nextCursor;
+  }
+  if (overridesPage?.hasMore) {
+    truncatedCategories.push('life_os_overrides');
+    nextCursors.life_os_overrides = overridesPage.nextCursor;
   }
 
   const classOutcomes: ClassOutcomeStoreState | null =
-    outcomesSnap.size > 0 || followUpsSnap.size > 0
+    (outcomesPage?.docs.length ?? 0) > 0 || (followUpsPage?.docs.length ?? 0) > 0
       ? {
           uid: userId,
           outcomes,
@@ -247,16 +320,21 @@ export async function getLifeOsSyncBundle(userId: string): Promise<LifeOsSyncBun
 
   return {
     uid: userId,
-    collegeSchedule: collegeSnap.exists ? (collegeSnap.data() as CollegeScheduleConfig) : null,
-    personalRoutine: routineSnap.exists ? (routineSnap.data() as PersonalRoutineConfig) : null,
+    collegeSchedule: collegeSnap?.exists ? (collegeSnap.data() as CollegeScheduleConfig) : null,
+    personalRoutine: routineSnap?.exists ? (routineSnap.data() as PersonalRoutineConfig) : null,
     classOutcomes,
-    preferences: prefsSnap.exists ? (prefsSnap.data() as LifeOsPreferencesDoc) : null,
-    dailyMissionConfig: missionCfgSnap.exists
+    preferences: prefsSnap?.exists ? (prefsSnap.data() as LifeOsPreferencesDoc) : null,
+    dailyMissionConfig: missionCfgSnap?.exists
       ? (missionCfgSnap.data() as DailyMissionConfigDoc)
       : null,
-    objectives: objectivesSnap.docs.map((d) => d.data() as LifeOsObjectiveDoc),
-    templates: templatesSnap.docs.map((d) => d.data() as LifeOsTemplateDoc),
-    overrides: overridesSnap.docs.map((d) => d.data() as LifeOsOverrideDoc),
+    objectives: (objectivesPage?.docs ?? []).map((d) => d.data() as LifeOsObjectiveDoc),
+    templates: (templatesPage?.docs ?? []).map((d) => d.data() as LifeOsTemplateDoc),
+    overrides: (overridesPage?.docs ?? []).map((d) => d.data() as LifeOsOverrideDoc),
+    completeness: {
+      complete: truncatedCategories.length === 0,
+      truncatedCategories,
+      nextCursors,
+    },
     source: 'firestore',
     fetchedAt: nowIso,
   };
@@ -838,8 +916,12 @@ export async function runSafeLocalToCloudMigration(
     }
   );
 
-  // Read-back verification against persisted cloud state
-  latestBundle = await getLifeOsSyncBundle(userId);
+  // Read-back verification ONLY for categories that actually had payloads to verify
+  const catsToReadBack = Array.from(pendingVerify.keys()) as LifeOsBundleCategory[];
+  latestBundle =
+    catsToReadBack.length > 0
+      ? await getLifeOsSyncBundle(userId, { includeCategories: catsToReadBack })
+      : await getLifeOsSyncBundle(userId, { includeCategories: ['college_schedule'] });
   for (const outcome of outcomes) {
     const checkFn = pendingVerify.get(outcome.category);
     if (!checkFn) continue;

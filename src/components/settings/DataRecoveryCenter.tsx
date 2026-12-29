@@ -376,12 +376,13 @@ export const DataRecoveryCenter: React.FC = () => {
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2 text-[11px]">
           {[
-            { name: 'College Schedule', cat: 'college_schedule' },
-            { name: 'Personal Routine', cat: 'personal_routine' },
-            { name: 'Class Outcomes', cat: 'class_outcomes' },
-            { name: 'Life OS Config', cat: 'life_os_preferences' },
+            { name: 'College Schedule', cat: 'college_schedule', inScope: true },
+            { name: 'Personal Routine', cat: 'personal_routine', inScope: true },
+            { name: 'Class Outcomes', cat: 'class_outcomes', inScope: true },
+            { name: 'Life OS Config', cat: 'life_os_preferences', inScope: false },
           ].map((item) => {
             const synced = migrationCp.completedCategories.includes(item.cat);
+            const skipped = migrationCp.skippedCategories?.includes(item.cat) ?? false;
             const failed = migrationCp.failedCategories.includes(item.cat);
             return (
               <div
@@ -396,6 +397,10 @@ export const DataRecoveryCenter: React.FC = () => {
                     ? 'Failed'
                     : synced
                     ? 'Synced'
+                    : skipped
+                    ? 'Skipped (Empty)'
+                    : !item.inScope
+                    ? 'Cloud / Not Local'
                     : 'Pending'}
                 </div>
               </div>
