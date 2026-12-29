@@ -14,6 +14,7 @@ import { RaymarchedVapour } from '../../../scene-effects/RaymarchedVapour.tsx';
 import { GodRayController } from '../../../scene-effects/GodRayController.tsx';
 import { AmbientParticleSystem } from '../../../scene-effects/AmbientParticleSystem.tsx';
 import { ScenePostProcessing } from '../../../scene-effects/ScenePostProcessing.tsx';
+import { SCENE_POSTPROCESSING_CONFIGS } from '../../../../features/rendering/postprocessing/postProcessingConfig.ts';
 
 export type PassportBackdropMode = 'world' | 'city' | 'ocean';
 
@@ -387,6 +388,11 @@ export const PassportWorldEnvironment: React.FC<PassportWorldEnvironmentProps> =
         tintHex={preset.grading.tintHex}
         tintStrength={preset.grading.tintStrength}
         allowSsr={preset.reflection.ssrEnabled}
+        bloomEnabled={SCENE_POSTPROCESSING_CONFIGS.achievement_passport.bloomEnabled}
+        bloomStrength={SCENE_POSTPROCESSING_CONFIGS.achievement_passport.bloomStrength}
+        bloomRadius={SCENE_POSTPROCESSING_CONFIGS.achievement_passport.bloomRadius}
+        bloomThreshold={SCENE_POSTPROCESSING_CONFIGS.achievement_passport.bloomThreshold}
+        vignetteStrength={SCENE_POSTPROCESSING_CONFIGS.achievement_passport.vignetteStrength}
       />
     </>
   );

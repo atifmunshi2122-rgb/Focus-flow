@@ -8891,7 +8891,7 @@ var AVATAR_CATALOG = [
     animationSupport: "embedded_clips",
     supportedPoses: ["standing", "seated"],
     rigStatus: "rigged_full_clips",
-    animationCompatibility: ["idle", "studying", "typing", "reading", "writing"],
+    animationCompatibility: ["idle", "studying", "typing", "reading", "writing", "walking"],
     license: "MIT (FocusFlow Original Rig)",
     available: true,
     supportedCustomization: {
@@ -8899,15 +8899,21 @@ var AVATAR_CATALOG = [
       hairMaterials: ["silky", "matte", "glossy"],
       eyeColors: ["#4f46e5", "#0284c7", "#10b981", "#d97706", "#8b5cf6"],
       outfitColors: ["#312e81", "#0f766e", "#334155", "#7f1d1d", "#6d28d9"],
-      accessories: ["glasses", "headphones", "beanie", "halo"]
+      outfitSecondaryColors: ["#e2e8f0", "#cbd5e1", "#fef3c7", "#bfdbfe", "#1e293b"],
+      pantsColors: ["#1e293b", "#111827", "#334155", "#3f3f46", "#1e1b4b"],
+      shoesColors: ["#0f172a", "#334155", "#7c2d12", "#f8fafc", "#1e3a8a"],
+      accessories: ["glasses", "headphones", "watch", "beanie", "halo"]
     },
     defaults: {
       skinTone: "#fce0c8",
       hairColor: "#1e2438",
       hairHighlight: "#3b4a78",
+      hairMaterial: "silky",
       eyeColor: "#4f46e5",
       outfitColor: "#312e81",
-      outfitSecondary: "#e2e8f0"
+      outfitSecondary: "#e2e8f0",
+      pantsColor: "#1e293b",
+      shoesColor: "#0f172a"
     }
   },
   {
@@ -8923,7 +8929,7 @@ var AVATAR_CATALOG = [
     animationSupport: "embedded_clips",
     supportedPoses: ["standing", "seated"],
     rigStatus: "rigged_full_clips",
-    animationCompatibility: ["idle", "studying", "typing", "reading", "writing"],
+    animationCompatibility: ["idle", "studying", "typing", "reading", "writing", "walking"],
     license: "MIT (FocusFlow Original Rig)",
     available: true,
     supportedCustomization: {
@@ -8931,15 +8937,21 @@ var AVATAR_CATALOG = [
       hairMaterials: ["silky", "matte", "glossy"],
       eyeColors: ["#0284c7", "#4f46e5", "#059669", "#e11d48", "#f59e0b"],
       outfitColors: ["#0f766e", "#1e293b", "#4338ca", "#b45309", "#475569"],
-      accessories: ["glasses", "headphones", "beanie", "halo"]
+      outfitSecondaryColors: ["#f1f5f9", "#cbd5e1", "#99f6e4", "#fde68a", "#1e293b"],
+      pantsColors: ["#18181b", "#1e293b", "#334155", "#27272a", "#134e4a"],
+      shoesColors: ["#111827", "#334155", "#f8fafc", "#0f766e", "#78350f"],
+      accessories: ["glasses", "headphones", "watch", "beanie", "halo"]
     },
     defaults: {
       skinTone: "#f7d5b9",
       hairColor: "#27272a",
       hairHighlight: "#52525b",
+      hairMaterial: "silky",
       eyeColor: "#0284c7",
       outfitColor: "#0f766e",
-      outfitSecondary: "#f1f5f9"
+      outfitSecondary: "#f1f5f9",
+      pantsColor: "#18181b",
+      shoesColor: "#111827"
     }
   },
   {
@@ -8955,7 +8967,7 @@ var AVATAR_CATALOG = [
     animationSupport: "embedded_clips",
     supportedPoses: ["standing", "seated"],
     rigStatus: "rigged_full_clips",
-    animationCompatibility: ["idle", "studying", "typing", "reading", "writing"],
+    animationCompatibility: ["idle", "studying", "typing", "reading", "writing", "walking"],
     license: "MIT (FocusFlow Original Rig)",
     available: true,
     supportedCustomization: {
@@ -8963,15 +8975,19 @@ var AVATAR_CATALOG = [
       hairMaterials: ["silky", "matte", "glossy"],
       eyeColors: ["#8b5cf6", "#ec4899", "#0ea5e9", "#10b981", "#f59e0b"],
       outfitColors: ["#c4b5fd", "#fbcfe8", "#a5f3fc", "#fde68a", "#312e81"],
-      accessories: ["glasses", "headphones", "ribbon", "cat_ears", "halo"]
+      outfitSecondaryColors: ["#f8fafc", "#e2e8f0", "#fce7f3", "#e0e7ff", "#1e1b4b"],
+      shoesColors: ["#1e1b4b", "#312e81", "#831843", "#f8fafc", "#1e293b"],
+      accessories: ["glasses", "headphones", "watch", "ribbon", "cat_ears", "halo"]
     },
     defaults: {
       skinTone: "#fde4d0",
       hairColor: "#3b2436",
       hairHighlight: "#6b3e62",
+      hairMaterial: "silky",
       eyeColor: "#8b5cf6",
       outfitColor: "#c4b5fd",
-      outfitSecondary: "#f8fafc"
+      outfitSecondary: "#f8fafc",
+      shoesColor: "#1e1b4b"
     }
   },
   {
@@ -8987,7 +9003,7 @@ var AVATAR_CATALOG = [
     animationSupport: "embedded_clips",
     supportedPoses: ["standing", "seated"],
     rigStatus: "rigged_full_clips",
-    animationCompatibility: ["idle", "studying", "typing", "reading", "writing"],
+    animationCompatibility: ["idle", "studying", "typing", "reading", "writing", "walking"],
     license: "MIT (FocusFlow Original Rig)",
     available: true,
     supportedCustomization: {
@@ -8995,15 +9011,19 @@ var AVATAR_CATALOG = [
       hairMaterials: ["silky", "matte", "glossy"],
       eyeColors: ["#db2777", "#8b5cf6", "#0284c7", "#10b981", "#d97706"],
       outfitColors: ["#fda4af", "#c4b5fd", "#93c5fd", "#86efac", "#1e293b"],
-      accessories: ["glasses", "headphones", "ribbon", "cat_ears", "halo"]
+      outfitSecondaryColors: ["#fff1f2", "#f8fafc", "#ede9fe", "#fef3c7", "#1e293b"],
+      shoesColors: ["#4c0519", "#1e1b4b", "#1e293b", "#f8fafc", "#78350f"],
+      accessories: ["glasses", "headphones", "watch", "ribbon", "cat_ears", "halo"]
     },
     defaults: {
       skinTone: "#fce1cb",
       hairColor: "#4a2c2a",
       hairHighlight: "#7c4a46",
+      hairMaterial: "silky",
       eyeColor: "#db2777",
       outfitColor: "#fda4af",
-      outfitSecondary: "#fff1f2"
+      outfitSecondary: "#fff1f2",
+      shoesColor: "#4c0519"
     }
   },
   {
@@ -9027,7 +9047,10 @@ var AVATAR_CATALOG = [
       hairMaterials: ["silky", "matte", "glossy"],
       eyeColors: ["#38bdf8", "#4f46e5", "#10b981", "#f59e0b", "#e11d48"],
       outfitColors: ["#1e3a8a", "#0f172a", "#0f766e", "#4338ca", "#7f1d1d"],
-      accessories: ["glasses", "headphones", "beanie", "halo"]
+      outfitSecondaryColors: ["#f8fafc", "#cbd5e1", "#e0f2fe", "#fef3c7", "#1e293b"],
+      pantsColors: ["#0f172a", "#1e293b", "#27272a", "#334155", "#1e1b4b"],
+      shoesColors: ["#090d16", "#1e293b", "#475569", "#f8fafc", "#78350f"],
+      accessories: ["glasses", "headphones", "watch", "beanie", "halo"]
     },
     defaults: {
       skinTone: "#f5cbb0",
@@ -9036,7 +9059,9 @@ var AVATAR_CATALOG = [
       hairMaterial: "silky",
       eyeColor: "#38bdf8",
       outfitColor: "#1e3a8a",
-      outfitSecondary: "#f8fafc"
+      outfitSecondary: "#f8fafc",
+      pantsColor: "#0f172a",
+      shoesColor: "#090d16"
     }
   },
   {
@@ -9060,7 +9085,9 @@ var AVATAR_CATALOG = [
       hairMaterials: ["silky", "matte", "glossy"],
       eyeColors: ["#8b5cf6", "#db2777", "#0ea5e9", "#10b981", "#f59e0b"],
       outfitColors: ["#a78bfa", "#f472b6", "#38bdf8", "#34d399", "#312e81"],
-      accessories: ["glasses", "headphones", "ribbon", "cat_ears", "halo"]
+      outfitSecondaryColors: ["#fff1f2", "#f8fafc", "#ede9fe", "#e0f2fe", "#1e293b"],
+      shoesColors: ["#2e1065", "#4c0519", "#1e293b", "#f8fafc", "#78350f"],
+      accessories: ["glasses", "headphones", "watch", "ribbon", "cat_ears", "halo"]
     },
     defaults: {
       skinTone: "#fce0c8",
@@ -9069,7 +9096,8 @@ var AVATAR_CATALOG = [
       hairMaterial: "silky",
       eyeColor: "#8b5cf6",
       outfitColor: "#a78bfa",
-      outfitSecondary: "#fff1f2"
+      outfitSecondary: "#fff1f2",
+      shoesColor: "#2e1065"
     }
   }
 ];
@@ -9077,6 +9105,31 @@ var DEFAULT_AVATAR_ID = "anime-boy-01";
 var HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 var ALLOWED_ACCESSORIES = /* @__PURE__ */ new Set(["glasses", "headphones", "ribbon", "watch", "cat_ears", "beanie", "halo"]);
 var ALLOWED_HAIR_MATERIALS = /* @__PURE__ */ new Set(["silky", "matte", "glossy"]);
+var ALLOWED_SKIN_SUBSURFACE = /* @__PURE__ */ new Set(["natural", "warm", "porcelain", "off"]);
+var ALLOWED_EYE_STYLES = /* @__PURE__ */ new Set(["natural", "luminous", "cyber", "arcane"]);
+var ALLOWED_EYE_GAZE = /* @__PURE__ */ new Set(["camera", "study", "idle", "off"]);
+var ALLOWED_FABRIC_PRESETS = /* @__PURE__ */ new Set(["cotton", "silk", "techwear", "leather", "royal"]);
+var ALLOWED_ACCESSORY_FINISHES = /* @__PURE__ */ new Set(["standard", "clearcoat", "iridescent", "metallic"]);
+var ALLOWED_EMBLEM_DECALS = /* @__PURE__ */ new Set(["none", "focus_crest", "monarch_sigil", "cyber_node", "scholar_star"]);
+var ALLOWED_AURA_PRESETS = /* @__PURE__ */ new Set([
+  "none",
+  "minimal",
+  "shadow",
+  "arcane",
+  "frost",
+  "flame",
+  "nature",
+  "celestial",
+  "cybernetic"
+]);
+var ALLOWED_STUDIO_ENVS = /* @__PURE__ */ new Set([
+  "premium_studio",
+  "fantasy_studio",
+  "cyberpunk_studio",
+  "warm_editorial",
+  "ocean_studio"
+]);
+var ALLOWED_EXPRESSIONS = /* @__PURE__ */ new Set(["neutral", "smile", "focused", "surprised", "talking"]);
 function getAvatarCatalogEntry(avatarId) {
   return AVATAR_CATALOG.find((e) => e.id === avatarId && e.available) || AVATAR_CATALOG[0];
 }
@@ -9108,24 +9161,46 @@ function validateAndSanitizeAvatarConfig(raw) {
   const hairMat = typeof cust.hairMaterial === "string" && ALLOWED_HAIR_MATERIALS.has(cust.hairMaterial) ? cust.hairMaterial : entry.defaults.hairMaterial || "silky";
   const primaryHex = safeColor(cust.outfitPrimary ?? cust.outfitColor, entry.defaults.outfitColor);
   const eyeHex = safeColor(cust.irisColor ?? cust.eyeColor, entry.defaults.eyeColor);
+  const safeEnum = (val, allowed) => typeof val === "string" && allowed.has(val) ? val : void 0;
+  const hairHighlightIntensity = typeof cust.hairHighlightIntensity === "number" && Number.isFinite(cust.hairHighlightIntensity) ? Math.max(0, Math.min(1, Number(cust.hairHighlightIntensity.toFixed(2)))) : void 0;
+  const customization = {
+    hairstyle: typeof cust.hairstyle === "string" ? cust.hairstyle.slice(0, 32) : void 0,
+    hairColor: safeColor(cust.hairColor, entry.defaults.hairColor),
+    hairMaterial: hairMat,
+    eyeColor: eyeHex,
+    irisColor: eyeHex,
+    outfit: typeof cust.outfit === "string" ? cust.outfit.slice(0, 32) : void 0,
+    outfitColor: primaryHex,
+    outfitPrimary: primaryHex,
+    outfitSecondary: safeOptionalColor(cust.outfitSecondary, entry.defaults.outfitSecondary),
+    pantsColor: safeOptionalColor(cust.pantsColor, entry.defaults.pantsColor),
+    shoesColor: safeOptionalColor(cust.shoesColor, entry.defaults.shoesColor),
+    accessories
+  };
+  if (hairHighlightIntensity !== void 0) customization.hairHighlightIntensity = hairHighlightIntensity;
+  const skinSub = safeEnum(cust.skinSubsurface, ALLOWED_SKIN_SUBSURFACE);
+  if (skinSub) customization.skinSubsurface = skinSub;
+  const eyeStyle = safeEnum(cust.eyeStyle, ALLOWED_EYE_STYLES);
+  if (eyeStyle) customization.eyeStyle = eyeStyle;
+  const eyeGaze = safeEnum(cust.eyeGazeMode, ALLOWED_EYE_GAZE);
+  if (eyeGaze) customization.eyeGazeMode = eyeGaze;
+  const fabric = safeEnum(cust.fabricPreset, ALLOWED_FABRIC_PRESETS);
+  if (fabric) customization.fabricPreset = fabric;
+  const accFinish = safeEnum(cust.accessoryFinish, ALLOWED_ACCESSORY_FINISHES);
+  if (accFinish) customization.accessoryFinish = accFinish;
+  const emblem = safeEnum(cust.emblemDecal, ALLOWED_EMBLEM_DECALS);
+  if (emblem) customization.emblemDecal = emblem;
+  const aura = safeEnum(cust.auraPreset, ALLOWED_AURA_PRESETS);
+  if (aura) customization.auraPreset = aura;
+  const studioEnv = safeEnum(cust.studioEnvironment, ALLOWED_STUDIO_ENVS);
+  if (studioEnv) customization.studioEnvironment = studioEnv;
+  const expression = safeEnum(cust.expression, ALLOWED_EXPRESSIONS);
+  if (expression) customization.expression = expression;
   return {
     avatarId: entry.id,
     modelUrl: entry.modelUrl,
     // Authoritative catalog URL only
-    customization: {
-      hairstyle: typeof cust.hairstyle === "string" ? cust.hairstyle.slice(0, 32) : void 0,
-      hairColor: safeColor(cust.hairColor, entry.defaults.hairColor),
-      hairMaterial: hairMat,
-      eyeColor: eyeHex,
-      irisColor: eyeHex,
-      outfit: typeof cust.outfit === "string" ? cust.outfit.slice(0, 32) : void 0,
-      outfitColor: primaryHex,
-      outfitPrimary: primaryHex,
-      outfitSecondary: safeOptionalColor(cust.outfitSecondary, entry.defaults.outfitSecondary),
-      pantsColor: safeOptionalColor(cust.pantsColor, entry.defaults.pantsColor),
-      shoesColor: safeOptionalColor(cust.shoesColor, entry.defaults.shoesColor),
-      accessories
-    },
+    customization,
     updatedAt: typeof obj.updatedAt === "number" && Number.isFinite(obj.updatedAt) ? obj.updatedAt : Date.now()
   };
 }
@@ -21814,7 +21889,7 @@ function isDurableFirebaseUserId(userId) {
   if (!userId || typeof userId !== "string") return false;
   const trimmed = userId.trim();
   if (!trimmed) return false;
-  if (trimmed.startsWith("guest_") || trimmed.startsWith("gst_") || trimmed === "usr_guest" || trimmed === "default_user") {
+  if (trimmed.startsWith("guest_") || trimmed.startsWith("gst_") || trimmed === "usr_guest" || trimmed === "default_user" || trimmed === "usr_atif_default") {
     return false;
   }
   return true;
@@ -23361,7 +23436,17 @@ function unlockSkillNode(state, unlockedSkillIds, skillId) {
   if (node.requiresSkillId && !unlockedSkillIds.includes(node.requiresSkillId)) {
     return { status: "missing_dependency", state, unlockedSkillIds };
   }
-  const available = state.skillPointsTotal - state.skillPointsSpent;
+  const levelInfo = calculateUnifiedLevelProgress(state.overallXp);
+  const effectiveTotal = Math.max(
+    0,
+    Math.floor(Number.isFinite(state.skillPointsTotal) ? state.skillPointsTotal : 0),
+    computeRetroactiveSkillPoints(levelInfo.overallLevel)
+  );
+  const safeSpent = Math.max(
+    0,
+    Math.floor(Number.isFinite(state.skillPointsSpent) ? state.skillPointsSpent : 0)
+  );
+  const available = Math.max(0, effectiveTotal - safeSpent);
   if (available < node.costPoints) {
     return { status: "insufficient_points", state, unlockedSkillIds };
   }
@@ -23369,7 +23454,8 @@ function unlockSkillNode(state, unlockedSkillIds, skillId) {
     status: "unlocked",
     state: {
       ...state,
-      skillPointsSpent: state.skillPointsSpent + node.costPoints
+      skillPointsTotal: effectiveTotal,
+      skillPointsSpent: safeSpent + node.costPoints
     },
     unlockedSkillIds: [...unlockedSkillIds, node.id]
   };
@@ -23753,11 +23839,13 @@ function extractValidIsoTimestamp(...candidates) {
   }
   return (/* @__PURE__ */ new Date()).toISOString();
 }
-function computeVerifiedLegacyCoinCap(db, userId) {
+function computeVerifiedLegacyCoinCap(db, userId, state) {
   const verifiedTopics = getVerifiedTopics(db, userId);
   const verifiedFocus = getVerifiedFocusSessions(db, userId);
   const verifiedTasks = getVerifiedTasks(db, userId);
-  const derived = verifiedFocus.length * 25 + verifiedTopics.length * 20 + verifiedTasks.length * 10;
+  const dbDerived = verifiedFocus.length * 25 + verifiedTopics.length * 20 + verifiedTasks.length * 10;
+  const stateDerived = state?.character?.branchStats ? Math.max(0, Number(state.character.branchStats.combat?.verifiedFocusSessions || 0)) * 25 + Math.max(0, Number(state.character.branchStats.academic?.topicsMastered || 0)) * 20 + Math.max(0, Number(state.character.branchStats.combat?.tasksCompleted || 0)) * 10 : 0;
+  const derived = Math.max(dbDerived, stateDerived);
   return Math.min(MAX_LEGACY_COIN_MIGRATION_CEILING, Math.max(0, Math.floor(derived)));
 }
 function buildBaselineUnifiedServerState(db, userId) {
@@ -24427,20 +24515,21 @@ function buildUnifiedProfileResponse(state, nowIso = (/* @__PURE__ */ new Date()
 }
 async function recordServerUnifiedEvent(db, userId, event) {
   const timezone = getUserTimezone(db, userId);
-  const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId);
   const verification = await verifyUnifiedEventAgainstDatabase(db, userId, event);
   if (!verification.ok) {
     const current = await loadUnifiedServerState(db, userId);
+    const cap = computeVerifiedLegacyCoinCap(db, userId, current);
     return {
       status: "ineligible",
       reason: verification.reason || "unverified_source_record",
       xpAwarded: 0,
       coinsAwarded: 0,
-      profile: buildUnifiedProfileResponse(current, (/* @__PURE__ */ new Date()).toISOString(), timezone, maxAllowedLegacyCoins)
+      profile: buildUnifiedProfileResponse(current, (/* @__PURE__ */ new Date()).toISOString(), timezone, cap)
     };
   }
   return runUnifiedStateMutation(db, userId, (current, tz) => {
     const serverOccurredAt = verification.verifiedOccurredAt || (/* @__PURE__ */ new Date()).toISOString();
+    const currentCap = computeVerifiedLegacyCoinCap(db, userId, current);
     const normalizedEvent = {
       ...event,
       ownerUid: userId,
@@ -24462,7 +24551,7 @@ async function recordServerUnifiedEvent(db, userId, event) {
           reason: applyRes.reason,
           xpAwarded: 0,
           coinsAwarded: 0,
-          profile: buildUnifiedProfileResponse(current, serverOccurredAt, tz, maxAllowedLegacyCoins)
+          profile: buildUnifiedProfileResponse(current, serverOccurredAt, tz, currentCap)
         }
       };
     }
@@ -24478,7 +24567,7 @@ async function recordServerUnifiedEvent(db, userId, event) {
           reason: "duplicate_canonical_source_coin_key",
           xpAwarded: 0,
           coinsAwarded: 0,
-          profile: buildUnifiedProfileResponse(current, serverOccurredAt, tz, maxAllowedLegacyCoins)
+          profile: buildUnifiedProfileResponse(current, serverOccurredAt, tz, currentCap)
         }
       };
     }
@@ -24507,6 +24596,7 @@ async function recordServerUnifiedEvent(db, userId, event) {
       quests: nextQuests,
       rpgState: nextRpgState
     };
+    const nextCap = computeVerifiedLegacyCoinCap(db, userId, nextState);
     return {
       next: nextState,
       changed: true,
@@ -24514,7 +24604,7 @@ async function recordServerUnifiedEvent(db, userId, event) {
         status: "applied",
         xpAwarded: applyRes.xpAwarded,
         coinsAwarded,
-        profile: buildUnifiedProfileResponse(nextState, serverOccurredAt, tz, maxAllowedLegacyCoins)
+        profile: buildUnifiedProfileResponse(nextState, serverOccurredAt, tz, nextCap)
       }
     };
   }, {
@@ -24624,9 +24714,13 @@ async function syncLegacyAwardIntoUnifiedState(db, userId, params) {
   });
 }
 async function migrateServerLegacyHunterCoins(db, userId, legacyCoins) {
-  const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId);
+  const initialCap = computeVerifiedLegacyCoinCap(db, userId);
   const requested = Math.max(0, Math.floor(Number.isFinite(legacyCoins) ? legacyCoins : 0));
   return runUnifiedStateMutation(db, userId, (current) => {
+    const maxAllowedLegacyCoins = Math.max(
+      initialCap,
+      computeVerifiedLegacyCoinCap(db, userId, current)
+    );
     if (current.wallet.legacyCoinsMigrated) {
       return {
         next: current,
@@ -24672,9 +24766,9 @@ async function migrateServerLegacyHunterCoins(db, userId, legacyCoins) {
   });
 }
 async function completeServerPromotionTrial(db, userId) {
-  const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId);
   return runUnifiedStateMutation(db, userId, (current, tz) => {
     const rankRes = resolveUnifiedRankStage(current.character);
+    const currentCap = computeVerifiedLegacyCoinCap(db, userId, current);
     if (current.character.completedTrialStageIds.includes(rankRes.stage.id)) {
       return {
         next: current,
@@ -24682,7 +24776,7 @@ async function completeServerPromotionTrial(db, userId) {
         result: {
           status: "already_completed",
           promotedToStageId: rankRes.stage.id,
-          profile: buildUnifiedProfileResponse(current, (/* @__PURE__ */ new Date()).toISOString(), tz, maxAllowedLegacyCoins)
+          profile: buildUnifiedProfileResponse(current, (/* @__PURE__ */ new Date()).toISOString(), tz, currentCap)
         }
       };
     }
@@ -24693,7 +24787,7 @@ async function completeServerPromotionTrial(db, userId) {
         result: {
           status: "not_eligible",
           promotedToStageId: rankRes.stage.id,
-          profile: buildUnifiedProfileResponse(current, (/* @__PURE__ */ new Date()).toISOString(), tz, maxAllowedLegacyCoins)
+          profile: buildUnifiedProfileResponse(current, (/* @__PURE__ */ new Date()).toISOString(), tz, currentCap)
         }
       };
     }
@@ -24702,13 +24796,14 @@ async function completeServerPromotionTrial(db, userId) {
       ...current,
       character: promotedChar
     };
+    const nextCap = computeVerifiedLegacyCoinCap(db, userId, nextState);
     return {
       next: nextState,
       changed: true,
       result: {
         status: "completed",
         promotedToStageId: promotedChar.currentStageId,
-        profile: buildUnifiedProfileResponse(nextState, (/* @__PURE__ */ new Date()).toISOString(), tz, maxAllowedLegacyCoins)
+        profile: buildUnifiedProfileResponse(nextState, (/* @__PURE__ */ new Date()).toISOString(), tz, nextCap)
       }
     };
   });
@@ -24819,16 +24914,16 @@ async function equipServerCosmeticItem(db, userId, slot, itemId) {
   });
 }
 async function unlockServerSkillNode(db, userId, skillId) {
-  const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId);
   return runUnifiedStateMutation(db, userId, (current, tz) => {
     const res = unlockSkillNode(current.character, current.rpgState.unlockedSkillIds, skillId);
     if (res.status !== "unlocked") {
+      const cap2 = computeVerifiedLegacyCoinCap(db, userId, current);
       return {
         next: current,
         changed: false,
         result: {
           status: res.status,
-          profile: buildUnifiedProfileResponse(current, (/* @__PURE__ */ new Date()).toISOString(), tz, maxAllowedLegacyCoins)
+          profile: buildUnifiedProfileResponse(current, (/* @__PURE__ */ new Date()).toISOString(), tz, cap2)
         }
       };
     }
@@ -24840,12 +24935,13 @@ async function unlockServerSkillNode(db, userId, skillId) {
         unlockedSkillIds: res.unlockedSkillIds
       }
     };
+    const cap = computeVerifiedLegacyCoinCap(db, userId, nextState);
     return {
       next: nextState,
       changed: true,
       result: {
         status: "unlocked",
-        profile: buildUnifiedProfileResponse(nextState, (/* @__PURE__ */ new Date()).toISOString(), tz, maxAllowedLegacyCoins)
+        profile: buildUnifiedProfileResponse(nextState, (/* @__PURE__ */ new Date()).toISOString(), tz, cap)
       }
     };
   });
@@ -25642,6 +25738,141 @@ async function seedBaselineGamificationStateOnce(db, userId, confirmed) {
     );
   }
 }
+function computeMonotonicBaselineReconciliation(params) {
+  const now = params.now ?? /* @__PURE__ */ new Date();
+  const nowIso = now.toISOString();
+  const computed = computeGamificationFromRealData({
+    userId: params.userId,
+    tasks: params.records.tasks,
+    focusSessions: params.records.focusSessions,
+    subjects: params.records.subjects,
+    topics: params.records.topics,
+    studyPlanTasks: params.records.studyPlanTasks,
+    studyRevisions: params.records.studyRevisions,
+    studyGoals: params.records.studyGoals,
+    habits: params.records.habits,
+    bills: params.records.bills,
+    savingsGoals: params.records.savingsGoals,
+    timezone: params.records.timezone || DEFAULT_TIMEZONE,
+    now
+  });
+  const authoritativeBaselineXp = Math.max(0, Math.floor(computed.profile.totalXP));
+  const prevUnifiedXp = Math.max(
+    0,
+    Math.floor(params.existingUnifiedState?.character?.overallXp ?? 0)
+  );
+  const prevProfileXp = Math.max(0, Math.floor(params.existingProfile?.totalXP ?? 0));
+  const targetXp = Math.max(prevUnifiedXp, prevProfileXp, authoritativeBaselineXp);
+  const xpDelta = targetXp - prevUnifiedXp;
+  if (xpDelta <= 0 && prevProfileXp >= targetXp) {
+    return {
+      reconciled: false,
+      xpDelta: 0,
+      previousOverallXp: prevUnifiedXp,
+      currentOverallXp: prevUnifiedXp,
+      authoritativeBaselineXp,
+      nextUnifiedState: params.existingUnifiedState,
+      nextProfile: params.existingProfile
+    };
+  }
+  const levelInfo = calculateUnifiedLevelProgress(targetXp);
+  const baseUnified = params.existingUnifiedState ?? buildSeededBaselineBundle(params.userId, params.records, now).bundle.unifiedState;
+  const nextChar = {
+    ...baseUnified.character,
+    overallXp: targetXp,
+    overallLevel: levelInfo.overallLevel,
+    skillPointsTotal: Math.max(
+      baseUnified.character.skillPointsTotal,
+      computeRetroactiveSkillPoints(levelInfo.overallLevel)
+    )
+  };
+  nextChar.currentStageId = resolveUnifiedRankStage(nextChar).stage.id;
+  const nextUnifiedState = {
+    ...baseUnified,
+    character: nextChar,
+    updatedAt: nowIso
+  };
+  const baseProfile = params.existingProfile ?? computed.profile;
+  const nextProfile = {
+    ...baseProfile,
+    totalXP: Math.max(baseProfile.totalXP, targetXp),
+    level: Math.max(baseProfile.level, levelInfo.overallLevel)
+  };
+  return {
+    reconciled: true,
+    xpDelta,
+    previousOverallXp: prevUnifiedXp,
+    currentOverallXp: targetXp,
+    authoritativeBaselineXp,
+    nextUnifiedState,
+    nextProfile
+  };
+}
+async function reconcileServerUnifiedXpWithBaseline(db, userId) {
+  if (!isDurableFirebaseUserId(userId)) {
+    throw new GamificationPersistenceError(
+      "Authenticated user ID is required to reconcile server baseline."
+    );
+  }
+  if (!hasServiceAccountCredentials()) {
+    throw new GamificationPersistenceError(
+      isProductionRuntime3() ? "Firebase Admin credentials missing in production; cannot reconcile server baseline." : "Firebase Admin credentials are not configured in this environment."
+    );
+  }
+  const now = /* @__PURE__ */ new Date();
+  const nowIso = now.toISOString();
+  const { records } = await loadUserBaselineSourceRecordsFromFirestore(userId);
+  const adminDb = getAdminFirestore();
+  const stateRef = adminDb.collection("users").doc(userId).collection("gamification").doc("state");
+  let txResult;
+  try {
+    txResult = await adminDb.runTransaction(async (tx) => {
+      const snap = await tx.get(stateRef);
+      const rawDoc = snap.exists ? snap.data() : null;
+      const rawUnified = rawDoc?.unifiedState && typeof rawDoc.unifiedState === "object" ? rawDoc.unifiedState : null;
+      if (rawUnified?.ownerUid && rawUnified.ownerUid !== userId) {
+        throw new GamificationPersistenceError(
+          "Cross-user gamification state ownership mismatch detected."
+        );
+      }
+      const existingProfile = rawDoc?.profile && typeof rawDoc.profile === "object" ? rawDoc.profile : null;
+      const baselineState = buildSeededBaselineBundle(userId, records, now).bundle.unifiedState;
+      const existingUnifiedState = rawUnified ? normalizeUnifiedServerState(rawUnified, baselineState, records.timezone || DEFAULT_TIMEZONE) : null;
+      const rec = computeMonotonicBaselineReconciliation({
+        userId,
+        records,
+        existingUnifiedState,
+        existingProfile,
+        now
+      });
+      if (rec.reconciled && rec.nextUnifiedState && rec.nextProfile) {
+        tx.set(
+          stateRef,
+          {
+            profile: rec.nextProfile,
+            unifiedState: rec.nextUnifiedState,
+            lastBaselineReconciledAt: nowIso,
+            updatedAt: nowIso
+          },
+          { merge: true }
+        );
+      }
+      return rec;
+    });
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) throw err;
+    const msg = err instanceof Error ? err.message : "unknown transaction error";
+    throw new GamificationPersistenceError(`Reconciliation transaction failed: ${msg}`);
+  }
+  if (txResult.reconciled && txResult.nextUnifiedState && txResult.nextProfile) {
+    db.gamificationProfiles = db.gamificationProfiles || [];
+    const idx = db.gamificationProfiles.findIndex((p) => p.userId === userId);
+    if (idx >= 0) db.gamificationProfiles[idx] = txResult.nextProfile;
+    else db.gamificationProfiles.push(txResult.nextProfile);
+    cacheMemoryUnifiedState(userId, txResult.nextUnifiedState);
+  }
+  return txResult;
+}
 
 // server/routes/gamification.routes.ts
 var gamificationRouter = Router6();
@@ -25740,7 +25971,7 @@ gamificationRouter.get("/gamification/unified-profile", asyncHandler(async (req,
     const db = dbService.getRawDatabase();
     const state = await loadUnifiedServerState(db, userId);
     const timezone = getUserTimezone(db, userId);
-    const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId);
+    const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId, state);
     res.setHeader("Cache-Control", "no-store");
     res.json(buildUnifiedProfileResponse(state, (/* @__PURE__ */ new Date()).toISOString(), timezone, maxAllowedLegacyCoins));
   } catch (err) {
@@ -25812,7 +26043,7 @@ gamificationRouter.post("/gamification/seed-baseline", asyncHandler(async (req, 
       return;
     }
     const timezone = getUserTimezone(db, userId);
-    const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId);
+    const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId, result.unifiedState);
     res.json({
       status: result.status,
       seeded: true,
@@ -25830,6 +26061,50 @@ gamificationRouter.post("/gamification/seed-baseline", asyncHandler(async (req, 
       return;
     }
     res.status(500).json({ error: "Failed to seed server gamification baseline" });
+  }
+}));
+gamificationRouter.post("/gamification/reconcile-baseline", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: "Authentication required", code: "AUTH_REQUIRED" });
+    return;
+  }
+  try {
+    const db = dbService.getRawDatabase();
+    const rec = await reconcileServerUnifiedXpWithBaseline(db, userId);
+    const state = rec.nextUnifiedState ?? await loadUnifiedServerState(db, userId);
+    if (state.ownerUid && state.ownerUid !== userId) {
+      res.status(403).json({ error: "Account ownership mismatch", code: "OWNERSHIP_MISMATCH" });
+      return;
+    }
+    const timezone = getUserTimezone(db, userId);
+    const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId, state);
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      reconciled: rec.reconciled,
+      xpDelta: rec.xpDelta,
+      previousOverallXp: rec.previousOverallXp,
+      currentOverallXp: rec.currentOverallXp,
+      authoritativeBaselineXp: rec.authoritativeBaselineXp,
+      profile: buildUnifiedProfileResponse(state, (/* @__PURE__ */ new Date()).toISOString(), timezone, maxAllowedLegacyCoins)
+    });
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      const lower = err.message.toLowerCase();
+      if (lower.includes("ownership mismatch")) {
+        res.status(403).json({ error: err.message, code: "OWNERSHIP_MISMATCH" });
+        return;
+      }
+      if (lower.includes("aborted") || lower.includes("conflict") || lower.includes("contention")) {
+        res.status(409).json({ error: err.message, code: "RECONCILIATION_CONFLICT" });
+        return;
+      }
+      res.status(503).json({ error: err.message, code: "SERVER_STATE_UNAVAILABLE" });
+      return;
+    }
+    const safeMsg = err instanceof Error ? err.message : "Failed to reconcile gamification baseline";
+    console.error("[gamification/reconcile-baseline] unexpected error:", safeMsg);
+    res.status(500).json({ error: safeMsg, code: "RECONCILIATION_FAILED" });
   }
 }));
 gamificationRouter.post("/gamification/unified-event", asyncHandler(async (req, res) => {
@@ -25897,7 +26172,7 @@ gamificationRouter.get("/gamification/unified-wallet", asyncHandler(async (req, 
       relicCatalog: RELIC_EXCHANGE_CATALOG,
       canonicalCatalog: CANONICAL_ITEM_CATALOG,
       catalogVersion: CANONICAL_CATALOG_VERSION,
-      maxAllowedLegacyCoins: computeVerifiedLegacyCoinCap(db, userId)
+      maxAllowedLegacyCoins: computeVerifiedLegacyCoinCap(db, userId, state)
     });
   } catch (err) {
     if (err instanceof GamificationPersistenceError) {
@@ -26261,7 +26536,7 @@ gamificationRouter.get("/gamification/unified-quests", asyncHandler(async (req, 
     const db = dbService.getRawDatabase();
     const state = await loadUnifiedServerState(db, userId);
     const timezone = getUserTimezone(db, userId);
-    const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId);
+    const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId, state);
     const profile = buildUnifiedProfileResponse(state, (/* @__PURE__ */ new Date()).toISOString(), timezone, maxAllowedLegacyCoins);
     res.setHeader("Cache-Control", "no-store");
     res.json({
@@ -34003,6 +34278,1396 @@ dailyMissionRotationRouter.post(
   })
 );
 
+// src/features/dailyMissionEngine/engine/collegeScheduleEngine.ts
+init_dateTime();
+
+// src/context/timerStore.ts
+import { useRef, useSyncExternalStore } from "react";
+var DEFAULT_TIMER_SNAPSHOT = {
+  timerEngine: "pomodoro",
+  timerMode: "work",
+  timeLeft: 25 * 60,
+  totalDuration: 25 * 60,
+  stopwatchElapsed: 0,
+  isRunning: false
+};
+var currentSnapshot = { ...DEFAULT_TIMER_SNAPSHOT };
+
+// src/features/dailyMissionEngine/engine/collegeScheduleEngine.ts
+var WEEKDAYS = [0, 1, 2, 3, 4, 5, 6];
+function createDefaultWeekdaySchedule(enabled) {
+  return {
+    enabled,
+    startTime: "09:00",
+    endTime: "16:30",
+    commuteBeforeMinutes: 30,
+    commuteAfterMinutes: 30,
+    blocks: enabled ? [
+      {
+        id: "morning-lectures",
+        title: "Morning Lectures",
+        kind: "college_class",
+        startTime: "09:00",
+        endTime: "12:30",
+        allowMissions: false
+      },
+      {
+        id: "lunch",
+        title: "Lunch Break",
+        kind: "lunch_break",
+        startTime: "12:30",
+        endTime: "13:30",
+        allowMissions: false
+      },
+      {
+        id: "afternoon-labs",
+        title: "Afternoon Classes & Labs",
+        kind: "college_class",
+        startTime: "13:30",
+        endTime: "16:30",
+        allowMissions: false
+      }
+    ] : []
+  };
+}
+function createDefaultCollegeScheduleConfig(timezone = "Asia/Kolkata") {
+  return {
+    enabled: false,
+    collegeName: "",
+    timezone,
+    campusMode: "full_campus",
+    collegeModePaused: false,
+    campusMicroMissionConfig: {
+      enabled: false,
+      maxDurationMinutes: 15,
+      minTimeBeforeNextClassMinutes: 10,
+      walkingBufferMinutes: 5,
+      prepBufferMinutes: 5
+    },
+    activeWeekdays: [1, 2, 3, 4, 5],
+    weekdaySchedules: {
+      0: createDefaultWeekdaySchedule(false),
+      1: createDefaultWeekdaySchedule(true),
+      2: createDefaultWeekdaySchedule(true),
+      3: createDefaultWeekdaySchedule(true),
+      4: createDefaultWeekdaySchedule(true),
+      5: createDefaultWeekdaySchedule(true),
+      6: createDefaultWeekdaySchedule(false)
+    },
+    holidays: [],
+    examDays: [],
+    exceptions: [],
+    version: 1,
+    updatedAt: (/* @__PURE__ */ new Date(0)).toISOString()
+  };
+}
+function normalizeCollegeScheduleConfig(raw, fallbackTimezone = "Asia/Kolkata") {
+  const base = createDefaultCollegeScheduleConfig(
+    raw?.timezone || fallbackTimezone
+  );
+  if (!raw || typeof raw !== "object") return base;
+  const weekdaySchedules = { ...base.weekdaySchedules };
+  for (const day of WEEKDAYS) {
+    const incomingDay = raw.weekdaySchedules?.[day];
+    if (incomingDay && typeof incomingDay === "object") {
+      weekdaySchedules[day] = {
+        ...base.weekdaySchedules[day],
+        ...incomingDay,
+        blocks: Array.isArray(incomingDay.blocks) ? incomingDay.blocks.map((b) => ({ ...b })) : base.weekdaySchedules[day].blocks
+      };
+    }
+  }
+  return {
+    ...base,
+    ...raw,
+    timezone: raw.timezone || base.timezone,
+    activeWeekdays: Array.isArray(raw.activeWeekdays) ? raw.activeWeekdays.filter(
+      (d) => WEEKDAYS.includes(d)
+    ) : base.activeWeekdays,
+    weekdaySchedules,
+    holidays: Array.isArray(raw.holidays) ? raw.holidays : [],
+    examDays: Array.isArray(raw.examDays) ? raw.examDays : [],
+    exceptions: Array.isArray(raw.exceptions) ? raw.exceptions : [],
+    version: typeof raw.version === "number" && raw.version > 0 ? raw.version : 1,
+    updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : base.updatedAt
+  };
+}
+function mergeCollegeScheduleConfigs(local, incoming) {
+  const localTime = Date.parse(local.updatedAt || "") || 0;
+  const incomingTime = Date.parse(incoming.updatedAt || "") || 0;
+  const primary = incoming.version > local.version || incoming.version === local.version && incomingTime >= localTime ? incoming : local;
+  const secondary = primary === incoming ? local : incoming;
+  const exceptionMap = /* @__PURE__ */ new Map();
+  for (const ex of secondary.exceptions) exceptionMap.set(ex.id, ex);
+  for (const ex of primary.exceptions) exceptionMap.set(ex.id, ex);
+  const holidayMap = /* @__PURE__ */ new Map();
+  for (const h of secondary.holidays) holidayMap.set(h.id, h);
+  for (const h of primary.holidays) holidayMap.set(h.id, h);
+  const historyMap = /* @__PURE__ */ new Map();
+  for (const item of secondary.changeHistory ?? []) historyMap.set(item.id, item);
+  for (const item of primary.changeHistory ?? []) historyMap.set(item.id, item);
+  return normalizeCollegeScheduleConfig({
+    ...primary,
+    version: Math.max(local.version, incoming.version),
+    updatedAt: incomingTime >= localTime ? incoming.updatedAt : local.updatedAt,
+    exceptions: Array.from(exceptionMap.values()),
+    holidays: Array.from(holidayMap.values()),
+    changeHistory: Array.from(historyMap.values())
+  });
+}
+
+// src/features/dailyMissionEngine/engine/personalRoutineEngine.ts
+init_dateTime();
+function mergePersonalRoutineConfigs(local, incoming) {
+  const localMs = Date.parse(local.updatedAt || "") || 0;
+  const incomingMs = Date.parse(incoming.updatedAt || "") || 0;
+  const primary = incoming.version > local.version || incoming.version === local.version && incomingMs >= localMs ? incoming : local;
+  const overrideMap = /* @__PURE__ */ new Map();
+  for (const o of local.quickBusyOverrides ?? []) overrideMap.set(o.id, o);
+  for (const inc of incoming.quickBusyOverrides ?? []) {
+    const cur = overrideMap.get(inc.id);
+    if (!cur || inc.version > cur.version || inc.version === cur.version && (Date.parse(inc.updatedAt) || 0) >= (Date.parse(cur.updatedAt) || 0)) {
+      overrideMap.set(inc.id, inc);
+    }
+  }
+  return {
+    ...primary,
+    quickBusyOverrides: Array.from(overrideMap.values()),
+    version: Math.max(local.version, incoming.version),
+    updatedAt: incomingMs >= localMs ? incoming.updatedAt : local.updatedAt
+  };
+}
+
+// src/features/dailyMissionEngine/engine/classOutcomeEngine.ts
+function mergeClassOutcomeStores(local, incoming) {
+  const mergedOutcomes = {
+    ...local.outcomes
+  };
+  for (const [id, inc] of Object.entries(incoming.outcomes)) {
+    const cur = mergedOutcomes[id];
+    if (!cur || inc.version > cur.version || inc.version === cur.version && (Date.parse(inc.updatedAt) || 0) >= (Date.parse(cur.updatedAt) || 0)) {
+      mergedOutcomes[id] = inc;
+    }
+  }
+  const mergedFollowUps = {
+    ...local.followUps
+  };
+  for (const [id, inc] of Object.entries(incoming.followUps)) {
+    const cur = mergedFollowUps[id];
+    if (!cur || inc.version > cur.version || inc.version === cur.version && (Date.parse(inc.updatedAt) || 0) >= (Date.parse(cur.updatedAt) || 0)) {
+      mergedFollowUps[id] = inc;
+    }
+  }
+  return {
+    uid: local.uid || incoming.uid,
+    outcomes: mergedOutcomes,
+    followUps: mergedFollowUps,
+    version: Math.max(local.version, incoming.version),
+    updatedAt: (Date.parse(incoming.updatedAt) || 0) >= (Date.parse(local.updatedAt) || 0) ? incoming.updatedAt : local.updatedAt
+  };
+}
+
+// server/lifeOsSyncService.ts
+var MAX_SYNC_PAYLOAD_BYTES = 250 * 1024;
+var MEMORY_BUCKETS = /* @__PURE__ */ new Map();
+function getMemoryBucket(uid) {
+  let b = MEMORY_BUCKETS.get(uid);
+  if (!b) {
+    b = {
+      collegeSchedule: null,
+      personalRoutine: null,
+      classOutcomes: null,
+      preferences: null,
+      dailyMissionConfig: null,
+      objectives: {},
+      templates: {},
+      overrides: {}
+    };
+    MEMORY_BUCKETS.set(uid, b);
+  }
+  return b;
+}
+function validatePayloadSecurityAndSize(payload) {
+  if (payload === null || typeof payload !== "object") {
+    return { ok: false, reason: "Payload must be an object." };
+  }
+  const json = JSON.stringify(payload);
+  if (Buffer.byteLength(json, "utf8") > MAX_SYNC_PAYLOAD_BYTES) {
+    return { ok: false, reason: "Payload exceeds Spark-safe size cap (250 KB)." };
+  }
+  if (/"(__proto__|constructor|prototype)"\s*:/.test(json)) {
+    return { ok: false, reason: "Disallowed prototype keys in payload." };
+  }
+  if (/(bearer\s+[a-z0-9\-._~+/]+=*|sk-[a-z0-9]{16,}|ghp_[a-z0-9]{20,})/i.test(json)) {
+    return { ok: false, reason: "Credential or token patterns cannot be synced." };
+  }
+  return { ok: true };
+}
+var LifeOsPersistenceError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.statusCode = 503;
+    this.name = "LifeOsPersistenceError";
+  }
+};
+function isProductionRuntime4() {
+  return process.env.VERCEL === "1" || Boolean(process.env.VERCEL_ENV);
+}
+function shouldUseFirestore2(userId) {
+  if (hasServiceAccountCredentials() && isDurableFirebaseUserId(userId)) {
+    return true;
+  }
+  if (isDurableFirebaseUserId(userId) && isProductionRuntime4()) {
+    throw new LifeOsPersistenceError(
+      "Firebase Admin credentials missing in production; refusing volatile in-memory fallback for Life OS sync."
+    );
+  }
+  return false;
+}
+async function getLifeOsSyncBundle(userId, options = {}) {
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const include = new Set(
+    options.includeCategories && options.includeCategories.length > 0 ? options.includeCategories : [
+      "college_schedule",
+      "personal_routine",
+      "class_outcomes",
+      "life_os_preferences",
+      "daily_mission_config",
+      "life_os_objectives",
+      "life_os_templates",
+      "life_os_overrides"
+    ]
+  );
+  if (!shouldUseFirestore2(userId)) {
+    const b = getMemoryBucket(userId);
+    return {
+      uid: userId,
+      collegeSchedule: include.has("college_schedule") ? b.collegeSchedule : null,
+      personalRoutine: include.has("personal_routine") ? b.personalRoutine : null,
+      classOutcomes: include.has("class_outcomes") ? b.classOutcomes : null,
+      preferences: include.has("life_os_preferences") ? b.preferences : null,
+      dailyMissionConfig: include.has("daily_mission_config") ? b.dailyMissionConfig : null,
+      objectives: include.has("life_os_objectives") ? Object.values(b.objectives) : [],
+      templates: include.has("life_os_templates") ? Object.values(b.templates) : [],
+      overrides: include.has("life_os_overrides") ? Object.values(b.overrides) : [],
+      completeness: { complete: true, truncatedCategories: [], nextCursors: {} },
+      source: "memory_dev",
+      fetchedAt: nowIso
+    };
+  }
+  const db = getAdminFirestore();
+  const userRef = db.collection("users").doc(userId);
+  const pageSize = Math.max(1, Math.min(200, options.pageSize ?? 100));
+  const cursors = options.cursors ?? {};
+  const queryPaged = async (colName, cursorKey) => {
+    let q = userRef.collection(colName).orderBy("__name__");
+    const cursor = cursors[cursorKey];
+    if (cursor) {
+      q = q.startAfter(cursor);
+    }
+    const snap = await q.limit(pageSize + 1).get();
+    const hasMore = snap.docs.length > pageSize;
+    const docs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    const nextCursor = hasMore && docs.length > 0 ? docs[docs.length - 1].id : null;
+    return { docs, hasMore, nextCursor };
+  };
+  const [
+    collegeSnap,
+    routineSnap,
+    prefsSnap,
+    missionCfgSnap,
+    outcomesPage,
+    followUpsPage,
+    objectivesPage,
+    templatesPage,
+    overridesPage
+  ] = await Promise.all([
+    include.has("college_schedule") ? userRef.collection("settings").doc("college_schedule_v1").get() : Promise.resolve(null),
+    include.has("personal_routine") ? userRef.collection("settings").doc("personal_routine_v1").get() : Promise.resolve(null),
+    include.has("life_os_preferences") ? userRef.collection("settings").doc("life_os_preferences_v1").get() : Promise.resolve(null),
+    include.has("daily_mission_config") ? userRef.collection("settings").doc("daily_mission_config_v1").get() : Promise.resolve(null),
+    include.has("class_outcomes") ? queryPaged("class_outcomes", "class_outcomes") : Promise.resolve(null),
+    include.has("class_outcomes") || include.has("class_follow_ups") ? queryPaged("class_follow_ups", "class_follow_ups") : Promise.resolve(null),
+    include.has("life_os_objectives") ? queryPaged("life_os_objectives", "life_os_objectives") : Promise.resolve(null),
+    include.has("life_os_templates") ? queryPaged("life_os_templates", "life_os_templates") : Promise.resolve(null),
+    include.has("life_os_overrides") ? queryPaged("life_os_overrides", "life_os_overrides") : Promise.resolve(null)
+  ]);
+  const truncatedCategories = [];
+  const nextCursors = {};
+  const outcomes = {};
+  for (const d of outcomesPage?.docs ?? []) {
+    outcomes[d.id] = d.data();
+  }
+  const followUps = {};
+  for (const d of followUpsPage?.docs ?? []) {
+    followUps[d.id] = d.data();
+  }
+  if (outcomesPage?.hasMore) {
+    truncatedCategories.push("class_outcomes");
+    nextCursors.class_outcomes = outcomesPage.nextCursor;
+  }
+  if (followUpsPage?.hasMore) {
+    truncatedCategories.push("class_follow_ups");
+    nextCursors.class_follow_ups = followUpsPage.nextCursor;
+  }
+  if (objectivesPage?.hasMore) {
+    truncatedCategories.push("life_os_objectives");
+    nextCursors.life_os_objectives = objectivesPage.nextCursor;
+  }
+  if (templatesPage?.hasMore) {
+    truncatedCategories.push("life_os_templates");
+    nextCursors.life_os_templates = templatesPage.nextCursor;
+  }
+  if (overridesPage?.hasMore) {
+    truncatedCategories.push("life_os_overrides");
+    nextCursors.life_os_overrides = overridesPage.nextCursor;
+  }
+  const classOutcomes = (outcomesPage?.docs.length ?? 0) > 0 || (followUpsPage?.docs.length ?? 0) > 0 ? {
+    uid: userId,
+    outcomes,
+    followUps,
+    version: 1,
+    updatedAt: nowIso
+  } : null;
+  return {
+    uid: userId,
+    collegeSchedule: collegeSnap?.exists ? collegeSnap.data() : null,
+    personalRoutine: routineSnap?.exists ? routineSnap.data() : null,
+    classOutcomes,
+    preferences: prefsSnap?.exists ? prefsSnap.data() : null,
+    dailyMissionConfig: missionCfgSnap?.exists ? missionCfgSnap.data() : null,
+    objectives: (objectivesPage?.docs ?? []).map((d) => d.data()),
+    templates: (templatesPage?.docs ?? []).map((d) => d.data()),
+    overrides: (overridesPage?.docs ?? []).map((d) => d.data()),
+    completeness: {
+      complete: truncatedCategories.length === 0,
+      truncatedCategories,
+      nextCursors
+    },
+    source: "firestore",
+    fetchedAt: nowIso
+  };
+}
+async function saveCollegeScheduleCloud(userId, incoming) {
+  const check = validatePayloadSecurityAndSize(incoming);
+  if (!check.ok) {
+    throw new Error(check.reason);
+  }
+  const normalizedIncoming = { ...incoming };
+  if (!shouldUseFirestore2(userId)) {
+    const b = getMemoryBucket(userId);
+    const existing = b.collegeSchedule;
+    const conflictDetected = Boolean(
+      existing && existing.version > normalizedIncoming.version
+    );
+    const merged = existing ? mergeCollegeScheduleConfigs(existing, normalizedIncoming) : normalizedIncoming;
+    b.collegeSchedule = merged;
+    return { ok: true, saved: merged, conflictDetected };
+  }
+  const ref = getAdminFirestore().collection("users").doc(userId).collection("settings").doc("college_schedule_v1");
+  return getAdminFirestore().runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const existing = snap.exists ? snap.data() : null;
+    const conflictDetected = Boolean(existing && existing.version > normalizedIncoming.version);
+    const merged = existing ? mergeCollegeScheduleConfigs(existing, normalizedIncoming) : normalizedIncoming;
+    tx.set(ref, merged);
+    return { ok: true, saved: merged, conflictDetected };
+  });
+}
+async function savePersonalRoutineCloud(userId, incoming) {
+  const check = validatePayloadSecurityAndSize(incoming);
+  if (!check.ok) {
+    throw new Error(check.reason);
+  }
+  const nowMs = Date.now();
+  const activeQuickBusy = (incoming.quickBusyOverrides ?? []).filter(
+    (ov) => !ov.cancelledAtIso && Date.parse(ov.expiresAtIso) > nowMs
+  );
+  const normalizedIncoming = {
+    ...incoming,
+    quickBusyOverrides: activeQuickBusy
+  };
+  if (!shouldUseFirestore2(userId)) {
+    const b = getMemoryBucket(userId);
+    const existing = b.personalRoutine;
+    const conflictDetected = Boolean(
+      existing && existing.version > normalizedIncoming.version
+    );
+    const merged = existing ? mergePersonalRoutineConfigs(existing, normalizedIncoming) : normalizedIncoming;
+    b.personalRoutine = merged;
+    return { ok: true, saved: merged, conflictDetected };
+  }
+  const ref = getAdminFirestore().collection("users").doc(userId).collection("settings").doc("personal_routine_v1");
+  return getAdminFirestore().runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const existing = snap.exists ? snap.data() : null;
+    const conflictDetected = Boolean(existing && existing.version > normalizedIncoming.version);
+    const merged = existing ? mergePersonalRoutineConfigs(existing, normalizedIncoming) : normalizedIncoming;
+    tx.set(ref, merged);
+    return { ok: true, saved: merged, conflictDetected };
+  });
+}
+async function saveClassOutcomesCloud(userId, incoming) {
+  const check = validatePayloadSecurityAndSize(incoming);
+  if (!check.ok) {
+    throw new Error(check.reason);
+  }
+  const normalizedIncoming = { ...incoming, uid: userId };
+  const incomingOutcomeKeys = Object.keys(normalizedIncoming.outcomes);
+  const incomingFollowUpKeys = Object.keys(normalizedIncoming.followUps);
+  if (incomingOutcomeKeys.length === 0 && incomingFollowUpKeys.length === 0) {
+    return { ok: true, saved: normalizedIncoming, writtenDocs: 0 };
+  }
+  if (!shouldUseFirestore2(userId)) {
+    const b = getMemoryBucket(userId);
+    const existing2 = b.classOutcomes;
+    const merged2 = existing2 ? mergeClassOutcomeStores(existing2, normalizedIncoming) : normalizedIncoming;
+    b.classOutcomes = merged2;
+    const writtenDocs2 = Object.keys(merged2.outcomes).length + Object.keys(merged2.followUps).length;
+    return { ok: true, saved: merged2, writtenDocs: writtenDocs2 };
+  }
+  const db = getAdminFirestore();
+  const userRef = db.collection("users").doc(userId);
+  const outcomeRefs = incomingOutcomeKeys.map((id) => userRef.collection("class_outcomes").doc(id));
+  const followUpRefs = incomingFollowUpKeys.map((id) => userRef.collection("class_follow_ups").doc(id));
+  const existingOutcomes = {};
+  const existingFollowUps = {};
+  const allRefs = [...outcomeRefs, ...followUpRefs];
+  for (let i = 0; i < allRefs.length; i += 100) {
+    const chunk = allRefs.slice(i, i + 100);
+    if (chunk.length === 0) continue;
+    const snaps = await db.getAll(...chunk);
+    for (const s of snaps) {
+      if (!s.exists) continue;
+      if (s.ref.parent.id === "class_outcomes") {
+        existingOutcomes[s.id] = s.data();
+      } else if (s.ref.parent.id === "class_follow_ups") {
+        existingFollowUps[s.id] = s.data();
+      }
+    }
+  }
+  const hasExisting = Object.keys(existingOutcomes).length > 0 || Object.keys(existingFollowUps).length > 0;
+  const existing = hasExisting ? {
+    uid: userId,
+    outcomes: existingOutcomes,
+    followUps: existingFollowUps,
+    version: 1,
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+  } : null;
+  const merged = existing ? mergeClassOutcomeStores(existing, normalizedIncoming) : normalizedIncoming;
+  const batch = db.batch();
+  let writtenDocs = 0;
+  for (const [occId, rec] of Object.entries(merged.outcomes)) {
+    if (!existing || JSON.stringify(existing.outcomes[occId]) !== JSON.stringify(rec)) {
+      batch.set(userRef.collection("class_outcomes").doc(occId), rec);
+      writtenDocs += 1;
+    }
+  }
+  for (const [fId, fRec] of Object.entries(merged.followUps)) {
+    if (!existing || JSON.stringify(existing.followUps[fId]) !== JSON.stringify(fRec)) {
+      batch.set(userRef.collection("class_follow_ups").doc(fId), fRec);
+      writtenDocs += 1;
+    }
+  }
+  if (writtenDocs > 0) {
+    await batch.commit();
+  }
+  return { ok: true, saved: merged, writtenDocs };
+}
+async function saveLifeOsPreferencesCloud(userId, incoming) {
+  const check = validatePayloadSecurityAndSize(incoming);
+  if (!check.ok) throw new Error(check.reason);
+  const clean = { ...incoming, uid: userId };
+  if (!shouldUseFirestore2(userId)) {
+    const b = getMemoryBucket(userId);
+    if (!b.preferences || clean.version >= b.preferences.version) {
+      b.preferences = clean;
+    }
+    return { ok: true, saved: b.preferences };
+  }
+  const ref = getAdminFirestore().collection("users").doc(userId).collection("settings").doc("life_os_preferences_v1");
+  return getAdminFirestore().runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const existing = snap.exists ? snap.data() : null;
+    if (existing && existing.version > clean.version) {
+      return { ok: true, saved: existing };
+    }
+    tx.set(ref, clean);
+    return { ok: true, saved: clean };
+  });
+}
+async function saveDailyMissionConfigCloud(userId, incoming) {
+  const check = validatePayloadSecurityAndSize(incoming);
+  if (!check.ok) throw new Error(check.reason);
+  const clean = { ...incoming, uid: userId };
+  if (!shouldUseFirestore2(userId)) {
+    const b = getMemoryBucket(userId);
+    if (!b.dailyMissionConfig || clean.version >= b.dailyMissionConfig.version) {
+      b.dailyMissionConfig = clean;
+    }
+    return { ok: true, saved: b.dailyMissionConfig };
+  }
+  const ref = getAdminFirestore().collection("users").doc(userId).collection("settings").doc("daily_mission_config_v1");
+  return getAdminFirestore().runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const existing = snap.exists ? snap.data() : null;
+    if (existing && existing.version > clean.version) {
+      return { ok: true, saved: existing };
+    }
+    tx.set(ref, clean);
+    return { ok: true, saved: clean };
+  });
+}
+async function saveLifeOsObjectivesCloud(userId, objectives) {
+  const check = validatePayloadSecurityAndSize(objectives);
+  if (!check.ok) throw new Error(check.reason);
+  if (!shouldUseFirestore2(userId)) {
+    const b = getMemoryBucket(userId);
+    for (const obj of objectives) {
+      if (!obj.id) continue;
+      const prev = b.objectives[obj.id];
+      if (!prev || obj.version >= prev.version) {
+        b.objectives[obj.id] = { ...obj, uid: userId };
+      }
+    }
+    return { ok: true, count: objectives.length };
+  }
+  const db = getAdminFirestore();
+  const batch = db.batch();
+  for (const obj of objectives.slice(0, 100)) {
+    if (!obj.id) continue;
+    batch.set(
+      db.collection("users").doc(userId).collection("life_os_objectives").doc(obj.id),
+      { ...obj, uid: userId }
+    );
+  }
+  await batch.commit();
+  return { ok: true, count: objectives.length };
+}
+async function saveLifeOsTemplatesCloud(userId, templates) {
+  const check = validatePayloadSecurityAndSize(templates);
+  if (!check.ok) throw new Error(check.reason);
+  if (!shouldUseFirestore2(userId)) {
+    const b = getMemoryBucket(userId);
+    for (const tpl of templates) {
+      if (!tpl.id) continue;
+      const prev = b.templates[tpl.id];
+      if (!prev || tpl.version >= prev.version) {
+        b.templates[tpl.id] = { ...tpl, uid: userId };
+      }
+    }
+    return { ok: true, count: templates.length };
+  }
+  const db = getAdminFirestore();
+  const batch = db.batch();
+  for (const tpl of templates.slice(0, 100)) {
+    if (!tpl.id) continue;
+    batch.set(
+      db.collection("users").doc(userId).collection("life_os_templates").doc(tpl.id),
+      { ...tpl, uid: userId }
+    );
+  }
+  await batch.commit();
+  return { ok: true, count: templates.length };
+}
+async function saveLifeOsOverridesCloud(userId, overrides) {
+  const check = validatePayloadSecurityAndSize(overrides);
+  if (!check.ok) throw new Error(check.reason);
+  if (!shouldUseFirestore2(userId)) {
+    const b = getMemoryBucket(userId);
+    for (const ov of overrides) {
+      if (!ov.missionId) continue;
+      const prev = b.overrides[ov.missionId];
+      if (!prev || ov.version >= prev.version) {
+        b.overrides[ov.missionId] = { ...ov, uid: userId };
+      }
+    }
+    return { ok: true, count: overrides.length };
+  }
+  const db = getAdminFirestore();
+  const batch = db.batch();
+  for (const ov of overrides.slice(0, 100)) {
+    if (!ov.missionId) continue;
+    batch.set(
+      db.collection("users").doc(userId).collection("life_os_overrides").doc(ov.missionId),
+      { ...ov, uid: userId }
+    );
+  }
+  await batch.commit();
+  return { ok: true, count: overrides.length };
+}
+async function runSafeLocalToCloudMigration(userId, payload) {
+  const outcomes = [];
+  const pendingVerify = /* @__PURE__ */ new Map();
+  const runCat = async (category, hasData, fn, verifyAgainstBundle) => {
+    if (!hasData) {
+      outcomes.push({ category, status: "skipped_empty", verified: false });
+      return;
+    }
+    try {
+      const conflictDetected = await fn();
+      outcomes.push({
+        category,
+        status: conflictDetected ? "merged_cloud_newer" : "migrated",
+        verified: false
+      });
+      pendingVerify.set(category, () => verifyAgainstBundle(latestBundle));
+    } catch (err) {
+      outcomes.push({
+        category,
+        status: "failed",
+        verified: false,
+        error: err instanceof Error ? err.message : "Migration failed"
+      });
+    }
+  };
+  let latestBundle;
+  let savedCollege = null;
+  let savedRoutine = null;
+  let savedOutcomes = null;
+  let savedPrefs = null;
+  let savedMissionCfg = null;
+  await runCat(
+    "college_schedule",
+    Boolean(payload.collegeSchedule),
+    async () => {
+      const res = await saveCollegeScheduleCloud(userId, payload.collegeSchedule);
+      savedCollege = res.saved;
+      return res.conflictDetected;
+    },
+    (b) => Boolean(
+      b.uid === userId && b.collegeSchedule && savedCollege && JSON.stringify(b.collegeSchedule) === JSON.stringify(savedCollege)
+    )
+  );
+  await runCat(
+    "personal_routine",
+    Boolean(payload.personalRoutine),
+    async () => {
+      const res = await savePersonalRoutineCloud(userId, payload.personalRoutine);
+      savedRoutine = res.saved;
+      return res.conflictDetected;
+    },
+    (b) => Boolean(
+      b.uid === userId && b.personalRoutine && savedRoutine && JSON.stringify(b.personalRoutine) === JSON.stringify(savedRoutine)
+    )
+  );
+  await runCat(
+    "class_outcomes",
+    Boolean(
+      payload.classOutcomes && (Object.keys(payload.classOutcomes.outcomes).length > 0 || Object.keys(payload.classOutcomes.followUps).length > 0)
+    ),
+    async () => {
+      const res = await saveClassOutcomesCloud(userId, payload.classOutcomes);
+      savedOutcomes = res.saved;
+      return false;
+    },
+    (b) => {
+      if (b.uid !== userId || !b.classOutcomes || !savedOutcomes) return false;
+      const inOutcomes = Object.entries(savedOutcomes.outcomes);
+      const inFollowUps = Object.entries(savedOutcomes.followUps);
+      return inOutcomes.every(
+        ([k, expected]) => JSON.stringify(b.classOutcomes.outcomes[k]) === JSON.stringify(expected)
+      ) && inFollowUps.every(
+        ([k, expected]) => JSON.stringify(b.classOutcomes.followUps[k]) === JSON.stringify(expected)
+      );
+    }
+  );
+  await runCat(
+    "life_os_preferences",
+    Boolean(payload.preferences),
+    async () => {
+      const res = await saveLifeOsPreferencesCloud(userId, payload.preferences);
+      savedPrefs = res.saved;
+      return false;
+    },
+    (b) => Boolean(
+      b.uid === userId && b.preferences && savedPrefs && JSON.stringify(b.preferences) === JSON.stringify(savedPrefs)
+    )
+  );
+  await runCat(
+    "daily_mission_config",
+    Boolean(payload.dailyMissionConfig),
+    async () => {
+      const res = await saveDailyMissionConfigCloud(userId, payload.dailyMissionConfig);
+      savedMissionCfg = res.saved;
+      return false;
+    },
+    (b) => Boolean(
+      b.uid === userId && b.dailyMissionConfig && savedMissionCfg && JSON.stringify(b.dailyMissionConfig) === JSON.stringify(savedMissionCfg)
+    )
+  );
+  await runCat(
+    "life_os_objectives",
+    Boolean(payload.objectives && payload.objectives.length > 0),
+    async () => {
+      if (payload.objectives.some((o) => !o.id || !o.id.trim())) {
+        throw new Error("Every Life OS objective must have a valid id.");
+      }
+      await saveLifeOsObjectivesCloud(userId, payload.objectives);
+      return false;
+    },
+    (b) => {
+      if (b.uid !== userId) return false;
+      const byId = new Map(
+        b.objectives.filter((o) => o.uid === userId).map((o) => [o.id, o])
+      );
+      return payload.objectives.every((o) => {
+        const cloud = byId.get(o.id);
+        return Boolean(cloud && cloud.version >= o.version && cloud.title === o.title);
+      });
+    }
+  );
+  await runCat(
+    "life_os_templates",
+    Boolean(payload.templates && payload.templates.length > 0),
+    async () => {
+      if (payload.templates.some((t) => !t.id || !t.id.trim())) {
+        throw new Error("Every Life OS template must have a valid id.");
+      }
+      await saveLifeOsTemplatesCloud(userId, payload.templates);
+      return false;
+    },
+    (b) => {
+      if (b.uid !== userId) return false;
+      const byId = new Map(
+        b.templates.filter((t) => t.uid === userId).map((t) => [t.id, t])
+      );
+      return payload.templates.every((t) => {
+        const cloud = byId.get(t.id);
+        return Boolean(cloud && cloud.version >= t.version && cloud.title === t.title);
+      });
+    }
+  );
+  await runCat(
+    "life_os_overrides",
+    Boolean(payload.overrides && payload.overrides.length > 0),
+    async () => {
+      if (payload.overrides.some((ov) => !ov.missionId || !ov.missionId.trim())) {
+        throw new Error("Every Life OS override must have a valid missionId.");
+      }
+      await saveLifeOsOverridesCloud(userId, payload.overrides);
+      return false;
+    },
+    (b) => {
+      if (b.uid !== userId) return false;
+      const byId = new Map(
+        b.overrides.filter((ov) => ov.uid === userId).map((ov) => [ov.missionId, ov])
+      );
+      return payload.overrides.every((ov) => {
+        const cloud = byId.get(ov.missionId);
+        return Boolean(cloud && cloud.version >= ov.version && cloud.action === ov.action);
+      });
+    }
+  );
+  async function getLifeOsSyncBundleAllPages(userId2, includeCategories) {
+    const first = await getLifeOsSyncBundle(userId2, { includeCategories, pageSize: 200 });
+    if (!first.completeness || first.completeness.complete) {
+      return first;
+    }
+    let merged = { ...first };
+    let remainingCats = first.completeness.truncatedCategories;
+    let cursors = first.completeness.nextCursors;
+    const MAX_PAGES = 20;
+    for (let page = 1; page < MAX_PAGES && remainingCats.length > 0; page += 1) {
+      const next = await getLifeOsSyncBundle(userId2, {
+        includeCategories: remainingCats,
+        pageSize: 200,
+        cursors
+      });
+      if (next.classOutcomes) {
+        merged = {
+          ...merged,
+          classOutcomes: {
+            uid: userId2,
+            outcomes: { ...merged.classOutcomes?.outcomes ?? {}, ...next.classOutcomes.outcomes },
+            followUps: { ...merged.classOutcomes?.followUps ?? {}, ...next.classOutcomes.followUps },
+            version: next.classOutcomes.version,
+            updatedAt: next.classOutcomes.updatedAt
+          }
+        };
+      }
+      if (next.objectives.length > 0) {
+        merged = { ...merged, objectives: [...merged.objectives, ...next.objectives] };
+      }
+      if (next.templates.length > 0) {
+        merged = { ...merged, templates: [...merged.templates, ...next.templates] };
+      }
+      if (next.overrides.length > 0) {
+        merged = { ...merged, overrides: [...merged.overrides, ...next.overrides] };
+      }
+      remainingCats = next.completeness?.truncatedCategories ?? [];
+      cursors = next.completeness?.nextCursors ?? {};
+      merged.completeness = next.completeness;
+    }
+    return merged;
+  }
+  const catsToReadBack = Array.from(pendingVerify.keys());
+  latestBundle = catsToReadBack.length > 0 ? await getLifeOsSyncBundleAllPages(userId, catsToReadBack) : await getLifeOsSyncBundle(userId, { includeCategories: ["college_schedule"] });
+  for (const outcome of outcomes) {
+    const checkFn = pendingVerify.get(outcome.category);
+    if (!checkFn) continue;
+    const ok = checkFn();
+    if (ok) {
+      outcome.verified = true;
+    } else {
+      outcome.verified = false;
+      outcome.status = "failed";
+      outcome.error = "Read-back verification failed: persisted cloud record missing or payload mismatch.";
+    }
+  }
+  const complete = outcomes.every((o) => o.status === "skipped_empty" || o.verified);
+  return { complete, outcomes, bundle: latestBundle };
+}
+
+// server/routes/lifeOsSync.routes.ts
+var lifeOsSyncRouter = Router6();
+var syncReadLimiter = rateLimiter({
+  keyPrefix: "life_os_sync_read",
+  windowMs: 6e4,
+  maxRequests: 60
+});
+var syncWriteLimiter = rateLimiter({
+  keyPrefix: "life_os_sync_write",
+  windowMs: 6e4,
+  maxRequests: 60
+});
+lifeOsSyncRouter.get(
+  "/life-os/sync/bundle",
+  syncReadLimiter,
+  asyncHandler(async (req, res) => {
+    const authUser = requireAuthUser(req, res);
+    if (!authUser) return;
+    try {
+      const rawCats = typeof req.query.categories === "string" ? req.query.categories : "";
+      const includeCategories = rawCats ? rawCats.split(",").map((s) => s.trim()).filter(Boolean) : void 0;
+      const rawPageSize = typeof req.query.pageSize === "string" ? Number(req.query.pageSize) : void 0;
+      const pageSize = typeof rawPageSize === "number" && Number.isFinite(rawPageSize) && rawPageSize > 0 ? rawPageSize : void 0;
+      let cursors;
+      if (typeof req.query.cursors === "string" && req.query.cursors.trim()) {
+        try {
+          const parsed = JSON.parse(req.query.cursors);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            cursors = parsed;
+          }
+        } catch {
+          res.status(400).json({ error: "Invalid cursors query parameter" });
+          return;
+        }
+      }
+      const bundle = await getLifeOsSyncBundle(authUser.userId, {
+        includeCategories,
+        pageSize,
+        cursors
+      });
+      res.setHeader("Cache-Control", "no-store");
+      res.json(bundle);
+    } catch (err) {
+      if (err instanceof LifeOsPersistenceError) {
+        res.status(503).json({ error: err.message, code: "PERSISTENCE_UNAVAILABLE" });
+        return;
+      }
+      res.status(500).json({ error: err instanceof Error ? err.message : "Failed to load Life OS bundle" });
+    }
+  })
+);
+lifeOsSyncRouter.put(
+  "/life-os/sync/college-schedule",
+  syncWriteLimiter,
+  asyncHandler(async (req, res) => {
+    const authUser = requireAuthUser(req, res);
+    if (!authUser) return;
+    try {
+      const result = await saveCollegeScheduleCloud(authUser.userId, req.body);
+      res.json(result);
+    } catch (err) {
+      if (err instanceof LifeOsPersistenceError) {
+        res.status(503).json({ error: err.message, code: "PERSISTENCE_UNAVAILABLE" });
+        return;
+      }
+      res.status(400).json({ error: err instanceof Error ? err.message : "Invalid payload" });
+    }
+  })
+);
+lifeOsSyncRouter.put(
+  "/life-os/sync/personal-routine",
+  syncWriteLimiter,
+  asyncHandler(async (req, res) => {
+    const authUser = requireAuthUser(req, res);
+    if (!authUser) return;
+    try {
+      const result = await savePersonalRoutineCloud(authUser.userId, req.body);
+      res.json(result);
+    } catch (err) {
+      if (err instanceof LifeOsPersistenceError) {
+        res.status(503).json({ error: err.message, code: "PERSISTENCE_UNAVAILABLE" });
+        return;
+      }
+      res.status(400).json({ error: err instanceof Error ? err.message : "Invalid payload" });
+    }
+  })
+);
+lifeOsSyncRouter.put(
+  "/life-os/sync/class-outcomes",
+  syncWriteLimiter,
+  asyncHandler(async (req, res) => {
+    const authUser = requireAuthUser(req, res);
+    if (!authUser) return;
+    try {
+      const result = await saveClassOutcomesCloud(authUser.userId, req.body);
+      res.json(result);
+    } catch (err) {
+      if (err instanceof LifeOsPersistenceError) {
+        res.status(503).json({ error: err.message, code: "PERSISTENCE_UNAVAILABLE" });
+        return;
+      }
+      res.status(400).json({ error: err instanceof Error ? err.message : "Invalid payload" });
+    }
+  })
+);
+lifeOsSyncRouter.put(
+  "/life-os/sync/preferences",
+  syncWriteLimiter,
+  asyncHandler(async (req, res) => {
+    const authUser = requireAuthUser(req, res);
+    if (!authUser) return;
+    try {
+      const result = await saveLifeOsPreferencesCloud(authUser.userId, req.body);
+      res.json(result);
+    } catch (err) {
+      if (err instanceof LifeOsPersistenceError) {
+        res.status(503).json({ error: err.message, code: "PERSISTENCE_UNAVAILABLE" });
+        return;
+      }
+      res.status(400).json({ error: err instanceof Error ? err.message : "Invalid payload" });
+    }
+  })
+);
+lifeOsSyncRouter.put(
+  "/life-os/sync/daily-mission-config",
+  syncWriteLimiter,
+  asyncHandler(async (req, res) => {
+    const authUser = requireAuthUser(req, res);
+    if (!authUser) return;
+    try {
+      const result = await saveDailyMissionConfigCloud(authUser.userId, req.body);
+      res.json(result);
+    } catch (err) {
+      if (err instanceof LifeOsPersistenceError) {
+        res.status(503).json({ error: err.message, code: "PERSISTENCE_UNAVAILABLE" });
+        return;
+      }
+      res.status(400).json({ error: err instanceof Error ? err.message : "Invalid payload" });
+    }
+  })
+);
+lifeOsSyncRouter.put(
+  "/life-os/sync/objectives",
+  syncWriteLimiter,
+  asyncHandler(async (req, res) => {
+    const authUser = requireAuthUser(req, res);
+    if (!authUser) return;
+    try {
+      const items = Array.isArray(req.body?.objectives) ? req.body.objectives : [];
+      const result = await saveLifeOsObjectivesCloud(authUser.userId, items);
+      res.json(result);
+    } catch (err) {
+      if (err instanceof LifeOsPersistenceError) {
+        res.status(503).json({ error: err.message, code: "PERSISTENCE_UNAVAILABLE" });
+        return;
+      }
+      res.status(400).json({ error: err instanceof Error ? err.message : "Invalid payload" });
+    }
+  })
+);
+lifeOsSyncRouter.put(
+  "/life-os/sync/templates",
+  syncWriteLimiter,
+  asyncHandler(async (req, res) => {
+    const authUser = requireAuthUser(req, res);
+    if (!authUser) return;
+    try {
+      const items = Array.isArray(req.body?.templates) ? req.body.templates : [];
+      const result = await saveLifeOsTemplatesCloud(authUser.userId, items);
+      res.json(result);
+    } catch (err) {
+      if (err instanceof LifeOsPersistenceError) {
+        res.status(503).json({ error: err.message, code: "PERSISTENCE_UNAVAILABLE" });
+        return;
+      }
+      res.status(400).json({ error: err instanceof Error ? err.message : "Invalid payload" });
+    }
+  })
+);
+lifeOsSyncRouter.put(
+  "/life-os/sync/overrides",
+  syncWriteLimiter,
+  asyncHandler(async (req, res) => {
+    const authUser = requireAuthUser(req, res);
+    if (!authUser) return;
+    try {
+      const items = Array.isArray(req.body?.overrides) ? req.body.overrides : [];
+      const result = await saveLifeOsOverridesCloud(authUser.userId, items);
+      res.json(result);
+    } catch (err) {
+      if (err instanceof LifeOsPersistenceError) {
+        res.status(503).json({ error: err.message, code: "PERSISTENCE_UNAVAILABLE" });
+        return;
+      }
+      res.status(400).json({ error: err instanceof Error ? err.message : "Invalid payload" });
+    }
+  })
+);
+lifeOsSyncRouter.post(
+  "/life-os/sync/migrate",
+  syncWriteLimiter,
+  asyncHandler(async (req, res) => {
+    const authUser = requireAuthUser(req, res);
+    if (!authUser) return;
+    try {
+      const result = await runSafeLocalToCloudMigration(authUser.userId, req.body || {});
+      res.json(result);
+    } catch (err) {
+      if (err instanceof LifeOsPersistenceError) {
+        res.status(503).json({ error: err.message, code: "PERSISTENCE_UNAVAILABLE" });
+        return;
+      }
+      res.status(400).json({ error: err instanceof Error ? err.message : "Migration failed" });
+    }
+  })
+);
+
+// server/youtubeLearningHubService.ts
+var VIDEO_ID_REGEX = /^[A-Za-z0-9_-]{11}$/;
+var PLAYLIST_ID_REGEX = /^[A-Za-z0-9_-]{10,64}$/;
+var MAX_PLAYLIST_ITEMS = 200;
+var VIDEO_BATCH_SIZE = 50;
+var CACHE_TTL_MS2 = 12 * 60 * 60 * 1e3;
+var MAX_CACHE_ENTRIES = 250;
+var playlistCache = /* @__PURE__ */ new Map();
+var videoCache = /* @__PURE__ */ new Map();
+function isValidYouTubeVideoId(id) {
+  return typeof id === "string" && VIDEO_ID_REGEX.test(id.trim());
+}
+function isValidYouTubePlaylistId(id) {
+  return typeof id === "string" && PLAYLIST_ID_REGEX.test(id.trim());
+}
+function parseIso8601DurationSeconds(iso) {
+  if (typeof iso !== "string") return 0;
+  const trimmed = iso.trim();
+  if (!trimmed) return 0;
+  const match = /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/i.exec(trimmed);
+  if (!match) return 0;
+  const days = match[1] ? Number(match[1]) : 0;
+  const hours = match[2] ? Number(match[2]) : 0;
+  const minutes = match[3] ? Number(match[3]) : 0;
+  const seconds = match[4] ? Number(match[4]) : 0;
+  if ([days, hours, minutes, seconds].some((n) => !Number.isFinite(n) || n < 0)) {
+    return 0;
+  }
+  return days * 86400 + hours * 3600 + minutes * 60 + seconds;
+}
+function chunkVideoIds(ids, size = VIDEO_BATCH_SIZE) {
+  const safeSize = Math.max(1, Math.min(50, Math.floor(size)));
+  const out = [];
+  for (let i = 0; i < ids.length; i += safeSize) {
+    out.push(ids.slice(i, i + safeSize));
+  }
+  return out;
+}
+function setBoundedCache(map, key, value, nowMs) {
+  if (map.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey) map.delete(oldestKey);
+  }
+  map.set(key, { value, expiresAtMs: nowMs + CACHE_TTL_MS2 });
+}
+function getServerApiKey() {
+  const raw = process.env.YOUTUBE_DATA_API_KEY;
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+async function classifyUpstreamFailure(res) {
+  if (res.status === 429) {
+    return { reason: "quota_exceeded", message: "YouTube API rate/quota limit reached." };
+  }
+  if (res.status === 404) {
+    return { reason: "not_found", message: "Playlist or video not found or private." };
+  }
+  if (res.status === 403) {
+    try {
+      const body = await res.json();
+      const firstReason = body?.error?.errors?.[0]?.reason || "";
+      if (firstReason.toLowerCase().includes("quota") || firstReason.toLowerCase().includes("ratelimit")) {
+        return { reason: "quota_exceeded", message: "YouTube Data API daily quota exceeded." };
+      }
+    } catch {
+    }
+    return { reason: "upstream_error", message: "YouTube Data API access denied." };
+  }
+  return { reason: "upstream_error", message: `YouTube Data API returned HTTP ${res.status}.` };
+}
+function pickThumbnail(thumbnails) {
+  const url = thumbnails?.medium?.url || thumbnails?.default?.url;
+  return typeof url === "string" && url.startsWith("https://") ? url : null;
+}
+async function fetchYouTubeVideosBatch(params) {
+  const fetchImpl = params.fetchImpl ?? fetch;
+  const videosById = /* @__PURE__ */ new Map();
+  const validIds = Array.from(new Set(params.videoIds.filter(isValidYouTubeVideoId)));
+  const chunks = chunkVideoIds(validIds, VIDEO_BATCH_SIZE);
+  for (const chunk of chunks) {
+    const url = new URL("https://www.googleapis.com/youtube/v3/videos");
+    url.searchParams.set("part", "snippet,contentDetails,status");
+    url.searchParams.set("id", chunk.join(","));
+    url.searchParams.set(
+      "fields",
+      "items(id,snippet(title,channelTitle,thumbnails/medium/url,thumbnails/default/url),contentDetails/duration,status(embeddable,privacyStatus))"
+    );
+    url.searchParams.set("key", params.apiKey);
+    const res = await fetchImpl(url.toString(), { method: "GET" });
+    if (!res.ok) {
+      const fail = await classifyUpstreamFailure(res);
+      return { ok: false, ...fail };
+    }
+    const json = await res.json();
+    for (const item of json.items ?? []) {
+      if (!isValidYouTubeVideoId(item.id)) continue;
+      videosById.set(item.id, {
+        videoId: item.id,
+        title: item.snippet?.title?.trim() || `Video ${item.id}`,
+        channelTitle: item.snippet?.channelTitle?.trim() || "",
+        thumbnailUrl: pickThumbnail(item.snippet?.thumbnails),
+        durationSeconds: parseIso8601DurationSeconds(item.contentDetails?.duration),
+        embeddable: item.status?.embeddable !== false,
+        privacyStatus: item.status?.privacyStatus || "public"
+      });
+    }
+  }
+  return { ok: true, videosById };
+}
+async function getYouTubePlaylistMetadata(params) {
+  const cleanId = typeof params.playlistId === "string" ? params.playlistId.trim() : "";
+  if (!isValidYouTubePlaylistId(cleanId)) {
+    return { available: false, reason: "invalid_id", message: "Invalid YouTube playlist ID." };
+  }
+  const nowMs = params.nowMs ?? Date.now();
+  if (!params.forceRefresh) {
+    const cached = playlistCache.get(cleanId);
+    if (cached && cached.expiresAtMs > nowMs) {
+      return { available: true, cached: true, data: cached.value };
+    }
+  }
+  const apiKey = params.apiKeyOverride !== void 0 ? params.apiKeyOverride : getServerApiKey();
+  if (!apiKey) {
+    return {
+      available: false,
+      reason: "missing_api_key",
+      message: "YouTube Data API v3 is not configured on the server; using V1 IFrame mode."
+    };
+  }
+  const fetchImpl = params.fetchImpl ?? fetch;
+  try {
+    const plUrl = new URL("https://www.googleapis.com/youtube/v3/playlists");
+    plUrl.searchParams.set("part", "snippet,contentDetails");
+    plUrl.searchParams.set("id", cleanId);
+    plUrl.searchParams.set(
+      "fields",
+      "items(id,snippet(title,channelTitle,thumbnails/medium/url,thumbnails/default/url),contentDetails/itemCount)"
+    );
+    plUrl.searchParams.set("key", apiKey);
+    const plRes = await fetchImpl(plUrl.toString(), { method: "GET" });
+    if (!plRes.ok) {
+      const fail = await classifyUpstreamFailure(plRes);
+      return { available: false, ...fail };
+    }
+    const plJson = await plRes.json();
+    const plItem = plJson.items?.[0];
+    if (!plItem) {
+      return {
+        available: false,
+        reason: "not_found",
+        message: "Playlist not found or is private."
+      };
+    }
+    const orderedEntries = [];
+    let pageToken;
+    while (orderedEntries.length < MAX_PLAYLIST_ITEMS) {
+      const itemsUrl = new URL("https://www.googleapis.com/youtube/v3/playlistItems");
+      itemsUrl.searchParams.set("part", "snippet,contentDetails");
+      itemsUrl.searchParams.set("playlistId", cleanId);
+      itemsUrl.searchParams.set("maxResults", "50");
+      itemsUrl.searchParams.set(
+        "fields",
+        "nextPageToken,items(snippet(title,thumbnails/medium/url,thumbnails/default/url,resourceId/videoId),contentDetails/videoId)"
+      );
+      if (pageToken) itemsUrl.searchParams.set("pageToken", pageToken);
+      itemsUrl.searchParams.set("key", apiKey);
+      const itemsRes = await fetchImpl(itemsUrl.toString(), { method: "GET" });
+      if (!itemsRes.ok) {
+        const fail = await classifyUpstreamFailure(itemsRes);
+        return { available: false, ...fail };
+      }
+      const itemsJson = await itemsRes.json();
+      for (const item of itemsJson.items ?? []) {
+        const vid = item.contentDetails?.videoId || item.snippet?.resourceId?.videoId;
+        if (!isValidYouTubeVideoId(vid)) continue;
+        orderedEntries.push({
+          videoId: vid,
+          title: item.snippet?.title?.trim() || `Lecture ${orderedEntries.length + 1}`,
+          thumbnailUrl: pickThumbnail(item.snippet?.thumbnails)
+        });
+        if (orderedEntries.length >= MAX_PLAYLIST_ITEMS) break;
+      }
+      if (!itemsJson.nextPageToken) break;
+      pageToken = itemsJson.nextPageToken;
+    }
+    const videoBatch = await fetchYouTubeVideosBatch({
+      videoIds: orderedEntries.map((e) => e.videoId),
+      apiKey,
+      fetchImpl
+    });
+    if (!videoBatch.ok) {
+      return { available: false, reason: videoBatch.reason, message: videoBatch.message };
+    }
+    const videos = orderedEntries.map((entry) => {
+      const details = videoBatch.videosById.get(entry.videoId);
+      if (details) return details;
+      return {
+        videoId: entry.videoId,
+        title: entry.title,
+        channelTitle: plItem.snippet?.channelTitle?.trim() || "",
+        thumbnailUrl: entry.thumbnailUrl,
+        durationSeconds: 0,
+        embeddable: true,
+        privacyStatus: "unknown"
+      };
+    });
+    const totalDurationSeconds = videos.reduce((sum, v) => sum + v.durationSeconds, 0);
+    const metadata = {
+      playlistId: cleanId,
+      title: plItem.snippet?.title?.trim() || `Playlist ${cleanId}`,
+      channelTitle: plItem.snippet?.channelTitle?.trim() || "",
+      thumbnailUrl: pickThumbnail(plItem.snippet?.thumbnails),
+      videoCount: typeof plItem.contentDetails?.itemCount === "number" ? Math.max(plItem.contentDetails.itemCount, videos.length) : videos.length,
+      totalDurationSeconds,
+      videos,
+      fetchedAt: new Date(nowMs).toISOString()
+    };
+    setBoundedCache(playlistCache, cleanId, metadata, nowMs);
+    return { available: true, cached: false, data: metadata };
+  } catch {
+    return {
+      available: false,
+      reason: "upstream_error",
+      message: "Failed to reach YouTube Data API v3."
+    };
+  }
+}
+async function getYouTubeVideoMetadata(params) {
+  const cleanId = typeof params.videoId === "string" ? params.videoId.trim() : "";
+  if (!isValidYouTubeVideoId(cleanId)) {
+    return { available: false, reason: "invalid_id", message: "Invalid YouTube video ID." };
+  }
+  const nowMs = params.nowMs ?? Date.now();
+  if (!params.forceRefresh) {
+    const cached = videoCache.get(cleanId);
+    if (cached && cached.expiresAtMs > nowMs) {
+      return {
+        available: true,
+        cached: true,
+        data: cached.value.data,
+        fetchedAt: cached.value.fetchedAt
+      };
+    }
+  }
+  const apiKey = params.apiKeyOverride !== void 0 ? params.apiKeyOverride : getServerApiKey();
+  if (!apiKey) {
+    return {
+      available: false,
+      reason: "missing_api_key",
+      message: "YouTube Data API v3 is not configured on the server; using V1 IFrame mode."
+    };
+  }
+  try {
+    const batch = await fetchYouTubeVideosBatch({
+      videoIds: [cleanId],
+      apiKey,
+      fetchImpl: params.fetchImpl
+    });
+    if (!batch.ok) {
+      return { available: false, reason: batch.reason, message: batch.message };
+    }
+    const video = batch.videosById.get(cleanId);
+    if (!video) {
+      return {
+        available: false,
+        reason: "not_found",
+        message: "Video not found or is private."
+      };
+    }
+    const fetchedAt = new Date(nowMs).toISOString();
+    setBoundedCache(videoCache, cleanId, { data: video, fetchedAt }, nowMs);
+    return { available: true, cached: false, data: video, fetchedAt };
+  } catch {
+    return {
+      available: false,
+      reason: "upstream_error",
+      message: "Failed to reach YouTube Data API v3."
+    };
+  }
+}
+
+// server/routes/learningHub.routes.ts
+var learningHubRouter = Router6();
+var ytLimiter = rateLimiter({
+  keyPrefix: "learning_hub_youtube",
+  windowMs: 6e4,
+  maxRequests: 30
+});
+learningHubRouter.get(
+  "/learning-hub/youtube/playlist",
+  ytLimiter,
+  asyncHandler(async (req, res) => {
+    const authUser = requireAuthUser(req, res);
+    if (!authUser) return;
+    const playlistId = typeof req.query.playlistId === "string" ? req.query.playlistId.trim() : "";
+    if (!isValidYouTubePlaylistId(playlistId)) {
+      res.status(400).json({
+        available: false,
+        reason: "invalid_id",
+        message: "Invalid playlistId parameter."
+      });
+      return;
+    }
+    const forceRefresh = req.query.refresh === "1" || req.query.refresh === "true";
+    const result = await getYouTubePlaylistMetadata({ playlistId, forceRefresh });
+    res.setHeader("Cache-Control", "private, max-age=300");
+    res.json(result);
+  })
+);
+learningHubRouter.get(
+  "/learning-hub/youtube/video",
+  ytLimiter,
+  asyncHandler(async (req, res) => {
+    const authUser = requireAuthUser(req, res);
+    if (!authUser) return;
+    const videoId = typeof req.query.videoId === "string" ? req.query.videoId.trim() : "";
+    if (!isValidYouTubeVideoId(videoId)) {
+      res.status(400).json({
+        available: false,
+        reason: "invalid_id",
+        message: "Invalid videoId parameter."
+      });
+      return;
+    }
+    const forceRefresh = req.query.refresh === "1" || req.query.refresh === "true";
+    const result = await getYouTubeVideoMetadata({ videoId, forceRefresh });
+    res.setHeader("Cache-Control", "private, max-age=300");
+    res.json(result);
+  })
+);
+
 // server/routes/achievementPassport.routes.ts
 import { Router as Router7 } from "express";
 
@@ -34745,6 +36410,8 @@ apiRouter.use(vaultRouter);
 apiRouter.use(sonGeminiRouter);
 apiRouter.use(intelligenceRouter);
 apiRouter.use(dailyMissionRotationRouter);
+apiRouter.use(lifeOsSyncRouter);
+apiRouter.use(learningHubRouter);
 apiRouter.use((_req, res) => {
   res.status(404).json({ error: "API route not found" });
 });

@@ -40,7 +40,35 @@ lifeOsSyncRouter.get(
     const authUser = requireAuthUser(req, res);
     if (!authUser) return;
     try {
-      const bundle = await getLifeOsSyncBundle(authUser.userId);
+      const rawCats = typeof req.query.categories === 'string' ? req.query.categories : '';
+      const includeCategories = rawCats
+        ? (rawCats
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean) as import('../lifeOsSyncService.js').LifeOsBundleCategory[])
+        : undefined;
+      const rawPageSize = typeof req.query.pageSize === 'string' ? Number(req.query.pageSize) : undefined;
+      const pageSize =
+        typeof rawPageSize === 'number' && Number.isFinite(rawPageSize) && rawPageSize > 0
+          ? rawPageSize
+          : undefined;
+      let cursors: Partial<Record<import('../lifeOsSyncService.js').LifeOsBundleCategory, string | null>> | undefined;
+      if (typeof req.query.cursors === 'string' && req.query.cursors.trim()) {
+        try {
+          const parsed = JSON.parse(req.query.cursors);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            cursors = parsed;
+          }
+        } catch {
+          res.status(400).json({ error: 'Invalid cursors query parameter' });
+          return;
+        }
+      }
+      const bundle = await getLifeOsSyncBundle(authUser.userId, {
+        includeCategories,
+        pageSize,
+        cursors,
+      });
       res.setHeader('Cache-Control', 'no-store');
       res.json(bundle);
     } catch (err) {

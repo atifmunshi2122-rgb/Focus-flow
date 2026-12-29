@@ -13,6 +13,7 @@ import { ProceduralCityBackdrop } from '../scene-effects/ProceduralCityBackdrop.
 import { OceanWaveSurface } from '../scene-effects/OceanWaveSurface.tsx';
 import { RaymarchedVapour } from '../scene-effects/RaymarchedVapour.tsx';
 import { ScenePostProcessing } from '../scene-effects/ScenePostProcessing.tsx';
+import { SCENE_POSTPROCESSING_CONFIGS } from '../../features/rendering/postprocessing/postProcessingConfig.ts';
 
 export interface AvatarStudioEnvironmentProps {
   environmentId: StudioEnvironmentId;
@@ -297,6 +298,11 @@ export const AvatarStudioEnvironment: React.FC<AvatarStudioEnvironmentProps> = (
         tintHex={visualPreset.grading.tintHex}
         tintStrength={visualPreset.grading.tintStrength * 0.65}
         allowSsr={environmentId === 'cyberpunk_studio'}
+        bloomEnabled={SCENE_POSTPROCESSING_CONFIGS.avatar_showcase.bloomEnabled}
+        bloomStrength={SCENE_POSTPROCESSING_CONFIGS.avatar_showcase.bloomStrength}
+        bloomRadius={SCENE_POSTPROCESSING_CONFIGS.avatar_showcase.bloomRadius}
+        bloomThreshold={SCENE_POSTPROCESSING_CONFIGS.avatar_showcase.bloomThreshold}
+        vignetteStrength={SCENE_POSTPROCESSING_CONFIGS.avatar_showcase.vignetteStrength}
       />
     </group>
   );

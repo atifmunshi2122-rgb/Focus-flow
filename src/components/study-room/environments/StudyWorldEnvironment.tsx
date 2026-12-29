@@ -15,6 +15,7 @@ import { GodRayController } from '../../scene-effects/GodRayController.tsx';
 import { VolumetricAtmosphere } from '../../scene-effects/VolumetricAtmosphere.tsx';
 import { AmbientParticleSystem } from '../../scene-effects/AmbientParticleSystem.tsx';
 import { ScenePostProcessing } from '../../scene-effects/ScenePostProcessing.tsx';
+import { SCENE_POSTPROCESSING_CONFIGS } from '../../../features/rendering/postprocessing/postProcessingConfig.ts';
 
 export interface StudyWorldEnvironmentProps {
   customization: RoomCustomization;
@@ -137,6 +138,11 @@ export const StudyWorldEnvironment: React.FC<StudyWorldEnvironmentProps> = ({
         tintHex={preset.grading.tintHex}
         tintStrength={preset.grading.tintStrength}
         allowSsr={false}
+        bloomEnabled={SCENE_POSTPROCESSING_CONFIGS.study_room.bloomEnabled}
+        bloomStrength={SCENE_POSTPROCESSING_CONFIGS.study_room.bloomStrength}
+        bloomRadius={SCENE_POSTPROCESSING_CONFIGS.study_room.bloomRadius}
+        bloomThreshold={SCENE_POSTPROCESSING_CONFIGS.study_room.bloomThreshold}
+        vignetteStrength={SCENE_POSTPROCESSING_CONFIGS.study_room.vignetteStrength}
       />
     </group>
   );

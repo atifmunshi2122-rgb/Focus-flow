@@ -1,7 +1,7 @@
 import type { LearningLectureItem, WatchedSegment } from './types.ts';
 
 export const MAX_PLAUSIBLE_SAMPLE_GAP_MS = 5000;
-export const MAX_CONTINUOUS_PROGRESS_DRIFT_SEC = 2.5;
+export const MAX_CONTINUOUS_PROGRESS_DRIFT_SEC = 1.1;
 export const VERIFIED_COMPLETION_COVERAGE_RATIO = 0.9;
 
 /**

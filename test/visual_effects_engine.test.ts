@@ -212,3 +212,37 @@ test('7. Architecture hygiene: zero Firestore, zero global CSS filters, proper d
   assert.ok(myHomeSrc.includes('<HomeWorldEnvironment'));
   assert.ok(studyRoomSrc.includes('<StudyWorldEnvironment'));
 });
+
+test('8. Modular rendering architecture: extended PBR materials, volumetric labeling, scene presets, and WebGL fallback', async () => {
+  const {
+    EXTENDED_PBR_MATERIALS,
+    resolveExtendedMaterialSpec,
+    resolveVolumetricConfig,
+    buildSceneRenderPreset,
+    detectRendererBackend,
+    SCENE_POSTPROCESSING_CONFIGS,
+  } = await import('../src/features/rendering/index.ts');
+
+  for (const id of ['gold', 'silver', 'black_chrome', 'carbon_fiber', 'crystal', 'leather', 'fabric', 'marble', 'emissive_energy'] as const) {
+    assert.ok(EXTENDED_PBR_MATERIALS[id]);
+    const spec = resolveExtendedMaterialSpec(id);
+    assert.equal(spec.id, id);
+  }
+  assert.ok(EXTENDED_PBR_MATERIALS.crystal.transmission > 0.5);
+  assert.ok((EXTENDED_PBR_MATERIALS.fabric.sheen ?? 0) > 0.5);
+
+  const ultraVol = resolveVolumetricConfig('ultra', false);
+  assert.equal(ultraVol.raymarchTechnique, 'raymarched_glsl');
+  assert.equal(ultraVol.lightShaftTechnique, 'fresnel_shaft_approximation');
+  const lowVol = resolveVolumetricConfig('low', false);
+  assert.equal(lowVol.raymarchedVapourEnabled, false);
+  assert.equal(lowVol.lightShaftsEnabled, false);
+
+  const passportPreset = buildSceneRenderPreset('achievement_passport', 'ultra', false);
+  assert.equal(passportPreset.lighting.shadowMapSize, 2048);
+  assert.equal(passportPreset.postprocessing.allowSsr, true);
+  assert.equal(SCENE_POSTPROCESSING_CONFIGS.study_room.allowSsr, false);
+
+  const backend = detectRendererBackend();
+  assert.equal(backend.activeBackend === 'webgl2' || backend.activeBackend === 'webgl1' || backend.activeBackend === 'none', true);
+});

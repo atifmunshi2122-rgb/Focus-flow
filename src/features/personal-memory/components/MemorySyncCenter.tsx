@@ -145,6 +145,7 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
             existingFileId: usage.lastMasterFileId,
             existingFolderId: usage.lastMasterFolderId,
             lastSyncedChecksum: usage.lastSyncedChecksum,
+            verifyRemoteOnUnchanged: !silent,
             envelope,
             verifyReadBack: true,
           })

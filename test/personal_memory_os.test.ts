@@ -34,16 +34,29 @@ import {
 import { verifyBackupEnvelope } from '../src/features/personal-memory/gatekeeper/memoryIntegrity.ts';
 
 const memLs = new Map<string, string>();
+const mockStorage = {
+  getItem: (k: string) => memLs.get(k) ?? null,
+  setItem: (k: string, v: string) => void memLs.set(k, v),
+  removeItem: (k: string) => void memLs.delete(k),
+  clear: () => memLs.clear(),
+  key: (i: number) => Array.from(memLs.keys())[i] ?? null,
+  get length() {
+    return memLs.size;
+  },
+};
+if (typeof globalThis.localStorage === 'undefined') {
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: mockStorage,
+    configurable: true,
+  });
+}
 if (typeof globalThis.window === 'undefined') {
   Object.defineProperty(globalThis, 'window', {
     value: {
-      localStorage: {
-        getItem: (k: string) => memLs.get(k) ?? null,
-        setItem: (k: string, v: string) => void memLs.set(k, v),
-        removeItem: (k: string) => void memLs.delete(k),
-        clear: () => memLs.clear(),
-      },
+      localStorage: mockStorage,
       dispatchEvent: () => true,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
     },
     configurable: true,
   });
@@ -649,4 +662,110 @@ test('Phase 2: Learning Hub backup/restore, nested validation, unchanged-checksu
   assert.equal(skippedRes.skippedUnchanged, true);
   assert.equal(skippedRes.locallyUnchanged, true);
   assert.equal(skippedRes.verifiedReadBack, false);
+});
+
+test('Phase 2 Addendum: Unified Memory merge restores ALL slices and lets newer remote updatedAt win', async () => {
+  const uid = 'uid_full_um_merge';
+  const { createUnifiedMemoryStore } = await import(
+    '../src/features/unifiedMemory/engine/memoryCoordinator.ts'
+  );
+  const {
+    saveUnifiedMemoryStoreAsync,
+    hydrateUnifiedMemoryStoreAsync,
+  } = await import('../src/features/unifiedMemory/engine/memoryPersistenceCoordinator.ts');
+  const { restoreUnifiedAndMistakeFromEnvelope } = await import(
+    '../src/features/personal-memory/gatekeeper/driveMemoryBackupService.ts'
+  );
+
+  // Local store has an older semantic preference
+  const localStore = createUnifiedMemoryStore(uid);
+  localStore.semantic['pref_focus'] = {
+    id: 'pref_focus',
+    userId: uid,
+    key: 'focus_len',
+    label: 'Focus Length',
+    value: '25m',
+    status: 'confirmed',
+    confidence: 1,
+    observedCount: 1,
+    lastConfirmedAtIso: '2026-12-20T00:00:00.000Z',
+    effectiveFromIso: '2026-12-20T00:00:00.000Z',
+    classification: 'user_confirmed_preference',
+    origin: 'manual',
+    sourceEvidenceIds: [],
+    updatedAt: '2026-12-20T00:00:00.000Z',
+    version: 1,
+  };
+  await saveUnifiedMemoryStoreAsync(uid, localStore, { priorityClass: 'essential' });
+
+  // Remote store has a NEWER semantic preference + episodic + negativeMemories + decisionMemories + personalLessons
+  const remoteStore = createUnifiedMemoryStore(uid);
+  remoteStore.semantic['pref_focus'] = {
+    ...localStore.semantic['pref_focus'],
+    value: '50m',
+    updatedAt: '2026-12-29T00:00:00.000Z',
+    version: 2,
+  };
+  remoteStore.episodic = [
+    {
+      eventId: 'ev_remote_1',
+      userId: uid,
+      sourceOs: 'study',
+      sourceRecordId: 'top_1',
+      eventType: 'study_session_completed',
+      occurredAtIso: '2026-12-29T01:00:00.000Z',
+      recordedAtIso: '2026-12-29T01:00:00.000Z',
+      sourceVersion: 1,
+      idempotencyKey: 'idem_remote_1',
+    },
+  ];
+  remoteStore.negativeMemories = {
+    neg_1: {
+      id: 'neg_1',
+      userId: uid,
+      category: 'avoid_distraction',
+      patternKey: 'late_phone',
+      summary: 'Avoid phone before bed',
+      evidenceIds: ['ev_remote_1'],
+      occurrenceCount: 1,
+      lastOccurredAtIso: '2026-12-29T01:00:00.000Z',
+      updatedAt: '2026-12-29T01:00:00.000Z',
+      active: true,
+    } as any,
+  };
+  remoteStore.personalLessons = {
+    less_1: {
+      id: 'less_1',
+      userId: uid,
+      title: 'Sleep early',
+      lessonText: '8h sleep helps recall',
+      consolidatedTargets: ['personal'],
+      supportingRefs: ['ev_remote_1'],
+      confirmedAtIso: '2026-12-29T01:00:00.000Z',
+      updatedAt: '2026-12-29T01:00:00.000Z',
+    } as any,
+  };
+
+  const env = await buildVerifiedBackupEnvelope({
+    ownerUid: uid,
+    backupVersion: 1,
+    memories: [],
+    lessons: [],
+    inbox: [],
+    unifiedMemory: remoteStore as unknown as Record<string, unknown>,
+  });
+
+  const res = await restoreUnifiedAndMistakeFromEnvelope({
+    authenticatedUid: uid,
+    remoteEnvelope: env,
+    strategy: 'merge',
+  });
+  assert.equal(res.failedStores.length, 0);
+  assert.ok(res.restoredStores.includes('unified'));
+
+  const hydrated = (await hydrateUnifiedMemoryStoreAsync(uid)).store;
+  assert.equal(hydrated.semantic['pref_focus'].value, '50m');
+  assert.equal(hydrated.episodic.length, 1);
+  assert.ok(hydrated.negativeMemories?.neg_1);
+  assert.ok(hydrated.personalLessons?.less_1);
 });

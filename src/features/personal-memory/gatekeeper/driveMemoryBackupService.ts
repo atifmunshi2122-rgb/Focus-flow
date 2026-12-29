@@ -526,6 +526,281 @@ function mergeLearningPlaylist(
   };
 }
 
+function extractRecordTimestampMs(rec: unknown): number {
+  if (!rec || typeof rec !== 'object') return 0;
+  const r = rec as Record<string, unknown>;
+  const candidates = [
+    r.updatedAt,
+    r.lastUpdatedAt,
+    r.lastVerifiedAtIso,
+    r.lastConfirmedAtIso,
+    r.effectiveFromIso,
+    r.occurredAtIso,
+    r.recordedAtIso,
+    r.createdAt,
+    r.timestamp,
+  ];
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim()) {
+      const ts = Date.parse(c);
+      if (Number.isFinite(ts) && ts > 0) return ts;
+    }
+  }
+  return 0;
+}
+
+function mergeRecordMapByTimestamp<T>(
+  localMap: Record<string, T> | undefined,
+  remoteMap: Record<string, T> | undefined,
+  tombstones: Record<string, string>
+): Record<string, T> {
+  const out: Record<string, T> = {};
+  const allKeys = new Set([
+    ...Object.keys(remoteMap ?? {}),
+    ...Object.keys(localMap ?? {}),
+  ]);
+  for (const key of allKeys) {
+    if (tombstones[key]) continue;
+    const localVal = localMap?.[key];
+    const remoteVal = remoteMap?.[key];
+    if (localVal === undefined && remoteVal !== undefined) {
+      out[key] = remoteVal;
+    } else if (remoteVal === undefined && localVal !== undefined) {
+      out[key] = localVal;
+    } else if (localVal !== undefined && remoteVal !== undefined) {
+      const localTs = extractRecordTimestampMs(localVal);
+      const remoteTs = extractRecordTimestampMs(remoteVal);
+      out[key] = remoteTs > localTs ? remoteVal : localVal;
+    }
+  }
+  return out;
+}
+
+function mergeArrayByKey<T>(
+  localArr: T[] | undefined,
+  remoteArr: T[] | undefined,
+  getKey: (item: T) => string | undefined,
+  tombstones: Record<string, string> = {}
+): T[] {
+  const byKey = new Map<string, T>();
+  const anon: T[] = [];
+  for (const item of [...(localArr ?? []), ...(remoteArr ?? [])]) {
+    if (!item) continue;
+    const k = getKey(item);
+    if (!k) {
+      anon.push(item);
+      continue;
+    }
+    if (tombstones[k]) continue;
+    const existing = byKey.get(k);
+    if (!existing) {
+      byKey.set(k, item);
+    } else {
+      const exTs = extractRecordTimestampMs(existing);
+      const incTs = extractRecordTimestampMs(item);
+      if (incTs > exTs) {
+        byKey.set(k, item);
+      }
+    }
+  }
+  return [...Array.from(byKey.values()), ...anon];
+}
+
+function mergeUnifiedMemoryStores(
+  localUnified: UnifiedMemoryStore,
+  remoteUnified: Partial<UnifiedMemoryStore>,
+  uid: string
+): UnifiedMemoryStore {
+  const mergedTombstones: Record<string, string> = {
+    ...(remoteUnified.deletedTombstones ?? {}),
+    ...(localUnified.deletedTombstones ?? {}),
+  };
+  for (const [k, rIso] of Object.entries(remoteUnified.deletedTombstones ?? {})) {
+    const lIso = localUnified.deletedTombstones?.[k];
+    if (!lIso || Date.parse(rIso) > Date.parse(lIso)) {
+      mergedTombstones[k] = rIso;
+    }
+  }
+
+  const mergedEpisodic = mergeArrayByKey(
+    localUnified.episodic,
+    remoteUnified.episodic,
+    (e) => e.eventId || e.idempotencyKey,
+    mergedTombstones
+  ).sort((a, b) => (a.occurredAtIso || '').localeCompare(b.occurredAtIso || ''));
+
+  const mergedSeenKeys = Array.from(
+    new Set([
+      ...(localUnified.seenEpisodicIdempotencyKeys ?? []),
+      ...(remoteUnified.seenEpisodicIdempotencyKeys ?? []),
+    ])
+  ).slice(-1000);
+
+  const localTs = Date.parse(localUnified.updatedAt || '') || 0;
+  const remoteTs = Date.parse(remoteUnified.updatedAt || '') || 0;
+
+  return {
+    ...localUnified,
+    userId: uid,
+    working: mergeRecordMapByTimestamp(localUnified.working, remoteUnified.working, mergedTombstones),
+    episodic: mergedEpisodic,
+    episodicArchiveSummary:
+      (remoteUnified.episodicArchiveSummary?.archivedCount ?? 0) >
+      (localUnified.episodicArchiveSummary?.archivedCount ?? 0)
+        ? remoteUnified.episodicArchiveSummary
+        : localUnified.episodicArchiveSummary ?? remoteUnified.episodicArchiveSummary,
+    seenEpisodicIdempotencyKeys: mergedSeenKeys,
+    semantic: mergeRecordMapByTimestamp(localUnified.semantic, remoteUnified.semantic, mergedTombstones),
+    learning: mergeRecordMapByTimestamp(localUnified.learning, remoteUnified.learning, mergedTombstones),
+    longTerm: mergeRecordMapByTimestamp(localUnified.longTerm, remoteUnified.longTerm, mergedTombstones),
+    negativeMemories: mergeRecordMapByTimestamp(
+      localUnified.negativeMemories,
+      remoteUnified.negativeMemories,
+      mergedTombstones
+    ),
+    correctionHistory: mergeArrayByKey(
+      localUnified.correctionHistory,
+      remoteUnified.correctionHistory,
+      (c) => c.id
+    ),
+    deletedTombstones: mergedTombstones,
+    retrievalTraces: mergeArrayByKey(
+      localUnified.retrievalTraces,
+      remoteUnified.retrievalTraces,
+      (t) => `${t.layer}:${t.memoryId}`
+    ).slice(-200),
+    contextualPreferences: mergeRecordMapByTimestamp(
+      localUnified.contextualPreferences,
+      remoteUnified.contextualPreferences,
+      mergedTombstones
+    ),
+    personalBoundaries: mergeRecordMapByTimestamp(
+      localUnified.personalBoundaries,
+      remoteUnified.personalBoundaries,
+      mergedTombstones
+    ),
+    decisionMemories: mergeRecordMapByTimestamp(
+      localUnified.decisionMemories,
+      remoteUnified.decisionMemories,
+      mergedTombstones
+    ),
+    successMemories: mergeRecordMapByTimestamp(
+      localUnified.successMemories,
+      remoteUnified.successMemories,
+      mergedTombstones
+    ),
+    behaviourPatterns: mergeRecordMapByTimestamp(
+      localUnified.behaviourPatterns,
+      remoteUnified.behaviourPatterns,
+      mergedTombstones
+    ),
+    crossMemoryLinks: mergeArrayByKey(
+      localUnified.crossMemoryLinks,
+      remoteUnified.crossMemoryLinks,
+      (l) => l.linkId
+    ),
+    mistakeContexts:
+      localUnified.mistakeContexts || remoteUnified.mistakeContexts
+        ? {
+            fingerprints: mergeRecordMapByTimestamp(
+              localUnified.mistakeContexts?.fingerprints,
+              remoteUnified.mistakeContexts?.fingerprints,
+              mergedTombstones
+            ),
+            nearMisses: mergeArrayByKey(
+              localUnified.mistakeContexts?.nearMisses,
+              remoteUnified.mistakeContexts?.nearMisses,
+              (n) => n.nearMissId
+            ),
+          }
+        : undefined,
+    proceduralMemories: mergeRecordMapByTimestamp(
+      localUnified.proceduralMemories,
+      remoteUnified.proceduralMemories,
+      mergedTombstones
+    ),
+    prospectiveMemories: mergeRecordMapByTimestamp(
+      localUnified.prospectiveMemories,
+      remoteUnified.prospectiveMemories,
+      mergedTombstones
+    ),
+    relationshipMemories: mergeRecordMapByTimestamp(
+      localUnified.relationshipMemories,
+      remoteUnified.relationshipMemories,
+      mergedTombstones
+    ),
+    referenceMemories: mergeRecordMapByTimestamp(
+      localUnified.referenceMemories,
+      remoteUnified.referenceMemories,
+      mergedTombstones
+    ),
+    reflections: mergeRecordMapByTimestamp(
+      localUnified.reflections,
+      remoteUnified.reflections,
+      mergedTombstones
+    ),
+    personalLessons: mergeRecordMapByTimestamp(
+      localUnified.personalLessons,
+      remoteUnified.personalLessons,
+      mergedTombstones
+    ),
+    reflectionActions: mergeRecordMapByTimestamp(
+      localUnified.reflectionActions,
+      remoteUnified.reflectionActions,
+      mergedTombstones
+    ),
+    reflectionPrivacy:
+      remoteTs > localTs
+        ? remoteUnified.reflectionPrivacy ?? localUnified.reflectionPrivacy
+        : localUnified.reflectionPrivacy ?? remoteUnified.reflectionPrivacy,
+    metacognitiveMemory:
+      localUnified.metacognitiveMemory || remoteUnified.metacognitiveMemory
+        ? {
+            ...(remoteUnified.metacognitiveMemory ?? {}),
+            ...(localUnified.metacognitiveMemory ?? {}),
+            conceptStates: mergeRecordMapByTimestamp(
+              localUnified.metacognitiveMemory?.conceptStates,
+              remoteUnified.metacognitiveMemory?.conceptStates,
+              mergedTombstones
+            ),
+            knowledgeGaps: mergeRecordMapByTimestamp(
+              localUnified.metacognitiveMemory?.knowledgeGaps,
+              remoteUnified.metacognitiveMemory?.knowledgeGaps,
+              mergedTombstones
+            ),
+            falseMasterySignals: mergeRecordMapByTimestamp(
+              localUnified.metacognitiveMemory?.falseMasterySignals,
+              remoteUnified.metacognitiveMemory?.falseMasterySignals,
+              mergedTombstones
+            ),
+            attempts: mergeArrayByKey(
+              localUnified.metacognitiveMemory?.attempts,
+              remoteUnified.metacognitiveMemory?.attempts,
+              (c) => c.attemptId
+            ),
+          } as UnifiedMemoryStore['metacognitiveMemory']
+        : undefined,
+    metaMemory:
+      localUnified.metaMemory || remoteUnified.metaMemory
+        ? {
+            ...(remoteUnified.metaMemory ?? {}),
+            ...(localUnified.metaMemory ?? {}),
+            indexByMemoryId: mergeRecordMapByTimestamp(
+              localUnified.metaMemory?.indexByMemoryId,
+              remoteUnified.metaMemory?.indexByMemoryId,
+              mergedTombstones
+            ),
+            feedbackHistory: mergeArrayByKey(
+              localUnified.metaMemory?.feedbackHistory,
+              remoteUnified.metaMemory?.feedbackHistory,
+              (f) => f.feedbackId
+            ),
+          } as UnifiedMemoryStore['metaMemory']
+        : undefined,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 /**
  * Restores Unified Memory (including Learning & Reflection Memory), Mistake Memory,
  * and Learning Hub from a verified Drive backup envelope without overwriting newer local data during `merge`.
@@ -560,19 +835,7 @@ export async function restoreUnifiedAndMistakeFromEnvelope(params: {
               ...(remoteUnified as UnifiedMemoryStore),
               userId: params.authenticatedUid,
             }
-          : {
-              ...localUnified,
-              semantic: { ...(remoteUnified.semantic ?? {}), ...(localUnified.semantic ?? {}) },
-              learning: { ...(remoteUnified.learning ?? {}), ...(localUnified.learning ?? {}) },
-              longTerm: { ...(remoteUnified.longTerm ?? {}), ...(localUnified.longTerm ?? {}) },
-              reflections: { ...(remoteUnified.reflections ?? {}), ...(localUnified.reflections ?? {}) },
-              proceduralMemories: { ...(remoteUnified.proceduralMemories ?? {}), ...(localUnified.proceduralMemories ?? {}) },
-              prospectiveMemories: { ...(remoteUnified.prospectiveMemories ?? {}), ...(localUnified.prospectiveMemories ?? {}) },
-              relationshipMemories: { ...(remoteUnified.relationshipMemories ?? {}), ...(localUnified.relationshipMemories ?? {}) },
-              referenceMemories: { ...(remoteUnified.referenceMemories ?? {}), ...(localUnified.referenceMemories ?? {}) },
-              successMemories: { ...(remoteUnified.successMemories ?? {}), ...(localUnified.successMemories ?? {}) },
-              updatedAt: new Date().toISOString(),
-            };
+          : mergeUnifiedMemoryStores(localUnified, remoteUnified, params.authenticatedUid);
       const saveRes = await saveUnifiedMemoryStoreAsync(params.authenticatedUid, nextUnified, {
         priorityClass: 'essential',
         moduleId: 'drive_restore',
@@ -581,8 +844,15 @@ export async function restoreUnifiedAndMistakeFromEnvelope(params: {
         failedStores.push({ store: 'unified', error: saveRes.error || 'Save failed' });
       } else {
         const readBack = await hydrateUnifiedMemoryStoreAsync(params.authenticatedUid);
-        if (readBack.store.userId !== params.authenticatedUid) {
-          failedStores.push({ store: 'unified', error: 'Read-back verification failed' });
+        const rb = readBack.store;
+        const countsMatch =
+          rb.userId === params.authenticatedUid &&
+          Object.keys(rb.semantic ?? {}).length >= Object.keys(nextUnified.semantic ?? {}).length &&
+          Object.keys(rb.learning ?? {}).length >= Object.keys(nextUnified.learning ?? {}).length &&
+          Object.keys(rb.reflections ?? {}).length >= Object.keys(nextUnified.reflections ?? {}).length &&
+          (rb.episodic?.length ?? 0) >= (nextUnified.episodic?.length ?? 0);
+        if (!countsMatch) {
+          failedStores.push({ store: 'unified', error: 'Read-back verification failed: restored record count mismatch' });
         } else {
           restoredStores.push('unified', 'learning', 'reflection');
         }

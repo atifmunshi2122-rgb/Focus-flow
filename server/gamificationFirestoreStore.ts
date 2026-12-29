@@ -23,7 +23,8 @@ export function isDurableFirebaseUserId(userId: string): boolean {
     trimmed.startsWith('guest_') ||
     trimmed.startsWith('gst_') ||
     trimmed === 'usr_guest' ||
-    trimmed === 'default_user'
+    trimmed === 'default_user' ||
+    trimmed === 'usr_atif_default'
   ) {
     return false;
   }

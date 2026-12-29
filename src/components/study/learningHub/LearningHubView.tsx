@@ -63,13 +63,18 @@ export const LearningHubView: React.FC = () => {
 
   useEffect(() => {
     let active = true;
+    // Reset playback tracker session & synchronously load new UID's snapshot to prevent cross-account leakage
+    trackerSessionRef.current = createPlaybackTrackerSession(null);
+    dirtyPlaybackRef.current = false;
     const local = loadLearningHubSnapshot(uid);
+    snapshotRef.current = local;
     setSnapshot(local);
     setSelectedPlaylistId(local.playlists[0]?.id ?? null);
     setSelectedVideoId(local.playlists[0]?.lectures[0]?.videoId ?? null);
 
     void hydrateLearningHubSnapshotFromIdb(uid).then((hydrated) => {
-      if (!active) return;
+      if (!active || hydrated.uid !== uid) return;
+      snapshotRef.current = hydrated;
       setSnapshot(hydrated);
       if (hydrated.playlists.length > 0) {
         setSelectedPlaylistId((prev) =>
@@ -80,6 +85,10 @@ export const LearningHubView: React.FC = () => {
 
     return () => {
       active = false;
+      if (dirtyPlaybackRef.current && snapshotRef.current.uid === uid) {
+        dirtyPlaybackRef.current = false;
+        saveLearningHubSnapshot(snapshotRef.current);
+      }
     };
   }, [uid]);
 
@@ -297,6 +306,7 @@ export const LearningHubView: React.FC = () => {
   const handlePlaybackProgress = useCallback(
     (sample: PlaybackSample) => {
       const currentSnapshot = snapshotRef.current;
+      if (currentSnapshot.uid !== uid) return;
       const targetPlaylist =
         currentSnapshot.playlists.find((p) => p.id === selectedPlaylistIdRef.current) ??
         currentSnapshot.playlists[0] ??
@@ -486,6 +496,7 @@ export const LearningHubView: React.FC = () => {
             {selectedPlaylist && (
               <ThemeCard className="p-4 space-y-4">
                 <YouTubeEmbedPlayer
+                  key={uid}
                   videoId={selectedLecture?.videoId ?? selectedPlaylist.videoId}
                   playlistId={selectedPlaylist.playlistId}
                   title={selectedLecture?.title ?? selectedPlaylist.title}

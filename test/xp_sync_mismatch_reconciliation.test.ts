@@ -363,3 +363,17 @@ test('15. Legacy coin import count=0 does not mark migrated or destroy unverifie
   assert.equal(res.wallet.legacyCoinsMigrated, false);
   assert.equal(res.wallet.balance, 0);
 });
+
+test('16. Guest/demo UID consistency: usr_atif_default, guest_*, and default_user are non-durable and guest-gated', async () => {
+  const { isDurableFirebaseUserId } = await import('../server/gamificationFirestoreStore.ts');
+  const { isGuestOrEmptyUid } = await import(
+    '../src/features/gamification/systemPopup/popupEligibility.ts'
+  );
+
+  for (const id of ['usr_atif_default', 'default_user', 'usr_guest', 'guest_abc', 'gst_123', '']) {
+    assert.equal(isDurableFirebaseUserId(id), false, `${id} must NOT be durable`);
+    assert.equal(isGuestOrEmptyUid(id), true, `${id} must be treated as guest`);
+  }
+  assert.equal(isDurableFirebaseUserId('firebase_uid_real_123'), true);
+  assert.equal(isGuestOrEmptyUid('firebase_uid_real_123'), false);
+});

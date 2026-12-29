@@ -17,7 +17,14 @@ export interface PopupEligibilityResult {
  */
 export function isGuestOrEmptyUid(uid: string | null | undefined): boolean {
   const clean = typeof uid === 'string' ? uid.trim() : '';
-  return !clean || clean === 'usr_guest' || clean.startsWith('gst_');
+  return (
+    !clean ||
+    clean === 'usr_guest' ||
+    clean === 'default_user' ||
+    clean === 'usr_atif_default' ||
+    clean.startsWith('gst_') ||
+    clean.startsWith('guest_')
+  );
 }
 
 /**

@@ -45,10 +45,20 @@ function loadYouTubeIframeApi(): Promise<YTGlobal | null> {
   if (ytApiPromise) return ytApiPromise;
 
   ytApiPromise = new Promise<YTGlobal | null>((resolve) => {
+    let settled = false;
+    const finish = (yt: YTGlobal | null) => {
+      if (settled) return;
+      settled = true;
+      if (!yt) {
+        ytApiPromise = null;
+      }
+      resolve(yt);
+    };
+
     const prevReady = window.onYouTubeIframeAPIReady;
     window.onYouTubeIframeAPIReady = () => {
       if (typeof prevReady === 'function') prevReady();
-      resolve(window.YT ?? null);
+      finish(window.YT ?? null);
     };
 
     const existing = document.querySelector<HTMLScriptElement>(
@@ -58,13 +68,18 @@ function loadYouTubeIframeApi(): Promise<YTGlobal | null> {
       const tag = document.createElement('script');
       tag.src = 'https://www.youtube.com/iframe_api';
       tag.async = true;
-      tag.onerror = () => resolve(null);
+      tag.onerror = () => {
+        tag.remove();
+        finish(null);
+      };
       document.head.appendChild(tag);
     }
 
     window.setTimeout(() => {
       if (window.YT && typeof window.YT.Player === 'function') {
-        resolve(window.YT);
+        finish(window.YT);
+      } else {
+        finish(null);
       }
     }, 3000);
   });

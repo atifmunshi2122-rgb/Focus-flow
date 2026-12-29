@@ -408,3 +408,41 @@ test('8. Verified completion triggers only at >=90% unique content coverage and 
   const matches = viewSrc.match(/const handlePlaybackProgress\s*=/g) ?? [];
   assert.equal(matches.length, 1, 'LearningHubView must have exactly one handlePlaybackProgress');
 });
+
+test('9. Tight seek tolerance rejects repeated small forward seeks (+2.5s in 1s) from inflating coverage', async () => {
+  const { applyPlaybackSample, createPlaybackTrackerSession } = await import(
+    '../src/features/learningHub/playbackTracker.ts'
+  );
+  let lec: import('../src/features/learningHub/types.ts').LearningLectureItem = {
+    videoId: 'vid_seek',
+    title: 'Seek Guard',
+    position: 0,
+    thumbnailUrl: null,
+    durationSeconds: 100,
+    embedRestricted: false,
+    actualPlaybackSeconds: 0,
+    contentCoveredSeconds: 0,
+    watchedSegments: [],
+    lastPositionSeconds: 0,
+    completionStatus: 'not_started',
+  };
+  let session = createPlaybackTrackerSession(null);
+
+  // Anchor at t=0, wall=1000
+  let res = applyPlaybackSample(
+    lec,
+    { videoId: 'vid_seek', playerState: 1, currentTimeSeconds: 0, durationSeconds: 100, wallTimeMs: 1000, isDocumentVisible: true },
+    session
+  );
+  lec = res.lecture;
+  session = res.session;
+
+  // Seek +2.5s in only 1s elapsed wall-clock -> exceeds 1s + 1.1s drift -> must NOT add coverage!
+  res = applyPlaybackSample(
+    lec,
+    { videoId: 'vid_seek', playerState: 1, currentTimeSeconds: 2.5, durationSeconds: 100, wallTimeMs: 2000, isDocumentVisible: true },
+    session
+  );
+  lec = res.lecture;
+  assert.equal(lec.contentCoveredSeconds, 0);
+});

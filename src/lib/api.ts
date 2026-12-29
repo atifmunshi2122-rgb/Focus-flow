@@ -4314,15 +4314,29 @@ export const api = {
     );
   },
 
-  getLifeOsSyncBundle: async (): Promise<{
+  getLifeOsSyncBundle: async (options?: {
+    categories?: string[];
+    pageSize?: number;
+    cursors?: Record<string, string | null>;
+  }): Promise<{
     uid: string;
     collegeSchedule: import('../features/dailyMissionEngine/engine/collegeScheduleEngine.ts').CollegeScheduleConfig | null;
     personalRoutine: import('../features/dailyMissionEngine/engine/personalRoutineEngine.ts').PersonalRoutineConfig | null;
     classOutcomes: import('../features/dailyMissionEngine/engine/classOutcomeEngine.ts').ClassOutcomeStoreState | null;
+    completeness?: {
+      complete: boolean;
+      truncatedCategories: string[];
+      nextCursors: Record<string, string | null>;
+    };
     source: 'firestore' | 'memory_dev';
     fetchedAt: string;
   }> => {
-    return request('/life-os/sync/bundle', { method: 'GET' }, { timeoutMs: 20_000, retry: 'never' });
+    const params = new URLSearchParams();
+    if (options?.categories?.length) params.set('categories', options.categories.join(','));
+    if (options?.pageSize) params.set('pageSize', String(options.pageSize));
+    if (options?.cursors) params.set('cursors', JSON.stringify(options.cursors));
+    const qs = params.toString();
+    return request(`/life-os/sync/bundle${qs ? `?${qs}` : ''}`, { method: 'GET' }, { timeoutMs: 20_000, retry: 'never' });
   },
 
   migrateLifeOsToCloud: async (payload: {

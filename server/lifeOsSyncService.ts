@@ -90,6 +90,7 @@ export type LifeOsBundleCategory =
   | 'college_schedule'
   | 'personal_routine'
   | 'class_outcomes'
+  | 'class_follow_ups'
   | 'life_os_preferences'
   | 'daily_mission_config'
   | 'life_os_objectives'
@@ -273,7 +274,9 @@ export async function getLifeOsSyncBundle(
     include.has('life_os_preferences') ? userRef.collection('settings').doc('life_os_preferences_v1').get() : Promise.resolve(null),
     include.has('daily_mission_config') ? userRef.collection('settings').doc('daily_mission_config_v1').get() : Promise.resolve(null),
     include.has('class_outcomes') ? queryPaged('class_outcomes', 'class_outcomes') : Promise.resolve(null),
-    include.has('class_outcomes') ? queryPaged('class_follow_ups', 'class_outcomes') : Promise.resolve(null),
+    include.has('class_outcomes') || include.has('class_follow_ups')
+      ? queryPaged('class_follow_ups', 'class_follow_ups')
+      : Promise.resolve(null),
     include.has('life_os_objectives') ? queryPaged('life_os_objectives', 'life_os_objectives') : Promise.resolve(null),
     include.has('life_os_templates') ? queryPaged('life_os_templates', 'life_os_templates') : Promise.resolve(null),
     include.has('life_os_overrides') ? queryPaged('life_os_overrides', 'life_os_overrides') : Promise.resolve(null),
@@ -290,9 +293,13 @@ export async function getLifeOsSyncBundle(
   for (const d of followUpsPage?.docs ?? []) {
     followUps[d.id] = d.data() as ClassFollowUpRecord;
   }
-  if (outcomesPage?.hasMore || followUpsPage?.hasMore) {
+  if (outcomesPage?.hasMore) {
     truncatedCategories.push('class_outcomes');
-    nextCursors.class_outcomes = outcomesPage?.nextCursor || followUpsPage?.nextCursor || null;
+    nextCursors.class_outcomes = outcomesPage.nextCursor;
+  }
+  if (followUpsPage?.hasMore) {
+    truncatedCategories.push('class_follow_ups');
+    nextCursors.class_follow_ups = followUpsPage.nextCursor;
   }
   if (objectivesPage?.hasMore) {
     truncatedCategories.push('life_os_objectives');
@@ -916,11 +923,58 @@ export async function runSafeLocalToCloudMigration(
     }
   );
 
-  // Read-back verification ONLY for categories that actually had payloads to verify
+async function getLifeOsSyncBundleAllPages(
+  userId: string,
+  includeCategories: LifeOsBundleCategory[]
+): Promise<LifeOsSyncBundle> {
+  const first = await getLifeOsSyncBundle(userId, { includeCategories, pageSize: 200 });
+  if (!first.completeness || first.completeness.complete) {
+    return first;
+  }
+  let merged = { ...first };
+  let remainingCats = first.completeness.truncatedCategories;
+  let cursors = first.completeness.nextCursors;
+  const MAX_PAGES = 20;
+
+  for (let page = 1; page < MAX_PAGES && remainingCats.length > 0; page += 1) {
+    const next = await getLifeOsSyncBundle(userId, {
+      includeCategories: remainingCats,
+      pageSize: 200,
+      cursors,
+    });
+    if (next.classOutcomes) {
+      merged = {
+        ...merged,
+        classOutcomes: {
+          uid: userId,
+          outcomes: { ...(merged.classOutcomes?.outcomes ?? {}), ...next.classOutcomes.outcomes },
+          followUps: { ...(merged.classOutcomes?.followUps ?? {}), ...next.classOutcomes.followUps },
+          version: next.classOutcomes.version,
+          updatedAt: next.classOutcomes.updatedAt,
+        },
+      };
+    }
+    if (next.objectives.length > 0) {
+      merged = { ...merged, objectives: [...merged.objectives, ...next.objectives] };
+    }
+    if (next.templates.length > 0) {
+      merged = { ...merged, templates: [...merged.templates, ...next.templates] };
+    }
+    if (next.overrides.length > 0) {
+      merged = { ...merged, overrides: [...merged.overrides, ...next.overrides] };
+    }
+    remainingCats = next.completeness?.truncatedCategories ?? [];
+    cursors = next.completeness?.nextCursors ?? {};
+    merged.completeness = next.completeness;
+  }
+  return merged;
+}
+
+  // Read-back verification ONLY for categories that actually had payloads to verify (paginated completely)
   const catsToReadBack = Array.from(pendingVerify.keys()) as LifeOsBundleCategory[];
   latestBundle =
     catsToReadBack.length > 0
-      ? await getLifeOsSyncBundle(userId, { includeCategories: catsToReadBack })
+      ? await getLifeOsSyncBundleAllPages(userId, catsToReadBack)
       : await getLifeOsSyncBundle(userId, { includeCategories: ['college_schedule'] });
   for (const outcome of outcomes) {
     const checkFn = pendingVerify.get(outcome.category);

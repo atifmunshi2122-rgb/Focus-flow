@@ -339,10 +339,10 @@ export function computeVerifiedLegacyCoinCap(
   const dbDerived =
     verifiedFocus.length * 25 + verifiedTopics.length * 20 + verifiedTasks.length * 10;
 
-  const stateDerived = state
-    ? Math.max(0, Number(state.character.branchStats.combat.verifiedFocusSessions || 0)) * 25 +
-      Math.max(0, Number(state.character.branchStats.academic.topicsMastered || 0)) * 20 +
-      Math.max(0, Number(state.character.branchStats.combat.tasksCompleted || 0)) * 10
+  const stateDerived = state?.character?.branchStats
+    ? Math.max(0, Number(state.character.branchStats.combat?.verifiedFocusSessions || 0)) * 25 +
+      Math.max(0, Number(state.character.branchStats.academic?.topicsMastered || 0)) * 20 +
+      Math.max(0, Number(state.character.branchStats.combat?.tasksCompleted || 0)) * 10
     : 0;
 
   const derived = Math.max(dbDerived, stateDerived);
