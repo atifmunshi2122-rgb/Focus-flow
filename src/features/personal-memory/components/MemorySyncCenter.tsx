@@ -25,6 +25,7 @@ import {
   DRIVE_MASTER_FILE_NAME,
   DriveAuthError,
   findDriveBackupFile,
+  restoreUnifiedAndMistakeFromEnvelope,
   runWithBackoff,
   safeMergeImportFromBackup,
   uploadOrUpdateMasterBackupOnDrive,
@@ -277,7 +278,16 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
         remoteEnvelope: pendingRestore.envelope,
         strategy,
       });
+      const extraRestore = await restoreUnifiedAndMistakeFromEnvelope({
+        authenticatedUid: uid,
+        remoteEnvelope: pendingRestore.envelope,
+        strategy,
+      });
       onStoreUpdated(report.mergedStore);
+      const allRestored = [
+        ...(report.restoredCategories ?? ['memories']),
+        ...extraRestore.restoredStores,
+      ];
       persistUsage({
         ...usage,
         lastMasterFileId: pendingRestore.fileId,
@@ -289,14 +299,14 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
           decision: 'ALLOWED',
           recordType: 'memory',
           recordId: pendingRestore.fileId,
-          reason: `Drive restore (${strategy}): +${report.imported}, skipped ${report.duplicatesSkipped}, conflicts ${report.conflictsPreserved}`,
+          reason: `Drive restore (${strategy}, ${allRestored.join('+')}): +${report.imported}, skipped ${report.duplicatesSkipped}, conflicts ${report.conflictsPreserved}`,
         })
       );
       setPendingRestore(null);
       showToast(
         strategy === 'keep_local'
-          ? 'Kept local Personal Memory database unchanged.'
-          : `Drive restore (${strategy}): +${report.imported} imported, ${report.conflictsPreserved} conflicts preserved`,
+          ? 'Kept local Memory databases unchanged.'
+          : `Drive restore (${strategy}): +${report.imported} items (${allRestored.join(', ')})`,
         'success'
       );
     } catch (err) {

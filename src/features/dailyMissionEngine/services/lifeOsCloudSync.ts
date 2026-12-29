@@ -235,10 +235,10 @@ export async function executeSafeLocalToCloudMigration(
     }
 
     const completedCategories = res.outcomes
-      .filter((o) => o.verified)
+      .filter((o) => o.verified && (o.status === 'migrated' || o.status === 'merged_cloud_newer'))
       .map((o) => o.category);
     const failedCategories = res.outcomes
-      .filter((o) => !o.verified)
+      .filter((o) => o.status === 'failed' || (o.status !== 'skipped_empty' && !o.verified))
       .map((o) => o.category);
 
     const nextCheckpoint: MigrationCheckpointRecord = {

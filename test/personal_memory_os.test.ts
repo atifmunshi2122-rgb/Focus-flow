@@ -424,10 +424,24 @@ test('Complete Memory Drive Backup includes Unified + Mistake Memory and enforce
   );
 
   const uid = 'uid_complete_drive';
+  const seedCap = autoCaptureMemoryEvent(
+    defaultPersonalMemoryStore(),
+    uid,
+    {
+      sourceEventId: 'ev_complete_drive_1',
+      dedupeKey: 'k_complete_drive_1',
+      title: 'Exam Goal',
+      content: 'Finish syllabus',
+      category: 'Important Decisions',
+      observationKind: 'observed',
+    },
+    '2026-12-29'
+  );
+  assert.equal(seedCap.captured, true);
   const env = await buildVerifiedBackupEnvelope({
     ownerUid: uid,
     backupVersion: 3,
-    memories: [{ id: 'm1', title: 'Exam Goal' }],
+    memories: seedCap.store.memories as unknown as Array<Record<string, unknown>>,
     lessons: [{ id: 'l1', title: 'Revise weekly' }],
     inbox: [],
     unifiedMemory: {
@@ -479,4 +493,26 @@ test('Complete Memory Drive Backup includes Unified + Mistake Memory and enforce
       }),
     /checksum mismatch/i
   );
+
+  // Restore recovers lessons, inbox, unified (learning/reflection), and mistake stores
+  const { applyDriveRestoreStrategy, restoreUnifiedAndMistakeFromEnvelope } = await import(
+    '../src/features/personal-memory/gatekeeper/driveMemoryBackupService.ts'
+  );
+  const emptyLocal = defaultPersonalMemoryStore();
+  const restoreReport = await applyDriveRestoreStrategy({
+    currentStore: emptyLocal,
+    authenticatedUid: uid,
+    remoteEnvelope: env,
+    strategy: 'merge',
+  });
+  assert.equal(restoreReport.mergedStore.memories.length, 1);
+  assert.equal(restoreReport.mergedStore.lessons.length, 1);
+  assert.deepEqual(restoreReport.restoredCategories, ['memories', 'lessons', 'inbox']);
+
+  const extra = await restoreUnifiedAndMistakeFromEnvelope({
+    authenticatedUid: uid,
+    remoteEnvelope: env,
+    strategy: 'merge',
+  });
+  assert.deepEqual(extra.restoredStores, ['unified', 'learning', 'reflection', 'mistake']);
 });

@@ -9,7 +9,20 @@
  * - Never silently overwrites newer local data on restore.
  */
 
-import type { PersonalMemoryItem, PersonalMemoryStore } from '../types/personalMemory.ts';
+import type {
+  LessonMemoryItem,
+  MemoryInboxItem,
+  PersonalMemoryItem,
+  PersonalMemoryStore,
+} from '../types/personalMemory.ts';
+import type { MistakeMemoryStore } from '../../../types/mistakeMemory.ts';
+import type { UnifiedMemoryStore } from '../../unifiedMemory/types/memoryIntelligence.types.ts';
+import {
+  hydrateMistakeMemoryStoreAsync,
+  hydrateUnifiedMemoryStoreAsync,
+  saveMistakeMemoryStoreAsync,
+  saveUnifiedMemoryStoreAsync,
+} from '../../unifiedMemory/engine/memoryPersistenceCoordinator.ts';
 import { validateRecordForWrite } from './memoryGatekeeper.ts';
 import {
   buildVerifiedBackupEnvelope,
@@ -37,6 +50,7 @@ export interface SafeMergeImportReport {
   duplicatesSkipped: number;
   conflictsPreserved: number;
   invalidRejected: number;
+  restoredCategories?: string[];
   completedAt: string;
   mergedStore: PersonalMemoryStore;
 }
@@ -281,17 +295,29 @@ export async function applyDriveRestoreStrategy(params: {
         invalidRejected += 1;
       }
     }
+    const deletedIds = params.remoteEnvelope.payload.deletedIds || [];
+    const deletedSet = new Set(deletedIds);
+    const validLessons = (params.remoteEnvelope.payload.lessons || []).filter(
+      (l) => typeof (l as { id?: string }).id === 'string' && !deletedSet.has((l as { id: string }).id)
+    ) as unknown as LessonMemoryItem[];
+    const validInbox = (params.remoteEnvelope.payload.inbox || []).filter(
+      (i) => typeof (i as { id?: string }).id === 'string' && !deletedSet.has((i as { id: string }).id)
+    ) as unknown as MemoryInboxItem[];
+
     return {
       totalFound: params.remoteEnvelope.payload.memories.length,
-      imported: validMemories.length,
+      imported: validMemories.length + validLessons.length + validInbox.length,
       duplicatesSkipped: 0,
       conflictsPreserved: 0,
       invalidRejected,
+      restoredCategories: ['memories', 'lessons', 'inbox'],
       completedAt: new Date().toISOString(),
       mergedStore: {
         ...params.currentStore,
         memories: validMemories,
-        deletedIds: params.remoteEnvelope.payload.deletedIds || [],
+        lessons: validLessons,
+        inbox: validInbox,
+        deletedIds,
         lastBackupAt: params.remoteEnvelope.exportedAt,
       },
     };
@@ -371,6 +397,33 @@ export async function safeMergeImportFromBackup(params: {
     }
   }
 
+  // Merge lessons and inbox items while honoring deleted tombstones
+  const lessonMap = new Map(params.currentStore.lessons.map((l) => [l.id, l]));
+  const nextLessons = [...params.currentStore.lessons].filter((l) => !deletedSet.has(l.id));
+  for (const rawLesson of verified.envelope.payload.lessons || []) {
+    const l = rawLesson as unknown as LessonMemoryItem;
+    if (!l?.id || deletedSet.has(l.id)) continue;
+    if (l.ownerUid && l.ownerUid !== params.authenticatedUid) continue;
+    if (!lessonMap.has(l.id)) {
+      nextLessons.push(l);
+      lessonMap.set(l.id, l);
+      imported += 1;
+    }
+  }
+
+  const inboxMap = new Map(params.currentStore.inbox.map((i) => [i.id, i]));
+  const nextInbox = [...params.currentStore.inbox].filter((i) => !deletedSet.has(i.id));
+  for (const rawInbox of verified.envelope.payload.inbox || []) {
+    const item = rawInbox as unknown as MemoryInboxItem;
+    if (!item?.id || deletedSet.has(item.id)) continue;
+    if (item.ownerUid && item.ownerUid !== params.authenticatedUid) continue;
+    if (!inboxMap.has(item.id)) {
+      nextInbox.push(item);
+      inboxMap.set(item.id, item);
+      imported += 1;
+    }
+  }
+
   return {
     ok: true,
     report: {
@@ -379,14 +432,110 @@ export async function safeMergeImportFromBackup(params: {
       duplicatesSkipped,
       conflictsPreserved,
       invalidRejected,
+      restoredCategories: ['memories', 'lessons', 'inbox'],
       completedAt: new Date().toISOString(),
       mergedStore: {
         ...params.currentStore,
         memories: nextMemories,
+        lessons: nextLessons,
+        inbox: nextInbox,
         deletedIds: Array.from(deletedSet).slice(-500),
       },
     },
   };
+}
+
+/**
+ * Restores Unified Memory (including Learning & Reflection Memory) and Mistake Memory
+ * from a verified Drive backup envelope without overwriting newer local data during `merge`.
+ */
+export async function restoreUnifiedAndMistakeFromEnvelope(params: {
+  authenticatedUid: string;
+  remoteEnvelope: MemoryBackupEnvelope;
+  strategy: 'merge' | 'keep_local' | 'replace_with_remote';
+}): Promise<{ restoredStores: string[] }> {
+  if (params.strategy === 'keep_local') {
+    return { restoredStores: [] };
+  }
+  const restoredStores: string[] = [];
+
+  const remoteUnified = params.remoteEnvelope.payload.unifiedMemory as unknown as
+    | Partial<UnifiedMemoryStore>
+    | undefined;
+  if (remoteUnified && (!remoteUnified.userId || remoteUnified.userId === params.authenticatedUid)) {
+    const localUnified = (await hydrateUnifiedMemoryStoreAsync(params.authenticatedUid)).store;
+    const nextUnified: UnifiedMemoryStore =
+      params.strategy === 'replace_with_remote'
+        ? {
+            ...localUnified,
+            ...(remoteUnified as UnifiedMemoryStore),
+            userId: params.authenticatedUid,
+          }
+        : {
+            ...localUnified,
+            semantic: { ...(remoteUnified.semantic ?? {}), ...(localUnified.semantic ?? {}) },
+            learning: { ...(remoteUnified.learning ?? {}), ...(localUnified.learning ?? {}) },
+            longTerm: { ...(remoteUnified.longTerm ?? {}), ...(localUnified.longTerm ?? {}) },
+            reflections: { ...(remoteUnified.reflections ?? {}), ...(localUnified.reflections ?? {}) },
+            proceduralMemories: { ...(remoteUnified.proceduralMemories ?? {}), ...(localUnified.proceduralMemories ?? {}) },
+            prospectiveMemories: { ...(remoteUnified.prospectiveMemories ?? {}), ...(localUnified.prospectiveMemories ?? {}) },
+            relationshipMemories: { ...(remoteUnified.relationshipMemories ?? {}), ...(localUnified.relationshipMemories ?? {}) },
+            referenceMemories: { ...(remoteUnified.referenceMemories ?? {}), ...(localUnified.referenceMemories ?? {}) },
+            successMemories: { ...(remoteUnified.successMemories ?? {}), ...(localUnified.successMemories ?? {}) },
+            updatedAt: new Date().toISOString(),
+          };
+    await saveUnifiedMemoryStoreAsync(params.authenticatedUid, nextUnified, {
+      priorityClass: 'essential',
+      moduleId: 'drive_restore',
+    });
+    restoredStores.push('unified', 'learning', 'reflection');
+  }
+
+  const remoteMistake = params.remoteEnvelope.payload.mistakeMemory as unknown as
+    | Partial<MistakeMemoryStore>
+    | undefined;
+  if (
+    remoteMistake &&
+    Array.isArray(remoteMistake.records) &&
+    (!remoteMistake.userId || remoteMistake.userId === params.authenticatedUid)
+  ) {
+    const localMistake = (await hydrateMistakeMemoryStoreAsync(params.authenticatedUid)).store;
+    let mergedRecords = [...localMistake.records];
+    if (params.strategy === 'replace_with_remote') {
+      mergedRecords = remoteMistake.records;
+    } else {
+      const byId = new Map(localMistake.records.map((r) => [r.id, r]));
+      for (const inc of remoteMistake.records) {
+        if (!inc?.id) continue;
+        const prev = byId.get(inc.id);
+        if (!prev) {
+          mergedRecords.push(inc);
+        } else if (Date.parse(inc.updatedAt || '') > Date.parse(prev.updatedAt || '')) {
+          const idx = mergedRecords.findIndex((r) => r.id === inc.id);
+          if (idx >= 0) mergedRecords[idx] = inc;
+        }
+      }
+    }
+    const nextMistake: MistakeMemoryStore = {
+      ...localMistake,
+      userId: params.authenticatedUid,
+      records: mergedRecords,
+      processedEventIds: Array.from(
+        new Set([
+          ...localMistake.processedEventIds,
+          ...(remoteMistake.processedEventIds ?? []),
+        ])
+      ).slice(-500),
+      updatedAt: new Date().toISOString(),
+    };
+    await saveMistakeMemoryStoreAsync(params.authenticatedUid, nextMistake, {
+      priorityClass: 'essential',
+      moduleId: 'drive_restore',
+    });
+    restoredStores.push('mistake');
+  }
+
+  return { restoredStores };
 }
 
 /**

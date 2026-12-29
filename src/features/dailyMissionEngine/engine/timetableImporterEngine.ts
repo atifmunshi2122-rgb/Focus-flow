@@ -544,6 +544,7 @@ function readUint32LE(buf: Uint8Array, offset: number): number {
 }
 
 const MAX_INFLATED_ENTRY_BYTES = 10 * 1024 * 1024;
+const MAX_TOTAL_ARCHIVE_BYTES = 25 * 1024 * 1024;
 
 /**
  * Pure-JS RFC 1951 raw DEFLATE decompressor (fallback when DecompressionStream('deflate-raw')
@@ -699,15 +700,23 @@ function inflateRawPureJs(src: Uint8Array): Uint8Array {
 
 async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
   if (typeof DecompressionStream !== 'undefined') {
-    const ds = new DecompressionStream('deflate-raw');
-    const writer = ds.writable.getWriter();
-    await writer.write(new Uint8Array(compressed));
-    await writer.close();
-    const ab = await new Response(ds.readable).arrayBuffer();
-    if (ab.byteLength > MAX_INFLATED_ENTRY_BYTES) {
-      throw new Error('Decompressed entry exceeds 10 MB safety limit.');
+    try {
+      const ds = new DecompressionStream('deflate-raw');
+      const writer = ds.writable.getWriter();
+      await writer.write(new Uint8Array(compressed));
+      await writer.close();
+      const ab = await new Response(ds.readable).arrayBuffer();
+      if (ab.byteLength > MAX_INFLATED_ENTRY_BYTES) {
+        throw new Error('Decompressed entry exceeds 10 MB safety limit.');
+      }
+      return new Uint8Array(ab);
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('safety limit')) {
+        throw err;
+      }
+      // Browser does not support 'deflate-raw' in DecompressionStream — fall back to pure-JS inflate
+      return inflateRawPureJs(compressed);
     }
-    return new Uint8Array(ab);
   }
   return inflateRawPureJs(compressed);
 }
@@ -716,6 +725,14 @@ async function extractZipEntries(
   bytes: Uint8Array
 ): Promise<Map<string, Uint8Array>> {
   const files = new Map<string, Uint8Array>();
+  let totalInflatedBytes = 0;
+  const recordEntry = (name: string, data: Uint8Array) => {
+    totalInflatedBytes += data.byteLength;
+    if (totalInflatedBytes > MAX_TOTAL_ARCHIVE_BYTES) {
+      throw new Error('Total decompressed archive size exceeds 25 MB safety limit.');
+    }
+    files.set(name, data);
+  };
 
   // Prefer End of Central Directory (0x06054b50) so bit-3 data-descriptor ZIPs work cleanly
   let eocdOffset = -1;
@@ -752,9 +769,9 @@ async function extractZipEntries(
         const dataStart = localHeaderOffset + 30 + lNameLen + lExtraLen;
         const rawData = bytes.slice(dataStart, dataStart + compSize);
         if (method === 0) {
-          files.set(name, rawData);
+          recordEntry(name, rawData);
         } else if (method === 8) {
-          files.set(name, await inflateRawBytes(rawData));
+          recordEntry(name, await inflateRawBytes(rawData));
         }
       }
     }
@@ -777,9 +794,9 @@ async function extractZipEntries(
     );
     const rawData = bytes.slice(dataStart, dataStart + compSize);
     if (method === 0) {
-      files.set(name, rawData);
+      recordEntry(name, rawData);
     } else if (method === 8) {
-      files.set(name, await inflateRawBytes(rawData));
+      recordEntry(name, await inflateRawBytes(rawData));
     }
     offset = dataStart + compSize;
   }

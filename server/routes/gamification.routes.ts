@@ -315,7 +315,9 @@ gamificationRouter.post('/gamification/reconcile-baseline', asyncHandler(async (
       res.status(503).json({ error: err.message, code: 'SERVER_STATE_UNAVAILABLE' });
       return;
     }
-    res.status(500).json({ error: 'Failed to reconcile gamification baseline', code: 'RECONCILIATION_FAILED' });
+    const safeMsg = err instanceof Error ? err.message : 'Failed to reconcile gamification baseline';
+    console.error('[gamification/reconcile-baseline] unexpected error:', safeMsg);
+    res.status(500).json({ error: safeMsg, code: 'RECONCILIATION_FAILED' });
   }
 }));
 

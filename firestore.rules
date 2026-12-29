@@ -2174,6 +2174,11 @@ service cloud.firestore {
         allow read, write: if false;
       }
 
+      // Gamification & Unified RPG State — Server-authoritative (Admin SDK only; direct client read/write denied)
+      match /gamification/{docId} {
+        allow read, write: if false;
+      }
+
       // Life OS, College Schedule & Class Outcomes (strict owner-only + schema validation)
       match /class_outcomes/{occurrenceId} {
         allow read: if isOwner(userId);

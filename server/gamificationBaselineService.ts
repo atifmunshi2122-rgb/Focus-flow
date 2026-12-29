@@ -47,6 +47,7 @@ import {
 import {
   cacheMemoryUnifiedState,
   createDefaultRpgExtendedState,
+  normalizeUnifiedServerState,
   type UnifiedServerState,
 } from './unifiedRpgServerService.js';
 
@@ -726,11 +727,11 @@ export async function reconcileServerUnifiedXpWithBaseline(
     txResult = await adminDb.runTransaction(async (tx) => {
       const snap = await tx.get(stateRef);
       const rawDoc = snap.exists ? (snap.data() as Record<string, unknown>) : null;
-      const existingUnifiedState =
+      const rawUnified =
         rawDoc?.unifiedState && typeof rawDoc.unifiedState === 'object'
-          ? (rawDoc.unifiedState as UnifiedServerState)
+          ? (rawDoc.unifiedState as Partial<UnifiedServerState>)
           : null;
-      if (existingUnifiedState?.ownerUid && existingUnifiedState.ownerUid !== userId) {
+      if (rawUnified?.ownerUid && rawUnified.ownerUid !== userId) {
         throw new GamificationPersistenceError(
           'Cross-user gamification state ownership mismatch detected.'
         );
@@ -739,6 +740,11 @@ export async function reconcileServerUnifiedXpWithBaseline(
         rawDoc?.profile && typeof rawDoc.profile === 'object'
           ? (rawDoc.profile as UserGamificationProfile)
           : null;
+
+      const baselineState = buildSeededBaselineBundle(userId, records, now).bundle.unifiedState;
+      const existingUnifiedState = rawUnified
+        ? normalizeUnifiedServerState(rawUnified, baselineState, records.timezone || DEFAULT_TIMEZONE)
+        : null;
 
       const rec = computeMonotonicBaselineReconciliation({
         userId,

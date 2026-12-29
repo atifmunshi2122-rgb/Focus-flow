@@ -308,6 +308,9 @@ test('6. Production fail-closed persistence, empty class-outcomes 0-write short-
   });
   assert.equal(first.complete, true);
   assert.ok(first.completedCategories.includes('college_schedule'));
+  // Un-uploaded skipped_empty categories must NOT be marked completed
+  assert.equal(first.completedCategories.includes('life_os_preferences'), false);
+  assert.equal(first.completedCategories.includes('class_outcomes'), false);
 
   let secondSawCollege = false;
   const second = await executeSafeLocalToCloudMigration(uid, {

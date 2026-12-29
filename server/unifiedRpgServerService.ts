@@ -477,7 +477,7 @@ function normalizeRpgExtendedState(
   };
 }
 
-function normalizeUnifiedServerState(
+export function normalizeUnifiedServerState(
   raw: Partial<UnifiedServerState> | undefined,
   fallback: UnifiedServerState,
   timezone = DEFAULT_TIMEZONE
@@ -1321,17 +1321,17 @@ export async function recordServerUnifiedEvent(
   profile: UnifiedProfileApiResponse;
 }> {
   const timezone = getUserTimezone(db, userId);
-  const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId);
   // Always verify against persisted DB/Firestore records; never trust client `verified`, `occurredAt`, or duration.
   const verification = await verifyUnifiedEventAgainstDatabase(db, userId, event);
   if (!verification.ok) {
     const current = await loadUnifiedServerState(db, userId);
+    const cap = computeVerifiedLegacyCoinCap(db, userId, current);
     return {
       status: 'ineligible',
       reason: verification.reason || 'unverified_source_record',
       xpAwarded: 0,
       coinsAwarded: 0,
-      profile: buildUnifiedProfileResponse(current, new Date().toISOString(), timezone, maxAllowedLegacyCoins),
+      profile: buildUnifiedProfileResponse(current, new Date().toISOString(), timezone, cap),
     };
   }
 
@@ -1343,6 +1343,7 @@ export async function recordServerUnifiedEvent(
     profile: UnifiedProfileApiResponse;
   }>(db, userId, (current, tz) => {
     const serverOccurredAt = verification.verifiedOccurredAt || new Date().toISOString();
+    const currentCap = computeVerifiedLegacyCoinCap(db, userId, current);
     const normalizedEvent: UnifiedActivityEvent = {
       ...event,
       ownerUid: userId,
@@ -1369,7 +1370,7 @@ export async function recordServerUnifiedEvent(
           reason: applyRes.reason,
           xpAwarded: 0,
           coinsAwarded: 0,
-          profile: buildUnifiedProfileResponse(current, serverOccurredAt, tz, maxAllowedLegacyCoins),
+          profile: buildUnifiedProfileResponse(current, serverOccurredAt, tz, currentCap),
         },
       };
     }
@@ -1394,7 +1395,7 @@ export async function recordServerUnifiedEvent(
           reason: 'duplicate_canonical_source_coin_key',
           xpAwarded: 0,
           coinsAwarded: 0,
-          profile: buildUnifiedProfileResponse(current, serverOccurredAt, tz, maxAllowedLegacyCoins),
+          profile: buildUnifiedProfileResponse(current, serverOccurredAt, tz, currentCap),
         },
       };
     }
@@ -1426,6 +1427,7 @@ export async function recordServerUnifiedEvent(
       rpgState: nextRpgState,
     };
 
+    const nextCap = computeVerifiedLegacyCoinCap(db, userId, nextState);
     return {
       next: nextState,
       changed: true,
@@ -1433,7 +1435,7 @@ export async function recordServerUnifiedEvent(
         status: 'applied',
         xpAwarded: applyRes.xpAwarded,
         coinsAwarded,
-        profile: buildUnifiedProfileResponse(nextState, serverOccurredAt, tz, maxAllowedLegacyCoins),
+        profile: buildUnifiedProfileResponse(nextState, serverOccurredAt, tz, nextCap),
       },
     };
   }, {
@@ -1664,13 +1666,13 @@ export async function completeServerPromotionTrial(
   promotedToStageId: UnifiedRankStageId;
   profile: UnifiedProfileApiResponse;
 }> {
-  const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId);
   return runUnifiedStateMutation<{
     status: 'completed' | 'not_eligible' | 'already_completed';
     promotedToStageId: UnifiedRankStageId;
     profile: UnifiedProfileApiResponse;
   }>(db, userId, (current, tz) => {
     const rankRes = resolveUnifiedRankStage(current.character);
+    const currentCap = computeVerifiedLegacyCoinCap(db, userId, current);
     if (current.character.completedTrialStageIds.includes(rankRes.stage.id)) {
       return {
         next: current,
@@ -1678,7 +1680,7 @@ export async function completeServerPromotionTrial(
         result: {
           status: 'already_completed',
           promotedToStageId: rankRes.stage.id,
-          profile: buildUnifiedProfileResponse(current, new Date().toISOString(), tz, maxAllowedLegacyCoins),
+          profile: buildUnifiedProfileResponse(current, new Date().toISOString(), tz, currentCap),
         },
       };
     }
@@ -1689,7 +1691,7 @@ export async function completeServerPromotionTrial(
         result: {
           status: 'not_eligible',
           promotedToStageId: rankRes.stage.id,
-          profile: buildUnifiedProfileResponse(current, new Date().toISOString(), tz, maxAllowedLegacyCoins),
+          profile: buildUnifiedProfileResponse(current, new Date().toISOString(), tz, currentCap),
         },
       };
     }
@@ -1699,13 +1701,14 @@ export async function completeServerPromotionTrial(
       ...current,
       character: promotedChar,
     };
+    const nextCap = computeVerifiedLegacyCoinCap(db, userId, nextState);
     return {
       next: nextState,
       changed: true,
       result: {
         status: 'completed',
         promotedToStageId: promotedChar.currentStageId,
-        profile: buildUnifiedProfileResponse(nextState, new Date().toISOString(), tz, maxAllowedLegacyCoins),
+        profile: buildUnifiedProfileResponse(nextState, new Date().toISOString(), tz, nextCap),
       },
     };
   });

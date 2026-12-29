@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { ExternalLink, ShieldAlert } from 'lucide-react';
 
 interface YouTubeEmbedPlayerProps {
@@ -6,6 +6,11 @@ interface YouTubeEmbedPlayerProps {
   playlistId?: string | null;
   title?: string;
   embedRestricted?: boolean;
+  onPlaybackProgress?: (info: {
+    currentTimeSeconds: number;
+    durationSeconds: number;
+    isPlaying: boolean;
+  }) => void;
 }
 
 export const YouTubeEmbedPlayer: React.FC<YouTubeEmbedPlayerProps> = ({
@@ -13,7 +18,79 @@ export const YouTubeEmbedPlayer: React.FC<YouTubeEmbedPlayerProps> = ({
   playlistId,
   title = 'YouTube Lecture Player',
   embedRestricted = false,
+  onPlaybackProgress,
 }) => {
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const progressCbRef = useRef(onPlaybackProgress);
+  progressCbRef.current = onPlaybackProgress;
+
+  useEffect(() => {
+    if (embedRestricted || (!videoId && !playlistId) || typeof window === 'undefined') return;
+    let lastKnownPlaying = false;
+    let lastKnownDuration = 0;
+
+    const handleMessage = (event: MessageEvent) => {
+      if (
+        event.origin !== 'https://www.youtube-nocookie.com' &&
+        event.origin !== 'https://www.youtube.com'
+      ) {
+        return;
+      }
+      if (iframeRef.current?.contentWindow && event.source !== iframeRef.current.contentWindow) {
+        return;
+      }
+      let payload: unknown = event.data;
+      if (typeof payload === 'string') {
+        try {
+          payload = JSON.parse(payload);
+        } catch {
+          return;
+        }
+      }
+      if (!payload || typeof payload !== 'object') return;
+      const msg = payload as {
+        event?: string;
+        info?: {
+          playerState?: number;
+          currentTime?: number;
+          duration?: number;
+        };
+      };
+      if (msg.event === 'infoDelivery' && msg.info) {
+        if (typeof msg.info.playerState === 'number') {
+          lastKnownPlaying = msg.info.playerState === 1;
+        }
+        if (typeof msg.info.duration === 'number' && Number.isFinite(msg.info.duration)) {
+          lastKnownDuration = msg.info.duration;
+        }
+        if (typeof msg.info.currentTime === 'number' && Number.isFinite(msg.info.currentTime)) {
+          progressCbRef.current?.({
+            currentTimeSeconds: Math.max(0, msg.info.currentTime),
+            durationSeconds: Math.max(0, lastKnownDuration),
+            isPlaying: lastKnownPlaying,
+          });
+        }
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+    const subscribe = () => {
+      try {
+        iframeRef.current?.contentWindow?.postMessage(
+          JSON.stringify({ event: 'listening', id: videoId || playlistId || 'ff_yt' }),
+          '*'
+        );
+      } catch {
+        // ignore cross-origin postMessage errors before iframe loads
+      }
+    };
+    const timer = window.setInterval(subscribe, 2000);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('message', handleMessage);
+    };
+  }, [videoId, playlistId, embedRestricted]);
+
   const watchUrl = videoId
     ? `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}${
         playlistId ? `&list=${encodeURIComponent(playlistId)}` : ''
@@ -58,13 +135,14 @@ export const YouTubeEmbedPlayer: React.FC<YouTubeEmbedPlayerProps> = ({
   }
 
   const embedSrc = videoId
-    ? `https://www.youtube-nocookie.com/embed/${encodeURIComponent(videoId)}?rel=0`
-    : `https://www.youtube-nocookie.com/embed/videoseries?list=${encodeURIComponent(playlistId!)}`;
+    ? `https://www.youtube-nocookie.com/embed/${encodeURIComponent(videoId)}?rel=0&enablejsapi=1`
+    : `https://www.youtube-nocookie.com/embed/videoseries?list=${encodeURIComponent(playlistId!)}&enablejsapi=1`;
 
   return (
     <div className="space-y-2">
       <div className="aspect-video w-full overflow-hidden rounded-xl border border-[var(--ff-border-color)] bg-black">
         <iframe
+          ref={iframeRef}
           src={embedSrc}
           title={title}
           className="h-full w-full"

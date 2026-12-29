@@ -39,9 +39,17 @@ lifeOsSyncRouter.get(
   asyncHandler(async (req: Request, res: Response) => {
     const authUser = requireAuthUser(req, res);
     if (!authUser) return;
-    const bundle = await getLifeOsSyncBundle(authUser.userId);
-    res.setHeader('Cache-Control', 'no-store');
-    res.json(bundle);
+    try {
+      const bundle = await getLifeOsSyncBundle(authUser.userId);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(bundle);
+    } catch (err) {
+      if (err instanceof LifeOsPersistenceError) {
+        res.status(503).json({ error: err.message, code: 'PERSISTENCE_UNAVAILABLE' });
+        return;
+      }
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load Life OS bundle' });
+    }
   })
 );
 
@@ -112,6 +120,10 @@ lifeOsSyncRouter.put(
       const result = await saveLifeOsPreferencesCloud(authUser.userId, req.body);
       res.json(result);
     } catch (err) {
+      if (err instanceof LifeOsPersistenceError) {
+        res.status(503).json({ error: err.message, code: 'PERSISTENCE_UNAVAILABLE' });
+        return;
+      }
       res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid payload' });
     }
   })
@@ -127,6 +139,10 @@ lifeOsSyncRouter.put(
       const result = await saveDailyMissionConfigCloud(authUser.userId, req.body);
       res.json(result);
     } catch (err) {
+      if (err instanceof LifeOsPersistenceError) {
+        res.status(503).json({ error: err.message, code: 'PERSISTENCE_UNAVAILABLE' });
+        return;
+      }
       res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid payload' });
     }
   })
@@ -143,6 +159,10 @@ lifeOsSyncRouter.put(
       const result = await saveLifeOsObjectivesCloud(authUser.userId, items);
       res.json(result);
     } catch (err) {
+      if (err instanceof LifeOsPersistenceError) {
+        res.status(503).json({ error: err.message, code: 'PERSISTENCE_UNAVAILABLE' });
+        return;
+      }
       res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid payload' });
     }
   })
@@ -159,6 +179,10 @@ lifeOsSyncRouter.put(
       const result = await saveLifeOsTemplatesCloud(authUser.userId, items);
       res.json(result);
     } catch (err) {
+      if (err instanceof LifeOsPersistenceError) {
+        res.status(503).json({ error: err.message, code: 'PERSISTENCE_UNAVAILABLE' });
+        return;
+      }
       res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid payload' });
     }
   })
@@ -175,6 +199,10 @@ lifeOsSyncRouter.put(
       const result = await saveLifeOsOverridesCloud(authUser.userId, items);
       res.json(result);
     } catch (err) {
+      if (err instanceof LifeOsPersistenceError) {
+        res.status(503).json({ error: err.message, code: 'PERSISTENCE_UNAVAILABLE' });
+        return;
+      }
       res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid payload' });
     }
   })
@@ -190,6 +218,10 @@ lifeOsSyncRouter.post(
       const result = await runSafeLocalToCloudMigration(authUser.userId, req.body || {});
       res.json(result);
     } catch (err) {
+      if (err instanceof LifeOsPersistenceError) {
+        res.status(503).json({ error: err.message, code: 'PERSISTENCE_UNAVAILABLE' });
+        return;
+      }
       res.status(400).json({ error: err instanceof Error ? err.message : 'Migration failed' });
     }
   })
