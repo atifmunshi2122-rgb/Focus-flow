@@ -1,6 +1,6 @@
 import React from 'react';
-import { AI_FEATURES_ENABLED } from '../../config/aiFeatureFlag.ts';
 import { AnimatePresence, motion } from 'motion/react';
+import { AI_FEATURES_ENABLED } from '../../config/aiFeatureFlag.ts';
 import { useApp, NavTab } from '../../context/AppContext.tsx';
 import { useTimerStore } from '../../context/timerStore.ts';
 import { getStyleDefinition } from '../../theme/stylesRegistry.ts';
@@ -11,6 +11,12 @@ import {
   saveWorkspaceMode,
   type WorkspaceModeId,
 } from '../../lib/workspaceModes.ts';
+import {
+  NAV_AREAS,
+  getVisibleNavigationItems,
+  type NavAreaId,
+} from '../../config/navigationConfig.ts';
+import { NAV_ICON_MAP } from '../../config/navigationIcons.ts';
 import { prefetchRouteChunk } from '../../lib/routePrefetcher.ts';
 import { useMotionPreferences } from '../ui/MotionPrimitives.tsx';
 import {
@@ -20,14 +26,7 @@ import {
   getSpringTransition,
 } from '../../theme/motionTokens.ts';
 import {
-  LayoutDashboard,
   Timer,
-  CheckSquare,
-  Wallet,
-  Banknote,
-  ReceiptText,
-  CreditCard,
-  BarChart3,
   Settings,
   ChevronDown,
   ChevronLeft,
@@ -35,32 +34,8 @@ import {
   Sun,
   Moon,
   Palette,
-  Calendar,
-  Clock,
-  Layers,
-  Brain,
-  BookmarkCheck,
-  Bot,
-  Compass,
-  Repeat,
-  Heart,
-  ShieldAlert,
-  ShieldCheck,
   Star,
-  GraduationCap,
-  Target,
-  Trophy,
-  Download,
-  FileSpreadsheet,
   X,
-  Users,
-  Sparkles,
-  Swords,
-  Home,
-  Dumbbell,
-  BookOpen,
-  Briefcase,
-  QrCode,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -75,7 +50,9 @@ interface NavItem {
   label: string;
   icon: React.ComponentType<{ className?: string }>;
   tag?: string;
+  areaId: NavAreaId;
   section: string;
+  utility?: boolean;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -119,19 +96,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [hoveredTab, setHoveredTab] = React.useState<NavTab | null>(null);
   const [collapsedSections, setCollapsedSections] = React.useState<Record<string, boolean>>(() => {
     try {
-      const raw = localStorage.getItem('ff_sidebar_collapsed_sections_v1');
-      return raw
-        ? JSON.parse(raw)
-        : { 'Gamification & Worlds': true, 'System & Intelligence': true, 'Data & Integrations': true };
+      const raw = localStorage.getItem('ff_sidebar_collapsed_sections_v2');
+      if (raw) return JSON.parse(raw);
     } catch {
-      return { 'Gamification & Worlds': true, 'System & Intelligence': true, 'Data & Integrations': true };
+      // ignore storage errors
     }
+    const defaults: Record<string, boolean> = {};
+    for (const area of NAV_AREAS) {
+      if (area.defaultExpanded === false) {
+        defaults[area.label] = true;
+      }
+    }
+    return defaults;
   });
   const toggleSection = (section: string) => {
     setCollapsedSections((prev) => {
       const next = { ...prev, [section]: !prev[section] };
       try {
-        localStorage.setItem('ff_sidebar_collapsed_sections_v1', JSON.stringify(next));
+        localStorage.setItem('ff_sidebar_collapsed_sections_v2', JSON.stringify(next));
       } catch {
         // ignore storage errors
       }
@@ -149,56 +131,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
       : timeLeft < totalDuration && timeLeft > 0
   );
 
-  const navItems: NavItem[] = [
-    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, section: 'Overview' },
-    { id: 'daily_missions', label: 'Daily Missions', icon: Target, section: 'Overview', tag: 'HUD' },
-    { id: 'calendar', label: 'Calendar', icon: Calendar, section: 'Overview' },
-    {
-      id: 'focus',
-      label: 'Focus Timer',
-      icon: Timer,
-      section: 'Focus & Productivity',
-    },
-    { id: 'clock', label: 'Real Clock', icon: Clock, section: 'Focus & Productivity' },
-    { id: 'wellbeing', label: 'Digital Wellbeing', icon: ShieldCheck, section: 'Focus & Productivity', tag: '2.0' },
-    { id: 'timeblocks', label: 'Time Blocks', icon: Clock, section: 'Focus & Productivity' },
-    { id: 'tasks', label: 'Tasks', icon: CheckSquare, section: 'Focus & Productivity' },
-    { id: 'habits', label: 'Habits & Streaks', icon: Flame, section: 'Focus & Productivity' },
-    { id: 'fitness', label: 'Fitness & Health', icon: Dumbbell, section: 'Focus & Productivity', tag: 'New' },
-    { id: 'diary', label: 'Personal Diary', icon: BookOpen, section: 'Focus & Productivity', tag: 'New' },
-    { id: 'environment_studio', label: 'Environment Studio', icon: Layers, section: 'Focus & Productivity', tag: 'New' },
-    { id: 'opportunity_os', label: 'Opportunity OS', icon: Compass, section: 'Focus & Productivity', tag: 'New' },
-    { id: 'mistake_memory', label: 'Mistake Memory', icon: Brain, section: 'Focus & Productivity', tag: 'New' },
-    { id: 'personal_memory', label: 'Personal Memory', icon: BookmarkCheck, section: 'Focus & Productivity', tag: 'New' },
-    ...(AI_FEATURES_ENABLED
-      ? [
-          { id: 'son_gemini' as NavTab, label: 'Son Gemini AI', icon: Bot, section: 'Focus & Productivity', tag: 'Off' },
-          { id: 'ai_command' as NavTab, label: 'AI Command', icon: Sparkles, section: 'Focus & Productivity', tag: 'AI' },
-        ]
-      : []),
-    { id: 'study', label: 'Study OS', icon: GraduationCap, section: 'Focus & Productivity' },
-    { id: 'career', label: 'Career & DSA OS', icon: Briefcase, section: 'Focus & Productivity', tag: 'New' },
-    { id: 'planner', label: 'Smart Planner', icon: Calendar, section: 'Focus & Productivity', tag: 'Auto' },
-    { id: 'leaderboard', label: 'Leaderboard', icon: Trophy, section: 'Gamification & Worlds', tag: 'Live' },
-    { id: 'gamification', label: 'Study RPG', icon: Trophy, section: 'Gamification & Worlds', tag: 'XP' },
-    { id: 'hunter_system', label: 'Hunter System', icon: Swords, section: 'Gamification & Worlds', tag: 'Solo' },
-    { id: 'achievement_passport', label: 'Achievement Passport', icon: QrCode, section: 'Gamification & Worlds', tag: 'QR' },
-    { id: 'social', label: 'Social & Squads', icon: Users, section: 'Gamification & Worlds', tag: 'New' },
-    { id: 'my_home', label: 'My Home', icon: Home, section: 'Gamification & Worlds', tag: '3D' },
-    { id: 'avatar_studio', label: 'Avatar Studio', icon: Sparkles, section: 'Gamification & Worlds', tag: '3D' },
-    { id: 'finance', label: 'Finance Overview', icon: Wallet, section: 'Wealth & Finance' },
-    { id: 'allowance', label: 'Monthly Allowance', icon: Banknote, section: 'Wealth & Finance', tag: 'New' },
-    { id: 'vaults', label: 'Couple Vaults', icon: Heart, section: 'Wealth & Finance', tag: 'New' },
-    { id: 'transactions', label: 'Transactions', icon: ReceiptText, section: 'Wealth & Finance' },
-    { id: 'bills', label: 'Bills & Payments', icon: CreditCard, section: 'Wealth & Finance' },
-    { id: 'envelopes', label: 'Envelope Budgets', icon: Layers, section: 'Wealth & Finance' },
-    { id: 'subscriptions', label: 'Subscriptions', icon: Repeat, section: 'Wealth & Finance' },
-    { id: 'analytics', label: 'Analytics', icon: BarChart3, section: 'System & Intelligence' },
-    { id: 'exports', label: 'Export Center', icon: Download, section: 'System & Intelligence' },
-    { id: 'recovery', label: 'Data Recovery', icon: ShieldAlert, section: 'System & Intelligence' },
-    { id: 'settings', label: 'Settings', icon: Settings, section: 'System & Intelligence' },
-    { id: 'sheet_hub', label: 'Sheet Sync Hub', icon: FileSpreadsheet, section: 'Data & Integrations', tag: 'New' },
-  ];
+  const areaLabelById = React.useMemo(
+    () => Object.fromEntries(NAV_AREAS.map((a) => [a.id, a.label])) as Record<NavAreaId, string>,
+    []
+  );
+
+  const navItems: NavItem[] = React.useMemo(
+    () =>
+      getVisibleNavigationItems({ includeAi: AI_FEATURES_ENABLED }).map((item) => ({
+        id: item.id,
+        label: item.label,
+        icon: NAV_ICON_MAP[item.iconKey],
+        tag: item.tag,
+        areaId: item.area,
+        section: areaLabelById[item.area],
+        utility: item.utility,
+      })),
+    [areaLabelById]
+  );
 
   const handleNavClick = (tab: NavTab) => {
     setCurrentTab(tab);
@@ -348,30 +298,47 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {/* Nav Items List */}
         <nav aria-label="Primary Sidebar" className="flex-1 px-3 py-3 space-y-1 overflow-y-auto scrollbar-thin">
-          {/* 1-Click Workspace Mode Switcher */}
+          {/* Compact Accessible Workspace Mode Selector */}
           {isExpanded && (
-            <div className="mb-2.5 pb-2 border-b border-[var(--ff-border-color)]/60">
-              <div className="px-1.5 mb-1 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-[var(--ff-text-muted)]">
-                <span>Workspace Mode</span>
-                <span className="text-[var(--ff-accent-text)]">{WORKSPACE_MODES.find((m) => m.id === workspaceMode)?.shortLabel}</span>
-              </div>
-              <div className="flex flex-wrap gap-1 px-1">
-                {WORKSPACE_MODES.map((m) => (
+            <div className="mb-2.5 pb-2.5 border-b border-[var(--ff-border-color)]/60 px-1">
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label
+                  htmlFor="ff-workspace-mode-select"
+                  className="text-[10px] font-bold uppercase tracking-wider text-[var(--ff-text-muted)]"
+                >
+                  View Mode
+                </label>
+                {workspaceMode !== 'all' ? (
                   <button
-                    key={m.id}
                     type="button"
-                    onClick={() => handleWorkspaceModeChange(m.id)}
-                    title={m.description}
-                    className={`cursor-pointer px-2 py-0.5 rounded-md text-[10px] font-bold border transition ${
-                      workspaceMode === m.id
-                        ? 'bg-[var(--ff-accent-soft)] border-[var(--ff-accent)] text-[var(--ff-accent-text)]'
-                        : 'bg-[var(--ff-surface-muted)]/60 border-[var(--ff-border-color)] text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)]'
-                    }`}
+                    onClick={() => handleWorkspaceModeChange('all')}
+                    className="cursor-pointer text-[10px] font-bold text-[var(--ff-accent-text)] hover:underline"
+                    title="Show all modules again"
                   >
-                    {m.shortLabel}
+                    Show All
                   </button>
-                ))}
+                ) : (
+                  <span className="text-[10px] text-[var(--ff-text-muted)]">Filters sidebar only</span>
+                )}
               </div>
+              <select
+                id="ff-workspace-mode-select"
+                aria-label="Workspace View Mode (filters sidebar visibility only)"
+                value={workspaceMode}
+                onChange={(e) => handleWorkspaceModeChange(e.target.value as WorkspaceModeId)}
+                className="w-full px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[var(--ff-surface-muted)]/80 border border-[var(--ff-border-color)] text-[var(--ff-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ff-accent)] cursor-pointer"
+              >
+                {WORKSPACE_MODES.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label} ({m.shortLabel})
+                  </option>
+                ))}
+              </select>
+              {workspaceMode !== 'all' && (
+                <p className="mt-1 text-[10px] text-[var(--ff-text-muted)] leading-snug">
+                  Visibility filter active — no modules or data are deleted.
+                </p>
+              )}
             </div>
           )}
 
@@ -420,13 +387,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
             const Icon = item.icon;
             const isActive = currentTab === item.id;
             const isFirstOfSection = index === 0 || visibleItems[index - 1].section !== item.section;
+            const isHomeArea = item.areaId === 'home';
             const isSectionCollapsed =
-              isExpanded && Boolean(collapsedSections[item.section]) && activeSection !== item.section;
+              isExpanded &&
+              !isHomeArea &&
+              Boolean(collapsedSections[item.section]) &&
+              activeSection !== item.section;
 
             return (
               <React.Fragment key={item.id}>
-                {/* Collapsible Section Header when Expanded */}
-                {isExpanded && isFirstOfSection && (
+                {/* Collapsible Section Header when Expanded (Home remains a stable top entry) */}
+                {isExpanded && isFirstOfSection && !isHomeArea && (
                   <button
                     type="button"
                     onClick={() => toggleSection(item.section)}

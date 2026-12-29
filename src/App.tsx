@@ -147,77 +147,23 @@ import {
   BookOpen,
 } from 'lucide-react';
 
-const PRIMARY_MOBILE_TABS: NavTab[] = ['dashboard', 'focus', 'tasks', 'finance'];
+import {
+  PRIMARY_MOBILE_TABS,
+  getMobileMoreSections,
+  getNavigationItem,
+  getVisibleNavigationItems,
+} from './config/navigationConfig.ts';
+import { NAV_ICON_MAP } from './config/navigationIcons.ts';
 
-interface MobileMoreItem {
-  id: NavTab;
-  label: string;
-  shortLabel: string;
-  icon: React.ComponentType<{ className?: string }>;
-  badge?: string;
-}
+const MOBILE_MORE_SECTIONS = getMobileMoreSections();
 
-const MOBILE_MORE_SECTIONS: Array<{ title: string; items: MobileMoreItem[] }> = [
-  {
-    title: 'Focus & Schedule',
-    items: [
-      { id: 'calendar', label: 'Calendar', shortLabel: 'Calendar', icon: Calendar },
-      { id: 'clock', label: 'Real Clock', shortLabel: 'Clock', icon: Clock },
-      { id: 'wellbeing', label: 'Digital Wellbeing', shortLabel: 'Wellbeing', icon: ShieldCheck, badge: '2.0' },
-      { id: 'timeblocks', label: 'Time Blocks', shortLabel: 'Blocks', icon: Clock },
-      { id: 'planner', label: 'Smart Planner', shortLabel: 'Planner', icon: Calendar, badge: 'Auto' },
-      { id: 'fitness', label: 'Fitness & Health', shortLabel: 'Fitness', icon: Dumbbell, badge: 'New' },
-      { id: 'diary', label: 'Personal Diary', shortLabel: 'Diary', icon: BookOpen, badge: 'New' },
-      { id: 'environment_studio', label: 'Environment Studio', shortLabel: 'Studio', icon: Layers, badge: 'New' },
-      ...(AI_FEATURES_ENABLED
-        ? [{ id: 'ai_command' as NavTab, label: 'AI Command', shortLabel: 'AI Cmd', icon: Sparkles, badge: 'AI' }]
-        : []),
-      { id: 'opportunity_os', label: 'Opportunity OS', shortLabel: 'Opportunities', icon: Compass, badge: 'New' },
-      { id: 'mistake_memory', label: 'Mistake Memory OS', shortLabel: 'Mistakes', icon: Brain, badge: 'New' },
-      { id: 'personal_memory', label: 'Personal Memory OS', shortLabel: 'Memory', icon: BookmarkCheck, badge: 'New' },
-      { id: 'career', label: 'Career & DSA OS', shortLabel: 'Career', icon: Briefcase, badge: 'New' },
-      { id: 'gamification', label: 'Study RPG', shortLabel: 'Study RPG', icon: Trophy, badge: 'XP' },
-      { id: 'achievement_passport', label: 'Achievement Passport', shortLabel: 'Passport', icon: QrCode, badge: 'QR' },
-      { id: 'social', label: 'Social & Squads', shortLabel: 'Social', icon: Users, badge: 'New' },
-      { id: 'my_home', label: 'My Home', shortLabel: 'Home', icon: Home, badge: '3D' },
-      { id: 'avatar_studio', label: 'Avatar Studio', shortLabel: 'Avatar', icon: Sparkles, badge: '3D' },
-    ],
-  },
-  {
-    title: 'Wealth & Finance',
-    items: [
-      { id: 'allowance', label: 'Monthly Allowance', shortLabel: 'Allowance', icon: Banknote, badge: 'New' },
-      { id: 'vaults', label: 'Couple Vaults', shortLabel: 'Vaults', icon: Heart, badge: 'New' },
-      { id: 'transactions', label: 'Transactions', shortLabel: 'Ledger', icon: ReceiptText },
-      { id: 'bills', label: 'Bills & Payments', shortLabel: 'Bills', icon: CreditCard },
-      { id: 'envelopes', label: 'Envelope Budgets', shortLabel: 'Envelopes', icon: Layers },
-      { id: 'subscriptions', label: 'Subscriptions', shortLabel: 'Subs', icon: Repeat },
-    ],
-  },
-  {
-    title: 'Data, Reports & System',
-    items: [
-      { id: 'sheet_hub', label: 'Sheet Sync Hub', shortLabel: 'Sheets', icon: FileSpreadsheet, badge: 'Sync' },
-      { id: 'analytics', label: 'Analytics', shortLabel: 'Analytics', icon: BarChart3 },
-      { id: 'exports', label: 'Export Center', shortLabel: 'Exports', icon: Download },
-      { id: 'recovery', label: 'Data Recovery', shortLabel: 'Recovery', icon: ShieldAlert },
-      { id: 'settings', label: 'Settings', shortLabel: 'Settings', icon: Settings },
-    ],
-  },
-];
-
-const MOBILE_ACTIVE_TAB_META: Record<string, { label: string; icon: React.ComponentType<{ className?: string }> }> = {
-  study: { label: 'Study', icon: GraduationCap },
-  leaderboard: { label: 'Ranks', icon: Trophy },
-  gamification: { label: 'Study RPG', icon: Trophy },
-  social: { label: 'Social', icon: Users },
-  habits: { label: 'Habits', icon: Flame },
-  ...Object.fromEntries(
-    MOBILE_MORE_SECTIONS.flatMap((sec) =>
-      sec.items.map((item) => [item.id, { label: item.shortLabel, icon: item.icon }])
-    )
-  ),
-};
+const MOBILE_ACTIVE_TAB_META: Record<string, { label: string; icon: React.ComponentType<{ className?: string }> }> =
+  Object.fromEntries(
+    getVisibleNavigationItems().map((item) => [
+      item.id,
+      { label: item.shortLabel, icon: NAV_ICON_MAP[item.iconKey] },
+    ])
+  );
 
 const MainContent: React.FC = () => {
   const {
@@ -947,31 +893,28 @@ const MainContent: React.FC = () => {
           className="ff-mobile-nav lg:hidden fixed bottom-0 inset-x-0 z-40 px-2 py-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
         >
           <div className="flex items-center justify-around max-w-lg mx-auto">
-            {/* Primary 4 Tabs */}
-            {[
-              { id: 'dashboard' as NavTab, label: 'Dashboard', icon: LayoutDashboard },
-              { id: 'focus' as NavTab, label: 'Focus', icon: Timer },
-              { id: 'tasks' as NavTab, label: 'Tasks', icon: CheckSquare },
-              { id: 'finance' as NavTab, label: 'Finance', icon: Wallet },
-            ].map((item) => {
-              const Icon = item.icon;
-              const isActive = currentTab === item.id;
+            {/* Primary 4 Tabs: HOME • PLAN • FOCUS • STUDY */}
+            {PRIMARY_MOBILE_TABS.map((tabId) => {
+              const def = getNavigationItem(tabId);
+              if (!def) return null;
+              const Icon = NAV_ICON_MAP[def.iconKey];
+              const isActive = currentTab === def.id;
               return (
                 <button
-                  key={item.id}
+                  key={def.id}
                   type="button"
-                  data-tab={item.id}
-                  data-bottom-nav={item.id}
+                  data-tab={def.id}
+                  data-bottom-nav={def.id}
                   onClick={() => {
                     haptics.tap();
-                    setCurrentTab(item.id);
+                    setCurrentTab(def.id);
                     setMobileMoreOpen(false);
                   }}
                   className="relative flex flex-col items-center justify-center flex-1 py-1.5 px-1 min-h-[48px] rounded-xl transition-all"
                   style={{
                     color: isActive ? 'var(--ff-accent-text)' : 'var(--ff-text-muted)',
                   }}
-                  aria-label={item.label}
+                  aria-label={def.shortLabel}
                   aria-current={isActive ? 'page' : undefined}
                 >
                   {isActive && (
@@ -993,7 +936,7 @@ const MainContent: React.FC = () => {
                         fontWeight: isActive ? 700 : 500,
                       }}
                     >
-                      {item.label}
+                      {def.shortLabel}
                     </span>
                   </div>
                 </button>
@@ -1099,92 +1042,58 @@ const MainContent: React.FC = () => {
                 </button>
               </div>
 
-              {/* Primary Academic, Leaderboard & Habits Spotlight */}
+              {/* Quick Planning & Daily Execution Shortcuts */}
               <div className="mb-4">
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ff-text-muted)] mb-2 px-1">
-                  Academic, Squads &amp; Daily Consistency
+                  Quick Execution Shortcuts
                 </div>
                 <div className="grid grid-cols-3 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCurrentTab('study');
-                      setMobileMoreOpen(false);
-                    }}
-                    className={`flex flex-col items-start gap-2 p-3 rounded-2xl border text-left transition-all min-h-[76px] ${
-                      currentTab === 'study'
-                        ? 'bg-[var(--ff-accent-soft)] border-[var(--ff-accent)] text-[var(--ff-accent-text)] shadow-sm ring-1 ring-[var(--ff-accent)]'
-                        : 'bg-[var(--ff-surface-muted)] border-[var(--ff-border-color)] text-[var(--ff-text-primary)] hover:border-[var(--ff-accent)]'
-                    }`}
-                  >
-                    <div className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 bg-indigo-500/15 text-indigo-400">
-                      <GraduationCap className="w-4 h-4" />
-                    </div>
-                    <div className="min-w-0 w-full">
-                      <div className="text-xs font-bold truncate">Study OS</div>
-                      <div className="text-[10px] text-[var(--ff-text-muted)] truncate">Syllabus</div>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCurrentTab('leaderboard');
-                      setMobileMoreOpen(false);
-                    }}
-                    className={`flex flex-col items-start gap-2 p-3 rounded-2xl border text-left transition-all min-h-[76px] ${
-                      currentTab === 'leaderboard'
-                        ? 'bg-[var(--ff-accent-soft)] border-[var(--ff-accent)] text-[var(--ff-accent-text)] shadow-sm ring-1 ring-[var(--ff-accent)]'
-                        : 'bg-[var(--ff-surface-muted)] border-[var(--ff-border-color)] text-[var(--ff-text-primary)] hover:border-[var(--ff-accent)]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between w-full">
-                      <div className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 bg-emerald-500/15 text-emerald-400">
-                        <Trophy className="w-4 h-4" />
-                      </div>
-                      <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400">
-                        Live
-                      </span>
-                    </div>
-                    <div className="min-w-0 w-full">
-                      <div className="text-xs font-bold truncate">Leaderboard</div>
-                      <div className="text-[10px] text-[var(--ff-text-muted)] truncate">Squads</div>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCurrentTab('habits');
-                      setMobileMoreOpen(false);
-                    }}
-                    className={`flex flex-col items-start gap-2 p-3 rounded-2xl border text-left transition-all min-h-[76px] ${
-                      currentTab === 'habits'
-                        ? 'bg-[var(--ff-accent-soft)] border-[var(--ff-accent)] text-[var(--ff-accent-text)] shadow-sm ring-1 ring-[var(--ff-accent)]'
-                        : 'bg-[var(--ff-surface-muted)] border-[var(--ff-border-color)] text-[var(--ff-text-primary)] hover:border-[var(--ff-accent)]'
-                    }`}
-                  >
-                    <div className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 bg-amber-500/15 text-amber-400">
-                      <Flame className="w-4 h-4" />
-                    </div>
-                    <div className="min-w-0 w-full">
-                      <div className="text-xs font-bold truncate">Habits</div>
-                      <div className="text-[10px] text-[var(--ff-text-muted)] truncate">Streaks</div>
-                    </div>
-                  </button>
+                  {(
+                    [
+                      { id: 'tasks' as NavTab, title: 'Tasks', sub: 'Priorities', tone: 'bg-indigo-500/15 text-indigo-400' },
+                      { id: 'timeblocks' as NavTab, title: 'Time Blocks', sub: 'Timeline', tone: 'bg-emerald-500/15 text-emerald-400' },
+                      { id: 'daily_missions' as NavTab, title: 'Missions', sub: 'HUD', tone: 'bg-amber-500/15 text-amber-400' },
+                    ] as const
+                  ).map((shortcut) => {
+                    const def = getNavigationItem(shortcut.id);
+                    const ShortcutIcon = def ? NAV_ICON_MAP[def.iconKey] : NAV_ICON_MAP.Target;
+                    return (
+                      <button
+                        key={`mobile-shortcut-${shortcut.id}`}
+                        type="button"
+                        onClick={() => {
+                          setCurrentTab(shortcut.id);
+                          setMobileMoreOpen(false);
+                        }}
+                        className={`flex flex-col items-start gap-2 p-3 rounded-2xl border text-left transition-all min-h-[76px] ${
+                          currentTab === shortcut.id
+                            ? 'bg-[var(--ff-accent-soft)] border-[var(--ff-accent)] text-[var(--ff-accent-text)] shadow-sm ring-1 ring-[var(--ff-accent)]'
+                            : 'bg-[var(--ff-surface-muted)] border-[var(--ff-border-color)] text-[var(--ff-text-primary)] hover:border-[var(--ff-accent)]'
+                        }`}
+                      >
+                        <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${shortcut.tone}`}>
+                          <ShortcutIcon className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0 w-full">
+                          <div className="text-xs font-bold truncate">{shortcut.title}</div>
+                          <div className="text-[10px] text-[var(--ff-text-muted)] truncate">{shortcut.sub}</div>
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
               {/* Categorized Full Directory (100% parity with Desktop Sidebar) */}
               <div className="space-y-4">
                 {MOBILE_MORE_SECTIONS.map((section) => (
-                  <div key={section.title}>
+                  <div key={section.area.id}>
                     <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ff-text-muted)] mb-2 px-1">
-                      {section.title}
+                      {section.area.label}
                     </div>
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                       {section.items.map((item) => {
-                        const Icon = item.icon;
+                        const Icon = NAV_ICON_MAP[item.iconKey];
                         const isActive = currentTab === item.id;
                         return (
                           <button
@@ -1204,9 +1113,9 @@ const MainContent: React.FC = () => {
                               <Icon className="w-4 h-4 shrink-0" />
                               <span className="text-xs truncate">{item.label}</span>
                             </span>
-                            {item.badge && (
+                            {item.tag && (
                               <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-[var(--ff-accent-soft)] text-[var(--ff-accent-text)] shrink-0">
-                                {item.badge}
+                                {item.tag}
                               </span>
                             )}
                           </button>

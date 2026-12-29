@@ -24,15 +24,15 @@ import {
 
 export const DASHBOARD_DEFAULT_ORDER: DashboardWidgetId[] = [
   'clock_greeting',
-  'hero',
   'focus_kpis',
   'todays_priorities',
   'study_pulse',
   'productivity_goals',
   'finance_kpis',
+  'gamification',
+  'hero',
   'upcoming_bills',
   'recent_transactions',
-  'gamification',
 ];
 
 export const DASHBOARD_WIDGET_LABELS: Record<DashboardWidgetId, string> = {
@@ -54,11 +54,11 @@ export const DASHBOARD_LAYOUT_PRESETS: Record<
 > = {
   executive: {
     label: 'Executive Balanced',
-    description: 'Complete personal command center across focus, priorities, exams, and finance.',
+    description: 'Focused command center across priorities, focus, study, habits, and finance snapshot.',
     config: {
       preset: 'executive',
       widgetOrder: [...DASHBOARD_DEFAULT_ORDER],
-      hiddenWidgets: [],
+      hiddenWidgets: ['upcoming_bills', 'recent_transactions'],
       widgetSizes: {
         clock_greeting: 'wide',
         hero: 'wide',

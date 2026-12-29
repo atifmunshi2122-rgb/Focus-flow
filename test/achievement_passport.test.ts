@@ -623,8 +623,13 @@ test('10. Static architecture checks: standalone public route, reduced motion, z
   assert.ok(moduleViewSource.includes('Owner-published FocusFlow snapshot'));
   assert.equal(moduleViewSource.includes('onSnapshot'), false);
   assert.equal(moduleViewSource.includes('firestoreService'), false);
+  const navConfigSource = fs.readFileSync(
+    path.join(repoRoot, 'src/config/navigationConfig.ts'),
+    'utf8'
+  );
   assert.ok(appContextSource.includes("'achievement_passport'"));
-  assert.ok(sidebarSource.includes("id: 'achievement_passport'"));
+  assert.ok(sidebarSource.includes('getVisibleNavigationItems'));
+  assert.ok(navConfigSource.includes("id: 'achievement_passport'"));
   assert.ok(appSource.includes("currentTab === 'achievement_passport'"));
 
   const pubMountIdx = routesIndexSource.indexOf('apiRouter.use(achievementPassportPublicRouter)');

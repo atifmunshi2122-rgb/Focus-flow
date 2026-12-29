@@ -55,6 +55,7 @@ import {
   ArrowUp,
   CheckCircle2,
   CheckSquare,
+  ChevronDown,
   Clock,
   CreditCard,
   ExternalLink,
@@ -300,6 +301,7 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
       setSavingDailyLimit(false);
     }
   };
+  const [dashboardToolsOpen, setDashboardToolsOpen] = useState(false);
   const [calmMode, setCalmMode] = useState<boolean>(() => {
     try {
       return localStorage.getItem('ff_dashboard_calm_mode_v1') === '1';
@@ -2158,66 +2160,157 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
           </div>
         )}
 
-        {/* Subtab Switcher & Today's Focus Receipt Bar */}
-        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 p-2 rounded-2xl bg-[var(--ff-surface-card)] border border-[var(--ff-border-color)] min-w-0">
-          <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 sm:overflow-x-auto no-scrollbar p-1 rounded-xl bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] max-w-full min-w-0">
-            {[
-              { id: 'overview', label: 'Overview', icon: Sparkles },
-              { id: 'decisions', label: 'Decision Journal', icon: Brain },
-              { id: 'doomscroll', label: 'Self-Tax Jar', icon: Coins },
-              { id: 'lifegrid', label: 'Life in Weeks', icon: Compass },
-              { id: 'timecapsule', label: 'Time Capsule', icon: Mail },
-            ].map((tab) => {
-              const Icon = tab.icon;
-              const active = activeProductivitySubTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setActiveProductivitySubTab(tab.id as typeof activeProductivitySubTab)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 ${
-                    active
-                      ? 'bg-[var(--ff-accent)] text-[var(--ff-accent-contrast)] shadow-sm'
-                      : 'text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)]'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span>{tab.label}</span>
-                </button>
-              );
-            })}
+        {/* Compact Command Center Bar + Dashboard Tools Overflow Menu */}
+        <div className="relative flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-[var(--ff-surface-card)] border border-[var(--ff-border-color)] min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            {activeProductivitySubTab !== 'overview' ? (
+              <button
+                type="button"
+                onClick={() => setActiveProductivitySubTab('overview')}
+                className="cursor-pointer inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)] hover:border-[var(--ff-accent)] transition"
+              >
+                <span>← Command Center</span>
+              </button>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--ff-text-muted)]">
+                <Sparkles className="w-3.5 h-3.5 text-[var(--ff-accent)]" />
+                <span>Command Center</span>
+              </span>
+            )}
+            {activeProductivitySubTab !== 'overview' && (
+              <span className="text-xs font-bold text-[var(--ff-accent-text)] truncate">
+                {activeProductivitySubTab === 'decisions'
+                  ? 'Decision Journal'
+                  : activeProductivitySubTab === 'doomscroll'
+                  ? 'Self-Tax Jar'
+                  : activeProductivitySubTab === 'lifegrid'
+                  ? 'Life in Weeks'
+                  : 'Time Capsule'}
+              </span>
+            )}
           </div>
 
-          <div className="flex items-center justify-end gap-2 shrink-0">
-            <ThemeButton
-              variant={calmMode ? 'primary' : 'secondary'}
-              size="sm"
-              onClick={toggleCalmMode}
-              title={calmMode ? 'Exit Calm Mode to show all widgets' : 'Calm Mode: show only today’s core essentials'}
-              className="whitespace-nowrap shrink-0"
-            >
-              <Feather className="w-3.5 h-3.5 shrink-0" />
-              <span>{calmMode ? 'Calm: ON' : 'Calm Mode'}</span>
-            </ThemeButton>
-            <ThemeButton
-              variant="secondary"
-              size="sm"
-              onClick={() => setIsShortcutsOpen(true)}
-              title="Keyboard Shortcuts (?)"
-              className="hidden sm:inline-flex"
-            >
-              <Keyboard className="w-3.5 h-3.5 mr-1" />
-              <span>Shortcuts (?)</span>
-            </ThemeButton>
-            <ThemeButton
-              variant="secondary"
-              size="sm"
-              onClick={() => setIsReceiptModalOpen(true)}
-              className="font-bold text-emerald-400 flex-1 sm:flex-none justify-center whitespace-nowrap"
-            >
-              <Receipt className="w-3.5 h-3.5 mr-1 shrink-0" />
-              <span>Story Card / Receipt</span>
-            </ThemeButton>
+          <div className="flex items-center gap-2 shrink-0">
+            {calmMode && (
+              <ThemeButton
+                variant="primary"
+                size="sm"
+                onClick={toggleCalmMode}
+                title="Exit Calm Mode to show all widgets"
+              >
+                <Feather className="w-3.5 h-3.5 shrink-0" />
+                <span>Calm: ON</span>
+              </ThemeButton>
+            )}
+
+            <div className="relative">
+              <ThemeButton
+                variant="secondary"
+                size="sm"
+                aria-expanded={dashboardToolsOpen}
+                aria-haspopup="menu"
+                onClick={() => setDashboardToolsOpen((prev) => !prev)}
+                className="whitespace-nowrap"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                <span>Dashboard Tools</span>
+                <ChevronDown className={`w-3.5 h-3.5 transition-transform ${dashboardToolsOpen ? 'rotate-180' : ''}`} />
+              </ThemeButton>
+
+              {dashboardToolsOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-30"
+                    onClick={() => setDashboardToolsOpen(false)}
+                    aria-hidden="true"
+                  />
+                  <div
+                    role="menu"
+                    aria-label="Dashboard Tools"
+                    className="absolute right-0 mt-2 w-60 rounded-2xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-elevated)] shadow-2xl p-2 z-40 space-y-1"
+                  >
+                    <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-[var(--ff-text-muted)]">
+                      Secondary Views
+                    </div>
+                    {[
+                      { id: 'overview', label: 'Command Center', icon: Sparkles },
+                      { id: 'decisions', label: 'Decision Journal', icon: Brain },
+                      { id: 'doomscroll', label: 'Self-Tax Jar', icon: Coins },
+                      { id: 'lifegrid', label: 'Life in Weeks', icon: Compass },
+                      { id: 'timecapsule', label: 'Time Capsule', icon: Mail },
+                    ].map((tool) => {
+                      const ToolIcon = tool.icon;
+                      const active = activeProductivitySubTab === tool.id;
+                      return (
+                        <button
+                          key={tool.id}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setActiveProductivitySubTab(tool.id as typeof activeProductivitySubTab);
+                            setDashboardToolsOpen(false);
+                          }}
+                          className={`cursor-pointer w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-semibold transition text-left ${
+                            active
+                              ? 'bg-[var(--ff-accent-soft)] text-[var(--ff-accent-text)]'
+                              : 'text-[var(--ff-text-secondary)] hover:bg-[var(--ff-surface-muted)] hover:text-[var(--ff-text-primary)]'
+                          }`}
+                        >
+                          <ToolIcon className="w-3.5 h-3.5 shrink-0" />
+                          <span>{tool.label}</span>
+                        </button>
+                      );
+                    })}
+
+                    <div className="my-1 border-t border-[var(--ff-border-color)]/60" />
+                    <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-[var(--ff-text-muted)]">
+                      Utilities
+                    </div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        toggleCalmMode();
+                        setDashboardToolsOpen(false);
+                      }}
+                      className="cursor-pointer w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-xs font-semibold text-[var(--ff-text-secondary)] hover:bg-[var(--ff-surface-muted)] hover:text-[var(--ff-text-primary)] transition"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Feather className="w-3.5 h-3.5 shrink-0" />
+                        <span>Calm Mode</span>
+                      </span>
+                      <span className="text-[10px] font-bold text-[var(--ff-accent-text)]">
+                        {calmMode ? 'ON' : 'OFF'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setDashboardToolsOpen(false);
+                        setIsShortcutsOpen(true);
+                      }}
+                      className="cursor-pointer w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-semibold text-[var(--ff-text-secondary)] hover:bg-[var(--ff-surface-muted)] hover:text-[var(--ff-text-primary)] transition"
+                    >
+                      <Keyboard className="w-3.5 h-3.5 shrink-0" />
+                      <span>Keyboard Shortcuts (?)</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setDashboardToolsOpen(false);
+                        setIsReceiptModalOpen(true);
+                      }}
+                      className="cursor-pointer w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-semibold text-emerald-400 hover:bg-[var(--ff-surface-muted)] transition"
+                    >
+                      <Receipt className="w-3.5 h-3.5 shrink-0" />
+                      <span>Story Card / Receipt</span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
           </div>
         </div>
 
@@ -2244,14 +2337,8 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
           />
         )}
 
-        {/* Morning Briefing, Night Shutdown & 90-Day Roadmap (hidden in Calm Mode) */}
-        {activeProductivitySubTab === 'overview' && !calmMode && (
-          <>
-            <MorningBriefingCard />
-            <NightShutdownAndJournalCard />
-            <NinetyDayGoalRoadmapCard />
-          </>
-        )}
+        {/* Morning Briefing (hidden in Calm Mode) */}
+        {activeProductivitySubTab === 'overview' && !calmMode && <MorningBriefingCard />}
 
         {/* SUBTAB VIEWS */}
         {activeProductivitySubTab === 'decisions' && <DecisionJournal />}
@@ -2473,6 +2560,12 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
             </div>
           ))}
         </div>
+        {!calmMode && (
+          <div className="space-y-4 pt-2">
+            <NightShutdownAndJournalCard />
+            <NinetyDayGoalRoadmapCard />
+          </div>
+        )}
           </>
         )}
 

@@ -140,9 +140,15 @@ test('Phase 10 — Mobile Navigation & Touch Target Standard (>= 44x44px)', () =
   assert.match(appSource, /data-tab="more"/, 'Bottom nav must include 5th "more" tab');
   assert.match(appSource, /All Workspaces & Tools/, 'Mobile More drawer must display workspaces overview');
 
-  // Prominent spotlight for Study OS and Habits in mobile More sheet
-  assert.match(appSource, /setCurrentTab\('study'\)/, 'Mobile More sheet must include Study OS shortcut');
-  assert.match(appSource, /setCurrentTab\('habits'\)/, 'Mobile More sheet must include Habits shortcut');
+  // Prominent Study OS primary tab and Habits in mobile More directory (via navigationConfig)
+  const navConfigSource = fs.readFileSync(
+    path.resolve('src/config/navigationConfig.ts'),
+    'utf8'
+  );
+  assert.match(appSource, /PRIMARY_MOBILE_TABS/, 'Bottom nav must derive primary tabs from PRIMARY_MOBILE_TABS');
+  assert.match(appSource, /MOBILE_MORE_SECTIONS/, 'Mobile More drawer must render MOBILE_MORE_SECTIONS');
+  assert.match(navConfigSource, /id:\s*'study'[\s\S]*?mobilePrimary:\s*true/, 'Study OS must be a primary mobile tab');
+  assert.match(navConfigSource, /id:\s*'habits'[\s\S]*?mobileMore:\s*true/, 'Habits must be in mobile More directory');
 
   // ThemeModal must use safe-area bottom padding and overscroll-contain
   assert.match(

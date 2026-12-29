@@ -417,33 +417,65 @@ export const PersonalMemoryOSView: React.FC = () => {
         </div>
       </ThemeCard>
 
-      <div className="flex flex-wrap gap-1.5">
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2.5">
         {(
           [
-            { id: 'overview', label: 'Quick Add', icon: Plus },
-            { id: 'intelligence', label: 'Memory Center', icon: Sparkles },
-            { id: 'library', label: 'Library', icon: BookmarkCheck },
-            { id: 'unified', label: `Unified (${(store.unifiedMemories || []).length})`, icon: Search },
-            { id: 'inbox', label: `Inbox (${insights.inboxPending})`, icon: Inbox },
-            { id: 'lessons', label: 'Lessons', icon: Lightbulb },
-            { id: 'reflections', label: 'Reflection Center', icon: Sparkles },
-            { id: 'context_map', label: 'Context & Map', icon: GitBranch },
-            { id: 'timeline', label: 'Timeline', icon: History },
-            { id: 'review', label: `Review (${dueMemories.length})`, icon: RotateCcw },
-            { id: 'insights', label: 'Insights', icon: BarChart3 },
-            { id: 'archive', label: 'Archive', icon: Archive },
-            { id: 'backup', label: 'Backup', icon: Download },
-            { id: 'sync', label: 'Sync & Gatekeeper', icon: Sparkles },
+            {
+              group: 'Capture',
+              items: [
+                { id: 'overview', label: 'Quick Add', icon: Plus },
+                { id: 'inbox', label: `Inbox (${insights.inboxPending})`, icon: Inbox },
+              ],
+            },
+            {
+              group: 'Knowledge',
+              items: [
+                { id: 'library', label: 'Library', icon: BookmarkCheck },
+                { id: 'unified', label: `Unified (${(store.unifiedMemories || []).length})`, icon: Search },
+                { id: 'lessons', label: 'Lessons', icon: Lightbulb },
+                { id: 'context_map', label: 'Context & Map', icon: GitBranch },
+              ],
+            },
+            {
+              group: 'Reflect',
+              items: [
+                { id: 'reflections', label: 'Reflection Center', icon: Sparkles },
+                { id: 'timeline', label: 'Timeline', icon: History },
+                { id: 'review', label: `Review (${dueMemories.length})`, icon: RotateCcw },
+                { id: 'insights', label: 'Insights', icon: BarChart3 },
+                { id: 'intelligence', label: 'Memory Center', icon: Sparkles },
+              ],
+            },
+            {
+              group: 'Manage',
+              items: [
+                { id: 'archive', label: 'Archive', icon: Archive },
+                { id: 'backup', label: 'Backup', icon: Download },
+                { id: 'sync', label: 'Sync & Gatekeeper', icon: Sparkles },
+              ],
+            },
           ] as const
-        ).map((t) => {
-          const Icon = t.icon;
-          return (
-            <ThemeButton key={t.id} variant={tab === t.id ? 'primary' : 'secondary'} size="sm" onClick={() => setTab(t.id)}>
-              <Icon className="w-3.5 h-3.5" />
-              <span>{t.label}</span>
-            </ThemeButton>
-          );
-        })}
+        ).map((sec) => (
+          <div
+            key={sec.group}
+            className="p-2 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-subtle)]/50 space-y-1.5"
+          >
+            <div className="px-1 text-[10px] font-bold uppercase tracking-wider text-[var(--ff-text-muted)]">
+              {sec.group}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {sec.items.map((t) => {
+                const Icon = t.icon;
+                return (
+                  <ThemeButton key={t.id} variant={tab === t.id ? 'primary' : 'secondary'} size="sm" onClick={() => setTab(t.id)}>
+                    <Icon className="w-3.5 h-3.5" />
+                    <span>{t.label}</span>
+                  </ThemeButton>
+                );
+              })}
+            </div>
+          </div>
+        ))}
       </div>
 
       {tab === 'intelligence' && <MemoryCenterPanel uid={uid} />}

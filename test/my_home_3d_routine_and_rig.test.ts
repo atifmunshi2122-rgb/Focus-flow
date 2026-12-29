@@ -373,11 +373,14 @@ test('My Home module is wired as lazy-loaded my_home tab across App, Sidebar, Ap
   const ctxSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/context/AppContext.tsx'), 'utf8');
   const searchSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/searchEngine.tsx'), 'utf8');
 
+  const navConfigSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/config/navigationConfig.ts'), 'utf8');
+
   assert.match(appSrc, /lazyWithRetry\(\(\)\s*=>\s*import\(['"]\.\/components\/home\/MyHomeView\.tsx['"]\)/);
   assert.match(appSrc, /currentTab === 'my_home'/);
-  assert.match(sidebarSrc, /id:\s*'my_home',\s*label:\s*'My Home'/);
+  assert.match(sidebarSrc, /getVisibleNavigationItems/);
+  assert.match(navConfigSrc, /id:\s*'my_home'[\s\S]*?label:\s*'My Home'/);
   assert.match(ctxSrc, /'my_home'/);
-  assert.match(searchSrc, /tab:\s*'my_home'/);
+  assert.match(searchSrc, /getVisibleNavigationItems/);
 });
 
 test('Dynamic clutter reacts deterministically to overdue tasks and unpaid bills', () => {

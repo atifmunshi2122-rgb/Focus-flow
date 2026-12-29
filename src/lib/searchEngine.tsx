@@ -24,6 +24,7 @@ import { loadPersonalRoutineConfig } from '../features/dailyMissionEngine/engine
 import { loadUnifiedMemoryStore } from '../features/unifiedMemory/engine/memoryCoordinator.ts';
 
 import { NavTab } from '../context/AppContext.tsx';
+import { getVisibleNavigationItems } from '../config/navigationConfig.ts';
 
 export type SearchFilterType =
   | 'all'
@@ -369,31 +370,15 @@ export function searchUniversalWorkspace(
     run: () => sources.onOpenTrash?.(),
   });
 
-  // 2. Navigation
+  // 2. Navigation (derived from shared navigationConfig single source of truth)
   const navTabs: Array<{ tab: NavTab; label: string; desc: string; shortcut?: string; icon: string; onBeforeNavigate?: () => void }> = [
-    { tab: 'dashboard', label: 'Executive Dashboard', desc: 'Personalized daily productivity & wealth overview', shortcut: 'Alt+1', icon: 'LayoutDashboard' },
-    { tab: 'daily_missions', label: 'Daily Missions HUD & Schedule', desc: 'Daily missions, College Schedule, Personal Routine & Quick Busy', icon: 'Target' },
-    { tab: 'calendar', label: 'Productivity Calendar', desc: 'Schedule activities & financial transaction calendar', shortcut: 'Alt+C', icon: 'Calendar' },
-    { tab: 'focus', label: 'Focus & Pomodoro Timer', desc: 'Deep work sessions, break intervals & focus analytics', shortcut: 'Alt+2', icon: 'Timer' },
-    { tab: 'wellbeing', label: 'Digital Wellbeing 2.0', desc: 'Screen time limits, focus hygiene & digital balance', icon: 'ShieldAlert' },
-    { tab: 'clock', label: 'Real Clock & World Time', desc: 'Live analog & digital clock, sweep hand & world timezones', shortcut: 'Alt+0', icon: 'Clock' },
-    { tab: 'timeblocks', label: 'Daily Time-Block Planner', desc: 'Hourly schedule timeline & task distribution', shortcut: 'Alt+B', icon: 'Clock' },
-    { tab: 'tasks', label: 'Task Management Workspace', desc: 'Priority matrix, checklists & drag-and-drop tasks', shortcut: 'Alt+3', icon: 'CheckSquare' },
-    { tab: 'habits', label: 'Habit Tracker & Streaks', desc: 'Daily completion calendar & consistency scores', shortcut: 'Alt+H', icon: 'Flame' },
-    { tab: 'fitness', label: 'Fitness & Health OS', desc: 'Workouts, health logs, sleep & recovery metrics', icon: 'Heart' },
-    { tab: 'diary', label: 'Personal Diary & Reflections', desc: 'Daily journal entries, reflections & life notes', icon: 'FileSpreadsheet' },
-    { tab: 'environment_studio', label: 'Environment Studio', desc: 'Ambient soundscapes, focus rooms & atmosphere presets', icon: 'Palette' },
-    { tab: 'opportunity_os', label: 'Opportunity OS', desc: 'Track scholarships, hackathons, fellowships & deadlines', icon: 'Target' },
-    { tab: 'mistake_memory', label: 'Mistake Memory & Error Intelligence', desc: 'Recurring error patterns, root causes & correction strategies', icon: 'ShieldAlert' },
-    { tab: 'personal_memory', label: 'Personal Memory & Knowledge Vault', desc: 'Confirmed facts, lessons learned, memory inbox & timeline', icon: 'Sparkles' },
-    { tab: 'finance', label: 'Financial Command Center', desc: 'Daily expense tracker, cashflow & category breakdown', shortcut: 'Alt+4', icon: 'Wallet' },
-    { tab: 'allowance', label: 'Monthly Allowance Tracker', desc: 'Monthly allowance allocation, spending pace & remaining balance', icon: 'Wallet' },
-    { tab: 'transactions', label: 'Transaction Ledger', desc: 'Full searchable transaction history & CSV exports', shortcut: 'Alt+5', icon: 'ReceiptText' },
-    { tab: 'bills', label: 'Bills & Payments Tracker', desc: 'Due dates, recurring schedules & payment status', shortcut: 'Alt+6', icon: 'CreditCard' },
-    { tab: 'envelopes', label: 'Envelope Budgeting System', desc: 'Category-wise spending caps & real-time utilization', shortcut: 'Alt+E', icon: 'Layers' },
-    { tab: 'subscriptions', label: 'Recurring Subscriptions', desc: 'Monthly renewals, subscription audits & leak alerts', shortcut: 'Alt+S', icon: 'Repeat' },
-    { tab: 'vaults', label: 'Couple Shared Vaults', desc: 'Shared savings goals, partner splits & contributions', icon: 'Heart' },
-    { tab: 'study', label: 'Study OS & Academic Intelligence', desc: 'Syllabus mastery, Ebbinghaus spaced repetitions & mistake notebook', shortcut: 'Alt+9', icon: 'GraduationCap' },
+    ...getVisibleNavigationItems().map((item) => ({
+      tab: item.id,
+      label: item.label,
+      desc: `${item.description} ${item.keywords.join(' ')}`.trim(),
+      shortcut: item.shortcut,
+      icon: item.iconKey,
+    })),
     {
       tab: 'study',
       label: 'YouTube Learning Hub',
@@ -405,20 +390,6 @@ export function searchUniversalWorkspace(
         } catch {}
       },
     },
-    { tab: 'career', label: 'Career OS · Placements & DSA', desc: 'Internship/job Kanban pipeline, company prep notes & daily DSA sheet', icon: 'Sparkles' },
-    { tab: 'planner', label: 'Smart Planner', desc: 'Long-term academic & project planning workspace', icon: 'Calendar' },
-    { tab: 'gamification', label: 'Study RPG & Unified Character', desc: 'Authoritative XP, Skill Tree, Daily Missions & character identity', icon: 'Trophy' },
-    { tab: 'hunter_system', label: 'Hunter System (Solo Leveling)', desc: 'Hunter ranks, quests, coin shop, titles & Sunday replay', icon: 'Sparkles' },
-    { tab: 'achievement_passport', label: 'Achievement Passport & QR', desc: 'Verified badges, milestones & shareable QR passport', icon: 'Trophy' },
-    { tab: 'social', label: 'Social & Study Squads', desc: 'Accountability squads, squad chat & live study rooms', icon: 'Heart' },
-    { tab: 'leaderboard', label: 'Study Leaderboard & Squads', desc: 'Private study squads, live presence, weekly challenges & subject rankings', shortcut: 'Alt+L', icon: 'Trophy' },
-    { tab: 'my_home', label: 'My Home (Virtual Life Room)', desc: 'Interactive 3D apartment synced with your live focus & daily schedule', icon: 'Home' },
-    { tab: 'avatar_studio', label: '3D Avatar Studio', desc: 'Customize your 3D study & home character appearance', icon: 'Sparkles' },
-    { tab: 'sheet_hub', label: 'Universal Sheet Sync Hub', desc: 'Connect Google Sheets, two-way habit sync & live sheet views', icon: 'FileSpreadsheet' },
-    { tab: 'analytics', label: 'Analytics & Visual Intelligence', desc: '12-month trend charts, savings rates, financial analytics & KPI reports', shortcut: 'Alt+7', icon: 'BarChart3' },
-    { tab: 'exports', label: 'Export Center', desc: 'PDF, CSV, Markdown & executive report exports', icon: 'Download' },
-    { tab: 'recovery', label: 'Data Recovery & Integrity Center', desc: 'Snapshot backups, restore bin & sync diagnosis', shortcut: 'Alt+R', icon: 'ShieldAlert' },
-    { tab: 'settings', label: 'Settings & Theme Studio 2.0', desc: 'Custom 3D themes, physics, palettes & preferences', shortcut: 'Alt+8', icon: 'Settings' },
   ];
 
   for (const n of navTabs) {

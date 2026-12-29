@@ -2133,34 +2133,44 @@ export const StudyView: React.FC = () => {
           }>;
         }> = [
           {
-            title: 'Study Tools',
+            title: 'Study',
             items: [
               { id: 'goals', label: 'Academic Goals', icon: Target },
               { id: 'exams', label: 'Exams & Countdown', icon: Award },
               { id: 'attendance_gpa', label: 'Attendance & SGPA', icon: CheckSquare },
+            ],
+          },
+          {
+            title: 'Practice',
+            items: [
               {
                 id: 'flashcards',
                 label: 'Flashcards',
                 icon: Sparkles,
                 badge: flashcards.filter((f) => !f.deletedAt && f.difficulty === 'hard').length || undefined,
               },
-              { id: 'notes', label: 'Notes', icon: FileText },
-              { id: 'resources', label: 'Resources', icon: Link2 },
-              { id: 'learning_hub', label: 'Learning Hub', icon: PlayCircle },
               { id: 'quizzes', label: 'Quizzes', icon: HelpCircle },
-              { id: 'habits', label: 'Academic Habits', icon: CheckSquare },
+              { id: 'learning_hub', label: 'Learning Hub', icon: PlayCircle },
+              { id: 'simulator', label: 'Exam Simulator', icon: Clock },
             ],
           },
           {
-            title: 'Labs & Insights',
+            title: 'Resources & Labs',
             items: [
+              { id: 'notes', label: 'Notes', icon: FileText },
+              { id: 'resources', label: 'Resources', icon: Link2 },
               { id: 'microlab', label: 'COA / Math Lab', icon: Binary },
-              { id: 'powerups', label: 'Snippets, Cloze & Mind-Map', icon: Sparkles },
-              { id: 'skilltree', label: 'Skill Tree', icon: GitBranch },
               { id: 'whiteboard', label: 'Rough Whiteboard', icon: PenTool },
-              { id: 'simulator', label: 'Exam Simulator', icon: Clock },
+              { id: 'powerups', label: 'Snippets, Cloze & Mind-Map', icon: Sparkles },
+            ],
+          },
+          {
+            title: 'Progress',
+            items: [
+              { id: 'habits', label: 'Academic Habits', icon: CheckSquare },
               { id: 'analytics', label: 'Analytics & Mastery', icon: TrendingUp },
               { id: 'activity', label: 'Activity Log', icon: History },
+              { id: 'skilltree', label: 'Skill Tree', icon: GitBranch },
             ],
           },
         ];
