@@ -264,3 +264,71 @@ test('9. Poly Haven CC0 1K PBR texture maps exist locally and loader uses zero e
   const { loadPbrTextureSet } = await import('../src/features/rendering/index.ts');
   assert.equal(typeof loadPbrTextureSet, 'function');
 });
+
+test('10. Phases 12-18: Shaders, GPU particles, cinematic camera, dynamic sky, physics, procedural worlds & LOD', async () => {
+  const {
+    createHologramShaderMaterial,
+    updateShaderTimeAndDissolve,
+    createParticleFieldBuffers,
+    stepParticleFieldBuffers,
+    resolveParticleBudget,
+    evaluateRewardCinematic,
+    computeDynamicSkyState,
+    resolveNonOverlappingPlacement,
+    stepSpringRotation,
+    computeWindSwayAngle,
+    generateProceduralWorldLayout,
+    selectLodLevel,
+    estimateTextureMemoryBytes,
+  } = await import('../src/features/rendering/index.ts');
+
+  // Phase 12: Shader compilation & uniform updates + disposal
+  const holoMat = createHologramShaderMaterial('golden_sovereign', { dissolveProgress: 0.2, opacity: 0.85 });
+  assert.ok(holoMat);
+  updateShaderTimeAndDissolve(holoMat, 2.5, 0.5);
+  assert.equal(holoMat.uniforms.uTime.value, 2.5);
+  assert.equal(holoMat.uniforms.uDissolveProgress.value, 0.5);
+  holoMat.dispose();
+
+  // Phase 13: Particle budgets & deterministic stepping
+  assert.equal(resolveParticleBudget(200, 'low'), 32);
+  const pBuf = createParticleFieldBuffers(16, 'orbital', 2.0, 99);
+  assert.equal(pBuf.count, 16);
+  stepParticleFieldBuffers(pBuf, 'orbital', 1.0, 0.016, 2.0);
+  assert.ok(Number.isFinite(pBuf.positions[0]));
+
+  // Phase 14: Reward cinematic sequence & reducedMotion/skip
+  const mid = evaluateRewardCinematic({ kind: 'rank_evolution', elapsedMs: 2000, reducedMotion: false });
+  assert.equal(mid.phase, 'reward_reveal');
+  assert.equal(mid.particleBurstActive, true);
+  const skipped = evaluateRewardCinematic({ kind: 'rank_evolution', elapsedMs: 100, reducedMotion: false, skipped: true });
+  assert.equal(skipped.phase, 'settled');
+  assert.equal(skipped.progress, 1);
+
+  // Phase 15: Dynamic sky & wet surface roughness
+  const rainNight = computeDynamicSkyState(22, 'rain', 1.0);
+  assert.equal(rainNight.phase, 'night');
+  assert.ok(rainNight.wetSurfaceRoughnessMultiplier < 0.5);
+
+  // Phase 16: Collision-aware placement, spring & wind
+  const placed = resolveNonOverlappingPlacement(
+    { x: 0, z: 0, radius: 0.4 },
+    [{ id: 't1', x: 0, z: 0, radius: 0.4 }],
+    { minX: -2, maxX: 2, minZ: -2, maxZ: 2 }
+  );
+  assert.equal(placed.collided, true);
+  assert.ok(Math.hypot(placed.x, placed.z) >= 0.8);
+  assert.equal(computeWindSwayAngle(1.0, 0.5, 0, true), 0);
+  assert.ok(Number.isFinite(stepSpringRotation(0, 1, 0, 0.016).angle));
+
+  // Phase 17: Deterministic seeded procedural world
+  const w1 = generateProceduralWorldLayout('hunter_portal', 12345, 'balanced');
+  const w2 = generateProceduralWorldLayout('hunter_portal', 12345, 'balanced');
+  assert.deepEqual(w1, w2);
+  assert.equal(w1.props.length, 10);
+
+  // Phase 18: LOD & texture memory estimation
+  assert.equal(selectLodLevel(2, 'ultra'), 0);
+  assert.equal(selectLodLevel(10, 'low'), 2);
+  assert.ok(estimateTextureMemoryBytes(1024, 1024, 4, true) > 4_000_000);
+});

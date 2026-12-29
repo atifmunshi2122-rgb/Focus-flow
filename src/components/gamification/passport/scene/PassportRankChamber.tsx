@@ -9,6 +9,7 @@ import type { VisualQualityProfile } from '../../../../features/visual-effects/q
 import { HDRILightingRig } from '../../../scene-effects/HDRILightingRig.tsx';
 import { ReflectionSurface } from '../../../scene-effects/ReflectionSurface.tsx';
 import { AmbientParticleSystem } from '../../../scene-effects/AmbientParticleSystem.tsx';
+import { EnergyParticleField } from '../../../scene-effects/EnergyParticleField.tsx';
 import { ScenePostProcessing } from '../../../scene-effects/ScenePostProcessing.tsx';
 import { SCENE_POSTPROCESSING_CONFIGS } from '../../../../features/rendering/postprocessing/postProcessingConfig.ts';
 import { Passport3DStage } from './Passport3DStage.tsx';
@@ -294,18 +295,29 @@ const RankChamberSceneContent: React.FC<{
       })}
 
       {preset.particles.enabled && particleCount > 0 && (
-        <AmbientParticleSystem
-          style={preset.particles.style}
-          color={preset.particles.color}
-          secondaryColor={preset.particles.secondaryColor}
-          count={particleCount}
-          size={0.06}
-          opacity={preset.particles.intensity * 0.75}
-          speed={preset.particles.speed * 0.75}
-          spread={[8, 3.8, 5]}
-          position={[0, 0.9, -0.5]}
-          animated={animate}
-        />
+        <>
+          <AmbientParticleSystem
+            style={preset.particles.style}
+            color={preset.particles.color}
+            secondaryColor={preset.particles.secondaryColor}
+            count={particleCount}
+            size={0.06}
+            opacity={preset.particles.intensity * 0.75}
+            speed={preset.particles.speed * 0.75}
+            spread={[8, 3.8, 5]}
+            position={[0, 0.9, -0.5]}
+            animated={animate}
+          />
+          <EnergyParticleField
+            mode="orbital"
+            qualityId={quality.id}
+            count={48}
+            radius={2.8}
+            color={preset.particles.color}
+            animated={animate}
+            position={[0, 0.65, -0.3]}
+          />
+        </>
       )}
 
       <Passport3DCameraController
