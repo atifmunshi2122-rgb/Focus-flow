@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import { AnimationIntensity, ThemeConfig } from '../../types/theme.ts';
 import {
@@ -24,9 +24,18 @@ export const AnimationControlCenter: React.FC<AnimationControlCenterProps> = ({
   const { isDisabled } = useMotionPreferences();
   const [testTrigger, setTestTrigger] = useState(0);
 
-  const osReducedMotion = useMemo(() => {
+  const [osReducedMotion, setOsReducedMotion] = useState<boolean>(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return false;
     return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onChange = (e: MediaQueryListEvent) => setOsReducedMotion(e.matches);
+    setOsReducedMotion(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
   }, []);
 
   const intensity = draftConfig.animationIntensity;

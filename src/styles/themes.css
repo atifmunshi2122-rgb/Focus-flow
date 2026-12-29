@@ -249,6 +249,25 @@ html:not(.dark):not([data-theme-mode="dark"]) {
     color var(--ff-duration-fast) var(--ff-ease);
 }
 
+@keyframes ff-gradient-shift {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-animated-gradient="true"]:not([data-animation="none"]) .ff-app-shell {
+    background-size: 220% 220%;
+    animation: ff-gradient-shift var(--ff-bg-anim-duration, 15s) ease infinite;
+  }
+}
+
 .ff-app-shell::selection,
 .ff-app-shell *::selection {
   background: var(--ff-accent);
@@ -1242,6 +1261,8 @@ input[type="time"]::-webkit-calendar-picker-indicator:hover {
    Reduced Motion & Animation Intensity Controls
    ========================================================================== */
 [data-animation="none"] .ff-card,
+[data-animation="none"] .ff-card-3d,
+[data-animation="none"] .ff-glass-panel,
 [data-animation="none"] .ff-btn,
 [data-animation="none"] .ff-segmented-item,
 [data-animation="none"] .ff-ambient-layer::before {
@@ -1251,9 +1272,12 @@ input[type="time"]::-webkit-calendar-picker-indicator:hover {
 
 @media (prefers-reduced-motion: reduce) {
   .ff-card,
+  .ff-card-3d,
+  .ff-glass-panel,
   .ff-btn,
   .ff-segmented-item {
     transform: none;
+    animation: none;
   }
 }
 
@@ -1317,7 +1341,11 @@ input[type="time"]::-webkit-calendar-picker-indicator:hover {
 
 .ff-glass-panel {
   position: relative;
-  background: color-mix(in oklab, var(--ff-surface-card) 78%, transparent);
+  background: color-mix(
+    in oklab,
+    var(--ff-glass-tint, var(--ff-surface-card)) calc(var(--ff-glass-opacity, 0.85) * 100%),
+    transparent
+  );
   border: var(--ff-border-width) solid var(--ff-border-color);
   border-radius: var(--ff-radius-card);
   box-shadow:

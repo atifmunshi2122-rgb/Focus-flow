@@ -238,17 +238,35 @@ export const ColorEcosystemStudio: React.FC<ColorEcosystemStudioProps> = ({
       editableTokens.surfaceCard,
       7.0 // Target WCAG AAA
     );
+    const adjustedSecondaryText = ensureAccessibleContrast(
+      editableTokens.textSecondary,
+      editableTokens.surfaceCard,
+      4.5 // Target WCAG AA
+    );
+    const adjustedMutedText = ensureAccessibleContrast(
+      editableTokens.textMuted,
+      editableTokens.surfaceCard,
+      4.5 // Target WCAG AA
+    );
     const adjustedAccent = ensureAccessibleContrast(
       editableTokens.accent,
+      editableTokens.surfaceCard,
+      4.5 // Target WCAG AA
+    );
+    const adjustedSecondaryAccent = ensureAccessibleContrast(
+      editableTokens.secondary,
       editableTokens.surfaceCard,
       4.5 // Target WCAG AA
     );
     setEditableTokens((prev) => ({
       ...prev,
       textPrimary: adjustedText,
+      textSecondary: adjustedSecondaryText,
+      textMuted: adjustedMutedText,
       accent: adjustedAccent,
+      secondary: adjustedSecondaryAccent,
     }));
-    showToast('Auto-adjusted tokens to guarantee WCAG compliance', 'success');
+    showToast('Auto-adjusted text, muted labels, and accent tokens for WCAG compliance', 'success');
   };
 
   const handleApplyCustomHarmonic = async () => {

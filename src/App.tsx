@@ -798,10 +798,10 @@ const MainContent: React.FC = () => {
                   {currentTab === 'focus' && (
                     <div className="space-y-6 lg:space-y-8">
                       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start">
-                        <div className="lg:col-span-5 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:overflow-y-auto scrollbar-thin">
+                        <div className="lg:col-span-5 min-w-0">
                           <PomodoroTimer />
                         </div>
-                        <div className="lg:col-span-7">
+                        <div className="lg:col-span-7 min-w-0">
                           <Suspense
                             fallback={
                               <div className="p-6 rounded-2xl border border-slate-200/70 dark:border-slate-800/70 bg-white/50 dark:bg-slate-900/50 backdrop-blur-sm animate-pulse space-y-4">

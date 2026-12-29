@@ -8,6 +8,7 @@ import {
   ThreeDLightingConfig,
 } from '../../types/theme.ts';
 import { FONT_PAIRINGS, getStyleDefinition } from '../../theme/stylesRegistry.ts';
+import { normalizeGlassOpacityPercent } from '../../theme/themeEngine.ts';
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeSegmentedControl } from '../ui/ThemePrimitives.tsx';
 import { Layers, Box, Sliders, Type, RotateCcw } from 'lucide-react';
 
@@ -29,7 +30,7 @@ export const SurfaceDepthCustomizer: React.FC<SurfaceDepthCustomizerProps> = ({
       : styleDef.defaultRadius;
 
   const threeD = draftConfig.threeDLighting || {};
-  const glassOpacity = Math.round((threeD.glassOpacity ?? 0.85) * 100);
+  const glassOpacity = normalizeGlassOpacityPercent(threeD.glassOpacity);
   const glassBlur = threeD.glassBlur ?? 16;
   const cardElevation = threeD.cardElevation ?? 12;
   const depthIntensity = threeD.depthIntensity ?? 80;
@@ -52,7 +53,7 @@ export const SurfaceDepthCustomizer: React.FC<SurfaceDepthCustomizerProps> = ({
       fontPairing: 'auto',
       threeDLighting: {
         ...threeD,
-        glassOpacity: 0.85,
+        glassOpacity: 85,
         glassBlur: 16,
         cardElevation: 12,
         depthIntensity: 80,
@@ -203,7 +204,7 @@ export const SurfaceDepthCustomizer: React.FC<SurfaceDepthCustomizerProps> = ({
                 max="100"
                 step="5"
                 value={glassOpacity}
-                onChange={(e) => updateThreeD({ glassOpacity: Number(e.target.value) / 100 })}
+                onChange={(e) => updateThreeD({ glassOpacity: Number(e.target.value) })}
                 className="w-full cursor-pointer"
               />
               <div className="flex justify-between text-[10px] font-mono text-[var(--ff-text-muted)] mt-1">

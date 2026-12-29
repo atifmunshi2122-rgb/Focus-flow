@@ -27,7 +27,7 @@ test('1. Eclipse Sovereign preset is registered uniquely in Dark & Neon with val
 
   const sanitized = sanitizeThemeConfig(eclipse.config);
   assert.equal(sanitized.styleId, eclipse.config.styleId);
-  assert.equal(sanitized.accentColor, '#7F1D35');
+  assert.equal(sanitized.accentColor, '#7f1d35');
   assert.equal(sanitized.cardRadius, 12);
 });
 

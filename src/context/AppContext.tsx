@@ -1,4 +1,6 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 import {
   User,
   UserSettings,
@@ -806,8 +808,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [stopwatchElapsed, setStopwatchElapsed] = useState<number>(initialTimer.stopwatchElapsed);
   const [isRunning, setIsRunning] = useState<boolean>(initialTimer.isRunning);
 
-  // Keep external timerStore synchronized for non-tick state transitions
-  useEffect(() => {
+  // Keep external timerStore synchronized before first paint for non-tick state transitions
+  useIsomorphicLayoutEffect(() => {
     timerStore.setState({
       timerEngine,
       timerMode,
@@ -896,7 +898,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     pomodoroSettingsRef.current = DEFAULT_APP_POMODORO_SETTINGS;
     setSavedThemes([]);
     setActiveSavedThemeId(null);
+    setPreviewThemeConfig(null);
+    setThemeConfig({ ...DEFAULT_THEME_CONFIG });
     setSettings(null);
+    try {
+      localStorage.removeItem(THEME_CACHE_KEY);
+    } catch {}
     setActiveTaskId(null);
     activeSessionIdRef.current = null;
     setActiveSessionIdState(null);
@@ -1007,12 +1014,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => mq.removeEventListener('change', handleChange);
   }, []);
 
-  // Sync theme changes across browser tabs via localStorage storage events
+  // Sync theme changes across browser tabs via localStorage storage events (scoped by UID)
   useEffect(() => {
+    const currentUid = firebaseUser?.uid ?? null;
     const onStorage = (e: StorageEvent) => {
       if (e.key === THEME_CACHE_KEY && e.newValue) {
         try {
           const parsed = JSON.parse(e.newValue);
+          const payloadUid = typeof parsed?.uid === 'string' ? parsed.uid : null;
+          if (payloadUid !== currentUid) return;
           if (parsed?.config) {
             setThemeConfig(sanitizeThemeConfig(parsed.config));
           }
@@ -1023,12 +1033,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, []);
+  }, [firebaseUser?.uid]);
 
   // Apply effective theme tokens to document root
   useEffect(() => {
-    applyThemeToDocument(effectiveThemeConfig, resolvedThemeMode, !isFullAppPreview);
-  }, [effectiveThemeConfig, resolvedThemeMode, isFullAppPreview]);
+    applyThemeToDocument(
+      effectiveThemeConfig,
+      resolvedThemeMode,
+      !isFullAppPreview,
+      firebaseUser?.uid ?? null
+    );
+  }, [effectiveThemeConfig, resolvedThemeMode, isFullAppPreview, firebaseUser?.uid]);
 
   // Persist theme payload helper (local API + Firestore)
   const persistThemeState = useCallback(

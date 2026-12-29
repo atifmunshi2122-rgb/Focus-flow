@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { TimerEngineMode, TimerMode, useApp } from '../../context/AppContext.tsx';
 import { useTimerStore } from '../../context/timerStore.ts';
@@ -167,12 +168,17 @@ export const PomodoroTimer: React.FC = () => {
     activePresetId,
     applyPomodoroPreset,
     activeSessionId,
+    user,
     firebaseUser,
     refreshKey,
     triggerRefresh,
     showToast,
     confirmAction,
   } = useApp();
+
+  const activeUid = firebaseUser?.uid || user?.id || 'guest';
+  const focusLoadSeqRef = useRef(0);
+  const lastFocusUidRef = useRef(activeUid);
 
   const userTimezone = settings?.timezone || DEFAULT_TIMEZONE;
 
@@ -351,16 +357,25 @@ export const PomodoroTimer: React.FC = () => {
     }
   }, [showPreferencesModal, pomodoroSettings]);
 
-  // Load authoritative focus sessions, goals, and presets
+  // Load authoritative focus sessions, goals, and presets scoped by activeUid
   useEffect(() => {
     let cancelled = false;
+    const seq = ++focusLoadSeqRef.current;
+    if (lastFocusUidRef.current !== activeUid) {
+      lastFocusUidRef.current = activeUid;
+      setSessions([]);
+      setGoals([]);
+      setPresets([]);
+      setSessionInterruptions([]);
+    }
+
     Promise.all([
       api.getFocusSessions().catch(() => [] as FocusSession[]),
       api.getPomodoroGoals().catch(() => [] as PomodoroGoal[]),
       api.getPomodoroPresets().catch(() => [] as PomodoroPreset[]),
     ])
       .then(([sessList, goalList, presetList]) => {
-        if (cancelled) return;
+        if (cancelled || seq !== focusLoadSeqRef.current) return;
         setSessions(sessList);
         setGoals(goalList);
         setPresets(presetList);
@@ -370,7 +385,7 @@ export const PomodoroTimer: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [refreshKey, completedCycleCount]);
+  }, [activeUid, refreshKey, completedCycleCount]);
 
   // Load interruptions for active session if any
   useEffect(() => {
@@ -2085,15 +2100,17 @@ export const PomodoroTimer: React.FC = () => {
 
   return (
     <>
-      <ThemeCard
-        variant="elevated"
-        tilt={false}
-        className={`relative overflow-hidden flex flex-col items-center justify-center p-4 sm:p-7 ${
-          isRunning ? 'ff-pulse-running' : isPaused ? 'ff-pulse-paused' : ''
-        }`}
-      >
-        {timerBody}
-      </ThemeCard>
+      {!fullScreenFocus && (
+        <ThemeCard
+          variant="elevated"
+          tilt={false}
+          className={`relative overflow-hidden flex flex-col items-center justify-center p-4 sm:p-7 ${
+            isRunning ? 'ff-pulse-running' : isPaused ? 'ff-pulse-paused' : ''
+          }`}
+        >
+          {timerBody}
+        </ThemeCard>
+      )}
 
       {/* Multiple Pomodoro Goals Grid */}
       <ThemeCard className="w-full mt-4 p-4 sm:p-5 space-y-3">
@@ -2160,50 +2177,54 @@ export const PomodoroTimer: React.FC = () => {
         )}
       </ThemeCard>
 
-      {/* Distraction-Free Full-Screen Focus Overlay */}
-      <AnimatePresence>
-        {fullScreenFocus && (
-          <motion.div
-            initial={isDisabled ? { opacity: 1 } : { opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex flex-col items-center justify-start sm:justify-center p-4 sm:p-6 bg-[var(--ff-bg-canvas)]/95 backdrop-blur-xl overflow-y-auto"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Full-Screen Deep Focus Mode"
-          >
-            <div className="relative w-full max-w-xl my-auto flex flex-col items-center justify-center p-6 sm:p-8 ff-card-elevated">
-              <div className="w-full flex items-center justify-between mb-3">
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-[var(--ff-accent-soft)] text-[var(--ff-accent-text)] border border-[var(--ff-accent-border)]">
-                  <Sparkles className="w-3 h-3" /> Zen Focus Overlay
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setFullScreenFocus(false)}
-                  className="p-2 rounded-lg text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)] transition-colors min-h-[40px] min-w-[40px] flex items-center justify-center"
-                  title="Exit full-screen focus (Esc)"
-                  aria-label="Exit full-screen focus"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-              {activeTask && (
-                <div className="mb-4 px-3.5 py-1.5 rounded-full bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] text-xs text-center max-w-sm flex items-center gap-1.5">
-                  <Target className="w-3.5 h-3.5 text-[var(--ff-accent-text)]" />
-                  <span className="text-[var(--ff-text-muted)]">Objective:</span>
-                  <span className="font-semibold text-[var(--ff-text-primary)] truncate">
-                    {activeTask.title}
-                  </span>
+      {/* Distraction-Free Full-Screen Focus Overlay (Portaled to document.body, single mounted timerBody instance) */}
+      {typeof document !== 'undefined' &&
+        createPortal(
+          <AnimatePresence>
+            {fullScreenFocus && (
+              <motion.div
+                initial={isDisabled ? { opacity: 1 } : { opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                className="fixed inset-0 z-50 flex flex-col items-center justify-start sm:justify-center p-4 sm:p-6 bg-[var(--ff-bg-canvas)]/95 backdrop-blur-xl overflow-y-auto"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Full-Screen Deep Focus Mode"
+              >
+                <div className="relative w-full max-w-xl my-auto flex flex-col items-center justify-center p-6 sm:p-8 ff-card-elevated">
+                  <div className="w-full flex items-center justify-between mb-3">
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-[var(--ff-accent-soft)] text-[var(--ff-accent-text)] border border-[var(--ff-accent-border)]">
+                      <Sparkles className="w-3 h-3" /> Zen Focus Overlay
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setFullScreenFocus(false)}
+                      className="p-2 rounded-lg text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)] transition-colors min-h-[40px] min-w-[40px] flex items-center justify-center"
+                      title="Exit full-screen focus (Esc)"
+                      aria-label="Exit full-screen focus"
+                    >
+                      <X className="w-5 h-5" />
+                    </button>
+                  </div>
+                  {activeTask && (
+                    <div className="mb-4 px-3.5 py-1.5 rounded-full bg-[var(--ff-surface-subtle)] border border-[var(--ff-border-color)] text-xs text-center max-w-sm flex items-center gap-1.5">
+                      <Target className="w-3.5 h-3.5 text-[var(--ff-accent-text)]" />
+                      <span className="text-[var(--ff-text-muted)]">Objective:</span>
+                      <span className="font-semibold text-[var(--ff-text-primary)] truncate">
+                        {activeTask.title}
+                      </span>
+                    </div>
+                  )}
+                  {timerBody}
+                  <p className="text-[11px] text-[var(--ff-text-muted)] mt-5">
+                    Press <kbd className="px-1.5 py-0.5 rounded border border-[var(--ff-border-color)]">ESC</kbd> or click ✕ to exit full-screen mode
+                  </p>
                 </div>
-              )}
-              {timerBody}
-              <p className="text-[11px] text-[var(--ff-text-muted)] mt-5">
-                Press <kbd className="px-1.5 py-0.5 rounded border border-[var(--ff-border-color)]">ESC</kbd> or click ✕ to exit full-screen mode
-              </p>
-            </div>
-          </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>,
+          document.body
         )}
-      </AnimatePresence>
 
       {/* Pomodoro Preferences Modal */}
       <ThemeModal

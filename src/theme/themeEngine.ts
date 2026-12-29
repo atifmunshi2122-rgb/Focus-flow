@@ -35,21 +35,160 @@ export function resolveColorMode(pref: ColorModePreference): 'light' | 'dark' {
   return pref;
 }
 
+const SAFE_CSS_FUNC_RE =
+  /^(rgb|rgba|hsl|hsla)\(\s*[\d.\s,%+-]+\)$/i;
+const UNSAFE_CSS_RE = /(;|{|}|url\s*\(|expression\s*\(|javascript:|<|>)/i;
+
+export function isSafeCssColor(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 80 || UNSAFE_CSS_RE.test(trimmed)) return false;
+  if (normalizeHex(trimmed)) return true;
+  return SAFE_CSS_FUNC_RE.test(trimmed);
+}
+
+export function isSafeCssBackdrop(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 600 || UNSAFE_CSS_RE.test(trimmed)) return false;
+  if (isSafeCssColor(trimmed)) return true;
+  return /^(linear-gradient|radial-gradient|conic-gradient)\(/i.test(trimmed);
+}
+
+function sanitizeCustomPalette(
+  raw: unknown
+): ThemeConfig['customPalette'] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const out: Record<string, string> = {};
+  const colorKeys = [
+    'primary',
+    'secondary',
+    'accent',
+    'bgCanvas',
+    'surfaceCard',
+    'surfaceElevated',
+    'surfaceMuted',
+    'surfaceInset',
+    'borderColor',
+    'borderGlow',
+    'textPrimary',
+    'textSecondary',
+    'textMuted',
+    'ambientLight',
+    'shadowTint',
+    'glassTint',
+    'highlight',
+    'success',
+    'warning',
+    'danger',
+    'info',
+  ];
+  for (const key of colorKeys) {
+    const val = obj[key];
+    if (isSafeCssColor(val)) {
+      out[key] = normalizeHex(val) || val.trim();
+    }
+  }
+  if (isSafeCssBackdrop(obj.bgBackdrop)) {
+    out.bgBackdrop = obj.bgBackdrop.trim();
+  }
+  return Object.keys(out).length > 0
+    ? (out as ThemeConfig['customPalette'])
+    : null;
+}
+
+export function normalizeGlassOpacityPercent(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 85;
+  if (value > 0 && value <= 1) {
+    return Math.max(0, Math.min(100, Math.round(value * 100)));
+  }
+  return Math.max(0, Math.min(100, Math.round(value)));
+}
+
+function sanitizeThreeDLighting(
+  raw: unknown
+): ThemeConfig['threeDLighting'] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const out: Record<string, string | number> = {};
+  const clampNum = (v: unknown, min: number, max: number) =>
+    typeof v === 'number' && Number.isFinite(v)
+      ? Math.max(min, Math.min(max, v))
+      : undefined;
+
+  for (const [k, min, max] of [
+    ['ambientLightIntensity', 0, 100],
+    ['shadowIntensity', 0, 100],
+    ['glassBlur', 0, 40],
+    ['glowIntensity', 0, 100],
+    ['cardElevation', 0, 32],
+    ['depthIntensity', 0, 100],
+  ] as const) {
+    const clamped = clampNum(obj[k], min, max);
+    if (clamped !== undefined) out[k] = clamped;
+  }
+  if (typeof obj.glassOpacity === 'number' && Number.isFinite(obj.glassOpacity)) {
+    out.glassOpacity = normalizeGlassOpacityPercent(obj.glassOpacity);
+  }
+  for (const ck of [
+    'ambientLightColor',
+    'shadowColor',
+    'glassTint',
+    'glowColor',
+    'highlightColor',
+  ] as const) {
+    if (isSafeCssColor(obj[ck])) {
+      out[ck] = normalizeHex(obj[ck] as string) || (obj[ck] as string).trim();
+    }
+  }
+  return Object.keys(out).length > 0
+    ? (out as ThemeConfig['threeDLighting'])
+    : null;
+}
+
+const VALID_FONT_PAIRINGS = new Set([
+  'auto',
+  'jakarta',
+  'inter',
+  'outfit',
+  'space',
+  'editorial',
+  'cyber',
+  'classic',
+  'system',
+]);
+const VALID_FONT_SCALES = new Set(['compact', 'default', 'large']);
+
 export function sanitizeThemeConfig(partial?: Partial<ThemeConfig> | null): ThemeConfig {
-  if (!partial) return { ...DEFAULT_THEME_CONFIG };
-  const styleDef = getStyleDefinition(partial.styleId || DEFAULT_THEME_CONFIG.styleId);
+  if (!partial || typeof partial !== 'object' || Array.isArray(partial)) {
+    return { ...DEFAULT_THEME_CONFIG };
+  }
+  const styleIdInput =
+    typeof partial.styleId === 'string' ? partial.styleId : DEFAULT_THEME_CONFIG.styleId;
+  const styleDef = getStyleDefinition(styleIdInput);
   return {
     styleId: styleDef.id,
     colorMode:
       partial.colorMode && ['light', 'dark', 'system'].includes(partial.colorMode)
         ? partial.colorMode
         : DEFAULT_THEME_CONFIG.colorMode,
-    accentColor: partial.accentColor ?? null,
-    secondaryAccentColor: partial.secondaryAccentColor ?? null,
-    fontPairing: partial.fontPairing || 'auto',
-    fontScale: partial.fontScale || 'default',
+    accentColor: isSafeCssColor(partial.accentColor)
+      ? normalizeHex(partial.accentColor) || partial.accentColor.trim()
+      : null,
+    secondaryAccentColor: isSafeCssColor(partial.secondaryAccentColor)
+      ? normalizeHex(partial.secondaryAccentColor) || partial.secondaryAccentColor.trim()
+      : null,
+    fontPairing:
+      typeof partial.fontPairing === 'string' && VALID_FONT_PAIRINGS.has(partial.fontPairing)
+        ? partial.fontPairing
+        : 'auto',
+    fontScale:
+      typeof partial.fontScale === 'string' && VALID_FONT_SCALES.has(partial.fontScale)
+        ? partial.fontScale
+        : 'default',
     cardRadius:
-      typeof partial.cardRadius === 'number' && !Number.isNaN(partial.cardRadius)
+      typeof partial.cardRadius === 'number' && Number.isFinite(partial.cardRadius)
         ? Math.max(0, Math.min(32, partial.cardRadius))
         : null,
     shadowIntensity:
@@ -62,7 +201,9 @@ export function sanitizeThemeConfig(partial?: Partial<ThemeConfig> | null): Them
       ['auto', 'solid', 'gradient', 'mesh', 'grid', 'aurora'].includes(partial.backgroundMode)
         ? partial.backgroundMode
         : 'auto',
-    customGradient: partial.customGradient ?? null,
+    customGradient: isSafeCssBackdrop(partial.customGradient)
+      ? partial.customGradient.trim()
+      : null,
     animationIntensity:
       partial.animationIntensity &&
       ['none', 'subtle', 'standard', 'expressive'].includes(partial.animationIntensity)
@@ -72,21 +213,66 @@ export function sanitizeThemeConfig(partial?: Partial<ThemeConfig> | null): Them
       partial.density && ['compact', 'comfortable', 'spacious'].includes(partial.density)
         ? partial.density
         : 'comfortable',
-    activePaletteId: partial.activePaletteId ?? null,
-    customPalette: partial.customPalette ?? null,
-    gradientConfig: partial.gradientConfig ?? null,
-    threeDLighting: partial.threeDLighting ?? null,
-    fusionConfig: partial.fusionConfig
+    activePaletteId:
+      typeof partial.activePaletteId === 'string' && partial.activePaletteId.trim()
+        ? partial.activePaletteId.trim().slice(0, 80)
+        : null,
+    customPalette: sanitizeCustomPalette(partial.customPalette),
+    gradientConfig:
+      partial.gradientConfig &&
+      typeof partial.gradientConfig === 'object' &&
+      !Array.isArray(partial.gradientConfig) &&
+      Array.isArray(partial.gradientConfig.stops) &&
+      partial.gradientConfig.stops.length >= 2 &&
+      partial.gradientConfig.stops.every(
+        (s) => s && isSafeCssColor(s.color) && typeof s.position === 'number' && Number.isFinite(s.position)
+      )
+        ? {
+            name:
+              typeof partial.gradientConfig.name === 'string'
+                ? partial.gradientConfig.name.slice(0, 80)
+                : undefined,
+            type: ['linear', 'radial', 'conic', 'mesh', 'aurora', 'metallic', 'animated'].includes(
+              partial.gradientConfig.type
+            )
+              ? partial.gradientConfig.type
+              : 'linear',
+            angle:
+              typeof partial.gradientConfig.angle === 'number' &&
+              Number.isFinite(partial.gradientConfig.angle)
+                ? Math.max(0, Math.min(360, partial.gradientConfig.angle))
+                : 135,
+            stops: partial.gradientConfig.stops.slice(0, 5).map((s, idx) => ({
+              id: typeof s.id === 'string' ? s.id.slice(0, 32) : String(idx + 1),
+              color: normalizeHex(s.color) || s.color.trim(),
+              position: Math.max(0, Math.min(100, s.position)),
+            })),
+            animated: Boolean(partial.gradientConfig.animated),
+            speedSeconds:
+              typeof partial.gradientConfig.speedSeconds === 'number' &&
+              Number.isFinite(partial.gradientConfig.speedSeconds)
+                ? Math.max(4, Math.min(60, partial.gradientConfig.speedSeconds))
+                : 15,
+          }
+        : null,
+    threeDLighting: sanitizeThreeDLighting(partial.threeDLighting),
+    fusionConfig: partial.fusionConfig && typeof partial.fusionConfig === 'object'
       ? {
-          primaryStyleId: partial.fusionConfig.primaryStyleId || 'claymorphism',
-          secondaryStyleId: partial.fusionConfig.secondaryStyleId || 'glassmorphism',
-          blendRatio: Math.max(0, Math.min(100, partial.fusionConfig.blendRatio ?? 50)),
-          translucency: Math.max(0, Math.min(100, partial.fusionConfig.translucency ?? 65)),
-          inflation: Math.max(0, Math.min(100, partial.fusionConfig.inflation ?? 75)),
-          blur: Math.max(0, Math.min(32, partial.fusionConfig.blur ?? 18)),
-          borderSpecularity: Math.max(0, Math.min(100, partial.fusionConfig.borderSpecularity ?? 80)),
-          shadowWeight: Math.max(0, Math.min(100, partial.fusionConfig.shadowWeight ?? 60)),
-          springFactor: Math.max(0, Math.min(100, partial.fusionConfig.springFactor ?? 85)),
+          primaryStyleId:
+            typeof partial.fusionConfig.primaryStyleId === 'string'
+              ? getStyleDefinition(partial.fusionConfig.primaryStyleId).id
+              : 'claymorphism',
+          secondaryStyleId:
+            typeof partial.fusionConfig.secondaryStyleId === 'string'
+              ? getStyleDefinition(partial.fusionConfig.secondaryStyleId).id
+              : 'glassmorphism',
+          blendRatio: Math.max(0, Math.min(100, Number(partial.fusionConfig.blendRatio) || 50)),
+          translucency: Math.max(0, Math.min(100, Number(partial.fusionConfig.translucency) || 65)),
+          inflation: Math.max(0, Math.min(100, Number(partial.fusionConfig.inflation) || 75)),
+          blur: Math.max(0, Math.min(32, Number(partial.fusionConfig.blur) || 18)),
+          borderSpecularity: Math.max(0, Math.min(100, Number(partial.fusionConfig.borderSpecularity) || 80)),
+          shadowWeight: Math.max(0, Math.min(100, Number(partial.fusionConfig.shadowWeight) || 60)),
+          springFactor: Math.max(0, Math.min(100, Number(partial.fusionConfig.springFactor) || 85)),
         }
       : null,
   };
@@ -345,8 +531,15 @@ export function buildThemeCssVariables(
     threeD.glassBlur !== undefined
       ? `${threeD.glassBlur}px`
       : fusedTokens?.backdropBlur || styleDef.backdropBlur;
-  const glassOpacity =
-    threeD.glassOpacity !== undefined ? `${threeD.glassOpacity}` : '0.85';
+  const glassOpacity = (
+    normalizeGlassOpacityPercent(threeD.glassOpacity) / 100
+  ).toFixed(2);
+  const bgAnimDuration = `${
+    config.gradientConfig?.speedSeconds &&
+    Number.isFinite(config.gradientConfig.speedSeconds)
+      ? Math.max(4, Math.min(60, config.gradientConfig.speedSeconds))
+      : 15
+  }s`;
 
   // Density
   const densityMap = {
@@ -487,13 +680,15 @@ export function buildThemeCssVariables(
     '--ff-duration-fast': animMap.fast,
     '--ff-duration-normal': animMap.normal,
     '--ff-ease': animMap.ease,
+    '--ff-bg-anim-duration': bgAnimDuration,
   };
 }
 
 export function applyThemeToDocument(
   config: ThemeConfig,
   resolvedMode: 'light' | 'dark',
-  persistCache = true
+  persistCache = true,
+  ownerUid: string | null = null
 ): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
@@ -503,6 +698,11 @@ export function applyThemeToDocument(
   root.setAttribute('data-theme-mode', resolvedMode);
   root.setAttribute('data-density', config.density);
   root.setAttribute('data-animation', config.animationIntensity);
+  const isAnimatedGradient = Boolean(
+    config.gradientConfig &&
+      (config.gradientConfig.type === 'animated' || config.gradientConfig.animated)
+  );
+  root.setAttribute('data-animated-gradient', isAnimatedGradient ? 'true' : 'false');
 
   // 2. Sync <meta name="color-scheme"> and .dark class (Tailwind v4 + UA controls)
   const meta = document.querySelector('meta[name="color-scheme"]');
@@ -530,6 +730,7 @@ export function applyThemeToDocument(
       localStorage.setItem(
         THEME_CACHE_KEY,
         JSON.stringify({
+          uid: ownerUid,
           config,
           colorSchemeMeta: config.colorMode === 'system' ? 'light dark' : config.colorMode,
           resolvedMode,

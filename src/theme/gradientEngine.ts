@@ -113,18 +113,38 @@ export const GRADIENT_PRESETS: Array<{
 ];
 
 export function generateGradientCss(config: GradientConfig): string {
-  const sortedStops = [...config.stops].sort((a, b) => a.position - b.position);
+  const rawStops = Array.isArray(config?.stops) ? config.stops : [];
+  const validStops = rawStops.filter(
+    (s) =>
+      s &&
+      typeof s.color === 'string' &&
+      s.color.trim().length > 0 &&
+      typeof s.position === 'number' &&
+      Number.isFinite(s.position)
+  );
+  const safeStops =
+    validStops.length >= 2
+      ? validStops
+      : [
+          { id: '1', color: '#4f46e5', position: 0 },
+          { id: '2', color: '#06b6d4', position: 100 },
+        ];
+  const sortedStops = [...safeStops].sort((a, b) => a.position - b.position);
+  const angle =
+    typeof config?.angle === 'number' && Number.isFinite(config.angle)
+      ? config.angle
+      : 135;
   const stopString = sortedStops
-    .map((s) => `${s.color} ${s.position}%`)
+    .map((s) => `${s.color} ${Math.max(0, Math.min(100, s.position))}%`)
     .join(', ');
 
-  switch (config.type) {
+  switch (config?.type) {
     case 'linear':
-      return `linear-gradient(${config.angle}deg, ${stopString})`;
+      return `linear-gradient(${angle}deg, ${stopString})`;
     case 'radial':
       return `radial-gradient(circle at 50% 40%, ${stopString})`;
     case 'conic':
-      return `conic-gradient(from ${config.angle}deg at 50% 50%, ${stopString})`;
+      return `conic-gradient(from ${angle}deg at 50% 50%, ${stopString})`;
     case 'mesh': {
       const c1 = sortedStops[0]?.color || '#4f46e5';
       const c2 = sortedStops[1]?.color || '#06b6d4';
@@ -140,11 +160,11 @@ export function generateGradientCss(config: GradientConfig): string {
       return `radial-gradient(ellipse 70% 55% at 20% 20%, ${hexToRgba(c1, 0.38)} 0%, transparent 60%), radial-gradient(ellipse 70% 55% at 80% 25%, ${hexToRgba(c2, 0.35)} 0%, transparent 60%), radial-gradient(ellipse 65% 50% at 50% 85%, ${hexToRgba(c3, 0.30)} 0%, transparent 60%), ${bg}`;
     }
     case 'metallic':
-      return `linear-gradient(${config.angle}deg, ${sortedStops.map((s) => `${s.color} ${s.position}%`).join(', ')})`;
+      return `linear-gradient(${angle}deg, ${stopString})`;
     case 'animated':
-      return `linear-gradient(${config.angle}deg, ${stopString})`;
+      return `linear-gradient(${angle}deg, ${stopString})`;
     default:
-      return `linear-gradient(${config.angle}deg, ${stopString})`;
+      return `linear-gradient(${angle}deg, ${stopString})`;
   }
 }
 

@@ -71,7 +71,7 @@ import {
 } from 'lucide-react';
 
 const CATEGORY_OPTIONS: Array<{ id: DesignStyleCategory; label: string }> = [
-  { id: 'all', label: 'All (19)' },
+  { id: 'all', label: `All (${DESIGN_STYLES.length})` },
   { id: 'hybrid', label: 'Hybrids & Fusions (3)' },
   { id: 'modern', label: 'Modern & Glass' },
   { id: 'tactile', label: 'Tactile & 3D' },
@@ -163,9 +163,18 @@ export const ThemeStudio: React.FC = () => {
     [draftConfig, themeConfig]
   );
 
-  const osReducedMotion = useMemo(() => {
+  const [osReducedMotion, setOsReducedMotion] = useState<boolean>(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return false;
     return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  });
+
+  React.useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onChange = (e: MediaQueryListEvent) => setOsReducedMotion(e.matches);
+    setOsReducedMotion(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
   }, []);
 
   // Effective accent & contrast telemetry
@@ -206,10 +215,12 @@ export const ThemeStudio: React.FC = () => {
     sanitizeThemeConfig({
       ...DEFAULT_THEME_CONFIG,
       ...presetConfig,
-      customPalette: presetConfig.customPalette,
+      activePaletteId: presetConfig.activePaletteId ?? null,
+      customPalette: presetConfig.customPalette ?? null,
       customGradient: presetConfig.customGradient ?? null,
-      fusionConfig: presetConfig.fusionConfig,
-      threeDLighting: presetConfig.threeDLighting,
+      gradientConfig: presetConfig.gradientConfig ?? null,
+      fusionConfig: presetConfig.fusionConfig ?? null,
+      threeDLighting: presetConfig.threeDLighting ?? null,
     });
 
   const handleSelectStyleForPreview = (styleId: DesignStyleId) => {
@@ -225,6 +236,11 @@ export const ThemeStudio: React.FC = () => {
       shadowIntensity: 'auto',
       backgroundMode: 'auto',
       customGradient: null,
+      activePaletteId: null,
+      customPalette: null,
+      gradientConfig: null,
+      fusionConfig: null,
+      threeDLighting: null,
       // Keep user's explicit mode or adapt if they chose a signature style like Cyberpunk/OLED
       colorMode:
         styleId === 'oled' || styleId === 'cyberpunk'
@@ -248,6 +264,11 @@ export const ThemeStudio: React.FC = () => {
       shadowIntensity: 'auto',
       backgroundMode: 'auto',
       customGradient: null,
+      activePaletteId: null,
+      customPalette: null,
+      gradientConfig: null,
+      fusionConfig: null,
+      threeDLighting: null,
       colorMode:
         styleId === 'oled' || styleId === 'cyberpunk'
           ? 'dark'
@@ -347,7 +368,15 @@ export const ThemeStudio: React.FC = () => {
     }
     try {
       const parsed = JSON.parse(importJsonText);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        setImportJsonError('Theme JSON must be a valid object.');
+        return;
+      }
       const targetConfigRaw = parsed.config || parsed.themeConfig || parsed;
+      if (!targetConfigRaw || typeof targetConfigRaw !== 'object' || Array.isArray(targetConfigRaw)) {
+        setImportJsonError('Theme configuration object is missing or malformed.');
+        return;
+      }
       const sanitized = sanitizeThemeConfig(targetConfigRaw);
 
       setDraftConfig(sanitized);
@@ -535,11 +564,8 @@ export const ThemeStudio: React.FC = () => {
             const cleanConfig = buildCleanPresetConfig(theme.config);
             const isSamePreview =
               isFullAppPreview &&
-              draftConfig.styleId === cleanConfig.styleId &&
-              draftConfig.colorMode === cleanConfig.colorMode &&
-              (draftConfig.accentColor || null) === (cleanConfig.accentColor || null) &&
-              (draftConfig.customPalette?.bgCanvas || null) ===
-                (cleanConfig.customPalette?.bgCanvas || null);
+              JSON.stringify(sanitizeThemeConfig(draftConfig)) ===
+                JSON.stringify(cleanConfig);
 
             if (isSamePreview) {
               stopFullAppPreview();

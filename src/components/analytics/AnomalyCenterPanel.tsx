@@ -146,36 +146,36 @@ export const AnomalyCenterPanel: React.FC<AnomalyCenterPanelProps> = ({
 
   return (
     <div className="space-y-6">
-      <div className="rounded-2xl border border-white/10 bg-slate-900/70 p-5">
+      <div className="rounded-2xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-card)] p-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-indigo-300">
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--ff-accent-text)]">
               <Activity className="h-4 w-4" />
               Personal Anomaly &amp; Change Detection Engine
             </div>
-            <h3 className="mt-1 text-lg font-semibold text-white">
+            <h3 className="mt-1 text-lg font-semibold text-[var(--ff-text-primary)]">
               Deterministic Pattern &amp; Baseline Drift Monitor
             </h3>
-            <p className="mt-1 text-xs text-slate-400">
+            <p className="mt-1 text-xs text-[var(--ff-text-muted)]">
               Uses median &amp; MAD robust baselines with minimum-evidence thresholds. No AI inference, no fabricated data, and no automatic edits to your records.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-slate-300">
-              Active: <strong className="text-white">{buckets.active.length}</strong>
+            <span className="rounded-full border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)] px-3 py-1 text-[var(--ff-text-secondary)]">
+              Active: <strong className="text-[var(--ff-text-primary)]">{buckets.active.length}</strong>
             </span>
-            <span className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-slate-300">
-              Snoozed: <strong className="text-white">{buckets.snoozed.length}</strong>
+            <span className="rounded-full border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)] px-3 py-1 text-[var(--ff-text-secondary)]">
+              Snoozed: <strong className="text-[var(--ff-text-primary)]">{buckets.snoozed.length}</strong>
             </span>
-            <span className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-slate-300">
+            <span className="rounded-full border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)] px-3 py-1 text-[var(--ff-text-secondary)]">
               Reviewed/Resolved:{' '}
-              <strong className="text-white">{buckets.resolvedOrDismissed.length}</strong>
+              <strong className="text-[var(--ff-text-primary)]">{buckets.resolvedOrDismissed.length}</strong>
             </span>
           </div>
         </div>
 
         <div className="mt-4 flex flex-wrap items-center gap-2">
-          <div className="flex rounded-xl border border-white/10 bg-slate-950/60 p-1 text-xs">
+          <div className="flex rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)] p-1 text-xs">
             {(
               [
                 { id: 'active', label: `Active (${buckets.active.length})` },
@@ -192,8 +192,8 @@ export const AnomalyCenterPanel: React.FC<AnomalyCenterPanelProps> = ({
                 onClick={() => setBucketFilter(tab.id)}
                 className={`rounded-lg px-3 py-1.5 font-medium transition ${
                   bucketFilter === tab.id
-                    ? 'bg-indigo-500 text-white'
-                    : 'text-slate-400 hover:text-white'
+                    ? 'bg-[var(--ff-btn-primary-bg)] text-[var(--ff-btn-primary-contrast)]'
+                    : 'text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)]'
                 }`}
               >
                 {tab.label}
@@ -205,7 +205,7 @@ export const AnomalyCenterPanel: React.FC<AnomalyCenterPanelProps> = ({
             aria-label="Filter anomalies by domain"
             value={domainFilter}
             onChange={(e) => setDomainFilter(e.target.value as 'all' | AnomalyDomain)}
-            className="rounded-xl border border-white/10 bg-slate-950/80 px-3 py-1.5 text-xs text-slate-200"
+            className="rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)] px-3 py-1.5 text-xs text-[var(--ff-text-primary)]"
           >
             {DOMAIN_OPTIONS.map((opt) => (
               <option key={opt.id} value={opt.id}>
@@ -220,7 +220,7 @@ export const AnomalyCenterPanel: React.FC<AnomalyCenterPanelProps> = ({
             onChange={(e) =>
               setSeverityFilter(e.target.value as 'all' | AnomalySeverity)
             }
-            className="rounded-xl border border-white/10 bg-slate-950/80 px-3 py-1.5 text-xs text-slate-200"
+            className="rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)] px-3 py-1.5 text-xs text-[var(--ff-text-primary)]"
           >
             <option value="all">All Severities</option>
             <option value="high">High</option>
@@ -231,12 +231,12 @@ export const AnomalyCenterPanel: React.FC<AnomalyCenterPanelProps> = ({
       </div>
 
       {currentList.length === 0 ? (
-        <div className="rounded-2xl border border-white/10 bg-slate-900/50 p-6 text-center">
-          <ShieldCheck className="mx-auto h-8 w-8 text-emerald-400" />
-          <p className="mt-2 text-sm font-medium text-white">
+        <div className="rounded-2xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-card)] p-6 text-center">
+          <ShieldCheck className="mx-auto h-8 w-8 text-[var(--ff-success)]" />
+          <p className="mt-2 text-sm font-medium text-[var(--ff-text-primary)]">
             No {bucketFilter} anomalies or shifts matching current filters
           </p>
-          <p className="mt-1 text-xs text-slate-400">
+          <p className="mt-1 text-xs text-[var(--ff-text-muted)]">
             Your recorded metrics are within expected historical ranges or still accumulating sufficient baseline history.
           </p>
         </div>
@@ -245,7 +245,7 @@ export const AnomalyCenterPanel: React.FC<AnomalyCenterPanelProps> = ({
           {currentList.map((item) => (
             <div
               key={item.id}
-              className="rounded-2xl border border-white/10 bg-slate-900/70 p-5 space-y-3"
+              className="rounded-2xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-card)] p-5 space-y-3"
             >
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="space-y-1">
@@ -256,60 +256,60 @@ export const AnomalyCenterPanel: React.FC<AnomalyCenterPanelProps> = ({
                       <AlertTriangle className="h-3 w-3" />
                       {item.severity}
                     </span>
-                    <span className="rounded-full border border-white/10 bg-white/5 px-2.5 py-0.5 text-[11px] text-slate-300 capitalize">
+                    <span className="rounded-full border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)] px-2.5 py-0.5 text-[11px] text-[var(--ff-text-secondary)] capitalize">
                       {item.domain}
                     </span>
-                    <span className="rounded-full border border-white/10 bg-white/5 px-2.5 py-0.5 text-[11px] text-slate-300">
+                    <span className="rounded-full border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)] px-2.5 py-0.5 text-[11px] text-[var(--ff-text-secondary)]">
                       {item.evidenceQuality}
                     </span>
-                    <span className="rounded-full border border-indigo-400/30 bg-indigo-500/10 px-2.5 py-0.5 text-[11px] text-indigo-200">
+                    <span className="rounded-full border border-[var(--ff-accent-border)] bg-[var(--ff-accent-soft)] px-2.5 py-0.5 text-[11px] text-[var(--ff-accent-text)]">
                       {item.lifecycle.state}
                     </span>
                   </div>
-                  <h4 className="text-base font-semibold text-white flex items-center gap-1.5">
+                  <h4 className="text-base font-semibold text-[var(--ff-text-primary)] flex items-center gap-1.5">
                     {item.direction === 'up' ? (
-                      <ArrowUpRight className="h-4 w-4 text-emerald-400" />
+                      <ArrowUpRight className="h-4 w-4 text-[var(--ff-success)]" />
                     ) : (
-                      <ArrowDownRight className="h-4 w-4 text-amber-400" />
+                      <ArrowDownRight className="h-4 w-4 text-[var(--ff-warning)]" />
                     )}
                     {item.title}
                   </h4>
-                  <p className="text-xs text-slate-400">
+                  <p className="text-xs text-[var(--ff-text-muted)]">
                     {item.periodLabel} · {item.baselineWindowLabel} ·{' '}
                     {item.observationCount} observed days
                   </p>
                 </div>
 
                 <div className="text-right">
-                  <div className="text-lg font-semibold text-white">
+                  <div className="text-lg font-semibold text-[var(--ff-text-primary)]">
                     {item.currentValue} {item.unit}
                   </div>
-                  <div className="text-xs text-slate-400">
+                  <div className="text-xs text-[var(--ff-text-muted)]">
                     Baseline: {item.baselineValue} {item.unit}
                     {item.relativeChangePct !== null && (
-                      <span className="ml-1.5 text-slate-200">
+                      <span className="ml-1.5 text-[var(--ff-text-secondary)]">
                         ({item.relativeChangePct > 0 ? '+' : ''}
                         {item.relativeChangePct}%)
                       </span>
                     )}
                   </div>
                   {item.robustZScore !== null && (
-                    <div className="text-[11px] text-slate-500">
+                    <div className="text-[11px] text-[var(--ff-text-muted)]">
                       Robust Z: {item.robustZScore}
                     </div>
                   )}
                 </div>
               </div>
 
-              <p className="text-sm text-slate-200">{item.explanation}</p>
+              <p className="text-sm text-[var(--ff-text-secondary)]">{item.explanation}</p>
 
-              <div className="flex items-start gap-2 rounded-xl border border-white/5 bg-slate-950/60 px-3 py-2 text-[11px] text-slate-400">
-                <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+              <div className="flex items-start gap-2 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)] px-3 py-2 text-[11px] text-[var(--ff-text-muted)]">
+                <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ff-text-muted)]" />
                 <span>{item.safeguardNote}</span>
               </div>
 
               {item.lifecycle.followUpOutcome && (
-                <div className="text-xs text-indigo-300">
+                <div className="text-xs text-[var(--ff-accent-text)]">
                   Follow-up status:{' '}
                   <strong className="capitalize">
                     {item.lifecycle.followUpOutcome.replace('_', ' ')}
@@ -328,7 +328,7 @@ export const AnomalyCenterPanel: React.FC<AnomalyCenterPanelProps> = ({
                     }))
                   }
                   placeholder="Optional personal context note..."
-                  className="min-w-[220px] flex-1 rounded-xl border border-white/10 bg-slate-950/70 px-3 py-1.5 text-xs text-slate-200 placeholder:text-slate-500"
+                  className="min-w-[220px] flex-1 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)] px-3 py-1.5 text-xs text-[var(--ff-text-primary)] placeholder:text-[var(--ff-text-muted)]"
                 />
 
                 <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -339,7 +339,7 @@ export const AnomalyCenterPanel: React.FC<AnomalyCenterPanelProps> = ({
                         handleLifecycleAction(item, 'take_action');
                         onNavigateTab(item.recommendedAction.targetTab);
                       }}
-                      className="inline-flex items-center gap-1 rounded-xl bg-indigo-500/20 px-3 py-1.5 font-medium text-indigo-200 hover:bg-indigo-500/30"
+                      className="inline-flex items-center gap-1 rounded-xl bg-[var(--ff-accent-soft)] px-3 py-1.5 font-medium text-[var(--ff-accent-text)] hover:opacity-90"
                     >
                       {item.recommendedAction.label}
                       <ExternalLink className="h-3.5 w-3.5" />
@@ -351,7 +351,7 @@ export const AnomalyCenterPanel: React.FC<AnomalyCenterPanelProps> = ({
                       <button
                         type="button"
                         onClick={() => handleLifecycleAction(item, 'review')}
-                        className="inline-flex items-center gap-1 rounded-xl border border-white/10 bg-white/5 px-2.5 py-1.5 text-slate-200 hover:bg-white/10"
+                        className="inline-flex items-center gap-1 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)] px-2.5 py-1.5 text-[var(--ff-text-primary)] hover:opacity-90"
                       >
                         <Eye className="h-3.5 w-3.5" />
                         Mark Reviewed
@@ -359,7 +359,7 @@ export const AnomalyCenterPanel: React.FC<AnomalyCenterPanelProps> = ({
                       <button
                         type="button"
                         onClick={() => handleLifecycleAction(item, 'snooze')}
-                        className="inline-flex items-center gap-1 rounded-xl border border-white/10 bg-white/5 px-2.5 py-1.5 text-slate-200 hover:bg-white/10"
+                        className="inline-flex items-center gap-1 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)] px-2.5 py-1.5 text-[var(--ff-text-primary)] hover:opacity-90"
                       >
                         <Clock className="h-3.5 w-3.5" />
                         Snooze 7d
@@ -367,7 +367,7 @@ export const AnomalyCenterPanel: React.FC<AnomalyCenterPanelProps> = ({
                       <button
                         type="button"
                         onClick={() => handleLifecycleAction(item, 'resolve')}
-                        className="inline-flex items-center gap-1 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-emerald-200 hover:bg-emerald-500/20"
+                        className="inline-flex items-center gap-1 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[var(--ff-success)] hover:bg-emerald-500/20"
                       >
                         <CheckCircle2 className="h-3.5 w-3.5" />
                         Resolve
@@ -375,7 +375,7 @@ export const AnomalyCenterPanel: React.FC<AnomalyCenterPanelProps> = ({
                       <button
                         type="button"
                         onClick={() => handleLifecycleAction(item, 'dismiss')}
-                        className="inline-flex items-center gap-1 rounded-xl border border-white/10 bg-white/5 px-2.5 py-1.5 text-slate-400 hover:text-white"
+                        className="inline-flex items-center gap-1 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)] px-2.5 py-1.5 text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)]"
                       >
                         <BellOff className="h-3.5 w-3.5" />
                         Dismiss
@@ -385,7 +385,7 @@ export const AnomalyCenterPanel: React.FC<AnomalyCenterPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => handleLifecycleAction(item, 'reopen')}
-                      className="inline-flex items-center gap-1 rounded-xl border border-white/10 bg-white/5 px-2.5 py-1.5 text-slate-200 hover:bg-white/10"
+                      className="inline-flex items-center gap-1 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)] px-2.5 py-1.5 text-[var(--ff-text-primary)] hover:opacity-90"
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
                       Reopen
@@ -399,17 +399,17 @@ export const AnomalyCenterPanel: React.FC<AnomalyCenterPanelProps> = ({
       )}
 
       {report.insufficientDomains.length > 0 && (
-        <div className="rounded-2xl border border-white/10 bg-slate-900/50 p-4">
-          <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+        <div className="rounded-2xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-card)] p-4">
+          <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--ff-text-muted)]">
             Domains Waiting for Stronger Baseline Coverage
           </h4>
           <div className="mt-2 grid gap-2 sm:grid-cols-2">
             {report.insufficientDomains.map((notice) => (
               <div
                 key={notice.domain}
-                className="rounded-xl border border-white/5 bg-slate-950/60 px-3 py-2 text-xs text-slate-300"
+                className="rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)] px-3 py-2 text-xs text-[var(--ff-text-secondary)]"
               >
-                <span className="font-semibold text-white">
+                <span className="font-semibold text-[var(--ff-text-primary)]">
                   {notice.domainLabel}:
                 </span>{' '}
                 {notice.reason}

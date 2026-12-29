@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { BackgroundMode, GradientConfig, ThemeConfig, ThreeDLightingConfig } from '../../types/theme.ts';
 import { BACKGROUND_GRADIENT_PRESETS } from '../../theme/stylesRegistry.ts';
+import { generateGradientCss } from '../../theme/gradientEngine.ts';
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeSegmentedControl } from '../ui/ThemePrimitives.tsx';
 import { Sparkles, Sun, Wand2, RotateCcw, Palette, Layers, Flame } from 'lucide-react';
 
@@ -15,12 +16,36 @@ export const BackgroundStudioPanel: React.FC<BackgroundStudioPanelProps> = ({
   updateDraft,
   showToast,
 }) => {
-  const [gradStart, setGradStart] = useState('#0f172a');
-  const [gradEnd, setGradEnd] = useState('#3b82f6');
-  const [gradMiddle, setGradMiddle] = useState('#8b5cf6');
-  const [includeMiddleStop, setIncludeMiddleStop] = useState(false);
-  const [gradAngle, setGradAngle] = useState('135');
-  const [isAnimated, setIsAnimated] = useState(draftConfig.gradientConfig?.animated ?? false);
+  const extractStops = (cfg?: GradientConfig | null) => {
+    const stops = Array.isArray(cfg?.stops)
+      ? [...cfg.stops].sort((a, b) => a.position - b.position)
+      : [];
+    const start = stops[0]?.color || '#0f172a';
+    const end = stops[stops.length - 1]?.color || '#3b82f6';
+    const hasMid = stops.length >= 3;
+    const mid = hasMid ? stops[Math.floor(stops.length / 2)]?.color || '#8b5cf6' : '#8b5cf6';
+    const angle = String(cfg?.angle ?? 135);
+    const anim = Boolean(cfg && (cfg.type === 'animated' || cfg.animated));
+    return { start, end, mid, hasMid, angle, anim };
+  };
+
+  const initial = extractStops(draftConfig.gradientConfig);
+  const [gradStart, setGradStart] = useState(initial.start);
+  const [gradEnd, setGradEnd] = useState(initial.end);
+  const [gradMiddle, setGradMiddle] = useState(initial.mid);
+  const [includeMiddleStop, setIncludeMiddleStop] = useState(initial.hasMid);
+  const [gradAngle, setGradAngle] = useState(initial.angle);
+  const [isAnimated, setIsAnimated] = useState(initial.anim);
+
+  useEffect(() => {
+    const next = extractStops(draftConfig.gradientConfig);
+    setGradStart(next.start);
+    setGradEnd(next.end);
+    setGradMiddle(next.mid);
+    setIncludeMiddleStop(next.hasMid);
+    setGradAngle(next.angle);
+    setIsAnimated(next.anim);
+  }, [draftConfig.gradientConfig]);
 
   const threeD = draftConfig.threeDLighting || {};
   const ambientIntensity = threeD.ambientLightIntensity ?? 40;
@@ -55,9 +80,7 @@ export const BackgroundStudioPanel: React.FC<BackgroundStudioPanelProps> = ({
 
     updateDraft({
       backgroundMode: 'gradient',
-      customGradient: `linear-gradient(${gradAngle}deg, ${gradStart} 0%, ${
-        includeMiddleStop ? `${gradMiddle} 50%, ` : ''
-      }${gradEnd} 100%)`,
+      customGradient: generateGradientCss(gradientConf),
       gradientConfig: gradientConf,
     });
 
@@ -88,7 +111,10 @@ export const BackgroundStudioPanel: React.FC<BackgroundStudioPanelProps> = ({
     draftConfig.backgroundMode !== 'auto' ||
     Boolean(draftConfig.customGradient) ||
     Boolean(draftConfig.gradientConfig) ||
-    threeD.ambientLightIntensity !== undefined;
+    threeD.ambientLightIntensity !== undefined ||
+    threeD.ambientLightColor !== undefined ||
+    threeD.glowIntensity !== undefined ||
+    threeD.glowColor !== undefined;
 
   return (
     <div className="space-y-6">
@@ -299,6 +325,7 @@ export const BackgroundStudioPanel: React.FC<BackgroundStudioPanelProps> = ({
                   updateDraft({
                     customGradient: preset.id === 'auto' ? null : preset.id,
                     backgroundMode: preset.id === 'auto' ? 'auto' : 'gradient',
+                    gradientConfig: null,
                   })
                 }
                 className="p-2.5 rounded-xl border text-left transition-all hover:scale-[1.02] flex flex-col justify-between"
