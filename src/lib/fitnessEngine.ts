@@ -586,17 +586,23 @@ export function computeBodyMetrics(profile: BodyProfile): {
   tdee: number;
   targetCalories: number;
   proteinGrams: number;
+  carbsGrams: number;
+  fatGrams: number;
 } {
-  const hMeters = Math.max(0.5, (Number(profile.heightCm) || 170) / 100);
-  const weight = Math.max(20, Number(profile.weightKg) || 65);
-  const age = Math.max(10, Math.min(100, Number(profile.age) || 22));
+  const rawH = Number(profile.heightCm);
+  const rawW = Number(profile.weightKg);
+  const rawA = Number(profile.age);
+  const hCm = Number.isFinite(rawH) && rawH >= 50 ? Math.min(260, rawH) : 170;
+  const hMeters = hCm / 100;
+  const weight = Number.isFinite(rawW) && rawW >= 20 ? Math.min(350, rawW) : 65;
+  const age = Number.isFinite(rawA) && rawA >= 10 ? Math.min(100, rawA) : 22;
 
   const bmi = Math.round((weight / (hMeters * hMeters)) * 10) / 10;
   const bmiCategory =
     bmi < 18.5 ? 'Underweight' : bmi < 25 ? 'Normal' : bmi < 30 ? 'Overweight' : 'Obese';
 
   const bmr = Math.round(
-    10 * weight + 6.25 * (hMeters * 100) - 5 * age + (profile.sex === 'male' ? 5 : -161)
+    10 * weight + 6.25 * hCm - 5 * age + (profile.sex === 'male' ? 5 : -161)
   );
 
   const multipliers: Record<ActivityLevel, number> = {
@@ -617,8 +623,15 @@ export function computeBodyMetrics(profile: BodyProfile): {
 
   const proteinFactor = profile.goal === 'cut' ? 2.0 : profile.goal === 'bulk' ? 1.8 : 1.6;
   const proteinGrams = Math.round(weight * proteinFactor);
+  const proteinCalories = proteinGrams * 4;
+  const fatCalories = Math.min(
+    Math.max(0, targetCalories - proteinCalories),
+    Math.round(targetCalories * 0.27)
+  );
+  const fatGrams = Math.max(20, Math.round(fatCalories / 9));
+  const carbsGrams = Math.max(0, Math.round((targetCalories - proteinCalories - fatGrams * 9) / 4));
 
-  return { bmi, bmiCategory, bmr, tdee, targetCalories, proteinGrams };
+  return { bmi, bmiCategory, bmr, tdee, targetCalories, proteinGrams, carbsGrams, fatGrams };
 }
 
 export function getLast7DaysHealthLogs(

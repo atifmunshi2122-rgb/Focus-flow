@@ -10,6 +10,7 @@ import {
   saveHealthSystemState,
   validateHealthSystemBackupPayload,
 } from '../src/lib/fitness/healthSystemEngine.ts';
+import { computeBodyMetrics } from '../src/lib/fitnessEngine.ts';
 
 test('Health System config option tables cover all canonical choices', () => {
   assert.equal(HEALTH_DAY_OPTIONS.length, 7);
@@ -96,4 +97,40 @@ test('saveHealthSystemState and loadHealthSystemState isolate preferences per UI
       (globalThis as { window?: unknown }).window = prevWindow;
     }
   }
+});
+
+test('computeBodyMetrics calculates BMI, BMR, TDEE, and full Protein/Carbs/Fat macro split safely', () => {
+  const res = computeBodyMetrics({
+    heightCm: 175,
+    weightKg: 70,
+    age: 24,
+    sex: 'male',
+    activityLevel: 'moderate',
+    goal: 'maintain',
+    waterTargetMl: 3000,
+    stepsTarget: 8000,
+  });
+
+  assert.equal(res.bmi, 22.9);
+  assert.equal(res.bmiCategory, 'Normal');
+  assert.ok(res.bmr > 1500);
+  assert.ok(res.tdee > res.bmr);
+  assert.equal(res.targetCalories, res.tdee);
+  assert.equal(res.proteinGrams, Math.round(70 * 1.6));
+  assert.ok(res.fatGrams >= 20);
+  assert.ok(res.carbsGrams > 0);
+
+  // Invalid / negative inputs fall back safely instead of producing extreme BMI
+  const clamped = computeBodyMetrics({
+    heightCm: -10,
+    weightKg: 0,
+    age: 2,
+    sex: 'female',
+    activityLevel: 'sedentary',
+    goal: 'cut',
+    waterTargetMl: 3000,
+    stepsTarget: 8000,
+  });
+  assert.equal(clamped.bmi, 22.5);
+  assert.ok(clamped.targetCalories >= 1200);
 });

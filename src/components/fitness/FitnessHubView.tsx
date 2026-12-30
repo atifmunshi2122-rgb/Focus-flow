@@ -306,11 +306,20 @@ export const FitnessHubView: React.FC = () => {
 
   const [stepsInput, setStepsInput] = useState<string>(() => String(todayLog.steps || ''));
   const [sleepInput, setSleepInput] = useState<string>(() => String(todayLog.sleepHours || ''));
+  const [heightDraft, setHeightDraft] = useState<string>(() => String(store.profile.heightCm || 170));
+  const [weightDraft, setWeightDraft] = useState<string>(() => String(store.profile.weightKg || 65));
+  const [ageDraft, setAgeDraft] = useState<string>(() => String(store.profile.age || 22));
 
   useEffect(() => {
     setStepsInput(todayLog.steps ? String(todayLog.steps) : '');
     setSleepInput(todayLog.sleepHours ? String(todayLog.sleepHours) : '');
   }, [todayStr, todayLog.steps, todayLog.sleepHours]);
+
+  useEffect(() => {
+    setHeightDraft(String(store.profile.heightCm || 170));
+    setWeightDraft(String(store.profile.weightKg || 65));
+    setAgeDraft(String(store.profile.age || 22));
+  }, [store.profile.heightCm, store.profile.weightKg, store.profile.age]);
 
   const handleApplyTemplate = (tplId: string) => {
     const tpl = WORKOUT_TEMPLATES.find((t) => t.id === tplId);
@@ -1347,13 +1356,26 @@ export const FitnessHubView: React.FC = () => {
                 <span className="text-[var(--ff-text-muted)]">Height (cm)</span>
                 <input
                   type="number"
-                  value={store.profile.heightCm}
-                  onChange={(e) =>
-                    persistStore((s) => ({
-                      ...s,
-                      profile: { ...s.profile, heightCm: Number(e.target.value) || 170 },
-                    }))
-                  }
+                  min={80}
+                  max={250}
+                  value={heightDraft}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setHeightDraft(raw);
+                    const n = Number(raw);
+                    if (Number.isFinite(n) && n >= 80 && n <= 250) {
+                      persistStore((s) => ({
+                        ...s,
+                        profile: { ...s.profile, heightCm: n },
+                      }));
+                    }
+                  }}
+                  onBlur={() => {
+                    const n = Number(heightDraft);
+                    if (!Number.isFinite(n) || n < 80 || n > 250) {
+                      setHeightDraft(String(store.profile.heightCm || 170));
+                    }
+                  }}
                   className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
                 />
               </label>
@@ -1362,13 +1384,26 @@ export const FitnessHubView: React.FC = () => {
                 <input
                   type="number"
                   step={0.1}
-                  value={store.profile.weightKg}
-                  onChange={(e) =>
-                    persistStore((s) => ({
-                      ...s,
-                      profile: { ...s.profile, weightKg: Number(e.target.value) || 65 },
-                    }))
-                  }
+                  min={25}
+                  max={300}
+                  value={weightDraft}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setWeightDraft(raw);
+                    const n = Number(raw);
+                    if (Number.isFinite(n) && n >= 25 && n <= 300) {
+                      persistStore((s) => ({
+                        ...s,
+                        profile: { ...s.profile, weightKg: n },
+                      }));
+                    }
+                  }}
+                  onBlur={() => {
+                    const n = Number(weightDraft);
+                    if (!Number.isFinite(n) || n < 25 || n > 300) {
+                      setWeightDraft(String(store.profile.weightKg || 65));
+                    }
+                  }}
                   className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
                 />
               </label>
@@ -1376,13 +1411,26 @@ export const FitnessHubView: React.FC = () => {
                 <span className="text-[var(--ff-text-muted)]">Age</span>
                 <input
                   type="number"
-                  value={store.profile.age}
-                  onChange={(e) =>
-                    persistStore((s) => ({
-                      ...s,
-                      profile: { ...s.profile, age: Number(e.target.value) || 22 },
-                    }))
-                  }
+                  min={13}
+                  max={110}
+                  value={ageDraft}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setAgeDraft(raw);
+                    const n = Number(raw);
+                    if (Number.isFinite(n) && n >= 13 && n <= 110) {
+                      persistStore((s) => ({
+                        ...s,
+                        profile: { ...s.profile, age: n },
+                      }));
+                    }
+                  }}
+                  onBlur={() => {
+                    const n = Number(ageDraft);
+                    if (!Number.isFinite(n) || n < 13 || n > 110) {
+                      setAgeDraft(String(store.profile.age || 22));
+                    }
+                  }}
                   className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
                 />
               </label>
@@ -1458,8 +1506,10 @@ export const FitnessHubView: React.FC = () => {
                 <div className="text-[10px] text-[var(--ff-text-muted)]">kcal/day</div>
               </div>
               <div className="p-3 rounded-xl bg-[var(--ff-surface-muted)]">
-                <div className="text-[10px] text-[var(--ff-text-muted)]">Protein Target</div>
-                <div className="text-base font-bold font-mono text-sky-400">{bodyMetrics.proteinGrams}g</div>
+                <div className="text-[10px] text-[var(--ff-text-muted)]">Macro Split</div>
+                <div className="text-sm font-bold font-mono text-sky-400">
+                  P {bodyMetrics.proteinGrams}g · C {bodyMetrics.carbsGrams}g · F {bodyMetrics.fatGrams}g
+                </div>
                 <div className="text-[10px] text-[var(--ff-text-muted)]">per day</div>
               </div>
             </div>
