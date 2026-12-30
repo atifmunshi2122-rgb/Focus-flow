@@ -845,4 +845,52 @@ html[data-enhanced-focus='true'] :focus-visible {
     transition: none !important;
     transform: none !important;
   }
+  .health-section-reveal {
+    animation: none !important;
+  }
+  .health-interactive-card,
+  .health-progress-fill,
+  .health-boss-hp-bar {
+    transition: none !important;
+    transform: none !important;
+  }
+}
+
+/* Phase 7: Reusable Health System Screen Transitions & Card Micro-Interactions */
+.health-section-reveal {
+  animation: health-section-enter 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes health-section-enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.health-interactive-card {
+  transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.health-interactive-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(70, 175, 255, 0.52);
+  box-shadow: 0 8px 24px rgba(30, 110, 210, 0.12);
+}
+
+.health-progress-fill,
+.health-boss-hp-bar {
+  transition: width 550ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+[data-motion="reduced"] .health-section-reveal {
+  animation: none !important;
+}
+
+[data-motion="reduced"] .health-interactive-card:hover {
+  transform: none !important;
 }

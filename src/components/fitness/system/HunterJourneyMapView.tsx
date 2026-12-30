@@ -44,7 +44,7 @@ export const HunterJourneyMapView: React.FC<HunterJourneyMapViewProps> = ({
   );
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 health-section-reveal">
       <ThemeCard className="p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>

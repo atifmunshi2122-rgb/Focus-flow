@@ -25,7 +25,7 @@ export const WeeklyDungeonView: React.FC<WeeklyDungeonViewProps> = ({
     dungeon;
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 health-section-reveal">
       <ThemeCard className="p-5 space-y-4 border-[var(--ff-accent-border)]">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -65,7 +65,7 @@ export const WeeklyDungeonView: React.FC<WeeklyDungeonViewProps> = ({
           </div>
           <div className="h-2.5 rounded-full bg-[var(--ff-surface-muted)] overflow-hidden">
             <div
-              className="h-full rounded-full transition-all"
+              className="h-full rounded-full health-progress-fill"
               style={{ width: `${overallProgressPct}%`, backgroundColor: accentColor }}
             />
           </div>

@@ -55,7 +55,15 @@ test.describe('FocusFlow Health System — E2E Verification', () => {
     await main.getByRole('button', { name: 'Evolution & World', exact: true }).click();
     await expect(main.getByText(/Hunter Evolution Stages/i)).toBeVisible();
 
-    for (const tabLabel of ['Training', 'Boss Arena', 'Store', 'Focus', 'Social', 'Analytics']) {
+    // Training tab: log today's split workout -> triggers Workout Completion video overlay
+    await main.getByRole('button', { name: 'Training', exact: true }).click();
+    await main.getByRole('button', { name: /Log as Today's Workout/i }).click();
+    const workoutDialog = page.getByRole('dialog').filter({ hasText: /TRAINING COMPLETE/i });
+    await expect(workoutDialog).toBeVisible();
+    await workoutDialog.getByRole('button', { name: /Skip Animation/i }).click();
+    await expect(workoutDialog).toHaveCount(0);
+
+    for (const tabLabel of ['Boss Arena', 'Store', 'Focus', 'Social', 'Analytics']) {
       await main.getByRole('button', { name: tabLabel, exact: true }).click();
     }
 

@@ -25,6 +25,7 @@ interface SystemAnimationLayerProps {
   activeEvent: SystemAnimationEvent | null;
   pendingCount: number;
   effectiveIntensity: SystemAnimationIntensity;
+  allowCinematicVideo?: boolean;
   codename: string;
   accentColor: string;
   soundEnabled: boolean;
@@ -92,6 +93,7 @@ export const SystemAnimationLayer: React.FC<SystemAnimationLayerProps> = ({
   activeEvent,
   pendingCount,
   effectiveIntensity,
+  allowCinematicVideo = true,
   codename,
   accentColor,
   soundEnabled,
@@ -137,7 +139,9 @@ export const SystemAnimationLayer: React.FC<SystemAnimationLayerProps> = ({
     return null;
   }
 
-  const cinematicVideo = getCinematicVideoForEvent(activeEvent.type);
+  const cinematicVideo = allowCinematicVideo
+    ? getCinematicVideoForEvent(activeEvent.type)
+    : null;
   if (cinematicVideo) {
     return (
       <CinematicVideoOverlay

@@ -3,7 +3,37 @@ import type { HomeWorkoutStore } from '../homeWorkoutEngine.ts';
 import { getTodayDateString, DEFAULT_TIMEZONE } from '../dateTime.ts';
 
 import type { DynamicQuestRecord } from './dynamicQuestEngine.ts';
+import {
+  DEFAULT_SYSTEM_SOUND_SETTINGS,
+  type SystemSoundSettings,
+} from './systemSoundEngine.ts';
 import type { WeeklyDungeonRecord } from './weeklyDungeonEngine.ts';
+
+export interface HealthAnimationPreferences {
+  mode: 'full' | 'reduced' | 'off';
+  cinematicVideos: boolean;
+  ambientEffects: boolean;
+  microInteractions: boolean;
+  holographicEffects?: boolean;
+  popupAnimations?: boolean;
+  intensityPct?: number;
+}
+
+export const DEFAULT_HEALTH_ANIMATION_PREFERENCES: HealthAnimationPreferences = {
+  mode: 'full',
+  cinematicVideos: true,
+  ambientEffects: true,
+  microInteractions: true,
+  holographicEffects: true,
+  popupAnimations: true,
+  intensityPct: 100,
+};
+
+export function normalizeAnimationIntensity(value: unknown): number {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return 100;
+  return Math.min(100, Math.max(0, Math.round(numeric)));
+}
 
 export type HealthEquipmentId =
   | 'bodyweight'
@@ -67,6 +97,8 @@ export interface HealthSystemProfile {
   timerTicking: boolean;
   animationIntensity?: 'full' | 'reduced' | 'off';
   animationSoundEnabled?: boolean;
+  soundSettings?: SystemSoundSettings;
+  animationPreferences?: HealthAnimationPreferences;
   socialOptIn: boolean;
   cloudSyncConsent: boolean;
   customObjectiveTitle: string;
@@ -139,6 +171,46 @@ export const DAILY_XP_CAP = 260;
 export const DAILY_GOLD_CAP = 150;
 
 export type DaySlug = 'sun' | 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat';
+
+export const HEALTH_EQUIPMENT_OPTIONS: Array<{ id: HealthEquipmentId; label: string; sub: string }> = [
+  { id: 'bodyweight', label: 'Bodyweight Only', sub: 'Zero gear required' },
+  { id: 'dumbbells', label: 'Dumbbells', sub: 'Home or gym pair' },
+  { id: 'barbell_rack', label: 'Barbell & Rack', sub: 'Compound strength lifts' },
+  { id: 'full_gym', label: 'Full Gym', sub: 'Machines, cables & free weights' },
+  { id: 'resistance_bands', label: 'Resistance Bands', sub: 'Portable tension training' },
+  { id: 'pullup_bar', label: 'Pull-Up Bar', sub: 'Upper back & core work' },
+];
+
+export const HEALTH_LIMITATION_OPTIONS: Array<{ id: HealthLimitationId; label: string }> = [
+  { id: 'none', label: 'No known limitations' },
+  { id: 'knees', label: 'Knees' },
+  { id: 'lower_back', label: 'Lower back' },
+  { id: 'shoulders', label: 'Shoulders' },
+  { id: 'wrists', label: 'Wrists' },
+  { id: 'elbows', label: 'Elbows' },
+  { id: 'neck', label: 'Neck' },
+  { id: 'hips', label: 'Hips' },
+  { id: 'ankles_feet', label: 'Ankles and feet' },
+  { id: 'heart_breathing', label: 'Heart or breathing limitations' },
+  { id: 'low_impact_only', label: 'Low-impact only' },
+];
+
+export const HEALTH_GOAL_OPTIONS: Array<{ id: HealthSystemGoal; label: string; desc: string }> = [
+  { id: 'strength', label: 'Strength', desc: 'Progressive resistance & compound power' },
+  { id: 'endurance', label: 'Endurance', desc: 'Stamina, cardio capacity & work rate' },
+  { id: 'balanced', label: 'Balanced', desc: 'All-around Hunter conditioning & mobility' },
+  { id: 'fat_loss', label: 'Fat Loss', desc: 'Sustainable conditioning & daily activity' },
+];
+
+export const HEALTH_DAY_OPTIONS: Array<{ id: DaySlug; short: string; label: string }> = [
+  { id: 'mon', short: 'Mon', label: 'Monday' },
+  { id: 'tue', short: 'Tue', label: 'Tuesday' },
+  { id: 'wed', short: 'Wed', label: 'Wednesday' },
+  { id: 'thu', short: 'Thu', label: 'Thursday' },
+  { id: 'fri', short: 'Fri', label: 'Friday' },
+  { id: 'sat', short: 'Sat', label: 'Saturday' },
+  { id: 'sun', short: 'Sun', label: 'Sunday' },
+];
 
 export interface HunterBodyStats {
   strength: number;
@@ -222,6 +294,7 @@ export interface HealthSystemState {
   unlockedEnvironmentIds?: string[];
   featuredAchievementIds?: string[];
   lastSyncedAt?: string;
+  lastBackupExportAt?: string;
 }
 
 export const HEALTH_SYSTEM_EXERCISES: HealthSystemExercise[] = [
@@ -720,6 +793,8 @@ export function defaultHealthSystemProfile(fitnessProfile?: Partial<BodyProfile>
     timerTicking: false,
     animationIntensity: 'full',
     animationSoundEnabled: false,
+    soundSettings: { ...DEFAULT_SYSTEM_SOUND_SETTINGS },
+    animationPreferences: { ...DEFAULT_HEALTH_ANIMATION_PREFERENCES },
     socialOptIn: false,
     cloudSyncConsent: false,
     customObjectiveTitle: '15-min post-study walk or stretch',
@@ -847,6 +922,8 @@ export function migrateHealthSystemState(
     featuredAchievementIds: Array.isArray(parsed.featuredAchievementIds)
       ? parsed.featuredAchievementIds.slice(0, 3)
       : [],
+    lastBackupExportAt:
+      typeof parsed.lastBackupExportAt === 'string' ? parsed.lastBackupExportAt : undefined,
   };
 }
 

@@ -100,6 +100,16 @@ import { HealthSystemOnboarding } from './HealthSystemOnboarding.tsx';
 import { DynamicQuestBoard } from './DynamicQuestBoard.tsx';
 import { HunterStatusHud } from './HunterStatusHud.tsx';
 import { SystemAnimationLayer } from './SystemAnimationLayer.tsx';
+import { SystemPreferencesPanel } from './SystemPreferencesPanel.tsx';
+import { HunterProfileSettingsPanel } from './HunterProfileSettingsPanel.tsx';
+import {
+  DEFAULT_HEALTH_ANIMATION_PREFERENCES,
+} from '../../../lib/fitness/healthSystemEngine.ts';
+import {
+  createSystemSoundEngine,
+  DEFAULT_SYSTEM_SOUND_SETTINGS,
+  type SystemSoundSettings,
+} from '../../../lib/fitness/systemSoundEngine.ts';
 import { evaluateHunterJourney } from '../../../lib/fitness/hunterJourneyEngine.ts';
 import {
   buildMissionHistoryTimeline,
@@ -203,8 +213,46 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
     return () => mq.removeEventListener?.('change', onChange);
   }, []);
 
+  const effectiveSoundSettings: SystemSoundSettings = useMemo(
+    () => ({
+      ...DEFAULT_SYSTEM_SOUND_SETTINGS,
+      ...(systemState.profile.soundSettings || {}),
+      enabled:
+        systemState.profile.soundSettings?.enabled ?? systemState.profile.soundEffects ?? true,
+      timerTicking:
+        systemState.profile.soundSettings?.timerTicking ?? systemState.profile.timerTicking ?? false,
+    }),
+    [systemState.profile.soundSettings, systemState.profile.soundEffects, systemState.profile.timerTicking]
+  );
+
+  const effectiveAnimPrefs = useMemo(
+    () => ({
+      ...DEFAULT_HEALTH_ANIMATION_PREFERENCES,
+      ...(systemState.profile.animationPreferences || {}),
+      mode:
+        systemState.profile.animationPreferences?.mode ??
+        systemState.profile.animationIntensity ??
+        'full',
+    }),
+    [systemState.profile.animationPreferences, systemState.profile.animationIntensity]
+  );
+
+  const soundEngineRef = useRef<ReturnType<typeof createSystemSoundEngine> | null>(null);
+  if (!soundEngineRef.current) {
+    soundEngineRef.current = createSystemSoundEngine(effectiveSoundSettings);
+  }
+  useEffect(() => {
+    soundEngineRef.current?.updateSettings(effectiveSoundSettings);
+  }, [effectiveSoundSettings]);
+
+  useEffect(() => {
+    return () => {
+      soundEngineRef.current?.dispose();
+    };
+  }, []);
+
   const effectiveAnimIntensity = resolveEffectiveAnimationIntensity(
-    systemState.profile.animationIntensity,
+    effectiveAnimPrefs.mode,
     prefersReducedMotion
   );
 
@@ -500,6 +548,8 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
       totalFitnessTokensEarned: (prev.totalFitnessTokensEarned || 0) + q.rewardCoins,
     }));
     awardFitnessGamingBonus(uid, q.rewardCoins, 1);
+    void soundEngineRef.current?.unlock();
+    soundEngineRef.current?.play('quest-completed', `quest_${todayStr}_${questId}`);
     dispatchSystemAnimation({
       type: 'DAILY_QUEST',
       dedupeKey: `quest_${todayStr}_${questId}`,
@@ -739,6 +789,8 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
     if (soundEnabled && systemState.profile.soundEffects) {
       playTaskCompleteSound(true, soundVolume);
     }
+    void soundEngineRef.current?.unlock();
+    soundEngineRef.current?.play('workout-completed', `wk_split_${newLog.id}`);
     dispatchSystemAnimation({
       type: 'WORKOUT_COMPLETE',
       dedupeKey: `wk_split_${newLog.id}`,
@@ -958,6 +1010,8 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
       totalFitnessTokensEarned: (prev.totalFitnessTokensEarned || 0) + boss.rewardCoins,
     }));
     awardFitnessGamingBonus(uid, boss.rewardCoins, 2);
+    void soundEngineRef.current?.unlock();
+    soundEngineRef.current?.play('boss-defeat', `boss_${boss.id}`);
     dispatchSystemAnimation({
       type: 'BOSS_DEFEATED',
       dedupeKey: `boss_${boss.id}`,
@@ -980,6 +1034,8 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
     }
     setSystemState(res.state);
     saveHealthSystemState(uid, res.state);
+    void soundEngineRef.current?.unlock();
+    soundEngineRef.current?.play('purchase', `store_${itemId}_${res.state.purchaseHistory.length}`);
     dispatchSystemAnimation({
       type: 'SYSTEM_NOTIFICATION',
       dedupeKey: `store_${itemId}_${res.state.purchaseHistory.length}`,
@@ -1477,7 +1533,23 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
     return hunterRankInfo.current.title;
   }, [uid, hunterRankInfo.current.title]);
 
-  // Rest timer countdown synchronized to wall-clock target
+  // Rest timer countdown synchronized to wall-clock target + optional tick / 5s countdown beeps
+  const prevRestSecRef = useRef<number>(sysRestLeft);
+  useEffect(() => {
+    if (!sysRestRunning) {
+      prevRestSecRef.current = sysRestLeft;
+      return;
+    }
+    if (sysRestLeft < prevRestSecRef.current) {
+      if (sysRestLeft > 0 && sysRestLeft <= 5) {
+        soundEngineRef.current?.play('countdown-beep');
+      } else if (sysRestLeft > 5) {
+        soundEngineRef.current?.play('timer-tick');
+      }
+      prevRestSecRef.current = sysRestLeft;
+    }
+  }, [sysRestRunning, sysRestLeft]);
+
   useEffect(() => {
     if (!sysRestRunning) return;
     const targetMs = Date.now() + sysRestLeft * 1000;
@@ -1491,6 +1563,7 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
   useEffect(() => {
     if (!sysRestRunning || sysRestLeft > 0) return;
     setSysRestRunning(false);
+    soundEngineRef.current?.play('timer-completed');
     dispatchSystemAnimation({
       type: 'REST_COMPLETE',
       dedupeKey: `rest_done_${Date.now()}`,
@@ -1620,13 +1693,25 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
 
   return (
     <div
+      data-motion={effectiveAnimIntensity}
+      data-holographic={effectiveAnimPrefs.holographicEffects === false ? 'off' : 'on'}
+      data-ambient={effectiveAnimPrefs.ambientEffects === false ? 'off' : 'on'}
+      data-micro={effectiveAnimPrefs.microInteractions === false ? 'off' : 'on'}
       className={themePref.presetId === 'inherit' ? 'space-y-4' : 'space-y-4 rounded-2xl p-3 sm:p-4'}
-      style={scopedThemeStyle}
+      style={{
+        ...(scopedThemeStyle || {}),
+        '--ff-health-anim-intensity': String((effectiveAnimPrefs.intensityPct ?? 100) / 100),
+      } as React.CSSProperties}
     >
       <SystemAnimationLayer
-        activeEvent={animQueue.active}
+        activeEvent={
+          effectiveAnimPrefs.popupAnimations === false && animQueue.active?.type !== 'AWAKENING'
+            ? null
+            : animQueue.active
+        }
         pendingCount={animQueue.pending.length}
         effectiveIntensity={effectiveAnimIntensity}
+        allowCinematicVideo={effectiveAnimPrefs.cinematicVideos}
         codename={systemState.profile.codename || 'Hunter'}
         accentColor={resolvedHealthAccent}
         soundEnabled={Boolean(systemState.profile.animationSoundEnabled)}
@@ -1737,7 +1822,7 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
 
       {/* 1. DASHBOARD */}
       {activeTab === 'dashboard' && (
-        <div className="space-y-4">
+        <div className="space-y-4 health-section-reveal">
           <ThemeCard className="p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -2235,7 +2320,7 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
 
       {/* 2. TRAINING SYSTEM */}
       {activeTab === 'training' && (
-        <div className="space-y-4">
+        <div className="space-y-4 health-section-reveal">
           {/* Today's Personalized Training Split */}
           <ThemeCard className="p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2906,7 +2991,7 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
 
       {/* 3. BOSS ARENA */}
       {activeTab === 'boss' && (
-        <div className="space-y-4">
+        <div className="space-y-4 health-section-reveal">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {HEALTH_SYSTEM_BOSSES.map((boss) => {
               const defeated = systemState.defeatedBossIds.includes(boss.id);
@@ -2997,7 +3082,7 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
 
       {/* 4. SYSTEM STORE */}
       {activeTab === 'store' && (
-        <div className="space-y-4">
+        <div className="space-y-4 health-section-reveal">
           <ThemeCard className="p-4 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h4 className="text-sm font-bold text-[var(--ff-text-primary)]">System Store</h4>
@@ -3065,7 +3150,7 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
 
       {/* 5. FOCUS SYSTEM INTEGRATION (Canonical FocusFlow Timer) */}
       {activeTab === 'focus' && (
-        <ThemeCard className="p-5 space-y-4">
+        <ThemeCard className="p-5 space-y-4 health-section-reveal">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h4 className="text-sm font-bold text-[var(--ff-text-primary)]">
@@ -3142,7 +3227,7 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
 
       {/* 6. SOCIAL, RANKINGS & GUILDS */}
       {activeTab === 'social' && (
-        <div className="space-y-4">
+        <div className="space-y-4 health-section-reveal">
           <ThemeCard className="p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -3280,7 +3365,7 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
 
       {/* 7. ANALYTICS & ACHIEVEMENTS */}
       {activeTab === 'analytics' && (
-        <div className="space-y-4">
+        <div className="space-y-4 health-section-reveal">
           <ThemeCard className="p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h4 className="text-sm font-bold text-[var(--ff-text-primary)]">
@@ -3414,67 +3499,63 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
 
       {/* 8. PROFILE, SETTINGS & BACKUP */}
       {activeTab === 'profile' && (
-        <div className="space-y-4">
-          <ThemeCard className="p-5 space-y-4 text-xs">
+        <div className="space-y-4 health-section-reveal">
+          <HunterProfileSettingsPanel
+            profile={systemState.profile}
+            hunterLevel={hunterState.level || 1}
+            hunterRank={hunterRankInfo.current.rank}
+            totalQuestsCompleted={totalQuestsCompletedEver}
+            defeatedBossCount={systemState.defeatedBossIds.length}
+            onUpdateProfile={(updates) => {
+              persistSystem((prev) => ({
+                ...prev,
+                profile: { ...prev.profile, ...updates },
+              }));
+              if (typeof updates.weightKg === 'number') {
+                persistFitnessStore((prev) => ({
+                  ...prev,
+                  profile: { ...prev.profile, weightKg: updates.weightKg ?? prev.profile.weightKg },
+                }));
+              }
+            }}
+            onConfirmLimitationChange={async (nextLimitations) => {
+              const summary = nextLimitations.includes('none')
+                ? 'No known limitations'
+                : nextLimitations.map((l) => l.replace(/_/g, ' ')).join(', ');
+              return confirmAction({
+                title: 'Update Training Limitations?',
+                message: `Future workout suggestions will filter exercises for: ${summary}. Your historical workout records will not be changed.`,
+              });
+            }}
+            onJumpToSection={(sectionId) => {
+              const targetId =
+                sectionId === 'sound' || sectionId === 'animation'
+                  ? 'health-settings-sound-anim'
+                  : sectionId === 'backup'
+                  ? 'health-settings-backup'
+                  : 'health-settings-cloud';
+              document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }}
+            onUiClick={() => {
+              void soundEngineRef.current?.unlock();
+              soundEngineRef.current?.play('click');
+            }}
+            showToast={showToast}
+          />
+
+          <ThemeCard id="health-settings-cloud" className="p-5 space-y-4 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h4 className="text-sm font-bold text-[var(--ff-text-primary)]">
-                  Health System Profile &amp; Settings
+                  Cloud Sync, Audio, Theme &amp; Data Management
                 </h4>
                 <p className="text-[11px] text-[var(--ff-text-muted)]">
-                  {systemState.profile.codename} · Rank {hunterRankInfo.current.rank} · {totalQuestsCompletedEver} Quests · {systemState.defeatedBossIds.length} Bosses
+                  Account-scoped storage ({uid ? 'Authenticated user' : 'Guest mode'}) · No audio/video binaries stored in Firestore
                 </p>
               </div>
               <ThemeButton variant="secondary" size="sm" onClick={() => setEditingOnboarding(true)}>
-                Edit Identity &amp; Limitations
+                Full Setup Wizard
               </ThemeButton>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <label className="font-semibold text-[var(--ff-text-secondary)]">Schedule Role</label>
-                <select
-                  value={systemState.profile.role}
-                  onChange={(e) =>
-                    persistSystem((prev) => ({
-                      ...prev,
-                      profile: { ...prev.profile, role: e.target.value as HealthSystemRole },
-                    }))
-                  }
-                  className="w-full h-10 rounded-xl px-3 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
-                >
-                  <option value="general">General</option>
-                  <option value="student">Student (Study-Friendly Schedules)</option>
-                </select>
-              </div>
-              <div className="space-y-1">
-                <label className="font-semibold text-[var(--ff-text-secondary)]">Unit System</label>
-                <select
-                  value={systemState.profile.unitSystem}
-                  onChange={(e) =>
-                    persistSystem((prev) => ({
-                      ...prev,
-                      profile: { ...prev.profile, unitSystem: e.target.value as UnitSystem },
-                    }))
-                  }
-                  className="w-full h-10 rounded-xl px-3 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
-                >
-                  <option value="metric">Metric (kg / cm)</option>
-                  <option value="imperial">Imperial (lb / ft)</option>
-                </select>
-              </div>
-              <div className="sm:col-span-2 space-y-1">
-                <label className="font-semibold text-[var(--ff-text-secondary)]">Custom Daily Objective</label>
-                <ThemeInput
-                  value={systemState.profile.customObjectiveTitle}
-                  onChange={(e) =>
-                    persistSystem((prev) => ({
-                      ...prev,
-                      profile: { ...prev.profile, customObjectiveTitle: e.target.value },
-                    }))
-                  }
-                />
-              </div>
             </div>
 
             <div className="flex flex-wrap gap-2">
@@ -3516,6 +3597,83 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
                   ? 'Local Only · Consent Saved (No Cloud Upload)'
                   : 'Local Only · No Cloud Upload'}
               </ThemeButton>
+            </div>
+
+            <div id="health-settings-sound-anim">
+              <SystemPreferencesPanel
+              soundSettings={effectiveSoundSettings}
+              animationPrefs={effectiveAnimPrefs}
+              osReducedMotion={prefersReducedMotion}
+              onChangeSound={(updates) => {
+                void soundEngineRef.current?.unlock();
+                const next = { ...effectiveSoundSettings, ...updates };
+                soundEngineRef.current?.updateSettings(next);
+                persistSystem((prev) => ({
+                  ...prev,
+                  profile: {
+                    ...prev.profile,
+                    soundEffects: next.enabled,
+                    timerTicking: next.timerTicking,
+                    soundSettings: next,
+                  },
+                }));
+              }}
+              onTestSound={() => {
+                void soundEngineRef.current?.unlock();
+                soundEngineRef.current?.preview();
+              }}
+              onResetSound={async () => {
+                const ok = await confirmAction({
+                  title: 'Reset Sound Settings?',
+                  message: 'Restore default System sound effects, volume (65%), and countdown beeps.',
+                  confirmLabel: 'Reset Sound',
+                });
+                if (!ok) return;
+                soundEngineRef.current?.updateSettings(DEFAULT_SYSTEM_SOUND_SETTINGS);
+                persistSystem((prev) => ({
+                  ...prev,
+                  profile: {
+                    ...prev.profile,
+                    soundEffects: DEFAULT_SYSTEM_SOUND_SETTINGS.enabled,
+                    timerTicking: DEFAULT_SYSTEM_SOUND_SETTINGS.timerTicking,
+                    soundSettings: { ...DEFAULT_SYSTEM_SOUND_SETTINGS },
+                  },
+                }));
+                showToast('Sound settings reset to defaults', 'info');
+              }}
+              onChangeAnimation={(updates) => {
+                const next = { ...effectiveAnimPrefs, ...updates };
+                persistSystem((prev) => ({
+                  ...prev,
+                  profile: {
+                    ...prev.profile,
+                    animationIntensity: next.mode,
+                    animationPreferences: next,
+                  },
+                }));
+              }}
+              onPreviewAnimation={() =>
+                dispatchSystemAnimation({
+                  type: 'SYSTEM_NOTIFICATION',
+                  dedupeKey: `anim_preview_${Date.now()}`,
+                  bypassDedupe: true,
+                  badge: 'SYSTEM PREVIEW',
+                  title: 'HOLOGRAPHIC SYSTEM ACTIVE',
+                  subtitle: `Mode: ${effectiveAnimIntensity.toUpperCase()}`,
+                })
+              }
+              onResetAnimation={() => {
+                persistSystem((prev) => ({
+                  ...prev,
+                  profile: {
+                    ...prev.profile,
+                    animationIntensity: DEFAULT_HEALTH_ANIMATION_PREFERENCES.mode,
+                    animationPreferences: { ...DEFAULT_HEALTH_ANIMATION_PREFERENCES },
+                  },
+                }));
+                showToast('Animation settings reset to defaults', 'info');
+              }}
+            />
             </div>
 
             <div className="p-3 rounded-xl bg-[var(--ff-surface-muted)]/40 border border-[var(--ff-border-color)] space-y-2.5 text-xs">
@@ -3608,19 +3766,29 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[var(--ff-border-color)]">
-              <div className="flex flex-wrap gap-2">
+            <div
+              id="health-settings-backup"
+              className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[var(--ff-border-color)]"
+            >
+              <div className="flex flex-wrap items-center gap-2">
                 <ThemeButton
                   variant="secondary"
                   size="sm"
                   onClick={() => {
-                    const blob = new Blob([JSON.stringify(systemState, null, 2)], { type: 'application/json' });
+                    const exportedAt = new Date().toISOString();
+                    const payload = { ...systemState, lastBackupExportAt: exportedAt };
+                    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
                     const url = URL.createObjectURL(blob);
                     const a = document.createElement('a');
                     a.href = url;
                     a.download = `focusflow-health-system-${todayStr}.json`;
                     a.click();
                     URL.revokeObjectURL(url);
+                    persistSystem((prev) => ({
+                      ...prev,
+                      lastBackupExportAt: exportedAt,
+                    }));
+                    showToast('Health System backup exported', 'success');
                   }}
                 >
                   Export Health Backup
@@ -3628,6 +3796,11 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
                 <ThemeButton variant="secondary" size="sm" onClick={() => importInputRef.current?.click()}>
                   Restore Backup
                 </ThemeButton>
+                {systemState.lastBackupExportAt && (
+                  <span className="text-[11px] text-[var(--ff-text-muted)]">
+                    Last export: {new Date(systemState.lastBackupExportAt).toLocaleString()}
+                  </span>
+                )}
                 <ThemeButton
                   variant="secondary"
                   size="sm"
@@ -3654,12 +3827,16 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
                   {(['full', 'reduced', 'off'] as SystemAnimationIntensity[]).map((mode) => (
                     <ThemeButton
                       key={mode}
-                      variant={(systemState.profile.animationIntensity || 'full') === mode ? 'primary' : 'secondary'}
+                      variant={effectiveAnimPrefs.mode === mode ? 'primary' : 'secondary'}
                       size="sm"
                       onClick={() =>
                         persistSystem((prev) => ({
                           ...prev,
-                          profile: { ...prev.profile, animationIntensity: mode },
+                          profile: {
+                            ...prev.profile,
+                            animationIntensity: mode,
+                            animationPreferences: { ...effectiveAnimPrefs, mode },
+                          },
                         }))
                       }
                     >
@@ -3694,9 +3871,16 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
                     if (!res.ok) {
                       showToast(res.error, 'error');
                     } else {
-                      setSystemState(res.state);
-                      saveHealthSystemState(uid, res.state);
-                      showToast('Health System backup validated & restored', 'success');
+                      const confirmed = await confirmAction({
+                        title: 'Restore Health System Backup?',
+                        message:
+                          'This replaces your Health System profile, custom routines, benchmarks, and boss history for the current account only. Other FocusFlow modules are not affected.',
+                      });
+                      if (confirmed) {
+                        setSystemState(res.state);
+                        saveHealthSystemState(uid, res.state);
+                        showToast('Health System backup validated & restored', 'success');
+                      }
                     }
                     e.target.value = '';
                   }}

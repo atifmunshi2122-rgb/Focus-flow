@@ -81,7 +81,7 @@ export const HunterProgressionHubView: React.FC<HunterProgressionHubViewProps> =
   const unlockedSet = useMemo(() => new Set(unlockedAchievementIds), [unlockedAchievementIds]);
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 health-section-reveal">
       <div className="flex flex-wrap gap-1.5">
         {[
           { id: 'records', label: 'Personal Records', icon: Trophy },

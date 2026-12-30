@@ -41,7 +41,7 @@ export const DynamicQuestBoard: React.FC<DynamicQuestBoardProps> = ({
         {visible.map((q) => (
           <div
             key={q.id}
-            className="p-3.5 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)]/35 space-y-2 flex flex-col justify-between"
+            className="health-interactive-card p-3.5 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)]/35 space-y-2 flex flex-col justify-between"
           >
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">

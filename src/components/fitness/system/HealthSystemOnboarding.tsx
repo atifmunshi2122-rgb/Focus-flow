@@ -11,14 +11,17 @@ import {
   Target,
   User,
 } from 'lucide-react';
-import type {
-  ExperienceLevel,
-  HealthEquipmentId,
-  HealthLimitationId,
-  HealthSystemGoal,
-  HealthSystemProfile,
-  HealthSystemRole,
-  RunningAbility,
+import {
+  HEALTH_EQUIPMENT_OPTIONS as EQUIPMENT_OPTIONS,
+  HEALTH_GOAL_OPTIONS as GOAL_OPTIONS,
+  HEALTH_LIMITATION_OPTIONS as LIMITATION_OPTIONS,
+  type ExperienceLevel,
+  type HealthEquipmentId,
+  type HealthLimitationId,
+  type HealthSystemGoal,
+  type HealthSystemProfile,
+  type HealthSystemRole,
+  type RunningAbility,
 } from '../../../lib/fitness/healthSystemEngine.ts';
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput } from '../../ui/ThemePrimitives.tsx';
 
@@ -27,36 +30,6 @@ interface HealthSystemOnboardingProps {
   onComplete: (profile: HealthSystemProfile) => void;
   onCancel?: () => void;
 }
-
-const EQUIPMENT_OPTIONS: Array<{ id: HealthEquipmentId; label: string; sub: string }> = [
-  { id: 'bodyweight', label: 'Bodyweight Only', sub: 'Zero gear required' },
-  { id: 'dumbbells', label: 'Dumbbells', sub: 'Home or gym pair' },
-  { id: 'barbell_rack', label: 'Barbell & Rack', sub: 'Compound strength lifts' },
-  { id: 'full_gym', label: 'Full Gym', sub: 'Machines, cables & free weights' },
-  { id: 'resistance_bands', label: 'Resistance Bands', sub: 'Portable tension training' },
-  { id: 'pullup_bar', label: 'Pull-Up Bar', sub: 'Upper back & core work' },
-];
-
-const LIMITATION_OPTIONS: Array<{ id: HealthLimitationId; label: string }> = [
-  { id: 'none', label: 'No known limitations' },
-  { id: 'knees', label: 'Knees' },
-  { id: 'lower_back', label: 'Lower back' },
-  { id: 'shoulders', label: 'Shoulders' },
-  { id: 'wrists', label: 'Wrists' },
-  { id: 'elbows', label: 'Elbows' },
-  { id: 'neck', label: 'Neck' },
-  { id: 'hips', label: 'Hips' },
-  { id: 'ankles_feet', label: 'Ankles and feet' },
-  { id: 'heart_breathing', label: 'Heart or breathing limitations' },
-  { id: 'low_impact_only', label: 'Low-impact only' },
-];
-
-const GOAL_OPTIONS: Array<{ id: HealthSystemGoal; label: string; desc: string }> = [
-  { id: 'strength', label: 'Strength', desc: 'Progressive resistance & compound power' },
-  { id: 'endurance', label: 'Endurance', desc: 'Stamina, cardio capacity & work rate' },
-  { id: 'balanced', label: 'Balanced', desc: 'All-around Hunter conditioning & mobility' },
-  { id: 'fat_loss', label: 'Fat Loss', desc: 'Sustainable conditioning & daily activity' },
-];
 
 export const HealthSystemOnboarding: React.FC<HealthSystemOnboardingProps> = ({
   initialProfile,
