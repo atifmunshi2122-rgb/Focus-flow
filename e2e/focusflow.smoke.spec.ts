@@ -34,12 +34,12 @@ test.describe('FocusFlow E2E Smoke & Layout Suite', () => {
     await page.getByRole('button', { name: /Complete Setup/i }).click();
     await page.getByRole('button', { name: /Enter THE SYSTEM Dashboard/i }).click();
 
-    await expect(page.getByText(/E2EHunter/i)).toBeVisible();
+    await expect(page.getByRole('heading', { name: /E2EHunter/i })).toBeVisible();
 
     // Reload and confirm onboarding state survives refresh
     await page.reload();
     await page.getByRole('button', { name: 'THE SYSTEM' }).click();
-    await expect(page.getByText(/E2EHunter/i)).toBeVisible();
+    await expect(page.getByRole('heading', { name: /E2EHunter/i })).toBeVisible();
     expect(pageErrors).toEqual([]);
   });
 

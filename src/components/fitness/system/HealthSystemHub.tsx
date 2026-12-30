@@ -1,10 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Award,
   BarChart3,
   CheckCircle2,
   Clock,
+  Compass,
   Dumbbell,
   Flame,
   HeartPulse,
@@ -71,9 +72,11 @@ import {
   isBossUnlockEligible,
   isTrainingDayToday,
   loadHealthSystemState,
+  markAwakeningCompleted,
   previewBusyGapShift,
   purchaseSystemStoreItem,
   saveHealthSystemState,
+  shouldTriggerFirstAwakening,
   suggestActivityForSlot,
   TARGET_MUSCLE_GROUPS,
   toggleEquipSystemItem,
@@ -94,9 +97,47 @@ import { joinStudySquadByCode } from '../../../lib/leaderboardService.ts';
 import type { FocusSession, Task, TimeBlock } from '../../../types/index.ts';
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput } from '../../ui/ThemePrimitives.tsx';
 import { HealthSystemOnboarding } from './HealthSystemOnboarding.tsx';
+import { DynamicQuestBoard } from './DynamicQuestBoard.tsx';
+import { HunterStatusHud } from './HunterStatusHud.tsx';
+import { SystemAnimationLayer } from './SystemAnimationLayer.tsx';
+import { evaluateHunterJourney } from '../../../lib/fitness/hunterJourneyEngine.ts';
+import {
+  buildMissionHistoryTimeline,
+  computePersonalRecords,
+  evaluateEnvironmentEvolution,
+  evaluateHunterEvolution,
+  evaluateTrainingAcademy,
+} from '../../../lib/fitness/hunterEvolutionEngine.ts';
+import {
+  loadUserRewardTitlesState,
+} from '../../../features/gamification/rewardTitlesEngine.ts';
+import {
+  evaluateWeeklyDungeon,
+  getWeeklyBounds,
+} from '../../../lib/fitness/weeklyDungeonEngine.ts';
+import {
+  evaluateDynamicQuests,
+  generateDynamicQuestsForDate,
+} from '../../../lib/fitness/dynamicQuestEngine.ts';
+
+const HunterJourneyMapView = lazy(() => import('./HunterJourneyMapView.tsx'));
+const WeeklyDungeonView = lazy(() => import('./WeeklyDungeonView.tsx'));
+const HunterProgressionHubView = lazy(() => import('./HunterProgressionHubView.tsx'));
+import {
+  advanceSystemAnimationQueue,
+  clearSystemAnimationQueue,
+  createSystemAnimationQueueState,
+  enqueueSystemAnimation,
+  resolveEffectiveAnimationIntensity,
+  type SystemAnimationEvent,
+  type SystemAnimationIntensity,
+} from '../../../lib/fitness/systemAnimationEngine.ts';
 
 type SystemTab =
   | 'dashboard'
+  | 'journey'
+  | 'dungeon'
+  | 'hall'
   | 'training'
   | 'boss'
   | 'store'
@@ -144,11 +185,43 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
   );
   const [activeTab, setActiveTab] = useState<SystemTab>('dashboard');
   const [editingOnboarding, setEditingOnboarding] = useState(false);
+  const [animQueue, setAnimQueue] = useState(createSystemAnimationQueueState);
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(() =>
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+  const prevLevelRef = useRef<number | null>(null);
+  const prevRankRef = useRef<string | null>(null);
+  const bootEmittedUidRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onChange = () => setPrefersReducedMotion(mq.matches);
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+
+  const effectiveAnimIntensity = resolveEffectiveAnimationIntensity(
+    systemState.profile.animationIntensity,
+    prefersReducedMotion
+  );
+
+  const dispatchSystemAnimation = (
+    input: Omit<SystemAnimationEvent, 'id' | 'createdAt'> & { bypassDedupe?: boolean }
+  ) => {
+    setAnimQueue((prev) => enqueueSystemAnimation(prev, input, effectiveAnimIntensity));
+  };
 
   // Account switching isolation
   useEffect(() => {
     setSystemState(loadHealthSystemState(uid, fitnessStore.profile));
     setEditingOnboarding(false);
+    setAnimQueue(createSystemAnimationQueueState());
+    prevLevelRef.current = null;
+    prevRankRef.current = null;
+    bootEmittedUidRef.current = null;
   }, [uid]);
 
   const persistSystem = (updater: (prev: HealthSystemState) => HealthSystemState) => {
@@ -189,6 +262,12 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
   const [newBlockDuration, setNewBlockDuration] = useState(45);
   const [slotSuggestion, setSlotSuggestion] = useState<string | null>(null);
   const [showGapModal, setShowGapModal] = useState(false);
+  const [completedSplitExIds, setCompletedSplitExIds] = useState<string[]>([]);
+  const [sysRestDuration, setSysRestDuration] = useState(60);
+  const [sysRestLeft, setSysRestLeft] = useState(60);
+  const [sysRestRunning, setSysRestRunning] = useState(false);
+  const seenAchUidRef = useRef<string | null>(null);
+  const prevUnlockedAchSetRef = useRef<Set<string>>(new Set());
   const [gapStart, setGapStart] = useState('10:45');
   const [gapDuration, setGapDuration] = useState(60);
   const [gapLabel, setGapLabel] = useState('Busy');
@@ -421,6 +500,13 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
       totalFitnessTokensEarned: (prev.totalFitnessTokensEarned || 0) + q.rewardCoins,
     }));
     awardFitnessGamingBonus(uid, q.rewardCoins, 1);
+    dispatchSystemAnimation({
+      type: 'DAILY_QUEST',
+      dedupeKey: `quest_${todayStr}_${questId}`,
+      badge: 'DAILY QUEST COMPLETED',
+      title: q.title,
+      subtitle: `+${q.rewardCoins} Gaming Tokens · +1 Boss Ticket`,
+    });
     if (soundEnabled && systemState.profile.soundEffects) {
       playTaskCompleteSound(true, soundVolume);
     }
@@ -532,17 +618,30 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
 
     const cappedSnapshot = applyDailyRewardCaps(systemState, todayStr, rawXp, rawGold);
     const grantedGold = cappedSnapshot.coinsGranted;
+    const prevCeilings = getSystemStatCeilings(systemState.equippedItemIds);
+    const prevStats = systemState.hunterStats || { strength: 13, agility: 12, vitality: 14, sense: 10 };
+    const prevStatVal = prevStats[act.stat];
+    const nextStatVal = Math.min(prevCeilings[act.stat], prevStatVal + 1);
     persistSystem((prev) => {
       const capped = applyDailyRewardCaps(prev, todayStr, rawXp, rawGold);
       const ceilings = getSystemStatCeilings(prev.equippedItemIds);
       const curStats = prev.hunterStats || { strength: 13, agility: 12, vitality: 14, sense: 10 };
       const statKey = act.stat;
-      const nextStatVal = Math.min(ceilings[statKey], curStats[statKey] + 1);
+      const computedNext = Math.min(ceilings[statKey], curStats[statKey] + 1);
       return {
         ...capped.state,
-        hunterStats: { ...curStats, [statKey]: nextStatVal },
+        hunterStats: { ...curStats, [statKey]: computedNext },
       };
     });
+    if (nextStatVal > prevStatVal) {
+      dispatchSystemAnimation({
+        type: 'STAT_INCREASE',
+        dedupeKey: `stat_${todayStr}_${act.stat}_${nextStatVal}`,
+        badge: 'STAT INCREASE',
+        title: `${act.stat.toUpperCase()} +1`,
+        subtitle: `${act.stat.toUpperCase()} increased from ${prevStatVal} to ${nextStatVal}`,
+      });
+    }
 
     const newLog: WorkoutLog = {
       id: `wk_act_${Date.now()}`,
@@ -640,6 +739,14 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
     if (soundEnabled && systemState.profile.soundEffects) {
       playTaskCompleteSound(true, soundVolume);
     }
+    dispatchSystemAnimation({
+      type: 'WORKOUT_COMPLETE',
+      dedupeKey: `wk_split_${newLog.id}`,
+      badge: 'TRAINING COMPLETE',
+      title: generatedSplit.splitTitle,
+      subtitle: `${generatedSplit.estimatedMinutes} min · ${generatedSplit.exercises.length} exercises`,
+      detail: '+10 Gaming Tokens · +1 Boss Ticket',
+    });
     showToast('Workout logged! +10 Gaming Tokens (+1 Boss Ticket)', 'success');
   };
 
@@ -673,6 +780,25 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
     awardFitnessGamingBonus(uid, 10, 1);
     setLogTitle('');
     setLogNotes('');
+    if (newPrs.length > 0) {
+      dispatchSystemAnimation({
+        type: 'PERSONAL_RECORD',
+        dedupeKey: `pr_man_${newLog.id}`,
+        badge: 'NEW PERSONAL RECORD',
+        title: `${newPrs[0]}`,
+        subtitle: `${logWeight} kg × ${logReps} reps`,
+        detail: `${newPrs.length} PR(s) broken in ${title}`,
+      });
+    } else {
+      dispatchSystemAnimation({
+        type: 'WORKOUT_COMPLETE',
+        dedupeKey: `wk_man_${newLog.id}`,
+        badge: 'WORKOUT LOGGED',
+        title,
+        subtitle: `${Math.max(5, logDurationMin)} min · ${logSets}×${logReps}`,
+        detail: '+10 Gaming Tokens · +1 Boss Ticket',
+      });
+    }
     showToast(
       newPrs.length > 0
         ? `Workout logged with ${newPrs.length} new PR(s)! +10 Gaming Tokens`
@@ -780,6 +906,14 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
     if (grantedGold > 0) {
       awardFitnessGamingBonus(uid, grantedGold, 1);
     }
+    dispatchSystemAnimation({
+      type: 'WORKOUT_COMPLETE',
+      dedupeKey: `wk_cr_${newLog.id}`,
+      badge: 'ROUTINE COMPLETE',
+      title: routine.name,
+      subtitle: `${routine.exercises.length} exercises logged`,
+      detail: alreadyLoggedToday ? 'Same-day repeat (no duplicate tokens)' : `+${grantedGold} Gaming Tokens · +1 Boss Ticket`,
+    });
     showToast(
       alreadyLoggedToday
         ? `Logged "${routine.name}" (same-day repeat: no duplicate Tokens)`
@@ -824,6 +958,14 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
       totalFitnessTokensEarned: (prev.totalFitnessTokensEarned || 0) + boss.rewardCoins,
     }));
     awardFitnessGamingBonus(uid, boss.rewardCoins, 2);
+    dispatchSystemAnimation({
+      type: 'BOSS_DEFEATED',
+      dedupeKey: `boss_${boss.id}`,
+      badge: `RANK ${boss.rank} GATE CLEARED`,
+      title: 'BOSS DEFEATED',
+      subtitle: boss.name,
+      detail: `+${boss.rewardCoins} Gaming Tokens · +2 Boss Tickets`,
+    });
     if (soundEnabled && systemState.profile.soundEffects) {
       playTaskCompleteSound(true, soundVolume);
     }
@@ -838,6 +980,13 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
     }
     setSystemState(res.state);
     saveHealthSystemState(uid, res.state);
+    dispatchSystemAnimation({
+      type: 'SYSTEM_NOTIFICATION',
+      dedupeKey: `store_${itemId}_${res.state.purchaseHistory.length}`,
+      badge: 'SYSTEM REWARD ACQUIRED',
+      title: res.item?.name || 'System Item Equipped',
+      subtitle: 'Passive stat ceiling upgraded',
+    });
     if (soundEnabled && systemState.profile.soundEffects) {
       playClickSound(true, soundVolume);
     }
@@ -910,6 +1059,476 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
     [fitnessStore.dailyLogs, todayStr]
   );
 
+  // Real canonical Level Up, Rank Awakening, and System Boot triggers
+  useEffect(() => {
+    const currentLevel = hunterState.level || 1;
+    const currentRank = hunterRankInfo.current.rank;
+    if (prevLevelRef.current === null) {
+      prevLevelRef.current = currentLevel;
+    } else if (currentLevel > prevLevelRef.current) {
+      dispatchSystemAnimation({
+        type: 'LEVEL_UP',
+        dedupeKey: `level_${uid || 'guest'}_${currentLevel}`,
+        badge: 'SYSTEM PROGRESSION',
+        title: 'LEVEL UP',
+        subtitle: `Level ${prevLevelRef.current} → Level ${currentLevel}`,
+        detail: `${systemState.profile.codename || 'Hunter'} · Rank ${currentRank}`,
+      });
+      prevLevelRef.current = currentLevel;
+    }
+    if (prevRankRef.current === null) {
+      prevRankRef.current = currentRank;
+    } else if (currentRank !== prevRankRef.current) {
+      dispatchSystemAnimation({
+        type: 'RANK_AWAKENING',
+        dedupeKey: `rank_${uid || 'guest'}_${currentRank}`,
+        badge: 'AUTHORITY ELEVATED',
+        title: 'RANK AWAKENING',
+        subtitle: `Rank ${prevRankRef.current} → Rank ${currentRank}`,
+        detail: hunterRankInfo.current.title,
+      });
+      prevRankRef.current = currentRank;
+    }
+  }, [hunterState.level, hunterRankInfo.current.rank, uid]);
+
+  useEffect(() => {
+    const accountKey = uid || 'usr_guest';
+    if (
+      systemState.profile.onboardingCompleted &&
+      !editingOnboarding &&
+      systemState.awakeningCompleted &&
+      bootEmittedUidRef.current !== accountKey
+    ) {
+      bootEmittedUidRef.current = accountKey;
+      dispatchSystemAnimation({
+        type: 'SYSTEM_BOOT',
+        dedupeKey: `boot_${accountKey}`,
+        badge: 'THE SYSTEM ONLINE',
+        title: `WELCOME BACK, ${(systemState.profile.codename || 'HUNTER').toUpperCase()}`,
+        subtitle: `Rank ${hunterRankInfo.current.rank} · Lv.${hunterState.level || 1}`,
+      });
+    }
+  }, [
+    uid,
+    systemState.profile.onboardingCompleted,
+    systemState.awakeningCompleted,
+    editingOnboarding,
+  ]);
+
+  const journeyEvaluation = useMemo(
+    () =>
+      evaluateHunterJourney({
+        systemState,
+        fitnessStore,
+        homeWorkoutStore,
+        mobilityStore,
+        recoveryStore,
+        focusSessions,
+        hunterLevel: hunterState.level || 1,
+        hunterRank: hunterRankInfo.current.rank,
+        consistencyStreak: healthConsistencyStreak,
+        unlockedAchievementsCount: unlockedAchievementIds.length,
+        persistedDates: systemState.persistedMilestoneDates,
+      }),
+    [
+      systemState,
+      fitnessStore,
+      homeWorkoutStore,
+      mobilityStore,
+      recoveryStore,
+      focusSessions,
+      hunterState.level,
+      hunterRankInfo.current.rank,
+      healthConsistencyStreak,
+      unlockedAchievementIds.length,
+    ]
+  );
+
+  // Persist newly completed Journey milestones without fabricating dates
+  useEffect(() => {
+    if (journeyEvaluation.newlyCompletedIds.length === 0) return;
+    persistSystem((prev) => {
+      const nextDates = { ...(prev.persistedMilestoneDates || {}) };
+      for (const id of journeyEvaluation.newlyCompletedIds) {
+        const m = journeyEvaluation.milestones.find((item) => item.id === id);
+        if (m && !(id in nextDates)) {
+          nextDates[id] = m.completedAt;
+        }
+      }
+      return { ...prev, persistedMilestoneDates: nextDates };
+    });
+    if (systemState.awakeningCompleted) {
+      const firstNew = journeyEvaluation.milestones.find(
+        (m) => m.id === journeyEvaluation.newlyCompletedIds[0]
+      );
+      if (firstNew) {
+        dispatchSystemAnimation({
+          type: 'SYSTEM_NOTIFICATION',
+          dedupeKey: `milestone_${uid || 'guest'}_${firstNew.id}`,
+          badge: 'MILESTONE COMPLETED',
+          title: firstNew.title,
+          subtitle: firstNew.stageTitle,
+        });
+      }
+    }
+  }, [journeyEvaluation.newlyCompletedIds.join(',')]);
+
+  const currentWeekBounds = useMemo(() => getWeeklyBounds(todayStr, tz), [todayStr, tz]);
+  const weeklyDungeonEval = useMemo(
+    () =>
+      evaluateWeeklyDungeon({
+        todayStr,
+        timezone: tz,
+        onboardingCompleted: systemState.profile.onboardingCompleted,
+        existingRecord: systemState.weeklyDungeonsByWeek?.[currentWeekBounds.weekStart] || null,
+        fitnessStore,
+        homeWorkoutStore,
+        recoveryStore,
+        focusSessions,
+      }),
+    [
+      todayStr,
+      tz,
+      systemState.profile.onboardingCompleted,
+      systemState.weeklyDungeonsByWeek,
+      currentWeekBounds.weekStart,
+      fitnessStore,
+      homeWorkoutStore,
+      recoveryStore,
+      focusSessions,
+    ]
+  );
+  const weeklyDungeonHistory = useMemo(
+    () =>
+      Object.values(systemState.weeklyDungeonsByWeek || {})
+        .filter((d) => d.weekStart !== currentWeekBounds.weekStart)
+        .sort((a, b) => b.weekStart.localeCompare(a.weekStart)),
+    [systemState.weeklyDungeonsByWeek, currentWeekBounds.weekStart]
+  );
+
+  // Persist Dynamic Quests once per day
+  useEffect(() => {
+    if (!systemState.profile.onboardingCompleted) return;
+    const existing = systemState.dynamicQuestsByDate?.[todayStr];
+    if (existing && existing.length > 0) return;
+    const generated = generateDynamicQuestsForDate({
+      todayStr,
+      systemState,
+      fitnessStore,
+      homeWorkoutStore,
+      recoveryPlannedToday,
+      consistencyStreak: healthConsistencyStreak,
+    });
+    persistSystem((prev) => ({
+      ...prev,
+      dynamicQuestsByDate: {
+        ...(prev.dynamicQuestsByDate || {}),
+        [todayStr]: generated,
+      },
+    }));
+  }, [todayStr, systemState.profile.onboardingCompleted, uid]);
+
+  const evaluatedDynamicQuests = useMemo(
+    () =>
+      evaluateDynamicQuests({
+        quests: systemState.dynamicQuestsByDate?.[todayStr] || [],
+        todayStr,
+        fitnessStore,
+        homeWorkoutStore,
+        mobilityStore,
+        recoveryStore,
+        focusSessions,
+        tasks,
+      }),
+    [
+      systemState.dynamicQuestsByDate,
+      todayStr,
+      fitnessStore,
+      homeWorkoutStore,
+      mobilityStore,
+      recoveryStore,
+      focusSessions,
+      tasks,
+    ]
+  );
+
+  const handleAcceptDynamicQuest = (questId: string) => {
+    const target = evaluatedDynamicQuests.find((q) => q.id === questId);
+    if (!target || target.status !== 'AVAILABLE') return;
+    persistSystem((prev) => ({
+      ...prev,
+      dynamicQuestsByDate: {
+        ...(prev.dynamicQuestsByDate || {}),
+        [todayStr]: (prev.dynamicQuestsByDate?.[todayStr] || []).map((q) =>
+          q.id === questId ? { ...q, status: 'ACCEPTED' } : q
+        ),
+      },
+    }));
+    dispatchSystemAnimation({
+      type: 'DAILY_QUEST',
+      dedupeKey: `dq_accept_${todayStr}_${questId}`,
+      badge: 'QUEST ACCEPTED',
+      title: target.title,
+      subtitle: target.conditionText,
+    });
+  };
+
+  const handleDismissDynamicQuest = (questId: string) => {
+    persistSystem((prev) => ({
+      ...prev,
+      dynamicQuestsByDate: {
+        ...(prev.dynamicQuestsByDate || {}),
+        [todayStr]: (prev.dynamicQuestsByDate?.[todayStr] || []).map((q) =>
+          q.id === questId && q.status === 'AVAILABLE' ? { ...q, status: 'DISMISSED' } : q
+        ),
+      },
+    }));
+  };
+
+  const handleClaimDynamicQuest = (questId: string) => {
+    const target = evaluatedDynamicQuests.find((q) => q.id === questId);
+    if (!target || !target.completed || target.status === 'CLAIMED') return;
+    persistSystem((prev) => ({
+      ...prev,
+      dynamicQuestsByDate: {
+        ...(prev.dynamicQuestsByDate || {}),
+        [todayStr]: (prev.dynamicQuestsByDate?.[todayStr] || []).map((q) =>
+          q.id === questId ? { ...q, status: 'CLAIMED' } : q
+        ),
+      },
+    }));
+    persistFitnessStore((prev) => ({
+      ...prev,
+      totalFitnessTokensEarned: (prev.totalFitnessTokensEarned || 0) + target.rewardCoins,
+    }));
+    awardFitnessGamingBonus(uid, target.rewardCoins, 1);
+    dispatchSystemAnimation({
+      type: 'DAILY_QUEST',
+      dedupeKey: `dq_claim_${todayStr}_${questId}`,
+      badge: 'DIRECTIVE COMPLETED',
+      title: target.title,
+      subtitle: `+${target.rewardCoins} Gaming Tokens · +1 Boss Ticket`,
+    });
+    showToast(`Directive claimed! +${target.rewardCoins} Gaming Tokens (+1 Boss Ticket)`, 'success');
+  };
+
+  const handleEnterWeeklyDungeon = () => {
+    if (weeklyDungeonEval.record.status !== 'AVAILABLE') return;
+    const enteredRecord = {
+      ...weeklyDungeonEval.record,
+      status: 'ACTIVE' as const,
+      acceptedAt: new Date().toISOString(),
+    };
+    persistSystem((prev) => ({
+      ...prev,
+      weeklyDungeonsByWeek: {
+        ...(prev.weeklyDungeonsByWeek || {}),
+        [enteredRecord.weekStart]: enteredRecord,
+      },
+    }));
+    dispatchSystemAnimation({
+      type: 'DUNGEON_ENTRY',
+      dedupeKey: `dungeon_enter_${enteredRecord.weekStart}`,
+      badge: 'WEEKLY DUNGEON OPEN',
+      title: 'ENTERING DUNGEON',
+      subtitle: enteredRecord.title,
+      detail: `${enteredRecord.difficulty} · ${enteredRecord.weekStart} → ${enteredRecord.weekEnd}`,
+    });
+  };
+
+  const handleClaimWeeklyDungeonReward = () => {
+    const rec = weeklyDungeonEval.record;
+    if (rec.status !== 'COMPLETED' || rec.rewardClaimed) return;
+    const claimedRecord = {
+      ...rec,
+      rewardClaimed: true,
+      completedAt: rec.completedAt || new Date().toISOString(),
+    };
+    persistSystem((prev) => ({
+      ...prev,
+      weeklyDungeonsByWeek: {
+        ...(prev.weeklyDungeonsByWeek || {}),
+        [rec.weekStart]: claimedRecord,
+      },
+    }));
+    persistFitnessStore((prev) => ({
+      ...prev,
+      totalFitnessTokensEarned: (prev.totalFitnessTokensEarned || 0) + rec.rewardCoins,
+    }));
+    awardFitnessGamingBonus(uid, rec.rewardCoins, rec.rewardTickets);
+    dispatchSystemAnimation({
+      type: 'BOSS_DEFEATED',
+      dedupeKey: `dungeon_clear_${rec.weekStart}`,
+      badge: 'DUNGEON CLEARED',
+      title: rec.title,
+      subtitle: `+${rec.rewardCoins} Gaming Tokens · +${rec.rewardTickets} Boss Tickets`,
+    });
+    showToast(
+      `Weekly Dungeon cleared! +${rec.rewardCoins} Gaming Tokens · +${rec.rewardTickets} Boss Tickets`,
+      'success'
+    );
+  };
+
+  const personalRecords = useMemo(
+    () =>
+      computePersonalRecords({
+        systemState,
+        fitnessStore,
+        homeWorkoutStore,
+        focusSessions,
+        consistencyStreak: healthConsistencyStreak,
+        timezone: tz,
+      }),
+    [systemState, fitnessStore, homeWorkoutStore, focusSessions, healthConsistencyStreak, tz]
+  );
+
+  const missionHistory = useMemo(
+    () => buildMissionHistoryTimeline({ systemState, todayStr }),
+    [systemState.dynamicQuestsByDate, systemState.claimedDailyQuestsByDate, todayStr]
+  );
+
+  const academyPathways = useMemo(
+    () =>
+      evaluateTrainingAcademy({
+        workoutsCount: fitnessStore.workouts.length + homeWorkoutStore.sessions.length,
+        benchmarksCount: systemState.benchmarks.length,
+        defeatedBossesCount: systemState.defeatedBossIds.length,
+      }),
+    [fitnessStore.workouts.length, homeWorkoutStore.sessions.length, systemState.benchmarks.length, systemState.defeatedBossIds.length]
+  );
+
+  const evolutionStages = useMemo(
+    () =>
+      evaluateHunterEvolution({
+        onboardingCompleted: systemState.profile.onboardingCompleted,
+        workoutsCount: fitnessStore.workouts.length + homeWorkoutStore.sessions.length,
+        defeatedBossesCount: systemState.defeatedBossIds.length,
+        hunterLevel: hunterState.level || 1,
+        hunterRank: hunterRankInfo.current.rank,
+        previouslyUnlockedIds: systemState.unlockedEvolutionIds,
+      }),
+    [
+      systemState.profile.onboardingCompleted,
+      fitnessStore.workouts.length,
+      homeWorkoutStore.sessions.length,
+      systemState.defeatedBossIds.length,
+      hunterState.level,
+      hunterRankInfo.current.rank,
+      systemState.unlockedEvolutionIds,
+    ]
+  );
+
+  const environments = useMemo(
+    () =>
+      evaluateEnvironmentEvolution({
+        onboardingCompleted: systemState.profile.onboardingCompleted,
+        workoutsCount: fitnessStore.workouts.length + homeWorkoutStore.sessions.length,
+        defeatedBossesCount: systemState.defeatedBossIds.length,
+        hunterLevel: hunterState.level || 1,
+        hunterRank: hunterRankInfo.current.rank,
+        previouslyUnlockedIds: systemState.unlockedEnvironmentIds,
+      }),
+    [
+      systemState.profile.onboardingCompleted,
+      fitnessStore.workouts.length,
+      homeWorkoutStore.sessions.length,
+      systemState.defeatedBossIds.length,
+      hunterState.level,
+      hunterRankInfo.current.rank,
+      systemState.unlockedEnvironmentIds,
+    ]
+  );
+
+  // Preserve newly unlocked evolution stages & environments
+  useEffect(() => {
+    const unlockedEvo = evolutionStages.filter((s) => s.unlocked).map((s) => s.id);
+    const unlockedEnv = environments.filter((e) => e.unlocked).map((e) => e.id);
+    const prevEvo = new Set(systemState.unlockedEvolutionIds || []);
+    const prevEnv = new Set(systemState.unlockedEnvironmentIds || []);
+    const hasNewEvo = unlockedEvo.some((id) => !prevEvo.has(id));
+    const hasNewEnv = unlockedEnv.some((id) => !prevEnv.has(id));
+    if (!hasNewEvo && !hasNewEnv) return;
+    persistSystem((prev) => ({
+      ...prev,
+      unlockedEvolutionIds: Array.from(new Set([...(prev.unlockedEvolutionIds || []), ...unlockedEvo])),
+      unlockedEnvironmentIds: Array.from(new Set([...(prev.unlockedEnvironmentIds || []), ...unlockedEnv])),
+    }));
+  }, [evolutionStages, environments]);
+
+  const activeEvolution = useMemo(
+    () =>
+      evolutionStages.find((s) => s.id === systemState.selectedEvolutionId && s.unlocked) ||
+      evolutionStages[0],
+    [evolutionStages, systemState.selectedEvolutionId]
+  );
+
+  const activeEnvironment = useMemo(
+    () =>
+      environments.find((e) => e.id === systemState.selectedEnvironmentId && e.unlocked) ||
+      environments[0],
+    [environments, systemState.selectedEnvironmentId]
+  );
+
+  const equippedTitleLabel = useMemo(() => {
+    const titleState = loadUserRewardTitlesState(uid);
+    if (titleState.equippedTitleId && titleState.earned[titleState.equippedTitleId]) {
+      return titleState.equippedTitleId.replace(/_/g, ' ');
+    }
+    return hunterRankInfo.current.title;
+  }, [uid, hunterRankInfo.current.title]);
+
+  // Rest timer countdown synchronized to wall-clock target
+  useEffect(() => {
+    if (!sysRestRunning) return;
+    const targetMs = Date.now() + sysRestLeft * 1000;
+    const id = window.setInterval(() => {
+      const next = Math.max(0, Math.ceil((targetMs - Date.now()) / 1000));
+      setSysRestLeft(next);
+    }, 250);
+    return () => window.clearInterval(id);
+  }, [sysRestRunning]);
+
+  useEffect(() => {
+    if (!sysRestRunning || sysRestLeft > 0) return;
+    setSysRestRunning(false);
+    dispatchSystemAnimation({
+      type: 'REST_COMPLETE',
+      dedupeKey: `rest_done_${Date.now()}`,
+      bypassDedupe: true,
+      badge: 'REST COMPLETE',
+      title: 'READY FOR NEXT SET',
+      subtitle: `${sysRestDuration}s recovery interval complete`,
+    });
+  }, [sysRestRunning, sysRestLeft, sysRestDuration]);
+
+  // Seed & detect genuinely new achievement unlocks without replaying on mount/refresh
+  useEffect(() => {
+    const accountKey = uid || 'usr_guest';
+    if (seenAchUidRef.current !== accountKey) {
+      seenAchUidRef.current = accountKey;
+      prevUnlockedAchSetRef.current = new Set(unlockedAchievementIds);
+      return;
+    }
+    const newlyUnlocked = unlockedAchievementIds.filter(
+      (id) => !prevUnlockedAchSetRef.current.has(id)
+    );
+    for (const id of newlyUnlocked) {
+      prevUnlockedAchSetRef.current.add(id);
+    }
+    if (newlyUnlocked.length > 0 && systemState.awakeningCompleted) {
+      const ach = HEALTH_SYSTEM_ACHIEVEMENTS.find((a) => a.id === newlyUnlocked[0]);
+      if (ach) {
+        dispatchSystemAnimation({
+          type: 'ACHIEVEMENT_UNLOCKED',
+          dedupeKey: `ach_${accountKey}_${ach.id}`,
+          badge: 'ACHIEVEMENT UNLOCKED',
+          title: ach.title,
+          subtitle: ach.description,
+        });
+      }
+    }
+  }, [uid, unlockedAchievementIds.join(','), systemState.awakeningCompleted]);
+
   // --- Onboarding Gate (placed after all hooks to satisfy Rules of Hooks) ---
   if (!systemState.profile.onboardingCompleted || editingOnboarding) {
     return (
@@ -917,7 +1536,16 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
         initialProfile={systemState.profile}
         onCancel={systemState.profile.onboardingCompleted ? () => setEditingOnboarding(false) : undefined}
         onComplete={(completedProfile) => {
+          const wasEditing = editingOnboarding;
           persistSystem((prev) => ({ ...prev, profile: completedProfile }));
+          if (shouldTriggerFirstAwakening(systemState, wasEditing)) {
+            dispatchSystemAnimation({
+              type: 'AWAKENING',
+              dedupeKey: `awakening_${uid || 'usr_guest'}`,
+              badge: 'SYSTEM NOTIFICATION',
+              title: 'AWAKEN',
+            });
+          }
           persistFitnessStore((prev) => ({
             ...prev,
             profile: {
@@ -945,6 +1573,9 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
 
   const navItems: Array<{ id: SystemTab; label: string; icon: React.FC<{ className?: string }> }> = [
     { id: 'dashboard', label: 'Dashboard', icon: Shield },
+    { id: 'journey', label: 'Journey Map', icon: Compass },
+    { id: 'dungeon', label: 'Weekly Dungeon', icon: Flame },
+    { id: 'hall', label: 'Hall & Academy', icon: Trophy },
     { id: 'training', label: 'Training', icon: Dumbbell },
     { id: 'boss', label: 'Boss Arena', icon: Swords },
     { id: 'store', label: 'Store', icon: ShoppingBag },
@@ -980,7 +1611,10 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
           '--ff-accent-soft': `${resolvedHealthAccent}1a`,
           '--ff-surface-muted': '#0f1523',
           '--ff-border-color': '#1e293f',
-          backgroundColor: 'var(--ff-health-bg)',
+          backgroundColor:
+            themePref.presetId === 'system-blue'
+              ? activeEnvironment?.bgTint || 'var(--ff-health-bg)'
+              : 'var(--ff-health-bg)',
           border: '1px solid var(--ff-health-border)',
         } as React.CSSProperties);
 
@@ -989,6 +1623,48 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
       className={themePref.presetId === 'inherit' ? 'space-y-4' : 'space-y-4 rounded-2xl p-3 sm:p-4'}
       style={scopedThemeStyle}
     >
+      <SystemAnimationLayer
+        activeEvent={animQueue.active}
+        pendingCount={animQueue.pending.length}
+        effectiveIntensity={effectiveAnimIntensity}
+        codename={systemState.profile.codename || 'Hunter'}
+        accentColor={resolvedHealthAccent}
+        soundEnabled={Boolean(systemState.profile.animationSoundEnabled)}
+        onDismiss={() => {
+          const finishedType = animQueue.active?.type;
+          setAnimQueue((prev) => advanceSystemAnimationQueue(prev));
+          if (finishedType === 'AWAKENING') {
+            persistSystem((prev) => markAwakeningCompleted(prev));
+          }
+        }}
+        onSkipAll={() => {
+          const hasAwakening =
+            animQueue.active?.type === 'AWAKENING' ||
+            animQueue.pending.some((p) => p.type === 'AWAKENING');
+          setAnimQueue((prev) => clearSystemAnimationQueue(prev));
+          if (hasAwakening) {
+            persistSystem((prev) => markAwakeningCompleted(prev));
+          }
+        }}
+      />
+      {/* Hunter Status HUD */}
+      <HunterStatusHud
+        codename={systemState.profile.codename || 'Hunter'}
+        rank={hunterRankInfo.current.rank}
+        level={hunterState.level || 1}
+        xp={hunterState.xp || 0}
+        levelXpTarget={levelXpTarget}
+        selectedTitle={equippedTitleLabel}
+        dailyCompletedCount={dailyQuests.filter((q) => q.completed).length}
+        dailyTotalCount={dailyQuests.length}
+        dungeonStatus={weeklyDungeonEval.record.status}
+        consistencyStreak={healthConsistencyStreak}
+        evolutionName={activeEvolution.name}
+        evolutionAuraColor={activeEvolution.auraColor}
+        evolutionBorderStyle={activeEvolution.borderStyle}
+        environmentName={activeEnvironment.name}
+      />
+
       {/* Sub-navigation inside THE SYSTEM */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap gap-1.5">
@@ -1156,7 +1832,11 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
                 {dailyQuests.map((q) => (
                   <div
                     key={q.id}
-                    className="p-3 rounded-xl bg-[var(--ff-surface-muted)]/40 border border-[var(--ff-border-color)] flex flex-wrap items-center justify-between gap-2 text-xs"
+                    className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs transition-colors ${
+                      q.completed
+                        ? 'border-emerald-500/40 bg-emerald-500/10'
+                        : 'bg-[var(--ff-surface-muted)]/40 border-[var(--ff-border-color)]'
+                    }`}
                   >
                     <div className="min-w-0">
                       <div className="font-semibold text-[var(--ff-text-primary)]">{q.title}</div>
@@ -1175,6 +1855,14 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
                 ))}
               </div>
             </ThemeCard>
+
+            <DynamicQuestBoard
+              quests={evaluatedDynamicQuests}
+              onAccept={handleAcceptDynamicQuest}
+              onDismiss={handleDismissDynamicQuest}
+              onClaim={handleClaimDynamicQuest}
+              onNavigateTab={(tab) => setActiveTab(tab)}
+            />
 
             {/* Plan Your Day (Canonical Tasks + Time Blocks) */}
             <ThemeCard className="p-5 space-y-3">
@@ -1463,19 +2151,134 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
         </div>
       )}
 
+      {/* 1B. HUNTER JOURNEY MAP (LAZY) */}
+      {activeTab === 'journey' && (
+        <Suspense
+          fallback={
+            <ThemeCard className="p-6 text-xs text-[var(--ff-text-muted)]">
+              Loading Hunter Journey Map...
+            </ThemeCard>
+          }
+        >
+          <HunterJourneyMapView
+            evaluation={journeyEvaluation}
+            accentColor={resolvedHealthAccent}
+            onNavigateTab={(tab) => setActiveTab(tab)}
+          />
+        </Suspense>
+      )}
+
+      {/* 1C. WEEKLY DUNGEON CHALLENGE (LAZY) */}
+      {activeTab === 'dungeon' && (
+        <Suspense
+          fallback={
+            <ThemeCard className="p-6 text-xs text-[var(--ff-text-muted)]">
+              Loading Weekly Dungeon...
+            </ThemeCard>
+          }
+        >
+          <WeeklyDungeonView
+            dungeon={weeklyDungeonEval}
+            history={weeklyDungeonHistory}
+            accentColor={resolvedHealthAccent}
+            onEnterDungeon={handleEnterWeeklyDungeon}
+            onClaimReward={handleClaimWeeklyDungeonReward}
+          />
+        </Suspense>
+      )}
+
+      {/* 1D. HALL, ACADEMY, RECORDS, EVOLUTION & ENVIRONMENT (LAZY) */}
+      {activeTab === 'hall' && (
+        <Suspense
+          fallback={
+            <ThemeCard className="p-6 text-xs text-[var(--ff-text-muted)]">
+              Loading Hall &amp; Academy...
+            </ThemeCard>
+          }
+        >
+          <HunterProgressionHubView
+            personalRecords={personalRecords}
+            missionHistory={missionHistory}
+            academyPathways={academyPathways}
+            evolutionStages={evolutionStages}
+            selectedEvolutionId={activeEvolution.id}
+            onSelectEvolution={(id) =>
+              persistSystem((prev) => ({ ...prev, selectedEvolutionId: id }))
+            }
+            environments={environments}
+            selectedEnvironmentId={activeEnvironment.id}
+            onSelectEnvironment={(id) =>
+              persistSystem((prev) => ({ ...prev, selectedEnvironmentId: id }))
+            }
+            hunterRank={hunterRankInfo.current.rank}
+            hunterLevel={hunterState.level || 1}
+            bossHistory={systemState.bossHistory}
+            unlockedAchievementIds={unlockedAchievementIds}
+            featuredAchievementIds={systemState.featuredAchievementIds || []}
+            onToggleFeaturedAchievement={(id) =>
+              persistSystem((prev) => {
+                const cur = prev.featuredAchievementIds || [];
+                const next = cur.includes(id)
+                  ? cur.filter((x) => x !== id)
+                  : cur.length < 3
+                  ? [...cur, id]
+                  : [...cur.slice(1), id];
+                return { ...prev, featuredAchievementIds: next };
+              })
+            }
+            completedMilestonesCount={journeyEvaluation.completedCount}
+            equippedTitleLabel={equippedTitleLabel}
+            onNavigateTab={(tab) => setActiveTab(tab)}
+          />
+        </Suspense>
+      )}
+
       {/* 2. TRAINING SYSTEM */}
       {activeTab === 'training' && (
         <div className="space-y-4">
           {/* Today's Personalized Training Split */}
           <ThemeCard className="p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h4 className="text-sm font-bold text-[var(--ff-text-primary)]">
-                  Today&apos;s Training Split — {generatedSplit.splitTitle}
-                </h4>
-                <p className="text-[11px] text-[var(--ff-text-muted)]">
-                  {generatedSplit.estimatedMinutes} min · {generatedSplit.safetyNotice}
-                </p>
+              <div className="flex items-center gap-3">
+                {(() => {
+                  const totalEx = Math.max(1, generatedSplit.exercises.length);
+                  const doneEx = completedSplitExIds.filter((id) =>
+                    generatedSplit.exercises.some((e) => e.id === id)
+                  ).length;
+                  const pct = Math.round((doneEx / totalEx) * 100);
+                  const r = 16;
+                  const c = 2 * Math.PI * r;
+                  const offset = c - (pct / 100) * c;
+                  return (
+                    <svg width="40" height="40" viewBox="0 0 40 40" className="shrink-0" aria-label={`Split progress ${pct}%`}>
+                      <circle cx="20" cy="20" r={r} fill="none" stroke="rgba(148,163,184,0.2)" strokeWidth="4" />
+                      <circle
+                        cx="20"
+                        cy="20"
+                        r={r}
+                        fill="none"
+                        stroke={resolvedHealthAccent}
+                        strokeWidth="4"
+                        strokeDasharray={c}
+                        strokeDashoffset={offset}
+                        strokeLinecap="round"
+                        transform="rotate(-90 20 20)"
+                        style={{ transition: effectiveAnimIntensity === 'off' ? undefined : 'stroke-dashoffset 300ms ease' }}
+                      />
+                      <text x="20" y="23" textAnchor="middle" fontSize="9" fill="currentColor" fontFamily="monospace">
+                        {pct}%
+                      </text>
+                    </svg>
+                  );
+                })()}
+                <div>
+                  <h4 className="text-sm font-bold text-[var(--ff-text-primary)]">
+                    Today&apos;s Training Split — {generatedSplit.splitTitle}
+                  </h4>
+                  <p className="text-[11px] text-[var(--ff-text-muted)]">
+                    {generatedSplit.estimatedMinutes} min · {generatedSplit.safetyNotice}
+                  </p>
+                </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <select
@@ -1534,13 +2337,33 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
               {generatedSplit.exercises.map((ex) => {
                 const isSkipped = skippedExerciseIds.includes(ex.id);
+                const isDone = completedSplitExIds.includes(ex.id);
                 return (
                   <div
                     key={ex.id}
-                    className={`p-3 rounded-xl bg-[var(--ff-surface-muted)]/40 border border-[var(--ff-border-color)] space-y-1 ${isSkipped ? 'opacity-50' : ''}`}
+                    className={`p-3 rounded-xl border space-y-1 transition-colors ${
+                      isDone
+                        ? 'border-emerald-500/40 bg-emerald-500/10'
+                        : 'bg-[var(--ff-surface-muted)]/40 border-[var(--ff-border-color)]'
+                    } ${isSkipped ? 'opacity-50' : ''}`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className={`font-bold text-[var(--ff-text-primary)] ${isSkipped ? 'line-through' : ''}`}>{ex.name}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCompletedSplitExIds((prev) =>
+                            prev.includes(ex.id) ? prev.filter((id) => id !== ex.id) : [...prev, ex.id]
+                          )
+                        }
+                        className="flex items-center gap-1.5 text-left"
+                      >
+                        <CheckCircle2
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            isDone ? 'text-emerald-400' : 'text-[var(--ff-text-muted)]'
+                          }`}
+                        />
+                        <span className={`font-bold text-[var(--ff-text-primary)] ${isSkipped ? 'line-through' : ''}`}>{ex.name}</span>
+                      </button>
                       <div className="flex items-center gap-1.5">
                         <ThemeBadge tone="info">{ex.muscleGroup}</ThemeBadge>
                         <button
@@ -1785,6 +2608,76 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
                   </ThemeButton>
                 )}
               </div>
+              {/* Set Rest Timer with synchronized circular ring */}
+              <div className="p-3 rounded-xl bg-[var(--ff-surface-muted)]/40 border border-[var(--ff-border-color)] flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex items-center gap-3">
+                  {(() => {
+                    const pct = Math.round((sysRestLeft / Math.max(1, sysRestDuration)) * 100);
+                    const r = 18;
+                    const c = 2 * Math.PI * r;
+                    const offset = c - (pct / 100) * c;
+                    const urgent = sysRestRunning && sysRestLeft > 0 && sysRestLeft <= 5;
+                    return (
+                      <svg
+                        width="46"
+                        height="46"
+                        viewBox="0 0 46 46"
+                        className={urgent && effectiveAnimIntensity === 'full' ? 'animate-pulse' : undefined}
+                        aria-label={`Rest timer ${sysRestLeft} seconds`}
+                      >
+                        <circle cx="23" cy="23" r={r} fill="none" stroke="rgba(148,163,184,0.2)" strokeWidth="4" />
+                        <circle
+                          cx="23"
+                          cy="23"
+                          r={r}
+                          fill="none"
+                          stroke={urgent ? '#f59e0b' : resolvedHealthAccent}
+                          strokeWidth="4"
+                          strokeDasharray={c}
+                          strokeDashoffset={offset}
+                          strokeLinecap="round"
+                          transform="rotate(-90 23 23)"
+                        />
+                        <text x="23" y="26" textAnchor="middle" fontSize="10" fill="currentColor" fontFamily="monospace">
+                          {sysRestLeft}s
+                        </text>
+                      </svg>
+                    );
+                  })()}
+                  <div>
+                    <div className="font-bold text-[var(--ff-text-primary)]">Set Rest Timer</div>
+                    <div className="text-[11px] text-[var(--ff-text-muted)]">
+                      {sysRestRunning && sysRestLeft <= 5 ? 'Final 5 seconds — prepare next set' : `${sysRestDuration}s interval`}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[45, 60, 90].map((sec) => (
+                    <ThemeButton
+                      key={sec}
+                      variant={sysRestDuration === sec ? 'primary' : 'secondary'}
+                      size="sm"
+                      onClick={() => {
+                        setSysRestRunning(false);
+                        setSysRestDuration(sec);
+                        setSysRestLeft(sec);
+                      }}
+                    >
+                      {sec}s
+                    </ThemeButton>
+                  ))}
+                  <ThemeButton
+                    variant="primary"
+                    size="sm"
+                    onClick={() => {
+                      if (sysRestLeft === 0) setSysRestLeft(sysRestDuration);
+                      setSysRestRunning((v) => !v);
+                    }}
+                  >
+                    {sysRestRunning ? 'Pause' : 'Start'}
+                  </ThemeButton>
+                </div>
+              </div>
               <div className="flex gap-2 text-xs">
                 <select
                   value={benchKey}
@@ -1812,6 +2705,13 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
                     const num = Number(benchValue);
                     if (!Number.isFinite(num) || num <= 0) return;
                     const unit = benchKey === 'run_5k_min' ? 'min' : benchKey.endsWith('_kg') ? 'kg' : 'reps';
+                    const prevBest = systemState.benchmarks
+                      .filter((b) => b.exerciseKey === benchKey)
+                      .reduce((max, b) => Math.max(max, b.value), 0);
+                    const isNewRecord =
+                      benchKey === 'run_5k_min'
+                        ? prevBest === 0 || num < prevBest
+                        : num > prevBest;
                     persistSystem((prev) => ({
                       ...prev,
                       benchmarks: [
@@ -1826,6 +2726,15 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
                         ...prev.benchmarks,
                       ],
                     }));
+                    if (isNewRecord) {
+                      dispatchSystemAnimation({
+                        type: 'PERSONAL_RECORD',
+                        dedupeKey: `pr_bm_${benchKey}_${num}`,
+                        badge: 'NEW PERSONAL RECORD',
+                        title: benchKey.replace(/_/g, ' ').toUpperCase(),
+                        subtitle: prevBest > 0 ? `${prevBest} ${unit} → ${num} ${unit}` : `${num} ${unit}`,
+                      });
+                    }
                     setBenchValue('');
                     showToast('Benchmark recorded', 'success');
                   }}
@@ -2719,6 +3628,60 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
                 <ThemeButton variant="secondary" size="sm" onClick={() => importInputRef.current?.click()}>
                   Restore Backup
                 </ThemeButton>
+                <ThemeButton
+                  variant="secondary"
+                  size="sm"
+                  onClick={() =>
+                    setAnimQueue((prev) =>
+                      enqueueSystemAnimation(
+                        clearSystemAnimationQueue(prev),
+                        {
+                          type: 'AWAKENING',
+                          dedupeKey: `awakening_replay_${Date.now()}`,
+                          bypassDedupe: true,
+                          badge: 'SYSTEM NOTIFICATION',
+                          title: 'AWAKEN',
+                        },
+                        effectiveAnimIntensity
+                      )
+                    )
+                  }
+                >
+                  Replay Awakening
+                </ThemeButton>
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <span className="text-[11px] text-[var(--ff-text-muted)] mr-1">Animations:</span>
+                  {(['full', 'reduced', 'off'] as SystemAnimationIntensity[]).map((mode) => (
+                    <ThemeButton
+                      key={mode}
+                      variant={(systemState.profile.animationIntensity || 'full') === mode ? 'primary' : 'secondary'}
+                      size="sm"
+                      onClick={() =>
+                        persistSystem((prev) => ({
+                          ...prev,
+                          profile: { ...prev.profile, animationIntensity: mode },
+                        }))
+                      }
+                    >
+                      {mode === 'full' ? 'Full' : mode === 'reduced' ? 'Reduced' : 'Off'}
+                    </ThemeButton>
+                  ))}
+                  <ThemeButton
+                    variant={systemState.profile.animationSoundEnabled ? 'primary' : 'secondary'}
+                    size="sm"
+                    onClick={() =>
+                      persistSystem((prev) => ({
+                        ...prev,
+                        profile: {
+                          ...prev.profile,
+                          animationSoundEnabled: !prev.profile.animationSoundEnabled,
+                        },
+                      }))
+                    }
+                  >
+                    Anim Sound: {systemState.profile.animationSoundEnabled ? 'ON' : 'OFF'}
+                  </ThemeButton>
+                </div>
                 <input
                   ref={importInputRef}
                   type="file"

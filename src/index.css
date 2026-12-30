@@ -551,6 +551,264 @@ html[data-enhanced-focus='true'] :focus-visible {
   will-change: transform, opacity;
 }
 
+/* FocusFlow System Daily Briefing — Phase 1 & 2 Holographic Animations */
+.system-compass {
+  position: relative;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  isolation: isolate;
+}
+
+.system-compass::before {
+  content: "";
+  position: absolute;
+  inset: -6px;
+  border-radius: inherit;
+  border: 1px solid rgba(75, 170, 255, 0.55);
+  box-shadow:
+    0 0 12px rgba(48, 145, 255, 0.35),
+    inset 0 0 12px rgba(120, 75, 255, 0.2);
+  pointer-events: none;
+  animation: system-compass-pulse 2.8s ease-in-out infinite;
+}
+
+.system-compass-ring {
+  animation: system-compass-idle 14s linear infinite;
+}
+
+@keyframes system-compass-idle {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes system-compass-pulse {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.07);
+  }
+}
+
+.system-popup-panel {
+  position: relative;
+  isolation: isolate;
+}
+
+.system-popup-panel::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 1;
+  background: linear-gradient(
+    110deg,
+    transparent 20%,
+    rgba(80, 185, 255, 0.14) 48%,
+    transparent 76%
+  );
+  background-size: 220% 100%;
+  animation: system-border-scan 3.5s ease-in-out 1;
+}
+
+@keyframes system-border-scan {
+  from { background-position: 100% 0; }
+  to { background-position: -100% 0; }
+}
+
+.system-energy-background {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 0;
+  background:
+    radial-gradient(ellipse at 80% 30%, rgba(70, 80, 220, 0.13), transparent 45%),
+    radial-gradient(ellipse at 10% 80%, rgba(20, 150, 220, 0.08), transparent 40%);
+  animation: system-energy-drift 12s ease-in-out infinite alternate;
+}
+
+@keyframes system-energy-drift {
+  from { opacity: 0.72; transform: translate3d(0, 0, 0); }
+  to { opacity: 1; transform: translate3d(8px, -6px, 0); }
+}
+
+.system-data-scanline {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  pointer-events: none;
+  z-index: 2;
+  background: linear-gradient(90deg, transparent, rgba(104, 223, 255, 0.55), transparent);
+  animation: system-data-scan 1.4s ease-out 1 forwards;
+}
+
+@keyframes system-data-scan {
+  0% { top: 0%; opacity: 0; }
+  20% { opacity: 0.85; }
+  85% { opacity: 0.55; }
+  100% { top: 100%; opacity: 0; }
+}
+
+.system-objective-card {
+  transition: transform 200ms ease, border-color 200ms ease, box-shadow 200ms ease;
+}
+
+.system-objective-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(72, 180, 255, 0.65);
+  box-shadow: 0 0 22px rgba(45, 145, 255, 0.14);
+}
+
+.system-objective-card.is-complete {
+  border-color: rgba(65, 220, 170, 0.65);
+}
+
+.system-objective-card.is-complete .objective-icon {
+  animation: system-objective-complete 450ms ease-out;
+}
+
+@keyframes system-objective-complete {
+  0% { transform: scale(0.85); }
+  55% { transform: scale(1.15); }
+  100% { transform: scale(1); }
+}
+
+.system-voice-bar {
+  width: 3px;
+  height: 10px;
+  border-radius: 5px;
+  background: #5dcaff;
+  transform-origin: center;
+  animation: system-voice-wave 650ms ease-in-out infinite alternate;
+}
+
+@keyframes system-voice-wave {
+  from { transform: scaleY(0.35); }
+  to { transform: scaleY(1.35); }
+}
+
+.system-stat-highlight {
+  animation: system-stat-flash 650ms ease-out;
+}
+
+@keyframes system-stat-flash {
+  0% { box-shadow: 0 0 0 rgba(104, 223, 255, 0); }
+  45% { box-shadow: 0 0 18px rgba(104, 223, 255, 0.45); }
+  100% { box-shadow: 0 0 0 rgba(104, 223, 255, 0); }
+}
+
+.system-start-button {
+  background-size: 200% 100%;
+  transition: transform 180ms ease, box-shadow 180ms ease, filter 180ms ease;
+  animation: system-button-gradient 7s ease infinite;
+}
+
+.system-start-button:hover {
+  transform: translateY(-2px);
+}
+
+.system-start-button:active {
+  transform: scale(0.985);
+}
+
+@keyframes system-button-gradient {
+  0% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+
+.system-mission-interactive.is-selected {
+  border-left: 3px solid #28a9f5;
+}
+
+/* Phase 3 & 4: Immersive HUD Environment, Layered Modules, Scroll Reveal & Motion Consistency */
+.system-hud-environment {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+  isolation: isolate;
+  z-index: 0;
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(43, 112, 220, 0.12), transparent 55%),
+    radial-gradient(ellipse at 90% 65%, rgba(120, 70, 220, 0.08), transparent 45%);
+}
+
+.system-hud-environment::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  opacity: 0.11;
+  background-image:
+    linear-gradient(rgba(75, 160, 255, 0.12) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(75, 160, 255, 0.12) 1px, transparent 1px);
+  background-size: 36px 36px;
+  mask-image: linear-gradient(to bottom, black, transparent 85%);
+  animation: hud-grid-drift 18s linear infinite;
+}
+
+@keyframes hud-grid-drift {
+  from { transform: translateY(0); }
+  to { transform: translateY(36px); }
+}
+
+.system-hud-module {
+  position: relative;
+  transform: translateZ(0);
+  transition: border-color 200ms ease, box-shadow 200ms ease, background-color 200ms ease;
+}
+
+.system-hud-module:hover {
+  border-color: rgba(91, 177, 255, 0.48);
+  box-shadow:
+    0 8px 28px rgba(12, 70, 150, 0.12),
+    inset 0 0 16px rgba(80, 135, 255, 0.04);
+}
+
+[data-system-reveal] {
+  opacity: 0;
+  transform: translateY(8px);
+  transition: opacity 320ms ease, transform 320ms ease;
+}
+
+[data-system-reveal].is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+[data-motion="off"] *,
+[data-motion="off"]::before,
+[data-motion="off"]::after {
+  animation: none !important;
+  transition: none !important;
+}
+
+[data-motion="off"] [data-system-reveal],
+[data-motion="reduced"] [data-system-reveal] {
+  opacity: 1;
+  transform: none;
+}
+
+.ff-no-anim .system-hud-environment::before,
+.ff-no-anim .system-compass::before,
+.ff-no-anim .system-compass-ring,
+.ff-no-anim .system-popup-panel::before,
+.ff-no-anim .system-energy-background,
+.ff-no-anim .system-data-scanline,
+.ff-no-anim .system-voice-bar,
+.ff-no-anim .system-start-button,
+.ff-no-anim .system-stat-highlight {
+  animation: none !important;
+  transition: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ff-hunter-border-glow,
   .ff-hunter-edge-sweep,
@@ -564,9 +822,24 @@ html[data-enhanced-focus='true'] :focus-visible {
   .ff-hunter-important-flash,
   .ff-hunter-progress-pulse,
   .ff-hunter-cta-glow,
-  .ff-hunter-crest-halo {
+  .ff-hunter-crest-halo,
+  .system-hud-environment::before,
+  .system-compass::before,
+  .system-compass-ring,
+  .system-popup-panel::before,
+  .system-energy-background,
+  .system-data-scanline,
+  .system-voice-bar,
+  .system-start-button,
+  .system-stat-highlight {
     animation: none !important;
   }
+  [data-system-reveal] {
+    opacity: 1 !important;
+    transform: none !important;
+    transition: none !important;
+  }
+  .system-objective-card,
   .ff-hunter-row,
   .ff-hunter-row::before {
     transition: none !important;

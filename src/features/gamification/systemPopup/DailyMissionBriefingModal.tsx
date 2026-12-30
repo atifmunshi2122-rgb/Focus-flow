@@ -46,6 +46,7 @@ import {
   detectNewlyCompletedMissionIds,
 } from './hunterMotionEffectsModel.ts';
 import { HunterFloatingXpBadge } from './HunterSystemEventEffects.tsx';
+import { resolveSystemPresentation } from './systemPresentationResolver.ts';
 
 export interface DailyMissionBriefingModalProps {
   mode?: 'launch_briefing' | 'hourly_checkin';
@@ -125,6 +126,18 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const parallaxRafRef = useRef<number | null>(null);
   const parallaxPendingRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const [selectedMissionId, setSelectedMissionId] = useState<string | null>(null);
+  const prevStatsRef = useRef<{
+    level: number | null;
+    totalXP: number | null;
+    streakDays: number | null;
+  } | null>(null);
+  const [statFlash, setStatFlash] = useState<{
+    level: boolean;
+    xp: boolean;
+    streak: boolean;
+  }>({ level: false, xp: false, streak: false });
   const prevMissionDoneRef = useRef<Map<string, boolean> | null>(null);
   const completionTimersRef = useRef<Set<number>>(new Set());
   const isTouchDevice = useIsTouchDevice();
@@ -366,6 +379,7 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
       : 'Your next mission is waiting.';
 
   const handleMissionRowActivate = (item: CompactPriorityMissionItem) => {
+    setSelectedMissionId(item.id);
     if (item.sourceKind === 'quest') {
       const questId = item.id.slice('quest:'.length);
       if (item.status === 'available') {
@@ -393,6 +407,65 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
   };
 
   const { objective, progress, missions, remainingMissionCount, stats: liveStats } = viewModel;
+
+  const presentation = useMemo(
+    () =>
+      resolveSystemPresentation({
+        onboardingCompleted: true,
+        loading: tasksLoading && missions.length === 0,
+        hasError: Boolean(tasksError && missions.length === 0),
+        hasPendingMissions: missions.some((m) => !m.completed),
+        hasNewMissionCompletion: recentlyCompletedIds.size > 0,
+        hasNewWorkoutCompletion: false,
+        hasNewStreakMilestone: statFlash.streak,
+      }),
+    [tasksLoading, missions, tasksError, recentlyCompletedIds.size, statFlash.streak]
+  );
+
+  // Phase 3: IntersectionObserver scroll-based reveal with immediate fallback
+  useEffect(() => {
+    const root = scrollContainerRef.current;
+    if (!root) return;
+    const targets = Array.from(root.querySelectorAll<HTMLElement>('[data-system-reveal]'));
+    if (noAnim || typeof IntersectionObserver === 'undefined') {
+      for (const el of targets) el.classList.add('is-visible');
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            entry.target.classList.add('is-visible');
+          }
+        }
+      },
+      { root, threshold: 0.08 }
+    );
+    for (const el of targets) observer.observe(el);
+    return () => observer.disconnect();
+  }, [noAnim, missions.length]);
+
+  useEffect(() => {
+    const cur = {
+      level: liveStats.level ?? null,
+      totalXP: liveStats.totalXP ?? null,
+      streakDays: liveStats.streakDays ?? null,
+    };
+    if (!prevStatsRef.current) {
+      prevStatsRef.current = cur;
+      return;
+    }
+    const prev = prevStatsRef.current;
+    const lvlUp = cur.level !== null && prev.level !== null && cur.level > prev.level;
+    const xpUp = cur.totalXP !== null && prev.totalXP !== null && cur.totalXP > prev.totalXP;
+    const streakUp =
+      cur.streakDays !== null && prev.streakDays !== null && cur.streakDays > prev.streakDays;
+    prevStatsRef.current = cur;
+    if (!lvlUp && !xpUp && !streakUp) return;
+    setStatFlash({ level: lvlUp, xp: xpUp, streak: streakUp });
+    const t = window.setTimeout(() => setStatFlash({ level: false, xp: false, streak: false }), 700);
+    return () => window.clearTimeout(t);
+  }, [liveStats.level, liveStats.totalXP, liveStats.streakDays]);
   const voiceBlocked =
     !muted &&
     voiceEnabled &&
@@ -461,7 +534,9 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
         }}
         onPointerMove={handlePointerMove}
         onPointerLeave={handlePointerLeave}
-        className="relative w-full max-w-[780px] lg:max-w-[900px] max-h-[calc(100dvh-1.5rem)] pt-6 focus:outline-none will-change-transform"
+        className={`relative w-full max-w-[780px] lg:max-w-[900px] max-h-[calc(100dvh-1.5rem)] pt-6 focus:outline-none will-change-transform ${
+          noAnim ? 'ff-no-anim' : ''
+        }`}
       >
         {/* Top-center overlapping Starlight Crest Medallion */}
         <motion.div
@@ -475,24 +550,31 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
           className="pointer-events-none absolute left-1/2 top-0 z-20 -translate-x-1/2 flex items-center justify-center"
         >
           <div
-            className="relative rounded-full p-1"
+            className="system-compass relative rounded-full p-1"
             style={{
               background: 'radial-gradient(circle, rgba(8,19,42,0.98) 55%, transparent 100%)',
               boxShadow: `0 0 22px ${accentHex}44`,
             }}
           >
-            <AwakeningCrestSvg accentHex={accentHex} className="h-11 w-11 sm:h-12 sm:w-12" />
+            <div className="system-compass-ring">
+              <AwakeningCrestSvg accentHex={accentHex} className="h-11 w-11 sm:h-12 sm:w-12" />
+            </div>
           </div>
         </motion.div>
 
         {/* Main HUD Surface: pinned header + single scrollable middle body + pinned CTA footer */}
         <div
-          className="relative flex max-h-[calc(100dvh-3rem)] w-full min-w-0 flex-col overflow-hidden rounded-[1.35rem] border bg-[#060C1C]/96 text-slate-100 shadow-2xl"
+          data-motion={noAnim ? 'off' : 'full'}
+          data-system-state={presentation.state}
+          className="system-popup-panel relative flex max-h-[calc(100dvh-3rem)] w-full min-w-0 flex-col overflow-hidden rounded-[1.35rem] border bg-[#060C1C]/96 text-slate-100 shadow-2xl"
           style={{
             borderColor: `${accentHex}88`,
             boxShadow: `0 0 0 1px rgba(186,230,253,0.14), 0 0 44px ${accentHex}1F, 0 28px 64px rgba(0,0,0,0.78), inset 0 1px 0 rgba(224,242,254,0.2)`,
           }}
         >
+          <div aria-hidden="true" className="system-hud-environment" />
+          <div aria-hidden="true" className="system-energy-background" />
+          {!noAnim && <div aria-hidden="true" className="system-data-scanline" />}
           {/* Ambient HUD framing & one-shot opening ignition */}
           <HunterBriefingHudDecor
             accentHex={accentHex}
@@ -544,8 +626,19 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
             >
               {showOnlineBadge && (
                 <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-cyan-300/25 bg-cyan-500/10 px-2.5 py-1 font-mono text-[9px] font-bold uppercase tracking-[0.18em] text-cyan-200/90">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                  <span className={`h-1.5 w-1.5 rounded-full bg-emerald-400 ${noAnim ? '' : 'animate-pulse'}`} />
                   ONLINE
+                </span>
+              )}
+              {audioState.isSpeaking && !muted && (
+                <span
+                  aria-label="Voice playing"
+                  className="hidden sm:inline-flex items-center gap-0.5 rounded-full border border-cyan-300/35 bg-cyan-500/12 px-2 py-1"
+                >
+                  <span className="system-voice-bar" style={{ animationDelay: '0ms' }} />
+                  <span className="system-voice-bar" style={{ animationDelay: '150ms' }} />
+                  <span className="system-voice-bar" style={{ animationDelay: '300ms' }} />
+                  <span className="system-voice-bar" style={{ animationDelay: '120ms' }} />
                 </span>
               )}
               {showCachedBadge && (
@@ -591,7 +684,10 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
           </header>
 
           {/* SINGLE SCROLLABLE BODY (strictly vertical, zero horizontal overflow, no nested scrolls) */}
-          <div className="relative z-0 flex-1 min-h-0 min-w-0 w-full overflow-y-auto overflow-x-hidden overscroll-contain scrollbar-thin px-4 py-4 sm:px-8 sm:py-5 space-y-5">
+          <div
+            ref={scrollContainerRef}
+            className="relative z-0 flex-1 min-h-0 min-w-0 w-full overflow-y-auto overflow-x-hidden overscroll-contain scrollbar-thin px-4 py-4 sm:px-8 sm:py-5 space-y-5"
+          >
             {/* 02 / WELCOME HERO + TODAY'S OBJECTIVE CENTERPIECE */}
             <section className="space-y-4 text-center min-w-0">
               <div className="space-y-1.5 min-w-0">
@@ -605,7 +701,7 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                   }}
                   className="font-mono text-[10px] font-bold uppercase tracking-[0.28em] text-cyan-300/75"
                 >
-                  SYSTEM INITIALIZED
+                  {presentation.state === 'daily-briefing' ? 'SYSTEM INITIALIZED' : presentation.eyebrow}
                 </motion.div>
                 <h2 className="relative inline-block max-w-full overflow-hidden px-1">
                   <HunterWordReveal
@@ -646,7 +742,11 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                   delay: noAnim ? 0 : HUNTER_TIMING.statStartDelay,
                   ease: HUNTER_EASE_OUT,
                 }}
-                className="relative overflow-hidden rounded-2xl border border-cyan-300/32 bg-gradient-to-r from-[#0A1834]/95 via-[#09142B]/94 to-[#101334]/92 px-4 py-4 sm:px-6 sm:py-5 text-left"
+                className={`system-objective-card relative overflow-hidden rounded-2xl border border-cyan-300/32 bg-gradient-to-r from-[#0A1834]/95 via-[#09142B]/94 to-[#101334]/92 px-4 py-4 sm:px-6 sm:py-5 text-left ${
+                  progress.total !== null && progress.total > 0 && progress.completed >= progress.total
+                    ? 'is-complete'
+                    : ''
+                }`}
                 style={{
                   boxShadow: `inset 0 1px 0 rgba(186,230,253,0.18), 0 0 24px ${accentHex}14`,
                 }}
@@ -660,7 +760,7 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-start gap-3.5 min-w-0 flex-1">
                       <div
-                        className="mt-0.5 grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-cyan-300/35 bg-slate-950/75"
+                        className="objective-icon mt-0.5 grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-cyan-300/35 bg-slate-950/75"
                         style={{ boxShadow: `0 0 16px ${accentHex}28` }}
                       >
                         <Sparkles
@@ -734,7 +834,7 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
               className="grid grid-cols-3 divide-x divide-sky-300/14 rounded-xl border border-sky-300/18 bg-[#081228]/88 py-3 sm:py-3.5"
             >
               {/* LEVEL */}
-              <div className="flex items-center justify-center gap-2 sm:gap-3 px-2 sm:px-4">
+              <div className={`flex items-center justify-center gap-2 sm:gap-3 px-2 sm:px-4 ${statFlash.level ? 'system-stat-highlight' : ''}`}>
                 <ChevronsUp
                   className="h-5 w-5 shrink-0 text-cyan-300"
                   aria-hidden="true"
@@ -756,7 +856,7 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
               </div>
 
               {/* TOTAL XP */}
-              <div className="flex items-center justify-center gap-2 sm:gap-3 px-2 sm:px-4">
+              <div className={`flex items-center justify-center gap-2 sm:gap-3 px-2 sm:px-4 ${statFlash.xp ? 'system-stat-highlight' : ''}`}>
                 <Gem
                   className="h-5 w-5 shrink-0 text-amber-300"
                   aria-hidden="true"
@@ -779,7 +879,7 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
               </div>
 
               {/* STREAK */}
-              <div className="flex items-center justify-center gap-2 sm:gap-3 px-2 sm:px-4">
+              <div className={`flex items-center justify-center gap-2 sm:gap-3 px-2 sm:px-4 ${statFlash.streak ? 'system-stat-highlight' : ''}`}>
                 <Flame
                   className="h-5 w-5 shrink-0 text-amber-400"
                   aria-hidden="true"
@@ -836,6 +936,15 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                     {remainingBadgeText}
                   </button>
                 )}
+                {selectedMissionId && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedMissionId(null)}
+                    className="cursor-pointer font-mono text-[10px] text-cyan-300 underline"
+                  >
+                    Clear Focus
+                  </button>
+                )}
               </div>
 
               {tasksLoading && missions.length === 0 ? (
@@ -877,6 +986,7 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                     return (
                       <motion.li
                         key={item.id}
+                        data-system-reveal=""
                         initial={noAnim ? false : { opacity: 0, y: 8 }}
                         animate={{ opacity: 1, y: 0 }}
                         transition={
@@ -888,13 +998,17 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                                 ease: HUNTER_EASE_OUT,
                               }
                         }
-                        className="relative"
+                        className={`relative transition-opacity ${
+                          selectedMissionId && selectedMissionId !== item.id ? 'opacity-65' : ''
+                        }`}
                       >
                         <button
                           type="button"
                           title={item.title}
                           onClick={() => handleMissionRowActivate(item)}
-                          className={`ff-hunter-row group flex w-full min-w-0 min-h-[56px] cursor-pointer items-center gap-3 rounded-xl border px-3.5 py-2.5 sm:px-4 sm:py-3 text-left transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 ${
+                          className={`ff-hunter-row system-mission-interactive group flex w-full min-w-0 min-h-[56px] cursor-pointer items-center gap-3 rounded-xl border px-3.5 py-2.5 sm:px-4 sm:py-3 text-left transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 ${
+                            selectedMissionId === item.id ? 'is-selected' : ''
+                          } ${
                             justCompleted
                               ? 'border-emerald-400/45 bg-emerald-950/38'
                               : justAccepted
@@ -1003,7 +1117,7 @@ export const DailyMissionBriefingModal: React.FC<DailyMissionBriefingModalProps>
                 noAnim={noAnim}
                 rippleColor="rgba(255,255,255,0.65)"
                 onClick={onStartFocus}
-                className="relative flex w-full sm:flex-1 min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-xl px-6 py-3 font-mono text-xs sm:text-[13px] font-black uppercase tracking-[0.16em] text-slate-950 transition hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                className="system-start-button relative flex w-full sm:flex-1 min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-xl px-6 py-3 font-mono text-xs sm:text-[13px] font-black uppercase tracking-[0.16em] text-slate-950 transition hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
                 style={{
                   background: `linear-gradient(90deg, #0EA5E9 0%, ${accentHex} 50%, #38BDF8 100%)`,
                   boxShadow: `0 0 22px ${accentHex}44, inset 0 1px 0 rgba(255,255,255,0.65)`,

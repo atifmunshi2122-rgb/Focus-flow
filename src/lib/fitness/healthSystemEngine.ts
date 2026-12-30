@@ -2,6 +2,9 @@ import { WORKOUT_TEMPLATES, type BodyProfile, type FitnessStore, type WorkoutLog
 import type { HomeWorkoutStore } from '../homeWorkoutEngine.ts';
 import { getTodayDateString, DEFAULT_TIMEZONE } from '../dateTime.ts';
 
+import type { DynamicQuestRecord } from './dynamicQuestEngine.ts';
+import type { WeeklyDungeonRecord } from './weeklyDungeonEngine.ts';
+
 export type HealthEquipmentId =
   | 'bodyweight'
   | 'dumbbells'
@@ -62,6 +65,8 @@ export interface HealthSystemProfile {
   unitSystem: UnitSystem;
   soundEffects: boolean;
   timerTicking: boolean;
+  animationIntensity?: 'full' | 'reduced' | 'off';
+  animationSoundEnabled?: boolean;
   socialOptIn: boolean;
   cloudSyncConsent: boolean;
   customObjectiveTitle: string;
@@ -206,6 +211,16 @@ export interface HealthSystemState {
   dailyGoldEarnedByDate?: Record<string, number>;
   loggedRoutineIdsByDate?: Record<string, string[]>;
   unlockedAchievementIds?: string[];
+  awakeningCompleted?: boolean;
+  awakeningCompletedAt?: string;
+  persistedMilestoneDates?: Record<string, string | null>;
+  weeklyDungeonsByWeek?: Record<string, WeeklyDungeonRecord>;
+  dynamicQuestsByDate?: Record<string, DynamicQuestRecord[]>;
+  selectedEvolutionId?: string;
+  unlockedEvolutionIds?: string[];
+  selectedEnvironmentId?: string;
+  unlockedEnvironmentIds?: string[];
+  featuredAchievementIds?: string[];
   lastSyncedAt?: string;
 }
 
@@ -703,6 +718,8 @@ export function defaultHealthSystemProfile(fitnessProfile?: Partial<BodyProfile>
     unitSystem: 'metric',
     soundEffects: true,
     timerTicking: false,
+    animationIntensity: 'full',
+    animationSoundEnabled: false,
     socialOptIn: false,
     cloudSyncConsent: false,
     customObjectiveTitle: '15-min post-study walk or stretch',
@@ -734,6 +751,15 @@ export function defaultHealthSystemState(fitnessProfile?: Partial<BodyProfile>):
     dailyGoldEarnedByDate: {},
     loggedRoutineIdsByDate: {},
     unlockedAchievementIds: [],
+    awakeningCompleted: false,
+    persistedMilestoneDates: {},
+    weeklyDungeonsByWeek: {},
+    dynamicQuestsByDate: {},
+    selectedEvolutionId: 'evo_initiate',
+    unlockedEvolutionIds: [],
+    selectedEnvironmentId: 'env_awakening',
+    unlockedEnvironmentIds: [],
+    featuredAchievementIds: [],
   };
 }
 
@@ -796,6 +822,31 @@ export function migrateHealthSystemState(
     equippedItemIds: Array.isArray(parsed.equippedItemIds) ? parsed.equippedItemIds : [],
     purchaseHistory: Array.isArray(parsed.purchaseHistory) ? parsed.purchaseHistory : [],
     systemCoinsSpent: typeof parsed.systemCoinsSpent === 'number' ? Math.max(0, parsed.systemCoinsSpent) : 0,
+    awakeningCompleted: Boolean(parsed.awakeningCompleted),
+    awakeningCompletedAt: typeof parsed.awakeningCompletedAt === 'string' ? parsed.awakeningCompletedAt : undefined,
+    persistedMilestoneDates:
+      parsed.persistedMilestoneDates && typeof parsed.persistedMilestoneDates === 'object'
+        ? parsed.persistedMilestoneDates
+        : {},
+    weeklyDungeonsByWeek:
+      parsed.weeklyDungeonsByWeek && typeof parsed.weeklyDungeonsByWeek === 'object'
+        ? parsed.weeklyDungeonsByWeek
+        : {},
+    dynamicQuestsByDate:
+      parsed.dynamicQuestsByDate && typeof parsed.dynamicQuestsByDate === 'object'
+        ? parsed.dynamicQuestsByDate
+        : {},
+    selectedEvolutionId:
+      typeof parsed.selectedEvolutionId === 'string' ? parsed.selectedEvolutionId : 'evo_initiate',
+    unlockedEvolutionIds: Array.isArray(parsed.unlockedEvolutionIds) ? parsed.unlockedEvolutionIds : [],
+    selectedEnvironmentId:
+      typeof parsed.selectedEnvironmentId === 'string' ? parsed.selectedEnvironmentId : 'env_awakening',
+    unlockedEnvironmentIds: Array.isArray(parsed.unlockedEnvironmentIds)
+      ? parsed.unlockedEnvironmentIds
+      : [],
+    featuredAchievementIds: Array.isArray(parsed.featuredAchievementIds)
+      ? parsed.featuredAchievementIds.slice(0, 3)
+      : [],
   };
 }
 
@@ -1713,6 +1764,25 @@ export function previewBusyGapShift<
     shiftedBlocks,
     unchangedBlocks,
     overflowCount,
+  };
+}
+
+export function shouldTriggerFirstAwakening(
+  state: HealthSystemState,
+  isEditingExistingOnboarding: boolean
+): boolean {
+  return !isEditingExistingOnboarding && !state.awakeningCompleted;
+}
+
+export function markAwakeningCompleted(
+  state: HealthSystemState,
+  completedAtIso?: string
+): HealthSystemState {
+  if (state.awakeningCompleted) return state;
+  return {
+    ...state,
+    awakeningCompleted: true,
+    awakeningCompletedAt: completedAtIso || new Date().toISOString(),
   };
 }
 

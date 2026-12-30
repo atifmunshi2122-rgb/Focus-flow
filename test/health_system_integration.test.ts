@@ -22,9 +22,11 @@ import {
   HEALTH_SYSTEM_EXERCISES,
   HEALTH_SYSTEM_STORE_ITEMS,
   isBossUnlockEligible,
+  markAwakeningCompleted,
   migrateHealthSystemState,
   previewBusyGapShift,
   purchaseSystemStoreItem,
+  shouldTriggerFirstAwakening,
   toggleEquipSystemItem,
   validateHealthSystemBackupPayload,
   validateHexColor,
@@ -421,4 +423,16 @@ test('Health System P0 integrity: consistency streak, gap shift preview, student
   assert.equal(validateHexColor('00d4ff'), '#00d4ff');
   assert.equal(validateHexColor('#xyz'), null);
   assert.equal(validateHexColor('12345'), null);
+
+  // 5. Awakening first-time trigger & persistence helpers
+  const freshState = defaultHealthSystemState();
+  assert.equal(freshState.awakeningCompleted, false);
+  assert.equal(shouldTriggerFirstAwakening(freshState, false), true);
+  assert.equal(shouldTriggerFirstAwakening(freshState, true), false);
+
+  const awakened = markAwakeningCompleted(freshState, '2026-12-30T12:00:00.000Z');
+  assert.equal(awakened.awakeningCompleted, true);
+  assert.equal(awakened.awakeningCompletedAt, '2026-12-30T12:00:00.000Z');
+  assert.equal(shouldTriggerFirstAwakening(awakened, false), false);
+  assert.equal(markAwakeningCompleted(awakened, '2026-12-31T00:00:00.000Z'), awakened);
 });

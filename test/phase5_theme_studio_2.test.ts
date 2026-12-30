@@ -14,11 +14,30 @@ import { ThemeConfig } from '../src/types/theme.ts';
 test('Phase 5 — Theme Studio 2.0: Signature Themes Collection Integrity', () => {
   assert.equal(
     COMPLETE_THEME_COLLECTION.length,
-    21,
-    'COMPLETE_THEME_COLLECTION must contain all 21 distinct signature themes'
+    26,
+    'COMPLETE_THEME_COLLECTION must contain all 26 distinct signature themes'
+  );
+
+  // Top 6 featured pastel & modern themes must always appear first
+  assert.deepEqual(
+    COMPLETE_THEME_COLLECTION.slice(0, 6).map((t) => t.id),
+    [
+      'lavender_dream',
+      'midnight_pro',
+      'vanilla_classic',
+      'sakura_pink',
+      'forest_calm',
+      'cyber_ocean',
+    ]
   );
 
   const expectedNames = [
+    'Lavender Dream',
+    'Midnight Pro',
+    'Vanilla Classic',
+    'Sakura Pink',
+    'Forest Calm',
+    'Cyber Ocean',
     'Glassmorphism',
     'Liquid Glass',
     'Claymorphism',
@@ -32,7 +51,6 @@ test('Phase 5 — Theme Studio 2.0: Signature Themes Collection Integrity', () =
     'AMOLED Black',
     'Ocean Blue',
     'Sunset Gradient',
-    'Lavender Dream',
     'Emerald Forest',
     'Luxury Gold',
     'Frosted Crystal',
