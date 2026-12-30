@@ -1,56 +1,63 @@
-# FocusFlow — Hunter RPG XP Implementation Prompt
+# FocusFlow Hunter RPG XP Architecture — Implementation Prompt
 
-**Document Status:** Executable Implementation Blueprint Only (Do NOT execute until pending items in Section 8 of `HUNTER_RPG_XP_MASTER_SPEC_FINAL.md` are confirmed).  
-**Repository:** `https://github.com/atifmunshi2122-rgb/Focus-flow`
-
----
-
-## 1. Files to Inspect & Modify (Incremental Scope)
-- `src/features/gamification/xp-calculator.ts` (Pomodoro `1 XP/min`, min `5m`, no upper cap)
-- `src/features/gamification/reward-config.ts` (`UNIFIED_EXTRA_XP_REWARDS.study_revision: 10`)
-- `src/features/gamification/unified/unifiedRpgEngine.ts` & `server/unifiedRpgServerService.ts` (central XP ledger, Double XP boost state, 4-Pomodoro `+25 XP` daily bonus, Custom/Preset workout calculators, Health Quest & Weekly Dungeon XP bridges)
-- `server/routes/gamification.routes.ts` (server-derived validation for workouts, health quests, weekly dungeons, and Double XP activation)
-- `src/lib/fitness/weeklyDungeonEngine.ts` (`+25 / +50 / +75` Hunter XP on `DUNGEON_REWARDS`)
-- `src/lib/fitness/healthSystemEngine.ts` & `src/lib/fitnessEngine.ts` (Custom & Preset workout calculators, Quest claim -> Unified ledger)
-- `src/features/gamification/hunterSystemEngine.ts` (gradual deprecation of `150 + INT*2` and `+100 XP` 4-Pomodoro bonus under feature flag)
+**Authoritative Specification:** `HUNTER_RPG_XP_MASTER_SPEC_FINAL.md`  
+**Reset Addendum:** `HUNTER_RPG_GLOBAL_PROGRESSION_RESET_ADDENDUM.md`  
+**Stage A Review:** `STAGE_A_FINAL_CODE_REVIEW.md`  
+**Repository:** `https://github.com/atifmunshi2122-rgb/Focus-flow` (`Focus-flow-ai-lock`)  
 
 ---
 
-## 2. Central XP Ledger & Event ID Design
-All XP awards route through `server/unifiedRpgServerService.ts` with deterministic `eventId` keys stored in the idempotency ledger:
-- Pomodoro: `pomodoro:<sessionId>` (prevents Study-minute double count)
-- Pomodoro 4-Session Daily Bonus: `pomodoro_daily_bonus:<YYYY-MM-DD>`
-- Study Topic Mastery: `study_topic_mastery:<topicId>`
-- Study Revision: `study_revision:<topicId>:<occurrenceId>`
-- Aggregate Daily Study Goal: `study_daily_goal:<YYYY-MM-DD>`
-- Preset / Custom Workout: `workout:<workoutId>` (mutually exclusive: preset OR custom)
-- Daily Health Quest: `health_quest:<YYYY-MM-DD>:<questId>`
-- Weekly Dungeon: `weekly_dungeon:<weekStart>`
+## 1. Current State and Authorization Boundary
+
+- **Stage A (`feat/hunter-xp-stage-a` / `2540518`) currently has a `FAIL` verdict** in `STAGE_A_FINAL_CODE_REVIEW.md`.
+- **Do NOT start Stage B while Stage A has a `FAIL` verdict.**
+- The next authorized implementation step (when separately invoked) is **Stage A remediation only**.
+- **Global Fresh-Start Progression Reset** is approved as a specification/cutover requirement, but **production reset execution is NOT authorized**. Never execute a production migration, reset live user progression, or deploy without separate explicit user authorization.
 
 ---
 
-## 3. Incremental Implementation Tasks & Acceptance Criteria
+## 2. Mandatory Implementation Order
 
-1. **Pomodoro & Study XP (`xp-calculator.ts`, `reward-config.ts`):**
-   - Update `calculateFocusSessionXP(mins)` to `mins < 5 ? 0 : Math.round(mins)` (no upper cap).
-   - Update `study_revision` from `20` to `10`.
-   - Add 4-session daily bonus (`+25 XP`, once/day regardless of duration) in `unifiedRpgServerService.ts`.
-   - *Acceptance Criteria:* 25m = 25 XP; 300m = 300 XP; 4x25m = 125 XP; Study-linked Pomodoro awards `1 XP/min` once.
-2. **Custom & Preset Workout Calculators (`fitnessEngine.ts`, `unifiedRpgServerService.ts`):**
-   - Implement exact per-exercise rates (`Push-up 0.8`, `Squat 0.6`, `Pull-up 1.5`, `Plank 0.1/s`, `Running 10/km`, etc.), summing floating-point exercise XP and rounding once at workout total.
-   - Implement Preset category rewards (`Strength 40`, `Home 15`, `Cardio 25`, `Mobility 5`, `Recovery 0`).
-   - *Acceptance Criteria:* A workout cannot claim both preset and custom XP; incomplete exercises earn `0`.
-3. **Daily Health Quests & Weekly Dungeon XP (`healthSystemEngine.ts`, `weeklyDungeonEngine.ts`):**
-   - Bridge Daily Health Quest claims (`35/45/20/20/20/15`) and Weekly Dungeon clears (`+25/+50/+75` XP) to `unifiedRpgServerService` without altering Gaming Tokens or Boss Tickets.
-   - *Acceptance Criteria:* `DAILY_XP_CAP = 260` applies only to Health System bookkeeping; Weekly Dungeon XP ignores INT/Double XP.
-4. **Double XP Power-Up & Legacy Deprecation (After Confirming Pending Decisions):**
-   - Implement `READY -> ACTIVE (30m)` boost state in `unifiedRpgServerService`, excluding Dungeons, Achievements, and Health Quests.
-   - Gate legacy `hunterSystemEngine.ts` XP grants behind `UNIFIED_XP_ECONOMY_V2` feature flag with rollback capability.
-   - *Acceptance Criteria:* Existing user XP, levels, ranks, achievements, tokens, stones, tickets, and loot remain 100% intact; historical events never re-award.
+1. **Stage A — Unified XP Ledger + Global Session Lock + Remediation (CURRENT GATE: FAIL):**
+   - Fix all Critical/High findings in `STAGE_A_FINAL_CODE_REVIEW.md`:
+     - Remove `db.gamificationProfiles` mutation inside `adminDb.runTransaction`; sync `profile.totalXP` atomically with `unifiedState.character.overallXp`.
+     - Pass `xpLedgerCheckEventId` in `recordServerUnifiedEvent`.
+     - Validate `adjustsEventId` existence and reconcile `skillPointsTotal` in `recordServerCompensatingXpAdjustment`.
+     - Use deterministic `entryId`s derived from `eventId`; paginate archived `xp_ledger` entries in `getServerXpLedgerHistory`.
+     - Enforce explicit state transition matrix in `transitionGlobalActiveSessionLock` and validate `activityType`/`deviceId` in `acquireGlobalActiveSessionLock`.
+     - Harden `isProductionRuntime()` for non-Vercel `NODE_ENV=production` and make `firestore.rules` `match /gamification/{document=**}` recursive.
+     - Add real Firestore Emulator integration tests (concurrency, archival idempotency >500 events, cross-UID isolation, invalid session transitions).
+2. **Stage B — Pomodoro + Study + Dynamic Habit XP (BLOCKED until Stage A PASS):**
+   - Pomodoro: `1 XP` per whole verified active minute (`floor`), min `5m`, unlimited max, +25 XP 4-session daily bonus.
+   - Study: `1 XP` per whole verified active minute (min `1m`), topic mastery `+30`, revision `+10`, daily goal `+25`, streaks `30/75/300`, shared `pomodoro:<sessionId>` dedupe.
+   - Dynamic Habit XP: For `H` qualifying completed Habits on an account-local day, per-habit `min(5, 100 / H)`, daily total `min(5 * H, 100)`, excluded from Double XP and the 260 Health cap, deterministic append-only settlement, no invented Habit Streak milestones.
+3. **Stage C — Preset/Custom Workouts + Health Quests + Weekly Dungeon + 260 Health XP Cap:**
+   - Preset category rewards (`40 / 15 / 25 / 5 / 0`) vs Custom per-unit rates with single final rounding (mutually exclusive).
+   - Daily Health Quest bridges (`35 / 45 / 20 / 20 / 20 / 15`) and Weekly Dungeon Hunter XP (`25 / 50 / 75`) preserving existing tokens/tickets.
+   - Enforce `DAILY_XP_CAP = 260` strictly for Health XP (Workouts + Health Quests).
+4. **Stage D — Double XP + Legacy Multiplier Retirement:**
+   - 30 accumulated eligible active minutes (`READY -> ACTIVE`), proportional mid-session splitting, exact 4-activity allowlist, cross-midnight/cross-device persistence.
+   - Retire `INT * 2`, Monarch Aura XP, `doubleXpNextSession`, and Health Store `10%`/`25%` XP multipliers (converting Store items to non-XP perks while preserving purchases).
+5. **Stage E — Offline Checkpoints + Recovery + Security:**
+   - 15-second IndexedDB checkpoints, durable retry/backoff queue, multi-signal clock validation, `Needs Attention`, restricted self-recovery, crash/interrupted recovery, and global session lock recovery.
+6. **Stage F — Shadow Validation + Global Progression Reset + Safe Cutover:**
+   - Shadow validation comparing new-ledger outcomes with zero duplicate writers.
+   - Dedicated, versioned, idempotent **Global Fresh-Start Progression Reset** prerequisite (`progression_reset:<migrationVersion>:<uid>`): `Total XP = 0`, `Level = 1`, all achievements **LOCKED**, Rank/stage recomputed from Level 1 / `0 XP`, while preserving historical XP ledger entries, achievement audit history, wallet/coins, Gaming Tokens, Boss Tickets, inventory, purchases, and unrelated user data.
+   - **Execute production reset/cutover ONLY after separate explicit user authorization.**
 
 ---
 
-## 4. Verification & Test Suite Requirements
-- **Unit Tests:** Fractional Custom Workout rounding, Preset vs Custom mutual exclusion, Pomodoro `1 XP/min` + `+25 XP` 4-session bonus, Study shared-event dedupe, Weekly Dungeon XP, Double XP exclusions.
-- **Integration & Emulator Tests:** Concurrent/offline retry idempotency on `eventId`, cross-UID isolation, Firestore index verification for `unifiedRpgLedger` queries.
-- **Browser E2E:** Complete Pomodoro, Custom Workout, and Health Quest flows verifying updated UI XP without regressions.
+## 3. Global Fresh-Start Migration & Safety Rules
+
+- Supersedes all prior rules requiring preservation of old XP, Level, Rank, or achievement unlock states.
+- Preserve immutable historical XP ledger entries, permanent event-ID/idempotency archives, achievement audit history, coins/wallet, Gaming Tokens, Boss Tickets, Shadow Stones, inventory, purchases, accounts, settings/timezone, INT, and cosmetic ownership.
+- Prevent pre-reset historical XP or old achievement rewards from replaying into the new progression epoch; use epoch-scoped new achievement event IDs.
+- Require dry-run report (zero writes), verified recoverable backup/snapshot, bounded resumable per-user atomic batches, legacy writer shutdown, post-migration invariant checks, and rollback plan.
+
+---
+
+## 4. Acceptance & Verification Requirements
+
+- **Stage A Remediation Gate:** `npm run typecheck`, Stage A unit + Firestore Emulator concurrency/archival/transition tests, and `npm run test:rules` must all pass before Stage B begins.
+- **Global Reset Acceptance Tests (Isolated Test Fixtures Only):** Zero XP, Level 1, locked achievements, recomputed Rank/stage, independent per-user reset, idempotency on rerun, resumability, immutable pre-reset history, zero replay of old XP/rewards, unchanged wallet/tokens/tickets/inventory/purchases, legacy writer block, and dry-run zero-write verification.
+- **Strict Rules:** Never claim emulator verification from in-memory mock tests; never commit, push, deploy, or touch production user data without explicit authorization.
