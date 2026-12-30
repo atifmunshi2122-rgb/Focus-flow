@@ -887,10 +887,33 @@ html[data-enhanced-focus='true'] :focus-visible {
   transition: width 550ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-[data-motion="reduced"] .health-section-reveal {
+[data-motion="reduced"] .health-section-reveal,
+[data-micro="off"] .health-section-reveal {
   animation: none !important;
 }
 
-[data-motion="reduced"] .health-interactive-card:hover {
+[data-motion="reduced"] .health-interactive-card:hover,
+[data-micro="off"] .health-interactive-card:hover {
   transform: none !important;
+  box-shadow: none !important;
+}
+
+[data-micro="off"] .health-interactive-card,
+[data-micro="off"] .health-progress-fill,
+[data-micro="off"] .health-boss-hp-bar {
+  transition: none !important;
+}
+
+[data-holographic="off"] .system-hud-environment::before,
+[data-holographic="off"] .system-data-scanline,
+[data-holographic="off"] .system-popup-panel::before {
+  animation: none !important;
+  opacity: 0 !important;
+}
+
+[data-ambient="off"] .system-energy-background,
+[data-ambient="off"] .ff-hunter-ambient-scan,
+[data-ambient="off"] .ff-hunter-dust {
+  animation: none !important;
+  opacity: 0 !important;
 }
