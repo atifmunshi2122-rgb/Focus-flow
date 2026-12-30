@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useApp } from '../../context/AppContext.tsx';
 import { api } from '../../lib/api.ts';
@@ -119,6 +119,7 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
   const [categories, setCategories] = useState<ExpenseCategory[]>(() => clientDataCache.getCategories() || []);
   const [csvModalOpen, setCsvModalOpen] = useState(false);
   const [loading, setLoading] = useState(!hasCachedFinance);
+  const [customLoading, setCustomLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isStale, setIsStale] = useState<boolean>(false);
   const [filter, setFilter] = useState<string>('this_month');
@@ -127,6 +128,11 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
   const [showCustomRange, setShowCustomRange] = useState(false);
   const [rangeError, setRangeError] = useState<string | null>(null);
   const [breakdownModal, setBreakdownModal] = useState<'expense' | 'income' | null>(null);
+
+  const fetchSeqRef = useRef(0);
+  const inFlightKeyRef = useRef<string | null>(null);
+  const summaryRef = useRef<FinanceSummaryData | null>(null);
+  summaryRef.current = summary;
 
   // Filtered transactions for the active period
   const filteredExpenses = useMemo(() => {
@@ -176,11 +182,36 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
       .sort((a, b) => b.amountPaise - a.amountPaise);
   }, [filteredIncomes, summary]);
 
-  const fetchSummary = (f = filter, start?: string, end?: string) => {
-    if (!hasCachedFinance && !summary) {
+  const fetchSummary = (f = filter, start?: string, end?: string, forceRefresh = false) => {
+    if (f === 'custom') {
+      if (!start || !end) {
+        setRangeError('Please choose both start and end dates.');
+        return;
+      }
+      if (start > end) {
+        setRangeError('Start date must be before or equal to end date.');
+        return;
+      }
+    }
+
+    const requestKey = `${f}|${start || ''}|${end || ''}|${refreshKey}`;
+    if (!forceRefresh && inFlightKeyRef.current === requestKey) {
+      return;
+    }
+
+    const seq = ++fetchSeqRef.current;
+    inFlightKeyRef.current = requestKey;
+
+    if (!hasCachedFinance && !summaryRef.current) {
       setLoading(true);
+    } else if (summaryRef.current) {
+      setIsStale(true);
+    }
+    if (f === 'custom') {
+      setCustomLoading(true);
     }
     setLoadError(null);
+
     Promise.all([
       api.getFinanceSummary(f, start, end).catch(() => null),
       api.getExpenses().catch(() => clientDataCache.getExpenses() || []),
@@ -190,13 +221,16 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
       api.getCategories().catch(() => clientDataCache.getCategories() || []),
     ])
       .then(([sum, exps, incs, billsRes, subsRes, catsRes]) => {
+        // Discard out-of-order responses when user switched filters rapidly
+        if (seq !== fetchSeqRef.current) return;
+
         if (Array.isArray(billsRes)) setAllBills(billsRes);
         if (Array.isArray(subsRes)) setAllSubscriptions(subsRes);
         if (Array.isArray(catsRes)) setCategories(catsRes);
         if (sum) {
           setSummary(sum);
           setIsStale(false);
-        } else if (!summary) {
+        } else if (!summaryRef.current) {
           setLoadError('Failed to load financial summary. Please check your connection.');
         } else {
           setIsStale(true);
@@ -211,17 +245,26 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
         }
       })
       .catch((err) => {
+        if (seq !== fetchSeqRef.current) return;
         console.error('Failed to load finance overview:', err);
-        if (!summary) {
+        if (!summaryRef.current) {
           setLoadError('Failed to load financial data. Please check your network connection.');
         } else {
           setIsStale(true);
         }
       })
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (seq !== fetchSeqRef.current) return;
+        inFlightKeyRef.current = null;
+        setLoading(false);
+        setCustomLoading(false);
+      });
   };
 
   useEffect(() => {
+    if (filter === 'custom' && (!customStart || !customEnd || customStart > customEnd)) {
+      return;
+    }
     fetchSummary(filter, customStart, customEnd);
   }, [filter, refreshKey]);
 
@@ -246,7 +289,7 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
       return;
     }
     setRangeError(null);
-    fetchSummary('custom', customStart, customEnd);
+    fetchSummary('custom', customStart, customEnd, true);
   };
 
   const [moreFinanceOpen, setMoreFinanceOpen] = useState(false);
@@ -442,7 +485,7 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
                       className="w-auto px-2.5 py-1.5 text-xs"
                     />
                   </div>
-                  <ThemeButton type="submit" variant="primary" size="sm" loading={loading}>
+                  <ThemeButton type="submit" variant="primary" size="sm" loading={customLoading}>
                     Apply Range
                   </ThemeButton>
                 </div>

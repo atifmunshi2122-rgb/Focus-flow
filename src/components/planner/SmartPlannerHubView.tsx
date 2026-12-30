@@ -13,7 +13,8 @@ import { useApp } from '../../context/AppContext.tsx';
 import { api } from '../../lib/api.ts';
 import type { FocusSession, Task, TimeBlock } from '../../types/index.ts';
 import type { StudyExam, StudyRevision, StudySubject, StudyTopic } from '../../types/study.ts';
-import { DEFAULT_TIMEZONE, formatDateInTimezone } from '../../lib/dateTime.ts';
+import { DEFAULT_TIMEZONE, formatDateInTimezone, getZonedDateParts } from '../../lib/dateTime.ts';
+import { detectScheduleConflicts } from '../../lib/calendarConflict.ts';
 import {
   defaultStudyPlannerSettings,
   sanitizeStudyPlannerSettings,
@@ -58,6 +59,13 @@ export const SmartPlannerHubView: React.FC = () => {
   const [topics, setTopics] = useState<StudyTopic[]>([]);
   const [timeBlocks, setTimeBlocks] = useState<TimeBlock[]>([]);
   const [, setSyncingTimeBlocks] = useState(false);
+  const [failedSyncSessions, setFailedSyncSessions] = useState<PlannedStudySession[]>([]);
+  const [lastSyncStats, setLastSyncStats] = useState<{
+    synced: number;
+    skipped: number;
+    failed: number;
+    conflicts: number;
+  } | null>(null);
 
   const readPlannerSettings = (storageKey: string): StudyPlannerSettings => {
     if (settings?.studyPlannerSettings) {
@@ -172,7 +180,9 @@ export const SmartPlannerHubView: React.FC = () => {
 
   const syncPlannedSessionsToTimeBlocks = useCallback(
     async (sessionsToSync: PlannedStudySession[]) => {
-      if (sessionsToSync.length === 0) return;
+      if (sessionsToSync.length === 0) {
+        return { synced: 0, skipped: 0, failed: 0, conflicts: 0 };
+      }
       setSyncingTimeBlocks(true);
       try {
         const existingMarkers = new Set(
@@ -181,31 +191,63 @@ export const SmartPlannerHubView: React.FC = () => {
             .filter(Boolean)
         );
         const createdBlocks: TimeBlock[] = [];
+        const failedList: PlannedStudySession[] = [];
+        let skipped = 0;
+        let conflicts = 0;
+
         for (const sess of sessionsToSync) {
-          if (existingMarkers.has(sess.id)) continue;
+          if (existingMarkers.has(sess.id)) {
+            skipped += 1;
+            continue;
+          }
           const startD = new Date(sess.startAt);
           const endD = new Date(sess.endAt);
           const dateStr = formatDateInTimezone(startD, timezone);
-          const startMinute = startD.getHours() * 60 + startD.getMinutes();
-          const endMinute = Math.max(startMinute + 15, endD.getHours() * 60 + endD.getMinutes());
-          const matchedTask = tasks.find((t) => t.id === sess.taskId);
-          const created = await api.createTimeBlock({
-            date: dateStr,
-            title: matchedTask?.title || 'Planned Study Session',
+          const startParts = getZonedDateParts(startD, timezone);
+          const endParts = getZonedDateParts(endD, timezone);
+          const startMinute = startParts.hour * 60 + startParts.minute;
+          const endMinute = Math.max(startMinute + 15, endParts.hour * 60 + endParts.minute);
+
+          const foundConflicts = detectScheduleConflicts({
+            dateStr,
             startMinute,
             endMinute,
-            category: 'study',
-            taskId: sess.taskId || null,
-            completed: matchedTask?.status === 'completed',
-            notes: `[smart-planner:${sess.id}]`,
+            timeBlocks: [...timeBlocks, ...createdBlocks],
+            tasks,
           });
-          createdBlocks.push(created);
+          if (foundConflicts.some((c) => c.kind === 'time_block_overlap')) {
+            conflicts += 1;
+          }
+
+          const matchedTask = tasks.find((t) => t.id === sess.taskId);
+          try {
+            const created = await api.createTimeBlock({
+              date: dateStr,
+              title: matchedTask?.title || 'Planned Study Session',
+              startMinute,
+              endMinute,
+              category: 'study',
+              taskId: sess.taskId || null,
+              completed: matchedTask?.status === 'completed',
+              notes: `[smart-planner:${sess.id}]`,
+            });
+            createdBlocks.push(created);
+          } catch {
+            failedList.push(sess);
+          }
         }
         if (createdBlocks.length > 0) {
           setTimeBlocks((prev) => [...prev, ...createdBlocks]);
         }
-      } catch (err) {
-        console.warn('Smart Planner -> TimeBlock sync skipped:', err);
+        setFailedSyncSessions(failedList);
+        const stats = {
+          synced: createdBlocks.length,
+          skipped,
+          failed: failedList.length,
+          conflicts,
+        };
+        setLastSyncStats(stats);
+        return stats;
       } finally {
         setSyncingTimeBlocks(false);
       }
@@ -213,7 +255,7 @@ export const SmartPlannerHubView: React.FC = () => {
     [timeBlocks, tasks, timezone]
   );
 
-  const runAutoPlan = useCallback(() => {
+  const runAutoPlan = useCallback(async () => {
     const locked = plannedSessions.filter((s) => s.locked);
     const result = generateStudyPlan({
       tasks: studyTasks,
@@ -225,8 +267,23 @@ export const SmartPlannerHubView: React.FC = () => {
     });
     setPlannedSessions(result.sessions);
     setUnscheduled(result.unscheduled);
-    void syncPlannedSessionsToTimeBlocks(result.sessions);
-    showToast(`Generated & synced ${result.sessions.length} study session(s) to Time Blocks`, 'success');
+    const stats = await syncPlannedSessionsToTimeBlocks(result.sessions);
+    if (stats.failed > 0) {
+      showToast(
+        `Generated ${result.sessions.length} session(s): ${stats.synced} synced, ${stats.failed} failed (use Retry Sync).`,
+        'error'
+      );
+    } else if (stats.conflicts > 0) {
+      showToast(
+        `Synced ${stats.synced} session(s) (${stats.skipped} already synced, ${stats.conflicts} time conflict(s) detected).`,
+        'info'
+      );
+    } else {
+      showToast(
+        `Generated ${result.sessions.length} session(s) · ${stats.synced} synced, ${stats.skipped} skipped`,
+        'success'
+      );
+    }
   }, [plannedSessions, studyTasks, weekWindows, plannerSettings, timezone, showToast, syncPlannedSessionsToTimeBlocks]);
 
   useEffect(() => {

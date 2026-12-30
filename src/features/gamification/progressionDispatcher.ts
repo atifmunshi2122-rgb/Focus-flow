@@ -588,6 +588,10 @@ export async function emitVerifiedProgressionEvent(
       ? params.evidence.repetition ?? ''
       : params.eventType === 'STUDY_STREAK_MILESTONE'
       ? params.evidence.streakDays ?? ''
+      : params.eventType === 'TASK_COMPLETED' &&
+        typeof params.evidence.occurrenceDate === 'string' &&
+        params.evidence.occurrenceDate.trim()
+      ? params.evidence.occurrenceDate.trim()
       : params.eventType === 'HABIT_COMPLETED'
       ? (typeof params.evidence.dateStr === 'string' && params.evidence.dateStr.trim()
           ? params.evidence.dateStr.trim()

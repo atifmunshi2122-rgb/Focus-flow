@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -25,6 +25,10 @@ import { api } from '../../lib/api.ts';
 import { formatCurrency } from '../../lib/currency.ts';
 import { DEFAULT_TIMEZONE, getTodayDateString } from '../../lib/dateTime.ts';
 import { playAlertTone, playClickSound, playTaskCompleteSound } from '../../lib/sound.ts';
+import {
+  advanceHiitByElapsedSeconds,
+  advanceStretchByElapsedSeconds,
+} from '../../lib/fitnessTimers.ts';
 import type { SavingsGoal } from '../../types/index.ts';
 import {
   DESK_STRETCH_STEPS,
@@ -52,8 +56,9 @@ import {
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeSegmentedControl } from '../ui/ThemePrimitives.tsx';
 import HomeWorkoutHubView from './HomeWorkoutHubView.tsx';
 import { NutritionBudgetTab } from './NutritionBudgetTab.tsx';
+import { HealthSystemHub } from './system/HealthSystemHub.tsx';
 
-type FitnessSubTab = 'diet' | 'home_workout' | 'workouts' | 'hiit' | 'daily' | 'body';
+type FitnessSubTab = 'system' | 'diet' | 'home_workout' | 'workouts' | 'hiit' | 'daily' | 'body';
 
 export const FitnessHubView: React.FC = () => {
   const { user, firebaseUser, settings, currency, showToast, triggerRefresh } = useApp();
@@ -138,73 +143,139 @@ export const FitnessHubView: React.FC = () => {
   const [hiitRound, setHiitRound] = useState(1);
   const [hiitLeft, setHiitLeft] = useState(40);
   const [hiitRunning, setHiitRunning] = useState(false);
+  const hiitStateRef = useRef({
+    phase: hiitPhase,
+    round: hiitRound,
+    left: hiitLeft,
+    workSec: hiitWorkSec,
+    restSec: hiitRestSec,
+    rounds: hiitRounds,
+  });
+  hiitStateRef.current = {
+    phase: hiitPhase,
+    round: hiitRound,
+    left: hiitLeft,
+    workSec: hiitWorkSec,
+    restSec: hiitRestSec,
+    rounds: hiitRounds,
+  };
+  const hiitLastTickMsRef = useRef<number | null>(null);
+  const hiitCompletedAwardedRef = useRef(false);
 
   useEffect(() => {
-    if (!hiitRunning) return;
-    const targetMs = Date.now() + hiitLeft * 1000;
-    const id = window.setInterval(() => {
-      const next = Math.max(0, Math.ceil((targetMs - Date.now()) / 1000));
-      setHiitLeft(next);
-    }, 250);
-    return () => window.clearInterval(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hiitRunning, hiitPhase, hiitRound]);
-
-  useEffect(() => {
-    if (!hiitRunning || hiitLeft > 0) return;
-    if (hiitPhase === 'work') {
-      if (hiitRound >= hiitRounds) {
-        setHiitRunning(false);
-        playTaskCompleteSound(soundEnabled, soundVolume);
-        awardFitnessGamingBonus(uid, 2, 15);
-        persistStore((s) => ({
-          ...s,
-          totalFitnessTokensEarned: s.totalFitnessTokensEarned + 2,
-          totalBossDamageBoosted: s.totalBossDamageBoosted + 15,
-        }));
-        showToast('HIIT Session complete! +2 Arcade Tokens & +15 Boss Boost!', 'success');
-        return;
-      }
-      playAlertTone('bell', soundEnabled, soundVolume);
-      setHiitPhase('rest');
-      setHiitLeft(hiitRestSec);
-    } else {
-      playAlertTone('chime', soundEnabled, soundVolume);
-      setHiitPhase('work');
-      setHiitRound((r) => r + 1);
-      setHiitLeft(hiitWorkSec);
+    if (!hiitRunning) {
+      hiitLastTickMsRef.current = null;
+      return;
     }
-  }, [hiitRunning, hiitLeft, hiitPhase, hiitRound, hiitRounds, hiitWorkSec, hiitRestSec, soundEnabled, soundVolume, uid, showToast]);
+    hiitLastTickMsRef.current = Date.now();
+    hiitCompletedAwardedRef.current = false;
+
+    const tick = () => {
+      const lastMs = hiitLastTickMsRef.current ?? Date.now();
+      const elapsedSec = Math.floor((Date.now() - lastMs) / 1000);
+      if (elapsedSec <= 0) return;
+      hiitLastTickMsRef.current = lastMs + elapsedSec * 1000;
+
+      const cur = hiitStateRef.current;
+      const res = advanceHiitByElapsedSeconds({
+        phase: cur.phase,
+        round: cur.round,
+        leftSec: cur.left,
+        workSec: cur.workSec,
+        restSec: cur.restSec,
+        totalRounds: cur.rounds,
+        elapsedSec,
+      });
+
+      setHiitPhase(res.nextPhase);
+      setHiitRound(res.nextRound);
+      setHiitLeft(res.nextLeftSec);
+
+      if (res.completed) {
+        setHiitRunning(false);
+        if (!hiitCompletedAwardedRef.current) {
+          hiitCompletedAwardedRef.current = true;
+          playTaskCompleteSound(soundEnabled, soundVolume);
+          awardFitnessGamingBonus(uid, 2, 15);
+          persistStore((s) => ({
+            ...s,
+            totalFitnessTokensEarned: s.totalFitnessTokensEarned + 2,
+            totalBossDamageBoosted: s.totalBossDamageBoosted + 15,
+          }));
+          showToast('HIIT Session complete! +2 Arcade Tokens & +15 Boss Boost!', 'success');
+        }
+      } else if (res.phaseTransitions > 0) {
+        playAlertTone(res.nextPhase === 'rest' ? 'bell' : 'chime', soundEnabled, soundVolume);
+      }
+    };
+
+    const id = window.setInterval(tick, 250);
+    const onVis = () => {
+      if (document.visibilityState === 'visible') tick();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [hiitRunning, soundEnabled, soundVolume, uid, showToast]);
 
   // --- Desk Stretch Guide State ---
   const [stretchIdx, setStretchIdx] = useState(0);
   const [stretchLeft, setStretchLeft] = useState(DESK_STRETCH_STEPS[0].durationSeconds);
   const [stretchRunning, setStretchRunning] = useState(false);
+  const stretchStateRef = useRef({ idx: stretchIdx, left: stretchLeft });
+  stretchStateRef.current = { idx: stretchIdx, left: stretchLeft };
+  const stretchLastTickMsRef = useRef<number | null>(null);
+  const stretchCompletedRef = useRef(false);
 
   useEffect(() => {
-    if (!stretchRunning) return;
-    const targetMs = Date.now() + stretchLeft * 1000;
-    const id = window.setInterval(() => {
-      const next = Math.max(0, Math.ceil((targetMs - Date.now()) / 1000));
-      setStretchLeft(next);
-    }, 250);
-    return () => window.clearInterval(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stretchRunning, stretchIdx]);
-
-  useEffect(() => {
-    if (!stretchRunning || stretchLeft > 0) return;
-    if (stretchIdx + 1 < DESK_STRETCH_STEPS.length) {
-      const nextIdx = stretchIdx + 1;
-      setStretchIdx(nextIdx);
-      setStretchLeft(DESK_STRETCH_STEPS[nextIdx].durationSeconds);
-      playClickSound(soundEnabled, soundVolume);
-    } else {
-      setStretchRunning(false);
-      playTaskCompleteSound(soundEnabled, soundVolume);
-      showToast('Desk-stretch break complete! Posture & eyes refreshed.', 'success');
+    if (!stretchRunning) {
+      stretchLastTickMsRef.current = null;
+      return;
     }
-  }, [stretchRunning, stretchLeft, stretchIdx, soundEnabled, soundVolume, showToast]);
+    stretchLastTickMsRef.current = Date.now();
+    stretchCompletedRef.current = false;
+
+    const tick = () => {
+      const lastMs = stretchLastTickMsRef.current ?? Date.now();
+      const elapsedSec = Math.floor((Date.now() - lastMs) / 1000);
+      if (elapsedSec <= 0) return;
+      stretchLastTickMsRef.current = lastMs + elapsedSec * 1000;
+
+      const cur = stretchStateRef.current;
+      const res = advanceStretchByElapsedSeconds({
+        stepIdx: cur.idx,
+        leftSec: cur.left,
+        stepDurations: DESK_STRETCH_STEPS.map((s) => s.durationSeconds),
+        elapsedSec,
+      });
+
+      setStretchIdx(res.nextIdx);
+      setStretchLeft(res.nextLeftSec);
+
+      if (res.completed) {
+        setStretchRunning(false);
+        if (!stretchCompletedRef.current) {
+          stretchCompletedRef.current = true;
+          playTaskCompleteSound(soundEnabled, soundVolume);
+          showToast('Desk-stretch break complete! Posture & eyes refreshed.', 'success');
+        }
+      } else if (res.stepTransitions > 0) {
+        playClickSound(soundEnabled, soundVolume);
+      }
+    };
+
+    const id = window.setInterval(tick, 250);
+    const onVis = () => {
+      if (document.visibilityState === 'visible') tick();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [stretchRunning, soundEnabled, soundVolume, showToast]);
 
   // --- Derived Metrics ---
   const todayLog = store.dailyLogs[todayStr] || {
@@ -435,6 +506,7 @@ export const FitnessHubView: React.FC = () => {
             onChange={setSubTab}
             wrap
             options={[
+              { id: 'system', label: 'THE SYSTEM' },
               { id: 'diet', label: 'Diet & ₹ Budget' },
               { id: 'home_workout', label: 'Home (No Gear)' },
               { id: 'workouts', label: 'Gym & PRs' },
@@ -517,6 +589,15 @@ export const FitnessHubView: React.FC = () => {
       </ThemeCard>
 
       {/* TAB: DIET & ₹ BUDGET */}
+      {subTab === 'system' && (
+        <HealthSystemHub
+          uid={uid}
+          fitnessStore={store}
+          persistFitnessStore={persistStore}
+          onNavigateFitnessTab={(tab) => setSubTab(tab)}
+        />
+      )}
+
       {subTab === 'diet' && (
         <NutritionBudgetTab
           store={store}
@@ -1382,6 +1463,10 @@ export const FitnessHubView: React.FC = () => {
                 <div className="text-[10px] text-[var(--ff-text-muted)]">per day</div>
               </div>
             </div>
+
+            <p className="text-[11px] text-[var(--ff-text-muted)] leading-relaxed">
+              Informational estimates only (Mifflin-St Jeor BMR × activity multiplier; standard BMI ratio). Not a medical measurement, diagnosis, or prescription.
+            </p>
 
             {/* Weekly Check-in (Weight + Waist) */}
             <div className="pt-3 border-t border-[var(--ff-border-color)] flex flex-wrap items-end justify-between gap-3">

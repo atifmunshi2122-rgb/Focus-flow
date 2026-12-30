@@ -2,6 +2,62 @@ import type { NavTab } from '../context/AppContext.tsx';
 import { isTabVisibleInWorkspaceMode, type WorkspaceModeId } from './workspaceModes.ts';
 
 const prefetchedTabs = new Set<NavTab>();
+const readyTabs = new Set<NavTab>();
+const inFlightPrefetches = new Map<NavTab, Promise<void>>();
+
+interface RouteSwitchMetric {
+  tab: NavTab;
+  startedAt: number;
+  durationMs: number | null;
+  wasPrefetched: boolean;
+}
+
+let activeSwitch: { tab: NavTab; startedAt: number; wasPrefetched: boolean } | null = null;
+const recentSwitchMetrics: RouteSwitchMetric[] = [];
+const MAX_SWITCH_METRICS = 30;
+
+export function shouldSkipIdlePrefetch(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const conn = (navigator as Navigator & {
+    connection?: { saveData?: boolean; effectiveType?: string };
+  }).connection;
+  if (!conn) return false;
+  if (conn.saveData) return true;
+  if (conn.effectiveType === '2g' || conn.effectiveType === 'slow-2g') return true;
+  return false;
+}
+
+export function isRouteChunkReady(tab: NavTab): boolean {
+  return readyTabs.has(tab);
+}
+
+export function markRouteSwitchStart(tab: NavTab): void {
+  if (typeof performance === 'undefined') return;
+  activeSwitch = {
+    tab,
+    startedAt: performance.now(),
+    wasPrefetched: readyTabs.has(tab),
+  };
+}
+
+export function markRouteSwitchComplete(tab: NavTab): void {
+  if (typeof performance === 'undefined' || !activeSwitch || activeSwitch.tab !== tab) return;
+  const durationMs = Math.max(0, Math.round((performance.now() - activeSwitch.startedAt) * 100) / 100);
+  recentSwitchMetrics.push({
+    tab,
+    startedAt: activeSwitch.startedAt,
+    durationMs,
+    wasPrefetched: activeSwitch.wasPrefetched,
+  });
+  if (recentSwitchMetrics.length > MAX_SWITCH_METRICS) {
+    recentSwitchMetrics.shift();
+  }
+  activeSwitch = null;
+}
+
+export function getRouteSwitchMetrics(): RouteSwitchMetric[] {
+  return [...recentSwitchMetrics];
+}
 
 export const ROUTE_PREFETCHERS: Partial<Record<NavTab, () => Promise<unknown>>> = {
   daily_missions: () => import('../features/dailyMissionEngine/components/DailyMissionBoard.tsx'),
@@ -47,27 +103,38 @@ export function hasRoutePrefetcher(tab: NavTab): boolean {
 }
 
 export function prefetchRouteChunk(tab: NavTab): Promise<void> {
+  if (readyTabs.has(tab)) return Promise.resolve();
+  const existing = inFlightPrefetches.get(tab);
+  if (existing) return existing;
   if (prefetchedTabs.has(tab)) return Promise.resolve();
   const loader = ROUTE_PREFETCHERS[tab];
   if (!loader) return Promise.resolve();
+
   prefetchedTabs.add(tab);
-  return loader()
-    .then(() => undefined)
+  const promise = loader()
+    .then(() => {
+      readyTabs.add(tab);
+    })
     .catch(() => {
       prefetchedTabs.delete(tab);
+    })
+    .finally(() => {
+      inFlightPrefetches.delete(tab);
     });
+  inFlightPrefetches.set(tab, promise);
+  return promise;
 }
 
 export function prefetchCoreRoutesOnIdle(
   extraTabs: NavTab[] = [],
   workspaceMode: WorkspaceModeId = 'all'
 ): () => void {
-  if (typeof window === 'undefined') return () => {};
+  if (typeof window === 'undefined' || shouldSkipIdlePrefetch()) return () => {};
   const candidateTargets: NavTab[] = Array.from(
     new Set<NavTab>(['tasks', 'focus', 'finance', 'study', 'planner', ...extraTabs])
   )
     .filter((tab) => isTabVisibleInWorkspaceMode(tab, workspaceMode))
-    .slice(0, 4); // Cap idle prefetch batch to avoid saturating bandwidth on startup
+    .slice(0, 5); // Include planner alongside top 4 core routes without eager-loading the full app
 
   let cancelled = false;
   const runPrefetch = async () => {

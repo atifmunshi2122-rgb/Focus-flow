@@ -671,6 +671,9 @@ async function applyOfflineOutboxOp(userId: string, op: OfflineOutboxOperation):
     case 'delete_study_resource':
       await firestoreService.deleteStudyResource(userId, String(p.id));
       return;
+    case 'save_career_os':
+      await firestoreService.saveCareerOsState(userId, p);
+      return;
   }
 }
 
@@ -4041,6 +4044,27 @@ export const api = {
     withPrimaryRead(
       (uid) => firestoreService.getDoomscrollLogs(uid),
       () => request<DoomscrollTaxEntry[]>('/doomscroll-tax').catch(() => [])
+    ),
+
+  getCareerOsState: (): Promise<Record<string, unknown> | null> =>
+    withPrimaryRead(
+      (uid) => firestoreService.getCareerOsState(uid),
+      () => Promise.resolve(null)
+    ),
+
+  saveCareerOsState: (state: Record<string, unknown>): Promise<boolean> =>
+    withPrimaryWrite(
+      async (uid) => {
+        await firestoreService.saveCareerOsState(uid, { ...state, userId: uid });
+        return true;
+      },
+      () => Promise.resolve(false),
+      {
+        operationType: 'save_career_os',
+        dedupeKey: 'career_os_state',
+        payload: state,
+        optimisticResult: () => false,
+      }
     ),
 
   saveDoomscrollLog: (entry: DoomscrollTaxEntry): Promise<DoomscrollTaxEntry> =>

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Layers, Pause, Play, Plus, RotateCcw, SkipForward, Trash2 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { playAlertTone } from '../../lib/sound.ts';
@@ -44,13 +44,39 @@ export const MultiStageRoutineCard: React.FC = () => {
   const [stageIdx, setStageIdx] = useState(0);
   const [secLeft, setSecLeft] = useState((routines[0]?.stages[0]?.minutes || 45) * 60);
   const [running, setRunning] = useState(false);
+  const prevUidRef = useRef(uid);
 
   // Builder form
   const [newName, setNewName] = useState('');
   const [newStagesText, setNewStagesText] = useState('45m Theory, 5m Stretch, 40m Practice');
 
-  const activeRoutine = routines.find((r) => r.id === selectedId) || routines[0];
-  const currentStage = activeRoutine?.stages[stageIdx] || activeRoutine?.stages[0];
+  const safeRoutines = Array.isArray(routines) ? routines : [];
+  const activeRoutine = safeRoutines.find((r) => r.id === selectedId) || safeRoutines[0];
+  const currentStage = activeRoutine?.stages?.[stageIdx] || activeRoutine?.stages?.[0];
+
+  // Reset active routine runtime state when the authenticated account changes
+  useEffect(() => {
+    if (prevUidRef.current !== uid) {
+      prevUidRef.current = uid;
+      setRunning(false);
+      setStageIdx(0);
+      const first = safeRoutines[0];
+      setSelectedId(first?.id || '');
+      setSecLeft((first?.stages?.[0]?.minutes || 25) * 60);
+    }
+  }, [uid, safeRoutines]);
+
+  const handleDeleteRoutine = (targetId: string) => {
+    const remaining = safeRoutines.filter((x) => x.id !== targetId);
+    setRoutines(remaining);
+    if (activeRoutine && targetId === activeRoutine.id) {
+      setRunning(false);
+      setStageIdx(0);
+      const next = remaining[0];
+      setSelectedId(next?.id || '');
+      setSecLeft(next ? (next.stages?.[0]?.minutes || 25) * 60 : 0);
+    }
+  };
 
   useEffect(() => {
     if (!running) return;
@@ -155,10 +181,10 @@ export const MultiStageRoutineCard: React.FC = () => {
             >
               {r.name}
             </button>
-            {routines.length > 1 && (
+            {safeRoutines.length > 1 && (
               <button
                 type="button"
-                onClick={() => setRoutines((prev) => prev.filter((x) => x.id !== r.id))}
+                onClick={() => handleDeleteRoutine(r.id)}
                 className="p-1 text-[var(--ff-text-muted)] hover:text-[var(--ff-danger)]"
                 aria-label={`Delete ${r.name}`}
               >

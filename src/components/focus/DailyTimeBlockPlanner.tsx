@@ -390,6 +390,22 @@ export const DailyTimeBlockPlanner: React.FC = () => {
         </div>
       </div>
 
+      {!loading && blocks.length === 0 && (
+        <ThemeCard className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-0.5 text-xs">
+            <div className="font-bold text-[var(--ff-text-primary)]">
+              No time blocks scheduled for {selectedDate === todayStr ? 'today' : selectedDate}
+            </div>
+            <p className="text-[var(--ff-text-muted)]">
+              Click any hour row below or create your first time block to structure Deep Work, Study, or Admin sessions.
+            </p>
+          </div>
+          <ThemeButton variant="primary" size="sm" onClick={() => openCreateModal('09:00')} className="shrink-0">
+            <Plus className="w-4 h-4 mr-1" /> Create First Time Block
+          </ThemeButton>
+        </ThemeCard>
+      )}
+
       {/* Visual Hourly Timeline */}
       <ThemeCard noPadding className="overflow-hidden">
         <div ref={timelineScrollRef} className="divide-y ff-divider max-h-[640px] overflow-y-auto scrollbar-thin focus:outline-none" tabIndex={0}>

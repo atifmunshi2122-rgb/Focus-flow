@@ -9,6 +9,10 @@ import { getTodayDateString } from '../../lib/dateTime.ts';
 import { clientDataCache } from '../../lib/dataCache.ts';
 import { SmartSyllabusTaskModal } from '../study/SmartSyllabusTaskModal.tsx';
 import { syncStudyProgressFromTask } from '../../lib/study/studyTaskIntegration.ts';
+import {
+  resolveRecurringOccurrenceKey,
+  syncTaskAndStudyLifecycle,
+} from '../../lib/crossModuleSync.ts';
 import { emitVerifiedProgressionEvent } from '../../features/gamification/progressionDispatcher.ts';
 import { dispatchPersistedTopicTransition } from '../../features/gamification/topicProgressionBridge.ts';
 import {
@@ -377,6 +381,7 @@ export const TaskManager: React.FC = () => {
         setCelebratingTaskId(task.id);
         setTimeout(() => setCelebratingTaskId((curr) => (curr === task.id ? null : curr)), 1400);
         const ownerUid = activeUid;
+        const occurrenceDate = resolveRecurringOccurrenceKey(updated);
         void emitVerifiedProgressionEvent({
           ownerUid,
           eventType: 'TASK_COMPLETED',
@@ -386,6 +391,7 @@ export const TaskManager: React.FC = () => {
           evidence: {
             title: updated.title,
             timezone: settings?.timezone,
+            occurrenceDate,
             verified: true,
           },
         }).then((report) => {
@@ -400,9 +406,9 @@ export const TaskManager: React.FC = () => {
           }
         });
       }
-      // If task is linked to study syllabus, sync progress
+      // If task is linked to study syllabus, sync progress on both completion and reopen
       if (
-        nextStatus === 'completed' &&
+        (nextStatus === 'completed' || task.status === 'completed') &&
         (task.topicId || task.subjectCode || (task.subtasks && task.subtasks.length > 0))
       ) {
         void (async () => {
@@ -411,24 +417,16 @@ export const TaskManager: React.FC = () => {
               api.getStudyTopics(),
               api.getStudySubjects(),
             ]);
-            const progressRes = await syncStudyProgressFromTask(
-              updated,
+            await syncTaskAndStudyLifecycle({
+              uid: activeUid,
+              task: updated,
+              previousStatus: task.status,
               allTopics,
               allSubjects,
-              (t) => api.saveStudyTopic(t),
-              (s) => api.saveStudySubject(s)
-            );
-            const ownerUid = activeUid;
-            for (const tr of progressRes.transitions) {
-              void dispatchPersistedTopicTransition({
-                uid: ownerUid,
-                before: tr.before,
-                after: tr.after,
-                sourceModule: 'study_os',
-                occurredAt: tr.after.updatedAt,
-                timezone: settings?.timezone,
-              });
-            }
+              topicSaver: (t) => api.saveStudyTopic(t),
+              subjectSaver: (s) => api.saveStudySubject(s),
+              timezone: settings?.timezone,
+            });
           } catch (err) {
             console.error('Failed to sync study progress from task:', err);
           }
@@ -599,78 +597,137 @@ export const TaskManager: React.FC = () => {
     setIsBulkRunning(true);
     try {
       const targetDate = action === 'today' ? todayStr : addDaysIso(todayStr, 1);
+      const nowIso = new Date().toISOString();
+      const succeededTasks: Task[] = [];
+      const failedIds: string[] = [];
+
       if (action === 'delete') {
-        await Promise.all(targets.map((t) => api.deleteTask(t.id)));
-        showToast(`Moved ${targets.length} task(s) to Trash`, 'info');
+        const results = await Promise.allSettled(targets.map((t) => api.deleteTask(t.id)));
+        results.forEach((res, idx) => {
+          if (res.status === 'fulfilled') succeededTasks.push(targets[idx]);
+          else failedIds.push(targets[idx].id);
+        });
       } else if (action === 'important') {
-        targets.forEach((t) => persistImportantFlag(t.id, true));
-        await Promise.allSettled(targets.map((t) => api.updateTask(t.id, { important: true })));
-        showToast(`Marked ${targets.length} task(s) as Important`, 'success');
+        const results = await Promise.allSettled(
+          targets.map((t) => api.updateTask(t.id, { important: true }))
+        );
+        results.forEach((res, idx) => {
+          if (res.status === 'fulfilled') {
+            persistImportantFlag(targets[idx].id, true);
+            succeededTasks.push(res.value);
+          } else {
+            failedIds.push(targets[idx].id);
+          }
+        });
       } else if (action === 'complete') {
         const newlyCompleted = targets.filter((t) => t.status !== 'completed');
-        await Promise.all(targets.map((t) => api.updateTask(t.id, { status: 'completed' })));
-        const nowIso = new Date().toISOString();
-        for (const t of newlyCompleted) {
+        const newlyCompletedIds = new Set(newlyCompleted.map((t) => t.id));
+        const results = await Promise.allSettled(
+          targets.map((t) =>
+            t.status === 'completed'
+              ? Promise.resolve(t)
+              : api.updateTask(t.id, { status: 'completed' })
+          )
+        );
+        const newlyCompletedPairs: Array<{ before: Task; after: Task }> = [];
+        results.forEach((res, idx) => {
+          if (res.status === 'fulfilled') {
+            succeededTasks.push(res.value);
+            if (newlyCompletedIds.has(targets[idx].id)) {
+              newlyCompletedPairs.push({ before: targets[idx], after: res.value });
+            }
+          } else {
+            failedIds.push(targets[idx].id);
+          }
+        });
+
+        for (const pair of newlyCompletedPairs) {
+          const occurrenceDate = resolveRecurringOccurrenceKey(pair.after, nowIso);
           void emitVerifiedProgressionEvent({
             ownerUid: activeUid,
             eventType: 'TASK_COMPLETED',
             sourceModule: 'tasks',
-            sourceRecordId: t.id,
-            occurredAt: nowIso,
+            sourceRecordId: pair.after.id,
+            occurredAt: pair.after.completedAt || nowIso,
             evidence: {
-              title: t.title,
+              title: pair.after.title,
               timezone: settings?.timezone,
+              occurrenceDate,
               verified: true,
             },
           });
         }
-        const linkedTasks = newlyCompleted.filter(
-          (t) => t.topicId || t.subjectCode || (t.subtasks && t.subtasks.length > 0)
+
+        const linkedPairs = newlyCompletedPairs.filter(
+          (p) =>
+            p.after.topicId ||
+            p.after.subjectCode ||
+            (p.after.subtasks && p.after.subtasks.length > 0)
         );
-        if (linkedTasks.length > 0) {
+        if (linkedPairs.length > 0) {
           void (async () => {
             try {
               const [allTopics, allSubjects] = await Promise.all([
                 api.getStudyTopics(),
                 api.getStudySubjects(),
               ]);
-              for (const t of linkedTasks) {
-                const updatedTask = { ...t, status: 'completed' as const, completedAt: nowIso };
-                const progressRes = await syncStudyProgressFromTask(
-                  updatedTask,
+              for (const pair of linkedPairs) {
+                await syncTaskAndStudyLifecycle({
+                  uid: activeUid,
+                  task: pair.after,
+                  previousStatus: pair.before.status,
                   allTopics,
                   allSubjects,
-                  (tp) => api.saveStudyTopic(tp),
-                  (sb) => api.saveStudySubject(sb)
-                );
-                for (const tr of progressRes.transitions) {
-                  void dispatchPersistedTopicTransition({
-                    uid: activeUid,
-                    before: tr.before,
-                    after: tr.after,
-                    sourceModule: 'study_os',
-                    occurredAt: tr.after.updatedAt,
-                    timezone: settings?.timezone,
-                  });
-                }
+                  topicSaver: (tp) => api.saveStudyTopic(tp),
+                  subjectSaver: (sb) => api.saveStudySubject(sb),
+                  timezone: settings?.timezone,
+                });
               }
             } catch (err) {
               console.error('Failed to sync study progress from bulk complete:', err);
             }
           })();
         }
-        playTaskCompleteSound(settings?.soundEnabled ?? true, settings?.soundVolume);
-        showToast(`Completed ${targets.length} task(s)!`, 'success');
+        if (newlyCompletedPairs.length > 0) {
+          playTaskCompleteSound(settings?.soundEnabled ?? true, settings?.soundVolume);
+        }
       } else {
-        await Promise.all(targets.map((t) => api.updateTask(t.id, { dueDate: targetDate })));
-        showToast(`Rescheduled ${targets.length} task(s) to ${targetDate}`, 'success');
+        const results = await Promise.allSettled(
+          targets.map((t) => api.updateTask(t.id, { dueDate: targetDate }))
+        );
+        results.forEach((res, idx) => {
+          if (res.status === 'fulfilled') succeededTasks.push(res.value);
+          else failedIds.push(targets[idx].id);
+        });
       }
-      setSelectedIds([]);
-      setSelectionMode(false);
-      triggerRefresh();
-      loadTasks();
+
+      if (failedIds.length > 0) {
+        setSelectedIds(failedIds);
+        setSelectionMode(true);
+        showToast(
+          `${succeededTasks.length}/${targets.length} succeeded · ${failedIds.length} failed (still selected to retry)`,
+          succeededTasks.length > 0 ? 'info' : 'error'
+        );
+      } else {
+        setSelectedIds([]);
+        setSelectionMode(false);
+        const label =
+          action === 'delete'
+            ? `Moved ${succeededTasks.length} task(s) to Trash`
+            : action === 'important'
+            ? `Marked ${succeededTasks.length} task(s) as Important`
+            : action === 'complete'
+            ? `Completed ${succeededTasks.length} task(s)!`
+            : `Rescheduled ${succeededTasks.length} task(s) to ${targetDate}`;
+        showToast(label, action === 'delete' ? 'info' : 'success');
+      }
+
+      if (succeededTasks.length > 0) {
+        triggerRefresh();
+        loadTasks();
+      }
     } catch {
-      showToast('Bulk action failed for some tasks', 'error');
+      showToast('Bulk action failed', 'error');
     } finally {
       setIsBulkRunning(false);
     }

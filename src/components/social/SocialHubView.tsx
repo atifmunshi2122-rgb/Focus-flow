@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, Copy, KeyRound, LogOut, Lock, Search, Shield, Sparkles, User, Users } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { api } from '../../lib/api.ts';
@@ -86,6 +86,11 @@ export const SocialHubView: React.FC = () => {
   });
 
   const [selectedSquadId, setSelectedSquadId] = useState<string | null>(null);
+  const selectedSquadIdRef = useRef<string | null>(null);
+  selectedSquadIdRef.current = selectedSquadId;
+  const overviewSeqRef = useRef(0);
+  const squadSeqRef = useRef(0);
+  const prevSocialUidRef = useRef<string | null>(firebaseUser?.uid ?? null);
   const [customSquadSprintHours, setCustomSquadSprintHours] = useState<Record<string, number>>(() => {
     if (typeof window === 'undefined') return {};
     try {
@@ -109,13 +114,38 @@ export const SocialHubView: React.FC = () => {
   const [searchResults, setSearchResults] = useState<any[]>([]);
   const [selectedProfile, setSelectedProfile] = useState<SocialProfile | null>(null);
 
+  // Clear stale account social state immediately when signed-in account changes
+  useEffect(() => {
+    const nextUid = firebaseUser?.uid ?? null;
+    if (prevSocialUidRef.current !== nextUid) {
+      prevSocialUidRef.current = nextUid;
+      overviewSeqRef.current += 1;
+      squadSeqRef.current += 1;
+      setFriends([]);
+      setIncomingRequests([]);
+      setSquadInvitations([]);
+      setRoomInvitations([]);
+      setNotifications([]);
+      setActivities([]);
+      setSquads([]);
+      setFirestoreSquads([]);
+      setSquadMembers([]);
+      setChallenges([]);
+      setChatMessages([]);
+      setSelectedSquadId(null);
+      setActiveSessions([]);
+    }
+  }, [firebaseUser?.uid]);
+
   const loadOverview = useCallback(async () => {
+    const seq = ++overviewSeqRef.current;
     setLoading(true);
     try {
       const [data, fsSquads] = await Promise.all([
         api.getSocialOverview().catch(() => null),
         firebaseUser?.uid ? listUserSquads(firebaseUser.uid).catch(() => []) : Promise.resolve([]),
       ]);
+      if (seq !== overviewSeqRef.current) return;
 
       if (data) {
         setFriends(data.friends || []);
@@ -128,6 +158,7 @@ export const SocialHubView: React.FC = () => {
         if (data.privacy) setPrivacy(data.privacy);
       }
 
+      const currentSelected = selectedSquadIdRef.current;
       if (firebaseUser?.uid) {
         setFirestoreSquads(fsSquads);
         const mappedSquads: Array<SocialStudySquad & { myRole: string }> = fsSquads.map((s) => ({
@@ -143,21 +174,23 @@ export const SocialHubView: React.FC = () => {
           myRole: s.ownerUid === firebaseUser.uid ? 'owner' : 'member',
         }));
         setSquads(mappedSquads);
-        if (!selectedSquadId && mappedSquads.length > 0) {
+        if (!currentSelected && mappedSquads.length > 0) {
           setSelectedSquadId(mappedSquads[0].id);
-        } else if (selectedSquadId && !mappedSquads.some((s) => s.id === selectedSquadId)) {
+        } else if (currentSelected && !mappedSquads.some((s) => s.id === currentSelected)) {
           setSelectedSquadId(mappedSquads[0]?.id || null);
         }
       } else if (data?.squads) {
         setSquads(data.squads);
-        if (!selectedSquadId && data.squads.length > 0) {
+        if (!currentSelected && data.squads.length > 0) {
           setSelectedSquadId(data.squads[0].id);
         }
       }
     } finally {
-      setLoading(false);
+      if (seq === overviewSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [firebaseUser?.uid, selectedSquadId]);
+  }, [firebaseUser?.uid]);
 
   useEffect(() => {
     void loadOverview();
@@ -168,6 +201,7 @@ export const SocialHubView: React.FC = () => {
       setSquadMembers([]);
       return;
     }
+    const seq = ++squadSeqRef.current;
     const fsSquad = firestoreSquads.find((s) => s.id === selectedSquadId);
     if (firebaseUser?.uid && fsSquad) {
       void Promise.all([
@@ -175,6 +209,7 @@ export const SocialHubView: React.FC = () => {
         api.getFocusSessions().catch(() => []),
       ])
         .then(([memberProfiles, localSessions]) => {
+          if (seq !== squadSeqRef.current) return;
           const { weekKey } = getCurrentPeriodKeys(settings?.timezone);
           const ownStats = aggregateFocusStatsForLeaderboard({
             sessions: Array.isArray(localSessions) ? localSessions : [],
@@ -657,7 +692,14 @@ export const SocialHubView: React.FC = () => {
             </form>
           )}
 
-          {squads.length > 0 && (
+          {squads.length === 0 ? (
+            <div className="p-4 rounded-2xl bg-[var(--ff-surface-card)] border border-[var(--ff-border-color)] space-y-1.5 text-xs">
+              <h3 className="text-sm font-bold text-[var(--ff-text-primary)]">No Study Squads Yet</h3>
+              <p className="text-[var(--ff-text-muted)] leading-relaxed">
+                Create a squad above to generate a 6-character invite code for friends, or paste an invite code in &ldquo;Join Squad by Invite Code&rdquo; to study together.
+              </p>
+            </div>
+          ) : (
             <div className="p-4 rounded-2xl bg-[var(--ff-surface-card)] border border-[var(--ff-border-color)] space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-bold text-[var(--ff-text-primary)]">My Study Squads</h3>

@@ -310,6 +310,50 @@ export function buildOpportunityCsvExport(opportunities: OpportunityRecord[]): s
   return [header, ...rows].join('\n');
 }
 
+export function updateOpportunityStatus(
+  opportunities: OpportunityRecord[],
+  oppId: string,
+  nextStatus: OpportunityStatus,
+  nowIso: string = new Date().toISOString()
+): OpportunityRecord[] {
+  return opportunities.map((o) => {
+    if (o.id !== oppId) return o;
+    // Skip duplicate status history entries when the user selects the same status again.
+    if (o.status === nextStatus) return o;
+    return {
+      ...o,
+      status: nextStatus,
+      // Preserve the first applied date if the opportunity was previously marked applied.
+      submittedAt: o.submittedAt || (nextStatus === 'applied' ? nowIso : undefined),
+      statusHistory: [
+        ...o.statusHistory,
+        { status: nextStatus, at: nowIso, note: 'User-recorded update' },
+      ],
+      updatedAt: nowIso,
+    };
+  });
+}
+
+export function softDeleteOpportunity(
+  opportunities: OpportunityRecord[],
+  oppId: string,
+  nowIso: string = new Date().toISOString()
+): OpportunityRecord[] {
+  return opportunities.map((o) =>
+    o.id === oppId ? { ...o, deletedAt: nowIso, updatedAt: nowIso } : o
+  );
+}
+
+export function restoreOpportunity(
+  opportunities: OpportunityRecord[],
+  oppId: string,
+  nowIso: string = new Date().toISOString()
+): OpportunityRecord[] {
+  return opportunities.map((o) =>
+    o.id === oppId ? { ...o, deletedAt: null, updatedAt: nowIso } : o
+  );
+}
+
 export function buildOpportunityJsonBackup(store: OpportunityStore): Record<string, unknown> {
   return {
     format: 'focusflow-opportunity-os-v1',

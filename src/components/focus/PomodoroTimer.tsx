@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { TimerEngineMode, TimerMode, useApp } from '../../context/AppContext.tsx';
 import { useTimerStore } from '../../context/timerStore.ts';
+import { clientDataCache } from '../../lib/dataCache.ts';
 import {
   AmbientPreset,
   AmbientLayerId,
@@ -177,7 +178,10 @@ export const PomodoroTimer: React.FC = () => {
   } = useApp();
 
   const activeUid = firebaseUser?.uid || user?.id || 'guest';
-  const focusLoadSeqRef = useRef(0);
+  const sessionsSeqRef = useRef(0);
+  const goalsSeqRef = useRef(0);
+  const presetsSeqRef = useRef(0);
+  const interruptionsSeqRef = useRef(0);
   const lastFocusUidRef = useRef(activeUid);
 
   const userTimezone = settings?.timezone || DEFAULT_TIMEZONE;
@@ -357,53 +361,89 @@ export const PomodoroTimer: React.FC = () => {
     }
   }, [showPreferencesModal, pomodoroSettings]);
 
-  // Load authoritative focus sessions, goals, and presets scoped by activeUid
+  // Reset cached focus UI state immediately on account switch
   useEffect(() => {
-    let cancelled = false;
-    const seq = ++focusLoadSeqRef.current;
     if (lastFocusUidRef.current !== activeUid) {
       lastFocusUidRef.current = activeUid;
+      sessionsSeqRef.current += 1;
+      goalsSeqRef.current += 1;
+      presetsSeqRef.current += 1;
+      interruptionsSeqRef.current += 1;
       setSessions([]);
       setGoals([]);
       setPresets([]);
       setSessionInterruptions([]);
     }
+  }, [activeUid]);
 
-    Promise.all([
-      api.getFocusSessions().catch(() => [] as FocusSession[]),
-      api.getPomodoroGoals().catch(() => [] as PomodoroGoal[]),
-      api.getPomodoroPresets().catch(() => [] as PomodoroPreset[]),
-    ])
-      .then(([sessList, goalList, presetList]) => {
-        if (cancelled || seq !== focusLoadSeqRef.current) return;
+  // 1. Load Focus Sessions on account change or explicit refreshKey (decoupled from completedCycleCount, Goals, and Presets)
+  useEffect(() => {
+    let cancelled = false;
+    const seq = ++sessionsSeqRef.current;
+    api
+      .getFocusSessions()
+      .then((sessList) => {
+        if (cancelled || seq !== sessionsSeqRef.current) return;
         setSessions(sessList);
-        setGoals(goalList);
-        setPresets(presetList);
       })
       .catch(console.warn);
-
     return () => {
       cancelled = true;
     };
-  }, [activeUid, refreshKey, completedCycleCount]);
+  }, [activeUid, refreshKey]);
 
-  // Load interruptions for active session if any
+  // 2. Load Pomodoro Goals only when activeUid changes (mutations update state optimistically)
+  useEffect(() => {
+    let cancelled = false;
+    const seq = ++goalsSeqRef.current;
+    api
+      .getPomodoroGoals()
+      .then((goalList) => {
+        if (cancelled || seq !== goalsSeqRef.current) return;
+        setGoals(goalList);
+      })
+      .catch(console.warn);
+    return () => {
+      cancelled = true;
+    };
+  }, [activeUid]);
+
+  // 3. Load Pomodoro Presets only when activeUid changes (mutations update state optimistically)
+  useEffect(() => {
+    let cancelled = false;
+    const seq = ++presetsSeqRef.current;
+    api
+      .getPomodoroPresets()
+      .then((presetList) => {
+        if (cancelled || seq !== presetsSeqRef.current) return;
+        setPresets(presetList);
+      })
+      .catch(console.warn);
+    return () => {
+      cancelled = true;
+    };
+  }, [activeUid]);
+
+  // 4. Load interruptions only when activeUid or activeSessionId changes (never on isRunning pause/resume)
   useEffect(() => {
     if (!activeSessionId) {
       setSessionInterruptions([]);
       return;
     }
     let cancelled = false;
+    const seq = ++interruptionsSeqRef.current;
     api
       .listInterruptions(activeSessionId)
       .then((ints) => {
-        if (!cancelled) setSessionInterruptions(ints);
+        if (!cancelled && seq === interruptionsSeqRef.current) {
+          setSessionInterruptions(ints);
+        }
       })
       .catch(console.warn);
     return () => {
       cancelled = true;
     };
-  }, [activeSessionId, isRunning]);
+  }, [activeUid, activeSessionId]);
 
   const handleCreatePreset = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -807,6 +847,11 @@ export const PomodoroTimer: React.FC = () => {
   useEffect(() => {
     if (completedCycleCount > prevCycleCountRef.current) {
       prevCycleCountRef.current = completedCycleCount;
+      // Merge any newly recorded session from clientDataCache directly without re-fetching Goals/Presets
+      const cachedSessions = clientDataCache.getFocusSessions();
+      if (cachedSessions && cachedSessions.length > 0) {
+        setSessions(cachedSessions);
+      }
       setShowCelebration(true);
       const timer = setTimeout(() => setShowCelebration(false), 2400);
       return () => clearTimeout(timer);
@@ -984,10 +1029,27 @@ export const PomodoroTimer: React.FC = () => {
 
   const handleSavePreferences = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanFocus = Math.max(1, Math.min(180, Math.round(Number(prefFocus) || 25)));
-    const cleanShort = Math.max(1, Math.min(60, Math.round(Number(prefShortBreak) || 5)));
-    const cleanLong = Math.max(1, Math.min(90, Math.round(Number(prefLongBreak) || 15)));
-    const cleanInterval = Math.max(1, Math.min(12, Math.round(Number(prefInterval) || 4)));
+    const parsedFocus = Number(prefFocus);
+    const parsedShort = Number(prefShortBreak);
+    const parsedLong = Number(prefLongBreak);
+    const parsedInterval = Number(prefInterval);
+    const parsedVolume = Number(prefVolume);
+
+    const cleanFocus = Number.isFinite(parsedFocus) && parsedFocus > 0
+      ? Math.max(1, Math.min(180, Math.round(parsedFocus)))
+      : 25;
+    const cleanShort = Number.isFinite(parsedShort) && parsedShort > 0
+      ? Math.max(1, Math.min(60, Math.round(parsedShort)))
+      : 5;
+    const cleanLong = Number.isFinite(parsedLong) && parsedLong > 0
+      ? Math.max(1, Math.min(90, Math.round(parsedLong)))
+      : 15;
+    const cleanInterval = Number.isFinite(parsedInterval) && parsedInterval > 0
+      ? Math.max(1, Math.min(12, Math.round(parsedInterval)))
+      : 4;
+    const cleanVolume = Number.isFinite(parsedVolume)
+      ? Math.max(0, Math.min(100, Math.round(parsedVolume)))
+      : 70;
 
     await updatePomodoroSettings({
       focusDuration: cleanFocus,
@@ -997,7 +1059,7 @@ export const PomodoroTimer: React.FC = () => {
       autoStartBreaks: prefAutoBreak,
       autoStartFocus: prefAutoFocus,
       alertTone: prefTone,
-      soundVolume: Math.max(0, Math.min(100, Math.round(Number(prefVolume) || 70))),
+      soundVolume: cleanVolume,
       desktopNotifications: prefNotifications,
     });
 

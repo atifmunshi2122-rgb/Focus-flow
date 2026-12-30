@@ -41,9 +41,15 @@ export const StudyFlashcardsTab: React.FC<StudyFlashcardsTabProps> = ({
   const [dueOnly, setDueOnly] = useState(false);
   const [starredOnly, setStarredOnly] = useState(false);
   const [reviewing, setReviewing] = useState(false);
+  const [reviewError, setReviewError] = useState<{
+    cardId: string;
+    difficulty: 'easy' | 'medium' | 'hard';
+    message: string;
+  } | null>(null);
   const [importingCsv, setImportingCsv] = useState(false);
   const [showFormulaSheet, setShowFormulaSheet] = useState(false);
   const csvInputRef = useRef<HTMLInputElement | null>(null);
+  const reviewInFlightRef = useRef(false);
 
   const nowIso = new Date().toISOString();
   const activeCards = flashcards.filter((c) => {
@@ -77,18 +83,27 @@ export const StudyFlashcardsTab: React.FC<StudyFlashcardsTabProps> = ({
   };
 
   const handleDifficultyReview = async (difficulty: 'easy' | 'medium' | 'hard') => {
-    if (!currentCard) return;
+    if (!currentCard || reviewInFlightRef.current) return;
+    reviewInFlightRef.current = true;
     setReviewing(true);
+    setReviewError(null);
+    const wasDueOnly = dueOnly;
+    const countBefore = activeCards.length;
     try {
       await onReviewFlashcard(currentCard.id, difficulty);
       setFlipped(false);
-      handleNext();
+      if (wasDueOnly) {
+        // Reviewed due card drops out of dueOnly list, so the next due card shifts into safeIdx
+        setActiveIdx((prev) => (countBefore <= 1 ? 0 : Math.min(prev, countBefore - 2)));
+      } else {
+        handleNext();
+      }
     } catch (err) {
-      showToast?.(
-        err instanceof Error ? err.message : 'Failed to save flashcard review',
-        'error'
-      );
+      const msg = err instanceof Error ? err.message : 'Failed to save flashcard review';
+      setReviewError({ cardId: currentCard.id, difficulty, message: msg });
+      showToast?.(msg, 'error');
     } finally {
+      reviewInFlightRef.current = false;
       setReviewing(false);
     }
   };
@@ -433,6 +448,20 @@ export const StudyFlashcardsTab: React.FC<StudyFlashcardsTabProps> = ({
                 <RotateCcw className="w-3.5 h-3.5" />
                 <span>{flipped ? 'Click anywhere to return to question' : 'Click card to reveal answer'}</span>
               </div>
+            </div>
+          )}
+
+          {reviewError && currentCard && reviewError.cardId === currentCard.id && (
+            <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border border-rose-500/35 bg-rose-500/10 text-xs">
+              <span className="text-rose-300 font-medium">{reviewError.message}</span>
+              <ThemeButton
+                variant="secondary"
+                size="xs"
+                disabled={reviewing}
+                onClick={() => void handleDifficultyReview(reviewError.difficulty)}
+              >
+                Retry ({reviewError.difficulty})
+              </ThemeButton>
             </div>
           )}
 

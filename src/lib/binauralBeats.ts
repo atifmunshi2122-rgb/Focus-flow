@@ -52,6 +52,21 @@ class BinauralBeatsEngine {
   private isPlaying = false;
   private currentVolume = 0.3; // Default comfortable level
   private activePreset: BinauralPreset = BINAURAL_PRESETS[0];
+  private generation = 0;
+  private listeners = new Set<() => void>();
+
+  public subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private notify(): void {
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
 
   public getStatus() {
     return {
@@ -76,8 +91,9 @@ class BinauralBeatsEngine {
     this.initAudio();
     if (!this.audioCtx) return;
 
+    this.generation += 1;
     this.activePreset = preset;
-    this.currentVolume = Math.max(0, Math.min(1, volume));
+    this.currentVolume = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : this.currentVolume));
 
     const now = this.audioCtx.currentTime;
 
@@ -87,7 +103,7 @@ class BinauralBeatsEngine {
     // Master Gain Node for volume and clickless ramping
     this.gainNode = this.audioCtx.createGain();
     this.gainNode.gain.setValueAtTime(0.001, now);
-    this.gainNode.gain.linearRampToValueAtTime(this.currentVolume * 0.15, now + 0.5); // Attenuate pure sine waves safely
+    this.gainNode.gain.linearRampToValueAtTime(Math.max(0.0001, this.currentVolume * 0.15), now + 0.5);
 
     // Left Channel Oscillator (Carrier)
     this.oscLeft = this.audioCtx.createOscillator();
@@ -110,42 +126,66 @@ class BinauralBeatsEngine {
     this.oscLeft.start(now);
     this.oscRight.start(now);
     this.isPlaying = true;
+    this.notify();
   }
 
   public setVolume(volume: number) {
-    this.currentVolume = Math.max(0, Math.min(1, volume));
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : this.currentVolume));
+    this.currentVolume = clamped;
     if (this.gainNode && this.audioCtx) {
       const now = this.audioCtx.currentTime;
       this.gainNode.gain.cancelScheduledValues(now);
-      this.gainNode.gain.linearRampToValueAtTime(this.currentVolume * 0.15, now + 0.1);
+      this.gainNode.gain.linearRampToValueAtTime(Math.max(0.0001, this.currentVolume * 0.15), now + 0.1);
     }
+    this.notify();
   }
 
   public stop() {
-    if (!this.isPlaying) return;
+    if (!this.isPlaying && !this.oscLeft && !this.oscRight && !this.gainNode && !this.mergerNode) {
+      return;
+    }
 
-    if (this.gainNode && this.audioCtx) {
-      const now = this.audioCtx.currentTime;
-      this.gainNode.gain.cancelScheduledValues(now);
-      this.gainNode.gain.linearRampToValueAtTime(0.0001, now + 0.3);
+    // Capture exact node references for this generation so delayed cleanup
+    // can never stop/disconnect newer nodes or overwrite newer playing state.
+    const oldOscLeft = this.oscLeft;
+    const oldOscRight = this.oscRight;
+    const oldMerger = this.mergerNode;
+    const oldGain = this.gainNode;
+    const ctx = this.audioCtx;
+
+    this.oscLeft = null;
+    this.oscRight = null;
+    this.mergerNode = null;
+    this.gainNode = null;
+    this.isPlaying = false;
+    this.generation += 1;
+    this.notify();
+
+    if (oldGain && ctx) {
+      const now = ctx.currentTime;
+      oldGain.gain.cancelScheduledValues(now);
+      oldGain.gain.linearRampToValueAtTime(0.0001, now + 0.3);
     }
 
     setTimeout(() => {
       try {
-        this.oscLeft?.stop();
-        this.oscRight?.stop();
-        this.oscLeft?.disconnect();
-        this.oscRight?.disconnect();
-        this.mergerNode?.disconnect();
-        this.gainNode?.disconnect();
+        oldOscLeft?.stop();
+      } catch {
+        // already stopped
+      }
+      try {
+        oldOscRight?.stop();
+      } catch {
+        // already stopped
+      }
+      try {
+        oldOscLeft?.disconnect();
+        oldOscRight?.disconnect();
+        oldMerger?.disconnect();
+        oldGain?.disconnect();
       } catch {
         // cleanup ignore
       }
-      this.oscLeft = null;
-      this.oscRight = null;
-      this.mergerNode = null;
-      this.gainNode = null;
-      this.isPlaying = false;
     }, 350);
   }
 }

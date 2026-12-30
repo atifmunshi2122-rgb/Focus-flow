@@ -5222,6 +5222,26 @@ export const firestoreService = {
     }
   },
 
+  async getCareerOsState(userId: string): Promise<Record<string, unknown> | null> {
+    const p = `users/${userId}/career_os/state`;
+    try {
+      const snap = await getDoc(doc(db, p));
+      return snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.GET, p);
+      return null;
+    }
+  },
+
+  async saveCareerOsState(userId: string, state: Record<string, unknown>): Promise<void> {
+    const p = `users/${userId}/career_os/state`;
+    try {
+      await setDoc(doc(db, p), stripUndefined({ ...state, userId }), { merge: true });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, p);
+    }
+  },
+
   async clearDoomscrollLogs(userId: string): Promise<void> {
     const p = `users/${userId}/doomscroll_logs`;
     try {

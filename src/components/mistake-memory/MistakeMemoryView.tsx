@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   Brain,
@@ -58,6 +58,20 @@ export const MistakeMemoryView: React.FC = () => {
   const [correctAnswer, setCorrectAnswer] = useState('');
   const [editingLessonId, setEditingLessonId] = useState<string | null>(null);
   const [lessonDraft, setLessonDraft] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [pendingMemoryRecord, setPendingMemoryRecord] = useState<{
+    record: MistakeRecord;
+    sourceModule: MistakeSourceModule;
+    classification: MistakeClassification;
+    fallbackEventId: string;
+  } | null>(null);
+  const submitInFlightRef = useRef(false);
+  const draftEventIdRef = useRef<string | null>(null);
+
+  const resetDraftEventId = () => {
+    draftEventIdRef.current = null;
+  };
 
   useEffect(() => {
     setStore(loadMistakeMemoryStore(uid));
@@ -73,72 +87,148 @@ export const MistakeMemoryView: React.FC = () => {
     [store.records, todayStr]
   );
 
+  const syncRecordToPersonalMemory = async (
+    rec: MistakeRecord,
+    mod: MistakeSourceModule,
+    cls: MistakeClassification,
+    fallbackEventId: string
+  ) => {
+    const memStore = await hydratePersonalMemoryStore(uid);
+    const memCat =
+      mod === 'study_revision' || mod === 'exam_simulator' || mod === 'study_quiz'
+        ? 'Study Mistakes'
+        : mod === 'tasks_planner'
+        ? 'Repeated Task Misses'
+        : 'Lessons Learned';
+    const memRes = autoCaptureMemoryEvent(
+      memStore,
+      uid,
+      {
+        sourceEventId: rec.eventIds[rec.eventIds.length - 1] || fallbackEventId,
+        dedupeKey: rec.compositeKey,
+        title: rec.title,
+        content: rec.correctAnswer
+          ? `Correction: ${rec.correctAnswer}${rec.userAnswer ? ` (was: ${rec.userAnswer})` : ''}`
+          : rec.reason || rec.title,
+        category: memCat,
+        observationKind: 'observed',
+        topicId: rec.topicId,
+        tags: [mod, cls],
+      },
+      todayStr
+    );
+    if (memRes.captured) {
+      await savePersonalMemoryStoreAsync(uid, memRes.store);
+    }
+  };
+
+  const handleRetryPersonalMemorySync = async () => {
+    if (!pendingMemoryRecord || submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
+    setSubmitting(true);
+    setSyncError(null);
+    try {
+      await syncRecordToPersonalMemory(
+        pendingMemoryRecord.record,
+        pendingMemoryRecord.sourceModule,
+        pendingMemoryRecord.classification,
+        pendingMemoryRecord.fallbackEventId
+      );
+      setPendingMemoryRecord(null);
+      showToast('Personal Memory synced successfully', 'success');
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : 'Failed to sync with Personal Memory');
+      showToast('Personal Memory sync failed again. Please retry.', 'error');
+    } finally {
+      submitInFlightRef.current = false;
+      setSubmitting(false);
+    }
+  };
+
   const handleAddManual = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitInFlightRef.current) return;
     if (!title.trim()) {
       showToast('Enter a mistake title', 'error');
       return;
     }
-    const now = new Date().toISOString();
-    const res = captureMistakeEvent(
-      store,
-      {
-        eventId: `ev_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        userId: uid,
-        sourceModule,
-        sourceRecordId: `manual_${Date.now()}`,
-        classification,
-        evidenceLevel: 'user_confirmed',
-        topicId: topicName.trim() ? topicName.trim().toLowerCase().replace(/\s+/g, '_') : undefined,
-        topicName: topicName.trim() || undefined,
-        title: title.trim(),
-        userAnswer: userAnswer.trim() || undefined,
-        correctAnswer: correctAnswer.trim() || undefined,
-        occurredAt: now,
-      },
-      todayStr
-    );
-    persist(res.store);
-    if ((res.action === 'created' || res.action === 'repeated') && res.record) {
-      const rec = res.record;
-      const memStore = await hydratePersonalMemoryStore(uid);
-      const memCat =
-        sourceModule === 'study_revision' || sourceModule === 'exam_simulator' || sourceModule === 'study_quiz'
-          ? 'Study Mistakes'
-          : sourceModule === 'tasks_planner'
-          ? 'Repeated Task Misses'
-          : 'Lessons Learned';
-      const memRes = autoCaptureMemoryEvent(
-        memStore,
-        uid,
+
+    submitInFlightRef.current = true;
+    setSubmitting(true);
+    setSyncError(null);
+
+    try {
+      const now = new Date().toISOString();
+      if (!draftEventIdRef.current) {
+        draftEventIdRef.current = `ev_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      }
+      const eventId = draftEventIdRef.current;
+
+      const res = captureMistakeEvent(
+        store,
         {
-          sourceEventId: rec.eventIds[rec.eventIds.length - 1] || now,
-          dedupeKey: rec.compositeKey,
-          title: rec.title,
-          content: rec.correctAnswer
-            ? `Correction: ${rec.correctAnswer}${rec.userAnswer ? ` (was: ${rec.userAnswer})` : ''}`
-            : rec.reason || rec.title,
-          category: memCat,
-          observationKind: 'observed',
-          topicId: rec.topicId,
-          tags: [sourceModule, classification],
+          eventId,
+          userId: uid,
+          sourceModule,
+          sourceRecordId: `manual_${eventId}`,
+          classification,
+          evidenceLevel: 'user_confirmed',
+          topicId: topicName.trim() ? topicName.trim().toLowerCase().replace(/\s+/g, '_') : undefined,
+          topicName: topicName.trim() || undefined,
+          title: title.trim(),
+          userAnswer: userAnswer.trim() || undefined,
+          correctAnswer: correctAnswer.trim() || undefined,
+          occurredAt: now,
         },
         todayStr
       );
-      if (memRes.captured) {
-        await savePersonalMemoryStoreAsync(uid, memRes.store);
+
+      if (res.action === 'ignored_duplicate') {
+        showToast('Already recorded — duplicate submission ignored', 'info');
+        return;
       }
+
+      persist(res.store);
+
+      if ((res.action === 'created' || res.action === 'repeated') && res.record) {
+        try {
+          await syncRecordToPersonalMemory(res.record, sourceModule, classification, now);
+          setPendingMemoryRecord(null);
+        } catch (err) {
+          setPendingMemoryRecord({
+            record: res.record,
+            sourceModule,
+            classification,
+            fallbackEventId: now,
+          });
+          setSyncError(
+            err instanceof Error ? err.message : 'Mistake saved locally, but Personal Memory sync failed.'
+          );
+          draftEventIdRef.current = null;
+          setTitle('');
+          setTopicName('');
+          setUserAnswer('');
+          setCorrectAnswer('');
+          showToast('Mistake saved, but Personal Memory sync failed. Use Retry Sync.', 'error');
+          return;
+        }
+      }
+
+      draftEventIdRef.current = null;
+      setTitle('');
+      setTopicName('');
+      setUserAnswer('');
+      setCorrectAnswer('');
+      showToast(
+        res.action === 'repeated'
+          ? 'Repeated mistake detected — occurrence count incremented!'
+          : 'Mistake note created',
+        'success'
+      );
+    } finally {
+      submitInFlightRef.current = false;
+      setSubmitting(false);
     }
-    setTitle('');
-    setTopicName('');
-    setUserAnswer('');
-    setCorrectAnswer('');
-    showToast(
-      res.action === 'repeated'
-        ? 'Repeated mistake detected — occurrence count incremented!'
-        : 'Mistake note created',
-      'success'
-    );
   };
 
   const handleReview = (mistakeId: string, outcome: ReviewOutcome) => {
@@ -250,10 +340,20 @@ export const MistakeMemoryView: React.FC = () => {
             Record a Mistake Note (Manual / User-Confirmed)
           </h3>
           <form onSubmit={handleAddManual} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
-            <ThemeInput placeholder="Title (e.g. Forgot base case in DFS) *" value={title} onChange={(e) => setTitle(e.target.value)} />
+            <ThemeInput
+              placeholder="Title (e.g. Forgot base case in DFS) *"
+              value={title}
+              onChange={(e) => {
+                resetDraftEventId();
+                setTitle(e.target.value);
+              }}
+            />
             <select
               value={sourceModule}
-              onChange={(e) => setSourceModule(e.target.value as MistakeSourceModule)}
+              onChange={(e) => {
+                resetDraftEventId();
+                setSourceModule(e.target.value as MistakeSourceModule);
+              }}
               className="h-10 rounded-xl px-3 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
             >
               <option value="manual">Manual Entry</option>
@@ -265,7 +365,10 @@ export const MistakeMemoryView: React.FC = () => {
             </select>
             <select
               value={classification}
-              onChange={(e) => setClassification(e.target.value as MistakeClassification)}
+              onChange={(e) => {
+                resetDraftEventId();
+                setClassification(e.target.value as MistakeClassification);
+              }}
               className="h-10 rounded-xl px-3 ff-input border border-[var(--ff-border-color)] text-[var(--ff-text-primary)]"
             >
               <option value="learning_mistake">Learning Mistake</option>
@@ -273,13 +376,44 @@ export const MistakeMemoryView: React.FC = () => {
               <option value="incorrect_input">Incorrect Input</option>
               <option value="user_confirmed">User Confirmed</option>
             </select>
-            <ThemeInput placeholder="Topic Name (for repeat matching)" value={topicName} onChange={(e) => setTopicName(e.target.value)} />
-            <ThemeInput placeholder="Your Answer (optional)" value={userAnswer} onChange={(e) => setUserAnswer(e.target.value)} />
-            <ThemeInput placeholder="Correct Answer (optional)" value={correctAnswer} onChange={(e) => setCorrectAnswer(e.target.value)} />
-            <ThemeButton type="submit" variant="primary" size="sm">
-              <Plus className="w-4 h-4" /> Save Mistake Note
+            <ThemeInput
+              placeholder="Topic Name (for repeat matching)"
+              value={topicName}
+              onChange={(e) => {
+                resetDraftEventId();
+                setTopicName(e.target.value);
+              }}
+            />
+            <ThemeInput
+              placeholder="Your Answer (optional)"
+              value={userAnswer}
+              onChange={(e) => {
+                resetDraftEventId();
+                setUserAnswer(e.target.value);
+              }}
+            />
+            <ThemeInput
+              placeholder="Correct Answer (optional)"
+              value={correctAnswer}
+              onChange={(e) => {
+                resetDraftEventId();
+                setCorrectAnswer(e.target.value);
+              }}
+            />
+            <ThemeButton type="submit" variant="primary" size="sm" disabled={submitting}>
+              <Plus className="w-4 h-4" /> {submitting ? 'Saving...' : 'Save Mistake Note'}
             </ThemeButton>
           </form>
+          {syncError && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-200">
+              <span>{syncError}</span>
+              {pendingMemoryRecord && (
+                <ThemeButton variant="secondary" size="sm" disabled={submitting} onClick={handleRetryPersonalMemorySync}>
+                  <RotateCcw className="w-3.5 h-3.5" /> Retry Sync
+                </ThemeButton>
+              )}
+            </div>
+          )}
           <p className="text-[11px] text-[var(--ff-text-muted)]">
             System/network errors are never logged as personal mistakes. Unknown causes remain explicitly marked &ldquo;Reason not recorded&rdquo;.
           </p>

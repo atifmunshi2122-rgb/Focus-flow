@@ -10,6 +10,7 @@ import {
 } from '../../lib/sheetHub/sheetStudySyncService.ts';
 import { triggerStudyRoomEmote } from '../../lib/leaderboardService.ts';
 import { emitVerifiedProgressionEvent } from '../../features/gamification/progressionDispatcher.ts';
+import { syncLinkedTasksFromStudyTopic } from '../../lib/crossModuleSync.ts';
 import { dispatchPersistedTopicTransition } from '../../features/gamification/topicProgressionBridge.ts';
 import { crossReferenceStudySkillNodes } from '../../features/gamification/hunterSystemEngine.ts';
 import { buildStudySkillTreesFromSyllabus } from '../../lib/skillTreeEngine.ts';
@@ -672,6 +673,16 @@ export const StudyView: React.FC = () => {
       const activeUserId = firebaseUser?.uid || user?.id || 'usr_guest';
       const subject = subjects.find((s) => s.code === updated.subjectCode);
       if (wasCompleted !== isCompleted) {
+        void api
+          .getTasks()
+          .then((allTasks) =>
+            syncLinkedTasksFromStudyTopic({
+              topic: updated,
+              tasks: allTasks,
+              updateTaskFn: (id, patch) => api.updateTask(id, patch),
+            })
+          )
+          .catch(() => undefined);
         if (isCompleted) {
           const nextTopics = topics.map((t) => (t.id === topicId ? updated : t));
           const skillNodes = buildStudySkillTreesFromSyllabus(subjects, nextTopics).subjectTrees.flatMap(
@@ -1533,9 +1544,10 @@ export const StudyView: React.FC = () => {
   const handleReviewFlashcard = async (cardId: string, diff: 'easy' | 'medium' | 'hard') => {
     try {
       const updated = await api.reviewStudyFlashcard(cardId, diff);
-      if (updated) {
-        setFlashcards((prev) => prev.map((c) => (c.id === cardId ? updated : c)));
+      if (!updated) {
+        throw new Error('Could not save flashcard review. Please retry.');
       }
+      setFlashcards((prev) => prev.map((c) => (c.id === cardId ? updated : c)));
       playStudyMilestoneSound(settings?.soundEnabled ?? true, settings?.soundVolume);
       showToast(
         diff === 'easy' ? 'Card Mastered!' : diff === 'medium' ? 'Review Logged!' : 'Needs Revision!',
@@ -1543,6 +1555,7 @@ export const StudyView: React.FC = () => {
       );
     } catch (err) {
       console.error(err);
+      throw err instanceof Error ? err : new Error('Failed to save flashcard review');
     }
   };
 

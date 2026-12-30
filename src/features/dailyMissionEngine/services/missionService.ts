@@ -3,6 +3,11 @@ import { clientDataCache } from '../../../lib/dataCache.ts';
 import { googleCalendarClient } from '../../../lib/googleCalendarService.ts';
 import { emitVerifiedProgressionEvent } from '../../gamification/progressionDispatcher.ts';
 import {
+  resolveRecurringOccurrenceKey,
+  syncLinkedTasksFromStudyTopic,
+  syncTaskAndStudyLifecycle,
+} from '../../../lib/crossModuleSync.ts';
+import {
   acceptQuest,
   loadSystemPopupState,
 } from '../../gamification/systemPopup/systemPopupStore.ts';
@@ -519,6 +524,7 @@ export function createSourceCompletionDeps(
         status: 'completed',
         completedAt: nowIso,
       });
+      const occurrenceDate = resolveRecurringOccurrenceKey(updated, nowIso);
       await emitVerifiedProgressionEvent({
         ownerUid: userId,
         eventType: 'TASK_COMPLETED',
@@ -528,9 +534,27 @@ export function createSourceCompletionDeps(
         evidence: {
           title: updated.title,
           timezone,
+          occurrenceDate,
           verified: true,
         },
       }).catch(() => undefined);
+
+      if (updated.topicId || updated.subjectCode || (updated.subtasks && updated.subtasks.length > 0)) {
+        const [allTopics, allSubjects] = await Promise.all([
+          api.getStudyTopics(),
+          api.getStudySubjects(),
+        ]);
+        await syncTaskAndStudyLifecycle({
+          uid: userId,
+          task: updated,
+          previousStatus: 'todo',
+          allTopics,
+          allSubjects,
+          topicSaver: (t) => api.saveStudyTopic(t),
+          subjectSaver: (s) => api.saveStudySubject(s),
+          timezone,
+        }).catch(() => undefined);
+      }
     },
 
     async completeStudyTopicStage(topicId, stage) {
@@ -560,6 +584,13 @@ export function createSourceCompletionDeps(
             timezone,
             verified: true,
           },
+        }).catch(() => undefined);
+
+        const tasks = await api.getTasks().catch(() => []);
+        await syncLinkedTasksFromStudyTopic({
+          topic: patched,
+          tasks,
+          updateTaskFn: (id, patch) => api.updateTask(id, patch),
         }).catch(() => undefined);
       }
     },

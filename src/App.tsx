@@ -28,7 +28,12 @@ import { UnifiedDashboard } from './components/dashboard/UnifiedDashboard.tsx';
 import { PomodoroTimer } from './components/focus/PomodoroTimer.tsx';
 import { getStyleDefinition } from './theme/stylesRegistry.ts';
 import { ThemeButton } from './components/ui/ThemePrimitives.tsx';
-import { prefetchCoreRoutesOnIdle } from './lib/routePrefetcher.ts';
+import {
+  markRouteSwitchComplete,
+  markRouteSwitchStart,
+  prefetchCoreRoutesOnIdle,
+  prefetchRouteChunk,
+} from './lib/routePrefetcher.ts';
 import { loadWorkspaceMode } from './lib/workspaceModes.ts';
 import { applyAccessibilityPrefsToDom, loadAccessibilityPrefs } from './lib/accessibilityPreferences.ts';
 import { MotionPage } from './components/ui/MotionPrimitives.tsx';
@@ -648,6 +653,15 @@ const MainContent: React.FC = () => {
     return prefetchCoreRoutesOnIdle([], activeMode);
   }, [firebaseUser?.uid, user?.id]);
 
+  // Lightweight route-switch timing instrumentation
+  useEffect(() => {
+    markRouteSwitchStart(currentTab);
+    const rafId = window.requestAnimationFrame(() => {
+      markRouteSwitchComplete(currentTab);
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [currentTab]);
+
   // PWA Service Worker Update Banner detection
   const [waitingSw, setWaitingSw] = useState<ServiceWorker | null>(null);
   useEffect(() => {
@@ -912,6 +926,9 @@ const MainContent: React.FC = () => {
                     setCurrentTab(def.id);
                     setMobileMoreOpen(false);
                   }}
+                  onPointerEnter={() => prefetchRouteChunk(def.id)}
+                  onTouchStart={() => prefetchRouteChunk(def.id)}
+                  onFocus={() => prefetchRouteChunk(def.id)}
                   className="relative flex flex-col items-center justify-center flex-1 py-1.5 px-1 min-h-[48px] rounded-xl transition-all"
                   style={{
                     color: isActive ? 'var(--ff-accent-text)' : 'var(--ff-text-muted)',
@@ -1067,6 +1084,9 @@ const MainContent: React.FC = () => {
                           setCurrentTab(shortcut.id);
                           setMobileMoreOpen(false);
                         }}
+                        onPointerEnter={() => prefetchRouteChunk(shortcut.id)}
+                        onTouchStart={() => prefetchRouteChunk(shortcut.id)}
+                        onFocus={() => prefetchRouteChunk(shortcut.id)}
                         className={`flex flex-col items-start gap-2 p-3 rounded-2xl border text-left transition-all min-h-[76px] ${
                           currentTab === shortcut.id
                             ? 'bg-[var(--ff-accent-soft)] border-[var(--ff-accent)] text-[var(--ff-accent-text)] shadow-sm ring-1 ring-[var(--ff-accent)]'
@@ -1105,6 +1125,9 @@ const MainContent: React.FC = () => {
                               setCurrentTab(item.id);
                               setMobileMoreOpen(false);
                             }}
+                            onPointerEnter={() => prefetchRouteChunk(item.id)}
+                            onTouchStart={() => prefetchRouteChunk(item.id)}
+                            onFocus={() => prefetchRouteChunk(item.id)}
                             className={`flex items-center justify-between gap-2 p-3 rounded-xl border text-left transition-all min-h-[48px] ${
                               isActive
                                 ? 'bg-[var(--ff-accent-soft)] border-[var(--ff-accent)] text-[var(--ff-accent-text)] font-semibold'

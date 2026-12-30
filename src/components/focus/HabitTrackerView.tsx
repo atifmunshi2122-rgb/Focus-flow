@@ -618,10 +618,10 @@ export const HabitTrackerView: React.FC = () => {
       ) : filteredHabits.length === 0 ? (
         <EmptyStateIllustration
           icon={<Flame className="w-10 h-10 text-amber-500" />}
-          title="No Habits Found"
+          title={habits.length === 0 ? 'Create Your First Habit' : 'No Habits Found'}
           description={
             habits.length === 0
-              ? 'Start building positive daily habits. Set schedules, track streaks, and earn consistency scores.'
+              ? 'Pick a daily or weekday cadence and category to start tracking streaks—each check-in updates your consistency score and XP.'
               : 'No habits match your active filter criteria.'
           }
           action={

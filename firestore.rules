@@ -2258,6 +2258,19 @@ service cloud.firestore {
           && isIsoDate(request.resource.data.updatedAt);
         allow delete: if isOwner(userId);
       }
+
+      match /career_os/{docId} {
+        allow read: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && (docId in ['state'])
+          && request.resource.data.userId == userId
+          && isIsoDate(request.resource.data.updatedAt)
+          && request.resource.data.applications is list
+          && request.resource.data.applications.size() <= 500
+          && request.resource.data.dsaProblems is list
+          && request.resource.data.dsaProblems.size() <= 1000;
+        allow delete: if isOwner(userId);
+      }
     }
 
     // ==========================================

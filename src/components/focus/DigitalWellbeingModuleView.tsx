@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ShieldCheck,
   Coins,
@@ -47,6 +47,9 @@ export const DigitalWellbeingModuleView: React.FC = () => {
   const [linkedDevices, setLinkedDevices] = useState<LinkedDeviceSummary[]>([]);
   const [loadingDevices, setLoadingDevices] = useState(false);
   const [loggingTax, setLoggingTax] = useState(false);
+  const [taxSyncStatus, setTaxSyncStatus] = useState<'idle' | 'synced' | 'offline_pending' | 'failed'>('idle');
+  const devicesSeqRef = useRef(0);
+  const focusSeqRef = useRef(0);
   const [loggedMinutesToday, setLoggedMinutesToday] = useState<number>(() => {
     try {
       return Math.max(0, Number(localStorage.getItem(`ff_wb_tax_logged_mins_${activeUid}_${todayStr}`) || 0));
@@ -54,6 +57,25 @@ export const DigitalWellbeingModuleView: React.FC = () => {
       return 0;
     }
   });
+
+  // Reset daily & account-scoped wellbeing state when UID or calendar day changes
+  useEffect(() => {
+    devicesSeqRef.current += 1;
+    focusSeqRef.current += 1;
+    setLinkedDevices([]);
+    setTaxSyncStatus('idle');
+    try {
+      setLoggedMinutesToday(
+        Math.max(0, Number(localStorage.getItem(`ff_wb_tax_logged_mins_${activeUid}_${todayStr}`) || 0))
+      );
+      setHabitCheckedToday(
+        localStorage.getItem(`ff_wb_study_habit_${activeUid}_${todayStr}`) === '1'
+      );
+    } catch {
+      setLoggedMinutesToday(0);
+      setHabitCheckedToday(false);
+    }
+  }, [activeUid, todayStr]);
 
   const refreshSnapshot = useCallback(() => {
     setSnapshot(loadExtensionSnapshot(activeUid, todayStr));
@@ -67,22 +89,28 @@ export const DigitalWellbeingModuleView: React.FC = () => {
   }, [refreshSnapshot]);
 
   const loadDevices = useCallback(async () => {
-    if (!firebaseUser) return;
+    if (!firebaseUser) {
+      setLinkedDevices([]);
+      return;
+    }
+    const seq = ++devicesSeqRef.current;
     setLoadingDevices(true);
     try {
       const token = await getFirebaseIdToken();
-      if (!token) return;
+      if (!token || seq !== devicesSeqRef.current) return;
       const res = await fetch('/api/wellbeing/connect-code', {
         headers: { Authorization: `Bearer ${token}` },
       });
       const data = await res.json().catch(() => ({}));
-      if (res.ok && data.ok && Array.isArray(data.devices)) {
+      if (seq === devicesSeqRef.current && res.ok && data.ok && Array.isArray(data.devices)) {
         setLinkedDevices(data.devices);
       }
     } catch {
       // ignore offline
     } finally {
-      setLoadingDevices(false);
+      if (seq === devicesSeqRef.current) {
+        setLoadingDevices(false);
+      }
     }
   }, [firebaseUser]);
 
@@ -92,8 +120,9 @@ export const DigitalWellbeingModuleView: React.FC = () => {
 
   useEffect(() => {
     let cancelled = false;
+    const seq = ++focusSeqRef.current;
     void api.getFocusSessions().then((list) => {
-      if (cancelled || !Array.isArray(list)) return;
+      if (cancelled || seq !== focusSeqRef.current || !Array.isArray(list)) return;
       const mins = Math.round(
         list
           .filter((s) => s.mode === 'work' && String(s.startedAt || '').startsWith(todayStr))
@@ -104,7 +133,7 @@ export const DigitalWellbeingModuleView: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [todayStr]);
+  }, [activeUid, todayStr]);
 
   const wasteSummary = useMemo(() => {
     const domains = snapshot?.domains || [];
@@ -217,15 +246,30 @@ export const DigitalWellbeingModuleView: React.FC = () => {
         // ignore storage failure
       }
 
-      await api.saveDoomscrollLog(entry).catch(() => {});
-      const nextLogged = wasteSummary.wasteMinutes;
-      setLoggedMinutesToday(nextLogged);
       try {
-        localStorage.setItem(`ff_wb_tax_logged_mins_${activeUid}_${todayStr}`, String(nextLogged));
+        await api.saveDoomscrollLog(entry);
+        const nextLogged = wasteSummary.wasteMinutes;
+        setLoggedMinutesToday(nextLogged);
+        setTaxSyncStatus(
+          typeof navigator !== 'undefined' && navigator.onLine === false
+            ? 'offline_pending'
+            : 'synced'
+        );
+        try {
+          localStorage.setItem(`ff_wb_tax_logged_mins_${activeUid}_${todayStr}`, String(nextLogged));
+        } catch {
+          // ignore
+        }
+        showToast(
+          typeof navigator !== 'undefined' && navigator.onLine === false
+            ? `Saved locally (pending sync): ₹${wasteSummary.suggestedTax.toFixed(2).replace(/\.00$/, '')}`
+            : `Logged ₹${wasteSummary.suggestedTax.toFixed(2).replace(/\.00$/, '')} (${wasteSummary.unloggedMinutes}m) to Doomscroll Self-Tax Jar!`,
+          'success'
+        );
       } catch {
-        // ignore
+        setTaxSyncStatus('failed');
+        showToast('Could not sync Doomscroll Tax to cloud. Saved locally; please retry when online.', 'error');
       }
-      showToast(`Logged ₹${wasteSummary.suggestedTax.toFixed(2).replace(/\.00$/, '')} (${wasteSummary.unloggedMinutes}m) to Doomscroll Self-Tax Jar!`, 'success');
     } finally {
       setLoggingTax(false);
     }

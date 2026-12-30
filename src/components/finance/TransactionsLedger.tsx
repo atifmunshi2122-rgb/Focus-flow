@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useApp } from '../../context/AppContext.tsx';
 import { api } from '../../lib/api.ts';
@@ -139,6 +139,7 @@ export const TransactionsLedger: React.FC = () => {
   const [editPaymentMethod, setEditPaymentMethod] = useState('');
   const [editNotes, setEditNotes] = useState('');
   const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const ledgerSeqRef = useRef(0);
 
   // Reset to first page when filtering or searching
   useEffect(() => {
@@ -166,7 +167,7 @@ export const TransactionsLedger: React.FC = () => {
 
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingTx) return;
+    if (!editingTx || isSavingEdit) return;
     const amountNum = Number(editAmount);
     if (!editName.trim() || !Number.isFinite(amountNum) || amountNum <= 0) {
       showToast('Enter a valid description and positive amount', 'error');
@@ -209,7 +210,6 @@ export const TransactionsLedger: React.FC = () => {
       showToast(`Updated transaction "${editName}"`, 'success');
       setEditingTx(null);
       triggerRefresh();
-      loadTransactions();
     } catch {
       showToast('Failed to save transaction changes', 'error');
     } finally {
@@ -262,6 +262,7 @@ export const TransactionsLedger: React.FC = () => {
   };
 
   const loadTransactions = () => {
+    const seq = ++ledgerSeqRef.current;
     if (!clientDataCache.getTransactions()) {
       setLoading(true);
     }
@@ -271,6 +272,7 @@ export const TransactionsLedger: React.FC = () => {
       api.getCategories().catch(() => [] as ExpenseCategory[]),
     ])
       .then(([incPage, expPage, cats]) => {
+        if (seq !== ledgerSeqRef.current) return;
         if (cats.length > 0) setExpenseCategories(cats);
         clientDataCache.setTransactions(incPage.items, expPage.items);
         setIncomeCursor(incPage.nextCursor);
@@ -280,7 +282,11 @@ export const TransactionsLedger: React.FC = () => {
         setTransactions(mapUnified(incPage.items, expPage.items));
       })
       .catch(console.error)
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (seq === ledgerSeqRef.current) {
+          setLoading(false);
+        }
+      });
   };
 
   const handleLoadMoreCloud = async () => {

@@ -555,7 +555,8 @@ export interface OfflineOutboxOperation {
     | 'save_study_exam'
     | 'delete_study_exam'
     | 'save_study_resource'
-    | 'delete_study_resource';
+    | 'delete_study_resource'
+    | 'save_career_os';
   payload: Record<string, unknown>;
   createdAt: string;
   attempts: number;

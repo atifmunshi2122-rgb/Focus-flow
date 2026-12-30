@@ -479,8 +479,8 @@ export const EnvelopeBudgetManager: React.FC = () => {
         <ThemeCard className="text-center py-12">
           <Wallet className="w-10 h-10 mx-auto text-[var(--ff-text-muted)] mb-3" />
           <h3 className="text-base font-bold text-[var(--ff-text-primary)]">No Envelopes Created Yet</h3>
-          <p className="text-xs text-[var(--ff-text-muted)] max-w-sm mx-auto mt-1 mb-4">
-            Set up envelopes for Groceries, Rent, Utilities, or Entertainment to ensure you never overspend.
+          <p className="text-xs text-[var(--ff-text-muted)] max-w-md mx-auto mt-1 mb-4">
+            Create an envelope for Groceries, Rent, Utilities, or Study Supplies. Matching category expenses automatically roll up so you can see remaining budget in real time.
           </p>
           <ThemeButton variant="primary" size="sm" onClick={openCreateModal}>
             <Plus className="w-4 h-4 mr-1.5" /> Create Your First Envelope

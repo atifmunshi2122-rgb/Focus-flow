@@ -7,6 +7,7 @@ import {
   Download,
   ExternalLink,
   Plus,
+  RotateCcw,
   Search,
   ShieldCheck,
   Trash2,
@@ -23,7 +24,10 @@ import {
   evaluateEligibility,
   isSafeHttpUrl,
   loadOpportunityStore,
+  restoreOpportunity,
   saveOpportunityStore,
+  softDeleteOpportunity,
+  updateOpportunityStatus,
 } from '../../lib/opportunity/opportunityEngine.ts';
 import type {
   OpportunityCategory,
@@ -37,8 +41,9 @@ import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput } from '../ui/ThemePrimi
 type OppTab = 'overview' | 'list' | 'pipeline' | 'eligibility' | 'analytics';
 
 export const OpportunityOSView: React.FC = () => {
-  const { user, firebaseUser, settings, showToast } = useApp();
+  const { user, firebaseUser, settings, showToast, confirmAction } = useApp();
   const uid = firebaseUser?.uid || user?.id || 'usr_guest';
+  const [lastDeletedId, setLastDeletedId] = useState<string | null>(null);
   const todayStr = useMemo(
     () => getTodayDateString(settings?.timezone || DEFAULT_TIMEZONE),
     [settings?.timezone]
@@ -143,25 +148,51 @@ export const OpportunityOSView: React.FC = () => {
   };
 
   const handleStatusChange = (oppId: string, nextStatus: OpportunityStatus) => {
-    const now = new Date().toISOString();
+    const existing = store.opportunities.find((o) => o.id === oppId);
+    if (!existing || existing.status === nextStatus) return;
     persist({
       ...store,
-      opportunities: store.opportunities.map((o) =>
-        o.id === oppId
-          ? {
-              ...o,
-              status: nextStatus,
-              submittedAt: nextStatus === 'applied' ? now : o.submittedAt,
-              statusHistory: [
-                ...o.statusHistory,
-                { status: nextStatus, at: now, note: 'User-recorded update' },
-              ],
-              updatedAt: now,
-            }
-          : o
-      ),
+      opportunities: updateOpportunityStatus(store.opportunities, oppId, nextStatus),
     });
+    showToast(`Status updated to ${nextStatus}`, 'success');
   };
+
+  const handleSoftDelete = async (opp: OpportunityRecord) => {
+    const confirmed = await confirmAction({
+      title: 'Delete Opportunity',
+      message: 'Move this opportunity to Trash? You can undo or restore it anytime.',
+      itemLabel: opp.title,
+      confirmLabel: 'Move to Trash',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
+    persist({
+      ...store,
+      opportunities: softDeleteOpportunity(store.opportunities, opp.id),
+    });
+    setLastDeletedId(opp.id);
+    showToast('Opportunity moved to trash', 'info');
+  };
+
+  const handleRestore = (oppId: string) => {
+    persist({
+      ...store,
+      opportunities: restoreOpportunity(store.opportunities, oppId),
+    });
+    if (lastDeletedId === oppId) {
+      setLastDeletedId(null);
+    }
+    showToast('Opportunity restored', 'success');
+  };
+
+  const deletedOpportunities = useMemo(
+    () => store.opportunities.filter((o) => Boolean(o.deletedAt)),
+    [store.opportunities]
+  );
+  const lastDeletedOpp = useMemo(
+    () => (lastDeletedId ? deletedOpportunities.find((o) => o.id === lastDeletedId) || null : null),
+    [deletedOpportunities, lastDeletedId]
+  );
 
   const downloadFile = (text: string, filename: string, mime: string) => {
     const blob = new Blob([text], { type: mime });
@@ -428,7 +459,7 @@ export const OpportunityOSView: React.FC = () => {
                         )}
                         <button
                           type="button"
-                          onClick={() => persist({ ...store, opportunities: store.opportunities.filter((x) => x.id !== o.id) })}
+                          onClick={() => handleSoftDelete(o)}
                           className="p-1.5 rounded-lg text-rose-700 dark:text-rose-300 hover:bg-rose-500/10"
                           aria-label={`Delete ${o.title}`}
                         >
@@ -440,6 +471,39 @@ export const OpportunityOSView: React.FC = () => {
                 );
               })}
             </div>
+          )}
+
+          {lastDeletedOpp && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs">
+              <span className="text-[var(--ff-text-primary)]">
+                Moved <strong>{lastDeletedOpp.title}</strong> to Trash.
+              </span>
+              <ThemeButton variant="secondary" size="sm" onClick={() => handleRestore(lastDeletedOpp.id)}>
+                <RotateCcw className="w-3.5 h-3.5" /> Undo Delete
+              </ThemeButton>
+            </div>
+          )}
+
+          {deletedOpportunities.length > 0 && (
+            <ThemeCard className="p-4 space-y-2.5">
+              <div className="flex items-center justify-between text-xs font-bold text-[var(--ff-text-secondary)]">
+                <span>Recently Deleted ({deletedOpportunities.length})</span>
+                <span className="text-[11px] font-normal text-[var(--ff-text-muted)]">Excluded from active lists &amp; CSV exports</span>
+              </div>
+              <div className="space-y-1.5">
+                {deletedOpportunities.map((d) => (
+                  <div key={d.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--ff-surface-muted)]/40 px-3 py-2 text-xs">
+                    <div className="min-w-0">
+                      <span className="font-semibold text-[var(--ff-text-primary)]">{d.title}</span>
+                      {d.organization && <span className="text-[var(--ff-text-muted)]"> · {d.organization}</span>}
+                    </div>
+                    <ThemeButton variant="secondary" size="sm" onClick={() => handleRestore(d.id)}>
+                      <RotateCcw className="w-3.5 h-3.5" /> Restore
+                    </ThemeButton>
+                  </div>
+                ))}
+              </div>
+            </ThemeCard>
           )}
         </div>
       )}

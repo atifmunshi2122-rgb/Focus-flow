@@ -1397,6 +1397,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             Date.now(),
             fbUser.uid
           );
+          const hasSavedAssociations = Boolean(
+            userTimer.activeTaskId ||
+              userTimer.activeStudySubjectCode ||
+              userTimer.activeStudyTopicId ||
+              userTimer.activeStudyActivityType ||
+              userTimer.activePresetId ||
+              userTimer.activeSessionId
+          );
           if (userTimer.isExpired && userTimer.timerMode === 'work' && userTimer.sessionStartTime) {
             finalizeExpiredSessionRef.current?.(userTimer, fbUser.uid);
           } else if (userTimer.isRunning || userTimer.timerMode !== 'work' || userTimer.timeLeft !== 25 * 60) {
@@ -1423,6 +1431,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (userTimer.isRunning) {
               setTimerSyncVersion((v) => v + 1);
             }
+          } else if (hasSavedAssociations) {
+            setActiveTaskId(userTimer.activeTaskId);
+            setActiveStudySubjectCode(userTimer.activeStudySubjectCode);
+            setActiveStudyTopicId(userTimer.activeStudyTopicId);
+            setActiveStudyActivityType(userTimer.activeStudyActivityType);
+            activeSessionIdRef.current = userTimer.activeSessionId;
+            setActiveSessionIdState(userTimer.activeSessionId);
+            activePresetIdRef.current = userTimer.activePresetId;
+            setActivePresetId(userTimer.activePresetId);
           }
         } catch {
           // Ignore timer restore errors

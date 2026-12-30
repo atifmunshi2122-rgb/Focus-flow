@@ -238,6 +238,16 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
   const [savingDailyLimit, setSavingDailyLimit] = useState(false);
 
   const uid = firebaseUser?.uid || user?.id || 'usr_guest';
+  const activeUidRef = useRef(uid);
+  activeUidRef.current = uid;
+  const requestSeqRef = useRef(0);
+  const [failedResources, setFailedResources] = useState<string[]>([]);
+  const secondaryFetchedRef = useRef<{
+    habits?: string;
+    bills?: string;
+    savingsGoals?: string;
+    auditLogs?: string;
+  }>({});
   const [splitEntries, setSplitEntries] = useUidScopedState<SplitEntry[]>(
     'ff_split_ledger_v1_',
     uid,
@@ -356,6 +366,34 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
     return layoutConfig.widgetOrder.filter((id) => !layoutConfig.hiddenWidgets.includes(id));
   }, [calmMode, layoutConfig.widgetOrder, layoutConfig.hiddenWidgets]);
 
+  const needsHabits = useMemo(
+    () =>
+      !calmMode ||
+      visibleWidgets.some((id) => ['productivity_goals', 'gamification'].includes(id)),
+    [calmMode, visibleWidgets]
+  );
+
+  const needsBills = useMemo(
+    () =>
+      visibleWidgets.some((id) =>
+        ['upcoming_bills', 'finance_kpis', 'recent_transactions', 'productivity_goals'].includes(id)
+      ),
+    [visibleWidgets]
+  );
+
+  const needsSavingsGoals = useMemo(
+    () =>
+      visibleWidgets.some((id) =>
+        ['finance_kpis', 'upcoming_bills', 'productivity_goals'].includes(id)
+      ),
+    [visibleWidgets]
+  );
+
+  const needsAuditLogs = useMemo(
+    () => visibleWidgets.includes('gamification'),
+    [visibleWidgets]
+  );
+
   const gridSpans = useMemo(
     () => computeDashboardGridSpans(visibleWidgets, layoutConfig.widgetSizes),
     [visibleWidgets, layoutConfig.widgetSizes]
@@ -430,129 +468,246 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
     return () => clearInterval(id);
   }, []);
 
-  const fetchStudyBundle = useCallback(async () => {
-    const [st, stXp, sr, sm, ssub, spt, sexams, sgoals] = await Promise.all([
-      api.getStudyTopics().catch(() => [] as StudyTopic[]),
-      api.getStudyTopicsForXp().catch(() => null),
-      api.getStudyRevisions().catch(() => [] as StudyRevision[]),
-      api.getStudyMistakes().catch(() => [] as StudyMistake[]),
-      api.getStudySubjects().catch(() => [] as StudySubject[]),
-      api.getStudyPlanTasks().catch(() => [] as StudyPlanTask[]),
-      api.getStudyExams().catch(() => [] as StudyExam[]),
-      api.getStudyGoals().catch(() => null),
+  const fetchStudyBundle = useCallback(async (expectedUid?: string, expectedSeq?: number) => {
+    const reqUid = expectedUid ?? activeUidRef.current;
+    const reqSeq = expectedSeq ?? requestSeqRef.current;
+    const results = await Promise.allSettled([
+      api.getStudyTopics(),
+      api.getStudyTopicsForXp(),
+      api.getStudyRevisions(),
+      api.getStudyMistakes(),
+      api.getStudySubjects(),
+      api.getStudyPlanTasks(),
+      api.getStudyExams(),
+      api.getStudyGoals(),
     ]);
-    clientDataCache.setStudyTopics(st);
-    clientDataCache.setStudyRevisions(sr);
-    clientDataCache.setStudyMistakes(sm);
-    clientDataCache.setStudySubjects(ssub);
-    clientDataCache.setStudyPlanTasks(spt);
-    clientDataCache.setStudyExams(sexams);
-    setStudyTopics(st);
-    if (stXp !== null) setStudyTopicsForXp(stXp);
-    setStudyRevisions(sr);
-    setStudyMistakes(sm);
-    setStudySubjects(ssub);
-    setStudyPlanTasks(spt);
-    setStudyExams(sexams);
-    if (sgoals !== null) setStudyGoals(sgoals);
+    if (activeUidRef.current !== reqUid || requestSeqRef.current !== reqSeq) return;
+    if (results[0].status === 'fulfilled') {
+      clientDataCache.setStudyTopics(results[0].value);
+      setStudyTopics(results[0].value);
+    }
+    if (results[1].status === 'fulfilled' && results[1].value !== null) {
+      setStudyTopicsForXp(results[1].value);
+    }
+    if (results[2].status === 'fulfilled') {
+      clientDataCache.setStudyRevisions(results[2].value);
+      setStudyRevisions(results[2].value);
+    }
+    if (results[3].status === 'fulfilled') {
+      clientDataCache.setStudyMistakes(results[3].value);
+      setStudyMistakes(results[3].value);
+    }
+    if (results[4].status === 'fulfilled') {
+      clientDataCache.setStudySubjects(results[4].value);
+      setStudySubjects(results[4].value);
+    }
+    if (results[5].status === 'fulfilled') {
+      clientDataCache.setStudyPlanTasks(results[5].value);
+      setStudyPlanTasks(results[5].value);
+    }
+    if (results[6].status === 'fulfilled') {
+      clientDataCache.setStudyExams(results[6].value);
+      setStudyExams(results[6].value);
+    }
+    if (results[7].status === 'fulfilled' && results[7].value !== null) {
+      setStudyGoals(results[7].value);
+    }
   }, []);
 
   const loadDashboardData = useCallback(() => {
+    const reqUid = uid;
+    const reqSeq = ++requestSeqRef.current;
+    const fetchToken = `${reqUid}:${refreshKey}`;
+
     if (!clientDataCache.getDashboardData()) {
       setLoading(true);
     }
     setLoadError(null);
+    setFailedResources([]);
     let cancelled = false;
+    const isStaleRequest = () =>
+      cancelled || activeUidRef.current !== reqUid || requestSeqRef.current !== reqSeq;
+
     const staleCheck = clientDataCache.getWithStale<DashboardData>('dashboard');
     if (staleCheck.data) {
       setIsStale(staleCheck.isStale);
     }
 
-    // Priority 1 — Initial visible content (Command Header, Priorities, Schedule, Focus)
-    Promise.all([
+    // Priority 1 — Initial visible content with resource-level isolation
+    Promise.allSettled([
       api.getDashboard(),
-      api.getTasks().catch(() => [] as Task[]),
-      api.getTimeBlocks(todayStr).catch(() => [] as TimeBlock[]),
-      api.getFocusSessions().catch(() => [] as FocusSession[]),
+      api.getTasks(),
+      api.getTimeBlocks(todayStr),
+      api.getFocusSessions(),
     ])
-      .then(([dash, tsk, blocks, sess]) => {
-        if (cancelled) return;
-        clientDataCache.setDashboardData(dash);
-        clientDataCache.setTasks(tsk);
-        clientDataCache.setTimeBlocks(blocks, todayStr);
-        clientDataCache.setFocusSessions(sess);
-        setData(dash);
-        setTasks(tsk);
-        setTimeBlocks(blocks);
-        setSessions(sess);
-        setIsStale(false);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        console.error('Failed to load dashboard:', err);
-        if (!data && !clientDataCache.getDashboardData()) {
+      .then((results) => {
+        if (isStaleRequest()) return;
+
+        const [dashRes, tskRes, blocksRes, sessRes] = results;
+        const failed: string[] = [];
+
+        if (dashRes.status === 'fulfilled') {
+          clientDataCache.setDashboardData(dashRes.value);
+          setData(dashRes.value);
+        } else {
+          failed.push('Summary');
+        }
+
+        if (tskRes.status === 'fulfilled') {
+          clientDataCache.setTasks(tskRes.value);
+          setTasks(tskRes.value);
+        } else {
+          failed.push('Tasks');
+        }
+
+        if (blocksRes.status === 'fulfilled') {
+          clientDataCache.setTimeBlocks(blocksRes.value, todayStr);
+          setTimeBlocks(blocksRes.value);
+        } else {
+          failed.push('Time Blocks');
+        }
+
+        if (sessRes.status === 'fulfilled') {
+          clientDataCache.setFocusSessions(sessRes.value);
+          setSessions(sessRes.value);
+        } else {
+          failed.push('Focus Sessions');
+        }
+
+        if (failed.length === 0) {
+          setIsStale(false);
+        } else if (failed.length === 4 && !clientDataCache.getDashboardData()) {
           setLoadError('Failed to load dashboard metrics. Please check your network connection.');
         } else {
+          setFailedResources(failed);
           setIsStale(true);
         }
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!isStaleRequest()) setLoading(false);
       });
 
-    // Priority 2 — Secondary summaries (Habits, Bills, Savings Goals) — non-blocking
-    api.getHabits()
-      .then((hab) => {
-        if (cancelled) return;
-        clientDataCache.setHabits(hab);
-        setHabits(hab);
-      })
-      .catch(() => undefined);
-
-    api.getBills()
-      .then((b) => {
-        if (cancelled) return;
-        clientDataCache.setBills(b);
-        setBills(b);
-      })
-      .catch(() => undefined);
-
-    api.getSavingsGoals()
-      .then((sg) => {
-        if (cancelled) return;
-        clientDataCache.setSavingsGoals(sg);
-        setSavingsGoals(sg);
-      })
-      .catch(() => undefined);
-
-    // Priority 3 — Study progress & optional audit logs — non-blocking
-    if (needsStudyData) {
-      studyFetchedForRefreshRef.current = refreshKey;
-      void fetchStudyBundle().catch(() => undefined);
+    // Priority 2 — Secondary summaries (Habits, Bills, Savings Goals) — non-blocking & conditional
+    if (needsHabits) {
+      secondaryFetchedRef.current.habits = fetchToken;
+      api.getHabits()
+        .then((hab) => {
+          if (isStaleRequest()) return;
+          clientDataCache.setHabits(hab);
+          setHabits(hab);
+        })
+        .catch(() => {
+          if (!isStaleRequest()) {
+            setFailedResources((prev) => (prev.includes('Habits') ? prev : [...prev, 'Habits']));
+          }
+        });
     }
 
-    api.getAuditLogs(15)
-      .then((logs) => {
-        if (cancelled) return;
-        clientDataCache.setAuditLogs(logs);
-        setAuditLogs(logs);
-      })
-      .catch(() => undefined);
+    if (needsBills) {
+      secondaryFetchedRef.current.bills = fetchToken;
+      api.getBills()
+        .then((b) => {
+          if (isStaleRequest()) return;
+          clientDataCache.setBills(b);
+          setBills(b);
+        })
+        .catch(() => {
+          if (!isStaleRequest()) {
+            setFailedResources((prev) => (prev.includes('Bills') ? prev : [...prev, 'Bills']));
+          }
+        });
+    }
+
+    if (needsSavingsGoals) {
+      secondaryFetchedRef.current.savingsGoals = fetchToken;
+      api.getSavingsGoals()
+        .then((sg) => {
+          if (isStaleRequest()) return;
+          clientDataCache.setSavingsGoals(sg);
+          setSavingsGoals(sg);
+        })
+        .catch(() => {
+          if (!isStaleRequest()) {
+            setFailedResources((prev) => (prev.includes('Savings Goals') ? prev : [...prev, 'Savings Goals']));
+          }
+        });
+    }
+
+    // Priority 3 — Study progress & optional audit logs — non-blocking & conditional
+    if (needsStudyData) {
+      studyFetchedForRefreshRef.current = refreshKey;
+      void fetchStudyBundle(reqUid, reqSeq).catch(() => undefined);
+    }
+
+    if (needsAuditLogs) {
+      secondaryFetchedRef.current.auditLogs = fetchToken;
+      api.getAuditLogs(15)
+        .then((logs) => {
+          if (isStaleRequest()) return;
+          clientDataCache.setAuditLogs(logs);
+          setAuditLogs(logs);
+        })
+        .catch(() => {
+          if (!isStaleRequest()) {
+            setFailedResources((prev) => (prev.includes('Recent Activity') ? prev : [...prev, 'Recent Activity']));
+          }
+        });
+    }
 
     return () => {
       cancelled = true;
     };
-  }, [needsStudyData, refreshKey, todayStr, fetchStudyBundle]);
+  }, [uid, needsStudyData, needsHabits, needsBills, needsSavingsGoals, needsAuditLogs, refreshKey, todayStr, fetchStudyBundle]);
 
   useEffect(() => {
-    loadDashboardData();
-  }, [refreshKey, todayStr]);
+    return loadDashboardData();
+  }, [uid, refreshKey, todayStr, loadDashboardData]);
+
+  // Fetch conditional secondary resources on-demand if user un-hides a widget or exits calm mode
+  useEffect(() => {
+    const fetchToken = `${uid}:${refreshKey}`;
+    const reqUid = uid;
+    const reqSeq = requestSeqRef.current;
+
+    if (needsHabits && secondaryFetchedRef.current.habits !== fetchToken) {
+      secondaryFetchedRef.current.habits = fetchToken;
+      void api.getHabits().then((hab) => {
+        if (activeUidRef.current !== reqUid || requestSeqRef.current !== reqSeq) return;
+        clientDataCache.setHabits(hab);
+        setHabits(hab);
+      }).catch(() => undefined);
+    }
+    if (needsBills && secondaryFetchedRef.current.bills !== fetchToken) {
+      secondaryFetchedRef.current.bills = fetchToken;
+      void api.getBills().then((b) => {
+        if (activeUidRef.current !== reqUid || requestSeqRef.current !== reqSeq) return;
+        clientDataCache.setBills(b);
+        setBills(b);
+      }).catch(() => undefined);
+    }
+    if (needsSavingsGoals && secondaryFetchedRef.current.savingsGoals !== fetchToken) {
+      secondaryFetchedRef.current.savingsGoals = fetchToken;
+      void api.getSavingsGoals().then((sg) => {
+        if (activeUidRef.current !== reqUid || requestSeqRef.current !== reqSeq) return;
+        clientDataCache.setSavingsGoals(sg);
+        setSavingsGoals(sg);
+      }).catch(() => undefined);
+    }
+    if (needsAuditLogs && secondaryFetchedRef.current.auditLogs !== fetchToken) {
+      secondaryFetchedRef.current.auditLogs = fetchToken;
+      void api.getAuditLogs(15).then((logs) => {
+        if (activeUidRef.current !== reqUid || requestSeqRef.current !== reqSeq) return;
+        clientDataCache.setAuditLogs(logs);
+        setAuditLogs(logs);
+      }).catch(() => undefined);
+    }
+  }, [uid, refreshKey, needsHabits, needsBills, needsSavingsGoals, needsAuditLogs]);
 
   // If the user switches presets or un-hides study_pulse after initial load skipped study, fetch it immediately.
   useEffect(() => {
     if (needsStudyData && studyFetchedForRefreshRef.current !== refreshKey) {
       studyFetchedForRefreshRef.current = refreshKey;
-      void fetchStudyBundle();
+      void fetchStudyBundle(uid, requestSeqRef.current);
     }
   }, [needsStudyData, refreshKey, fetchStudyBundle]);
 
@@ -2108,12 +2263,14 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
       contentKey="dashboard-ready"
     >
       <div className="flex flex-col gap-5">
-        {isStale && (
+        {(isStale || failedResources.length > 0) && (
           <div className="flex items-center justify-between p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-xs text-amber-300">
             <div className="flex items-center gap-2 min-w-0">
               <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
               <span className="truncate">
-                Cached metrics: Displaying previously saved records while network reconnects.
+                {failedResources.length > 0
+                  ? `Partial refresh: ${failedResources.join(', ')} could not be updated. Showing available/cached records.`
+                  : 'Cached metrics: Displaying previously saved records while network reconnects.'}
               </span>
             </div>
             <button
@@ -2121,7 +2278,7 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
               onClick={loadDashboardData}
               className="text-xs font-semibold underline hover:text-amber-200 shrink-0 ml-2"
             >
-              Refresh
+              Retry
             </button>
           </div>
         )}

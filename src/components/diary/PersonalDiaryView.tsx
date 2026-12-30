@@ -99,33 +99,102 @@ export const PersonalDiaryView: React.FC = () => {
   const [autosaveStatus, setAutosaveStatus] = useState<string>('Ready');
   const [restorePreviewMsg, setRestorePreviewMsg] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const hydratedUidRef = useRef<string | null>(uid);
+  const draftOwnerUidRef = useRef<string>(uid);
+  const autosaveTimerRef = useRef<number | null>(null);
+  const editorSnapshotRef = useRef({
+    editingId,
+    title,
+    content,
+    entryDate,
+    category,
+    tagsInput,
+    templateId,
+    moodLabel,
+    energyLabel,
+    locationLabel,
+    attachments,
+  });
+  editorSnapshotRef.current = {
+    editingId,
+    title,
+    content,
+    entryDate,
+    category,
+    tagsInput,
+    templateId,
+    moodLabel,
+    energyLabel,
+    locationLabel,
+    attachments,
+  };
 
-  // Reload user-scoped diary on account switch (strict isolation)
+  // Reload user-scoped diary on account switch (strict isolation & zero cross-account draft leakage)
   useEffect(() => {
+    const prevUid = draftOwnerUidRef.current;
+    if (autosaveTimerRef.current !== null) {
+      window.clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+
+    // Preserve any unsaved draft under the PREVIOUS owner UID before clearing
+    if (prevUid !== uid) {
+      const snap = editorSnapshotRef.current;
+      if (snap.title.trim() || snap.content.trim() || snap.attachments.length > 0) {
+        saveDiaryDraft(prevUid, {
+          ...snap,
+          savedAt: new Date().toISOString(),
+        });
+      }
+      hydratedUidRef.current = null;
+    }
+
     setStore(loadDiaryStore(uid));
     setEditingId(null);
     setTitle('');
     setContent('');
+    setEntryDate(todayStr);
+    setCategory('Personal');
+    setTagsInput('');
+    setTemplateId(null);
+    setMoodLabel('');
+    setEnergyLabel('');
+    setLocationLabel('');
     setAttachments([]);
+
     const draft = loadDiaryDraft(uid);
     if (draft && (draft.title.trim() || draft.content.trim())) {
       setAutosaveStatus(`Draft recovered (${draft.savedAt.slice(11, 16)})`);
+    } else {
+      setAutosaveStatus('Ready');
     }
-  }, [uid]);
+
+    draftOwnerUidRef.current = uid;
+    hydratedUidRef.current = uid;
+  }, [uid, todayStr]);
 
   const persist = (next: DiaryStore) => {
     setStore(next);
     saveDiaryStore(uid, next);
   };
 
-  // Debounced draft autosave
+  // Debounced draft autosave strictly bound to the hydrated owner UID
   useEffect(() => {
     if (activeTab !== 'editor') return;
+    if (hydratedUidRef.current !== uid || draftOwnerUidRef.current !== uid) return;
     if (!title.trim() && !content.trim() && attachments.length === 0) return;
+
+    const targetUid = uid;
     setAutosaveStatus('Saving draft...');
     const timer = window.setTimeout(() => {
+      if (
+        hydratedUidRef.current !== targetUid ||
+        draftOwnerUidRef.current !== targetUid
+      ) {
+        return;
+      }
       const savedAt = new Date().toISOString();
-      saveDiaryDraft(uid, {
+      saveDiaryDraft(targetUid, {
         editingId,
         title,
         content,
@@ -141,7 +210,13 @@ export const PersonalDiaryView: React.FC = () => {
       });
       setAutosaveStatus(`Draft saved ${savedAt.slice(11, 16)}`);
     }, 600);
-    return () => window.clearTimeout(timer);
+    autosaveTimerRef.current = timer;
+    return () => {
+      window.clearTimeout(timer);
+      if (autosaveTimerRef.current === timer) {
+        autosaveTimerRef.current = null;
+      }
+    };
   }, [uid, activeTab, editingId, title, content, entryDate, category, tagsInput, templateId, moodLabel, energyLabel, locationLabel, attachments]);
 
   const allCategories = useMemo(

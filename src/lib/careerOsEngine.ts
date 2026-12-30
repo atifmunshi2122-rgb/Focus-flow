@@ -33,6 +33,101 @@ export interface CareerOsStore {
   dsaProblems: DsaProblemItem[];
 }
 
+export interface CareerCodingProfilesState {
+  cfHandle: string;
+  lcUsername: string;
+  cfStats: unknown | null;
+  lcStats: unknown | null;
+}
+
+export interface CareerOsCloudState extends CareerOsStore {
+  userId: string;
+  codingProfiles?: CareerCodingProfilesState;
+  updatedAt: string;
+}
+
+/**
+ * Deterministically merges local and remote Career OS stores without overwriting
+ * newer edits or duplicating applications / DSA problems.
+ */
+export function mergeCareerOsStores(
+  local: CareerOsStore,
+  remote: Partial<CareerOsStore> | null | undefined
+): { merged: CareerOsStore; changedVsRemote: boolean } {
+  if (!remote) {
+    return {
+      merged: {
+        applications: Array.isArray(local.applications) ? local.applications : [],
+        dsaProblems: Array.isArray(local.dsaProblems) ? local.dsaProblems : [],
+      },
+      changedVsRemote:
+        (local.applications?.length || 0) > 0 ||
+        (local.dsaProblems || []).some((p) => p.solved || p.revisionNeeded || Boolean(p.notes)),
+    };
+  }
+
+  const appById = new Map<string, JobApplication>();
+  for (const rApp of remote.applications || []) {
+    if (rApp && rApp.id) appById.set(rApp.id, rApp);
+  }
+  let changedVsRemote = false;
+  for (const lApp of local.applications || []) {
+    if (!lApp || !lApp.id) continue;
+    const existing = appById.get(lApp.id);
+    if (!existing) {
+      appById.set(lApp.id, lApp);
+      changedVsRemote = true;
+    } else if ((lApp.updatedAt || '') > (existing.updatedAt || '')) {
+      appById.set(lApp.id, lApp);
+      changedVsRemote = true;
+    }
+  }
+
+  const dsaById = new Map<string, DsaProblemItem>();
+  for (const rProb of remote.dsaProblems || []) {
+    if (rProb && rProb.id) dsaById.set(rProb.id, rProb);
+  }
+  for (const lProb of local.dsaProblems || []) {
+    if (!lProb || !lProb.id) continue;
+    const existing = dsaById.get(lProb.id);
+    if (!existing) {
+      dsaById.set(lProb.id, lProb);
+      if (lProb.solved || lProb.revisionNeeded || lProb.notes || !lProb.id.startsWith('dsa_')) {
+        changedVsRemote = true;
+      }
+    } else {
+      const mergedSolved = existing.solved || lProb.solved;
+      const mergedRev = existing.revisionNeeded || lProb.revisionNeeded;
+      const mergedNotes = existing.notes || lProb.notes || '';
+      const mergedDate = existing.solvedDate || lProb.solvedDate || null;
+      if (
+        mergedSolved !== existing.solved ||
+        mergedRev !== existing.revisionNeeded ||
+        mergedNotes !== (existing.notes || '')
+      ) {
+        changedVsRemote = true;
+      }
+      dsaById.set(lProb.id, {
+        ...existing,
+        solved: mergedSolved,
+        revisionNeeded: mergedRev,
+        notes: mergedNotes,
+        solvedDate: mergedDate,
+      });
+    }
+  }
+
+  return {
+    merged: {
+      applications: Array.from(appById.values()).sort((a, b) =>
+        (b.updatedAt || '').localeCompare(a.updatedAt || '')
+      ),
+      dsaProblems: Array.from(dsaById.values()),
+    },
+    changedVsRemote,
+  };
+}
+
 export const APPLICATION_STAGES: Array<{ id: ApplicationStage; label: string; tone: string }> = [
   { id: 'wishlist', label: 'Wishlist', tone: 'text-slate-300 border-slate-500/30 bg-slate-500/10' },
   { id: 'applied', label: 'Applied', tone: 'text-sky-300 border-sky-500/30 bg-sky-500/10' },

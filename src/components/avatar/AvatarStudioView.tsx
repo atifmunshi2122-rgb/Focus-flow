@@ -1,6 +1,7 @@
-import React, { Component, Suspense, useEffect, useMemo, useState } from 'react';
+import React, { Component, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas } from '@react-three/fiber';
-import { ContactShadows, OrbitControls } from '@react-three/drei';
+import { ContactShadows, Html, OrbitControls } from '@react-three/drei';
+import { resolveAdaptive3DConfig, useCanvasVisibilityPause } from '../../lib/threePerf.ts';
 import {
   Check,
   Eye,
@@ -109,6 +110,18 @@ function loadInitialAvatarConfig(
 
 export const AvatarStudioView: React.FC = () => {
   const { user, settings, updateSettings, firebaseUser, showToast } = useApp();
+  const previewContainerRef = useRef<HTMLDivElement>(null);
+  const isPreviewVisible = useCanvasVisibilityPause(previewContainerRef);
+  const adaptive3D = useMemo(() => resolveAdaptive3DConfig(), []);
+  const [contextLost, setContextLost] = useState(false);
+  const glCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      glCleanupRef.current?.();
+      glCleanupRef.current = null;
+    };
+  }, []);
   const activeUid = firebaseUser?.uid || user?.id || 'usr_guest';
   const localAvatarStorageKey = `${LOCAL_AVATAR_STORAGE_KEY}_${activeUid}`;
 
@@ -537,29 +550,64 @@ export const AvatarStudioView: React.FC = () => {
                 </div>
               }
             >
-              <div className="h-full w-full touch-none">
+              <div ref={previewContainerRef} className="relative h-full w-full touch-none">
+                {contextLost && (
+                  <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-slate-950/85 text-center p-4">
+                    <p className="text-xs font-semibold text-amber-200">
+                      3D WebGL context was paused by the browser.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setContextLost(false)}
+                      className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-500 text-white hover:bg-indigo-400"
+                    >
+                      Resume 3D Preview
+                    </button>
+                  </div>
+                )}
                 <Canvas
-                  shadows
-                  dpr={[1, 1.5]}
-                  gl={{ powerPreference: 'high-performance', antialias: true }}
+                  shadows={adaptive3D.shadows}
+                  dpr={adaptive3D.dpr}
+                  frameloop={isPreviewVisible ? 'always' : 'demand'}
+                  gl={{ powerPreference: 'high-performance', antialias: adaptive3D.antialias }}
                   camera={{ position: [0, 0.25, 3.35], fov: 42 }}
                   onCreated={({ gl }) => {
-                    gl.domElement.addEventListener(
-                      'webglcontextlost',
-                      (event) => {
-                        event.preventDefault();
-                      },
-                      false
-                    );
+                    glCleanupRef.current?.();
+                    const onLost = (event: Event) => {
+                      event.preventDefault();
+                      setContextLost(true);
+                    };
+                    const onRestored = () => {
+                      setContextLost(false);
+                    };
+                    gl.domElement.addEventListener('webglcontextlost', onLost, false);
+                    gl.domElement.addEventListener('webglcontextrestored', onRestored, false);
+                    glCleanupRef.current = () => {
+                      gl.domElement.removeEventListener('webglcontextlost', onLost, false);
+                      gl.domElement.removeEventListener('webglcontextrestored', onRestored, false);
+                    };
                   }}
                 >
                   <ambientLight intensity={0.68} />
                   <hemisphereLight args={['#e0e7ff', '#1e293b', 0.95]} />
-                  <directionalLight position={[2.6, 4.2, 2.8]} intensity={1.45} color="#fff7ed" castShadow />
+                  <directionalLight
+                    position={[2.6, 4.2, 2.8]}
+                    intensity={1.45}
+                    color="#fff7ed"
+                    castShadow={adaptive3D.shadows}
+                  />
                   <directionalLight position={[-2.4, 2.4, -2.2]} intensity={0.72} color="#818cf8" />
                   <pointLight position={[0, 1.8, -1.8]} intensity={0.65} color="#38bdf8" />
 
-                  <Suspense fallback={null}>
+                  <Suspense
+                    fallback={
+                      <Html center>
+                        <div className="px-3 py-1.5 rounded-xl bg-slate-950/85 border border-indigo-400/30 text-[11px] font-medium text-indigo-100 whitespace-nowrap shadow-lg">
+                          Loading 3D avatar...
+                        </div>
+                      </Html>
+                    }
+                  >
                     <StudyAvatar
                       modelUrl={sanitizedPreviewConfig.modelUrl}
                       name={userDisplayName}

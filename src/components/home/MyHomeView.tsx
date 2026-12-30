@@ -1,6 +1,8 @@
 import React, { Component, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getUnlockedHomeFitnessGear, loadFitnessStore } from '../../lib/fitnessEngine.ts';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
+import { Html } from '@react-three/drei';
+import { resolveAdaptive3DConfig, useCanvasVisibilityPause } from '../../lib/threePerf.ts';
 import * as THREE from 'three';
 import {
   BatteryCharging,
@@ -815,7 +817,15 @@ const HomeSceneContent: React.FC<HomeSceneContentProps> = ({
         rotation={[0, initialCfg.targetRotationY, 0]}
         visible={!hideAvatarForPov && !outOfRoom.visible}
       >
-        <Suspense fallback={null}>
+        <Suspense
+          fallback={
+            <Html center>
+              <div className="px-3 py-1.5 rounded-xl bg-slate-950/85 border border-indigo-400/30 text-[11px] font-medium text-indigo-100 whitespace-nowrap shadow-lg">
+                Loading avatar...
+              </div>
+            </Html>
+          }
+        >
           <StudyAvatar
             modelUrl={avatarUrl}
             name={avatarName}
@@ -838,6 +848,18 @@ const HomeSceneContent: React.FC<HomeSceneContentProps> = ({
 };
 
 export const MyHomeView: React.FC = () => {
+  const homeContainerRef = useRef<HTMLDivElement>(null);
+  const isHomeVisible = useCanvasVisibilityPause(homeContainerRef);
+  const adaptive3D = useMemo(() => resolveAdaptive3DConfig(), []);
+  const [contextLost, setContextLost] = useState(false);
+  const glCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      glCleanupRef.current?.();
+      glCleanupRef.current = null;
+    };
+  }, []);
   const {
     user,
     firebaseUser,
@@ -2804,23 +2826,48 @@ export const MyHomeView: React.FC = () => {
 
   return (
     <HomeWebGLErrorBoundary fallback={fallbackUI}>
-      <div className="relative w-full min-h-[540px] h-[calc(100dvh-10rem)] max-h-[780px] rounded-3xl overflow-hidden border border-indigo-500/20 bg-[#071026] shadow-2xl">
+      <div
+        ref={homeContainerRef}
+        className="relative w-full min-h-[380px] sm:min-h-[500px] lg:min-h-[540px] h-[calc(100dvh-10rem)] max-h-[780px] rounded-3xl overflow-hidden border border-indigo-500/20 bg-[#071026] shadow-2xl"
+      >
+        {contextLost && (
+          <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-2 bg-slate-950/85 text-center p-4">
+            <p className="text-xs font-semibold text-amber-200">
+              3D WebGL context was paused by the browser.
+            </p>
+            <button
+              type="button"
+              onClick={() => setContextLost(false)}
+              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-500 text-white hover:bg-indigo-400"
+            >
+              Resume 3D Room
+            </button>
+          </div>
+        )}
         {/* Interactive R3F Canvas (isolated stacking context so 3D Html labels stay below HUD) */}
         <div className="relative z-0 isolate w-full h-full cursor-grab active:cursor-grabbing">
           <Canvas
-            shadows
-            dpr={[1, 1.5]}
-            gl={{ powerPreference: 'high-performance', antialias: true, preserveDrawingBuffer: true }}
+            shadows={adaptive3D.shadows}
+            dpr={adaptive3D.dpr}
+            frameloop={isHomeVisible ? 'always' : 'demand'}
+            gl={{ powerPreference: 'high-performance', antialias: adaptive3D.antialias, preserveDrawingBuffer: true }}
             camera={{ position: HOME_CAMERA_PRESETS.isometric.position, fov: 44, near: 0.1, far: 75 }}
             style={{ width: '100%', height: '100%', touchAction: 'none' }}
             onCreated={({ gl }) => {
-              gl.domElement.addEventListener(
-                'webglcontextlost',
-                (event) => {
-                  event.preventDefault();
-                },
-                false
-              );
+              glCleanupRef.current?.();
+              const onLost = (event: Event) => {
+                event.preventDefault();
+                setContextLost(true);
+              };
+              const onRestored = () => {
+                setContextLost(false);
+              };
+              gl.domElement.addEventListener('webglcontextlost', onLost, false);
+              gl.domElement.addEventListener('webglcontextrestored', onRestored, false);
+              glCleanupRef.current = () => {
+                gl.domElement.removeEventListener('webglcontextlost', onLost, false);
+                gl.domElement.removeEventListener('webglcontextrestored', onRestored, false);
+              };
             }}
           >
             <HomeSceneContent

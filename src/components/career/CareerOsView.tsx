@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Briefcase,
   CheckCircle2,
@@ -24,11 +24,13 @@ import {
   APPLICATION_STAGES,
   computeCareerStats,
   DEFAULT_STARTER_DSA_PROBLEMS,
+  mergeCareerOsStores,
   type ApplicationStage,
   type CareerOsStore,
   type DsaDifficulty,
   type JobApplication,
 } from '../../lib/careerOsEngine.ts';
+import { api } from '../../lib/api.ts';
 import { useUidScopedState } from '../../lib/useUidScopedState.ts';
 import {
   ThemeBadge,
@@ -79,6 +81,109 @@ export const CareerOsView: React.FC = () => {
     lcStats: null,
   }));
   const [syncingCoding, setSyncingCoding] = useState(false);
+  const [cloudSyncState, setCloudSyncState] = useState<'local' | 'syncing' | 'synced' | 'offline_queued'>(
+    firebaseUser?.uid ? 'syncing' : 'local'
+  );
+  const careerSeqRef = useRef(0);
+  const storeRef = useRef(store);
+  storeRef.current = store;
+  const codingRef = useRef(codingProfiles);
+  codingRef.current = codingProfiles;
+
+  const pushCareerToCloud = (
+    nextStore: CareerOsStore,
+    nextCoding = codingRef.current
+  ) => {
+    if (!firebaseUser?.uid) return;
+    setCloudSyncState('syncing');
+    void api
+      .saveCareerOsState({
+        applications: nextStore.applications,
+        dsaProblems: nextStore.dsaProblems,
+        codingProfiles: nextCoding,
+        updatedAt: new Date().toISOString(),
+      })
+      .then((ok) => {
+        setCloudSyncState(ok ? 'synced' : 'offline_queued');
+      })
+      .catch(() => {
+        setCloudSyncState('offline_queued');
+      });
+  };
+
+  const updateStoreAndSync = (updater: (prev: CareerOsStore) => CareerOsStore) => {
+    setStore((prev) => {
+      const next = updater(prev);
+      pushCareerToCloud(next);
+      return next;
+    });
+  };
+
+  const updateCodingAndSync = (
+    updater: (prev: typeof codingProfiles) => typeof codingProfiles
+  ) => {
+    setCodingProfiles((prev) => {
+      const next = updater(prev);
+      pushCareerToCloud(storeRef.current, next);
+      return next;
+    });
+  };
+
+  // Hydrate & merge Career OS from Firestore on sign-in / account switch
+  useEffect(() => {
+    if (!firebaseUser?.uid) {
+      setCloudSyncState('local');
+      return;
+    }
+    let cancelled = false;
+    const seq = ++careerSeqRef.current;
+    setCloudSyncState('syncing');
+
+    api
+      .getCareerOsState()
+      .then((remote) => {
+        if (cancelled || seq !== careerSeqRef.current) return;
+        const remoteStore = remote
+          ? ({
+              applications: Array.isArray(remote.applications) ? remote.applications : [],
+              dsaProblems: Array.isArray(remote.dsaProblems) ? remote.dsaProblems : [],
+            } as Partial<CareerOsStore>)
+          : null;
+        const { merged, changedVsRemote } = mergeCareerOsStores(
+          storeRef.current,
+          remoteStore
+        );
+        setStore(merged);
+
+        const remoteCoding =
+          remote?.codingProfiles && typeof remote.codingProfiles === 'object'
+            ? (remote.codingProfiles as Partial<typeof codingProfiles>)
+            : null;
+        if (remoteCoding) {
+          setCodingProfiles((prev) => ({
+            cfHandle: prev.cfHandle || remoteCoding.cfHandle || '',
+            lcUsername: prev.lcUsername || remoteCoding.lcUsername || '',
+            cfStats: prev.cfStats || (remoteCoding.cfStats as CodeforcesSyncStats | null) || null,
+            lcStats: prev.lcStats || (remoteCoding.lcStats as LeetCodeSyncStats | null) || null,
+          }));
+        }
+
+        if (changedVsRemote) {
+          pushCareerToCloud(merged);
+        } else {
+          setCloudSyncState('synced');
+        }
+      })
+      .catch(() => {
+        if (!cancelled && seq === careerSeqRef.current) {
+          setCloudSyncState('offline_queued');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [firebaseUser?.uid]);
 
   const handleSyncCodingProfiles = async () => {
     const cf = codingProfiles.cfHandle.trim();
@@ -95,7 +200,7 @@ export const CareerOsView: React.FC = () => {
       ]);
       const nextCf = cfRes.status === 'fulfilled' && cfRes.value ? cfRes.value : codingProfiles.cfStats;
       const nextLc = lcRes.status === 'fulfilled' && lcRes.value ? lcRes.value : codingProfiles.lcStats;
-      setCodingProfiles((prev) => ({ ...prev, cfStats: nextCf, lcStats: nextLc }));
+      updateCodingAndSync((prev) => ({ ...prev, cfStats: nextCf, lcStats: nextLc }));
 
       const errors: string[] = [];
       if (cf && cfRes.status === 'rejected') errors.push(`CF: ${cfRes.reason instanceof Error ? cfRes.reason.message : 'failed'}`);
@@ -139,7 +244,7 @@ export const CareerOsView: React.FC = () => {
       notes: '',
       updatedAt: getTodayDateString(timeZone),
     };
-    setStore((prev) => ({ ...prev, applications: [next, ...prev.applications] }));
+    updateStoreAndSync((prev) => ({ ...prev, applications: [next, ...prev.applications] }));
     setCompany('');
     setRole('');
     setStipendOrCtc('');
@@ -148,7 +253,7 @@ export const CareerOsView: React.FC = () => {
   };
 
   const moveStage = (id: string, nextStage: ApplicationStage) => {
-    setStore((prev) => ({
+    updateStoreAndSync((prev) => ({
       ...prev,
       applications: prev.applications.map((a) =>
         a.id === id ? { ...a, stage: nextStage, updatedAt: getTodayDateString(timeZone) } : a
@@ -157,14 +262,14 @@ export const CareerOsView: React.FC = () => {
   };
 
   const updateAppNotes = (id: string, notes: string) => {
-    setStore((prev) => ({
+    updateStoreAndSync((prev) => ({
       ...prev,
       applications: prev.applications.map((a) => (a.id === id ? { ...a, notes } : a)),
     }));
   };
 
   const deleteApplication = (id: string) => {
-    setStore((prev) => ({
+    updateStoreAndSync((prev) => ({
       ...prev,
       applications: prev.applications.filter((a) => a.id !== id),
     }));
@@ -173,7 +278,7 @@ export const CareerOsView: React.FC = () => {
   const handleAddDsa = (e: React.FormEvent) => {
     e.preventDefault();
     if (!dsaTitle.trim()) return;
-    setStore((prev) => ({
+    updateStoreAndSync((prev) => ({
       ...prev,
       dsaProblems: [
         {
@@ -196,7 +301,7 @@ export const CareerOsView: React.FC = () => {
 
   const toggleDsaSolved = (id: string) => {
     const today = getTodayDateString(timeZone);
-    setStore((prev) => ({
+    updateStoreAndSync((prev) => ({
       ...prev,
       dsaProblems: prev.dsaProblems.map((p) =>
         p.id === id
@@ -207,7 +312,7 @@ export const CareerOsView: React.FC = () => {
   };
 
   const toggleDsaRevision = (id: string) => {
-    setStore((prev) => ({
+    updateStoreAndSync((prev) => ({
       ...prev,
       dsaProblems: prev.dsaProblems.map((p) =>
         p.id === id ? { ...p, revisionNeeded: !p.revisionNeeded } : p
@@ -216,7 +321,7 @@ export const CareerOsView: React.FC = () => {
   };
 
   const deleteDsa = (id: string) => {
-    setStore((prev) => ({
+    updateStoreAndSync((prev) => ({
       ...prev,
       dsaProblems: prev.dsaProblems.filter((p) => p.id !== id),
     }));
@@ -228,9 +333,26 @@ export const CareerOsView: React.FC = () => {
       <ThemeCard className="space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h2 className="ff-heading text-lg font-bold text-[var(--ff-text-primary)] flex items-center gap-2">
+            <h2 className="ff-heading text-lg font-bold text-[var(--ff-text-primary)] flex items-center gap-2 flex-wrap">
               <Briefcase className="w-5 h-5 text-indigo-400" />
               Placement, Internship &amp; DSA Career OS
+              <ThemeBadge
+                tone={
+                  cloudSyncState === 'synced'
+                    ? 'success'
+                    : cloudSyncState === 'offline_queued'
+                    ? 'warning'
+                    : 'neutral'
+                }
+              >
+                {cloudSyncState === 'synced'
+                  ? 'Cloud Synced'
+                  : cloudSyncState === 'syncing'
+                  ? 'Syncing...'
+                  : cloudSyncState === 'offline_queued'
+                  ? 'Offline Queued'
+                  : 'Local Only'}
+              </ThemeBadge>
             </h2>
             <p className="text-xs text-[var(--ff-text-muted)]">
               Track applications from Wishlist to Offer, keep company prep notes, and crush your daily DSA sheet
@@ -444,13 +566,13 @@ export const CareerOsView: React.FC = () => {
               <ThemeInput
                 placeholder="Codeforces handle (e.g., tourist)"
                 value={codingProfiles.cfHandle}
-                onChange={(e) => setCodingProfiles((prev) => ({ ...prev, cfHandle: e.target.value }))}
+                onChange={(e) => updateCodingAndSync((prev) => ({ ...prev, cfHandle: e.target.value }))}
                 className="text-xs"
               />
               <ThemeInput
                 placeholder="LeetCode username"
                 value={codingProfiles.lcUsername}
-                onChange={(e) => setCodingProfiles((prev) => ({ ...prev, lcUsername: e.target.value }))}
+                onChange={(e) => updateCodingAndSync((prev) => ({ ...prev, lcUsername: e.target.value }))}
                 className="text-xs"
               />
             </div>

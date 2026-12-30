@@ -17,24 +17,24 @@ export const BinauralBeatsController: React.FC = () => {
   const [selectedPresetId, setSelectedPresetId] = useState<string>(
     () => binauralBeatsEngine.getStatus().preset?.id || BINAURAL_PRESETS[0].id
   );
-  const [volume, setVolume] = useState<number>(0.3);
+  const [volume, setVolume] = useState<number>(() => binauralBeatsEngine.getStatus().volume);
   const [showHeadphoneTip, setShowHeadphoneTip] = useState(false);
 
   const activePreset = BINAURAL_PRESETS.find((p) => p.id === selectedPresetId) || BINAURAL_PRESETS[0];
 
-  // Keep playing in background across tabs & stay synced if toggled from My Home Vinyl
+  // Keep playing in background across tabs & stay synced via engine subscription (no 1s polling)
   useEffect(() => {
     const syncStatus = () => {
       const st = binauralBeatsEngine.getStatus();
       setIsPlaying((prev) => (prev === st.isPlaying ? prev : st.isPlaying));
+      setVolume((prev) => (prev === st.volume ? prev : st.volume));
       const activeId = st.preset?.id;
       if (activeId) {
         setSelectedPresetId((prev) => (prev === activeId ? prev : activeId));
       }
     };
     syncStatus();
-    const id = window.setInterval(syncStatus, 1000);
-    return () => window.clearInterval(id);
+    return binauralBeatsEngine.subscribe(syncStatus);
   }, []);
 
   const handleTogglePlay = () => {

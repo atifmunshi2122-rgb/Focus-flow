@@ -3,6 +3,14 @@ import { motion, AnimatePresence } from 'motion/react';
 import { useApp } from '../../context/AppContext.tsx';
 import { api } from '../../lib/api.ts';
 import { clientDataCache } from '../../lib/dataCache.ts';
+import {
+  EXPORT_COLLECTION_LABELS,
+  buildMissingModulesNotice,
+  getAffectedExportCollections,
+  trackedCollectionFetch,
+  type ExportCollectionKey,
+  type ExportCollectionLoadStatus,
+} from '../../lib/exportIntegrity.ts';
 import { formatCurrency } from '../../lib/currency.ts';
 import { DEFAULT_TIMEZONE, addDays, formatDateInTimezone, getTodayDateString } from '../../lib/dateTime.ts';
 import {
@@ -107,7 +115,7 @@ const MODULE_OPTIONS: ModuleOption[] = [
 ];
 
 export const ExportCenterView: React.FC = () => {
-  const { user, currency, settings, showToast, refreshKey, triggerRefresh } = useApp();
+  const { user, currency, settings, showToast, refreshKey, triggerRefresh, confirmAction } = useApp();
   const restoreFileInputRef = React.useRef<HTMLInputElement | null>(null);
   const [backingUpAll, setBackingUpAll] = useState(false);
   const [restoringAll, setRestoringAll] = useState(false);
@@ -148,6 +156,14 @@ export const ExportCenterView: React.FC = () => {
   const [exporting, setExporting] = useState(false);
   const [previewSearch, setPreviewSearch] = useState('');
   const [showAccuracyModal, setShowAccuracyModal] = useState(false);
+  const [collectionStatuses, setCollectionStatuses] = useState<
+    Partial<Record<ExportCollectionKey, ExportCollectionLoadStatus>>
+  >(() => {
+    const initial: Partial<Record<ExportCollectionKey, ExportCollectionLoadStatus>> = {};
+    if (cachedIncomes) initial.incomes = 'cached_stale';
+    if (cachedTasks) initial.tasks = 'cached_stale';
+    return initial;
+  });
 
   // Raw Database Data with fast initial cache hydration
   const [rawData, setRawData] = useState<UnifiedExportDataPayload>(() => ({
@@ -169,60 +185,127 @@ export const ExportCenterView: React.FC = () => {
     studyRevisions: (clientDataCache.getStudyRevisions() || []).filter((item: StudyRevision) => !item.deletedAt),
   }));
 
-  const loadAllData = async () => {
+  const loadAllData = async (onlyKeys?: ExportCollectionKey[]) => {
     setLoading(true);
+    const shouldFetch = (key: ExportCollectionKey) => !onlyKeys || onlyKeys.includes(key);
+    const skipResult = <T,>(key: ExportCollectionKey, existing: T[]) =>
+      Promise.resolve({
+        key,
+        label: EXPORT_COLLECTION_LABELS[key],
+        status: (collectionStatuses[key] || 'loaded') as ExportCollectionLoadStatus,
+        data: existing,
+      });
+
     try {
       // Execute collections in controlled batches of 3-4 to avoid network saturation on slow connections
       const [inc, exp, b, env] = await Promise.all([
-        api.getIncomes().catch(() => [] as IncomeTransaction[]),
-        api.getExpenses().catch(() => [] as ExpenseTransaction[]),
-        api.getBills().catch(() => [] as Bill[]),
-        api.getEnvelopes().catch(() => [] as BudgetEnvelope[]),
+        shouldFetch('incomes')
+          ? trackedCollectionFetch('incomes', () => api.getIncomes(), clientDataCache.getIncomes())
+          : skipResult('incomes', rawData.incomes),
+        shouldFetch('expenses')
+          ? trackedCollectionFetch('expenses', () => api.getExpenses(), clientDataCache.getExpenses())
+          : skipResult('expenses', rawData.expenses),
+        shouldFetch('bills')
+          ? trackedCollectionFetch('bills', () => api.getBills(), clientDataCache.getBills())
+          : skipResult('bills', rawData.bills),
+        shouldFetch('envelopes')
+          ? trackedCollectionFetch('envelopes', () => api.getEnvelopes(), clientDataCache.getEnvelopes())
+          : skipResult('envelopes', rawData.envelopes),
       ]);
 
       const [sg, sub, cat, t] = await Promise.all([
-        api.getSavingsGoals().catch(() => [] as SavingsGoal[]),
-        api.getSubscriptions().catch(() => [] as SubscriptionPlan[]),
-        api.getCategories().catch(() => [] as ExpenseCategory[]),
-        api.getTasks().catch(() => [] as Task[]),
+        shouldFetch('savingsGoals')
+          ? trackedCollectionFetch('savingsGoals', () => api.getSavingsGoals(), clientDataCache.getSavingsGoals())
+          : skipResult('savingsGoals', rawData.savingsGoals),
+        shouldFetch('subscriptions')
+          ? trackedCollectionFetch('subscriptions', () => api.getSubscriptions(), clientDataCache.getSubscriptions())
+          : skipResult('subscriptions', rawData.subscriptions),
+        shouldFetch('categories')
+          ? trackedCollectionFetch('categories', () => api.getCategories(), clientDataCache.getCategories())
+          : skipResult('categories', rawData.categories),
+        shouldFetch('tasks')
+          ? trackedCollectionFetch('tasks', () => api.getTasks(), clientDataCache.getTasks())
+          : skipResult('tasks', rawData.tasks),
       ]);
 
       const [s, h, tb] = await Promise.all([
-        api.getFocusSessions().catch(() => [] as FocusSession[]),
-        api.getHabits().catch(() => [] as Habit[]),
-        api.getTimeBlocks().catch(() => [] as TimeBlock[]),
+        shouldFetch('sessions')
+          ? trackedCollectionFetch('sessions', () => api.getFocusSessions(), clientDataCache.getFocusSessions())
+          : skipResult('sessions', rawData.sessions),
+        shouldFetch('habits')
+          ? trackedCollectionFetch('habits', () => api.getHabits(), clientDataCache.getHabits())
+          : skipResult('habits', rawData.habits),
+        shouldFetch('timeBlocks')
+          ? trackedCollectionFetch('timeBlocks', () => api.getTimeBlocks(), null)
+          : skipResult('timeBlocks', rawData.timeBlocks),
       ]);
 
       const [sSub, sTop, sRev] = await Promise.all([
-        api.getStudySubjects().catch(() => [] as StudySubject[]),
-        api.getStudyTopics().catch(() => [] as StudyTopic[]),
-        api.getStudyRevisions().catch(() => [] as StudyRevision[]),
+        shouldFetch('studySubjects')
+          ? trackedCollectionFetch('studySubjects', () => api.getStudySubjects(), clientDataCache.getStudySubjects())
+          : skipResult('studySubjects', rawData.studySubjects),
+        shouldFetch('studyTopics')
+          ? trackedCollectionFetch('studyTopics', () => api.getStudyTopics(), clientDataCache.getStudyTopics())
+          : skipResult('studyTopics', rawData.studyTopics),
+        shouldFetch('studyRevisions')
+          ? trackedCollectionFetch('studyRevisions', () => api.getStudyRevisions(), clientDataCache.getStudyRevisions())
+          : skipResult('studyRevisions', rawData.studyRevisions),
       ]);
+
+      const allResults = [inc, exp, b, env, sg, sub, cat, t, s, h, tb, sSub, sTop, sRev];
+      const nextStatuses: Partial<Record<ExportCollectionKey, ExportCollectionLoadStatus>> = {
+        ...collectionStatuses,
+      };
+      for (const r of allResults) {
+        nextStatuses[r.key] = r.status;
+      }
+      setCollectionStatuses(nextStatuses);
 
       setRawData({
         userName: user?.name || 'Verified User',
         userSettings: settings,
-        incomes: inc.filter((item: IncomeTransaction) => !item.deletedAt),
-        expenses: exp.filter((item: ExpenseTransaction) => !item.deletedAt),
-        bills: b.filter((item: Bill) => !item.deletedAt),
-        envelopes: env.filter((item: BudgetEnvelope) => !item.deletedAt),
-        savingsGoals: sg,
-        subscriptions: sub.filter((item: SubscriptionPlan) => !item.deletedAt),
-        categories: cat,
-        tasks: t.filter((item: Task) => !item.deletedAt),
-        sessions: s,
-        habits: h.filter((item: Habit) => !item.deletedAt),
-        timeBlocks: tb.filter((item: TimeBlock) => !item.deletedAt),
-        studySubjects: sSub.filter((item: StudySubject) => !item.deletedAt),
-        studyTopics: sTop.filter((item: StudyTopic) => !item.deletedAt),
-        studyRevisions: sRev.filter((item: StudyRevision) => !item.deletedAt),
+        incomes: inc.data.filter((item: IncomeTransaction) => !item.deletedAt),
+        expenses: exp.data.filter((item: ExpenseTransaction) => !item.deletedAt),
+        bills: b.data.filter((item: Bill) => !item.deletedAt),
+        envelopes: env.data.filter((item: BudgetEnvelope) => !item.deletedAt),
+        savingsGoals: sg.data,
+        subscriptions: sub.data.filter((item: SubscriptionPlan) => !item.deletedAt),
+        categories: cat.data,
+        tasks: t.data.filter((item: Task) => !item.deletedAt),
+        sessions: s.data,
+        habits: h.data.filter((item: Habit) => !item.deletedAt),
+        timeBlocks: tb.data.filter((item: TimeBlock) => !item.deletedAt),
+        studySubjects: sSub.data.filter((item: StudySubject) => !item.deletedAt),
+        studyTopics: sTop.data.filter((item: StudyTopic) => !item.deletedAt),
+        studyRevisions: sRev.data.filter((item: StudyRevision) => !item.deletedAt),
       });
-    } catch (err) {
+
+      const failedLabels = allResults.filter((r) => r.status === 'failed').map((r) => r.label);
+      if (failedLabels.length > 0) {
+        showToast(`Failed to load ${failedLabels.length} collection(s): ${failedLabels.slice(0, 3).join(', ')}`, 'error');
+      }
+    } catch {
       showToast('Failed to load export collections', 'error');
     } finally {
       setLoading(false);
     }
   };
+
+  const failedCollectionList = useMemo(
+    () =>
+      (Object.entries(collectionStatuses) as Array<[ExportCollectionKey, ExportCollectionLoadStatus]>)
+        .filter(([, st]) => st === 'failed')
+        .map(([key]) => ({ key, label: EXPORT_COLLECTION_LABELS[key] })),
+    [collectionStatuses]
+  );
+
+  const staleCollectionList = useMemo(
+    () =>
+      (Object.entries(collectionStatuses) as Array<[ExportCollectionKey, ExportCollectionLoadStatus]>)
+        .filter(([, st]) => st === 'cached_stale')
+        .map(([key]) => ({ key, label: EXPORT_COLLECTION_LABELS[key] })),
+    [collectionStatuses]
+  );
 
   useEffect(() => {
     loadAllData();
@@ -571,8 +654,27 @@ export const ExportCenterView: React.FC = () => {
       return;
     }
 
+    const affected = getAffectedExportCollections(selectedModules, collectionStatuses);
+    if (affected.failed.length > 0 || affected.stale.length > 0) {
+      const parts: string[] = [];
+      if (affected.failed.length > 0) {
+        parts.push(`Missing/failed: ${affected.failed.map((f) => f.label).join(', ')}`);
+      }
+      if (affected.stale.length > 0) {
+        parts.push(`Stale cached: ${affected.stale.map((s) => s.label).join(', ')}`);
+      }
+      const confirmed = await confirmAction({
+        title: 'Export Incomplete or Stale Data?',
+        message: `Some selected modules could not load fresh cloud data (${parts.join(' | ')}). Export partial data anyway?`,
+        confirmLabel: 'Export Partial Data',
+        tone: 'warning',
+      });
+      if (!confirmed) return;
+    }
+
     setExporting(true);
     const dateStamp = getTodayDateString(tz);
+    const isPartial = affected.failed.length > 0 || affected.stale.length > 0;
 
     try {
       // 1. PDF Export
@@ -621,9 +723,20 @@ export const ExportCenterView: React.FC = () => {
             const { filename, content } = generateModuleCsv(mod, filteredData, currency);
             return { name: filename, content };
           });
+          if (isPartial) {
+            files.push({
+              name: 'MISSING_MODULES_NOTICE.txt',
+              content: buildMissingModulesNotice(affected.failed, affected.stale),
+            });
+          }
 
           downloadZipFile(`focusflow-export-csv-${dateStamp}.zip`, files);
-          showToast(`Exported ${files.length} module CSV files in ZIP archive!`, 'success');
+          showToast(
+            isPartial
+              ? `Partial CSV archive exported (${affected.failed.length} missing, ${affected.stale.length} stale)`
+              : `Exported ${files.length} module CSV files in ZIP archive!`,
+            isPartial ? 'info' : 'success'
+          );
         }
       }
 
@@ -631,8 +744,27 @@ export const ExportCenterView: React.FC = () => {
       else if (format === 'json') {
         const scope = selectedModules.has('account_backup') ? 'complete' : selectedTemplate;
         const { filename, jsonText } = generateVersionedJsonBackup(filteredData, scope, selectedModules);
-        downloadJsonFile(filename, jsonText);
-        showToast(`Lossless JSON backup "${filename}" downloaded successfully!`, 'success');
+        let finalJson = jsonText;
+        if (isPartial) {
+          try {
+            const parsed = JSON.parse(jsonText) as Record<string, unknown>;
+            parsed.exportCompleteness = {
+              partial: true,
+              failedModules: affected.failed.map((f) => f.label),
+              staleCachedModules: affected.stale.map((s) => s.label),
+            };
+            finalJson = JSON.stringify(parsed, null, 2);
+          } catch {
+            // keep original jsonText if parse fails
+          }
+        }
+        downloadJsonFile(filename, finalJson);
+        showToast(
+          isPartial
+            ? `Partial JSON backup "${filename}" downloaded (some modules failed/stale)`
+            : `Lossless JSON backup "${filename}" downloaded successfully!`,
+          isPartial ? 'info' : 'success'
+        );
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Export failed';
@@ -768,7 +900,7 @@ export const ExportCenterView: React.FC = () => {
             <ThemeButton
               variant="secondary"
               size="sm"
-              onClick={loadAllData}
+              onClick={() => loadAllData()}
               disabled={loading}
               className="flex items-center gap-1.5"
             >
@@ -778,6 +910,44 @@ export const ExportCenterView: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {(failedCollectionList.length > 0 || staleCollectionList.length > 0) && (
+        <ThemeCard className="p-4 border-amber-500/40 bg-amber-500/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1 text-xs">
+            {failedCollectionList.length > 0 && (
+              <div className="font-semibold text-rose-700 dark:text-rose-300 flex items-center gap-1.5">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>
+                  Failed to load {failedCollectionList.length} module(s):{' '}
+                  {failedCollectionList.map((f) => f.label).join(', ')}
+                </span>
+              </div>
+            )}
+            {staleCollectionList.length > 0 && (
+              <div className="text-amber-800 dark:text-amber-200 flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  Showing stale cached data for: {staleCollectionList.map((s) => s.label).join(', ')}
+                </span>
+              </div>
+            )}
+          </div>
+          <ThemeButton
+            variant="secondary"
+            size="sm"
+            disabled={loading}
+            onClick={() =>
+              loadAllData([
+                ...failedCollectionList.map((f) => f.key),
+                ...staleCollectionList.map((s) => s.key),
+              ])
+            }
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Retry Failed</span>
+          </ThemeButton>
+        </ThemeCard>
+      )}
 
       {/* Power-User Data Ownership: AES-256 Encrypted .ffvault & Obsidian Markdown Daily Note */}
       <PowerUserVaultCard showToast={showToast} />

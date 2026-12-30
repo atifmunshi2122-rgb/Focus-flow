@@ -444,8 +444,8 @@ export const SubscriptionManager: React.FC = () => {
         <ThemeCard className="text-center py-12">
           <CreditCard className="w-10 h-10 mx-auto text-[var(--ff-text-muted)] mb-3" />
           <h3 className="text-base font-bold text-[var(--ff-text-primary)]">No Active Subscriptions Tracked</h3>
-          <p className="text-xs text-[var(--ff-text-muted)] max-w-sm mx-auto mt-1 mb-4">
-            Keep tabs on Netflix, GitHub, AWS, Spotify, or Google One to stay aware of renewals.
+          <p className="text-xs text-[var(--ff-text-muted)] max-w-md mx-auto mt-1 mb-4">
+            Add recurring services like Netflix, GitHub, AWS, Spotify, or Google One with their billing cycle and next renewal date to catch upcoming charges early.
           </p>
           <ThemeButton variant="primary" size="sm" onClick={openCreateModal}>
             <Plus className="w-4 h-4 mr-1.5" /> Add Your First Subscription
