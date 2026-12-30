@@ -898,13 +898,22 @@ export function recordVerifiedFocusCompletion(
   }
 
   const nowIso = new Date().toISOString();
+  const useUnifiedV2 =
+    typeof process === 'undefined' || process.env?.UNIFIED_XP_ECONOMY_V2 !== 'false';
   const auraActive =
     Boolean(state.dailyQuests.monarchAuraActiveUntil) &&
     state.dailyQuests.monarchAuraActiveUntil! > nowIso;
 
-  let xpGain = 150 + state.stats.INT * 2;
-  if (state.doubleXpNextSession || auraActive) {
-    xpGain *= 2;
+  let xpGain: number;
+  if (useUnifiedV2) {
+    // Retire legacy INT * 2, doubleXpNextSession, and Monarch Aura 2x multiplier; preserve INT & cosmetic aura.
+    const mins = Math.floor(Math.max(0, Number(event.durationMinutes || 0)));
+    xpGain = mins >= 5 ? mins : 0;
+  } else {
+    xpGain = 150 + state.stats.INT * 2;
+    if (state.doubleXpNextSession || auraActive) {
+      xpGain *= 2;
+    }
   }
 
   const nextPomodoros = state.totalPomodoros + 1;
@@ -1101,9 +1110,12 @@ export function syncAndClaimDailyQuests(
 
   if (state.dailyQuests.pomodorosDone >= 4 && !claimed.pomodoro) {
     claimed.pomodoro = true;
-    bonusXp += 100;
+    const useUnifiedV2 =
+      typeof process === 'undefined' || process.env?.UNIFIED_XP_ECONOMY_V2 !== 'false';
+    const dailyBonus = useUnifiedV2 ? 25 : 100;
+    bonusXp += dailyBonus;
     claimedRewards.push('pomodoro');
-    rewardLines.push('4/4 Verified Pomodoros → +100 XP');
+    rewardLines.push(`4/4 Verified Pomodoros → +${dailyBonus} XP`);
     changed = true;
   }
 

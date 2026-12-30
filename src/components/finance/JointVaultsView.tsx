@@ -211,6 +211,7 @@ export const JointVaultsView: React.FC = () => {
   const [isContributeModalOpen, setIsContributeModalOpen] = useState(false);
   const [isExpenseModalOpen, setIsExpenseModalOpen] = useState(false);
   const [isSettleModalOpen, setIsSettleModalOpen] = useState(false);
+  const [isSubmittingSettlement, setIsSubmittingSettlement] = useState(false);
   const [isRatioModalOpen, setIsRatioModalOpen] = useState(false);
 
   // Form states
@@ -283,11 +284,22 @@ export const JointVaultsView: React.FC = () => {
   // Real-time subscription to active vault
   useEffect(() => {
     if (!currentSummary) return;
-    const unsub = api.subscribeToVault(currentSummary.vault.id, (updated) => {
-      if (updated) {
-        setVaults((prev) => prev.map((v) => (v.vault.id === updated.vault.id ? updated : v)));
+    const subscribedId = currentSummary.vault.id;
+    const unsub = api.subscribeToVault(
+      subscribedId,
+      (updated) => {
+        if (updated) {
+          setVaults((prev) => prev.map((v) => (v.vault.id === updated.vault.id ? updated : v)));
+        } else {
+          // Vault deleted or current user removed from vault -> remove from active list & clear selection
+          setVaults((prev) => prev.filter((v) => v.vault.id !== subscribedId));
+          setSelectedVaultId((prevId) => (prevId === subscribedId ? null : prevId));
+        }
+      },
+      (err) => {
+        console.warn('[JointVaults] Realtime sync listener error:', err);
       }
-    });
+    );
     return () => unsub();
   }, [currentSummary?.vault.id]);
 
@@ -482,7 +494,14 @@ export const JointVaultsView: React.FC = () => {
       return;
     }
 
-    const { debtorUid, creditorUid, debtorName, creditorName } = currentSummary.settlement;
+    if (isSubmittingSettlement) return;
+
+    const { debtorUid, creditorUid, debtorName, creditorName, netBalancePaise, settled } =
+      currentSummary.settlement;
+    if (settled || netBalancePaise === 0) {
+      showToast('This vault is already settled', 'error');
+      return;
+    }
     if (!debtorUid || !creditorUid) return;
     if (!user?.id || user.id !== debtorUid || user.id === creditorUid) {
       showToast(
@@ -491,13 +510,28 @@ export const JointVaultsView: React.FC = () => {
       );
       return;
     }
+    const maxOutstandingPaise = Math.abs(netBalancePaise);
+    if (amountPaise > maxOutstandingPaise) {
+      showToast(
+        `Settlement cannot exceed outstanding debt (${formatCurrency(maxOutstandingPaise, currentSummary.vault.currency)})`,
+        'error'
+      );
+      return;
+    }
 
+    const requestId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `stl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+    setIsSubmittingSettlement(true);
     try {
       await api.recordVaultSettlement(currentSummary.vault.id, {
         toUid: creditorUid,
         toName: creditorName || 'Partner',
         amountPaise,
         notes: settleNotes || 'Reimbursement settlement',
+        requestId,
       });
       showToast('Settlement payment recorded!', 'success');
       setIsSettleModalOpen(false);
@@ -506,6 +540,8 @@ export const JointVaultsView: React.FC = () => {
       loadVaults();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to record settlement', 'error');
+    } finally {
+      setIsSubmittingSettlement(false);
     }
   };
 

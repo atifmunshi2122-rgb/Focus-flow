@@ -68,12 +68,12 @@ test('1. Single shared view model returns identical XP, Level, Rank & Coins acro
   for (const vm of results) {
     assert.equal(vm.isLoading, false);
     assert.equal(vm.overallXp, 14_103, 'MUST use authoritative baseline and NOT sum Hunter XP');
-    assert.equal(vm.overallLevel, 10);
+    assert.equal(vm.overallLevel, 30);
     assert.equal(vm.coins, 275);
     assert.equal(vm.rankStageId, results[0].rankStageId);
     assert.equal(vm.academic.topicsMastered, 8);
     assert.equal(vm.combat.verifiedFocusSessions, 0, 'Unverified legacy totalPomodoros must NOT be blindly trusted');
-    assert.equal(vm.skillPointsTotal, 5);
+    assert.equal(vm.skillPointsTotal, 15);
   }
 });
 
@@ -108,7 +108,7 @@ test('2. Hydration guard prevents Level 1 / 0 XP flash, blocks stale local lower
   });
   assert.equal(tabSwitchVm.isLoading, false);
   assert.equal(tabSwitchVm.overallXp, 14_103);
-  assert.equal(tabSwitchVm.overallLevel, 10);
+  assert.equal(tabSwitchVm.overallLevel, 30);
 
   // Different UID never leaks previous user's cached XP
   const otherUidVm = getUnifiedRpgViewModel({

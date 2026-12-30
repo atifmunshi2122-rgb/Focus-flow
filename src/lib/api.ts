@@ -3822,27 +3822,12 @@ export const api = {
 
   recordVaultSettlement: (
     vaultId: string,
-    data: { toUid: string; toName?: string; amountPaise: number; date?: string; notes?: string }
+    data: { toUid: string; toName?: string; amountPaise: number; date?: string; notes?: string; requestId?: string }
   ): Promise<VaultSettlement> =>
-    withPrimaryWrite(
-      async () => {
-        if (auth.currentUser) {
-          return await firestoreService.recordVaultSettlement(auth.currentUser, vaultId, data);
-        }
-        const res = await request<{ settlement: VaultSettlement }>(`/joint-vaults/${vaultId}/settlements`, {
-          method: 'POST',
-          body: JSON.stringify(data),
-        });
-        return res.settlement;
-      },
-      async () => {
-        const res = await request<{ settlement: VaultSettlement }>(`/joint-vaults/${vaultId}/settlements`, {
-          method: 'POST',
-          body: JSON.stringify(data),
-        });
-        return res.settlement;
-      }
-    ),
+    request<{ settlement: VaultSettlement }>(`/joint-vaults/${vaultId}/settlements`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }).then((res) => res.settlement),
 
   updateVaultRatio: (vaultId: string, targetRatio: Record<string, number>): Promise<JointVault> =>
     withPrimaryWrite(
@@ -3894,16 +3879,34 @@ export const api = {
         })
     ),
 
-  subscribeToVault: (vaultId: string, onUpdate: (summary: VaultSummary | null) => void): (() => void) => {
+  getVaultActivityPage: async (
+    vaultId: string,
+    pageSize = 30,
+    cursorTimestamp?: string
+  ): Promise<{ items: import('../types/index.ts').VaultActivity[]; nextCursor: string | null }> => {
+    if (auth.currentUser) {
+      return firestoreService.getVaultActivityPage(vaultId, pageSize, cursorTimestamp);
+    }
+    return { items: [], nextCursor: null };
+  },
+
+  subscribeToVault: (
+    vaultId: string,
+    onUpdate: (summary: VaultSummary | null) => void,
+    onError?: (err: unknown) => void
+  ): (() => void) => {
     if (auth.currentUser) {
       try {
-        return firestoreService.subscribeToVault(vaultId, onUpdate);
+        return firestoreService.subscribeToVault(vaultId, onUpdate, onError);
       } catch (err) {
         console.warn('[JointVaults] Firestore subscription failed, falling back to polling:', err);
       }
     }
     const interval = setInterval(() => {
-      api.getJointVault(vaultId).then(onUpdate).catch(() => onUpdate(null));
+      api.getJointVault(vaultId).then(onUpdate).catch((err) => {
+        if (onError) onError(err);
+        onUpdate(null);
+      });
     }, 4000);
     return () => clearInterval(interval);
   },

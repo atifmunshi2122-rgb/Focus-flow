@@ -188,7 +188,7 @@ test('1. P0 Event Security: server verifies DB records, ignores forged verified/
     metadata: { durationMinutes: 999 },
   });
   assert.equal(focusRes.status, 'applied');
-  assert.equal(focusRes.xpAwarded, 24, '30 min * 0.8 = 24 XP (not forged 999 min)');
+  assert.equal(focusRes.xpAwarded, 30, '30 min * 1 = 30 XP (not forged 999 min)');
   assert.equal(focusRes.profile.branchStats.combat.verifiedFocusMinutes, 30);
 });
 
@@ -482,7 +482,7 @@ test('6. P1 Server Rank Authority, True rankPromotionPercent & UI Guardrails', a
 
   assert.equal(vm.sourceAuthority, 'server_unified_rpg');
   assert.equal(vm.overallXp, 14_103);
-  assert.equal(vm.overallLevel, 10);
+  assert.equal(vm.overallLevel, 30);
   assert.equal(vm.coins, 353, 'Server wallet (333 + 20) must strictly override stale local 9999 coins');
   assert.equal(vm.combat.verifiedFocusSessions, 0, 'Must NOT merge unverified local 500 pomodoros');
   assert.ok(vm.nextStage !== null);

@@ -128,7 +128,12 @@ describe('Regression Suite for 8 Calendar, Vaults, Pomodoro & SyncCoordinator Bu
       });
       assert.equal(res.status >= 400 && res.status < 500, true, `Expected 4xx error for self-settlement, got ${res.status}`);
 
-      // Debtor recording settlement TO creditor succeeds
+      // Debtor recording settlement TO creditor succeeds (after creditor records an expense)
+      dbService.addVaultExpense(
+        vault.id,
+        { id: creditorUid, name: 'Creditor Partner' },
+        { amountPaise: 20000, description: 'Shared bill', splitMode: 'equal' }
+      );
       const okSettlement = dbService.recordVaultSettlement(
         vault.id,
         { id: debtorUid, name: 'Debtor Partner' },

@@ -24,8 +24,44 @@ export const STREAK_REWARDS: Record<number, number> = {
  * Centralized here so server & client share one single source of truth (zero inline constants).
  */
 export const UNIFIED_EXTRA_XP_REWARDS = {
-  study_revision: 20,
+  study_revision: 10,
   habit_completion: 5,
+  pomodoro_daily_4_bonus: 25,
+  habit_daily_cap: 100,
+  health_daily_cap: 260,
+  double_xp_active_minutes: 30,
+} as const;
+
+export const PRESET_WORKOUT_XP = {
+  strength: 40,
+  home: 15,
+  cardio: 25,
+  mobility: 5,
+  recovery: 0,
+} as const;
+
+export const CUSTOM_WORKOUT_RATES = {
+  push_up: 0.8,
+  squat: 0.6,
+  sit_up: 0.6,
+  pull_up: 1.5,
+  lunge: 0.5,
+  burpee: 1.2,
+  jumping_jack: 0.25,
+  mountain_climber: 0.2,
+  plank_sec: 0.1,
+  wall_sit_sec: 0.1,
+  stretching_min: 0.5,
+  yoga_min: 0.5,
+  running_km: 10,
+  cycling_km: 3,
+  walking_km: 2,
+} as const;
+
+export const WEEKLY_DUNGEON_HUNTER_XP = {
+  normal: 25,
+  hard: 50,
+  elite: 75,
 } as const;
 
 export const LEVEL_MILESTONES: Array<{

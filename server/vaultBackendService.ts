@@ -12,7 +12,8 @@ import type {
   VaultExpense,
   VaultSettlement,
 } from '../src/types/index.ts';
-import { buildVaultSummary } from '../src/lib/vaultIntelligence.ts';
+import { getAdminFirestore, hasServiceAccountCredentials } from './firebaseAdmin.js';
+import { buildVaultSummary, computeVaultSettlement } from '../src/lib/vaultIntelligence.ts';
 
 export class VaultServiceError extends Error {
   public status: number;
@@ -1415,6 +1416,158 @@ export class VaultBackendService {
         'FIRESTORE_UNAVAILABLE'
       );
     }
+  }
+
+  /**
+   * Authoritative, atomic settlement recording (Admin Firestore transaction for cloud users,
+   * dbService for guest/local users). Enforces debtor/creditor direction, outstanding balance cap,
+   * active 2-member invariant, and requestId idempotency.
+   */
+  public async recordVaultSettlement(
+    vaultId: string,
+    fromUser: { id: string; name?: string; isGuest?: boolean },
+    data: { toUid: string; toName?: string; amountPaise: number; date?: string; notes?: string; requestId?: string }
+  ): Promise<{ settlement: VaultSettlement; idempotent: boolean }> {
+    if (fromUser.isGuest) {
+      const settlement = dbService.recordVaultSettlement(vaultId, fromUser, data);
+      return { settlement, idempotent: false };
+    }
+
+    const toUid = typeof data.toUid === 'string' ? data.toUid.trim() : '';
+    const amountPaise = data.amountPaise;
+    if (!toUid || toUid === fromUser.id) {
+      throw new VaultServiceError('Invalid settlement recipient.', 400, 'INVALID_RECIPIENT');
+    }
+    if (
+      typeof amountPaise !== 'number' ||
+      !Number.isSafeInteger(amountPaise) ||
+      amountPaise <= 0 ||
+      amountPaise > 1_000_000_000_00
+    ) {
+      throw new VaultServiceError(
+        'Settlement amount must be a positive safe integer in paise.',
+        400,
+        'INVALID_AMOUNT'
+      );
+    }
+
+    if (!process.env.FIRESTORE_EMULATOR_HOST && !hasServiceAccountCredentials()) {
+      throw new VaultServiceError(
+        'Firebase Admin credentials unavailable; cannot authorize settlement.',
+        503,
+        'FIRESTORE_UNAVAILABLE'
+      );
+    }
+
+    const reqId = typeof data.requestId === 'string' && data.requestId.trim() ? data.requestId.trim().slice(0, 128) : undefined;
+    const settlementId = reqId
+      ? `vstl_${crypto.createHash('sha256').update(`${vaultId}:${fromUser.id}:${reqId}`).digest('hex').slice(0, 24)}`
+      : `vstl_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+
+    const adminDb = getAdminFirestore();
+    const vaultRef = adminDb.collection('sharedVaults').doc(vaultId);
+    const settleRef = vaultRef.collection('settlements').doc(settlementId);
+
+    return adminDb.runTransaction(async (tx) => {
+      const vaultSnap = await tx.get(vaultRef);
+      if (!vaultSnap.exists) {
+        throw new VaultServiceError('Vault not found', 404, 'VAULT_NOT_FOUND');
+      }
+      const vault = vaultSnap.data() as JointVault;
+      if (vault.status !== 'active') {
+        throw new VaultServiceError('Cannot record settlement on an archived vault', 400, 'VAULT_ARCHIVED');
+      }
+
+      if (reqId) {
+        const existingSnap = await tx.get(settleRef);
+        if (existingSnap.exists) {
+          return { settlement: existingSnap.data() as VaultSettlement, idempotent: true };
+        }
+      }
+
+      const [membersSnap, expensesSnap, settlementsSnap] = await Promise.all([
+        tx.get(vaultRef.collection('members')),
+        tx.get(vaultRef.collection('expenses')),
+        tx.get(vaultRef.collection('settlements')),
+      ]);
+
+      const allMembers = membersSnap.docs.map((d) => d.data() as VaultMember);
+      const activeMembers = allMembers.filter((m) => m.status === 'active');
+      const uniqueActiveUids = Array.from(new Set(activeMembers.map((m) => m.uid)));
+      if (uniqueActiveUids.length !== 2) {
+        throw new VaultServiceError('Settlements require exactly 2 distinct active members', 400, 'INVALID_MEMBERSHIP');
+      }
+      if (!uniqueActiveUids.includes(fromUser.id)) {
+        throw new VaultServiceError('User is not an active member of this vault', 403, 'NOT_A_MEMBER');
+      }
+      if (!uniqueActiveUids.includes(toUid)) {
+        throw new VaultServiceError('Recipient is not an active member of this vault', 400, 'INVALID_RECIPIENT');
+      }
+
+      const expenses = expensesSnap.docs.map((d) => d.data() as VaultExpense);
+      const settlements = settlementsSnap.docs.map((d) => d.data() as VaultSettlement);
+      const calc = computeVaultSettlement(activeMembers, expenses, settlements);
+
+      if (!calc || calc.settled || calc.netBalancePaise === 0) {
+        throw new VaultServiceError('No outstanding debt remains to settle', 409, 'ALREADY_SETTLED');
+      }
+      if (calc.debtorUid !== fromUser.id) {
+        throw new VaultServiceError('Only the current debtor can record a settlement payment', 403, 'NOT_DEBTOR');
+      }
+      if (calc.creditorUid !== toUid) {
+        throw new VaultServiceError('Settlement recipient does not match the current creditor', 400, 'RECIPIENT_MISMATCH');
+      }
+
+      const outstandingPaise = Math.abs(calc.netBalancePaise);
+      if (amountPaise > outstandingPaise) {
+        throw new VaultServiceError(
+          `Settlement amount (${amountPaise}) exceeds outstanding debt (${outstandingPaise})`,
+          409,
+          'EXCEEDS_OUTSTANDING_DEBT'
+        );
+      }
+
+      const nowIso = new Date().toISOString();
+      const dateStr =
+        typeof data.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(data.date)
+          ? data.date
+          : nowIso.slice(0, 10);
+      const notes =
+        typeof data.notes === 'string' && data.notes.trim()
+          ? data.notes.trim().slice(0, 512)
+          : 'Settlement payment';
+
+      const settlement: VaultSettlement = {
+        id: settlementId,
+        vaultId,
+        fromUid: fromUser.id,
+        fromName: fromUser.name || calc.debtorName || 'Member',
+        toUid,
+        toName: data.toName || calc.creditorName || 'Partner',
+        amountPaise,
+        date: dateStr,
+        notes,
+        createdAt: nowIso,
+      };
+
+      const actId = `act_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+      const activity: VaultActivity = {
+        id: actId,
+        vaultId,
+        actorUid: fromUser.id,
+        actorName: settlement.fromName,
+        type: 'settlement_recorded',
+        title: 'Settlement Payment Recorded',
+        description: `${settlement.fromName} paid reimbursement to ${settlement.toName}`,
+        amountPaise: settlement.amountPaise,
+        timestamp: nowIso,
+      };
+
+      tx.set(settleRef, settlement, { merge: false });
+      tx.set(vaultRef.collection('activity').doc(actId), activity, { merge: false });
+
+      return { settlement, idempotent: false };
+    });
   }
 }
 

@@ -46,10 +46,12 @@ export interface EvaluatedWeeklyDungeon {
   statusBannerCopy: string;
 }
 
-const DUNGEON_REWARDS: Record<WeeklyDungeonDifficulty, { coins: number; tickets: number }> = {
-  NORMAL: { coins: 25, tickets: 2 },
-  HARD: { coins: 40, tickets: 3 },
-  ELITE: { coins: 60, tickets: 4 },
+import { WEEKLY_DUNGEON_HUNTER_XP } from '../../features/gamification/reward-config';
+
+const DUNGEON_REWARDS: Record<WeeklyDungeonDifficulty, { coins: number; tickets: number; hunterXp: number }> = {
+  NORMAL: { coins: 25, tickets: 2, hunterXp: WEEKLY_DUNGEON_HUNTER_XP.normal },
+  HARD: { coins: 40, tickets: 3, hunterXp: WEEKLY_DUNGEON_HUNTER_XP.hard },
+  ELITE: { coins: 60, tickets: 4, hunterXp: WEEKLY_DUNGEON_HUNTER_XP.elite },
 };
 
 const DUNGEON_TITLES: Record<WeeklyDungeonDifficulty, string> = {

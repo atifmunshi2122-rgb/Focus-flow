@@ -56,7 +56,7 @@ test('Stage A: XP ledger creates append-only entries, deduplicates replays & con
   // Existing XP & achievements are preserved
   const initialState = await loadUnifiedServerState(db, uid);
   assert.equal(initialState.character.overallXp, 1500);
-  assert.equal(initialState.character.overallLevel, 3);
+  assert.equal(initialState.character.overallLevel, 8);
 
   // 1. XP event creation
   const first = await recordServerXpLedgerEvent(db, uid, {
@@ -214,7 +214,141 @@ test('Stage A: Global Active Session Lock prevents cross-device conflicts and pr
   const nextStart = await acquireGlobalActiveSessionLock(db, uid, {
     sessionId: 'sess_workout_3',
     activityType: 'preset_workout',
+    deviceId: 'laptop',
   });
   assert.equal(nextStart.status, 'acquired');
   assert.equal(nextStart.lock?.activityType, 'preset_workout');
+
+  // 4. Reject invalid state transitions & mismatched re-acquire
+  const mismatchedReacquire = await acquireGlobalActiveSessionLock(db, uid, {
+    sessionId: 'sess_workout_3',
+    activityType: 'custom_workout',
+    deviceId: 'laptop',
+  });
+  assert.equal(mismatchedReacquire.status, 'conflict');
+
+  const resumeWhileRunning = await transitionGlobalActiveSessionLock(db, uid, {
+    sessionId: 'sess_workout_3',
+    action: 'resume',
+  });
+  assert.equal(resumeWhileRunning.status, 'invalid_transition');
+
+  const interrupted2 = await transitionGlobalActiveSessionLock(db, uid, {
+    sessionId: 'sess_workout_3',
+    action: 'interrupt',
+  });
+  assert.equal(interrupted2.status, 'updated');
+
+  const pauseWhileInterrupted = await transitionGlobalActiveSessionLock(db, uid, {
+    sessionId: 'sess_workout_3',
+    action: 'pause',
+  });
+  assert.equal(pauseWhileInterrupted.status, 'invalid_transition');
+});
+
+test('Stage B–F: Dynamic Habit XP, Workout calculators, Health 260 cap, Double XP split, Weekly Dungeon, and Reset dry-run/idempotency', async () => {
+  const {
+    applyDoubleXpSplit,
+    applyHealthXpCap,
+    computeCustomWorkoutXp,
+    computeDynamicHabitDailyXp,
+    computeDynamicHabitPerHabitXp,
+    computePresetWorkoutXp,
+  } = await import('../src/features/gamification/unified/unifiedRpgEngine.ts');
+  const {
+    executePerUserProgressionReset,
+    previewGlobalProgressionReset,
+    recordServerDynamicHabitDailyPool,
+    recordServerPomodoroDailyBonus,
+    recordServerWeeklyDungeonXp,
+  } = await import('../server/unifiedRpgServerService.ts');
+
+  // Dynamic Habit XP
+  assert.equal(computeDynamicHabitDailyXp(0), 0);
+  assert.equal(computeDynamicHabitDailyXp(1), 5);
+  assert.equal(computeDynamicHabitDailyXp(10), 50);
+  assert.equal(computeDynamicHabitDailyXp(20), 100);
+  assert.equal(computeDynamicHabitDailyXp(25), 100);
+  assert.equal(computeDynamicHabitPerHabitXp(25), 4);
+  assert.equal(computeDynamicHabitDailyXp(100), 100);
+  assert.equal(computeDynamicHabitPerHabitXp(100), 1);
+
+  // Custom Workout single final rounding: 36 + 36 + 6 + 7.5 = 85.5 -> 86
+  assert.equal(
+    computeCustomWorkoutXp([
+      { exercise: 'push_up', units: 45 },
+      { exercise: 'squat', units: 60 },
+      { exercise: 'plank_sec', units: 60 },
+      { exercise: 'yoga_min', units: 15 },
+    ]),
+    86
+  );
+  assert.equal(computePresetWorkoutXp('strength', true), 40);
+  assert.equal(computePresetWorkoutXp('strength', false), 0);
+  assert.equal(computePresetWorkoutXp('recovery', true), 0);
+
+  // Health 260 cap + Double XP split
+  assert.deepEqual(applyHealthXpCap(80, 210), { awardedXp: 50, capDeduction: 30 });
+  assert.deepEqual(applyDoubleXpSplit(50, 25), { xp: 75, consumedBoostMinutes: 25 });
+
+  // Server ledger bridges + Reset dry-run / isolated execution
+  const db = makeTestDb();
+  const uid = 'stage_a_user_1';
+  const habitRes = await recordServerDynamicHabitDailyPool(db, uid, '2026-12-30', 25);
+  assert.equal(habitRes.xpAwarded, 100);
+  const pBonus = await recordServerPomodoroDailyBonus(db, uid, '2026-12-30', 4);
+  assert.equal(pBonus.xpAwarded, 25);
+  const dung = await recordServerWeeklyDungeonXp(db, uid, '2026-12-28', 'HARD');
+  assert.equal(dung.xpAwarded, 50);
+
+  const dryRun = await previewGlobalProgressionReset(db, uid, 'v2_2026_12_30');
+  assert.equal(dryRun.dryRun, true);
+  assert.equal(dryRun.writePerformed, false);
+  assert.equal(dryRun.previousXp, 1675);
+
+  const reset1 = await executePerUserProgressionReset(db, uid, 'v2_2026_12_30', {
+    confirmIsolatedExecution: true,
+  });
+  assert.equal(reset1.status, 'reset');
+  assert.equal(reset1.overallXp, 0);
+  assert.equal(reset1.overallLevel, 1);
+
+  const reset2 = await executePerUserProgressionReset(db, uid, 'v2_2026_12_30', {
+    confirmIsolatedExecution: true,
+  });
+  assert.equal(reset2.status, 'already_reset');
+  assert.equal(reset2.overallXp, 0);
+
+  // Server Workout + Double XP + 260 Health Cap + Health Quest exclusions
+  const {
+    activateServerDoubleXpBoost,
+    recordServerDailyHealthQuestXp,
+    recordServerWorkoutXp,
+  } = await import('../server/unifiedRpgServerService.ts');
+
+  const boostRes = await activateServerDoubleXpBoost(db, uid, 'charge_1');
+  assert.equal(boostRes.status, 'activated');
+  assert.equal(boostRes.boost.status, 'READY');
+  assert.equal(boostRes.boost.remainingActiveMinutes, 30);
+
+  // Second charge blocked while READY/ACTIVE
+  const boostDup = await activateServerDoubleXpBoost(db, uid, 'charge_2');
+  assert.equal(boostDup.status, 'already_active');
+
+  // Strength preset (40 XP) * 2 (Double XP for 30m) = 80 XP (Health cap used: 80/260)
+  const w1 = await recordServerWorkoutXp(db, uid, {
+    workoutId: 'w_strength_1',
+    localDate: '2026-12-30',
+    mode: 'preset',
+    presetCategory: 'strength',
+    allRequiredExercisesCompleted: true,
+    eligibleActiveMinutes: 30,
+  });
+  assert.equal(w1.status, 'applied');
+  assert.equal(w1.xpAwarded, 80);
+
+  // Daily Health Quest (walking: 45 XP) -> NOT doubled, counts toward 260 cap (80 + 45 = 125/260)
+  const hq1 = await recordServerDailyHealthQuestXp(db, uid, '2026-12-30', 'walking');
+  assert.equal(hq1.status, 'applied');
+  assert.equal(hq1.xpAwarded, 45);
 });
