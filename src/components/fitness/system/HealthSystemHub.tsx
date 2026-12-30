@@ -52,9 +52,11 @@ import {
   buildPublicHealthRankingPayload,
   buildWeeklyTrainingReview,
   computeCompoundLiftPercentile,
+  computeHealthConsistencyStreak,
   CUSTOM_SESSION_ACTIVITIES,
   DAILY_GOLD_CAP,
   DAILY_XP_CAP,
+  DEFAULT_HEALTH_ACCENT_HEX,
   defaultHealthSystemState,
   evaluateDailyHealthQuests,
   evaluateSystemAchievements,
@@ -69,18 +71,21 @@ import {
   isBossUnlockEligible,
   isTrainingDayToday,
   loadHealthSystemState,
+  previewBusyGapShift,
   purchaseSystemStoreItem,
   saveHealthSystemState,
   suggestActivityForSlot,
   TARGET_MUSCLE_GROUPS,
   toggleEquipSystemItem,
   validateHealthSystemBackupPayload,
+  validateHexColor,
   type CustomHealthRoutine,
   type HealthLimitationId,
   type HealthSystemExercise,
   type HealthSystemProfile,
   type HealthSystemRole,
   type HealthSystemState,
+  type HealthThemePresetId,
   type StrengthBenchmarkRecord,
   type UnitSystem,
   type WorkoutFeedbackEntry,
@@ -167,6 +172,10 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
     () => computeHydrationStreak(fitnessStore.dailyLogs, todayStr, fitnessStore.profile.waterTargetMl || 3000),
     [fitnessStore.dailyLogs, fitnessStore.profile.waterTargetMl, todayStr]
   );
+  const healthConsistencyStreak = useMemo(
+    () => computeHealthConsistencyStreak(fitnessStore, homeWorkoutStore, todayStr),
+    [fitnessStore, homeWorkoutStore, todayStr]
+  );
 
   // Canonical Tasks, Time Blocks, Focus Sessions, Social
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -183,6 +192,11 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
   const [gapStart, setGapStart] = useState('10:45');
   const [gapDuration, setGapDuration] = useState(60);
   const [gapLabel, setGapLabel] = useState('Busy');
+  const [gapPreviewPending, setGapPreviewPending] = useState(false);
+  const [gapApplying, setGapApplying] = useState(false);
+  const [customAccentDraft, setCustomAccentDraft] = useState<string>(
+    () => systemState.profile.themePreference?.accentColor || DEFAULT_HEALTH_ACCENT_HEX
+  );
   const [showMuscleModal, setShowMuscleModal] = useState(false);
   const [selectedTargetMuscles, setSelectedTargetMuscles] = useState<string[]>(['chest', 'arms']);
   const [targetedWorkoutPlan, setTargetedWorkoutPlan] = useState<ReturnType<typeof generateTargetedMuscleWorkout> | null>(null);
@@ -287,6 +301,14 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
     [recoveryStore.restDays, todayStr]
   );
 
+  const todayFocusMinutes = useMemo(() => {
+    return Math.round(
+      focusSessions
+        .filter((s) => s.completed && s.mode === 'work' && s.startedAt.slice(0, 10) === todayStr)
+        .reduce((sum, s) => sum + (s.durationSeconds || 0), 0) / 60
+    );
+  }, [focusSessions, todayStr]);
+
   const dailyQuests = useMemo(
     () =>
       evaluateDailyHealthQuests({
@@ -296,8 +318,9 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
         todayStr,
         mobilityTodayCount,
         recoveryPlannedToday,
+        todayFocusMinutes,
       }),
-    [fitnessStore, homeWorkoutStore, systemState, todayStr, mobilityTodayCount, recoveryPlannedToday]
+    [fitnessStore, homeWorkoutStore, systemState, todayStr, mobilityTodayCount, recoveryPlannedToday, todayFocusMinutes]
   );
 
   const totalQuestsCompletedEver = useMemo(
@@ -374,14 +397,6 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
 
   const existingPrMap = useMemo(() => computeExercisePrMap(fitnessStore.workouts), [fitnessStore.workouts]);
 
-  const todayFocusMinutes = useMemo(() => {
-    return Math.round(
-      focusSessions
-        .filter((s) => s.completed && s.mode === 'work' && s.startedAt.slice(0, 10) === todayStr)
-        .reduce((sum, s) => sum + (s.durationSeconds || 0), 0) / 60
-    );
-  }, [focusSessions, todayStr]);
-
   const totalFocusMinutes = useMemo(() => {
     return Math.round(
       focusSessions
@@ -389,39 +404,6 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
         .reduce((sum, s) => sum + (s.durationSeconds || 0), 0) / 60
     );
   }, [focusSessions]);
-
-  // --- Onboarding Gate ---
-  if (!systemState.profile.onboardingCompleted || editingOnboarding) {
-    return (
-      <HealthSystemOnboarding
-        initialProfile={systemState.profile}
-        onCancel={systemState.profile.onboardingCompleted ? () => setEditingOnboarding(false) : undefined}
-        onComplete={(completedProfile) => {
-          persistSystem((prev) => ({ ...prev, profile: completedProfile }));
-          persistFitnessStore((prev) => ({
-            ...prev,
-            profile: {
-              ...prev.profile,
-              heightCm: completedProfile.heightCm ?? prev.profile.heightCm,
-              weightKg: completedProfile.weightKg ?? prev.profile.weightKg,
-              age: completedProfile.age ?? prev.profile.age,
-              goal:
-                completedProfile.goal === 'strength'
-                  ? 'bulk'
-                  : completedProfile.goal === 'fat_loss'
-                  ? 'cut'
-                  : 'maintain',
-            },
-          }));
-          setEditingOnboarding(false);
-          if (soundEnabled && systemState.profile.soundEffects) {
-            playTaskCompleteSound(true, soundVolume);
-          }
-          showToast('THE SYSTEM calibrated to your Hunter profile!', 'success');
-        }}
-      />
-    );
-  }
 
   // --- Handlers ---
   const handleClaimDailyQuest = (questId: string) => {
@@ -434,11 +416,15 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
         [todayStr]: Array.from(new Set([...(prev.claimedDailyQuestsByDate[todayStr] || []), questId])),
       },
     }));
+    persistFitnessStore((prev) => ({
+      ...prev,
+      totalFitnessTokensEarned: (prev.totalFitnessTokensEarned || 0) + q.rewardCoins,
+    }));
     awardFitnessGamingBonus(uid, q.rewardCoins, 1);
     if (soundEnabled && systemState.profile.soundEffects) {
       playTaskCompleteSound(true, soundVolume);
     }
-    showToast(`Quest claimed! +${q.rewardXp} XP & +${q.rewardCoins} Tokens`, 'success');
+    showToast(`Quest claimed! +${q.rewardCoins} Gaming Tokens (+1 Boss Ticket)`, 'success');
   };
 
   const handleAddTask = async (e: React.FormEvent) => {
@@ -458,25 +444,81 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
     }
   };
 
-  const handleInsertBusyGap = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const gapPreview = useMemo(() => {
     const [hh, mm] = gapStart.split(':').map(Number);
     const startMinute = Math.max(0, (hh || 10) * 60 + (mm || 0));
-    const clampedDur = Math.max(5, Math.min(720, gapDuration || 60));
-    const endMinute = Math.min(24 * 60, startMinute + clampedDur);
+    return previewBusyGapShift(timeBlocks, startMinute, gapDuration || 60);
+  }, [timeBlocks, gapStart, gapDuration]);
+
+  const formatMinuteLabel = (min: number) => {
+    const h = Math.floor(min / 60);
+    const m = min % 60;
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  };
+
+  const handleInsertBusyGap = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!gapPreviewPending) {
+      setGapPreviewPending(true);
+      return;
+    }
+    setGapApplying(true);
     try {
       const created = await api.createTimeBlock({
         title: `⚠ ${gapLabel.trim() || 'Busy'}`,
         date: todayStr,
-        startMinute,
-        endMinute,
+        startMinute: gapPreview.busyStartMinute,
+        endMinute: gapPreview.busyEndMinute,
         category: 'admin',
       });
-      setTimeBlocks((prev) => [...prev, created]);
+      const shiftResults = await Promise.allSettled(
+        gapPreview.shiftedBlocks.map((item) =>
+          api.updateTimeBlock(item.block.id, {
+            startMinute: item.newStartMinute,
+            endMinute: item.newEndMinute,
+          })
+        )
+      );
+      const updatedMap = new Map<string, TimeBlock>();
+      for (const res of shiftResults) {
+        if (res.status === 'fulfilled') {
+          updatedMap.set(res.value.id, res.value);
+        }
+      }
+      const shiftedOk = updatedMap.size;
+      const shiftFailed = gapPreview.shiftedBlocks.length - shiftedOk;
+      if (shiftFailed > 0) {
+        await Promise.allSettled([
+          api.deleteTimeBlock(created.id),
+          ...Array.from(updatedMap.keys()).map((id) => {
+            const orig = gapPreview.shiftedBlocks.find((s) => s.block.id === id);
+            return orig
+              ? api.updateTimeBlock(id, {
+                  startMinute: orig.originalStartMinute,
+                  endMinute: orig.originalEndMinute,
+                })
+              : Promise.resolve(null);
+          }),
+        ]);
+        showToast('Could not shift all colliding blocks; busy gap rolled back', 'error');
+        return;
+      }
+      setTimeBlocks((prev) => [
+        ...prev.map((b) => updatedMap.get(b.id) || b),
+        created,
+      ]);
+      setGapPreviewPending(false);
       setShowGapModal(false);
-      showToast('Busy gap inserted into Time Blocks', 'success');
+      showToast(
+        shiftedOk > 0
+          ? `Busy gap inserted & ${shiftedOk} colliding block(s) shifted`
+          : 'Busy gap inserted into Time Blocks',
+        'success'
+      );
     } catch {
       showToast('Could not insert busy gap', 'error');
+    } finally {
+      setGapApplying(false);
     }
   };
 
@@ -488,12 +530,10 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
     const rawXp = act.xpPerSet * sets;
     const rawGold = act.goldPerSet * sets;
 
-    let grantedXp = 0;
-    let grantedGold = 0;
+    const cappedSnapshot = applyDailyRewardCaps(systemState, todayStr, rawXp, rawGold);
+    const grantedGold = cappedSnapshot.coinsGranted;
     persistSystem((prev) => {
       const capped = applyDailyRewardCaps(prev, todayStr, rawXp, rawGold);
-      grantedXp = capped.xpGranted;
-      grantedGold = capped.coinsGranted;
       const ceilings = getSystemStatCeilings(prev.equippedItemIds);
       const curStats = prev.hunterStats || { strength: 13, agility: 12, vitality: 14, sense: 10 };
       const statKey = act.stat;
@@ -520,7 +560,10 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
       totalFitnessTokensEarned: (prev.totalFitnessTokensEarned || 0) + grantedGold,
     }));
     awardFitnessGamingBonus(uid, grantedGold, 1);
-    showToast(`Logged ${act.label}: +${grantedXp} XP · +${grantedGold} Gold`, 'success');
+    showToast(
+      `Logged ${act.label}: +${grantedGold} Gaming Tokens (local daily cap ${dailyGoldUsed + grantedGold}/${DAILY_GOLD_CAP})`,
+      'success'
+    );
   };
 
   const handleToggleTask = async (taskId: string) => {
@@ -597,7 +640,7 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
     if (soundEnabled && systemState.profile.soundEffects) {
       playTaskCompleteSound(true, soundVolume);
     }
-    showToast('Workout logged! +10 Fitness Tokens', 'success');
+    showToast('Workout logged! +10 Gaming Tokens (+1 Boss Ticket)', 'success');
   };
 
   const handleLogManualWorkout = (e: React.FormEvent) => {
@@ -632,8 +675,8 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
     setLogNotes('');
     showToast(
       newPrs.length > 0
-        ? `Workout logged with ${newPrs.length} new PR(s)! +10 Tokens`
-        : 'Workout logged! +10 Tokens',
+        ? `Workout logged with ${newPrs.length} new PR(s)! +10 Gaming Tokens`
+        : 'Workout logged! +10 Gaming Tokens',
       'success'
     );
   };
@@ -698,13 +741,12 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
 
   const handleStartCustomRoutine = (routine: CustomHealthRoutine) => {
     const alreadyLoggedToday = (systemState.loggedRoutineIdsByDate?.[todayStr] || []).includes(routine.id);
-    let grantedXp = 0;
-    let grantedGold = 0;
+    const grantedGold = alreadyLoggedToday
+      ? 0
+      : applyDailyRewardCaps(systemState, todayStr, 48, 16).coinsGranted;
     if (!alreadyLoggedToday) {
       persistSystem((prev) => {
         const capped = applyDailyRewardCaps(prev, todayStr, 48, 16);
-        grantedXp = capped.xpGranted;
-        grantedGold = capped.coinsGranted;
         return {
           ...capped.state,
           loggedRoutineIdsByDate: {
@@ -740,8 +782,8 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
     }
     showToast(
       alreadyLoggedToday
-        ? `Logged "${routine.name}" (same-day repeat: no duplicate XP/Gold)`
-        : `Workout Logged: "${routine.name}" (+${grantedXp} XP · +${grantedGold} Gold)`,
+        ? `Logged "${routine.name}" (same-day repeat: no duplicate Tokens)`
+        : `Workout Logged: "${routine.name}" (+${grantedGold} Gaming Tokens)`,
       alreadyLoggedToday ? 'info' : 'success'
     );
   };
@@ -757,7 +799,7 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
       boss,
       workoutsCount: fitnessStore.workouts.length + homeWorkoutStore.sessions.length,
       completedQuestsCount: totalQuestsCompletedEver + dailyQuests.filter((q) => q.completed).length,
-      streakDays: hydrationStreak,
+      streakDays: healthConsistencyStreak,
     });
     if (!eligible) {
       showToast('Boss unlock requirements not yet met', 'error');
@@ -785,7 +827,7 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
     if (soundEnabled && systemState.profile.soundEffects) {
       playTaskCompleteSound(true, soundVolume);
     }
-    showToast(`Boss Defeated: ${boss.name}! +${boss.rewardCoins} Fitness Tokens`, 'success');
+    showToast(`Boss Defeated: ${boss.name}! +${boss.rewardCoins} Gaming Tokens (+2 Boss Tickets)`, 'success');
   };
 
   const handleBuyStoreItem = (itemId: string) => {
@@ -824,7 +866,7 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
     level: hunterState.level || 1,
     weeklyXp: hunterState.xp || 0,
     lifetimeXp: (hunterState.level || 1) * 100 + (hunterState.xp || 0),
-    bestStreak: hydrationStreak,
+    bestStreak: healthConsistencyStreak,
     completedQuests: totalQuestsCompletedEver,
   });
 
@@ -844,7 +886,7 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
       evaluateSystemAchievements({
         state: systemState,
         workoutsCount: fitnessStore.workouts.length + homeWorkoutStore.sessions.length,
-        streakDays: hydrationStreak,
+        streakDays: healthConsistencyStreak,
         questsClaimedCount: totalQuestsCompletedEver,
         focusSessionsCount: focusSessions.filter((s) => s.completed).length,
         weightEntriesCount: fitnessStore.weightHistory.length,
@@ -855,6 +897,7 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
       fitnessStore.workouts.length,
       homeWorkoutStore.sessions.length,
       hydrationStreak,
+      healthConsistencyStreak,
       totalQuestsCompletedEver,
       focusSessions,
       fitnessStore.weightHistory.length,
@@ -866,6 +909,39 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
     () => getLast7DaysHealthLogs(fitnessStore.dailyLogs, todayStr),
     [fitnessStore.dailyLogs, todayStr]
   );
+
+  // --- Onboarding Gate (placed after all hooks to satisfy Rules of Hooks) ---
+  if (!systemState.profile.onboardingCompleted || editingOnboarding) {
+    return (
+      <HealthSystemOnboarding
+        initialProfile={systemState.profile}
+        onCancel={systemState.profile.onboardingCompleted ? () => setEditingOnboarding(false) : undefined}
+        onComplete={(completedProfile) => {
+          persistSystem((prev) => ({ ...prev, profile: completedProfile }));
+          persistFitnessStore((prev) => ({
+            ...prev,
+            profile: {
+              ...prev.profile,
+              heightCm: completedProfile.heightCm ?? prev.profile.heightCm,
+              weightKg: completedProfile.weightKg ?? prev.profile.weightKg,
+              age: completedProfile.age ?? prev.profile.age,
+              goal:
+                completedProfile.goal === 'strength'
+                  ? 'bulk'
+                  : completedProfile.goal === 'fat_loss'
+                  ? 'cut'
+                  : 'maintain',
+            },
+          }));
+          setEditingOnboarding(false);
+          if (soundEnabled && systemState.profile.soundEffects) {
+            playTaskCompleteSound(true, soundVolume);
+          }
+          showToast('THE SYSTEM calibrated to your Hunter profile!', 'success');
+        }}
+      />
+    );
+  }
 
   const navItems: Array<{ id: SystemTab; label: string; icon: React.FC<{ className?: string }> }> = [
     { id: 'dashboard', label: 'Dashboard', icon: Shield },
@@ -884,8 +960,35 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   };
 
+  const themePref = systemState.profile.themePreference || {
+    presetId: 'system-blue' as HealthThemePresetId,
+    accentColor: DEFAULT_HEALTH_ACCENT_HEX,
+  };
+  const resolvedHealthAccent =
+    validateHexColor(themePref.accentColor || '') || DEFAULT_HEALTH_ACCENT_HEX;
+  const scopedThemeStyle: React.CSSProperties | undefined =
+    themePref.presetId === 'inherit'
+      ? undefined
+      : ({
+          '--ff-health-bg': '#0b0e15',
+          '--ff-health-card': '#0f1523',
+          '--ff-health-border': '#1e293f',
+          '--ff-health-accent': resolvedHealthAccent,
+          '--ff-accent': resolvedHealthAccent,
+          '--ff-accent-text': resolvedHealthAccent,
+          '--ff-accent-border': `${resolvedHealthAccent}55`,
+          '--ff-accent-soft': `${resolvedHealthAccent}1a`,
+          '--ff-surface-muted': '#0f1523',
+          '--ff-border-color': '#1e293f',
+          backgroundColor: 'var(--ff-health-bg)',
+          border: '1px solid var(--ff-health-border)',
+        } as React.CSSProperties);
+
   return (
-    <div className="space-y-4">
+    <div
+      className={themePref.presetId === 'inherit' ? 'space-y-4' : 'space-y-4 rounded-2xl p-3 sm:p-4'}
+      style={scopedThemeStyle}
+    >
       {/* Sub-navigation inside THE SYSTEM */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap gap-1.5">
@@ -970,7 +1073,7 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
                 </h3>
               </div>
               <div className="flex flex-wrap gap-2 text-xs">
-                <ThemeBadge tone="success">🔥 {hydrationStreak}d Streak</ThemeBadge>
+                <ThemeBadge tone="success">🔥 {healthConsistencyStreak}d Streak</ThemeBadge>
                 <ThemeBadge tone="neutral">
                   {dailyQuests.filter((q) => q.completed).length}/{dailyQuests.length} Quests Today
                 </ThemeBadge>
@@ -1096,11 +1199,80 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
                 </div>
               </div>
               {showGapModal && (
-                <form onSubmit={handleInsertBusyGap} className="p-3 rounded-xl bg-[var(--ff-surface-muted)]/50 border border-[var(--ff-border-color)] grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
-                  <ThemeInput value={gapLabel} onChange={(e) => setGapLabel(e.target.value)} placeholder="Busy label" />
-                  <ThemeInput type="time" value={gapStart} onChange={(e) => setGapStart(e.target.value)} />
-                  <ThemeInput type="number" min={5} max={720} value={gapDuration} onChange={(e) => setGapDuration(Number(e.target.value))} placeholder="Min" />
-                  <ThemeButton type="submit" variant="primary" size="sm">Insert Gap</ThemeButton>
+                <form
+                  onSubmit={handleInsertBusyGap}
+                  className="p-3 rounded-xl bg-[var(--ff-surface-muted)]/50 border border-[var(--ff-border-color)] space-y-2.5 text-xs"
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                    <ThemeInput
+                      value={gapLabel}
+                      onChange={(e) => {
+                        setGapLabel(e.target.value);
+                        setGapPreviewPending(false);
+                      }}
+                      placeholder="Busy label"
+                    />
+                    <ThemeInput
+                      type="time"
+                      value={gapStart}
+                      onChange={(e) => {
+                        setGapStart(e.target.value);
+                        setGapPreviewPending(false);
+                      }}
+                    />
+                    <ThemeInput
+                      type="number"
+                      min={5}
+                      max={720}
+                      value={gapDuration}
+                      onChange={(e) => {
+                        setGapDuration(Number(e.target.value));
+                        setGapPreviewPending(false);
+                      }}
+                      placeholder="Min"
+                    />
+                    <ThemeButton type="submit" variant="primary" size="sm" disabled={gapApplying}>
+                      {gapPreviewPending ? (gapApplying ? 'Applying...' : 'Confirm & Apply Gap') : 'Preview Shift'}
+                    </ThemeButton>
+                  </div>
+                  {gapPreviewPending && (
+                    <div className="p-2.5 rounded-lg bg-[var(--ff-accent-soft)] border border-[var(--ff-accent-border)] space-y-1.5">
+                      <div className="font-semibold text-[var(--ff-accent-text)]">
+                        Busy Slot: {formatMinuteLabel(gapPreview.busyStartMinute)}–{formatMinuteLabel(gapPreview.busyEndMinute)} ({gapPreview.shiftedBlocks.length} colliding block{gapPreview.shiftedBlocks.length === 1 ? '' : 's'} will shift)
+                      </div>
+                      {gapPreview.overflowCount > 0 && (
+                        <div className="text-[11px] font-medium text-amber-400">
+                          ⚠ {gapPreview.overflowCount} shifted block{gapPreview.overflowCount === 1 ? '' : 's'} reach 24:00 (end-of-day limit).
+                        </div>
+                      )}
+                      {gapPreview.shiftedBlocks.length > 0 ? (
+                        <ul className="space-y-1 text-[11px] text-[var(--ff-text-primary)]">
+                          {gapPreview.shiftedBlocks.map((item) => (
+                            <li key={item.block.id} className="flex justify-between gap-2">
+                              <span className="truncate">{item.block.title}</span>
+                              <span className="font-mono">
+                                {formatMinuteLabel(item.originalStartMinute)}–{formatMinuteLabel(item.originalEndMinute)} → {formatMinuteLabel(item.newStartMinute)}–{formatMinuteLabel(item.newEndMinute)}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <div className="text-[11px] text-[var(--ff-text-muted)]">
+                          No existing blocks collide with this gap.
+                        </div>
+                      )}
+                      <div className="flex gap-2 pt-1">
+                        <ThemeButton
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => setGapPreviewPending(false)}
+                        >
+                          Edit Gap
+                        </ThemeButton>
+                      </div>
+                    </div>
+                  )}
                 </form>
               )}
               {slotSuggestion && (
@@ -1671,7 +1843,7 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
                     <div key={b.id} className="flex justify-between px-2.5 py-1.5 rounded-lg bg-[var(--ff-surface-muted)]/40">
                       <span className="capitalize font-semibold">{b.label}</span>
                       <span className="font-mono text-[var(--ff-accent-text)]">
-                        {b.value} {b.unit} {pct ? `(${pct}th pct)` : ''} · {b.recordedAt}
+                        {b.value} {b.unit} {pct ? `(${pct}/99 est. ratio)` : ''} · {b.recordedAt}
                       </span>
                     </div>
                   );
@@ -1831,7 +2003,7 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
               const defeated = systemState.defeatedBossIds.includes(boss.id);
               const workoutsCount = fitnessStore.workouts.length + homeWorkoutStore.sessions.length;
               const questsCount = totalQuestsCompletedEver + dailyQuests.filter((q) => q.completed).length;
-              const streakCount = hydrationStreak;
+              const streakCount = healthConsistencyStreak;
               const eligible = isBossUnlockEligible({
                 boss,
                 workoutsCount,
@@ -2224,8 +2396,8 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
                 <div className="text-lg font-mono font-bold">{fitnessStore.workouts.length + homeWorkoutStore.sessions.length}</div>
               </div>
               <div className="p-3 rounded-xl bg-[var(--ff-surface-muted)]/40">
-                <div className="text-[10px] uppercase text-[var(--ff-text-muted)]">Hydration Streak</div>
-                <div className="text-lg font-mono font-bold">{hydrationStreak}d</div>
+                <div className="text-[10px] uppercase text-[var(--ff-text-muted)]">Consistency Streak</div>
+                <div className="text-lg font-mono font-bold">{healthConsistencyStreak}d</div>
               </div>
               <div className="p-3 rounded-xl bg-[var(--ff-surface-muted)]/40">
                 <div className="text-[10px] uppercase text-[var(--ff-text-muted)]">Weight Entries</div>
@@ -2431,8 +2603,100 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
                   }))
                 }
               >
-                Cloud Sync Consent: {systemState.profile.cloudSyncConsent ? 'GRANTED' : 'LOCAL ONLY'}
+                {systemState.profile.cloudSyncConsent
+                  ? 'Local Only · Consent Saved (No Cloud Upload)'
+                  : 'Local Only · No Cloud Upload'}
               </ThemeButton>
+            </div>
+
+            <div className="p-3 rounded-xl bg-[var(--ff-surface-muted)]/40 border border-[var(--ff-border-color)] space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-semibold text-[var(--ff-text-primary)]">Health System Appearance</div>
+                  <div className="text-[11px] text-[var(--ff-text-muted)]">
+                    Scoped to Health System only — preserves FocusFlow global light/dark theme.
+                  </div>
+                </div>
+                <ThemeBadge tone="info">
+                  {themePref.presetId === 'inherit'
+                    ? 'Inherit App Theme'
+                    : themePref.presetId === 'custom'
+                    ? `Custom (${resolvedHealthAccent})`
+                    : 'System Blue'}
+                </ThemeBadge>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <ThemeButton
+                  variant={themePref.presetId === 'system-blue' ? 'primary' : 'secondary'}
+                  size="sm"
+                  onClick={() => {
+                    setCustomAccentDraft(DEFAULT_HEALTH_ACCENT_HEX);
+                    persistSystem((prev) => ({
+                      ...prev,
+                      profile: {
+                        ...prev.profile,
+                        themePreference: { presetId: 'system-blue', accentColor: DEFAULT_HEALTH_ACCENT_HEX },
+                      },
+                    }));
+                    showToast('Reset to System Blue', 'success');
+                  }}
+                >
+                  System Blue (Default)
+                </ThemeButton>
+                <ThemeButton
+                  variant={themePref.presetId === 'inherit' ? 'primary' : 'secondary'}
+                  size="sm"
+                  onClick={() => {
+                    persistSystem((prev) => ({
+                      ...prev,
+                      profile: {
+                        ...prev.profile,
+                        themePreference: { presetId: 'inherit', accentColor: resolvedHealthAccent },
+                      },
+                    }));
+                    showToast('Health System now inherits FocusFlow app theme', 'success');
+                  }}
+                >
+                  Inherit App Theme
+                </ThemeButton>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="color"
+                    aria-label="Health System accent color picker"
+                    value={validateHexColor(customAccentDraft) || resolvedHealthAccent}
+                    onChange={(e) => setCustomAccentDraft(e.target.value)}
+                    className="h-8 w-8 rounded border border-[var(--ff-border-color)] bg-transparent cursor-pointer"
+                  />
+                  <ThemeInput
+                    value={customAccentDraft}
+                    onChange={(e) => setCustomAccentDraft(e.target.value)}
+                    placeholder="#6988f2"
+                    className="w-28 font-mono text-xs"
+                  />
+                  <ThemeButton
+                    variant="primary"
+                    size="sm"
+                    onClick={() => {
+                      const valid = validateHexColor(customAccentDraft);
+                      if (!valid) {
+                        showToast('Enter a valid 6-digit HEX color (e.g. #6988f2)', 'error');
+                        return;
+                      }
+                      setCustomAccentDraft(valid);
+                      persistSystem((prev) => ({
+                        ...prev,
+                        profile: {
+                          ...prev.profile,
+                          themePreference: { presetId: 'custom', accentColor: valid },
+                        },
+                      }));
+                      showToast(`Custom Health accent applied (${valid})`, 'success');
+                    }}
+                  >
+                    Apply Accent
+                  </ThemeButton>
+                </div>
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[var(--ff-border-color)]">

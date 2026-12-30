@@ -28,6 +28,20 @@ export type ExperienceLevel = 'beginner' | 'intermediate' | 'advanced';
 export type HealthSystemGoal = 'strength' | 'endurance' | 'balanced' | 'fat_loss';
 export type HealthSystemRole = 'general' | 'student';
 export type UnitSystem = 'metric' | 'imperial';
+export type HealthThemePresetId = 'system-blue' | 'inherit' | 'custom';
+
+export interface HealthThemePreference {
+  presetId: HealthThemePresetId;
+  accentColor: string;
+}
+
+export const DEFAULT_HEALTH_ACCENT_HEX = '#6988f2';
+
+export function validateHexColor(hex: string): string | null {
+  const trimmed = hex.trim();
+  const match = /^#?([0-9a-fA-F]{6})$/.exec(trimmed);
+  return match ? `#${match[1].toLowerCase()}` : null;
+}
 
 export interface HealthSystemProfile {
   codename: string;
@@ -51,6 +65,7 @@ export interface HealthSystemProfile {
   socialOptIn: boolean;
   cloudSyncConsent: boolean;
   customObjectiveTitle: string;
+  themePreference?: HealthThemePreference;
   onboardingCompleted: boolean;
   onboardingCompletedAt?: string;
 }
@@ -691,6 +706,10 @@ export function defaultHealthSystemProfile(fitnessProfile?: Partial<BodyProfile>
     socialOptIn: false,
     cloudSyncConsent: false,
     customObjectiveTitle: '15-min post-study walk or stretch',
+    themePreference: {
+      presetId: 'system-blue',
+      accentColor: DEFAULT_HEALTH_ACCENT_HEX,
+    },
     onboardingCompleted: false,
   };
 }
@@ -917,6 +936,7 @@ export function evaluateDailyHealthQuests(params: {
   todayStr?: string;
   mobilityTodayCount?: number;
   recoveryPlannedToday?: boolean;
+  todayFocusMinutes?: number;
 }): DailyHealthQuestItem[] {
   const todayStr = params.todayStr || getTodayDateString(DEFAULT_TIMEZONE);
   const dailyLog = params.fitnessStore.dailyLogs[todayStr];
@@ -933,6 +953,8 @@ export function evaluateDailyHealthQuests(params: {
   const mobilityToday = params.mobilityTodayCount || 0;
   const recoveryDone = sleepHours >= 7 || Boolean(params.recoveryPlannedToday);
   const customDone = Boolean(params.systemState.customObjectiveDoneByDate[todayStr]);
+  const isStudentMode = params.systemState.profile.role === 'student';
+  const focusMinsToday = Math.max(0, Math.round(params.todayFocusMinutes ?? 0));
 
   return [
     {
@@ -960,18 +982,18 @@ export function evaluateDailyHealthQuests(params: {
     {
       id: 'hq_steps',
       title:
-        params.systemState.profile.role === 'student'
+        isStudentMode
           ? 'Study Session 30 min'
           : params.systemState.profile.limitations.some((l) => l === 'knees' || l === 'ankles_feet' || l === 'low_impact_only')
           ? 'Brisk Walk 2 km (Low-Impact Swap)'
           : 'Complete Walking Goal',
       requirementLabel:
-        params.systemState.profile.role === 'student'
-          ? 'Student mode: 30m focus/study or walking goal'
+        isStudentMode
+          ? `${focusMinsToday}/30 min focus logged today`
           : `${steps}/${stepsTarget} steps`,
-      progress: steps,
-      target: stepsTarget,
-      completed: steps >= stepsTarget,
+      progress: isStudentMode ? Math.min(30, focusMinsToday) : steps,
+      target: isStudentMode ? 30 : stepsTarget,
+      completed: isStudentMode ? focusMinsToday >= 30 : steps >= stepsTarget,
       claimed: claimedSet.has('hq_steps'),
       rewardXp: 45,
       rewardCoins: 12,
@@ -1586,6 +1608,111 @@ export function buildWeeklyTrainingReview(analysis: TrainingHistoryAnalysis): We
     muscleDistribution,
     whatImproved,
     needsAttention,
+  };
+}
+
+export interface BusyGapShiftItem<T extends { id: string; title: string; startMinute: number; endMinute: number }> {
+  block: T;
+  originalStartMinute: number;
+  originalEndMinute: number;
+  newStartMinute: number;
+  newEndMinute: number;
+  overflow?: boolean;
+}
+
+export interface BusyGapPreviewResult<T extends { id: string; title: string; startMinute: number; endMinute: number }> {
+  busyStartMinute: number;
+  busyEndMinute: number;
+  shiftedBlocks: BusyGapShiftItem<T>[];
+  unchangedBlocks: T[];
+  overflowCount: number;
+}
+
+function shiftDateKeyUtc(dateKey: string, deltaDays: number): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, d || 1));
+  dt.setUTCDate(dt.getUTCDate() + deltaDays);
+  return dt.toISOString().slice(0, 10);
+}
+
+/**
+ * Counts consecutive days ending today (or yesterday if today has no entry yet)
+ * where the user logged at least 1 workout/home workout, OR met their daily
+ * hydration target, OR met their daily steps target.
+ */
+export function computeHealthConsistencyStreak(
+  fitnessStore: FitnessStore,
+  homeWorkoutStore: HomeWorkoutStore,
+  todayStr: string
+): number {
+  const waterTarget = Math.max(500, fitnessStore.profile.waterTargetMl || 3000);
+  const stepsTarget = Math.max(1000, fitnessStore.profile.stepsTarget || 8000);
+  const activeDates = new Set<string>();
+  for (const w of fitnessStore.workouts) {
+    if (w.date) activeDates.add(w.date);
+  }
+  for (const s of homeWorkoutStore.sessions) {
+    if (s.dateKey) activeDates.add(s.dateKey);
+  }
+  for (const [dateKey, log] of Object.entries(fitnessStore.dailyLogs || {})) {
+    if ((log?.steps || 0) >= stepsTarget || (log?.waterMl || 0) >= waterTarget) {
+      activeDates.add(dateKey);
+    }
+  }
+  let cursor = activeDates.has(todayStr) ? todayStr : shiftDateKeyUtc(todayStr, -1);
+  let streak = 0;
+  for (let i = 0; i < 365; i++) {
+    if (!activeDates.has(cursor)) break;
+    streak += 1;
+    cursor = shiftDateKeyUtc(cursor, -1);
+  }
+  return streak;
+}
+
+/**
+ * Previews which existing TimeBlocks collide with a busy gap and computes
+ * non-overlapping shifted slots without mutating the input array.
+ */
+export function previewBusyGapShift<
+  T extends { id: string; title: string; startMinute: number; endMinute: number }
+>(blocks: T[], startMinute: number, durationMinutes: number): BusyGapPreviewResult<T> {
+  const busyStartMinute = Math.max(0, Math.min(24 * 60 - 5, Math.round(startMinute)));
+  const clampedDur = Math.max(5, Math.min(720, Math.round(durationMinutes)));
+  const busyEndMinute = Math.min(24 * 60, busyStartMinute + clampedDur);
+
+  const sorted = [...blocks].sort((a, b) => a.startMinute - b.startMinute);
+  const shiftedBlocks: BusyGapShiftItem<T>[] = [];
+  const unchangedBlocks: T[] = [];
+  let occupiedUntil = busyEndMinute;
+  let overflowCount = 0;
+
+  for (const block of sorted) {
+    if (block.endMinute <= busyStartMinute || block.startMinute >= occupiedUntil) {
+      unchangedBlocks.push(block);
+      continue;
+    }
+    const dur = Math.max(5, block.endMinute - block.startMinute);
+    const overflow = occupiedUntil >= 24 * 60 - 5 || occupiedUntil + dur > 24 * 60;
+    if (overflow) overflowCount += 1;
+    const newStartMinute = Math.min(24 * 60 - 5, occupiedUntil);
+    const newEndMinute = Math.min(24 * 60, newStartMinute + dur);
+    occupiedUntil = newEndMinute;
+    shiftedBlocks.push({
+      block,
+      originalStartMinute: block.startMinute,
+      originalEndMinute: block.endMinute,
+      newStartMinute,
+      newEndMinute,
+      overflow,
+    });
+  }
+
+  return {
+    busyStartMinute,
+    busyEndMinute,
+    shiftedBlocks,
+    unchangedBlocks,
+    overflowCount,
   };
 }
 

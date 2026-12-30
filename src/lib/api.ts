@@ -302,21 +302,8 @@ async function request<T>(
   }
 }
 
-export function isTransientFirestoreError(err: unknown): boolean {
-  const code =
-    typeof err === 'object' && err !== null && 'code' in err
-      ? String((err as { code?: unknown }).code || '').toLowerCase()
-      : '';
-  const msg = err instanceof Error ? err.message.toLowerCase() : String(err || '').toLowerCase();
-  return (
-    (typeof navigator !== 'undefined' && navigator.onLine === false) ||
-    code.includes('unavailable') ||
-    code.includes('network') ||
-    msg.includes('offline') ||
-    msg.includes('unavailable') ||
-    msg.includes('network')
-  );
-}
+export { isTransientFirestoreError } from './apiErrors.ts';
+import { isTransientFirestoreError } from './apiErrors.ts';
 
 /**
  * Reads: When signed in with Firebase, Firestore is the sole source of truth.

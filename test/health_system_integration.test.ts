@@ -7,6 +7,7 @@ import {
   buildPublicHealthRankingPayload,
   buildWeeklyTrainingReview,
   computeCompoundLiftPercentile,
+  computeHealthConsistencyStreak,
   DAILY_GOLD_CAP,
   DAILY_XP_CAP,
   defaultHealthSystemState,
@@ -22,9 +23,11 @@ import {
   HEALTH_SYSTEM_STORE_ITEMS,
   isBossUnlockEligible,
   migrateHealthSystemState,
+  previewBusyGapShift,
   purchaseSystemStoreItem,
   toggleEquipSystemItem,
   validateHealthSystemBackupPayload,
+  validateHexColor,
 } from '../src/lib/fitness/healthSystemEngine.ts';
 import { loadFitnessStore } from '../src/lib/fitnessEngine.ts';
 import { loadHomeWorkoutStore } from '../src/lib/homeWorkoutEngine.ts';
@@ -334,4 +337,88 @@ test('Adaptive Training: analyzes 120+ workouts, adjusts for recovery/RPE, and r
   assert.equal(review.completedSessions, 4);
   assert.ok(review.whatImproved.length > 0);
   assert.ok(review.needsAttention.length > 0);
+});
+
+test('Health System P0 integrity: consistency streak, gap shift preview, student focus quest, and hex validation', () => {
+  const fitnessStore = loadFitnessStore('test_p0_uid');
+  const homeStore = loadHomeWorkoutStore('test_p0_uid');
+  const state = defaultHealthSystemState();
+
+  // 1. Health consistency streak requires workout OR meeting hydration/steps target (not 1ml/100 steps)
+  fitnessStore.workouts.push({
+    id: 'w1',
+    date: '2026-12-28',
+    title: 'Upper',
+    category: 'home',
+    durationMinutes: 25,
+    exercises: [],
+    prsBroken: [],
+    createdAt: '2026-12-28T10:00:00.000Z',
+  });
+  fitnessStore.dailyLogs['2026-12-29'] = { date: '2026-12-29', waterMl: 3000, steps: 0, sleepHours: 0 };
+  fitnessStore.dailyLogs['2026-12-30'] = { date: '2026-12-30', waterMl: 0, steps: 8000, sleepHours: 0 };
+  assert.equal(computeHealthConsistencyStreak(fitnessStore, homeStore, '2026-12-30'), 3);
+
+  // Sub-target day breaks streak unless a workout was logged
+  fitnessStore.dailyLogs['2026-12-29'] = { date: '2026-12-29', waterMl: 250, steps: 100, sleepHours: 0 };
+  assert.equal(computeHealthConsistencyStreak(fitnessStore, homeStore, '2026-12-30'), 1);
+
+  // 2. previewBusyGapShift shifts colliding and cascading blocks without mutating input
+  const blocks = [
+    { id: 'b1', title: 'Morning', startMinute: 540, endMinute: 600 },
+    { id: 'b2', title: 'Deep Work', startMinute: 630, endMinute: 690 },
+    { id: 'b3', title: 'Review', startMinute: 695, endMinute: 725 },
+    { id: 'b4', title: 'Evening', startMinute: 900, endMinute: 960 },
+  ];
+  const preview = previewBusyGapShift(blocks, 645, 60); // 10:45 - 11:45 (645..705)
+  assert.equal(preview.shiftedBlocks.length, 2);
+  assert.equal(preview.unchangedBlocks.length, 2);
+  assert.equal(preview.shiftedBlocks[0].block.id, 'b2');
+  assert.equal(preview.shiftedBlocks[0].newStartMinute, 705);
+  assert.equal(preview.shiftedBlocks[0].newEndMinute, 765);
+  assert.equal(preview.shiftedBlocks[1].block.id, 'b3');
+  assert.equal(preview.shiftedBlocks[1].newStartMinute, 765);
+  assert.equal(preview.overflowCount, 0);
+  assert.equal(blocks[1].startMinute, 630); // original untouched
+
+  const lateBlocks = [
+    { id: 'l1', title: 'Late 1', startMinute: 1380, endMinute: 1420 },
+    { id: 'l2', title: 'Late 2', startMinute: 1425, endMinute: 1440 },
+  ];
+  const latePreview = previewBusyGapShift(lateBlocks, 1380, 50);
+  assert.equal(latePreview.overflowCount, 2);
+  assert.equal(latePreview.shiftedBlocks[0].overflow, true);
+
+  // 3. Student mode hq_steps checks real todayFocusMinutes >= 30 instead of step count
+  state.profile.role = 'student';
+  const lowFocusQuests = evaluateDailyHealthQuests({
+    fitnessStore,
+    homeWorkoutStore: homeStore,
+    systemState: state,
+    todayStr: '2026-12-30',
+    todayFocusMinutes: 20,
+  });
+  const studentQuestLow = lowFocusQuests.find((q) => q.id === 'hq_steps');
+  assert.ok(studentQuestLow);
+  assert.equal(studentQuestLow.completed, false);
+  assert.equal(studentQuestLow.progress, 20);
+  assert.equal(studentQuestLow.target, 30);
+
+  const highFocusQuests = evaluateDailyHealthQuests({
+    fitnessStore,
+    homeWorkoutStore: homeStore,
+    systemState: state,
+    todayStr: '2026-12-30',
+    todayFocusMinutes: 45,
+  });
+  const studentQuestHigh = highFocusQuests.find((q) => q.id === 'hq_steps');
+  assert.ok(studentQuestHigh);
+  assert.equal(studentQuestHigh.completed, true);
+  assert.equal(studentQuestHigh.progress, 30);
+
+  // 4. HEX color validation
+  assert.equal(validateHexColor('#6988F2'), '#6988f2');
+  assert.equal(validateHexColor('00d4ff'), '#00d4ff');
+  assert.equal(validateHexColor('#xyz'), null);
+  assert.equal(validateHexColor('12345'), null);
 });

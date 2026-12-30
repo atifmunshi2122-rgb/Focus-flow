@@ -183,8 +183,7 @@ export const YouTubeEmbedPlayer: React.FC<YouTubeEmbedPlayerProps> = ({
       if (disposed || !YT || !containerRef.current) return;
       const mountEl = document.createElement('div');
       mountEl.className = 'h-full w-full';
-      containerRef.current.innerHTML = '';
-      containerRef.current.appendChild(mountEl);
+      containerRef.current.replaceChildren(mountEl);
 
       player = new YT.Player(mountEl, {
         videoId,
@@ -226,7 +225,7 @@ export const YouTubeEmbedPlayer: React.FC<YouTubeEmbedPlayerProps> = ({
         // ignore YT destroy errors during unmount
       }
       if (containerRef.current) {
-        containerRef.current.innerHTML = '';
+        containerRef.current.replaceChildren();
       }
     };
   }, [videoId, playlistId, embedRestricted]);

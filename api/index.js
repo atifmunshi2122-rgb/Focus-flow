@@ -16965,6 +16965,30 @@ function computeHabitStreak(habit, referenceDateStr) {
 }
 
 // src/lib/notificationsEngine.ts
+function getMinuteInTimezone(now, timeZone) {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      hour12: false,
+      hour: "2-digit",
+      minute: "2-digit"
+    }).formatToParts(now);
+    const h = Number(parts.find((p) => p.type === "hour")?.value ?? "0") % 24;
+    const m = Number(parts.find((p) => p.type === "minute")?.value ?? "0");
+    return h * 60 + m;
+  } catch {
+    return now.getHours() * 60 + now.getMinutes();
+  }
+}
+function isWithinQuietHours(minuteOfDay, quietHours) {
+  if (!quietHours) return false;
+  const { startMinute, endMinute } = quietHours;
+  if (startMinute === endMinute) return false;
+  if (startMinute < endMinute) {
+    return minuteOfDay >= startMinute && minuteOfDay < endMinute;
+  }
+  return minuteOfDay >= startMinute || minuteOfDay < endMinute;
+}
 var DEFAULT_PREFS = {
   enabled: true,
   taskDeadlines: true,
@@ -17219,7 +17243,71 @@ function evaluateDeterministicNotifications(input) {
       actionLabel: "Sync Settings"
     });
   }
-  return items;
+  const dueRevisions = (input.studyRevisions || []).filter(
+    (r) => !r.deletedAt && r.status !== "mastered" && r.nextRevisionAt && r.nextRevisionAt <= todayStr
+  );
+  if (dueRevisions.length > 0) {
+    items.push({
+      id: `study_revisions_due_${todayStr}_${dueRevisions.length}`,
+      severity: dueRevisions.some((r) => r.nextRevisionAt < todayStr) ? "warning" : "info",
+      category: "study",
+      title: `${dueRevisions.length} Study Revision${dueRevisions.length > 1 ? "s" : ""} Due`,
+      message: `${dueRevisions[0].topicTitle || dueRevisions[0].subjectCode || "Topic"} is ready for spaced review.`,
+      targetTab: "study",
+      actionLabel: "Review Now"
+    });
+  }
+  const examHorizon = addDays(todayStr, 7);
+  const upcomingExams = (input.studyExams || []).filter(
+    (ex) => !ex.deletedAt && ex.examDate && ex.examDate >= todayStr && ex.examDate <= examHorizon
+  );
+  if (upcomingExams.length > 0) {
+    const nextExam = upcomingExams.slice().sort((a, b) => a.examDate.localeCompare(b.examDate))[0];
+    items.push({
+      id: `study_exam_upcoming_${nextExam.id}_${nextExam.examDate}`,
+      severity: nextExam.examDate === todayStr ? "danger" : "warning",
+      category: "study",
+      title: nextExam.examDate === todayStr ? `Exam Today: ${nextExam.title}` : `Upcoming Exam: ${nextExam.title}`,
+      message: `Scheduled for ${nextExam.examDate}.`,
+      targetTab: "study",
+      actionLabel: "Open Study OS"
+    });
+  }
+  const oppHorizon = addDays(todayStr, 3);
+  const urgentOpps = (input.opportunities || []).filter(
+    (o) => !o.deletedAt && o.applicationDeadline && o.applicationDeadline >= todayStr && o.applicationDeadline <= oppHorizon && o.status !== "applied" && o.status !== "accepted" && o.status !== "rejected" && o.status !== "expired"
+  );
+  if (urgentOpps.length > 0) {
+    const nextOpp = urgentOpps.slice().sort((a, b) => (a.applicationDeadline || "").localeCompare(b.applicationDeadline || ""))[0];
+    items.push({
+      id: `opp_deadline_${nextOpp.id}_${nextOpp.applicationDeadline}`,
+      severity: nextOpp.applicationDeadline === todayStr ? "danger" : "warning",
+      category: "opportunity",
+      title: `Deadline: ${nextOpp.title}`,
+      message: `Application closes on ${nextOpp.applicationDeadline}.`,
+      targetTab: "opportunity_os",
+      actionLabel: "View Opportunity"
+    });
+  }
+  if (input.backupWarning) {
+    items.push({
+      id: `recovery_warning_${todayStr}`,
+      severity: "warning",
+      category: "recovery",
+      title: "Backup Attention Needed",
+      message: input.backupWarning,
+      targetTab: "recovery",
+      actionLabel: "Open Recovery"
+    });
+  }
+  const inQuietHours = isWithinQuietHours(getMinuteInTimezone(now, tz), input.quietHours);
+  const seen = /* @__PURE__ */ new Set();
+  return items.filter((item) => {
+    if (seen.has(item.id)) return false;
+    seen.add(item.id);
+    if (inQuietHours && item.severity !== "danger") return false;
+    return true;
+  });
 }
 
 // server/integrations/pushNotificationService.ts
@@ -36601,7 +36689,8 @@ async function evaluateReadiness(options = {}) {
   }
   const isProd = isProductionDeployment();
   const firebaseMissingOrUnreachable = !firebaseProjectConfigured || !firebaseAdminConfigured || firestoreReachable === false;
-  const rateLimitUnavailable = rlStatus.status === "unavailable";
+  const requireSharedRateLimit = process.env.REQUIRE_SHARED_RATE_LIMIT === "true";
+  const rateLimitUnavailable = rlStatus.status === "unavailable" || isProd && requireSharedRateLimit && !rlStatus.configured;
   const failingRequiredProd = isProd && (firebaseMissingOrUnreachable || rateLimitUnavailable);
   const httpStatus = failingRequiredProd || rateLimitUnavailable ? 503 : 200;
   const status = failingRequiredProd ? "not_ready" : rateLimitUnavailable ? "degraded" : "ready";
