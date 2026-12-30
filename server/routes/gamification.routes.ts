@@ -991,9 +991,9 @@ gamificationRouter.post('/gamification/session-lock/transition', asyncHandler(as
       res.status(400).json({ error: 'Valid sessionId and action are required.' });
       return;
     }
-    if (result.status === 'not_found' || result.status === 'mismatch') {
+    if (result.status === 'not_found' || result.status === 'mismatch' || result.status === 'invalid_transition') {
       res.status(409).json({
-        error: 'SESSION_LOCK_MISMATCH',
+        error: result.status === 'invalid_transition' ? 'INVALID_SESSION_TRANSITION' : 'SESSION_LOCK_MISMATCH',
         activeSession: result.lock,
       });
       return;

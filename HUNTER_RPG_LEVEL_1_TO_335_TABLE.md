@@ -1,6 +1,6 @@
 # FocusFlow Hunter RPG — Level 1 to 335 Threshold Table
 
-**Status:** `PENDING USER APPROVAL — NOT IMPLEMENTED`  
+**Status:** `PENDING FINAL NUMERICAL APPROVAL`  
 **Recommended Formula (Model B — Smooth Polynomial):**  
 - `xpForNextLevel(L) = 100 + 25 * (L - 1) + Math.floor(((L - 1) ** 2) / 12)`  
 - `cumulativeXp(L) = sum_{k=1}^{L-1} xpForNextLevel(k)` (`cumulativeXp(1) = 0`)  
@@ -20,11 +20,14 @@
 | 50 | 1,525 | 37,456 | C | C |
 | 68 | 2,149 | 70,126 | B− | B |
 | 100 | 3,391 | 157,695 | B+ | B |
+| 112 | 3,901 | 201,174 | A− | A |
 | 150 | 5,675 | 381,475 | A+ | A |
+| 172 | 6,811 | 518,109 | S− | S |
 | 200 | 8,375 | 729,631 | S | S |
 | 222 | 9,695 | 927,589 | S+ | S |
 | 251 | 11,558 | 1,234,486 | Monarch I | MONARCH |
 | 290 | 14,285 | 1,736,236 | Monarch II | MONARCH |
+| 300 | 15,025 | 1,882,400 | Monarch II | MONARCH |
 | 335 | 17,746 | 2,453,935 | Monarch III | MONARCH |
 | 400 | 23,341 | 3,782,670 | Monarch III | MONARCH |
 | 500 | 33,325 | 6,597,106 | Monarch III | MONARCH |

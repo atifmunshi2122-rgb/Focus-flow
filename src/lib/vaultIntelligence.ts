@@ -109,12 +109,21 @@ export function computeVaultSettlement(
   expenses: VaultExpense[],
   settlements: VaultSettlement[]
 ): VaultSettlementCalculation | null {
-  const activeMembers = (members || []).filter((m) => m.status === 'active');
-  if (activeMembers.length < 2) return null;
+  const uniqueActiveMembers: VaultMember[] = [];
+  const seenUids = new Set<string>();
+  for (const m of members || []) {
+    if (m && m.status === 'active' && m.uid && !seenUids.has(m.uid)) {
+      seenUids.add(m.uid);
+      uniqueActiveMembers.push(m);
+    }
+  }
+  if (uniqueActiveMembers.length !== 2) return null;
 
-  const memberA = activeMembers[0];
-  const memberB = activeMembers[1];
-  const activeExpenses = expenses.filter((e) => e.status === 'active');
+  const memberA = uniqueActiveMembers[0];
+  const memberB = uniqueActiveMembers[1];
+  const activeExpenses = (expenses || []).filter(
+    (e) => e && e.status === 'active' && Number.isSafeInteger(e.amountPaise) && e.amountPaise > 0
+  );
 
   let paidByA = 0;
   let paidByB = 0;
@@ -126,16 +135,21 @@ export function computeVaultSettlement(
       paidByA += exp.amountPaise;
     } else if (exp.paidByUid === memberB.uid) {
       paidByB += exp.amountPaise;
+    } else {
+      continue;
     }
 
-    shareOfA += exp.memberShares[memberA.uid] || 0;
-    shareOfB += exp.memberShares[memberB.uid] || 0;
+    const rawA = exp.memberShares && typeof exp.memberShares[memberA.uid] === 'number' ? exp.memberShares[memberA.uid] : 0;
+    const rawB = exp.memberShares && typeof exp.memberShares[memberB.uid] === 'number' ? exp.memberShares[memberB.uid] : 0;
+    shareOfA += Number.isSafeInteger(rawA) && rawA >= 0 ? rawA : 0;
+    shareOfB += Number.isSafeInteger(rawB) && rawB >= 0 ? rawB : 0;
   }
 
   let settledByAtoB = 0;
   let settledByBtoA = 0;
 
-  for (const s of settlements) {
+  for (const s of settlements || []) {
+    if (!s || !Number.isSafeInteger(s.amountPaise) || s.amountPaise <= 0) continue;
     if (s.fromUid === memberA.uid && s.toUid === memberB.uid) {
       settledByAtoB += s.amountPaise;
     } else if (s.fromUid === memberB.uid && s.toUid === memberA.uid) {
@@ -263,7 +277,14 @@ export function buildVaultSummary(
   const memberStats = computeMemberContributionStats(vault, members, contributions);
   const settlement = computeVaultSettlement(members, expenses, settlements);
   const milestones = computeMilestones(vault.targetPaise, totalContributedPaise, activities);
-  const recentActivity = [...activities].sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 20);
+  const recentActivity = [...activities]
+    .sort((a, b) => {
+      const tsA = typeof a.timestamp === 'string' ? a.timestamp : '';
+      const tsB = typeof b.timestamp === 'string' ? b.timestamp : '';
+      const cmp = tsB.localeCompare(tsA);
+      return cmp !== 0 ? cmp : String(b.id || '').localeCompare(String(a.id || ''));
+    })
+    .slice(0, 30);
 
   return {
     vault,

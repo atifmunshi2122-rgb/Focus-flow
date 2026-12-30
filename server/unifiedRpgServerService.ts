@@ -21,6 +21,7 @@
  *    Relic Inventory) persisted atomically inside `unifiedState.rpgState`.
  */
 
+import { createHash } from 'node:crypto';
 import type { DatabaseSchema } from './db.js';
 import type { XPSource } from '../src/features/gamification/types.js';
 import { FieldValue } from 'firebase-admin/firestore';
@@ -36,8 +37,11 @@ import { STREAK_REWARDS } from '../src/features/gamification/reward-config.js';
 import { DEFAULT_TIMEZONE, formatDateInTimezone } from '../src/lib/dateTime.js';
 import {
   applyUnifiedActivityOnce,
+  applyHealthXpCap,
   calculateUnifiedLevelProgress,
   compactLifetimeSourceKeys,
+  computeCustomWorkoutXp,
+  computePresetWorkoutXp,
   computeRetroactiveSkillPoints,
   createDefaultUnifiedCharacterProgress,
   estimateDocumentBytes,
@@ -47,8 +51,11 @@ import {
   recordPromotionTrialCompletion,
   resolveUnifiedActivityPolicy,
   resolveUnifiedRankStage,
+  type CustomWorkoutExerciseKey,
+  type PresetWorkoutCategory,
 } from '../src/features/gamification/unified/unifiedRpgEngine.js';
 import type {
+  DoubleXpBoostState,
   GlobalActiveSessionLock,
   GlobalSessionActivityType,
   GlobalSessionLockAction,
@@ -163,6 +170,8 @@ export interface UnifiedServerState {
   rpgState: UnifiedRpgExtendedState;
   xpLedger?: XpLedgerState;
   activeSessionLock?: GlobalActiveSessionLock | null;
+  doubleXpBoost?: DoubleXpBoostState;
+  healthXpByDate?: Record<string, number>;
   updatedAt: string;
   schemaVersion: 1;
 }
@@ -273,7 +282,20 @@ export function cacheMemoryUnifiedState(userId: string, state: UnifiedServerStat
 }
 
 function isProductionRuntime(): boolean {
-  return process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV);
+  return (
+    process.env.VERCEL === '1' ||
+    Boolean(process.env.VERCEL_ENV) ||
+    process.env.NODE_ENV === 'production'
+  );
+}
+
+function hasDurableFirestoreAccess(): boolean {
+  return hasServiceAccountCredentials() || Boolean(process.env.FIRESTORE_EMULATOR_HOST);
+}
+
+export function buildDeterministicLedgerEntryId(userId: string, eventId: string): string {
+  const digest = createHash('sha256').update(`${userId}::${eventId}`).digest('hex');
+  return `xpl_${digest.slice(0, 24)}`;
 }
 
 export function getUserTimezone(db: DatabaseSchema, userId: string): string {
@@ -559,8 +581,12 @@ export function normalizeUnifiedServerState(
       }
     : fallback.character;
 
-  // Never regress below authoritative Study RPG baseline XP
-  if (fallback.character.overallXp > char.overallXp) {
+  const hasProgressionReset =
+    Array.isArray(raw.xpLedger?.processedEventIds) &&
+    raw.xpLedger!.processedEventIds.some((id) => typeof id === 'string' && id.startsWith('progression_reset:'));
+
+  // Never regress below authoritative Study RPG baseline XP (unless user has an explicit Global Progression Reset epoch)
+  if (!hasProgressionReset && fallback.character.overallXp > char.overallXp) {
     char.overallXp = fallback.character.overallXp;
     const lvl = calculateUnifiedLevelProgress(char.overallXp);
     char.overallLevel = lvl.overallLevel;
@@ -629,6 +655,29 @@ export function normalizeUnifiedServerState(
     rpgState: normalizeRpgExtendedState(raw.rpgState),
     xpLedger,
     activeSessionLock,
+    doubleXpBoost:
+      raw.doubleXpBoost && typeof raw.doubleXpBoost === 'object'
+        ? {
+            status:
+              raw.doubleXpBoost.status === 'READY' || raw.doubleXpBoost.status === 'ACTIVE'
+                ? raw.doubleXpBoost.status
+                : 'IDLE',
+            remainingActiveMinutes: Math.max(
+              0,
+              Math.floor(Number(raw.doubleXpBoost.remainingActiveMinutes ?? 0))
+            ),
+            ...(typeof raw.doubleXpBoost.activeChargeId === 'string'
+              ? { activeChargeId: raw.doubleXpBoost.activeChargeId }
+              : {}),
+            ...(typeof raw.doubleXpBoost.activatedAt === 'string'
+              ? { activatedAt: raw.doubleXpBoost.activatedAt }
+              : {}),
+          }
+        : { status: 'IDLE', remainingActiveMinutes: 0 },
+    healthXpByDate:
+      raw.healthXpByDate && typeof raw.healthXpByDate === 'object'
+        ? raw.healthXpByDate
+        : {},
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : fallback.updatedAt,
     schemaVersion: 1,
   };
@@ -643,7 +692,7 @@ export async function loadUnifiedServerState(
   const timezone = getUserTimezone(db, userId);
   const baseline = buildBaselineUnifiedServerState(db, userId);
 
-  if (!isDurableFirebaseUserId(userId) || !hasServiceAccountCredentials()) {
+  if (!isDurableFirebaseUserId(userId) || !hasDurableFirestoreAccess()) {
     if (isDurableFirebaseUserId(userId) && isProductionRuntime()) {
       throw new GamificationPersistenceError(
         'Firebase Admin credentials missing in production; refusing ephemeral storage for Unified RPG state.'
@@ -700,11 +749,12 @@ async function runUnifiedStateMutation<T>(
     lifetimeCheckSourceKey?: string;
     coinIdempotencyCheckKey?: string;
     xpLedgerCheckEventId?: string;
+    xpLedgerTargetEventId?: string;
   }
 ): Promise<T> {
   const timezone = getUserTimezone(db, userId);
 
-  if (!isDurableFirebaseUserId(userId) || !hasServiceAccountCredentials()) {
+  if (!isDurableFirebaseUserId(userId) || !hasDurableFirestoreAccess()) {
     if (isDurableFirebaseUserId(userId) && isProductionRuntime()) {
       throw new GamificationPersistenceError(
         'Firebase Admin credentials missing in production; refusing ephemeral write for Unified RPG state.'
@@ -736,27 +786,27 @@ async function runUnifiedStateMutation<T>(
           } | undefined)
         : undefined;
 
-      // Hydrate persisted profile.totalXP inside the transaction so serverless cold starts
-      // NEVER overwrite a user's existing Study RPG XP with a 0 XP baseline!
-      if (!snap.exists) {
-        MEMORY_UNIFIED_STATES.delete(userId);
-      } else if (docData?.profile && typeof docData.profile.totalXP === 'number') {
-        db.gamificationProfiles = db.gamificationProfiles || [];
-        const existingIdx = db.gamificationProfiles.findIndex((p) => p.userId === userId);
+      // Read-only view of db with hydrated profile.totalXP inside the transaction so retries never mutate shared db state.
+      let txDb: DatabaseSchema = db;
+      if (docData?.profile && typeof docData.profile.totalXP === 'number') {
+        const existingProfiles = db.gamificationProfiles || [];
+        const existingIdx = existingProfiles.findIndex((p) => p.userId === userId);
+        const nextProfiles = [...existingProfiles];
         if (existingIdx >= 0) {
-          db.gamificationProfiles[existingIdx] = {
-            ...db.gamificationProfiles[existingIdx],
+          nextProfiles[existingIdx] = {
+            ...nextProfiles[existingIdx],
             ...docData.profile,
-          } as typeof db.gamificationProfiles[number];
+          } as typeof nextProfiles[number];
         } else {
-          db.gamificationProfiles.push({
+          nextProfiles.push({
             userId,
             ...docData.profile,
-          } as typeof db.gamificationProfiles[number]);
+          } as typeof nextProfiles[number]);
         }
+        txDb = { ...db, gamificationProfiles: nextProfiles };
       }
 
-      const baseline = buildBaselineUnifiedServerState(db, userId);
+      const baseline = buildBaselineUnifiedServerState(txDb, userId);
       let current = normalizeUnifiedServerState(docData?.unifiedState, baseline, timezone);
 
       // Replay guard: check sharded archive doc if the incoming lifetime sourceKey
@@ -823,6 +873,27 @@ async function runUnifiedStateMutation<T>(
         }
       }
 
+      // Secondary XP ledger existence check (used for compensating adjustment target validation).
+      const xpTargetCheckKey = options?.xpLedgerTargetEventId;
+      const postCheckLedger = current.xpLedger || createDefaultXpLedgerState();
+      if (xpTargetCheckKey && !postCheckLedger.processedEventIds.includes(xpTargetCheckKey)) {
+        const targetShardId = getLifetimeDedupeShardId(xpTargetCheckKey);
+        const targetShardRef = stateRef.collection('xp_idempotency').doc(targetShardId);
+        const targetShardSnap = await tx.get(targetShardRef);
+        const targetShardKeys = targetShardSnap.exists
+          ? (targetShardSnap.data()?.keys as string[] | undefined)
+          : undefined;
+        if (Array.isArray(targetShardKeys) && targetShardKeys.includes(xpTargetCheckKey)) {
+          current = {
+            ...current,
+            xpLedger: {
+              ...postCheckLedger,
+              processedEventIds: [...postCheckLedger.processedEventIds, xpTargetCheckKey],
+            },
+          };
+        }
+      }
+
       const { next, result: txResult, changed } = mutator(current, timezone);
       if (changed) {
         const { inlineKeys, overflowKeys } = compactLifetimeSourceKeys(
@@ -856,6 +927,12 @@ async function runUnifiedStateMutation<T>(
         // Hard document-size guard below Firestore's 1 MiB limit.
         const payload = {
           unifiedState: stamped,
+          profile: {
+            ...(docData?.profile || {}),
+            totalXP: stamped.character.overallXp,
+            level: stamped.character.overallLevel,
+            updatedAt: stamped.updatedAt,
+          },
           updatedAt: stamped.updatedAt,
         };
         const estimatedBytes = estimateDocumentBytes(payload);
@@ -950,9 +1027,20 @@ async function runUnifiedStateMutation<T>(
       }
       return txResult;
     });
-    // Update in-process memory cache STRICTLY after Firestore transaction commits successfully
-    if (committedState) {
-      MEMORY_UNIFIED_STATES.set(userId, committedState);
+    // Update in-process memory cache & db profile projection STRICTLY after Firestore transaction commits successfully
+    const postCommitState = committedState as UnifiedServerState | null;
+    if (postCommitState) {
+      MEMORY_UNIFIED_STATES.set(userId, postCommitState);
+      db.gamificationProfiles = db.gamificationProfiles || [];
+      const existingIdx = db.gamificationProfiles.findIndex((p) => p.userId === userId);
+      if (existingIdx >= 0) {
+        db.gamificationProfiles[existingIdx] = {
+          ...db.gamificationProfiles[existingIdx],
+          totalXP: postCommitState.character.overallXp,
+          level: postCommitState.character.overallLevel,
+          updatedAt: postCommitState.updatedAt,
+        } as typeof db.gamificationProfiles[number];
+      }
     }
     return result;
   } catch (err) {
@@ -1559,7 +1647,7 @@ export async function recordServerUnifiedEvent(
         ? {
             recentEntries: [
               {
-                entryId: `xpl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+                entryId: buildDeterministicLedgerEntryId(userId, normalizedEvent.eventId),
                 eventId: normalizedEvent.eventId,
                 userId,
                 source: normalizedEvent.type,
@@ -1604,6 +1692,7 @@ export async function recordServerUnifiedEvent(
   }, {
     lifetimeCheckSourceKey: verification.canonicalSourceKey || event.sourceKey,
     coinIdempotencyCheckKey: `direct_coin:${verification.canonicalSourceKey || event.sourceKey}`,
+    xpLedgerCheckEventId: event.eventId,
   });
 }
 
@@ -2721,7 +2810,7 @@ export async function recordServerXpLedgerEvent(
       const finalXp = Math.max(0, grossXp - capDeduction);
       const nowIso = new Date().toISOString();
       const entry: XpLedgerEntry = {
-        entryId: `xpl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+        entryId: buildDeterministicLedgerEntryId(userId, eventId),
         eventId,
         userId,
         source,
@@ -2838,10 +2927,22 @@ export async function recordServerCompensatingXpAdjustment(
           },
         };
       }
+      if (!ledger.processedEventIds.includes(adjustsEventId)) {
+        return {
+          next: current,
+          changed: false,
+          result: {
+            status: 'invalid',
+            deltaXp: 0,
+            overallXp: current.character.overallXp,
+            overallLevel: current.character.overallLevel,
+          },
+        };
+      }
 
       const nowIso = new Date().toISOString();
       const entry: XpLedgerEntry = {
-        entryId: `xpadj_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+        entryId: buildDeterministicLedgerEntryId(userId, adjustmentId),
         eventId: adjustmentId,
         userId,
         source: 'compensating_adjustment',
@@ -2861,6 +2962,10 @@ export async function recordServerCompensatingXpAdjustment(
         ...current.character,
         overallXp: nextOverallXp,
         overallLevel: lvl.overallLevel,
+        skillPointsTotal: Math.max(
+          current.character.skillPointsSpent,
+          computeRetroactiveSkillPoints(lvl.overallLevel)
+        ),
       };
       nextChar.currentStageId = resolveUnifiedRankStage(nextChar).stage.id;
 
@@ -2887,7 +2992,7 @@ export async function recordServerCompensatingXpAdjustment(
         },
       };
     },
-    { xpLedgerCheckEventId: adjustmentId }
+    { xpLedgerCheckEventId: adjustmentId, xpLedgerTargetEventId: adjustsEventId }
   );
 }
 
@@ -2899,8 +3004,34 @@ export async function getServerXpLedgerHistory(
   const state = await loadUnifiedServerState(db, userId);
   const ledger = state.xpLedger || createDefaultXpLedgerState();
   const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+  let entries = ledger.recentEntries.slice(0, safeLimit);
+
+  if (
+    entries.length < safeLimit &&
+    (ledger.totalEntriesCount || 0) > ledger.recentEntries.length &&
+    isDurableFirebaseUserId(userId) &&
+    hasDurableFirestoreAccess()
+  ) {
+    const adminDb = getAdminFirestore();
+    const stateRef = adminDb.collection('users').doc(userId).collection('gamification').doc('state');
+    const archiveSnap = await stateRef
+      .collection('xp_ledger')
+      .orderBy('createdAt', 'desc')
+      .limit(safeLimit)
+      .get();
+    const seen = new Set(entries.map((e) => e.entryId));
+    for (const docSnap of archiveSnap.docs) {
+      const archived = docSnap.data() as XpLedgerEntry;
+      if (archived && typeof archived.entryId === 'string' && !seen.has(archived.entryId)) {
+        seen.add(archived.entryId);
+        entries.push(archived);
+        if (entries.length >= safeLimit) break;
+      }
+    }
+  }
+
   return {
-    entries: ledger.recentEntries.slice(0, safeLimit),
+    entries,
     totalEntriesCount: ledger.totalEntriesCount || ledger.recentEntries.length,
     ledgerEnabled: isXpLedgerV2Enabled(),
   };
@@ -2941,7 +3072,11 @@ export async function acquireGlobalActiveSessionLock(
   }>(db, userId, (current) => {
     const existing = current.activeSessionLock || null;
     if (existing) {
-      if (existing.sessionId === sessionId) {
+      if (
+        existing.sessionId === sessionId &&
+        existing.activityType === input.activityType &&
+        (existing.deviceId || undefined) === deviceId
+      ) {
         return {
           next: current,
           changed: false,
@@ -2978,6 +3113,15 @@ export async function acquireGlobalActiveSessionLock(
   });
 }
 
+const ALLOWED_SESSION_TRANSITIONS: Record<
+  GlobalActiveSessionLock['status'],
+  ReadonlySet<GlobalSessionLockAction>
+> = {
+  running: new Set<GlobalSessionLockAction>(['pause', 'interrupt', 'complete', 'abandon']),
+  paused: new Set<GlobalSessionLockAction>(['resume', 'interrupt', 'complete', 'abandon']),
+  interrupted: new Set<GlobalSessionLockAction>(['resume', 'complete', 'abandon']),
+};
+
 export async function transitionGlobalActiveSessionLock(
   db: DatabaseSchema,
   userId: string,
@@ -2986,7 +3130,7 @@ export async function transitionGlobalActiveSessionLock(
     action: GlobalSessionLockAction;
   }
 ): Promise<{
-  status: 'updated' | 'released' | 'not_found' | 'mismatch' | 'invalid';
+  status: 'updated' | 'released' | 'not_found' | 'mismatch' | 'invalid' | 'invalid_transition';
   lock: GlobalActiveSessionLock | null;
 }> {
   const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
@@ -2998,7 +3142,7 @@ export async function transitionGlobalActiveSessionLock(
   }
 
   return runUnifiedStateMutation<{
-    status: 'updated' | 'released' | 'not_found' | 'mismatch' | 'invalid';
+    status: 'updated' | 'released' | 'not_found' | 'mismatch' | 'invalid' | 'invalid_transition';
     lock: GlobalActiveSessionLock | null;
   }>(db, userId, (current) => {
     const existing = current.activeSessionLock || null;
@@ -3014,6 +3158,15 @@ export async function transitionGlobalActiveSessionLock(
         next: current,
         changed: false,
         result: { status: 'mismatch', lock: existing },
+      };
+    }
+
+    const allowed = ALLOWED_SESSION_TRANSITIONS[existing.status];
+    if (!allowed || !allowed.has(input.action)) {
+      return {
+        next: current,
+        changed: false,
+        result: { status: 'invalid_transition', lock: existing },
       };
     }
 
@@ -3051,6 +3204,425 @@ export async function transitionGlobalActiveSessionLock(
       result: { status: 'updated', lock: updated },
     };
   });
+}
+
+export async function recordServerDynamicHabitDailyPool(
+  db: DatabaseSchema,
+  userId: string,
+  localDate: string,
+  completedHabitCount: number
+) {
+  const H = Math.max(0, Math.floor(Number.isFinite(completedHabitCount) ? completedHabitCount : 0));
+  const dailyXp = Math.min(5 * H, 100);
+  return recordServerXpLedgerEvent(db, userId, {
+    eventId: `habit_daily_pool:${localDate}`,
+    source: 'habit_daily_pool',
+    baseXp: dailyXp,
+    metadata: { localDate, completedHabits: H },
+  });
+}
+
+export async function recordServerPomodoroDailyBonus(
+  db: DatabaseSchema,
+  userId: string,
+  localDate: string,
+  qualifyingSessionsCount: number
+) {
+  if (qualifyingSessionsCount < 4) {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: 'invalid' as const,
+      xpAwarded: 0,
+      overallXp: current.character.overallXp,
+      overallLevel: current.character.overallLevel,
+    };
+  }
+  return recordServerXpLedgerEvent(db, userId, {
+    eventId: `pomodoro_daily_bonus:${localDate}`,
+    source: 'pomodoro_daily_bonus',
+    baseXp: 25,
+    metadata: { localDate, qualifyingSessionsCount },
+  });
+}
+
+export async function recordServerWeeklyDungeonXp(
+  db: DatabaseSchema,
+  userId: string,
+  weekStart: string,
+  difficulty: 'NORMAL' | 'HARD' | 'ELITE'
+) {
+  const xpByDiff = { NORMAL: 25, HARD: 50, ELITE: 75 } as const;
+  return recordServerXpLedgerEvent(db, userId, {
+    eventId: `weekly_dungeon:${weekStart}`,
+    source: 'weekly_dungeon',
+    baseXp: xpByDiff[difficulty],
+    metadata: { weekStart, difficulty },
+  });
+}
+
+export async function previewGlobalProgressionReset(
+  db: DatabaseSchema,
+  userId: string,
+  migrationVersion: string
+) {
+  const current = await loadUnifiedServerState(db, userId);
+  return {
+    dryRun: true as const,
+    writePerformed: false as const,
+    migrationVersion,
+    userId,
+    previousXp: current.character.overallXp,
+    previousLevel: current.character.overallLevel,
+    previousStageId: current.character.currentStageId,
+    newXp: 0,
+    newLevel: 1,
+    newStageId: 'E_MINUS' as const,
+    preservedHistoryEntries: current.xpLedger?.totalEntriesCount ?? 0,
+  };
+}
+
+export async function executePerUserProgressionReset(
+  db: DatabaseSchema,
+  userId: string,
+  migrationVersion: string,
+  options?: { confirmIsolatedExecution?: boolean }
+) {
+  if (!options?.confirmIsolatedExecution) {
+    throw new GamificationPersistenceError(
+      'Global progression reset requires explicit authorization.'
+    );
+  }
+  const resetEventId = `progression_reset:${migrationVersion}:${userId}`;
+  return runUnifiedStateMutation<{
+    status: 'reset' | 'already_reset';
+    previousXp: number;
+    overallXp: number;
+    overallLevel: number;
+  }>(
+    db,
+    userId,
+    (current) => {
+      const ledger = current.xpLedger || createDefaultXpLedgerState();
+      if (ledger.processedEventIds.includes(resetEventId)) {
+        return {
+          next: current,
+          changed: false,
+          result: {
+            status: 'already_reset',
+            previousXp: 0,
+            overallXp: current.character.overallXp,
+            overallLevel: current.character.overallLevel,
+          },
+        };
+      }
+      const previousXp = current.character.overallXp;
+      const nowIso = new Date().toISOString();
+      const resetEntry: XpLedgerEntry = {
+        entryId: buildDeterministicLedgerEntryId(userId, resetEventId),
+        eventId: resetEventId,
+        userId,
+        source: 'progression_reset',
+        entryType: 'compensating_adjustment',
+        baseXp: -previousXp,
+        multiplierApplied: 1,
+        capDeduction: 0,
+        finalXp: -previousXp,
+        reason: `Global progression reset (${migrationVersion})`,
+        metadata: { migrationVersion, previousXp, newXp: 0 },
+        createdAt: nowIso,
+      };
+      return {
+        next: {
+          ...current,
+          character: {
+            ...current.character,
+            overallXp: 0,
+            overallLevel: 1,
+            currentStageId: 'E_MINUS',
+            completedTrialStageIds: [],
+          },
+          xpLedger: {
+            recentEntries: [resetEntry, ...ledger.recentEntries],
+            processedEventIds: [...ledger.processedEventIds, resetEventId],
+            totalEntriesCount: (ledger.totalEntriesCount || 0) + 1,
+          },
+        },
+        changed: true,
+        result: {
+          status: 'reset',
+          previousXp,
+          overallXp: 0,
+          overallLevel: 1,
+        },
+      };
+    },
+    { xpLedgerCheckEventId: resetEventId }
+  );
+}
+
+export const DAILY_HEALTH_QUEST_BONUS_XP = {
+  workout: 35,
+  walking: 45,
+  hydration: 20,
+  mobility: 20,
+  sleep: 20,
+  custom: 15,
+} as const;
+
+export type DailyHealthQuestKey = keyof typeof DAILY_HEALTH_QUEST_BONUS_XP;
+
+export async function activateServerDoubleXpBoost(
+  db: DatabaseSchema,
+  userId: string,
+  chargeId: string
+): Promise<{ status: 'activated' | 'already_active' | 'invalid'; boost: DoubleXpBoostState }> {
+  const safeChargeId = typeof chargeId === 'string' ? chargeId.trim() : '';
+  if (!safeChargeId) {
+    return { status: 'invalid', boost: { status: 'IDLE', remainingActiveMinutes: 0 } };
+  }
+  return runUnifiedStateMutation<{ status: 'activated' | 'already_active' | 'invalid'; boost: DoubleXpBoostState }>(
+    db,
+    userId,
+    (current) => {
+    const existing = current.doubleXpBoost || { status: 'IDLE', remainingActiveMinutes: 0 };
+    if (existing.status === 'READY' || (existing.status === 'ACTIVE' && existing.remainingActiveMinutes > 0)) {
+      return { next: current, changed: false, result: { status: 'already_active' as const, boost: existing } };
+    }
+    const nextBoost: DoubleXpBoostState = {
+      status: 'READY',
+      remainingActiveMinutes: 30,
+      activeChargeId: safeChargeId,
+      activatedAt: new Date().toISOString(),
+    };
+    return {
+      next: { ...current, doubleXpBoost: nextBoost },
+      changed: true,
+      result: { status: 'activated' as const, boost: nextBoost },
+    };
+  });
+}
+
+export async function recordServerWorkoutXp(
+  db: DatabaseSchema,
+  userId: string,
+  input: {
+    workoutId: string;
+    localDate: string;
+    mode: 'preset' | 'custom';
+    presetCategory?: PresetWorkoutCategory;
+    allRequiredExercisesCompleted?: boolean;
+    customUnits?: Array<{ exercise: CustomWorkoutExerciseKey; units: number }>;
+    eligibleActiveMinutes?: number;
+  }
+): Promise<{
+  status: 'applied' | 'duplicate' | 'invalid' | 'disabled';
+  xpAwarded: number;
+  capDeduction: number;
+  overallXp: number;
+  overallLevel: number;
+}> {
+  if (!isXpLedgerV2Enabled()) {
+    const cur = await loadUnifiedServerState(db, userId);
+    return { status: 'disabled', xpAwarded: 0, capDeduction: 0, overallXp: cur.character.overallXp, overallLevel: cur.character.overallLevel };
+  }
+  const workoutId = typeof input.workoutId === 'string' ? input.workoutId.trim() : '';
+  const localDate = typeof input.localDate === 'string' ? input.localDate.trim() : '';
+  if (!workoutId || !/^\d{4}-\d{2}-\d{2}$/.test(localDate)) {
+    const cur = await loadUnifiedServerState(db, userId);
+    return { status: 'invalid', xpAwarded: 0, capDeduction: 0, overallXp: cur.character.overallXp, overallLevel: cur.character.overallLevel };
+  }
+
+  const baseXp =
+    input.mode === 'preset'
+      ? computePresetWorkoutXp(input.presetCategory || 'home', Boolean(input.allRequiredExercisesCompleted))
+      : computeCustomWorkoutXp(Array.isArray(input.customUnits) ? input.customUnits : []);
+  const eventId = `workout:${workoutId}`;
+
+  return runUnifiedStateMutation<{
+    status: 'applied' | 'duplicate' | 'invalid' | 'disabled';
+    xpAwarded: number;
+    capDeduction: number;
+    overallXp: number;
+    overallLevel: number;
+  }>(
+    db,
+    userId,
+    (current) => {
+      const ledger = current.xpLedger || createDefaultXpLedgerState();
+      if (ledger.processedEventIds.includes(eventId)) {
+        return {
+          next: current,
+          changed: false,
+          result: { status: 'duplicate' as const, xpAwarded: 0, capDeduction: 0, overallXp: current.character.overallXp, overallLevel: current.character.overallLevel },
+        };
+      }
+      let boost = current.doubleXpBoost || { status: 'IDLE' as const, remainingActiveMinutes: 0 };
+      let multiplierApplied = 1;
+      let grossXp = baseXp;
+      if ((boost.status === 'READY' || boost.status === 'ACTIVE') && boost.remainingActiveMinutes > 0 && baseXp > 0) {
+        const activeMins = Math.max(1, Math.floor(Number(input.eligibleActiveMinutes ?? 15)));
+        const consumed = Math.min(activeMins, boost.remainingActiveMinutes);
+        const remaining = boost.remainingActiveMinutes - consumed;
+        multiplierApplied = consumed >= activeMins ? 2 : 1 + consumed / activeMins;
+        grossXp = Math.round(baseXp * multiplierApplied);
+        boost = {
+          ...boost,
+          status: remaining > 0 ? 'ACTIVE' : 'IDLE',
+          remainingActiveMinutes: remaining,
+        };
+      }
+      const healthMap = { ...(current.healthXpByDate || {}) };
+      const usedToday = healthMap[localDate] || 0;
+      const { awardedXp, capDeduction } = applyHealthXpCap(grossXp, usedToday);
+      healthMap[localDate] = usedToday + awardedXp;
+
+      const boundedHealthMap: Record<string, number> = {};
+      for (const k of Object.keys(healthMap).sort().slice(-14)) {
+        boundedHealthMap[k] = healthMap[k];
+      }
+
+      const nowIso = new Date().toISOString();
+      const entry: XpLedgerEntry = {
+        entryId: buildDeterministicLedgerEntryId(userId, eventId),
+        eventId,
+        userId,
+        source: `workout_${input.mode}`,
+        entryType: 'award',
+        baseXp,
+        multiplierApplied,
+        capDeduction,
+        finalXp: awardedXp,
+        metadata: { localDate, mode: input.mode },
+        createdAt: nowIso,
+      };
+      const nextOverallXp = current.character.overallXp + awardedXp;
+      const lvl = calculateUnifiedLevelProgress(nextOverallXp);
+      const nextChar: UnifiedCharacterProgress = {
+        ...current.character,
+        overallXp: nextOverallXp,
+        overallLevel: lvl.overallLevel,
+        skillPointsTotal: Math.max(current.character.skillPointsTotal, computeRetroactiveSkillPoints(lvl.overallLevel)),
+      };
+      nextChar.currentStageId = resolveUnifiedRankStage(nextChar).stage.id;
+
+      return {
+        next: {
+          ...current,
+          character: nextChar,
+          doubleXpBoost: boost,
+          healthXpByDate: boundedHealthMap,
+          xpLedger: {
+            recentEntries: [entry, ...ledger.recentEntries],
+            processedEventIds: [...ledger.processedEventIds, eventId],
+            totalEntriesCount: (ledger.totalEntriesCount || 0) + 1,
+          },
+        },
+        changed: true,
+        result: {
+          status: 'applied' as const,
+          xpAwarded: awardedXp,
+          capDeduction,
+          overallXp: nextChar.overallXp,
+          overallLevel: nextChar.overallLevel,
+        },
+      };
+    },
+    { xpLedgerCheckEventId: eventId }
+  );
+}
+
+export async function recordServerDailyHealthQuestXp(
+  db: DatabaseSchema,
+  userId: string,
+  localDate: string,
+  questKey: DailyHealthQuestKey
+) {
+  if (!isXpLedgerV2Enabled()) {
+    const cur = await loadUnifiedServerState(db, userId);
+    return { status: 'disabled' as const, xpAwarded: 0, capDeduction: 0, overallXp: cur.character.overallXp, overallLevel: cur.character.overallLevel };
+  }
+  const baseXp = DAILY_HEALTH_QUEST_BONUS_XP[questKey];
+  if (!baseXp || !/^\d{4}-\d{2}-\d{2}$/.test(localDate)) {
+    const cur = await loadUnifiedServerState(db, userId);
+    return { status: 'invalid' as const, xpAwarded: 0, capDeduction: 0, overallXp: cur.character.overallXp, overallLevel: cur.character.overallLevel };
+  }
+  const eventId = `health_quest:${localDate}:${questKey}`;
+
+  return runUnifiedStateMutation<{
+    status: 'applied' | 'duplicate' | 'invalid' | 'disabled';
+    xpAwarded: number;
+    capDeduction: number;
+    overallXp: number;
+    overallLevel: number;
+  }>(
+    db,
+    userId,
+    (current) => {
+      const ledger = current.xpLedger || createDefaultXpLedgerState();
+      if (ledger.processedEventIds.includes(eventId)) {
+        return {
+          next: current,
+          changed: false,
+          result: { status: 'duplicate' as const, xpAwarded: 0, capDeduction: 0, overallXp: current.character.overallXp, overallLevel: current.character.overallLevel },
+        };
+      }
+      const healthMap = { ...(current.healthXpByDate || {}) };
+      const usedToday = healthMap[localDate] || 0;
+      const { awardedXp, capDeduction } = applyHealthXpCap(baseXp, usedToday);
+      healthMap[localDate] = usedToday + awardedXp;
+
+      const boundedHealthMap: Record<string, number> = {};
+      for (const k of Object.keys(healthMap).sort().slice(-14)) {
+        boundedHealthMap[k] = healthMap[k];
+      }
+
+      const nowIso = new Date().toISOString();
+      const entry: XpLedgerEntry = {
+        entryId: buildDeterministicLedgerEntryId(userId, eventId),
+        eventId,
+        userId,
+        source: 'health_quest',
+        entryType: 'award',
+        baseXp,
+        multiplierApplied: 1,
+        capDeduction,
+        finalXp: awardedXp,
+        metadata: { localDate, questKey },
+        createdAt: nowIso,
+      };
+      const nextOverallXp = current.character.overallXp + awardedXp;
+      const lvl = calculateUnifiedLevelProgress(nextOverallXp);
+      const nextChar: UnifiedCharacterProgress = {
+        ...current.character,
+        overallXp: nextOverallXp,
+        overallLevel: lvl.overallLevel,
+        skillPointsTotal: Math.max(current.character.skillPointsTotal, computeRetroactiveSkillPoints(lvl.overallLevel)),
+      };
+      nextChar.currentStageId = resolveUnifiedRankStage(nextChar).stage.id;
+
+      return {
+        next: {
+          ...current,
+          character: nextChar,
+          healthXpByDate: boundedHealthMap,
+          xpLedger: {
+            recentEntries: [entry, ...ledger.recentEntries],
+            processedEventIds: [...ledger.processedEventIds, eventId],
+            totalEntriesCount: (ledger.totalEntriesCount || 0) + 1,
+          },
+        },
+        changed: true,
+        result: {
+          status: 'applied' as const,
+          xpAwarded: awardedXp,
+          capDeduction,
+          overallXp: nextChar.overallXp,
+          overallLevel: nextChar.overallLevel,
+        },
+      };
+    },
+    { xpLedgerCheckEventId: eventId }
+  );
 }
 
 export {

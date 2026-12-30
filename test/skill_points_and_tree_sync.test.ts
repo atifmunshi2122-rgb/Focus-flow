@@ -112,7 +112,7 @@ test('6 & 7 & 8. Server unlock: concurrent requests, unknown skill failure, retr
   // Unknown skill ID fails cleanly without spending SP
   const bad = await unlockServerSkillNode(db, uid, 'nonexistent_skill');
   assert.equal(bad.status, 'not_found');
-  assert.equal(bad.profile.skillPointsAvailable, 5);
+  assert.equal(bad.profile.skillPointsAvailable, 15);
 
   // Concurrent requests for the same skill only spend 1 SP once
   const [c1, c2] = await Promise.all([
@@ -122,7 +122,7 @@ test('6 & 7 & 8. Server unlock: concurrent requests, unknown skill failure, retr
   const statuses = [c1.status, c2.status].sort();
   assert.deepEqual(statuses, ['already_unlocked', 'unlocked']);
   assert.equal(c2.profile.skillPointsSpent, 1);
-  assert.equal(c2.profile.skillPointsAvailable, 4);
+  assert.equal(c2.profile.skillPointsAvailable, 14);
   assert.deepEqual(c2.profile.rpgState?.unlockedSkillIds, ['skill_acad_recall']);
   // Preserves verified legacy coin cap (10*20 = 200)
   assert.equal(c2.profile.wallet.maxAllowedLegacyCoins, 200);

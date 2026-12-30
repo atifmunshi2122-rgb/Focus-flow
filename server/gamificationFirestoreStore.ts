@@ -32,7 +32,15 @@ export function isDurableFirebaseUserId(userId: string): boolean {
 }
 
 function isProductionRuntime(): boolean {
-  return process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV);
+  return (
+    process.env.VERCEL === '1' ||
+    Boolean(process.env.VERCEL_ENV) ||
+    process.env.NODE_ENV === 'production'
+  );
+}
+
+function hasDurableFirestoreAccess(): boolean {
+  return hasServiceAccountCredentials() || Boolean(process.env.FIRESTORE_EMULATOR_HOST);
 }
 
 export class GamificationPersistenceError extends Error {
@@ -48,7 +56,7 @@ export async function readAndHydrateGamificationStateDoc(
 ): Promise<{ hydrated: boolean; rawDoc: Record<string, unknown> | null }> {
   if (!isDurableFirebaseUserId(userId)) return { hydrated: false, rawDoc: null };
 
-  if (!hasServiceAccountCredentials()) {
+  if (!hasDurableFirestoreAccess()) {
     if (isProductionRuntime()) {
       throw new GamificationPersistenceError(
         'Firebase Admin credentials missing in production; refusing ephemeral JSON storage for authenticated XP.'
@@ -204,7 +212,7 @@ export async function persistUserGamificationToFirestore(
     return { persisted: false, duplicateSkipped: false };
   }
 
-  if (!hasServiceAccountCredentials()) {
+  if (!hasDurableFirestoreAccess()) {
     if (isProductionRuntime()) {
       throw new GamificationPersistenceError(
         'Firebase Admin credentials missing in production; refusing ephemeral JSON write for authenticated XP.'
@@ -309,7 +317,7 @@ export async function hydrateGamificationSourceFromFirestore(
   source: XPSource,
   sourceId: string
 ): Promise<boolean> {
-  if (!sourceId || !isDurableFirebaseUserId(userId) || !hasServiceAccountCredentials()) {
+  if (!sourceId || !isDurableFirebaseUserId(userId) || !hasDurableFirestoreAccess()) {
     return false;
   }
 
@@ -407,7 +415,7 @@ export async function hydrateUnifiedSourceFromFirestore(
   source: UnifiedHydratableSource,
   sourceId: string
 ): Promise<boolean> {
-  if (!sourceId || !isDurableFirebaseUserId(userId) || !hasServiceAccountCredentials()) {
+  if (!sourceId || !isDurableFirebaseUserId(userId) || !hasDurableFirestoreAccess()) {
     return false;
   }
 

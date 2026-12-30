@@ -64,12 +64,21 @@ export function calculateXPProgress(totalXP: number): XPProgress {
 }
 
 /**
- * Duration-scaled XP for verified Focus / Study sessions (min 5 min).
- * Rate: 0.8 XP/min (25m = 20 XP, 30m = 24 XP, 45m = 36 XP, 50m = 40 XP, 60m = 48 XP).
+ * Duration-scaled XP for verified Focus / Pomodoro sessions (min 5 whole active minutes, unlimited max).
+ * Rate: 1 XP per whole completed verified active minute (floor, no rounding).
  */
 export function calculateFocusSessionXP(durationMinutes: number): number {
-  const safeMins = Math.max(0, Math.round(Number.isFinite(durationMinutes) ? durationMinutes : 0));
+  const safeMins = Math.floor(Math.max(0, Number.isFinite(durationMinutes) ? durationMinutes : 0));
   if (safeMins < 5) return 0;
-  return Math.max(4, Math.round(safeMins * 0.8));
+  return safeMins;
+}
+
+/**
+ * Duration-scaled XP for verified Study sessions (min 1 whole active minute, unlimited max).
+ */
+export function calculateStudySessionXP(durationMinutes: number): number {
+  const safeMins = Math.floor(Math.max(0, Number.isFinite(durationMinutes) ? durationMinutes : 0));
+  if (safeMins < 1) return 0;
+  return safeMins;
 }
 

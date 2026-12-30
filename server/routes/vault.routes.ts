@@ -352,23 +352,28 @@ vaultRouter.post('/joint-vaults/:vaultId/settlements', asyncHandler(async (req: 
   const body = req.body || {};
 
   try {
-    const settlement = dbService.recordVaultSettlement(
+    const { settlement, idempotent } = await vaultBackendService.recordVaultSettlement(
       vaultId,
-      { id: auth.userId, name: auth.name },
+      { id: auth.userId, name: auth.name, isGuest: auth.isGuest },
       {
         toUid: body.toUid,
         toName: body.toName,
         amountPaise: body.amountPaise,
         date: body.date,
         notes: body.notes,
+        requestId: body.requestId,
       }
     );
-    await dbService.flush();
-    const summary = dbService.getVaultSummary(vaultId, auth.userId);
-    res.status(201).json({ settlement, summary });
-  } catch (err) {
+    if (auth.isGuest) {
+      await dbService.flush();
+    }
+    const summary = await vaultBackendService.getVaultSummary(vaultId, auth.userId);
+    res.status(idempotent ? 200 : 201).json({ settlement, summary, idempotent });
+  } catch (err: any) {
+    const status = err?.status || 400;
+    const code = err?.code || 'SETTLEMENT_ERROR';
     const msg = err instanceof Error ? err.message : 'Failed to record settlement';
-    res.status(400).json({ error: msg });
+    res.status(status).json({ error: msg, code });
   }
 }));
 

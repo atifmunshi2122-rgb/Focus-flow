@@ -19,15 +19,20 @@ import type {
   UnifiedRankStageId,
   UnifiedRankStageSpec,
 } from './unifiedRpgTypes.ts';
-import { STREAK_REWARDS, UNIFIED_EXTRA_XP_REWARDS, XP_REWARDS } from '../reward-config.ts';
-import { calculateFocusSessionXP } from '../xp-calculator.ts';
+import {
+  CUSTOM_WORKOUT_RATES,
+  PRESET_WORKOUT_XP,
+  STREAK_REWARDS,
+  UNIFIED_EXTRA_XP_REWARDS,
+  XP_REWARDS,
+} from '../reward-config.ts';
+import { calculateFocusSessionXP, calculateStudySessionXP } from '../xp-calculator.ts';
 
 const RECENT_EVENT_LIMIT = 500;
-const LEGACY_BASE_GAP = 500;
-const LEGACY_STEP_GAP = 250;
-const LEGACY_MAX_LEVEL = 10;
-const LV10_TO_11_GAP = 2750; // matches getXPForLevelGap(10) verbatim
-const POST_LV10_STEP_GAP = 60;
+const CURVE_BASE_GAP = 100;
+const CURVE_LINEAR_STEP = 25;
+const CURVE_QUADRATIC_DIVISOR = 12;
+const CUMULATIVE_XP_CACHE: number[] = [0, 0];
 
 /**
  * Canonical 21-stage Rank ladder (7 tiers × 3 substages).
@@ -65,31 +70,79 @@ export const UNIFIED_RANK_STAGES: readonly UnifiedRankStageSpec[] = [
 
 export function getUnifiedXpForLevelGap(level: number): number {
   const safeLevel = Math.max(1, Math.floor(Number.isFinite(level) ? level : 1));
-  if (safeLevel <= LEGACY_MAX_LEVEL) {
-    return LEGACY_BASE_GAP + (safeLevel - 1) * LEGACY_STEP_GAP;
-  }
-  return LV10_TO_11_GAP + (safeLevel - LEGACY_MAX_LEVEL) * POST_LV10_STEP_GAP;
+  const offset = safeLevel - 1;
+  return CURVE_BASE_GAP + CURVE_LINEAR_STEP * offset + Math.floor((offset * offset) / CURVE_QUADRATIC_DIVISOR);
 }
 
 export function getUnifiedTotalXpForLevel(level: number): number {
   const safeLevel = Math.max(1, Math.floor(Number.isFinite(level) ? level : 1));
   if (safeLevel <= 1) return 0;
 
-  if (safeLevel <= LEGACY_MAX_LEVEL) {
-    const n = safeLevel - 1;
-    return n * LEGACY_BASE_GAP + ((n * (n - 1)) / 2) * LEGACY_STEP_GAP;
+  while (CUMULATIVE_XP_CACHE.length <= safeLevel) {
+    const prevLevel = CUMULATIVE_XP_CACHE.length - 1;
+    CUMULATIVE_XP_CACHE.push(CUMULATIVE_XP_CACHE[prevLevel] + getUnifiedXpForLevelGap(prevLevel));
   }
+  return CUMULATIVE_XP_CACHE[safeLevel];
+}
 
-  // Exact cumulative XP to reach Level 10 = 13,500
-  const nLegacy = LEGACY_MAX_LEVEL - 1;
-  const xpAtLv10 = nLegacy * LEGACY_BASE_GAP + ((nLegacy * (nLegacy - 1)) / 2) * LEGACY_STEP_GAP;
-  // Add gap from 10 -> 11 (2,750) plus subsequent post-Lv10 linear steps
-  const stepsAfter10 = safeLevel - LEGACY_MAX_LEVEL; // >= 1
-  return (
-    xpAtLv10 +
-    stepsAfter10 * LV10_TO_11_GAP +
-    ((stepsAfter10 * (stepsAfter10 - 1)) / 2) * POST_LV10_STEP_GAP
-  );
+export function computeDynamicHabitDailyXp(completedCount: number): number {
+  const H = Math.max(0, Math.floor(Number.isFinite(completedCount) ? completedCount : 0));
+  return Math.min(UNIFIED_EXTRA_XP_REWARDS.habit_completion * H, UNIFIED_EXTRA_XP_REWARDS.habit_daily_cap);
+}
+
+export function computeDynamicHabitPerHabitXp(completedCount: number): number {
+  const H = Math.max(0, Math.floor(Number.isFinite(completedCount) ? completedCount : 0));
+  if (H <= 0) return 0;
+  return Math.min(UNIFIED_EXTRA_XP_REWARDS.habit_completion, UNIFIED_EXTRA_XP_REWARDS.habit_daily_cap / H);
+}
+
+export type PresetWorkoutCategory = keyof typeof PRESET_WORKOUT_XP;
+export type CustomWorkoutExerciseKey = keyof typeof CUSTOM_WORKOUT_RATES;
+
+export function computePresetWorkoutXp(
+  category: PresetWorkoutCategory,
+  allRequiredExercisesCompleted: boolean
+): number {
+  if (!allRequiredExercisesCompleted) return 0;
+  return PRESET_WORKOUT_XP[category] ?? 0;
+}
+
+export function computeCustomWorkoutXp(
+  completedUnits: Array<{ exercise: CustomWorkoutExerciseKey; units: number }>
+): number {
+  let rawSum = 0;
+  for (const item of completedUnits) {
+    const units = Number.isFinite(item.units) ? Math.max(0, item.units) : 0;
+    const rate = CUSTOM_WORKOUT_RATES[item.exercise] ?? 0;
+    rawSum += units * rate;
+  }
+  return Math.round(rawSum);
+}
+
+export function applyHealthXpCap(
+  grossHealthXp: number,
+  usedTodayHealthXp: number,
+  dailyCap = UNIFIED_EXTRA_XP_REWARDS.health_daily_cap
+): { awardedXp: number; capDeduction: number } {
+  const safeGross = Math.max(0, Math.floor(Number.isFinite(grossHealthXp) ? grossHealthXp : 0));
+  const safeUsed = Math.max(0, Math.floor(Number.isFinite(usedTodayHealthXp) ? usedTodayHealthXp : 0));
+  const remaining = Math.max(0, dailyCap - safeUsed);
+  const awardedXp = Math.min(safeGross, remaining);
+  return { awardedXp, capDeduction: Math.max(0, safeGross - awardedXp) };
+}
+
+export function applyDoubleXpSplit(
+  eligibleActiveMinutes: number,
+  remainingBoostMinutes: number
+): { xp: number; consumedBoostMinutes: number } {
+  const safeMins = Math.max(0, Math.floor(Number.isFinite(eligibleActiveMinutes) ? eligibleActiveMinutes : 0));
+  const safeBoost = Math.max(0, Math.floor(Number.isFinite(remainingBoostMinutes) ? remainingBoostMinutes : 0));
+  const boostedMins = Math.min(safeMins, safeBoost);
+  const normalMins = safeMins - boostedMins;
+  return {
+    xp: boostedMins * 2 + normalMins,
+    consumedBoostMinutes: boostedMins,
+  };
 }
 
 export function calculateUnifiedLevelProgress(overallXp: number): UnifiedLevelProgress {
@@ -277,15 +330,26 @@ export function resolveUnifiedActivityPolicy(event: UnifiedActivityEvent): Unifi
         bossProgressDelta: 2,
         lifetimeUnique: true,
       };
-    case 'VERIFIED_STUDY_SESSION_COMPLETED':
-    case 'VERIFIED_FOCUS_SESSION_COMPLETED': {
-      const mins = Math.max(0, Math.round(Number(event.metadata?.durationMinutes ?? 0)));
-      const xp = calculateFocusSessionXP(mins);
+    case 'VERIFIED_STUDY_SESSION_COMPLETED': {
+      const mins = Math.max(0, Math.floor(Number(event.metadata?.durationMinutes ?? 0)));
+      const xp = calculateStudySessionXP(mins);
       if (xp <= 0) return null;
-      const isStudy = event.type === 'VERIFIED_STUDY_SESSION_COMPLETED';
       return {
         overallXp: xp,
-        academicDelta: isStudy ? 1 : 0,
+        academicDelta: 1,
+        combatDelta: 1,
+        questProgressDelta: 1,
+        bossProgressDelta: 1,
+        lifetimeUnique: true,
+      };
+    }
+    case 'VERIFIED_FOCUS_SESSION_COMPLETED': {
+      const mins = Math.max(0, Math.floor(Number(event.metadata?.durationMinutes ?? 0)));
+      const xp = calculateFocusSessionXP(mins);
+      if (xp <= 0) return null;
+      return {
+        overallXp: xp,
+        academicDelta: 0,
         combatDelta: 1,
         questProgressDelta: 1,
         bossProgressDelta: 1,

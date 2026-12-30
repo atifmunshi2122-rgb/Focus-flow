@@ -2175,7 +2175,7 @@ service cloud.firestore {
       }
 
       // Gamification & Unified RPG State — Server-authoritative (Admin SDK only; direct client read/write denied)
-      match /gamification/{docId} {
+      match /gamification/{document=**} {
         allow read, write: if false;
       }
 
@@ -2999,36 +2999,10 @@ service cloud.firestore {
         allow delete: if false;
       }
 
-      // Subcollection: settlements
+      // Subcollection: settlements (Server-authoritative via Admin SDK only; clients cannot forge settlements)
       match /settlements/{settleId} {
         allow read: if isMemberOfVault(vaultId);
-        allow create: if isActiveMemberOfVault(vaultId)
-          && isValidId(settleId)
-          && request.resource.data.keys().hasOnly([
-            'id',
-            'vaultId',
-            'fromUid',
-            'fromName',
-            'toUid',
-            'toName',
-            'amountPaise',
-            'date',
-            'notes',
-            'createdAt'
-          ])
-          && (!('id' in request.resource.data) || request.resource.data.id == settleId)
-          && request.resource.data.vaultId == vaultId
-          && request.resource.data.fromUid == request.auth.uid
-          && (!('fromName' in request.resource.data) || isNonEmptyString(request.resource.data.fromName, 128))
-          && isPositivePaise(request.resource.data.amountPaise)
-          && isNonEmptyString(request.resource.data.toUid, 128)
-          && (request.resource.data.toUid in getVaultDoc(vaultId).data.memberUids)
-          && request.resource.data.toUid != request.resource.data.fromUid
-          && (!('toName' in request.resource.data) || isNonEmptyString(request.resource.data.toName, 128))
-          && isIsoDate(request.resource.data.date)
-          && (!('notes' in request.resource.data) || (request.resource.data.notes is string && request.resource.data.notes.size() <= 512))
-          && (!('createdAt' in request.resource.data) || isIsoDate(request.resource.data.createdAt));
-        allow update, delete: if false;
+        allow create, update, delete: if false;
       }
 
       // Subcollection: activity

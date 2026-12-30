@@ -43,14 +43,13 @@ if (typeof globalThis.localStorage === 'undefined') {
   });
 }
 
-test('1. Option A XP curve matches legacy Study RPG Lv 1..10 verbatim & scales monotonically to infinite levels', () => {
-  for (let lv = 1; lv <= 10; lv++) {
-    assert.equal(getUnifiedTotalXpForLevel(lv), getTotalXPForLevel(lv));
-    assert.equal(getUnifiedXpForLevelGap(lv), getXPForLevelGap(lv));
-  }
-  assert.equal(getUnifiedTotalXpForLevel(10), 13_500);
-  assert.equal(getUnifiedXpForLevelGap(10), 2_750);
-  assert.equal(getUnifiedTotalXpForLevel(11), 16_250);
+test('1. Model B Smooth Polynomial XP curve scales monotonically to infinite levels', () => {
+  assert.equal(getUnifiedXpForLevelGap(1), 100);
+  assert.equal(getUnifiedTotalXpForLevel(10), 1_815);
+  assert.equal(getUnifiedXpForLevelGap(10), 331);
+  assert.equal(getUnifiedTotalXpForLevel(11), 2_146);
+  assert.equal(getUnifiedTotalXpForLevel(251), 1_234_486);
+  assert.equal(getUnifiedTotalXpForLevel(335), 2_453_935);
 
   // Much gentler than legacy quadratic curve at high levels (achievable multi-year curve)
   assert.ok(getUnifiedTotalXpForLevel(251) < getTotalXPForLevel(251));
@@ -65,7 +64,7 @@ test('1. Option A XP curve matches legacy Study RPG Lv 1..10 verbatim & scales m
   }
 
   // Round-trip boundary check
-  const atLv10 = calculateUnifiedLevelProgress(13_500);
+  const atLv10 = calculateUnifiedLevelProgress(1_815);
   assert.equal(atLv10.overallLevel, 10);
   assert.equal(atLv10.currentLevelXp, 0);
   const atLv251 = calculateUnifiedLevelProgress(getUnifiedTotalXpForLevel(251));
@@ -184,7 +183,7 @@ test('3. applyUnifiedActivityOnce awards Overall XP once, isolates branches, blo
     metadata: { durationMinutes: 25 },
   });
   assert.equal(focus.status, 'applied');
-  assert.equal(focus.xpAwarded, 20);
+  assert.equal(focus.xpAwarded, 25);
   assert.equal(focus.state.branchStats.combat.verifiedFocusSessions, 1);
   assert.equal(focus.state.branchStats.combat.verifiedFocusMinutes, 25);
   assert.equal(focus.state.branchStats.academic.topicsMastered, 1);
@@ -222,11 +221,11 @@ test('4. Read-only migration preview preserves Lv 10 baseline, rejects naive sum
   assert.equal(preview.writePerformed, false);
   assert.equal(preview.requiresApproval, true);
   assert.equal(preview.authoritativeBaselineXp, 13_500);
-  assert.equal(preview.authoritativeBaselineLevel, 10);
+  assert.equal(preview.authoritativeBaselineLevel, 29);
   assert.equal(preview.naiveSumXpWarning, 18_700);
   assert.equal(preview.overlappingTopicCount, 2); // t2, t3
   assert.equal(preview.overlappingFocusSessionCount, 1); // f2
-  assert.equal(preview.retroactiveSkillPoints, 5); // floor(10 / 2)
+  assert.equal(preview.retroactiveSkillPoints, 14); // floor(29 / 2)
   assert.equal(preview.proposedBranchStats.academic.topicsMastered, 4); // t1..t4 deduplicated
   assert.equal(preview.proposedBranchStats.combat.verifiedFocusSessions, 3); // f1..f3 only (unverified totalPomodoros=12 excluded)
   assert.ok(preview.discrepancies.length >= 3);

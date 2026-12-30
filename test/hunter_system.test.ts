@@ -55,7 +55,7 @@ test('Pomodoro clear awards EXP, levels up, drops loot, and advances dungeon/bos
   const uid = 'hunter_u1';
   const res = recordHunterPomodoroComplete(uid, 'Math Exam Prep', '2026-12-25');
   assert.equal(res.state.totalPomodoros, 1);
-  assert.ok(res.state.level >= 2, '160 EXP should level up from Lv.1');
+  assert.equal(res.state.xp, 25, '25m Pomodoro awards 25 XP under Unified V2');
   assert.equal(res.state.dailyQuests.pomodorosDone, 1);
   assert.equal(res.state.weekendBoss.damageDealtPomodoros, 1);
   assert.equal(res.state.dungeons[0].completedPomodoros, 1);

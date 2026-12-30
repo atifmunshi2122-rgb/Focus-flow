@@ -251,3 +251,12 @@ export interface GlobalActiveSessionLock {
   updatedAt: string;
   lastTransitionAt: string;
 }
+
+export type DoubleXpBoostStatus = 'IDLE' | 'READY' | 'ACTIVE';
+
+export interface DoubleXpBoostState {
+  status: DoubleXpBoostStatus;
+  remainingActiveMinutes: number;
+  activeChargeId?: string;
+  activatedAt?: string;
+}

@@ -4339,7 +4339,7 @@ export const firestoreService = {
         getDocs(collection(db, `sharedVaults/${vaultId}/contributions`)),
         getDocs(collection(db, `sharedVaults/${vaultId}/expenses`)),
         getDocs(collection(db, `sharedVaults/${vaultId}/settlements`)),
-        getDocs(query(collection(db, `sharedVaults/${vaultId}/activity`), limit(30))),
+        getDocs(query(collection(db, `sharedVaults/${vaultId}/activity`), orderBy('timestamp', 'desc'), limit(30))),
       ]);
 
       const members = (membersSnap as any).docs.map((d: any) => d.data() as VaultMember);
@@ -4697,46 +4697,59 @@ export const firestoreService = {
     contributionId: string,
     reason: string
   ): Promise<VaultContribution> {
+    const vaultRef = doc(db, 'sharedVaults', vaultId);
     const contribRef = doc(db, `sharedVaults/${vaultId}/contributions`, contributionId);
-    const snap = await getDoc(contribRef);
-    if (!snap.exists()) throw new Error('Contribution not found');
-    const contribution = snap.data() as VaultContribution;
-    if (contribution.status !== 'active') throw new Error('Already reversed');
-
-    const nowIso = new Date().toISOString();
-    contribution.status = 'reversed';
-    contribution.reversedAt = nowIso;
-    contribution.reversedByUid = user.uid;
-    contribution.reversalReason = reason.trim();
-
-    const activity: VaultActivity = {
-      id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      vaultId,
-      actorUid: user.uid,
-      actorName: user.displayName || 'Member',
-      type: 'contribution_reversed',
-      title: 'Contribution Reversed',
-      description: `Contribution was reversed: ${contribution.reversalReason}`,
-      amountPaise: contribution.amountPaise,
-      timestamp: nowIso,
-    };
+    const actId = `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const actRef = doc(db, `sharedVaults/${vaultId}/activity`, actId);
 
     try {
-      const batch = writeBatch(db);
-      batch.update(contribRef, {
-        status: 'reversed',
-        reversedAt: nowIso,
-        reversedAtTimestamp: serverTimestamp(),
-        reversedByUid: user.uid,
-        reversalReason: contribution.reversalReason,
-        updatedAt: nowIso,
+      return await runTransaction(db, async (tx) => {
+        const [vaultSnap, contribSnap] = await Promise.all([tx.get(vaultRef), tx.get(contribRef)]);
+        if (!vaultSnap.exists()) throw new Error('Vault not found');
+        const vault = vaultSnap.data() as JointVault;
+        if (vault.status !== 'active') throw new Error('Cannot reverse contribution in an archived vault');
+        if (!vault.memberUids.includes(user.uid)) throw new Error('Unauthorized');
+        if (!contribSnap.exists()) throw new Error('Contribution not found');
+
+        const contribution = contribSnap.data() as VaultContribution;
+        if (contribution.contributedByUid !== user.uid) {
+          throw new Error('Only the original contributor can reverse this contribution.');
+        }
+        if (contribution.status !== 'active') throw new Error('Already reversed');
+
+        const nowIso = new Date().toISOString();
+        const safeReason = (reason || 'Reversed by member').trim().slice(0, 512);
+        const updated: VaultContribution = {
+          ...contribution,
+          status: 'reversed',
+          reversedAt: nowIso,
+          reversedByUid: user.uid,
+          reversalReason: safeReason,
+        };
+
+        const activity: VaultActivity = {
+          id: actId,
+          vaultId,
+          actorUid: user.uid,
+          actorName: user.displayName || 'Member',
+          type: 'contribution_reversed',
+          title: 'Contribution Reversed',
+          description: `Contribution was reversed: ${safeReason}`,
+          amountPaise: contribution.amountPaise,
+          timestamp: nowIso,
+        };
+
+        tx.update(contribRef, {
+          status: 'reversed',
+          reversedAt: nowIso,
+          reversedAtTimestamp: serverTimestamp(),
+          reversedByUid: user.uid,
+          reversalReason: safeReason,
+          updatedAt: nowIso,
+        });
+        tx.set(actRef, stripUndefined({ ...activity, serverTimestamp: serverTimestamp() }));
+        return updated;
       });
-      batch.set(
-        doc(db, `sharedVaults/${vaultId}/activity`, activity.id),
-        stripUndefined({ ...activity, serverTimestamp: serverTimestamp() })
-      );
-      await batch.commit();
-      return contribution;
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `sharedVaults/${vaultId}/contributions`);
       throw err;
@@ -4891,50 +4904,59 @@ export const firestoreService = {
     expenseId: string,
     reason?: string
   ): Promise<VaultExpense> {
+    const vaultRef = doc(db, 'sharedVaults', vaultId);
     const expRef = doc(db, `sharedVaults/${vaultId}/expenses`, expenseId);
-    const snap = await getDoc(expRef);
-    if (!snap.exists()) throw new Error('Expense not found');
-    const expense = snap.data() as VaultExpense;
-    if (expense.status !== 'active') throw new Error('Already reversed');
-    if (expense.paidByUid !== user.uid) {
-      throw new Error('Only the member who recorded this expense can reverse it.');
-    }
-
-    const nowIso = new Date().toISOString();
-    const reversalReason = (reason || 'Reversed by member').trim();
-    expense.status = 'reversed';
-    expense.reversedAt = nowIso;
-    expense.reversedByUid = user.uid;
-    expense.reversalReason = reversalReason;
-
-    const activity: VaultActivity = {
-      id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      vaultId,
-      actorUid: user.uid,
-      actorName: user.displayName || 'Member',
-      type: 'expense_reversed',
-      title: 'Expense Reversed',
-      description: `Expense was reversed: ${reversalReason}`,
-      amountPaise: expense.amountPaise,
-      timestamp: nowIso,
-    };
+    const actId = `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const actRef = doc(db, `sharedVaults/${vaultId}/activity`, actId);
 
     try {
-      const batch = writeBatch(db);
-      batch.update(expRef, {
-        status: 'reversed',
-        reversedAt: nowIso,
-        reversedAtTimestamp: serverTimestamp(),
-        reversedByUid: user.uid,
-        reversalReason,
-        updatedAt: nowIso,
+      return await runTransaction(db, async (tx) => {
+        const [vaultSnap, expSnap] = await Promise.all([tx.get(vaultRef), tx.get(expRef)]);
+        if (!vaultSnap.exists()) throw new Error('Vault not found');
+        const vault = vaultSnap.data() as JointVault;
+        if (vault.status !== 'active') throw new Error('Cannot reverse expense in an archived vault');
+        if (!vault.memberUids.includes(user.uid)) throw new Error('Unauthorized');
+        if (!expSnap.exists()) throw new Error('Expense not found');
+
+        const expense = expSnap.data() as VaultExpense;
+        if (expense.paidByUid !== user.uid) {
+          throw new Error('Only the member who recorded this expense can reverse it.');
+        }
+        if (expense.status !== 'active') throw new Error('Already reversed');
+
+        const nowIso = new Date().toISOString();
+        const reversalReason = (reason || 'Reversed by member').trim().slice(0, 512);
+        const updated: VaultExpense = {
+          ...expense,
+          status: 'reversed',
+          reversedAt: nowIso,
+          reversedByUid: user.uid,
+          reversalReason,
+        };
+
+        const activity: VaultActivity = {
+          id: actId,
+          vaultId,
+          actorUid: user.uid,
+          actorName: user.displayName || 'Member',
+          type: 'expense_reversed',
+          title: 'Expense Reversed',
+          description: `Expense was reversed: ${reversalReason}`,
+          amountPaise: expense.amountPaise,
+          timestamp: nowIso,
+        };
+
+        tx.update(expRef, {
+          status: 'reversed',
+          reversedAt: nowIso,
+          reversedAtTimestamp: serverTimestamp(),
+          reversedByUid: user.uid,
+          reversalReason,
+          updatedAt: nowIso,
+        });
+        tx.set(actRef, stripUndefined({ ...activity, serverTimestamp: serverTimestamp() }));
+        return updated;
       });
-      batch.set(
-        doc(db, `sharedVaults/${vaultId}/activity`, activity.id),
-        stripUndefined({ ...activity, serverTimestamp: serverTimestamp() })
-      );
-      await batch.commit();
-      return expense;
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `sharedVaults/${vaultId}/expenses`);
       throw err;
@@ -5111,29 +5133,139 @@ export const firestoreService = {
     }
   },
 
-  subscribeToVault(vaultId: string, onUpdate: (summary: VaultSummary | null) => void): Unsubscribe {
-    const vaultRef = doc(db, 'sharedVaults', vaultId);
-    return onSnapshot(vaultRef, async (snap) => {
-      if (!snap.exists()) {
+  async getVaultActivityPage(
+    vaultId: string,
+    pageSize = 30,
+    cursorTimestamp?: string
+  ): Promise<{ items: VaultActivity[]; nextCursor: string | null }> {
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(pageSize)));
+    const actCol = collection(db, `sharedVaults/${vaultId}/activity`);
+    const q = cursorTimestamp
+      ? query(actCol, orderBy('timestamp', 'desc'), startAfter(cursorTimestamp), limit(safeLimit))
+      : query(actCol, orderBy('timestamp', 'desc'), limit(safeLimit));
+    const snap = await getDocs(q);
+    const items = snap.docs.map((d) => d.data() as VaultActivity);
+    const last = items[items.length - 1];
+    return {
+      items,
+      nextCursor: items.length === safeLimit && last?.timestamp ? last.timestamp : null,
+    };
+  },
+
+  subscribeToVault(
+    vaultId: string,
+    onUpdate: (summary: VaultSummary | null) => void,
+    onError?: (err: unknown) => void
+  ): Unsubscribe {
+    let vault: JointVault | null = null;
+    let members: VaultMember[] = [];
+    let contributions: VaultContribution[] = [];
+    let expenses: VaultExpense[] = [];
+    let settlements: VaultSettlement[] = [];
+    let activities: VaultActivity[] = [];
+
+    const loaded = {
+      vault: false,
+      members: false,
+      contributions: false,
+      expenses: false,
+      settlements: false,
+      activities: false,
+    };
+
+    let disposed = false;
+
+    const emitIfReady = () => {
+      if (disposed) return;
+      if (!loaded.vault) return;
+      if (!vault) {
         onUpdate(null);
         return;
       }
-      const vault = snap.data() as JointVault;
-      const [membersSnap, contribSnap, expSnap, settleSnap, actSnap] = await Promise.all([
-        getDocs(collection(db, `sharedVaults/${vaultId}/members`)),
-        getDocs(collection(db, `sharedVaults/${vaultId}/contributions`)),
-        getDocs(collection(db, `sharedVaults/${vaultId}/expenses`)),
-        getDocs(collection(db, `sharedVaults/${vaultId}/settlements`)),
-        getDocs(query(collection(db, `sharedVaults/${vaultId}/activity`), limit(30))),
-      ]);
-      const members = membersSnap.docs.map((d) => d.data() as VaultMember);
-      const contributions = contribSnap.docs.map((d) => d.data() as VaultContribution);
-      const expenses = expSnap.docs.map((d) => d.data() as VaultExpense);
-      const settlements = settleSnap.docs.map((d) => d.data() as VaultSettlement);
-      const activities = actSnap.docs.map((d) => d.data() as VaultActivity);
-
+      if (
+        !loaded.members ||
+        !loaded.contributions ||
+        !loaded.expenses ||
+        !loaded.settlements ||
+        !loaded.activities
+      ) {
+        return;
+      }
       onUpdate(buildVaultSummary(vault, members, contributions, expenses, settlements, activities));
-    });
+    };
+
+    const handleErr = (err: unknown) => {
+      if (disposed) return;
+      if (onError) onError(err);
+    };
+
+    const unsubs: Unsubscribe[] = [
+      onSnapshot(
+        doc(db, 'sharedVaults', vaultId),
+        (snap) => {
+          loaded.vault = true;
+          vault = snap.exists() ? (snap.data() as JointVault) : null;
+          emitIfReady();
+        },
+        handleErr
+      ),
+      onSnapshot(
+        collection(db, `sharedVaults/${vaultId}/members`),
+        (snap) => {
+          loaded.members = true;
+          members = snap.docs.map((d) => d.data() as VaultMember);
+          emitIfReady();
+        },
+        handleErr
+      ),
+      onSnapshot(
+        collection(db, `sharedVaults/${vaultId}/contributions`),
+        (snap) => {
+          loaded.contributions = true;
+          contributions = snap.docs.map((d) => d.data() as VaultContribution);
+          emitIfReady();
+        },
+        handleErr
+      ),
+      onSnapshot(
+        collection(db, `sharedVaults/${vaultId}/expenses`),
+        (snap) => {
+          loaded.expenses = true;
+          expenses = snap.docs.map((d) => d.data() as VaultExpense);
+          emitIfReady();
+        },
+        handleErr
+      ),
+      onSnapshot(
+        collection(db, `sharedVaults/${vaultId}/settlements`),
+        (snap) => {
+          loaded.settlements = true;
+          settlements = snap.docs.map((d) => d.data() as VaultSettlement);
+          emitIfReady();
+        },
+        handleErr
+      ),
+      onSnapshot(
+        query(collection(db, `sharedVaults/${vaultId}/activity`), orderBy('timestamp', 'desc'), limit(30)),
+        (snap) => {
+          loaded.activities = true;
+          activities = snap.docs.map((d) => d.data() as VaultActivity);
+          emitIfReady();
+        },
+        handleErr
+      ),
+    ];
+
+    return () => {
+      disposed = true;
+      for (const unsub of unsubs) {
+        try {
+          unsub();
+        } catch {
+          // Ignore individual unsubscribe errors on teardown
+        }
+      }
+    };
   },
 
   // ==========================================

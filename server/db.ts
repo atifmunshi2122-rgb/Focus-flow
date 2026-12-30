@@ -3824,11 +3824,15 @@ export class DatabaseService {
     this.ensureJointVaultsArrays();
     const vault = (this.db.jointVaults || []).find((v) => v.id === vaultId);
     if (!vault || !vault.memberUids.includes(userId)) throw new Error('Unauthorized');
+    if (vault.status !== 'active') throw new Error('Cannot reverse contribution in an archived vault');
 
     const contribution = (this.db.vaultContributions || []).find(
       (c) => c.id === contributionId && c.vaultId === vaultId
     );
     if (!contribution) throw new Error('Contribution not found');
+    if (contribution.contributedByUid !== userId) {
+      throw new Error('Only the original contributor can reverse this contribution');
+    }
     if (contribution.status !== 'active') throw new Error('Contribution is already reversed');
 
     const nowIso = new Date().toISOString();
@@ -3868,11 +3872,21 @@ export class DatabaseService {
     this.ensureJointVaultsArrays();
     const vault = (this.db.jointVaults || []).find((v) => v.id === vaultId);
     if (!vault) throw new Error('Vault not found');
+    if (vault.status !== 'active') throw new Error('Cannot add expense to an archived vault');
     if (!vault.memberUids.includes(user.id)) throw new Error('Unauthorized');
     if (vault.memberUids.length < 2) throw new Error('Joint expenses require 2 active members');
 
-    if (!data.amountPaise || !Number.isInteger(data.amountPaise) || data.amountPaise <= 0) {
-      throw new Error('Expense amount must be a positive integer in paise');
+    if (
+      !data.amountPaise ||
+      !Number.isSafeInteger(data.amountPaise) ||
+      data.amountPaise <= 0 ||
+      data.amountPaise > 1_000_000_000_00
+    ) {
+      throw new Error('Expense amount must be a valid positive integer in paise');
+    }
+    const desc = typeof data.description === 'string' ? data.description.trim() : '';
+    if (!desc || desc.length > 256) {
+      throw new Error('Expense description must be between 1 and 256 characters');
     }
 
     const uidA = vault.memberUids[0];
@@ -3915,19 +3929,24 @@ export class DatabaseService {
     return expense;
   }
 
-  public reverseVaultExpense(vaultId: string, expenseId: string, userId: string): VaultExpense {
+  public reverseVaultExpense(vaultId: string, expenseId: string, userId: string, reason?: string): VaultExpense {
     this.ensureJointVaultsArrays();
     const vault = (this.db.jointVaults || []).find((v) => v.id === vaultId);
     if (!vault || !vault.memberUids.includes(userId)) throw new Error('Unauthorized');
+    if (vault.status !== 'active') throw new Error('Cannot reverse expense in an archived vault');
 
     const expense = (this.db.vaultExpenses || []).find((e) => e.id === expenseId && e.vaultId === vaultId);
     if (!expense) throw new Error('Expense not found');
+    if (expense.paidByUid !== userId) {
+      throw new Error('Only the original payer can reverse this expense');
+    }
     if (expense.status !== 'active') throw new Error('Expense is already reversed');
 
     const nowIso = new Date().toISOString();
     expense.status = 'reversed';
     expense.reversedAt = nowIso;
     expense.reversedByUid = userId;
+    expense.reversalReason = reason ? reason.trim().slice(0, 512) : 'Reversed by member';
 
     this.db.vaultActivities!.push({
       id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -3949,32 +3968,70 @@ export class DatabaseService {
   public recordVaultSettlement(
     vaultId: string,
     fromUser: { id: string; name?: string },
-    data: { toUid: string; toName?: string; amountPaise: number; date?: string; notes?: string }
+    data: { toUid: string; toName?: string; amountPaise: number; date?: string; notes?: string; requestId?: string }
   ): VaultSettlement {
     this.ensureJointVaultsArrays();
     const vault = (this.db.jointVaults || []).find((v) => v.id === vaultId);
     if (!vault) throw new Error('Vault not found');
-    if (!vault.memberUids.includes(fromUser.id)) throw new Error('Unauthorized');
-    if (!vault.memberUids.includes(data.toUid)) throw new Error('Recipient must be a vault member');
+    if (vault.status !== 'active') throw new Error('Cannot record settlement on an archived vault');
+
+    const members = (this.db.vaultMembers || []).filter((m) => m.vaultId === vaultId && m.status === 'active');
+    const uniqueActiveUids = Array.from(new Set(members.map((m) => m.uid)));
+    if (uniqueActiveUids.length !== 2) {
+      throw new Error('Settlements require exactly 2 distinct active members');
+    }
+    if (!uniqueActiveUids.includes(fromUser.id)) throw new Error('Unauthorized');
+    if (!uniqueActiveUids.includes(data.toUid)) throw new Error('Recipient must be an active vault member');
     if (fromUser.id === data.toUid) {
       throw new Error('Cannot record a settlement payment to yourself');
     }
 
-    if (!data.amountPaise || !Number.isInteger(data.amountPaise) || data.amountPaise <= 0) {
-      throw new Error('Settlement amount must be a positive integer in paise');
+    if (
+      !data.amountPaise ||
+      !Number.isSafeInteger(data.amountPaise) ||
+      data.amountPaise <= 0 ||
+      data.amountPaise > 1_000_000_000_00
+    ) {
+      throw new Error('Settlement amount must be a positive safe integer in paise');
+    }
+
+    const reqId = typeof data.requestId === 'string' && data.requestId.trim() ? data.requestId.trim() : undefined;
+    const deterministicId = reqId
+      ? `vstl_${crypto.createHash('sha256').update(`${vaultId}:${fromUser.id}:${reqId}`).digest('hex').slice(0, 20)}`
+      : `vstl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+    if (reqId) {
+      const existing = (this.db.vaultSettlements || []).find(
+        (s) => s.vaultId === vaultId && s.id === deterministicId
+      );
+      if (existing) return existing;
+    }
+
+    const expenses = (this.db.vaultExpenses || []).filter((e) => e.vaultId === vaultId);
+    const settlements = (this.db.vaultSettlements || []).filter((s) => s.vaultId === vaultId);
+    const calc = computeVaultSettlement(members, expenses, settlements);
+    if (!calc || calc.settled || calc.netBalancePaise === 0) {
+      throw new Error('Vault has no outstanding debt to settle');
+    }
+    if (calc.debtorUid !== fromUser.id || calc.creditorUid !== data.toUid) {
+      throw new Error('Only the current debtor can record a settlement to the creditor');
+    }
+    const outstandingPaise = Math.abs(calc.netBalancePaise);
+    if (data.amountPaise > outstandingPaise) {
+      throw new Error(`Settlement amount (${data.amountPaise}) exceeds outstanding debt (${outstandingPaise})`);
     }
 
     const nowIso = new Date().toISOString();
     const settlement: VaultSettlement = {
-      id: `vstl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      id: deterministicId,
       vaultId,
       fromUid: fromUser.id,
       fromName: fromUser.name || 'Member',
       toUid: data.toUid,
-      toName: data.toName || 'Partner',
+      toName: data.toName || calc.creditorName || 'Partner',
       amountPaise: data.amountPaise,
       date: data.date || getTodayDateString(DEFAULT_TIMEZONE),
-      notes: (data.notes || 'Settlement payment').trim(),
+      notes: (data.notes || 'Settlement payment').trim().slice(0, 512),
       createdAt: nowIso,
     };
 
