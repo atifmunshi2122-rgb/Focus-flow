@@ -1565,6 +1565,7 @@ export class VaultBackendService {
 
       tx.set(settleRef, settlement, { merge: false });
       tx.set(vaultRef.collection('activity').doc(actId), activity, { merge: false });
+      tx.update(vaultRef, { updatedAt: nowIso });
 
       return { settlement, idempotent: false };
     });

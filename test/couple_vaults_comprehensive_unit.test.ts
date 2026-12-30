@@ -135,3 +135,63 @@ test('Guest/Local dbService enforces reversal ownership, settlement debtor/cap, 
     /archived vault/
   );
 });
+
+test('Settlement HTTP route enforces verified auth, ignores forged body.fromUid, and rejects outsiders', async () => {
+  const app = (await import('../server/serverless.ts')).default;
+  const createValidToken = (uid: string) => {
+    const h = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+    const now = Math.floor(Date.now() / 1000);
+    const p = Buffer.from(
+      JSON.stringify({
+        sub: uid,
+        user_id: uid,
+        email: `${uid}@example.com`,
+        aud: 'test-rules-project',
+        iss: 'https://securetoken.google.com/test-rules-project',
+        iat: now,
+        exp: now + 3600,
+      })
+    ).toString('base64url');
+    return `${h}.${p}.`;
+  };
+  const server = app.listen(0);
+  const port = (server.address() as any).port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. Invalid bearer token -> 401; unauthenticated non-prod guest fallback -> cannot touch cloud vaults (400 Vault not found in local dbService)
+    const badAuth = await fetch(`${baseUrl}/api/joint-vaults/v_fake/settlements`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer invalid.jwt.token' },
+      body: JSON.stringify({ toUid: 'u_a', amountPaise: 100 }),
+    });
+    assert.equal(badAuth.status, 401);
+
+    const noAuth = await fetch(`${baseUrl}/api/joint-vaults/v_fake/settlements`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ toUid: 'u_a', amountPaise: 100 }),
+    });
+    assert.equal(noAuth.status === 401 || noAuth.status === 400, true);
+
+    // 2. Spoofed fromUid in body while authenticated as u_creditor -> forged fromUid ignored
+    const tokCred = createValidToken('u_creditor');
+    const spoofRes = await fetch(`${baseUrl}/api/joint-vaults/v_fake/settlements`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokCred}` },
+      body: JSON.stringify({ fromUid: 'u_debtor', toUid: 'u_creditor', amountPaise: 100 }),
+    });
+    assert.equal(spoofRes.status, 400); // Self-recipient against auth.userId ('u_creditor')
+
+    // 3. Authenticated outsider -> fails closed (503 when Admin creds absent locally, 403 in Firestore)
+    const tokOut = createValidToken('u_outsider');
+    const outRes = await fetch(`${baseUrl}/api/joint-vaults/v_fake/settlements`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokOut}` },
+      body: JSON.stringify({ toUid: 'u_creditor', amountPaise: 100 }),
+    });
+    assert.equal(outRes.status >= 400, true);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

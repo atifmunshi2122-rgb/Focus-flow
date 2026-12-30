@@ -12,6 +12,7 @@ import {
   orderBy,
   limit,
   startAfter,
+  documentId,
   onSnapshot,
   serverTimestamp,
   Timestamp,
@@ -4339,7 +4340,14 @@ export const firestoreService = {
         getDocs(collection(db, `sharedVaults/${vaultId}/contributions`)),
         getDocs(collection(db, `sharedVaults/${vaultId}/expenses`)),
         getDocs(collection(db, `sharedVaults/${vaultId}/settlements`)),
-        getDocs(query(collection(db, `sharedVaults/${vaultId}/activity`), orderBy('timestamp', 'desc'), limit(30))),
+        getDocs(
+          query(
+            collection(db, `sharedVaults/${vaultId}/activity`),
+            orderBy('timestamp', 'desc'),
+            orderBy(documentId(), 'desc'),
+            limit(30)
+          )
+        ),
       ]);
 
       const members = (membersSnap as any).docs.map((d: any) => d.data() as VaultMember);
@@ -5136,19 +5144,29 @@ export const firestoreService = {
   async getVaultActivityPage(
     vaultId: string,
     pageSize = 30,
-    cursorTimestamp?: string
-  ): Promise<{ items: VaultActivity[]; nextCursor: string | null }> {
+    cursor?: { timestamp: string; id: string }
+  ): Promise<{ items: VaultActivity[]; nextCursor: { timestamp: string; id: string } | null }> {
     const safeLimit = Math.max(1, Math.min(100, Math.floor(pageSize)));
     const actCol = collection(db, `sharedVaults/${vaultId}/activity`);
-    const q = cursorTimestamp
-      ? query(actCol, orderBy('timestamp', 'desc'), startAfter(cursorTimestamp), limit(safeLimit))
-      : query(actCol, orderBy('timestamp', 'desc'), limit(safeLimit));
+    const q = cursor
+      ? query(
+          actCol,
+          orderBy('timestamp', 'desc'),
+          orderBy(documentId(), 'desc'),
+          startAfter(cursor.timestamp, cursor.id),
+          limit(safeLimit)
+        )
+      : query(actCol, orderBy('timestamp', 'desc'), orderBy(documentId(), 'desc'), limit(safeLimit));
     const snap = await getDocs(q);
-    const items = snap.docs.map((d) => d.data() as VaultActivity);
+    const items = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Record<string, unknown>) }) as VaultActivity);
+    const lastDoc = snap.docs[snap.docs.length - 1];
     const last = items[items.length - 1];
     return {
       items,
-      nextCursor: items.length === safeLimit && last?.timestamp ? last.timestamp : null,
+      nextCursor:
+        items.length === safeLimit && last?.timestamp && lastDoc?.id
+          ? { timestamp: last.timestamp, id: lastDoc.id }
+          : null,
     };
   },
 
@@ -5246,10 +5264,15 @@ export const firestoreService = {
         handleErr
       ),
       onSnapshot(
-        query(collection(db, `sharedVaults/${vaultId}/activity`), orderBy('timestamp', 'desc'), limit(30)),
+        query(
+          collection(db, `sharedVaults/${vaultId}/activity`),
+          orderBy('timestamp', 'desc'),
+          orderBy(documentId(), 'desc'),
+          limit(30)
+        ),
         (snap) => {
           loaded.activities = true;
-          activities = snap.docs.map((d) => d.data() as VaultActivity);
+          activities = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Record<string, unknown>) }) as VaultActivity);
           emitIfReady();
         },
         handleErr

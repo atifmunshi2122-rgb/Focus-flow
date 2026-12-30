@@ -116,3 +116,20 @@ Replaces the legacy flat `5 XP` per habit completion:
 ## 9. Non-Authorization Notice
 
 This addendum updates the product specification only. It does **NOT** authorize any production reset, live user-data mutation, deployment, or Stage B implementation.
+
+---
+
+## 10. Hardened CLI Operational Mechanics (`scripts/globalProgressionReset.ts`)
+
+1. **O(1) Cursor & Failed-UID Recovery:**
+   - Execution maintains an O(1) `lastProcessedUid` cursor in the checkpoint file (`schemaVersion: 2`).
+   - Failed per-user transactions are appended to `<checkpointFile>.failures.ndjson`.
+   - On resume, **Phase 1** retries all unresolved UIDs from `.failures.ndjson` (safely ignoring any incomplete/corrupt trailing JSON lines) *before* **Phase 2** continues scanning from `lastProcessedUid`. Thus failed UIDs are never permanently skipped even after cursor advancement.
+2. **Streaming Bounded-Memory Backup (`schemaVersion: 3` NDJSON):**
+   - `--backup` streams `users/{uid}/gamification/*` and all nested subcollections (`xp_ledger`, `xp_idempotency`, etc.) line-by-line into a temporary NDJSON file with lossless `Timestamp`/`Date`/`Bytes` serialization and incremental SHA-256 hashing, then atomically renames on completion.
+   - `verifyBackupIntegrity` and `--restore` support both `schemaVersion: 3` (streaming) and `schemaVersion: 2` (legacy JSON), validating `projectId`, `recordCount`, unique document `path`s, and SHA-256 before any restore write.
+3. **Lockfile Ownership & Stale-Lock Recovery:**
+   - `--execute` acquires `<checkpointFile>.lock` (`wx`) containing `{ runId, pid, hostname, createdAt }` and verifies `runId` before unlinking on exit.
+   - Active locks, foreign-host locks, and malformed locks fail closed. Only confirmed same-host dead-PID locks (`ESRCH`) may be cleared manually via `--recover-stale-lock`.
+4. **Production Safety Gate:**
+   - Production reset has **NOT** been executed. Outside `FIRESTORE_EMULATOR_HOST`, `--execute` fails closed unless `--project=<id>`, `--confirm-reset=YES`, and `--authorize-production-reset=I_AUTHORIZE_PRODUCTION_RESET` are all explicitly provided.
