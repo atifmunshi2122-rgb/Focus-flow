@@ -2121,6 +2121,7 @@ export const StudyView: React.FC = () => {
         }> = [
           { id: 'overview', label: 'Overview', icon: TrendingUp },
           { id: 'syllabus', label: 'Syllabus', icon: BookOpen },
+          { id: 'learning_hub', label: 'Learning Hub', icon: PlayCircle },
           {
             id: 'revisions',
             label: 'Revisions',
@@ -2163,7 +2164,6 @@ export const StudyView: React.FC = () => {
                 badge: flashcards.filter((f) => !f.deletedAt && f.difficulty === 'hard').length || undefined,
               },
               { id: 'quizzes', label: 'Quizzes', icon: HelpCircle },
-              { id: 'learning_hub', label: 'Learning Hub', icon: PlayCircle },
               { id: 'simulator', label: 'Exam Simulator', icon: Clock },
             ],
           },

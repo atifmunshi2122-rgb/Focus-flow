@@ -23851,6 +23851,35 @@ var RELIC_EXCHANGE_CATALOG = CANONICAL_RELIC_ITEMS.map(
     xpMultiplier: 0
   })
 );
+var MAX_INLINE_XP_LEDGER_ENTRIES = 200;
+var MAX_INLINE_XP_EVENT_IDS = 500;
+function isXpLedgerV2Enabled() {
+  return process.env.XP_LEDGER_V2_ENABLED !== "false";
+}
+function createDefaultXpLedgerState() {
+  return {
+    recentEntries: [],
+    processedEventIds: [],
+    totalEntriesCount: 0
+  };
+}
+function compactXpLedgerWithOverflow(ledger, maxRecent = MAX_INLINE_XP_LEDGER_ENTRIES, maxIds = MAX_INLINE_XP_EVENT_IDS) {
+  const entries = Array.isArray(ledger.recentEntries) ? ledger.recentEntries : [];
+  const ids = Array.isArray(ledger.processedEventIds) ? ledger.processedEventIds : [];
+  const inlineEntries = entries.slice(0, maxRecent);
+  const overflowEntries = entries.slice(maxRecent);
+  const inlineIds = ids.slice(-maxIds);
+  const overflowEventIds = ids.length > maxIds ? ids.slice(0, ids.length - maxIds) : [];
+  return {
+    ledger: {
+      recentEntries: inlineEntries,
+      processedEventIds: inlineIds,
+      totalEntriesCount: Math.max(ledger.totalEntriesCount || 0, entries.length)
+    },
+    overflowEntries,
+    overflowEventIds
+  };
+}
 var MEMORY_UNIFIED_STATES = /* @__PURE__ */ new Map();
 function cacheMemoryUnifiedState(userId, state) {
   MEMORY_UNIFIED_STATES.set(userId, state);
@@ -24078,6 +24107,13 @@ function normalizeUnifiedServerState(raw, fallback, timezone = DEFAULT_TIMEZONE)
     ownedItemIds: ownedMerged,
     equippedBySlot: raw.inventory?.equippedBySlot || {}
   };
+  const rawLedger = raw.xpLedger;
+  const xpLedger = rawLedger ? {
+    recentEntries: Array.isArray(rawLedger.recentEntries) ? rawLedger.recentEntries : [],
+    processedEventIds: Array.isArray(rawLedger.processedEventIds) ? rawLedger.processedEventIds : [],
+    totalEntriesCount: typeof rawLedger.totalEntriesCount === "number" && Number.isFinite(rawLedger.totalEntriesCount) ? Math.max(0, Math.floor(rawLedger.totalEntriesCount)) : Array.isArray(rawLedger.recentEntries) ? rawLedger.recentEntries.length : 0
+  } : createDefaultXpLedgerState();
+  const activeSessionLock = raw.activeSessionLock && typeof raw.activeSessionLock === "object" && typeof raw.activeSessionLock.sessionId === "string" && raw.activeSessionLock.userId === fallback.ownerUid ? raw.activeSessionLock : null;
   return {
     ownerUid: fallback.ownerUid,
     character: char,
@@ -24085,6 +24121,8 @@ function normalizeUnifiedServerState(raw, fallback, timezone = DEFAULT_TIMEZONE)
     quests: raw.quests && typeof raw.quests === "object" ? normalizeQuestsMapForPeriod(raw.quests, (/* @__PURE__ */ new Date()).toISOString(), timezone) : {},
     inventory,
     rpgState: normalizeRpgExtendedState(raw.rpgState),
+    xpLedger,
+    activeSessionLock,
     updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : fallback.updatedAt,
     schemaVersion: 1
   };
@@ -24201,6 +24239,23 @@ async function runUnifiedStateMutation(db, userId, mutator, options) {
           };
         }
       }
+      const xpCheckKey = options?.xpLedgerCheckEventId;
+      const currentLedger = current.xpLedger || createDefaultXpLedgerState();
+      if (xpCheckKey && !currentLedger.processedEventIds.includes(xpCheckKey)) {
+        const xpShardId = getLifetimeDedupeShardId(xpCheckKey);
+        const xpShardRef = stateRef.collection("xp_idempotency").doc(xpShardId);
+        const xpShardSnap = await tx.get(xpShardRef);
+        const xpShardKeys = xpShardSnap.exists ? xpShardSnap.data()?.keys : void 0;
+        if (Array.isArray(xpShardKeys) && xpShardKeys.includes(xpCheckKey)) {
+          current = {
+            ...current,
+            xpLedger: {
+              ...currentLedger,
+              processedEventIds: [...currentLedger.processedEventIds, xpCheckKey]
+            }
+          };
+        }
+      }
       const { next, result: txResult, changed } = mutator(current, timezone);
       if (changed) {
         const { inlineKeys, overflowKeys } = compactLifetimeSourceKeys(
@@ -24212,6 +24267,11 @@ async function runUnifiedStateMutation(db, userId, mutator, options) {
           overflowTransactions,
           overflowEventIds
         } = compactWalletLedgerWithOverflow(next.wallet, MAX_WALLET_TX_HISTORY);
+        const {
+          ledger: inlineXpLedger,
+          overflowEntries: overflowXpEntries,
+          overflowEventIds: overflowXpEventIds
+        } = compactXpLedgerWithOverflow(next.xpLedger || createDefaultXpLedgerState());
         const stamped = {
           ...next,
           character: {
@@ -24219,6 +24279,7 @@ async function runUnifiedStateMutation(db, userId, mutator, options) {
             lifetimeUniqueSourceKeys: inlineKeys
           },
           wallet: inlineWallet,
+          xpLedger: inlineXpLedger,
           updatedAt: (/* @__PURE__ */ new Date()).toISOString()
         };
         const payload = {
@@ -24267,6 +24328,32 @@ async function runUnifiedStateMutation(db, userId, mutator, options) {
           }
           for (const [shardId, keys] of coinByShard.entries()) {
             const shardRef = stateRef.collection("coin_idempotency").doc(shardId);
+            tx.set(
+              shardRef,
+              {
+                keys: FieldValue.arrayUnion(...keys),
+                updatedAt: stamped.updatedAt
+              },
+              { merge: true }
+            );
+          }
+        }
+        if (overflowXpEntries.length > 0) {
+          for (const overflowEntry of overflowXpEntries) {
+            const xpDocRef = stateRef.collection("xp_ledger").doc(overflowEntry.entryId);
+            tx.set(xpDocRef, overflowEntry, { merge: false });
+          }
+        }
+        if (overflowXpEventIds.length > 0) {
+          const xpByShard = /* @__PURE__ */ new Map();
+          for (const eventKey of overflowXpEventIds) {
+            const shardId = getLifetimeDedupeShardId(eventKey);
+            const bucket = xpByShard.get(shardId) ?? [];
+            bucket.push(eventKey);
+            xpByShard.set(shardId, bucket);
+          }
+          for (const [shardId, keys] of xpByShard.entries()) {
+            const shardRef = stateRef.collection("xp_idempotency").doc(shardId);
             tx.set(
               shardRef,
               {
@@ -24677,12 +24764,37 @@ async function recordServerUnifiedEvent(db, userId, event) {
         coinsAwarded = coinPolicy.amount;
       }
     }
+    const currentLedger = current.xpLedger || createDefaultXpLedgerState();
+    const nextLedger = isXpLedgerV2Enabled() && applyRes.xpAwarded > 0 && !currentLedger.processedEventIds.includes(normalizedEvent.eventId) ? {
+      recentEntries: [
+        {
+          entryId: `xpl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+          eventId: normalizedEvent.eventId,
+          userId,
+          source: normalizedEvent.type,
+          entryType: "award",
+          baseXp: applyRes.xpAwarded,
+          multiplierApplied: 1,
+          capDeduction: 0,
+          finalXp: applyRes.xpAwarded,
+          metadata: {
+            sourceKey: canonicalKey,
+            sourceRecordId: normalizedEvent.sourceRecordId
+          },
+          createdAt: serverOccurredAt
+        },
+        ...currentLedger.recentEntries
+      ],
+      processedEventIds: [...currentLedger.processedEventIds, normalizedEvent.eventId],
+      totalEntriesCount: (currentLedger.totalEntriesCount || 0) + 1
+    } : currentLedger;
     const nextState = {
       ...current,
       character: applyRes.state,
       wallet: nextWallet,
       quests: nextQuests,
-      rpgState: nextRpgState
+      rpgState: nextRpgState,
+      xpLedger: nextLedger
     };
     const nextCap = computeVerifiedLegacyCoinCap(db, userId, nextState);
     return {
@@ -25452,6 +25564,118 @@ async function claimServerUnifiedQuest(db, userId, questId, claimEventId, nowIso
         quests: nextQuests,
         wallet: nextWallet
       }
+    };
+  });
+}
+var ALLOWED_SESSION_ACTIVITY_TYPES = /* @__PURE__ */ new Set([
+  "pomodoro",
+  "study",
+  "preset_workout",
+  "custom_workout"
+]);
+async function getServerXpLedgerHistory(db, userId, limit = 50) {
+  const state = await loadUnifiedServerState(db, userId);
+  const ledger = state.xpLedger || createDefaultXpLedgerState();
+  const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+  return {
+    entries: ledger.recentEntries.slice(0, safeLimit),
+    totalEntriesCount: ledger.totalEntriesCount || ledger.recentEntries.length,
+    ledgerEnabled: isXpLedgerV2Enabled()
+  };
+}
+async function getGlobalActiveSessionLock(db, userId) {
+  const state = await loadUnifiedServerState(db, userId);
+  return state.activeSessionLock || null;
+}
+async function acquireGlobalActiveSessionLock(db, userId, input) {
+  const sessionId = typeof input.sessionId === "string" ? input.sessionId.trim() : "";
+  const deviceId = typeof input.deviceId === "string" && input.deviceId.trim() ? input.deviceId.trim().slice(0, 64) : void 0;
+  if (!sessionId || !ALLOWED_SESSION_ACTIVITY_TYPES.has(input.activityType)) {
+    return { status: "invalid", lock: null };
+  }
+  return runUnifiedStateMutation(db, userId, (current) => {
+    const existing = current.activeSessionLock || null;
+    if (existing) {
+      if (existing.sessionId === sessionId) {
+        return {
+          next: current,
+          changed: false,
+          result: { status: "already_held", lock: existing }
+        };
+      }
+      return {
+        next: current,
+        changed: false,
+        result: { status: "conflict", lock: existing }
+      };
+    }
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const lock = {
+      sessionId,
+      userId,
+      activityType: input.activityType,
+      status: "running",
+      ...deviceId ? { deviceId } : {},
+      startedAt: nowIso,
+      updatedAt: nowIso,
+      lastTransitionAt: nowIso
+    };
+    return {
+      next: {
+        ...current,
+        activeSessionLock: lock
+      },
+      changed: true,
+      result: { status: "acquired", lock }
+    };
+  });
+}
+async function transitionGlobalActiveSessionLock(db, userId, input) {
+  const sessionId = typeof input.sessionId === "string" ? input.sessionId.trim() : "";
+  if (!sessionId || !["pause", "resume", "interrupt", "complete", "abandon"].includes(input.action)) {
+    return { status: "invalid", lock: null };
+  }
+  return runUnifiedStateMutation(db, userId, (current) => {
+    const existing = current.activeSessionLock || null;
+    if (!existing) {
+      return {
+        next: current,
+        changed: false,
+        result: { status: "not_found", lock: null }
+      };
+    }
+    if (existing.sessionId !== sessionId) {
+      return {
+        next: current,
+        changed: false,
+        result: { status: "mismatch", lock: existing }
+      };
+    }
+    if (input.action === "complete" || input.action === "abandon") {
+      return {
+        next: {
+          ...current,
+          activeSessionLock: null
+        },
+        changed: true,
+        result: { status: "released", lock: null }
+      };
+    }
+    const nextStatus = input.action === "pause" ? "paused" : input.action === "interrupt" ? "interrupted" : "running";
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const updated = {
+      ...existing,
+      status: nextStatus,
+      updatedAt: nowIso,
+      lastTransitionAt: nowIso
+    };
+    return {
+      next: {
+        ...current,
+        activeSessionLock: updated
+      },
+      changed: true,
+      result: { status: "updated", lock: updated }
     };
   });
 }
@@ -26693,6 +26917,115 @@ gamificationRouter.get("/gamification/leaderboard", asyncHandler(async (req, res
       return;
     }
     res.status(500).json({ error: "Failed to load gamification leaderboard" });
+  }
+}));
+gamificationRouter.get("/gamification/xp-ledger", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: "Authentication required" });
+    return;
+  }
+  const limit = Number(req.query.limit || 50);
+  try {
+    const db = dbService.getRawDatabase();
+    const data = await getServerXpLedgerHistory(db, userId, Number.isFinite(limit) ? limit : 50);
+    res.setHeader("Cache-Control", "no-store");
+    res.json(data);
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: "Failed to load XP ledger history" });
+  }
+}));
+gamificationRouter.get("/gamification/session-lock", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: "Authentication required" });
+    return;
+  }
+  try {
+    const db = dbService.getRawDatabase();
+    const lock = await getGlobalActiveSessionLock(db, userId);
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ activeSession: lock });
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: "Failed to inspect global session lock" });
+  }
+}));
+gamificationRouter.post("/gamification/session-lock/acquire", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: "Authentication required" });
+    return;
+  }
+  const { sessionId, activityType, deviceId } = req.body || {};
+  try {
+    const db = dbService.getRawDatabase();
+    const result = await acquireGlobalActiveSessionLock(db, userId, {
+      sessionId: typeof sessionId === "string" ? sessionId : "",
+      activityType,
+      deviceId: typeof deviceId === "string" ? deviceId : void 0
+    });
+    res.setHeader("Cache-Control", "no-store");
+    if (result.status === "invalid") {
+      res.status(400).json({ error: "Valid sessionId and eligible activityType are required." });
+      return;
+    }
+    if (result.status === "conflict") {
+      res.status(409).json({
+        error: "ACTIVE_SESSION_CONFLICT",
+        message: "Another eligible activity session is currently active or interrupted.",
+        activeSession: result.lock
+      });
+      return;
+    }
+    res.json({ status: result.status, activeSession: result.lock });
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: "Failed to acquire global session lock" });
+  }
+}));
+gamificationRouter.post("/gamification/session-lock/transition", asyncHandler(async (req, res) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: "Authentication required" });
+    return;
+  }
+  const { sessionId, action } = req.body || {};
+  try {
+    const db = dbService.getRawDatabase();
+    const result = await transitionGlobalActiveSessionLock(db, userId, {
+      sessionId: typeof sessionId === "string" ? sessionId : "",
+      action
+    });
+    res.setHeader("Cache-Control", "no-store");
+    if (result.status === "invalid") {
+      res.status(400).json({ error: "Valid sessionId and action are required." });
+      return;
+    }
+    if (result.status === "not_found" || result.status === "mismatch") {
+      res.status(409).json({
+        error: "SESSION_LOCK_MISMATCH",
+        activeSession: result.lock
+      });
+      return;
+    }
+    res.json({ status: result.status, activeSession: result.lock });
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: "Failed to transition global session lock" });
   }
 }));
 
