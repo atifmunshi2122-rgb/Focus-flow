@@ -201,3 +201,53 @@ export interface UnifiedMigrationPreview {
   requiresApproval: true;
   writePerformed: false;
 }
+
+export type XpLedgerEntryType = 'award' | 'compensating_adjustment';
+
+export interface XpLedgerEntry {
+  entryId: string;
+  eventId: string;
+  userId: string;
+  source: string;
+  entryType: XpLedgerEntryType;
+  baseXp: number;
+  multiplierApplied: number;
+  capDeduction: number;
+  finalXp: number;
+  adjustsEventId?: string;
+  reason?: string;
+  metadata?: Record<string, string | number | boolean>;
+  createdAt: string;
+}
+
+export interface XpLedgerState {
+  recentEntries: XpLedgerEntry[];
+  processedEventIds: string[];
+  totalEntriesCount: number;
+}
+
+export type GlobalSessionActivityType =
+  | 'pomodoro'
+  | 'study'
+  | 'preset_workout'
+  | 'custom_workout';
+
+export type GlobalSessionLockStatus = 'running' | 'paused' | 'interrupted';
+
+export type GlobalSessionLockAction =
+  | 'pause'
+  | 'resume'
+  | 'interrupt'
+  | 'complete'
+  | 'abandon';
+
+export interface GlobalActiveSessionLock {
+  sessionId: string;
+  userId: string;
+  activityType: GlobalSessionActivityType;
+  status: GlobalSessionLockStatus;
+  deviceId?: string;
+  startedAt: string;
+  updatedAt: string;
+  lastTransitionAt: string;
+}

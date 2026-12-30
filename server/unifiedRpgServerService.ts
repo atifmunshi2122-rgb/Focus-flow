@@ -49,10 +49,15 @@ import {
   resolveUnifiedRankStage,
 } from '../src/features/gamification/unified/unifiedRpgEngine.js';
 import type {
+  GlobalActiveSessionLock,
+  GlobalSessionActivityType,
+  GlobalSessionLockAction,
   UnifiedActivityEvent,
   UnifiedCharacterProgress,
   UnifiedRankStageId,
   UnifiedRankTierId,
+  XpLedgerEntry,
+  XpLedgerState,
 } from '../src/features/gamification/unified/unifiedRpgTypes.js';
 import {
   COSMETIC_SHOP_CATALOG,
@@ -156,8 +161,51 @@ export interface UnifiedServerState {
   quests: Record<string, UnifiedQuestProgressEntry>;
   inventory: UnifiedInventoryState;
   rpgState: UnifiedRpgExtendedState;
+  xpLedger?: XpLedgerState;
+  activeSessionLock?: GlobalActiveSessionLock | null;
   updatedAt: string;
   schemaVersion: 1;
+}
+
+const MAX_INLINE_XP_LEDGER_ENTRIES = 200;
+const MAX_INLINE_XP_EVENT_IDS = 500;
+
+export function isXpLedgerV2Enabled(): boolean {
+  return process.env.XP_LEDGER_V2_ENABLED !== 'false';
+}
+
+function createDefaultXpLedgerState(): XpLedgerState {
+  return {
+    recentEntries: [],
+    processedEventIds: [],
+    totalEntriesCount: 0,
+  };
+}
+
+function compactXpLedgerWithOverflow(
+  ledger: XpLedgerState,
+  maxRecent = MAX_INLINE_XP_LEDGER_ENTRIES,
+  maxIds = MAX_INLINE_XP_EVENT_IDS
+): {
+  ledger: XpLedgerState;
+  overflowEntries: XpLedgerEntry[];
+  overflowEventIds: string[];
+} {
+  const entries = Array.isArray(ledger.recentEntries) ? ledger.recentEntries : [];
+  const ids = Array.isArray(ledger.processedEventIds) ? ledger.processedEventIds : [];
+  const inlineEntries = entries.slice(0, maxRecent);
+  const overflowEntries = entries.slice(maxRecent);
+  const inlineIds = ids.slice(-maxIds);
+  const overflowEventIds = ids.length > maxIds ? ids.slice(0, ids.length - maxIds) : [];
+  return {
+    ledger: {
+      recentEntries: inlineEntries,
+      processedEventIds: inlineIds,
+      totalEntriesCount: Math.max(ledger.totalEntriesCount || 0, entries.length),
+    },
+    overflowEntries,
+    overflowEventIds,
+  };
 }
 
 export interface UnifiedNextStageRequirements {
@@ -545,6 +593,30 @@ export function normalizeUnifiedServerState(
     equippedBySlot: raw.inventory?.equippedBySlot || {},
   };
 
+  const rawLedger = raw.xpLedger;
+  const xpLedger: XpLedgerState = rawLedger
+    ? {
+        recentEntries: Array.isArray(rawLedger.recentEntries) ? rawLedger.recentEntries : [],
+        processedEventIds: Array.isArray(rawLedger.processedEventIds)
+          ? rawLedger.processedEventIds
+          : [],
+        totalEntriesCount:
+          typeof rawLedger.totalEntriesCount === 'number' && Number.isFinite(rawLedger.totalEntriesCount)
+            ? Math.max(0, Math.floor(rawLedger.totalEntriesCount))
+            : Array.isArray(rawLedger.recentEntries)
+            ? rawLedger.recentEntries.length
+            : 0,
+      }
+    : createDefaultXpLedgerState();
+
+  const activeSessionLock: GlobalActiveSessionLock | null =
+    raw.activeSessionLock &&
+    typeof raw.activeSessionLock === 'object' &&
+    typeof raw.activeSessionLock.sessionId === 'string' &&
+    raw.activeSessionLock.userId === fallback.ownerUid
+      ? raw.activeSessionLock
+      : null;
+
   return {
     ownerUid: fallback.ownerUid,
     character: char,
@@ -555,6 +627,8 @@ export function normalizeUnifiedServerState(
         : {},
     inventory,
     rpgState: normalizeRpgExtendedState(raw.rpgState),
+    xpLedger,
+    activeSessionLock,
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : fallback.updatedAt,
     schemaVersion: 1,
   };
@@ -622,7 +696,11 @@ async function runUnifiedStateMutation<T>(
     current: UnifiedServerState,
     timezone: string
   ) => { next: UnifiedServerState; result: T; changed: boolean },
-  options?: { lifetimeCheckSourceKey?: string; coinIdempotencyCheckKey?: string }
+  options?: {
+    lifetimeCheckSourceKey?: string;
+    coinIdempotencyCheckKey?: string;
+    xpLedgerCheckEventId?: string;
+  }
 ): Promise<T> {
   const timezone = getUserTimezone(db, userId);
 
@@ -724,6 +802,27 @@ async function runUnifiedStateMutation<T>(
         }
       }
 
+      // Permanent XP ledger idempotency replay guard across sharded archive docs.
+      const xpCheckKey = options?.xpLedgerCheckEventId;
+      const currentLedger = current.xpLedger || createDefaultXpLedgerState();
+      if (xpCheckKey && !currentLedger.processedEventIds.includes(xpCheckKey)) {
+        const xpShardId = getLifetimeDedupeShardId(xpCheckKey);
+        const xpShardRef = stateRef.collection('xp_idempotency').doc(xpShardId);
+        const xpShardSnap = await tx.get(xpShardRef);
+        const xpShardKeys = xpShardSnap.exists
+          ? (xpShardSnap.data()?.keys as string[] | undefined)
+          : undefined;
+        if (Array.isArray(xpShardKeys) && xpShardKeys.includes(xpCheckKey)) {
+          current = {
+            ...current,
+            xpLedger: {
+              ...currentLedger,
+              processedEventIds: [...currentLedger.processedEventIds, xpCheckKey],
+            },
+          };
+        }
+      }
+
       const { next, result: txResult, changed } = mutator(current, timezone);
       if (changed) {
         const { inlineKeys, overflowKeys } = compactLifetimeSourceKeys(
@@ -737,6 +836,12 @@ async function runUnifiedStateMutation<T>(
           overflowEventIds,
         } = compactWalletLedgerWithOverflow(next.wallet, MAX_WALLET_TX_HISTORY);
 
+        const {
+          ledger: inlineXpLedger,
+          overflowEntries: overflowXpEntries,
+          overflowEventIds: overflowXpEventIds,
+        } = compactXpLedgerWithOverflow(next.xpLedger || createDefaultXpLedgerState());
+
         const stamped: UnifiedServerState = {
           ...next,
           character: {
@@ -744,6 +849,7 @@ async function runUnifiedStateMutation<T>(
             lifetimeUniqueSourceKeys: inlineKeys,
           },
           wallet: inlineWallet,
+          xpLedger: inlineXpLedger,
           updatedAt: new Date().toISOString(),
         };
 
@@ -798,6 +904,34 @@ async function runUnifiedStateMutation<T>(
           }
           for (const [shardId, keys] of coinByShard.entries()) {
             const shardRef = stateRef.collection('coin_idempotency').doc(shardId);
+            tx.set(
+              shardRef,
+              {
+                keys: FieldValue.arrayUnion(...keys),
+                updatedAt: stamped.updatedAt,
+              },
+              { merge: true }
+            );
+          }
+        }
+
+        // Archive overflow XP ledger entries & idempotency keys permanently (append-only, never edited).
+        if (overflowXpEntries.length > 0) {
+          for (const overflowEntry of overflowXpEntries) {
+            const xpDocRef = stateRef.collection('xp_ledger').doc(overflowEntry.entryId);
+            tx.set(xpDocRef, overflowEntry, { merge: false });
+          }
+        }
+        if (overflowXpEventIds.length > 0) {
+          const xpByShard = new Map<string, string[]>();
+          for (const eventKey of overflowXpEventIds) {
+            const shardId = getLifetimeDedupeShardId(eventKey);
+            const bucket = xpByShard.get(shardId) ?? [];
+            bucket.push(eventKey);
+            xpByShard.set(shardId, bucket);
+          }
+          for (const [shardId, keys] of xpByShard.entries()) {
+            const shardRef = stateRef.collection('xp_idempotency').doc(shardId);
             tx.set(
               shardRef,
               {
@@ -1419,12 +1553,41 @@ export async function recordServerUnifiedEvent(
       }
     }
 
+    const currentLedger = current.xpLedger || createDefaultXpLedgerState();
+    const nextLedger: XpLedgerState =
+      isXpLedgerV2Enabled() && applyRes.xpAwarded > 0 && !currentLedger.processedEventIds.includes(normalizedEvent.eventId)
+        ? {
+            recentEntries: [
+              {
+                entryId: `xpl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+                eventId: normalizedEvent.eventId,
+                userId,
+                source: normalizedEvent.type,
+                entryType: 'award',
+                baseXp: applyRes.xpAwarded,
+                multiplierApplied: 1,
+                capDeduction: 0,
+                finalXp: applyRes.xpAwarded,
+                metadata: {
+                  sourceKey: canonicalKey,
+                  sourceRecordId: normalizedEvent.sourceRecordId,
+                },
+                createdAt: serverOccurredAt,
+              },
+              ...currentLedger.recentEntries,
+            ],
+            processedEventIds: [...currentLedger.processedEventIds, normalizedEvent.eventId],
+            totalEntriesCount: (currentLedger.totalEntriesCount || 0) + 1,
+          }
+        : currentLedger;
+
     const nextState: UnifiedServerState = {
       ...current,
       character: applyRes.state,
       wallet: nextWallet,
       quests: nextQuests,
       rpgState: nextRpgState,
+      xpLedger: nextLedger,
     };
 
     const nextCap = computeVerifiedLegacyCoinCap(db, userId, nextState);
@@ -2470,6 +2633,422 @@ export async function claimServerUnifiedQuest(
         quests: nextQuests,
         wallet: nextWallet,
       },
+    };
+  });
+}
+
+const ALLOWED_SESSION_ACTIVITY_TYPES = new Set<GlobalSessionActivityType>([
+  'pomodoro',
+  'study',
+  'preset_workout',
+  'custom_workout',
+]);
+
+export async function recordServerXpLedgerEvent(
+  db: DatabaseSchema,
+  userId: string,
+  input: {
+    eventId: string;
+    source: string;
+    baseXp: number;
+    multiplierApplied?: number;
+    capDeduction?: number;
+    metadata?: Record<string, string | number | boolean>;
+  }
+): Promise<{
+  status: 'applied' | 'duplicate' | 'invalid' | 'disabled';
+  xpAwarded: number;
+  overallXp: number;
+  overallLevel: number;
+  entry?: XpLedgerEntry;
+}> {
+  if (!isXpLedgerV2Enabled()) {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: 'disabled',
+      xpAwarded: 0,
+      overallXp: current.character.overallXp,
+      overallLevel: current.character.overallLevel,
+    };
+  }
+
+  const eventId = typeof input.eventId === 'string' ? input.eventId.trim() : '';
+  const source = typeof input.source === 'string' ? input.source.trim() : '';
+  const baseXp = Number.isFinite(input.baseXp) ? Math.max(0, Math.floor(input.baseXp)) : -1;
+  const capDeduction = Number.isFinite(input.capDeduction ?? 0)
+    ? Math.max(0, Math.floor(input.capDeduction ?? 0))
+    : 0;
+  const multiplierApplied =
+    typeof input.multiplierApplied === 'number' && Number.isFinite(input.multiplierApplied)
+      ? Math.max(1, input.multiplierApplied)
+      : 1;
+
+  if (!eventId || !source || baseXp < 0) {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: 'invalid',
+      xpAwarded: 0,
+      overallXp: current.character.overallXp,
+      overallLevel: current.character.overallLevel,
+    };
+  }
+
+  return runUnifiedStateMutation<{
+    status: 'applied' | 'duplicate' | 'invalid' | 'disabled';
+    xpAwarded: number;
+    overallXp: number;
+    overallLevel: number;
+    entry?: XpLedgerEntry;
+  }>(
+    db,
+    userId,
+    (current) => {
+      const ledger = current.xpLedger || createDefaultXpLedgerState();
+      if (ledger.processedEventIds.includes(eventId)) {
+        return {
+          next: current,
+          changed: false,
+          result: {
+            status: 'duplicate',
+            xpAwarded: 0,
+            overallXp: current.character.overallXp,
+            overallLevel: current.character.overallLevel,
+          },
+        };
+      }
+
+      const grossXp = Math.floor(baseXp * multiplierApplied);
+      const finalXp = Math.max(0, grossXp - capDeduction);
+      const nowIso = new Date().toISOString();
+      const entry: XpLedgerEntry = {
+        entryId: `xpl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+        eventId,
+        userId,
+        source,
+        entryType: 'award',
+        baseXp,
+        multiplierApplied,
+        capDeduction,
+        finalXp,
+        ...(input.metadata ? { metadata: input.metadata } : {}),
+        createdAt: nowIso,
+      };
+
+      const nextOverallXp = Math.max(0, current.character.overallXp + finalXp);
+      const lvl = calculateUnifiedLevelProgress(nextOverallXp);
+      const nextChar: UnifiedCharacterProgress = {
+        ...current.character,
+        overallXp: nextOverallXp,
+        overallLevel: lvl.overallLevel,
+        skillPointsTotal: Math.max(
+          current.character.skillPointsTotal,
+          computeRetroactiveSkillPoints(lvl.overallLevel)
+        ),
+      };
+      nextChar.currentStageId = resolveUnifiedRankStage(nextChar).stage.id;
+
+      const nextLedger: XpLedgerState = {
+        recentEntries: [entry, ...ledger.recentEntries],
+        processedEventIds: [...ledger.processedEventIds, eventId],
+        totalEntriesCount: (ledger.totalEntriesCount || 0) + 1,
+      };
+
+      return {
+        next: {
+          ...current,
+          character: nextChar,
+          xpLedger: nextLedger,
+        },
+        changed: true,
+        result: {
+          status: 'applied',
+          xpAwarded: finalXp,
+          overallXp: nextChar.overallXp,
+          overallLevel: nextChar.overallLevel,
+          entry,
+        },
+      };
+    },
+    { xpLedgerCheckEventId: eventId }
+  );
+}
+
+export async function recordServerCompensatingXpAdjustment(
+  db: DatabaseSchema,
+  userId: string,
+  input: {
+    adjustmentId: string;
+    adjustsEventId: string;
+    deltaXp: number;
+    reason: string;
+  }
+): Promise<{
+  status: 'applied' | 'duplicate' | 'invalid' | 'disabled';
+  deltaXp: number;
+  overallXp: number;
+  overallLevel: number;
+  entry?: XpLedgerEntry;
+}> {
+  if (!isXpLedgerV2Enabled()) {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: 'disabled',
+      deltaXp: 0,
+      overallXp: current.character.overallXp,
+      overallLevel: current.character.overallLevel,
+    };
+  }
+
+  const adjustmentId = typeof input.adjustmentId === 'string' ? input.adjustmentId.trim() : '';
+  const adjustsEventId =
+    typeof input.adjustsEventId === 'string' ? input.adjustsEventId.trim() : '';
+  const reason = typeof input.reason === 'string' ? input.reason.trim().slice(0, 240) : '';
+  const deltaXp = Number.isFinite(input.deltaXp) ? Math.trunc(input.deltaXp) : 0;
+
+  if (!adjustmentId || !adjustsEventId || !reason || deltaXp === 0) {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: 'invalid',
+      deltaXp: 0,
+      overallXp: current.character.overallXp,
+      overallLevel: current.character.overallLevel,
+    };
+  }
+
+  return runUnifiedStateMutation<{
+    status: 'applied' | 'duplicate' | 'invalid' | 'disabled';
+    deltaXp: number;
+    overallXp: number;
+    overallLevel: number;
+    entry?: XpLedgerEntry;
+  }>(
+    db,
+    userId,
+    (current) => {
+      const ledger = current.xpLedger || createDefaultXpLedgerState();
+      if (ledger.processedEventIds.includes(adjustmentId)) {
+        return {
+          next: current,
+          changed: false,
+          result: {
+            status: 'duplicate',
+            deltaXp: 0,
+            overallXp: current.character.overallXp,
+            overallLevel: current.character.overallLevel,
+          },
+        };
+      }
+
+      const nowIso = new Date().toISOString();
+      const entry: XpLedgerEntry = {
+        entryId: `xpadj_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+        eventId: adjustmentId,
+        userId,
+        source: 'compensating_adjustment',
+        entryType: 'compensating_adjustment',
+        baseXp: deltaXp,
+        multiplierApplied: 1,
+        capDeduction: 0,
+        finalXp: deltaXp,
+        adjustsEventId,
+        reason,
+        createdAt: nowIso,
+      };
+
+      const nextOverallXp = Math.max(0, current.character.overallXp + deltaXp);
+      const lvl = calculateUnifiedLevelProgress(nextOverallXp);
+      const nextChar: UnifiedCharacterProgress = {
+        ...current.character,
+        overallXp: nextOverallXp,
+        overallLevel: lvl.overallLevel,
+      };
+      nextChar.currentStageId = resolveUnifiedRankStage(nextChar).stage.id;
+
+      // Append-only: never edit or delete historical entries
+      const nextLedger: XpLedgerState = {
+        recentEntries: [entry, ...ledger.recentEntries],
+        processedEventIds: [...ledger.processedEventIds, adjustmentId],
+        totalEntriesCount: (ledger.totalEntriesCount || 0) + 1,
+      };
+
+      return {
+        next: {
+          ...current,
+          character: nextChar,
+          xpLedger: nextLedger,
+        },
+        changed: true,
+        result: {
+          status: 'applied',
+          deltaXp,
+          overallXp: nextChar.overallXp,
+          overallLevel: nextChar.overallLevel,
+          entry,
+        },
+      };
+    },
+    { xpLedgerCheckEventId: adjustmentId }
+  );
+}
+
+export async function getServerXpLedgerHistory(
+  db: DatabaseSchema,
+  userId: string,
+  limit = 50
+): Promise<{ entries: XpLedgerEntry[]; totalEntriesCount: number; ledgerEnabled: boolean }> {
+  const state = await loadUnifiedServerState(db, userId);
+  const ledger = state.xpLedger || createDefaultXpLedgerState();
+  const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+  return {
+    entries: ledger.recentEntries.slice(0, safeLimit),
+    totalEntriesCount: ledger.totalEntriesCount || ledger.recentEntries.length,
+    ledgerEnabled: isXpLedgerV2Enabled(),
+  };
+}
+
+export async function getGlobalActiveSessionLock(
+  db: DatabaseSchema,
+  userId: string
+): Promise<GlobalActiveSessionLock | null> {
+  const state = await loadUnifiedServerState(db, userId);
+  return state.activeSessionLock || null;
+}
+
+export async function acquireGlobalActiveSessionLock(
+  db: DatabaseSchema,
+  userId: string,
+  input: {
+    sessionId: string;
+    activityType: GlobalSessionActivityType;
+    deviceId?: string;
+  }
+): Promise<{
+  status: 'acquired' | 'already_held' | 'conflict' | 'invalid';
+  lock: GlobalActiveSessionLock | null;
+}> {
+  const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
+  const deviceId =
+    typeof input.deviceId === 'string' && input.deviceId.trim()
+      ? input.deviceId.trim().slice(0, 64)
+      : undefined;
+  if (!sessionId || !ALLOWED_SESSION_ACTIVITY_TYPES.has(input.activityType)) {
+    return { status: 'invalid', lock: null };
+  }
+
+  return runUnifiedStateMutation<{
+    status: 'acquired' | 'already_held' | 'conflict' | 'invalid';
+    lock: GlobalActiveSessionLock | null;
+  }>(db, userId, (current) => {
+    const existing = current.activeSessionLock || null;
+    if (existing) {
+      if (existing.sessionId === sessionId) {
+        return {
+          next: current,
+          changed: false,
+          result: { status: 'already_held', lock: existing },
+        };
+      }
+      return {
+        next: current,
+        changed: false,
+        result: { status: 'conflict', lock: existing },
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const lock: GlobalActiveSessionLock = {
+      sessionId,
+      userId,
+      activityType: input.activityType,
+      status: 'running',
+      ...(deviceId ? { deviceId } : {}),
+      startedAt: nowIso,
+      updatedAt: nowIso,
+      lastTransitionAt: nowIso,
+    };
+
+    return {
+      next: {
+        ...current,
+        activeSessionLock: lock,
+      },
+      changed: true,
+      result: { status: 'acquired', lock },
+    };
+  });
+}
+
+export async function transitionGlobalActiveSessionLock(
+  db: DatabaseSchema,
+  userId: string,
+  input: {
+    sessionId: string;
+    action: GlobalSessionLockAction;
+  }
+): Promise<{
+  status: 'updated' | 'released' | 'not_found' | 'mismatch' | 'invalid';
+  lock: GlobalActiveSessionLock | null;
+}> {
+  const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
+  if (
+    !sessionId ||
+    !['pause', 'resume', 'interrupt', 'complete', 'abandon'].includes(input.action)
+  ) {
+    return { status: 'invalid', lock: null };
+  }
+
+  return runUnifiedStateMutation<{
+    status: 'updated' | 'released' | 'not_found' | 'mismatch' | 'invalid';
+    lock: GlobalActiveSessionLock | null;
+  }>(db, userId, (current) => {
+    const existing = current.activeSessionLock || null;
+    if (!existing) {
+      return {
+        next: current,
+        changed: false,
+        result: { status: 'not_found', lock: null },
+      };
+    }
+    if (existing.sessionId !== sessionId) {
+      return {
+        next: current,
+        changed: false,
+        result: { status: 'mismatch', lock: existing },
+      };
+    }
+
+    if (input.action === 'complete' || input.action === 'abandon') {
+      return {
+        next: {
+          ...current,
+          activeSessionLock: null,
+        },
+        changed: true,
+        result: { status: 'released', lock: null },
+      };
+    }
+
+    const nextStatus =
+      input.action === 'pause'
+        ? 'paused'
+        : input.action === 'interrupt'
+        ? 'interrupted'
+        : 'running';
+    const nowIso = new Date().toISOString();
+    const updated: GlobalActiveSessionLock = {
+      ...existing,
+      status: nextStatus,
+      updatedAt: nowIso,
+      lastTransitionAt: nowIso,
+    };
+
+    return {
+      next: {
+        ...current,
+        activeSessionLock: updated,
+      },
+      changed: true,
+      result: { status: 'updated', lock: updated },
     };
   });
 }

@@ -27,6 +27,7 @@ import {
   CORE_SKILL_TREE,
   CORE_UNIFIED_QUESTS,
   RELIC_EXCHANGE_CATALOG,
+  acquireGlobalActiveSessionLock,
   buildUnifiedProfileResponse,
   claimServerDungeonRun,
   claimServerUnifiedQuest,
@@ -34,6 +35,8 @@ import {
   computeVerifiedLegacyCoinCap,
   createServerDungeonRun,
   equipServerCosmeticItem,
+  getGlobalActiveSessionLock,
+  getServerXpLedgerHistory,
   getUserTimezone,
   loadUnifiedServerState,
   migrateServerLegacyHunterCoins,
@@ -41,12 +44,17 @@ import {
   purchaseServerRelicItem,
   recordServerUnifiedEvent,
   summonServerLegionAlly,
+  transitionGlobalActiveSessionLock,
   useServerUnifiedRelic,
   spawnNextServerBoss,
   syncLegacyAwardIntoUnifiedState,
   unlockServerSkillNode,
 } from '../unifiedRpgServerService.js';
-import type { UnifiedActivityType } from '../../src/features/gamification/unified/unifiedRpgTypes.js';
+import type {
+  GlobalSessionActivityType,
+  GlobalSessionLockAction,
+  UnifiedActivityType,
+} from '../../src/features/gamification/unified/unifiedRpgTypes.js';
 import type { EquipmentSlot } from '../../src/features/gamification/unified/unifiedSystemsEngine.js';
 import type {
   Request,
@@ -881,5 +889,121 @@ gamificationRouter.get('/gamification/leaderboard', asyncHandler(async (req: Req
       return;
     }
     res.status(500).json({ error: 'Failed to load gamification leaderboard' });
+  }
+}));
+
+// ----------------------------------------------------
+// Stage A: Authoritative XP Ledger & Global Session Lock Endpoints
+// ----------------------------------------------------
+gamificationRouter.get('/gamification/xp-ledger', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  const limit = Number(req.query.limit || 50);
+  try {
+    const db = dbService.getRawDatabase();
+    const data = await getServerXpLedgerHistory(db, userId, Number.isFinite(limit) ? limit : 50);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(data);
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to load XP ledger history' });
+  }
+}));
+
+gamificationRouter.get('/gamification/session-lock', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  try {
+    const db = dbService.getRawDatabase();
+    const lock = await getGlobalActiveSessionLock(db, userId);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ activeSession: lock });
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to inspect global session lock' });
+  }
+}));
+
+gamificationRouter.post('/gamification/session-lock/acquire', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  const { sessionId, activityType, deviceId } = req.body || {};
+  try {
+    const db = dbService.getRawDatabase();
+    const result = await acquireGlobalActiveSessionLock(db, userId, {
+      sessionId: typeof sessionId === 'string' ? sessionId : '',
+      activityType: activityType as GlobalSessionActivityType,
+      deviceId: typeof deviceId === 'string' ? deviceId : undefined,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    if (result.status === 'invalid') {
+      res.status(400).json({ error: 'Valid sessionId and eligible activityType are required.' });
+      return;
+    }
+    if (result.status === 'conflict') {
+      res.status(409).json({
+        error: 'ACTIVE_SESSION_CONFLICT',
+        message: 'Another eligible activity session is currently active or interrupted.',
+        activeSession: result.lock,
+      });
+      return;
+    }
+    res.json({ status: result.status, activeSession: result.lock });
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to acquire global session lock' });
+  }
+}));
+
+gamificationRouter.post('/gamification/session-lock/transition', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  const { sessionId, action } = req.body || {};
+  try {
+    const db = dbService.getRawDatabase();
+    const result = await transitionGlobalActiveSessionLock(db, userId, {
+      sessionId: typeof sessionId === 'string' ? sessionId : '',
+      action: action as GlobalSessionLockAction,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    if (result.status === 'invalid') {
+      res.status(400).json({ error: 'Valid sessionId and action are required.' });
+      return;
+    }
+    if (result.status === 'not_found' || result.status === 'mismatch') {
+      res.status(409).json({
+        error: 'SESSION_LOCK_MISMATCH',
+        activeSession: result.lock,
+      });
+      return;
+    }
+    res.json({ status: result.status, activeSession: result.lock });
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to transition global session lock' });
   }
 }));
