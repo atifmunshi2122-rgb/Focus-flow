@@ -4765,6 +4765,7 @@ import { getApps, initializeApp, cert, applicationDefault, deleteApp } from "fir
 import { getFirestore } from "firebase-admin/firestore";
 import { getMessaging } from "firebase-admin/messaging";
 import { createRequire } from "module";
+import crypto4 from "crypto";
 import fs3 from "fs";
 import path3 from "path";
 function normalizePrivateKey(rawKey) {
@@ -4827,6 +4828,7 @@ function getFirebaseAdminApp() {
   let credential = null;
   let source = "none";
   let clientEmail = null;
+  let resolvedCreds = null;
   const rawEnvJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
   const rawEnvKey = process.env.FIREBASE_SERVICE_ACCOUNT_KEY?.trim();
   const candidateEnv = rawEnvJson || rawEnvKey;
@@ -4840,6 +4842,11 @@ function getFirebaseAdminApp() {
           credential = cert(result.credentialObj);
           source = envSource;
           clientEmail = result.metadata.clientEmail;
+          resolvedCreds = {
+            projectId: result.credentialObj.project_id,
+            clientEmail: result.credentialObj.client_email,
+            privateKey: result.credentialObj.private_key
+          };
         }
       } else {
         const resolvedPath = path3.resolve(process.cwd(), candidateEnv);
@@ -4850,6 +4857,11 @@ function getFirebaseAdminApp() {
             credential = cert(result.credentialObj);
             source = "file";
             clientEmail = result.metadata.clientEmail;
+            resolvedCreds = {
+              projectId: result.credentialObj.project_id,
+              clientEmail: result.credentialObj.client_email,
+              privateKey: result.credentialObj.private_key
+            };
           }
         } else {
           console.warn("[FirebaseAdmin] Service account file path specified in environment does not exist.");
@@ -4875,6 +4887,7 @@ function getFirebaseAdminApp() {
   } else if (!credential) {
     source = "project_id_only";
   }
+  activeServiceAccountCreds = resolvedCreds;
   activeMetadata = {
     clientEmail,
     projectId,
@@ -4907,15 +4920,105 @@ function getAdminAuth() {
   const { getAuth: getAuth2 } = req("firebase-admin/auth");
   return getAuth2(app2);
 }
+function signRs256Jwt(payload, privateKey) {
+  const headerB64 = Buffer.from(
+    JSON.stringify({ alg: "RS256", typ: "JWT" })
+  ).toString("base64url");
+  const payloadB64 = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const unsigned = `${headerB64}.${payloadB64}`;
+  const signature = crypto4.createSign("RSA-SHA256").update(unsigned).end().sign(privateKey).toString("base64url");
+  return `${unsigned}.${signature}`;
+}
+function requireActiveServiceAccountCreds() {
+  getFirebaseAdminApp();
+  if (!activeServiceAccountCreds) {
+    throw new Error(
+      "Service account credentials are required for Firebase Auth fallback operations."
+    );
+  }
+  return activeServiceAccountCreds;
+}
+async function createCustomTokenWithServiceAccount(uid) {
+  const creds = requireActiveServiceAccountCreds();
+  const nowSec = Math.floor(Date.now() / 1e3);
+  return signRs256Jwt(
+    {
+      iss: creds.clientEmail,
+      sub: creds.clientEmail,
+      aud: "https://identitytoolkit.googleapis.com/google.identity.identitytoolkit.v1.IdentityToolkit",
+      iat: nowSec,
+      exp: nowSec + 3600,
+      uid
+    },
+    creds.privateKey
+  );
+}
+async function lookupFirebaseUserWithServiceAccount(uid) {
+  const creds = requireActiveServiceAccountCreds();
+  const nowSec = Math.floor(Date.now() / 1e3);
+  const assertion = signRs256Jwt(
+    {
+      iss: creds.clientEmail,
+      scope: "https://www.googleapis.com/auth/identitytoolkit",
+      aud: "https://oauth2.googleapis.com/token",
+      iat: nowSec,
+      exp: nowSec + 3600
+    },
+    creds.privateKey
+  );
+  const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      assertion
+    })
+  });
+  if (!tokenRes.ok) {
+    throw new Error(`OAuth token exchange failed (${tokenRes.status})`);
+  }
+  const tokenData = await tokenRes.json();
+  if (!tokenData.access_token) {
+    throw new Error("OAuth token response missing access_token");
+  }
+  const lookupRes = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(
+      creds.projectId
+    )}/accounts:lookup`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${tokenData.access_token}`
+      },
+      body: JSON.stringify({ localId: [uid] })
+    }
+  );
+  if (!lookupRes.ok) {
+    throw new Error(`Identity Toolkit lookup failed (${lookupRes.status})`);
+  }
+  const lookupData = await lookupRes.json();
+  const user = lookupData.users?.[0];
+  if (!user) return null;
+  return {
+    uid: user.localId || uid,
+    disabled: Boolean(user.disabled),
+    email: user.email,
+    displayName: user.displayName,
+    photoURL: user.photoUrl,
+    providerData: Array.isArray(user.providerUserInfo) ? user.providerUserInfo.map((p) => ({ providerId: String(p.providerId || "") })) : []
+  };
+}
 function hasServiceAccountCredentials() {
   getFirebaseAdminApp();
   return activeMetadata.hasCredential && activeMetadata.source !== "project_id_only";
 }
-var initializedApp, activeMetadata;
+var initializedApp, activeServiceAccountCreds, activeMetadata;
 var init_firebaseAdmin = __esm({
   "server/firebaseAdmin.ts"() {
     init_auth();
     initializedApp = null;
+    activeServiceAccountCreds = null;
     activeMetadata = {
       clientEmail: null,
       projectId: null,
@@ -4940,7 +5043,7 @@ __export(vaultBackendService_exports, {
   resolveServiceAccount: () => resolveServiceAccount,
   vaultBackendService: () => vaultBackendService
 });
-import crypto4 from "crypto";
+import crypto5 from "crypto";
 import fs4 from "fs";
 import path4 from "path";
 function __setServiceAccountForTesting(sa) {
@@ -5175,7 +5278,7 @@ async function getGoogleOAuthAccessToken(sa) {
   const headerB64 = Buffer.from(JSON.stringify(header)).toString("base64url");
   const payloadB64 = Buffer.from(JSON.stringify(payload)).toString("base64url");
   const unsignedToken = `${headerB64}.${payloadB64}`;
-  const signer = crypto4.createSign("RSA-SHA256");
+  const signer = crypto5.createSign("RSA-SHA256");
   signer.update(unsignedToken);
   signer.end();
   const signature = signer.sign(sa.private_key, "base64url");
@@ -6217,7 +6320,7 @@ var init_vaultBackendService = __esm({
           );
         }
         const reqId = typeof data.requestId === "string" && data.requestId.trim() ? data.requestId.trim().slice(0, 128) : void 0;
-        const settlementId = reqId ? `vstl_${crypto4.createHash("sha256").update(`${vaultId}:${fromUser.id}:${reqId}`).digest("hex").slice(0, 24)}` : `vstl_${Date.now()}_${crypto4.randomBytes(4).toString("hex")}`;
+        const settlementId = reqId ? `vstl_${crypto5.createHash("sha256").update(`${vaultId}:${fromUser.id}:${reqId}`).digest("hex").slice(0, 24)}` : `vstl_${Date.now()}_${crypto5.randomBytes(4).toString("hex")}`;
         const adminDb = getAdminFirestore();
         const vaultRef = adminDb.collection("sharedVaults").doc(vaultId);
         const settleRef = vaultRef.collection("settlements").doc(settlementId);
@@ -6295,7 +6398,7 @@ var init_vaultBackendService = __esm({
             notes,
             createdAt: nowIso
           };
-          const actId = `act_${Date.now()}_${crypto4.randomBytes(3).toString("hex")}`;
+          const actId = `act_${Date.now()}_${crypto5.randomBytes(3).toString("hex")}`;
           const activity = {
             id: actId,
             vaultId,
@@ -13456,7 +13559,7 @@ async function pullPublicSpreadsheetTabs(input, fetchImpl = fetch) {
 }
 
 // server/routes/shared.ts
-import crypto11 from "crypto";
+import crypto12 from "crypto";
 
 // server/v18StorageService.ts
 init_firebaseAdmin();
@@ -15800,7 +15903,7 @@ async function ensureDriveProgressTrackerTab(spreadsheetId, accessToken, topics,
 }
 
 // server/appsScriptBridgeWorker.ts
-import crypto5 from "node:crypto";
+import crypto6 from "node:crypto";
 var AppsScriptBridgeError = class extends Error {
   constructor(message, status = 500, code = "APPS_SCRIPT_ERROR") {
     super(message);
@@ -15831,7 +15934,7 @@ function toCanonicalJson(data) {
   return JSON.stringify(canonicalizeJsonValue(data, true));
 }
 function computeAppsScriptHmac(canonicalString, secret) {
-  return crypto5.createHmac("sha256", secret).update(canonicalString, "utf8").digest("hex");
+  return crypto6.createHmac("sha256", secret).update(canonicalString, "utf8").digest("hex");
 }
 var KNOWN_TEST_SPREADSHEETS = /* @__PURE__ */ new Set([
   "FocusFlow Writeback Test",
@@ -15890,7 +15993,7 @@ async function dispatchAppsScriptWriteback(update, options = {}) {
     );
   }
   const timestamp = Date.now();
-  const nonce = crypto5.randomBytes(12).toString("hex");
+  const nonce = crypto6.randomBytes(12).toString("hex");
   const payloadData = {
     action: "write_cell",
     colLetter,
@@ -15998,10 +16101,10 @@ import { Router } from "express";
 
 // server/integrations/googleCalendarService.ts
 init_firebaseAdmin();
-import crypto7 from "crypto";
+import crypto8 from "crypto";
 
 // server/crypto.ts
-import crypto6 from "crypto";
+import crypto7 from "crypto";
 var ALGORITHM = "aes-256-gcm";
 var IV_LENGTH = 12;
 function resolveEncryptionKey() {
@@ -16010,7 +16113,7 @@ function resolveEncryptionKey() {
     if (/^[0-9a-fA-F]{64}$/.test(envKey)) {
       return Buffer.from(envKey, "hex");
     }
-    return crypto6.createHash("sha256").update(envKey, "utf8").digest();
+    return crypto7.createHash("sha256").update(envKey, "utf8").digest();
   }
   if (process.env.NODE_ENV === "production") {
     throw new Error(
@@ -16018,15 +16121,15 @@ function resolveEncryptionKey() {
     );
   }
   const fallbackSeed = "focusflow-development-integration-encryption-key-seed";
-  return crypto6.createHash("sha256").update(fallbackSeed, "utf8").digest();
+  return crypto7.createHash("sha256").update(fallbackSeed, "utf8").digest();
 }
 function encryptToken(plainText, customKey) {
   if (!plainText) {
     throw new Error("Cannot encrypt empty or null token");
   }
   const key = customKey || resolveEncryptionKey();
-  const iv = crypto6.randomBytes(IV_LENGTH);
-  const cipher = crypto6.createCipheriv(ALGORITHM, key, iv);
+  const iv = crypto7.randomBytes(IV_LENGTH);
+  const cipher = crypto7.createCipheriv(ALGORITHM, key, iv);
   let encrypted = cipher.update(plainText, "utf8", "hex");
   encrypted += cipher.final("hex");
   const tag = cipher.getAuthTag().toString("hex");
@@ -16043,7 +16146,7 @@ function decryptToken(payload, customKey) {
   const key = customKey || resolveEncryptionKey();
   const iv = Buffer.from(payload.iv, "hex");
   const tag = Buffer.from(payload.tag, "hex");
-  const decipher = crypto6.createDecipheriv(ALGORITHM, key, iv);
+  const decipher = crypto7.createDecipheriv(ALGORITHM, key, iv);
   decipher.setAuthTag(tag);
   let decrypted = decipher.update(payload.encrypted, "hex", "utf8");
   decrypted += decipher.final("utf8");
@@ -16152,7 +16255,7 @@ var GoogleCalendarService = class {
     }
     const { clientId, redirectUri: defaultRedirectUri } = this.getOAuthCredentials();
     const redirectUri = this.resolveValidatedRedirectUri(redirectUriOverride, defaultRedirectUri);
-    const stateId = crypto7.randomBytes(32).toString("hex");
+    const stateId = crypto8.randomBytes(32).toString("hex");
     const now = Date.now();
     const expiresAt = now + 10 * 60 * 1e3;
     await this.firestore.collection("oauth_states").doc(stateId).set({
@@ -16621,7 +16724,7 @@ var GoogleCalendarService = class {
       const description = `Priority: ${priority}
 Status: ${status}
 FocusFlow Task ID: ${task.id}`;
-      const checksum = crypto7.createHash("sha256").update(`${title}|${dueDateYmd}|${endDateYmd}|${status}|${priority}`).digest("hex");
+      const checksum = crypto8.createHash("sha256").update(`${title}|${dueDateYmd}|${endDateYmd}|${status}|${priority}`).digest("hex");
       const existingLink = linkMap.get(task.id);
       if (!existingLink) {
         try {
@@ -16720,7 +16823,7 @@ Status: ${block.completed ? "Completed" : "Planned"}
 FocusFlow TimeBlock ID: ${block.id}`;
       const startIso = formatMinutesToIso(block.date, block.startMinute, userTimezone);
       const endIso = formatMinutesToIso(block.date, block.endMinute, userTimezone);
-      const checksum = crypto7.createHash("sha256").update(`${title}|${startIso}|${endIso}|${userTimezone}|${block.completed ? "1" : "0"}|${block.category || ""}`).digest("hex");
+      const checksum = crypto8.createHash("sha256").update(`${title}|${startIso}|${endIso}|${userTimezone}|${block.completed ? "1" : "0"}|${block.category || ""}`).digest("hex");
       const linkKey = `tb_${block.id}`;
       const existingLink = linkMap.get(linkKey) || linkMap.get(block.id);
       if (!existingLink) {
@@ -17091,7 +17194,7 @@ import { Router as Router3 } from "express";
 init_firebaseAdmin();
 init_db();
 init_dateTime2();
-import crypto8 from "crypto";
+import crypto9 from "crypto";
 
 // src/lib/notificationsEngine.ts
 init_currency();
@@ -17672,7 +17775,7 @@ var PushNotificationService = class {
     if (!params.token || typeof params.token !== "string") {
       throw new Error("Valid FCM registration token is required");
     }
-    const installationId = params.installationId || crypto8.createHash("sha256").update(`${userId}:${params.token}`).digest("hex").slice(0, 32);
+    const installationId = params.installationId || crypto9.createHash("sha256").update(`${userId}:${params.token}`).digest("hex").slice(0, 32);
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
     const instRef = this.firestore.collection("users").doc(userId).collection("fcm_installations").doc(installationId);
     const existing = await instRef.get();
@@ -18236,14 +18339,14 @@ pushRouter.post("/notifications/test", async (req, res) => {
 });
 
 // server/routes/cronNotificationRoutes.ts
-import crypto9 from "node:crypto";
+import crypto10 from "node:crypto";
 import { Router as Router4 } from "express";
 var cronNotificationRouter = Router4();
 function safeSecretEqual(candidate, expected) {
   if (!candidate || !expected) return false;
-  const candidateDigest = crypto9.createHash("sha256").update(candidate, "utf8").digest();
-  const expectedDigest = crypto9.createHash("sha256").update(expected, "utf8").digest();
-  return crypto9.timingSafeEqual(candidateDigest, expectedDigest);
+  const candidateDigest = crypto10.createHash("sha256").update(candidate, "utf8").digest();
+  const expectedDigest = crypto10.createHash("sha256").update(expected, "utf8").digest();
+  return crypto10.timingSafeEqual(candidateDigest, expectedDigest);
 }
 function verifyCronSecret(req, res) {
   const expectedSecret = process.env.CRON_SECRET?.trim();
@@ -18287,7 +18390,7 @@ cronNotificationRouter.post("/cron/notifications", handleCron);
 // server/routes/wellbeingConnect.ts
 init_firebaseAdmin();
 init_security();
-import crypto10 from "crypto";
+import crypto11 from "crypto";
 import fs7 from "fs";
 import path6 from "path";
 import { Router as Router5 } from "express";
@@ -18393,7 +18496,7 @@ function normalizeConnectionCode(raw) {
 }
 function generateRandomConnectionCode() {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const bytes = crypto10.randomBytes(8);
+  const bytes = crypto11.randomBytes(8);
   let raw = "";
   for (let i = 0; i < 8; i++) {
     raw += alphabet[bytes[i] % alphabet.length];
@@ -18401,7 +18504,7 @@ function generateRandomConnectionCode() {
   return `FF-${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
 }
 function hashDeviceToken(token) {
-  return crypto10.createHash("sha256").update(`ff_wb_dev_tok:${token}`).digest("hex");
+  return crypto11.createHash("sha256").update(`ff_wb_dev_tok:${token}`).digest("hex");
 }
 function getAuthUser(req) {
   const auth = req.auth;
@@ -18666,7 +18769,7 @@ async function redeemConnectionCode(params) {
   if (!codeDoc || !codeDoc.active || !codeDoc.ownerUid) {
     return { ok: false, status: 404, error: "Connection code not found. Double-check the code in FocusFlow." };
   }
-  const deviceToken = crypto10.randomBytes(32).toString("base64url");
+  const deviceToken = crypto11.randomBytes(32).toString("base64url");
   const tokenHash = hashDeviceToken(deviceToken);
   const tokenRecord = {
     tokenHash,
@@ -20530,7 +20633,7 @@ focusRouter.post("/doomscroll-tax", asyncHandler(async (req, res) => {
     res.status(400).json({ error: "minutes is required and must be a positive number" });
     return;
   }
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `tax_${Date.now()}_${crypto11.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `tax_${Date.now()}_${crypto12.randomBytes(6).toString("hex")}`;
   const log = {
     id: recordId,
     userId: auth.userId,
@@ -28174,7 +28277,7 @@ studyRouter.post("/skill-nodes", asyncHandler(async (req, res) => {
   const status = allowedStatuses.includes(body.status) ? body.status : "available";
   const tier = typeof body.tier === "number" && body.tier >= 1 && body.tier <= 10 ? Math.floor(body.tier) : 1;
   const xpPoints = typeof body.xpPoints === "number" && body.xpPoints >= 0 ? Math.floor(body.xpPoints) : 10;
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sn_${Date.now()}_${crypto11.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sn_${Date.now()}_${crypto12.randomBytes(6).toString("hex")}`;
   const node = {
     id: recordId,
     userId: auth.userId,
@@ -28282,7 +28385,7 @@ studyRouter.post("/whiteboard", asyncHandler(async (req, res) => {
     });
     return;
   }
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `wb_${Date.now()}_${crypto11.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `wb_${Date.now()}_${crypto12.randomBytes(6).toString("hex")}`;
   const drawing = {
     id: recordId,
     userId: auth.userId,
@@ -28386,7 +28489,7 @@ studyRouter.post("/exam-simulations", asyncHandler(async (req, res) => {
   const totalDurationMinutes = typeof body.totalDurationMinutes === "number" && body.totalDurationMinutes > 0 ? Math.min(body.totalDurationMinutes, 1440) : 180;
   const allowedStatuses = ["idle", "running", "paused", "completed", "in_progress"];
   const status = allowedStatuses.includes(body.status) ? body.status : "idle";
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sim_${Date.now()}_${crypto11.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sim_${Date.now()}_${crypto12.randomBytes(6).toString("hex")}`;
   const sim = {
     id: recordId,
     title,
@@ -28489,7 +28592,7 @@ studyRouter.post("/decisions", asyncHandler(async (req, res) => {
   const allowedCategories = ["career", "academic", "financial", "personal", "health"];
   const category = allowedCategories.includes(body.category) ? body.category : "personal";
   const confidenceScore = typeof body.confidenceScore === "number" && body.confidenceScore >= 1 && body.confidenceScore <= 10 ? Math.floor(body.confidenceScore) : 5;
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `dec_${Date.now()}_${crypto11.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `dec_${Date.now()}_${crypto12.randomBytes(6).toString("hex")}`;
   const decision = {
     id: recordId,
     userId: auth.userId,
@@ -28642,7 +28745,7 @@ studyRouter.post("/time-capsules", asyncHandler(async (req, res) => {
   }
   const serverToday = getTrustedServerToday();
   const isUnlocked = isTimeCapsuleUnlockedOnServer({ unlockDate }, serverToday);
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `cap_${Date.now()}_${crypto11.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `cap_${Date.now()}_${crypto12.randomBytes(6).toString("hex")}`;
   const capsule = {
     id: recordId,
     userId: auth.userId,
@@ -28796,7 +28899,7 @@ studyRouter.post("/life-milestones", asyncHandler(async (req, res) => {
   const category = allowedCategories.includes(body.category) ? body.category : "personal";
   const age = typeof body.age === "number" && body.age >= 0 && body.age <= 120 ? Math.floor(body.age) : 25;
   const weekIndex = typeof body.weekIndex === "number" && body.weekIndex >= 0 ? Math.floor(body.weekIndex) : age * 52;
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `m_${Date.now()}_${crypto11.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `m_${Date.now()}_${crypto12.randomBytes(6).toString("hex")}`;
   const milestone = {
     id: recordId,
     weekIndex,
@@ -37578,7 +37681,7 @@ init_security();
 
 // server/services/focusFlowIdService.ts
 init_firebaseAdmin();
-import crypto17 from "crypto";
+import crypto18 from "crypto";
 var FOCUSFLOW_ID_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 var FOCUSFLOW_ID_LENGTH = 6;
 var MAX_GENERATION_ATTEMPTS = 12;
@@ -37606,9 +37709,9 @@ function isValidGeneratedFocusFlowId(raw) {
 }
 function hashFocusFlowIdForKey(raw) {
   const normalized = normalizeFocusFlowId(raw);
-  return crypto17.createHash("sha256").update(`focusflow-id-v1:${normalized}`).digest("hex").slice(0, 20);
+  return crypto18.createHash("sha256").update(`focusflow-id-v1:${normalized}`).digest("hex").slice(0, 20);
 }
-function generateFocusFlowIdCandidate(randomBytesFn = crypto17.randomBytes) {
+function generateFocusFlowIdCandidate(randomBytesFn = crypto18.randomBytes) {
   const bytes = randomBytesFn(FOCUSFLOW_ID_LENGTH);
   let out = "";
   for (let i = 0; i < FOCUSFLOW_ID_LENGTH; i++) {
@@ -37659,11 +37762,37 @@ function createFirestoreFocusFlowIdStore(db = getAdminFirestore()) {
     }
   };
 }
-function createFirebaseAdminAuthAdapter(auth = getAdminAuth()) {
+function isEsmRequireError(err) {
+  if (!err || typeof err !== "object") return false;
+  const code = "code" in err ? String(err.code) : "";
+  const msg = "message" in err ? String(err.message) : "";
+  return code === "ERR_REQUIRE_ESM" || msg.includes("require() of ES Module");
+}
+function createFirebaseAdminAuthAdapter(auth) {
+  let cachedAuth = auth ?? null;
+  let useServiceAccountFallback = false;
+  const resolveAuth = () => {
+    if (useServiceAccountFallback) return null;
+    if (cachedAuth) return cachedAuth;
+    try {
+      cachedAuth = getAdminAuth();
+      return cachedAuth;
+    } catch (err) {
+      if (isEsmRequireError(err)) {
+        useServiceAccountFallback = true;
+        return null;
+      }
+      throw err;
+    }
+  };
   return {
     async getUser(uid) {
+      const resolvedAuth = resolveAuth();
+      if (!resolvedAuth) {
+        return lookupFirebaseUserWithServiceAccount(uid);
+      }
       try {
-        const record = await auth.getUser(uid);
+        const record = await resolvedAuth.getUser(uid);
         return {
           uid: record.uid,
           disabled: record.disabled,
@@ -37681,7 +37810,11 @@ function createFirebaseAdminAuthAdapter(auth = getAdminAuth()) {
       }
     },
     async createCustomToken(uid) {
-      return auth.createCustomToken(uid);
+      const resolvedAuth = resolveAuth();
+      if (!resolvedAuth) {
+        return createCustomTokenWithServiceAccount(uid);
+      }
+      return resolvedAuth.createCustomToken(uid);
     }
   };
 }
@@ -38175,7 +38308,7 @@ init_security();
 
 // server/observability.ts
 init_security();
-import crypto18 from "node:crypto";
+import crypto19 from "node:crypto";
 var VALID_REQUEST_ID_REGEX = /^[A-Za-z0-9._-]{8,128}$/;
 var REQUEST_CONTEXT_KEY = /* @__PURE__ */ Symbol.for("focusflow.requestContext");
 function getRequestContext(req) {
@@ -38193,7 +38326,7 @@ function resolveOrGenerateRequestId(incomingHeader) {
       return trimmed;
     }
   }
-  return crypto18.randomUUID();
+  return crypto19.randomUUID();
 }
 function normalizeRouteLabel(req) {
   const expressRoute = req.route;
