@@ -295,9 +295,14 @@ export async function applyDriveRestoreStrategy(params: {
   }
 
   if (params.strategy === 'replace_with_remote') {
+    const verified = await verifyBackupEnvelope(params.remoteEnvelope, params.authenticatedUid);
+    if (!verified.ok) {
+      throw new Error(verified.error);
+    }
+
     const validMemories: PersonalMemoryItem[] = [];
     let invalidRejected = 0;
-    for (const raw of params.remoteEnvelope.payload.memories) {
+    for (const raw of verified.envelope.payload.memories) {
       const check = validateRecordForWrite({
         authenticatedUid: params.authenticatedUid,
         recordType: 'memory',
@@ -309,17 +314,33 @@ export async function applyDriveRestoreStrategy(params: {
         invalidRejected += 1;
       }
     }
-    const deletedIds = params.remoteEnvelope.payload.deletedIds || [];
+    const deletedIds = verified.envelope.payload.deletedIds || [];
     const deletedSet = new Set(deletedIds);
-    const validLessons = (params.remoteEnvelope.payload.lessons || []).filter(
-      (l) => typeof (l as { id?: string }).id === 'string' && !deletedSet.has((l as { id: string }).id)
-    ) as unknown as LessonMemoryItem[];
-    const validInbox = (params.remoteEnvelope.payload.inbox || []).filter(
-      (i) => typeof (i as { id?: string }).id === 'string' && !deletedSet.has((i as { id: string }).id)
-    ) as unknown as MemoryInboxItem[];
+
+    const validLessons: LessonMemoryItem[] = [];
+    for (const rawLesson of verified.envelope.payload.lessons || []) {
+      const l = rawLesson as unknown as LessonMemoryItem;
+      if (typeof l?.id !== 'string' || deletedSet.has(l.id)) continue;
+      if (l.ownerUid && l.ownerUid !== params.authenticatedUid) {
+        invalidRejected += 1;
+        continue;
+      }
+      validLessons.push(l);
+    }
+
+    const validInbox: MemoryInboxItem[] = [];
+    for (const rawInbox of verified.envelope.payload.inbox || []) {
+      const item = rawInbox as unknown as MemoryInboxItem;
+      if (typeof item?.id !== 'string' || deletedSet.has(item.id)) continue;
+      if (item.ownerUid && item.ownerUid !== params.authenticatedUid) {
+        invalidRejected += 1;
+        continue;
+      }
+      validInbox.push(item);
+    }
 
     return {
-      totalFound: params.remoteEnvelope.payload.memories.length,
+      totalFound: verified.envelope.payload.memories.length,
       imported: validMemories.length + validLessons.length + validInbox.length,
       duplicatesSkipped: 0,
       conflictsPreserved: 0,
@@ -332,7 +353,7 @@ export async function applyDriveRestoreStrategy(params: {
         lessons: validLessons,
         inbox: validInbox,
         deletedIds,
-        lastBackupAt: params.remoteEnvelope.exportedAt,
+        lastBackupAt: verified.envelope.exportedAt,
       },
     };
   }

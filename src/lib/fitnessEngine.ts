@@ -52,6 +52,7 @@ export interface WorkoutExerciseEntry {
   sets: number;
   reps: number;
   weightKg: number;
+  holdSeconds?: number;
 }
 
 export interface WorkoutLog {
@@ -530,18 +531,21 @@ export function saveFitnessStore(uid: string | null | undefined, store: FitnessS
   }
 }
 
-export function computeExerciseScore(ex: { weightKg: number; reps: number }): number {
+export function computeExerciseScore(ex: { weightKg: number; reps: number; holdSeconds?: number }): number {
   if (ex.weightKg > 0) {
     // Epley 1RM estimate
     return Math.round(ex.weightKg * (1 + ex.reps / 30) * 10) / 10;
+  }
+  if (ex.holdSeconds && ex.holdSeconds > 0 && ex.reps === 0) {
+    return ex.holdSeconds;
   }
   return ex.reps;
 }
 
 export function computeExercisePrMap(
   workouts: WorkoutLog[]
-): Record<string, { bestWeightKg: number; bestReps: number; bestScore: number; date: string }> {
-  const prs: Record<string, { bestWeightKg: number; bestReps: number; bestScore: number; date: string }> = {};
+): Record<string, { bestWeightKg: number; bestReps: number; bestHoldSeconds?: number; bestScore: number; date: string }> {
+  const prs: Record<string, { bestWeightKg: number; bestReps: number; bestHoldSeconds?: number; bestScore: number; date: string }> = {};
   for (const w of workouts) {
     for (const ex of w.exercises) {
       const key = ex.name.trim().toLowerCase();
@@ -552,6 +556,7 @@ export function computeExercisePrMap(
         prs[key] = {
           bestWeightKg: ex.weightKg,
           bestReps: ex.reps,
+          ...(ex.holdSeconds && ex.holdSeconds > 0 ? { bestHoldSeconds: ex.holdSeconds } : {}),
           bestScore: score,
           date: w.date,
         };

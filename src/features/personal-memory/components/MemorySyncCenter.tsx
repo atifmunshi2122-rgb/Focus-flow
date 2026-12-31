@@ -74,6 +74,15 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
   } | null>(null);
 
   const inFlightRef = useRef(false);
+  const activeUidRef = useRef(uid);
+  const uidGenRef = useRef(0);
+  activeUidRef.current = uid;
+  const isStale = useCallback(
+    (reqUid: string, reqGen: number) =>
+      activeUidRef.current !== reqUid || uidGenRef.current !== reqGen,
+    []
+  );
+
   const storageBytes = estimatePersonalMemoryStorageBytes(store);
   const storageReport = analyzeMemoryStorage(
     store.memories,
@@ -82,25 +91,34 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
   );
 
   const persistUsage = useCallback(
-    (next: typeof usage) => {
+    (next: typeof usage, reqUid = uid, reqGen?: number) => {
+      if (activeUidRef.current !== reqUid) return;
+      if (typeof reqGen === 'number' && uidGenRef.current !== reqGen) return;
       setUsage(next);
-      saveMemorySparkUsage(uid, next);
+      saveMemorySparkUsage(reqUid, next);
     },
     [uid]
   );
 
   const handleConnectDrive = async () => {
+    const reqUid = uid;
+    const reqGen = uidGenRef.current;
     setBusy(true);
     try {
       const token = await requestGoogleDriveFileOnlyToken({ prompt: 'consent' });
+      if (isStale(reqUid, reqGen)) return;
       if (!token) throw new Error('Drive authorization cancelled or unavailable.');
       setDriveToken(token);
       setBackupStatus('idle');
       showToast('Connected to Google Drive (narrow drive.file scope only)', 'success');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Drive authorization failed', 'error');
+      if (!isStale(reqUid, reqGen)) {
+        showToast(err instanceof Error ? err.message : 'Drive authorization failed', 'error');
+      }
     } finally {
-      setBusy(false);
+      if (!isStale(reqUid, reqGen)) {
+        setBusy(false);
+      }
     }
   };
 
@@ -116,18 +134,22 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
       }
       if (inFlightRef.current) return;
 
+      const reqUid = uid;
+      const reqGen = uidGenRef.current;
       inFlightRef.current = true;
       setBusy(true);
       setBackupStatus('syncing');
       try {
         const nextVersion = usage.backupVersion + 1;
         const [unifiedRes, mistakeRes, learningHubSnap] = await Promise.all([
-          hydrateUnifiedMemoryStoreAsync(uid),
-          hydrateMistakeMemoryStoreAsync(uid),
-          hydrateLearningHubSnapshotFromIdb(uid),
+          hydrateUnifiedMemoryStoreAsync(reqUid),
+          hydrateMistakeMemoryStoreAsync(reqUid),
+          hydrateLearningHubSnapshotFromIdb(reqUid),
         ]);
+        if (isStale(reqUid, reqGen)) return;
+
         const envelope = await buildVerifiedBackupEnvelope({
-          ownerUid: uid,
+          ownerUid: reqUid,
           backupVersion: nextVersion,
           memories: store.memories as unknown as Array<Record<string, unknown>>,
           lessons: store.lessons as unknown as Array<Record<string, unknown>>,
@@ -138,6 +160,7 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
           learningHub: learningHubSnap as unknown as Record<string, unknown>,
           storeUpdatedAt: store.updatedAt,
         });
+        if (isStale(reqUid, reqGen)) return;
 
         const res = await runWithBackoff(() =>
           uploadOrUpdateMasterBackupOnDrive({
@@ -150,6 +173,7 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
             verifyReadBack: true,
           })
         );
+        if (isStale(reqUid, reqGen)) return;
 
         if (res.skippedUnchanged) {
           setBackupStatus('skipped');
@@ -160,24 +184,28 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
         }
 
         const sizeBytes = new TextEncoder().encode(JSON.stringify(envelope)).length;
-        persistUsage({
-          ...usage,
-          driveRequests: usage.driveRequests + 1,
-          lastBackupBytes: sizeBytes,
-          lastMasterFileId: res.fileId,
-          lastMasterFolderId: res.folderId ?? usage.lastMasterFolderId,
-          lastSyncedChecksum: envelope.checksum,
-          pendingChangesCount: 0,
-          backupVersion: nextVersion,
-          lastExportAt: envelope.exportedAt,
-        });
+        persistUsage(
+          {
+            ...usage,
+            driveRequests: usage.driveRequests + 1,
+            lastBackupBytes: sizeBytes,
+            lastMasterFileId: res.fileId,
+            lastMasterFolderId: res.folderId ?? usage.lastMasterFolderId,
+            lastSyncedChecksum: envelope.checksum,
+            pendingChangesCount: 0,
+            backupVersion: nextVersion,
+            lastExportAt: envelope.exportedAt,
+          },
+          reqUid,
+          reqGen
+        );
         onStoreUpdated({
           ...store,
           lastBackupAt: envelope.exportedAt,
         });
         setBackupStatus('synced');
         setAuditLog(
-          appendGatekeeperAuditLog(uid, {
+          appendGatekeeperAuditLog(reqUid, {
             decision: 'ALLOWED',
             recordType: 'memory',
             recordId: res.fileId,
@@ -195,6 +223,7 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
           );
         }
       } catch (err) {
+        if (isStale(reqUid, reqGen)) return;
         if (err instanceof DriveAuthError) {
           setDriveToken(null);
           setBackupStatus('auth_expired');
@@ -206,11 +235,13 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
           }
         }
       } finally {
-        inFlightRef.current = false;
-        setBusy(false);
+        if (!isStale(reqUid, reqGen)) {
+          inFlightRef.current = false;
+          setBusy(false);
+        }
       }
     },
-    [driveToken, onStoreUpdated, persistUsage, showToast, store, uid, usage]
+    [driveToken, isStale, onStoreUpdated, persistUsage, showToast, store, uid, usage]
   );
 
   const [extraDirtyTick, setExtraDirtyTick] = useState(0);
@@ -219,6 +250,18 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
     return subscribeMasterBackupDirty(uid, () => {
       setExtraDirtyTick((t) => t + 1);
     });
+  }, [uid]);
+
+  // Clear any pending restore review, in-flight flags, and Drive token immediately if the authenticated account changes
+  useEffect(() => {
+    uidGenRef.current += 1;
+    inFlightRef.current = false;
+    setBusy(false);
+    setDriveToken(null);
+    setBackupStatus('idle');
+    setPendingRestore(null);
+    setUsage(loadMemorySparkUsage(uid));
+    setAuditLog(loadGatekeeperAuditLog(uid));
   }, [uid]);
 
   // Debounced batched backup when Google Drive Backup is enabled and any included store changes
@@ -249,6 +292,8 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
       showToast('Connect Google Drive first', 'info');
       return;
     }
+    const reqUid = uid;
+    const reqGen = uidGenRef.current;
     setBusy(true);
     try {
       let fileId = usage.lastMasterFileId;
@@ -258,6 +303,7 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
           accessToken: driveToken,
           folderId,
         });
+        if (isStale(reqUid, reqGen)) return;
         if (!found) {
           showToast(`No ${DRIVE_MASTER_FILE_NAME} found in Google Drive`, 'info');
           return;
@@ -269,18 +315,22 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
       const envelope = await downloadMasterBackupFromDrive({
         accessToken: driveToken,
         fileId,
-        authenticatedUid: uid,
+        authenticatedUid: reqUid,
       });
+      if (isStale(reqUid, reqGen)) return;
       const comparison = compareLocalAndRemoteBackup(store, envelope);
       setPendingRestore({ envelope, comparison, fileId, folderId });
     } catch (err) {
+      if (isStale(reqUid, reqGen)) return;
       if (err instanceof DriveAuthError) {
         setDriveToken(null);
         setBackupStatus('auth_expired');
       }
       showToast(err instanceof Error ? err.message : 'Restore from Drive failed', 'error');
     } finally {
-      setBusy(false);
+      if (!isStale(reqUid, reqGen)) {
+        setBusy(false);
+      }
     }
   };
 
@@ -288,37 +338,54 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
     strategy: 'merge' | 'keep_local' | 'replace_with_remote'
   ) => {
     if (!pendingRestore) return;
+    if (pendingRestore.envelope.ownerUid !== uid) {
+      setPendingRestore(null);
+      showToast(
+        'Account changed before restore confirmation. Pending backup cleared — please re-download for the current account.',
+        'error'
+      );
+      return;
+    }
+    const reqUid = uid;
+    const reqGen = uidGenRef.current;
+    const snapshotRestore = pendingRestore;
     setBusy(true);
     try {
       const report = await applyDriveRestoreStrategy({
         currentStore: store,
-        authenticatedUid: uid,
-        remoteEnvelope: pendingRestore.envelope,
+        authenticatedUid: reqUid,
+        remoteEnvelope: snapshotRestore.envelope,
         strategy,
       });
+      if (isStale(reqUid, reqGen)) return;
       const extraRestore = await restoreUnifiedAndMistakeFromEnvelope({
-        authenticatedUid: uid,
-        remoteEnvelope: pendingRestore.envelope,
+        authenticatedUid: reqUid,
+        remoteEnvelope: snapshotRestore.envelope,
         strategy,
       });
+      if (isStale(reqUid, reqGen)) return;
       onStoreUpdated(report.mergedStore);
       const allRestored = [
         ...(report.restoredCategories ?? ['memories']),
         ...extraRestore.restoredStores,
       ];
-      persistUsage({
-        ...usage,
-        lastMasterFileId: pendingRestore.fileId,
-        lastMasterFolderId: pendingRestore.folderId ?? usage.lastMasterFolderId,
-        lastImportAt: report.completedAt,
-      });
+      persistUsage(
+        {
+          ...usage,
+          lastMasterFileId: snapshotRestore.fileId,
+          lastMasterFolderId: snapshotRestore.folderId ?? usage.lastMasterFolderId,
+          lastImportAt: report.completedAt,
+        },
+        reqUid,
+        reqGen
+      );
       const hasFailures = extraRestore.failedStores.length > 0;
       const failedNames = extraRestore.failedStores.map((f) => f.store).join(', ');
       setAuditLog(
-        appendGatekeeperAuditLog(uid, {
+        appendGatekeeperAuditLog(reqUid, {
           decision: hasFailures ? 'REJECTED' : 'ALLOWED',
           recordType: 'memory',
-          recordId: pendingRestore.fileId,
+          recordId: snapshotRestore.fileId,
           reason: hasFailures
             ? `Drive partial restore (${strategy}): restored [${allRestored.join('+')}], failed [${failedNames}]`
             : `Drive restore (${strategy}, ${allRestored.join('+')}): +${report.imported}, skipped ${report.duplicatesSkipped}, conflicts ${report.conflictsPreserved}`,
@@ -339,9 +406,13 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
         );
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Apply restore failed', 'error');
+      if (!isStale(reqUid, reqGen)) {
+        showToast(err instanceof Error ? err.message : 'Apply restore failed', 'error');
+      }
     } finally {
-      setBusy(false);
+      if (!isStale(reqUid, reqGen)) {
+        setBusy(false);
+      }
     }
   };
 
@@ -349,17 +420,21 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    const reqUid = uid;
+    const reqGen = uidGenRef.current;
     setBusy(true);
     try {
       const raw = JSON.parse(await file.text());
+      if (isStale(reqUid, reqGen)) return;
       const res = await safeMergeImportFromBackup({
         currentStore: store,
-        authenticatedUid: uid,
+        authenticatedUid: reqUid,
         rawBackup: raw,
       });
+      if (isStale(reqUid, reqGen)) return;
       if (!res.ok) {
         setAuditLog(
-          appendGatekeeperAuditLog(uid, {
+          appendGatekeeperAuditLog(reqUid, {
             decision: 'REJECTED',
             recordType: 'memory',
             recordId: file.name,
@@ -370,9 +445,9 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
         return;
       }
       onStoreUpdated(res.report.mergedStore);
-      persistUsage({ ...usage, lastImportAt: res.report.completedAt });
+      persistUsage({ ...usage, lastImportAt: res.report.completedAt }, reqUid, reqGen);
       setAuditLog(
-        appendGatekeeperAuditLog(uid, {
+        appendGatekeeperAuditLog(reqUid, {
           decision: 'ALLOWED',
           recordType: 'memory',
           recordId: file.name,
@@ -384,9 +459,13 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
         'success'
       );
     } catch {
-      showToast('Invalid JSON backup file', 'error');
+      if (!isStale(reqUid, reqGen)) {
+        showToast('Invalid JSON backup file', 'error');
+      }
     } finally {
-      setBusy(false);
+      if (!isStale(reqUid, reqGen)) {
+        setBusy(false);
+      }
     }
   };
 
