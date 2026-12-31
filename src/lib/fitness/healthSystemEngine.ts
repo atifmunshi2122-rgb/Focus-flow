@@ -103,8 +103,18 @@ export interface HealthSystemProfile {
   cloudSyncConsent: boolean;
   customObjectiveTitle: string;
   themePreference?: HealthThemePreference;
+  cameraWorkoutEnabled?: boolean;
   onboardingCompleted: boolean;
   onboardingCompletedAt?: string;
+}
+
+export interface CustomCameraExerciseCandidate {
+  id: string;
+  name: string;
+  createdAt: string;
+  sampleCount: number;
+  mode: 'reps' | 'isometric';
+  notes?: string;
 }
 
 export interface HealthSystemExercise {
@@ -293,6 +303,7 @@ export interface HealthSystemState {
   selectedEnvironmentId?: string;
   unlockedEnvironmentIds?: string[];
   featuredAchievementIds?: string[];
+  customCameraExercises?: CustomCameraExerciseCandidate[];
   lastSyncedAt?: string;
   lastBackupExportAt?: string;
 }
@@ -802,6 +813,7 @@ export function defaultHealthSystemProfile(fitnessProfile?: Partial<BodyProfile>
       presetId: 'system-blue',
       accentColor: DEFAULT_HEALTH_ACCENT_HEX,
     },
+    cameraWorkoutEnabled: true,
     onboardingCompleted: false,
   };
 }
@@ -835,6 +847,7 @@ export function defaultHealthSystemState(fitnessProfile?: Partial<BodyProfile>):
     selectedEnvironmentId: 'env_awakening',
     unlockedEnvironmentIds: [],
     featuredAchievementIds: [],
+    customCameraExercises: [],
   };
 }
 
@@ -871,6 +884,7 @@ export function migrateHealthSystemState(
     profile: {
       ...base.profile,
       ...(parsed.profile || {}),
+      cameraWorkoutEnabled: parsed.profile?.cameraWorkoutEnabled !== false,
       equipment:
         Array.isArray(parsed.profile?.equipment) && parsed.profile.equipment.length > 0
           ? parsed.profile.equipment
@@ -893,6 +907,9 @@ export function migrateHealthSystemState(
         : {},
     defeatedBossIds: Array.isArray(parsed.defeatedBossIds) ? parsed.defeatedBossIds : [],
     bossHistory: Array.isArray(parsed.bossHistory) ? parsed.bossHistory : [],
+    customCameraExercises: Array.isArray(parsed.customCameraExercises)
+      ? parsed.customCameraExercises
+      : [],
     ownedItemIds: Array.isArray(parsed.ownedItemIds) ? parsed.ownedItemIds : [],
     equippedItemIds: Array.isArray(parsed.equippedItemIds) ? parsed.equippedItemIds : [],
     purchaseHistory: Array.isArray(parsed.purchaseHistory) ? parsed.purchaseHistory : [],

@@ -25,6 +25,7 @@
     "build:prod": "npm run clean && tsc --noEmit && vite build && esbuild server/serverless.ts --bundle --platform=node --format=esm --target=node22 --packages=external --outfile=api/index.js"
   },
   "dependencies": {
+    "@mediapipe/tasks-vision": "^1.5.0",
     "@react-three/drei": "^10.7.9",
     "@react-three/fiber": "^9.8.2",
     "@tailwindcss/vite": "^4.3.3",

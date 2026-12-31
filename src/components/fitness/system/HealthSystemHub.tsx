@@ -113,6 +113,10 @@ import {
   type RadarTimeframe,
 } from '../../../lib/fitness/systemRadarMetrics.ts';
 import { SystemPrimaryNav, type PrimarySystemTab } from './SystemPrimaryNav.tsx';
+import {
+  CameraWorkoutModal,
+  type CameraWorkoutCompletionPayload,
+} from './CameraWorkoutModal.tsx';
 import { SystemAnimationLayer } from './SystemAnimationLayer.tsx';
 import { SystemPreferencesPanel } from './SystemPreferencesPanel.tsx';
 import { HunterProfileSettingsPanel } from './HunterProfileSettingsPanel.tsx';
@@ -212,6 +216,7 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
   );
   const [activeTab, setActiveTab] = useState<SystemTab>('dashboard');
   const [radarTimeframe, setRadarTimeframe] = useState<RadarTimeframe>('30d');
+  const [cameraModalOpen, setCameraModalOpen] = useState(false);
   const [editingOnboarding, setEditingOnboarding] = useState(false);
   const primaryTab: PrimarySystemTab = useMemo(() => {
     if (activeTab === 'training') return 'train';
@@ -316,6 +321,70 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
       saveHealthSystemState(uid, next);
       return next;
     });
+  };
+
+  const handleCompleteCameraWorkout = (payload: CameraWorkoutCompletionPayload) => {
+    const safeSets = Math.max(1, payload.completedSets);
+    const activeCounters = (payload.sessionCounters || []).filter(
+      (c) => c.reps > 0 || c.holdMs >= 1000
+    );
+    const exercises =
+      activeCounters.length > 0
+        ? activeCounters.map((c, idx) => ({
+            id: `ex_cam_${Date.now()}_${idx}`,
+            name: c.mode === 'isometric' ? `${c.name} (${Math.floor(c.holdMs / 1000)}s)` : c.name,
+            sets: c.exerciseId === payload.exerciseId ? safeSets : 1,
+            reps: c.mode === 'isometric' ? Math.max(1, Math.floor(c.holdMs / 1000)) : Math.max(1, c.reps),
+            weightKg: 0,
+          }))
+        : [
+            {
+              id: `ex_cam_${Date.now()}`,
+              name: payload.exerciseName,
+              sets: safeSets,
+              reps: Math.max(1, Math.round(payload.totalReps / safeSets)),
+              weightKg: 0,
+            },
+          ];
+    const newLog: WorkoutLog = {
+      id: `wk_cam_${Date.now()}`,
+      date: todayStr,
+      title:
+        activeCounters.length > 1
+          ? `Multi-Exercise Camera Session (${activeCounters.length})`
+          : `${payload.exerciseName} (Camera-Assisted)`,
+      category:
+        payload.exerciseId === 'jumping_jack'
+          ? 'cardio'
+          : payload.exerciseId === 'squat' || payload.exerciseId === 'lunge'
+          ? 'legs'
+          : payload.exerciseId === 'pushup' || payload.exerciseId === 'shoulder_press'
+          ? 'push'
+          : payload.exerciseId === 'situp' || payload.exerciseId === 'plank'
+          ? 'home'
+          : 'pull',
+      durationMinutes: Math.max(1, payload.durationMinutes),
+      exercises,
+      prsBroken: [],
+      createdAt: new Date().toISOString(),
+    };
+    persistFitnessStore((prev) => ({
+      ...prev,
+      workouts: [newLog, ...prev.workouts],
+      totalFitnessTokensEarned: (prev.totalFitnessTokensEarned || 0) + 10,
+    }));
+    awardFitnessGamingBonus(uid, 10, 1);
+    soundEngineRef.current?.play('workout-completed', `wk_cam_${newLog.id}`);
+    dispatchSystemAnimation({
+      type: 'WORKOUT_COMPLETE',
+      dedupeKey: `wk_cam_${newLog.id}`,
+      badge: 'CAMERA WORKOUT LOGGED',
+      title: newLog.title,
+      subtitle: `${safeSets} sets · ${payload.totalReps} reps · ${newLog.durationMinutes} min`,
+      detail: '+10 Gaming Tokens · +1 Boss Ticket',
+    });
+    setCameraModalOpen(false);
+    showToast(`Camera workout saved (${payload.totalReps} reps)! +10 Gaming Tokens`, 'success');
   };
 
   // Canonical Hunter progression
@@ -2632,6 +2701,46 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
       {/* 2. TRAINING SYSTEM */}
       {activeTab === 'training' && (
         <div className="space-y-4 health-section-reveal">
+          {/* Camera-Based Workout Intelligence Launcher */}
+          <SystemWindow
+            className="p-4 sm:p-5 space-y-2.5"
+            label="Hunter Training Room · On-Device Computer Vision"
+            rightSlot={
+              systemState.profile.cameraWorkoutEnabled !== false ? (
+                <ThemeButton variant="primary" size="sm" onClick={() => setCameraModalOpen(true)}>
+                  Start Camera Workout
+                </ThemeButton>
+              ) : (
+                <ThemeButton
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    persistSystem((prev) => ({
+                      ...prev,
+                      profile: { ...prev.profile, cameraWorkoutEnabled: true },
+                    }));
+                    showToast('Camera workout tracking enabled.', 'success');
+                  }}
+                >
+                  Enable Camera Tracking
+                </ThemeButton>
+              )
+            }
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="text-sm font-bold text-[var(--ff-text-primary)]">
+                  Camera-Based Workout Intelligence (Free · On-Device)
+                </h4>
+                <p className="text-[11px] text-[var(--ff-text-muted)]">
+                  {systemState.profile.cameraWorkoutEnabled !== false
+                    ? 'MediaPipe Pose Landmarker Lite runs locally in your browser for Squats, Push-ups, Sit-ups, Planks, Lunges, Jumping Jacks, Bicep Curls & Shoulder Presses. Zero video upload.'
+                    : 'Camera workout tracking is turned OFF in Profile Settings. Manual logging below remains available, or re-enable Camera Tracking anytime.'}
+                </p>
+              </div>
+            </div>
+          </SystemWindow>
+
           {/* Training Performance Radar */}
           <SystemRadarChart
             title="Training Attribute Radar"
@@ -4247,6 +4356,21 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
                 Timer Ticking: {systemState.profile.timerTicking ? 'ON' : 'OFF'}
               </ThemeButton>
               <ThemeButton
+                variant={systemState.profile.cameraWorkoutEnabled !== false ? 'primary' : 'secondary'}
+                size="sm"
+                onClick={() =>
+                  persistSystem((prev) => ({
+                    ...prev,
+                    profile: {
+                      ...prev.profile,
+                      cameraWorkoutEnabled: !(prev.profile.cameraWorkoutEnabled !== false),
+                    },
+                  }))
+                }
+              >
+                Camera Tracking: {systemState.profile.cameraWorkoutEnabled !== false ? 'ON' : 'OFF'}
+              </ThemeButton>
+              <ThemeButton
                 variant={systemState.profile.cloudSyncConsent ? 'primary' : 'secondary'}
                 size="sm"
                 onClick={() =>
@@ -4556,6 +4680,37 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
           </SystemWindow>
         </div>
       )}
+
+      <CameraWorkoutModal
+        open={cameraModalOpen && activeTab === 'training'}
+        accentColor={resolvedHealthAccent}
+        reducedMotion={effectiveAnimIntensity !== 'full'}
+        onClose={() => setCameraModalOpen(false)}
+        onCompleteWorkout={handleCompleteCameraWorkout}
+        onSaveCustomExerciseCandidate={(candidate) => {
+          persistSystem((prev) => ({
+            ...prev,
+            customCameraExercises: [
+              {
+                id: `cam_custom_${Date.now()}`,
+                name: candidate.name,
+                createdAt: new Date().toISOString(),
+                sampleCount: candidate.sampleCount,
+                mode: candidate.mode,
+              },
+              ...(prev.customCameraExercises || []),
+            ],
+          }));
+          showToast(`Saved custom camera exercise "${candidate.name}" locally.`, 'success');
+        }}
+        onFallbackManual={() => {
+          setCameraModalOpen(false);
+          setActiveTab('training');
+          showToast('Use Activity Logger or Custom Routines below for manual tracking.', 'info');
+        }}
+        onPlayRepSound={() => soundEngineRef.current?.play('click')}
+        onPlaySetSound={() => soundEngineRef.current?.play('workout-completed')}
+      />
     </div>
   );
 };
