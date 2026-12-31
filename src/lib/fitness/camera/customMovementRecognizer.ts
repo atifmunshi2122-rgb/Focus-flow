@@ -343,6 +343,41 @@ export class DtwMovementClassifier implements MovementSequenceClassifier {
  * Evaluates held-out positive validation sequences and negative/confusion sequences
  * against a candidate custom exercise profile before marking it Validated.
  */
+/**
+ * Builds negative validation sequences from other validated profiles plus neutral
+ * static idle sequences so validation rejects static/ambiguous movements.
+ */
+export function buildDefaultNegativeSequences(
+  candidateId: string,
+  otherProfiles: CustomExerciseProfile[]
+): PoseFeatureVector[][] {
+  const negatives: PoseFeatureVector[][] = [];
+  for (const profile of otherProfiles) {
+    if (profile.id === candidateId || profile.status !== 'Validated') continue;
+    for (const tpl of profile.templates) {
+      if (tpl.featureVectors.length >= 4) {
+        negatives.push(
+          tpl.featureVectors.map((features, idx) => ({
+            features,
+            normalizedLandmarks: tpl.normalizedFrames[idx] ?? [],
+            reliability: 0.9,
+          }))
+        );
+      }
+    }
+  }
+  const makeStaticSeq = (features: number[]): PoseFeatureVector[] =>
+    Array.from({ length: 8 }, () => ({
+      features,
+      normalizedLandmarks: [],
+      reliability: 0.9,
+    }));
+  // Neutral standing idle & static horizontal idle
+  negatives.push(makeStaticSeq([1, 1, 1, 1, 0.5, 0.5, 0.5, 0.5, 0.4, 0.25]));
+  negatives.push(makeStaticSeq([0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.2, 0.2, 0.5, 0.5]));
+  return negatives;
+}
+
 export function validateCustomExerciseProfile(params: {
   candidate: CustomExerciseProfile;
   positiveValidationSequences: PoseFeatureVector[][];

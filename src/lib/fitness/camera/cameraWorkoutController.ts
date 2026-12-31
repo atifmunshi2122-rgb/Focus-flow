@@ -529,7 +529,7 @@ export class CameraWorkoutController {
     this.featureWindow.push(featVec);
     if (this.featureWindow.length > 20) this.featureWindow.shift();
 
-    if (this.autoDetectMode) {
+    if (this.autoDetectMode && !this.calibrationActive) {
       const torsoVisible =
         hasMinimumVisibility(this.smoothed, [POSE_LANDMARKS.LEFT_SHOULDER, POSE_LANDMARKS.LEFT_HIP], 0.4) ||
         hasMinimumVisibility(this.smoothed, [POSE_LANDMARKS.RIGHT_SHOULDER, POSE_LANDMARKS.RIGHT_HIP], 0.4);

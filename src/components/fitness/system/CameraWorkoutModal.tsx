@@ -45,6 +45,7 @@ import {
 } from '../../../lib/fitness/camera/cameraSessionManager.ts';
 import {
   analyzeCustomTemplateDynamics,
+  buildDefaultNegativeSequences,
   extractPoseFeatureVector,
   resampleFeatureSequence,
   validateCustomExerciseProfile,
@@ -166,6 +167,10 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
   pausedRef.current = paused;
   stageRef.current = stage;
   progressMapRef.current = exerciseProgressMap;
+
+  useEffect(() => {
+    controllerRef.current?.setCustomProfiles(customProfiles);
+  }, [customProfiles]);
 
   const stopAllCameraResources = () => {
     if (rafRef.current !== null) {
@@ -482,11 +487,22 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
 
   const handleCompleteSet = () => {
     if (submittingSetRef.current) return;
-    const res = recordCompletedSetInMap(progressMapRef.current, selectedExercise, reps, holdSec);
+    const activeId = activeCustomId || selectedExercise;
+    const activeCustomProfile = activeCustomId
+      ? customProfiles.find((p) => p.id === activeCustomId)
+      : undefined;
+    const activeMode = activeCustomProfile?.mode ?? rule.mode;
+    const res = recordCompletedSetInMap(
+      progressMapRef.current,
+      activeId,
+      reps,
+      holdSec,
+      activeCustomProfile
+    );
     if (!res.valid) {
       setFeedbackMsg(
-        rule.mode === 'isometric'
-          ? 'Hold the plank position for at least 1 second before completing a set.'
+        activeMode === 'isometric'
+          ? 'Hold the position for at least 1 second before completing a set.'
           : 'Complete at least 1 full repetition before completing a set.'
       );
       setFeedbackSeverity('caution');
@@ -501,7 +517,7 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
     if (res.updatedProgress.completedSets >= res.updatedProgress.targetSets) {
       const snapshot = buildImmutableWorkoutSnapshot({
         progressMap: res.nextMap,
-        activeExerciseId: selectedExercise,
+        activeExerciseId: activeId,
         uncommittedLiveReps: 0,
         uncommittedLiveHoldSeconds: 0,
         elapsedSeconds: elapsedSec,
@@ -517,7 +533,7 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
       return;
     }
 
-    controllerRef.current?.resetExercise(selectedExercise);
+    controllerRef.current?.resetExercise(activeId);
     setReps(0);
     setHoldSec(0);
     setPhase('READY');
@@ -529,9 +545,10 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
   const handleFinishEarly = () => {
     if (submittingSetRef.current) return;
     submittingSetRef.current = true;
+    const activeId = activeCustomId || selectedExercise;
     const snapshot = buildImmutableWorkoutSnapshot({
       progressMap: progressMapRef.current,
-      activeExerciseId: selectedExercise,
+      activeExerciseId: activeId,
       uncommittedLiveReps: reps,
       uncommittedLiveHoldSeconds: holdSec,
       elapsedSeconds: elapsedSec,
@@ -1218,7 +1235,10 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
                               const valRes = validateCustomExerciseProfile({
                                 candidate,
                                 positiveValidationSequences: valBuf.length >= 6 ? [valBuf] : [],
-                                negativeSequences: [],
+                                negativeSequences: buildDefaultNegativeSequences(
+                                  candidate.id,
+                                  customProfiles
+                                ),
                                 otherProfiles: customProfiles,
                               });
                               const finalProfile: CustomExerciseProfile = {
@@ -1259,6 +1279,10 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
                             size="sm"
                             onClick={() => {
                               onSaveCustomProfile?.(learnValidationResult);
+                              controllerRef.current?.setCustomProfiles([
+                                ...customProfiles.filter((p) => p.id !== learnValidationResult.id),
+                                learnValidationResult,
+                              ]);
                               controllerRef.current?.clearSampleSequence();
                               setUnknownSampleCount(0);
                               setCustomSavedName(learnValidationResult.name);
