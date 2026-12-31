@@ -9053,9 +9053,10 @@ function computeAchievementMetrics(db, userId, profile, timezone) {
 function buildUserAchievements(db, userId, profile, timezone) {
   const metrics = computeAchievementMetrics(db, userId, profile, timezone);
   const unlockedSet = new Set(profile.unlockedAchievementIds || []);
+  const isPostReset = Boolean(profile.progressionResetAt);
   return ACHIEVEMENT_CATALOG.map((def) => {
-    const val = metrics[def.metric] || 0;
-    const unlocked = unlockedSet.has(def.id) || val >= def.requirement;
+    const val = isPostReset ? 0 : metrics[def.metric] || 0;
+    const unlocked = unlockedSet.has(def.id) || !isPostReset && val >= def.requirement;
     const progress = Math.max(0, Math.floor(val));
     return {
       id: def.id,
@@ -26754,6 +26755,24 @@ async function seedBaselineGamificationStateOnce(db, userId, confirmed) {
 function computeMonotonicBaselineReconciliation(params) {
   const now = params.now ?? /* @__PURE__ */ new Date();
   const nowIso = now.toISOString();
+  const prevUnifiedXp = Math.max(
+    0,
+    Math.floor(params.existingUnifiedState?.character?.overallXp ?? 0)
+  );
+  const hasProgressionReset = params.existingUnifiedState?.character?.progressionModelVersion === C2_POLICY_C_MODEL_VERSION || Array.isArray(params.existingUnifiedState?.xpLedger?.processedEventIds) && params.existingUnifiedState.xpLedger.processedEventIds.some(
+    (id) => typeof id === "string" && id.startsWith("progression_reset:")
+  );
+  if (hasProgressionReset) {
+    return {
+      reconciled: false,
+      xpDelta: 0,
+      previousOverallXp: prevUnifiedXp,
+      currentOverallXp: prevUnifiedXp,
+      authoritativeBaselineXp: prevUnifiedXp,
+      nextUnifiedState: params.existingUnifiedState,
+      nextProfile: params.existingProfile
+    };
+  }
   const computed = computeGamificationFromRealData({
     userId: params.userId,
     tasks: params.records.tasks,
@@ -26770,10 +26789,6 @@ function computeMonotonicBaselineReconciliation(params) {
     now
   });
   const authoritativeBaselineXp = Math.max(0, Math.floor(computed.profile.totalXP));
-  const prevUnifiedXp = Math.max(
-    0,
-    Math.floor(params.existingUnifiedState?.character?.overallXp ?? 0)
-  );
   const prevProfileXp = Math.max(0, Math.floor(params.existingProfile?.totalXP ?? 0));
   const targetXp = Math.max(prevUnifiedXp, prevProfileXp, authoritativeBaselineXp);
   const xpDelta = targetXp - prevUnifiedXp;

@@ -503,7 +503,13 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
   };
 
   useEffect(() => {
-    if (!anyXpMismatch || !firebaseUser?.uid || vm.serverXp === null || effectiveDisplayStudyXp === null) {
+    if (
+      !anyXpMismatch ||
+      !firebaseUser?.uid ||
+      vm.serverXp === null ||
+      effectiveDisplayStudyXp === null ||
+      serverSnap?.progressionModelVersion === 'c2_policy_c_v1'
+    ) {
       return;
     }
     const requestedUid = uid;

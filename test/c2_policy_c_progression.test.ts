@@ -56,6 +56,8 @@ import {
   recordServerUnifiedEvent,
   recordServerXpLedgerEvent,
 } from '../server/unifiedRpgServerService.ts';
+import { computeMonotonicBaselineReconciliation } from '../server/gamificationBaselineService.ts';
+import { buildUserAchievements } from '../server/gamificationService.ts';
 import type { DatabaseSchema } from '../server/db.ts';
 
 function makeInMemoryDb(initialDoc: Record<string, unknown>): DatabaseSchema {
@@ -310,4 +312,77 @@ test('C. Server version-gated C2 vs legacy progression & duplicate/epoch safety'
     if (prevFlag === undefined) delete process.env.XP_LEDGER_V2;
     else process.env.XP_LEDGER_V2 = prevFlag;
   }
+});
+
+test('D. Post-reset reconciliation & achievement lock: historical records cannot re-credit 14,264 XP or unlock pre-reset achievements', () => {
+  const rec = computeMonotonicBaselineReconciliation({
+    userId: 'u_reset_guard',
+    records: {
+      tasks: [{ id: 't_old', userId: 'u_reset_guard', title: 'Old Task', status: 'completed' }],
+      focusSessions: [],
+      subjects: [],
+      topics: [],
+      studyPlanTasks: [],
+      studyRevisions: [],
+      studyGoals: [],
+      habits: [],
+      bills: [],
+      savingsGoals: [],
+    } as any,
+    existingUnifiedState: {
+      ownerUid: 'u_reset_guard',
+      progressionEpoch: 2,
+      character: {
+        ...createDefaultUnifiedCharacterProgress('u_reset_guard'),
+        progressionModelVersion: C2_POLICY_C_MODEL_VERSION,
+        overallXp: 0,
+        overallLevel: 1,
+        currentLevelXp: 0,
+      },
+      wallet: {} as any,
+      quests: {},
+      inventory: {} as any,
+      rpgState: {} as any,
+      xpLedger: {
+        recentEntries: [],
+        processedEventIds: ['progression_reset:v2_global_fresh_start:u_reset_guard'],
+        totalEntriesCount: 1,
+      },
+      updatedAt: '2026-12-31T07:32:57.000Z',
+      schemaVersion: 1,
+    },
+    existingProfile: {
+      userId: 'u_reset_guard',
+      totalXP: 0,
+      dailyXP: 0,
+      weeklyXP: 0,
+      monthlyXP: 0,
+      level: 1,
+      currentStreak: 0,
+      longestStreak: 0,
+      unlockedAchievementIds: [],
+    },
+  });
+  assert.equal(rec.reconciled, false, 'Must never re-credit pre-reset baseline XP');
+  assert.equal(rec.xpDelta, 0);
+  assert.equal(rec.currentOverallXp, 0);
+
+  const achs = buildUserAchievements(
+    makeInMemoryDb({}) as any,
+    'u_reset_guard',
+    {
+      userId: 'u_reset_guard',
+      totalXP: 0,
+      dailyXP: 0,
+      weeklyXP: 0,
+      monthlyXP: 0,
+      level: 1,
+      currentStreak: 0,
+      longestStreak: 0,
+      unlockedAchievementIds: [],
+      progressionResetAt: '2026-12-31T07:32:57.000Z',
+    } as any,
+    'Asia/Kolkata'
+  );
+  assert.equal(achs.some((a) => a.unlocked), false, 'All achievements must stay locked after reset');
 });

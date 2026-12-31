@@ -357,7 +357,9 @@ export function getUnifiedRpgViewModel(params: {
       : null;
     const serverSynced =
       hasServerAuthority && params.serverSnapshotVerified === true;
+    const isC2Authoritative = serverSnap.progressionModelVersion === C2_POLICY_C_MODEL_VERSION;
     const xpSyncMismatch =
+      !isC2Authoritative &&
       hasServerAuthority &&
       params.authoritativeHydrated !== false &&
       hasExplicitAuthXp &&

@@ -996,9 +996,12 @@ async function resetSingleUserAtomic(
     const nextProfile = {
       ...profile,
       progressionEpoch: nextEpoch,
+      progressionResetAt: nowIso,
       totalXP: 0,
       level: 1,
       unlockedAchievements: [],
+      unlockedAchievementIds: [],
+      achievementUnlockedAt: {},
       achievementAuditHistory: [
         ...existingAudit,
         {

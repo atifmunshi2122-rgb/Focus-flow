@@ -260,9 +260,10 @@ export function buildUserAchievements(
   const metrics = computeAchievementMetrics(db, userId, profile, timezone);
   const unlockedSet = new Set(profile.unlockedAchievementIds || []);
 
+  const isPostReset = Boolean((profile as unknown as { progressionResetAt?: unknown }).progressionResetAt);
   return ACHIEVEMENT_CATALOG.map((def) => {
-    const val = metrics[def.metric] || 0;
-    const unlocked = unlockedSet.has(def.id) || val >= def.requirement;
+    const val = isPostReset ? 0 : (metrics[def.metric] || 0);
+    const unlocked = unlockedSet.has(def.id) || (!isPostReset && val >= def.requirement);
     const progress = Math.max(0, Math.floor(val));
 
     return {

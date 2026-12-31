@@ -32,10 +32,11 @@ import {
   createDefaultUnifiedCharacterProgress,
   resolveUnifiedRankStage,
 } from '../src/features/gamification/unified/unifiedRpgEngine.js';
-import type {
-  UnifiedCharacterProgress,
-  UnifiedRankStageId,
-  UnifiedRankTierId,
+import {
+  C2_POLICY_C_MODEL_VERSION,
+  type UnifiedCharacterProgress,
+  type UnifiedRankStageId,
+  type UnifiedRankTierId,
 } from '../src/features/gamification/unified/unifiedRpgTypes.js';
 import { createDefaultCoinWallet } from '../src/features/gamification/unified/unifiedCoinWallet.js';
 import { createDefaultInventoryState } from '../src/features/gamification/unified/unifiedSystemsEngine.js';
@@ -625,6 +626,29 @@ export function computeMonotonicBaselineReconciliation(params: {
 }): BaselineReconciliationResult {
   const now = params.now ?? new Date();
   const nowIso = now.toISOString();
+  const prevUnifiedXp = Math.max(
+    0,
+    Math.floor(params.existingUnifiedState?.character?.overallXp ?? 0)
+  );
+  const hasProgressionReset =
+    params.existingUnifiedState?.character?.progressionModelVersion === C2_POLICY_C_MODEL_VERSION ||
+    (Array.isArray(params.existingUnifiedState?.xpLedger?.processedEventIds) &&
+      params.existingUnifiedState!.xpLedger!.processedEventIds.some(
+        (id) => typeof id === 'string' && id.startsWith('progression_reset:')
+      ));
+
+  if (hasProgressionReset) {
+    return {
+      reconciled: false,
+      xpDelta: 0,
+      previousOverallXp: prevUnifiedXp,
+      currentOverallXp: prevUnifiedXp,
+      authoritativeBaselineXp: prevUnifiedXp,
+      nextUnifiedState: params.existingUnifiedState,
+      nextProfile: params.existingProfile,
+    };
+  }
+
   const computed = computeGamificationFromRealData({
     userId: params.userId,
     tasks: params.records.tasks,
@@ -642,10 +666,6 @@ export function computeMonotonicBaselineReconciliation(params: {
   });
 
   const authoritativeBaselineXp = Math.max(0, Math.floor(computed.profile.totalXP));
-  const prevUnifiedXp = Math.max(
-    0,
-    Math.floor(params.existingUnifiedState?.character?.overallXp ?? 0)
-  );
   const prevProfileXp = Math.max(0, Math.floor(params.existingProfile?.totalXP ?? 0));
   const targetXp = Math.max(prevUnifiedXp, prevProfileXp, authoritativeBaselineXp);
 

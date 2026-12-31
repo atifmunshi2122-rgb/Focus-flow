@@ -374,20 +374,52 @@ export const GamificationHubView: React.FC = () => {
             })
           : computed;
 
+      const activeSnap = loadUnifiedServerSnapshot(currentUserId);
+      const isPostResetC2 =
+        Boolean(activeSnap) &&
+        activeSnap!.ownerUid === currentUserId &&
+        activeSnap!.progressionModelVersion === 'c2_policy_c_v1';
+
       const mergedDailyMap = computed.dailyActivityMap;
-      const mergedProgress = computed.progress;
-      const mergedProfile = computed.profile;
-      const mergedTxs = computed.transactions;
+      const mergedProgress = isPostResetC2
+        ? {
+            totalXP: activeSnap!.overallXp,
+            level: activeSnap!.overallLevel,
+            currentLevelXP: activeSnap!.currentLevelXp ?? 0,
+            nextLevelXP: activeSnap!.levelXpRequired ?? 100,
+            levelXPRequired: activeSnap!.levelXpRequired ?? 100,
+            progressPercent: activeSnap!.progressPercent ?? 0,
+          }
+        : computed.progress;
+      const mergedProfile = isPostResetC2
+        ? {
+            ...computed.profile,
+            totalXP: activeSnap!.overallXp,
+            level: activeSnap!.overallLevel,
+            unlockedAchievementIds: [],
+          }
+        : computed.profile;
+      const effectiveAchievements = isPostResetC2
+        ? computed.achievements.map((a) => ({
+            ...a,
+            unlocked: false,
+            progress: 0,
+            unlockedAt: undefined,
+          }))
+        : computed.achievements;
+      const mergedTxs = isPostResetC2 ? [] : computed.transactions;
 
       setRawTasks(safeTasks);
       setRawSessions(safeSessions);
       setRawTopics(safeStudyTopics);
       setRawRevisions(safeRevisions);
-      setServerComparableXp(serverOnlyComputed.progress.totalXP);
-      setLocalMissionBonusXp(missionBonusSum);
+      setServerComparableXp(
+        isPostResetC2 ? activeSnap!.overallXp : serverOnlyComputed.progress.totalXP
+      );
+      setLocalMissionBonusXp(isPostResetC2 ? 0 : missionBonusSum);
       setProfile(mergedProfile);
       setProgress(mergedProgress);
-      setAchievements(computed.achievements);
+      setAchievements(effectiveAchievements);
       setTransactions(mergedTxs);
       setDailyActivityMap(mergedDailyMap);
 
