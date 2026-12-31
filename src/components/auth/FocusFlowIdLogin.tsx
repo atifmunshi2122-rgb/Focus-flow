@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { ArrowRight, Check, KeyRound, Loader2 } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence, motion, useMotionValue, useSpring } from 'motion/react';
 
 export const FOCUSFLOW_ID_LENGTH = 6;
 
@@ -35,9 +35,27 @@ export const FocusFlowIdLogin: React.FC<FocusFlowIdLoginProps> = ({
   isLightMode = false,
 }) => {
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const submitBtnRef = useRef<HTMLButtonElement | null>(null);
   const [isFocused, setIsFocused] = useState(false);
 
+  const magX = useMotionValue(0);
+  const magY = useMotionValue(0);
+  const springX = useSpring(magX, { stiffness: 320, damping: 24 });
+  const springY = useSpring(magY, { stiffness: 320, damping: 24 });
+
   const isIdValid = value.length === FOCUSFLOW_ID_LENGTH;
+
+  const handleBtnPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (reduceMotion || disabled || !isIdValid || e.pointerType === 'touch' || !submitBtnRef.current) return;
+    const rect = submitBtnRef.current.getBoundingClientRect();
+    magX.set(((e.clientX - rect.left) / rect.width - 0.5) * 7);
+    magY.set(((e.clientY - rect.top) / rect.height - 0.5) * 5);
+  };
+
+  const handleBtnPointerLeave = () => {
+    magX.set(0);
+    magY.set(0);
+  };
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     onChange(sanitizeFocusFlowIdInput(e.target.value));
@@ -198,10 +216,14 @@ export const FocusFlowIdLogin: React.FC<FocusFlowIdLoginProps> = ({
 
       {/* Primary FocusFlow ID CTA */}
       <motion.button
+        ref={submitBtnRef}
         type="submit"
         disabled={!isIdValid || disabled}
+        onPointerMove={handleBtnPointerMove}
+        onPointerLeave={handleBtnPointerLeave}
+        style={reduceMotion ? undefined : { x: springX, y: springY }}
         whileHover={
-          !isIdValid || disabled || reduceMotion ? undefined : { y: -1.5, scale: 1.008 }
+          !isIdValid || disabled || reduceMotion ? undefined : { scale: 1.008 }
         }
         whileTap={!isIdValid || disabled || reduceMotion ? undefined : { scale: 0.985 }}
         transition={{ type: 'spring', stiffness: 420, damping: 28 }}

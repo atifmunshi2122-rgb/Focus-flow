@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useState, Suspense, lazy } from 'react';
+import React, { useEffect, useRef, useState, Suspense, lazy } from 'react';
 import { AppProvider, NavTab, useApp } from './context/AppContext.tsx';
 import { Sidebar } from './components/layout/Sidebar.tsx';
 import { Header } from './components/layout/Header.tsx';
@@ -28,6 +28,7 @@ import { UnifiedDashboard } from './components/dashboard/UnifiedDashboard.tsx';
 import { PomodoroTimer } from './components/focus/PomodoroTimer.tsx';
 import { getStyleDefinition } from './theme/stylesRegistry.ts';
 import { ThemeButton } from './components/ui/ThemePrimitives.tsx';
+import { FocusFlowLoader } from './components/ui/FocusFlowLoader.tsx';
 import {
   markRouteSwitchComplete,
   markRouteSwitchStart,
@@ -706,6 +707,22 @@ const MainContent: React.FC = () => {
     };
   }, []);
 
+  // Authenticated welcome pill (shown briefly ONLY after verified sign-in transition)
+  const prevAuthStatusRef = useRef(authStatus);
+  const [showAuthWelcome, setShowAuthWelcome] = useState(false);
+  useEffect(() => {
+    const prev = prevAuthStatusRef.current;
+    prevAuthStatusRef.current = authStatus;
+    if (prev === 'guest' && authStatus === 'authenticated' && isAuthenticated) {
+      setShowAuthWelcome(true);
+      const t = window.setTimeout(() => setShowAuthWelcome(false), 3200);
+      return () => window.clearTimeout(t);
+    }
+    if (authStatus !== 'authenticated') {
+      setShowAuthWelcome(false);
+    }
+  }, [authStatus, isAuthenticated]);
+
   const previewStyleName = previewThemeConfig
     ? getStyleDefinition(previewThemeConfig.styleId).name
     : '';
@@ -717,17 +734,7 @@ const MainContent: React.FC = () => {
   );
 
   if (authStatus === 'loading') {
-    return (
-      <div className="min-h-screen bg-[#060913] text-white grid place-items-center px-4">
-        <div className="flex flex-col items-center gap-3 text-center">
-          <div className="w-11 h-11 rounded-2xl bg-indigo-500/20 border border-indigo-400/30 grid place-items-center">
-            <Sparkles className="w-5 h-5 text-indigo-300 animate-pulse" />
-          </div>
-          <div className="text-sm font-semibold tracking-tight">FocusFlow</div>
-          <div className="text-xs text-slate-400">Restoring your workspace...</div>
-        </div>
-      </div>
-    );
+    return <FocusFlowLoader />;
   }
 
   if (authStatus === 'guest' && !guestModeEntered) {
@@ -764,6 +771,40 @@ const MainContent: React.FC = () => {
       <div className="ff-ambient-layer" aria-hidden="true" />
       {/* Ultra-Fine Matte Film Grain Overlay */}
       <div className="ff-grain-overlay" aria-hidden="true" />
+
+      {showAuthWelcome && isAuthenticated && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed top-4 left-1/2 -translate-x-1/2 z-[120] flex items-center gap-3 rounded-2xl border border-[#22D3EE]/30 bg-[#0B1020]/90 px-4 py-2.5 text-xs text-[#F8FAFC] shadow-[0_18px_48px_-14px_rgba(0,0,0,0.85)] backdrop-blur-xl"
+        >
+          {(firebaseUser?.photoURL || user?.avatarUrl) ? (
+            <img
+              src={firebaseUser?.photoURL || user?.avatarUrl || ''}
+              alt=""
+              className="h-7 w-7 rounded-full object-cover ring-1 ring-[#22D3EE]/50"
+            />
+          ) : (
+            <span className="flex h-7 w-7 items-center justify-center rounded-full bg-gradient-to-br from-[#8B5CF6] to-[#22D3EE] text-[11px] font-bold text-white">
+              {(firebaseUser?.displayName || user?.name || 'F').slice(0, 1).toUpperCase()}
+            </span>
+          )}
+          <div>
+            <div className="font-semibold">
+              Welcome back, {firebaseUser?.displayName || user?.name || 'FocusFlow Member'}
+            </div>
+            <div className="text-[11px] text-[#94A3B8]">Your workspace is synced and ready.</div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowAuthWelcome(false)}
+            aria-label="Dismiss welcome message"
+            className="ml-1 rounded-lg px-1.5 py-0.5 text-[#94A3B8] hover:text-white"
+          >
+            ×
+          </button>
+        </div>
+      )}
 
       {/* Sidebar */}
       <Sidebar

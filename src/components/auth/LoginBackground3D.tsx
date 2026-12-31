@@ -271,6 +271,34 @@ export const LoginBackground3D: React.FC<LoginBackground3DProps> = ({
         </div>
       </motion.div>
 
+      {/* Interactive 3D Portal Backdrop (translucent circular glass layers, violet/cyan rim) */}
+      <motion.div
+        style={{ x: counterX, y: counterY }}
+        className="hidden md:flex pointer-events-none absolute inset-0 items-center justify-center will-change-transform"
+      >
+        <div className="relative flex items-center justify-center">
+          <div
+            className={`h-[540px] w-[540px] rounded-full border backdrop-blur-[2px] ${
+              isLightMode
+                ? 'border-indigo-300/35 bg-gradient-to-tr from-violet-200/10 via-transparent to-cyan-200/15'
+                : 'border-[#8B5CF6]/18 bg-gradient-to-tr from-[#8B5CF6]/[0.04] via-transparent to-[#22D3EE]/[0.04] shadow-[0_0_90px_-30px_rgba(139,92,246,0.35)]'
+            } ${reduceMotion ? '' : 'ff-login-orb-ring-1'}`}
+            style={reduceMotion || !isPageVisible ? { animationPlayState: 'paused' } : undefined}
+          />
+          <div
+            className={`absolute h-[390px] w-[390px] rounded-full border ${
+              isLightMode ? 'border-cyan-400/25' : 'border-[#22D3EE]/16'
+            } ${reduceMotion ? '' : 'ff-login-orb-ring-2'}`}
+            style={reduceMotion || !isPageVisible ? { animationPlayState: 'paused' } : undefined}
+          />
+          <div
+            className={`absolute h-[240px] w-[240px] rounded-full border ${
+              isLightMode ? 'border-violet-300/25' : 'border-[#C4B5FD]/14'
+            }`}
+          />
+        </div>
+      </motion.div>
+
       {/* Ultra-fine Dot Matrix */}
       <div
         className={`absolute inset-0 ${isLightMode ? 'opacity-[0.06]' : 'opacity-[0.035]'}`}

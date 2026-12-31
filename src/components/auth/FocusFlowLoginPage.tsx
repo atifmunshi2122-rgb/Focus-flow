@@ -10,8 +10,9 @@ import {
   Sun,
   Moon,
 } from 'lucide-react';
-import { motion, useMotionValue, useReducedMotion, useSpring } from 'motion/react';
+import { motion, useMotionValue, useSpring } from 'motion/react';
 import { useApp } from '../../context/AppContext.tsx';
+import { useAdaptivePerformance } from '../../lib/adaptivePerformance.ts';
 import { startSoundscape, stopSoundscape } from '../../lib/ambientAudio.ts';
 import { LoginBackground3D } from './LoginBackground3D.tsx';
 import { NeuralOrb } from './NeuralOrb.tsx';
@@ -109,11 +110,11 @@ export const FocusFlowLoginPage: React.FC = () => {
     toggleTheme,
   } = useApp();
 
-  const prefersReducedMotion = useReducedMotion() ?? false;
-  const isDesktopFinePointer = useDesktopFinePointer();
-  const isLowPowerDevice = useIsLowPowerDevice();
-  const isPageVisible = usePageVisibility();
-  const enableInteractive = isDesktopFinePointer && !prefersReducedMotion && !isLowPowerDevice;
+  const {
+    reduceMotion: prefersReducedMotion,
+    isPageVisible,
+    enableInteractive3D: enableInteractive,
+  } = useAdaptivePerformance();
   const isLightMode = resolvedThemeMode === 'light';
 
   // Optional ambient sound (strictly OFF by default, user-controlled, zero autoplay)
@@ -370,9 +371,29 @@ export const FocusFlowLoginPage: React.FC = () => {
                   isLightMode ? 'text-slate-900' : 'text-[#F8FAFC]'
                 }`}
               >
-                Build Your Focus.{' '}
-                <span className="bg-gradient-to-r from-[#8B5CF6] via-[#3B82F6] to-[#22D3EE] bg-clip-text text-transparent">
-                  Level Up Your Life.
+                {['Build', 'Your', 'Focus.'].map((word, idx) => (
+                  <motion.span
+                    key={word}
+                    initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.38, delay: 0.08 + idx * 0.05, ease: [0.22, 1, 0.36, 1] }}
+                    className="inline-block mr-2.5"
+                  >
+                    {word}
+                  </motion.span>
+                ))}
+                <span className="inline-block bg-gradient-to-r from-[#8B5CF6] via-[#3B82F6] to-[#22D3EE] bg-clip-text text-transparent">
+                  {['Level', 'Up', 'Your', 'Life.'].map((word, idx) => (
+                    <motion.span
+                      key={word}
+                      initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: 0.38, delay: 0.24 + idx * 0.05, ease: [0.22, 1, 0.36, 1] }}
+                      className="inline-block mr-2.5 last:mr-0"
+                    >
+                      {word}
+                    </motion.span>
+                  ))}
                 </span>
               </h1>
 
@@ -485,10 +506,11 @@ export const FocusFlowIdReadyScreen: React.FC<FocusFlowIdReadyScreenProps> = ({
   const { showToast, resolvedThemeMode } = useApp();
   const [copied, setCopied] = useState(false);
 
-  const prefersReducedMotion = useReducedMotion() ?? false;
-  const isDesktopFinePointer = useDesktopFinePointer();
-  const isPageVisible = usePageVisibility();
-  const enableInteractive = isDesktopFinePointer && !prefersReducedMotion;
+  const {
+    reduceMotion: prefersReducedMotion,
+    isPageVisible,
+    enableInteractive3D: enableInteractive,
+  } = useAdaptivePerformance();
   const isLightMode = resolvedThemeMode === 'light';
 
   const rawMouseX = useMotionValue(0);

@@ -21,6 +21,7 @@ import {
 import type { Achievement, AchievementRarity } from '../../features/gamification/types.ts';
 import { VIRUS_UI } from './virusTheme.ts';
 import { TrophyArtIcon, resolveTrophyArtVariant } from './TrophyArtIcons.tsx';
+import { COLLECTIBLE_MATERIALS } from './collectibleMaterials.ts';
 
 interface AchievementCardProps {
   achievement: Achievement;
@@ -157,6 +158,7 @@ export default function AchievementCard({
 }: AchievementCardProps) {
   const rarity: AchievementRarity = achievement.rarity || 'common';
   const style = RARITY_STYLES[rarity];
+  const collectible = COLLECTIBLE_MATERIALS[rarity];
   const { safeProgress, safeRequirement, percent, isCompleted } =
     getAchievementProgressStats(achievement);
   const displayedCount = Math.min(safeProgress, safeRequirement);
@@ -172,7 +174,7 @@ export default function AchievementCard({
     <div
       className={`group w-full text-left p-4 ${VIRUS_UI.cardInteractive} ${
         isCompleted
-          ? 'border-violet-400/35 bg-gradient-to-br from-[#101730] via-[#0B1021] to-[#080D1B] shadow-[0_0_24px_-12px_rgba(152,120,255,0.35)]'
+          ? collectible.cardSurfaceClass
           : 'opacity-75 bg-[#070B16]/90 border-[#1A233A]'
       }`}
     >
@@ -182,11 +184,7 @@ export default function AchievementCard({
           onClick={() => onSelect?.(achievement)}
           className={`cursor-pointer w-12 h-12 rounded-xl flex items-center justify-center shrink-0 border ${
             isCompleted
-              ? rarity === 'legendary'
-                ? 'bg-gradient-to-b from-amber-500/15 to-[#0B1020] border-amber-400/35'
-                : rarity === 'epic'
-                  ? 'bg-gradient-to-b from-purple-500/15 to-[#0B1020] border-purple-400/35'
-                  : 'bg-[#0B1020] border-emerald-500/30'
+              ? collectible.iconFrameClass
               : 'bg-[#0E1525] border-[#24324F]'
           }`}
           aria-label={`Inspect ${achievement.title}`}

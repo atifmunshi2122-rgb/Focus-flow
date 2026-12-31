@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { Check, Loader2 } from 'lucide-react';
-import { motion } from 'motion/react';
+import { motion, useMotionValue, useSpring } from 'motion/react';
 
 interface GoogleLoginButtonProps {
   onClick: () => void;
@@ -40,12 +40,36 @@ export const GoogleLoginButton: React.FC<GoogleLoginButtonProps> = ({
   reduceMotion,
   isLightMode = false,
 }) => {
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const magX = useMotionValue(0);
+  const magY = useMotionValue(0);
+  const springX = useSpring(magX, { stiffness: 320, damping: 24 });
+  const springY = useSpring(magY, { stiffness: 320, damping: 24 });
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (reduceMotion || disabled || e.pointerType === 'touch' || !btnRef.current) return;
+    const rect = btnRef.current.getBoundingClientRect();
+    const dx = ((e.clientX - rect.left) / rect.width - 0.5) * 7;
+    const dy = ((e.clientY - rect.top) / rect.height - 0.5) * 5;
+    magX.set(dx);
+    magY.set(dy);
+  };
+
+  const handlePointerLeave = () => {
+    magX.set(0);
+    magY.set(0);
+  };
+
   return (
     <motion.button
+      ref={btnRef}
       type="button"
       onClick={onClick}
+      onPointerMove={handlePointerMove}
+      onPointerLeave={handlePointerLeave}
       disabled={disabled}
-      whileHover={disabled || reduceMotion ? undefined : { y: -1.5, scale: 1.008 }}
+      style={reduceMotion ? undefined : { x: springX, y: springY }}
+      whileHover={disabled || reduceMotion ? undefined : { scale: 1.008 }}
       whileTap={disabled || reduceMotion ? undefined : { scale: 0.985 }}
       transition={{ type: 'spring', stiffness: 420, damping: 28 }}
       className={`group/google relative flex w-full min-h-[48px] items-center justify-center gap-3 overflow-hidden rounded-2xl px-5 py-3.5 text-sm font-semibold transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer ${
