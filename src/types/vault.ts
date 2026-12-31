@@ -173,6 +173,8 @@ export interface VaultSettlementCalculation {
   creditorUid: string | null;
   creditorName: string | null;
   settled: boolean;
+  unresolvedExpenseCount?: number;
+  unresolvedExpenseIds?: string[];
 }
 
 export interface VaultMilestone {
@@ -192,5 +194,7 @@ export interface VaultSummary {
   settlement: VaultSettlementCalculation | null;
   milestones: VaultMilestone[];
   recentActivity: VaultActivity[];
+  reversedContributionIds?: string[];
+  reversedExpenseIds?: string[];
 }
 

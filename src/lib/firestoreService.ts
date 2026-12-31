@@ -12,6 +12,7 @@ import {
   orderBy,
   limit,
   startAfter,
+  documentId,
   onSnapshot,
   serverTimestamp,
   Timestamp,
@@ -4339,7 +4340,14 @@ export const firestoreService = {
         getDocs(collection(db, `sharedVaults/${vaultId}/contributions`)),
         getDocs(collection(db, `sharedVaults/${vaultId}/expenses`)),
         getDocs(collection(db, `sharedVaults/${vaultId}/settlements`)),
-        getDocs(query(collection(db, `sharedVaults/${vaultId}/activity`), orderBy('timestamp', 'desc'), limit(30))),
+        getDocs(
+          query(
+            collection(db, `sharedVaults/${vaultId}/activity`),
+            orderBy('timestamp', 'desc'),
+            orderBy(documentId(), 'desc'),
+            limit(30)
+          )
+        ),
       ]);
 
       const members = (membersSnap as any).docs.map((d: any) => d.data() as VaultMember);
@@ -4406,8 +4414,8 @@ export const firestoreService = {
     };
 
     try {
-      await setDoc(doc(db, 'sharedVaults', vaultId), stripUndefined({ ...vault }));
       const batch = writeBatch(db);
+      batch.set(doc(db, 'sharedVaults', vaultId), stripUndefined({ ...vault }));
       batch.set(doc(db, `sharedVaults/${vaultId}/members`, user.uid), stripUndefined({ ...creatorMember }));
       batch.set(doc(db, `sharedVaults/${vaultId}/activity`, activity.id), stripUndefined({ ...activity }));
       await batch.commit();
@@ -4677,6 +4685,7 @@ export const firestoreService = {
       description: `${contribution.contributorName} contributed savings`,
       amountPaise: contribution.amountPaise,
       timestamp: nowIso,
+      metadata: { contributionId: contribution.id },
     };
 
     try {
@@ -4737,6 +4746,7 @@ export const firestoreService = {
           description: `Contribution was reversed: ${safeReason}`,
           amountPaise: contribution.amountPaise,
           timestamp: nowIso,
+          metadata: { contributionId: contribution.id },
         };
 
         tx.update(contribRef, {
@@ -4804,6 +4814,7 @@ export const firestoreService = {
       description: `${expense.payerName} paid for "${expense.description}"`,
       amountPaise: expense.amountPaise,
       timestamp: nowIso,
+      metadata: { expenseId: expense.id },
     };
 
     try {
@@ -4886,11 +4897,28 @@ export const firestoreService = {
     vault.updatedAt = nowIso;
 
     try {
-      await setDoc(
+      const activityId = `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const ratioSummary = Object.entries(targetRatio)
+        .map(([uid, pct]) => `${uid === user.uid ? (user.displayName || 'You') : 'Partner'}: ${pct}%`)
+        .join(' / ');
+      const activity: VaultActivity = {
+        id: activityId,
+        vaultId,
+        actorUid: user.uid,
+        actorName: user.displayName || 'Member',
+        type: 'ratio_updated',
+        title: 'Contribution Ratio Updated',
+        description: `${user.displayName || 'Member'} updated target ratio (${ratioSummary})`,
+        timestamp: nowIso,
+      };
+      const batch = writeBatch(db);
+      batch.set(
         vaultRef,
         { targetRatio, updatedAt: nowIso, updatedAtTimestamp: serverTimestamp() },
         { merge: true }
       );
+      batch.set(doc(db, `sharedVaults/${vaultId}/activity`, activityId), stripUndefined({ ...activity }));
+      await batch.commit();
       return vault;
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `sharedVaults/${vaultId}`);
@@ -4944,6 +4972,7 @@ export const firestoreService = {
           description: `Expense was reversed: ${reversalReason}`,
           amountPaise: expense.amountPaise,
           timestamp: nowIso,
+          metadata: { expenseId: expense.id },
         };
 
         tx.update(expRef, {
@@ -5136,19 +5165,29 @@ export const firestoreService = {
   async getVaultActivityPage(
     vaultId: string,
     pageSize = 30,
-    cursorTimestamp?: string
-  ): Promise<{ items: VaultActivity[]; nextCursor: string | null }> {
+    cursor?: { timestamp: string; id: string }
+  ): Promise<{ items: VaultActivity[]; nextCursor: { timestamp: string; id: string } | null }> {
     const safeLimit = Math.max(1, Math.min(100, Math.floor(pageSize)));
     const actCol = collection(db, `sharedVaults/${vaultId}/activity`);
-    const q = cursorTimestamp
-      ? query(actCol, orderBy('timestamp', 'desc'), startAfter(cursorTimestamp), limit(safeLimit))
-      : query(actCol, orderBy('timestamp', 'desc'), limit(safeLimit));
+    const q = cursor
+      ? query(
+          actCol,
+          orderBy('timestamp', 'desc'),
+          orderBy(documentId(), 'desc'),
+          startAfter(cursor.timestamp, cursor.id),
+          limit(safeLimit)
+        )
+      : query(actCol, orderBy('timestamp', 'desc'), orderBy(documentId(), 'desc'), limit(safeLimit));
     const snap = await getDocs(q);
-    const items = snap.docs.map((d) => d.data() as VaultActivity);
+    const items = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Record<string, unknown>) }) as VaultActivity);
+    const lastDoc = snap.docs[snap.docs.length - 1];
     const last = items[items.length - 1];
     return {
       items,
-      nextCursor: items.length === safeLimit && last?.timestamp ? last.timestamp : null,
+      nextCursor:
+        items.length === safeLimit && last?.timestamp && lastDoc?.id
+          ? { timestamp: last.timestamp, id: lastDoc.id }
+          : null,
     };
   },
 
@@ -5246,10 +5285,15 @@ export const firestoreService = {
         handleErr
       ),
       onSnapshot(
-        query(collection(db, `sharedVaults/${vaultId}/activity`), orderBy('timestamp', 'desc'), limit(30)),
+        query(
+          collection(db, `sharedVaults/${vaultId}/activity`),
+          orderBy('timestamp', 'desc'),
+          orderBy(documentId(), 'desc'),
+          limit(30)
+        ),
         (snap) => {
           loaded.activities = true;
-          activities = snap.docs.map((d) => d.data() as VaultActivity);
+          activities = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Record<string, unknown>) }) as VaultActivity);
           emitIfReady();
         },
         handleErr

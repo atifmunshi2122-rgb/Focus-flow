@@ -2712,7 +2712,7 @@ service cloud.firestore {
       // Subcollection: members
       match /members/{memberUid} {
         function isCreatorOfVault(vId) {
-          let v = getVaultDoc(vId);
+          let v = getVaultDocAfter(vId);
           return v != null
             && ('memberUids' in v.data)
             && (request.auth.uid in v.data.memberUids)
@@ -2943,26 +2943,22 @@ service cloud.firestore {
 
         function isValidExpenseMemberShares(shares, memberUids, amountPaise) {
           return shares is map
-            && shares.size() >= 1
-            && shares.size() <= 2
             && shares.keys().hasOnly(memberUids)
             && (
               (
-                shares.size() == 1
-                && (
-                  (memberUids.size() >= 1 && (memberUids[0] in shares) && isNonNegativePaise(shares[memberUids[0]]) && shares[memberUids[0]] <= amountPaise)
-                  || (memberUids.size() == 2 && (memberUids[1] in shares) && isNonNegativePaise(shares[memberUids[1]]) && shares[memberUids[1]] <= amountPaise)
-                )
+                memberUids.size() == 1
+                && shares.size() == 1
+                && (memberUids[0] in shares)
+                && isNonNegativePaise(shares[memberUids[0]])
+                && shares[memberUids[0]] == amountPaise
               )
               || (
-                shares.size() == 2
-                && memberUids.size() == 2
+                memberUids.size() == 2
+                && shares.size() == 2
                 && (memberUids[0] in shares)
                 && (memberUids[1] in shares)
                 && isNonNegativePaise(shares[memberUids[0]])
                 && isNonNegativePaise(shares[memberUids[1]])
-                && shares[memberUids[0]] <= amountPaise
-                && shares[memberUids[1]] <= amountPaise
                 && (shares[memberUids[0]] + shares[memberUids[1]] == amountPaise)
               )
             );
@@ -2993,7 +2989,8 @@ service cloud.firestore {
           && isIsoDate(request.resource.data.date)
           && isNonEmptyString(request.resource.data.description, 256)
           && request.resource.data.splitMode in ['equal', 'custom', 'ratio']
-          && (!('memberShares' in request.resource.data) || isValidExpenseMemberShares(request.resource.data.memberShares, getVaultDoc(vaultId).data.memberUids, request.resource.data.amountPaise))
+          && ('memberShares' in request.resource.data)
+          && isValidExpenseMemberShares(request.resource.data.memberShares, getVaultDoc(vaultId).data.memberUids, request.resource.data.amountPaise)
           && (!('createdAt' in request.resource.data) || isIsoDate(request.resource.data.createdAt));
         allow update: if isValidExpenseReversal(vaultId);
         allow delete: if false;
@@ -3034,7 +3031,7 @@ service cloud.firestore {
           && isIsoDate(request.resource.data.timestamp)
           && (!('serverTimestamp' in request.resource.data) || request.resource.data.serverTimestamp == request.time)
           && (!('metadata' in request.resource.data) || (request.resource.data.metadata is map && request.resource.data.metadata.size() <= 16))
-          && (isMemberOfVault(vaultId) || isMemberOfVaultAfter(vaultId));
+          && (isActiveMemberOfVault(vaultId) || (isMemberOfVaultAfter(vaultId) && getVaultDocAfter(vaultId).data.status == 'active'));
         allow update, delete: if false;
       }
     }

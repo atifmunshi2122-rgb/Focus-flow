@@ -58,6 +58,46 @@ test('VaultIntelligence: odd paise, 60/40, 70/30, custom, partial/full/bidirecti
   assert.equal(c1.creditorUid, 'u_a');
   assert.equal(c1.netBalancePaise, 40_000);
 
+  // Legacy expense missing memberShares must fall back to 50/50 split (₹100 paid by A -> B owes ₹50, NOT ₹100)
+  const legacyNoShares = [
+    {
+      id: 'e_legacy', vaultId: 'v1', paidByUid: 'u_a', payerName: 'Alice', amountPaise: 10_000,
+      description: 'Legacy', date: '2026-12-01', splitMode: 'equal',
+      createdAt: '2026-12-01T00:00:00.000Z', status: 'active',
+    } as unknown as VaultExpense,
+  ];
+  const cLegacy = computeVaultSettlement(members, legacyNoShares, []);
+  assert.ok(cLegacy);
+  assert.equal(cLegacy.debtorUid, 'u_b');
+  assert.equal(cLegacy.netBalancePaise, 5_000);
+
+  // Partial/forged single-key memberShares must NOT zero out the missing partner's share
+  const partialShares = [
+    {
+      id: 'e_partial', vaultId: 'v1', paidByUid: 'u_a', payerName: 'Alice', amountPaise: 100_000,
+      description: 'Partial', date: '2026-12-01', splitMode: 'equal',
+      memberShares: { u_a: 10_000 }, createdAt: '2026-12-01T00:00:00.000Z', status: 'active',
+    } as unknown as VaultExpense,
+  ];
+  const cPartial = computeVaultSettlement(members, partialShares, []);
+  assert.ok(cPartial);
+  assert.equal(cPartial.debtorUid, 'u_b');
+  assert.equal(cPartial.netBalancePaise, 50_000);
+
+  // Legacy custom/ratio expense without valid memberShares MUST be marked needs_review & excluded (NOT guessed 50/50)
+  const legacyCustom = [
+    {
+      id: 'e_legacy_custom', vaultId: 'v1', paidByUid: 'u_a', payerName: 'Alice', amountPaise: 100_000,
+      description: 'Legacy Custom', date: '2026-12-01', splitMode: 'custom',
+      createdAt: '2026-12-01T00:00:00.000Z', status: 'active',
+    } as unknown as VaultExpense,
+  ];
+  const cUnresolved = computeVaultSettlement(members, legacyCustom, []);
+  assert.ok(cUnresolved);
+  assert.equal(cUnresolved.netBalancePaise, 0);
+  assert.equal(cUnresolved.unresolvedExpenseCount, 1);
+  assert.deepEqual(cUnresolved.unresolvedExpenseIds, ['e_legacy_custom']);
+
   // Partial settlement ₹150 + second ₹250 -> settled
   const settles: VaultSettlement[] = [
     { id: 's1', vaultId: 'v1', fromUid: 'u_b', fromName: 'Bob', toUid: 'u_a', toName: 'Alice', amountPaise: 15_000, date: '2026-12-03', notes: 'Part 1', createdAt: '2026-12-03T00:00:00.000Z' },
@@ -118,6 +158,33 @@ test('Guest/Local dbService enforces reversal ownership, settlement debtor/cap, 
     () => dbService.recordVaultSettlement(created.id, { id: 'guest_a', name: 'Alice' }, { toUid: 'guest_b', amountPaise: 10_000 }),
     /Only the current debtor/
   );
+
+  // Legacy unresolved custom expense blocks dbService settlement with NEEDS_REVIEW_EXPENSES until resolved
+  (dbService as any).db.vaultExpenses.push({
+    id: 'e_local_needs_review',
+    vaultId: created.id,
+    paidByUid: 'guest_a',
+    payerName: 'Alice',
+    amountPaise: 4_000,
+    description: 'Legacy custom',
+    date: '2026-12-30',
+    splitMode: 'custom',
+    createdAt: new Date().toISOString(),
+    status: 'active',
+  });
+  assert.throws(
+    () => dbService.recordVaultSettlement(created.id, { id: 'guest_b', name: 'Bob' }, { toUid: 'guest_a', amountPaise: 5_000 }),
+    (err: any) => err?.code === 'NEEDS_REVIEW_EXPENSES'
+  );
+  // Resolve by reversing the legacy expense -> settlement allowed again
+  dbService.reverseVaultExpense(created.id, 'e_local_needs_review', 'guest_a');
+
+  // Authoritative reversedContributionIds & reversedExpenseIds populated in summary even without reversal activity metadata
+  const summary = dbService.getVaultSummary(created.id, 'guest_a');
+  assert.ok(summary);
+  assert.equal((summary.reversedContributionIds || []).includes(cA.id), true);
+  assert.equal((summary.reversedExpenseIds || []).includes('e_local_needs_review'), true);
+  assert.equal((summary.reversedExpenseIds || []).includes(eA.id), false);
   // Overpayment rejected
   assert.throws(
     () => dbService.recordVaultSettlement(created.id, { id: 'guest_b', name: 'Bob' }, { toUid: 'guest_a', amountPaise: 30_000 }),
@@ -134,4 +201,164 @@ test('Guest/Local dbService enforces reversal ownership, settlement debtor/cap, 
     () => dbService.recordVaultSettlement(created.id, { id: 'guest_b', name: 'Bob' }, { toUid: 'guest_a', amountPaise: 15_000 }),
     /archived vault/
   );
+});
+
+test('Settlement HTTP route enforces verified auth, ignores forged body.fromUid, and rejects outsiders', async () => {
+  const app = (await import('../server/serverless.ts')).default;
+  const createValidToken = (uid: string) => {
+    const h = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+    const now = Math.floor(Date.now() / 1000);
+    const p = Buffer.from(
+      JSON.stringify({
+        sub: uid,
+        user_id: uid,
+        email: `${uid}@example.com`,
+        aud: 'test-rules-project',
+        iss: 'https://securetoken.google.com/test-rules-project',
+        iat: now,
+        exp: now + 3600,
+      })
+    ).toString('base64url');
+    return `${h}.${p}.`;
+  };
+  const server = app.listen(0);
+  const port = (server.address() as any).port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. Invalid bearer token -> 401; unauthenticated non-prod guest fallback -> cannot touch cloud vaults (400 Vault not found in local dbService)
+    const badAuth = await fetch(`${baseUrl}/api/joint-vaults/v_fake/settlements`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer invalid.jwt.token' },
+      body: JSON.stringify({ toUid: 'u_a', amountPaise: 100 }),
+    });
+    assert.equal(badAuth.status, 401);
+
+    const noAuth = await fetch(`${baseUrl}/api/joint-vaults/v_fake/settlements`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ toUid: 'u_a', amountPaise: 100 }),
+    });
+    assert.equal(noAuth.status === 401 || noAuth.status === 400, true);
+
+    // 2. Spoofed fromUid in body while authenticated as u_creditor -> forged fromUid ignored
+    const tokCred = createValidToken('u_creditor');
+    const spoofRes = await fetch(`${baseUrl}/api/joint-vaults/v_fake/settlements`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokCred}` },
+      body: JSON.stringify({ fromUid: 'u_debtor', toUid: 'u_creditor', amountPaise: 100 }),
+    });
+    assert.equal(spoofRes.status, 400); // Self-recipient against auth.userId ('u_creditor')
+
+    // 3. Authenticated outsider -> fails closed (503 when Admin creds absent locally, 403 in Firestore)
+    const tokOut = createValidToken('u_outsider');
+    const outRes = await fetch(`${baseUrl}/api/joint-vaults/v_fake/settlements`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokOut}` },
+      body: JSON.stringify({ toUid: 'u_creditor', amountPaise: 100 }),
+    });
+    assert.equal(outRes.status >= 400, true);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('Production REST reverseVaultExpense rejects archived vaults & getVaultSummary fails fast on >1000 pages (PAGINATION_TRUNCATED)', async () => {
+  const { generateKeyPairSync } = await import('node:crypto');
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+
+  const savedSa = process.env.FIREBASE_SERVICE_ACCOUNT;
+  const savedEmu = process.env.FIRESTORE_EMULATOR_HOST;
+  const savedFetch = globalThis.fetch;
+
+  process.env.FIREBASE_SERVICE_ACCOUNT = JSON.stringify({
+    project_id: 'mock-prod-proj',
+    client_email: 'mock-sa@mock-prod-proj.iam.gserviceaccount.com',
+    private_key: pem,
+  });
+  delete process.env.FIRESTORE_EMULATOR_HOST;
+
+  const { vaultBackendService } = await import('../server/vaultBackendService.ts');
+  let rolledBack = false;
+  let memberPagesFetched = 0;
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes('oauth2.googleapis.com/token')) {
+      return new Response(JSON.stringify({ access_token: 'mock-oauth-token', expires_in: 3600 }), { status: 200 });
+    }
+    if (url.includes(':beginTransaction')) {
+      return new Response(JSON.stringify({ transaction: 'mock-tx-1' }), { status: 200 });
+    }
+    if (url.includes(':rollback')) {
+      rolledBack = true;
+      return new Response(JSON.stringify({}), { status: 200 });
+    }
+    if (url.includes('/sharedVaults/v_arch_rest?transaction=')) {
+      return new Response(
+        JSON.stringify({
+          name: 'projects/mock-prod-proj/databases/(default)/documents/sharedVaults/v_arch_rest',
+          fields: {
+            id: { stringValue: 'v_arch_rest' },
+            status: { stringValue: 'archived' },
+            memberUids: { arrayValue: { values: [{ stringValue: 'u_a' }, { stringValue: 'u_b' }] } },
+          },
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes('/sharedVaults/v_huge_rest?')) {
+      // Wait: getVaultSummary fetches /sharedVaults/v_huge_rest without query string
+    }
+    if (url.endsWith('/sharedVaults/v_huge_rest')) {
+      return new Response(
+        JSON.stringify({
+          name: 'projects/mock-prod-proj/databases/(default)/documents/sharedVaults/v_huge_rest',
+          fields: {
+            id: { stringValue: 'v_huge_rest' },
+            status: { stringValue: 'active' },
+            memberUids: { arrayValue: { values: [{ stringValue: 'u_a' }] } },
+            targetPaise: { integerValue: '10000' },
+          },
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes('/sharedVaults/v_huge_rest/members')) {
+      memberPagesFetched += 1;
+      return new Response(
+        JSON.stringify({
+          documents: [],
+          nextPageToken: `page_${memberPagesFetched + 1}`,
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes('/sharedVaults/v_huge_rest/')) {
+      return new Response(JSON.stringify({ documents: [] }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ error: `Unexpected URL: ${url}` }), { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    // 1. Production REST reverseVaultExpense must reject archived vault inside transaction & rollback
+    await assert.rejects(
+      () => vaultBackendService.reverseVaultExpense('v_arch_rest', 'exp_1', { id: 'u_a' }),
+      (err: any) => err?.code === 'VAULT_NOT_ACTIVE' && err?.status === 400
+    );
+    assert.equal(rolledBack, true, 'Transaction must be rolled back on archived vault rejection');
+
+    // 2. getVaultSummary must fail fast with PAGINATION_TRUNCATED at 1,000-page ceiling
+    await assert.rejects(
+      () => vaultBackendService.getVaultSummary('v_huge_rest', 'u_a'),
+      (err: any) => err?.code === 'PAGINATION_TRUNCATED' && err?.status === 500
+    );
+    assert.equal(memberPagesFetched, 1000);
+  } finally {
+    globalThis.fetch = savedFetch;
+    if (savedSa === undefined) delete process.env.FIREBASE_SERVICE_ACCOUNT;
+    else process.env.FIREBASE_SERVICE_ACCOUNT = savedSa;
+    if (savedEmu !== undefined) process.env.FIRESTORE_EMULATOR_HOST = savedEmu;
+  }
 });

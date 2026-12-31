@@ -1241,6 +1241,55 @@ export class VaultBackendService {
       return dbService.reverseVaultExpense(vaultId, expenseId, user.id);
     }
 
+    if (process.env.FIRESTORE_EMULATOR_HOST) {
+      const adminDb = getAdminFirestore();
+      const vRef = adminDb.collection('sharedVaults').doc(vaultId);
+      const eRef = vRef.collection('expenses').doc(expenseId);
+      return adminDb.runTransaction(async (tx) => {
+        const vSnap = await tx.get(vRef);
+        if (!vSnap.exists) throw new VaultServiceError('Vault not found', 404, 'VAULT_NOT_FOUND');
+        const vData = (vSnap.data() || {}) as any;
+        const members: string[] = Array.isArray(vData.memberUids) ? vData.memberUids : [];
+        if (!members.includes(user.id)) {
+          throw new VaultServiceError('User is not an active member of this vault', 403, 'NOT_A_MEMBER');
+        }
+        if (vData.status !== 'active') {
+          throw new VaultServiceError('Cannot reverse expenses in an archived or inactive vault', 400, 'VAULT_NOT_ACTIVE');
+        }
+        const eSnap = await tx.get(eRef);
+        if (!eSnap.exists) throw new VaultServiceError('Expense not found', 404, 'EXPENSE_NOT_FOUND');
+        const eData = (eSnap.data() || {}) as any;
+        if (eData.paidByUid !== user.id) {
+          throw new VaultServiceError('Only the member who paid this expense can reverse it', 403, 'FORBIDDEN');
+        }
+        if (eData.status === 'reversed') {
+          throw new VaultServiceError('Expense has already been reversed', 400, 'ALREADY_REVERSED');
+        }
+        const nowIso = new Date().toISOString();
+        const activityId = `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const actRef = vRef.collection('activity').doc(activityId);
+        tx.update(eRef, {
+          status: 'reversed',
+          reversedAt: nowIso,
+          reversedByUid: user.id,
+          reversalReason: reason || 'Reversed by member',
+          updatedAt: nowIso,
+        });
+        tx.set(actRef, {
+          id: activityId,
+          vaultId,
+          actorUid: user.id,
+          actorName: 'Member',
+          type: 'expense_reversed',
+          title: 'Joint Expense Reversed',
+          description: reason || 'Expense was reversed',
+          timestamp: nowIso,
+          metadata: { expenseId },
+        });
+        return { ...eData, status: 'reversed', reversedAt: nowIso, reversedByUid: user.id };
+      });
+    }
+
     const sa = this.ensureConfigured(user.isGuest);
     const token = await getGoogleOAuthAccessToken(sa);
     const projectId = resolveProjectId(sa);
@@ -1266,6 +1315,10 @@ export class VaultBackendService {
       if (!memberUids.includes(user.id)) {
         await rollbackFirestoreTransaction(token, baseUrl, txId);
         throw new VaultServiceError('User is not an active member of this vault', 403, 'NOT_A_MEMBER');
+      }
+      if (vaultData.status !== 'active') {
+        await rollbackFirestoreTransaction(token, baseUrl, txId);
+        throw new VaultServiceError('Cannot reverse expenses in an archived or inactive vault', 400, 'VAULT_NOT_ACTIVE');
       }
 
       // 2. Verify expense exists, belongs to payer, and is not already reversed within transaction
@@ -1316,6 +1369,7 @@ export class VaultBackendService {
               title: { stringValue: 'Joint Expense Reversed' },
               description: { stringValue: reason || 'Expense was reversed' },
               timestamp: { stringValue: nowIso },
+              metadata: { mapValue: { fields: { expenseId: { stringValue: expenseId } } } },
             },
           },
         },
@@ -1359,11 +1413,12 @@ export class VaultBackendService {
       const vault = fromFirestoreDoc(vDoc) as JointVault;
       if (!vault.memberUids || !vault.memberUids.includes(userId)) return null;
 
-      // Fetch subcollections in parallel, following nextPageToken so vaults with >100 docs are never truncated
+      // Fetch subcollections in parallel, following nextPageToken until complete (never silently truncate)
       const fetchList = async (col: string): Promise<any[]> => {
         const allDocs: any[] = [];
         let pageToken = '';
         let pages = 0;
+        const maxPages = 1000;
         do {
           const qs = pageToken
             ? `?pageSize=100&pageToken=${encodeURIComponent(pageToken)}`
@@ -1383,7 +1438,14 @@ export class VaultBackendService {
           }
           pageToken = typeof data.nextPageToken === 'string' ? data.nextPageToken : '';
           pages++;
-        } while (pageToken && pages < 50);
+        } while (pageToken && pages < maxPages);
+        if (pageToken) {
+          throw new VaultServiceError(
+            `Vault ${col} exceeded ${maxPages * 100} documents; refusing to return truncated summary.`,
+            500,
+            'PAGINATION_TRUNCATED'
+          );
+        }
         return allDocs;
       };
 
@@ -1396,14 +1458,12 @@ export class VaultBackendService {
       ]);
 
       const activeMembers = (members as VaultMember[]).filter((m) => m.status === 'active');
-      const activeContributions = (contributions as VaultContribution[]).filter((c) => c.status === 'active');
-      const activeExpenses = (expenses as VaultExpense[]).filter((e) => e.status === 'active');
 
       return buildVaultSummary(
         vault,
         activeMembers,
-        activeContributions,
-        activeExpenses,
+        contributions as VaultContribution[],
+        expenses as VaultExpense[],
         settlements as VaultSettlement[],
         activities as VaultActivity[]
       );
@@ -1508,6 +1568,13 @@ export class VaultBackendService {
       const settlements = settlementsSnap.docs.map((d) => d.data() as VaultSettlement);
       const calc = computeVaultSettlement(activeMembers, expenses, settlements);
 
+      if (calc && (calc.unresolvedExpenseCount || 0) > 0) {
+        throw new VaultServiceError(
+          'Cannot record settlement while legacy expenses require share review (needs_review).',
+          409,
+          'NEEDS_REVIEW_EXPENSES'
+        );
+      }
       if (!calc || calc.settled || calc.netBalancePaise === 0) {
         throw new VaultServiceError('No outstanding debt remains to settle', 409, 'ALREADY_SETTLED');
       }
@@ -1565,6 +1632,7 @@ export class VaultBackendService {
 
       tx.set(settleRef, settlement, { merge: false });
       tx.set(vaultRef.collection('activity').doc(actId), activity, { merge: false });
+      tx.update(vaultRef, { updatedAt: nowIso });
 
       return { settlement, idempotent: false };
     });
