@@ -4376,15 +4376,23 @@ export const firestoreService = {
   ): Promise<JointVault> {
     const nowIso = new Date().toISOString();
     const vaultId = `vlt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    const currency = data.currency || 'INR';
+    const allowedCurrencies = ['INR', 'USD', 'EUR', 'GBP'] as const;
+    const currency = allowedCurrencies.includes(data.currency as any) ? data.currency! : 'INR';
+    const safeName = (data.name || '').trim().slice(0, 128) || 'Couple Vault';
+    const safeDesc = (data.description || '').trim().slice(0, 512);
+    const safeTargetPaise = Math.max(1, Math.round(data.targetPaise));
+    const safeMonthlyPaise = Math.max(
+      0,
+      Math.round(data.monthlyTargetPaise !== undefined ? data.monthlyTargetPaise : safeTargetPaise / 10)
+    );
 
     const vault: JointVault = {
       id: vaultId,
-      name: data.name.trim(),
-      description: (data.description || '').trim(),
+      name: safeName,
+      description: safeDesc,
       currency,
-      targetPaise: data.targetPaise,
-      monthlyTargetPaise: data.monthlyTargetPaise || Math.round(data.targetPaise / 10),
+      targetPaise: safeTargetPaise,
+      monthlyTargetPaise: safeMonthlyPaise,
       createdBy: user.uid,
       memberUids: [user.uid],
       targetRatio: data.targetRatio && isValidRatio(data.targetRatio, [user.uid]) ? data.targetRatio : { [user.uid]: 100 },
@@ -4393,10 +4401,11 @@ export const firestoreService = {
       updatedAt: nowIso,
     };
 
+    const creatorName = (user.displayName || '').trim().slice(0, 128) || 'Vault Creator';
     const creatorMember: VaultMember = {
       uid: user.uid,
-      email: user.email || `${user.uid}@focusflow.app`,
-      name: user.displayName || 'Vault Creator',
+      email: (user.email || '').trim().slice(0, 256) || `${user.uid}@focusflow.app`,
+      name: creatorName,
       role: 'creator',
       status: 'active',
       joinedAt: nowIso,

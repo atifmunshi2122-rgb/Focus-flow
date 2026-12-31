@@ -52,6 +52,8 @@ import {
 
 interface CreateJointVaultModalProps {
   isOpen: boolean;
+  isCreating?: boolean;
+  createError?: string | null;
   onClose: () => void;
   onSubmit: (e: React.FormEvent) => void;
   currency: string;
@@ -67,6 +69,8 @@ interface CreateJointVaultModalProps {
 
 const CreateJointVaultModal: React.FC<CreateJointVaultModalProps> = ({
   isOpen,
+  isCreating = false,
+  createError = null,
   onClose,
   onSubmit,
   currency,
@@ -81,6 +85,11 @@ const CreateJointVaultModal: React.FC<CreateJointVaultModalProps> = ({
 }) => (
   <ThemeModal isOpen={isOpen} onClose={onClose} title="Create Couple Joint Vault">
     <form onSubmit={onSubmit} className="space-y-4">
+      {createError && (
+        <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-400">
+          {createError}
+        </div>
+      )}
       <div>
         <label className="text-xs font-semibold text-[var(--ff-text-secondary)] block mb-1">Vault Name *</label>
         <ThemeInput
@@ -122,11 +131,11 @@ const CreateJointVaultModal: React.FC<CreateJointVaultModalProps> = ({
         />
       </div>
       <div className="pt-2 flex justify-end gap-2">
-        <ThemeButton variant="secondary" size="sm" type="button" onClick={onClose}>
+        <ThemeButton variant="secondary" size="sm" type="button" disabled={isCreating} onClick={onClose}>
           Cancel
         </ThemeButton>
-        <ThemeButton variant="primary" size="sm" type="submit">
-          Create Vault
+        <ThemeButton variant="primary" size="sm" type="submit" disabled={isCreating}>
+          {isCreating ? 'Creating Vault...' : 'Create Vault'}
         </ThemeButton>
       </div>
     </form>
@@ -222,6 +231,8 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
 
   // Modals
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  const [isCreatingVault, setIsCreatingVault] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
   const [isJoinModalOpen, setIsJoinModalOpen] = useState(false);
   const [isJoining, setIsJoining] = useState(false);
   const [joinError, setJoinError] = useState<string | null>(null);
@@ -373,16 +384,26 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
   // Handlers
   const handleCreateVault = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isCreatingVault) return;
+    setCreateError(null);
+    const trimmedName = createName.trim();
+    if (!trimmedName) {
+      setCreateError('Please enter a valid vault name.');
+      showToast('Please enter a valid vault name', 'error');
+      return;
+    }
     const targetPaise = parseCurrencyInput(createTarget);
     if (targetPaise <= 0) {
+      setCreateError('Please enter a valid savings target amount.');
       showToast('Please enter a valid savings target amount', 'error');
       return;
     }
-    const monthlyPaise = createMonthly ? parseCurrencyInput(createMonthly) : Math.round(targetPaise / 10);
+    const monthlyPaise = createMonthly ? Math.max(0, parseCurrencyInput(createMonthly)) : Math.round(targetPaise / 10);
 
+    setIsCreatingVault(true);
     try {
       const created = await api.createJointVault({
-        name: createName.trim(),
+        name: trimmedName,
         description: createDesc.trim(),
         targetPaise,
         monthlyTargetPaise: monthlyPaise,
@@ -394,10 +415,15 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
       setCreateDesc('');
       setCreateTarget('');
       setCreateMonthly('');
+      setCreateError(null);
       setSelectedVaultId(created.id);
       loadVaults();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to create vault', 'error');
+      const msg = err instanceof Error ? err.message : 'Failed to create vault';
+      setCreateError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setIsCreatingVault(false);
     }
   };
 
@@ -755,7 +781,14 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
         </ThemeCard>
         <CreateJointVaultModal
           isOpen={isCreateModalOpen}
-          onClose={() => setIsCreateModalOpen(false)}
+          isCreating={isCreatingVault}
+          createError={createError}
+          onClose={() => {
+            if (!isCreatingVault) {
+              setIsCreateModalOpen(false);
+              setCreateError(null);
+            }
+          }}
           onSubmit={handleCreateVault}
           currency={currency}
           createName={createName}
@@ -812,58 +845,27 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
         </ThemeCard>
 
         {/* Create Modal */}
-        <ThemeModal isOpen={isCreateModalOpen} onClose={() => setIsCreateModalOpen(false)} title="Create Couple Joint Vault">
-          <form onSubmit={handleCreateVault} className="space-y-4">
-            <div>
-              <label className="text-xs font-semibold text-[var(--ff-text-secondary)] block mb-1">Vault Name *</label>
-              <ThemeInput
-                required
-                placeholder="e.g. Dream House Downpayment, Euro Trip"
-                value={createName}
-                onChange={(e) => setCreateName(e.target.value)}
-              />
-            </div>
-            <div>
-              <label className="text-xs font-semibold text-[var(--ff-text-secondary)] block mb-1">Savings Goal ({currency}) *</label>
-              <ThemeInput
-                required
-                type="number"
-                min="1"
-                step="any"
-                placeholder="e.g. 50000"
-                value={createTarget}
-                onChange={(e) => setCreateTarget(e.target.value)}
-              />
-            </div>
-            <div>
-              <label className="text-xs font-semibold text-[var(--ff-text-secondary)] block mb-1">Monthly Target ({currency}) (Optional)</label>
-              <ThemeInput
-                type="number"
-                min="0"
-                step="any"
-                placeholder="e.g. 5000"
-                value={createMonthly}
-                onChange={(e) => setCreateMonthly(e.target.value)}
-              />
-            </div>
-            <div>
-              <label className="text-xs font-semibold text-[var(--ff-text-secondary)] block mb-1">Description (Optional)</label>
-              <ThemeInput
-                placeholder="What are you both saving towards?"
-                value={createDesc}
-                onChange={(e) => setCreateDesc(e.target.value)}
-              />
-            </div>
-            <div className="pt-2 flex justify-end gap-2">
-              <ThemeButton variant="secondary" size="sm" type="button" onClick={() => setIsCreateModalOpen(false)}>
-                Cancel
-              </ThemeButton>
-              <ThemeButton variant="primary" size="sm" type="submit">
-                Create Vault
-              </ThemeButton>
-            </div>
-          </form>
-        </ThemeModal>
+        <CreateJointVaultModal
+          isOpen={isCreateModalOpen}
+          isCreating={isCreatingVault}
+          createError={createError}
+          onClose={() => {
+            if (!isCreatingVault) {
+              setIsCreateModalOpen(false);
+              setCreateError(null);
+            }
+          }}
+          onSubmit={handleCreateVault}
+          currency={currency}
+          createName={createName}
+          setCreateName={setCreateName}
+          createTarget={createTarget}
+          setCreateTarget={setCreateTarget}
+          createMonthly={createMonthly}
+          setCreateMonthly={setCreateMonthly}
+          createDesc={createDesc}
+          setCreateDesc={setCreateDesc}
+        />
 
         {/* Join Modal */}
         <ThemeModal
@@ -1055,66 +1057,77 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
           </ThemeCard>
         </MotionStaggerItem>
 
-        {/* Member A Breakdown */}
-        {members[0] && memberStats[members[0].uid] && (
-          <MotionStaggerItem>
-            <ThemeCard variant="3d" className="p-4 space-y-2">
-              <div className="flex items-center justify-between text-xs text-[var(--ff-text-muted)]">
-                <span className="font-semibold truncate">{members[0].name}</span>
-                <ThemeBadge tone="accent">{memberStats[members[0].uid].targetRatioPercent}% Target</ThemeBadge>
-              </div>
-              <div className="text-xl font-bold font-mono text-[var(--ff-text-primary)]">
-                {formatCurrency(memberStats[members[0].uid].totalPaise, vault.currency)}
-              </div>
-              <div className="flex items-center justify-between text-[11px] text-[var(--ff-text-muted)]">
-                <span>Target: {formatCurrency(memberStats[members[0].uid].targetSharePaise, vault.currency)}</span>
-                <span className="font-semibold">{memberStats[members[0].uid].progressPercent}%</span>
-              </div>
-              <AnimatedProgressBar
-                value={memberStats[members[0].uid].totalPaise}
-                max={memberStats[members[0].uid].targetSharePaise}
-                tone="accent"
-                heightClass="h-1.5"
-              />
-            </ThemeCard>
-          </MotionStaggerItem>
-        )}
+        {/* Active Member A Breakdown */}
+        {(() => {
+          const activeMembers = members.filter(
+            (m) => m.status === 'active' || (m.status == null && (!Array.isArray(vault.memberUids) || vault.memberUids.includes(m.uid)))
+          );
+          const activeA = activeMembers[0];
+          const activeB = activeMembers[1];
+          return (
+            <>
+              {activeA && memberStats[activeA.uid] && (
+                <MotionStaggerItem>
+                  <ThemeCard variant="3d" className="p-4 space-y-2">
+                    <div className="flex items-center justify-between text-xs text-[var(--ff-text-muted)]">
+                      <span className="font-semibold truncate">{activeA.name}</span>
+                      <ThemeBadge tone="accent">{memberStats[activeA.uid].targetRatioPercent}% Target</ThemeBadge>
+                    </div>
+                    <div className="text-xl font-bold font-mono text-[var(--ff-text-primary)]">
+                      {formatCurrency(memberStats[activeA.uid].totalPaise, vault.currency)}
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-[var(--ff-text-muted)]">
+                      <span>Target: {formatCurrency(memberStats[activeA.uid].targetSharePaise, vault.currency)}</span>
+                      <span className="font-semibold">{memberStats[activeA.uid].progressPercent}%</span>
+                    </div>
+                    <AnimatedProgressBar
+                      value={memberStats[activeA.uid].totalPaise}
+                      max={memberStats[activeA.uid].targetSharePaise}
+                      tone="accent"
+                      heightClass="h-1.5"
+                    />
+                  </ThemeCard>
+                </MotionStaggerItem>
+              )}
 
-        {/* Member B Breakdown */}
-        {members[1] && memberStats[members[1].uid] ? (
-          <MotionStaggerItem>
-            <ThemeCard variant="3d" className="p-4 space-y-2">
-              <div className="flex items-center justify-between text-xs text-[var(--ff-text-muted)]">
-                <span className="font-semibold truncate">{members[1].name}</span>
-                <ThemeBadge tone="accent">{memberStats[members[1].uid].targetRatioPercent}% Target</ThemeBadge>
-              </div>
-              <div className="text-xl font-bold font-mono text-[var(--ff-text-primary)]">
-                {formatCurrency(memberStats[members[1].uid].totalPaise, vault.currency)}
-              </div>
-              <div className="flex items-center justify-between text-[11px] text-[var(--ff-text-muted)]">
-                <span>Target: {formatCurrency(memberStats[members[1].uid].targetSharePaise, vault.currency)}</span>
-                <span className="font-semibold">{memberStats[members[1].uid].progressPercent}%</span>
-              </div>
-              <AnimatedProgressBar
-                value={memberStats[members[1].uid].totalPaise}
-                max={memberStats[members[1].uid].targetSharePaise}
-                tone="accent"
-                heightClass="h-1.5"
-              />
-            </ThemeCard>
-          </MotionStaggerItem>
-        ) : (
-          <MotionStaggerItem>
-            <ThemeCard variant="3d" className="p-4 flex flex-col justify-center items-center text-center space-y-2">
-              <Users className="w-6 h-6 text-[var(--ff-text-muted)]" />
-              <span className="text-xs font-semibold text-[var(--ff-text-primary)]">Partner Not Joined</span>
-              <ThemeButton variant="secondary" size="xs" onClick={handleGenerateInvite}>
-                <Share2 className="w-3 h-3 mr-1" />
-                <span>Invite Partner</span>
-              </ThemeButton>
-            </ThemeCard>
-          </MotionStaggerItem>
-        )}
+              {/* Active Member B Breakdown or Invite Partner Placeholder */}
+              {activeB && memberStats[activeB.uid] ? (
+                <MotionStaggerItem>
+                  <ThemeCard variant="3d" className="p-4 space-y-2">
+                    <div className="flex items-center justify-between text-xs text-[var(--ff-text-muted)]">
+                      <span className="font-semibold truncate">{activeB.name}</span>
+                      <ThemeBadge tone="accent">{memberStats[activeB.uid].targetRatioPercent}% Target</ThemeBadge>
+                    </div>
+                    <div className="text-xl font-bold font-mono text-[var(--ff-text-primary)]">
+                      {formatCurrency(memberStats[activeB.uid].totalPaise, vault.currency)}
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-[var(--ff-text-muted)]">
+                      <span>Target: {formatCurrency(memberStats[activeB.uid].targetSharePaise, vault.currency)}</span>
+                      <span className="font-semibold">{memberStats[activeB.uid].progressPercent}%</span>
+                    </div>
+                    <AnimatedProgressBar
+                      value={memberStats[activeB.uid].totalPaise}
+                      max={memberStats[activeB.uid].targetSharePaise}
+                      tone="accent"
+                      heightClass="h-1.5"
+                    />
+                  </ThemeCard>
+                </MotionStaggerItem>
+              ) : (
+                <MotionStaggerItem>
+                  <ThemeCard variant="3d" className="p-4 flex flex-col justify-center items-center text-center space-y-2">
+                    <Users className="w-6 h-6 text-[var(--ff-text-muted)]" />
+                    <span className="text-xs font-semibold text-[var(--ff-text-primary)]">Partner Not Joined</span>
+                    <ThemeButton variant="secondary" size="xs" onClick={handleGenerateInvite}>
+                      <Share2 className="w-3 h-3 mr-1" />
+                      <span>Invite Partner</span>
+                    </ThemeButton>
+                  </ThemeCard>
+                </MotionStaggerItem>
+              )}
+            </>
+          );
+        })()}
       </MotionStaggerGrid>
 
       {/* Net Settlement Banner if shared expenses exist */}
@@ -1260,7 +1273,15 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
           <ThemeCard className="p-4 space-y-3">
             <h4 className="text-xs font-bold text-[var(--ff-text-primary)] flex items-center gap-1.5">
               <Users className="w-4 h-4 text-rose-500" />
-              <span>Vault Members ({members.length}/2)</span>
+              <span>
+                Vault Members (
+                {
+                  members.filter(
+                    (m) => m.status === 'active' || (m.status == null && (!Array.isArray(vault.memberUids) || vault.memberUids.includes(m.uid)))
+                  ).length
+                }
+                /2)
+              </span>
             </h4>
             <div className="space-y-2">
               {members.map((m) => (
@@ -1672,7 +1693,14 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
       />
       <CreateJointVaultModal
         isOpen={isCreateModalOpen}
-        onClose={() => setIsCreateModalOpen(false)}
+        isCreating={isCreatingVault}
+        createError={createError}
+        onClose={() => {
+          if (!isCreatingVault) {
+            setIsCreateModalOpen(false);
+            setCreateError(null);
+          }
+        }}
         onSubmit={handleCreateVault}
         currency={currency}
         createName={createName}

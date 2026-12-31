@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildVaultSummary,
+  computeMemberContributionStats,
   computeVaultSettlement,
   splitExpense,
 } from '../src/lib/vaultIntelligence.ts';
@@ -185,6 +186,65 @@ test('Guest/Local dbService enforces reversal ownership, settlement debtor/cap, 
   assert.equal((summary.reversedContributionIds || []).includes(cA.id), true);
   assert.equal((summary.reversedExpenseIds || []).includes('e_local_needs_review'), true);
   assert.equal((summary.reversedExpenseIds || []).includes(eA.id), false);
+
+  // Departed member contribution stats: 0% target, 0 share, preserved history, active sole member gets 100%, no NaN/Infinity, legacy missing status backward-compatible
+  const baseVault = {
+    id: 'v_stats_1',
+    name: 'Stats Vault',
+    description: '',
+    currency: 'INR' as const,
+    targetPaise: 100_000,
+    monthlyTargetPaise: 10_000,
+    createdBy: 'u_a',
+    memberUids: ['u_a', 'u_b'],
+    targetRatio: { u_a: 50, u_b: 50 },
+    status: 'active' as const,
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+  };
+  const twoActiveStats = computeMemberContributionStats(
+    baseVault,
+    [
+      { uid: 'u_a', email: 'a@test', name: 'Alice', role: 'creator', status: 'active', joinedAt: '2026-12-01T00:00:00.000Z' },
+      { uid: 'u_b', email: 'b@test', name: 'Bob', role: 'partner', status: 'active', joinedAt: '2026-12-01T00:00:00.000Z' },
+    ],
+    []
+  );
+  assert.equal(twoActiveStats.u_a.targetRatioPercent, 50);
+  assert.equal(twoActiveStats.u_b.targetRatioPercent, 50);
+  assert.equal(twoActiveStats.u_a.targetSharePaise, 50_000);
+  assert.equal(twoActiveStats.u_b.targetSharePaise, 50_000);
+
+  const oneLeftVault = { ...baseVault, memberUids: ['u_b'], targetRatio: { u_b: 100 } };
+  const oneLeftStats = computeMemberContributionStats(
+    oneLeftVault,
+    [
+      { uid: 'u_a', email: 'a@test', name: 'Alice', role: 'creator', status: 'left', joinedAt: '2026-12-01T00:00:00.000Z' },
+      { uid: 'u_b', email: 'b@test', name: 'Bob', role: 'partner', status: 'active', joinedAt: '2026-12-01T00:00:00.000Z' },
+    ],
+    [
+      { id: 'c_hist_left', vaultId: 'v_stats_1', contributedByUid: 'u_a', contributorName: 'Alice', amountPaise: 25_000, description: 'Historical', date: '2026-12-01', createdAt: '2026-12-01T00:00:00.000Z', status: 'active' },
+    ]
+  );
+  assert.equal(oneLeftStats.u_a.targetRatioPercent, 0);
+  assert.equal(oneLeftStats.u_a.targetSharePaise, 0);
+  assert.equal(oneLeftStats.u_a.totalPaise, 25_000);
+  assert.equal(Number.isFinite(oneLeftStats.u_a.progressPercent), true);
+  assert.equal(oneLeftStats.u_a.progressPercent, 0);
+  assert.equal(oneLeftStats.u_b.targetRatioPercent, 100);
+  assert.equal(oneLeftStats.u_b.targetSharePaise, 100_000);
+
+  // Legacy member documents without explicit status field remain active if in vault.memberUids
+  const legacyNoStatusStats = computeMemberContributionStats(
+    baseVault,
+    [
+      { uid: 'u_a', email: 'a@test', name: 'Alice', role: 'creator', joinedAt: '2026-12-01T00:00:00.000Z' } as any,
+      { uid: 'u_b', email: 'b@test', name: 'Bob', role: 'partner', joinedAt: '2026-12-01T00:00:00.000Z' } as any,
+    ],
+    []
+  );
+  assert.equal(legacyNoStatusStats.u_a.targetRatioPercent, 50);
+  assert.equal(legacyNoStatusStats.u_b.targetRatioPercent, 50);
   // Overpayment rejected
   assert.throws(
     () => dbService.recordVaultSettlement(created.id, { id: 'guest_b', name: 'Bob' }, { toUid: 'guest_a', amountPaise: 30_000 }),

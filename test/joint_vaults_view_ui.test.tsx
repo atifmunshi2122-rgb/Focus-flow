@@ -224,3 +224,39 @@ test('JointVaultsView UI: Settlement protection blocks settlement when unresolve
   assert.equal(unblockedHtml.includes('Record Settlement'), true);
   assert.equal(unblockedHtml.includes('Settlement blocked until share review is resolved'), false);
 });
+
+test('JointVaultsView UI: Departed member is excluded from active breakdown cards (shows 100% target + Invite Partner + Vault Members 1/2) while preserved as LEFT in Members list', () => {
+  const nowIso = '2026-12-30T10:00:00.000Z';
+  const departedSummary = makeBaseSummary({
+    vault: {
+      ...makeBaseSummary().vault,
+      memberUids: ['u_b'],
+      targetRatio: { u_b: 100 },
+    },
+    members: [
+      { uid: 'u_a', email: 'a@example.com', name: 'Alice', role: 'creator', status: 'left', joinedAt: nowIso },
+      { uid: 'u_b', email: 'b@example.com', name: 'Bob', role: 'partner', status: 'active', joinedAt: nowIso },
+    ],
+    memberStats: {
+      u_a: { uid: 'u_a', name: 'Alice', totalPaise: 0, count: 0, targetRatioPercent: 0, targetSharePaise: 0, progressPercent: 0 },
+      u_b: { uid: 'u_b', name: 'Bob', totalPaise: 0, count: 0, targetRatioPercent: 100, targetSharePaise: 100_000, progressPercent: 0 },
+    },
+  });
+
+  const html = renderVaultView(departedSummary, 'overview');
+  assert.equal(html.includes('100% Target'), true);
+  assert.equal(html.includes('50% Target'), false);
+  assert.equal(html.includes('Partner Not Joined'), true);
+  assert.equal(html.includes('Invite Partner'), true);
+  assert.equal(html.includes('Vault Members (1/2)'), true);
+  // Historical departed member remains visible in Members list with left status
+  assert.equal(html.includes('Alice'), true);
+  assert.equal(html.includes('(creator)'), true);
+  assert.equal(html.includes('>left<'), true);
+
+  // Two-active-member vault keeps 2/2 and both active breakdown cards without Invite Partner
+  const twoActiveHtml = renderVaultView(makeBaseSummary(), 'overview');
+  assert.equal(twoActiveHtml.includes('Vault Members (2/2)'), true);
+  assert.equal(twoActiveHtml.includes('50% Target'), true);
+  assert.equal(twoActiveHtml.includes('Partner Not Joined'), false);
+});
