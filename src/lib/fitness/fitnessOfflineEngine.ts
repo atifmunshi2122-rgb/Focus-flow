@@ -42,15 +42,35 @@ export function loadFitnessOfflineStore(uid?: string | null): FitnessOfflineStor
   }
 }
 
+export interface OfflineSaveResult {
+  ok: boolean;
+  quotaExceeded?: boolean;
+  error?: string;
+}
+
 export function saveFitnessOfflineStore(
   uid: string | null | undefined,
   store: FitnessOfflineStore
-): void {
-  if (typeof window === 'undefined') return;
+): OfflineSaveResult {
+  if (typeof window === 'undefined') {
+    return { ok: false, error: 'localStorage unavailable in non-browser environment' };
+  }
   try {
     window.localStorage.setItem(`${OFFLINE_STORAGE_PREFIX}${uid || 'guest'}`, JSON.stringify(store));
-  } catch {
-    // ignore
+    return { ok: true };
+  } catch (err) {
+    const domErr = err as { name?: string; code?: number; message?: string };
+    const quotaExceeded =
+      domErr?.name === 'QuotaExceededError' ||
+      domErr?.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+      domErr?.code === 22;
+    return {
+      ok: false,
+      quotaExceeded,
+      error: quotaExceeded
+        ? 'Storage quota exceeded. Export a backup or clear older synced queue items.'
+        : domErr?.message || 'Failed to persist offline fitness queue.',
+    };
   }
 }
 

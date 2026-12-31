@@ -147,6 +147,9 @@ import {
 const HunterJourneyMapView = lazy(() => import('./HunterJourneyMapView.tsx'));
 const WeeklyDungeonView = lazy(() => import('./WeeklyDungeonView.tsx'));
 const HunterProgressionHubView = lazy(() => import('./HunterProgressionHubView.tsx'));
+const SystemIntelligencePanel = lazy(() =>
+  import('./SystemIntelligencePanel.tsx').then((m) => ({ default: m.SystemIntelligencePanel }))
+);
 import {
   advanceSystemAnimationQueue,
   clearSystemAnimationQueue,
@@ -3929,6 +3932,23 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
       {/* 7. ANALYTICS & ACHIEVEMENTS */}
       {activeTab === 'analytics' && (
         <div className="space-y-4 health-section-reveal">
+          <Suspense
+            fallback={
+              <ThemeCard className="p-5 text-xs text-[var(--ff-text-muted)]">
+                Loading Hunter Intelligence Report...
+              </ThemeCard>
+            }
+          >
+            <SystemIntelligencePanel
+              todayStr={todayStr}
+              fitnessStore={fitnessStore}
+              homeSessions={homeWorkoutStore.sessions}
+              systemState={systemState}
+              consistencyStreak={healthConsistencyStreak}
+              totalQuestsCompletedEver={totalQuestsCompletedEver}
+              prCount={trainingAnalysis.prCount}
+            />
+          </Suspense>
           <SystemWindow
             className="p-5 space-y-3"
             label="System Analytics · Real Records"

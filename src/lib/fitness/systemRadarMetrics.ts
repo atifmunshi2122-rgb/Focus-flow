@@ -1,5 +1,7 @@
 export type RadarTimeframe = '7d' | '30d' | '90d' | 'lifetime';
 
+export const RADAR_FORMULA_VERSION = 'v1.0.0' as const;
+
 export interface RadarAxisPoint {
   key: string;
   label: string;
@@ -27,6 +29,7 @@ export interface RadarAxisPoint {
 
 export interface RadarDataset {
   chartId: string;
+  formulaVersion: string;
   axes: RadarAxisPoint[];
   hasEnoughData: boolean;
   isPartial: boolean;
@@ -219,6 +222,7 @@ export function buildTrainRadarDataset(input: TrainRadarInput): RadarDataset {
 
   return {
     chartId: 'train-radar',
+    formulaVersion: RADAR_FORMULA_VERSION,
     axes,
     hasEnoughData,
     isPartial,
@@ -306,6 +310,7 @@ export function buildBossRadarDataset(input: BossRadarInput): RadarDataset {
   const hasEnoughData = availableCount >= 3;
   return {
     chartId: 'boss-rpg-radar',
+    formulaVersion: RADAR_FORMULA_VERSION,
     axes,
     hasEnoughData,
     isPartial: availableCount > 0 && availableCount < axes.length,
@@ -430,6 +435,7 @@ export function buildFocusRadarDataset(input: FocusRadarInput): RadarDataset {
   const hasEnoughData = hasCur;
   return {
     chartId: 'focus-radar',
+    formulaVersion: RADAR_FORMULA_VERSION,
     axes,
     hasEnoughData,
     isPartial: availableCount > 0 && availableCount < axes.length,
