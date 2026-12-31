@@ -7,6 +7,7 @@ test.describe('FocusFlow E2E Smoke & Layout Suite', () => {
 
     await page.goto('/');
     await expect(page).toHaveTitle(/FocusFlow/i);
+    await page.getByRole('button', { name: /Explore local preview/i }).click({ timeout: 15_000 });
     await expect(page.locator('main')).toBeVisible();
 
     // Ensure no guest Hunter/System popup appears automatically on landing
@@ -19,6 +20,7 @@ test.describe('FocusFlow E2E Smoke & Layout Suite', () => {
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
     await page.goto('/#fitness');
+    await page.getByRole('button', { name: /Explore local preview/i }).click({ timeout: 15_000 });
     await expect(page.getByText(/Fitness & Health Hub/i)).toBeVisible({ timeout: 15_000 });
 
     // Switch to THE SYSTEM tab inside Fitness & Health Hub
@@ -44,7 +46,7 @@ test.describe('FocusFlow E2E Smoke & Layout Suite', () => {
   });
 
   test('has zero horizontal overflow on 360px and 1440px viewports', async ({ page }) => {
-    await page.goto('/#dashboard', { waitUntil: 'load' });
+    await page.goto('/?guest=1#dashboard', { waitUntil: 'load' });
     await expect(page.locator('main')).toBeVisible({ timeout: 15_000 });
     await page.waitForTimeout(300);
 

@@ -6,6 +6,7 @@ test.describe('FocusFlow Health System — E2E Verification', () => {
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
     await page.goto('/#fitness');
+    await page.getByRole('button', { name: /Explore local preview/i }).click({ timeout: 15_000 });
     await expect(page.getByText(/Fitness & Health Hub/i)).toBeVisible({ timeout: 15_000 });
     await page.getByRole('button', { name: 'THE SYSTEM' }).click();
     await expect(page.getByText(/Hunter Identity/i)).toBeVisible({ timeout: 15_000 });
