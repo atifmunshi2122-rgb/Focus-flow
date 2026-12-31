@@ -277,7 +277,7 @@ export const SystemAnimationLayer: React.FC<SystemAnimationLayerProps> = ({
     <div
       role="status"
       aria-live="polite"
-      className="fixed top-4 right-4 z-40 w-[calc(100vw-2rem)] max-w-sm rounded-xl border p-3.5 backdrop-blur-md"
+      className="fixed bottom-[calc(9.25rem+env(safe-area-inset-bottom))] left-3 right-3 sm:bottom-auto sm:left-auto sm:top-4 sm:right-4 z-[65] sm:w-[calc(100vw-2rem)] sm:max-w-sm rounded-xl border p-3.5 backdrop-blur-md"
       style={{
         borderColor: `${accent}99`,
         backgroundColor: 'rgba(9, 14, 28, 0.92)',
