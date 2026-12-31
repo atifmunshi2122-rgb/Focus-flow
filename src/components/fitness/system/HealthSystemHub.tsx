@@ -110,6 +110,7 @@ import {
   buildFocusRadarDataset,
   buildMuscleBalanceMetrics,
   buildTrainRadarDataset,
+  computeBenchmarkStrengthScorePct,
   type RadarTimeframe,
 } from '../../../lib/fitness/systemRadarMetrics.ts';
 import { SystemPrimaryNav, type PrimarySystemTab } from './SystemPrimaryNav.tsx';
@@ -117,6 +118,14 @@ import {
   CameraWorkoutModal,
   type CameraWorkoutCompletionPayload,
 } from './CameraWorkoutModal.tsx';
+import { CustomExerciseLibraryPanel } from './CustomExerciseLibraryPanel.tsx';
+import {
+  deleteCustomExerciseProfileAsync,
+  loadCustomExerciseProfilesAsync,
+  upsertCustomExerciseProfileAsync,
+} from '../../../lib/fitness/camera/customExerciseStore.ts';
+import type { CustomExerciseProfile } from '../../../lib/fitness/camera/customMovementRecognizer.ts';
+import { buildValidatedWorkoutExercises } from '../../../lib/fitness/camera/cameraSessionManager.ts';
 import { SystemAnimationLayer } from './SystemAnimationLayer.tsx';
 import { SystemPreferencesPanel } from './SystemPreferencesPanel.tsx';
 import { HunterProfileSettingsPanel } from './HunterProfileSettingsPanel.tsx';
@@ -217,7 +226,19 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
   const [activeTab, setActiveTab] = useState<SystemTab>('dashboard');
   const [radarTimeframe, setRadarTimeframe] = useState<RadarTimeframe>('30d');
   const [cameraModalOpen, setCameraModalOpen] = useState(false);
+  const [customProfiles, setCustomProfiles] = useState<CustomExerciseProfile[]>([]);
+  const [selectedCustomExerciseId, setSelectedCustomExerciseId] = useState<string | null>(null);
   const [editingOnboarding, setEditingOnboarding] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void loadCustomExerciseProfilesAsync(uid).then((list) => {
+      if (active) setCustomProfiles(list);
+    });
+    return () => {
+      active = false;
+    };
+  }, [uid]);
   const primaryTab: PrimarySystemTab = useMemo(() => {
     if (activeTab === 'training') return 'train';
     if (activeTab === 'boss' || activeTab === 'dungeon' || activeTab === 'journey' || activeTab === 'hall') return 'boss';
@@ -324,34 +345,17 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
   };
 
   const handleCompleteCameraWorkout = (payload: CameraWorkoutCompletionPayload) => {
-    const safeSets = Math.max(1, payload.completedSets);
-    const activeCounters = (payload.sessionCounters || []).filter(
-      (c) => c.reps > 0 || c.holdMs >= 1000
-    );
-    const exercises =
-      activeCounters.length > 0
-        ? activeCounters.map((c, idx) => ({
-            id: `ex_cam_${Date.now()}_${idx}`,
-            name: c.mode === 'isometric' ? `${c.name} (${Math.floor(c.holdMs / 1000)}s)` : c.name,
-            sets: c.exerciseId === payload.exerciseId ? safeSets : 1,
-            reps: c.mode === 'isometric' ? Math.max(1, Math.floor(c.holdMs / 1000)) : Math.max(1, c.reps),
-            weightKg: 0,
-          }))
-        : [
-            {
-              id: `ex_cam_${Date.now()}`,
-              name: payload.exerciseName,
-              sets: safeSets,
-              reps: Math.max(1, Math.round(payload.totalReps / safeSets)),
-              weightKg: 0,
-            },
-          ];
+    const exercises = buildValidatedWorkoutExercises(payload, Date.now());
+    if (exercises.length === 0) {
+      showToast('No completed repetitions or hold duration recorded — workout not saved.', 'info');
+      return;
+    }
     const newLog: WorkoutLog = {
       id: `wk_cam_${Date.now()}`,
       date: todayStr,
       title:
-        activeCounters.length > 1
-          ? `Multi-Exercise Camera Session (${activeCounters.length})`
+        exercises.length > 1
+          ? `Multi-Exercise Camera Session (${exercises.length})`
           : `${payload.exerciseName} (Camera-Assisted)`,
       category:
         payload.exerciseId === 'jumping_jack'
@@ -380,7 +384,15 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
       dedupeKey: `wk_cam_${newLog.id}`,
       badge: 'CAMERA WORKOUT LOGGED',
       title: newLog.title,
-      subtitle: `${safeSets} sets · ${payload.totalReps} reps · ${newLog.durationMinutes} min`,
+      subtitle: `${
+        exercises.length > 1
+          ? `${exercises.length} exercises`
+          : `${exercises[0].sets} sets · ${
+              typeof exercises[0].holdSeconds === 'number' && exercises[0].holdSeconds > 0
+                ? `${exercises[0].holdSeconds}s hold`
+                : `${exercises[0].reps} reps`
+            }`
+      } · ${newLog.durationMinutes} min`,
       detail: '+10 Gaming Tokens · +1 Boss Ticket',
     });
     setCameraModalOpen(false);
@@ -2517,10 +2529,10 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
                 dateKey: r.dateKey,
                 rating: r.note,
               })),
-              strengthScorePct:
-                systemState.benchmarks.length > 0
-                  ? Math.min(100, Math.round((systemState.benchmarks.length / 4) * 65 + 25))
-                  : null,
+              strengthScorePct: computeBenchmarkStrengthScorePct(
+                systemState.benchmarks,
+                systemState.profile.weightKg
+              ),
               benchmarkCount: systemState.benchmarks.length,
             })}
           />
@@ -2741,6 +2753,33 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
             </div>
           </SystemWindow>
 
+          <CustomExerciseLibraryPanel
+            profiles={customProfiles}
+            onTestRecognition={(p) => {
+              setSelectedCustomExerciseId(p.id);
+              setCameraModalOpen(true);
+            }}
+            onRecalibrate={(p) => {
+              setSelectedCustomExerciseId(p.id);
+              setCameraModalOpen(true);
+            }}
+            onToggleEnabled={(p) => {
+              const nextStatus = p.status === 'Disabled' ? 'Validated' : 'Disabled';
+              const updated: CustomExerciseProfile = { ...p, status: nextStatus };
+              void upsertCustomExerciseProfileAsync(uid, updated).then(setCustomProfiles);
+              showToast(`${p.name} ${nextStatus === 'Disabled' ? 'disabled' : 'enabled'}.`, 'info');
+            }}
+            onRename={(p, newName) => {
+              const updated: CustomExerciseProfile = { ...p, name: newName };
+              void upsertCustomExerciseProfileAsync(uid, updated).then(setCustomProfiles);
+              showToast(`Renamed custom exercise to "${newName}".`, 'success');
+            }}
+            onDelete={(id) => {
+              void deleteCustomExerciseProfileAsync(uid, id).then(setCustomProfiles);
+              showToast('Deleted custom exercise and its local templates.', 'info');
+            }}
+          />
+
           {/* Training Performance Radar */}
           <SystemRadarChart
             title="Training Attribute Radar"
@@ -2769,10 +2808,10 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
                 dateKey: r.dateKey,
                 rating: r.note,
               })),
-              strengthScorePct:
-                systemState.benchmarks.length > 0
-                  ? Math.min(100, Math.round((systemState.benchmarks.length / 4) * 65 + 25))
-                  : null,
+              strengthScorePct: computeBenchmarkStrengthScorePct(
+                systemState.benchmarks,
+                systemState.profile.weightKg
+              ),
               benchmarkCount: systemState.benchmarks.length,
             })}
           />
@@ -4159,10 +4198,10 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
                 dateKey: r.dateKey,
                 rating: r.note,
               })),
-              strengthScorePct:
-                systemState.benchmarks.length > 0
-                  ? Math.min(100, Math.round((systemState.benchmarks.length / 4) * 65 + 25))
-                  : null,
+              strengthScorePct: computeBenchmarkStrengthScorePct(
+                systemState.benchmarks,
+                systemState.profile.weightKg
+              ),
               benchmarkCount: systemState.benchmarks.length,
             })}
           />
@@ -4685,8 +4724,17 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
         open={cameraModalOpen && activeTab === 'training'}
         accentColor={resolvedHealthAccent}
         reducedMotion={effectiveAnimIntensity !== 'full'}
-        onClose={() => setCameraModalOpen(false)}
+        onClose={() => {
+          setCameraModalOpen(false);
+          setSelectedCustomExerciseId(null);
+        }}
         onCompleteWorkout={handleCompleteCameraWorkout}
+        customProfiles={customProfiles}
+        initialCustomExerciseId={selectedCustomExerciseId}
+        onSaveCustomProfile={(profile) => {
+          void upsertCustomExerciseProfileAsync(uid, profile).then(setCustomProfiles);
+          showToast(`Saved "${profile.name}" (${profile.status}) locally.`, 'success');
+        }}
         onSaveCustomExerciseCandidate={(candidate) => {
           persistSystem((prev) => ({
             ...prev,
@@ -4711,6 +4759,24 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
             customCameraExercises: (prev.customCameraExercises || []).filter((item) => item.id !== id),
           }));
           showToast('Deleted local custom camera sample.', 'info');
+        }}
+        savedCalibrations={systemState.cameraCalibrations || {}}
+        onSaveCalibration={(profile) => {
+          persistSystem((prev) => ({
+            ...prev,
+            cameraCalibrations: {
+              ...(prev.cameraCalibrations || {}),
+              [profile.exerciseId]: profile,
+            },
+          }));
+        }}
+        onResetCalibration={(exerciseId) => {
+          persistSystem((prev) => {
+            const next = { ...(prev.cameraCalibrations || {}) };
+            delete next[exerciseId];
+            return { ...prev, cameraCalibrations: next };
+          });
+          showToast('Camera exercise calibration reset.', 'info');
         }}
         onFallbackManual={() => {
           setCameraModalOpen(false);

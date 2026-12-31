@@ -22,6 +22,23 @@ import {
   normalizePoseSequenceFrame,
   type BodyOrientation,
 } from './temporalRecognizer.ts';
+import {
+  analyzeBodyFramingAndEnvironment,
+  classifyMovementStability,
+  type BodyEnvironmentAnalysis,
+} from './smartFraming.ts';
+import {
+  CalibrationSessionCollector,
+  type CalibrationProgressSnapshot,
+  type ExerciseCalibrationProfile,
+} from './personalCalibration.ts';
+import {
+  CustomExerciseRepTracker,
+  DtwMovementClassifier,
+  extractPoseFeatureVector,
+  type CustomExerciseProfile,
+  type PoseFeatureVector,
+} from './customMovementRecognizer.ts';
 
 export type CameraErrorKind = 'permission_denied' | 'camera_unavailable' | 'stream_error';
 
@@ -62,16 +79,19 @@ export function classifyCameraError(err: unknown): { kind: CameraErrorKind; mess
 }
 
 export interface SessionExerciseCounter {
-  exerciseId: CameraExerciseId;
+  exerciseId: string;
   name: string;
   mode: 'reps' | 'isometric';
   reps: number;
   holdMs: number;
+  isCustom?: boolean;
 }
 
 export interface CameraDiagnosticsSnapshot {
   poseCount: number;
   inferenceMs: number;
+  delegate: 'GPU' | 'CPU';
+  usingWorldLandmarks: boolean;
   overallVisibility: number;
   upperBodyVisibility: number;
   lowerBodyVisibility: number;
@@ -96,6 +116,8 @@ export interface CameraFrameAnalysis {
   trackingOk: boolean;
   framing: FramingStatus;
   activeExerciseId: CameraExerciseId;
+  activeCustomExerciseId: string | null;
+  activeCustomExerciseName: string | null;
   recognizedMovement: RecognizedMovementId;
   unknownMovementDetected: boolean;
   unknownSampleCount: number;
@@ -109,6 +131,8 @@ export interface CameraFrameAnalysis {
   sample: ExerciseMetricsSample | null;
   sessionCounters: SessionExerciseCounter[];
   diagnostics: CameraDiagnosticsSnapshot;
+  environment: BodyEnvironmentAnalysis | null;
+  calibration: CalibrationProgressSnapshot;
 }
 
 function avgRegionVisibility(landmarks: PoseLandmark[], indices: number[]): number {
@@ -138,15 +162,89 @@ export class CameraWorkoutController {
   private unknownSampleCount = 0;
   private normalizedSequenceBuffer: number[][][] = [];
   private paused = false;
+  private prevRawLandmarks: PoseLandmark[] | null = null;
+  private consecutiveGlobalShiftCount = 0;
+  private calibrations: Partial<Record<CameraExerciseId, ExerciseCalibrationProfile>> = {};
+  private calibrationCollector: CalibrationSessionCollector;
+  private calibrationActive = false;
+  private customProfiles: CustomExerciseProfile[] = [];
+  private activeCustomId: string | null = null;
+  private customTrackers = new Map<string, CustomExerciseRepTracker>();
+  private customClassifier = new DtwMovementClassifier();
+  private featureWindow: PoseFeatureVector[] = [];
 
   constructor(
     initialExerciseId: CameraExerciseId = 'squat',
-    options?: { autoDetect?: boolean }
+    options?: {
+      autoDetect?: boolean;
+      calibrations?: Partial<Record<CameraExerciseId, ExerciseCalibrationProfile>>;
+      customProfiles?: CustomExerciseProfile[];
+    }
   ) {
     this.exerciseId = initialExerciseId;
     this.recognizedMovement = initialExerciseId;
     this.autoDetectMode = options?.autoDetect ?? false;
+    this.calibrationCollector = new CalibrationSessionCollector(initialExerciseId, {
+      neutralSamples: 4,
+      movementSamples: 4,
+      requireGuidedMovement: true,
+    });
+    if (options?.calibrations) {
+      this.loadCalibrations(options.calibrations);
+    }
+    if (options?.customProfiles) {
+      this.setCustomProfiles(options.customProfiles);
+    }
     this.getOrCreateMachine(initialExerciseId);
+  }
+
+  setCustomProfiles(profiles: CustomExerciseProfile[]): void {
+    this.customProfiles = profiles.filter((p) => p.status === 'Validated');
+    for (const p of this.customProfiles) {
+      const existing = this.customTrackers.get(p.id);
+      if (existing) {
+        existing.setProfile(p);
+      } else {
+        this.customTrackers.set(p.id, new CustomExerciseRepTracker(p));
+      }
+    }
+  }
+
+  setCustomExercise(customId: string | null): void {
+    this.activeCustomId = customId;
+    if (customId) {
+      this.pendingCandidate = null;
+      this.pendingStreak = 0;
+    }
+  }
+
+  loadCalibrations(map: Partial<Record<CameraExerciseId, ExerciseCalibrationProfile>>): void {
+    this.calibrations = { ...map };
+    const existing = this.calibrations[this.exerciseId] ?? null;
+    this.calibrationCollector.setProfile(existing);
+    if (existing) {
+      this.getOrCreateMachine(this.exerciseId).setCalibratedBaseline(existing.baselinePrimaryAngle);
+    }
+  }
+
+  startCalibration(): CalibrationProgressSnapshot {
+    this.calibrationActive = true;
+    this.calibrationCollector.reset(this.exerciseId);
+    return this.calibrationCollector.getSnapshot();
+  }
+
+  resetCalibration(exerciseId: CameraExerciseId = this.exerciseId): CalibrationProgressSnapshot {
+    delete this.calibrations[exerciseId];
+    this.getOrCreateMachine(exerciseId).setCalibratedBaseline(null);
+    if (exerciseId === this.exerciseId) {
+      this.calibrationActive = false;
+      this.calibrationCollector.reset(exerciseId);
+    }
+    return this.calibrationCollector.getSnapshot();
+  }
+
+  getCalibrationSnapshot(): CalibrationProgressSnapshot {
+    return this.calibrationCollector.getSnapshot();
   }
 
   private getOrCreateMachine(id: CameraExerciseId): RepCountingStateMachine {
@@ -177,11 +275,18 @@ export class CameraWorkoutController {
 
   setExercise(exerciseId: CameraExerciseId): void {
     this.exerciseId = exerciseId;
+    this.activeCustomId = null;
     this.recognizedMovement = exerciseId;
     this.pendingCandidate = null;
     this.pendingStreak = 0;
     this.smoothed = null;
     this.recognizer.reset();
+    this.calibrationCollector.reset(exerciseId);
+    const existingCal = this.calibrations[exerciseId] ?? null;
+    if (existingCal) {
+      this.calibrationCollector.setProfile(existingCal);
+      this.getOrCreateMachine(exerciseId).setCalibratedBaseline(existingCal.baselinePrimaryAngle);
+    }
     this.getOrCreateMachine(exerciseId);
   }
 
@@ -196,13 +301,21 @@ export class CameraWorkoutController {
     for (const machine of this.machines.values()) {
       machine.reset(true);
     }
+    for (const tracker of this.customTrackers.values()) {
+      tracker.reset(true);
+    }
     this.unknownSampleCount = 0;
     this.normalizedSequenceBuffer = [];
+    this.featureWindow = [];
     this.recognizer.reset();
   }
 
-  resetExercise(exerciseId: CameraExerciseId): void {
-    this.machines.get(exerciseId)?.reset(true);
+  resetExercise(exerciseId: string): void {
+    if (this.customTrackers.has(exerciseId)) {
+      this.customTrackers.get(exerciseId)?.reset(true);
+      return;
+    }
+    this.machines.get(exerciseId as CameraExerciseId)?.reset(true);
   }
 
   getNormalizedSampleSequence(): number[][][] {
@@ -219,13 +332,29 @@ export class CameraWorkoutController {
     for (const [id, machine] of this.machines.entries()) {
       const snap = machine.getSnapshot();
       const rule = EXERCISE_DETECTOR_REGISTRY[id];
-      if (snap.reps > 0 || snap.holdMs > 0 || id === this.exerciseId) {
+      if (snap.reps > 0 || snap.holdMs > 0 || (!this.activeCustomId && id === this.exerciseId)) {
         out.push({
           exerciseId: id,
           name: rule.name,
           mode: rule.mode,
           reps: snap.reps,
           holdMs: snap.holdMs,
+          isCustom: false,
+        });
+      }
+    }
+    for (const cp of this.customProfiles) {
+      const tracker = this.customTrackers.get(cp.id);
+      if (!tracker) continue;
+      const snap = tracker.getSnapshot();
+      if (snap.reps > 0 || snap.holdMs > 0 || this.activeCustomId === cp.id) {
+        out.push({
+          exerciseId: cp.id,
+          name: cp.name,
+          mode: cp.mode,
+          reps: snap.reps,
+          holdMs: snap.holdMs,
+          isCustom: true,
         });
       }
     }
@@ -267,16 +396,28 @@ export class CameraWorkoutController {
       this.stream = null;
     }
     this.smoothed = null;
+    this.prevRawLandmarks = null;
+    this.consecutiveGlobalShiftCount = 0;
     this.recognizer.reset();
   }
 
   processLandmarks(
     rawLandmarks: PoseLandmark[] | null,
     timestampMs: number,
-    meta?: { poseCount?: number; inferenceMs?: number }
+    meta?: {
+      poseCount?: number;
+      inferenceMs?: number;
+      worldLandmarks?: PoseLandmark[] | null;
+      delegate?: 'GPU' | 'CPU';
+      frameLuma?: number | null;
+    }
   ): CameraFrameAnalysis {
     const poseCount = meta?.poseCount ?? (rawLandmarks && rawLandmarks.length > 0 ? 1 : 0);
     const inferenceMs = meta?.inferenceMs ?? 0;
+    const delegate = meta?.delegate ?? 'CPU';
+    const frameLuma = meta?.frameLuma ?? null;
+    const worldLandmarks = meta?.worldLandmarks ?? null;
+    const usingWorldLandmarks = Array.isArray(worldLandmarks) && worldLandmarks.length > 0;
     const multiplePeopleDetected = poseCount > 1;
     const currentMachine = this.getOrCreateMachine(this.exerciseId);
     const emptyScores = {} as Record<CameraExerciseId, number>;
@@ -298,6 +439,9 @@ export class CameraWorkoutController {
         trackingOk: false,
         framing: 'out_of_frame',
         activeExerciseId: this.exerciseId,
+        activeCustomExerciseId: this.activeCustomId,
+        activeCustomExerciseName:
+          this.customProfiles.find((p) => p.id === this.activeCustomId)?.name ?? null,
         recognizedMovement: this.recognizedMovement,
         unknownMovementDetected: false,
         unknownSampleCount: this.unknownSampleCount,
@@ -310,9 +454,13 @@ export class CameraWorkoutController {
         feedback,
         sample: null,
         sessionCounters: this.getSessionCounters(),
+        environment: null,
+        calibration: this.calibrationCollector.getSnapshot(),
         diagnostics: {
           poseCount,
           inferenceMs,
+          delegate,
+          usingWorldLandmarks: false,
           overallVisibility: 0,
           upperBodyVisibility: 0,
           lowerBodyVisibility: 0,
@@ -335,12 +483,51 @@ export class CameraWorkoutController {
     }
 
     this.smoothed = smoothLandmarks(this.smoothed, rawLandmarks, 0.45);
+    const shiftProbe = classifyMovementStability({
+      landmarks: this.smoothed,
+      prevLandmarks: this.prevRawLandmarks,
+      consecutiveGlobalShiftCount: this.consecutiveGlobalShiftCount,
+    });
+    this.consecutiveGlobalShiftCount = shiftProbe.globalShiftDetected
+      ? this.consecutiveGlobalShiftCount + 1
+      : 0;
+
+    const activeRuleForEnv = EXERCISE_DETECTOR_REGISTRY[this.exerciseId];
+    const envAnalysis = analyzeBodyFramingAndEnvironment({
+      landmarks: this.smoothed,
+      prevLandmarks: this.prevRawLandmarks,
+      consecutiveGlobalShiftCount: this.consecutiveGlobalShiftCount,
+      exerciseId: this.exerciseId,
+      requiredIndices: activeRuleForEnv.requiredLandmarks,
+      minVisibility: activeRuleForEnv.minVisibility,
+      frameLuma,
+    });
+    this.prevRawLandmarks = this.smoothed.map((l) => ({ ...l }));
+
+    if (this.calibrationActive) {
+      const calSnap = this.calibrationCollector.pushFrame({
+        imageLandmarks: this.smoothed,
+        worldLandmarks,
+        env: envAnalysis,
+        multiplePeopleDetected,
+      });
+      if (calSnap.status === 'ready' && calSnap.profile) {
+        this.calibrations[this.exerciseId] = calSnap.profile;
+        this.getOrCreateMachine(this.exerciseId).setCalibratedBaseline(
+          calSnap.profile.baselinePrimaryAngle
+        );
+        this.calibrationActive = false;
+      }
+    }
     const upperBodyVisibility = avgRegionVisibility(this.smoothed, [0, 11, 12, 13, 14, 15, 16]);
     const lowerBodyVisibility = avgRegionVisibility(this.smoothed, [23, 24, 25, 26, 27, 28]);
     const overallVisibility = Math.round(((upperBodyVisibility + lowerBodyVisibility) / 2) * 100) / 100;
     const orientation = detectBodyOrientation(this.smoothed);
 
     const temporal = this.recognizer.pushFrame(this.smoothed, timestampMs);
+    const featVec = extractPoseFeatureVector(this.smoothed);
+    this.featureWindow.push(featVec);
+    if (this.featureWindow.length > 20) this.featureWindow.shift();
 
     if (this.autoDetectMode) {
       const torsoVisible =
@@ -358,20 +545,103 @@ export class CameraWorkoutController {
         const switchThreshold = temporal.exerciseId === 'unknown' ? 3 : 2;
         if (this.pendingStreak >= switchThreshold) {
           this.recognizedMovement = temporal.exerciseId;
-          if (temporal.exerciseId !== 'unknown' && temporal.exerciseId !== this.exerciseId) {
-            this.exerciseId = temporal.exerciseId;
-            this.getOrCreateMachine(temporal.exerciseId);
+          if (temporal.exerciseId !== 'unknown') {
+            this.activeCustomId = null;
+            if (temporal.exerciseId !== this.exerciseId) {
+              this.exerciseId = temporal.exerciseId;
+              this.getOrCreateMachine(temporal.exerciseId);
+            }
           }
         }
       }
     }
 
+    // Only attempt custom exercise DTW recognition when predefined exercises did not match
+    if (
+      (this.autoDetectMode && this.recognizedMovement === 'unknown' && this.customProfiles.length > 0) ||
+      (!this.autoDetectMode && this.activeCustomId)
+    ) {
+      const targetPool = this.activeCustomId
+        ? this.customProfiles.filter((p) => p.id === this.activeCustomId)
+        : this.customProfiles;
+      const customMatch = this.customClassifier.classify(this.featureWindow, targetPool);
+      const activeCustom = customMatch.matchedId
+        ? this.customProfiles.find((p) => p.id === customMatch.matchedId)
+        : this.activeCustomId
+        ? this.customProfiles.find((p) => p.id === this.activeCustomId)
+        : undefined;
+
+      if (activeCustom && (customMatch.matchedId === activeCustom.id || !this.autoDetectMode)) {
+        this.activeCustomId = activeCustom.id;
+        let tracker = this.customTrackers.get(activeCustom.id);
+        if (!tracker) {
+          tracker = new CustomExerciseRepTracker(activeCustom);
+          this.customTrackers.set(activeCustom.id, tracker);
+        }
+        const stepRes = tracker.step({
+          featureVector: featVec,
+          timestampMs,
+          sequenceConfirmed: customMatch.matchedId === activeCustom.id,
+        });
+        return {
+          landmarks: this.smoothed,
+          trackingOk: featVec.reliability >= 0.45,
+          framing: envAnalysis.framing === 'too_far' ? 'out_of_frame' : envAnalysis.framing,
+          activeExerciseId: this.exerciseId,
+          activeCustomExerciseId: activeCustom.id,
+          activeCustomExerciseName: activeCustom.name,
+          recognizedMovement: this.recognizedMovement,
+          unknownMovementDetected: false,
+          unknownSampleCount: this.unknownSampleCount,
+          multiplePeopleDetected,
+          phase: stepRes.repIncremented ? 'REP_COMPLETE' : 'DOWN',
+          reps: stepRes.reps,
+          holdMs: stepRes.holdMs,
+          repIncremented: stepRes.repIncremented,
+          romPct: customMatch.confidence * 100,
+          feedback: {
+            message: `${activeCustom.name} recognized (${Math.round(customMatch.confidence * 100)}% DTW match).`,
+            severity: 'good',
+            highlightWarning: false,
+          },
+          sample: null,
+          sessionCounters: this.getSessionCounters(),
+          environment: envAnalysis,
+          calibration: this.calibrationCollector.getSnapshot(),
+          diagnostics: {
+            poseCount,
+            inferenceMs,
+            delegate,
+            usingWorldLandmarks,
+            overallVisibility,
+            upperBodyVisibility,
+            lowerBodyVisibility,
+            framing: envAnalysis.framing === 'too_far' ? 'out_of_frame' : envAnalysis.framing,
+            orientation: temporal.orientation,
+            recognitionScores: temporal.scores,
+            topCandidate: temporal.topCandidate,
+            topScore: customMatch.confidence,
+            secondCandidate: temporal.secondCandidate,
+            secondScore: customMatch.secondBestConfidence,
+            confidenceMargin: customMatch.margin,
+            jointAngle: null,
+            calibratedBaseline: null,
+            romPct: Math.round(customMatch.confidence * 100),
+            phase: 'DOWN',
+            activeExerciseId: this.exerciseId,
+            statusReason: `Custom Exercise: ${activeCustom.name}`,
+          },
+        };
+      }
+    }
+
     const isUnknown = this.autoDetectMode && this.recognizedMovement === 'unknown';
     if (isUnknown) {
-      this.unknownSampleCount = Math.min(240, this.unknownSampleCount + 1);
-      if (this.normalizedSequenceBuffer.length < 30) {
-        this.normalizedSequenceBuffer.push(normalizePoseSequenceFrame(this.smoothed));
+      if (this.normalizedSequenceBuffer.length >= 30) {
+        this.normalizedSequenceBuffer.shift();
       }
+      this.normalizedSequenceBuffer.push(normalizePoseSequenceFrame(this.smoothed));
+      this.unknownSampleCount = this.normalizedSequenceBuffer.length;
       const snap = currentMachine.getSnapshot();
       const framing = evaluateFraming(this.smoothed, [
         POSE_LANDMARKS.LEFT_SHOULDER,
@@ -387,6 +657,8 @@ export class CameraWorkoutController {
         trackingOk: true,
         framing,
         activeExerciseId: this.exerciseId,
+        activeCustomExerciseId: null,
+        activeCustomExerciseName: null,
         recognizedMovement: 'unknown',
         unknownMovementDetected: true,
         unknownSampleCount: this.unknownSampleCount,
@@ -405,9 +677,13 @@ export class CameraWorkoutController {
         },
         sample: null,
         sessionCounters: this.getSessionCounters(),
+        environment: envAnalysis,
+        calibration: this.calibrationCollector.getSnapshot(),
         diagnostics: {
           poseCount,
           inferenceMs,
+          delegate,
+          usingWorldLandmarks,
           overallVisibility,
           upperBodyVisibility,
           lowerBodyVisibility,
@@ -431,7 +707,9 @@ export class CameraWorkoutController {
 
     const rule = EXERCISE_DETECTOR_REGISTRY[this.exerciseId];
     const activeMachine = this.getOrCreateMachine(this.exerciseId);
-    const sample = rule.extractSample(this.smoothed);
+    const calProfile = this.calibrations[this.exerciseId];
+    const useWorld = calProfile?.preferredGeometrySource !== '2d_image';
+    const sample = rule.extractSample(this.smoothed, useWorld ? worldLandmarks : null);
     const trackingOk =
       sample !== null &&
       hasMinimumVisibility(this.smoothed, sample.activeJointIndices, rule.minVisibility);
@@ -460,6 +738,8 @@ export class CameraWorkoutController {
         trackingOk: false,
         framing,
         activeExerciseId: this.exerciseId,
+        activeCustomExerciseId: null,
+        activeCustomExerciseName: null,
         recognizedMovement: this.recognizedMovement,
         unknownMovementDetected: false,
         unknownSampleCount: this.unknownSampleCount,
@@ -472,9 +752,13 @@ export class CameraWorkoutController {
         feedback,
         sample: null,
         sessionCounters: this.getSessionCounters(),
+        environment: envAnalysis,
+        calibration: this.calibrationCollector.getSnapshot(),
         diagnostics: {
           poseCount,
           inferenceMs,
+          delegate,
+          usingWorldLandmarks,
           overallVisibility,
           upperBodyVisibility,
           lowerBodyVisibility,
@@ -528,6 +812,8 @@ export class CameraWorkoutController {
       trackingOk: true,
       framing,
       activeExerciseId: this.exerciseId,
+      activeCustomExerciseId: null,
+      activeCustomExerciseName: null,
       recognizedMovement: this.recognizedMovement,
       unknownMovementDetected: false,
       unknownSampleCount: this.unknownSampleCount,
@@ -540,9 +826,13 @@ export class CameraWorkoutController {
       feedback,
       sample,
       sessionCounters: this.getSessionCounters(),
+      environment: envAnalysis,
+      calibration: this.calibrationCollector.getSnapshot(),
       diagnostics: {
         poseCount,
         inferenceMs,
+        delegate,
+        usingWorldLandmarks,
         overallVisibility,
         upperBodyVisibility,
         lowerBodyVisibility,

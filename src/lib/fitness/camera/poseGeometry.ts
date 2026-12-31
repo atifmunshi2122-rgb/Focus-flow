@@ -3,6 +3,7 @@ export interface PoseLandmark {
   y: number;
   z?: number;
   visibility?: number;
+  presence?: number;
 }
 
 export const POSE_LANDMARKS = {
@@ -42,9 +43,70 @@ export function isValidLandmark(lm: PoseLandmark | undefined | null): lm is Pose
 }
 
 /**
- * Computes the 2D joint angle (in degrees, 0..180) at vertex `b` formed by segments b->a and b->c.
- * Returns null if any landmark is missing, non-finite, or degenerate (zero-length vector).
+ * Computes the 3D joint angle (in degrees, 0..180) at vertex `b` using (x, y, z)
+ * when all three landmarks carry finite z coordinates, falling back to 2D otherwise.
  */
+export function calculateJointAngle3D(
+  a: PoseLandmark | undefined | null,
+  b: PoseLandmark | undefined | null,
+  c: PoseLandmark | undefined | null
+): number | null {
+  if (!isValidLandmark(a) || !isValidLandmark(b) || !isValidLandmark(c)) return null;
+  const hasZ =
+    typeof a.z === 'number' &&
+    Number.isFinite(a.z) &&
+    typeof b.z === 'number' &&
+    Number.isFinite(b.z) &&
+    typeof c.z === 'number' &&
+    Number.isFinite(c.z);
+  if (!hasZ) {
+    return calculateJointAngle(a, b, c);
+  }
+  const bax = a.x - b.x;
+  const bay = a.y - b.y;
+  const baz = (a.z as number) - (b.z as number);
+  const bcx = c.x - b.x;
+  const bcy = c.y - b.y;
+  const bcz = (c.z as number) - (b.z as number);
+  const magBA = Math.hypot(bax, bay, baz);
+  const magBC = Math.hypot(bcx, bcy, bcz);
+  if (magBA < 1e-6 || magBC < 1e-6) return null;
+  const cosTheta = Math.max(
+    -1,
+    Math.min(1, (bax * bcx + bay * bcy + baz * bcz) / (magBA * magBC))
+  );
+  return (Math.acos(cosTheta) * 180) / Math.PI;
+}
+
+/**
+ * Selects 3D world-landmark angle when valid world coordinates exist for the
+ * requested indices, safely falling back to 2D image-landmark angle otherwise.
+ */
+export function calculateHybridJointAngle(
+  imageLandmarks: PoseLandmark[],
+  worldLandmarks: PoseLandmark[] | null | undefined,
+  iA: number,
+  iB: number,
+  iC: number
+): number | null {
+  if (
+    Array.isArray(worldLandmarks) &&
+    isValidLandmark(worldLandmarks[iA]) &&
+    isValidLandmark(worldLandmarks[iB]) &&
+    isValidLandmark(worldLandmarks[iC]) &&
+    typeof worldLandmarks[iA].z === 'number' &&
+    typeof worldLandmarks[iB].z === 'number' &&
+    typeof worldLandmarks[iC].z === 'number'
+  ) {
+    const angle3d = calculateJointAngle3D(
+      worldLandmarks[iA],
+      worldLandmarks[iB],
+      worldLandmarks[iC]
+    );
+    if (angle3d !== null) return angle3d;
+  }
+  return calculateJointAngle(imageLandmarks[iA], imageLandmarks[iB], imageLandmarks[iC]);
+}
 export function calculateJointAngle(
   a: PoseLandmark | undefined | null,
   b: PoseLandmark | undefined | null,
@@ -85,14 +147,16 @@ export function midpoint2D(
 export function hasMinimumVisibility(
   landmarks: PoseLandmark[],
   indices: number[],
-  minVisibility = 0.55
+  minVisibility = 0.55,
+  minPresence = 0.4
 ): boolean {
   if (!Array.isArray(landmarks) || landmarks.length === 0) return false;
   return indices.every((idx) => {
     const lm = landmarks[idx];
     if (!isValidLandmark(lm)) return false;
     const vis = typeof lm.visibility === 'number' ? lm.visibility : 1;
-    return vis >= minVisibility;
+    const pres = typeof lm.presence === 'number' ? lm.presence : 1;
+    return vis >= minVisibility && pres >= minPresence;
   });
 }
 

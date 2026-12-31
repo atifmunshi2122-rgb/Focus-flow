@@ -51,7 +51,15 @@ export interface WorkoutExerciseEntry {
   name: string;
   sets: number;
   reps: number;
+  holdSeconds?: number;
   weightKg: number;
+}
+
+export function formatWorkoutExerciseMetric(ex: WorkoutExerciseEntry): string {
+  if (typeof ex.holdSeconds === 'number' && ex.holdSeconds > 0 && (!ex.reps || ex.reps <= 0)) {
+    return `${ex.sets}×${ex.holdSeconds}s hold`;
+  }
+  return `${ex.sets}×${ex.reps} reps`;
 }
 
 export interface WorkoutLog {
@@ -530,7 +538,14 @@ export function saveFitnessStore(uid: string | null | undefined, store: FitnessS
   }
 }
 
-export function computeExerciseScore(ex: { weightKg: number; reps: number }): number {
+export function computeExerciseScore(ex: {
+  weightKg: number;
+  reps: number;
+  holdSeconds?: number;
+}): number {
+  if (typeof ex.holdSeconds === 'number' && ex.holdSeconds > 0 && (!ex.reps || ex.reps <= 0)) {
+    return ex.holdSeconds;
+  }
   if (ex.weightKg > 0) {
     // Epley 1RM estimate
     return Math.round(ex.weightKg * (1 + ex.reps / 30) * 10) / 10;

@@ -3,6 +3,8 @@ import type { HomeWorkoutStore } from '../homeWorkoutEngine.ts';
 import { getTodayDateString, DEFAULT_TIMEZONE } from '../dateTime.ts';
 
 import type { DynamicQuestRecord } from './dynamicQuestEngine.ts';
+import type { CameraExerciseId } from './camera/exerciseDetectorRegistry.ts';
+import type { ExerciseCalibrationProfile } from './camera/personalCalibration.ts';
 import {
   DEFAULT_SYSTEM_SOUND_SETTINGS,
   type SystemSoundSettings,
@@ -306,6 +308,7 @@ export interface HealthSystemState {
   unlockedEnvironmentIds?: string[];
   featuredAchievementIds?: string[];
   customCameraExercises?: CustomCameraExerciseCandidate[];
+  cameraCalibrations?: Partial<Record<CameraExerciseId, ExerciseCalibrationProfile>>;
   lastSyncedAt?: string;
   lastBackupExportAt?: string;
 }
@@ -850,6 +853,7 @@ export function defaultHealthSystemState(fitnessProfile?: Partial<BodyProfile>):
     unlockedEnvironmentIds: [],
     featuredAchievementIds: [],
     customCameraExercises: [],
+    cameraCalibrations: {},
   };
 }
 
@@ -912,6 +916,10 @@ export function migrateHealthSystemState(
     customCameraExercises: Array.isArray(parsed.customCameraExercises)
       ? parsed.customCameraExercises
       : [],
+    cameraCalibrations:
+      parsed.cameraCalibrations && typeof parsed.cameraCalibrations === 'object'
+        ? parsed.cameraCalibrations
+        : {},
     ownedItemIds: Array.isArray(parsed.ownedItemIds) ? parsed.ownedItemIds : [],
     equippedItemIds: Array.isArray(parsed.equippedItemIds) ? parsed.equippedItemIds : [],
     purchaseHistory: Array.isArray(parsed.purchaseHistory) ? parsed.purchaseHistory : [],

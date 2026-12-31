@@ -769,3 +769,62 @@ test('Phase 2 Addendum: Unified Memory merge restores ALL slices and lets newer 
   assert.ok(hydrated.negativeMemories?.neg_1);
   assert.ok(hydrated.personalLessons?.less_1);
 });
+
+test('P1: Cross-account replace_with_remote and lesson/inbox ownerUid mismatch are rejected', async () => {
+  const uidA = 'user_a_123';
+  const uidB = 'user_b_456';
+  const storeB = defaultPersonalMemoryStore();
+
+  const envA = await buildVerifiedBackupEnvelope({
+    ownerUid: uidA,
+    backupVersion: 1,
+    memories: [],
+    lessons: [
+      { id: 'les_a', ownerUid: uidA, mistake: 'Test', lesson: 'Test lesson', createdAt: '2026-12-31T00:00:00.000Z' },
+    ],
+    inbox: [
+      { id: 'inb_a', ownerUid: uidA, rawText: 'Secret A', createdAt: '2026-12-31T00:00:00.000Z' },
+    ],
+  });
+
+  // Cross-account replace_with_remote must reject
+  await assert.rejects(
+    () =>
+      applyDriveRestoreStrategy({
+        currentStore: storeB,
+        authenticatedUid: uidB,
+        remoteEnvelope: envA,
+        strategy: 'replace_with_remote',
+      }),
+    /Backup owner mismatch/i
+  );
+
+  // Even if envelope.ownerUid matches uidB, lessons/inbox belonging to uidA must be rejected
+  const mixedEnv = await buildVerifiedBackupEnvelope({
+    ownerUid: uidB,
+    backupVersion: 2,
+    memories: [],
+    lessons: [
+      { id: 'les_a', ownerUid: uidA, mistake: 'Test', lesson: 'Test lesson', createdAt: '2026-12-31T00:00:00.000Z' },
+      { id: 'les_b', ownerUid: uidB, mistake: 'Own', lesson: 'Own lesson', createdAt: '2026-12-31T00:00:00.000Z' },
+    ],
+    inbox: [
+      { id: 'inb_a', ownerUid: uidA, rawText: 'Secret A', createdAt: '2026-12-31T00:00:00.000Z' },
+      { id: 'inb_b', ownerUid: uidB, rawText: 'Own B', createdAt: '2026-12-31T00:00:00.000Z' },
+    ],
+  });
+  const res = await applyDriveRestoreStrategy({
+    currentStore: storeB,
+    authenticatedUid: uidB,
+    remoteEnvelope: mixedEnv,
+    strategy: 'replace_with_remote',
+  });
+  assert.deepEqual(
+    res.mergedStore.lessons.map((l) => l.id),
+    ['les_b']
+  );
+  assert.deepEqual(
+    res.mergedStore.inbox.map((i) => i.id),
+    ['inb_b']
+  );
+});

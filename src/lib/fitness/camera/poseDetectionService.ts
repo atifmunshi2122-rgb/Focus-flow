@@ -10,6 +10,7 @@ export interface PoseDetectionServiceStatus {
   stage: ModelLoadStage;
   progressPct: number;
   cachedOfflineReady: boolean;
+  delegate?: 'GPU' | 'CPU';
   errorMessage?: string;
 }
 
@@ -17,7 +18,7 @@ type PoseLandmarkerInstance = {
   detectForVideo: (
     video: HTMLVideoElement,
     timestampMs: number
-  ) => { landmarks?: PoseLandmark[][] };
+  ) => { landmarks?: PoseLandmark[][]; worldLandmarks?: PoseLandmark[][] };
   close: () => void;
 };
 
@@ -93,6 +94,8 @@ async function loadModelBufferWithCache(
 
 export class PoseDetectionService {
   private landmarker: PoseLandmarkerInstance | null = null;
+  private activeDelegate: 'GPU' | 'CPU' = 'CPU';
+  private lastTimestampMs = 0;
   private status: PoseDetectionServiceStatus = {
     stage: 'idle',
     progressPct: 0,
@@ -124,19 +127,36 @@ export class PoseDetectionService {
 
       const { FilesetResolver, PoseLandmarker } = await import('@mediapipe/tasks-vision');
       const vision = await FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_ROOT);
-      this.landmarker = (await PoseLandmarker.createFromOptions(vision, {
-        baseOptions: {
-          modelAssetBuffer: buffer,
-          delegate: 'CPU',
-        },
-        runningMode: 'VIDEO',
-        numPoses: 2,
-        minPoseDetectionConfidence: 0.5,
-        minPosePresenceConfidence: 0.5,
-        minTrackingConfidence: 0.5,
-      })) as unknown as PoseLandmarkerInstance;
 
-      this.status = { stage: 'ready', progressPct: 100, cachedOfflineReady: true };
+      // Prefer GPU (WebGL2) delegate on capable devices, falling back cleanly to CPU
+      const createWithDelegate = async (delegate: 'GPU' | 'CPU') =>
+        (await PoseLandmarker.createFromOptions(vision, {
+          baseOptions: {
+            modelAssetBuffer: buffer,
+            delegate,
+          },
+          runningMode: 'VIDEO',
+          numPoses: 2,
+          minPoseDetectionConfidence: 0.5,
+          minPosePresenceConfidence: 0.5,
+          minTrackingConfidence: 0.5,
+          outputSegmentationMasks: false,
+        })) as unknown as PoseLandmarkerInstance;
+
+      try {
+        this.landmarker = await createWithDelegate('GPU');
+        this.activeDelegate = 'GPU';
+      } catch {
+        this.landmarker = await createWithDelegate('CPU');
+        this.activeDelegate = 'CPU';
+      }
+
+      this.status = {
+        stage: 'ready',
+        progressPct: 100,
+        cachedOfflineReady: true,
+        delegate: this.activeDelegate,
+      };
       onStatus?.(this.getStatus());
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to initialize Pose Landmarker Lite';
@@ -158,19 +178,38 @@ export class PoseDetectionService {
   detectFrameWithMeta(
     video: HTMLVideoElement,
     timestampMs: number
-  ): { landmarks: PoseLandmark[] | null; poseCount: number; inferenceMs: number } {
+  ): {
+    landmarks: PoseLandmark[] | null;
+    worldLandmarks: PoseLandmark[] | null;
+    poseCount: number;
+    inferenceMs: number;
+    delegate: 'GPU' | 'CPU';
+  } {
     if (!this.landmarker || video.readyState < 2) {
-      return { landmarks: null, poseCount: 0, inferenceMs: 0 };
+      return {
+        landmarks: null,
+        worldLandmarks: null,
+        poseCount: 0,
+        inferenceMs: 0,
+        delegate: this.activeDelegate,
+      };
     }
+    // MediaPipe VIDEO mode requires strictly monotonically increasing timestamps
+    const monotonicTs = Math.max(Math.round(timestampMs), this.lastTimestampMs + 1);
+    this.lastTimestampMs = monotonicTs;
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    const result = this.landmarker.detectForVideo(video, timestampMs);
+    const result = this.landmarker.detectForVideo(video, monotonicTs);
     const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const allPoses = Array.isArray(result?.landmarks) ? result.landmarks : [];
+    const allWorldPoses = Array.isArray(result?.worldLandmarks) ? result.worldLandmarks : [];
     const first = allPoses[0];
+    const firstWorld = allWorldPoses[0];
     return {
       landmarks: Array.isArray(first) && first.length > 0 ? first : null,
+      worldLandmarks: Array.isArray(firstWorld) && firstWorld.length > 0 ? firstWorld : null,
       poseCount: allPoses.length,
       inferenceMs: Math.max(0, Math.round((t1 - t0) * 10) / 10),
+      delegate: this.activeDelegate,
     };
   }
 

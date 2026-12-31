@@ -1,3 +1,8 @@
+import {
+  computeCompoundLiftPercentile,
+  type StrengthBenchmarkRecord,
+} from './healthSystemEngine.ts';
+
 export type RadarTimeframe = '7d' | '30d' | '90d' | 'lifetime';
 
 export const RADAR_FORMULA_VERSION = 'v1.0.0' as const;
@@ -38,7 +43,55 @@ export interface RadarDataset {
   supportsTimeframes: boolean;
 }
 
-const clampPct = (v: number): number => Math.max(0, Math.min(100, Math.round(v)));
+const clampPct = (v: number): number => (Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : 0);
+
+/**
+ * Documented target thresholds for Strength Radar benchmark attainment:
+ * - bench_kg: 1.5x bodyweight (via computeCompoundLiftPercentile)
+ * - squat_kg: 2.0x bodyweight (via computeCompoundLiftPercentile)
+ * - deadlift_kg: 2.3x bodyweight (via computeCompoundLiftPercentile)
+ * - pullups: 20 reps (via computeCompoundLiftPercentile)
+ * - pushups: 50 reps
+ * - squats: 60 reps
+ * - run_5k_min: 20 min (lower is better)
+ */
+export function computeBenchmarkStrengthScorePct(
+  benchmarks: StrengthBenchmarkRecord[],
+  bodyWeightKg: number | null
+): number | null {
+  if (!Array.isArray(benchmarks) || benchmarks.length === 0) return null;
+
+  const latestByKey = new Map<StrengthBenchmarkRecord['exerciseKey'], StrengthBenchmarkRecord>();
+  for (const b of benchmarks) {
+    if (!b || !Number.isFinite(b.value) || b.value <= 0) continue;
+    if (!latestByKey.has(b.exerciseKey)) {
+      latestByKey.set(b.exerciseKey, b);
+    }
+  }
+  if (latestByKey.size === 0) return null;
+
+  let sumPct = 0;
+  for (const b of latestByKey.values()) {
+    let pct = 0;
+    if (
+      b.exerciseKey === 'bench_kg' ||
+      b.exerciseKey === 'squat_kg' ||
+      b.exerciseKey === 'deadlift_kg' ||
+      b.exerciseKey === 'pullups'
+    ) {
+      pct = computeCompoundLiftPercentile(b.exerciseKey, b.value, bodyWeightKg);
+    } else if (b.exerciseKey === 'pushups') {
+      pct = Math.round((b.value / 50) * 100);
+    } else if (b.exerciseKey === 'squats') {
+      pct = Math.round((b.value / 60) * 100);
+    } else if (b.exerciseKey === 'run_5k_min') {
+      pct = Math.round((20 / b.value) * 100);
+    }
+    sumPct += clampPct(pct);
+  }
+
+  return clampPct(sumPct / latestByKey.size);
+}
 
 const shiftDateKey = (baseDateKey: string, deltaDays: number): string => {
   const [y, m, d] = baseDateKey.split('-').map(Number);

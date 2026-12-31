@@ -28,19 +28,34 @@ import {
   type PoseDetectionServiceStatus,
 } from '../../../lib/fitness/camera/poseDetectionService.ts';
 import type { RepPhase } from '../../../lib/fitness/camera/repCountingStateMachine.ts';
+import {
+  sampleVideoFrameLuma,
+  type BodyEnvironmentAnalysis,
+} from '../../../lib/fitness/camera/smartFraming.ts';
+import type {
+  CalibrationProgressSnapshot,
+  ExerciseCalibrationProfile,
+} from '../../../lib/fitness/camera/personalCalibration.ts';
+import {
+  buildImmutableWorkoutSnapshot,
+  createInitialSessionProgressMap,
+  recordCompletedSetInMap,
+  type CameraWorkoutCompletionPayload,
+  type PerExerciseProgress,
+} from '../../../lib/fitness/camera/cameraSessionManager.ts';
+import {
+  analyzeCustomTemplateDynamics,
+  extractPoseFeatureVector,
+  resampleFeatureSequence,
+  validateCustomExerciseProfile,
+  type CustomExerciseProfile,
+  type CustomExerciseTemplate,
+  type PoseFeatureVector,
+} from '../../../lib/fitness/camera/customMovementRecognizer.ts';
 import { ThemeBadge, ThemeButton, ThemeInput } from '../../ui/ThemePrimitives.tsx';
 import { SystemWindow } from './SystemWindow.tsx';
 
-export interface CameraWorkoutCompletionPayload {
-  exerciseId: CameraExerciseId;
-  exerciseName: string;
-  completedSets: number;
-  totalReps: number;
-  holdSeconds?: number;
-  durationMinutes: number;
-  formNote: string;
-  sessionCounters?: SessionExerciseCounter[];
-}
+export type { CameraWorkoutCompletionPayload };
 
 interface CameraWorkoutModalProps {
   open: boolean;
@@ -56,6 +71,12 @@ interface CameraWorkoutModalProps {
   }) => void;
   savedCustomExercises?: Array<{ id: string; name: string; sampleCount: number }>;
   onDeleteCustomExerciseCandidate?: (id: string) => void;
+  savedCalibrations?: Partial<Record<CameraExerciseId, ExerciseCalibrationProfile>>;
+  onSaveCalibration?: (profile: ExerciseCalibrationProfile) => void;
+  onResetCalibration?: (exerciseId: CameraExerciseId) => void;
+  customProfiles?: CustomExerciseProfile[];
+  onSaveCustomProfile?: (profile: CustomExerciseProfile) => void;
+  initialCustomExerciseId?: string | null;
   onFallbackManual: () => void;
   onPlayRepSound?: () => void;
   onPlaySetSound?: () => void;
@@ -70,22 +91,26 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
   onSaveCustomExerciseCandidate,
   savedCustomExercises = [],
   onDeleteCustomExerciseCandidate,
+  savedCalibrations = {},
+  onSaveCalibration,
+  onResetCalibration,
+  customProfiles = [],
+  onSaveCustomProfile,
+  initialCustomExerciseId = null,
   onFallbackManual,
   onPlayRepSound,
   onPlaySetSound,
 }) => {
   const [selectedExercise, setSelectedExercise] = useState<CameraExerciseId>('squat');
   const [autoDetect, setAutoDetect] = useState(true);
-  const [targetReps, setTargetReps] = useState(EXERCISE_DETECTOR_REGISTRY.squat.defaultTargetReps);
-  const [targetSets, setTargetSets] = useState(EXERCISE_DETECTOR_REGISTRY.squat.defaultSets);
+  const [exerciseProgressMap, setExerciseProgressMap] = useState<
+    Record<CameraExerciseId, PerExerciseProgress>
+  >(() => createInitialSessionProgressMap());
   const [stage, setStage] = useState<'setup' | 'calibrating' | 'active' | 'resting' | 'error'>('setup');
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [paused, setPaused] = useState(false);
   const [reps, setReps] = useState(0);
   const [holdSec, setHoldSec] = useState(0);
-  const [completedSets, setCompletedSets] = useState(0);
-  const [totalRepsAccumulated, setTotalRepsAccumulated] = useState(0);
-  const [totalHoldSecAccumulated, setTotalHoldSecAccumulated] = useState(0);
   const [phase, setPhase] = useState<RepPhase>('READY');
   const [romPct, setRomPct] = useState(0);
   const [feedbackMsg, setFeedbackMsg] = useState('Position yourself in clear lighting.');
@@ -97,8 +122,25 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
   const [sessionCounters, setSessionCounters] = useState<SessionExerciseCounter[]>([]);
   const [customExerciseName, setCustomExerciseName] = useState('');
   const [customSavedName, setCustomSavedName] = useState<string | null>(null);
+  const [dismissedUnknownPrompt, setDismissedUnknownPrompt] = useState(false);
+  const [learnStep, setLearnStep] = useState<
+    'idle' | 'name' | 'capture_demos' | 'validate' | 'result'
+  >('idle');
+  const [learnMode, setLearnMode] = useState<'reps' | 'isometric'>('reps');
+  const [learnDesc, setLearnDesc] = useState('');
+  const [learnTargetReps, setLearnTargetReps] = useState(10);
+  const [learnTargetSec, setLearnTargetSec] = useState(30);
+  const [learnTemplates, setLearnTemplates] = useState<CustomExerciseTemplate[]>([]);
+  const [learnRecordingDemo, setLearnRecordingDemo] = useState(false);
+  const [learnValidationResult, setLearnValidationResult] = useState<CustomExerciseProfile | null>(null);
+  const [activeCustomId, setActiveCustomId] = useState<string | null>(initialCustomExerciseId);
+  const learnBufferRef = useRef<PoseFeatureVector[]>([]);
+  const learnRecordingRef = useRef(false);
+  learnRecordingRef.current = learnRecordingDemo;
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [diagnostics, setDiagnostics] = useState<CameraDiagnosticsSnapshot | null>(null);
+  const [envAnalysis, setEnvAnalysis] = useState<BodyEnvironmentAnalysis | null>(null);
+  const [calSnapshot, setCalSnapshot] = useState<CalibrationProgressSnapshot | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [restLeftSec, setRestLeftSec] = useState(0);
   const [fpsEstimate, setFpsEstimate] = useState(0);
@@ -111,14 +153,19 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lumaCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const poseServiceRef = useRef<PoseDetectionService | null>(null);
   const controllerRef = useRef<CameraWorkoutController | null>(null);
   const rafRef = useRef<number | null>(null);
   const pausedRef = useRef(false);
   const stageRef = useRef(stage);
+  const progressMapRef = useRef(exerciseProgressMap);
+  const sessionIdRef = useRef(0);
+  const submittingSetRef = useRef(false);
 
   pausedRef.current = paused;
   stageRef.current = stage;
+  progressMapRef.current = exerciseProgressMap;
 
   const stopAllCameraResources = () => {
     if (rafRef.current !== null) {
@@ -137,29 +184,42 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
 
   useEffect(() => {
     if (!open) {
+      sessionIdRef.current += 1;
+      submittingSetRef.current = false;
       stopAllCameraResources();
+      controllerRef.current = null;
       poseServiceRef.current?.dispose();
       poseServiceRef.current = null;
+      const freshMap = createInitialSessionProgressMap();
+      progressMapRef.current = freshMap;
+      setExerciseProgressMap(freshMap);
       setStage('setup');
       setCameraError(null);
       setPaused(false);
       setReps(0);
       setHoldSec(0);
-      setCompletedSets(0);
-      setTotalRepsAccumulated(0);
-      setTotalHoldSecAccumulated(0);
       setUnknownDetected(false);
       setUnknownSampleCount(0);
       setMultiplePeopleDetected(false);
       setSessionCounters([]);
       setCustomExerciseName('');
       setCustomSavedName(null);
+      setDismissedUnknownPrompt(false);
+      setLearnStep('idle');
+      setLearnTemplates([]);
+      setLearnRecordingDemo(false);
+      setLearnValidationResult(null);
+      setActiveCustomId(initialCustomExerciseId);
       setDiagnostics(null);
+      setEnvAnalysis(null);
+      setCalSnapshot(null);
       setElapsedSec(0);
       setRestLeftSec(0);
     }
     return () => {
+      sessionIdRef.current += 1;
       stopAllCameraResources();
+      controllerRef.current = null;
       poseServiceRef.current?.dispose();
       poseServiceRef.current = null;
     };
@@ -186,14 +246,32 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
   if (!open) return null;
 
   const rule = EXERCISE_DETECTOR_REGISTRY[selectedExercise];
+  const currentProgress = exerciseProgressMap[selectedExercise];
+  const targetReps = currentProgress.targetReps;
+  const targetSets = currentProgress.targetSets;
+  const completedSets = currentProgress.completedSets;
+
+  const setTargetReps = (val: number) => {
+    setExerciseProgressMap((prev) => ({
+      ...prev,
+      [selectedExercise]: { ...prev[selectedExercise], targetReps: val },
+    }));
+  };
+
+  const setTargetSets = (val: number) => {
+    setExerciseProgressMap((prev) => ({
+      ...prev,
+      [selectedExercise]: { ...prev[selectedExercise], targetSets: val },
+    }));
+  };
 
   const handleSelectExercise = (id: CameraExerciseId) => {
     setSelectedExercise(id);
-    const nextRule = EXERCISE_DETECTOR_REGISTRY[id];
-    setTargetReps(nextRule.defaultTargetReps);
-    setTargetSets(nextRule.defaultSets);
     controllerRef.current?.setExercise(id);
-    setReps(0);
+    const counters = controllerRef.current?.getSessionCounters() ?? [];
+    const existing = counters.find((c) => c.exerciseId === id);
+    setReps(existing?.reps ?? 0);
+    setHoldSec(existing ? Math.floor(existing.holdMs / 1000) : 0);
     setPhase('READY');
     setRomPct(0);
   };
@@ -220,8 +298,30 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
         // Throttle inference to ~15 FPS (66ms) to protect battery & mobile CPUs
         if (now - lastInferenceMs >= 66 && !pausedRef.current && stageRef.current !== 'resting') {
           lastInferenceMs = now;
-          const { landmarks: rawLandmarks, poseCount, inferenceMs } = poseSvc.detectFrameWithMeta(video, now);
-          const analysis = ctrl.processLandmarks(rawLandmarks, now, { poseCount, inferenceMs });
+          const {
+            landmarks: rawLandmarks,
+            worldLandmarks,
+            poseCount,
+            inferenceMs,
+            delegate,
+          } = poseSvc.detectFrameWithMeta(video, now);
+          if (!lumaCanvasRef.current && typeof document !== 'undefined') {
+            lumaCanvasRef.current = document.createElement('canvas');
+          }
+          const frameLuma = sampleVideoFrameLuma(video, lumaCanvasRef.current);
+          if (learnRecordingRef.current && rawLandmarks && rawLandmarks.length > 0) {
+            const fv = extractPoseFeatureVector(rawLandmarks);
+            if (fv.reliability >= 0.45 && learnBufferRef.current.length < 32) {
+              learnBufferRef.current.push(fv);
+            }
+          }
+          const analysis = ctrl.processLandmarks(rawLandmarks, now, {
+            poseCount,
+            inferenceMs,
+            worldLandmarks,
+            delegate,
+            frameLuma,
+          });
 
           const ctx = canvas.getContext('2d');
           if (ctx) {
@@ -246,6 +346,7 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
               setStage('active');
             }
             setSelectedExercise(analysis.activeExerciseId);
+            setActiveCustomId(analysis.activeCustomExerciseId);
             setPhase(analysis.phase);
             setReps(analysis.reps);
             setHoldSec(Math.floor(analysis.holdMs / 1000));
@@ -257,6 +358,16 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
             setMultiplePeopleDetected(analysis.multiplePeopleDetected);
             setSessionCounters(analysis.sessionCounters);
             setDiagnostics(analysis.diagnostics);
+            setEnvAnalysis(analysis.environment);
+            setCalSnapshot(analysis.calibration);
+            if (
+              analysis.calibration.status === 'ready' &&
+              analysis.calibration.profile &&
+              savedCalibrations[analysis.calibration.profile.exerciseId]?.calibratedAt !==
+                analysis.calibration.profile.calibratedAt
+            ) {
+              onSaveCalibration?.(analysis.calibration.profile);
+            }
           }
         }
       }
@@ -268,12 +379,39 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
   };
 
   const handleStartCameraWorkout = async () => {
+    const mySessionId = ++sessionIdRef.current;
+    submittingSetRef.current = false;
     setCameraError(null);
-    if (!controllerRef.current) {
-      controllerRef.current = new CameraWorkoutController(selectedExercise, { autoDetect });
+    stopAllCameraResources();
+
+    const freshMap = createInitialSessionProgressMap(customProfiles);
+    freshMap[selectedExercise] = {
+      ...freshMap[selectedExercise],
+      targetReps,
+      targetSets,
+    };
+    progressMapRef.current = freshMap;
+    setExerciseProgressMap(freshMap);
+    setReps(0);
+    setHoldSec(0);
+    setPhase('READY');
+    setRomPct(0);
+    setSessionCounters([]);
+
+    controllerRef.current = new CameraWorkoutController(selectedExercise, {
+      autoDetect: initialCustomExerciseId ? false : autoDetect,
+      calibrations: savedCalibrations,
+      customProfiles,
+    });
+    if (initialCustomExerciseId) {
+      setAutoDetect(false);
+      controllerRef.current.setCustomExercise(initialCustomExerciseId);
+      setActiveCustomId(initialCustomExerciseId);
+    }
+    if (!savedCalibrations[selectedExercise]) {
+      setCalSnapshot(controllerRef.current.startCalibration());
     } else {
-      controllerRef.current.setAutoDetect(autoDetect);
-      controllerRef.current.setExercise(selectedExercise);
+      setCalSnapshot(controllerRef.current.getCalibrationSnapshot());
     }
     if (!poseServiceRef.current) {
       poseServiceRef.current = new PoseDetectionService();
@@ -281,8 +419,13 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
 
     try {
       const stream = await controllerRef.current.startCamera(facingMode);
+      if (mySessionId !== sessionIdRef.current) {
+        for (const t of stream.getTracks()) t.stop();
+        return;
+      }
       stream.getVideoTracks().forEach((track) => {
         track.onended = () => {
+          if (mySessionId !== sessionIdRef.current) return;
           stopAllCameraResources();
           setCameraError('Camera stream was interrupted or disconnected. You can retry or use Manual Workout Fallback.');
           setStage('error');
@@ -293,9 +436,16 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
         videoRef.current.srcObject = stream;
         await videoRef.current.play().catch(() => {});
       }
-      await poseServiceRef.current.initialize((status) => setModelStatus(status));
+      await poseServiceRef.current.initialize((status) => {
+        if (mySessionId === sessionIdRef.current) setModelStatus(status);
+      });
+      if (mySessionId !== sessionIdRef.current) {
+        stopAllCameraResources();
+        return;
+      }
       startDetectionLoop();
     } catch (err) {
+      if (mySessionId !== sessionIdRef.current) return;
       stopAllCameraResources();
       if (modelStatus.stage === 'error') {
         setCameraError(modelStatus.errorMessage || 'Failed to load Pose Landmarker Lite model.');
@@ -331,62 +481,76 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
   };
 
   const handleCompleteSet = () => {
-    const nextSets = completedSets + 1;
-    const newTotalReps = totalRepsAccumulated + reps;
-    const newTotalHoldSec = totalHoldSecAccumulated + holdSec;
-    setCompletedSets(nextSets);
-    setTotalRepsAccumulated(newTotalReps);
-    setTotalHoldSecAccumulated(newTotalHoldSec);
+    if (submittingSetRef.current) return;
+    const res = recordCompletedSetInMap(progressMapRef.current, selectedExercise, reps, holdSec);
+    if (!res.valid) {
+      setFeedbackMsg(
+        rule.mode === 'isometric'
+          ? 'Hold the plank position for at least 1 second before completing a set.'
+          : 'Complete at least 1 full repetition before completing a set.'
+      );
+      setFeedbackSeverity('caution');
+      return;
+    }
+
+    submittingSetRef.current = true;
+    progressMapRef.current = res.nextMap;
+    setExerciseProgressMap(res.nextMap);
+    onPlaySetSound?.();
+
+    if (res.updatedProgress.completedSets >= res.updatedProgress.targetSets) {
+      const snapshot = buildImmutableWorkoutSnapshot({
+        progressMap: res.nextMap,
+        activeExerciseId: selectedExercise,
+        uncommittedLiveReps: 0,
+        uncommittedLiveHoldSeconds: 0,
+        elapsedSeconds: elapsedSec,
+        formNote: feedbackMsg,
+      });
+      stopAllCameraResources();
+      controllerRef.current = null;
+      if (snapshot) {
+        onCompleteWorkout(snapshot);
+      } else {
+        onClose();
+      }
+      return;
+    }
+
     controllerRef.current?.resetExercise(selectedExercise);
     setReps(0);
     setHoldSec(0);
     setPhase('READY');
-    onPlaySetSound?.();
-
-    if (nextSets >= targetSets) {
-      const counters = controllerRef.current?.getSessionCounters() ?? sessionCounters;
-      stopAllCameraResources();
-      onCompleteWorkout({
-        exerciseId: selectedExercise,
-        exerciseName: rule.name,
-        completedSets: nextSets,
-        totalReps: newTotalReps,
-        holdSeconds: newTotalHoldSec,
-        durationMinutes: Math.max(1, Math.round(elapsedSec / 60)),
-        formNote: feedbackMsg,
-        sessionCounters: counters,
-      });
-      return;
-    }
-
     setRestLeftSec(30);
     setStage('resting');
+    submittingSetRef.current = false;
   };
 
   const handleFinishEarly = () => {
-    const counters = controllerRef.current?.getSessionCounters() ?? sessionCounters;
-    const totalReps = totalRepsAccumulated + reps;
-    const totalHold = totalHoldSecAccumulated + holdSec;
-    const setsDone = Math.max(completedSets, totalReps > 0 || totalHold > 0 ? 1 : 0);
+    if (submittingSetRef.current) return;
+    submittingSetRef.current = true;
+    const snapshot = buildImmutableWorkoutSnapshot({
+      progressMap: progressMapRef.current,
+      activeExerciseId: selectedExercise,
+      uncommittedLiveReps: reps,
+      uncommittedLiveHoldSeconds: holdSec,
+      elapsedSeconds: elapsedSec,
+      formNote: feedbackMsg,
+    });
     stopAllCameraResources();
-    if (totalReps === 0 && setsDone === 0 && totalHold === 0) {
+    controllerRef.current = null;
+    if (!snapshot) {
       onClose();
       return;
     }
-    onCompleteWorkout({
-      exerciseId: selectedExercise,
-      exerciseName: rule.name,
-      completedSets: setsDone,
-      totalReps,
-      holdSeconds: totalHold,
-      durationMinutes: Math.max(1, Math.round(elapsedSec / 60)),
-      formNote: feedbackMsg,
-      sessionCounters: counters,
-    });
+    onCompleteWorkout(snapshot);
   };
 
   const handleExit = () => {
+    sessionIdRef.current += 1;
+    submittingSetRef.current = false;
     stopAllCameraResources();
+    controllerRef.current = null;
     onClose();
   };
 
@@ -467,9 +631,12 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
                     <button
                       key={ex.id}
                       type="button"
-                      onClick={() => handleSelectExercise(ex.id)}
+                      onClick={() => {
+                        setActiveCustomId(null);
+                        handleSelectExercise(ex.id);
+                      }}
                       className={`p-2.5 rounded-xl border text-left transition-colors ${
-                        selectedExercise === ex.id
+                        !activeCustomId && selectedExercise === ex.id
                           ? 'border-[var(--ff-accent)] bg-[var(--ff-accent-soft)] text-[var(--ff-text-primary)] font-bold'
                           : 'border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)]/35 text-[var(--ff-text-secondary)]'
                       }`}
@@ -482,6 +649,32 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
                       </div>
                     </button>
                   ))}
+                  {customProfiles
+                    .filter((cp) => cp.status === 'Validated')
+                    .map((cp) => (
+                      <button
+                        key={cp.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveCustomId(cp.id);
+                          setAutoDetect(false);
+                          controllerRef.current?.setAutoDetect(false);
+                          controllerRef.current?.setCustomExercise(cp.id);
+                        }}
+                        className={`p-2.5 rounded-xl border text-left transition-colors ${
+                          activeCustomId === cp.id
+                            ? 'border-[var(--ff-accent)] bg-[var(--ff-accent-soft)] text-[var(--ff-text-primary)] font-bold'
+                            : 'border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)]/35 text-[var(--ff-text-secondary)]'
+                        }`}
+                      >
+                        <div>{cp.name} (Custom)</div>
+                        <div className="text-[10px] text-[var(--ff-text-muted)] font-normal mt-0.5">
+                          {cp.mode === 'isometric'
+                            ? `${cp.targetSets}×${cp.targetSeconds}s hold`
+                            : `${cp.targetSets}×${cp.targetReps} reps`}
+                        </div>
+                      </button>
+                    ))}
                 </div>
               </div>
 
@@ -713,51 +906,388 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
                   {feedbackMsg}
                 </div>
 
+                {/* Smart Framing, Landmark Visibility & Personal Calibration */}
+                {envAnalysis && (
+                  <div className="p-2.5 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)]/25 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="font-mono text-[10px] uppercase text-[var(--ff-accent-text)]">
+                        Body Framing &amp; Calibration
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (controllerRef.current) {
+                              setCalSnapshot(controllerRef.current.startCalibration());
+                            }
+                          }}
+                          className="font-mono text-[10px] px-2 py-0.5 rounded border border-[var(--ff-border-color)] text-[var(--ff-text-primary)] hover:border-[var(--ff-accent)]"
+                        >
+                          Recalibrate
+                        </button>
+                        {calSnapshot?.profile && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (controllerRef.current) {
+                                setCalSnapshot(controllerRef.current.resetCalibration(selectedExercise));
+                              }
+                              onResetCalibration?.(selectedExercise);
+                            }}
+                            className="font-mono text-[10px] px-2 py-0.5 rounded border border-[var(--ff-border-color)] text-[var(--ff-text-muted)] hover:text-rose-300"
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1">
+                      {(
+                        [
+                          ['Head', envAnalysis.partVisibility.head],
+                          ['Shoulders', envAnalysis.partVisibility.shoulders],
+                          ['Arms', Math.min(envAnalysis.partVisibility.elbows, envAnalysis.partVisibility.wrists)],
+                          ['Hips', envAnalysis.partVisibility.hips],
+                          ['Legs', Math.min(envAnalysis.partVisibility.knees, envAnalysis.partVisibility.ankles)],
+                        ] as const
+                      ).map(([label, score]) => (
+                        <span
+                          key={label}
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono border ${
+                            score >= 0.55
+                              ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                              : score >= 0.35
+                              ? 'border-amber-500/35 bg-amber-500/10 text-amber-300'
+                              : 'border-rose-500/35 bg-rose-500/10 text-rose-300'
+                          }`}
+                        >
+                          {label}: {Math.round(score * 100)}%
+                        </span>
+                      ))}
+                    </div>
+
+                    {(envAnalysis.framing !== 'ok' ||
+                      envAnalysis.poorLightingOrLowConfidence ||
+                      envAnalysis.cameraShakeDetected ||
+                      envAnalysis.unsuitableAngle) && (
+                      <div className="text-[11px] text-amber-200">{envAnalysis.guidance}</div>
+                    )}
+
+                    {calSnapshot && calSnapshot.status !== 'ready' && (
+                      <div className="space-y-1">
+                        <div className="flex justify-between font-mono text-[10px] text-[var(--ff-text-muted)]">
+                          <span>
+                            Calibration ({rule.name} · {calSnapshot.stage.replace(/_/g, ' ')})
+                          </span>
+                          <span>{calSnapshot.progressPct}%</span>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-[var(--ff-surface-muted)] overflow-hidden">
+                          <div
+                            className="h-full bg-[var(--ff-accent)] transition-all"
+                            style={{ width: `${calSnapshot.progressPct}%` }}
+                          />
+                        </div>
+                        {calSnapshot.failureReason && (
+                          <div className="text-[10px] text-amber-300">{calSnapshot.failureReason}</div>
+                        )}
+                      </div>
+                    )}
+
+                    {calSnapshot?.status === 'ready' && calSnapshot.profile && (
+                      <div className="font-mono text-[10px] text-emerald-300">
+                        Calibrated ({calSnapshot.profile.preferredGeometrySource === '3d_world' ? '3D World' : '2D Image'} · Base {calSnapshot.profile.baselinePrimaryAngle}°)
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {multiplePeopleDetected && (
                   <div className="p-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 text-[11px] text-amber-200">
                     Multiple people detected in frame — tracking primary person only.
                   </div>
                 )}
 
-                {unknownDetected && (
+                {(unknownDetected && !dismissedUnknownPrompt) || learnStep !== 'idle' ? (
                   <div className="p-3 rounded-xl border border-[var(--ff-accent)]/45 bg-[var(--ff-accent-soft)]/35 space-y-2 text-xs">
-                    <div className="font-bold text-[var(--ff-text-primary)]">
-                      Unknown Exercise / New Movement Detected
-                    </div>
-                    <p className="text-[11px] text-[var(--ff-text-muted)]">
-                      Skeleton tracking remains live ({unknownSampleCount} frames). Save normalized landmarks locally only (no video, no upload). Saving a sample does not automatically train a validated ML model.
-                    </p>
-                    <div className="flex gap-1.5">
-                      <ThemeInput
-                        placeholder="e.g. Pike Push-Up"
-                        value={customExerciseName}
-                        onChange={(e) => setCustomExerciseName(e.target.value)}
-                      />
-                      <ThemeButton
-                        variant="primary"
-                        size="sm"
-                        onClick={() => {
-                          const trimmed = customExerciseName.trim();
-                          if (!trimmed) return;
-                          onSaveCustomExerciseCandidate?.({
-                            name: trimmed,
-                            sampleCount: Math.max(1, unknownSampleCount),
-                            mode: 'reps',
-                            normalizedSequence: controllerRef.current?.getNormalizedSampleSequence(),
-                          });
-                          setCustomSavedName(trimmed);
-                          setCustomExerciseName('');
-                        }}
-                      >
-                        Save
-                      </ThemeButton>
-                    </div>
-                    {customSavedName && (
-                      <div className="text-[11px] text-emerald-300">
-                        Saved &ldquo;{customSavedName}&rdquo; locally (normalized landmarks only).
+                    {learnStep === 'idle' && (
+                      <>
+                        <div className="font-bold text-[var(--ff-text-primary)]">
+                          NEW MOVEMENT DETECTED
+                        </div>
+                        <p className="text-[11px] text-[var(--ff-text-muted)]">
+                          Unrecognized movement ({unknownSampleCount} frames). Skeleton tracking remains live with no fake reps.
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          <ThemeButton
+                            variant="primary"
+                            size="sm"
+                            onClick={() => {
+                              setLearnStep('name');
+                              setLearnTemplates([]);
+                              setLearnValidationResult(null);
+                            }}
+                          >
+                            Learn This Exercise
+                          </ThemeButton>
+                          <ThemeButton
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => setDismissedUnknownPrompt(true)}
+                          >
+                            Continue Without Saving
+                          </ThemeButton>
+                          <ThemeButton
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => {
+                              setDismissedUnknownPrompt(true);
+                              setAutoDetect(false);
+                              controllerRef.current?.setAutoDetect(false);
+                            }}
+                          >
+                            Return to Workout
+                          </ThemeButton>
+                        </div>
+                      </>
+                    )}
+
+                    {learnStep === 'name' && (
+                      <div className="space-y-2">
+                        <div className="font-bold text-[var(--ff-text-primary)]">
+                          Step A — Name Exercise ({activeCustomId ? 'Custom' : 'New'})
+                        </div>
+                        <ThemeInput
+                          placeholder="Exercise name (e.g. Pike Push-Up)"
+                          value={customExerciseName}
+                          onChange={(e) => setCustomExerciseName(e.target.value)}
+                        />
+                        <ThemeInput
+                          placeholder="Optional description"
+                          value={learnDesc}
+                          onChange={(e) => setLearnDesc(e.target.value)}
+                        />
+                        <div className="flex flex-wrap gap-1.5">
+                          <ThemeButton
+                            variant={learnMode === 'reps' ? 'primary' : 'secondary'}
+                            size="sm"
+                            onClick={() => setLearnMode('reps')}
+                          >
+                            Repetition
+                          </ThemeButton>
+                          <ThemeButton
+                            variant={learnMode === 'isometric' ? 'primary' : 'secondary'}
+                            size="sm"
+                            onClick={() => setLearnMode('isometric')}
+                          >
+                            Isometric Hold
+                          </ThemeButton>
+                          <ThemeInput
+                            type="number"
+                            min={1}
+                            max={120}
+                            className="w-20"
+                            value={learnMode === 'reps' ? learnTargetReps : learnTargetSec}
+                            onChange={(e) => {
+                              const v = Math.max(1, Number(e.target.value) || 1);
+                              if (learnMode === 'reps') setLearnTargetReps(v);
+                              else setLearnTargetSec(v);
+                            }}
+                          />
+                        </div>
+                        <div className="flex gap-1.5">
+                          <ThemeButton
+                            variant="primary"
+                            size="sm"
+                            onClick={() => {
+                              if (!customExerciseName.trim()) return;
+                              setLearnStep('capture_demos');
+                            }}
+                          >
+                            Next: Capture Demos
+                          </ThemeButton>
+                          <ThemeButton variant="secondary" size="sm" onClick={() => setLearnStep('idle')}>
+                            Cancel
+                          </ThemeButton>
+                        </div>
                       </div>
                     )}
-                    {savedCustomExercises.length > 0 && (
+
+                    {learnStep === 'capture_demos' && (
+                      <div className="space-y-2">
+                        <div className="font-bold text-[var(--ff-text-primary)]">
+                          Step B — Capture Demonstrations ({learnTemplates.length}/2)
+                        </div>
+                        <p className="text-[11px] text-[var(--ff-text-muted)]">
+                          Perform 1 slow, complete movement per demo. Normalized pose sequences only — zero video saved.
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {!learnRecordingDemo ? (
+                            <ThemeButton
+                              variant="primary"
+                              size="sm"
+                              onClick={() => {
+                                learnBufferRef.current = [];
+                                setLearnRecordingDemo(true);
+                              }}
+                            >
+                              Record Demo {learnTemplates.length + 1}
+                            </ThemeButton>
+                          ) : (
+                            <ThemeButton
+                              variant="primary"
+                              size="sm"
+                              onClick={() => {
+                                setLearnRecordingDemo(false);
+                                const buf = learnBufferRef.current;
+                                if (buf.length < 6) {
+                                  setFeedbackMsg('Demo too short or low confidence — try recording slowly for 1-2s.');
+                                  return;
+                                }
+                                const tpl: CustomExerciseTemplate = {
+                                  id: `tpl_${Date.now()}`,
+                                  createdAt: new Date().toISOString(),
+                                  featureVectors: resampleFeatureSequence(buf.map((b) => b.features), 16),
+                                  normalizedFrames: buf.map((b) => b.normalizedLandmarks),
+                                  durationMs: buf.length * 66,
+                                };
+                                setLearnTemplates((prev) => [...prev, tpl]);
+                              }}
+                            >
+                              Finish Demo ({learnBufferRef.current.length} frames)
+                            </ThemeButton>
+                          )}
+                          {learnTemplates.length >= 2 && (
+                            <ThemeButton
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => setLearnStep('validate')}
+                            >
+                              Next: Validate
+                            </ThemeButton>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {learnStep === 'validate' && (
+                      <div className="space-y-2">
+                        <div className="font-bold text-[var(--ff-text-primary)]">
+                          Step D — Validation Sequence
+                        </div>
+                        <p className="text-[11px] text-[var(--ff-text-muted)]">
+                          Record 1 held-out validation repetition to test DTW matching &amp; false positives.
+                        </p>
+                        {!learnRecordingDemo ? (
+                          <ThemeButton
+                            variant="primary"
+                            size="sm"
+                            onClick={() => {
+                              learnBufferRef.current = [];
+                              setLearnRecordingDemo(true);
+                            }}
+                          >
+                            Record Validation Sequence
+                          </ThemeButton>
+                        ) : (
+                          <ThemeButton
+                            variant="primary"
+                            size="sm"
+                            onClick={() => {
+                              setLearnRecordingDemo(false);
+                              const valBuf = learnBufferRef.current;
+                              const dyn = analyzeCustomTemplateDynamics(learnTemplates);
+                              const candidate: CustomExerciseProfile = {
+                                id: `custom_${Date.now()}`,
+                                name: customExerciseName.trim(),
+                                description: learnDesc.trim() || undefined,
+                                mode: learnMode,
+                                targetReps: learnTargetReps,
+                                targetSeconds: learnTargetSec,
+                                targetSets: 3,
+                                status: 'Awaiting Validation',
+                                confidenceScore: 0,
+                                confidenceThreshold: 0.66,
+                                dominantFeatureIndex: dyn.dominantFeatureIndex,
+                                startFeatureValue: dyn.startFeatureValue,
+                                peakFeatureValue: dyn.peakFeatureValue,
+                                templates: learnTemplates,
+                                createdAt: new Date().toISOString(),
+                                lastTrainedAt: new Date().toISOString(),
+                              };
+                              const valRes = validateCustomExerciseProfile({
+                                candidate,
+                                positiveValidationSequences: valBuf.length >= 6 ? [valBuf] : [],
+                                negativeSequences: [],
+                                otherProfiles: customProfiles,
+                              });
+                              const finalProfile: CustomExerciseProfile = {
+                                ...candidate,
+                                status: valRes.status,
+                                confidenceScore: valRes.confidenceScore,
+                                validationStats: {
+                                  truePositives: valRes.truePositives,
+                                  falseNegatives: valRes.falseNegatives,
+                                  falsePositives: valRes.falsePositives,
+                                  testedAt: new Date().toISOString(),
+                                },
+                              };
+                              setLearnValidationResult(finalProfile);
+                              setLearnStep('result');
+                            }}
+                          >
+                            Run Validation ({learnBufferRef.current.length} frames)
+                          </ThemeButton>
+                        )}
+                      </div>
+                    )}
+
+                    {learnStep === 'result' && learnValidationResult && (
+                      <div className="space-y-2">
+                        <div className="font-bold text-[var(--ff-text-primary)]">
+                          Step E — Validation Result: {learnValidationResult.status} (
+                          {Math.round(learnValidationResult.confidenceScore * 100)}%)
+                        </div>
+                        <p className="text-[11px] text-[var(--ff-text-muted)]">
+                          {learnValidationResult.status === 'Validated'
+                            ? 'DTW sequence validation passed. Save locally to enable Auto-Detect.'
+                            : 'Validation did not meet threshold — save as Unreliable or re-record demos.'}
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          <ThemeButton
+                            variant="primary"
+                            size="sm"
+                            onClick={() => {
+                              onSaveCustomProfile?.(learnValidationResult);
+                              controllerRef.current?.clearSampleSequence();
+                              setUnknownSampleCount(0);
+                              setCustomSavedName(learnValidationResult.name);
+                              setLearnStep('idle');
+                              setDismissedUnknownPrompt(true);
+                            }}
+                          >
+                            Save Locally
+                          </ThemeButton>
+                          <ThemeButton
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => {
+                              setLearnTemplates([]);
+                              setLearnStep('capture_demos');
+                            }}
+                          >
+                            Re-record Demos
+                          </ThemeButton>
+                        </div>
+                      </div>
+                    )}
+
+                    {customSavedName && (
+                      <div className="text-[11px] text-emerald-300">
+                        Saved &ldquo;{customSavedName}&rdquo; to Custom Exercise Library.
+                      </div>
+                    )}
+                    {savedCustomExercises.length > 0 && learnStep === 'idle' && (
                       <div className="flex flex-wrap gap-1 pt-1">
                         {savedCustomExercises.slice(0, 5).map((item) => (
                           <span
@@ -780,7 +1310,7 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
                       </div>
                     )}
                   </div>
-                )}
+                ) : null}
 
                 {sessionCounters.length > 0 && (
                   <div className="flex flex-wrap gap-1.5">
@@ -806,14 +1336,24 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
                         Status: <span className="text-[var(--ff-text-primary)]">{diagnostics.statusReason}</span>
                       </div>
                       <div>
-                        FPS: {fpsEstimate} | Inference: {diagnostics.inferenceMs}ms | Poses: {diagnostics.poseCount}
+                        FPS: {fpsEstimate} | Inference: {diagnostics.inferenceMs}ms ({diagnostics.delegate}) | 3D World: {diagnostics.usingWorldLandmarks ? 'YES' : '2D Fallback'} | Poses: {diagnostics.poseCount}
                       </div>
                       <div>
                         Vis: All {diagnostics.overallVisibility} · Upper {diagnostics.upperBodyVisibility} · Lower {diagnostics.lowerBodyVisibility}
                       </div>
                       <div>
-                        Framing: {diagnostics.framing} | Orient: {diagnostics.orientation}
+                        Framing: {envAnalysis?.framing ?? diagnostics.framing} | Orient: {diagnostics.orientation} | Stability: {envAnalysis?.movementStability ?? 'stable'}
                       </div>
+                      {envAnalysis && (
+                        <div>
+                          Visibility: {envAnalysis.visibilityDiagnosis} (Luma: {envAnalysis.frameLuma ?? '—'}) | Missing: {envAnalysis.missingParts.length > 0 ? envAnalysis.missingParts.join(', ') : 'none'}
+                        </div>
+                      )}
+                      {calSnapshot && (
+                        <div>
+                          Calibration: {calSnapshot.stage} ({calSnapshot.progressPct}%) | Source: {calSnapshot.profile?.preferredGeometrySource ?? (diagnostics.usingWorldLandmarks ? '3d_world' : '2d_image')}
+                        </div>
+                      )}
                       <div>
                         Top-1: {diagnostics.topCandidate ?? 'none'} ({diagnostics.topScore}) | Top-2: {diagnostics.secondCandidate ?? 'none'} ({diagnostics.secondScore}) | Margin: {diagnostics.confidenceMargin}
                       </div>

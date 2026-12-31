@@ -1,5 +1,6 @@
 import {
   POSE_LANDMARKS,
+  calculateHybridJointAngle,
   calculateJointAngle,
   distance2D,
   hasMinimumVisibility,
@@ -50,7 +51,10 @@ export interface ExerciseDetectorRule {
   returnUpThreshold: number;
   hysteresis: number;
   cooldownMs: number;
-  extractSample: (landmarks: PoseLandmark[]) => ExerciseMetricsSample | null;
+  extractSample: (
+    landmarks: PoseLandmark[],
+    worldLandmarks?: PoseLandmark[] | null
+  ) => ExerciseMetricsSample | null;
   /** Confidence 0..1 that the current pose matches this exercise's posture/movement signature */
   scoreMatch: (landmarks: PoseLandmark[]) => number;
 }
@@ -110,7 +114,7 @@ export const EXERCISE_DETECTOR_REGISTRY: Record<CameraExerciseId, ExerciseDetect
     returnUpThreshold: 158,
     hysteresis: 5,
     cooldownMs: 450,
-    extractSample: (landmarks) => {
+    extractSample: (landmarks, worldLandmarks) => {
       const side = pickBetterSide(
         landmarks,
         [POSE_LANDMARKS.LEFT_HIP, POSE_LANDMARKS.LEFT_KNEE, POSE_LANDMARKS.LEFT_ANKLE],
@@ -118,7 +122,7 @@ export const EXERCISE_DETECTOR_REGISTRY: Record<CameraExerciseId, ExerciseDetect
         0.5
       );
       if (!side) return null;
-      const kneeAngle = calculateJointAngle(landmarks[side[0]], landmarks[side[1]], landmarks[side[2]]);
+      const kneeAngle = calculateHybridJointAngle(landmarks, worldLandmarks, side[0], side[1], side[2]);
       if (kneeAngle === null) return null;
       const shoulderIdx = side[0] === POSE_LANDMARKS.LEFT_HIP ? POSE_LANDMARKS.LEFT_SHOULDER : POSE_LANDMARKS.RIGHT_SHOULDER;
       const hipKneeAnkleDeltaX = Math.abs((landmarks[side[1]].x ?? 0) - (landmarks[side[2]].x ?? 0));
@@ -167,7 +171,7 @@ export const EXERCISE_DETECTOR_REGISTRY: Record<CameraExerciseId, ExerciseDetect
     returnUpThreshold: 155,
     hysteresis: 5,
     cooldownMs: 450,
-    extractSample: (landmarks) => {
+    extractSample: (landmarks, worldLandmarks) => {
       const side = pickBetterSide(
         landmarks,
         [POSE_LANDMARKS.LEFT_SHOULDER, POSE_LANDMARKS.LEFT_ELBOW, POSE_LANDMARKS.LEFT_WRIST],
@@ -175,11 +179,11 @@ export const EXERCISE_DETECTOR_REGISTRY: Record<CameraExerciseId, ExerciseDetect
         0.5
       );
       if (!side) return null;
-      const elbowAngle = calculateJointAngle(landmarks[side[0]], landmarks[side[1]], landmarks[side[2]]);
+      const elbowAngle = calculateHybridJointAngle(landmarks, worldLandmarks, side[0], side[1], side[2]);
       if (elbowAngle === null) return null;
       const hipIdx = side[0] === POSE_LANDMARKS.LEFT_SHOULDER ? POSE_LANDMARKS.LEFT_HIP : POSE_LANDMARKS.RIGHT_HIP;
       const ankleIdx = side[0] === POSE_LANDMARKS.LEFT_SHOULDER ? POSE_LANDMARKS.LEFT_ANKLE : POSE_LANDMARKS.RIGHT_ANKLE;
-      const bodyLineAngle = calculateJointAngle(landmarks[side[0]], landmarks[hipIdx], landmarks[ankleIdx]);
+      const bodyLineAngle = calculateHybridJointAngle(landmarks, worldLandmarks, side[0], hipIdx, ankleIdx);
       const romPct = Math.max(0, Math.min(100, Math.round(((165 - elbowAngle) / (165 - 90)) * 100)));
       return {
         primaryValue: elbowAngle,
@@ -228,7 +232,7 @@ export const EXERCISE_DETECTOR_REGISTRY: Record<CameraExerciseId, ExerciseDetect
     returnUpThreshold: 138,
     hysteresis: 5,
     cooldownMs: 450,
-    extractSample: (landmarks) => {
+    extractSample: (landmarks, worldLandmarks) => {
       const side = pickBetterSide(
         landmarks,
         [POSE_LANDMARKS.LEFT_SHOULDER, POSE_LANDMARKS.LEFT_HIP, POSE_LANDMARKS.LEFT_KNEE],
@@ -236,10 +240,10 @@ export const EXERCISE_DETECTOR_REGISTRY: Record<CameraExerciseId, ExerciseDetect
         0.45
       );
       if (!side) return null;
-      const trunkHipAngle = calculateJointAngle(landmarks[side[0]], landmarks[side[1]], landmarks[side[2]]);
+      const trunkHipAngle = calculateHybridJointAngle(landmarks, worldLandmarks, side[0], side[1], side[2]);
       if (trunkHipAngle === null) return null;
       const ankleIdx = side[2] === POSE_LANDMARKS.LEFT_KNEE ? POSE_LANDMARKS.LEFT_ANKLE : POSE_LANDMARKS.RIGHT_ANKLE;
-      const kneeAngle = calculateJointAngle(landmarks[side[1]], landmarks[side[2]], landmarks[ankleIdx]);
+      const kneeAngle = calculateHybridJointAngle(landmarks, worldLandmarks, side[1], side[2], ankleIdx);
       const romPct = Math.max(0, Math.min(100, Math.round(((150 - trunkHipAngle) / (150 - 75)) * 100)));
       return {
         primaryValue: trunkHipAngle,
@@ -283,7 +287,7 @@ export const EXERCISE_DETECTOR_REGISTRY: Record<CameraExerciseId, ExerciseDetect
     returnUpThreshold: 140,
     hysteresis: 4,
     cooldownMs: 0,
-    extractSample: (landmarks) => {
+    extractSample: (landmarks, worldLandmarks) => {
       const side = pickBetterSide(
         landmarks,
         [POSE_LANDMARKS.LEFT_SHOULDER, POSE_LANDMARKS.LEFT_HIP, POSE_LANDMARKS.LEFT_ANKLE],
@@ -291,11 +295,11 @@ export const EXERCISE_DETECTOR_REGISTRY: Record<CameraExerciseId, ExerciseDetect
         0.45
       );
       if (!side) return null;
-      const bodyLineAngle = calculateJointAngle(landmarks[side[0]], landmarks[side[1]], landmarks[side[2]]);
+      const bodyLineAngle = calculateHybridJointAngle(landmarks, worldLandmarks, side[0], side[1], side[2]);
       if (bodyLineAngle === null) return null;
       const elbowIdx = side[0] === POSE_LANDMARKS.LEFT_SHOULDER ? POSE_LANDMARKS.LEFT_ELBOW : POSE_LANDMARKS.RIGHT_ELBOW;
       const wristIdx = side[0] === POSE_LANDMARKS.LEFT_SHOULDER ? POSE_LANDMARKS.LEFT_WRIST : POSE_LANDMARKS.RIGHT_WRIST;
-      const elbowAngle = calculateJointAngle(landmarks[side[0]], landmarks[elbowIdx], landmarks[wristIdx]);
+      const elbowAngle = calculateHybridJointAngle(landmarks, worldLandmarks, side[0], elbowIdx, wristIdx);
       const romPct = Math.max(0, Math.min(100, Math.round(((bodyLineAngle - 130) / (180 - 130)) * 100)));
       return {
         primaryValue: bodyLineAngle,
@@ -342,11 +346,11 @@ export const EXERCISE_DETECTOR_REGISTRY: Record<CameraExerciseId, ExerciseDetect
     returnUpThreshold: 158,
     hysteresis: 5,
     cooldownMs: 450,
-    extractSample: (landmarks) => {
+    extractSample: (landmarks, worldLandmarks) => {
       const req = [23, 25, 27, 24, 26, 28];
       if (!hasMinimumVisibility(landmarks, req, 0.45)) return null;
-      const leftKnee = calculateJointAngle(landmarks[23], landmarks[25], landmarks[27]);
-      const rightKnee = calculateJointAngle(landmarks[24], landmarks[26], landmarks[28]);
+      const leftKnee = calculateHybridJointAngle(landmarks, worldLandmarks, 23, 25, 27);
+      const rightKnee = calculateHybridJointAngle(landmarks, worldLandmarks, 24, 26, 28);
       if (leftKnee === null || rightKnee === null) return null;
       const minKnee = Math.min(leftKnee, rightKnee);
       const stanceSpread = Math.abs((landmarks[27].x ?? 0) - (landmarks[28].x ?? 0));
@@ -466,7 +470,7 @@ export const EXERCISE_DETECTOR_REGISTRY: Record<CameraExerciseId, ExerciseDetect
     returnUpThreshold: 145,
     hysteresis: 5,
     cooldownMs: 400,
-    extractSample: (landmarks) => {
+    extractSample: (landmarks, worldLandmarks) => {
       const side = pickBetterSide(
         landmarks,
         [POSE_LANDMARKS.LEFT_SHOULDER, POSE_LANDMARKS.LEFT_ELBOW, POSE_LANDMARKS.LEFT_WRIST],
@@ -474,10 +478,10 @@ export const EXERCISE_DETECTOR_REGISTRY: Record<CameraExerciseId, ExerciseDetect
         0.5
       );
       if (!side) return null;
-      const elbowAngle = calculateJointAngle(landmarks[side[0]], landmarks[side[1]], landmarks[side[2]]);
+      const elbowAngle = calculateHybridJointAngle(landmarks, worldLandmarks, side[0], side[1], side[2]);
       if (elbowAngle === null) return null;
       const hipIdx = side[0] === POSE_LANDMARKS.LEFT_SHOULDER ? POSE_LANDMARKS.LEFT_HIP : POSE_LANDMARKS.RIGHT_HIP;
-      const upperArmSwing = calculateJointAngle(landmarks[hipIdx], landmarks[side[0]], landmarks[side[1]]);
+      const upperArmSwing = calculateHybridJointAngle(landmarks, worldLandmarks, hipIdx, side[0], side[1]);
       const romPct = Math.max(0, Math.min(100, Math.round(((160 - elbowAngle) / (160 - 50)) * 100)));
       return {
         primaryValue: elbowAngle,
@@ -517,7 +521,7 @@ export const EXERCISE_DETECTOR_REGISTRY: Record<CameraExerciseId, ExerciseDetect
     returnUpThreshold: 102,
     hysteresis: 5,
     cooldownMs: 420,
-    extractSample: (landmarks) => {
+    extractSample: (landmarks, worldLandmarks) => {
       const side = pickBetterSide(
         landmarks,
         [POSE_LANDMARKS.LEFT_SHOULDER, POSE_LANDMARKS.LEFT_ELBOW, POSE_LANDMARKS.LEFT_WRIST],
@@ -525,7 +529,7 @@ export const EXERCISE_DETECTOR_REGISTRY: Record<CameraExerciseId, ExerciseDetect
         0.45
       );
       if (!side) return null;
-      const elbowAngle = calculateJointAngle(landmarks[side[0]], landmarks[side[1]], landmarks[side[2]]);
+      const elbowAngle = calculateHybridJointAngle(landmarks, worldLandmarks, side[0], side[1], side[2]);
       if (elbowAngle === null) return null;
       const wristAboveShoulder = (landmarks[side[0]].y ?? 0) - (landmarks[side[2]].y ?? 0);
       const romPct = Math.max(0, Math.min(100, Math.round(((elbowAngle - 85) / (170 - 85)) * 100)));

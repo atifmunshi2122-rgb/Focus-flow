@@ -8,6 +8,22 @@ import {
   normalizePoseSequenceFrame,
 } from '../src/lib/fitness/camera/temporalRecognizer.ts';
 import {
+  buildImmutableWorkoutSnapshot,
+  buildValidatedWorkoutExercises,
+  createInitialSessionProgressMap,
+  recordCompletedSetInMap,
+} from '../src/lib/fitness/camera/cameraSessionManager.ts';
+import {
+  computeExerciseScore,
+  formatWorkoutExerciseMetric,
+} from '../src/lib/fitnessEngine.ts';
+import { computeBenchmarkStrengthScorePct } from '../src/lib/fitness/systemRadarMetrics.ts';
+import {
+  analyzeBodyFramingAndEnvironment,
+  classifyMovementStability,
+} from '../src/lib/fitness/camera/smartFraming.ts';
+import { CalibrationSessionCollector } from '../src/lib/fitness/camera/personalCalibration.ts';
+import {
   CameraWorkoutController,
   classifyCameraError,
 } from '../src/lib/fitness/camera/cameraWorkoutController.ts';
@@ -21,7 +37,9 @@ import {
 } from '../src/lib/fitness/healthSystemEngine.ts';
 import {
   POSE_LANDMARKS,
+  calculateHybridJointAngle,
   calculateJointAngle,
+  calculateJointAngle3D,
   evaluateFraming,
   hasMinimumVisibility,
   smoothLandmarks,
@@ -553,4 +571,337 @@ test('TemporalExerciseRecognizer avoids pushup vs plank confusion and normalizes
   const norm = normalizePoseSequenceFrame(makeSquatLandmarks(120));
   assert.equal(norm.length, 33);
   assert.equal(norm[0].length, 3);
+});
+
+test('Hybrid 2D+3D pipeline uses worldLandmarks for perspective-invariant angles, checks presence, and falls back to 2D', () => {
+  // Foreshortened 2D image landmarks (front view where knee appears straight ~180°)
+  const imageLms = makeBaseLandmarks();
+  imageLms[POSE_LANDMARKS.LEFT_HIP] = { x: 0.45, y: 0.50, visibility: 0.95, presence: 0.95 };
+  imageLms[POSE_LANDMARKS.LEFT_KNEE] = { x: 0.45, y: 0.65, visibility: 0.95, presence: 0.95 };
+  imageLms[POSE_LANDMARKS.LEFT_ANKLE] = { x: 0.45, y: 0.80, visibility: 0.95, presence: 0.95 };
+
+  // True 3D worldLandmarks (90° knee bend along depth z-axis)
+  const worldLms = makeBaseLandmarks().map(() => ({ x: 0, y: 0, z: 0 }));
+  worldLms[POSE_LANDMARKS.LEFT_HIP] = { x: 0, y: 0, z: -0.4 };
+  worldLms[POSE_LANDMARKS.LEFT_KNEE] = { x: 0, y: 0, z: 0 };
+  worldLms[POSE_LANDMARKS.LEFT_ANKLE] = { x: 0, y: 0.4, z: 0 };
+
+  const angle2d = calculateJointAngle(imageLms[23], imageLms[25], imageLms[27]);
+  const angle3d = calculateJointAngle3D(worldLms[23], worldLms[25], worldLms[27]);
+  assert.ok(angle2d !== null && Math.abs(angle2d - 180) < 1e-6);
+  assert.ok(angle3d !== null && Math.abs(angle3d - 90) < 1e-6);
+
+  const hybridWithWorld = calculateHybridJointAngle(imageLms, worldLms, 23, 25, 27);
+  const hybridFallback = calculateHybridJointAngle(imageLms, null, 23, 25, 27);
+  assert.ok(hybridWithWorld !== null && Math.abs(hybridWithWorld - 90) < 1e-6);
+  assert.ok(hybridFallback !== null && Math.abs(hybridFallback - 180) < 1e-6);
+
+  // Presence validation rejects low-presence landmark even if visibility is high
+  imageLms[POSE_LANDMARKS.LEFT_KNEE].presence = 0.2;
+  assert.equal(hasMinimumVisibility(imageLms, [23, 25, 27], 0.5, 0.4), false);
+
+  // Controller diagnostics accurately reflect worldLandmarks usage vs 2D fallback
+  const ctrl = new CameraWorkoutController('squat', { autoDetect: false });
+  const res3d = ctrl.processLandmarks(makeSquatLandmarks(160), 1000, {
+    worldLandmarks: worldLms,
+    delegate: 'GPU',
+  });
+  assert.equal(res3d.diagnostics.usingWorldLandmarks, true);
+  assert.equal(res3d.diagnostics.delegate, 'GPU');
+
+  const res2d = ctrl.processLandmarks(makeSquatLandmarks(160), 1100, {
+    worldLandmarks: null,
+    delegate: 'CPU',
+  });
+  assert.equal(res2d.diagnostics.usingWorldLandmarks, false);
+  assert.equal(res2d.diagnostics.delegate, 'CPU');
+});
+
+test('Phase 2: Zero-rep, negative, and missing-value sets are rejected and never clamped to 1', () => {
+  const map = createInitialSessionProgressMap();
+
+  assert.equal(recordCompletedSetInMap(map, 'squat', 0, 0).valid, false);
+  assert.equal(recordCompletedSetInMap(map, 'squat', -5, 0).valid, false);
+  assert.equal(recordCompletedSetInMap(map, 'squat', Number.NaN, 0).valid, false);
+  assert.equal(recordCompletedSetInMap(map, 'plank', 0, 0).valid, false);
+  assert.equal(recordCompletedSetInMap(map, 'plank', 5, 0).valid, false); // hold=0 invalid for plank
+
+  assert.deepEqual(
+    buildValidatedWorkoutExercises({
+      exerciseId: 'squat',
+      exerciseName: 'Squats',
+      completedSets: 1,
+      totalReps: 0,
+      holdSeconds: 0,
+      durationMinutes: 1,
+      formNote: '',
+      exercises: [],
+    }),
+    []
+  );
+  assert.deepEqual(buildValidatedWorkoutExercises(null), []);
+});
+
+test('Phase 3 & 4: Per-exercise progress stays independent and final exercise is preserved in immutable snapshot', () => {
+  let map = createInitialSessionProgressMap();
+  map.squat = { ...map.squat, targetSets: 2 };
+  map.pushup = { ...map.pushup, targetSets: 2 };
+
+  // Exercise A (squat) set 1
+  const r1 = recordCompletedSetInMap(map, 'squat', 10, 0);
+  assert.equal(r1.valid, true);
+  map = r1.nextMap;
+  assert.equal(map.squat.completedSets, 1);
+  assert.equal(map.pushup.completedSets, 0);
+
+  // Switch to Exercise B (pushup) set 1 & set 2 (final set)
+  const r2 = recordCompletedSetInMap(map, 'pushup', 8, 0);
+  map = r2.nextMap;
+  assert.equal(map.squat.completedSets, 1);
+  assert.equal(map.pushup.completedSets, 1);
+
+  const r3 = recordCompletedSetInMap(map, 'pushup', 9, 0);
+  map = r3.nextMap;
+  assert.equal(map.pushup.completedSets, 2);
+  assert.equal(map.pushup.completed, true);
+
+  // Immutable snapshot before any reset preserves BOTH squat and final pushup
+  const snapshot = buildImmutableWorkoutSnapshot({
+    progressMap: map,
+    activeExerciseId: 'pushup',
+    elapsedSeconds: 180,
+    formNote: 'Good',
+  });
+  assert.ok(snapshot !== null);
+  assert.equal(snapshot.exercises.length, 2);
+  const sq = snapshot.exercises.find((e) => e.exerciseId === 'squat');
+  const pu = snapshot.exercises.find((e) => e.exerciseId === 'pushup');
+  assert.equal(sq?.completedSets, 1);
+  assert.equal(sq?.totalReps, 10);
+  assert.equal(pu?.completedSets, 2);
+  assert.equal(pu?.totalReps, 17);
+
+  const persisted = buildValidatedWorkoutExercises(snapshot, 12345);
+  assert.equal(persisted.length, 2);
+});
+
+test('Phase 5: Isometric holdSeconds are preserved separately from reps and formatted accurately', () => {
+  let map = createInitialSessionProgressMap();
+  const r = recordCompletedSetInMap(map, 'plank', 0, 20);
+  assert.equal(r.valid, true);
+  map = r.nextMap;
+
+  const snap = buildImmutableWorkoutSnapshot({
+    progressMap: map,
+    activeExerciseId: 'plank',
+    elapsedSeconds: 30,
+    formNote: 'Solid',
+  });
+  assert.ok(snap !== null);
+  const entries = buildValidatedWorkoutExercises(snap, 999);
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].reps, 0);
+  assert.equal(entries[0].holdSeconds, 20);
+  assert.equal(formatWorkoutExerciseMetric(entries[0]), '1×20s hold');
+  assert.equal(computeExerciseScore(entries[0]), 20);
+
+  // Historical rep-only entry compatibility
+  const legacyEntry = { id: 'old_1', name: 'Squats', sets: 3, reps: 12, weightKg: 0 };
+  assert.equal(formatWorkoutExerciseMetric(legacyEntry), '3×12 reps');
+  assert.equal(computeExerciseScore(legacyEntry), 12);
+});
+
+test('Phase 7: Strength Radar scoring uses actual benchmark values & targets, not benchmark count', () => {
+  assert.equal(computeBenchmarkStrengthScorePct([], 70), null);
+  assert.equal(
+    computeBenchmarkStrengthScorePct(
+      [{ id: '1', exerciseKey: 'pushups', label: 'pushups', value: 0, unit: 'reps', recordedAt: '2026-12-31' }],
+      70
+    ),
+    null
+  );
+
+  // 10 pushups out of 50 target = 20% (previously returned 41% due to count-based formula)
+  assert.equal(
+    computeBenchmarkStrengthScorePct(
+      [{ id: '1', exerciseKey: 'pushups', label: 'pushups', value: 10, unit: 'reps', recordedAt: '2026-12-31' }],
+      70
+    ),
+    20
+  );
+
+  // 4 tiny benchmarks (value=1) must NOT score 90%
+  const tinyScore = computeBenchmarkStrengthScorePct(
+    [
+      { id: '1', exerciseKey: 'pushups', label: 'pushups', value: 1, unit: 'reps', recordedAt: '2026-12-31' },
+      { id: '2', exerciseKey: 'squats', label: 'squats', value: 1, unit: 'reps', recordedAt: '2026-12-31' },
+      { id: '3', exerciseKey: 'pullups', label: 'pullups', value: 1, unit: 'reps', recordedAt: '2026-12-31' },
+      { id: '4', exerciseKey: 'bench_kg', label: 'bench kg', value: 1, unit: 'kg', recordedAt: '2026-12-31' },
+    ],
+    70
+  );
+  assert.ok(tinyScore !== null && tinyScore < 10);
+});
+
+test('Phase 6: Smart body framing detects too_far, too_close, out_of_frame, shake, unsuitable angle, and poor lighting', () => {
+  // Too far (tiny span < 0.24)
+  const farLms = makeBaseLandmarks().map((l) => ({ ...l, x: 0.5, y: 0.5, visibility: 0.9 }));
+  farLms[POSE_LANDMARKS.LEFT_HIP] = { x: 0.5, y: 0.45, visibility: 0.9 };
+  farLms[POSE_LANDMARKS.LEFT_KNEE] = { x: 0.5, y: 0.5, visibility: 0.9 };
+  farLms[POSE_LANDMARKS.LEFT_ANKLE] = { x: 0.5, y: 0.55, visibility: 0.9 };
+  farLms[POSE_LANDMARKS.LEFT_SHOULDER] = { x: 0.5, y: 0.38, visibility: 0.9 };
+  const farRes = analyzeBodyFramingAndEnvironment({
+    landmarks: farLms,
+    exerciseId: 'squat',
+    requiredIndices: [23, 25, 27],
+  });
+  assert.equal(farRes.framing, 'too_far');
+  assert.match(farRes.guidance, /Move closer/i);
+
+  // Too close (span > 0.88 across required regions)
+  const closeLms = makeSquatLandmarks(170);
+  closeLms[POSE_LANDMARKS.LEFT_HIP] = { x: 0.5, y: 0.05, visibility: 0.95 };
+  closeLms[POSE_LANDMARKS.LEFT_KNEE] = { x: 0.5, y: 0.5, visibility: 0.95 };
+  closeLms[POSE_LANDMARKS.LEFT_ANKLE] = { x: 0.5, y: 0.95, visibility: 0.95 };
+  const closeRes = analyzeBodyFramingAndEnvironment({
+    landmarks: closeLms,
+    exerciseId: 'squat',
+    requiredIndices: [23, 25, 27],
+  });
+  assert.equal(closeRes.framing, 'too_close');
+
+  // Movement stability: single-frame shift -> movement_instability; consecutive coherent shift -> camera_movement; localized user motion -> stable
+  const prevLms = makeSquatLandmarks(170);
+  const movedLms = makeSquatLandmarks(170).map((l) => ({ ...l, x: Math.min(0.95, l.x + 0.15) }));
+  const singleShift = classifyMovementStability({
+    landmarks: movedLms,
+    prevLandmarks: prevLms,
+    consecutiveGlobalShiftCount: 0,
+  });
+  assert.equal(singleShift.stability, 'movement_instability');
+
+  const shakeRes = analyzeBodyFramingAndEnvironment({
+    landmarks: movedLms,
+    prevLandmarks: prevLms,
+    consecutiveGlobalShiftCount: 1,
+    exerciseId: 'squat',
+  });
+  assert.equal(shakeRes.movementStability, 'camera_movement');
+  assert.equal(shakeRes.cameraShakeDetected, true);
+
+  // Stationary camera + user squatting (realistic 1-frame step 170° -> 150° while ankles stay anchored) -> stable
+  const squatStep = makeSquatLandmarks(150);
+  const bodyMotion = classifyMovementStability({
+    landmarks: squatStep,
+    prevLandmarks: prevLms,
+    consecutiveGlobalShiftCount: 0,
+  });
+  assert.equal(bodyMotion.stability, 'stable');
+
+  // Exercise-specific framing: bicep_curl only requires upper body, NOT legs
+  const upperOnly = makeBaseLandmarks();
+  upperOnly[POSE_LANDMARKS.LEFT_SHOULDER] = { x: 0.45, y: 0.25, visibility: 0.95 };
+  upperOnly[POSE_LANDMARKS.LEFT_ELBOW] = { x: 0.45, y: 0.45, visibility: 0.95 };
+  upperOnly[POSE_LANDMARKS.LEFT_WRIST] = { x: 0.45, y: 0.62, visibility: 0.95 };
+  upperOnly[POSE_LANDMARKS.LEFT_HIP] = { x: 0.45, y: 0.65, visibility: 0.9 };
+  upperOnly[POSE_LANDMARKS.LEFT_KNEE] = { x: 0.45, y: 0.85, visibility: 0.05 };
+  upperOnly[POSE_LANDMARKS.LEFT_ANKLE] = { x: 0.45, y: 0.95, visibility: 0.05 };
+  const curlFraming = analyzeBodyFramingAndEnvironment({
+    landmarks: upperOnly,
+    exerciseId: 'bicep_curl',
+  });
+  assert.equal(curlFraming.framing, 'ok');
+
+  // Unsuitable angle (upright squat pose while pushup selected)
+  const uprightSquat = makeSquatLandmarks(170);
+  const angleRes = analyzeBodyFramingAndEnvironment({
+    landmarks: uprightSquat,
+    exerciseId: 'pushup',
+  });
+  assert.equal(angleRes.unsuitableAngle, true);
+
+  // Lighting diagnostics: low confidence + dark luma -> likely_poor_lighting; bright luma -> low_model_confidence; null luma -> unknown_visibility_issue
+  const darkLms = makeBaseLandmarks().map((l) => ({ ...l, visibility: 0.15 }));
+  assert.equal(
+    analyzeBodyFramingAndEnvironment({ landmarks: darkLms, exerciseId: 'squat', frameLuma: 28 }).visibilityDiagnosis,
+    'likely_poor_lighting'
+  );
+  assert.equal(
+    analyzeBodyFramingAndEnvironment({ landmarks: darkLms, exerciseId: 'squat', frameLuma: 120 }).visibilityDiagnosis,
+    'low_model_confidence'
+  );
+  assert.equal(
+    analyzeBodyFramingAndEnvironment({ landmarks: darkLms, exerciseId: 'squat', frameLuma: null }).visibilityDiagnosis,
+    'unknown_visibility_issue'
+  );
+});
+
+test('Phase 6.1: Multi-stage personal calibration validates neutral baseline, guided ROM, 2D vs 3D stability, and reset', () => {
+  const collector = new CalibrationSessionCollector('squat', {
+    neutralSamples: 4,
+    movementSamples: 4,
+    requireGuidedMovement: true,
+  });
+  const standLms = makeSquatLandmarks(152);
+  standLms[POSE_LANDMARKS.LEFT_SHOULDER] = { x: 0.5, y: 0.25, visibility: 0.95 };
+  standLms[POSE_LANDMARKS.LEFT_HIP] = { x: 0.5, y: 0.52, visibility: 0.95 };
+  standLms[POSE_LANDMARKS.LEFT_ANKLE] = { x: 0.5, y: 0.85, visibility: 0.95 };
+  const envOk = analyzeBodyFramingAndEnvironment({
+    landmarks: standLms,
+    exerciseId: 'squat',
+  });
+  assert.equal(envOk.framing, 'ok');
+
+  // Blocked when multiple people detected
+  const blocked = collector.pushFrame({
+    imageLandmarks: standLms,
+    env: envOk,
+    multiplePeopleDetected: true,
+  });
+  assert.equal(blocked.status, 'blocked');
+
+  // Stage A: 4 neutral baseline frames
+  let snap = blocked;
+  for (let i = 0; i < 4; i++) {
+    snap = collector.pushFrame({
+      imageLandmarks: standLms,
+      worldLandmarks: null,
+      env: envOk,
+    });
+  }
+  assert.equal(snap.stage, 'guided_movement');
+
+  // Stage B: 4 guided movement frames covering controlled squat ROM (152 -> 130 -> 115 -> 102 -> 95)
+  for (const ang of [130, 115, 102, 95]) {
+    const mvLms = makeSquatLandmarks(ang);
+    const mvEnv = analyzeBodyFramingAndEnvironment({ landmarks: mvLms, exerciseId: 'squat' });
+    snap = collector.pushFrame({
+      imageLandmarks: mvLms,
+      worldLandmarks: null,
+      env: mvEnv,
+    });
+  }
+  assert.equal(snap.status, 'ready');
+  assert.equal(snap.stage, 'validated');
+  assert.equal(snap.progressPct, 100);
+  assert.ok(snap.profile !== null);
+  assert.equal(snap.profile.preferredGeometrySource, '2d_image');
+  assert.ok(snap.profile.baselinePrimaryAngle > 140);
+  assert.ok((snap.profile.observedRomMax ?? 0) - (snap.profile.observedRomMin ?? 0) >= 20);
+
+  // Persist in HealthSystemState & reset
+  const def = defaultHealthSystemState();
+  const migrated = migrateHealthSystemState({
+    ...def,
+    cameraCalibrations: { squat: snap.profile },
+  });
+  assert.equal(migrated.cameraCalibrations?.squat?.exerciseId, 'squat');
+
+  const ctrl = new CameraWorkoutController('squat', {
+    calibrations: migrated.cameraCalibrations,
+  });
+  assert.equal(ctrl.getCalibrationSnapshot().status, 'ready');
+  const afterReset = ctrl.resetCalibration('squat');
+  assert.equal(afterReset.status, 'idle');
+  assert.equal(afterReset.profile, null);
 });

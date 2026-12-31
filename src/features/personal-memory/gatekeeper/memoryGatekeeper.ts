@@ -16,7 +16,7 @@ export type GatekeeperDecision =
   | 'SIZE_LIMIT_EXCEEDED'
   | 'NEEDS_USER_ACTION';
 
-export type GatekeeperRecordType = 'memory' | 'mistake' | 'lesson' | 'review_schedule' | 'archive_ref';
+export type GatekeeperRecordType = 'memory' | 'mistake' | 'lesson' | 'inbox' | 'review_schedule' | 'archive_ref';
 
 export interface GatekeeperAuditEntry {
   id: string;

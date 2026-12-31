@@ -74,6 +74,15 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
   } | null>(null);
 
   const inFlightRef = useRef(false);
+  const latestStoreRef = useRef(store);
+  latestStoreRef.current = store;
+
+  useEffect(() => {
+    setPendingRestore(null);
+    setDriveToken(null);
+    setBackupStatus('idle');
+    inFlightRef.current = false;
+  }, [uid]);
   const storageBytes = estimatePersonalMemoryStorageBytes(store);
   const storageReport = analyzeMemoryStorage(
     store.memories,
@@ -172,7 +181,7 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
           lastExportAt: envelope.exportedAt,
         });
         onStoreUpdated({
-          ...store,
+          ...latestStoreRef.current,
           lastBackupAt: envelope.exportedAt,
         });
         setBackupStatus('synced');
@@ -288,6 +297,11 @@ export const MemorySyncCenter: React.FC<MemorySyncCenterProps> = ({
     strategy: 'merge' | 'keep_local' | 'replace_with_remote'
   ) => {
     if (!pendingRestore) return;
+    if (pendingRestore.envelope.ownerUid !== uid) {
+      setPendingRestore(null);
+      showToast('Account changed — pending Drive restore was cancelled for security.', 'error');
+      return;
+    }
     setBusy(true);
     try {
       const report = await applyDriveRestoreStrategy({

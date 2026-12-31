@@ -66,6 +66,14 @@ export class RepCountingStateMachine {
     return this.getSnapshot();
   }
 
+  setCalibratedBaseline(baseline: number | null): void {
+    this.state.calibratedBaseline =
+      baseline !== null && Number.isFinite(baseline) ? baseline : null;
+    if (baseline === null) {
+      this.baselineSamples = [];
+    }
+  }
+
   reset(resetReps = true): RepStateSnapshot {
     this.state = {
       phase: 'READY',

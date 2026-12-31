@@ -295,6 +295,9 @@ export async function applyDriveRestoreStrategy(params: {
   }
 
   if (params.strategy === 'replace_with_remote') {
+    if (params.remoteEnvelope.ownerUid !== params.authenticatedUid) {
+      throw new Error('Backup owner mismatch: cannot restore another account backup.');
+    }
     const validMemories: PersonalMemoryItem[] = [];
     let invalidRejected = 0;
     for (const raw of params.remoteEnvelope.payload.memories) {
@@ -311,12 +314,26 @@ export async function applyDriveRestoreStrategy(params: {
     }
     const deletedIds = params.remoteEnvelope.payload.deletedIds || [];
     const deletedSet = new Set(deletedIds);
-    const validLessons = (params.remoteEnvelope.payload.lessons || []).filter(
-      (l) => typeof (l as { id?: string }).id === 'string' && !deletedSet.has((l as { id: string }).id)
-    ) as unknown as LessonMemoryItem[];
-    const validInbox = (params.remoteEnvelope.payload.inbox || []).filter(
-      (i) => typeof (i as { id?: string }).id === 'string' && !deletedSet.has((i as { id: string }).id)
-    ) as unknown as MemoryInboxItem[];
+    const validLessons: LessonMemoryItem[] = [];
+    for (const raw of params.remoteEnvelope.payload.lessons || []) {
+      const rec = raw as { id?: string; ownerUid?: string };
+      if (typeof rec.id !== 'string' || deletedSet.has(rec.id)) continue;
+      if (!rec.ownerUid || rec.ownerUid === params.authenticatedUid) {
+        validLessons.push(raw as unknown as LessonMemoryItem);
+      } else {
+        invalidRejected += 1;
+      }
+    }
+    const validInbox: MemoryInboxItem[] = [];
+    for (const raw of params.remoteEnvelope.payload.inbox || []) {
+      const rec = raw as { id?: string; ownerUid?: string };
+      if (typeof rec.id !== 'string' || deletedSet.has(rec.id)) continue;
+      if (!rec.ownerUid || rec.ownerUid === params.authenticatedUid) {
+        validInbox.push(raw as unknown as MemoryInboxItem);
+      } else {
+        invalidRejected += 1;
+      }
+    }
 
     return {
       totalFound: params.remoteEnvelope.payload.memories.length,
@@ -411,13 +428,16 @@ export async function safeMergeImportFromBackup(params: {
     }
   }
 
-  // Merge lessons and inbox items while honoring deleted tombstones
+  // Merge lessons and inbox items while honoring deleted tombstones & owner validation
   const lessonMap = new Map(params.currentStore.lessons.map((l) => [l.id, l]));
   const nextLessons = [...params.currentStore.lessons].filter((l) => !deletedSet.has(l.id));
   for (const rawLesson of verified.envelope.payload.lessons || []) {
     const l = rawLesson as unknown as LessonMemoryItem;
     if (!l?.id || deletedSet.has(l.id)) continue;
-    if (l.ownerUid && l.ownerUid !== params.authenticatedUid) continue;
+    if (l.ownerUid && l.ownerUid !== params.authenticatedUid) {
+      invalidRejected += 1;
+      continue;
+    }
     if (!lessonMap.has(l.id)) {
       nextLessons.push(l);
       lessonMap.set(l.id, l);
@@ -430,7 +450,10 @@ export async function safeMergeImportFromBackup(params: {
   for (const rawInbox of verified.envelope.payload.inbox || []) {
     const item = rawInbox as unknown as MemoryInboxItem;
     if (!item?.id || deletedSet.has(item.id)) continue;
-    if (item.ownerUid && item.ownerUid !== params.authenticatedUid) continue;
+    if (item.ownerUid && item.ownerUid !== params.authenticatedUid) {
+      invalidRejected += 1;
+      continue;
+    }
     if (!inboxMap.has(item.id)) {
       nextInbox.push(item);
       inboxMap.set(item.id, item);
