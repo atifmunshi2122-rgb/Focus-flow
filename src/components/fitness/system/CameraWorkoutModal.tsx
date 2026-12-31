@@ -20,6 +20,7 @@ import {
   CameraWorkoutController,
   classifyCameraError,
   drawSkeletonOverlay,
+  type CameraDiagnosticsSnapshot,
   type SessionExerciseCounter,
 } from '../../../lib/fitness/camera/cameraWorkoutController.ts';
 import {
@@ -51,7 +52,10 @@ interface CameraWorkoutModalProps {
     name: string;
     sampleCount: number;
     mode: 'reps' | 'isometric';
+    normalizedSequence?: number[][][];
   }) => void;
+  savedCustomExercises?: Array<{ id: string; name: string; sampleCount: number }>;
+  onDeleteCustomExerciseCandidate?: (id: string) => void;
   onFallbackManual: () => void;
   onPlayRepSound?: () => void;
   onPlaySetSound?: () => void;
@@ -64,6 +68,8 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
   onClose,
   onCompleteWorkout,
   onSaveCustomExerciseCandidate,
+  savedCustomExercises = [],
+  onDeleteCustomExerciseCandidate,
   onFallbackManual,
   onPlayRepSound,
   onPlaySetSound,
@@ -91,6 +97,8 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
   const [sessionCounters, setSessionCounters] = useState<SessionExerciseCounter[]>([]);
   const [customExerciseName, setCustomExerciseName] = useState('');
   const [customSavedName, setCustomSavedName] = useState<string | null>(null);
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const [diagnostics, setDiagnostics] = useState<CameraDiagnosticsSnapshot | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [restLeftSec, setRestLeftSec] = useState(0);
   const [fpsEstimate, setFpsEstimate] = useState(0);
@@ -146,6 +154,7 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
       setSessionCounters([]);
       setCustomExerciseName('');
       setCustomSavedName(null);
+      setDiagnostics(null);
       setElapsedSec(0);
       setRestLeftSec(0);
     }
@@ -211,8 +220,8 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
         // Throttle inference to ~15 FPS (66ms) to protect battery & mobile CPUs
         if (now - lastInferenceMs >= 66 && !pausedRef.current && stageRef.current !== 'resting') {
           lastInferenceMs = now;
-          const { landmarks: rawLandmarks, poseCount } = poseSvc.detectFrameWithMeta(video, now);
-          const analysis = ctrl.processLandmarks(rawLandmarks, now, { poseCount });
+          const { landmarks: rawLandmarks, poseCount, inferenceMs } = poseSvc.detectFrameWithMeta(video, now);
+          const analysis = ctrl.processLandmarks(rawLandmarks, now, { poseCount, inferenceMs });
 
           const ctx = canvas.getContext('2d');
           if (ctx) {
@@ -247,6 +256,7 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
             setUnknownSampleCount(analysis.unknownSampleCount);
             setMultiplePeopleDetected(analysis.multiplePeopleDetected);
             setSessionCounters(analysis.sessionCounters);
+            setDiagnostics(analysis.diagnostics);
           }
         }
       }
@@ -715,7 +725,7 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
                       Unknown Exercise / New Movement Detected
                     </div>
                     <p className="text-[11px] text-[var(--ff-text-muted)]">
-                      Skeleton tracking remains live ({unknownSampleCount} samples). Name this movement to save a custom candidate locally.
+                      Skeleton tracking remains live ({unknownSampleCount} frames). Save normalized landmarks locally only (no video, no upload). Saving a sample does not automatically train a validated ML model.
                     </p>
                     <div className="flex gap-1.5">
                       <ThemeInput
@@ -733,6 +743,7 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
                             name: trimmed,
                             sampleCount: Math.max(1, unknownSampleCount),
                             mode: 'reps',
+                            normalizedSequence: controllerRef.current?.getNormalizedSampleSequence(),
                           });
                           setCustomSavedName(trimmed);
                           setCustomExerciseName('');
@@ -743,7 +754,29 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
                     </div>
                     {customSavedName && (
                       <div className="text-[11px] text-emerald-300">
-                        Saved &ldquo;{customSavedName}&rdquo; as custom exercise candidate.
+                        Saved &ldquo;{customSavedName}&rdquo; locally (normalized landmarks only).
+                      </div>
+                    )}
+                    {savedCustomExercises.length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-1">
+                        {savedCustomExercises.slice(0, 5).map((item) => (
+                          <span
+                            key={item.id}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-[var(--ff-border-color)] text-[10px] text-[var(--ff-text-secondary)]"
+                          >
+                            {item.name} ({item.sampleCount})
+                            {onDeleteCustomExerciseCandidate && (
+                              <button
+                                type="button"
+                                aria-label={`Delete ${item.name}`}
+                                onClick={() => onDeleteCustomExerciseCandidate(item.id)}
+                                className="text-rose-400 hover:text-rose-300 ml-0.5"
+                              >
+                                ×
+                              </button>
+                            )}
+                          </span>
+                        ))}
                       </div>
                     )}
                   </div>
@@ -758,6 +791,38 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
                     ))}
                   </div>
                 )}
+
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setShowDiagnostics((v) => !v)}
+                    className="font-mono text-[10px] text-[var(--ff-accent-text)] underline"
+                  >
+                    {showDiagnostics ? 'Hide Detection Diagnostics' : 'Show Detection Diagnostics'}
+                  </button>
+                  {showDiagnostics && diagnostics && (
+                    <div className="mt-2 p-2.5 rounded-xl border border-[var(--ff-border-color)] bg-[#070a12]/80 font-mono text-[10px] space-y-1 text-[var(--ff-text-secondary)]">
+                      <div>
+                        Status: <span className="text-[var(--ff-text-primary)]">{diagnostics.statusReason}</span>
+                      </div>
+                      <div>
+                        FPS: {fpsEstimate} | Inference: {diagnostics.inferenceMs}ms | Poses: {diagnostics.poseCount}
+                      </div>
+                      <div>
+                        Vis: All {diagnostics.overallVisibility} · Upper {diagnostics.upperBodyVisibility} · Lower {diagnostics.lowerBodyVisibility}
+                      </div>
+                      <div>
+                        Framing: {diagnostics.framing} | Orient: {diagnostics.orientation}
+                      </div>
+                      <div>
+                        Top-1: {diagnostics.topCandidate ?? 'none'} ({diagnostics.topScore}) | Top-2: {diagnostics.secondCandidate ?? 'none'} ({diagnostics.secondScore}) | Margin: {diagnostics.confidenceMargin}
+                      </div>
+                      <div>
+                        Active: {diagnostics.activeExerciseId} | Phase: {diagnostics.phase} | Angle: {diagnostics.jointAngle ?? '—'}° | Base: {diagnostics.calibratedBaseline ?? '—'}° | ROM: {diagnostics.romPct}%
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
 
               {/* Controls */}

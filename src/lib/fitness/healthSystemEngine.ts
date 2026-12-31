@@ -115,6 +115,8 @@ export interface CustomCameraExerciseCandidate {
   sampleCount: number;
   mode: 'reps' | 'isometric';
   notes?: string;
+  /** Optional hip-centered, torso-scaled landmark sequence [frames][landmarks][x,y,vis] */
+  normalizedSequence?: number[][][];
 }
 
 export interface HealthSystemExercise {

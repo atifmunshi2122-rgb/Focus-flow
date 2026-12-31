@@ -4697,11 +4697,20 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
                 createdAt: new Date().toISOString(),
                 sampleCount: candidate.sampleCount,
                 mode: candidate.mode,
+                normalizedSequence: candidate.normalizedSequence,
               },
               ...(prev.customCameraExercises || []),
             ],
           }));
-          showToast(`Saved custom camera exercise "${candidate.name}" locally.`, 'success');
+          showToast(`Saved custom camera sample "${candidate.name}" locally.`, 'success');
+        }}
+        savedCustomExercises={systemState.customCameraExercises || []}
+        onDeleteCustomExerciseCandidate={(id) => {
+          persistSystem((prev) => ({
+            ...prev,
+            customCameraExercises: (prev.customCameraExercises || []).filter((item) => item.id !== id),
+          }));
+          showToast('Deleted local custom camera sample.', 'info');
         }}
         onFallbackManual={() => {
           setCameraModalOpen(false);

@@ -1,5 +1,12 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { securityHeaders } from '../server/security.ts';
+import {
+  TemporalExerciseRecognizer,
+  normalizePoseSequenceFrame,
+} from '../src/lib/fitness/camera/temporalRecognizer.ts';
 import {
   CameraWorkoutController,
   classifyCameraError,
@@ -102,11 +109,13 @@ test('RepCountingStateMachine counts complete squat and rejects incomplete squat
   const pausedRes = sm.step(165, 5, 3200);
   assert.equal(pausedRes.snapshot.reps, 1);
 
-  // Tracking lost resets phase without incrementing
+  // Tracking lost tolerates brief occlusion, then force-reset clears phase without incrementing
   sm.setPaused(false);
   sm.step(130, 50, 3500);
-  const lost = sm.handleTrackingLost();
-  assert.equal(lost.trackingLost, true);
+  const briefLost = sm.handleTrackingLost();
+  assert.equal(briefLost.trackingLost, true);
+  assert.equal(briefLost.phase, 'DOWN');
+  const lost = sm.handleTrackingLost(true);
   assert.equal(lost.phase, 'READY');
   assert.equal(lost.reps, 1);
 });
@@ -221,6 +230,7 @@ function makePlankPose(): PoseLandmark[] {
   const lms = makeBaseLandmarks();
   lms[POSE_LANDMARKS.LEFT_SHOULDER] = { x: 0.3, y: 0.7, visibility: 0.95 };
   lms[POSE_LANDMARKS.LEFT_HIP] = { x: 0.55, y: 0.72, visibility: 0.95 };
+  lms[POSE_LANDMARKS.LEFT_KNEE] = { x: 0.675, y: 0.73, visibility: 0.95 };
   lms[POSE_LANDMARKS.LEFT_ANKLE] = { x: 0.8, y: 0.74, visibility: 0.95 };
   // Forearm plank: elbow directly under shoulder, wrist forward at ~90 deg
   lms[POSE_LANDMARKS.LEFT_ELBOW] = { x: 0.3, y: 0.82, visibility: 0.95 };
@@ -392,4 +402,155 @@ test('HealthSystemProfile cameraWorkoutEnabled defaults to true and persists OFF
     profile: { ...def.profile, cameraWorkoutEnabled: undefined },
   });
   assert.equal(legacy.profile.cameraWorkoutEnabled, true);
+});
+
+test('Security headers and vercel.json allow camera=(self) and wasm-unsafe-eval without unsafe-eval', () => {
+  const prevNodeEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  const headers: Record<string, string> = {};
+  try {
+    const req = { headers: { host: 'focus-flow-by-atif.vercel.app' } } as unknown as Parameters<typeof securityHeaders>[0];
+    const res = {
+      setHeader(name: string, val: string) {
+        headers[name.toLowerCase()] = String(val);
+      },
+    } as unknown as Parameters<typeof securityHeaders>[1];
+    securityHeaders(req, res, () => {});
+  } finally {
+    process.env.NODE_ENV = prevNodeEnv;
+  }
+
+  assert.equal(
+    headers['permissions-policy'],
+    'camera=(self), microphone=(), geolocation=(), payment=()'
+  );
+  const csp = headers['content-security-policy'] || '';
+  assert.ok(csp.includes("'wasm-unsafe-eval'"), 'Express CSP should include wasm-unsafe-eval');
+  assert.equal(csp.includes("'unsafe-eval'"), false, 'Express CSP must not include unsafe-eval');
+
+  const vercelRaw = fs.readFileSync(path.resolve(process.cwd(), 'vercel.json'), 'utf8');
+  const vercelCfg = JSON.parse(vercelRaw) as {
+    headers?: Array<{ headers: Array<{ key: string; value: string }> }>;
+  };
+  const allVercelHeaders = (vercelCfg.headers || []).flatMap((h) => h.headers);
+  const vercelCsp = allVercelHeaders.find((h) => h.key === 'Content-Security-Policy')?.value || '';
+  const vercelPerm = allVercelHeaders.find((h) => h.key === 'Permissions-Policy')?.value || '';
+  assert.ok(vercelCsp.includes("'wasm-unsafe-eval'"));
+  assert.equal(vercelCsp.includes("'unsafe-eval'"), false);
+  assert.equal(vercelPerm, 'camera=(self), microphone=(), geolocation=(), payment=()');
+});
+
+test('classifyCameraError preserves distinct browser exception names and messages', () => {
+  const secErr = new Error('Only secure origins are allowed');
+  secErr.name = 'SecurityError';
+  assert.match(classifyCameraError(secErr).message, /SecurityError/);
+
+  const policyErr = new Error('Permissions policy violation: camera is not allowed');
+  policyErr.name = 'NotAllowedError';
+  assert.match(classifyCameraError(policyErr).message, /Permissions-Policy/);
+
+  const busyErr = new Error('Could not start video source');
+  busyErr.name = 'NotReadableError';
+  assert.equal(classifyCameraError(busyErr).kind, 'stream_error');
+  assert.match(classifyCameraError(busyErr).message, /NotReadableError/);
+});
+
+test('Baseline calibration adapts to 152° starting knee angle, tolerates single-frame occlusion, and rejects <380ms spikes', () => {
+  const sm = new RepCountingStateMachine(EXERCISE_DETECTOR_REGISTRY.squat);
+  // 4 frames at 152° standing baseline
+  for (let i = 0; i < 4; i++) {
+    sm.step(152, 20, 1000 + i * 100);
+  }
+  assert.equal(sm.getSnapshot().calibratedBaseline, 152);
+
+  // Squat down to bottom 95°
+  sm.step(130, 50, 1500);
+  sm.step(95, 95, 1600);
+  assert.equal(sm.getSnapshot().phase, 'BOTTOM');
+
+  // Tolerate 2 missing frames without resetting BOTTOM progress
+  assert.equal(sm.handleTrackingLost().phase, 'BOTTOM');
+  assert.equal(sm.handleTrackingLost().phase, 'BOTTOM');
+
+  // Return to user's 150° standing baseline -> counts 1 rep!
+  const completed = sm.step(150, 22, 2100);
+  assert.equal(completed.repIncremented, true);
+  assert.equal(completed.snapshot.reps, 1);
+
+  // Reject ultra-fast noise spike (< 380ms cycle)
+  sm.step(130, 50, 3000);
+  sm.step(90, 95, 3100);
+  const fast = sm.step(152, 20, 3200);
+  assert.equal(fast.repIncremented, false);
+  assert.equal(fast.rejectedReason, 'too_fast');
+  assert.equal(fast.snapshot.reps, 1);
+});
+
+test('Full 4-exercise switching sequence: Sit-up (1) -> Push-up (2) -> Squat (3) -> Plank (20s)', () => {
+  const ctrl = new CameraWorkoutController('situp', { autoDetect: true });
+  let t = 1000;
+
+  // 1. Sit-up: 1 rep
+  const sitDown = makeSitupPose(145);
+  const sitMid = makeSitupPose(105);
+  const sitTop = makeSitupPose(72);
+  for (let i = 0; i < 4; i++) ctrl.processLandmarks(sitDown, (t += 100));
+  for (let i = 0; i < 4; i++) ctrl.processLandmarks(sitMid, (t += 100));
+  for (let i = 0; i < 5; i++) ctrl.processLandmarks(sitTop, (t += 100));
+  for (let i = 0; i < 4; i++) ctrl.processLandmarks(sitMid, (t += 100));
+  for (let i = 0; i < 5; i++) ctrl.processLandmarks(sitDown, (t += 100));
+
+  // 2. Push-up: 2 reps
+  const pushTop = makeHorizontalPushupPose(162);
+  const pushMid = makeHorizontalPushupPose(125);
+  const pushBottom = makeHorizontalPushupPose(88);
+  for (let i = 0; i < 6; i++) ctrl.processLandmarks(pushTop, (t += 100));
+  for (let rep = 0; rep < 2; rep++) {
+    for (let i = 0; i < 4; i++) ctrl.processLandmarks(pushMid, (t += 100));
+    for (let i = 0; i < 6; i++) ctrl.processLandmarks(pushBottom, (t += 100));
+    for (let i = 0; i < 4; i++) ctrl.processLandmarks(pushMid, (t += 100));
+    for (let i = 0; i < 6; i++) ctrl.processLandmarks(pushTop, (t += 100));
+  }
+
+  // 3. Squat: 3 reps
+  const sqTop = makeSquatLandmarks(170);
+  const sqMid = makeSquatLandmarks(130);
+  const sqBot = makeSquatLandmarks(92);
+  for (let i = 0; i < 6; i++) ctrl.processLandmarks(sqTop, (t += 100));
+  for (let rep = 0; rep < 3; rep++) {
+    for (let i = 0; i < 4; i++) ctrl.processLandmarks(sqMid, (t += 100));
+    for (let i = 0; i < 6; i++) ctrl.processLandmarks(sqBot, (t += 100));
+    for (let i = 0; i < 4; i++) ctrl.processLandmarks(sqMid, (t += 100));
+    for (let i = 0; i < 6; i++) ctrl.processLandmarks(sqTop, (t += 100));
+  }
+
+  // 4. Plank: 20 seconds hold
+  const plank = makePlankPose();
+  for (let i = 0; i < 12; i++) ctrl.processLandmarks(plank, (t += 100));
+  let res = ctrl.processLandmarks(plank, (t += 1000));
+  for (let s = 0; s < 21; s++) {
+    res = ctrl.processLandmarks(plank, (t += 1000));
+  }
+
+  const byId = Object.fromEntries(res.sessionCounters.map((c) => [c.exerciseId, c]));
+  assert.equal(byId.situp?.reps, 1);
+  assert.equal(byId.pushup?.reps, 2);
+  assert.equal(byId.squat?.reps, 3);
+  assert.ok((byId.plank?.holdMs ?? 0) >= 20000);
+});
+
+test('TemporalExerciseRecognizer avoids pushup vs plank confusion and normalizes sequences', () => {
+  const rec = new TemporalExerciseRecognizer(12);
+  // Dynamic push-up elbow motion should favor pushup over plank
+  const angles = [160, 130, 95, 130, 160, 120, 90];
+  let out = rec.pushFrame(makeHorizontalPushupPose(160), 100);
+  for (let i = 0; i < angles.length; i++) {
+    out = rec.pushFrame(makeHorizontalPushupPose(angles[i]), 200 + i * 100);
+  }
+  assert.equal(out.topCandidate, 'pushup');
+  assert.ok(out.confidenceMargin >= 0.12);
+
+  const norm = normalizePoseSequenceFrame(makeSquatLandmarks(120));
+  assert.equal(norm.length, 33);
+  assert.equal(norm[0].length, 3);
 });

@@ -9,8 +9,11 @@ export interface RepStateSnapshot {
   isHolding: boolean;
   lastRepAtMs: number | null;
   lastTimestampMs: number | null;
+  cycleStartMs: number | null;
   reachedBottom: boolean;
   trackingLost: boolean;
+  missingFrameStreak: number;
+  calibratedBaseline: number | null;
   paused: boolean;
   romPct: number;
   primaryValue: number | null;
@@ -19,6 +22,7 @@ export interface RepStateSnapshot {
 export interface RepStepResult {
   snapshot: RepStateSnapshot;
   repIncremented: boolean;
+  rejectedReason?: 'too_fast' | 'incomplete_rom' | 'cooldown';
 }
 
 export class RepCountingStateMachine {
@@ -29,12 +33,18 @@ export class RepCountingStateMachine {
     isHolding: false,
     lastRepAtMs: null,
     lastTimestampMs: null,
+    cycleStartMs: null,
     reachedBottom: false,
     trackingLost: false,
+    missingFrameStreak: 0,
+    calibratedBaseline: null,
     paused: false,
     romPct: 0,
     primaryValue: null,
   };
+  private baselineSamples: number[] = [];
+  private readonly maxMissingGraceFrames = 4;
+  private readonly minCycleDurationMs = 380;
 
   constructor(private rule: ExerciseDetectorRule) {}
 
@@ -64,22 +74,36 @@ export class RepCountingStateMachine {
       isHolding: false,
       lastRepAtMs: resetReps ? null : this.state.lastRepAtMs,
       lastTimestampMs: null,
+      cycleStartMs: null,
       reachedBottom: false,
       trackingLost: false,
+      missingFrameStreak: 0,
+      calibratedBaseline: resetReps ? null : this.state.calibratedBaseline,
       paused: false,
       romPct: 0,
       primaryValue: null,
     };
+    if (resetReps) {
+      this.baselineSamples = [];
+    }
     return this.getSnapshot();
   }
 
-  handleTrackingLost(): RepStateSnapshot {
+  /**
+   * Tolerates brief single-frame occlusions (up to `maxMissingGraceFrames`)
+   * before resetting an in-progress rep cycle.
+   */
+  handleTrackingLost(forceReset = false): RepStateSnapshot {
     this.state.trackingLost = true;
-    this.state.phase = 'READY';
-    this.state.reachedBottom = false;
     this.state.isHolding = false;
     this.state.lastTimestampMs = null;
-    this.state.romPct = 0;
+    this.state.missingFrameStreak += 1;
+    if (forceReset || this.state.missingFrameStreak > this.maxMissingGraceFrames) {
+      this.state.phase = 'READY';
+      this.state.reachedBottom = false;
+      this.state.cycleStartMs = null;
+      this.state.romPct = 0;
+    }
     return this.getSnapshot();
   }
 
@@ -98,6 +122,7 @@ export class RepCountingStateMachine {
     const prevTimestampMs = this.state.lastTimestampMs;
     this.state.lastTimestampMs = timestampMs;
     this.state.trackingLost = false;
+    this.state.missingFrameStreak = 0;
     this.state.primaryValue = primaryValue;
     this.state.romPct = romPct;
 
@@ -114,7 +139,24 @@ export class RepCountingStateMachine {
       return { snapshot: this.getSnapshot(), repIncremented: false };
     }
 
+    // Exercise-specific baseline calibration while user is in starting READY posture
+    if (this.state.phase === 'READY' && this.state.calibratedBaseline === null) {
+      const nearStart =
+        this.rule.direction === 'decrease_to_bottom'
+          ? primaryValue >= this.rule.enterDownThreshold
+          : primaryValue <= this.rule.enterDownThreshold;
+      if (nearStart) {
+        this.baselineSamples.push(primaryValue);
+        if (this.baselineSamples.length >= 4) {
+          const avg =
+            this.baselineSamples.reduce((s, v) => s + v, 0) / this.baselineSamples.length;
+          this.state.calibratedBaseline = Math.round(avg * 10) / 10;
+        }
+      }
+    }
+
     let repIncremented = false;
+    let rejectedReason: RepStepResult['rejectedReason'];
     const {
       direction,
       enterDownThreshold,
@@ -123,6 +165,17 @@ export class RepCountingStateMachine {
       hysteresis,
       cooldownMs,
     } = this.rule;
+
+    // Safely adapt returnUpThreshold to calibrated starting posture (clamped so ROM remains >= 28 units)
+    const effectiveReturnUp = (() => {
+      if (this.state.calibratedBaseline === null) return returnUpThreshold;
+      if (direction === 'decrease_to_bottom') {
+        const adapted = Math.min(returnUpThreshold, this.state.calibratedBaseline - 6);
+        return Math.max(bottomThreshold + 28, adapted);
+      }
+      const adapted = Math.max(returnUpThreshold, this.state.calibratedBaseline + 6);
+      return Math.min(bottomThreshold - 28, adapted);
+    })();
 
     const isEnteringDown =
       direction === 'decrease_to_bottom'
@@ -136,13 +189,13 @@ export class RepCountingStateMachine {
 
     const isReturningUp =
       direction === 'decrease_to_bottom'
-        ? primaryValue > bottomThreshold + hysteresis && primaryValue < returnUpThreshold
-        : primaryValue < bottomThreshold - hysteresis && primaryValue > returnUpThreshold;
+        ? primaryValue > bottomThreshold + hysteresis && primaryValue < effectiveReturnUp
+        : primaryValue < bottomThreshold - hysteresis && primaryValue > effectiveReturnUp;
 
     const isAtTop =
       direction === 'decrease_to_bottom'
-        ? primaryValue >= returnUpThreshold
-        : primaryValue <= returnUpThreshold;
+        ? primaryValue >= effectiveReturnUp
+        : primaryValue <= effectiveReturnUp;
 
     switch (this.state.phase) {
       case 'READY':
@@ -150,8 +203,10 @@ export class RepCountingStateMachine {
         if (this.state.phase === 'REP_COMPLETE' && isAtTop) {
           this.state.phase = 'READY';
           this.state.reachedBottom = false;
+          this.state.cycleStartMs = null;
         } else if (isEnteringDown) {
           this.state.phase = 'DOWN';
+          this.state.cycleStartMs = timestampMs;
           this.state.reachedBottom = isAtBottom;
           if (isAtBottom) {
             this.state.phase = 'BOTTOM';
@@ -167,6 +222,8 @@ export class RepCountingStateMachine {
           // Incomplete rep: returned to top without reaching bottom
           this.state.phase = 'READY';
           this.state.reachedBottom = false;
+          this.state.cycleStartMs = null;
+          rejectedReason = 'incomplete_rom';
         }
         break;
       }
@@ -174,15 +231,23 @@ export class RepCountingStateMachine {
         if (isAtTop && this.state.reachedBottom) {
           const pastCooldown =
             this.state.lastRepAtMs === null || timestampMs - this.state.lastRepAtMs >= cooldownMs;
-          if (pastCooldown) {
+          const longEnough =
+            this.state.cycleStartMs === null ||
+            timestampMs - this.state.cycleStartMs >= this.minCycleDurationMs;
+          if (!pastCooldown) {
+            this.state.phase = 'READY';
+            rejectedReason = 'cooldown';
+          } else if (!longEnough) {
+            this.state.phase = 'READY';
+            rejectedReason = 'too_fast';
+          } else {
             this.state.reps += 1;
             this.state.lastRepAtMs = timestampMs;
             this.state.phase = 'REP_COMPLETE';
             repIncremented = true;
-          } else {
-            this.state.phase = 'READY';
           }
           this.state.reachedBottom = false;
+          this.state.cycleStartMs = null;
         } else if (isReturningUp) {
           this.state.phase = 'UP';
         }
@@ -192,15 +257,23 @@ export class RepCountingStateMachine {
         if (isAtTop && this.state.reachedBottom) {
           const pastCooldown =
             this.state.lastRepAtMs === null || timestampMs - this.state.lastRepAtMs >= cooldownMs;
-          if (pastCooldown) {
+          const longEnough =
+            this.state.cycleStartMs === null ||
+            timestampMs - this.state.cycleStartMs >= this.minCycleDurationMs;
+          if (!pastCooldown) {
+            this.state.phase = 'READY';
+            rejectedReason = 'cooldown';
+          } else if (!longEnough) {
+            this.state.phase = 'READY';
+            rejectedReason = 'too_fast';
+          } else {
             this.state.reps += 1;
             this.state.lastRepAtMs = timestampMs;
             this.state.phase = 'REP_COMPLETE';
             repIncremented = true;
-          } else {
-            this.state.phase = 'READY';
           }
           this.state.reachedBottom = false;
+          this.state.cycleStartMs = null;
         } else if (isAtBottom) {
           this.state.phase = 'BOTTOM';
         }
@@ -208,6 +281,6 @@ export class RepCountingStateMachine {
       }
     }
 
-    return { snapshot: this.getSnapshot(), repIncremented };
+    return { snapshot: this.getSnapshot(), repIncremented, rejectedReason };
   }
 }

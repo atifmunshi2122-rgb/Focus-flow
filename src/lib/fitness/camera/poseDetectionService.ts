@@ -158,14 +158,19 @@ export class PoseDetectionService {
   detectFrameWithMeta(
     video: HTMLVideoElement,
     timestampMs: number
-  ): { landmarks: PoseLandmark[] | null; poseCount: number } {
-    if (!this.landmarker || video.readyState < 2) return { landmarks: null, poseCount: 0 };
+  ): { landmarks: PoseLandmark[] | null; poseCount: number; inferenceMs: number } {
+    if (!this.landmarker || video.readyState < 2) {
+      return { landmarks: null, poseCount: 0, inferenceMs: 0 };
+    }
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const result = this.landmarker.detectForVideo(video, timestampMs);
+    const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const allPoses = Array.isArray(result?.landmarks) ? result.landmarks : [];
     const first = allPoses[0];
     return {
       landmarks: Array.isArray(first) && first.length > 0 ? first : null,
       poseCount: allPoses.length,
+      inferenceMs: Math.max(0, Math.round((t1 - t0) * 10) / 10),
     };
   }
 
