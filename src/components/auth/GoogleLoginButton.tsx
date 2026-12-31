@@ -1,10 +1,11 @@
 import React from 'react';
-import { Loader2 } from 'lucide-react';
+import { Check, Loader2 } from 'lucide-react';
 import { motion } from 'motion/react';
 
 interface GoogleLoginButtonProps {
   onClick: () => void;
   isLoading: boolean;
+  isSuccess?: boolean;
   disabled: boolean;
   reduceMotion: boolean;
   isLightMode?: boolean;
@@ -34,6 +35,7 @@ const GoogleMark: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' })
 export const GoogleLoginButton: React.FC<GoogleLoginButtonProps> = ({
   onClick,
   isLoading,
+  isSuccess = false,
   disabled,
   reduceMotion,
   isLightMode = false,
@@ -47,16 +49,20 @@ export const GoogleLoginButton: React.FC<GoogleLoginButtonProps> = ({
       whileTap={disabled || reduceMotion ? undefined : { scale: 0.985 }}
       transition={{ type: 'spring', stiffness: 420, damping: 28 }}
       className={`group/google relative flex w-full min-h-[48px] items-center justify-center gap-3 overflow-hidden rounded-2xl px-5 py-3.5 text-sm font-semibold transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer ${
-        isLightMode
-          ? 'bg-slate-900 text-white hover:bg-slate-800 shadow-[0_10px_28px_-10px_rgba(15,23,42,0.45)] focus-visible:ring-offset-white'
-          : 'bg-[#F8FAFC] text-slate-900 hover:bg-white shadow-[0_12px_30px_-12px_rgba(248,250,252,0.42),0_0_0_1px_rgba(255,255,255,0.55)] focus-visible:ring-offset-[#0B1020]'
+        isSuccess
+          ? 'bg-emerald-500 text-white shadow-[0_12px_30px_-10px_rgba(16,185,129,0.6)] focus-visible:ring-offset-[#0B1020]'
+          : isLightMode
+            ? 'bg-slate-900 text-white hover:bg-slate-800 shadow-[0_10px_28px_-10px_rgba(15,23,42,0.45)] focus-visible:ring-offset-white'
+            : 'bg-[#F8FAFC] text-slate-900 hover:bg-white shadow-[0_12px_30px_-12px_rgba(248,250,252,0.42),0_0_0_1px_rgba(255,255,255,0.55)] focus-visible:ring-offset-[#0B1020]'
       }`}
     >
       <span
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 -translate-x-full bg-gradient-to-r from-transparent via-indigo-300/30 to-transparent transition-transform duration-700 group-hover/google:translate-x-full motion-reduce:transition-none"
       />
-      {isLoading ? (
+      {isSuccess ? (
+        <Check className="relative z-10 h-5 w-5 shrink-0 text-white" aria-hidden="true" />
+      ) : isLoading ? (
         <Loader2
           className={`relative z-10 h-5 w-5 animate-spin motion-reduce:animate-none ${
             isLightMode ? 'text-[#22D3EE]' : 'text-[#8B5CF6]'
@@ -67,7 +73,11 @@ export const GoogleLoginButton: React.FC<GoogleLoginButtonProps> = ({
         <GoogleMark className="relative z-10 h-5 w-5 shrink-0" />
       )}
       <span className="relative z-10">
-        {isLoading ? 'Connecting to Google...' : 'Continue with Google'}
+        {isSuccess
+          ? 'Signed in with Google!'
+          : isLoading
+            ? 'Connecting to Google...'
+            : 'Continue with Google'}
       </span>
     </motion.button>
   );

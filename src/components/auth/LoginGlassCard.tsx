@@ -18,6 +18,7 @@ import {
 } from 'motion/react';
 import { GoogleLoginButton } from './GoogleLoginButton.tsx';
 import { FocusFlowIdLogin } from './FocusFlowIdLogin.tsx';
+import { AUTH_DESIGN_TOKENS } from './authDesignTokens.ts';
 
 interface LoginGlassCardProps {
   enable3D: boolean;
@@ -27,6 +28,7 @@ interface LoginGlassCardProps {
   isGoogleLoading: boolean;
   isIdLoading: boolean;
   isLegacyLoading: boolean;
+  authSuccessMethod?: 'google' | 'id' | 'legacy' | null;
   focusFlowId: string;
   onFocusFlowIdChange: (val: string) => void;
   onGoogleSignIn: () => void;
@@ -51,6 +53,7 @@ export const LoginGlassCard: React.FC<LoginGlassCardProps> = ({
   isGoogleLoading,
   isIdLoading,
   isLegacyLoading,
+  authSuccessMethod = null,
   focusFlowId,
   onFocusFlowIdChange,
   onGoogleSignIn,
@@ -112,10 +115,12 @@ export const LoginGlassCard: React.FC<LoginGlassCardProps> = ({
               }
             : undefined
         }
-        className={`group relative rounded-[28px] p-[1px] transition-shadow duration-300 will-change-transform ${
-          isLightMode
-            ? 'bg-gradient-to-b from-indigo-300/75 via-violet-200/70 to-cyan-200/75 shadow-[0_28px_70px_-24px_rgba(79,70,229,0.28)]'
-            : 'bg-gradient-to-b from-[#22D3EE]/32 via-[#8B5CF6]/24 to-[#3B82F6]/16 shadow-[0_32px_90px_-20px_rgba(2,6,23,0.92),0_0_54px_-22px_rgba(139,92,246,0.42)]'
+        className={`group relative ${AUTH_DESIGN_TOKENS.spacing.cardRadius} p-[1px] transition-shadow duration-300 will-change-transform ${
+          authSuccessMethod
+            ? AUTH_DESIGN_TOKENS.borders.successFrame
+            : isLightMode
+              ? AUTH_DESIGN_TOKENS.borders.lightFrame
+              : AUTH_DESIGN_TOKENS.borders.darkFrame
         }`}
       >
         {/* Soft Holographic Outer Hover Glow */}
@@ -247,7 +252,8 @@ export const LoginGlassCard: React.FC<LoginGlassCardProps> = ({
                   <GoogleLoginButton
                     onClick={onGoogleSignIn}
                     isLoading={isGoogleLoading}
-                    disabled={isBusy}
+                    isSuccess={authSuccessMethod === 'google'}
+                    disabled={isBusy || Boolean(authSuccessMethod)}
                     reduceMotion={reduceMotion}
                     isLightMode={isLightMode}
                   />
@@ -283,7 +289,8 @@ export const LoginGlassCard: React.FC<LoginGlassCardProps> = ({
                     onChange={onFocusFlowIdChange}
                     onSubmit={onFocusFlowIdSubmit}
                     isLoading={isIdLoading}
-                    disabled={isBusy}
+                    isSuccess={authSuccessMethod === 'id'}
+                    disabled={isBusy || Boolean(authSuccessMethod)}
                     hasError={Boolean(errorMessage)}
                     reduceMotion={reduceMotion}
                     isLightMode={isLightMode}

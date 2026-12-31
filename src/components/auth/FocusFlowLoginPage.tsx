@@ -51,6 +51,54 @@ function usePageVisibility(): boolean {
   return isVisible;
 }
 
+function useIsLowPowerDevice(): boolean {
+  const [isLowPower] = useState(() => {
+    if (typeof navigator === 'undefined') return false;
+    const cores = typeof navigator.hardwareConcurrency === 'number' ? navigator.hardwareConcurrency : 8;
+    const mem = typeof (navigator as unknown as { deviceMemory?: number }).deviceMemory === 'number'
+      ? (navigator as unknown as { deviceMemory: number }).deviceMemory
+      : 8;
+    return cores <= 4 || mem <= 4;
+  });
+  return isLowPower;
+}
+
+function playAuthFeedbackTone(type: 'click' | 'success'): void {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const gain = ctx.createGain();
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    if (type === 'success') {
+      osc.frequency.setValueAtTime(523.25, ctx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(783.99, ctx.currentTime + 0.16);
+      gain.gain.setValueAtTime(0.03, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.35);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.36);
+    } else {
+      osc.frequency.setValueAtTime(440, ctx.currentTime);
+      gain.gain.setValueAtTime(0.015, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.08);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.09);
+    }
+    window.setTimeout(() => {
+      void ctx.close().catch(() => {});
+    }, 500);
+  } catch {
+    // Ignore audio context errors
+  }
+}
+
 export const FocusFlowLoginPage: React.FC = () => {
   const {
     signInWithGoogle,
@@ -63,8 +111,9 @@ export const FocusFlowLoginPage: React.FC = () => {
 
   const prefersReducedMotion = useReducedMotion() ?? false;
   const isDesktopFinePointer = useDesktopFinePointer();
+  const isLowPowerDevice = useIsLowPowerDevice();
   const isPageVisible = usePageVisibility();
-  const enableInteractive = isDesktopFinePointer && !prefersReducedMotion;
+  const enableInteractive = isDesktopFinePointer && !prefersReducedMotion && !isLowPowerDevice;
   const isLightMode = resolvedThemeMode === 'light';
 
   // Optional ambient sound (strictly OFF by default, user-controlled, zero autoplay)
@@ -98,6 +147,7 @@ export const FocusFlowLoginPage: React.FC = () => {
   const [isIdLoading, setIsIdLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [authSuccessMethod, setAuthSuccessMethod] = useState<'google' | 'id' | 'legacy' | null>(null);
 
   // Discreet legacy email/password compatibility view
   const [showLegacyEmail, setShowLegacyEmail] = useState(false);
@@ -122,11 +172,14 @@ export const FocusFlowLoginPage: React.FC = () => {
 
   const handleGoogleSignIn = async () => {
     if (isBusy) return;
+    if (ambientEnabled) playAuthFeedbackTone('click');
     setErrorMessage(null);
     setSuccessMessage(null);
     setIsGoogleLoading(true);
     try {
       await signInWithGoogle();
+      setAuthSuccessMethod('google');
+      if (ambientEnabled) playAuthFeedbackTone('success');
       setSuccessMessage('Signed in with Google. Launching your workspace...');
     } catch (err) {
       const msg =
@@ -151,11 +204,14 @@ export const FocusFlowLoginPage: React.FC = () => {
       setErrorMessage('Please enter all 6 alphanumeric characters of your FocusFlow ID.');
       return;
     }
+    if (ambientEnabled) playAuthFeedbackTone('click');
     setErrorMessage(null);
     setSuccessMessage(null);
     setIsIdLoading(true);
     try {
       await signInWithFocusFlowId(focusFlowId);
+      setAuthSuccessMethod('id');
+      if (ambientEnabled) playAuthFeedbackTone('success');
       setSuccessMessage('FocusFlow ID verified. Opening your workspace...');
     } catch (err) {
       const msg =
@@ -171,11 +227,14 @@ export const FocusFlowLoginPage: React.FC = () => {
   const handleLegacyEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isBusy || !legacyEmail.trim() || !legacyPassword) return;
+    if (ambientEnabled) playAuthFeedbackTone('click');
     setErrorMessage(null);
     setSuccessMessage(null);
     setIsLegacyLoading(true);
     try {
       await signInWithEmail(legacyEmail.trim(), legacyPassword);
+      setAuthSuccessMethod('legacy');
+      if (ambientEnabled) playAuthFeedbackTone('success');
       setSuccessMessage('Account verified. Loading your FocusFlow workspace...');
     } catch (err) {
       const msg =
@@ -226,7 +285,15 @@ export const FocusFlowLoginPage: React.FC = () => {
           className="flex items-center gap-2.5"
         >
           <div className="relative flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#8B5CF6] via-[#3B82F6] to-[#22D3EE] shadow-[0_0_24px_-4px_rgba(139,92,246,0.75)] ring-1 ring-white/25">
-            <Sparkles className="h-4 w-4 text-white" aria-hidden="true" />
+            <svg viewBox="0 0 24 24" className="h-4 w-4 text-white" fill="none" aria-hidden="true">
+              <path
+                d="M12 2.5L19 8.5L16.5 19.5L12 21.5L7.5 19.5L5 8.5L12 2.5Z"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                fill="rgba(255,255,255,0.18)"
+              />
+              <path d="M12 2.5V21.5M5 8.5H19" stroke="currentColor" strokeWidth="1.2" opacity="0.7" />
+            </svg>
           </div>
           <span
             className={`text-base font-semibold tracking-tight ${
@@ -303,11 +370,10 @@ export const FocusFlowLoginPage: React.FC = () => {
                   isLightMode ? 'text-slate-900' : 'text-[#F8FAFC]'
                 }`}
               >
-                Your Focus.{' '}
+                Build Your Focus.{' '}
                 <span className="bg-gradient-to-r from-[#8B5CF6] via-[#3B82F6] to-[#22D3EE] bg-clip-text text-transparent">
-                  Your Progress.
-                </span>{' '}
-                Your Flow.
+                  Level Up Your Life.
+                </span>
               </h1>
 
               <p
@@ -315,11 +381,11 @@ export const FocusFlowLoginPage: React.FC = () => {
                   isLightMode ? 'text-slate-600' : 'text-[#94A3B8]'
                 }`}
               >
-                One space to organize your goals, build consistency and unlock your potential.
+                Your productivity journey, beautifully organized.
               </p>
             </motion.div>
 
-            {/* Interactive 3D Neural Orb + Floating Sample Productivity/RPG Widgets */}
+            {/* Interactive 3D Neural Crystal + Floating Sample Productivity/RPG Widgets */}
             <div className="relative mt-8 flex h-[340px] xl:h-[370px] w-full max-w-[580px] items-center justify-center">
               <NeuralOrb
                 mouseX={smoothMouseX}
@@ -328,6 +394,7 @@ export const FocusFlowLoginPage: React.FC = () => {
                 reduceMotion={prefersReducedMotion}
                 isPageVisible={isPageVisible}
                 isLightMode={isLightMode}
+                isIlluminated={Boolean(authSuccessMethod)}
               />
               <FloatingProductivityCards
                 mouseX={smoothMouseX}
@@ -351,6 +418,7 @@ export const FocusFlowLoginPage: React.FC = () => {
                 isPageVisible={isPageVisible}
                 isLightMode={isLightMode}
                 compact
+                isIlluminated={Boolean(authSuccessMethod)}
               />
             </div>
             <h1
@@ -358,9 +426,9 @@ export const FocusFlowLoginPage: React.FC = () => {
                 isLightMode ? 'text-slate-900' : 'text-[#F8FAFC]'
               }`}
             >
-              Your Focus.{' '}
+              Build Your Focus.{' '}
               <span className="bg-gradient-to-r from-[#8B5CF6] via-[#3B82F6] to-[#22D3EE] bg-clip-text text-transparent">
-                Your Flow.
+                Level Up Your Life.
               </span>
             </h1>
             <p
@@ -368,7 +436,7 @@ export const FocusFlowLoginPage: React.FC = () => {
                 isLightMode ? 'text-slate-600' : 'text-[#94A3B8]'
               }`}
             >
-              One space to organize your goals, build consistency and unlock your potential.
+              Your productivity journey, beautifully organized.
             </p>
           </div>
 
@@ -382,6 +450,7 @@ export const FocusFlowLoginPage: React.FC = () => {
               isGoogleLoading={isGoogleLoading}
               isIdLoading={isIdLoading}
               isLegacyLoading={isLegacyLoading}
+              authSuccessMethod={authSuccessMethod}
               focusFlowId={focusFlowId}
               onFocusFlowIdChange={handleFocusFlowIdChange}
               onGoogleSignIn={handleGoogleSignIn}

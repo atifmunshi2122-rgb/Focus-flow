@@ -16,6 +16,7 @@ interface FocusFlowIdLoginProps {
   onChange: (nextValue: string) => void;
   onSubmit: (e: React.FormEvent) => void;
   isLoading: boolean;
+  isSuccess?: boolean;
   disabled: boolean;
   hasError: boolean;
   reduceMotion: boolean;
@@ -27,6 +28,7 @@ export const FocusFlowIdLogin: React.FC<FocusFlowIdLoginProps> = ({
   onChange,
   onSubmit,
   isLoading,
+  isSuccess = false,
   disabled,
   hasError,
   reduceMotion,
@@ -203,15 +205,24 @@ export const FocusFlowIdLogin: React.FC<FocusFlowIdLoginProps> = ({
         }
         whileTap={!isIdValid || disabled || reduceMotion ? undefined : { scale: 0.985 }}
         transition={{ type: 'spring', stiffness: 420, damping: 28 }}
-        className="relative flex w-full min-h-[48px] items-center justify-center gap-2 overflow-hidden rounded-2xl bg-gradient-to-r from-[#8B5CF6] via-[#3B82F6] to-[#22D3EE] px-5 py-3.5 text-sm font-semibold text-white shadow-[0_14px_34px_-10px_rgba(59,130,246,0.68),inset_0_1px_0_rgba(255,255,255,0.28)] transition-all duration-200 hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0B1020] disabled:cursor-not-allowed disabled:opacity-45 disabled:shadow-none cursor-pointer"
+        className={`relative flex w-full min-h-[48px] items-center justify-center gap-2 overflow-hidden rounded-2xl px-5 py-3.5 text-sm font-semibold text-white transition-all duration-200 hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0B1020] disabled:cursor-not-allowed disabled:opacity-45 disabled:shadow-none cursor-pointer ${
+          isSuccess
+            ? 'bg-emerald-500 shadow-[0_14px_34px_-10px_rgba(16,185,129,0.68)]'
+            : 'bg-gradient-to-r from-[#8B5CF6] via-[#3B82F6] to-[#22D3EE] shadow-[0_14px_34px_-10px_rgba(59,130,246,0.68),inset_0_1px_0_rgba(255,255,255,0.28)]'
+        }`}
       >
-        {isIdValid && !disabled && !reduceMotion && (
+        {isIdValid && !disabled && !reduceMotion && !isSuccess && (
           <span
             aria-hidden="true"
             className="ff-login-btn-sheen pointer-events-none absolute inset-y-0 w-1/3 bg-gradient-to-r from-transparent via-white/30 to-transparent"
           />
         )}
-        {isLoading ? (
+        {isSuccess ? (
+          <>
+            <Check className="relative z-10 h-4 w-4" aria-hidden="true" />
+            <span className="relative z-10">FocusFlow ID Verified!</span>
+          </>
+        ) : isLoading ? (
           <>
             <Loader2
               className="relative z-10 h-4 w-4 animate-spin motion-reduce:animate-none"
