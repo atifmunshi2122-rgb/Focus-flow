@@ -1,448 +1,472 @@
-import React, { useRef, useState } from 'react';
-import { motion } from 'motion/react';
+import React, { useRef } from 'react';
 import {
   AlertCircle,
-  ArrowRight,
+  CheckCircle2,
   ChevronLeft,
-  KeyRound,
   Loader2,
   Lock,
   Mail,
-  ShieldCheck,
+  Shield,
   Sparkles,
 } from 'lucide-react';
-
-export const FOCUSFLOW_ID_LENGTH = 6;
-
-export function sanitizeFocusFlowIdInput(raw: string): string {
-  return raw
-    .toUpperCase()
-    .replace(/[^A-Z0-9]/g, '')
-    .slice(0, FOCUSFLOW_ID_LENGTH);
-}
-
-const GoogleMark: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
-  <svg className={className} viewBox="0 0 24 24" aria-hidden="true">
-    <path
-      fill="#4285F4"
-      d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-    />
-    <path
-      fill="#34A853"
-      d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-    />
-    <path
-      fill="#FBBC05"
-      d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
-    />
-    <path
-      fill="#EA4335"
-      d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
-    />
-  </svg>
-);
+import {
+  AnimatePresence,
+  motion,
+  useMotionValue,
+  useSpring,
+  useTransform,
+} from 'motion/react';
+import { GoogleLoginButton } from './GoogleLoginButton.tsx';
+import { FocusFlowIdLogin } from './FocusFlowIdLogin.tsx';
 
 interface LoginGlassCardProps {
-  reducedMotion: boolean;
-  isTouchDevice: boolean;
-  onGoogleSignIn: () => Promise<void>;
-  onFocusFlowIdSubmit: (focusFlowId: string) => Promise<void>;
-  onLegacyEmailSubmit: (email: string, password: string) => Promise<void>;
-  onEnterGuestMode: () => void;
+  enable3D: boolean;
+  reduceMotion: boolean;
+  isLightMode: boolean;
+  isBusy: boolean;
   isGoogleLoading: boolean;
   isIdLoading: boolean;
   isLegacyLoading: boolean;
+  focusFlowId: string;
+  onFocusFlowIdChange: (val: string) => void;
+  onGoogleSignIn: () => void;
+  onFocusFlowIdSubmit: (e: React.FormEvent) => void;
+  showLegacyEmail: boolean;
+  onToggleLegacyEmail: (show: boolean) => void;
+  legacyEmail: string;
+  onLegacyEmailChange: (val: string) => void;
+  legacyPassword: string;
+  onLegacyPasswordChange: (val: string) => void;
+  onLegacyEmailSubmit: (e: React.FormEvent) => void;
+  onEnterGuestMode: () => void;
   errorMessage: string | null;
-  onClearError: () => void;
+  successMessage: string | null;
 }
 
 export const LoginGlassCard: React.FC<LoginGlassCardProps> = ({
-  reducedMotion,
-  isTouchDevice,
-  onGoogleSignIn,
-  onFocusFlowIdSubmit,
-  onLegacyEmailSubmit,
-  onEnterGuestMode,
+  enable3D,
+  reduceMotion,
+  isLightMode,
+  isBusy,
   isGoogleLoading,
   isIdLoading,
   isLegacyLoading,
+  focusFlowId,
+  onFocusFlowIdChange,
+  onGoogleSignIn,
+  onFocusFlowIdSubmit,
+  showLegacyEmail,
+  onToggleLegacyEmail,
+  legacyEmail,
+  onLegacyEmailChange,
+  legacyPassword,
+  onLegacyPasswordChange,
+  onLegacyEmailSubmit,
+  onEnterGuestMode,
   errorMessage,
-  onClearError,
+  successMessage,
 }) => {
-  const [focusFlowId, setFocusFlowId] = useState('');
-  const [isIdFocused, setIsIdFocused] = useState(false);
-  const [showLegacyEmail, setShowLegacyEmail] = useState(false);
-  const [legacyEmail, setLegacyEmail] = useState('');
-  const [legacyPassword, setLegacyPassword] = useState('');
-  const [tilt, setTilt] = useState({ rx: 0, ry: 0 });
+  const cardRef = useRef<HTMLDivElement | null>(null);
 
-  const idInputRef = useRef<HTMLInputElement | null>(null);
-  const cardRef = useRef<HTMLElement | null>(null);
+  const rawCardX = useMotionValue(0);
+  const rawCardY = useMotionValue(0);
+  const smoothCardX = useSpring(rawCardX, { stiffness: 180, damping: 24, mass: 0.5 });
+  const smoothCardY = useSpring(rawCardY, { stiffness: 180, damping: 24, mass: 0.5 });
+  const rotateX = useTransform(smoothCardY, [-0.5, 0.5], enable3D ? [4.5, -4.5] : [0, 0]);
+  const rotateY = useTransform(smoothCardX, [-0.5, 0.5], enable3D ? [-5, 5] : [0, 0]);
 
-  const isBusy = isGoogleLoading || isIdLoading || isLegacyLoading;
-  const isIdValid = focusFlowId.length === FOCUSFLOW_ID_LENGTH;
-
-  const handleCardPointerMove = (e: React.PointerEvent<HTMLElement>) => {
-    if (reducedMotion || isTouchDevice || e.pointerType === 'touch') return;
-    const rect = cardRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const px = (e.clientX - rect.left) / rect.width - 0.5;
-    const py = (e.clientY - rect.top) / rect.height - 0.5;
-    setTilt({ rx: -py * 3.5, ry: px * 3.5 });
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!enable3D || !cardRef.current) return;
+    const rect = cardRef.current.getBoundingClientRect();
+    const relX = (e.clientX - rect.left) / rect.width;
+    const relY = (e.clientY - rect.top) / rect.height;
+    rawCardX.set(Math.max(-0.5, Math.min(0.5, relX - 0.5)));
+    rawCardY.set(Math.max(-0.5, Math.min(0.5, relY - 0.5)));
+    cardRef.current.style.setProperty('--login-spot-x', `${Math.round(relX * 100)}%`);
+    cardRef.current.style.setProperty('--login-spot-y', `${Math.round(relY * 100)}%`);
   };
 
-  const handleCardPointerLeave = () => {
-    if (tilt.rx !== 0 || tilt.ry !== 0) {
-      setTilt({ rx: 0, ry: 0 });
-    }
-  };
-
-  const handleIdChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setFocusFlowId(sanitizeFocusFlowIdInput(e.target.value));
-    if (errorMessage) onClearError();
-  };
-
-  const handleIdPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
-    e.preventDefault();
-    const pasted = e.clipboardData.getData('text');
-    setFocusFlowId(sanitizeFocusFlowIdInput(pasted));
-    if (errorMessage) onClearError();
-  };
-
-  const handleIdKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === ' ') e.preventDefault();
-  };
-
-  const handleSubmitId = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isBusy || !isIdValid) return;
-    void onFocusFlowIdSubmit(focusFlowId);
-  };
-
-  const handleSubmitLegacy = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isBusy || !legacyEmail.trim() || !legacyPassword) return;
-    void onLegacyEmailSubmit(legacyEmail.trim(), legacyPassword);
+  const handlePointerLeave = () => {
+    if (!enable3D) return;
+    rawCardX.set(0);
+    rawCardY.set(0);
   };
 
   return (
-    <motion.div
-      initial={reducedMotion ? false : { opacity: 0, scale: 0.97, y: 12 }}
-      animate={{ opacity: 1, scale: 1, y: 0 }}
-      transition={{ duration: 0.45, delay: 0.14, ease: 'easeOut' }}
-      className="w-full max-w-[440px] mx-auto"
-      style={{ perspective: 1100 }}
-    >
-      <section
+    <div className="w-full max-w-[440px] mx-auto" style={{ perspective: '1200px' }}>
+      <motion.div
         ref={cardRef}
-        aria-label="Sign in to FocusFlow"
-        onPointerMove={handleCardPointerMove}
-        onPointerLeave={handleCardPointerLeave}
-        style={
-          reducedMotion || isTouchDevice
-            ? undefined
-            : {
-                transform: `rotateX(${tilt.rx.toFixed(2)}deg) rotateY(${tilt.ry.toFixed(2)}deg)`,
-                transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
-              }
+        onPointerMove={handlePointerMove}
+        onPointerLeave={handlePointerLeave}
+        initial={
+          reduceMotion ? false : { opacity: 0, scale: 0.95, y: 20, rotateX: 6 }
         }
-        className="relative overflow-hidden rounded-3xl border border-white/12 bg-[#0B1020]/80 p-6 sm:p-8 shadow-[0_28px_90px_-24px_rgba(0,0,0,0.85),0_0_0_1px_rgba(139,92,246,0.12)] backdrop-blur-2xl"
+        animate={{ opacity: 1, scale: 1, y: 0, rotateX: 0 }}
+        transition={{ duration: 0.6, delay: 0.14, ease: [0.22, 1, 0.36, 1] }}
+        style={
+          enable3D
+            ? {
+                rotateX,
+                rotateY,
+                transformStyle: 'preserve-3d',
+              }
+            : undefined
+        }
+        className={`group relative rounded-[28px] p-[1px] transition-shadow duration-300 will-change-transform ${
+          isLightMode
+            ? 'bg-gradient-to-b from-indigo-300/75 via-violet-200/70 to-cyan-200/75 shadow-[0_28px_70px_-24px_rgba(79,70,229,0.28)]'
+            : 'bg-gradient-to-b from-[#22D3EE]/32 via-[#8B5CF6]/24 to-[#3B82F6]/16 shadow-[0_32px_90px_-20px_rgba(2,6,23,0.92),0_0_54px_-22px_rgba(139,92,246,0.42)]'
+        }`}
       >
-        {/* Subtle holographic top rim */}
+        {/* Soft Holographic Outer Hover Glow */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-8 top-0 h-px bg-gradient-to-r from-transparent via-[#C4B5FD]/50 to-transparent"
+          className="pointer-events-none absolute -inset-[1px] -z-10 rounded-[28px] bg-gradient-to-r from-[#8B5CF6]/28 via-[#3B82F6]/22 to-[#22D3EE]/28 opacity-0 blur-md transition-opacity duration-300 group-hover:opacity-100"
         />
 
-        {/* Card Header */}
-        <div className="mb-6 flex items-center justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2 lg:hidden mb-1">
-              <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-[#8B5CF6] via-[#3B82F6] to-[#22D3EE] shadow-[0_0_18px_rgba(139,92,246,0.5)]">
-                <Sparkles className="h-3.5 w-3.5 text-white" aria-hidden="true" />
-              </div>
-              <span className="text-sm font-semibold text-[#F8FAFC]">FocusFlow</span>
-            </div>
-            <h2 className="text-xl sm:text-2xl font-semibold tracking-tight text-[#F8FAFC]">
-              Welcome back
-            </h2>
-            <p className="mt-1 text-xs sm:text-sm text-[#94A3B8]">
-              Sign in to enter your workspace and sync progress.
-            </p>
-          </div>
+        <section
+          aria-label="Sign in to FocusFlow"
+          className={`relative overflow-hidden rounded-[27px] p-6 sm:p-8 backdrop-blur-2xl transition-colors duration-300 ${
+            isLightMode
+              ? 'bg-white/82 text-slate-900 shadow-[inset_0_1px_0_rgba(255,255,255,0.95)]'
+              : 'bg-[#0B1020]/80 text-[#F8FAFC] shadow-[inset_0_1px_0_rgba(255,255,255,0.11)]'
+          }`}
+        >
+          {/* Restrained Cursor Spotlight (desktop fine-pointer only) */}
+          {enable3D && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 opacity-0 transition-opacity duration-300 group-hover:opacity-100"
+              style={{
+                background: isLightMode
+                  ? 'radial-gradient(340px circle at var(--login-spot-x, 50%) var(--login-spot-y, 0%), rgba(139, 92, 246, 0.08), transparent 70%)'
+                  : 'radial-gradient(340px circle at var(--login-spot-x, 50%) var(--login-spot-y, 0%), rgba(139, 92, 246, 0.14), rgba(34, 211, 238, 0.05) 45%, transparent 72%)',
+              }}
+            />
+          )}
+
+          {/* Top Hairline Specular Highlight */}
           <div
             aria-hidden="true"
-            className="hidden sm:flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/10 bg-white/[0.04] text-[#C4B5FD]"
-          >
-            <ShieldCheck className="h-5 w-5" />
-          </div>
-        </div>
+            className="pointer-events-none absolute inset-x-10 top-0 h-px bg-gradient-to-r from-transparent via-[#22D3EE]/60 to-transparent"
+          />
 
-        {/* Accessible Error Banner */}
-        {errorMessage && (
-          <motion.div
-            initial={reducedMotion ? false : { opacity: 0, y: -4 }}
-            animate={{ opacity: 1, y: 0 }}
-            role="alert"
-            aria-live="assertive"
-            className="mb-5 flex items-start gap-2.5 rounded-2xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-sm text-rose-200"
-          >
-            <AlertCircle
-              className="mt-0.5 h-4 w-4 shrink-0 text-rose-400"
-              aria-hidden="true"
-            />
-            <span>{errorMessage}</span>
-          </motion.div>
-        )}
-
-        {!showLegacyEmail ? (
-          <>
-            {/* Method A: Continue with Google */}
-            <button
-              type="button"
-              onClick={() => void onGoogleSignIn()}
-              disabled={isBusy}
-              className="group relative flex w-full items-center justify-center gap-3 overflow-hidden rounded-2xl bg-[#F8FAFC] px-5 py-3.5 text-sm font-semibold text-[#080A12] shadow-[0_12px_30px_-10px_rgba(248,250,252,0.3)] transition duration-150 motion-reduce:transition-none hover:bg-white active:scale-[0.99] motion-reduce:active:scale-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0B1020] disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {isGoogleLoading ? (
-                <Loader2
-                  className="h-5 w-5 animate-spin motion-reduce:animate-none text-slate-700"
-                  aria-hidden="true"
-                />
-              ) : (
-                <GoogleMark className="h-5 w-5" />
-              )}
-              <span>
-                {isGoogleLoading ? 'Signing in with Google...' : 'Continue with Google'}
-              </span>
-            </button>
-
-            {/* Divider */}
-            <div className="my-6 flex items-center gap-3" role="separator">
-              <div className="h-px flex-1 bg-white/10" />
-              <span className="text-[11px] font-semibold uppercase tracking-[0.22em] text-[#94A3B8]/70">
-                OR
-              </span>
-              <div className="h-px flex-1 bg-white/10" />
-            </div>
-
-            {/* Method B: Login with 6-character FocusFlow ID */}
-            <form onSubmit={handleSubmitId} noValidate className="space-y-4">
-              <div>
-                <label
-                  htmlFor="focusflow-id-input"
-                  className="mb-2 flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-slate-300"
-                >
-                  <span className="flex items-center gap-1.5">
-                    <KeyRound className="h-3.5 w-3.5 text-[#8B5CF6]" aria-hidden="true" />
-                    Login with FocusFlow ID
-                  </span>
-                  <span className="font-mono text-[11px] font-normal text-[#94A3B8]">
-                    {focusFlowId.length}/{FOCUSFLOW_ID_LENGTH}
-                  </span>
-                </label>
-
-                <div
-                  className={`rounded-2xl p-[1px] transition duration-200 ${
-                    isIdFocused
-                      ? 'bg-gradient-to-r from-[#8B5CF6]/70 via-[#3B82F6]/70 to-[#22D3EE]/70 shadow-[0_0_24px_-6px_rgba(139,92,246,0.45)]'
-                      : 'bg-white/10'
+          <div className="relative z-10">
+            {/* Card Header */}
+            <div className="mb-6">
+              <div className="flex items-center gap-2.5 mb-3">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#8B5CF6] via-[#3B82F6] to-[#22D3EE] shadow-[0_0_24px_-6px_rgba(139,92,246,0.7)] ring-1 ring-white/25">
+                  <Sparkles className="h-4 w-4 text-white" aria-hidden="true" />
+                </div>
+                <span
+                  className={`text-xs font-semibold uppercase tracking-[0.2em] ${
+                    isLightMode ? 'text-indigo-600' : 'text-[#C4B5FD]'
                   }`}
                 >
-                  <input
-                    ref={idInputRef}
-                    id="focusflow-id-input"
-                    name="focusFlowId"
-                    type="text"
-                    inputMode="text"
-                    autoComplete="off"
-                    autoCapitalize="characters"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    maxLength={FOCUSFLOW_ID_LENGTH}
-                    value={focusFlowId}
-                    onChange={handleIdChange}
-                    onPaste={handleIdPaste}
-                    onKeyDown={handleIdKeyDown}
-                    onFocus={() => setIsIdFocused(true)}
-                    onBlur={() => setIsIdFocused(false)}
-                    disabled={isBusy}
-                    placeholder="Enter your 6-character FocusFlow ID"
-                    aria-describedby="focusflow-id-slots-hint"
-                    className="w-full rounded-[15px] bg-[#080A12]/90 px-4 py-3.5 text-center font-mono text-base font-semibold tracking-[0.3em] text-[#F8FAFC] placeholder:font-sans placeholder:text-xs placeholder:font-normal placeholder:tracking-normal placeholder:text-[#94A3B8]/65 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
-                  />
-                </div>
+                  FocusFlow Access
+                </span>
+              </div>
+              <h2
+                className={`text-2xl font-semibold tracking-tight ${
+                  isLightMode ? 'text-slate-900' : 'text-[#F8FAFC]'
+                }`}
+              >
+                Welcome back
+              </h2>
+              <p
+                className={`mt-1 text-sm ${
+                  isLightMode ? 'text-slate-600' : 'text-[#94A3B8]'
+                }`}
+              >
+                Sign in with Google or your 6-character FocusFlow ID to sync your workspace.
+              </p>
+            </div>
 
-                {/* Visual 6-slot indicator */}
-                <div
-                  id="focusflow-id-slots-hint"
-                  aria-hidden="true"
-                  onClick={() => idInputRef.current?.focus()}
-                  className="mt-2.5 grid grid-cols-6 gap-2 cursor-text"
+            {/* Animated Error & Success Banners */}
+            <AnimatePresence mode="popLayout">
+              {errorMessage && (
+                <motion.div
+                  key="auth-error"
+                  role="alert"
+                  initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -8, scale: 0.98 }}
+                  animate={
+                    reduceMotion
+                      ? { opacity: 1 }
+                      : { opacity: 1, y: 0, scale: 1, x: [0, -4, 4, -2, 0] }
+                  }
+                  exit={{ opacity: 0, y: -6, scale: 0.98 }}
+                  transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
+                  className={`mb-5 flex items-start gap-2.5 rounded-2xl border px-4 py-3 text-sm ${
+                    isLightMode
+                      ? 'border-rose-300 bg-rose-50 text-rose-800'
+                      : 'border-rose-400/35 bg-rose-500/12 text-rose-100 shadow-[0_8px_24px_-12px_rgba(244,63,94,0.45)]'
+                  }`}
                 >
-                  {Array.from({ length: FOCUSFLOW_ID_LENGTH }).map((_, idx) => {
-                    const char = focusFlowId[idx] || '';
-                    const isActiveSlot =
-                      idx === focusFlowId.length && focusFlowId.length < FOCUSFLOW_ID_LENGTH;
-                    return (
-                      <div
-                        key={idx}
-                        className={`flex h-10 items-center justify-center rounded-xl border font-mono text-sm font-semibold transition duration-150 motion-reduce:transition-none ${
-                          char
-                            ? 'border-[#8B5CF6]/55 bg-[#8B5CF6]/15 text-[#F8FAFC] shadow-[0_0_14px_-4px_rgba(139,92,246,0.5)]'
-                            : isActiveSlot && isIdFocused
-                              ? 'border-[#22D3EE]/60 bg-[#080A12]/80 text-[#22D3EE]'
-                              : isActiveSlot
-                                ? 'border-white/25 bg-[#080A12]/70 text-slate-500'
-                                : 'border-white/10 bg-[#080A12]/45 text-slate-600'
-                        }`}
-                      >
-                        {char || '•'}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={!isIdValid || isBusy}
-                className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#8B5CF6] via-[#3B82F6] to-[#8B5CF6] bg-[length:200%_100%] px-5 py-3.5 text-sm font-semibold text-white shadow-[0_12px_32px_-10px_rgba(59,130,246,0.65)] transition duration-200 motion-reduce:transition-none hover:bg-right hover:brightness-110 active:scale-[0.99] motion-reduce:active:scale-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0B1020] disabled:cursor-not-allowed disabled:opacity-45 disabled:shadow-none"
-              >
-                {isIdLoading ? (
-                  <>
-                    <Loader2
-                      className="h-4 w-4 animate-spin motion-reduce:animate-none"
-                      aria-hidden="true"
-                    />
-                    <span>Signing in...</span>
-                  </>
-                ) : (
-                  <>
-                    <span>Continue with ID</span>
-                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
-                  </>
-                )}
-              </button>
-            </form>
-
-            {/* Security & onboarding info */}
-            <div className="mt-5 rounded-2xl border border-white/8 bg-white/[0.025] px-4 py-3 text-center text-xs leading-relaxed text-[#94A3B8]">
-              New to FocusFlow? Create your account with Google and receive your personal FocusFlow ID.
-            </div>
-          </>
-        ) : (
-          /* Discreet Legacy Email/Password Sign-In View */
-          <form onSubmit={handleSubmitLegacy} className="space-y-4">
-            <div className="flex items-center justify-between">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowLegacyEmail(false);
-                  onClearError();
-                }}
-                className="inline-flex items-center gap-1 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] transition"
-              >
-                <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                Back to sign in
-              </button>
-              <span className="text-[11px] font-medium uppercase tracking-wider text-[#94A3B8]/70">
-                Legacy Account
-              </span>
-            </div>
-
-            <p className="text-xs leading-relaxed text-[#94A3B8]">
-              Sign in with your existing email and password to access your account and receive your personal 6-character FocusFlow ID.
-            </p>
-
-            <div>
-              <label
-                htmlFor="legacy-email-input"
-                className="mb-1.5 block text-xs font-medium text-slate-300"
-              >
-                Email address
-              </label>
-              <div className="relative">
-                <Mail
-                  className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#94A3B8]"
-                  aria-hidden="true"
-                />
-                <input
-                  id="legacy-email-input"
-                  type="email"
-                  autoComplete="email"
-                  required
-                  value={legacyEmail}
-                  onChange={(e) => setLegacyEmail(e.target.value)}
-                  disabled={isBusy}
-                  placeholder="you@example.com"
-                  className="w-full rounded-xl border border-white/12 bg-[#080A12]/85 py-3 pl-10 pr-4 text-sm text-[#F8FAFC] placeholder:text-[#94A3B8]/60 focus:border-[#8B5CF6]/70 focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]/30"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label
-                htmlFor="legacy-password-input"
-                className="mb-1.5 block text-xs font-medium text-slate-300"
-              >
-                Password
-              </label>
-              <div className="relative">
-                <Lock
-                  className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#94A3B8]"
-                  aria-hidden="true"
-                />
-                <input
-                  id="legacy-password-input"
-                  type="password"
-                  autoComplete="current-password"
-                  required
-                  value={legacyPassword}
-                  onChange={(e) => setLegacyPassword(e.target.value)}
-                  disabled={isBusy}
-                  placeholder="Enter your password"
-                  className="w-full rounded-xl border border-white/12 bg-[#080A12]/85 py-3 pl-10 pr-4 text-sm text-[#F8FAFC] placeholder:text-[#94A3B8]/60 focus:border-[#8B5CF6]/70 focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]/30"
-                />
-              </div>
-            </div>
-
-            <button
-              type="submit"
-              disabled={isBusy || !legacyEmail.trim() || !legacyPassword}
-              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#8B5CF6] to-[#3B82F6] px-5 py-3 text-sm font-semibold text-white transition hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE] disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {isLegacyLoading ? (
-                <>
-                  <Loader2
-                    className="h-4 w-4 animate-spin motion-reduce:animate-none"
+                  <AlertCircle
+                    className="mt-0.5 h-4 w-4 shrink-0 text-rose-400"
                     aria-hidden="true"
                   />
-                  <span>Signing in...</span>
-                </>
-              ) : (
-                <span>Sign in to Legacy Account</span>
+                  <span>{errorMessage}</span>
+                </motion.div>
               )}
-            </button>
-          </form>
-        )}
-      </section>
 
-      {/* Discreet footer links for legacy account migration & guest preview */}
-      <footer className="mt-5 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs text-[#94A3B8]">
+              {successMessage && !errorMessage && (
+                <motion.div
+                  key="auth-success"
+                  role="status"
+                  aria-live="polite"
+                  initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -8, scale: 0.98 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -6 }}
+                  transition={{ duration: 0.25 }}
+                  className={`mb-5 flex items-start gap-2.5 rounded-2xl border px-4 py-3 text-sm ${
+                    isLightMode
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                      : 'border-emerald-400/35 bg-emerald-500/12 text-emerald-100'
+                  }`}
+                >
+                  <CheckCircle2
+                    className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400"
+                    aria-hidden="true"
+                  />
+                  <span>{successMessage}</span>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            <AnimatePresence mode="wait" initial={false}>
+              {!showLegacyEmail ? (
+                <motion.div
+                  key="primary-login-methods"
+                  initial={reduceMotion ? false : { opacity: 0, x: -10 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={reduceMotion ? { opacity: 0 } : { opacity: 0, x: 10 }}
+                  transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                >
+                  {/* Method A: Continue with Google */}
+                  <GoogleLoginButton
+                    onClick={onGoogleSignIn}
+                    isLoading={isGoogleLoading}
+                    disabled={isBusy}
+                    reduceMotion={reduceMotion}
+                    isLightMode={isLightMode}
+                  />
+
+                  {/* Visual Divider */}
+                  <div className="my-5 flex items-center gap-3" role="separator">
+                    <div
+                      className={`h-px flex-1 ${
+                        isLightMode
+                          ? 'bg-gradient-to-r from-transparent via-slate-300 to-slate-200'
+                          : 'bg-gradient-to-r from-transparent via-white/15 to-white/10'
+                      }`}
+                    />
+                    <span
+                      className={`text-[11px] font-semibold uppercase tracking-[0.22em] ${
+                        isLightMode ? 'text-slate-400' : 'text-[#94A3B8]/80'
+                      }`}
+                    >
+                      OR
+                    </span>
+                    <div
+                      className={`h-px flex-1 ${
+                        isLightMode
+                          ? 'bg-gradient-to-l from-transparent via-slate-300 to-slate-200'
+                          : 'bg-gradient-to-l from-transparent via-white/15 to-white/10'
+                      }`}
+                    />
+                  </div>
+
+                  {/* Method B: Continue with FocusFlow ID */}
+                  <FocusFlowIdLogin
+                    value={focusFlowId}
+                    onChange={onFocusFlowIdChange}
+                    onSubmit={onFocusFlowIdSubmit}
+                    isLoading={isIdLoading}
+                    disabled={isBusy}
+                    hasError={Boolean(errorMessage)}
+                    reduceMotion={reduceMotion}
+                    isLightMode={isLightMode}
+                  />
+
+                  {/* Privacy & Security Assurance */}
+                  <div
+                    className={`mt-5 flex items-start gap-2.5 rounded-2xl border px-3.5 py-3 text-xs leading-relaxed ${
+                      isLightMode
+                        ? 'border-indigo-100 bg-indigo-50/60 text-slate-600'
+                        : 'border-white/[0.07] bg-white/[0.03] text-[#94A3B8]'
+                    }`}
+                  >
+                    <Shield
+                      className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
+                        isLightMode ? 'text-indigo-500' : 'text-[#22D3EE]'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span>
+                      New here? Sign in once with Google to receive your permanent 6-character FocusFlow ID. Sessions are secured by Firebase Auth.
+                    </span>
+                  </div>
+                </motion.div>
+              ) : (
+                /* Discreet Legacy Email Compatibility View */
+                <motion.form
+                  key="legacy-email-form"
+                  onSubmit={onLegacyEmailSubmit}
+                  initial={reduceMotion ? false : { opacity: 0, x: 12 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={reduceMotion ? { opacity: 0 } : { opacity: 0, x: -12 }}
+                  transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                  className="space-y-4"
+                >
+                  <div className="flex items-center justify-between">
+                    <button
+                      type="button"
+                      onClick={() => onToggleLegacyEmail(false)}
+                      className={`inline-flex items-center gap-1 text-xs font-medium transition-colors cursor-pointer ${
+                        isLightMode
+                          ? 'text-slate-600 hover:text-slate-900'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                      Back to sign in
+                    </button>
+                    <span
+                      className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${
+                        isLightMode
+                          ? 'border-violet-200 bg-violet-50 text-violet-700'
+                          : 'border-[#C4B5FD]/25 bg-[#8B5CF6]/12 text-[#C4B5FD]'
+                      }`}
+                    >
+                      Legacy Account
+                    </span>
+                  </div>
+
+                  <p
+                    className={`text-xs leading-relaxed ${
+                      isLightMode ? 'text-slate-600' : 'text-[#94A3B8]'
+                    }`}
+                  >
+                    Sign in with your existing email and password to access your account and receive your personal 6-character FocusFlow ID.
+                  </p>
+
+                  <div>
+                    <label
+                      htmlFor="legacy-email-input"
+                      className={`mb-1.5 block text-xs font-medium ${
+                        isLightMode ? 'text-slate-700' : 'text-slate-200'
+                      }`}
+                    >
+                      Email address
+                    </label>
+                    <div className="relative">
+                      <Mail
+                        className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400"
+                        aria-hidden="true"
+                      />
+                      <input
+                        id="legacy-email-input"
+                        type="email"
+                        autoComplete="email"
+                        required
+                        value={legacyEmail}
+                        onChange={(e) => onLegacyEmailChange(e.target.value)}
+                        disabled={isBusy}
+                        placeholder="you@example.com"
+                        className={`w-full rounded-xl border py-3 pl-10 pr-4 text-sm transition focus:outline-none focus:ring-2 focus:ring-[#22D3EE]/30 ${
+                          isLightMode
+                            ? 'border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:border-indigo-500'
+                            : 'border-white/12 bg-[#080A12]/85 text-white placeholder:text-slate-500 focus:border-[#22D3EE]/70'
+                        }`}
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="legacy-password-input"
+                      className={`mb-1.5 block text-xs font-medium ${
+                        isLightMode ? 'text-slate-700' : 'text-slate-200'
+                      }`}
+                    >
+                      Password
+                    </label>
+                    <div className="relative">
+                      <Lock
+                        className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400"
+                        aria-hidden="true"
+                      />
+                      <input
+                        id="legacy-password-input"
+                        type="password"
+                        autoComplete="current-password"
+                        required
+                        value={legacyPassword}
+                        onChange={(e) => onLegacyPasswordChange(e.target.value)}
+                        disabled={isBusy}
+                        placeholder="Enter your password"
+                        className={`w-full rounded-xl border py-3 pl-10 pr-4 text-sm transition focus:outline-none focus:ring-2 focus:ring-[#22D3EE]/30 ${
+                          isLightMode
+                            ? 'border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:border-indigo-500'
+                            : 'border-white/12 bg-[#080A12]/85 text-white placeholder:text-slate-500 focus:border-[#22D3EE]/70'
+                        }`}
+                      />
+                    </div>
+                  </div>
+
+                  <motion.button
+                    type="submit"
+                    disabled={isBusy || !legacyEmail.trim() || !legacyPassword}
+                    whileHover={
+                      isBusy || !legacyEmail.trim() || !legacyPassword || reduceMotion
+                        ? undefined
+                        : { y: -1, scale: 1.008 }
+                    }
+                    whileTap={
+                      isBusy || !legacyEmail.trim() || !legacyPassword || reduceMotion
+                        ? undefined
+                        : { scale: 0.985 }
+                    }
+                    className="flex w-full min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#8B5CF6] via-[#3B82F6] to-[#22D3EE] px-5 py-3.5 text-sm font-semibold text-white shadow-[0_12px_30px_-10px_rgba(59,130,246,0.65)] transition hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+                  >
+                    {isLegacyLoading ? (
+                      <>
+                        <Loader2
+                          className="h-4 w-4 animate-spin motion-reduce:animate-none"
+                          aria-hidden="true"
+                        />
+                        <span>Signing in...</span>
+                      </>
+                    ) : (
+                      <span>Sign in to Legacy Account</span>
+                    )}
+                  </motion.button>
+                </motion.form>
+              )}
+            </AnimatePresence>
+          </div>
+        </section>
+      </motion.div>
+
+      {/* Discreet Secondary Actions: Legacy Email & Guest Mode */}
+      <footer
+        className={`mt-5 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs ${
+          isLightMode ? 'text-slate-500' : 'text-[#94A3B8]/85'
+        }`}
+      >
         {!showLegacyEmail && (
           <>
             <button
               type="button"
-              onClick={() => {
-                setShowLegacyEmail(true);
-                onClearError();
-              }}
-              className="hover:text-[#F8FAFC] transition focus:outline-none focus-visible:underline"
+              onClick={() => onToggleLegacyEmail(true)}
+              className={`min-h-[36px] px-1 transition-colors focus:outline-none focus-visible:underline cursor-pointer ${
+                isLightMode ? 'hover:text-indigo-600' : 'hover:text-[#22D3EE]'
+              }`}
             >
               Legacy email sign-in
             </button>
-            <span aria-hidden="true" className="text-slate-700">
+            <span aria-hidden="true" className="opacity-40">
               ·
             </span>
           </>
@@ -450,11 +474,13 @@ export const LoginGlassCard: React.FC<LoginGlassCardProps> = ({
         <button
           type="button"
           onClick={onEnterGuestMode}
-          className="hover:text-[#F8FAFC] transition focus:outline-none focus-visible:underline"
+          className={`min-h-[36px] px-1 transition-colors focus:outline-none focus-visible:underline cursor-pointer ${
+            isLightMode ? 'hover:text-indigo-600' : 'hover:text-[#22D3EE]'
+          }`}
         >
-          Explore local preview
+          Explore Guest Mode
         </button>
       </footer>
-    </motion.div>
+    </div>
   );
 };
