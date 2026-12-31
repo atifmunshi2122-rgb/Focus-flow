@@ -133,7 +133,7 @@ let sharedStoreConsecutiveFailures = 0;
 let sharedStoreFallbackCount = 0;
 let sharedStoreLastErrorAt: string | null = null;
 
-function getSharedRateLimitStore(): RateLimitStore | null {
+export function getSharedRateLimitStore(): RateLimitStore | null {
   if (cachedSharedStore !== undefined) return cachedSharedStore;
   const url = process.env.UPSTASH_REDIS_REST_URL?.trim();
   const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
@@ -514,6 +514,10 @@ const SENSITIVE_KEY_EXACT = new Set([
   'cvc',
   'credential',
   'credentials',
+  'focusflowid',
+  'focus_flow_id',
+  'customtoken',
+  'custom_token',
 ]);
 
 function isSensitiveLogKey(key: string): boolean {
@@ -533,7 +537,11 @@ function isSensitiveLogKey(key: string): boolean {
     lower.includes('privatekey') ||
     lower.includes('private_key') ||
     lower.includes('creditcard') ||
-    lower.includes('cardnumber')
+    lower.includes('cardnumber') ||
+    lower.includes('focusflowid') ||
+    lower.includes('focus_flow_id') ||
+    lower.includes('customtoken') ||
+    lower.includes('custom_token')
   ) {
     return true;
   }

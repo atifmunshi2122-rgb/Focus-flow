@@ -37,6 +37,7 @@ import {
   Check,
   CheckSquare,
   ChevronRight,
+  Copy,
   Database,
   DollarSign,
   Download,
@@ -44,6 +45,7 @@ import {
   Eye,
   FileSpreadsheet,
   Info,
+  KeyRound,
   Keyboard,
   LayoutDashboard,
   Moon,
@@ -85,6 +87,14 @@ export const SEARCH_INDEX: SearchIndexItem[] = [
     title: 'User Profile Identity',
     description: 'Display name, email address, avatar, and authentication provider.',
     keywords: ['profile', 'user', 'name', 'email', 'avatar', 'account', 'identity'],
+  },
+  {
+    id: 'focusflow_id',
+    categoryId: 'account',
+    categoryLabel: 'Account & Profile',
+    title: 'Your FocusFlow ID',
+    description: 'View and copy your permanent 6-character FocusFlow quick-login ID.',
+    keywords: ['focusflow id', 'id', 'login id', '6-character', 'quick login', 'code', 'account'],
   },
   ...(AI_FEATURES_ENABLED
     ? [
@@ -271,6 +281,9 @@ export const SettingsView: React.FC = () => {
     clearAllData,
     firebaseUser,
     isAuthenticated,
+    focusFlowId,
+    focusFlowIdStatus,
+    isProvisioningFocusFlowId,
     isSigningIn,
     googleAccessToken,
     signInWithGoogle,
@@ -326,6 +339,7 @@ export const SettingsView: React.FC = () => {
   );
 
   const [saving, setSaving] = useState(false);
+  const [copiedFocusFlowId, setCopiedFocusFlowId] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [isInitializingSheets, setIsInitializingSheets] = useState(false);
 
@@ -759,6 +773,82 @@ export const SettingsView: React.FC = () => {
                     </div>
                   </div>
                 </ThemeCard>
+
+                {isAuthenticated && (
+                  <ThemeCard className="space-y-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[var(--ff-text-muted)]">
+                        <KeyRound className="w-4 h-4 text-[var(--ff-accent-text)]" />
+                        <span>Your FocusFlow ID</span>
+                      </div>
+                      {focusFlowId && (
+                        <ThemeBadge tone={focusFlowIdStatus === 'revoked' ? 'danger' : 'success'}>
+                          {focusFlowIdStatus === 'revoked' ? 'Revoked' : 'Active'}
+                        </ThemeBadge>
+                      )}
+                    </div>
+
+                    <p className="text-xs text-[var(--ff-text-muted)] leading-relaxed">
+                      Use this permanent 6-character ID to sign back into your exact FocusFlow account without a password.
+                    </p>
+
+                    <div className="p-4 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-subtle)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="space-y-1">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ff-text-muted)] block">
+                          Personal Login ID (Read-Only)
+                        </span>
+                        {isProvisioningFocusFlowId && !focusFlowId ? (
+                          <div className="h-7 w-32 rounded-md bg-[var(--ff-surface-muted)] animate-pulse" />
+                        ) : focusFlowId ? (
+                          <div
+                            className="font-mono text-xl sm:text-2xl font-extrabold tracking-[0.28em] text-[var(--ff-text-primary)] select-all"
+                            aria-label="Your FocusFlow ID"
+                          >
+                            {focusFlowId}
+                          </div>
+                        ) : (
+                          <span className="text-xs text-[var(--ff-text-muted)]">
+                            Not yet provisioned for this session.
+                          </span>
+                        )}
+                      </div>
+
+                      {focusFlowId && (
+                        <ThemeButton
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(focusFlowId);
+                              setCopiedFocusFlowId(true);
+                              showToast('FocusFlow ID copied to clipboard', 'success');
+                              setTimeout(() => setCopiedFocusFlowId(false), 2200);
+                            } catch {
+                              showToast('Unable to copy automatically — select the ID to copy', 'info');
+                            }
+                          }}
+                        >
+                          {copiedFocusFlowId ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-[var(--ff-success)]" />
+                              <span>Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              <span>Copy ID</span>
+                            </>
+                          )}
+                        </ThemeButton>
+                      )}
+                    </div>
+
+                    <p className="text-[11px] text-[var(--ff-text-muted)] leading-relaxed">
+                      Treat your FocusFlow ID like a private access key. Do not share it publicly — anyone with this ID can sign in to your account.
+                    </p>
+                  </ThemeCard>
+                )}
 
                 <ThemeCard className="space-y-3">
                   <h3 className="text-sm font-bold text-[var(--ff-text-primary)]">

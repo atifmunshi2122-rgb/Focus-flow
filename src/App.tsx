@@ -44,6 +44,7 @@ import { acquireScreenWakeLock, releaseScreenWakeLock } from './lib/wakeLock.ts'
 import { api } from './lib/api.ts';
 import { getTodayDateString } from './lib/dateTime.ts';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
+import { FocusFlowLoginPage, FocusFlowIdReadyScreen } from './components/auth/FocusFlowLoginPage.tsx';
 import {
   GAME_MODE_EVENT,
   loadGameModeSettings,
@@ -187,9 +188,14 @@ const MainContent: React.FC = () => {
     togglePrivacyBlur,
     confirmDialogState,
     resolveConfirmDialog,
+    authStatus,
     authError,
     clearAuthError,
     isAuthenticated,
+    pendingFocusFlowIdOnboarding,
+    dismissFocusFlowIdOnboarding,
+    guestModeEntered,
+    exitGuestModeToLogin,
     firebaseUser,
     user,
     isSigningIn,
@@ -710,6 +716,47 @@ const MainContent: React.FC = () => {
     motionFactor === 0
   );
 
+  if (authStatus === 'loading') {
+    return (
+      <div className="min-h-screen bg-[#060913] text-white grid place-items-center px-4">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <div className="w-11 h-11 rounded-2xl bg-indigo-500/20 border border-indigo-400/30 grid place-items-center">
+            <Sparkles className="w-5 h-5 text-indigo-300 animate-pulse" />
+          </div>
+          <div className="text-sm font-semibold tracking-tight">FocusFlow</div>
+          <div className="text-xs text-slate-400">Restoring your workspace...</div>
+        </div>
+      </div>
+    );
+  }
+
+  if (authStatus === 'guest' && !guestModeEntered) {
+    return (
+      <>
+        <FocusFlowLoginPage />
+        <ToastContainer />
+        <AuthRecoveryModal
+          diagnostic={authError}
+          isRetrying={isSigningIn}
+          onRetry={() => void signInWithGoogle()}
+          onClose={clearAuthError}
+        />
+      </>
+    );
+  }
+
+  if (isAuthenticated && pendingFocusFlowIdOnboarding) {
+    return (
+      <>
+        <FocusFlowIdReadyScreen
+          focusFlowId={pendingFocusFlowIdOnboarding}
+          onContinue={dismissFocusFlowIdOnboarding}
+        />
+        <ToastContainer />
+      </>
+    );
+  }
+
   return (
     <MotionConfig reducedMotion={effectiveThemeConfig.animationIntensity === 'none' ? 'always' : 'user'}>
       <div className="ff-app-shell flex flex-col lg:flex-row">
@@ -781,6 +828,13 @@ const MainContent: React.FC = () => {
                   }}
                 >
                   {isSigningIn ? 'Signing in...' : 'Sign in with Google'}
+                </button>
+                <button
+                  type="button"
+                  onClick={exitGuestModeToLogin}
+                  className="px-2.5 py-1 rounded-lg font-semibold text-xs border border-[var(--ff-border-color)] text-[var(--ff-text-secondary)] hover:text-[var(--ff-text-primary)]"
+                >
+                  Back to Login
                 </button>
                 <button
                   type="button"

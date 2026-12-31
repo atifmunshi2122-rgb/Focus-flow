@@ -1226,3 +1226,97 @@ test('13. Study Squads, Squad Invites & Leaderboard Profiles Privacy + Ownership
   });
   assert.equal(bobUpdateChallenge.status, 200, 'New squad owner Bob can update Weekly Squad Challenge');
 });
+
+test('14. FocusFlow ID Index & User FocusFlow ID Field Protection', { skip: skipReason }, async () => {
+  const ts = Date.now();
+  const aliceUid = `usr_ffid_alice_${ts}`;
+  const bobUid = `usr_ffid_bob_${ts}`;
+  const testFocusFlowId = 'K8M2P7';
+
+  // 1. Seed server-owned index doc via Admin / Bearer owner
+  const seedIndex = await fetch(`${BASE_URL}/focusFlowIdIndex/${testFocusFlowId}`, {
+    method: 'PATCH',
+    headers: {
+      Authorization: 'Bearer owner',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      fields: toFirestoreFields({
+        uid: aliceUid,
+        status: 'active',
+        createdAt: '2026-12-31T00:00:00Z',
+      }),
+    }),
+  });
+  assert.equal(seedIndex.status, 200, 'Admin/server seed of focusFlowIdIndex succeeds');
+
+  // 2. Unauthenticated & authenticated client GET/PATCH/DELETE on focusFlowIdIndex must all be denied (403)
+  assert.equal(
+    (await firestoreRequest(`focusFlowIdIndex/${testFocusFlowId}`, 'GET')).status,
+    403,
+    'Unauthenticated read of focusFlowIdIndex must be denied'
+  );
+  assert.equal(
+    (await firestoreRequest(`focusFlowIdIndex/${testFocusFlowId}`, 'GET', { uid: aliceUid })).status,
+    403,
+    'Owner client read of focusFlowIdIndex must be denied'
+  );
+  assert.equal(
+    (await firestoreRequest(`focusFlowIdIndex/${testFocusFlowId}`, 'PATCH', {
+      uid: bobUid,
+      data: { uid: bobUid, status: 'active' },
+    })).status,
+    403,
+    'Client write to focusFlowIdIndex must be denied'
+  );
+  assert.equal(
+    (await firestoreRequest(`focusFlowIdIndex/${testFocusFlowId}`, 'DELETE', { uid: aliceUid })).status,
+    403,
+    'Client delete of focusFlowIdIndex must be denied'
+  );
+
+  // 3. Authenticated client CANNOT create users/{uid} with focusFlowId* fields
+  const createWithFfid = await firestoreRequest(`users/${aliceUid}`, 'PATCH', {
+    uid: aliceUid,
+    data: {
+      id: aliceUid,
+      email: 'alice@test.com',
+      name: 'Alice',
+      focusFlowId: testFocusFlowId,
+    },
+  });
+  assert.equal(createWithFfid.status, 403, 'Client create of users/{uid} with focusFlowId must be denied');
+
+  // 4. Client creates clean users/{uid} without focusFlowId* -> succeeds
+  const createClean = await firestoreRequest(`users/${aliceUid}`, 'PATCH', {
+    uid: aliceUid,
+    data: {
+      id: aliceUid,
+      email: 'alice@test.com',
+      name: 'Alice',
+    },
+  });
+  assert.equal(createClean.status, 200, 'Client create of clean users/{uid} must succeed');
+
+  // 5. Client CANNOT set or mutate focusFlowId, focusFlowIdStatus, or focusFlowIdCreatedAt on update
+  for (const [field, value] of [
+    ['focusFlowId', 'X4Q9B6'],
+    ['focusFlowIdStatus', 'revoked'],
+    ['focusFlowIdCreatedAt', '2026-12-31T00:00:00Z'],
+  ] as const) {
+    const tamperRes = await firestoreRequest(`users/${aliceUid}`, 'PATCH', {
+      uid: aliceUid,
+      data: { [field]: value },
+      updateMask: [field],
+    });
+    assert.equal(tamperRes.status, 403, `Client mutation of users/{uid}.${field} must be denied`);
+  }
+
+  // 6. Client CAN update normal profile fields (e.g. name) without touching focusFlowId*
+  const normalUpdate = await firestoreRequest(`users/${aliceUid}`, 'PATCH', {
+    uid: aliceUid,
+    data: { name: 'Alice Updated' },
+    updateMask: ['name'],
+  });
+  assert.equal(normalUpdate.status, 200, 'Normal client profile update without focusFlowId* must succeed');
+});

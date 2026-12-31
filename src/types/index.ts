@@ -12,6 +12,8 @@ export interface User {
   name: string;
   avatarUrl: string;
   createdAt: string;
+  focusFlowId?: string | null;
+  focusFlowIdStatus?: 'active' | 'revoked';
 }
 
 export type DashboardWidgetId =

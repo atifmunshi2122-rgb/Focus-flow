@@ -4224,7 +4224,7 @@ function securityHeaders(req, res, next) {
 function isSensitiveLogKey(key) {
   const lower = key.toLowerCase();
   if (SENSITIVE_KEY_EXACT.has(lower)) return true;
-  if (lower === "auth" || lower.startsWith("auth_") || lower.endsWith("_auth") || lower.includes("password") || lower.includes("secret") || lower.includes("token") || lower.includes("authorization") || lower.includes("credential") || lower.includes("apikey") || lower.includes("api_key") || lower.includes("privatekey") || lower.includes("private_key") || lower.includes("creditcard") || lower.includes("cardnumber")) {
+  if (lower === "auth" || lower.startsWith("auth_") || lower.endsWith("_auth") || lower.includes("password") || lower.includes("secret") || lower.includes("token") || lower.includes("authorization") || lower.includes("credential") || lower.includes("apikey") || lower.includes("api_key") || lower.includes("privatekey") || lower.includes("private_key") || lower.includes("creditcard") || lower.includes("cardnumber") || lower.includes("focusflowid") || lower.includes("focus_flow_id") || lower.includes("customtoken") || lower.includes("custom_token")) {
     return true;
   }
   return false;
@@ -4418,7 +4418,11 @@ var init_security = __esm({
       "cvv",
       "cvc",
       "credential",
-      "credentials"
+      "credentials",
+      "focusflowid",
+      "focus_flow_id",
+      "customtoken",
+      "custom_token"
     ]);
     sanitizeForLogging = sanitizeLogData;
   }
@@ -4760,6 +4764,7 @@ var init_auth = __esm({
 import { getApps, initializeApp, cert, applicationDefault, deleteApp } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
 import { getMessaging } from "firebase-admin/messaging";
+import { createRequire } from "module";
 import fs3 from "fs";
 import path3 from "path";
 function normalizePrivateKey(rawKey) {
@@ -4895,6 +4900,12 @@ function getAdminFirestore() {
 function getAdminMessaging() {
   const app2 = getFirebaseAdminApp();
   return getMessaging(app2);
+}
+function getAdminAuth() {
+  const app2 = getFirebaseAdminApp();
+  const req = createRequire(import.meta.url);
+  const { getAuth: getAuth2 } = req("firebase-admin/auth");
+  return getAuth2(app2);
 }
 function hasServiceAccountCredentials() {
   getFirebaseAdminApp();
@@ -37561,12 +37572,580 @@ var productionRouters = createAchievementPassportRouters({
 var achievementPassportPublicRouter = productionRouters.publicRouter;
 var achievementPassportOwnerRouter = productionRouters.ownerRouter;
 
+// server/routes/focusFlowId.routes.ts
+import { Router as Router8 } from "express";
+init_security();
+
+// server/services/focusFlowIdService.ts
+init_firebaseAdmin();
+import crypto17 from "crypto";
+var FOCUSFLOW_ID_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+var FOCUSFLOW_ID_LENGTH = 6;
+var MAX_GENERATION_ATTEMPTS = 12;
+var FOCUSFLOW_ID_INDEX_COLLECTION = "focusFlowIdIndex";
+var USERS_COLLECTION = "users";
+var FocusFlowIdServiceError = class extends Error {
+  constructor(code, message, httpStatus = 400) {
+    super(message);
+    this.name = "FocusFlowIdServiceError";
+    this.code = code;
+    this.httpStatus = httpStatus;
+  }
+};
+function normalizeFocusFlowId(raw) {
+  if (typeof raw !== "string") return "";
+  return raw.trim().toUpperCase();
+}
+function isValidFocusFlowIdFormat(raw) {
+  const normalized = normalizeFocusFlowId(raw);
+  return /^[A-Z0-9]{6}$/.test(normalized);
+}
+function isValidGeneratedFocusFlowId(raw) {
+  const normalized = normalizeFocusFlowId(raw);
+  return /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/.test(normalized);
+}
+function hashFocusFlowIdForKey(raw) {
+  const normalized = normalizeFocusFlowId(raw);
+  return crypto17.createHash("sha256").update(`focusflow-id-v1:${normalized}`).digest("hex").slice(0, 20);
+}
+function generateFocusFlowIdCandidate(randomBytesFn = crypto17.randomBytes) {
+  const bytes = randomBytesFn(FOCUSFLOW_ID_LENGTH);
+  let out = "";
+  for (let i = 0; i < FOCUSFLOW_ID_LENGTH; i++) {
+    out += FOCUSFLOW_ID_ALPHABET[bytes[i] & 31];
+  }
+  return out;
+}
+function isSyntheticOrGuestUid(uid) {
+  const trimmed = uid.trim();
+  if (!trimmed) return true;
+  const lower = trimmed.toLowerCase();
+  return lower.startsWith("guest_") || lower.startsWith("demo_") || lower.startsWith("anon_") || lower.startsWith("anonymous_") || lower === "guest" || lower === "demo";
+}
+function createFirestoreFocusFlowIdStore(db = getAdminFirestore()) {
+  return {
+    async runTransaction(fn) {
+      return db.runTransaction(async (fsTx) => {
+        const txAdapter = {
+          async getUserDoc(uid) {
+            const snap = await fsTx.get(db.collection(USERS_COLLECTION).doc(uid));
+            return snap.exists ? snap.data() ?? null : null;
+          },
+          async getIndexDoc(focusFlowId) {
+            const snap = await fsTx.get(
+              db.collection(FOCUSFLOW_ID_INDEX_COLLECTION).doc(focusFlowId)
+            );
+            return snap.exists ? snap.data() ?? null : null;
+          },
+          createIndexDoc(focusFlowId, data) {
+            const ref = db.collection(FOCUSFLOW_ID_INDEX_COLLECTION).doc(focusFlowId);
+            fsTx.create(ref, data);
+          },
+          mergeUserDoc(uid, data) {
+            const ref = db.collection(USERS_COLLECTION).doc(uid);
+            fsTx.set(ref, data, { merge: true });
+          }
+        };
+        return fn(txAdapter);
+      });
+    },
+    async getUserDoc(uid) {
+      const snap = await db.collection(USERS_COLLECTION).doc(uid).get();
+      return snap.exists ? snap.data() ?? null : null;
+    },
+    async getIndexDoc(focusFlowId) {
+      const snap = await db.collection(FOCUSFLOW_ID_INDEX_COLLECTION).doc(focusFlowId).get();
+      return snap.exists ? snap.data() ?? null : null;
+    }
+  };
+}
+function createFirebaseAdminAuthAdapter(auth = getAdminAuth()) {
+  return {
+    async getUser(uid) {
+      try {
+        const record = await auth.getUser(uid);
+        return {
+          uid: record.uid,
+          disabled: record.disabled,
+          email: record.email,
+          displayName: record.displayName,
+          photoURL: record.photoURL,
+          providerData: record.providerData
+        };
+      } catch (err) {
+        const code = typeof err === "object" && err !== null && "code" in err ? String(err.code) : "";
+        if (code === "auth/user-not-found") {
+          return null;
+        }
+        throw err;
+      }
+    },
+    async createCustomToken(uid) {
+      return auth.createCustomToken(uid);
+    }
+  };
+}
+async function provisionFocusFlowIdForUid(uid, profile = {}, deps = {}) {
+  const cleanUid = typeof uid === "string" ? uid.trim() : "";
+  if (!cleanUid || cleanUid.length > 128 || isSyntheticOrGuestUid(cleanUid)) {
+    throw new FocusFlowIdServiceError(
+      "INVALID_UID",
+      "A valid permanent Firebase user ID is required.",
+      400
+    );
+  }
+  const store = deps.store ?? createFirestoreFocusFlowIdStore();
+  const generateCandidate = deps.generateCandidate ?? generateFocusFlowIdCandidate;
+  const maxAttempts = Math.max(1, deps.maxAttempts ?? MAX_GENERATION_ATTEMPTS);
+  const nowIso = (deps.now ? deps.now() : /* @__PURE__ */ new Date()).toISOString();
+  return store.runTransaction(async (tx) => {
+    const existingUser = await tx.getUserDoc(cleanUid);
+    const existingId = normalizeFocusFlowId(existingUser?.focusFlowId);
+    if (existingId && isValidFocusFlowIdFormat(existingId)) {
+      const existingIndex = await tx.getIndexDoc(existingId);
+      if (!existingIndex) {
+        tx.createIndexDoc(existingId, {
+          uid: cleanUid,
+          status: existingUser?.focusFlowIdStatus === "revoked" ? "revoked" : "active",
+          createdAt: existingUser?.focusFlowIdCreatedAt || existingUser?.createdAt || nowIso
+        });
+      } else if (existingIndex.uid !== cleanUid) {
+        throw new FocusFlowIdServiceError(
+          "INDEX_CONFLICT",
+          "FocusFlow ID index ownership mismatch detected.",
+          409
+        );
+      }
+      return {
+        focusFlowId: existingId,
+        status: existingUser?.focusFlowIdStatus === "revoked" ? "revoked" : "active",
+        created: false
+      };
+    }
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const candidate = normalizeFocusFlowId(generateCandidate());
+      if (!isValidGeneratedFocusFlowId(candidate)) {
+        continue;
+      }
+      const indexDoc = await tx.getIndexDoc(candidate);
+      if (indexDoc) {
+        continue;
+      }
+      tx.createIndexDoc(candidate, {
+        uid: cleanUid,
+        status: "active",
+        createdAt: nowIso
+      });
+      const userUpdate = {
+        id: cleanUid,
+        focusFlowId: candidate,
+        focusFlowIdStatus: "active",
+        focusFlowIdCreatedAt: nowIso
+      };
+      if (!existingUser?.email && profile.email) {
+        userUpdate.email = profile.email;
+      }
+      if (!existingUser?.name && profile.name) {
+        userUpdate.name = profile.name;
+      }
+      if (!existingUser?.avatarUrl && profile.avatarUrl) {
+        userUpdate.avatarUrl = profile.avatarUrl;
+      }
+      if (!existingUser?.createdAt) {
+        userUpdate.createdAt = nowIso;
+      }
+      tx.mergeUserDoc(cleanUid, userUpdate);
+      return {
+        focusFlowId: candidate,
+        status: "active",
+        created: true
+      };
+    }
+    throw new FocusFlowIdServiceError(
+      "GENERATION_EXHAUSTED",
+      "Unable to allocate a unique FocusFlow ID after bounded retries.",
+      503
+    );
+  });
+}
+async function getFocusFlowIdForUid(uid, deps = {}) {
+  const cleanUid = typeof uid === "string" ? uid.trim() : "";
+  if (!cleanUid || isSyntheticOrGuestUid(cleanUid)) return null;
+  const store = deps.store ?? createFirestoreFocusFlowIdStore();
+  const userDoc = await store.getUserDoc(cleanUid);
+  const existingId = normalizeFocusFlowId(userDoc?.focusFlowId);
+  if (!existingId || !isValidFocusFlowIdFormat(existingId)) {
+    return null;
+  }
+  return {
+    focusFlowId: existingId,
+    status: userDoc?.focusFlowIdStatus === "revoked" ? "revoked" : "active"
+  };
+}
+async function exchangeFocusFlowIdForCustomToken(rawFocusFlowId, deps = {}) {
+  const normalized = normalizeFocusFlowId(rawFocusFlowId);
+  if (!isValidFocusFlowIdFormat(normalized)) {
+    throw new FocusFlowIdServiceError("INVALID_ID", "Invalid FocusFlow ID", 401);
+  }
+  const store = deps.store ?? createFirestoreFocusFlowIdStore();
+  const auth = deps.auth ?? createFirebaseAdminAuthAdapter();
+  let indexDoc;
+  try {
+    indexDoc = await store.getIndexDoc(normalized);
+  } catch {
+    throw new FocusFlowIdServiceError(
+      "BACKEND_UNAVAILABLE",
+      "Unable to sign in. Please try again later.",
+      503
+    );
+  }
+  if (!indexDoc || indexDoc.status !== "active" || typeof indexDoc.uid !== "string" || !indexDoc.uid.trim() || isSyntheticOrGuestUid(indexDoc.uid)) {
+    throw new FocusFlowIdServiceError("INVALID_ID", "Invalid FocusFlow ID", 401);
+  }
+  let userRecord;
+  try {
+    userRecord = await auth.getUser(indexDoc.uid);
+  } catch {
+    throw new FocusFlowIdServiceError(
+      "BACKEND_UNAVAILABLE",
+      "Unable to sign in. Please try again later.",
+      503
+    );
+  }
+  if (!userRecord || userRecord.disabled) {
+    throw new FocusFlowIdServiceError("INVALID_ID", "Invalid FocusFlow ID", 401);
+  }
+  try {
+    const customToken = await auth.createCustomToken(userRecord.uid);
+    return {
+      customToken,
+      uid: userRecord.uid
+    };
+  } catch {
+    throw new FocusFlowIdServiceError(
+      "BACKEND_UNAVAILABLE",
+      "Unable to sign in. Please try again later.",
+      503
+    );
+  }
+}
+
+// server/routes/focusFlowId.routes.ts
+var PUBLIC_INVALID_ID_ERROR = "Invalid FocusFlow ID";
+var PUBLIC_RATE_LIMIT_ERROR = "Too many attempts. Please try again later.";
+var PUBLIC_UNAVAILABLE_ERROR = "Unable to sign in. Please try again later.";
+var DEFAULT_COOLDOWN_DURATIONS_MS = [
+  0,
+  // 1st failure: no cooldown
+  0,
+  // 2nd failure: no cooldown
+  5e3,
+  // 3rd failure: 5s
+  15e3,
+  // 4th failure: 15s
+  6e4,
+  // 5th failure: 60s
+  3e5
+  // 6th+ failure: 5m
+];
+function createFocusFlowIdRouters(options = {}) {
+  const ipWindowMs = options.rateLimitConfig?.ipWindowMs ?? 5 * 6e4;
+  const ipMaxRequests = options.rateLimitConfig?.ipMaxRequests ?? 10;
+  const idHashWindowMs = options.rateLimitConfig?.idHashWindowMs ?? 10 * 6e4;
+  const idHashMaxRequests = options.rateLimitConfig?.idHashMaxRequests ?? 6;
+  const cooldownDurationsMs = options.rateLimitConfig?.cooldownDurationsMs ?? DEFAULT_COOLDOWN_DURATIONS_MS;
+  const cooldownResetWindowMs = options.rateLimitConfig?.cooldownResetWindowMs ?? 15 * 6e4;
+  const nowFn = options.now ?? (() => Date.now());
+  const logWarn = options.logger ?? ((msg, payload) => {
+    if (payload) {
+      console.warn(msg, payload);
+    } else {
+      console.warn(msg);
+    }
+  });
+  const localWindowMap = /* @__PURE__ */ new Map();
+  const cooldownMap = /* @__PURE__ */ new Map();
+  function incrementLocalWindow(key, windowMs) {
+    const now = nowFn();
+    let rec = localWindowMap.get(key);
+    if (!rec || now >= rec.resetAt) {
+      if (localWindowMap.size >= 1e4) {
+        for (const [k, v] of localWindowMap.entries()) {
+          if (now >= v.resetAt) localWindowMap.delete(k);
+        }
+        if (localWindowMap.size >= 1e4) {
+          const oldest = localWindowMap.keys().next().value;
+          if (oldest) localWindowMap.delete(oldest);
+        }
+      }
+      rec = { count: 1, resetAt: now + windowMs };
+      localWindowMap.set(key, rec);
+    } else {
+      rec.count += 1;
+    }
+    return { count: rec.count, resetAt: rec.resetAt };
+  }
+  async function checkWindowLimit(key, windowMs, maxRequests) {
+    const store = options.rateLimitStore !== void 0 ? options.rateLimitStore : getSharedRateLimitStore();
+    if (store) {
+      try {
+        const result2 = await store.increment(key, windowMs);
+        const remaining2 = Math.max(0, maxRequests - result2.count);
+        const retryAfterSeconds2 = Math.max(
+          1,
+          Math.ceil((result2.resetAt - nowFn()) / 1e3)
+        );
+        return {
+          allowed: result2.count <= maxRequests,
+          remaining: remaining2,
+          retryAfterSeconds: retryAfterSeconds2,
+          limit: maxRequests,
+          storeMode: "shared"
+        };
+      } catch {
+      }
+    }
+    const strictLimit = options.rateLimitConfig !== void 0 ? maxRequests : Math.max(1, Math.floor(maxRequests / 2));
+    const result = incrementLocalWindow(key, windowMs);
+    const remaining = Math.max(0, strictLimit - result.count);
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil((result.resetAt - nowFn()) / 1e3)
+    );
+    return {
+      allowed: result.count <= strictLimit,
+      remaining,
+      retryAfterSeconds,
+      limit: strictLimit,
+      storeMode: "local_fallback_strict"
+    };
+  }
+  function getActiveCooldownSeconds(key) {
+    const now = nowFn();
+    const rec = cooldownMap.get(key);
+    if (!rec) return 0;
+    if (now - rec.lastFailureAt > cooldownResetWindowMs && now >= rec.cooldownUntil) {
+      cooldownMap.delete(key);
+      return 0;
+    }
+    if (now < rec.cooldownUntil) {
+      return Math.max(1, Math.ceil((rec.cooldownUntil - now) / 1e3));
+    }
+    return 0;
+  }
+  function recordFailure(key) {
+    const now = nowFn();
+    const prev = cooldownMap.get(key);
+    const failures = prev && now - prev.lastFailureAt <= cooldownResetWindowMs ? prev.failures + 1 : 1;
+    const idx = Math.min(failures - 1, cooldownDurationsMs.length - 1);
+    const durationMs = cooldownDurationsMs[idx] ?? 0;
+    const cooldownUntil = durationMs > 0 ? now + durationMs : 0;
+    if (cooldownMap.size >= 1e4 && !prev) {
+      const oldest = cooldownMap.keys().next().value;
+      if (oldest) cooldownMap.delete(oldest);
+    }
+    cooldownMap.set(key, {
+      failures,
+      cooldownUntil,
+      lastFailureAt: now
+    });
+    return {
+      failures,
+      cooldownSeconds: durationMs > 0 ? Math.ceil(durationMs / 1e3) : 0
+    };
+  }
+  function clearFailures(key) {
+    cooldownMap.delete(key);
+  }
+  function logAbuseEvent(event, details) {
+    logWarn(
+      `[FocusFlowID Auth] ${event}`,
+      JSON.stringify(sanitizeLogData(details))
+    );
+  }
+  const publicRouter = Router8();
+  const ownerRouter = Router8();
+  publicRouter.post(
+    "/auth/focusflow-id/login",
+    asyncHandler(async (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Pragma", "no-cache");
+      const clientIp = resolveClientIp(req);
+      const rawInput = req.body && typeof req.body === "object" ? req.body.focusFlowId : void 0;
+      const normalized = normalizeFocusFlowId(rawInput);
+      const idHash = hashFocusFlowIdForKey(normalized || "invalid_empty");
+      const ipCooldownKey = `ffid:cd:ip:${clientIp}`;
+      const pairCooldownKey = `ffid:cd:pair:${clientIp}:${idHash}`;
+      const activeCooldownSec = Math.max(
+        getActiveCooldownSeconds(ipCooldownKey),
+        getActiveCooldownSeconds(pairCooldownKey)
+      );
+      if (activeCooldownSec > 0) {
+        res.setHeader("Retry-After", String(activeCooldownSec));
+        logAbuseEvent("cooldown_blocked", {
+          ip: clientIp,
+          idHash,
+          retryAfterSeconds: activeCooldownSec
+        });
+        res.status(429).json({
+          error: PUBLIC_RATE_LIMIT_ERROR,
+          retryAfterSeconds: activeCooldownSec
+        });
+        return;
+      }
+      const ipLimit = await checkWindowLimit(
+        `rl:ffid:ip:${clientIp}`,
+        ipWindowMs,
+        ipMaxRequests
+      );
+      res.setHeader("X-RateLimit-Limit", String(ipLimit.limit));
+      res.setHeader("X-RateLimit-Remaining", String(ipLimit.remaining));
+      res.setHeader("X-RateLimit-Reset", String(ipLimit.retryAfterSeconds));
+      res.setHeader("X-RateLimit-Store", ipLimit.storeMode);
+      if (!ipLimit.allowed) {
+        res.setHeader("Retry-After", String(ipLimit.retryAfterSeconds));
+        logAbuseEvent("rate_limit_ip_exceeded", {
+          ip: clientIp,
+          idHash,
+          retryAfterSeconds: ipLimit.retryAfterSeconds,
+          storeMode: ipLimit.storeMode
+        });
+        res.status(429).json({
+          error: PUBLIC_RATE_LIMIT_ERROR,
+          retryAfterSeconds: ipLimit.retryAfterSeconds
+        });
+        return;
+      }
+      const idLimit = await checkWindowLimit(
+        `rl:ffid:id:${idHash}`,
+        idHashWindowMs,
+        idHashMaxRequests
+      );
+      if (!idLimit.allowed) {
+        res.setHeader("Retry-After", String(idLimit.retryAfterSeconds));
+        logAbuseEvent("rate_limit_id_exceeded", {
+          ip: clientIp,
+          idHash,
+          retryAfterSeconds: idLimit.retryAfterSeconds,
+          storeMode: idLimit.storeMode
+        });
+        res.status(429).json({
+          error: PUBLIC_RATE_LIMIT_ERROR,
+          retryAfterSeconds: idLimit.retryAfterSeconds
+        });
+        return;
+      }
+      try {
+        const result = await exchangeFocusFlowIdForCustomToken(
+          normalized,
+          options.serviceDeps
+        );
+        clearFailures(ipCooldownKey);
+        clearFailures(pairCooldownKey);
+        res.status(200).json({
+          customToken: result.customToken
+        });
+      } catch (err) {
+        if (err instanceof FocusFlowIdServiceError) {
+          if (err.code === "BACKEND_UNAVAILABLE") {
+            logAbuseEvent("backend_unavailable", {
+              ip: clientIp,
+              idHash,
+              code: err.code
+            });
+            res.status(503).json({ error: PUBLIC_UNAVAILABLE_ERROR });
+            return;
+          }
+          const ipFail = recordFailure(ipCooldownKey);
+          const pairFail = recordFailure(pairCooldownKey);
+          logAbuseEvent("login_failed", {
+            ip: clientIp,
+            idHash,
+            failures: Math.max(ipFail.failures, pairFail.failures),
+            cooldownSeconds: Math.max(ipFail.cooldownSeconds, pairFail.cooldownSeconds)
+          });
+          res.status(401).json({ error: PUBLIC_INVALID_ID_ERROR });
+          return;
+        }
+        logAbuseEvent("unexpected_error", {
+          ip: clientIp,
+          idHash,
+          error: err instanceof Error ? err.message : "unknown_error"
+        });
+        res.status(503).json({ error: PUBLIC_UNAVAILABLE_ERROR });
+      }
+    })
+  );
+  ownerRouter.post(
+    "/auth/focusflow-id/provision",
+    asyncHandler(async (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Pragma", "no-cache");
+      const auth = requireAuthUser(req, res);
+      if (!auth) return;
+      try {
+        const result = await provisionFocusFlowIdForUid(
+          auth.userId,
+          {
+            email: auth.email,
+            name: auth.name
+          },
+          options.serviceDeps
+        );
+        res.status(200).json({
+          focusFlowId: result.focusFlowId,
+          status: result.status,
+          created: result.created
+        });
+      } catch (err) {
+        if (err instanceof FocusFlowIdServiceError) {
+          res.status(err.httpStatus).json({
+            error: err.message,
+            code: err.code
+          });
+          return;
+        }
+        res.status(503).json({
+          error: "Unable to provision FocusFlow ID right now. Please try again later.",
+          code: "PROVISION_UNAVAILABLE"
+        });
+      }
+    })
+  );
+  ownerRouter.get(
+    "/auth/focusflow-id/me",
+    asyncHandler(async (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Pragma", "no-cache");
+      const auth = requireAuthUser(req, res);
+      if (!auth) return;
+      const current = await getFocusFlowIdForUid(auth.userId, options.serviceDeps);
+      res.status(200).json({
+        focusFlowId: current?.focusFlowId ?? null,
+        status: current?.status ?? null
+      });
+    })
+  );
+  return {
+    publicRouter,
+    ownerRouter,
+    resetRateLimitsForTests() {
+      localWindowMap.clear();
+      cooldownMap.clear();
+    }
+  };
+}
+var defaultRouters = createFocusFlowIdRouters();
+var focusFlowIdPublicRouter = defaultRouters.publicRouter;
+var focusFlowIdOwnerRouter = defaultRouters.ownerRouter;
+
 // server/routes/index.ts
 var apiRouter = Router6();
 apiRouter.use(googleCalendarOAuthCallbackRouter);
 apiRouter.use(cronNotificationRouter);
 apiRouter.use(wellbeingConnectPublicRouter);
 apiRouter.use(achievementPassportPublicRouter);
+apiRouter.use(focusFlowIdPublicRouter);
 apiRouter.use(requireUserContext);
 apiRouter.use(rateLimiter({ maxRequests: 300, windowMs: 6e4 }));
 apiRouter.use(googleCalendarRouter);
@@ -37574,6 +38153,7 @@ apiRouter.use(pushRouter);
 apiRouter.use(wellbeingConnectOwnerRouter);
 apiRouter.use(achievementPassportOwnerRouter);
 apiRouter.use(authRouter);
+apiRouter.use(focusFlowIdOwnerRouter);
 apiRouter.use(focusRouter);
 apiRouter.use(financeRouter);
 apiRouter.use(gamificationRouter);
@@ -37595,7 +38175,7 @@ init_security();
 
 // server/observability.ts
 init_security();
-import crypto17 from "node:crypto";
+import crypto18 from "node:crypto";
 var VALID_REQUEST_ID_REGEX = /^[A-Za-z0-9._-]{8,128}$/;
 var REQUEST_CONTEXT_KEY = /* @__PURE__ */ Symbol.for("focusflow.requestContext");
 function getRequestContext(req) {
@@ -37613,7 +38193,7 @@ function resolveOrGenerateRequestId(incomingHeader) {
       return trimmed;
     }
   }
-  return crypto17.randomUUID();
+  return crypto18.randomUUID();
 }
 function normalizeRouteLabel(req) {
   const expressRoute = req.route;

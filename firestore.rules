@@ -142,6 +142,15 @@ service cloud.firestore {
     }
 
     // ==========================================
+    // FOCUSFLOW ID LOOKUP INDEX (ADMIN SDK ONLY)
+    // ==========================================
+    // Maps unique 6-character FocusFlow IDs -> canonical Firebase UID.
+    // Direct client SDK read, list, or write is strictly forbidden.
+    match /focusFlowIdIndex/{focusFlowId} {
+      allow read, write: if false;
+    }
+
+    // ==========================================
     // USER WORKSPACE ROOT
     // ==========================================
     match /users/{userId} {
@@ -150,11 +159,17 @@ service cloud.firestore {
         && isValidId(userId)
         && request.resource.data.id == userId
         && isNonEmptyString(request.resource.data.email, 256)
-        && isNonEmptyString(request.resource.data.name, 128);
+        && isNonEmptyString(request.resource.data.name, 128)
+        && !('focusFlowId' in request.resource.data)
+        && !('focusFlowIdStatus' in request.resource.data)
+        && !('focusFlowIdCreatedAt' in request.resource.data);
       allow update: if isOwner(userId)
         && request.resource.data.id == userId
         && isNonEmptyString(request.resource.data.email, 256)
-        && isNonEmptyString(request.resource.data.name, 128);
+        && isNonEmptyString(request.resource.data.name, 128)
+        && !('focusFlowId' in request.resource.data.diff(resource.data).affectedKeys())
+        && !('focusFlowIdStatus' in request.resource.data.diff(resource.data).affectedKeys())
+        && !('focusFlowIdCreatedAt' in request.resource.data.diff(resource.data).affectedKeys());
       allow delete: if false; // Protect root user profile from accidental deletion
 
       // Settings subcollection

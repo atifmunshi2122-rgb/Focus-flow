@@ -42,6 +42,7 @@ import {
   signInWithGoogle as fbSignInWithGoogle,
   signInWithEmail as fbSignInWithEmail,
   signUpWithEmail as fbSignUpWithEmail,
+  signInWithFocusFlowToken as fbSignInWithFocusFlowToken,
   authorizeGoogleSheets as fbAuthorizeGoogleSheets,
   authorizeSheetHubReadOnly as fbAuthorizeSheetHubReadOnly,
   authorizeSheetHubWrite as fbAuthorizeSheetHubWrite,
@@ -454,9 +455,18 @@ interface AppContextType {
   authError: AuthDiagnostic | null;
   clearAuthError: () => void;
   googleAccessToken: string | null;
+  focusFlowId: string | null;
+  focusFlowIdStatus: 'active' | 'revoked' | null;
+  isProvisioningFocusFlowId: boolean;
+  pendingFocusFlowIdOnboarding: string | null;
+  dismissFocusFlowIdOnboarding: () => void;
   signInWithGoogle: () => Promise<void>;
+  signInWithFocusFlowId: (focusFlowId: string) => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
   signUpWithEmail: (email: string, password: string) => Promise<void>;
+  guestModeEntered: boolean;
+  enterGuestMode: () => void;
+  exitGuestModeToLogin: () => void;
   authorizeGoogleSheets: () => Promise<string | null>;
   authorizeSheetHubReadOnly: () => Promise<string | null>;
   authorizeSheetHubWrite: () => Promise<string | null>;
@@ -649,6 +659,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isSigningIn, setIsSigningIn] = useState<boolean>(false);
   const [authError, setAuthError] = useState<AuthDiagnostic | null>(null);
   const clearAuthError = useCallback(() => setAuthError(null), []);
+  const [focusFlowId, setFocusFlowId] = useState<string | null>(null);
+  const [focusFlowIdStatus, setFocusFlowIdStatus] = useState<'active' | 'revoked' | null>(null);
+  const [isProvisioningFocusFlowId, setIsProvisioningFocusFlowId] = useState<boolean>(false);
+  const [pendingFocusFlowIdOnboarding, setPendingFocusFlowIdOnboarding] = useState<string | null>(null);
+  const provisionedFocusFlowUidRef = useRef<string | null>(null);
+  const [guestModeEntered, setGuestModeEntered] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return (
+        new URLSearchParams(window.location.search).get('guest') === '1' ||
+        sessionStorage.getItem('ff_guest_mode_entered') === '1'
+      );
+    } catch {
+      return false;
+    }
+  });
+  const dismissFocusFlowIdOnboarding = useCallback(() => {
+    setPendingFocusFlowIdOnboarding(null);
+  }, []);
+  const enterGuestMode = useCallback(() => {
+    try {
+      sessionStorage.setItem('ff_guest_mode_entered', '1');
+    } catch {}
+    setGuestModeEntered(true);
+  }, []);
+  const exitGuestModeToLogin = useCallback(() => {
+    try {
+      sessionStorage.removeItem('ff_guest_mode_entered');
+    } catch {}
+    setGuestModeEntered(false);
+  }, []);
 
   // Google Sheets Sync state
   const [googleSpreadsheetId, setGoogleSpreadsheetId] = useState<string | null>(null);
@@ -929,6 +970,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     restoredFirebaseUidRef.current = null;
     setThemeSyncState('local');
     setAuthError(null);
+    setFocusFlowId(null);
+    setFocusFlowIdStatus(null);
+    setIsProvisioningFocusFlowId(false);
+    setPendingFocusFlowIdOnboarding(null);
+    provisionedFocusFlowUidRef.current = null;
   }, []);
 
   const isFullAppPreview = previewThemeConfig !== null;
@@ -1375,6 +1421,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           avatarUrl: fbUser.photoURL || '',
           createdAt: new Date().toISOString(),
         });
+
+        if (provisionedFocusFlowUidRef.current !== fbUser.uid) {
+          provisionedFocusFlowUidRef.current = fbUser.uid;
+          setIsProvisioningFocusFlowId(true);
+          api
+            .provisionFocusFlowId()
+            .then((res) => {
+              if (authGenerationRef.current !== gen) return;
+              setFocusFlowId(res.focusFlowId);
+              setFocusFlowIdStatus(res.status);
+              setUser((prev) =>
+                prev
+                  ? { ...prev, focusFlowId: res.focusFlowId, focusFlowIdStatus: res.status }
+                  : prev
+              );
+              if (res.created) {
+                setPendingFocusFlowIdOnboarding(res.focusFlowId);
+              }
+            })
+            .catch((err) => {
+              console.warn('[FocusFlow ID] Provisioning skipped/failed:', err);
+            })
+            .finally(() => {
+              if (authGenerationRef.current === gen) {
+                setIsProvisioningFocusFlowId(false);
+              }
+            });
+        }
 
         api
           .getPomodoroSettings()
@@ -1965,6 +2039,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setAuthError(diagnostic);
       showToast(`${diagnostic.title} (${diagnostic.code})`, 'error');
       throw err;
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const signInWithFocusFlowId = async (rawId: string) => {
+    setIsSigningIn(true);
+    setAuthError(null);
+    try {
+      const { customToken } = await api.loginWithFocusFlowId(rawId);
+      const { user: fbUser } = await fbSignInWithFocusFlowToken(customToken);
+      setFirebaseUser(fbUser);
+      showToast(`Welcome back, ${fbUser.displayName || fbUser.email || 'User'}!`, 'success');
+      triggerRefresh();
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Unable to sign in. Please try again.';
+      throw new Error(message);
     } finally {
       setIsSigningIn(false);
     }
@@ -3918,9 +4012,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         authError,
         clearAuthError,
         googleAccessToken,
+        focusFlowId,
+        focusFlowIdStatus,
+        isProvisioningFocusFlowId,
+        pendingFocusFlowIdOnboarding,
+        dismissFocusFlowIdOnboarding,
         signInWithGoogle,
+        signInWithFocusFlowId,
         signInWithEmail,
         signUpWithEmail,
+        guestModeEntered,
+        enterGuestMode,
+        exitGuestModeToLogin,
         authorizeGoogleSheets,
         authorizeSheetHubReadOnly,
         authorizeSheetHubWrite,

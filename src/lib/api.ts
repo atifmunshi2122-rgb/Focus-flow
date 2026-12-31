@@ -741,6 +741,77 @@ export const api = {
     return request<{ user: User; settings: UserSettings }>('/auth/me');
   },
 
+  provisionFocusFlowId: () =>
+    request<{
+      focusFlowId: string;
+      status: 'active' | 'revoked';
+      created: boolean;
+    }>('/auth/focusflow-id/provision', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
+  getFocusFlowIdStatus: () =>
+    request<{
+      focusFlowId: string | null;
+      status: 'active' | 'revoked' | null;
+    }>('/auth/focusflow-id/me'),
+
+  loginWithFocusFlowId: async (focusFlowId: string): Promise<{ customToken: string }> => {
+    const response = await fetchWithPolicy(
+      `${BASE_URL}/auth/focusflow-id/login`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ focusFlowId }),
+      },
+      {
+        timeoutMs: 15_000,
+        retry: 'never',
+      }
+    );
+
+    const responseRequestId = response.headers.get('x-request-id') || undefined;
+
+    if (!response.ok) {
+      let errorMsg = 'Invalid FocusFlow ID';
+      let errorCode: string | undefined;
+      try {
+        const errorData = (await response.json()) as {
+          error?: string;
+          code?: string;
+          message?: string;
+        };
+        if (errorData.error) errorMsg = errorData.error;
+        else if (errorData.message) errorMsg = errorData.message;
+        if (typeof errorData.code === 'string') errorCode = errorData.code;
+      } catch {
+        if (response.status === 429) {
+          errorMsg = 'Too many attempts. Please try again later.';
+        } else if (response.status >= 500) {
+          errorMsg = 'Unable to sign in. Please try again later.';
+        }
+      }
+      throw createApiRequestError(errorMsg, {
+        category: 'HTTP',
+        status: response.status,
+        code: errorCode,
+        requestId: responseRequestId,
+      });
+    }
+
+    const data = (await response.json()) as { customToken?: string };
+    if (!data?.customToken || typeof data.customToken !== 'string') {
+      throw createApiRequestError('Unable to sign in. Please try again later.', {
+        category: 'PARSE',
+        status: response.status,
+        code: 'INVALID_CUSTOM_TOKEN_RESPONSE',
+        requestId: responseRequestId,
+      });
+    }
+    return { customToken: data.customToken };
+  },
+
   updateSettings: (settings: Partial<UserSettings>) =>
     withPrimaryWrite(
       async (uid) => ({

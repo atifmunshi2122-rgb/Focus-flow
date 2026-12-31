@@ -10,6 +10,7 @@ import {
   User,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
+  signInWithCustomToken,
 } from 'firebase/auth';
 import {
   getFirestore,
@@ -313,6 +314,32 @@ export const signInWithGoogle = createSingleFlightRunner(
       return { user: result.user, accessToken };
     } catch (error) {
       console.error('Sign in error:', error);
+      throw error;
+    } finally {
+      isSigningIn = false;
+    }
+  }
+);
+
+// Sign in with FocusFlow ID via server-issued Firebase Custom Token
+export const signInWithFocusFlowToken = createSingleFlightRunner(
+  async (customToken: string): Promise<{ user: User }> => {
+    if (configurationError) {
+      throw configurationError;
+    }
+    const previousUid = auth.currentUser?.uid || null;
+    try {
+      isSigningIn = true;
+      const result = await signInWithCustomToken(auth, customToken);
+      if (previousUid && result.user.uid !== previousUid) {
+        cachedLegacyAccessToken = null;
+        cachedSheetHubAccessToken = null;
+        cachedSheetHubWriteAccessToken = null;
+        writeSessionToken(null);
+      }
+      return { user: result.user };
+    } catch (error) {
+      console.error('FocusFlow ID sign in error:', error);
       throw error;
     } finally {
       isSigningIn = false;
