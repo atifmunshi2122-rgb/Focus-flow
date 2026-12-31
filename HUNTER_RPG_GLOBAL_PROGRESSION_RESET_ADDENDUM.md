@@ -116,3 +116,23 @@ Replaces the legacy flat `5 XP` per habit completion:
 ## 9. Non-Authorization Notice
 
 This addendum updates the product specification only. It does **NOT** authorize any production reset, live user-data mutation, deployment, or Stage B implementation.
+
+---
+
+## 10. Hardened CLI Operational Mechanics (`scripts/globalProgressionReset.ts`)
+
+1. **O(1) Cursor & Failed-UID Recovery:**
+   - Execution maintains an O(1) `lastProcessedUid` cursor in the checkpoint file (`schemaVersion: 2`).
+   - Failed per-user transactions are appended to `<checkpointFile>.failures.ndjson`.
+   - On resume, **Phase 1** retries all unresolved UIDs from `.failures.ndjson` (safely ignoring any incomplete/corrupt trailing JSON lines) *before* **Phase 2** continues scanning from `lastProcessedUid`. Thus failed UIDs are never permanently skipped even after cursor advancement.
+2. **Streaming Bounded-Memory Backup (`schemaVersion: 3` NDJSON):**
+   - `--backup` streams `users/{uid}/gamification/*` and all nested subcollections (`xp_ledger`, `xp_idempotency`, etc.) line-by-line into a temporary NDJSON file with lossless `Timestamp`/`Date`/`Bytes` serialization and incremental SHA-256 hashing, then atomically renames on completion.
+   - `verifyBackupIntegrity` and `--restore` support both `schemaVersion: 3` (streaming) and `schemaVersion: 2` (legacy JSON), validating `projectId`, `recordCount`, unique document `path`s, and SHA-256 before any restore write.
+3. **Lockfile Ownership & Stale-Lock Recovery:**
+   - `--execute` acquires `<checkpointFile>.lock` (`wx`) containing `{ runId, pid, hostname, createdAt }` and verifies `runId` before unlinking on exit.
+   - Active locks, foreign-host locks, and malformed locks fail closed. Only confirmed same-host dead-PID locks (`ESRCH`) may be cleared manually via `--recover-stale-lock`.
+4. **Production Safety Gate:**
+   - Production reset has **NOT** been executed. Outside `FIRESTORE_EMULATOR_HOST`, `--execute` fails closed unless `--project=<id>`, `--confirm-reset=YES`, and `--authorize-production-reset=I_AUTHORIZE_PRODUCTION_RESET` are all explicitly provided.
+5. **Guest Mode Behavior (`src/features/gamification/guestProgressionReset.ts`):**
+   - **Guest Mode XP = 0 Invariant:** Guest/local UIDs (`usr_guest`, `gst_*`, `guest_*`, `guest`, `default_user`) have no server profile, no server-side achievements, and `progressionDispatcher.ts` skips unified server XP delivery (`!isGuestOrLocalUid(uid)`). `guestLocalStore.ts` has no `gamification` bucket.
+   - **Scoped Local Guard:** When the updated app runs on a browser/client, `runGuestProgressionResetMigration` skips unnecessary writes when Guest state is already at baseline (`xp = 0`, `overallXp = 0`, `level = 1`, `currentStageId = 'E_MINUS'`). Only if stale local progression (`ff_hunter_system_v1_<uid>`, `ff_unified_rpg_v1_<uid>`, `ff_unified_auth_xp_cache_v1_<uid>`) or stale retry/outbox items (`ff_progression_retry_queue_v1_<uid>`, `ff_firestore_outbox_v1_<uid>`) exist does it reset those fields and clear pre-reset XP retries, preserving `coins`, `shopInventory`, `loot`, and unrelated local data without inventing synthetic compensating XP ledger entries.

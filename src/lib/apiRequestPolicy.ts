@@ -21,6 +21,7 @@ export interface ApiRequestPolicy {
 export interface ApiRequestError extends Error {
   status?: number;
   code?: string;
+  data?: unknown;
   category: ApiErrorCategory;
   requestId?: string;
   timeoutMs?: number;
@@ -51,6 +52,7 @@ export function createApiRequestError(
     category: ApiErrorCategory;
     status?: number;
     code?: string;
+    data?: unknown;
     requestId?: string;
     timeoutMs?: number;
   }
@@ -60,6 +62,7 @@ export function createApiRequestError(
   err.category = details.category;
   if (details.status !== undefined) err.status = details.status;
   if (details.code !== undefined) err.code = details.code;
+  if (details.data !== undefined) err.data = details.data;
   if (details.requestId !== undefined) err.requestId = details.requestId;
   if (details.timeoutMs !== undefined) err.timeoutMs = details.timeoutMs;
   return err;

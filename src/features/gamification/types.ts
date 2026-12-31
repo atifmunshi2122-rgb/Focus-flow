@@ -75,11 +75,15 @@ export interface AwardXPRequest {
   eventId: string;
   source: XPSource;
   sourceId: string;
+  progressionEpoch?: number;
 }
 
 export interface AwardXPResponse {
   awarded: boolean;
   alreadyAwarded: boolean;
+  staleEpoch?: boolean;
+  status?: string;
+  progressionEpoch?: number;
   xpAdded: number;
   previousLevel: number;
   newLevel: number;

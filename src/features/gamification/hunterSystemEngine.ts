@@ -589,8 +589,11 @@ export function createDefaultHunterState(uid: string, todayStr = getTodayYmd()):
   };
 }
 
+import { runGuestProgressionResetMigration } from './guestProgressionReset.ts';
+
 export function loadHunterState(uid: string | null | undefined, todayStr = getTodayYmd()): HunterSystemState {
   const safeUid = uid?.trim() || 'usr_guest';
+  runGuestProgressionResetMigration(safeUid);
   try {
     const raw = localStorage.getItem(`${STORAGE_PREFIX}${safeUid}`);
     if (!raw) return createDefaultHunterState(safeUid, todayStr);

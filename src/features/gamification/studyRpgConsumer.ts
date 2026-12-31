@@ -42,12 +42,19 @@ function saveLocalProcessedLedger(uid: string, ids: string[]): void {
 export function mapProgressionEventToStudyRpgAward(
   event: VerifiedProgressionEvent
 ): AwardXPRequest | null {
+  const progressionEpoch =
+    typeof event.progressionEpoch === 'number' &&
+    Number.isInteger(event.progressionEpoch) &&
+    event.progressionEpoch >= 1
+      ? event.progressionEpoch
+      : 1;
   switch (event.eventType) {
     case 'STUDY_TOPIC_COMPLETED':
       return {
         eventId: `topic_${event.sourceRecordId}`,
         source: 'topic_completion',
         sourceId: event.sourceRecordId,
+        progressionEpoch,
       };
     case 'FOCUS_SESSION_COMPLETED': {
       const mins = Number(event.evidence.durationMinutes || 0);
@@ -56,6 +63,7 @@ export function mapProgressionEventToStudyRpgAward(
         eventId: `focus_${event.sourceRecordId}`,
         source: 'focus_session',
         sourceId: event.sourceRecordId,
+        progressionEpoch,
       };
     }
     case 'TASK_COMPLETED':
@@ -63,6 +71,7 @@ export function mapProgressionEventToStudyRpgAward(
         eventId: `task_${event.sourceRecordId}`,
         source: 'task_completion',
         sourceId: event.sourceRecordId,
+        progressionEpoch,
       };
     case 'STUDY_STREAK_MILESTONE': {
       const days = Number(event.evidence.streakDays || 0);
@@ -71,6 +80,7 @@ export function mapProgressionEventToStudyRpgAward(
         eventId: `streak_${event.ownerUid}_${days}`,
         source: 'streak',
         sourceId: String(days),
+        progressionEpoch,
       };
     }
     case 'STUDY_TOPIC_REOPENED':
@@ -148,6 +158,16 @@ export async function processStudyRpgProgressionEvent(
       duplicate: false,
       reason: 'award_xp_request_failed',
       error: 'Study RPG XP award request failed and was not marked completed.',
+    };
+  }
+
+  if (res.staleEpoch || res.status === 'stale_epoch') {
+    return {
+      ok: true,
+      awarded: false,
+      duplicate: false,
+      reason: 'stale_epoch',
+      data: res,
     };
   }
 

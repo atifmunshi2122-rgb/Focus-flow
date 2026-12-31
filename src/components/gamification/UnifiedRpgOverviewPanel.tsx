@@ -144,13 +144,17 @@ export const UnifiedRpgOverviewPanel: React.FC<UnifiedRpgOverviewPanelProps> = (
 
   useEffect(() => {
     if (
+      authoritativeHydrated === true &&
+      !serverProfileError &&
       typeof authoritativeStudyXp === 'number' &&
       Number.isFinite(authoritativeStudyXp) &&
-      authoritativeStudyXp > 0
+      authoritativeStudyXp >= 0
     ) {
-      saveCachedAuthoritativeStudyXp(uid, authoritativeStudyXp);
+      saveCachedAuthoritativeStudyXp(uid, authoritativeStudyXp, {
+        allowLowerServerCorrection: true,
+      });
     }
-  }, [uid, authoritativeStudyXp]);
+  }, [uid, authoritativeStudyXp, authoritativeHydrated, serverProfileError]);
 
   useEffect(() => {
     setUnifiedState(loadUnifiedCharacterProgress(uid));

@@ -97,6 +97,7 @@ export interface SystemPopupState {
   seenDedupeKeys: string[];
   processedSourceKeys?: string[];
   pendingOfflineSources?: string[];
+  pendingOfflineSourceEpochs?: Record<string, number>;
   lastDailyKey?: string;
   lastWeeklyKey?: string;
   lastKnownRankStageId?: string;
@@ -582,7 +583,8 @@ export function reconcileAuthoritativeXP(
 export function queuePendingOfflineActivity(
   uid: string | null | undefined,
   source: string,
-  sourceId: string
+  sourceId: string,
+  progressionEpoch?: number
 ): SystemPopupState {
   const state = loadSystemPopupState(uid);
   if (!source || !sourceId) return state;
@@ -591,9 +593,14 @@ export function queuePendingOfflineActivity(
   if (existing.includes(key) || (state.processedSourceKeys ?? []).includes(key)) {
     return state;
   }
+  const nextEpochs = { ...(state.pendingOfflineSourceEpochs ?? {}) };
+  if (typeof progressionEpoch === 'number' && Number.isInteger(progressionEpoch) && progressionEpoch >= 1) {
+    nextEpochs[key] = progressionEpoch;
+  }
   const next: SystemPopupState = {
     ...state,
     pendingOfflineSources: [...existing, key].slice(-200),
+    pendingOfflineSourceEpochs: nextEpochs,
     updatedAt: new Date().toISOString(),
   };
   saveSystemPopupState(next);
@@ -1218,10 +1225,16 @@ export function removePendingOfflineActivity(
   const canonicalKey = normalizeCanonicalPopupSourceKey(source, sourceId);
   const prev = state.pendingOfflineSources ?? [];
   const filtered = prev.filter((k) => k !== sourceKey && k !== canonicalKey);
-  if (filtered.length === prev.length) return state;
+  const prevEpochs = state.pendingOfflineSourceEpochs ?? {};
+  const hasEpochToClean = sourceKey in prevEpochs || canonicalKey in prevEpochs;
+  if (filtered.length === prev.length && !hasEpochToClean) return state;
+  const nextEpochs = { ...prevEpochs };
+  delete nextEpochs[sourceKey];
+  delete nextEpochs[canonicalKey];
   const next: SystemPopupState = {
     ...state,
     pendingOfflineSources: filtered,
+    pendingOfflineSourceEpochs: nextEpochs,
     updatedAt: new Date().toISOString(),
   };
   saveSystemPopupState(next);

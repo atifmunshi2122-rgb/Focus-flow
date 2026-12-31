@@ -4,6 +4,7 @@
  */
 
 import { api } from '../../lib/api.ts';
+import { runGuestProgressionResetMigration } from './guestProgressionReset.ts';
 import type { AwardXPRequest, AwardXPResponse } from './types.ts';
 import {
   buildStableProgressionEventId,
@@ -50,6 +51,7 @@ export type UnifiedOutboxStatus =
   | 'applied'
   | 'duplicate'
   | 'ineligible'
+  | 'stale_epoch'
   | 'retryable_failure'
   | 'blocked';
 
@@ -59,8 +61,9 @@ export interface UnifiedEventApiResponse {
   retryable: boolean;
   error?: string;
   data: {
-    status: 'applied' | 'duplicate' | 'ineligible';
+    status: 'applied' | 'duplicate' | 'ineligible' | 'stale_epoch';
     reason?: string;
+    progressionEpoch?: number;
     xpAwarded: number;
     coinsAwarded: number;
     profile: UnifiedServerHydrationSnapshot | null;
@@ -118,6 +121,7 @@ export function getPendingProgressionRetries(
 ): PendingProgressionRetryItem[] {
   if (typeof localStorage === 'undefined') return [];
   const safeUid = uid?.trim() || 'usr_guest';
+  runGuestProgressionResetMigration(safeUid);
   try {
     const raw = localStorage.getItem(retryStorageKey(safeUid));
     if (!raw) return [];
@@ -252,6 +256,22 @@ async function deliverUnifiedEventOnce(params: {
       };
     }
 
+    if (res.statusCode === 409) {
+      if (res.data?.profile && res.data.profile.ownerUid === params.uid) {
+        saveUnifiedServerSnapshot(params.uid, res.data.profile);
+        saveCachedAuthoritativeStudyXp(params.uid, res.data.profile.overallXp, {
+          allowLowerServerCorrection: true,
+        });
+      }
+      return {
+        failedUnifiedServer: false,
+        unifiedAttempts: attempts,
+        unifiedStatus: 'stale_epoch',
+        unifiedLastErrorCode: 'HTTP_409_STALE_EPOCH',
+        unifiedError: res.error || 'Progression event belongs to a pre-reset epoch and was discarded.',
+      };
+    }
+
     if (res.retryable && attempts < MAX_UNIFIED_RETRY_ATTEMPTS) {
       return {
         failedUnifiedServer: true,
@@ -382,7 +402,10 @@ export async function dispatchAndTrackProgressionEvent(
         );
       const waitingOnLegacyAwardRetry = legacyAwardReq !== null && !report.studyRpg.ok;
 
-      if (mirroredByAwardRoute) {
+      if (report.studyRpg.reason === 'stale_epoch') {
+        unifiedStatus = 'stale_epoch';
+        failedUnifiedServer = false;
+      } else if (mirroredByAwardRoute) {
         unifiedStatus = report.studyRpg.data?.awarded ? 'applied' : 'duplicate';
         const prevProfile = loadUnifiedServerSnapshot(uid);
         const mappedMirrorEvent = mapVerifiedEventToUnifiedEvent(event);
@@ -519,10 +542,14 @@ export async function retryPendingProgressionEvents(
 
       const shouldRetryUnified =
         Boolean(item.failedUnifiedServer) &&
+        report.studyRpg.reason !== 'stale_epoch' &&
         !isGuestOrLocalUid(uid) &&
         (!options?.awardXPFn || Boolean(options?.unifiedEventFn));
 
-      if (shouldRetryUnified) {
+      if (report.studyRpg.reason === 'stale_epoch') {
+        unifiedStatus = 'stale_epoch';
+        failedUnifiedServer = false;
+      } else if (shouldRetryUnified) {
         const mapped = item.unifiedEvent ?? mapVerifiedEventToUnifiedEvent(item.event);
         if (mapped) {
           const deliverFn: UnifiedEventDeliveryFn =
@@ -598,6 +625,12 @@ export async function emitVerifiedProgressionEvent(
           : (params.occurredAt || new Date().toISOString()).slice(0, 10))
       : undefined;
 
+  const snapshotEpoch = loadUnifiedServerSnapshot(uid)?.progressionEpoch;
+  const progressionEpoch =
+    typeof snapshotEpoch === 'number' && Number.isInteger(snapshotEpoch) && snapshotEpoch >= 1
+      ? snapshotEpoch
+      : 1;
+
   const event: VerifiedProgressionEvent = {
     eventId: buildStableProgressionEventId(params.eventType, uid, params.sourceRecordId, suffix),
     ownerUid: uid,
@@ -606,6 +639,7 @@ export async function emitVerifiedProgressionEvent(
     sourceRecordId: params.sourceRecordId,
     occurredAt: params.occurredAt || new Date().toISOString(),
     evidence: params.evidence,
+    progressionEpoch,
     schemaVersion: 1,
   };
 

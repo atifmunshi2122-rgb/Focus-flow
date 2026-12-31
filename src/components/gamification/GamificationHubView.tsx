@@ -813,10 +813,17 @@ export const GamificationHubView: React.FC = () => {
   );
 
   useEffect(() => {
-    if (typeof serverComparableXp === 'number' && serverComparableXp > 0) {
-      saveCachedAuthoritativeStudyXp(currentUserId, serverComparableXp);
+    if (
+      !loading &&
+      typeof serverComparableXp === 'number' &&
+      Number.isFinite(serverComparableXp) &&
+      serverComparableXp >= 0
+    ) {
+      saveCachedAuthoritativeStudyXp(currentUserId, serverComparableXp, {
+        allowLowerServerCorrection: true,
+      });
     }
-  }, [currentUserId, serverComparableXp]);
+  }, [currentUserId, loading, serverComparableXp]);
 
   useEffect(() => {
     setLbPage(1);

@@ -290,19 +290,29 @@ function allocateTargetPaise(totalTargetPaise, ratioA, uidA, uidB) {
     [uidB]: shareB
   };
 }
+function isVaultMemberActive(member, vault) {
+  if (member.status === "active") return true;
+  if (member.status == null) {
+    return !Array.isArray(vault.memberUids) || vault.memberUids.includes(member.uid);
+  }
+  return false;
+}
 function computeMemberContributionStats(vault, members, contributions) {
   const stats = {};
   const activeContributions = contributions.filter((c) => c.status === "active");
-  const uidA = vault.memberUids[0] || "";
-  const uidB = vault.memberUids[1] || "";
-  const ratioA = vault.targetRatio[uidA] ?? 50;
-  const targets = uidA && uidB ? allocateTargetPaise(vault.targetPaise, ratioA, uidA, uidB) : { [uidA]: vault.targetPaise };
+  const activeMembers = members.filter((m) => m && m.uid && isVaultMemberActive(m, vault));
+  const uidA = activeMembers[0]?.uid || (Array.isArray(vault.memberUids) ? vault.memberUids[0] : "") || "";
+  const uidB = activeMembers.length >= 2 ? activeMembers[1]?.uid || (Array.isArray(vault.memberUids) ? vault.memberUids[1] : "") || "" : "";
+  const rawRatioA = uidA && vault.targetRatio && typeof vault.targetRatio[uidA] === "number" ? vault.targetRatio[uidA] : 50;
+  const ratioA = Number.isFinite(rawRatioA) ? Math.max(0, Math.min(100, rawRatioA)) : 50;
+  const targets = uidA && uidB ? allocateTargetPaise(vault.targetPaise, ratioA, uidA, uidB) : uidA ? { [uidA]: vault.targetPaise } : {};
   for (const member of members) {
     const memberContribs = activeContributions.filter((c) => c.contributedByUid === member.uid);
     const totalPaise = memberContribs.reduce((acc, c) => acc + c.amountPaise, 0);
-    const targetSharePaise = targets[member.uid] || Math.floor(vault.targetPaise / Math.max(1, members.length));
-    const targetRatioPercent = vault.targetRatio[member.uid] ?? 50;
-    const progressPercent = targetSharePaise > 0 ? Math.min(100, Math.round(totalPaise / targetSharePaise * 100)) : 100;
+    const isActive = isVaultMemberActive(member, vault);
+    const targetSharePaise = isActive ? targets[member.uid] ?? 0 : 0;
+    const targetRatioPercent = !isActive ? 0 : activeMembers.length <= 1 ? 100 : member.uid === uidA ? ratioA : 100 - ratioA;
+    const progressPercent = isActive && targetSharePaise > 0 && Number.isFinite(totalPaise) ? Math.min(100, Math.round(totalPaise / targetSharePaise * 100)) : 0;
     stats[member.uid] = {
       uid: member.uid,
       name: member.name,
@@ -316,27 +326,54 @@ function computeMemberContributionStats(vault, members, contributions) {
   return stats;
 }
 function computeVaultSettlement(members, expenses, settlements) {
-  const activeMembers = (members || []).filter((m) => m.status === "active");
-  if (activeMembers.length < 2) return null;
-  const memberA = activeMembers[0];
-  const memberB = activeMembers[1];
-  const activeExpenses = expenses.filter((e) => e.status === "active");
+  const uniqueActiveMembers = [];
+  const seenUids = /* @__PURE__ */ new Set();
+  for (const m of members || []) {
+    if (m && m.status === "active" && m.uid && !seenUids.has(m.uid)) {
+      seenUids.add(m.uid);
+      uniqueActiveMembers.push(m);
+    }
+  }
+  if (uniqueActiveMembers.length !== 2) return null;
+  const memberA = uniqueActiveMembers[0];
+  const memberB = uniqueActiveMembers[1];
+  const activeExpenses = (expenses || []).filter(
+    (e) => e && e.status === "active" && Number.isSafeInteger(e.amountPaise) && e.amountPaise > 0
+  );
   let paidByA = 0;
   let paidByB = 0;
   let shareOfA = 0;
   let shareOfB = 0;
+  const unresolvedExpenseIds = [];
   for (const exp of activeExpenses) {
-    if (exp.paidByUid === memberA.uid) {
-      paidByA += exp.amountPaise;
-    } else if (exp.paidByUid === memberB.uid) {
-      paidByB += exp.amountPaise;
+    if (exp.paidByUid !== memberA.uid && exp.paidByUid !== memberB.uid) {
+      continue;
     }
-    shareOfA += exp.memberShares[memberA.uid] || 0;
-    shareOfB += exp.memberShares[memberB.uid] || 0;
+    const rawA = exp.memberShares && typeof exp.memberShares[memberA.uid] === "number" ? exp.memberShares[memberA.uid] : -1;
+    const rawB = exp.memberShares && typeof exp.memberShares[memberB.uid] === "number" ? exp.memberShares[memberB.uid] : -1;
+    const hasValidCompleteShares = Number.isSafeInteger(rawA) && rawA >= 0 && Number.isSafeInteger(rawB) && rawB >= 0 && rawA + rawB === exp.amountPaise;
+    if (hasValidCompleteShares) {
+      if (exp.paidByUid === memberA.uid) paidByA += exp.amountPaise;
+      else paidByB += exp.amountPaise;
+      shareOfA += rawA;
+      shareOfB += rawB;
+    } else if (exp.splitMode === "equal") {
+      if (exp.paidByUid === memberA.uid) paidByA += exp.amountPaise;
+      else paidByB += exp.amountPaise;
+      const half = Math.floor(exp.amountPaise / 2);
+      const rem = exp.amountPaise - half * 2;
+      const fallbackA = half + (exp.paidByUid === memberA.uid ? rem : 0);
+      const fallbackB = exp.amountPaise - fallbackA;
+      shareOfA += fallbackA;
+      shareOfB += fallbackB;
+    } else {
+      unresolvedExpenseIds.push(exp.id);
+    }
   }
   let settledByAtoB = 0;
   let settledByBtoA = 0;
-  for (const s of settlements) {
+  for (const s of settlements || []) {
+    if (!s || !Number.isSafeInteger(s.amountPaise) || s.amountPaise <= 0) continue;
     if (s.fromUid === memberA.uid && s.toUid === memberB.uid) {
       settledByAtoB += s.amountPaise;
     } else if (s.fromUid === memberB.uid && s.toUid === memberA.uid) {
@@ -374,7 +411,9 @@ function computeVaultSettlement(members, expenses, settlements) {
     debtorName,
     creditorUid,
     creditorName,
-    settled: netBalancePaise === 0
+    settled: netBalancePaise === 0,
+    unresolvedExpenseCount: unresolvedExpenseIds.length,
+    unresolvedExpenseIds
   };
 }
 function splitExpense(amountPaise, splitMode, uidA, uidB, ratioA = 50, customShares) {
@@ -422,7 +461,18 @@ function buildVaultSummary(vault, members, contributions, expenses = [], settlem
   const memberStats = computeMemberContributionStats(vault, members, contributions);
   const settlement = computeVaultSettlement(members, expenses, settlements);
   const milestones = computeMilestones(vault.targetPaise, totalContributedPaise, activities);
-  const recentActivity = [...activities].sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 20);
+  const recentActivity = [...activities].sort((a, b) => {
+    const tsA = typeof a.timestamp === "string" ? a.timestamp : "";
+    const tsB = typeof b.timestamp === "string" ? b.timestamp : "";
+    const cmp = tsB.localeCompare(tsA);
+    return cmp !== 0 ? cmp : String(b.id || "").localeCompare(String(a.id || ""));
+  }).slice(0, 30);
+  const reversedContributionIds = Array.from(
+    new Set(contributions.filter((c) => c && c.status === "reversed" && c.id).map((c) => c.id))
+  );
+  const reversedExpenseIds = Array.from(
+    new Set(expenses.filter((e) => e && e.status === "reversed" && e.id).map((e) => e.id))
+  );
   return {
     vault,
     members,
@@ -432,7 +482,9 @@ function buildVaultSummary(vault, members, contributions, expenses = [], settlem
     memberStats,
     settlement,
     milestones,
-    recentActivity
+    recentActivity,
+    reversedContributionIds,
+    reversedExpenseIds
   };
 }
 var init_vaultIntelligence = __esm({
@@ -3378,7 +3430,8 @@ var init_db = __esm({
           title: "Contribution Added",
           description: `${user.name || "Member"} contributed ${formatCurrency(contribution.amountPaise, vault.currency)}`,
           amountPaise: contribution.amountPaise,
-          timestamp: nowIso
+          timestamp: nowIso,
+          metadata: { contributionId: contribution.id }
         });
         vault.updatedAt = nowIso;
         this.save();
@@ -3388,10 +3441,14 @@ var init_db = __esm({
         this.ensureJointVaultsArrays();
         const vault = (this.db.jointVaults || []).find((v) => v.id === vaultId);
         if (!vault || !vault.memberUids.includes(userId)) throw new Error("Unauthorized");
+        if (vault.status !== "active") throw new Error("Cannot reverse contribution in an archived vault");
         const contribution = (this.db.vaultContributions || []).find(
           (c) => c.id === contributionId && c.vaultId === vaultId
         );
         if (!contribution) throw new Error("Contribution not found");
+        if (contribution.contributedByUid !== userId) {
+          throw new Error("Only the original contributor can reverse this contribution");
+        }
         if (contribution.status !== "active") throw new Error("Contribution is already reversed");
         const nowIso = (/* @__PURE__ */ new Date()).toISOString();
         contribution.status = "reversed";
@@ -3407,7 +3464,8 @@ var init_db = __esm({
           title: "Contribution Reversed",
           description: `Contribution of ${formatCurrency(contribution.amountPaise, vault.currency)} was reversed: ${contribution.reversalReason}`,
           amountPaise: contribution.amountPaise,
-          timestamp: nowIso
+          timestamp: nowIso,
+          metadata: { contributionId: contribution.id }
         });
         vault.updatedAt = nowIso;
         this.save();
@@ -3417,10 +3475,15 @@ var init_db = __esm({
         this.ensureJointVaultsArrays();
         const vault = (this.db.jointVaults || []).find((v) => v.id === vaultId);
         if (!vault) throw new Error("Vault not found");
+        if (vault.status !== "active") throw new Error("Cannot add expense to an archived vault");
         if (!vault.memberUids.includes(user.id)) throw new Error("Unauthorized");
         if (vault.memberUids.length < 2) throw new Error("Joint expenses require 2 active members");
-        if (!data.amountPaise || !Number.isInteger(data.amountPaise) || data.amountPaise <= 0) {
-          throw new Error("Expense amount must be a positive integer in paise");
+        if (!data.amountPaise || !Number.isSafeInteger(data.amountPaise) || data.amountPaise <= 0 || data.amountPaise > 1e11) {
+          throw new Error("Expense amount must be a valid positive integer in paise");
+        }
+        const desc = typeof data.description === "string" ? data.description.trim() : "";
+        if (!desc || desc.length > 256) {
+          throw new Error("Expense description must be between 1 and 256 characters");
         }
         const uidA = vault.memberUids[0];
         const uidB = vault.memberUids[1];
@@ -3451,23 +3514,29 @@ var init_db = __esm({
           title: "Joint Expense Recorded",
           description: `${user.name || "Member"} paid ${formatCurrency(expense.amountPaise, vault.currency)} for "${expense.description}"`,
           amountPaise: expense.amountPaise,
-          timestamp: nowIso
+          timestamp: nowIso,
+          metadata: { expenseId: expense.id }
         });
         vault.updatedAt = nowIso;
         this.save();
         return expense;
       }
-      reverseVaultExpense(vaultId, expenseId, userId) {
+      reverseVaultExpense(vaultId, expenseId, userId, reason) {
         this.ensureJointVaultsArrays();
         const vault = (this.db.jointVaults || []).find((v) => v.id === vaultId);
         if (!vault || !vault.memberUids.includes(userId)) throw new Error("Unauthorized");
+        if (vault.status !== "active") throw new Error("Cannot reverse expense in an archived vault");
         const expense = (this.db.vaultExpenses || []).find((e) => e.id === expenseId && e.vaultId === vaultId);
         if (!expense) throw new Error("Expense not found");
+        if (expense.paidByUid !== userId) {
+          throw new Error("Only the original payer can reverse this expense");
+        }
         if (expense.status !== "active") throw new Error("Expense is already reversed");
         const nowIso = (/* @__PURE__ */ new Date()).toISOString();
         expense.status = "reversed";
         expense.reversedAt = nowIso;
         expense.reversedByUid = userId;
+        expense.reversalReason = reason ? reason.trim().slice(0, 512) : "Reversed by member";
         this.db.vaultActivities.push({
           id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           vaultId,
@@ -3477,7 +3546,8 @@ var init_db = __esm({
           title: "Joint Expense Reversed",
           description: `Expense "${expense.description}" of ${formatCurrency(expense.amountPaise, vault.currency)} was reversed`,
           amountPaise: expense.amountPaise,
-          timestamp: nowIso
+          timestamp: nowIso,
+          metadata: { expenseId: expense.id }
         });
         vault.updatedAt = nowIso;
         this.save();
@@ -3487,25 +3557,58 @@ var init_db = __esm({
         this.ensureJointVaultsArrays();
         const vault = (this.db.jointVaults || []).find((v) => v.id === vaultId);
         if (!vault) throw new Error("Vault not found");
-        if (!vault.memberUids.includes(fromUser.id)) throw new Error("Unauthorized");
-        if (!vault.memberUids.includes(data.toUid)) throw new Error("Recipient must be a vault member");
+        if (vault.status !== "active") throw new Error("Cannot record settlement on an archived vault");
+        const members = (this.db.vaultMembers || []).filter((m) => m.vaultId === vaultId && m.status === "active");
+        const uniqueActiveUids = Array.from(new Set(members.map((m) => m.uid)));
+        if (uniqueActiveUids.length !== 2) {
+          throw new Error("Settlements require exactly 2 distinct active members");
+        }
+        if (!uniqueActiveUids.includes(fromUser.id)) throw new Error("Unauthorized");
+        if (!uniqueActiveUids.includes(data.toUid)) throw new Error("Recipient must be an active vault member");
         if (fromUser.id === data.toUid) {
           throw new Error("Cannot record a settlement payment to yourself");
         }
-        if (!data.amountPaise || !Number.isInteger(data.amountPaise) || data.amountPaise <= 0) {
-          throw new Error("Settlement amount must be a positive integer in paise");
+        if (!data.amountPaise || !Number.isSafeInteger(data.amountPaise) || data.amountPaise <= 0 || data.amountPaise > 1e11) {
+          throw new Error("Settlement amount must be a positive safe integer in paise");
+        }
+        const reqId = typeof data.requestId === "string" && data.requestId.trim() ? data.requestId.trim() : void 0;
+        const deterministicId = reqId ? `vstl_${crypto2.createHash("sha256").update(`${vaultId}:${fromUser.id}:${reqId}`).digest("hex").slice(0, 20)}` : `vstl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        if (reqId) {
+          const existing = (this.db.vaultSettlements || []).find(
+            (s) => s.vaultId === vaultId && s.id === deterministicId
+          );
+          if (existing) return existing;
+        }
+        const expenses = (this.db.vaultExpenses || []).filter((e) => e.vaultId === vaultId);
+        const settlements = (this.db.vaultSettlements || []).filter((s) => s.vaultId === vaultId);
+        const calc = computeVaultSettlement(members, expenses, settlements);
+        if (calc && (calc.unresolvedExpenseCount || 0) > 0) {
+          const err = new Error("Cannot record settlement while legacy expenses require share review (needs_review).");
+          err.code = "NEEDS_REVIEW_EXPENSES";
+          err.status = 409;
+          throw err;
+        }
+        if (!calc || calc.settled || calc.netBalancePaise === 0) {
+          throw new Error("Vault has no outstanding debt to settle");
+        }
+        if (calc.debtorUid !== fromUser.id || calc.creditorUid !== data.toUid) {
+          throw new Error("Only the current debtor can record a settlement to the creditor");
+        }
+        const outstandingPaise = Math.abs(calc.netBalancePaise);
+        if (data.amountPaise > outstandingPaise) {
+          throw new Error(`Settlement amount (${data.amountPaise}) exceeds outstanding debt (${outstandingPaise})`);
         }
         const nowIso = (/* @__PURE__ */ new Date()).toISOString();
         const settlement = {
-          id: `vstl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          id: deterministicId,
           vaultId,
           fromUid: fromUser.id,
           fromName: fromUser.name || "Member",
           toUid: data.toUid,
-          toName: data.toName || "Partner",
+          toName: data.toName || calc.creditorName || "Partner",
           amountPaise: data.amountPaise,
           date: data.date || getTodayDateString(DEFAULT_TIMEZONE),
-          notes: (data.notes || "Settlement payment").trim(),
+          notes: (data.notes || "Settlement payment").trim().slice(0, 512),
           createdAt: nowIso
         };
         this.db.vaultSettlements.push(settlement);
@@ -3847,101 +3950,485 @@ var init_db = __esm({
   }
 });
 
-// server/vaultBackendService.ts
-var vaultBackendService_exports = {};
-__export(vaultBackendService_exports, {
-  PRODUCTION_DATABASE_ID: () => PRODUCTION_DATABASE_ID,
-  PRODUCTION_PROJECT_ID: () => PRODUCTION_PROJECT_ID,
-  VaultBackendService: () => VaultBackendService,
-  VaultServiceError: () => VaultServiceError,
-  __setServiceAccountForTesting: () => __setServiceAccountForTesting,
-  getGoogleOAuthAccessToken: () => getGoogleOAuthAccessToken,
-  parseServiceAccountString: () => parseServiceAccountString,
-  resolveFirestoreDatabaseId: () => resolveFirestoreDatabaseId,
-  resolveProjectId: () => resolveProjectId,
-  resolveServiceAccount: () => resolveServiceAccount,
-  vaultBackendService: () => vaultBackendService
-});
-import crypto3 from "crypto";
-import fs2 from "fs";
-import path2 from "path";
-function __setServiceAccountForTesting(sa) {
-  testingOverrideServiceAccount = sa;
-  cachedAccessToken = null;
-  cachedServiceAccount = null;
-}
-function parseServiceAccountString(raw) {
-  if (!raw || typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  let parsed = null;
+// server/security.ts
+function isValidUpstashUrl(rawUrl) {
   try {
-    parsed = JSON.parse(trimmed);
-  } catch {
-    try {
-      const cleanB64 = trimmed.replace(/\s+/g, "");
-      const decoded = Buffer.from(cleanB64, "base64").toString("utf-8");
-      parsed = JSON.parse(decoded);
-    } catch {
-      console.warn("[vaultBackendService] Failed to parse service account JSON from environment");
-      return null;
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === "https:") return true;
+    if (parsed.protocol === "http:" && process.env.NODE_ENV !== "production" && (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")) {
+      return true;
     }
+    return false;
+  } catch {
+    return false;
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return null;
-  }
-  const client_email = typeof parsed.client_email === "string" ? parsed.client_email.trim() : "";
-  let private_key = typeof parsed.private_key === "string" ? parsed.private_key : "";
-  const project_id = typeof parsed.project_id === "string" && parsed.project_id.trim() ? parsed.project_id.trim() : resolveFirebaseProjectIdFallback();
-  if (!client_email || !private_key) {
-    console.warn("[vaultBackendService] Service account JSON missing required fields (client_email or private_key)");
-    return null;
-  }
-  if (private_key.includes("\\n")) {
-    private_key = private_key.replace(/\\n/g, "\n");
-  }
+}
+function createUpstashRedisStore(restUrl, restToken, timeoutMs = 1500) {
+  const baseUrl = restUrl.replace(/\/+$/, "");
   return {
-    client_email,
-    private_key,
-    project_id
+    async increment(key, windowMs) {
+      const safeWindowMs = Math.max(1e3, Math.round(windowMs));
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const resp = await fetch(`${baseUrl}/pipeline`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${restToken}`,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify([
+            ["EVAL", ATOMIC_INCR_PEXPIRE_LUA, "1", key, String(safeWindowMs)]
+          ]),
+          signal: controller.signal
+        });
+        if (!resp.ok) {
+          throw new Error(`Redis REST status ${resp.status}`);
+        }
+        const data = await resp.json();
+        if (!Array.isArray(data) || data.length === 0) {
+          throw new Error("Redis REST malformed pipeline response");
+        }
+        const first = data[0];
+        if (first?.error) {
+          throw new Error("Redis REST command error");
+        }
+        if (!Array.isArray(first?.result) || first.result.length < 2) {
+          throw new Error("Redis REST malformed EVAL tuple");
+        }
+        const count = Number(first.result[0]);
+        const pttl = Number(first.result[1]);
+        if (!Number.isFinite(count) || count < 1 || !Number.isFinite(pttl)) {
+          throw new Error("Redis REST non-numeric counter/ttl");
+        }
+        const effectiveTtlMs = pttl > 0 ? pttl : safeWindowMs;
+        return { count, resetAt: Date.now() + Math.max(1e3, effectiveTtlMs) };
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
   };
 }
-function resolveServiceAccount() {
-  if (testingOverrideServiceAccount !== void 0) {
-    return testingOverrideServiceAccount;
+function getSharedRateLimitStore() {
+  if (cachedSharedStore !== void 0) return cachedSharedStore;
+  const url = process.env.UPSTASH_REDIS_REST_URL?.trim();
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
+  if (url && token && isValidUpstashUrl(url)) {
+    cachedSharedStore = createUpstashRedisStore(url, token);
+    return cachedSharedStore;
   }
-  if (cachedServiceAccount) return cachedServiceAccount;
-  const candidates = [
-    process.env.FIREBASE_SERVICE_ACCOUNT_JSON,
-    process.env.FIREBASE_SERVICE_ACCOUNT,
-    process.env.FIREBASE_SERVICE_ACCOUNT_KEY,
-    process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON,
-    process.env.FIREBASE_ADMIN_CREDENTIALS,
-    process.env.FIREBASE_SERVICE_ACCOUNT_BASE64
-  ];
-  for (const envVal of candidates) {
-    const parsed = parseServiceAccountString(envVal);
-    if (parsed) {
-      cachedServiceAccount = parsed;
-      return cachedServiceAccount;
-    }
-  }
-  const credPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
-  if (credPath && fs2.existsSync(credPath)) {
-    try {
-      const raw = fs2.readFileSync(credPath, "utf-8");
-      const parsed = parseServiceAccountString(raw);
-      if (parsed) {
-        cachedServiceAccount = parsed;
-        return cachedServiceAccount;
-      }
-    } catch {
-      console.warn("[vaultBackendService] Failed to read credentials file from GOOGLE_APPLICATION_CREDENTIALS");
-    }
+  cachedSharedStore = null;
+  if (!warnedMissingSharedStore && (process.env.NODE_ENV === "production" || process.env.VERCEL === "1")) {
+    warnedMissingSharedStore = true;
+    console.warn(
+      "[Security] Shared rate-limit store (UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN) is not configured or invalid. Using per-instance in-memory Map fallback."
+    );
   }
   return null;
 }
-function resolveFirebaseProjectIdFallback() {
+function getRateLimitStoreStatus() {
+  const store = getSharedRateLimitStore();
+  if (!store) {
+    return {
+      status: "not_configured",
+      configured: false,
+      fallbackCount: sharedStoreFallbackCount,
+      lastErrorAt: sharedStoreLastErrorAt
+    };
+  }
+  let status = "shared";
+  if (sharedStoreConsecutiveFailures >= 3) {
+    status = "unavailable";
+  } else if (sharedStoreDegraded) {
+    status = "degraded";
+  }
+  return {
+    status,
+    configured: true,
+    fallbackCount: sharedStoreFallbackCount,
+    lastErrorAt: sharedStoreLastErrorAt
+  };
+}
+function incrementInMemory(key, windowMs) {
+  const now = Date.now();
+  let record = rateLimitMap.get(key);
+  if (!record || now > record.resetAt) {
+    if (rateLimitMap.size >= 1e4) {
+      for (const [k, v] of rateLimitMap.entries()) {
+        if (now > v.resetAt) rateLimitMap.delete(k);
+      }
+      if (rateLimitMap.size >= 1e4) {
+        const oldestKey = rateLimitMap.keys().next().value;
+        if (oldestKey) rateLimitMap.delete(oldestKey);
+      }
+    }
+    record = {
+      count: 1,
+      resetAt: now + windowMs
+    };
+    rateLimitMap.set(key, record);
+  } else {
+    record.count += 1;
+  }
+  return { count: record.count, resetAt: record.resetAt };
+}
+function configureTrustProxy(app2, trustProxyEnv) {
+  if (!trustProxyEnv || trustProxyEnv.trim() === "" || trustProxyEnv === "false" || trustProxyEnv === "0") {
+    app2.set("trust proxy", false);
+    return false;
+  }
+  const trimmed = trustProxyEnv.trim();
+  if (trimmed.toLowerCase() === "true") {
+    app2.set("trust proxy", true);
+    return true;
+  }
+  if (/^[+-]?\d+$/.test(trimmed)) {
+    const hops = parseInt(trimmed, 10);
+    if (!isNaN(hops) && hops > 0) {
+      app2.set("trust proxy", hops);
+      return hops;
+    }
+    app2.set("trust proxy", false);
+    return false;
+  }
+  try {
+    app2.set("trust proxy", trimmed);
+    return trimmed;
+  } catch (err) {
+    console.warn(
+      `[Security] Warning: Invalid TRUST_PROXY configuration "${trimmed}" (${err instanceof Error ? err.message : String(err)}). Failing safely to trust proxy = false.`
+    );
+    app2.set("trust proxy", false);
+    return false;
+  }
+}
+function resolveClientIp(req) {
+  const trustProxySetting = req.app?.get ? req.app.get("trust proxy") : false;
+  const isProxyTrusted = Boolean(trustProxySetting);
+  let rawIp;
+  if (isProxyTrusted && req.ip) {
+    rawIp = req.ip;
+  } else {
+    rawIp = req.socket?.remoteAddress;
+  }
+  if (!rawIp) {
+    rawIp = req.ip || "unknown_client";
+  }
+  if (rawIp.startsWith("::ffff:")) {
+    rawIp = rawIp.slice(7);
+  }
+  return rawIp;
+}
+function rateLimiter(options = {}) {
+  const windowMs = options.windowMs || 6e4;
+  const maxRequests = options.maxRequests || 300;
+  const message = options.message || "Too many requests. Please slow down and try again.";
+  const keyPrefix = options.keyPrefix || "rl:global";
+  const failurePolicy = options.failurePolicy || "local_fallback";
+  return (req, res, next) => {
+    const authUser = req.auth?.userId;
+    const clientIp = resolveClientIp(req);
+    const key = authUser ? `${keyPrefix}:usr:${authUser}:${req.method}` : `${keyPrefix}:ip:${clientIp}:${req.method}`;
+    const applyResult = (record, effectiveLimit, storeMode) => {
+      const remaining = Math.max(0, effectiveLimit - record.count);
+      const resetSeconds = Math.max(1, Math.ceil((record.resetAt - Date.now()) / 1e3));
+      res.setHeader("X-RateLimit-Limit", effectiveLimit);
+      res.setHeader("X-RateLimit-Remaining", remaining);
+      res.setHeader("X-RateLimit-Reset", resetSeconds);
+      res.setHeader("X-RateLimit-Store", storeMode);
+      if (record.count > effectiveLimit) {
+        res.status(429).json({
+          error: message,
+          retryAfterSeconds: resetSeconds
+        });
+        return;
+      }
+      next();
+    };
+    const store = options.store ?? getSharedRateLimitStore();
+    if (!store) {
+      if (failurePolicy === "fail_closed") {
+        res.setHeader("X-RateLimit-Store", "unavailable");
+        res.status(503).json({
+          error: "Rate limit service temporarily unavailable. Please retry shortly.",
+          code: "RATE_LIMIT_STORE_UNAVAILABLE"
+        });
+        return;
+      }
+      if (failurePolicy === "strict_local_fallback") {
+        const strictLimit = Math.max(1, Math.floor(maxRequests / 2));
+        applyResult(incrementInMemory(key, windowMs), strictLimit, "local_fallback_strict");
+        return;
+      }
+      applyResult(incrementInMemory(key, windowMs), maxRequests, "local_fallback");
+      return;
+    }
+    store.increment(key, windowMs).then((result) => {
+      sharedStoreDegraded = false;
+      sharedStoreConsecutiveFailures = 0;
+      applyResult(result, maxRequests, "shared");
+    }).catch((err) => {
+      sharedStoreDegraded = true;
+      sharedStoreConsecutiveFailures += 1;
+      sharedStoreFallbackCount += 1;
+      sharedStoreLastErrorAt = (/* @__PURE__ */ new Date()).toISOString();
+      console.warn(
+        "[Security] Shared rate-limit store failed:",
+        JSON.stringify(
+          sanitizeLogData({
+            routeClass: options.routeClass || "general",
+            failurePolicy,
+            error: err instanceof Error ? err.message : String(err)
+          })
+        )
+      );
+      if (failurePolicy === "fail_closed") {
+        res.setHeader("X-RateLimit-Store", "unavailable");
+        res.status(503).json({
+          error: "Rate limit service temporarily unavailable. Please retry shortly.",
+          code: "RATE_LIMIT_STORE_UNAVAILABLE"
+        });
+        return;
+      }
+      if (failurePolicy === "strict_local_fallback") {
+        const strictLimit = Math.max(1, Math.floor(maxRequests / 2));
+        applyResult(incrementInMemory(key, windowMs), strictLimit, "local_fallback_strict");
+        return;
+      }
+      applyResult(incrementInMemory(key, windowMs), maxRequests, "local_fallback");
+    });
+  };
+}
+function securityHeaders(req, res, next) {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
+  const host = String(req.headers.host || "");
+  const isProdNonPreview = process.env.NODE_ENV === "production" && !/\.run\.app(?::\d+)?$/i.test(host);
+  if (isProdNonPreview) {
+    res.setHeader("X-Frame-Options", "SAMEORIGIN");
+    res.setHeader(
+      "Content-Security-Policy",
+      "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://accounts.google.com https://www.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' blob: https: wss:; frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://docs.google.com; frame-ancestors 'self';"
+    );
+  } else {
+    res.setHeader("Content-Security-Policy", "base-uri 'self'; object-src 'none';");
+  }
+  res.setHeader("X-XSS-Protection", "1; mode=block");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
+  if (process.env.NODE_ENV === "production") {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
+  next();
+}
+function isSensitiveLogKey(key) {
+  const lower = key.toLowerCase();
+  if (SENSITIVE_KEY_EXACT.has(lower)) return true;
+  if (lower === "auth" || lower.startsWith("auth_") || lower.endsWith("_auth") || lower.includes("password") || lower.includes("secret") || lower.includes("token") || lower.includes("authorization") || lower.includes("credential") || lower.includes("apikey") || lower.includes("api_key") || lower.includes("privatekey") || lower.includes("private_key") || lower.includes("creditcard") || lower.includes("cardnumber")) {
+    return true;
+  }
+  return false;
+}
+function sanitizeLogData(data, seen = /* @__PURE__ */ new WeakSet()) {
+  if (!data || typeof data !== "object") return data;
+  if (seen.has(data)) return "[CIRCULAR_REF]";
+  seen.add(data);
+  if (Array.isArray(data)) return data.map((item) => sanitizeLogData(item, seen));
+  const clean = {};
+  for (const [key, value] of Object.entries(data)) {
+    if (isSensitiveLogKey(key)) {
+      clean[key] = "[REDACTED_SECRET]";
+    } else if (typeof value === "object" && value !== null) {
+      clean[key] = sanitizeLogData(value, seen);
+    } else {
+      clean[key] = value;
+    }
+  }
+  return clean;
+}
+function corsHandler(req, res, next) {
+  const origin = req.headers.origin;
+  const allowedOriginsEnv = process.env.ALLOWED_ORIGINS;
+  const appUrl = process.env.APP_URL;
+  const requestHost = req.headers.host;
+  let sameHostOrigin = false;
+  if (origin && requestHost) {
+    try {
+      const parsedOrigin = new URL(origin);
+      const trustProxySetting = req.app?.get ? req.app.get("trust proxy") : false;
+      const isProxyTrusted = Boolean(trustProxySetting);
+      const forwardedProtoRaw = typeof req.headers["x-forwarded-proto"] === "string" ? req.headers["x-forwarded-proto"].split(",")[0].trim().toLowerCase() : void 0;
+      let expectedScheme;
+      if (typeof req.protocol === "string" && req.protocol) {
+        expectedScheme = req.protocol.toLowerCase();
+      } else if (isProxyTrusted && (forwardedProtoRaw === "http" || forwardedProtoRaw === "https")) {
+        expectedScheme = forwardedProtoRaw;
+      } else if (req.socket && typeof req.socket.encrypted === "boolean") {
+        expectedScheme = req.socket.encrypted ? "https" : "http";
+      } else if (!/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(requestHost)) {
+        expectedScheme = "https";
+      }
+      const protocolMatches = expectedScheme ? parsedOrigin.protocol === `${expectedScheme}:` : parsedOrigin.protocol === "http:" || parsedOrigin.protocol === "https:";
+      sameHostOrigin = parsedOrigin.host === requestHost && protocolMatches;
+    } catch {
+      sameHostOrigin = false;
+    }
+  }
+  const isExtensionConnectPath = typeof req.path === "string" && (req.path.startsWith("/wellbeing/connect/") || req.path.startsWith("/api/wellbeing/connect/"));
+  let isAllowed = false;
+  let isWildcardCors = false;
+  let omitCredentials = false;
+  if (!origin || sameHostOrigin) {
+    isAllowed = true;
+  } else if (isExtensionConnectPath && origin.startsWith("chrome-extension://")) {
+    isAllowed = true;
+    omitCredentials = true;
+  } else if (allowedOriginsEnv && allowedOriginsEnv.trim() !== "") {
+    const list = allowedOriginsEnv.split(",").map((o) => o.trim()).filter(Boolean);
+    if (list.includes(origin)) {
+      isAllowed = true;
+    } else if (list.includes("*")) {
+      isAllowed = true;
+      isWildcardCors = true;
+    }
+  } else if (appUrl && appUrl.trim() !== "") {
+    try {
+      const trimmedAppUrl = appUrl.trim();
+      const normalizedAppUrl = trimmedAppUrl.startsWith("http://") || trimmedAppUrl.startsWith("https://") ? trimmedAppUrl : `https://${trimmedAppUrl}`;
+      const appOrigin = new URL(normalizedAppUrl).origin;
+      isAllowed = origin === trimmedAppUrl || origin === appOrigin;
+    } catch {
+      isAllowed = false;
+    }
+  } else if (process.env.NODE_ENV !== "production") {
+    isAllowed = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+  }
+  if (origin && isAllowed) {
+    if (isWildcardCors) {
+      res.setHeader("Access-Control-Allow-Origin", "*");
+    } else {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      if (!omitCredentials) {
+        res.setHeader("Access-Control-Allow-Credentials", "true");
+      }
+      res.setHeader("Vary", "Origin");
+    }
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+    res.setHeader(
+      "Access-Control-Allow-Headers",
+      "Content-Type, Authorization, x-demo-session, x-user-id, x-google-access-token, x-request-id, X-Wellbeing-Device-Token, X-CSRF-Token, X-Requested-With, Accept, Accept-Version"
+    );
+    res.setHeader("Access-Control-Max-Age", "86400");
+  }
+  if (req.method === "OPTIONS") {
+    res.status(204).end();
+    return;
+  }
+  next();
+}
+function errorHandler(err, req, res, _next) {
+  const reqCtx = req[/* @__PURE__ */ Symbol.for("focusflow.requestContext")];
+  const requestId = reqCtx?.requestId;
+  const sanitized = sanitizeLogData(
+    err instanceof Error ? { ...requestId ? { requestId } : {}, message: err.message, stack: err.stack } : { ...requestId ? { requestId } : {}, error: err }
+  );
+  console.error("[API Error]", JSON.stringify(sanitized));
+  if (res.headersSent) return;
+  const isProd = process.env.NODE_ENV === "production";
+  const errorMessage = err instanceof Error ? err.message : "Internal Server Error";
+  res.status(500).json({
+    error: isProd ? "Internal Server Error" : errorMessage,
+    ...requestId ? { requestId } : {},
+    timestamp: (/* @__PURE__ */ new Date()).toISOString()
+  });
+}
+var rateLimitMap, cleanupTimer, ATOMIC_INCR_PEXPIRE_LUA, cachedSharedStore, warnedMissingSharedStore, sharedStoreDegraded, sharedStoreConsecutiveFailures, sharedStoreFallbackCount, sharedStoreLastErrorAt, rateLimitPresets, SENSITIVE_KEY_EXACT, sanitizeForLogging;
+var init_security = __esm({
+  "server/security.ts"() {
+    rateLimitMap = /* @__PURE__ */ new Map();
+    cleanupTimer = setInterval(() => {
+      const now = Date.now();
+      for (const [key, record] of rateLimitMap.entries()) {
+        if (now > record.resetAt) {
+          rateLimitMap.delete(key);
+        }
+      }
+    }, 3e5);
+    if (cleanupTimer.unref) {
+      cleanupTimer.unref();
+    }
+    ATOMIC_INCR_PEXPIRE_LUA = 'local c = redis.call("INCR", KEYS[1]); local t = redis.call("PTTL", KEYS[1]); if c == 1 or t < 0 then redis.call("PEXPIRE", KEYS[1], ARGV[1]); t = tonumber(ARGV[1]); end; return {c, t}';
+    warnedMissingSharedStore = false;
+    sharedStoreDegraded = false;
+    sharedStoreConsecutiveFailures = 0;
+    sharedStoreFallbackCount = 0;
+    sharedStoreLastErrorAt = null;
+    rateLimitPresets = {
+      auth: {
+        keyPrefix: "rl:auth",
+        windowMs: 6e4,
+        maxRequests: 20,
+        routeClass: "sensitive",
+        failurePolicy: "strict_local_fallback",
+        message: "Too many authentication attempts. Please wait a minute and try again."
+      },
+      aiChat: {
+        keyPrefix: "rl:ai",
+        windowMs: 6e4,
+        maxRequests: 20,
+        routeClass: "sensitive",
+        failurePolicy: "strict_local_fallback",
+        message: "AI chat rate limit exceeded. Please wait a moment before sending another message."
+      },
+      publicCallback: {
+        keyPrefix: "rl:callback",
+        windowMs: 6e4,
+        maxRequests: 30,
+        routeClass: "public_callback",
+        failurePolicy: "strict_local_fallback",
+        message: "Too many callback requests. Please wait a minute and try again."
+      },
+      inviteAccept: {
+        keyPrefix: "rl:invite",
+        windowMs: 6e4,
+        maxRequests: 10,
+        routeClass: "sensitive",
+        failurePolicy: "strict_local_fallback",
+        message: "Too many invitation acceptance attempts. Please wait a minute and try again."
+      }
+    };
+    SENSITIVE_KEY_EXACT = /* @__PURE__ */ new Set([
+      "token",
+      "accesstoken",
+      "refreshtoken",
+      "idtoken",
+      "password",
+      "passwd",
+      "secret",
+      "clientsecret",
+      "authorization",
+      "cookie",
+      "set-cookie",
+      "apikey",
+      "api_key",
+      "privatekey",
+      "private_key",
+      "creditcard",
+      "cardnumber",
+      "cvv",
+      "cvc",
+      "credential",
+      "credentials"
+    ]);
+    sanitizeForLogging = sanitizeLogData;
+  }
+});
+
+// server/auth.ts
+import crypto3 from "crypto";
+import fs2 from "fs";
+import path2 from "path";
+function resolveServerFirebaseProjectId() {
   const isVercel = process.env.VERCEL === "1" || Boolean(process.env.VERCEL_ENV);
   const vercelEnv = (process.env.VERCEL_ENV || "").trim().toLowerCase();
   const appEnv = (process.env.APP_ENV || process.env.VITE_APP_ENV || "").trim().toLowerCase();
@@ -4006,17 +4493,597 @@ function resolveFirebaseProjectIdFallback() {
     }
     return explicitProjId;
   }
-  if (explicitProjId) return explicitProjId;
-  if (nodeEnv === "test") return "test-rules-project";
+  if (explicitProjId) {
+    return explicitProjId;
+  }
+  if (nodeEnv === "test") {
+    return "test-rules-project";
+  }
   try {
     const cfgPath = path2.resolve(process.cwd(), "firebase-applet-config.json");
     if (fs2.existsSync(cfgPath)) {
       const parsed = JSON.parse(fs2.readFileSync(cfgPath, "utf-8"));
-      if (parsed.projectId) return parsed.projectId;
+      if (parsed.projectId) {
+        return parsed.projectId;
+      }
     }
   } catch {
   }
   return PRODUCTION_PROJECT_ID;
+}
+function resolveFirebaseProjectId() {
+  if (cachedProjectId && process.env.NODE_ENV !== "test") return cachedProjectId;
+  const resolved = resolveServerFirebaseProjectId();
+  if (process.env.NODE_ENV !== "test") {
+    cachedProjectId = resolved;
+  }
+  return resolved;
+}
+async function getGooglePublicCerts(forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && Object.keys(certCache.certs).length > 0 && now < certCache.expiresAt) {
+    return certCache.certs;
+  }
+  if (certFetchInFlight) {
+    return certFetchInFlight;
+  }
+  if (forceRefresh && Object.keys(certCache.certs).length > 0 && now - lastCertForceRefreshMs < 6e4) {
+    return certCache.certs;
+  }
+  if (forceRefresh) {
+    lastCertForceRefreshMs = now;
+  }
+  const fetchPromise = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1e4);
+    try {
+      const response = await fetch(GOOGLE_CERTS_URL, { signal: controller.signal });
+      if (!response.ok) {
+        throw new Error(`Failed to fetch Google public certificates (${response.status})`);
+      }
+      const certs = await response.json();
+      const cacheControl = response.headers.get("cache-control") || "";
+      const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+      const ttlMs = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) * 1e3 : 3600 * 1e3;
+      certCache = {
+        certs,
+        expiresAt: Date.now() + ttlMs
+      };
+      return certs;
+    } finally {
+      clearTimeout(timer);
+      certFetchInFlight = null;
+    }
+  })();
+  certFetchInFlight = fetchPromise;
+  return fetchPromise;
+}
+function decodeBase64UrlJson(segment) {
+  const normalized = segment.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = normalized.padEnd(normalized.length + (4 - normalized.length % 4) % 4, "=");
+  return JSON.parse(Buffer.from(padded, "base64").toString("utf-8"));
+}
+function decodeBase64UrlBuffer(segment) {
+  const normalized = segment.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = normalized.padEnd(normalized.length + (4 - normalized.length % 4) % 4, "=");
+  return Buffer.from(padded, "base64");
+}
+async function verifyFirebaseIdToken(token) {
+  const parts = token.split(".");
+  if (parts.length !== 3) {
+    throw new Error("Malformed JWT");
+  }
+  const [headerB64, payloadB64, sigB64] = parts;
+  const header = decodeBase64UrlJson(headerB64);
+  const payload = decodeBase64UrlJson(payloadB64);
+  const isProduction = process.env.NODE_ENV === "production";
+  const isEmulatorEnv = Boolean(process.env.FIRESTORE_EMULATOR_HOST) || Boolean(process.env.FIREBASE_AUTH_EMULATOR_HOST) || process.env.NODE_ENV === "test" || process.env.ALLOW_EMULATOR_AUTH === "true";
+  if (header.alg === "none" && !sigB64) {
+    if (isProduction) {
+      throw new Error("Unsigned tokens are strictly forbidden in production");
+    }
+    if (!isEmulatorEnv) {
+      throw new Error("Emulator tokens are only permitted when Firebase emulator host is configured");
+    }
+    const projectId2 = resolveFirebaseProjectId();
+    const nowSec2 = Math.floor(Date.now() / 1e3);
+    const validAuds = /* @__PURE__ */ new Set([
+      projectId2,
+      "test-rules-project",
+      "focus-flow-by-atif",
+      "seismic-codex-m01dl"
+    ]);
+    if (payload.aud && !validAuds.has(payload.aud)) {
+      throw new Error("Token audience mismatch");
+    }
+    if (!payload.sub || typeof payload.sub !== "string" || payload.sub.length > 128) {
+      throw new Error("Invalid token subject");
+    }
+    if (typeof payload.exp === "number" && payload.exp <= nowSec2 - 30) {
+      throw new Error("Token expired");
+    }
+    return {
+      userId: payload.sub,
+      email: typeof payload.email === "string" ? payload.email : void 0,
+      name: typeof payload.name === "string" ? payload.name : void 0,
+      avatarUrl: typeof payload.picture === "string" ? payload.picture : void 0,
+      isGuest: payload.sub.startsWith("gst_") || Boolean(payload.isGuest)
+    };
+  }
+  if (header.alg !== "RS256" || !header.kid) {
+    throw new Error("Unsupported JWT algorithm or missing key ID");
+  }
+  let certs = await getGooglePublicCerts(false);
+  let pem = certs[header.kid];
+  if (!pem) {
+    certs = await getGooglePublicCerts(true);
+    pem = certs[header.kid];
+  }
+  if (!pem) {
+    throw new Error("Signing certificate not found for token key ID");
+  }
+  const verifier = crypto3.createVerify("RSA-SHA256");
+  verifier.update(`${headerB64}.${payloadB64}`);
+  verifier.end();
+  const signatureValid = verifier.verify(pem, decodeBase64UrlBuffer(sigB64));
+  if (!signatureValid) {
+    throw new Error("Invalid JWT signature");
+  }
+  const projectId = resolveFirebaseProjectId();
+  const nowSec = Math.floor(Date.now() / 1e3);
+  if (payload.aud !== projectId) {
+    throw new Error("Token audience mismatch");
+  }
+  if (payload.iss !== `https://securetoken.google.com/${projectId}`) {
+    throw new Error("Token issuer mismatch");
+  }
+  if (!payload.sub || typeof payload.sub !== "string" || payload.sub.length > 128) {
+    throw new Error("Invalid token subject");
+  }
+  if (typeof payload.exp !== "number" || payload.exp <= nowSec - 30) {
+    throw new Error("Token expired");
+  }
+  if (typeof payload.iat !== "number" || payload.iat > nowSec + 300) {
+    throw new Error("Token issued in the future");
+  }
+  if (typeof payload.auth_time === "number" && payload.auth_time > nowSec + 300) {
+    throw new Error("Token auth_time in the future");
+  }
+  return {
+    userId: payload.sub,
+    email: typeof payload.email === "string" ? payload.email : void 0,
+    name: typeof payload.name === "string" ? payload.name : void 0,
+    avatarUrl: typeof payload.picture === "string" ? payload.picture : void 0,
+    isGuest: false
+  };
+}
+function checkPublicSheetRateLimit(clientIp) {
+  const now = Date.now();
+  const entry = publicSheetIpHits.get(clientIp);
+  if (!entry || now >= entry.resetAt) {
+    if (publicSheetIpHits.size > 5e3) publicSheetIpHits.clear();
+    publicSheetIpHits.set(clientIp, { count: 1, resetAt: now + 6e4 });
+    return true;
+  }
+  if (entry.count >= 25) {
+    return false;
+  }
+  entry.count += 1;
+  return true;
+}
+async function requireUserContext(req, res, next) {
+  if (req.auth) {
+    next();
+    return;
+  }
+  const isProduction = process.env.NODE_ENV === "production";
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
+    const token = authHeader.slice("Bearer ".length).trim();
+    if (!token) {
+      res.status(401).json({ error: "Missing authentication bearer token", code: "AUTH_REQUIRED" });
+      return;
+    }
+    try {
+      const verified = await verifyFirebaseIdToken(token);
+      req.auth = verified;
+      const claimedUid = req.headers["x-user-id"];
+      if (typeof claimedUid === "string" && claimedUid.trim() && claimedUid.trim() !== verified.userId) {
+        res.status(403).json({ error: "Tenant isolation violation: x-user-id does not match verified token subject" });
+        return;
+      }
+      next();
+      return;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Unauthorized";
+      res.status(401).json({ error: `Authentication failed: ${message}`, code: "AUTH_REQUIRED" });
+      return;
+    }
+  }
+  const isPublicSheetHubRequest = req.path === "/sheet-hub/sample-semester3" || req.path === "/sheet-hub/sample-semester3/" || (req.path === "/sheet-hub/inspect" || req.path === "/sheet-hub/inspect/") && req.body?.publicAccess === true || (req.path === "/sheet-hub/pull" || req.path === "/sheet-hub/pull/") && req.body?.publicAccess === true;
+  if (isPublicSheetHubRequest) {
+    const clientIp = resolveClientIp(req) || "localhost";
+    const pubHash = crypto3.createHash("sha256").update(`pub:${clientIp}`).digest("hex").slice(0, 16);
+    if (!checkPublicSheetRateLimit(clientIp)) {
+      res.status(429).json({ error: "Too many public sheet requests. Please wait a minute.", code: "RATE_LIMITED" });
+      return;
+    }
+    req.auth = {
+      userId: `gst_pub_${pubHash}`,
+      email: "guest@focusflow.local",
+      isGuest: true
+    };
+    next();
+    return;
+  }
+  if (process.env.REQUIRE_AUTH === "true" || isProduction && process.env.ALLOW_GUEST !== "true") {
+    res.status(401).json({ error: "Authentication required", code: "AUTH_REQUIRED" });
+    return;
+  }
+  const demoSessionHeader = req.headers["x-demo-session"];
+  let demoSessionId;
+  if (typeof demoSessionHeader === "string" && GUEST_ID_REGEX.test(demoSessionHeader.trim())) {
+    demoSessionId = demoSessionHeader.trim();
+  } else if (!isProduction && process.env.DEMO_MODE === "shared") {
+    demoSessionId = "usr_atif_default";
+  } else {
+    const clientIp = resolveClientIp(req) || "localhost";
+    const clientUa = req.headers["user-agent"] || "generic";
+    const hash = crypto3.createHash("sha256").update(`${clientIp}:${clientUa}`).digest("hex").slice(0, 16);
+    demoSessionId = `gst_${hash}`;
+  }
+  req.auth = {
+    userId: demoSessionId,
+    isGuest: true
+  };
+  next();
+}
+var GOOGLE_CERTS_URL, GUEST_ID_REGEX, PRODUCTION_PROJECT_ID, cachedProjectId, certCache, certFetchInFlight, lastCertForceRefreshMs, publicSheetIpHits;
+var init_auth = __esm({
+  "server/auth.ts"() {
+    init_security();
+    GOOGLE_CERTS_URL = "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com";
+    GUEST_ID_REGEX = /^gst_[a-zA-Z0-9_-]{8,64}$/;
+    PRODUCTION_PROJECT_ID = "focus-flow-by-atif";
+    cachedProjectId = null;
+    certCache = {
+      certs: {},
+      expiresAt: 0
+    };
+    certFetchInFlight = null;
+    lastCertForceRefreshMs = 0;
+    publicSheetIpHits = /* @__PURE__ */ new Map();
+  }
+});
+
+// server/firebaseAdmin.ts
+import { getApps, initializeApp, cert, applicationDefault, deleteApp } from "firebase-admin/app";
+import { getFirestore } from "firebase-admin/firestore";
+import { getMessaging } from "firebase-admin/messaging";
+import fs3 from "fs";
+import path3 from "path";
+function normalizePrivateKey(rawKey) {
+  if (typeof rawKey !== "string") return null;
+  let key = rawKey.trim();
+  if (key.includes("\\n")) {
+    key = key.replace(/\\n/g, "\n");
+  }
+  return key;
+}
+function parseAndValidateServiceAccount(rawObj, expectedProjectId) {
+  if (!rawObj || typeof rawObj !== "object" || Array.isArray(rawObj)) {
+    console.warn("[FirebaseAdmin] Malformed service account payload: expected a JSON object.");
+    return null;
+  }
+  const obj = rawObj;
+  const credProjectId = typeof obj.project_id === "string" ? obj.project_id.trim() : null;
+  const clientEmail = typeof obj.client_email === "string" ? obj.client_email.trim() : null;
+  const normalizedKey = normalizePrivateKey(obj.private_key);
+  if (credProjectId && expectedProjectId && credProjectId !== expectedProjectId) {
+    throw new Error(
+      `[FIREBASE_CREDENTIAL_PROJECT_MISMATCH] Service Account credential project_id ('${credProjectId}') does not match expected server project ('${expectedProjectId}'). Cross-project credential usage is strictly forbidden.`
+    );
+  }
+  if (!clientEmail || !clientEmail.includes("@") || !clientEmail.includes("gserviceaccount.com")) {
+    console.warn("[FirebaseAdmin] Service account credential is missing a valid client_email address.");
+    return null;
+  }
+  if (!normalizedKey || !normalizedKey.includes("BEGIN PRIVATE KEY")) {
+    console.warn("[FirebaseAdmin] Service account credential is missing a valid PEM private_key.");
+    return null;
+  }
+  const normalizedObj = {
+    ...obj,
+    project_id: credProjectId || expectedProjectId,
+    client_email: clientEmail,
+    private_key: normalizedKey
+  };
+  return {
+    credentialObj: normalizedObj,
+    metadata: {
+      clientEmail,
+      projectId: credProjectId || expectedProjectId,
+      hasCredential: true,
+      source: "none"
+      // Set by caller
+    }
+  };
+}
+function getFirebaseAdminApp() {
+  if (initializedApp) {
+    return initializedApp;
+  }
+  const existingApps = getApps();
+  if (existingApps.length > 0 && existingApps[0]) {
+    initializedApp = existingApps[0];
+    return initializedApp;
+  }
+  const projectId = resolveServerFirebaseProjectId();
+  let credential = null;
+  let source = "none";
+  let clientEmail = null;
+  const rawEnvJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+  const rawEnvKey = process.env.FIREBASE_SERVICE_ACCOUNT_KEY?.trim();
+  const candidateEnv = rawEnvJson || rawEnvKey;
+  const envSource = rawEnvJson ? "env_json" : "env_key";
+  if (candidateEnv) {
+    try {
+      if (candidateEnv.startsWith("{")) {
+        const parsed = JSON.parse(candidateEnv);
+        const result = parseAndValidateServiceAccount(parsed, projectId);
+        if (result) {
+          credential = cert(result.credentialObj);
+          source = envSource;
+          clientEmail = result.metadata.clientEmail;
+        }
+      } else {
+        const resolvedPath = path3.resolve(process.cwd(), candidateEnv);
+        if (fs3.existsSync(resolvedPath)) {
+          const fileContent = JSON.parse(fs3.readFileSync(resolvedPath, "utf8"));
+          const result = parseAndValidateServiceAccount(fileContent, projectId);
+          if (result) {
+            credential = cert(result.credentialObj);
+            source = "file";
+            clientEmail = result.metadata.clientEmail;
+          }
+        } else {
+          console.warn("[FirebaseAdmin] Service account file path specified in environment does not exist.");
+        }
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith("[FIREBASE_CREDENTIAL_PROJECT_MISMATCH]")) {
+        throw err;
+      }
+      console.warn("[FirebaseAdmin] Failed to parse service account credential from environment. Verify valid JSON.");
+    }
+  }
+  const isGcpRuntime = Boolean(
+    process.env.GOOGLE_APPLICATION_CREDENTIALS || process.env.K_SERVICE || process.env.GAE_SERVICE || process.env.FUNCTION_NAME
+  );
+  if (!credential && isGcpRuntime) {
+    try {
+      credential = applicationDefault();
+      source = "adc";
+    } catch {
+      source = "project_id_only";
+    }
+  } else if (!credential) {
+    source = "project_id_only";
+  }
+  activeMetadata = {
+    clientEmail,
+    projectId,
+    hasCredential: Boolean(credential),
+    source
+  };
+  const appOptions = {
+    projectId,
+    ...credential ? { credential } : {}
+  };
+  initializedApp = initializeApp(appOptions);
+  return initializedApp;
+}
+function getAdminFirestore() {
+  const app2 = getFirebaseAdminApp();
+  const db = getFirestore(app2);
+  try {
+    db.settings({ ignoreUndefinedProperties: true });
+  } catch {
+  }
+  return db;
+}
+function getAdminMessaging() {
+  const app2 = getFirebaseAdminApp();
+  return getMessaging(app2);
+}
+function hasServiceAccountCredentials() {
+  getFirebaseAdminApp();
+  return activeMetadata.hasCredential && activeMetadata.source !== "project_id_only";
+}
+var initializedApp, activeMetadata;
+var init_firebaseAdmin = __esm({
+  "server/firebaseAdmin.ts"() {
+    init_auth();
+    initializedApp = null;
+    activeMetadata = {
+      clientEmail: null,
+      projectId: null,
+      hasCredential: false,
+      source: "none"
+    };
+  }
+});
+
+// server/vaultBackendService.ts
+var vaultBackendService_exports = {};
+__export(vaultBackendService_exports, {
+  PRODUCTION_DATABASE_ID: () => PRODUCTION_DATABASE_ID,
+  PRODUCTION_PROJECT_ID: () => PRODUCTION_PROJECT_ID2,
+  VaultBackendService: () => VaultBackendService,
+  VaultServiceError: () => VaultServiceError,
+  __setServiceAccountForTesting: () => __setServiceAccountForTesting,
+  getGoogleOAuthAccessToken: () => getGoogleOAuthAccessToken,
+  parseServiceAccountString: () => parseServiceAccountString,
+  resolveFirestoreDatabaseId: () => resolveFirestoreDatabaseId,
+  resolveProjectId: () => resolveProjectId,
+  resolveServiceAccount: () => resolveServiceAccount,
+  vaultBackendService: () => vaultBackendService
+});
+import crypto4 from "crypto";
+import fs4 from "fs";
+import path4 from "path";
+function __setServiceAccountForTesting(sa) {
+  testingOverrideServiceAccount = sa;
+  cachedAccessToken = null;
+  cachedServiceAccount = null;
+}
+function parseServiceAccountString(raw) {
+  if (!raw || typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  let parsed = null;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    try {
+      const cleanB64 = trimmed.replace(/\s+/g, "");
+      const decoded = Buffer.from(cleanB64, "base64").toString("utf-8");
+      parsed = JSON.parse(decoded);
+    } catch {
+      console.warn("[vaultBackendService] Failed to parse service account JSON from environment");
+      return null;
+    }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return null;
+  }
+  const client_email = typeof parsed.client_email === "string" ? parsed.client_email.trim() : "";
+  let private_key = typeof parsed.private_key === "string" ? parsed.private_key : "";
+  const project_id = typeof parsed.project_id === "string" && parsed.project_id.trim() ? parsed.project_id.trim() : resolveFirebaseProjectIdFallback();
+  if (!client_email || !private_key) {
+    console.warn("[vaultBackendService] Service account JSON missing required fields (client_email or private_key)");
+    return null;
+  }
+  if (private_key.includes("\\n")) {
+    private_key = private_key.replace(/\\n/g, "\n");
+  }
+  return {
+    client_email,
+    private_key,
+    project_id
+  };
+}
+function resolveServiceAccount() {
+  if (testingOverrideServiceAccount !== void 0) {
+    return testingOverrideServiceAccount;
+  }
+  if (cachedServiceAccount) return cachedServiceAccount;
+  const candidates = [
+    process.env.FIREBASE_SERVICE_ACCOUNT_JSON,
+    process.env.FIREBASE_SERVICE_ACCOUNT,
+    process.env.FIREBASE_SERVICE_ACCOUNT_KEY,
+    process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON,
+    process.env.FIREBASE_ADMIN_CREDENTIALS,
+    process.env.FIREBASE_SERVICE_ACCOUNT_BASE64
+  ];
+  for (const envVal of candidates) {
+    const parsed = parseServiceAccountString(envVal);
+    if (parsed) {
+      cachedServiceAccount = parsed;
+      return cachedServiceAccount;
+    }
+  }
+  const credPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+  if (credPath && fs4.existsSync(credPath)) {
+    try {
+      const raw = fs4.readFileSync(credPath, "utf-8");
+      const parsed = parseServiceAccountString(raw);
+      if (parsed) {
+        cachedServiceAccount = parsed;
+        return cachedServiceAccount;
+      }
+    } catch {
+      console.warn("[vaultBackendService] Failed to read credentials file from GOOGLE_APPLICATION_CREDENTIALS");
+    }
+  }
+  return null;
+}
+function resolveFirebaseProjectIdFallback() {
+  const isVercel = process.env.VERCEL === "1" || Boolean(process.env.VERCEL_ENV);
+  const vercelEnv = (process.env.VERCEL_ENV || "").trim().toLowerCase();
+  const appEnv = (process.env.APP_ENV || process.env.VITE_APP_ENV || "").trim().toLowerCase();
+  const nodeEnv = (process.env.NODE_ENV || "").trim().toLowerCase();
+  const backendProjId = process.env.FIREBASE_PROJECT_ID;
+  const frontendProjId = process.env.VITE_FIREBASE_PROJECT_ID;
+  if (backendProjId && frontendProjId && backendProjId !== frontendProjId) {
+    throw new Error(
+      `[CONFIG_DISAGREEMENT] Backend FIREBASE_PROJECT_ID (${backendProjId}) does not match frontend VITE_FIREBASE_PROJECT_ID (${frontendProjId})`
+    );
+  }
+  const explicitProjId = backendProjId || frontendProjId;
+  if (vercelEnv && appEnv) {
+    if (vercelEnv === "preview" && appEnv === "production") {
+      throw new Error(
+        "[CONFIG_CONFLICT] Vercel environment ('preview') conflicts with APP_ENV ('production'). Preview deployment cannot be overridden to production."
+      );
+    }
+    if (vercelEnv === "production" && appEnv === "preview") {
+      throw new Error(
+        "[CONFIG_CONFLICT] Vercel environment ('production') conflicts with APP_ENV ('preview'). Conflicting environment flags are strictly forbidden."
+      );
+    }
+  }
+  if (isVercel) {
+    if (!vercelEnv || vercelEnv !== "production" && vercelEnv !== "preview" && vercelEnv !== "development") {
+      throw new Error(
+        `[VERCEL_ENVIRONMENT_UNRECOGNIZED] Running on Vercel deployment but VERCEL_ENV is missing or unrecognized ('${vercelEnv}'). Cannot safely determine deployment tier.`
+      );
+    }
+    if (vercelEnv === "preview") {
+      if (!explicitProjId) {
+        throw new Error(
+          "[PREVIEW_STAGING_CONFIG_MISSING] Vercel Preview requires explicit Staging FIREBASE_PROJECT_ID or VITE_FIREBASE_PROJECT_ID. Automatic fallback to Production Firebase is blocked."
+        );
+      }
+      if (explicitProjId === PRODUCTION_PROJECT_ID2 || explicitProjId === "focus-flow-by-atif" || explicitProjId === "seismic-codex-m01dl" || explicitProjId === "gen-lang-client-0390447756") {
+        throw new Error(
+          `[STAGING_DATA_SAFETY_VIOLATION] Preview deployment cannot use Production Firebase Project (${explicitProjId}). Preview must use a dedicated Staging Firebase Project.`
+        );
+      }
+      return explicitProjId;
+    }
+    if (vercelEnv === "production") {
+      if (explicitProjId) return explicitProjId;
+      return PRODUCTION_PROJECT_ID2;
+    }
+    if (vercelEnv === "development" && explicitProjId) {
+      return explicitProjId;
+    }
+  }
+  if (appEnv === "preview") {
+    if (!explicitProjId) {
+      throw new Error(
+        "[PREVIEW_STAGING_CONFIG_MISSING] Preview requires explicit Staging FIREBASE_PROJECT_ID or VITE_FIREBASE_PROJECT_ID. Automatic fallback to Production Firebase is blocked."
+      );
+    }
+    if (explicitProjId === PRODUCTION_PROJECT_ID2 || explicitProjId === "focus-flow-by-atif" || explicitProjId === "seismic-codex-m01dl" || explicitProjId === "gen-lang-client-0390447756") {
+      throw new Error(
+        `[STAGING_DATA_SAFETY_VIOLATION] Preview deployment cannot use Production Firebase Project (${explicitProjId}). Preview must use a dedicated Staging Firebase Project.`
+      );
+    }
+    return explicitProjId;
+  }
+  if (explicitProjId) return explicitProjId;
+  if (nodeEnv === "test") return "test-rules-project";
+  try {
+    const cfgPath = path4.resolve(process.cwd(), "firebase-applet-config.json");
+    if (fs4.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs4.readFileSync(cfgPath, "utf-8"));
+      if (parsed.projectId) return parsed.projectId;
+    }
+  } catch {
+  }
+  return PRODUCTION_PROJECT_ID2;
 }
 function resolveFirestoreDatabaseId() {
   const isVercel = process.env.VERCEL === "1" || Boolean(process.env.VERCEL_ENV);
@@ -4067,9 +5134,9 @@ function resolveFirestoreDatabaseId() {
     return explicitDb;
   }
   try {
-    const cfgPath = path2.resolve(process.cwd(), "firebase-applet-config.json");
-    if (fs2.existsSync(cfgPath)) {
-      const parsed = JSON.parse(fs2.readFileSync(cfgPath, "utf-8"));
+    const cfgPath = path4.resolve(process.cwd(), "firebase-applet-config.json");
+    if (fs4.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs4.readFileSync(cfgPath, "utf-8"));
       if (parsed.firestoreDatabaseId) return parsed.firestoreDatabaseId;
     }
   } catch {
@@ -4097,7 +5164,7 @@ async function getGoogleOAuthAccessToken(sa) {
   const headerB64 = Buffer.from(JSON.stringify(header)).toString("base64url");
   const payloadB64 = Buffer.from(JSON.stringify(payload)).toString("base64url");
   const unsignedToken = `${headerB64}.${payloadB64}`;
-  const signer = crypto3.createSign("RSA-SHA256");
+  const signer = crypto4.createSign("RSA-SHA256");
   signer.update(unsignedToken);
   signer.end();
   const signature = signer.sign(sa.private_key, "base64url");
@@ -4221,10 +5288,11 @@ async function commitFirestoreTransaction(token, baseUrl, transactionId, writes)
   }
   return await res.json();
 }
-var VaultServiceError, cachedServiceAccount, cachedAccessToken, testingOverrideServiceAccount, PRODUCTION_PROJECT_ID, PRODUCTION_DATABASE_ID, VaultBackendService, vaultBackendService;
+var VaultServiceError, cachedServiceAccount, cachedAccessToken, testingOverrideServiceAccount, PRODUCTION_PROJECT_ID2, PRODUCTION_DATABASE_ID, VaultBackendService, vaultBackendService;
 var init_vaultBackendService = __esm({
   "server/vaultBackendService.ts"() {
     init_db();
+    init_firebaseAdmin();
     init_vaultIntelligence();
     VaultServiceError = class extends Error {
       constructor(message, status = 400, code = "VAULT_ERROR") {
@@ -4237,7 +5305,7 @@ var init_vaultBackendService = __esm({
     cachedServiceAccount = null;
     cachedAccessToken = null;
     testingOverrideServiceAccount = void 0;
-    PRODUCTION_PROJECT_ID = "focus-flow-by-atif";
+    PRODUCTION_PROJECT_ID2 = "focus-flow-by-atif";
     PRODUCTION_DATABASE_ID = "(default)";
     VaultBackendService = class {
       isFirestoreConfigured() {
@@ -4890,6 +5958,54 @@ var init_vaultBackendService = __esm({
         if (user.isGuest) {
           return dbService.reverseVaultExpense(vaultId, expenseId, user.id);
         }
+        if (process.env.FIRESTORE_EMULATOR_HOST) {
+          const adminDb = getAdminFirestore();
+          const vRef = adminDb.collection("sharedVaults").doc(vaultId);
+          const eRef = vRef.collection("expenses").doc(expenseId);
+          return adminDb.runTransaction(async (tx) => {
+            const vSnap = await tx.get(vRef);
+            if (!vSnap.exists) throw new VaultServiceError("Vault not found", 404, "VAULT_NOT_FOUND");
+            const vData = vSnap.data() || {};
+            const members = Array.isArray(vData.memberUids) ? vData.memberUids : [];
+            if (!members.includes(user.id)) {
+              throw new VaultServiceError("User is not an active member of this vault", 403, "NOT_A_MEMBER");
+            }
+            if (vData.status !== "active") {
+              throw new VaultServiceError("Cannot reverse expenses in an archived or inactive vault", 400, "VAULT_NOT_ACTIVE");
+            }
+            const eSnap = await tx.get(eRef);
+            if (!eSnap.exists) throw new VaultServiceError("Expense not found", 404, "EXPENSE_NOT_FOUND");
+            const eData = eSnap.data() || {};
+            if (eData.paidByUid !== user.id) {
+              throw new VaultServiceError("Only the member who paid this expense can reverse it", 403, "FORBIDDEN");
+            }
+            if (eData.status === "reversed") {
+              throw new VaultServiceError("Expense has already been reversed", 400, "ALREADY_REVERSED");
+            }
+            const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+            const activityId = `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+            const actRef = vRef.collection("activity").doc(activityId);
+            tx.update(eRef, {
+              status: "reversed",
+              reversedAt: nowIso,
+              reversedByUid: user.id,
+              reversalReason: reason || "Reversed by member",
+              updatedAt: nowIso
+            });
+            tx.set(actRef, {
+              id: activityId,
+              vaultId,
+              actorUid: user.id,
+              actorName: "Member",
+              type: "expense_reversed",
+              title: "Joint Expense Reversed",
+              description: reason || "Expense was reversed",
+              timestamp: nowIso,
+              metadata: { expenseId }
+            });
+            return { ...eData, status: "reversed", reversedAt: nowIso, reversedByUid: user.id };
+          });
+        }
         const sa = this.ensureConfigured(user.isGuest);
         const token = await getGoogleOAuthAccessToken(sa);
         const projectId = resolveProjectId(sa);
@@ -4912,6 +6028,10 @@ var init_vaultBackendService = __esm({
           if (!memberUids.includes(user.id)) {
             await rollbackFirestoreTransaction(token, baseUrl, txId);
             throw new VaultServiceError("User is not an active member of this vault", 403, "NOT_A_MEMBER");
+          }
+          if (vaultData.status !== "active") {
+            await rollbackFirestoreTransaction(token, baseUrl, txId);
+            throw new VaultServiceError("Cannot reverse expenses in an archived or inactive vault", 400, "VAULT_NOT_ACTIVE");
           }
           const expenseRes = await fetch(
             `${baseUrl}/sharedVaults/${vaultId}/expenses/${expenseId}?transaction=${encodeURIComponent(txId)}`,
@@ -4958,7 +6078,8 @@ var init_vaultBackendService = __esm({
                   type: { stringValue: "expense_reversed" },
                   title: { stringValue: "Joint Expense Reversed" },
                   description: { stringValue: reason || "Expense was reversed" },
-                  timestamp: { stringValue: nowIso }
+                  timestamp: { stringValue: nowIso },
+                  metadata: { mapValue: { fields: { expenseId: { stringValue: expenseId } } } }
                 }
               }
             }
@@ -5001,6 +6122,7 @@ var init_vaultBackendService = __esm({
             const allDocs = [];
             let pageToken = "";
             let pages = 0;
+            const maxPages = 1e3;
             do {
               const qs = pageToken ? `?pageSize=100&pageToken=${encodeURIComponent(pageToken)}` : "?pageSize=100";
               const res = await fetch(`${baseUrl}/sharedVaults/${vaultId}/${col}${qs}`, {
@@ -5018,7 +6140,14 @@ var init_vaultBackendService = __esm({
               }
               pageToken = typeof data.nextPageToken === "string" ? data.nextPageToken : "";
               pages++;
-            } while (pageToken && pages < 50);
+            } while (pageToken && pages < maxPages);
+            if (pageToken) {
+              throw new VaultServiceError(
+                `Vault ${col} exceeded ${maxPages * 100} documents; refusing to return truncated summary.`,
+                500,
+                "PAGINATION_TRUNCATED"
+              );
+            }
             return allDocs;
           };
           const [members, contributions, expenses, settlements, activities] = await Promise.all([
@@ -5029,13 +6158,11 @@ var init_vaultBackendService = __esm({
             fetchList("activity")
           ]);
           const activeMembers = members.filter((m) => m.status === "active");
-          const activeContributions = contributions.filter((c) => c.status === "active");
-          const activeExpenses = expenses.filter((e) => e.status === "active");
           return buildVaultSummary(
             vault,
             activeMembers,
-            activeContributions,
-            activeExpenses,
+            contributions,
+            expenses,
             settlements,
             activities
           );
@@ -5048,6 +6175,132 @@ var init_vaultBackendService = __esm({
             "FIRESTORE_UNAVAILABLE"
           );
         }
+      }
+      /**
+       * Authoritative, atomic settlement recording (Admin Firestore transaction for cloud users,
+       * dbService for guest/local users). Enforces debtor/creditor direction, outstanding balance cap,
+       * active 2-member invariant, and requestId idempotency.
+       */
+      async recordVaultSettlement(vaultId, fromUser, data) {
+        if (fromUser.isGuest) {
+          const settlement = dbService.recordVaultSettlement(vaultId, fromUser, data);
+          return { settlement, idempotent: false };
+        }
+        const toUid = typeof data.toUid === "string" ? data.toUid.trim() : "";
+        const amountPaise = data.amountPaise;
+        if (!toUid || toUid === fromUser.id) {
+          throw new VaultServiceError("Invalid settlement recipient.", 400, "INVALID_RECIPIENT");
+        }
+        if (typeof amountPaise !== "number" || !Number.isSafeInteger(amountPaise) || amountPaise <= 0 || amountPaise > 1e11) {
+          throw new VaultServiceError(
+            "Settlement amount must be a positive safe integer in paise.",
+            400,
+            "INVALID_AMOUNT"
+          );
+        }
+        if (!process.env.FIRESTORE_EMULATOR_HOST && !hasServiceAccountCredentials()) {
+          throw new VaultServiceError(
+            "Firebase Admin credentials unavailable; cannot authorize settlement.",
+            503,
+            "FIRESTORE_UNAVAILABLE"
+          );
+        }
+        const reqId = typeof data.requestId === "string" && data.requestId.trim() ? data.requestId.trim().slice(0, 128) : void 0;
+        const settlementId = reqId ? `vstl_${crypto4.createHash("sha256").update(`${vaultId}:${fromUser.id}:${reqId}`).digest("hex").slice(0, 24)}` : `vstl_${Date.now()}_${crypto4.randomBytes(4).toString("hex")}`;
+        const adminDb = getAdminFirestore();
+        const vaultRef = adminDb.collection("sharedVaults").doc(vaultId);
+        const settleRef = vaultRef.collection("settlements").doc(settlementId);
+        return adminDb.runTransaction(async (tx) => {
+          const vaultSnap = await tx.get(vaultRef);
+          if (!vaultSnap.exists) {
+            throw new VaultServiceError("Vault not found", 404, "VAULT_NOT_FOUND");
+          }
+          const vault = vaultSnap.data();
+          if (vault.status !== "active") {
+            throw new VaultServiceError("Cannot record settlement on an archived vault", 400, "VAULT_ARCHIVED");
+          }
+          if (reqId) {
+            const existingSnap = await tx.get(settleRef);
+            if (existingSnap.exists) {
+              return { settlement: existingSnap.data(), idempotent: true };
+            }
+          }
+          const [membersSnap, expensesSnap, settlementsSnap] = await Promise.all([
+            tx.get(vaultRef.collection("members")),
+            tx.get(vaultRef.collection("expenses")),
+            tx.get(vaultRef.collection("settlements"))
+          ]);
+          const allMembers = membersSnap.docs.map((d) => d.data());
+          const activeMembers = allMembers.filter((m) => m.status === "active");
+          const uniqueActiveUids = Array.from(new Set(activeMembers.map((m) => m.uid)));
+          if (uniqueActiveUids.length !== 2) {
+            throw new VaultServiceError("Settlements require exactly 2 distinct active members", 400, "INVALID_MEMBERSHIP");
+          }
+          if (!uniqueActiveUids.includes(fromUser.id)) {
+            throw new VaultServiceError("User is not an active member of this vault", 403, "NOT_A_MEMBER");
+          }
+          if (!uniqueActiveUids.includes(toUid)) {
+            throw new VaultServiceError("Recipient is not an active member of this vault", 400, "INVALID_RECIPIENT");
+          }
+          const expenses = expensesSnap.docs.map((d) => d.data());
+          const settlements = settlementsSnap.docs.map((d) => d.data());
+          const calc = computeVaultSettlement(activeMembers, expenses, settlements);
+          if (calc && (calc.unresolvedExpenseCount || 0) > 0) {
+            throw new VaultServiceError(
+              "Cannot record settlement while legacy expenses require share review (needs_review).",
+              409,
+              "NEEDS_REVIEW_EXPENSES"
+            );
+          }
+          if (!calc || calc.settled || calc.netBalancePaise === 0) {
+            throw new VaultServiceError("No outstanding debt remains to settle", 409, "ALREADY_SETTLED");
+          }
+          if (calc.debtorUid !== fromUser.id) {
+            throw new VaultServiceError("Only the current debtor can record a settlement payment", 403, "NOT_DEBTOR");
+          }
+          if (calc.creditorUid !== toUid) {
+            throw new VaultServiceError("Settlement recipient does not match the current creditor", 400, "RECIPIENT_MISMATCH");
+          }
+          const outstandingPaise = Math.abs(calc.netBalancePaise);
+          if (amountPaise > outstandingPaise) {
+            throw new VaultServiceError(
+              `Settlement amount (${amountPaise}) exceeds outstanding debt (${outstandingPaise})`,
+              409,
+              "EXCEEDS_OUTSTANDING_DEBT"
+            );
+          }
+          const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+          const dateStr = typeof data.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(data.date) ? data.date : nowIso.slice(0, 10);
+          const notes = typeof data.notes === "string" && data.notes.trim() ? data.notes.trim().slice(0, 512) : "Settlement payment";
+          const settlement = {
+            id: settlementId,
+            vaultId,
+            fromUid: fromUser.id,
+            fromName: fromUser.name || calc.debtorName || "Member",
+            toUid,
+            toName: data.toName || calc.creditorName || "Partner",
+            amountPaise,
+            date: dateStr,
+            notes,
+            createdAt: nowIso
+          };
+          const actId = `act_${Date.now()}_${crypto4.randomBytes(3).toString("hex")}`;
+          const activity = {
+            id: actId,
+            vaultId,
+            actorUid: fromUser.id,
+            actorName: settlement.fromName,
+            type: "settlement_recorded",
+            title: "Settlement Payment Recorded",
+            description: `${settlement.fromName} paid reimbursement to ${settlement.toName}`,
+            amountPaise: settlement.amountPaise,
+            timestamp: nowIso
+          };
+          tx.set(settleRef, settlement, { merge: false });
+          tx.set(vaultRef.collection("activity").doc(actId), activity, { merge: false });
+          tx.update(vaultRef, { updatedAt: nowIso });
+          return { settlement, idempotent: false };
+        });
       }
     };
     vaultBackendService = new VaultBackendService();
@@ -6043,7 +7296,7 @@ __export(localXlsxParser_exports, {
   parseLocalXlsxFixture: () => parseLocalXlsxFixture,
   parseXlsxBuffer: () => parseXlsxBuffer
 });
-import fs4 from "node:fs";
+import fs5 from "node:fs";
 import zlib from "node:zlib";
 function extractZipEntries(buf) {
   const entries = /* @__PURE__ */ new Map();
@@ -6291,10 +7544,10 @@ function parseXlsxBuffer(buf) {
   return result;
 }
 function parseLocalXlsxFixture(filePath) {
-  if (!fs4.existsSync(filePath)) {
+  if (!fs5.existsSync(filePath)) {
     throw new Error(`File not found: ${filePath}`);
   }
-  return parseXlsxBuffer(fs4.readFileSync(filePath));
+  return parseXlsxBuffer(fs5.readFileSync(filePath));
 }
 var MAX_ZIP_ENTRIES, MAX_ENTRY_UNCOMPRESSED_BYTES, MAX_TOTAL_UNCOMPRESSED_BYTES;
 var init_localXlsxParser = __esm({
@@ -6356,9 +7609,14 @@ function calculateXPProgress(totalXP) {
   };
 }
 function calculateFocusSessionXP(durationMinutes) {
-  const safeMins = Math.max(0, Math.round(Number.isFinite(durationMinutes) ? durationMinutes : 0));
+  const safeMins = Math.floor(Math.max(0, Number.isFinite(durationMinutes) ? durationMinutes : 0));
   if (safeMins < 5) return 0;
-  return Math.max(4, Math.round(safeMins * 0.8));
+  return safeMins;
+}
+function calculateStudySessionXP(durationMinutes) {
+  const safeMins = Math.floor(Math.max(0, Number.isFinite(durationMinutes) ? durationMinutes : 0));
+  if (safeMins < 1) return 0;
+  return safeMins;
 }
 
 // src/features/gamification/reward-config.ts
@@ -6376,8 +7634,12 @@ var STREAK_REWARDS = {
   30: 300
 };
 var UNIFIED_EXTRA_XP_REWARDS = {
-  study_revision: 20,
-  habit_completion: 5
+  study_revision: 10,
+  habit_completion: 5,
+  pomodoro_daily_4_bonus: 25,
+  habit_daily_cap: 100,
+  health_daily_cap: 260,
+  double_xp_active_minutes: 30
 };
 var ACHIEVEMENT_CATALOG = [
   // ── 1. TASKS (12) ──────────────────────────────────────────────────────────
@@ -9208,805 +10470,9 @@ function validateAndSanitizeAvatarConfig(raw) {
 // src/data/studySeedData.ts
 init_dateTime();
 
-// server/auth.ts
-import crypto4 from "crypto";
-import fs3 from "fs";
-import path3 from "path";
-
-// server/security.ts
-var rateLimitMap = /* @__PURE__ */ new Map();
-var cleanupTimer = setInterval(() => {
-  const now = Date.now();
-  for (const [key, record] of rateLimitMap.entries()) {
-    if (now > record.resetAt) {
-      rateLimitMap.delete(key);
-    }
-  }
-}, 3e5);
-if (cleanupTimer.unref) {
-  cleanupTimer.unref();
-}
-var ATOMIC_INCR_PEXPIRE_LUA = 'local c = redis.call("INCR", KEYS[1]); local t = redis.call("PTTL", KEYS[1]); if c == 1 or t < 0 then redis.call("PEXPIRE", KEYS[1], ARGV[1]); t = tonumber(ARGV[1]); end; return {c, t}';
-function isValidUpstashUrl(rawUrl) {
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol === "https:") return true;
-    if (parsed.protocol === "http:" && process.env.NODE_ENV !== "production" && (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")) {
-      return true;
-    }
-    return false;
-  } catch {
-    return false;
-  }
-}
-function createUpstashRedisStore(restUrl, restToken, timeoutMs = 1500) {
-  const baseUrl = restUrl.replace(/\/+$/, "");
-  return {
-    async increment(key, windowMs) {
-      const safeWindowMs = Math.max(1e3, Math.round(windowMs));
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), timeoutMs);
-      try {
-        const resp = await fetch(`${baseUrl}/pipeline`, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${restToken}`,
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify([
-            ["EVAL", ATOMIC_INCR_PEXPIRE_LUA, "1", key, String(safeWindowMs)]
-          ]),
-          signal: controller.signal
-        });
-        if (!resp.ok) {
-          throw new Error(`Redis REST status ${resp.status}`);
-        }
-        const data = await resp.json();
-        if (!Array.isArray(data) || data.length === 0) {
-          throw new Error("Redis REST malformed pipeline response");
-        }
-        const first = data[0];
-        if (first?.error) {
-          throw new Error("Redis REST command error");
-        }
-        if (!Array.isArray(first?.result) || first.result.length < 2) {
-          throw new Error("Redis REST malformed EVAL tuple");
-        }
-        const count = Number(first.result[0]);
-        const pttl = Number(first.result[1]);
-        if (!Number.isFinite(count) || count < 1 || !Number.isFinite(pttl)) {
-          throw new Error("Redis REST non-numeric counter/ttl");
-        }
-        const effectiveTtlMs = pttl > 0 ? pttl : safeWindowMs;
-        return { count, resetAt: Date.now() + Math.max(1e3, effectiveTtlMs) };
-      } finally {
-        clearTimeout(timeout);
-      }
-    }
-  };
-}
-var cachedSharedStore;
-var warnedMissingSharedStore = false;
-var sharedStoreDegraded = false;
-var sharedStoreConsecutiveFailures = 0;
-var sharedStoreFallbackCount = 0;
-var sharedStoreLastErrorAt = null;
-function getSharedRateLimitStore() {
-  if (cachedSharedStore !== void 0) return cachedSharedStore;
-  const url = process.env.UPSTASH_REDIS_REST_URL?.trim();
-  const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
-  if (url && token && isValidUpstashUrl(url)) {
-    cachedSharedStore = createUpstashRedisStore(url, token);
-    return cachedSharedStore;
-  }
-  cachedSharedStore = null;
-  if (!warnedMissingSharedStore && (process.env.NODE_ENV === "production" || process.env.VERCEL === "1")) {
-    warnedMissingSharedStore = true;
-    console.warn(
-      "[Security] Shared rate-limit store (UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN) is not configured or invalid. Using per-instance in-memory Map fallback."
-    );
-  }
-  return null;
-}
-function getRateLimitStoreStatus() {
-  const store = getSharedRateLimitStore();
-  if (!store) {
-    return {
-      status: "not_configured",
-      configured: false,
-      fallbackCount: sharedStoreFallbackCount,
-      lastErrorAt: sharedStoreLastErrorAt
-    };
-  }
-  let status = "shared";
-  if (sharedStoreConsecutiveFailures >= 3) {
-    status = "unavailable";
-  } else if (sharedStoreDegraded) {
-    status = "degraded";
-  }
-  return {
-    status,
-    configured: true,
-    fallbackCount: sharedStoreFallbackCount,
-    lastErrorAt: sharedStoreLastErrorAt
-  };
-}
-function incrementInMemory(key, windowMs) {
-  const now = Date.now();
-  let record = rateLimitMap.get(key);
-  if (!record || now > record.resetAt) {
-    if (rateLimitMap.size >= 1e4) {
-      for (const [k, v] of rateLimitMap.entries()) {
-        if (now > v.resetAt) rateLimitMap.delete(k);
-      }
-      if (rateLimitMap.size >= 1e4) {
-        const oldestKey = rateLimitMap.keys().next().value;
-        if (oldestKey) rateLimitMap.delete(oldestKey);
-      }
-    }
-    record = {
-      count: 1,
-      resetAt: now + windowMs
-    };
-    rateLimitMap.set(key, record);
-  } else {
-    record.count += 1;
-  }
-  return { count: record.count, resetAt: record.resetAt };
-}
-function configureTrustProxy(app2, trustProxyEnv) {
-  if (!trustProxyEnv || trustProxyEnv.trim() === "" || trustProxyEnv === "false" || trustProxyEnv === "0") {
-    app2.set("trust proxy", false);
-    return false;
-  }
-  const trimmed = trustProxyEnv.trim();
-  if (trimmed.toLowerCase() === "true") {
-    app2.set("trust proxy", true);
-    return true;
-  }
-  if (/^[+-]?\d+$/.test(trimmed)) {
-    const hops = parseInt(trimmed, 10);
-    if (!isNaN(hops) && hops > 0) {
-      app2.set("trust proxy", hops);
-      return hops;
-    }
-    app2.set("trust proxy", false);
-    return false;
-  }
-  try {
-    app2.set("trust proxy", trimmed);
-    return trimmed;
-  } catch (err) {
-    console.warn(
-      `[Security] Warning: Invalid TRUST_PROXY configuration "${trimmed}" (${err instanceof Error ? err.message : String(err)}). Failing safely to trust proxy = false.`
-    );
-    app2.set("trust proxy", false);
-    return false;
-  }
-}
-function resolveClientIp(req) {
-  const trustProxySetting = req.app?.get ? req.app.get("trust proxy") : false;
-  const isProxyTrusted = Boolean(trustProxySetting);
-  let rawIp;
-  if (isProxyTrusted && req.ip) {
-    rawIp = req.ip;
-  } else {
-    rawIp = req.socket?.remoteAddress;
-  }
-  if (!rawIp) {
-    rawIp = req.ip || "unknown_client";
-  }
-  if (rawIp.startsWith("::ffff:")) {
-    rawIp = rawIp.slice(7);
-  }
-  return rawIp;
-}
-var rateLimitPresets = {
-  auth: {
-    keyPrefix: "rl:auth",
-    windowMs: 6e4,
-    maxRequests: 20,
-    routeClass: "sensitive",
-    failurePolicy: "strict_local_fallback",
-    message: "Too many authentication attempts. Please wait a minute and try again."
-  },
-  aiChat: {
-    keyPrefix: "rl:ai",
-    windowMs: 6e4,
-    maxRequests: 20,
-    routeClass: "sensitive",
-    failurePolicy: "strict_local_fallback",
-    message: "AI chat rate limit exceeded. Please wait a moment before sending another message."
-  },
-  publicCallback: {
-    keyPrefix: "rl:callback",
-    windowMs: 6e4,
-    maxRequests: 30,
-    routeClass: "public_callback",
-    failurePolicy: "strict_local_fallback",
-    message: "Too many callback requests. Please wait a minute and try again."
-  },
-  inviteAccept: {
-    keyPrefix: "rl:invite",
-    windowMs: 6e4,
-    maxRequests: 10,
-    routeClass: "sensitive",
-    failurePolicy: "strict_local_fallback",
-    message: "Too many invitation acceptance attempts. Please wait a minute and try again."
-  }
-};
-function rateLimiter(options = {}) {
-  const windowMs = options.windowMs || 6e4;
-  const maxRequests = options.maxRequests || 300;
-  const message = options.message || "Too many requests. Please slow down and try again.";
-  const keyPrefix = options.keyPrefix || "rl:global";
-  const failurePolicy = options.failurePolicy || "local_fallback";
-  return (req, res, next) => {
-    const authUser = req.auth?.userId;
-    const clientIp = resolveClientIp(req);
-    const key = authUser ? `${keyPrefix}:usr:${authUser}:${req.method}` : `${keyPrefix}:ip:${clientIp}:${req.method}`;
-    const applyResult = (record, effectiveLimit, storeMode) => {
-      const remaining = Math.max(0, effectiveLimit - record.count);
-      const resetSeconds = Math.max(1, Math.ceil((record.resetAt - Date.now()) / 1e3));
-      res.setHeader("X-RateLimit-Limit", effectiveLimit);
-      res.setHeader("X-RateLimit-Remaining", remaining);
-      res.setHeader("X-RateLimit-Reset", resetSeconds);
-      res.setHeader("X-RateLimit-Store", storeMode);
-      if (record.count > effectiveLimit) {
-        res.status(429).json({
-          error: message,
-          retryAfterSeconds: resetSeconds
-        });
-        return;
-      }
-      next();
-    };
-    const store = options.store ?? getSharedRateLimitStore();
-    if (!store) {
-      if (failurePolicy === "fail_closed") {
-        res.setHeader("X-RateLimit-Store", "unavailable");
-        res.status(503).json({
-          error: "Rate limit service temporarily unavailable. Please retry shortly.",
-          code: "RATE_LIMIT_STORE_UNAVAILABLE"
-        });
-        return;
-      }
-      if (failurePolicy === "strict_local_fallback") {
-        const strictLimit = Math.max(1, Math.floor(maxRequests / 2));
-        applyResult(incrementInMemory(key, windowMs), strictLimit, "local_fallback_strict");
-        return;
-      }
-      applyResult(incrementInMemory(key, windowMs), maxRequests, "local_fallback");
-      return;
-    }
-    store.increment(key, windowMs).then((result) => {
-      sharedStoreDegraded = false;
-      sharedStoreConsecutiveFailures = 0;
-      applyResult(result, maxRequests, "shared");
-    }).catch((err) => {
-      sharedStoreDegraded = true;
-      sharedStoreConsecutiveFailures += 1;
-      sharedStoreFallbackCount += 1;
-      sharedStoreLastErrorAt = (/* @__PURE__ */ new Date()).toISOString();
-      console.warn(
-        "[Security] Shared rate-limit store failed:",
-        JSON.stringify(
-          sanitizeLogData({
-            routeClass: options.routeClass || "general",
-            failurePolicy,
-            error: err instanceof Error ? err.message : String(err)
-          })
-        )
-      );
-      if (failurePolicy === "fail_closed") {
-        res.setHeader("X-RateLimit-Store", "unavailable");
-        res.status(503).json({
-          error: "Rate limit service temporarily unavailable. Please retry shortly.",
-          code: "RATE_LIMIT_STORE_UNAVAILABLE"
-        });
-        return;
-      }
-      if (failurePolicy === "strict_local_fallback") {
-        const strictLimit = Math.max(1, Math.floor(maxRequests / 2));
-        applyResult(incrementInMemory(key, windowMs), strictLimit, "local_fallback_strict");
-        return;
-      }
-      applyResult(incrementInMemory(key, windowMs), maxRequests, "local_fallback");
-    });
-  };
-}
-function securityHeaders(req, res, next) {
-  res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
-  const host = String(req.headers.host || "");
-  const isProdNonPreview = process.env.NODE_ENV === "production" && !/\.run\.app(?::\d+)?$/i.test(host);
-  if (isProdNonPreview) {
-    res.setHeader("X-Frame-Options", "SAMEORIGIN");
-    res.setHeader(
-      "Content-Security-Policy",
-      "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://accounts.google.com https://www.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' blob: https: wss:; frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://docs.google.com; frame-ancestors 'self';"
-    );
-  } else {
-    res.setHeader("Content-Security-Policy", "base-uri 'self'; object-src 'none';");
-  }
-  res.setHeader("X-XSS-Protection", "1; mode=block");
-  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
-  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
-  if (process.env.NODE_ENV === "production") {
-    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
-  }
-  next();
-}
-var SENSITIVE_KEY_EXACT = /* @__PURE__ */ new Set([
-  "token",
-  "accesstoken",
-  "refreshtoken",
-  "idtoken",
-  "password",
-  "passwd",
-  "secret",
-  "clientsecret",
-  "authorization",
-  "cookie",
-  "set-cookie",
-  "apikey",
-  "api_key",
-  "privatekey",
-  "private_key",
-  "creditcard",
-  "cardnumber",
-  "cvv",
-  "cvc",
-  "credential",
-  "credentials"
-]);
-function isSensitiveLogKey(key) {
-  const lower = key.toLowerCase();
-  if (SENSITIVE_KEY_EXACT.has(lower)) return true;
-  if (lower === "auth" || lower.startsWith("auth_") || lower.endsWith("_auth") || lower.includes("password") || lower.includes("secret") || lower.includes("token") || lower.includes("authorization") || lower.includes("credential") || lower.includes("apikey") || lower.includes("api_key") || lower.includes("privatekey") || lower.includes("private_key") || lower.includes("creditcard") || lower.includes("cardnumber")) {
-    return true;
-  }
-  return false;
-}
-function sanitizeLogData(data, seen = /* @__PURE__ */ new WeakSet()) {
-  if (!data || typeof data !== "object") return data;
-  if (seen.has(data)) return "[CIRCULAR_REF]";
-  seen.add(data);
-  if (Array.isArray(data)) return data.map((item) => sanitizeLogData(item, seen));
-  const clean = {};
-  for (const [key, value] of Object.entries(data)) {
-    if (isSensitiveLogKey(key)) {
-      clean[key] = "[REDACTED_SECRET]";
-    } else if (typeof value === "object" && value !== null) {
-      clean[key] = sanitizeLogData(value, seen);
-    } else {
-      clean[key] = value;
-    }
-  }
-  return clean;
-}
-var sanitizeForLogging = sanitizeLogData;
-function corsHandler(req, res, next) {
-  const origin = req.headers.origin;
-  const allowedOriginsEnv = process.env.ALLOWED_ORIGINS;
-  const appUrl = process.env.APP_URL;
-  const requestHost = req.headers.host;
-  let sameHostOrigin = false;
-  if (origin && requestHost) {
-    try {
-      const parsedOrigin = new URL(origin);
-      const trustProxySetting = req.app?.get ? req.app.get("trust proxy") : false;
-      const isProxyTrusted = Boolean(trustProxySetting);
-      const forwardedProtoRaw = typeof req.headers["x-forwarded-proto"] === "string" ? req.headers["x-forwarded-proto"].split(",")[0].trim().toLowerCase() : void 0;
-      let expectedScheme;
-      if (typeof req.protocol === "string" && req.protocol) {
-        expectedScheme = req.protocol.toLowerCase();
-      } else if (isProxyTrusted && (forwardedProtoRaw === "http" || forwardedProtoRaw === "https")) {
-        expectedScheme = forwardedProtoRaw;
-      } else if (req.socket && typeof req.socket.encrypted === "boolean") {
-        expectedScheme = req.socket.encrypted ? "https" : "http";
-      } else if (!/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(requestHost)) {
-        expectedScheme = "https";
-      }
-      const protocolMatches = expectedScheme ? parsedOrigin.protocol === `${expectedScheme}:` : parsedOrigin.protocol === "http:" || parsedOrigin.protocol === "https:";
-      sameHostOrigin = parsedOrigin.host === requestHost && protocolMatches;
-    } catch {
-      sameHostOrigin = false;
-    }
-  }
-  const isExtensionConnectPath = typeof req.path === "string" && (req.path.startsWith("/wellbeing/connect/") || req.path.startsWith("/api/wellbeing/connect/"));
-  let isAllowed = false;
-  let isWildcardCors = false;
-  let omitCredentials = false;
-  if (!origin || sameHostOrigin) {
-    isAllowed = true;
-  } else if (isExtensionConnectPath && origin.startsWith("chrome-extension://")) {
-    isAllowed = true;
-    omitCredentials = true;
-  } else if (allowedOriginsEnv && allowedOriginsEnv.trim() !== "") {
-    const list = allowedOriginsEnv.split(",").map((o) => o.trim()).filter(Boolean);
-    if (list.includes(origin)) {
-      isAllowed = true;
-    } else if (list.includes("*")) {
-      isAllowed = true;
-      isWildcardCors = true;
-    }
-  } else if (appUrl && appUrl.trim() !== "") {
-    try {
-      const trimmedAppUrl = appUrl.trim();
-      const normalizedAppUrl = trimmedAppUrl.startsWith("http://") || trimmedAppUrl.startsWith("https://") ? trimmedAppUrl : `https://${trimmedAppUrl}`;
-      const appOrigin = new URL(normalizedAppUrl).origin;
-      isAllowed = origin === trimmedAppUrl || origin === appOrigin;
-    } catch {
-      isAllowed = false;
-    }
-  } else if (process.env.NODE_ENV !== "production") {
-    isAllowed = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
-  }
-  if (origin && isAllowed) {
-    if (isWildcardCors) {
-      res.setHeader("Access-Control-Allow-Origin", "*");
-    } else {
-      res.setHeader("Access-Control-Allow-Origin", origin);
-      if (!omitCredentials) {
-        res.setHeader("Access-Control-Allow-Credentials", "true");
-      }
-      res.setHeader("Vary", "Origin");
-    }
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
-    res.setHeader(
-      "Access-Control-Allow-Headers",
-      "Content-Type, Authorization, x-demo-session, x-user-id, x-google-access-token, x-request-id, X-Wellbeing-Device-Token, X-CSRF-Token, X-Requested-With, Accept, Accept-Version"
-    );
-    res.setHeader("Access-Control-Max-Age", "86400");
-  }
-  if (req.method === "OPTIONS") {
-    res.status(204).end();
-    return;
-  }
-  next();
-}
-function errorHandler(err, req, res, _next) {
-  const reqCtx = req[/* @__PURE__ */ Symbol.for("focusflow.requestContext")];
-  const requestId = reqCtx?.requestId;
-  const sanitized = sanitizeLogData(
-    err instanceof Error ? { ...requestId ? { requestId } : {}, message: err.message, stack: err.stack } : { ...requestId ? { requestId } : {}, error: err }
-  );
-  console.error("[API Error]", JSON.stringify(sanitized));
-  if (res.headersSent) return;
-  const isProd = process.env.NODE_ENV === "production";
-  const errorMessage = err instanceof Error ? err.message : "Internal Server Error";
-  res.status(500).json({
-    error: isProd ? "Internal Server Error" : errorMessage,
-    ...requestId ? { requestId } : {},
-    timestamp: (/* @__PURE__ */ new Date()).toISOString()
-  });
-}
-
-// server/auth.ts
-var GOOGLE_CERTS_URL = "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com";
-var GUEST_ID_REGEX = /^gst_[a-zA-Z0-9_-]{8,64}$/;
-var PRODUCTION_PROJECT_ID2 = "focus-flow-by-atif";
-var cachedProjectId = null;
-var certCache = {
-  certs: {},
-  expiresAt: 0
-};
-function resolveServerFirebaseProjectId() {
-  const isVercel = process.env.VERCEL === "1" || Boolean(process.env.VERCEL_ENV);
-  const vercelEnv = (process.env.VERCEL_ENV || "").trim().toLowerCase();
-  const appEnv = (process.env.APP_ENV || process.env.VITE_APP_ENV || "").trim().toLowerCase();
-  const nodeEnv = (process.env.NODE_ENV || "").trim().toLowerCase();
-  const backendProjId = process.env.FIREBASE_PROJECT_ID;
-  const frontendProjId = process.env.VITE_FIREBASE_PROJECT_ID;
-  if (backendProjId && frontendProjId && backendProjId !== frontendProjId) {
-    throw new Error(
-      `[CONFIG_DISAGREEMENT] Backend FIREBASE_PROJECT_ID (${backendProjId}) does not match frontend VITE_FIREBASE_PROJECT_ID (${frontendProjId})`
-    );
-  }
-  const explicitProjId = backendProjId || frontendProjId;
-  if (vercelEnv && appEnv) {
-    if (vercelEnv === "preview" && appEnv === "production") {
-      throw new Error(
-        "[CONFIG_CONFLICT] Vercel environment ('preview') conflicts with APP_ENV ('production'). Preview deployment cannot be overridden to production."
-      );
-    }
-    if (vercelEnv === "production" && appEnv === "preview") {
-      throw new Error(
-        "[CONFIG_CONFLICT] Vercel environment ('production') conflicts with APP_ENV ('preview'). Conflicting environment flags are strictly forbidden."
-      );
-    }
-  }
-  if (isVercel) {
-    if (!vercelEnv || vercelEnv !== "production" && vercelEnv !== "preview" && vercelEnv !== "development") {
-      throw new Error(
-        `[VERCEL_ENVIRONMENT_UNRECOGNIZED] Running on Vercel deployment but VERCEL_ENV is missing or unrecognized ('${vercelEnv}'). Cannot safely determine deployment tier.`
-      );
-    }
-    if (vercelEnv === "preview") {
-      if (!explicitProjId) {
-        throw new Error(
-          "[PREVIEW_STAGING_CONFIG_MISSING] Vercel Preview requires explicit Staging FIREBASE_PROJECT_ID or VITE_FIREBASE_PROJECT_ID. Automatic fallback to Production Firebase is blocked."
-        );
-      }
-      if (explicitProjId === PRODUCTION_PROJECT_ID2 || explicitProjId === "focus-flow-by-atif" || explicitProjId === "seismic-codex-m01dl" || explicitProjId === "gen-lang-client-0390447756") {
-        throw new Error(
-          `[STAGING_DATA_SAFETY_VIOLATION] Preview deployment cannot use Production Firebase Project (${explicitProjId}). Preview must use a dedicated Staging Firebase Project.`
-        );
-      }
-      return explicitProjId;
-    }
-    if (vercelEnv === "production") {
-      if (explicitProjId) return explicitProjId;
-      return PRODUCTION_PROJECT_ID2;
-    }
-    if (vercelEnv === "development" && explicitProjId) {
-      return explicitProjId;
-    }
-  }
-  if (appEnv === "preview") {
-    if (!explicitProjId) {
-      throw new Error(
-        "[PREVIEW_STAGING_CONFIG_MISSING] Preview requires explicit Staging FIREBASE_PROJECT_ID or VITE_FIREBASE_PROJECT_ID. Automatic fallback to Production Firebase is blocked."
-      );
-    }
-    if (explicitProjId === PRODUCTION_PROJECT_ID2 || explicitProjId === "focus-flow-by-atif" || explicitProjId === "seismic-codex-m01dl" || explicitProjId === "gen-lang-client-0390447756") {
-      throw new Error(
-        `[STAGING_DATA_SAFETY_VIOLATION] Preview deployment cannot use Production Firebase Project (${explicitProjId}). Preview must use a dedicated Staging Firebase Project.`
-      );
-    }
-    return explicitProjId;
-  }
-  if (explicitProjId) {
-    return explicitProjId;
-  }
-  if (nodeEnv === "test") {
-    return "test-rules-project";
-  }
-  try {
-    const cfgPath = path3.resolve(process.cwd(), "firebase-applet-config.json");
-    if (fs3.existsSync(cfgPath)) {
-      const parsed = JSON.parse(fs3.readFileSync(cfgPath, "utf-8"));
-      if (parsed.projectId) {
-        return parsed.projectId;
-      }
-    }
-  } catch {
-  }
-  return PRODUCTION_PROJECT_ID2;
-}
-function resolveFirebaseProjectId() {
-  if (cachedProjectId && process.env.NODE_ENV !== "test") return cachedProjectId;
-  const resolved = resolveServerFirebaseProjectId();
-  if (process.env.NODE_ENV !== "test") {
-    cachedProjectId = resolved;
-  }
-  return resolved;
-}
-var certFetchInFlight = null;
-var lastCertForceRefreshMs = 0;
-async function getGooglePublicCerts(forceRefresh = false) {
-  const now = Date.now();
-  if (!forceRefresh && Object.keys(certCache.certs).length > 0 && now < certCache.expiresAt) {
-    return certCache.certs;
-  }
-  if (certFetchInFlight) {
-    return certFetchInFlight;
-  }
-  if (forceRefresh && Object.keys(certCache.certs).length > 0 && now - lastCertForceRefreshMs < 6e4) {
-    return certCache.certs;
-  }
-  if (forceRefresh) {
-    lastCertForceRefreshMs = now;
-  }
-  const fetchPromise = (async () => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1e4);
-    try {
-      const response = await fetch(GOOGLE_CERTS_URL, { signal: controller.signal });
-      if (!response.ok) {
-        throw new Error(`Failed to fetch Google public certificates (${response.status})`);
-      }
-      const certs = await response.json();
-      const cacheControl = response.headers.get("cache-control") || "";
-      const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
-      const ttlMs = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) * 1e3 : 3600 * 1e3;
-      certCache = {
-        certs,
-        expiresAt: Date.now() + ttlMs
-      };
-      return certs;
-    } finally {
-      clearTimeout(timer);
-      certFetchInFlight = null;
-    }
-  })();
-  certFetchInFlight = fetchPromise;
-  return fetchPromise;
-}
-function decodeBase64UrlJson(segment) {
-  const normalized = segment.replace(/-/g, "+").replace(/_/g, "/");
-  const padded = normalized.padEnd(normalized.length + (4 - normalized.length % 4) % 4, "=");
-  return JSON.parse(Buffer.from(padded, "base64").toString("utf-8"));
-}
-function decodeBase64UrlBuffer(segment) {
-  const normalized = segment.replace(/-/g, "+").replace(/_/g, "/");
-  const padded = normalized.padEnd(normalized.length + (4 - normalized.length % 4) % 4, "=");
-  return Buffer.from(padded, "base64");
-}
-async function verifyFirebaseIdToken(token) {
-  const parts = token.split(".");
-  if (parts.length !== 3) {
-    throw new Error("Malformed JWT");
-  }
-  const [headerB64, payloadB64, sigB64] = parts;
-  const header = decodeBase64UrlJson(headerB64);
-  const payload = decodeBase64UrlJson(payloadB64);
-  const isProduction = process.env.NODE_ENV === "production";
-  const isEmulatorEnv = Boolean(process.env.FIRESTORE_EMULATOR_HOST) || Boolean(process.env.FIREBASE_AUTH_EMULATOR_HOST) || process.env.NODE_ENV === "test" || process.env.ALLOW_EMULATOR_AUTH === "true";
-  if (header.alg === "none" && !sigB64) {
-    if (isProduction) {
-      throw new Error("Unsigned tokens are strictly forbidden in production");
-    }
-    if (!isEmulatorEnv) {
-      throw new Error("Emulator tokens are only permitted when Firebase emulator host is configured");
-    }
-    const projectId2 = resolveFirebaseProjectId();
-    const nowSec2 = Math.floor(Date.now() / 1e3);
-    const validAuds = /* @__PURE__ */ new Set([
-      projectId2,
-      "test-rules-project",
-      "focus-flow-by-atif",
-      "seismic-codex-m01dl"
-    ]);
-    if (payload.aud && !validAuds.has(payload.aud)) {
-      throw new Error("Token audience mismatch");
-    }
-    if (!payload.sub || typeof payload.sub !== "string" || payload.sub.length > 128) {
-      throw new Error("Invalid token subject");
-    }
-    if (typeof payload.exp === "number" && payload.exp <= nowSec2 - 30) {
-      throw new Error("Token expired");
-    }
-    return {
-      userId: payload.sub,
-      email: typeof payload.email === "string" ? payload.email : void 0,
-      name: typeof payload.name === "string" ? payload.name : void 0,
-      avatarUrl: typeof payload.picture === "string" ? payload.picture : void 0,
-      isGuest: payload.sub.startsWith("gst_") || Boolean(payload.isGuest)
-    };
-  }
-  if (header.alg !== "RS256" || !header.kid) {
-    throw new Error("Unsupported JWT algorithm or missing key ID");
-  }
-  let certs = await getGooglePublicCerts(false);
-  let pem = certs[header.kid];
-  if (!pem) {
-    certs = await getGooglePublicCerts(true);
-    pem = certs[header.kid];
-  }
-  if (!pem) {
-    throw new Error("Signing certificate not found for token key ID");
-  }
-  const verifier = crypto4.createVerify("RSA-SHA256");
-  verifier.update(`${headerB64}.${payloadB64}`);
-  verifier.end();
-  const signatureValid = verifier.verify(pem, decodeBase64UrlBuffer(sigB64));
-  if (!signatureValid) {
-    throw new Error("Invalid JWT signature");
-  }
-  const projectId = resolveFirebaseProjectId();
-  const nowSec = Math.floor(Date.now() / 1e3);
-  if (payload.aud !== projectId) {
-    throw new Error("Token audience mismatch");
-  }
-  if (payload.iss !== `https://securetoken.google.com/${projectId}`) {
-    throw new Error("Token issuer mismatch");
-  }
-  if (!payload.sub || typeof payload.sub !== "string" || payload.sub.length > 128) {
-    throw new Error("Invalid token subject");
-  }
-  if (typeof payload.exp !== "number" || payload.exp <= nowSec - 30) {
-    throw new Error("Token expired");
-  }
-  if (typeof payload.iat !== "number" || payload.iat > nowSec + 300) {
-    throw new Error("Token issued in the future");
-  }
-  if (typeof payload.auth_time === "number" && payload.auth_time > nowSec + 300) {
-    throw new Error("Token auth_time in the future");
-  }
-  return {
-    userId: payload.sub,
-    email: typeof payload.email === "string" ? payload.email : void 0,
-    name: typeof payload.name === "string" ? payload.name : void 0,
-    avatarUrl: typeof payload.picture === "string" ? payload.picture : void 0,
-    isGuest: false
-  };
-}
-var publicSheetIpHits = /* @__PURE__ */ new Map();
-function checkPublicSheetRateLimit(clientIp) {
-  const now = Date.now();
-  const entry = publicSheetIpHits.get(clientIp);
-  if (!entry || now >= entry.resetAt) {
-    if (publicSheetIpHits.size > 5e3) publicSheetIpHits.clear();
-    publicSheetIpHits.set(clientIp, { count: 1, resetAt: now + 6e4 });
-    return true;
-  }
-  if (entry.count >= 25) {
-    return false;
-  }
-  entry.count += 1;
-  return true;
-}
-async function requireUserContext(req, res, next) {
-  if (req.auth) {
-    next();
-    return;
-  }
-  const isProduction = process.env.NODE_ENV === "production";
-  const authHeader = req.headers.authorization;
-  if (typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
-    const token = authHeader.slice("Bearer ".length).trim();
-    if (!token) {
-      res.status(401).json({ error: "Missing authentication bearer token", code: "AUTH_REQUIRED" });
-      return;
-    }
-    try {
-      const verified = await verifyFirebaseIdToken(token);
-      req.auth = verified;
-      const claimedUid = req.headers["x-user-id"];
-      if (typeof claimedUid === "string" && claimedUid.trim() && claimedUid.trim() !== verified.userId) {
-        res.status(403).json({ error: "Tenant isolation violation: x-user-id does not match verified token subject" });
-        return;
-      }
-      next();
-      return;
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "Unauthorized";
-      res.status(401).json({ error: `Authentication failed: ${message}`, code: "AUTH_REQUIRED" });
-      return;
-    }
-  }
-  const isPublicSheetHubRequest = req.path === "/sheet-hub/sample-semester3" || req.path === "/sheet-hub/sample-semester3/" || (req.path === "/sheet-hub/inspect" || req.path === "/sheet-hub/inspect/") && req.body?.publicAccess === true || (req.path === "/sheet-hub/pull" || req.path === "/sheet-hub/pull/") && req.body?.publicAccess === true;
-  if (isPublicSheetHubRequest) {
-    const clientIp = resolveClientIp(req) || "localhost";
-    const pubHash = crypto4.createHash("sha256").update(`pub:${clientIp}`).digest("hex").slice(0, 16);
-    if (!checkPublicSheetRateLimit(clientIp)) {
-      res.status(429).json({ error: "Too many public sheet requests. Please wait a minute.", code: "RATE_LIMITED" });
-      return;
-    }
-    req.auth = {
-      userId: `gst_pub_${pubHash}`,
-      email: "guest@focusflow.local",
-      isGuest: true
-    };
-    next();
-    return;
-  }
-  if (process.env.REQUIRE_AUTH === "true" || isProduction && process.env.ALLOW_GUEST !== "true") {
-    res.status(401).json({ error: "Authentication required", code: "AUTH_REQUIRED" });
-    return;
-  }
-  const demoSessionHeader = req.headers["x-demo-session"];
-  let demoSessionId;
-  if (typeof demoSessionHeader === "string" && GUEST_ID_REGEX.test(demoSessionHeader.trim())) {
-    demoSessionId = demoSessionHeader.trim();
-  } else if (!isProduction && process.env.DEMO_MODE === "shared") {
-    demoSessionId = "usr_atif_default";
-  } else {
-    const clientIp = resolveClientIp(req) || "localhost";
-    const clientUa = req.headers["user-agent"] || "generic";
-    const hash = crypto4.createHash("sha256").update(`${clientIp}:${clientUa}`).digest("hex").slice(0, 16);
-    demoSessionId = `gst_${hash}`;
-  }
-  req.auth = {
-    userId: demoSessionId,
-    isGuest: true
-  };
-  next();
-}
-
 // server/routes/shared.ts
+init_auth();
+init_security();
 init_dateTime2();
 
 // server/validation.ts
@@ -12980,159 +13446,8 @@ async function pullPublicSpreadsheetTabs(input, fetchImpl = fetch) {
 // server/routes/shared.ts
 import crypto11 from "crypto";
 
-// server/firebaseAdmin.ts
-import { getApps, initializeApp, cert, applicationDefault, deleteApp } from "firebase-admin/app";
-import { getFirestore } from "firebase-admin/firestore";
-import { getMessaging } from "firebase-admin/messaging";
-import fs5 from "fs";
-import path4 from "path";
-var initializedApp = null;
-var activeMetadata = {
-  clientEmail: null,
-  projectId: null,
-  hasCredential: false,
-  source: "none"
-};
-function normalizePrivateKey(rawKey) {
-  if (typeof rawKey !== "string") return null;
-  let key = rawKey.trim();
-  if (key.includes("\\n")) {
-    key = key.replace(/\\n/g, "\n");
-  }
-  return key;
-}
-function parseAndValidateServiceAccount(rawObj, expectedProjectId) {
-  if (!rawObj || typeof rawObj !== "object" || Array.isArray(rawObj)) {
-    console.warn("[FirebaseAdmin] Malformed service account payload: expected a JSON object.");
-    return null;
-  }
-  const obj = rawObj;
-  const credProjectId = typeof obj.project_id === "string" ? obj.project_id.trim() : null;
-  const clientEmail = typeof obj.client_email === "string" ? obj.client_email.trim() : null;
-  const normalizedKey = normalizePrivateKey(obj.private_key);
-  if (credProjectId && expectedProjectId && credProjectId !== expectedProjectId) {
-    throw new Error(
-      `[FIREBASE_CREDENTIAL_PROJECT_MISMATCH] Service Account credential project_id ('${credProjectId}') does not match expected server project ('${expectedProjectId}'). Cross-project credential usage is strictly forbidden.`
-    );
-  }
-  if (!clientEmail || !clientEmail.includes("@") || !clientEmail.includes("gserviceaccount.com")) {
-    console.warn("[FirebaseAdmin] Service account credential is missing a valid client_email address.");
-    return null;
-  }
-  if (!normalizedKey || !normalizedKey.includes("BEGIN PRIVATE KEY")) {
-    console.warn("[FirebaseAdmin] Service account credential is missing a valid PEM private_key.");
-    return null;
-  }
-  const normalizedObj = {
-    ...obj,
-    project_id: credProjectId || expectedProjectId,
-    client_email: clientEmail,
-    private_key: normalizedKey
-  };
-  return {
-    credentialObj: normalizedObj,
-    metadata: {
-      clientEmail,
-      projectId: credProjectId || expectedProjectId,
-      hasCredential: true,
-      source: "none"
-      // Set by caller
-    }
-  };
-}
-function getFirebaseAdminApp() {
-  if (initializedApp) {
-    return initializedApp;
-  }
-  const existingApps = getApps();
-  if (existingApps.length > 0 && existingApps[0]) {
-    initializedApp = existingApps[0];
-    return initializedApp;
-  }
-  const projectId = resolveServerFirebaseProjectId();
-  let credential = null;
-  let source = "none";
-  let clientEmail = null;
-  const rawEnvJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
-  const rawEnvKey = process.env.FIREBASE_SERVICE_ACCOUNT_KEY?.trim();
-  const candidateEnv = rawEnvJson || rawEnvKey;
-  const envSource = rawEnvJson ? "env_json" : "env_key";
-  if (candidateEnv) {
-    try {
-      if (candidateEnv.startsWith("{")) {
-        const parsed = JSON.parse(candidateEnv);
-        const result = parseAndValidateServiceAccount(parsed, projectId);
-        if (result) {
-          credential = cert(result.credentialObj);
-          source = envSource;
-          clientEmail = result.metadata.clientEmail;
-        }
-      } else {
-        const resolvedPath = path4.resolve(process.cwd(), candidateEnv);
-        if (fs5.existsSync(resolvedPath)) {
-          const fileContent = JSON.parse(fs5.readFileSync(resolvedPath, "utf8"));
-          const result = parseAndValidateServiceAccount(fileContent, projectId);
-          if (result) {
-            credential = cert(result.credentialObj);
-            source = "file";
-            clientEmail = result.metadata.clientEmail;
-          }
-        } else {
-          console.warn("[FirebaseAdmin] Service account file path specified in environment does not exist.");
-        }
-      }
-    } catch (err) {
-      if (err instanceof Error && err.message.startsWith("[FIREBASE_CREDENTIAL_PROJECT_MISMATCH]")) {
-        throw err;
-      }
-      console.warn("[FirebaseAdmin] Failed to parse service account credential from environment. Verify valid JSON.");
-    }
-  }
-  const isGcpRuntime = Boolean(
-    process.env.GOOGLE_APPLICATION_CREDENTIALS || process.env.K_SERVICE || process.env.GAE_SERVICE || process.env.FUNCTION_NAME
-  );
-  if (!credential && isGcpRuntime) {
-    try {
-      credential = applicationDefault();
-      source = "adc";
-    } catch {
-      source = "project_id_only";
-    }
-  } else if (!credential) {
-    source = "project_id_only";
-  }
-  activeMetadata = {
-    clientEmail,
-    projectId,
-    hasCredential: Boolean(credential),
-    source
-  };
-  const appOptions = {
-    projectId,
-    ...credential ? { credential } : {}
-  };
-  initializedApp = initializeApp(appOptions);
-  return initializedApp;
-}
-function getAdminFirestore() {
-  const app2 = getFirebaseAdminApp();
-  const db = getFirestore(app2);
-  try {
-    db.settings({ ignoreUndefinedProperties: true });
-  } catch {
-  }
-  return db;
-}
-function getAdminMessaging() {
-  const app2 = getFirebaseAdminApp();
-  return getMessaging(app2);
-}
-function hasServiceAccountCredentials() {
-  getFirebaseAdminApp();
-  return activeMetadata.hasCredential && activeMetadata.source !== "project_id_only";
-}
-
 // server/v18StorageService.ts
+init_firebaseAdmin();
 init_db();
 var StorageOwnershipError = class extends Error {
   constructor(message = "Access denied: Record is owned by another user") {
@@ -14162,7 +14477,7 @@ var FirestoreTransactionalLedgerRepository = class {
     this.emulatorHost = isProductionEnvironment() ? null : config?.emulatorHost !== void 0 ? config.emulatorHost : process.env.FIRESTORE_EMULATOR_HOST ?? null;
     this.customAuthToken = config?.authToken ?? null;
     this.fetchImpl = config?.fetchImpl ?? fetch;
-    const resolvedProject = isProductionEnvironment() ? config?.projectId || PRODUCTION_PROJECT_ID : config?.projectId || process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || (this.emulatorHost ? "test-rules-project" : PRODUCTION_PROJECT_ID);
+    const resolvedProject = isProductionEnvironment() ? config?.projectId || PRODUCTION_PROJECT_ID2 : config?.projectId || process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || (this.emulatorHost ? "test-rules-project" : PRODUCTION_PROJECT_ID2);
     if (resolvedProject === "seismic-codex-m01dl") {
       throw new SheetHubWorkerError(
         "CRITICAL CONFIG SAFETY ERROR: seismic-codex-m01dl is strictly forbidden for production idempotency ledger. Target must be focus-flow-by-atif.",
@@ -14170,9 +14485,9 @@ var FirestoreTransactionalLedgerRepository = class {
         "INVALID_LEDGER_PROJECT"
       );
     }
-    if (isProductionEnvironment() && resolvedProject !== PRODUCTION_PROJECT_ID) {
+    if (isProductionEnvironment() && resolvedProject !== PRODUCTION_PROJECT_ID2) {
       throw new SheetHubWorkerError(
-        `CRITICAL CONFIG SAFETY ERROR: Production idempotency ledger must strictly target ${PRODUCTION_PROJECT_ID}, received '${resolvedProject}'.`,
+        `CRITICAL CONFIG SAFETY ERROR: Production idempotency ledger must strictly target ${PRODUCTION_PROJECT_ID2}, received '${resolvedProject}'.`,
         500,
         "INVALID_LEDGER_PROJECT"
       );
@@ -14869,7 +15184,7 @@ var DurableIdempotencyLedger = class {
         this.cachedDefaultRepository = {
           key: "prod_firestore",
           repo: new FirestoreTransactionalLedgerRepository({
-            projectId: PRODUCTION_PROJECT_ID
+            projectId: PRODUCTION_PROJECT_ID2
           })
         };
       }
@@ -15670,6 +15985,7 @@ async function dispatchAppsScriptWriteback(update, options = {}) {
 import { Router } from "express";
 
 // server/integrations/googleCalendarService.ts
+init_firebaseAdmin();
 import crypto7 from "crypto";
 
 // server/crypto.ts
@@ -16467,6 +16783,7 @@ FocusFlow TimeBlock ID: ${block.id}`;
 var googleCalendarService = new GoogleCalendarService();
 
 // server/routes/googleCalendarOAuthCallback.ts
+init_security();
 var googleCalendarOAuthCallbackRouter = Router();
 function escapeHtml(value) {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
@@ -16553,6 +16870,7 @@ googleCalendarOAuthCallbackRouter.get(
 
 // server/routes/googleCalendarRoutes.ts
 import { Router as Router2 } from "express";
+init_firebaseAdmin();
 var googleCalendarRouter = Router2();
 function handleCalendarError(res, err, fallbackMessage) {
   const msg = err instanceof Error ? err.message : fallbackMessage;
@@ -16758,9 +17076,10 @@ googleCalendarRouter.delete("/integrations/google-calendar/connection", async (r
 import { Router as Router3 } from "express";
 
 // server/integrations/pushNotificationService.ts
-import crypto8 from "crypto";
+init_firebaseAdmin();
 init_db();
 init_dateTime2();
+import crypto8 from "crypto";
 
 // src/lib/notificationsEngine.ts
 init_currency();
@@ -17817,6 +18136,7 @@ var PushNotificationService = class {
 var pushNotificationService = new PushNotificationService();
 
 // server/routes/pushRoutes.ts
+init_firebaseAdmin();
 var pushRouter = Router3();
 function requireRealUser2(req, res, next) {
   const authReq = req;
@@ -17953,6 +18273,8 @@ cronNotificationRouter.get("/cron/notifications", handleCron);
 cronNotificationRouter.post("/cron/notifications", handleCron);
 
 // server/routes/wellbeingConnect.ts
+init_firebaseAdmin();
+init_security();
 import crypto10 from "crypto";
 import fs7 from "fs";
 import path6 from "path";
@@ -18702,6 +19024,7 @@ wellbeingConnectOwnerRouter.get("/wellbeing/connect/summary", async (req, res) =
 });
 
 // server/routes/shared.ts
+init_firebaseAdmin();
 var asyncHandler = (fn) => (req, res, next) => {
   Promise.resolve(fn(req, res, next)).catch(next);
 };
@@ -21973,6 +22296,7 @@ financeRouter.delete("/subscriptions/:id", asyncHandler(async (req, res, next) =
 }));
 
 // server/gamificationFirestoreStore.ts
+init_firebaseAdmin();
 function isDurableFirebaseUserId(userId) {
   if (!userId || typeof userId !== "string") return false;
   const trimmed = userId.trim();
@@ -21983,7 +22307,10 @@ function isDurableFirebaseUserId(userId) {
   return true;
 }
 function isProductionRuntime() {
-  return process.env.VERCEL === "1" || Boolean(process.env.VERCEL_ENV);
+  return process.env.VERCEL === "1" || Boolean(process.env.VERCEL_ENV) || process.env.NODE_ENV === "production";
+}
+function hasDurableFirestoreAccess() {
+  return hasServiceAccountCredentials() || Boolean(process.env.FIRESTORE_EMULATOR_HOST);
 }
 var GamificationPersistenceError = class extends Error {
   constructor(message) {
@@ -21993,7 +22320,7 @@ var GamificationPersistenceError = class extends Error {
 };
 async function readAndHydrateGamificationStateDoc(db, userId) {
   if (!isDurableFirebaseUserId(userId)) return { hydrated: false, rawDoc: null };
-  if (!hasServiceAccountCredentials()) {
+  if (!hasDurableFirestoreAccess()) {
     if (isProductionRuntime()) {
       throw new GamificationPersistenceError(
         "Firebase Admin credentials missing in production; refusing ephemeral JSON storage for authenticated XP."
@@ -22078,7 +22405,7 @@ async function persistUserGamificationToFirestore(userId, profile, newTransactio
   if (!isDurableFirebaseUserId(userId)) {
     return { persisted: false, duplicateSkipped: false };
   }
-  if (!hasServiceAccountCredentials()) {
+  if (!hasDurableFirestoreAccess()) {
     if (isProductionRuntime()) {
       throw new GamificationPersistenceError(
         "Firebase Admin credentials missing in production; refusing ephemeral JSON write for authenticated XP."
@@ -22150,7 +22477,7 @@ async function persistUserGamificationToFirestore(userId, profile, newTransactio
   }
 }
 async function hydrateGamificationSourceFromFirestore(db, userId, source, sourceId) {
-  if (!sourceId || !isDurableFirebaseUserId(userId) || !hasServiceAccountCredentials()) {
+  if (!sourceId || !isDurableFirebaseUserId(userId) || !hasDurableFirestoreAccess()) {
     return false;
   }
   try {
@@ -22224,7 +22551,7 @@ async function hydrateGamificationSourceFromFirestore(db, userId, source, source
   return false;
 }
 async function hydrateUnifiedSourceFromFirestore(db, userId, source, sourceId) {
-  if (!sourceId || !isDurableFirebaseUserId(userId) || !hasServiceAccountCredentials()) {
+  if (!sourceId || !isDurableFirebaseUserId(userId) || !hasDurableFirestoreAccess()) {
     return false;
   }
   try {
@@ -22816,11 +23143,10 @@ function computeGamificationFromRealData(input) {
 
 // src/features/gamification/unified/unifiedRpgEngine.ts
 var RECENT_EVENT_LIMIT = 500;
-var LEGACY_BASE_GAP = 500;
-var LEGACY_STEP_GAP = 250;
-var LEGACY_MAX_LEVEL = 10;
-var LV10_TO_11_GAP = 2750;
-var POST_LV10_STEP_GAP = 60;
+var CURVE_BASE_GAP = 100;
+var CURVE_LINEAR_STEP = 25;
+var CURVE_QUADRATIC_DIVISOR = 12;
+var CUMULATIVE_XP_CACHE = [0, 0];
 var UNIFIED_RANK_STAGES = [
   { id: "E_MINUS", tierId: "E", stageOrder: 1, substage: 1, defaultLabel: "E\u2212", minLevel: 1, minAcademicCount: 0, minCombatCount: 0, trialRequired: false },
   { id: "E", tierId: "E", stageOrder: 2, substage: 2, defaultLabel: "E", minLevel: 4, minAcademicCount: 2, minCombatCount: 2, trialRequired: false },
@@ -22846,22 +23172,17 @@ var UNIFIED_RANK_STAGES = [
 ];
 function getUnifiedXpForLevelGap(level) {
   const safeLevel = Math.max(1, Math.floor(Number.isFinite(level) ? level : 1));
-  if (safeLevel <= LEGACY_MAX_LEVEL) {
-    return LEGACY_BASE_GAP + (safeLevel - 1) * LEGACY_STEP_GAP;
-  }
-  return LV10_TO_11_GAP + (safeLevel - LEGACY_MAX_LEVEL) * POST_LV10_STEP_GAP;
+  const offset = safeLevel - 1;
+  return CURVE_BASE_GAP + CURVE_LINEAR_STEP * offset + Math.floor(offset * offset / CURVE_QUADRATIC_DIVISOR);
 }
 function getUnifiedTotalXpForLevel(level) {
   const safeLevel = Math.max(1, Math.floor(Number.isFinite(level) ? level : 1));
   if (safeLevel <= 1) return 0;
-  if (safeLevel <= LEGACY_MAX_LEVEL) {
-    const n = safeLevel - 1;
-    return n * LEGACY_BASE_GAP + n * (n - 1) / 2 * LEGACY_STEP_GAP;
+  while (CUMULATIVE_XP_CACHE.length <= safeLevel) {
+    const prevLevel = CUMULATIVE_XP_CACHE.length - 1;
+    CUMULATIVE_XP_CACHE.push(CUMULATIVE_XP_CACHE[prevLevel] + getUnifiedXpForLevelGap(prevLevel));
   }
-  const nLegacy = LEGACY_MAX_LEVEL - 1;
-  const xpAtLv10 = nLegacy * LEGACY_BASE_GAP + nLegacy * (nLegacy - 1) / 2 * LEGACY_STEP_GAP;
-  const stepsAfter10 = safeLevel - LEGACY_MAX_LEVEL;
-  return xpAtLv10 + stepsAfter10 * LV10_TO_11_GAP + stepsAfter10 * (stepsAfter10 - 1) / 2 * POST_LV10_STEP_GAP;
+  return CUMULATIVE_XP_CACHE[safeLevel];
 }
 function calculateUnifiedLevelProgress(overallXp) {
   const safeXp = Math.max(0, Math.floor(Number.isFinite(overallXp) ? overallXp : 0));
@@ -23015,15 +23336,26 @@ function resolveUnifiedActivityPolicy(event) {
         bossProgressDelta: 2,
         lifetimeUnique: true
       };
-    case "VERIFIED_STUDY_SESSION_COMPLETED":
-    case "VERIFIED_FOCUS_SESSION_COMPLETED": {
-      const mins = Math.max(0, Math.round(Number(event.metadata?.durationMinutes ?? 0)));
-      const xp = calculateFocusSessionXP(mins);
+    case "VERIFIED_STUDY_SESSION_COMPLETED": {
+      const mins = Math.max(0, Math.floor(Number(event.metadata?.durationMinutes ?? 0)));
+      const xp = calculateStudySessionXP(mins);
       if (xp <= 0) return null;
-      const isStudy = event.type === "VERIFIED_STUDY_SESSION_COMPLETED";
       return {
         overallXp: xp,
-        academicDelta: isStudy ? 1 : 0,
+        academicDelta: 1,
+        combatDelta: 1,
+        questProgressDelta: 1,
+        bossProgressDelta: 1,
+        lifetimeUnique: true
+      };
+    }
+    case "VERIFIED_FOCUS_SESSION_COMPLETED": {
+      const mins = Math.max(0, Math.floor(Number(event.metadata?.durationMinutes ?? 0)));
+      const xp = calculateFocusSessionXP(mins);
+      if (xp <= 0) return null;
+      return {
+        overallXp: xp,
+        academicDelta: 0,
         combatDelta: 1,
         questProgressDelta: 1,
         bossProgressDelta: 1,
@@ -23738,7 +24070,12 @@ function equipInventoryItem(inventory, slot, itemId) {
   };
 }
 
+// server/gamificationBaselineService.ts
+init_firebaseAdmin();
+
 // server/unifiedRpgServerService.ts
+init_firebaseAdmin();
+import { createHash } from "node:crypto";
 import { FieldValue } from "firebase-admin/firestore";
 init_dateTime();
 
@@ -23880,12 +24217,28 @@ function compactXpLedgerWithOverflow(ledger, maxRecent = MAX_INLINE_XP_LEDGER_EN
     overflowEventIds
   };
 }
+function getServerProgressionEpoch(state) {
+  return typeof state.progressionEpoch === "number" && Number.isInteger(state.progressionEpoch) && state.progressionEpoch >= 1 ? state.progressionEpoch : 1;
+}
+function isStaleProgressionEpoch(serverEpoch, clientEpoch) {
+  if (clientEpoch === void 0 || clientEpoch === null) {
+    return serverEpoch > 1;
+  }
+  return typeof clientEpoch !== "number" || !Number.isInteger(clientEpoch) || clientEpoch !== serverEpoch;
+}
 var MEMORY_UNIFIED_STATES = /* @__PURE__ */ new Map();
 function cacheMemoryUnifiedState(userId, state) {
   MEMORY_UNIFIED_STATES.set(userId, state);
 }
 function isProductionRuntime2() {
-  return process.env.VERCEL === "1" || Boolean(process.env.VERCEL_ENV);
+  return process.env.VERCEL === "1" || Boolean(process.env.VERCEL_ENV) || process.env.NODE_ENV === "production";
+}
+function hasDurableFirestoreAccess2() {
+  return hasServiceAccountCredentials() || Boolean(process.env.FIRESTORE_EMULATOR_HOST);
+}
+function buildDeterministicLedgerEntryId(userId, eventId) {
+  const digest = createHash("sha256").update(`${userId}::${eventId}`).digest("hex");
+  return `xpl_${digest.slice(0, 24)}`;
 }
 function getUserTimezone(db, userId) {
   const settings = (db.userSettings || []).find((s) => s.userId === userId);
@@ -24081,7 +24434,8 @@ function normalizeUnifiedServerState(raw, fallback, timezone = DEFAULT_TIMEZONE)
     processedEventIds: Array.isArray(raw.character.processedEventIds) ? raw.character.processedEventIds : fallback.character.processedEventIds,
     schemaVersion: 1
   } : fallback.character;
-  if (fallback.character.overallXp > char.overallXp) {
+  const hasProgressionReset = Array.isArray(raw.xpLedger?.processedEventIds) && raw.xpLedger.processedEventIds.some((id) => typeof id === "string" && id.startsWith("progression_reset:"));
+  if (!hasProgressionReset && fallback.character.overallXp > char.overallXp) {
     char.overallXp = fallback.character.overallXp;
     const lvl = calculateUnifiedLevelProgress(char.overallXp);
     char.overallLevel = lvl.overallLevel;
@@ -24123,6 +24477,19 @@ function normalizeUnifiedServerState(raw, fallback, timezone = DEFAULT_TIMEZONE)
     rpgState: normalizeRpgExtendedState(raw.rpgState),
     xpLedger,
     activeSessionLock,
+    doubleXpBoost: raw.doubleXpBoost && typeof raw.doubleXpBoost === "object" ? {
+      status: raw.doubleXpBoost.status === "READY" || raw.doubleXpBoost.status === "ACTIVE" ? raw.doubleXpBoost.status : "IDLE",
+      remainingActiveMinutes: Math.max(
+        0,
+        Math.floor(Number(raw.doubleXpBoost.remainingActiveMinutes ?? 0))
+      ),
+      ...typeof raw.doubleXpBoost.activeChargeId === "string" ? { activeChargeId: raw.doubleXpBoost.activeChargeId } : {},
+      ...typeof raw.doubleXpBoost.activatedAt === "string" ? { activatedAt: raw.doubleXpBoost.activatedAt } : {}
+    } : { status: "IDLE", remainingActiveMinutes: 0 },
+    healthXpByDate: raw.healthXpByDate && typeof raw.healthXpByDate === "object" ? raw.healthXpByDate : {},
+    progressionEpoch: getServerProgressionEpoch({
+      progressionEpoch: typeof raw.progressionEpoch === "number" ? raw.progressionEpoch : fallback.progressionEpoch
+    }),
     updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : fallback.updatedAt,
     schemaVersion: 1
   };
@@ -24131,7 +24498,7 @@ async function loadUnifiedServerState(db, userId) {
   const { rawDoc } = await readAndHydrateGamificationStateDoc(db, userId);
   const timezone = getUserTimezone(db, userId);
   const baseline = buildBaselineUnifiedServerState(db, userId);
-  if (!isDurableFirebaseUserId(userId) || !hasServiceAccountCredentials()) {
+  if (!isDurableFirebaseUserId(userId) || !hasDurableFirestoreAccess2()) {
     if (isDurableFirebaseUserId(userId) && isProductionRuntime2()) {
       throw new GamificationPersistenceError(
         "Firebase Admin credentials missing in production; refusing ephemeral storage for Unified RPG state."
@@ -24164,7 +24531,7 @@ function getLifetimeDedupeShardId(sourceKey) {
 }
 async function runUnifiedStateMutation(db, userId, mutator, options) {
   const timezone = getUserTimezone(db, userId);
-  if (!isDurableFirebaseUserId(userId) || !hasServiceAccountCredentials()) {
+  if (!isDurableFirebaseUserId(userId) || !hasDurableFirestoreAccess2()) {
     if (isDurableFirebaseUserId(userId) && isProductionRuntime2()) {
       throw new GamificationPersistenceError(
         "Firebase Admin credentials missing in production; refusing ephemeral write for Unified RPG state."
@@ -24188,24 +24555,25 @@ async function runUnifiedStateMutation(db, userId, mutator, options) {
       committedState = null;
       const snap = await tx.get(stateRef);
       const docData = snap.exists ? snap.data() : void 0;
-      if (!snap.exists) {
-        MEMORY_UNIFIED_STATES.delete(userId);
-      } else if (docData?.profile && typeof docData.profile.totalXP === "number") {
-        db.gamificationProfiles = db.gamificationProfiles || [];
-        const existingIdx = db.gamificationProfiles.findIndex((p) => p.userId === userId);
+      let txDb = db;
+      if (docData?.profile && typeof docData.profile.totalXP === "number") {
+        const existingProfiles = db.gamificationProfiles || [];
+        const existingIdx = existingProfiles.findIndex((p) => p.userId === userId);
+        const nextProfiles = [...existingProfiles];
         if (existingIdx >= 0) {
-          db.gamificationProfiles[existingIdx] = {
-            ...db.gamificationProfiles[existingIdx],
+          nextProfiles[existingIdx] = {
+            ...nextProfiles[existingIdx],
             ...docData.profile
           };
         } else {
-          db.gamificationProfiles.push({
+          nextProfiles.push({
             userId,
             ...docData.profile
           });
         }
+        txDb = { ...db, gamificationProfiles: nextProfiles };
       }
-      const baseline = buildBaselineUnifiedServerState(db, userId);
+      const baseline = buildBaselineUnifiedServerState(txDb, userId);
       let current = normalizeUnifiedServerState(docData?.unifiedState, baseline, timezone);
       const checkKey = options?.lifetimeCheckSourceKey;
       if (checkKey && !current.character.lifetimeUniqueSourceKeys.includes(checkKey)) {
@@ -24256,6 +24624,23 @@ async function runUnifiedStateMutation(db, userId, mutator, options) {
           };
         }
       }
+      const xpTargetCheckKey = options?.xpLedgerTargetEventId;
+      const postCheckLedger = current.xpLedger || createDefaultXpLedgerState();
+      if (xpTargetCheckKey && !postCheckLedger.processedEventIds.includes(xpTargetCheckKey)) {
+        const targetShardId = getLifetimeDedupeShardId(xpTargetCheckKey);
+        const targetShardRef = stateRef.collection("xp_idempotency").doc(targetShardId);
+        const targetShardSnap = await tx.get(targetShardRef);
+        const targetShardKeys = targetShardSnap.exists ? targetShardSnap.data()?.keys : void 0;
+        if (Array.isArray(targetShardKeys) && targetShardKeys.includes(xpTargetCheckKey)) {
+          current = {
+            ...current,
+            xpLedger: {
+              ...postCheckLedger,
+              processedEventIds: [...postCheckLedger.processedEventIds, xpTargetCheckKey]
+            }
+          };
+        }
+      }
       const { next, result: txResult, changed } = mutator(current, timezone);
       if (changed) {
         const { inlineKeys, overflowKeys } = compactLifetimeSourceKeys(
@@ -24284,6 +24669,12 @@ async function runUnifiedStateMutation(db, userId, mutator, options) {
         };
         const payload = {
           unifiedState: stamped,
+          profile: {
+            ...docData?.profile || {},
+            totalXP: stamped.character.overallXp,
+            level: stamped.character.overallLevel,
+            updatedAt: stamped.updatedAt
+          },
           updatedAt: stamped.updatedAt
         };
         const estimatedBytes = estimateDocumentBytes(payload);
@@ -24371,8 +24762,19 @@ async function runUnifiedStateMutation(db, userId, mutator, options) {
       }
       return txResult;
     });
-    if (committedState) {
-      MEMORY_UNIFIED_STATES.set(userId, committedState);
+    const postCommitState = committedState;
+    if (postCommitState) {
+      MEMORY_UNIFIED_STATES.set(userId, postCommitState);
+      db.gamificationProfiles = db.gamificationProfiles || [];
+      const existingIdx = db.gamificationProfiles.findIndex((p) => p.userId === userId);
+      if (existingIdx >= 0) {
+        db.gamificationProfiles[existingIdx] = {
+          ...db.gamificationProfiles[existingIdx],
+          totalXP: postCommitState.character.overallXp,
+          level: postCommitState.character.overallLevel,
+          updatedAt: postCommitState.updatedAt
+        };
+      }
     }
     return result;
   } catch (err) {
@@ -24654,6 +25056,7 @@ function buildUnifiedProfileResponse(state, nowIso = (/* @__PURE__ */ new Date()
   const skillPointsAvailable = Math.max(0, skillPointsTotal - char.skillPointsSpent);
   return {
     ownerUid: state.ownerUid,
+    progressionEpoch: getServerProgressionEpoch(state),
     schemaVersion: 1,
     migrationStatus: "unified_active",
     sourceAuthority: "server_unified_rpg",
@@ -24690,6 +25093,19 @@ function buildUnifiedProfileResponse(state, nowIso = (/* @__PURE__ */ new Date()
 }
 async function recordServerUnifiedEvent(db, userId, event) {
   const timezone = getUserTimezone(db, userId);
+  const preState = await loadUnifiedServerState(db, userId);
+  const preEpoch = getServerProgressionEpoch(preState);
+  if (isStaleProgressionEpoch(preEpoch, event.progressionEpoch)) {
+    const preCap = computeVerifiedLegacyCoinCap(db, userId, preState);
+    return {
+      status: "stale_epoch",
+      reason: "stale_or_missing_progression_epoch",
+      progressionEpoch: preEpoch,
+      xpAwarded: 0,
+      coinsAwarded: 0,
+      profile: buildUnifiedProfileResponse(preState, (/* @__PURE__ */ new Date()).toISOString(), timezone, preCap)
+    };
+  }
   const verification = await verifyUnifiedEventAgainstDatabase(db, userId, event);
   if (!verification.ok) {
     const current = await loadUnifiedServerState(db, userId);
@@ -24703,8 +25119,23 @@ async function recordServerUnifiedEvent(db, userId, event) {
     };
   }
   return runUnifiedStateMutation(db, userId, (current, tz) => {
+    const serverEpoch = getServerProgressionEpoch(current);
     const serverOccurredAt = verification.verifiedOccurredAt || (/* @__PURE__ */ new Date()).toISOString();
     const currentCap = computeVerifiedLegacyCoinCap(db, userId, current);
+    if (isStaleProgressionEpoch(serverEpoch, event.progressionEpoch)) {
+      return {
+        next: current,
+        changed: false,
+        result: {
+          status: "stale_epoch",
+          reason: "stale_or_missing_progression_epoch",
+          progressionEpoch: serverEpoch,
+          xpAwarded: 0,
+          coinsAwarded: 0,
+          profile: buildUnifiedProfileResponse(current, serverOccurredAt, tz, currentCap)
+        }
+      };
+    }
     const normalizedEvent = {
       ...event,
       ownerUid: userId,
@@ -24768,7 +25199,7 @@ async function recordServerUnifiedEvent(db, userId, event) {
     const nextLedger = isXpLedgerV2Enabled() && applyRes.xpAwarded > 0 && !currentLedger.processedEventIds.includes(normalizedEvent.eventId) ? {
       recentEntries: [
         {
-          entryId: `xpl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+          entryId: buildDeterministicLedgerEntryId(userId, normalizedEvent.eventId),
           eventId: normalizedEvent.eventId,
           userId,
           source: normalizedEvent.type,
@@ -24809,7 +25240,8 @@ async function recordServerUnifiedEvent(db, userId, event) {
     };
   }, {
     lifetimeCheckSourceKey: verification.canonicalSourceKey || event.sourceKey,
-    coinIdempotencyCheckKey: `direct_coin:${verification.canonicalSourceKey || event.sourceKey}`
+    coinIdempotencyCheckKey: `direct_coin:${verification.canonicalSourceKey || event.sourceKey}`,
+    xpLedgerCheckEventId: event.eventId
   });
 }
 async function syncLegacyAwardIntoUnifiedState(db, userId, params) {
@@ -25577,8 +26009,23 @@ async function getServerXpLedgerHistory(db, userId, limit = 50) {
   const state = await loadUnifiedServerState(db, userId);
   const ledger = state.xpLedger || createDefaultXpLedgerState();
   const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+  let entries = ledger.recentEntries.slice(0, safeLimit);
+  if (entries.length < safeLimit && (ledger.totalEntriesCount || 0) > ledger.recentEntries.length && isDurableFirebaseUserId(userId) && hasDurableFirestoreAccess2()) {
+    const adminDb = getAdminFirestore();
+    const stateRef = adminDb.collection("users").doc(userId).collection("gamification").doc("state");
+    const archiveSnap = await stateRef.collection("xp_ledger").orderBy("createdAt", "desc").limit(safeLimit).get();
+    const seen = new Set(entries.map((e) => e.entryId));
+    for (const docSnap of archiveSnap.docs) {
+      const archived = docSnap.data();
+      if (archived && typeof archived.entryId === "string" && !seen.has(archived.entryId)) {
+        seen.add(archived.entryId);
+        entries.push(archived);
+        if (entries.length >= safeLimit) break;
+      }
+    }
+  }
   return {
-    entries: ledger.recentEntries.slice(0, safeLimit),
+    entries,
     totalEntriesCount: ledger.totalEntriesCount || ledger.recentEntries.length,
     ledgerEnabled: isXpLedgerV2Enabled()
   };
@@ -25596,7 +26043,7 @@ async function acquireGlobalActiveSessionLock(db, userId, input) {
   return runUnifiedStateMutation(db, userId, (current) => {
     const existing = current.activeSessionLock || null;
     if (existing) {
-      if (existing.sessionId === sessionId) {
+      if (existing.sessionId === sessionId && existing.activityType === input.activityType && (existing.deviceId || void 0) === deviceId) {
         return {
           next: current,
           changed: false,
@@ -25630,6 +26077,11 @@ async function acquireGlobalActiveSessionLock(db, userId, input) {
     };
   });
 }
+var ALLOWED_SESSION_TRANSITIONS = {
+  running: /* @__PURE__ */ new Set(["pause", "interrupt", "complete", "abandon"]),
+  paused: /* @__PURE__ */ new Set(["resume", "interrupt", "complete", "abandon"]),
+  interrupted: /* @__PURE__ */ new Set(["resume", "complete", "abandon"])
+};
 async function transitionGlobalActiveSessionLock(db, userId, input) {
   const sessionId = typeof input.sessionId === "string" ? input.sessionId.trim() : "";
   if (!sessionId || !["pause", "resume", "interrupt", "complete", "abandon"].includes(input.action)) {
@@ -25649,6 +26101,14 @@ async function transitionGlobalActiveSessionLock(db, userId, input) {
         next: current,
         changed: false,
         result: { status: "mismatch", lock: existing }
+      };
+    }
+    const allowed = ALLOWED_SESSION_TRANSITIONS[existing.status];
+    if (!allowed || !allowed.has(input.action)) {
+      return {
+        next: current,
+        changed: false,
+        result: { status: "invalid_transition", lock: existing }
       };
     }
     if (input.action === "complete" || input.action === "abandon") {
@@ -26225,7 +26685,7 @@ gamificationRouter.get("/gamification/profile", asyncHandler(async (req, res) =>
 }));
 gamificationRouter.post("/gamification/award", asyncHandler(async (req, res) => {
   const { userId } = getAuth(req);
-  const { eventId, source, sourceId } = req.body || {};
+  const { eventId, source, sourceId, progressionEpoch } = req.body || {};
   const allowedSources = [
     "task_completion",
     "focus_session",
@@ -26239,6 +26699,22 @@ gamificationRouter.post("/gamification/award", asyncHandler(async (req, res) => 
   }
   try {
     const db = dbService.getRawDatabase();
+    const unifiedState = await loadUnifiedServerState(db, userId);
+    const serverEpoch = getServerProgressionEpoch(unifiedState);
+    if (isStaleProgressionEpoch(serverEpoch, progressionEpoch)) {
+      const timezone = getUserTimezone(db, userId);
+      const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId, unifiedState);
+      res.setHeader("Cache-Control", "no-store");
+      res.status(409).json({
+        awarded: false,
+        status: "stale_epoch",
+        reason: "stale_or_missing_progression_epoch",
+        xpAdded: 0,
+        progressionEpoch: serverEpoch,
+        profile: buildUnifiedProfileResponse(unifiedState, (/* @__PURE__ */ new Date()).toISOString(), timezone, maxAllowedLegacyCoins)
+      });
+      return;
+    }
     await hydrateUserGamificationFromFirestore(db, userId);
     await hydrateGamificationSourceFromFirestore(db, userId, source, sourceId.trim());
     const result = awardAuthoritativeXP(db, userId, {
@@ -26425,7 +26901,7 @@ gamificationRouter.post("/gamification/unified-event", asyncHandler(async (req, 
     res.status(401).json({ error: "Authentication required" });
     return;
   }
-  const { eventId, sourceKey, type, sourceRecordId, metadata } = req.body || {};
+  const { eventId, sourceKey, type, sourceRecordId, metadata, progressionEpoch } = req.body || {};
   if (typeof eventId !== "string" || !eventId.trim() || typeof sourceKey !== "string" || !sourceKey.trim() || typeof sourceRecordId !== "string" || !sourceRecordId.trim() || typeof type !== "string" || !ALLOWED_UNIFIED_ACTIVITY_TYPES.includes(type)) {
     res.status(400).json({
       error: "Invalid unified activity event: eventId, sourceKey, type, and sourceRecordId are required."
@@ -26451,9 +26927,14 @@ gamificationRouter.post("/gamification/unified-event", asyncHandler(async (req, 
       sourceRecordId: sourceRecordId.trim(),
       occurredAt: (/* @__PURE__ */ new Date()).toISOString(),
       verified: false,
+      ...progressionEpoch !== void 0 ? { progressionEpoch } : {},
       ...habitDate ? { metadata: { habitDate } } : {}
     });
     res.setHeader("Cache-Control", "no-store");
+    if (result.status === "stale_epoch") {
+      res.status(409).json(result);
+      return;
+    }
     if (result.status === "ineligible") {
       res.status(403).json(result);
       return;
@@ -27012,9 +27493,9 @@ gamificationRouter.post("/gamification/session-lock/transition", asyncHandler(as
       res.status(400).json({ error: "Valid sessionId and action are required." });
       return;
     }
-    if (result.status === "not_found" || result.status === "mismatch") {
+    if (result.status === "not_found" || result.status === "mismatch" || result.status === "invalid_transition") {
       res.status(409).json({
-        error: "SESSION_LOCK_MISMATCH",
+        error: result.status === "invalid_transition" ? "INVALID_SESSION_TRANSITION" : "SESSION_LOCK_MISMATCH",
         activeSession: result.lock
       });
       return;
@@ -29058,6 +29539,7 @@ sheetsRouter.get("/sheet-hub/sample-semester3", asyncHandler(async (_req, res) =
 }));
 
 // server/routes/vault.routes.ts
+init_security();
 var vaultRouter = Router6();
 vaultRouter.get("/joint-vaults", (req, res) => {
   const { userId } = getAuth(req);
@@ -29287,23 +29769,28 @@ vaultRouter.post("/joint-vaults/:vaultId/settlements", asyncHandler(async (req, 
   const { vaultId } = req.params;
   const body = req.body || {};
   try {
-    const settlement = dbService.recordVaultSettlement(
+    const { settlement, idempotent } = await vaultBackendService.recordVaultSettlement(
       vaultId,
-      { id: auth.userId, name: auth.name },
+      { id: auth.userId, name: auth.name, isGuest: auth.isGuest },
       {
         toUid: body.toUid,
         toName: body.toName,
         amountPaise: body.amountPaise,
         date: body.date,
-        notes: body.notes
+        notes: body.notes,
+        requestId: body.requestId
       }
     );
-    await dbService.flush();
-    const summary = dbService.getVaultSummary(vaultId, auth.userId);
-    res.status(201).json({ settlement, summary });
+    if (auth.isGuest) {
+      await dbService.flush();
+    }
+    const summary = await vaultBackendService.getVaultSummary(vaultId, auth.userId);
+    res.status(idempotent ? 200 : 201).json({ settlement, summary, idempotent });
   } catch (err) {
+    const status = err?.status || 400;
+    const code = err?.code || "SETTLEMENT_ERROR";
     const msg = err instanceof Error ? err.message : "Failed to record settlement";
-    res.status(400).json({ error: msg });
+    res.status(status).json({ error: msg, code });
   }
 }));
 vaultRouter.patch("/joint-vaults/:vaultId/ratio", asyncHandler(async (req, res) => {
@@ -29364,6 +29851,7 @@ vaultRouter.post("/joint-vaults/:vaultId/archive", asyncHandler(async (req, res)
 }));
 
 // server/routes/sonGemini.routes.ts
+init_security();
 var sonGeminiRouter = Router6();
 sonGeminiRouter.use((req, res, next) => {
   const reqPath = typeof req.path === "string" ? req.path : String(req.url || "").split("?")[0];
@@ -30370,6 +30858,9 @@ sonGeminiRouter.post(
     }
   })
 );
+
+// server/routes/intelligence.routes.ts
+init_security();
 
 // server/focusflowIntelligenceService.ts
 function isLoopbackUrl(rawUrl) {
@@ -33955,6 +34446,7 @@ function completeRotationOccurrenceAndAdvance(params) {
 
 // server/dailyMissionRotationService.ts
 init_db();
+init_firebaseAdmin();
 var ROTATION_DOC_ID = "daily_mission_rotation";
 var SOURCE_SNAPSHOT_CACHE_TTL_MS = 15e3;
 var memoryRotationStates = /* @__PURE__ */ new Map();
@@ -34698,6 +35190,9 @@ dailyMissionRotationRouter.post(
     });
   })
 );
+
+// server/lifeOsSyncService.ts
+init_firebaseAdmin();
 
 // src/features/dailyMissionEngine/engine/collegeScheduleEngine.ts
 init_dateTime();
@@ -36090,10 +36585,12 @@ learningHubRouter.get(
 );
 
 // server/routes/achievementPassport.routes.ts
+init_firebaseAdmin();
+init_security();
 import { Router as Router7 } from "express";
 
 // server/achievementPassportToken.ts
-import { createHash, randomBytes } from "node:crypto";
+import { createHash as createHash2, randomBytes } from "node:crypto";
 var TOKEN_PREFIX = "ffp_";
 var TOKEN_PATTERN = /^ffp_[A-Za-z0-9_-]{40,64}$/;
 var TOKEN_HASH_PATTERN = /^[a-f0-9]{64}$/;
@@ -36110,7 +36607,7 @@ function hashPassportToken(token) {
   if (!isValidPassportToken(token)) {
     throw new Error("Invalid passport token format.");
   }
-  return createHash("sha256").update(token, "utf8").digest("hex");
+  return createHash2("sha256").update(token, "utf8").digest("hex");
 }
 
 // src/features/achievement-passport/publicProjection.ts
@@ -36837,7 +37334,11 @@ apiRouter.use((_req, res) => {
   res.status(404).json({ error: "API route not found" });
 });
 
+// server/serverless.ts
+init_security();
+
 // server/observability.ts
+init_security();
 import crypto17 from "node:crypto";
 var VALID_REQUEST_ID_REGEX = /^[A-Za-z0-9._-]{8,128}$/;
 var REQUEST_CONTEXT_KEY = /* @__PURE__ */ Symbol.for("focusflow.requestContext");
@@ -36935,6 +37436,8 @@ function createRequestContextMiddleware(options = {}) {
 var requestContextMiddleware = createRequestContextMiddleware();
 
 // server/version.ts
+init_security();
+init_firebaseAdmin();
 import fs8 from "node:fs";
 import path7 from "node:path";
 import { fileURLToPath } from "node:url";

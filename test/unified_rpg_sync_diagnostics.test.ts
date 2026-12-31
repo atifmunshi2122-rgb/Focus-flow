@@ -40,11 +40,20 @@ if (typeof globalThis.localStorage === 'undefined') {
 
 import { AppProvider } from '../src/context/AppContext.tsx';
 import { UnifiedRpgOverviewPanel } from '../src/components/gamification/UnifiedRpgOverviewPanel.tsx';
-import { getUnifiedRpgViewModel } from '../src/features/gamification/unified/unifiedRpgViewModel.ts';
 import {
+  getUnifiedRpgViewModel,
+  loadCachedAuthoritativeStudyXp,
+  saveCachedAuthoritativeStudyXp,
+} from '../src/features/gamification/unified/unifiedRpgViewModel.ts';
+import {
+  loadUnifiedServerSnapshot,
   saveUnifiedServerSnapshot,
   type UnifiedServerHydrationSnapshot,
 } from '../src/features/gamification/unified/unifiedRpgStore.ts';
+import {
+  dispatchAndTrackProgressionEvent,
+  getPendingProgressionRetries,
+} from '../src/features/gamification/progressionDispatcher.ts';
 import {
   applyUnifiedActivityOnce,
   createDefaultUnifiedCharacterProgress,
@@ -631,4 +640,91 @@ test('20. Read-only Inspect Server State client API & UI wiring (zero auto-polli
   assert.ok(panelSrc.includes('Copy JSON'));
   assert.ok(panelSrc.includes('Boolean(firebaseUser?.uid)'));
   assert.ok(panelSrc.includes('activeUidRef.current !== requestedUid'));
+});
+
+test('21. Post-reset 0 XP clears stale pre-reset cached Study XP via allowLowerServerCorrection', () => {
+  const uid = 'auth_user_reset_cache';
+  saveCachedAuthoritativeStudyXp(uid, 14103);
+  assert.equal(loadCachedAuthoritativeStudyXp(uid), 14103);
+
+  // Without allowLowerServerCorrection, 0 is ignored; with it, 0 clears stale cache.
+  saveCachedAuthoritativeStudyXp(uid, 0, { allowLowerServerCorrection: true });
+  assert.equal(loadCachedAuthoritativeStudyXp(uid), 0);
+
+  for (const relPath of [
+    'src/components/gamification/HunterSystemView.tsx',
+    'src/components/gamification/UnifiedRpgOverviewPanel.tsx',
+    'src/components/gamification/GamificationHubView.tsx',
+  ]) {
+    const src = fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
+    assert.ok(
+      src.includes('allowLowerServerCorrection: true'),
+      `${relPath} must pass allowLowerServerCorrection: true when saving server XP`
+    );
+  }
+
+  // UnifiedRpgOverviewPanel must guard against unhydrated/error fallback of 0 overwriting valid cache
+  const panelSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/gamification/UnifiedRpgOverviewPanel.tsx'),
+    'utf8'
+  );
+  assert.ok(panelSrc.includes('authoritativeHydrated === true'));
+  assert.ok(panelSrc.includes('!serverProfileError'));
+});
+
+test('22. Old device reconnecting after reset: stale_epoch (409) discards queued event & syncs authoritative 0 XP', async () => {
+  const uid = 'auth_reconnect_epoch_2';
+  saveUnifiedServerSnapshot(
+    uid,
+    makeServerSnapshot({ ownerUid: uid, overallXp: 14103, overallLevel: 10 })
+  );
+  saveCachedAuthoritativeStudyXp(uid, 14103);
+
+  const postResetProfile = {
+    ...makeServerSnapshot({ ownerUid: uid, overallXp: 0, overallLevel: 1 }),
+    progressionEpoch: 2,
+    rankStageId: 'E_MINUS' as const,
+    rankTierId: 'E' as const,
+    rankStageOrder: 1,
+  };
+
+  const dispatchRes = await dispatchAndTrackProgressionEvent(
+    {
+      schemaVersion: 1,
+      eventId: 'offline_pre_reset_habit_1',
+      eventType: 'HABIT_COMPLETED',
+      sourceModule: 'habits',
+      sourceRecordId: 'habit_offline_1',
+      ownerUid: uid,
+      occurredAt: '2026-12-30T08:00:00.000Z',
+      evidence: { verified: true, dateStr: '2026-12-30' },
+    },
+    async () => null,
+    {
+      unifiedEventFn: async () => ({
+        ok: false,
+        statusCode: 409,
+        retryable: false,
+        error: 'stale_or_missing_progression_epoch',
+        data: {
+          status: 'stale_epoch',
+          reason: 'stale_or_missing_progression_epoch',
+          progressionEpoch: 2,
+          xpAwarded: 0,
+          coinsAwarded: 0,
+          profile: postResetProfile,
+        },
+      }),
+    }
+  );
+
+  assert.equal(dispatchRes.valid, true);
+  assert.equal(
+    getPendingProgressionRetries(uid).some((x) => x.event.eventId === 'offline_pre_reset_habit_1'),
+    false,
+    'Stale-epoch event must be discarded from retry queue'
+  );
+  assert.equal(loadUnifiedServerSnapshot(uid)?.overallXp, 0);
+  assert.equal(loadUnifiedServerSnapshot(uid)?.progressionEpoch, 2);
+  assert.equal(loadCachedAuthoritativeStudyXp(uid), 0);
 });

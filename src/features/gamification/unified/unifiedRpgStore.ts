@@ -22,6 +22,7 @@ import {
   applyUnifiedActivityOnce,
   createDefaultUnifiedCharacterProgress,
 } from './unifiedRpgEngine.ts';
+import { runGuestProgressionResetMigration } from '../guestProgressionReset.ts';
 
 const UNIFIED_RPG_STORAGE_PREFIX = 'ff_unified_rpg_v1_';
 const UNIFIED_SERVER_SNAPSHOT_PREFIX = 'ff_unified_server_snapshot_v1_';
@@ -29,6 +30,7 @@ export const UNIFIED_RPG_UPDATED_EVENT = 'ff-unified-rpg-updated';
 
 export interface UnifiedServerHydrationSnapshot {
   ownerUid: string;
+  progressionEpoch?: number;
   timezone?: string;
   overallXp: number;
   overallLevel: number;
@@ -168,6 +170,7 @@ export function loadUnifiedCharacterProgress(
   uid: string | null | undefined
 ): UnifiedCharacterProgress {
   const safeUid = uid?.trim() || 'usr_guest';
+  runGuestProgressionResetMigration(safeUid);
   if (typeof localStorage === 'undefined') {
     return createDefaultUnifiedCharacterProgress(safeUid);
   }
@@ -255,12 +258,23 @@ export function mapVerifiedEventToUnifiedEvent(
   const rawHabitDate =
     typeof event.evidence?.dateStr === 'string' ? event.evidence.dateStr.trim() : '';
 
+  const ownerUid = event.ownerUid.trim() || 'usr_guest';
+  // Preserve ONLY the epoch already stamped on the event at creation time.
+  // Never substitute the current snapshot epoch here, or old queued events could bypass reset protection.
+  const progressionEpoch =
+    typeof event.progressionEpoch === 'number' &&
+    Number.isInteger(event.progressionEpoch) &&
+    event.progressionEpoch >= 1
+      ? event.progressionEpoch
+      : undefined;
+
   const base = {
     eventId: event.eventId,
-    ownerUid: event.ownerUid.trim() || 'usr_guest',
+    ownerUid,
     sourceRecordId: recordId,
     occurredAt: event.occurredAt,
     verified: event.evidence?.verified !== false,
+    ...(progressionEpoch !== undefined ? { progressionEpoch } : {}),
     metadata: {
       durationMinutes:
         typeof event.evidence?.durationMinutes === 'number'

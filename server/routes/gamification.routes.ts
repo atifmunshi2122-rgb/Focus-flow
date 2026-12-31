@@ -29,6 +29,8 @@ import {
   RELIC_EXCHANGE_CATALOG,
   acquireGlobalActiveSessionLock,
   buildUnifiedProfileResponse,
+  getServerProgressionEpoch,
+  isStaleProgressionEpoch,
   claimServerDungeonRun,
   claimServerUnifiedQuest,
   completeServerPromotionTrial,
@@ -108,7 +110,7 @@ gamificationRouter.get('/gamification/profile', asyncHandler(async (req: Request
 
 gamificationRouter.post('/gamification/award', asyncHandler(async (req: Request, res: Response) => {
   const { userId } = getAuth(req);
-  const { eventId, source, sourceId } = req.body || {};
+  const { eventId, source, sourceId, progressionEpoch } = req.body || {};
 
   const allowedSources: readonly XPSource[] = [
     'task_completion',
@@ -131,6 +133,22 @@ gamificationRouter.post('/gamification/award', asyncHandler(async (req: Request,
 
   try {
     const db = dbService.getRawDatabase();
+    const unifiedState = await loadUnifiedServerState(db, userId);
+    const serverEpoch = getServerProgressionEpoch(unifiedState);
+    if (isStaleProgressionEpoch(serverEpoch, progressionEpoch)) {
+      const timezone = getUserTimezone(db, userId);
+      const maxAllowedLegacyCoins = computeVerifiedLegacyCoinCap(db, userId, unifiedState);
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(409).json({
+        awarded: false,
+        status: 'stale_epoch',
+        reason: 'stale_or_missing_progression_epoch',
+        xpAdded: 0,
+        progressionEpoch: serverEpoch,
+        profile: buildUnifiedProfileResponse(unifiedState, new Date().toISOString(), timezone, maxAllowedLegacyCoins),
+      });
+      return;
+    }
     await hydrateUserGamificationFromFirestore(db, userId);
     await hydrateGamificationSourceFromFirestore(db, userId, source as XPSource, sourceId.trim());
     const result = awardAuthoritativeXP(db, userId, {
@@ -336,7 +354,7 @@ gamificationRouter.post('/gamification/unified-event', asyncHandler(async (req: 
     return;
   }
 
-  const { eventId, sourceKey, type, sourceRecordId, metadata } = req.body || {};
+  const { eventId, sourceKey, type, sourceRecordId, metadata, progressionEpoch } = req.body || {};
   if (
     typeof eventId !== 'string' ||
     !eventId.trim() ||
@@ -376,9 +394,14 @@ gamificationRouter.post('/gamification/unified-event', asyncHandler(async (req: 
       sourceRecordId: sourceRecordId.trim(),
       occurredAt: new Date().toISOString(),
       verified: false,
+      ...(progressionEpoch !== undefined ? { progressionEpoch } : {}),
       ...(habitDate ? { metadata: { habitDate } } : {}),
     });
     res.setHeader('Cache-Control', 'no-store');
+    if (result.status === 'stale_epoch') {
+      res.status(409).json(result);
+      return;
+    }
     if (result.status === 'ineligible') {
       res.status(403).json(result);
       return;

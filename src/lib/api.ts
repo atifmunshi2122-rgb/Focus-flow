@@ -264,10 +264,12 @@ async function request<T>(
   if (!response.ok) {
     let errorMsg = `API Error: ${response.status} ${response.statusText}`.trim();
     let errorCode: string | undefined;
+    let parsedErrorData: unknown;
     try {
       const errorText = await response.text();
       try {
         const errorData = JSON.parse(errorText) as { error?: string; code?: string; message?: string };
+        parsedErrorData = errorData;
         if (errorData.error) errorMsg = errorData.error;
         else if (errorData.message) errorMsg = errorData.message;
         if (typeof errorData.code === 'string') errorCode = errorData.code;
@@ -286,6 +288,7 @@ async function request<T>(
       category: 'HTTP',
       status: response.status,
       code: errorCode,
+      data: parsedErrorData,
       requestId: responseRequestId,
     });
   }
@@ -4446,8 +4449,9 @@ export const api = {
     retryable: boolean;
     error?: string;
     data: {
-      status: 'applied' | 'duplicate' | 'ineligible';
+      status: 'applied' | 'duplicate' | 'ineligible' | 'stale_epoch';
       reason?: string;
+      progressionEpoch?: number;
       xpAwarded: number;
       coinsAwarded: number;
       profile: import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot | null;
@@ -4464,8 +4468,9 @@ export const api = {
       }
 
       const data = await request<{
-        status: 'applied' | 'duplicate' | 'ineligible';
+        status: 'applied' | 'duplicate' | 'ineligible' | 'stale_epoch';
         reason?: string;
+        progressionEpoch?: number;
         xpAwarded: number;
         coinsAwarded: number;
         profile: import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot | null;
@@ -4481,7 +4486,7 @@ export const api = {
         handleVerifiedUnifiedEventNotification({
           expectedOwnerUid: uid,
           event,
-          result: data,
+          result: { ...data, status: 'applied' },
           previousProfile,
         });
       }
@@ -4498,12 +4503,33 @@ export const api = {
         rawStatus === 425 ||
         rawStatus === 429 ||
         rawStatus >= 500;
+      const errData =
+        err && typeof err === 'object' && 'data' in err
+          ? ((err as { data?: unknown }).data as {
+              status?: 'applied' | 'duplicate' | 'ineligible' | 'stale_epoch';
+              reason?: string;
+              progressionEpoch?: number;
+              xpAwarded?: number;
+              coinsAwarded?: number;
+              profile?: import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot | null;
+            } | null)
+          : null;
       return {
         ok: false,
         statusCode: rawStatus,
         retryable,
         error: err instanceof Error ? err.message : 'Unified event request failed.',
-        data: null,
+        data:
+          rawStatus === 409 && errData
+            ? {
+                status: errData.status ?? 'stale_epoch',
+                reason: errData.reason,
+                progressionEpoch: errData.progressionEpoch,
+                xpAwarded: errData.xpAwarded ?? 0,
+                coinsAwarded: errData.coinsAwarded ?? 0,
+                profile: errData.profile ?? null,
+              }
+            : null,
       };
     }
   },
@@ -5039,13 +5065,28 @@ export const api = {
   awardXP: async (
     payload: import('../features/gamification/types.ts').AwardXPRequest
   ): Promise<import('../features/gamification/types.ts').AwardXPResponse | null> => {
+    const uid = auth.currentUser?.uid ?? null;
+    const { loadUnifiedServerSnapshot, saveUnifiedServerSnapshot } = await import(
+      '../features/gamification/unified/unifiedRpgStore.ts'
+    );
+    const snapshotEpoch = uid ? loadUnifiedServerSnapshot(uid)?.progressionEpoch : undefined;
+    const payloadEpoch = payload.progressionEpoch;
+    const resolvedEpoch =
+      typeof payloadEpoch === 'number'
+        ? payloadEpoch
+        : typeof snapshotEpoch === 'number'
+          ? snapshotEpoch
+          : 1;
+    const payloadWithEpoch = {
+      ...payload,
+      progressionEpoch: resolvedEpoch,
+    };
     try {
       const result = (await request('/gamification/award', {
         method: 'POST',
-        body: JSON.stringify(payload),
+        body: JSON.stringify(payloadWithEpoch),
       })) as import('../features/gamification/types.ts').AwardXPResponse | null;
       if (result && result.awarded) {
-        const uid = auth.currentUser?.uid ?? null;
         const {
           enqueueSystemNotification,
           normalizeCanonicalPopupSourceKey,
@@ -5070,17 +5111,84 @@ export const api = {
         }
       }
       return result;
-    } catch {
-      // Never advance verified system quest progress when the authoritative award fails.
-      // Queue as pending verification instead so it can be reconciled after reconnect.
-      const { queuePendingOfflineActivity } = await import(
-        '../features/gamification/systemPopup/systemPopupStore.ts'
-      );
-      queuePendingOfflineActivity(
-        auth.currentUser?.uid ?? null,
-        payload.source,
-        payload.sourceId
-      );
+    } catch (err) {
+      const rawStatus =
+        err && typeof err === 'object' && 'status' in err && typeof (err as { status?: unknown }).status === 'number'
+          ? (err as { status: number }).status
+          : 0;
+      const {
+        queuePendingOfflineActivity,
+        reconcileAuthoritativeXP,
+        removePendingOfflineActivity,
+      } = await import('../features/gamification/systemPopup/systemPopupStore.ts');
+
+      if (rawStatus === 409) {
+        // Stale progression epoch: permanently remove from pendingOfflineSources and apply authoritative profile.
+        removePendingOfflineActivity(uid, payload.source, payload.sourceId);
+        const errData =
+          err && typeof err === 'object' && 'data' in err
+            ? ((err as {
+                data?: {
+                  progressionEpoch?: number;
+                  profile?: import('../features/gamification/unified/unifiedRpgStore.ts').UnifiedServerHydrationSnapshot;
+                };
+              }).data ?? null)
+            : null;
+        let authProfile = errData?.profile ?? null;
+        if (!authProfile && uid) {
+          try {
+            authProfile = await api.getUnifiedRpgProfile();
+          } catch {
+            // Best-effort refresh if 409 response lacked profile body
+          }
+        }
+        if (uid && authProfile && authProfile.ownerUid === uid) {
+          saveUnifiedServerSnapshot(uid, authProfile);
+          const { saveCachedAuthoritativeStudyXp } = await import(
+            '../features/gamification/unified/unifiedRpgViewModel.ts'
+          );
+          saveCachedAuthoritativeStudyXp(uid, authProfile.overallXp, {
+            allowLowerServerCorrection: true,
+          });
+          reconcileAuthoritativeXP(uid, authProfile.overallXp, authProfile.overallLevel);
+        }
+        const xp = authProfile?.overallXp ?? 0;
+        const lvl = authProfile?.overallLevel ?? 1;
+        return {
+          awarded: false,
+          alreadyAwarded: false,
+          staleEpoch: true,
+          status: 'stale_epoch',
+          progressionEpoch: errData?.progressionEpoch ?? authProfile?.progressionEpoch,
+          xpAdded: 0,
+          previousLevel: lvl,
+          newLevel: lvl,
+          leveledUp: false,
+          profile: {
+            userId: uid || '',
+            totalXP: xp,
+            dailyXP: 0,
+            weeklyXP: 0,
+            monthlyXP: 0,
+            level: lvl,
+            currentStreak: 0,
+            longestStreak: 0,
+            unlockedAchievementIds: [],
+          },
+          progress: {
+            totalXP: xp,
+            level: lvl,
+            currentLevelXP: 0,
+            nextLevelXP: 100,
+            progressPercent: 0,
+          },
+          unlockedAchievements: [],
+          transactions: [],
+        };
+      }
+
+      // Transient/network failure: queue as pending verification with its original epoch so it remains retryable.
+      queuePendingOfflineActivity(uid, payload.source, payload.sourceId, resolvedEpoch);
       return null;
     }
   },
@@ -5103,16 +5211,24 @@ export const api = {
       return { attempted: 0, replayed: 0, remaining: 0 };
     }
 
+    const popupState = loadSystemPopupState(uid);
+
     let replayed = 0;
     for (const canonical of pending) {
       const idx = canonical.indexOf(':');
       if (idx <= 0) continue;
       const source = canonical.slice(0, idx) as import('../features/gamification/types.ts').XPSource;
       const sourceId = canonical.slice(idx + 1);
+      // Never upgrade a legacy queued item (missing epoch) to the current snapshot epoch.
+      const storedEpoch = popupState.pendingOfflineSourceEpochs?.[canonical];
       try {
         const res = (await request('/gamification/award', {
           method: 'POST',
-          body: JSON.stringify({ source, sourceId }),
+          body: JSON.stringify({
+            source,
+            sourceId,
+            ...(typeof storedEpoch === 'number' ? { progressionEpoch: storedEpoch } : {}),
+          }),
         })) as import('../features/gamification/types.ts').AwardXPResponse | null;
         if (res) {
           if (res.awarded) {
@@ -5125,8 +5241,16 @@ export const api = {
           // Always remove from pendingOfflineSources once server responds authoritatively (including already-processed)
           removePendingOfflineActivity(uid, source, sourceId);
         }
-      } catch {
-        // Still offline or transient error; leave in pendingOfflineSources for next retry
+      } catch (err) {
+        const status =
+          err && typeof err === 'object' && 'status' in err && typeof (err as { status?: unknown }).status === 'number'
+            ? (err as { status: number }).status
+            : 0;
+        if (status === 409) {
+          // Stale progression epoch: discard obsolete pre-reset offline item
+          removePendingOfflineActivity(uid, source, sourceId);
+        }
+        // Otherwise still offline or transient error; leave in pendingOfflineSources for next retry
       }
     }
 

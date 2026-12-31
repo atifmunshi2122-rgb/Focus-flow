@@ -163,6 +163,7 @@ export interface UnifiedRpgExtendedState {
 
 export interface UnifiedServerState {
   ownerUid: string;
+  progressionEpoch?: number;
   character: UnifiedCharacterProgress;
   wallet: UniversalCoinWalletState;
   quests: Record<string, UnifiedQuestProgressEntry>;
@@ -234,8 +235,31 @@ export interface UnifiedNextStageRequirements {
   eligibleForTrial: boolean;
 }
 
+export function getServerProgressionEpoch(
+  state: Pick<UnifiedServerState, 'progressionEpoch'>
+): number {
+  return typeof state.progressionEpoch === 'number' &&
+    Number.isInteger(state.progressionEpoch) &&
+    state.progressionEpoch >= 1
+    ? state.progressionEpoch
+    : 1;
+}
+
+export function isStaleProgressionEpoch(serverEpoch: number, clientEpoch: unknown): boolean {
+  if (clientEpoch === undefined || clientEpoch === null) {
+    // Missing/legacy epoch events must fail safely after any progression reset.
+    return serverEpoch > 1;
+  }
+  return (
+    typeof clientEpoch !== 'number' ||
+    !Number.isInteger(clientEpoch) ||
+    clientEpoch !== serverEpoch
+  );
+}
+
 export interface UnifiedProfileApiResponse {
   ownerUid: string;
+  progressionEpoch: number;
   schemaVersion: 1;
   migrationStatus: 'unified_active';
   sourceAuthority: 'server_unified_rpg';
@@ -678,6 +702,12 @@ export function normalizeUnifiedServerState(
       raw.healthXpByDate && typeof raw.healthXpByDate === 'object'
         ? raw.healthXpByDate
         : {},
+    progressionEpoch: getServerProgressionEpoch({
+      progressionEpoch:
+        typeof raw.progressionEpoch === 'number'
+          ? raw.progressionEpoch
+          : fallback.progressionEpoch,
+    }),
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : fallback.updatedAt,
     schemaVersion: 1,
   };
@@ -1496,6 +1526,7 @@ export function buildUnifiedProfileResponse(
 
   return {
     ownerUid: state.ownerUid,
+    progressionEpoch: getServerProgressionEpoch(state),
     schemaVersion: 1,
     migrationStatus: 'unified_active',
     sourceAuthority: 'server_unified_rpg',
@@ -1536,13 +1567,29 @@ export async function recordServerUnifiedEvent(
   userId: string,
   event: UnifiedActivityEvent
 ): Promise<{
-  status: 'applied' | 'duplicate' | 'ineligible';
+  status: 'applied' | 'duplicate' | 'ineligible' | 'stale_epoch';
   reason?: string;
+  progressionEpoch?: number;
   xpAwarded: number;
   coinsAwarded: number;
   profile: UnifiedProfileApiResponse;
 }> {
   const timezone = getUserTimezone(db, userId);
+  // Enforce server progression epoch BEFORE verification or any state mutation
+  const preState = await loadUnifiedServerState(db, userId);
+  const preEpoch = getServerProgressionEpoch(preState);
+  if (isStaleProgressionEpoch(preEpoch, event.progressionEpoch)) {
+    const preCap = computeVerifiedLegacyCoinCap(db, userId, preState);
+    return {
+      status: 'stale_epoch',
+      reason: 'stale_or_missing_progression_epoch',
+      progressionEpoch: preEpoch,
+      xpAwarded: 0,
+      coinsAwarded: 0,
+      profile: buildUnifiedProfileResponse(preState, new Date().toISOString(), timezone, preCap),
+    };
+  }
+
   // Always verify against persisted DB/Firestore records; never trust client `verified`, `occurredAt`, or duration.
   const verification = await verifyUnifiedEventAgainstDatabase(db, userId, event);
   if (!verification.ok) {
@@ -1558,14 +1605,30 @@ export async function recordServerUnifiedEvent(
   }
 
   return runUnifiedStateMutation<{
-    status: 'applied' | 'duplicate' | 'ineligible';
+    status: 'applied' | 'duplicate' | 'ineligible' | 'stale_epoch';
     reason?: string;
+    progressionEpoch?: number;
     xpAwarded: number;
     coinsAwarded: number;
     profile: UnifiedProfileApiResponse;
   }>(db, userId, (current, tz) => {
+    const serverEpoch = getServerProgressionEpoch(current);
     const serverOccurredAt = verification.verifiedOccurredAt || new Date().toISOString();
     const currentCap = computeVerifiedLegacyCoinCap(db, userId, current);
+    if (isStaleProgressionEpoch(serverEpoch, event.progressionEpoch)) {
+      return {
+        next: current,
+        changed: false,
+        result: {
+          status: 'stale_epoch',
+          reason: 'stale_or_missing_progression_epoch',
+          progressionEpoch: serverEpoch,
+          xpAwarded: 0,
+          coinsAwarded: 0,
+          profile: buildUnifiedProfileResponse(current, serverOccurredAt, tz, currentCap),
+        },
+      };
+    }
     const normalizedEvent: UnifiedActivityEvent = {
       ...event,
       ownerUid: userId,
@@ -2742,10 +2805,13 @@ export async function recordServerXpLedgerEvent(
     baseXp: number;
     multiplierApplied?: number;
     capDeduction?: number;
+    progressionEpoch?: number;
     metadata?: Record<string, string | number | boolean>;
   }
 ): Promise<{
-  status: 'applied' | 'duplicate' | 'invalid' | 'disabled';
+  status: 'applied' | 'duplicate' | 'invalid' | 'disabled' | 'stale_epoch';
+  reason?: string;
+  progressionEpoch?: number;
   xpAwarded: number;
   overallXp: number;
   overallLevel: number;
@@ -2783,7 +2849,9 @@ export async function recordServerXpLedgerEvent(
   }
 
   return runUnifiedStateMutation<{
-    status: 'applied' | 'duplicate' | 'invalid' | 'disabled';
+    status: 'applied' | 'duplicate' | 'invalid' | 'disabled' | 'stale_epoch';
+    reason?: string;
+    progressionEpoch?: number;
     xpAwarded: number;
     overallXp: number;
     overallLevel: number;
@@ -2792,6 +2860,21 @@ export async function recordServerXpLedgerEvent(
     db,
     userId,
     (current) => {
+      const serverEpoch = getServerProgressionEpoch(current);
+      if (isStaleProgressionEpoch(serverEpoch, input.progressionEpoch)) {
+        return {
+          next: current,
+          changed: false,
+          result: {
+            status: 'stale_epoch',
+            reason: 'stale_or_missing_progression_epoch',
+            progressionEpoch: serverEpoch,
+            xpAwarded: 0,
+            overallXp: current.character.overallXp,
+            overallLevel: current.character.overallLevel,
+          },
+        };
+      }
       const ledger = current.xpLedger || createDefaultXpLedgerState();
       if (ledger.processedEventIds.includes(eventId)) {
         return {
@@ -3210,7 +3293,8 @@ export async function recordServerDynamicHabitDailyPool(
   db: DatabaseSchema,
   userId: string,
   localDate: string,
-  completedHabitCount: number
+  completedHabitCount: number,
+  progressionEpoch?: number
 ) {
   const H = Math.max(0, Math.floor(Number.isFinite(completedHabitCount) ? completedHabitCount : 0));
   const dailyXp = Math.min(5 * H, 100);
@@ -3218,6 +3302,7 @@ export async function recordServerDynamicHabitDailyPool(
     eventId: `habit_daily_pool:${localDate}`,
     source: 'habit_daily_pool',
     baseXp: dailyXp,
+    progressionEpoch,
     metadata: { localDate, completedHabits: H },
   });
 }
@@ -3226,7 +3311,8 @@ export async function recordServerPomodoroDailyBonus(
   db: DatabaseSchema,
   userId: string,
   localDate: string,
-  qualifyingSessionsCount: number
+  qualifyingSessionsCount: number,
+  progressionEpoch?: number
 ) {
   if (qualifyingSessionsCount < 4) {
     const current = await loadUnifiedServerState(db, userId);
@@ -3241,6 +3327,7 @@ export async function recordServerPomodoroDailyBonus(
     eventId: `pomodoro_daily_bonus:${localDate}`,
     source: 'pomodoro_daily_bonus',
     baseXp: 25,
+    progressionEpoch,
     metadata: { localDate, qualifyingSessionsCount },
   });
 }
@@ -3249,13 +3336,15 @@ export async function recordServerWeeklyDungeonXp(
   db: DatabaseSchema,
   userId: string,
   weekStart: string,
-  difficulty: 'NORMAL' | 'HARD' | 'ELITE'
+  difficulty: 'NORMAL' | 'HARD' | 'ELITE',
+  progressionEpoch?: number
 ) {
   const xpByDiff = { NORMAL: 25, HARD: 50, ELITE: 75 } as const;
   return recordServerXpLedgerEvent(db, userId, {
     eventId: `weekly_dungeon:${weekStart}`,
     source: 'weekly_dungeon',
     baseXp: xpByDiff[difficulty],
+    progressionEpoch,
     metadata: { weekStart, difficulty },
   });
 }

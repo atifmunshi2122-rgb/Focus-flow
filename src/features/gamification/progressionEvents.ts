@@ -47,6 +47,8 @@ export interface VerifiedProgressionEvent {
     verified?: boolean;
     [key: string]: unknown;
   };
+  /** Progression epoch captured at event creation time; never overwritten during retries. */
+  progressionEpoch?: number;
   schemaVersion: 1;
 }
 

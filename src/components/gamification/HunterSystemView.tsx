@@ -264,9 +264,7 @@ export const HunterSystemView: React.FC = () => {
         ) {
           const safeTotal = Math.floor(rawTotal);
           setStudyRpgXp(safeTotal);
-          if (safeTotal > 0) {
-            saveCachedAuthoritativeStudyXp(uid, safeTotal);
-          }
+          saveCachedAuthoritativeStudyXp(uid, safeTotal, { allowLowerServerCorrection: true });
           setStudyRpgError(null);
         } else {
           setStudyRpgXp(null);

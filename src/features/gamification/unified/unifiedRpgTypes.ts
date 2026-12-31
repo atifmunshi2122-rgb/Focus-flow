@@ -56,6 +56,8 @@ export interface UnifiedActivityEvent {
   sourceRecordId: string;
   occurredAt: string; // ISO-8601
   verified: boolean;
+  /** Server-assigned monotonic progression epoch; incremented on global progression reset. */
+  progressionEpoch?: number;
   /** Optional metadata; never carries a client-trusted XP override. */
   metadata?: {
     durationMinutes?: number;

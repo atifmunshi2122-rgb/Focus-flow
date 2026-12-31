@@ -289,7 +289,8 @@ test('Follow-up fixes — local mission parity separation, server Academic branc
   );
   assert.ok(hubSrc.includes('serverComparableXp'));
   assert.ok(hubSrc.includes('localMissionBonusXp'));
-  assert.ok(hubSrc.includes('saveCachedAuthoritativeStudyXp(currentUserId, serverComparableXp)'));
+  assert.ok(hubSrc.includes('saveCachedAuthoritativeStudyXp(currentUserId, serverComparableXp,'));
+  assert.ok(hubSrc.includes('allowLowerServerCorrection: true'));
 
   const panelSrc = fs.readFileSync(
     path.resolve(process.cwd(), 'src/components/gamification/UnifiedRpgOverviewPanel.tsx'),
