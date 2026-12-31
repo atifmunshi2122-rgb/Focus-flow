@@ -44,8 +44,12 @@ import { loadRecoveryStore } from '../../../lib/fitness/recoveryEngine.ts';
 import {
   loadHunterState,
   resolveHunterRank,
-  xpNeededForLevel,
 } from '../../../features/gamification/hunterSystemEngine.ts';
+import {
+  loadUnifiedServerSnapshot,
+  UNIFIED_RPG_UPDATED_EVENT,
+} from '../../../features/gamification/unified/unifiedRpgStore.ts';
+import { getUnifiedRpgViewModel } from '../../../features/gamification/unified/unifiedRpgViewModel.ts';
 import {
   analyzeTrainingHistory,
   applyDailyRewardCaps,
@@ -313,10 +317,33 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
 
   // Canonical Hunter progression
   const hunterState = useMemo(() => loadHunterState(uid, todayStr), [uid, todayStr, systemState]);
+  const [unifiedServerSnap, setUnifiedServerSnap] = useState(() => loadUnifiedServerSnapshot(uid));
+  useEffect(() => {
+    setUnifiedServerSnap(loadUnifiedServerSnapshot(uid));
+    const onUnifiedUpdate = () => setUnifiedServerSnap(loadUnifiedServerSnapshot(uid));
+    window.addEventListener(UNIFIED_RPG_UPDATED_EVENT, onUnifiedUpdate);
+    return () => window.removeEventListener(UNIFIED_RPG_UPDATED_EVENT, onUnifiedUpdate);
+  }, [uid]);
+  const unifiedVm = useMemo(
+    () =>
+      getUnifiedRpgViewModel({
+        uid,
+        hunterState,
+        serverSnapshot: unifiedServerSnap,
+      }),
+    [uid, hunterState, unifiedServerSnap]
+  );
+  const canonicalLevel = Math.max(1, unifiedVm.overallLevel || 1);
+  const canonicalXp = Math.max(0, unifiedVm.currentLevelXp || 0);
   const hunterRankInfo = useMemo(
     () => resolveHunterRank(hunterState.totalPomodoros || 0),
     [hunterState.totalPomodoros]
   );
+  const canonicalRank = useMemo(() => {
+    const label = unifiedVm.rankLabel || '';
+    const prefix = label.split('-')[0]?.trim();
+    return prefix || hunterRankInfo.current.rank;
+  }, [unifiedVm.rankLabel, hunterRankInfo.current.rank]);
   const homeWorkoutStore = useMemo(() => loadHomeWorkoutStore(uid), [uid, systemState]);
   const mobilityStore = useMemo(() => loadMobilityStore(uid), [uid, systemState]);
   const recoveryStore = useMemo(() => loadRecoveryStore(uid), [uid, systemState]);
@@ -1094,14 +1121,14 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
     showToast('Health System reset for current account', 'info');
   };
 
-  const levelXpTarget = xpNeededForLevel(hunterState.level || 1);
-  const levelProgressPct = Math.min(100, Math.round(((hunterState.xp || 0) / Math.max(1, levelXpTarget)) * 100));
+  const levelXpTarget = Math.max(1, unifiedVm.levelXpRequired || 100);
+  const levelProgressPct = Math.min(100, Math.round((canonicalXp / levelXpTarget) * 100));
   const publicRankingPreview = buildPublicHealthRankingPayload({
     profile: systemState.profile,
-    rank: hunterRankInfo.current.rank,
-    level: hunterState.level || 1,
-    weeklyXp: hunterState.xp || 0,
-    lifetimeXp: (hunterState.level || 1) * 100 + (hunterState.xp || 0),
+    rank: canonicalRank,
+    level: canonicalLevel,
+    weeklyXp: canonicalXp,
+    lifetimeXp: Math.max(0, unifiedVm.overallXp || 0),
     bestStreak: healthConsistencyStreak,
     completedQuests: totalQuestsCompletedEver,
   });
@@ -1756,9 +1783,9 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
       {/* Hunter Status HUD */}
       <HunterStatusHud
         codename={systemState.profile.codename || 'Hunter'}
-        rank={hunterRankInfo.current.rank}
-        level={hunterState.level || 1}
-        xp={hunterState.xp || 0}
+        rank={canonicalRank}
+        level={canonicalLevel}
+        xp={canonicalXp}
         levelXpTarget={levelXpTarget}
         selectedTitle={equippedTitleLabel}
         dailyCompletedCount={dailyQuests.filter((q) => q.completed).length}
@@ -1783,7 +1810,7 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
               THE SYSTEM // HUNTER
             </span>
             <ThemeBadge tone="info">
-              Rank {hunterRankInfo.current.rank} · {availableCoins} Tokens
+              Rank {canonicalRank} · {availableCoins} Tokens
             </ThemeBadge>
           </div>
           <div className="flex items-center gap-1.5">
@@ -1966,21 +1993,21 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
                 <div
                   className="sys-rank-badge flex h-11 w-11 shrink-0 items-center justify-center font-mono text-base font-black"
                   style={{
-                    color: resolveRankAccentColor(hunterRankInfo.current.rank),
+                    color: resolveRankAccentColor(canonicalRank),
                     backgroundColor: 'rgba(7, 10, 18, 0.75)',
-                    border: `2px solid ${resolveRankAccentColor(hunterRankInfo.current.rank)}`,
+                    border: `2px solid ${resolveRankAccentColor(canonicalRank)}`,
                   }}
                 >
-                  {hunterRankInfo.current.rank}
+                  {canonicalRank}
                 </div>
                 <h3 className="text-lg font-extrabold text-[var(--ff-text-primary)] truncate">
-                  {systemState.profile.codename} · Rank {hunterRankInfo.current.rank} (Lv.{hunterState.level || 1})
+                  {systemState.profile.codename} · Rank {canonicalRank} (Lv.{canonicalLevel})
                 </h3>
               </div>
             </div>
             <div className="space-y-1">
               <div className="flex justify-between text-[11px] font-mono text-[var(--ff-text-muted)]">
-                <span>XP: {hunterState.xp || 0}</span>
+                <span>XP: {canonicalXp}</span>
                 <span>Next Level: {levelXpTarget} XP ({levelProgressPct}%)</span>
               </div>
               <div className="h-2.5 rounded-full bg-[var(--ff-surface-muted)] overflow-hidden">
@@ -2576,8 +2603,8 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
             onSelectEnvironment={(id) =>
               persistSystem((prev) => ({ ...prev, selectedEnvironmentId: id }))
             }
-            hunterRank={hunterRankInfo.current.rank}
-            hunterLevel={hunterState.level || 1}
+            hunterRank={canonicalRank}
+            hunterLevel={canonicalLevel}
             bossHistory={systemState.bossHistory}
             unlockedAchievementIds={unlockedAchievementIds}
             featuredAchievementIds={systemState.featuredAchievementIds || []}
@@ -4114,8 +4141,8 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
           />
           <HunterProfileSettingsPanel
             profile={systemState.profile}
-            hunterLevel={hunterState.level || 1}
-            hunterRank={hunterRankInfo.current.rank}
+            hunterLevel={canonicalLevel}
+            hunterRank={canonicalRank}
             totalQuestsCompleted={totalQuestsCompletedEver}
             defeatedBossCount={systemState.defeatedBossIds.length}
             onUpdateProfile={(updates) => {

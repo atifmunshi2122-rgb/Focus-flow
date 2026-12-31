@@ -214,6 +214,7 @@ export const SystemRadarChart: React.FC<SystemRadarChartProps> = ({
                   fill={`url(#radar-fill-${uid})`}
                   stroke={accentColor}
                   strokeWidth="2"
+                  className={reducedMotion ? undefined : 'sys-radar-polygon'}
                   style={{
                     transition: reducedMotion ? undefined : 'all 420ms cubic-bezier(0.22, 1, 0.36, 1)',
                   }}
