@@ -99,6 +99,7 @@ import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput } from '../../ui/ThemePr
 import { HealthSystemOnboarding } from './HealthSystemOnboarding.tsx';
 import { DynamicQuestBoard } from './DynamicQuestBoard.tsx';
 import { HunterStatusHud } from './HunterStatusHud.tsx';
+import { SystemPrimaryNav, type PrimarySystemTab } from './SystemPrimaryNav.tsx';
 import { SystemAnimationLayer } from './SystemAnimationLayer.tsx';
 import { SystemPreferencesPanel } from './SystemPreferencesPanel.tsx';
 import { HunterProfileSettingsPanel } from './HunterProfileSettingsPanel.tsx';
@@ -195,6 +196,26 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
   );
   const [activeTab, setActiveTab] = useState<SystemTab>('dashboard');
   const [editingOnboarding, setEditingOnboarding] = useState(false);
+  const primaryTab: PrimarySystemTab = useMemo(() => {
+    if (activeTab === 'training') return 'train';
+    if (activeTab === 'boss' || activeTab === 'dungeon' || activeTab === 'journey' || activeTab === 'hall') return 'boss';
+    if (activeTab === 'focus') return 'focus';
+    if (activeTab === 'store') return 'store';
+    if (activeTab === 'analytics' || activeTab === 'social') return 'stats';
+    if (activeTab === 'profile') return 'profile';
+    return 'home';
+  }, [activeTab]);
+  const handleSelectPrimaryTab = (tab: PrimarySystemTab) => {
+    void soundEngineRef.current?.unlock();
+    soundEngineRef.current?.play('click');
+    if (tab === 'home') setActiveTab('dashboard');
+    else if (tab === 'train') setActiveTab('training');
+    else if (tab === 'boss') setActiveTab('boss');
+    else if (tab === 'focus') setActiveTab('focus');
+    else if (tab === 'store') setActiveTab('store');
+    else if (tab === 'stats') setActiveTab('analytics');
+    else if (tab === 'profile') setActiveTab('profile');
+  };
   const [animQueue, setAnimQueue] = useState(createSystemAnimationQueueState);
   const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(() =>
     typeof window !== 'undefined' &&
@@ -1644,20 +1665,6 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
     );
   }
 
-  const navItems: Array<{ id: SystemTab; label: string; icon: React.FC<{ className?: string }> }> = [
-    { id: 'dashboard', label: 'Dashboard', icon: Shield },
-    { id: 'journey', label: 'Journey Map', icon: Compass },
-    { id: 'dungeon', label: 'Weekly Dungeon', icon: Flame },
-    { id: 'hall', label: 'Hall & Academy', icon: Trophy },
-    { id: 'training', label: 'Training', icon: Dumbbell },
-    { id: 'boss', label: 'Boss Arena', icon: Swords },
-    { id: 'store', label: 'Store', icon: ShoppingBag },
-    { id: 'focus', label: 'Focus', icon: Clock },
-    { id: 'social', label: 'Social', icon: Users },
-    { id: 'analytics', label: 'Analytics', icon: BarChart3 },
-    { id: 'profile', label: 'Profile', icon: User },
-  ];
-
   const formatTimer = (sec: number) => {
     const m = Math.floor(sec / 60);
     const s = sec % 60;
@@ -1750,40 +1757,140 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
         environmentName={activeEnvironment.name}
       />
 
-      {/* Sub-navigation inside THE SYSTEM */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap gap-1.5">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <ThemeButton
-                key={item.id}
-                variant={active ? 'primary' : 'secondary'}
-                size="sm"
-                onClick={() => setActiveTab(item.id)}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{item.label}</span>
-              </ThemeButton>
-            );
-          })}
+      {/* Compact utility header + 7-tab horizontal primary navigation */}
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+          <div className="flex items-center gap-2">
+            <span className="font-mono text-[10px] font-bold uppercase tracking-[0.22em] text-[var(--ff-accent-text)]">
+              THE SYSTEM // HUNTER
+            </span>
+            <ThemeBadge tone="info">
+              Rank {hunterRankInfo.current.rank} · {availableCoins} Tokens
+            </ThemeBadge>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <ThemeButton
+              variant="secondary"
+              size="sm"
+              aria-label={effectiveSoundSettings.enabled ? 'Mute system sound' : 'Unmute system sound'}
+              onClick={() => {
+                void soundEngineRef.current?.unlock();
+                const nextEnabled = !effectiveSoundSettings.enabled;
+                const nextSettings = { ...effectiveSoundSettings, enabled: nextEnabled };
+                soundEngineRef.current?.updateSettings(nextSettings);
+                persistSystem((prev) => ({
+                  ...prev,
+                  profile: {
+                    ...prev.profile,
+                    soundEffects: nextEnabled,
+                    soundSettings: nextSettings,
+                  },
+                }));
+              }}
+            >
+              {effectiveSoundSettings.enabled ? 'Sound ON' : 'Muted'}
+            </ThemeButton>
+            <ThemeButton
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setGuideStep(1);
+                setShowGuideModal(true);
+              }}
+            >
+              ? Guide
+            </ThemeButton>
+          </div>
         </div>
-        <div className="flex items-center gap-2">
-          <ThemeButton
-            variant="secondary"
-            size="sm"
-            onClick={() => {
-              setGuideStep(1);
-              setShowGuideModal(true);
-            }}
+
+        <SystemPrimaryNav
+          activeTab={primaryTab}
+          accentColor={resolvedHealthAccent}
+          onSelect={handleSelectPrimaryTab}
+          reducedMotion={effectiveAnimIntensity !== 'full'}
+        />
+
+        {/* Contextual secondary segmented navigation for BOSS */}
+        {primaryTab === 'boss' && (
+          <div
+            role="tablist"
+            aria-label="Boss and Progression sub-sections"
+            className="flex flex-wrap items-center gap-1.5 rounded-xl border border-[#1e293f] bg-[#0b0e15]/80 p-1.5"
           >
-            ? Guide
-          </ThemeButton>
-          <ThemeBadge tone="info">
-            {availableCoins} Tokens · Rank {hunterRankInfo.current.rank}
-          </ThemeBadge>
-        </div>
+            {(
+              [
+                { id: 'boss', label: 'Boss Arena', icon: Swords },
+                { id: 'dungeon', label: 'Weekly Dungeon', icon: Flame },
+                { id: 'journey', label: 'Journey Map', icon: Compass },
+                { id: 'hall', label: 'Hall & Academy', icon: Trophy },
+              ] as const
+            ).map((sub) => {
+              const Icon = sub.icon;
+              const active = activeTab === sub.id;
+              return (
+                <button
+                  key={sub.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => {
+                    void soundEngineRef.current?.unlock();
+                    soundEngineRef.current?.play('click');
+                    setActiveTab(sub.id);
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-semibold transition-all ${
+                    active
+                      ? 'bg-[var(--ff-accent-soft)] text-[var(--ff-accent-text)] border border-[var(--ff-accent-border)]'
+                      : 'text-[var(--ff-text-muted)] border border-transparent hover:text-[var(--ff-text-primary)] hover:bg-white/[0.04]'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{sub.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Contextual secondary segmented navigation for STATS */}
+        {primaryTab === 'stats' && (
+          <div
+            role="tablist"
+            aria-label="Stats and Community sub-sections"
+            className="flex flex-wrap items-center gap-1.5 rounded-xl border border-[#1e293f] bg-[#0b0e15]/80 p-1.5"
+          >
+            {(
+              [
+                { id: 'analytics', label: 'Analytics & Achievements', icon: BarChart3 },
+                { id: 'social', label: 'Community & Rankings', icon: Users },
+              ] as const
+            ).map((sub) => {
+              const Icon = sub.icon;
+              const active = activeTab === sub.id;
+              return (
+                <button
+                  key={sub.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => {
+                    void soundEngineRef.current?.unlock();
+                    soundEngineRef.current?.play('click');
+                    setActiveTab(sub.id);
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-semibold transition-all ${
+                    active
+                      ? 'bg-[var(--ff-accent-soft)] text-[var(--ff-accent-text)] border border-[var(--ff-accent-border)]'
+                      : 'text-[var(--ff-text-muted)] border border-transparent hover:text-[var(--ff-text-primary)] hover:bg-white/[0.04]'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{sub.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {showGuideModal && (
@@ -2232,6 +2339,95 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
                 </div>
               )}
             </ThemeCard>
+          </div>
+
+          {/* HOME Quick Summary Strip (Focus, Benchmarks, Routines, Boss/Dungeon) */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            <button
+              type="button"
+              onClick={() => handleSelectPrimaryTab('focus')}
+              className="text-left p-4 rounded-2xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)]/40 hover:border-[var(--ff-accent-border)] transition-colors space-y-1"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--ff-accent-text)]">
+                  Focus Summary
+                </span>
+                <ThemeBadge tone={isRunning ? 'success' : 'neutral'}>
+                  {isRunning ? 'Live' : 'Ready'}
+                </ThemeBadge>
+              </div>
+              <div className="text-base font-mono font-bold text-[var(--ff-text-primary)]">
+                {todayFocusMinutes}m today
+              </div>
+              <div className="text-[11px] text-[var(--ff-text-muted)]">
+                {totalFocusMinutes}m all-time · {formatTimer(timeLeft)} timer
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSelectPrimaryTab('train')}
+              className="text-left p-4 rounded-2xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)]/40 hover:border-[var(--ff-accent-border)] transition-colors space-y-1"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--ff-accent-text)]">
+                  Benchmarks
+                </span>
+                <ThemeBadge tone="info">{systemState.benchmarks.length}</ThemeBadge>
+              </div>
+              <div className="text-base font-mono font-bold text-[var(--ff-text-primary)] truncate">
+                {systemState.benchmarks[0]
+                  ? `${systemState.benchmarks[0].value} ${systemState.benchmarks[0].unit}`
+                  : `${systemState.profile.maxPushups} push-ups`}
+              </div>
+              <div className="text-[11px] text-[var(--ff-text-muted)] truncate">
+                {systemState.benchmarks[0]
+                  ? systemState.benchmarks[0].label
+                  : 'Baseline profile record · Open Train'}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSelectPrimaryTab('train')}
+              className="text-left p-4 rounded-2xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)]/40 hover:border-[var(--ff-accent-border)] transition-colors space-y-1"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--ff-accent-text)]">
+                  Custom Routines
+                </span>
+                <ThemeBadge tone="neutral">{systemState.customRoutines.length}</ThemeBadge>
+              </div>
+              <div className="text-base font-mono font-bold text-[var(--ff-text-primary)] truncate">
+                {systemState.customRoutines[0]?.name || 'Create Routine'}
+              </div>
+              <div className="text-[11px] text-[var(--ff-text-muted)]">
+                {systemState.customRoutines[0]
+                  ? `${systemState.customRoutines[0].exercises.length} exercises · Jump to Train`
+                  : 'Build your reusable workout split'}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSelectPrimaryTab('boss')}
+              className="text-left p-4 rounded-2xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)]/40 hover:border-[var(--ff-accent-border)] transition-colors space-y-1"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--ff-accent-text)]">
+                  Boss &amp; Dungeon
+                </span>
+                <ThemeBadge tone={weeklyDungeonEval.record.status === 'COMPLETED' ? 'success' : 'info'}>
+                  {weeklyDungeonEval.record.status}
+                </ThemeBadge>
+              </div>
+              <div className="text-base font-mono font-bold text-[var(--ff-text-primary)]">
+                {systemState.defeatedBossIds.length} / {HEALTH_SYSTEM_BOSSES.length} cleared
+              </div>
+              <div className="text-[11px] text-[var(--ff-text-muted)]">
+                Open Boss Arena, Dungeon &amp; Journey
+              </div>
+            </button>
           </div>
         </div>
       )}
@@ -3165,20 +3361,71 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
             </ThemeBadge>
           </div>
 
-          <div className="text-center py-4">
-            <div className="text-5xl font-mono font-extrabold text-[var(--ff-text-primary)]">
-              {formatTimer(timeLeft)}
-            </div>
-            <div className="text-[11px] text-[var(--ff-text-muted)] mt-1">
-              Target: {Math.round(totalDuration / 60)} min
-            </div>
+          <div className="flex flex-col items-center justify-center py-4">
+            {(() => {
+              const safeTotal = Math.max(1, totalDuration);
+              const progress = Math.max(0, Math.min(1, timeLeft / safeTotal));
+              const radius = 84;
+              const circumference = 2 * Math.PI * radius;
+              const dashOffset = circumference * (1 - progress);
+              const isBreak = timerMode !== 'work';
+              const ringColor = isBreak ? '#22d3ee' : resolvedHealthAccent;
+              return (
+                <div className="relative flex items-center justify-center">
+                  <svg
+                    width="204"
+                    height="204"
+                    viewBox="0 0 204 204"
+                    className="-rotate-90 drop-shadow-[0_0_18px_rgba(34,211,238,0.18)]"
+                    aria-label={`Focus timer ${formatTimer(timeLeft)} remaining`}
+                  >
+                    <circle
+                      cx="102"
+                      cy="102"
+                      r={radius}
+                      fill="none"
+                      stroke="rgba(148,163,184,0.14)"
+                      strokeWidth="10"
+                    />
+                    <circle
+                      cx="102"
+                      cy="102"
+                      r={radius}
+                      fill="none"
+                      stroke={ringColor}
+                      strokeWidth="10"
+                      strokeLinecap="round"
+                      strokeDasharray={circumference}
+                      strokeDashoffset={dashOffset}
+                      style={{
+                        transition:
+                          effectiveAnimIntensity === 'off'
+                            ? undefined
+                            : 'stroke-dashoffset 400ms cubic-bezier(0.22, 1, 0.36, 1)',
+                      }}
+                    />
+                  </svg>
+                  <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+                    <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-[var(--ff-text-muted)]">
+                      {timerMode === 'work' ? 'Deep Focus' : 'Recovery Break'}
+                    </span>
+                    <div className="text-4xl font-mono font-extrabold tracking-tight text-[var(--ff-text-primary)] mt-1">
+                      {formatTimer(timeLeft)}
+                    </div>
+                    <div className="text-[11px] font-mono text-[var(--ff-text-muted)] mt-1">
+                      {Math.round(progress * 100)}% left · {Math.round(safeTotal / 60)}m
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
 
           <div className="flex flex-wrap justify-center gap-2">
             {[25, 45, 60].map((min) => (
               <ThemeButton
                 key={min}
-                variant="secondary"
+                variant={Math.round(totalDuration / 60) === min && timerMode === 'work' ? 'primary' : 'secondary'}
                 size="sm"
                 onClick={() => {
                   switchTimerMode('work', min);
@@ -3221,6 +3468,52 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
             >
               {timerMode === 'work' ? 'Switch to Break' : 'Switch to Work'}
             </ThemeButton>
+          </div>
+
+          {/* Today's Focus Sessions list */}
+          <div className="pt-3 border-t border-[var(--ff-border-color)] space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-[var(--ff-text-primary)]">
+                Today&apos;s Focus Sessions
+              </span>
+              <span className="font-mono text-[11px] text-[var(--ff-text-muted)]">
+                {focusSessions.filter((s) => s.completed && s.mode === 'work' && s.startedAt.slice(0, 10) === todayStr).length} completed · {todayFocusMinutes}m
+              </span>
+            </div>
+            {(() => {
+              const todaySessions = focusSessions
+                .filter((s) => s.startedAt.slice(0, 10) === todayStr)
+                .slice(0, 5);
+              if (todaySessions.length === 0) {
+                return (
+                  <p className="text-[11px] text-[var(--ff-text-muted)]">
+                    No focus sessions logged today yet. Start the synchronized timer above to record your first session.
+                  </p>
+                );
+              }
+              return (
+                <div className="space-y-1.5 text-xs">
+                  {todaySessions.map((s) => (
+                    <div
+                      key={s.id}
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[var(--ff-surface-muted)]/40 border border-[var(--ff-border-color)]"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <ThemeBadge tone={s.completed ? 'success' : 'neutral'}>
+                          {s.mode === 'work' ? 'Work' : 'Break'}
+                        </ThemeBadge>
+                        <span className="font-mono text-[11px] text-[var(--ff-text-primary)] truncate">
+                          {Math.round((s.durationSeconds || 0) / 60)} min
+                        </span>
+                      </div>
+                      <span className="font-mono text-[11px] text-[var(--ff-text-muted)]">
+                        {s.completed ? 'Completed' : 'Partial'} · {s.startedAt.slice(11, 16)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
           </div>
         </ThemeCard>
       )}
