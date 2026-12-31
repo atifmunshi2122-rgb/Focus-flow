@@ -11,14 +11,16 @@
  * - Theme Presentation Registry (5 worlds sharing identical state)
  */
 
-import type {
-  UnifiedActivityType,
-  UnifiedCharacterProgress,
-  UnifiedRankStageId,
-  UnifiedRankTierId,
+import {
+  C2_POLICY_C_MODEL_VERSION,
+  type UnifiedActivityType,
+  type UnifiedCharacterProgress,
+  type UnifiedRankStageId,
+  type UnifiedRankTierId,
 } from './unifiedRpgTypes.ts';
 import type { UnifiedRarity } from './unifiedAnimationQueue.ts';
 import {
+  buildC2LevelProgress,
   calculateUnifiedLevelProgress,
   computeRetroactiveSkillPoints,
 } from './unifiedRpgEngine.ts';
@@ -298,7 +300,10 @@ export function unlockSkillNode(
   if (node.requiresSkillId && !unlockedSkillIds.includes(node.requiresSkillId)) {
     return { status: 'missing_dependency', state, unlockedSkillIds };
   }
-  const levelInfo = calculateUnifiedLevelProgress(state.overallXp);
+  const levelInfo =
+    state.progressionModelVersion === C2_POLICY_C_MODEL_VERSION
+      ? buildC2LevelProgress(state)
+      : calculateUnifiedLevelProgress(state.overallXp);
   const effectiveTotal = Math.max(
     0,
     Math.floor(Number.isFinite(state.skillPointsTotal) ? state.skillPointsTotal : 0),

@@ -490,6 +490,8 @@ test('Global Progression Reset Emulator: GAP 1 virtual-parent collectionGroup di
     const d = snap.data() as any;
     assert.equal(d.unifiedState.character.overallXp, 0, `${uid} overallXp must be 0`);
     assert.equal(d.unifiedState.character.overallLevel, 1, `${uid} overallLevel must be 1`);
+    assert.equal(d.unifiedState.character.currentLevelXp, 0, `${uid} currentLevelXp must be 0`);
+    assert.equal(d.unifiedState.character.progressionModelVersion, 'c2_policy_c_v1', `${uid} must be marked c2_policy_c_v1`);
     assert.equal(d.unifiedState.character.currentStageId, 'E_MINUS', `${uid} stage must be E_MINUS`);
     assert.equal(d.unifiedState.progressionEpoch, 2, `${uid} progressionEpoch must increment to 2`);
     assert.equal(d.profile.progressionEpoch, 2, `${uid} profile.progressionEpoch must increment to 2`);

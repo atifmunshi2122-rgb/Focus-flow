@@ -14,8 +14,14 @@
  *   Local/legacy Hunter counters NEVER override server rank or wallet balances.
  */
 
-import type { UnifiedCharacterProgress, UnifiedRankStageId, UnifiedRankTierId } from './unifiedRpgTypes.ts';
 import {
+  C2_POLICY_C_MODEL_VERSION,
+  type UnifiedCharacterProgress,
+  type UnifiedRankStageId,
+  type UnifiedRankTierId,
+} from './unifiedRpgTypes.ts';
+import {
+  buildC2LevelProgress,
   calculateUnifiedLevelProgress,
   computeRetroactiveSkillPoints,
   getAcademicContributionCount,
@@ -77,7 +83,13 @@ export interface UnifiedRpgViewModel {
   overallLevel: number;
   currentLevelXp: number;
   levelXpRequired: number;
+  remainingXp: number;
   progressPercent: number;
+  overallXpStr?: string;
+  overallLevelStr?: string;
+  currentLevelXpStr?: string;
+  levelXpRequiredStr?: string;
+  remainingXpStr?: string;
   /** True multi-axis progress toward next 21-stage Rank promotion (0..100). */
   rankPromotionPercent: number;
   rankStageId: UnifiedRankStageId;
@@ -291,7 +303,13 @@ export function getUnifiedRpgViewModel(params: {
     cachedAuthXp === null &&
     !hasServerAuthority;
 
-  const levelInfo = calculateUnifiedLevelProgress(baselineXp);
+  const levelInfo =
+    !hasServerAuthority &&
+    !hasExplicitAuthXp &&
+    cachedAuthXp === null &&
+    state.progressionModelVersion === C2_POLICY_C_MODEL_VERSION
+      ? buildC2LevelProgress(state)
+      : calculateUnifiedLevelProgress(baselineXp);
 
   // When server snapshot is authoritative, use server branchStats, rank, nextStage, and wallet
   // directly — NEVER merge local/legacy Hunter counters into server-authoritative rank.
@@ -360,7 +378,19 @@ export function getUnifiedRpgViewModel(params: {
       overallLevel: serverSnap.overallLevel,
       currentLevelXp: serverSnap.currentLevelXp ?? levelInfo.currentLevelXp,
       levelXpRequired: serverSnap.levelXpRequired ?? levelInfo.levelXpRequired,
+      remainingXp:
+        serverSnap.remainingXp ??
+        Math.max(
+          0,
+          (serverSnap.levelXpRequired ?? levelInfo.levelXpRequired) -
+            (serverSnap.currentLevelXp ?? levelInfo.currentLevelXp)
+        ),
       progressPercent: serverSnap.progressPercent ?? levelInfo.progressPercent,
+      ...(serverSnap.overallXpStr ? { overallXpStr: serverSnap.overallXpStr } : {}),
+      ...(serverSnap.overallLevelStr ? { overallLevelStr: serverSnap.overallLevelStr } : {}),
+      ...(serverSnap.currentLevelXpStr ? { currentLevelXpStr: serverSnap.currentLevelXpStr } : {}),
+      ...(serverSnap.levelXpRequiredStr ? { levelXpRequiredStr: serverSnap.levelXpRequiredStr } : {}),
+      ...(serverSnap.remainingXpStr ? { remainingXpStr: serverSnap.remainingXpStr } : {}),
       rankPromotionPercent,
       rankStageId: serverSnap.rankStageId,
       rankTierId: serverSnap.rankTierId,
@@ -463,7 +493,15 @@ export function getUnifiedRpgViewModel(params: {
     overallLevel: levelInfo.overallLevel,
     currentLevelXp: levelInfo.currentLevelXp,
     levelXpRequired: levelInfo.levelXpRequired,
+    remainingXp:
+      levelInfo.remainingXp ??
+      Math.max(0, levelInfo.levelXpRequired - levelInfo.currentLevelXp),
     progressPercent: levelInfo.progressPercent,
+    ...(levelInfo.overallXpStr ? { overallXpStr: levelInfo.overallXpStr } : {}),
+    ...(levelInfo.overallLevelStr ? { overallLevelStr: levelInfo.overallLevelStr } : {}),
+    ...(levelInfo.currentLevelXpStr ? { currentLevelXpStr: levelInfo.currentLevelXpStr } : {}),
+    ...(levelInfo.levelXpRequiredStr ? { levelXpRequiredStr: levelInfo.levelXpRequiredStr } : {}),
+    ...(levelInfo.remainingXpStr ? { remainingXpStr: levelInfo.remainingXpStr } : {}),
     rankPromotionPercent,
     rankStageId: rankRes.stage.id,
     rankTierId: rankRes.stage.tierId,

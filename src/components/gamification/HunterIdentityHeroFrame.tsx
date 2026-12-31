@@ -6,6 +6,7 @@ import { resolveWorldPresentation } from '../../features/gamification/worlds/wor
 import { useMotionPreferences } from '../ui/MotionPrimitives.tsx';
 import { AmbientParticleLayer } from './passport/AmbientParticleLayer.tsx';
 import { HunterRankArtwork } from './HunterRankArtwork.tsx';
+import { formatXpDisplay } from '../../features/gamification/unified/unifiedRpgEngine.ts';
 
 export interface HunterIdentityHeroFrameProps {
   worldId: GameThemeId;
@@ -19,6 +20,10 @@ export interface HunterIdentityHeroFrameProps {
   overallXp: number;
   currentLevelXp: number;
   levelXpRequired: number;
+  overallXpStr?: string;
+  currentLevelXpStr?: string;
+  levelXpRequiredStr?: string;
+  remainingXpStr?: string;
   progressPercent: number;
   nextStageLabel?: string | null;
   xpToNextStage?: number;
@@ -95,6 +100,10 @@ export const HunterIdentityHeroFrame: React.FC<HunterIdentityHeroFrameProps> = (
   overallXp,
   currentLevelXp,
   levelXpRequired,
+  overallXpStr,
+  currentLevelXpStr,
+  levelXpRequiredStr,
+  remainingXpStr,
   progressPercent,
   nextStageLabel,
   xpToNextStage,
@@ -274,7 +283,7 @@ export const HunterIdentityHeroFrame: React.FC<HunterIdentityHeroFrameProps> = (
                       className="text-lg sm:text-xl font-black font-mono tabular-nums text-violet-300"
                       data-testid="unified-xp-readout"
                     >
-                      {overallXp.toLocaleString()} XP
+                      {formatXpDisplay(overallXpStr ?? overallXp)} XP
                     </div>
                   </div>
                 </div>
@@ -315,12 +324,12 @@ export const HunterIdentityHeroFrame: React.FC<HunterIdentityHeroFrameProps> = (
 
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
                     <span className="font-mono tabular-nums">
-                      {currentLevelXp.toLocaleString()} / {levelXpRequired.toLocaleString()} XP
+                      {formatXpDisplay(currentLevelXpStr ?? currentLevelXp)} / {formatXpDisplay(levelXpRequiredStr ?? levelXpRequired)} XP
                       <span className="text-violet-300 ml-1.5 font-semibold">({clampedPct}%)</span>
                     </span>
                     <span className="text-slate-400">
                       <strong className="font-mono tabular-nums text-slate-200">
-                        {xpRemainingToLevel.toLocaleString()} XP
+                        {formatXpDisplay(remainingXpStr ?? xpRemainingToLevel)} XP
                       </strong>{' '}
                       to Lv.{overallLevel + 1}
                       {nextStageLabel

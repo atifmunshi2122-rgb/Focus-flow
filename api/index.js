@@ -23141,6 +23141,9 @@ function computeGamificationFromRealData(input) {
   };
 }
 
+// src/features/gamification/unified/unifiedRpgTypes.ts
+var C2_POLICY_C_MODEL_VERSION = "c2_policy_c_v1";
+
 // src/features/gamification/unified/unifiedRpgEngine.ts
 var RECENT_EVENT_LIMIT = 500;
 var CURVE_BASE_GAP = 100;
@@ -23216,6 +23219,160 @@ function calculateUnifiedLevelProgress(overallXp) {
     levelXpRequired,
     currentLevelXp,
     progressPercent
+  };
+}
+var MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+var MAX_LEVEL_UPS_PER_EVENT = 1e4;
+var DECIMAL_INT_RE = /^\d+$/;
+function parseSafeBigInt(value, fallback) {
+  if (typeof value === "bigint") {
+    return value >= 0n ? value : null;
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value) || !Number.isInteger(value) || value < 0) return null;
+    if (!Number.isSafeInteger(value)) return null;
+    return BigInt(value);
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!DECIMAL_INT_RE.test(trimmed)) return null;
+    return BigInt(trimmed);
+  }
+  return fallback !== void 0 ? fallback : null;
+}
+function computeBigIntProgressPercent(currentLevelXp, levelXpRequired) {
+  if (levelXpRequired <= 0n || currentLevelXp <= 0n) return 0;
+  if (currentLevelXp >= levelXpRequired) return 100;
+  const scaled = currentLevelXp * 1000n / levelXpRequired;
+  const pct = Number(scaled) / 10;
+  return Math.min(100, Math.max(0, pct));
+}
+function getC2XpForLevelGapBigInt(level) {
+  const parsed = parseSafeBigInt(level, 1n) ?? 1n;
+  const safeLevel = parsed < 1n ? 1n : parsed;
+  const n = safeLevel - 1n;
+  return 100n + 15n * n + n * n / 18n + n * n * n / 15000n;
+}
+function toSafeNumberAndOptionalStr(val) {
+  if (val <= MAX_SAFE_BIGINT) {
+    return { num: Number(val) };
+  }
+  return { num: Number.MAX_SAFE_INTEGER, str: val.toString() };
+}
+function applyPolicyCXpAward(state, awardedXpInput) {
+  const startOverallXp = parseSafeBigInt(state.overallXp);
+  const startLevel = parseSafeBigInt(state.overallLevel);
+  const startCurrentXp = parseSafeBigInt(state.currentLevelXp);
+  const awardedXp = parseSafeBigInt(awardedXpInput);
+  if (startOverallXp === null || startLevel === null || startLevel < 1n || startCurrentXp === null || awardedXp === null) {
+    const safeLvl = startLevel && startLevel >= 1n ? startLevel : 1n;
+    const req = getC2XpForLevelGapBigInt(safeLvl);
+    const cur = startCurrentXp ?? 0n;
+    const rem = req > cur ? req - cur : 0n;
+    return {
+      status: "invalid",
+      reason: "invalid_xp_state_or_award",
+      overallXp: Number(startOverallXp ?? 0n),
+      overallLevel: Number(safeLvl),
+      currentLevelXp: Number(cur),
+      levelXpRequired: Number(req <= MAX_SAFE_BIGINT ? req : MAX_SAFE_BIGINT),
+      remainingXp: Number(rem <= MAX_SAFE_BIGINT ? rem : MAX_SAFE_BIGINT),
+      progressPercent: computeBigIntProgressPercent(cur, req),
+      levelsGained: 0,
+      consumedXp: 0n,
+      leftoverAddedXp: 0n,
+      awardedXp: 0n
+    };
+  }
+  let level = startLevel;
+  let currentXp = startCurrentXp;
+  const nextOverallXp = startOverallXp + awardedXp;
+  let remaining = awardedXp;
+  let consumed = 0n;
+  let levelsGained = 0;
+  while (true) {
+    const req = getC2XpForLevelGapBigInt(level);
+    if (currentXp + remaining < req) {
+      break;
+    }
+    if (levelsGained >= MAX_LEVEL_UPS_PER_EVENT) {
+      const safeReq = getC2XpForLevelGapBigInt(startLevel);
+      const safeRem = safeReq > startCurrentXp ? safeReq - startCurrentXp : 0n;
+      return {
+        status: "invalid",
+        reason: "unbounded_award_exceeded",
+        overallXp: Number(startOverallXp <= MAX_SAFE_BIGINT ? startOverallXp : MAX_SAFE_BIGINT),
+        overallLevel: Number(startLevel <= MAX_SAFE_BIGINT ? startLevel : MAX_SAFE_BIGINT),
+        currentLevelXp: Number(startCurrentXp <= MAX_SAFE_BIGINT ? startCurrentXp : MAX_SAFE_BIGINT),
+        levelXpRequired: Number(safeReq <= MAX_SAFE_BIGINT ? safeReq : MAX_SAFE_BIGINT),
+        remainingXp: Number(safeRem <= MAX_SAFE_BIGINT ? safeRem : MAX_SAFE_BIGINT),
+        progressPercent: computeBigIntProgressPercent(startCurrentXp, safeReq),
+        levelsGained: 0,
+        consumedXp: 0n,
+        leftoverAddedXp: 0n,
+        awardedXp: 0n
+      };
+    }
+    const needed = req > currentXp ? req - currentXp : 0n;
+    remaining -= needed;
+    consumed += needed;
+    level += 1n;
+    levelsGained += 1;
+    currentXp = 1n;
+  }
+  currentXp += remaining;
+  const finalReq = getC2XpForLevelGapBigInt(level);
+  const finalRemaining = finalReq > currentXp ? finalReq - currentXp : 0n;
+  const ox = toSafeNumberAndOptionalStr(nextOverallXp);
+  const ol = toSafeNumberAndOptionalStr(level);
+  const cx = toSafeNumberAndOptionalStr(currentXp);
+  const rq = toSafeNumberAndOptionalStr(finalReq);
+  const rm = toSafeNumberAndOptionalStr(finalRemaining);
+  return {
+    status: "applied",
+    overallXp: ox.num,
+    ...ox.str ? { overallXpStr: ox.str } : {},
+    overallLevel: ol.num,
+    ...ol.str ? { overallLevelStr: ol.str } : {},
+    currentLevelXp: cx.num,
+    ...cx.str ? { currentLevelXpStr: cx.str } : {},
+    levelXpRequired: rq.num,
+    ...rq.str ? { levelXpRequiredStr: rq.str } : {},
+    remainingXp: rm.num,
+    ...rm.str ? { remainingXpStr: rm.str } : {},
+    progressPercent: computeBigIntProgressPercent(currentXp, finalReq),
+    levelsGained,
+    consumedXp: consumed,
+    leftoverAddedXp: remaining,
+    awardedXp
+  };
+}
+function buildC2LevelProgress(char) {
+  const oxBig = parseSafeBigInt(char.overallXpStr ?? char.overallXp, 0n) ?? 0n;
+  const olBig = parseSafeBigInt(char.overallLevelStr ?? char.overallLevel, 1n) ?? 1n;
+  const safeOl = olBig < 1n ? 1n : olBig;
+  const cxBig = parseSafeBigInt(char.currentLevelXpStr ?? char.currentLevelXp ?? 0, 0n) ?? 0n;
+  const reqBig = getC2XpForLevelGapBigInt(safeOl);
+  const remBig = reqBig > cxBig ? reqBig - cxBig : 0n;
+  const ox = toSafeNumberAndOptionalStr(oxBig);
+  const ol = toSafeNumberAndOptionalStr(safeOl);
+  const cx = toSafeNumberAndOptionalStr(cxBig);
+  const rq = toSafeNumberAndOptionalStr(reqBig);
+  const rm = toSafeNumberAndOptionalStr(remBig);
+  return {
+    overallXp: ox.num,
+    overallLevel: ol.num,
+    levelStartXp: 0,
+    nextLevelXp: rq.num,
+    levelXpRequired: rq.num,
+    currentLevelXp: cx.num,
+    remainingXp: rm.num,
+    progressPercent: computeBigIntProgressPercent(cxBig, reqBig),
+    ...ox.str ? { overallXpStr: ox.str } : {},
+    ...ol.str ? { overallLevelStr: ol.str } : {},
+    ...cx.str ? { currentLevelXpStr: cx.str } : {},
+    ...rq.str ? { levelXpRequiredStr: rq.str } : {},
+    ...rm.str ? { remainingXpStr: rm.str } : {}
   };
 }
 function computeRetroactiveSkillPoints(overallLevel) {
@@ -23448,10 +23605,46 @@ function applyUnifiedActivityOnce(state, event, policyOverride) {
       state
     };
   }
-  const nextOverallXp = state.overallXp + policy.overallXp;
-  const levelInfo = calculateUnifiedLevelProgress(nextOverallXp);
-  const levelsGained = Math.max(0, levelInfo.overallLevel - state.overallLevel);
-  const expectedSkillPoints = computeRetroactiveSkillPoints(levelInfo.overallLevel);
+  const isC2 = state.progressionModelVersion === C2_POLICY_C_MODEL_VERSION;
+  let nextOverallXp = state.overallXp + policy.overallXp;
+  let nextOverallLevel = state.overallLevel;
+  let nextCurrentLevelXp = state.currentLevelXp;
+  let nextOverallXpStr = state.overallXpStr;
+  let nextOverallLevelStr = state.overallLevelStr;
+  let nextCurrentLevelXpStr = state.currentLevelXpStr;
+  let levelsGained = 0;
+  if (isC2) {
+    const reduced = applyPolicyCXpAward(
+      {
+        overallXp: state.overallXpStr ?? state.overallXp,
+        overallLevel: state.overallLevelStr ?? state.overallLevel,
+        currentLevelXp: state.currentLevelXpStr ?? state.currentLevelXp ?? 0
+      },
+      policy.overallXp
+    );
+    if (reduced.status !== "applied") {
+      return {
+        status: "ineligible",
+        reason: reduced.reason || "invalid_xp_award",
+        xpAwarded: 0,
+        levelsGained: 0,
+        skillPointsAwarded: 0,
+        state
+      };
+    }
+    nextOverallXp = reduced.overallXp;
+    nextOverallLevel = reduced.overallLevel;
+    nextCurrentLevelXp = reduced.currentLevelXp;
+    nextOverallXpStr = reduced.overallXpStr;
+    nextOverallLevelStr = reduced.overallLevelStr;
+    nextCurrentLevelXpStr = reduced.currentLevelXpStr;
+    levelsGained = reduced.levelsGained;
+  } else {
+    const levelInfo = calculateUnifiedLevelProgress(nextOverallXp);
+    nextOverallLevel = levelInfo.overallLevel;
+    levelsGained = Math.max(0, levelInfo.overallLevel - state.overallLevel);
+  }
+  const expectedSkillPoints = computeRetroactiveSkillPoints(nextOverallLevel);
   const skillPointsAwarded = Math.max(0, expectedSkillPoints - state.skillPointsTotal);
   const academic = { ...state.branchStats.academic };
   const combat = { ...state.branchStats.combat };
@@ -23491,7 +23684,11 @@ function applyUnifiedActivityOnce(state, event, policyOverride) {
   const provisional = {
     ...state,
     overallXp: nextOverallXp,
-    overallLevel: levelInfo.overallLevel,
+    overallLevel: nextOverallLevel,
+    ...nextCurrentLevelXp !== void 0 ? { currentLevelXp: nextCurrentLevelXp } : {},
+    ...nextOverallXpStr !== void 0 ? { overallXpStr: nextOverallXpStr } : {},
+    ...nextOverallLevelStr !== void 0 ? { overallLevelStr: nextOverallLevelStr } : {},
+    ...nextCurrentLevelXpStr !== void 0 ? { currentLevelXpStr: nextCurrentLevelXpStr } : {},
     skillPointsTotal: state.skillPointsTotal + skillPointsAwarded,
     branchStats: { academic, combat },
     questProgress: state.questProgress + policy.questProgressDelta,
@@ -23856,7 +24053,7 @@ function unlockSkillNode(state, unlockedSkillIds, skillId) {
   if (node.requiresSkillId && !unlockedSkillIds.includes(node.requiresSkillId)) {
     return { status: "missing_dependency", state, unlockedSkillIds };
   }
-  const levelInfo = calculateUnifiedLevelProgress(state.overallXp);
+  const levelInfo = state.progressionModelVersion === C2_POLICY_C_MODEL_VERSION ? buildC2LevelProgress(state) : calculateUnifiedLevelProgress(state.overallXp);
   const effectiveTotal = Math.max(
     0,
     Math.floor(Number.isFinite(state.skillPointsTotal) ? state.skillPointsTotal : 0),
@@ -25024,9 +25221,53 @@ async function verifyUnifiedEventAgainstDatabase(db, userId, event) {
   }
   return { ok: false, reason: "unverified_source_record" };
 }
+function advanceServerCharacterXp(char, awardedXp) {
+  const safeDelta = Math.max(0, Math.floor(Number.isFinite(awardedXp) ? awardedXp : 0));
+  if (char.progressionModelVersion === C2_POLICY_C_MODEL_VERSION) {
+    const reduced = applyPolicyCXpAward(
+      {
+        overallXp: char.overallXpStr ?? char.overallXp,
+        overallLevel: char.overallLevelStr ?? char.overallLevel,
+        currentLevelXp: char.currentLevelXpStr ?? char.currentLevelXp ?? 0
+      },
+      safeDelta
+    );
+    if (reduced.status !== "applied") {
+      return char;
+    }
+    const nextChar2 = {
+      ...char,
+      overallXp: reduced.overallXp,
+      overallLevel: reduced.overallLevel,
+      currentLevelXp: reduced.currentLevelXp,
+      ...reduced.overallXpStr ? { overallXpStr: reduced.overallXpStr } : {},
+      ...reduced.overallLevelStr ? { overallLevelStr: reduced.overallLevelStr } : {},
+      ...reduced.currentLevelXpStr ? { currentLevelXpStr: reduced.currentLevelXpStr } : {},
+      skillPointsTotal: Math.max(
+        char.skillPointsTotal,
+        computeRetroactiveSkillPoints(reduced.overallLevel)
+      )
+    };
+    nextChar2.currentStageId = resolveUnifiedRankStage(nextChar2).stage.id;
+    return nextChar2;
+  }
+  const nextOverallXp = Math.max(0, char.overallXp + safeDelta);
+  const lvl = calculateUnifiedLevelProgress(nextOverallXp);
+  const nextChar = {
+    ...char,
+    overallXp: nextOverallXp,
+    overallLevel: lvl.overallLevel,
+    skillPointsTotal: Math.max(
+      char.skillPointsTotal,
+      computeRetroactiveSkillPoints(lvl.overallLevel)
+    )
+  };
+  nextChar.currentStageId = resolveUnifiedRankStage(nextChar).stage.id;
+  return nextChar;
+}
 function buildUnifiedProfileResponse(state, nowIso = (/* @__PURE__ */ new Date()).toISOString(), timezone = DEFAULT_TIMEZONE, maxAllowedLegacyCoins = 0) {
   const char = state.character;
-  const levelInfo = calculateUnifiedLevelProgress(char.overallXp);
+  const levelInfo = char.progressionModelVersion === C2_POLICY_C_MODEL_VERSION ? buildC2LevelProgress(char) : calculateUnifiedLevelProgress(char.overallXp);
   const rankRes = resolveUnifiedRankStage({
     ...char,
     overallLevel: levelInfo.overallLevel
@@ -25057,15 +25298,22 @@ function buildUnifiedProfileResponse(state, nowIso = (/* @__PURE__ */ new Date()
   return {
     ownerUid: state.ownerUid,
     progressionEpoch: getServerProgressionEpoch(state),
+    ...char.progressionModelVersion ? { progressionModelVersion: char.progressionModelVersion } : {},
     schemaVersion: 1,
     migrationStatus: "unified_active",
     sourceAuthority: "server_unified_rpg",
     timezone,
-    overallXp: char.overallXp,
+    overallXp: levelInfo.overallXp,
     overallLevel: levelInfo.overallLevel,
     currentLevelXp: levelInfo.currentLevelXp,
     levelXpRequired: levelInfo.levelXpRequired,
+    remainingXp: levelInfo.remainingXp ?? Math.max(0, levelInfo.levelXpRequired - levelInfo.currentLevelXp),
     progressPercent: levelInfo.progressPercent,
+    ...levelInfo.overallXpStr ? { overallXpStr: levelInfo.overallXpStr } : {},
+    ...levelInfo.overallLevelStr ? { overallLevelStr: levelInfo.overallLevelStr } : {},
+    ...levelInfo.currentLevelXpStr ? { currentLevelXpStr: levelInfo.currentLevelXpStr } : {},
+    ...levelInfo.levelXpRequiredStr ? { levelXpRequiredStr: levelInfo.levelXpRequiredStr } : {},
+    ...levelInfo.remainingXpStr ? { remainingXpStr: levelInfo.remainingXpStr } : {},
     rankStageId: rankRes.stage.id,
     rankTierId: rankRes.stage.tierId,
     rankStageOrder: rankRes.stage.stageOrder,
@@ -25296,17 +25544,10 @@ async function syncLegacyAwardIntoUnifiedState(db, userId, params) {
     const basePolicy = resolveUnifiedActivityPolicy(unifiedEvent);
     const zeroXpMirrorPolicy = basePolicy ? { ...basePolicy, overallXp: 0 } : void 0;
     const applyRes = zeroXpMirrorPolicy ? applyUnifiedActivityOnce(current.character, unifiedEvent, zeroXpMirrorPolicy) : { status: "ineligible", state: current.character };
-    const syncedChar = { ...applyRes.state };
+    let syncedChar = { ...applyRes.state };
     const targetXp = Math.max(syncedChar.overallXp, Math.floor(params.authoritativeTotalXp));
-    if (targetXp !== syncedChar.overallXp) {
-      syncedChar.overallXp = targetXp;
-      const lvl = calculateUnifiedLevelProgress(syncedChar.overallXp);
-      syncedChar.overallLevel = lvl.overallLevel;
-      syncedChar.skillPointsTotal = Math.max(
-        syncedChar.skillPointsTotal,
-        computeRetroactiveSkillPoints(lvl.overallLevel)
-      );
-      syncedChar.currentStageId = resolveUnifiedRankStage(syncedChar).stage.id;
+    if (targetXp > syncedChar.overallXp) {
+      syncedChar = advanceServerCharacterXp(syncedChar, targetXp - syncedChar.overallXp);
     }
     const canonicalSourceKey = `${sourceKeyPrefix[params.source]}:${params.sourceId}`;
     const directCoinEventId = basePolicy?.lifetimeUnique ? `direct_coin:${canonicalSourceKey}` : `direct_coin:${params.eventId}`;

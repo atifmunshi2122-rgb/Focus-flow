@@ -94,6 +94,9 @@ export interface UnifiedBranchStats {
   };
 }
 
+export type ProgressionModelVersion = 'legacy_v1' | 'c2_policy_c_v1';
+export const C2_POLICY_C_MODEL_VERSION: ProgressionModelVersion = 'c2_policy_c_v1';
+
 export interface UnifiedLevelProgress {
   overallXp: number;
   overallLevel: number;
@@ -101,7 +104,13 @@ export interface UnifiedLevelProgress {
   nextLevelXp: number;
   levelXpRequired: number;
   currentLevelXp: number;
+  remainingXp?: number;
   progressPercent: number;
+  overallXpStr?: string;
+  overallLevelStr?: string;
+  currentLevelXpStr?: string;
+  levelXpRequiredStr?: string;
+  remainingXpStr?: string;
 }
 
 export interface UnifiedRankResolution {
@@ -118,6 +127,11 @@ export interface UnifiedCharacterProgress {
   unifiedRpgEnabled: boolean;
   overallXp: number;
   overallLevel: number;
+  currentLevelXp?: number;
+  progressionModelVersion?: ProgressionModelVersion;
+  overallXpStr?: string;
+  overallLevelStr?: string;
+  currentLevelXpStr?: string;
   currentStageId: UnifiedRankStageId;
   completedTrialStageIds: UnifiedRankStageId[];
   skillPointsTotal: number;

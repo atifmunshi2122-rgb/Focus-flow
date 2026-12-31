@@ -35,7 +35,7 @@ import {
 } from 'firebase-admin/firestore';
 import { getAdminFirestore, getServiceAccountInfo, hasServiceAccountCredentials } from '../server/firebaseAdmin.js';
 import { buildDeterministicLedgerEntryId, getLifetimeDedupeShardId } from '../server/unifiedRpgServerService.js';
-import type { XpLedgerEntry } from '../src/features/gamification/unified/unifiedRpgTypes.js';
+import { C2_POLICY_C_MODEL_VERSION, type XpLedgerEntry } from '../src/features/gamification/unified/unifiedRpgTypes.js';
 
 export interface ResetDryRunReport {
   mode: 'dry-run';
@@ -968,16 +968,23 @@ async function resetSingleUserAtomic(
     const nextEpoch = currentEpoch + 1;
 
     // STRICT RESET SCOPE: ONLY Total XP, Level, Rank/Stage, and Achievement unlock flags
-    // (plus monotonic server progressionEpoch bump to reject stale pre-reset offline events).
+    // (plus monotonic server progressionEpoch bump & C2+PolicyC model cutover marker).
+    const nextChar: Record<string, any> = {
+      ...char,
+      overallXp: 0,
+      overallLevel: 1,
+      currentLevelXp: 0,
+      progressionModelVersion: C2_POLICY_C_MODEL_VERSION,
+      currentStageId: 'E_MINUS',
+    };
+    delete nextChar.overallXpStr;
+    delete nextChar.overallLevelStr;
+    delete nextChar.currentLevelXpStr;
+
     const nextUnified = {
       ...unified,
       progressionEpoch: nextEpoch,
-      character: {
-        ...char,
-        overallXp: 0,
-        overallLevel: 1,
-        currentStageId: 'E_MINUS',
-      },
+      character: nextChar,
       xpLedger: {
         recentEntries: [resetEntry, ...recentEntries].slice(0, 200),
         processedEventIds: [...processedIds, resetEventId].slice(-500),

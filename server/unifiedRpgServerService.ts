@@ -36,8 +36,10 @@ import {
 import { STREAK_REWARDS } from '../src/features/gamification/reward-config.js';
 import { DEFAULT_TIMEZONE, formatDateInTimezone } from '../src/lib/dateTime.js';
 import {
+  applyPolicyCXpAward,
   applyUnifiedActivityOnce,
   applyHealthXpCap,
+  buildC2LevelProgress,
   calculateUnifiedLevelProgress,
   compactLifetimeSourceKeys,
   computeCustomWorkoutXp,
@@ -54,12 +56,14 @@ import {
   type CustomWorkoutExerciseKey,
   type PresetWorkoutCategory,
 } from '../src/features/gamification/unified/unifiedRpgEngine.js';
-import type {
-  DoubleXpBoostState,
-  GlobalActiveSessionLock,
-  GlobalSessionActivityType,
-  GlobalSessionLockAction,
-  UnifiedActivityEvent,
+import {
+  C2_POLICY_C_MODEL_VERSION,
+  type DoubleXpBoostState,
+  type GlobalActiveSessionLock,
+  type GlobalSessionActivityType,
+  type GlobalSessionLockAction,
+  type ProgressionModelVersion,
+  type UnifiedActivityEvent,
   UnifiedCharacterProgress,
   UnifiedRankStageId,
   UnifiedRankTierId,
@@ -260,6 +264,7 @@ export function isStaleProgressionEpoch(serverEpoch: number, clientEpoch: unknow
 export interface UnifiedProfileApiResponse {
   ownerUid: string;
   progressionEpoch: number;
+  progressionModelVersion?: ProgressionModelVersion;
   schemaVersion: 1;
   migrationStatus: 'unified_active';
   sourceAuthority: 'server_unified_rpg';
@@ -268,7 +273,13 @@ export interface UnifiedProfileApiResponse {
   overallLevel: number;
   currentLevelXp: number;
   levelXpRequired: number;
+  remainingXp?: number;
   progressPercent: number;
+  overallXpStr?: string;
+  overallLevelStr?: string;
+  currentLevelXpStr?: string;
+  levelXpRequiredStr?: string;
+  remainingXpStr?: string;
   rankStageId: UnifiedRankStageId;
   rankTierId: UnifiedRankTierId;
   rankStageOrder: number;
@@ -1484,6 +1495,55 @@ async function verifyUnifiedEventAgainstDatabase(
   return { ok: false, reason: 'unverified_source_record' };
 }
 
+function advanceServerCharacterXp(
+  char: UnifiedCharacterProgress,
+  awardedXp: number
+): UnifiedCharacterProgress {
+  const safeDelta = Math.max(0, Math.floor(Number.isFinite(awardedXp) ? awardedXp : 0));
+  if (char.progressionModelVersion === C2_POLICY_C_MODEL_VERSION) {
+    const reduced = applyPolicyCXpAward(
+      {
+        overallXp: char.overallXpStr ?? char.overallXp,
+        overallLevel: char.overallLevelStr ?? char.overallLevel,
+        currentLevelXp: char.currentLevelXpStr ?? char.currentLevelXp ?? 0,
+      },
+      safeDelta
+    );
+    if (reduced.status !== 'applied') {
+      return char;
+    }
+    const nextChar: UnifiedCharacterProgress = {
+      ...char,
+      overallXp: reduced.overallXp,
+      overallLevel: reduced.overallLevel,
+      currentLevelXp: reduced.currentLevelXp,
+      ...(reduced.overallXpStr ? { overallXpStr: reduced.overallXpStr } : {}),
+      ...(reduced.overallLevelStr ? { overallLevelStr: reduced.overallLevelStr } : {}),
+      ...(reduced.currentLevelXpStr ? { currentLevelXpStr: reduced.currentLevelXpStr } : {}),
+      skillPointsTotal: Math.max(
+        char.skillPointsTotal,
+        computeRetroactiveSkillPoints(reduced.overallLevel)
+      ),
+    };
+    nextChar.currentStageId = resolveUnifiedRankStage(nextChar).stage.id;
+    return nextChar;
+  }
+
+  const nextOverallXp = Math.max(0, char.overallXp + safeDelta);
+  const lvl = calculateUnifiedLevelProgress(nextOverallXp);
+  const nextChar: UnifiedCharacterProgress = {
+    ...char,
+    overallXp: nextOverallXp,
+    overallLevel: lvl.overallLevel,
+    skillPointsTotal: Math.max(
+      char.skillPointsTotal,
+      computeRetroactiveSkillPoints(lvl.overallLevel)
+    ),
+  };
+  nextChar.currentStageId = resolveUnifiedRankStage(nextChar).stage.id;
+  return nextChar;
+}
+
 export function buildUnifiedProfileResponse(
   state: UnifiedServerState,
   nowIso = new Date().toISOString(),
@@ -1491,7 +1551,10 @@ export function buildUnifiedProfileResponse(
   maxAllowedLegacyCoins = 0
 ): UnifiedProfileApiResponse {
   const char = state.character;
-  const levelInfo = calculateUnifiedLevelProgress(char.overallXp);
+  const levelInfo =
+    char.progressionModelVersion === C2_POLICY_C_MODEL_VERSION
+      ? buildC2LevelProgress(char)
+      : calculateUnifiedLevelProgress(char.overallXp);
   const rankRes = resolveUnifiedRankStage({
     ...char,
     overallLevel: levelInfo.overallLevel,
@@ -1527,15 +1590,24 @@ export function buildUnifiedProfileResponse(
   return {
     ownerUid: state.ownerUid,
     progressionEpoch: getServerProgressionEpoch(state),
+    ...(char.progressionModelVersion ? { progressionModelVersion: char.progressionModelVersion } : {}),
     schemaVersion: 1,
     migrationStatus: 'unified_active',
     sourceAuthority: 'server_unified_rpg',
     timezone,
-    overallXp: char.overallXp,
+    overallXp: levelInfo.overallXp,
     overallLevel: levelInfo.overallLevel,
     currentLevelXp: levelInfo.currentLevelXp,
     levelXpRequired: levelInfo.levelXpRequired,
+    remainingXp:
+      levelInfo.remainingXp ??
+      Math.max(0, levelInfo.levelXpRequired - levelInfo.currentLevelXp),
     progressPercent: levelInfo.progressPercent,
+    ...(levelInfo.overallXpStr ? { overallXpStr: levelInfo.overallXpStr } : {}),
+    ...(levelInfo.overallLevelStr ? { overallLevelStr: levelInfo.overallLevelStr } : {}),
+    ...(levelInfo.currentLevelXpStr ? { currentLevelXpStr: levelInfo.currentLevelXpStr } : {}),
+    ...(levelInfo.levelXpRequiredStr ? { levelXpRequiredStr: levelInfo.levelXpRequiredStr } : {}),
+    ...(levelInfo.remainingXpStr ? { remainingXpStr: levelInfo.remainingXpStr } : {}),
     rankStageId: rankRes.stage.id,
     rankTierId: rankRes.stage.tierId,
     rankStageOrder: rankRes.stage.stageOrder,
@@ -1834,17 +1906,10 @@ export async function syncLegacyAwardIntoUnifiedState(
       ? applyUnifiedActivityOnce(current.character, unifiedEvent, zeroXpMirrorPolicy)
       : { status: 'ineligible' as const, state: current.character };
 
-    const syncedChar = { ...applyRes.state };
+    let syncedChar = { ...applyRes.state };
     const targetXp = Math.max(syncedChar.overallXp, Math.floor(params.authoritativeTotalXp));
-    if (targetXp !== syncedChar.overallXp) {
-      syncedChar.overallXp = targetXp;
-      const lvl = calculateUnifiedLevelProgress(syncedChar.overallXp);
-      syncedChar.overallLevel = lvl.overallLevel;
-      syncedChar.skillPointsTotal = Math.max(
-        syncedChar.skillPointsTotal,
-        computeRetroactiveSkillPoints(lvl.overallLevel)
-      );
-      syncedChar.currentStageId = resolveUnifiedRankStage(syncedChar).stage.id;
+    if (targetXp > syncedChar.overallXp) {
+      syncedChar = advanceServerCharacterXp(syncedChar, targetXp - syncedChar.overallXp);
     }
 
     const canonicalSourceKey = `${sourceKeyPrefix[params.source]}:${params.sourceId}`;
@@ -2906,18 +2971,7 @@ export async function recordServerXpLedgerEvent(
         createdAt: nowIso,
       };
 
-      const nextOverallXp = Math.max(0, current.character.overallXp + finalXp);
-      const lvl = calculateUnifiedLevelProgress(nextOverallXp);
-      const nextChar: UnifiedCharacterProgress = {
-        ...current.character,
-        overallXp: nextOverallXp,
-        overallLevel: lvl.overallLevel,
-        skillPointsTotal: Math.max(
-          current.character.skillPointsTotal,
-          computeRetroactiveSkillPoints(lvl.overallLevel)
-        ),
-      };
-      nextChar.currentStageId = resolveUnifiedRankStage(nextChar).stage.id;
+      const nextChar = advanceServerCharacterXp(current.character, finalXp);
 
       const nextLedger: XpLedgerState = {
         recentEntries: [entry, ...ledger.recentEntries],
@@ -3039,18 +3093,35 @@ export async function recordServerCompensatingXpAdjustment(
         createdAt: nowIso,
       };
 
-      const nextOverallXp = Math.max(0, current.character.overallXp + deltaXp);
-      const lvl = calculateUnifiedLevelProgress(nextOverallXp);
-      const nextChar: UnifiedCharacterProgress = {
-        ...current.character,
-        overallXp: nextOverallXp,
-        overallLevel: lvl.overallLevel,
-        skillPointsTotal: Math.max(
-          current.character.skillPointsSpent,
-          computeRetroactiveSkillPoints(lvl.overallLevel)
-        ),
-      };
-      nextChar.currentStageId = resolveUnifiedRankStage(nextChar).stage.id;
+      const nextChar =
+        deltaXp >= 0
+          ? advanceServerCharacterXp(current.character, deltaXp)
+          : (() => {
+              const nextOverallXp = Math.max(0, current.character.overallXp + deltaXp);
+              if (current.character.progressionModelVersion === C2_POLICY_C_MODEL_VERSION) {
+                const nextCur = Math.max(
+                  current.character.overallLevel > 1 ? 1 : 0,
+                  (current.character.currentLevelXp ?? 0) + deltaXp
+                );
+                return {
+                  ...current.character,
+                  overallXp: nextOverallXp,
+                  currentLevelXp: nextCur,
+                };
+              }
+              const lvl = calculateUnifiedLevelProgress(nextOverallXp);
+              const updated: UnifiedCharacterProgress = {
+                ...current.character,
+                overallXp: nextOverallXp,
+                overallLevel: lvl.overallLevel,
+                skillPointsTotal: Math.max(
+                  current.character.skillPointsSpent,
+                  computeRetroactiveSkillPoints(lvl.overallLevel)
+                ),
+              };
+              updated.currentStageId = resolveUnifiedRankStage(updated).stage.id;
+              return updated;
+            })();
 
       // Append-only: never edit or delete historical entries
       const nextLedger: XpLedgerState = {
@@ -3584,15 +3655,7 @@ export async function recordServerWorkoutXp(
         metadata: { localDate, mode: input.mode },
         createdAt: nowIso,
       };
-      const nextOverallXp = current.character.overallXp + awardedXp;
-      const lvl = calculateUnifiedLevelProgress(nextOverallXp);
-      const nextChar: UnifiedCharacterProgress = {
-        ...current.character,
-        overallXp: nextOverallXp,
-        overallLevel: lvl.overallLevel,
-        skillPointsTotal: Math.max(current.character.skillPointsTotal, computeRetroactiveSkillPoints(lvl.overallLevel)),
-      };
-      nextChar.currentStageId = resolveUnifiedRankStage(nextChar).stage.id;
+      const nextChar = advanceServerCharacterXp(current.character, awardedXp);
 
       return {
         next: {
@@ -3679,15 +3742,7 @@ export async function recordServerDailyHealthQuestXp(
         metadata: { localDate, questKey },
         createdAt: nowIso,
       };
-      const nextOverallXp = current.character.overallXp + awardedXp;
-      const lvl = calculateUnifiedLevelProgress(nextOverallXp);
-      const nextChar: UnifiedCharacterProgress = {
-        ...current.character,
-        overallXp: nextOverallXp,
-        overallLevel: lvl.overallLevel,
-        skillPointsTotal: Math.max(current.character.skillPointsTotal, computeRetroactiveSkillPoints(lvl.overallLevel)),
-      };
-      nextChar.currentStageId = resolveUnifiedRankStage(nextChar).stage.id;
+      const nextChar = advanceServerCharacterXp(current.character, awardedXp);
 
       return {
         next: {

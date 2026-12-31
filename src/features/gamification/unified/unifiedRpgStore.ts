@@ -7,8 +7,9 @@
  */
 
 import type { VerifiedProgressionEvent } from '../progressionEvents.ts';
-import type {
-  UnifiedActivityEvent,
+import {
+  type ProgressionModelVersion,
+  type UnifiedActivityEvent,
   UnifiedApplyResult,
   UnifiedCharacterProgress,
   UnifiedRankStageId,
@@ -31,12 +32,19 @@ export const UNIFIED_RPG_UPDATED_EVENT = 'ff-unified-rpg-updated';
 export interface UnifiedServerHydrationSnapshot {
   ownerUid: string;
   progressionEpoch?: number;
+  progressionModelVersion?: ProgressionModelVersion;
   timezone?: string;
   overallXp: number;
   overallLevel: number;
   currentLevelXp?: number;
   levelXpRequired?: number;
+  remainingXp?: number;
   progressPercent?: number;
+  overallXpStr?: string;
+  overallLevelStr?: string;
+  currentLevelXpStr?: string;
+  levelXpRequiredStr?: string;
+  remainingXpStr?: string;
   rankStageId: UnifiedRankStageId;
   rankTierId: UnifiedRankTierId;
   rankStageOrder: number;
