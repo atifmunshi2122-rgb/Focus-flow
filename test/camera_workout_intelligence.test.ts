@@ -321,10 +321,21 @@ test('Auto-detect switches cleanly from Sit-up (1 rep) to Push-up (1 rep) withou
   for (let i = 0; i < 6; i++) res = ctrl.processLandmarks(pushTop, (t += 100));
 
   assert.equal(res.activeExerciseId, 'pushup');
+  const sitCounterAfterPush1 = res.sessionCounters.find((c) => c.exerciseId === 'situp');
+  const pushCounterAfterPush1 = res.sessionCounters.find((c) => c.exerciseId === 'pushup');
+  assert.equal(sitCounterAfterPush1?.reps, 1);
+  assert.equal(pushCounterAfterPush1?.reps, 1);
+
+  // Second Push-up -> Push-up: 2, Sit-up remains 1
+  for (let i = 0; i < 4; i++) ctrl.processLandmarks(pushMid, (t += 100));
+  for (let i = 0; i < 6; i++) ctrl.processLandmarks(pushBottom, (t += 100));
+  for (let i = 0; i < 4; i++) ctrl.processLandmarks(pushMid, (t += 100));
+  for (let i = 0; i < 6; i++) res = ctrl.processLandmarks(pushTop, (t += 100));
+
   const sitCounterFinal = res.sessionCounters.find((c) => c.exerciseId === 'situp');
   const pushCounterFinal = res.sessionCounters.find((c) => c.exerciseId === 'pushup');
-  assert.equal(sitCounterFinal?.reps, sitCounterAfter.reps);
-  assert.ok(pushCounterFinal && pushCounterFinal.reps >= 1);
+  assert.equal(sitCounterFinal?.reps, 1);
+  assert.equal(pushCounterFinal?.reps, 2);
 });
 
 test('Unknown movement, multiple people, and low-confidence poses are handled safely', () => {

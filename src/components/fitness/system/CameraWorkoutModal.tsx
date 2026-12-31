@@ -79,6 +79,7 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
   const [holdSec, setHoldSec] = useState(0);
   const [completedSets, setCompletedSets] = useState(0);
   const [totalRepsAccumulated, setTotalRepsAccumulated] = useState(0);
+  const [totalHoldSecAccumulated, setTotalHoldSecAccumulated] = useState(0);
   const [phase, setPhase] = useState<RepPhase>('READY');
   const [romPct, setRomPct] = useState(0);
   const [feedbackMsg, setFeedbackMsg] = useState('Position yourself in clear lighting.');
@@ -138,6 +139,7 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
       setHoldSec(0);
       setCompletedSets(0);
       setTotalRepsAccumulated(0);
+      setTotalHoldSecAccumulated(0);
       setUnknownDetected(false);
       setUnknownSampleCount(0);
       setMultiplePeopleDetected(false);
@@ -231,6 +233,9 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
           if (now - lastUiUpdateMs >= 100 || analysis.repIncremented) {
             lastUiUpdateMs = now;
             setTrackingOk(analysis.trackingOk);
+            if (analysis.trackingOk && stageRef.current === 'calibrating') {
+              setStage('active');
+            }
             setSelectedExercise(analysis.activeExerciseId);
             setPhase(analysis.phase);
             setReps(analysis.reps);
@@ -266,6 +271,13 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
 
     try {
       const stream = await controllerRef.current.startCamera(facingMode);
+      stream.getVideoTracks().forEach((track) => {
+        track.onended = () => {
+          stopAllCameraResources();
+          setCameraError('Camera stream was interrupted or disconnected. You can retry or use Manual Workout Fallback.');
+          setStage('error');
+        };
+      });
       setStage('calibrating');
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
@@ -284,13 +296,40 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
     }
   };
 
+  const handleFlipCamera = async () => {
+    const nextMode = facingMode === 'user' ? 'environment' : 'user';
+    setFacingMode(nextMode);
+    if (!controllerRef.current) return;
+    try {
+      const stream = await controllerRef.current.startCamera(nextMode);
+      stream.getVideoTracks().forEach((track) => {
+        track.onended = () => {
+          stopAllCameraResources();
+          setCameraError('Camera stream was interrupted or disconnected. You can retry or use Manual Workout Fallback.');
+          setStage('error');
+        };
+      });
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play().catch(() => {});
+      }
+    } catch (err) {
+      stopAllCameraResources();
+      setCameraError(classifyCameraError(err).message);
+      setStage('error');
+    }
+  };
+
   const handleCompleteSet = () => {
     const nextSets = completedSets + 1;
     const newTotalReps = totalRepsAccumulated + reps;
+    const newTotalHoldSec = totalHoldSecAccumulated + holdSec;
     setCompletedSets(nextSets);
     setTotalRepsAccumulated(newTotalReps);
-    controllerRef.current?.resetReps();
+    setTotalHoldSecAccumulated(newTotalHoldSec);
+    controllerRef.current?.resetExercise(selectedExercise);
     setReps(0);
+    setHoldSec(0);
     setPhase('READY');
     onPlaySetSound?.();
 
@@ -302,7 +341,7 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
         exerciseName: rule.name,
         completedSets: nextSets,
         totalReps: newTotalReps,
-        holdSeconds: holdSec,
+        holdSeconds: newTotalHoldSec,
         durationMinutes: Math.max(1, Math.round(elapsedSec / 60)),
         formNote: feedbackMsg,
         sessionCounters: counters,
@@ -317,9 +356,10 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
   const handleFinishEarly = () => {
     const counters = controllerRef.current?.getSessionCounters() ?? sessionCounters;
     const totalReps = totalRepsAccumulated + reps;
-    const setsDone = Math.max(completedSets, totalReps > 0 || holdSec > 0 ? 1 : 0);
+    const totalHold = totalHoldSecAccumulated + holdSec;
+    const setsDone = Math.max(completedSets, totalReps > 0 || totalHold > 0 ? 1 : 0);
     stopAllCameraResources();
-    if (totalReps === 0 && setsDone === 0 && holdSec === 0) {
+    if (totalReps === 0 && setsDone === 0 && totalHold === 0) {
       onClose();
       return;
     }
@@ -328,7 +368,7 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
       exerciseName: rule.name,
       completedSets: setsDone,
       totalReps,
-      holdSeconds: holdSec,
+      holdSeconds: totalHold,
       durationMinutes: Math.max(1, Math.round(elapsedSec / 60)),
       formNote: feedbackMsg,
       sessionCounters: counters,
@@ -741,6 +781,7 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
                     onClick={() => {
                       controllerRef.current?.resetReps();
                       setReps(0);
+                      setHoldSec(0);
                       setPhase('READY');
                     }}
                   >
@@ -750,7 +791,7 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
                   <ThemeButton
                     variant="secondary"
                     size="sm"
-                    onClick={() => setFacingMode((m) => (m === 'user' ? 'environment' : 'user'))}
+                    onClick={() => void handleFlipCamera()}
                   >
                     Flip Camera
                   </ThemeButton>

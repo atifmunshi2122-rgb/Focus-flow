@@ -137,6 +137,10 @@ export class CameraWorkoutController {
     this.unknownSampleCount = 0;
   }
 
+  resetExercise(exerciseId: CameraExerciseId): void {
+    this.machines.get(exerciseId)?.reset(true);
+  }
+
   getSessionCounters(): SessionExerciseCounter[] {
     const out: SessionExerciseCounter[] = [];
     for (const [id, machine] of this.machines.entries()) {
