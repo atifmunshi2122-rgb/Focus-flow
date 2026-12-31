@@ -10,7 +10,8 @@ import {
   normalizeSoundVolume,
   type SystemSoundSettings,
 } from '../../../lib/fitness/systemSoundEngine.ts';
-import { ThemeBadge, ThemeButton, ThemeCard } from '../../ui/ThemePrimitives.tsx';
+import { ThemeBadge, ThemeButton } from '../../ui/ThemePrimitives.tsx';
+import { SystemWindow } from './SystemWindow.tsx';
 
 interface SystemPreferencesPanelProps {
   soundSettings: SystemSoundSettings;
@@ -40,17 +41,20 @@ export const SystemPreferencesPanel: React.FC<SystemPreferencesPanelProps> = ({
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
       {/* SYSTEM SOUND EFFECTS */}
-      <ThemeCard className="p-4 space-y-3 border-[var(--ff-border-color)]">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Volume2 className="w-4 h-4 text-[var(--ff-accent-text)]" />
-            <h5 className="text-xs font-extrabold uppercase tracking-wider text-[var(--ff-text-primary)]">
-              System Sound Effects
-            </h5>
-          </div>
+      <SystemWindow
+        className="p-4 space-y-3"
+        label="System Sound Effects"
+        rightSlot={
           <ThemeBadge tone={soundSettings.enabled ? 'success' : 'neutral'}>
             {soundSettings.enabled ? 'ON' : 'OFF'}
           </ThemeBadge>
+        }
+      >
+        <div className="flex items-center gap-2">
+          <Volume2 className="w-4 h-4 text-[var(--ff-accent-text)]" />
+          <h5 className="text-xs font-extrabold uppercase tracking-wider text-[var(--ff-text-primary)]">
+            System Sound Effects
+          </h5>
         </div>
 
         <div className="space-y-2">
@@ -156,18 +160,19 @@ export const SystemPreferencesPanel: React.FC<SystemPreferencesPanelProps> = ({
             <span>Reset Sound Settings</span>
           </ThemeButton>
         </div>
-      </ThemeCard>
+      </SystemWindow>
 
       {/* SYSTEM ANIMATION SETTINGS */}
-      <ThemeCard className="p-4 space-y-3 border-[var(--ff-border-color)]">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-[var(--ff-accent-text)]" />
-            <h5 className="text-xs font-extrabold uppercase tracking-wider text-[var(--ff-text-primary)]">
-              System Animation Settings
-            </h5>
-          </div>
-          {osReducedMotion && <ThemeBadge tone="warning">OS Reduced Motion</ThemeBadge>}
+      <SystemWindow
+        className="p-4 space-y-3"
+        label="System Animation Settings"
+        rightSlot={osReducedMotion ? <ThemeBadge tone="warning">OS Reduced Motion</ThemeBadge> : undefined}
+      >
+        <div className="flex items-center gap-2">
+          <Sparkles className="w-4 h-4 text-[var(--ff-accent-text)]" />
+          <h5 className="text-xs font-extrabold uppercase tracking-wider text-[var(--ff-text-primary)]">
+            System Animation Settings
+          </h5>
         </div>
 
         <div className="space-y-2">
@@ -277,7 +282,7 @@ export const SystemPreferencesPanel: React.FC<SystemPreferencesPanelProps> = ({
             <span>Reset Animation Settings</span>
           </ThemeButton>
         </div>
-      </ThemeCard>
+      </SystemWindow>
     </div>
   );
 };

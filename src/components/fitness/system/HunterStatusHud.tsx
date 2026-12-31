@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ChevronDown, ChevronUp, Flame, Shield, Sparkles, Swords } from 'lucide-react';
 import { ThemeBadge } from '../../ui/ThemePrimitives.tsx';
+import { resolveRankAccentColor } from './SystemWindow.tsx';
 
 interface HunterStatusHudProps {
   codename: string;
@@ -17,6 +18,8 @@ interface HunterStatusHudProps {
   evolutionAuraColor: string;
   evolutionBorderStyle: string;
   environmentName: string;
+  equippedBonuses?: string[];
+  availableCoins?: number;
 }
 
 export const HunterStatusHud: React.FC<HunterStatusHudProps> = ({
@@ -34,26 +37,30 @@ export const HunterStatusHud: React.FC<HunterStatusHudProps> = ({
   evolutionAuraColor,
   evolutionBorderStyle,
   environmentName,
+  equippedBonuses = [],
+  availableCoins,
 }) => {
   const [expanded, setExpanded] = useState(false);
   const xpPct = Math.min(100, Math.round((xp / Math.max(1, levelXpTarget)) * 100));
+  const rankAccent = resolveRankAccentColor(rank);
 
   return (
     <div
-      className="rounded-xl p-3 sm:p-3.5 transition-all"
+      className="sys-rankplate rounded-xl p-3 sm:p-3.5 transition-all"
       style={{
-        backgroundColor: 'rgba(11, 16, 30, 0.85)',
         border: evolutionBorderStyle,
         boxShadow: `0 0 18px ${evolutionAuraColor}22`,
       }}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 relative z-[1]">
         <div className="flex items-center gap-2.5 min-w-0">
           <div
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-xs font-black text-white"
+            className="sys-rank-badge flex h-10 w-10 shrink-0 items-center justify-center text-sm font-black font-mono"
             style={{
-              backgroundColor: `${evolutionAuraColor}26`,
-              border: `1px solid ${evolutionAuraColor}88`,
+              color: rankAccent,
+              backgroundColor: 'rgba(7, 10, 18, 0.72)',
+              border: `2px solid ${rankAccent}`,
+              boxShadow: `0 0 16px -2px ${rankAccent}88`,
             }}
           >
             {rank}
@@ -70,6 +77,11 @@ export const HunterStatusHud: React.FC<HunterStatusHudProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          {typeof availableCoins === 'number' && (
+            <span className="font-mono font-bold text-[#e8b93f] px-2 py-0.5 rounded border border-[#e8b93f]/35 bg-[#e8b93f]/10">
+              ◆ {availableCoins}
+            </span>
+          )}
           <ThemeBadge tone="success">
             <Flame className="w-3 h-3 mr-0.5 inline" />
             {consistencyStreak}d
@@ -91,6 +103,19 @@ export const HunterStatusHud: React.FC<HunterStatusHudProps> = ({
           </button>
         </div>
       </div>
+
+      {equippedBonuses.length > 0 && (
+        <div className="mt-2.5 flex flex-wrap gap-1.5 relative z-[1]">
+          {equippedBonuses.map((bonus) => (
+            <span
+              key={bonus}
+              className="font-mono text-[9.5px] px-2 py-0.5 rounded border border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
+            >
+              ✦ {bonus}
+            </span>
+          ))}
+        </div>
+      )}
 
       {expanded && (
         <div className="mt-3 pt-2.5 border-t border-[var(--ff-border-color)]/60 space-y-2 text-xs">
