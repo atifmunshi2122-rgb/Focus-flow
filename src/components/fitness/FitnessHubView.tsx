@@ -922,7 +922,11 @@ export const FitnessHubView: React.FC = () => {
                     >
                       <span className="capitalize font-medium text-[var(--ff-text-primary)] truncate">{name}</span>
                       <span className="font-mono text-amber-400 font-bold shrink-0">
-                        {pr.bestWeightKg > 0 ? `${pr.bestWeightKg}kg × ${pr.bestReps}` : `${pr.bestReps} reps`}
+                        {pr.bestHoldSeconds && pr.bestHoldSeconds > 0 && pr.bestWeightKg === 0 && pr.bestReps === 0
+                          ? `${pr.bestHoldSeconds} sec`
+                          : pr.bestWeightKg > 0
+                          ? `${pr.bestWeightKg}kg × ${pr.bestReps}`
+                          : `${pr.bestReps} reps`}
                       </span>
                     </div>
                   ))}

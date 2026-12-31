@@ -555,8 +555,8 @@ export function computeExerciseScore(ex: {
 
 export function computeExercisePrMap(
   workouts: WorkoutLog[]
-): Record<string, { bestWeightKg: number; bestReps: number; bestScore: number; date: string }> {
-  const prs: Record<string, { bestWeightKg: number; bestReps: number; bestScore: number; date: string }> = {};
+): Record<string, { bestWeightKg: number; bestReps: number; bestHoldSeconds?: number; bestScore: number; date: string }> {
+  const prs: Record<string, { bestWeightKg: number; bestReps: number; bestHoldSeconds?: number; bestScore: number; date: string }> = {};
   for (const w of workouts) {
     for (const ex of w.exercises) {
       const key = ex.name.trim().toLowerCase();
@@ -567,6 +567,7 @@ export function computeExercisePrMap(
         prs[key] = {
           bestWeightKg: ex.weightKg,
           bestReps: ex.reps,
+          ...(ex.holdSeconds && ex.holdSeconds > 0 ? { bestHoldSeconds: ex.holdSeconds } : {}),
           bestScore: score,
           date: w.date,
         };

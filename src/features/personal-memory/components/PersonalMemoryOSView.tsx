@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   BarChart3,
@@ -74,6 +74,7 @@ export const PersonalMemoryOSView: React.FC = () => {
 
   const [store, setStore] = useState<PersonalMemoryStore>(() => loadPersonalMemoryStore(uid));
   const [isHydrating, setIsHydrating] = useState(true);
+  const [isRestoring, setIsRestoring] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [pendingRetryStore, setPendingRetryStore] = useState<PersonalMemoryStore | null>(null);
   const [tab, setTab] = useState<MemoryTab>('overview');
@@ -132,10 +133,17 @@ export const PersonalMemoryOSView: React.FC = () => {
     };
   }, [uid]);
 
+  const activeUidRef = useRef(uid);
+  activeUidRef.current = uid;
+
   const persist = async (next: PersonalMemoryStore): Promise<boolean> => {
+    const requestUid = uid;
     setSaveError(null);
     setPendingRetryStore(null);
-    const res = await savePersonalMemoryStoreAsync(uid, next);
+    const res = await savePersonalMemoryStoreAsync(requestUid, next);
+    if (activeUidRef.current !== requestUid) {
+      return false;
+    }
     if (!res.ok) {
       setSaveError(res.error || 'Failed to save Personal Memory to IndexedDB.');
       setPendingRetryStore(next);
@@ -256,21 +264,27 @@ export const PersonalMemoryOSView: React.FC = () => {
   const handleRestore = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
+    if (!file || isRestoring) return;
+    setIsRestoring(true);
     try {
+      const reqUid = uid;
       const json = JSON.parse(await file.text());
-      const res = restorePersonalMemoryBackup(store, uid, json);
+      if (activeUidRef.current !== reqUid) return;
+      const res = restorePersonalMemoryBackup(store, reqUid, json);
       if (!res.ok) {
         showToast(res.error, 'error');
         return;
       }
-      persist(res.store);
+      const saved = await persist(res.store);
+      if (!saved) return;
       showToast(
         `Restored +${res.addedMemories} memories, +${res.addedLessons} lessons (${res.skippedDuplicates} duplicates skipped)`,
         'success'
       );
     } catch {
       showToast('Invalid JSON backup file', 'error');
+    } finally {
+      setIsRestoring(false);
     }
   };
 
@@ -725,8 +739,8 @@ export const PersonalMemoryOSView: React.FC = () => {
               <Download className="w-3.5 h-3.5" /> Export Backup JSON
             </ThemeButton>
             <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-dashed border-[var(--ff-border-color)] cursor-pointer font-semibold">
-              <Upload className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-300" /> Restore JSON
-              <input type="file" accept="application/json" onChange={handleRestore} className="hidden" />
+              <Upload className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-300" /> {isRestoring ? 'Restoring...' : 'Restore JSON'}
+              <input type="file" accept="application/json" onChange={handleRestore} disabled={isRestoring} className="hidden" />
             </label>
           </div>
           <p className="text-[11px] text-[var(--ff-text-muted)]">

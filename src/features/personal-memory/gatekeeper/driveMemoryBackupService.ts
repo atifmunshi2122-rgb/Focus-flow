@@ -314,25 +314,27 @@ export async function applyDriveRestoreStrategy(params: {
     }
     const deletedIds = params.remoteEnvelope.payload.deletedIds || [];
     const deletedSet = new Set(deletedIds);
+
     const validLessons: LessonMemoryItem[] = [];
-    for (const raw of params.remoteEnvelope.payload.lessons || []) {
-      const rec = raw as { id?: string; ownerUid?: string };
-      if (typeof rec.id !== 'string' || deletedSet.has(rec.id)) continue;
-      if (!rec.ownerUid || rec.ownerUid === params.authenticatedUid) {
-        validLessons.push(raw as unknown as LessonMemoryItem);
-      } else {
+    for (const rawLesson of params.remoteEnvelope.payload.lessons || []) {
+      const l = rawLesson as unknown as LessonMemoryItem;
+      if (typeof l?.id !== 'string' || deletedSet.has(l.id)) continue;
+      if (l.ownerUid && l.ownerUid !== params.authenticatedUid) {
         invalidRejected += 1;
+        continue;
       }
+      validLessons.push(l);
     }
+
     const validInbox: MemoryInboxItem[] = [];
-    for (const raw of params.remoteEnvelope.payload.inbox || []) {
-      const rec = raw as { id?: string; ownerUid?: string };
-      if (typeof rec.id !== 'string' || deletedSet.has(rec.id)) continue;
-      if (!rec.ownerUid || rec.ownerUid === params.authenticatedUid) {
-        validInbox.push(raw as unknown as MemoryInboxItem);
-      } else {
+    for (const rawInbox of params.remoteEnvelope.payload.inbox || []) {
+      const item = rawInbox as unknown as MemoryInboxItem;
+      if (typeof item?.id !== 'string' || deletedSet.has(item.id)) continue;
+      if (item.ownerUid && item.ownerUid !== params.authenticatedUid) {
         invalidRejected += 1;
+        continue;
       }
+      validInbox.push(item);
     }
 
     return {
