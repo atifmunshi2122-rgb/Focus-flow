@@ -917,3 +917,123 @@ html[data-enhanced-focus='true'] :focus-visible {
   animation: none !important;
   opacity: 0 !important;
 }
+
+/* ── FocusFlow Futuristic 3D Login Backdrop & Microinteraction Keyframes ── */
+@keyframes ff-login-orb-spin {
+  0% {
+    transform: rotateX(68deg) rotateY(18deg) rotateZ(0deg);
+  }
+  100% {
+    transform: rotateX(68deg) rotateY(18deg) rotateZ(360deg);
+  }
+}
+
+@keyframes ff-login-orb-spin-reverse {
+  0% {
+    transform: rotateX(74deg) rotateY(-28deg) rotateZ(360deg);
+  }
+  100% {
+    transform: rotateX(74deg) rotateY(-28deg) rotateZ(0deg);
+  }
+}
+
+@keyframes ff-login-orb-breathe {
+  0%, 100% {
+    transform: scale(1) translate3d(0, 0, 0);
+    opacity: 0.88;
+  }
+  50% {
+    transform: scale(1.06) translate3d(0, -8px, 0);
+    opacity: 1;
+  }
+}
+
+@keyframes ff-login-float-slow {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -10px, 0);
+  }
+}
+
+@keyframes ff-login-particle {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.22;
+  }
+  50% {
+    transform: translate3d(var(--ff-p-dx, 8px), var(--ff-p-dy, -22px), 0) scale(1.25);
+    opacity: 0.72;
+  }
+}
+
+@keyframes ff-login-border-sheen {
+  0% {
+    transform: translateX(-120%) skewX(-20deg);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.42;
+  }
+  55% {
+    transform: translateX(220%) skewX(-20deg);
+    opacity: 0;
+  }
+  100% {
+    transform: translateX(220%) skewX(-20deg);
+    opacity: 0;
+  }
+}
+
+.ff-login-orb-ring-1 {
+  transform-style: preserve-3d;
+  animation: ff-login-orb-spin 22s linear infinite;
+  will-change: transform;
+}
+
+.ff-login-orb-ring-2 {
+  transform-style: preserve-3d;
+  animation: ff-login-orb-spin-reverse 30s linear infinite;
+  will-change: transform;
+}
+
+.ff-login-orb-core {
+  animation: ff-login-orb-breathe 7.5s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.ff-login-float-card {
+  animation: ff-login-float-slow var(--ff-float-dur, 7s) ease-in-out var(--ff-float-delay, 0s) infinite;
+  will-change: transform;
+}
+
+.ff-login-particle {
+  animation: ff-login-particle var(--ff-p-dur, 8s) ease-in-out var(--ff-p-delay, 0s) infinite;
+  will-change: transform, opacity;
+}
+
+.ff-login-btn-sheen {
+  animation: ff-login-border-sheen 5.5s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ff-login-orb-ring-1,
+  .ff-login-orb-ring-2,
+  .ff-login-orb-core,
+  .ff-login-float-card,
+  .ff-login-particle,
+  .ff-login-btn-sheen {
+    animation: none !important;
+  }
+}
+
+html[data-reduced-motion='true'] .ff-login-orb-ring-1,
+html[data-reduced-motion='true'] .ff-login-orb-ring-2,
+html[data-reduced-motion='true'] .ff-login-orb-core,
+html[data-reduced-motion='true'] .ff-login-float-card,
+html[data-reduced-motion='true'] .ff-login-particle,
+html[data-reduced-motion='true'] .ff-login-btn-sheen {
+  animation: none !important;
+}
