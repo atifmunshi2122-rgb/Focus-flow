@@ -46,6 +46,7 @@ import { loadDiaryStore } from '../../../lib/diary/diaryEngine.ts';
 import {
   computeContentFingerprint,
   savePersonalMemoryStore,
+  savePersonalMemoryStoreAsync,
 } from './personalMemoryEngine.ts';
 import { readPersonalMemoryFromIndexedDb } from './personalMemoryIndexedDb.ts';
 
@@ -1115,6 +1116,27 @@ function saveLightweightCheckpointFallback(uid: string, checkpoint: MigrationChe
   }
 }
 
+export async function saveMigrationCheckpointAsync(
+  store: PersonalMemoryStore,
+  uid: string,
+  checkpoint: MigrationCheckpoint | null,
+  persist = true
+): Promise<{ ok: true; store: PersonalMemoryStore } | { ok: false; store: PersonalMemoryStore; error: string }> {
+  const nextStore: PersonalMemoryStore = {
+    ...store,
+    migrationCheckpoint: checkpoint,
+  };
+  saveLightweightCheckpointFallback(uid, checkpoint);
+  if (persist) {
+    const saveRes = await savePersonalMemoryStoreAsync(uid, nextStore);
+    if (!saveRes.ok) {
+      return { ok: false, store, error: saveRes.error };
+    }
+    return { ok: true, store: saveRes.store };
+  }
+  return { ok: true, store: nextStore };
+}
+
 export function saveMigrationCheckpoint(
   store: PersonalMemoryStore,
   uid: string,
@@ -1274,6 +1296,162 @@ export function executeChunkedMigrationWithCheckpoint(params: {
   };
 }
 
+export async function executeChunkedMigrationWithCheckpointAsync(params: {
+  store: PersonalMemoryStore;
+  uid: string;
+  report: ImportReport;
+  batchSize?: number;
+  persist?: boolean;
+  onBatchCommitted?: (batchIndex: number, committedSoFar: number, total: number) => void;
+  simulateBatchFailureAt?: number;
+}): Promise<{
+  store: PersonalMemoryStore;
+  committedCount: number;
+  remainingPendingCount: number;
+  completed: boolean;
+  error?: string;
+}> {
+  const batchSize = Math.max(1, params.batchSize ?? 25);
+  const persist = params.persist !== false;
+  const existingUnified = Array.isArray(params.store.unifiedMemories)
+    ? [...params.store.unifiedMemories]
+    : [];
+  const checkpointPending =
+    params.store.migrationCheckpoint?.ownerUid === params.uid
+      ? params.store.migrationCheckpoint.pendingItems
+      : [];
+  const resumed = checkpointPending.length > 0;
+
+  const queue: UnifiedMemoryItem[] = [];
+  const working = [...existingUnified];
+  for (const candidate of [...checkpointPending, ...params.report.migratedItems]) {
+    if (candidate.ownerUid !== params.uid) continue;
+    if (recordExistsInStore(working, generateDedupKey(candidate), candidate)) continue;
+    working.push(candidate);
+    queue.push({ ...candidate, migrationStatus: 'migrated' });
+  }
+
+  let currentStore: PersonalMemoryStore = {
+    ...params.store,
+    unifiedMemories: existingUnified,
+  };
+
+  let committedCount = 0;
+  const committedIds = [...(params.store.migrationCheckpoint?.committedIds || [])];
+  const startedAt = params.store.migrationCheckpoint?.startedAt || new Date().toISOString();
+
+  for (let offset = 0, batchIndex = 0; offset < queue.length; offset += batchSize, batchIndex += 1) {
+    if (params.simulateBatchFailureAt === batchIndex) {
+      const remaining = queue.slice(offset);
+      const checkpoint: MigrationCheckpoint = {
+        ownerUid: params.uid,
+        startedAt,
+        completedSources: [],
+        pendingItems: remaining,
+        committedIds,
+        batchSize,
+        lastError: `Interrupted at batch ${batchIndex}`,
+      };
+      const cpRes = await saveMigrationCheckpointAsync(currentStore, params.uid, checkpoint, persist);
+      return {
+        store: cpRes.store,
+        committedCount,
+        remainingPendingCount: remaining.length,
+        completed: false,
+        error: cpRes.ok ? (checkpoint.lastError || undefined) : cpRes.error,
+      };
+    }
+
+    const batch = queue.slice(offset, offset + batchSize);
+    const nextUnified = [...(currentStore.unifiedMemories || []), ...batch];
+    for (const item of batch) {
+      committedIds.push(item.id);
+    }
+    committedCount += batch.length;
+
+    const remaining = queue.slice(offset + batch.length);
+    const checkpoint: MigrationCheckpoint | null =
+      remaining.length > 0 || params.report.errors.length > 0
+        ? {
+            ownerUid: params.uid,
+            startedAt,
+            completedSources: [],
+            pendingItems: remaining,
+            committedIds,
+            batchSize,
+            lastError: params.report.errors.length > 0 ? params.report.errors[0] : null,
+          }
+        : null;
+
+    currentStore = {
+      ...currentStore,
+      unifiedMemories: nextUnified,
+      migrationCheckpoint: checkpoint,
+    };
+    saveLightweightCheckpointFallback(params.uid, checkpoint);
+    if (persist) {
+      const saveRes = await savePersonalMemoryStoreAsync(params.uid, currentStore);
+      if (!saveRes.ok) {
+        return {
+          store: params.store,
+          committedCount: 0,
+          remainingPendingCount: queue.length,
+          completed: false,
+          error: saveRes.error,
+        };
+      }
+      currentStore = saveRes.store;
+    }
+    params.onBatchCommitted?.(batchIndex, committedCount, queue.length);
+  }
+
+  const sourcesScanned = (Object.keys(params.report.sourceBreakdown) as MigrationSource[]).filter(
+    (s) => params.report.sourceBreakdown[s].available > 0
+  );
+
+  const logEntry: MigrationLogEntry = {
+    id: `mig_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    ownerUid: params.uid,
+    runAt: new Date().toISOString(),
+    sourcesScanned,
+    importedCount: committedCount,
+    duplicatesSkipped: params.report.duplicatesSkipped,
+    skippedCount: params.report.skipped,
+    errorCount: params.report.errors.length,
+    resumedFromCheckpoint: resumed,
+  };
+
+  const finalCheckpoint =
+    params.report.errors.length > 0 ? currentStore.migrationCheckpoint ?? null : null;
+
+  currentStore = {
+    ...currentStore,
+    migrationLog: [logEntry, ...(currentStore.migrationLog || [])].slice(0, 50),
+    migrationCheckpoint: finalCheckpoint,
+  };
+  saveLightweightCheckpointFallback(params.uid, finalCheckpoint);
+  if (persist) {
+    const saveRes = await savePersonalMemoryStoreAsync(params.uid, currentStore);
+    if (!saveRes.ok) {
+      return {
+        store: currentStore,
+        committedCount,
+        remainingPendingCount: finalCheckpoint?.pendingItems.length || 0,
+        completed: false,
+        error: saveRes.error,
+      };
+    }
+    currentStore = saveRes.store;
+  }
+
+  return {
+    store: currentStore,
+    committedCount,
+    remainingPendingCount: finalCheckpoint?.pendingItems.length || 0,
+    completed: params.report.errors.length === 0,
+  };
+}
+
 export function commitUnifiedMigrationToStore(
   store: PersonalMemoryStore,
   uid: string,
@@ -1371,7 +1549,22 @@ export async function importCloudStudyMistakesWithConsent(params: {
     };
 
     if (params.persist !== false) {
-      savePersonalMemoryStore(params.uid, nextStore);
+      if (typeof indexedDB !== 'undefined') {
+        const saveRes = await savePersonalMemoryStoreAsync(params.uid, nextStore);
+        if (!saveRes.ok) {
+          return {
+            ok: false,
+            store: params.store,
+            importedCount: 0,
+            duplicatesSkipped: 0,
+            skipped: 0,
+            firestoreReadPerformed: !usedCache,
+            error: saveRes.error,
+          };
+        }
+      } else {
+        savePersonalMemoryStore(params.uid, nextStore);
+      }
     }
 
     return {
@@ -1469,7 +1662,21 @@ export async function importCloudDecisionJournalWithConsent(params: {
     };
 
     if (params.persist !== false) {
-      savePersonalMemoryStore(params.uid, nextStore);
+      if (typeof indexedDB !== 'undefined') {
+        const saveRes = await savePersonalMemoryStoreAsync(params.uid, nextStore);
+        if (!saveRes.ok) {
+          return {
+            ok: false,
+            store: params.store,
+            importedCount: 0,
+            duplicatesSkipped: 0,
+            skipped: 0,
+            error: saveRes.error,
+          };
+        }
+      } else {
+        savePersonalMemoryStore(params.uid, nextStore);
+      }
     }
 
     return { ok: true, store: nextStore, importedCount, duplicatesSkipped, skipped };
@@ -1564,7 +1771,21 @@ export async function importCloudTimeCapsuleWithConsent(params: {
     };
 
     if (params.persist !== false) {
-      savePersonalMemoryStore(params.uid, nextStore);
+      if (typeof indexedDB !== 'undefined') {
+        const saveRes = await savePersonalMemoryStoreAsync(params.uid, nextStore);
+        if (!saveRes.ok) {
+          return {
+            ok: false,
+            store: params.store,
+            importedCount: 0,
+            duplicatesSkipped: 0,
+            skippedSealed: 0,
+            error: saveRes.error,
+          };
+        }
+      } else {
+        savePersonalMemoryStore(params.uid, nextStore);
+      }
     }
 
     return { ok: true, store: nextStore, importedCount, duplicatesSkipped, skippedSealed };

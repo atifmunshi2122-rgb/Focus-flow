@@ -21,7 +21,7 @@ import { clientDataCache } from '../../../lib/dataCache.ts';
 import { DEFAULT_TIMEZONE, getTodayDateString } from '../../../lib/dateTime.ts';
 import { loadMistakeMemoryStore } from '../../../lib/mistakeMemory/mistakeMemoryEngine.ts';
 import {
-  executeChunkedMigrationWithCheckpoint,
+  executeChunkedMigrationWithCheckpointAsync,
   getImportSummary,
   importCloudDecisionJournalWithConsent,
   importCloudStudyMistakesWithConsent,
@@ -125,17 +125,21 @@ export const ImportOlderMemoriesDialog: React.FC<ImportOlderMemoriesDialogProps>
     showToast('Pre-migration backup exported', 'success');
   };
 
-  const handleConfirmImport = () => {
+  const handleConfirmImport = async () => {
     if (!previewReport || (!confirmed && pendingCheckpointCount === 0) || importing) return;
     setImporting(true);
     try {
-      const res = executeChunkedMigrationWithCheckpoint({
+      const res = await executeChunkedMigrationWithCheckpointAsync({
         store,
         uid,
         report: previewReport,
         batchSize: 25,
         persist: true,
       });
+      if (res.error && !res.completed && res.committedCount === 0) {
+        showToast(res.error || 'Failed to persist migrated records to IndexedDB', 'error');
+        return;
+      }
       onStoreUpdated(res.store);
       setFinalReport({
         committedCount: res.committedCount,
@@ -145,10 +149,12 @@ export const ImportOlderMemoriesDialog: React.FC<ImportOlderMemoriesDialogProps>
         remainingPending: res.remainingPendingCount,
       });
       showToast(
-        res.completed
+        res.error
+          ? `Migration interrupted: ${res.error}`
+          : res.completed
           ? `Imported ${res.committedCount} legacy record(s) into Unified Library`
           : `Committed ${res.committedCount} record(s); ${res.remainingPendingCount} remaining in checkpoint`,
-        res.completed ? 'success' : 'info'
+        res.error ? 'error' : res.completed ? 'success' : 'info'
       );
     } finally {
       setImporting(false);

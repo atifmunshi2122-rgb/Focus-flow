@@ -30,6 +30,7 @@ function openOfflineDb(): Promise<IDBDatabase> {
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error || new Error('Failed to open IndexedDB'));
+    req.onblocked = () => reject(new Error('IndexedDB open blocked by another tab'));
   });
 }
 
@@ -53,6 +54,7 @@ export async function enqueueOfflineOperation(params: {
       tx.objectStore(STORE_NAME).put(item);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error || new Error('Failed to enqueue offline op'));
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
     });
     return item;
   } finally {
@@ -73,6 +75,7 @@ export async function getPendingOfflineOperations(uid?: string): Promise<Offline
         resolve(rows);
       };
       req.onerror = () => reject(req.error || new Error('Failed to read offline queue'));
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
     });
   } finally {
     db.close();
@@ -87,6 +90,22 @@ export async function removeOfflineOperation(id: string): Promise<void> {
       tx.objectStore(STORE_NAME).delete(id);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error || new Error('Failed to delete offline op'));
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+async function updateOfflineOperation(item: OfflineSyncQueueItem): Promise<void> {
+  const db = await openOfflineDb();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).put(item);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('Failed to update offline op'));
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
     });
   } finally {
     db.close();
@@ -104,7 +123,16 @@ export async function flushOfflineSyncQueue(params: {
       await params.executor(item);
       await removeOfflineOperation(item.id);
       flushed++;
-    } catch {
+    } catch (err) {
+      try {
+        await updateOfflineOperation({
+          ...item,
+          attempts: item.attempts + 1,
+          lastError: err instanceof Error ? err.message : String(err),
+        });
+      } catch {
+        // Best effort attempt/error recording
+      }
       // Stop flushing on first network/server failure to preserve ordering
       break;
     }

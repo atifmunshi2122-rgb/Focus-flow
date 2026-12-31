@@ -405,8 +405,8 @@ async function readFromIndexedDb(uid: string): Promise<SystemPopupState | null> 
         }
       };
       req.onsuccess = () => {
+        const db = req.result;
         try {
-          const db = req.result;
           const tx = db.transaction(IDB_STORE, 'readonly');
           const getReq = tx.objectStore(IDB_STORE).get(uid);
           getReq.onsuccess = () => {
@@ -417,7 +417,12 @@ async function readFromIndexedDb(uid: string): Promise<SystemPopupState | null> 
             db.close();
             resolve(null);
           };
+          tx.onabort = () => {
+            db.close();
+            resolve(null);
+          };
         } catch {
+          try { db.close(); } catch { /* ignore */ }
           resolve(null);
         }
       };
@@ -440,10 +445,24 @@ async function writeToIndexedDb(uid: string, state: SystemPopupState): Promise<v
         }
       };
       req.onsuccess = () => {
+        const db = req.result;
         try {
-          const db = req.result;
           const tx = db.transaction(IDB_STORE, 'readwrite');
-          tx.objectStore(IDB_STORE).put(state, uid);
+          const store = tx.objectStore(IDB_STORE);
+          const getReq = store.get(uid);
+          getReq.onsuccess = () => {
+            const existing = getReq.result as Partial<SystemPopupState> | undefined;
+            const existingTs = existing?.updatedAt ? Date.parse(existing.updatedAt) || 0 : 0;
+            const incomingTs = state.updatedAt ? Date.parse(state.updatedAt) || 0 : 0;
+            if (existing && incomingTs > 0 && existingTs > incomingTs) {
+              try { tx.abort(); } catch { /* ignore */ }
+              return;
+            }
+            store.put(state, uid);
+          };
+          getReq.onerror = () => {
+            store.put(state, uid);
+          };
           tx.oncomplete = () => {
             db.close();
             resolve();
@@ -452,7 +471,12 @@ async function writeToIndexedDb(uid: string, state: SystemPopupState): Promise<v
             db.close();
             resolve();
           };
+          tx.onabort = () => {
+            db.close();
+            resolve();
+          };
         } catch {
+          try { db.close(); } catch { /* ignore */ }
           resolve();
         }
       };

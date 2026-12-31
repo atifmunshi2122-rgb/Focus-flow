@@ -94,31 +94,70 @@ async function openIdb(): Promise<IDBDatabase | null> {
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => resolve(null);
+      req.onblocked = () => resolve(null);
     } catch {
       resolve(null);
     }
   });
 }
 
-async function writeLearningHubSnapshotToIdb(snapshot: LearningHubStoreSnapshot): Promise<void> {
+async function writeLearningHubSnapshotToIdb(snapshot: LearningHubStoreSnapshot): Promise<boolean> {
   const db = await openIdb();
-  if (!db) return;
+  if (!db) return false;
   try {
-    await new Promise<void>((resolve) => {
+    return await new Promise<boolean>((resolve) => {
       const tx = db.transaction(IDB_STORE, 'readwrite');
       tx.objectStore(IDB_STORE).put(snapshot);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
     });
   } catch {
-    // ignore
+    return false;
+  } finally {
+    db.close();
   }
+}
+
+export async function saveLearningHubSnapshotAsync(
+  snapshot: LearningHubStoreSnapshot,
+  options?: { suppressBackupNotify?: boolean }
+): Promise<{ ok: boolean; snapshot: LearningHubStoreSnapshot }> {
+  const safeUid = normalizeUid(snapshot.uid);
+  const next: LearningHubStoreSnapshot = {
+    ...snapshot,
+    schemaVersion: 1,
+    uid: safeUid,
+    updatedAt: new Date().toISOString(),
+  };
+  const ls = getLearningHubStorage();
+  if (ls) {
+    try {
+      ls.setItem(`${STORAGE_PREFIX}${safeUid}`, JSON.stringify(next));
+    } catch {
+      // ignore quota errors
+    }
+  }
+  const idbOk = await writeLearningHubSnapshotToIdb(next);
+  if (!options?.suppressBackupNotify) {
+    notifyMasterBackupDirty(safeUid, 'learningHub', next.updatedAt);
+  }
+  return { ok: idbOk, snapshot: next };
 }
 
 export async function hydrateLearningHubSnapshotFromIdb(
   uid: string | null | undefined
 ): Promise<LearningHubStoreSnapshot> {
   const safeUid = normalizeUid(uid);
+  const ls = getLearningHubStorage();
+  let hasLocalEntry = false;
+  if (ls) {
+    try {
+      hasLocalEntry = ls.getItem(`${STORAGE_PREFIX}${safeUid}`) !== null;
+    } catch {
+      hasLocalEntry = false;
+    }
+  }
   const local = loadLearningHubSnapshot(safeUid);
   const db = await openIdb();
   if (!db) return local;
@@ -128,16 +167,22 @@ export async function hydrateLearningHubSnapshotFromIdb(
       const req = tx.objectStore(IDB_STORE).get(safeUid);
       req.onsuccess = () => resolve((req.result as LearningHubStoreSnapshot | undefined) ?? null);
       req.onerror = () => resolve(null);
+      tx.onabort = () => resolve(null);
     });
     if (!idbSnap || !Array.isArray(idbSnap.playlists)) return local;
+    if (!hasLocalEntry) {
+      return idbSnap;
+    }
     const localMs = Date.parse(local.updatedAt || '');
     const idbMs = Date.parse(idbSnap.updatedAt || '');
-    if (local.playlists.length === 0 || (Number.isFinite(idbMs) && idbMs > (Number.isFinite(localMs) ? localMs : 0))) {
+    if (Number.isFinite(idbMs) && idbMs > (Number.isFinite(localMs) ? localMs : 0)) {
       return idbSnap;
     }
     return local;
   } catch {
     return local;
+  } finally {
+    db.close();
   }
 }
 

@@ -349,6 +349,9 @@ async function idbGet<T>(
       tx.onerror = () => {
         finish({ ok: false, error: tx.error?.message || `IndexedDB transaction failed on ${storeName}.` });
       };
+      tx.onabort = () => {
+        finish({ ok: false, error: tx.error?.message || `IndexedDB transaction aborted on ${storeName}.` });
+      };
     } catch (err) {
       finish({
         ok: false,

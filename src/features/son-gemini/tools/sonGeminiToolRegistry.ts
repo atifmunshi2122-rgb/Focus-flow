@@ -17,6 +17,7 @@ import {
   addPersonalMemory,
   loadPersonalMemoryStore,
   savePersonalMemoryStore,
+  savePersonalMemoryStoreAsync,
 } from '../../personal-memory/engine/personalMemoryEngine.ts';
 import { validateRecordForWrite } from '../../personal-memory/gatekeeper/memoryGatekeeper.ts';
 
@@ -613,7 +614,21 @@ export const SON_GEMINI_TOOL_REGISTRY: readonly SonGeminiToolDefinition[] = [
           summary: `Blocked by Memory Gatekeeper (${check.decision}).`,
         };
       }
-      savePersonalMemoryStore(ctx.authenticatedUid, nextStore);
+      if (typeof indexedDB !== 'undefined') {
+        const saveRes = await savePersonalMemoryStoreAsync(ctx.authenticatedUid, nextStore);
+        if (!saveRes.ok) {
+          return {
+            ok: false,
+            toolName: 'personalMemory.createMemory',
+            module: 'personal_memory',
+            operation: 'CREATE',
+            error: `Failed to persist memory: ${saveRes.error}`,
+            summary: `Failed to persist memory "${memory.title}" to IndexedDB.`,
+          };
+        }
+      } else {
+        savePersonalMemoryStore(ctx.authenticatedUid, nextStore);
+      }
       return {
         ok: true,
         toolName: 'personalMemory.createMemory',

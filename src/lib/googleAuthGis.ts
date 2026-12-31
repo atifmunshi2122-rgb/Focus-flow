@@ -315,8 +315,16 @@ export function loadGoogleApiScript(): Promise<void> {
   gapiScriptLoadPromise = new Promise<void>((resolve, reject) => {
     const existingScript = document.querySelector('script[src*="apis.google.com/js/api.js"]');
     if (existingScript) {
-      existingScript.addEventListener('load', () => resolve());
-      existingScript.addEventListener('error', () => reject(new Error('Failed to load Google API loader script.')));
+      existingScript.addEventListener('load', () => resolve(), { once: true });
+      existingScript.addEventListener(
+        'error',
+        () => {
+          gapiScriptLoadPromise = null;
+          existingScript.remove();
+          reject(new Error('Failed to load Google API loader script.'));
+        },
+        { once: true }
+      );
       return;
     }
 
@@ -327,6 +335,7 @@ export function loadGoogleApiScript(): Promise<void> {
     script.onload = () => resolve();
     script.onerror = () => {
       gapiScriptLoadPromise = null;
+      script.remove();
       reject(new Error('Failed to load Google API Client script (apis.google.com/js/api.js).'));
     };
     document.head.appendChild(script);
@@ -355,6 +364,7 @@ export async function loadGooglePickerApi(): Promise<void> {
 
   pickerLoadPromise = new Promise<void>((resolve, reject) => {
     if (!window.gapi?.load) {
+      pickerLoadPromise = null;
       reject(new Error('window.gapi.load is not available after loading apis.google.com/js/api.js.'));
       return;
     }
@@ -396,8 +406,16 @@ export function loadGoogleIdentityServicesScript(): Promise<void> {
     // Check if script tag is already in DOM
     const existingScript = document.querySelector('script[src*="accounts.google.com/gsi/client"]');
     if (existingScript) {
-      existingScript.addEventListener('load', () => resolve());
-      existingScript.addEventListener('error', () => reject(new Error('Failed to load Google Identity Services script.')));
+      existingScript.addEventListener('load', () => resolve(), { once: true });
+      existingScript.addEventListener(
+        'error',
+        () => {
+          gisScriptLoadPromise = null;
+          existingScript.remove();
+          reject(new Error('Failed to load Google Identity Services script.'));
+        },
+        { once: true }
+      );
       return;
     }
 
@@ -408,6 +426,7 @@ export function loadGoogleIdentityServicesScript(): Promise<void> {
     script.onload = () => resolve();
     script.onerror = () => {
       gisScriptLoadPromise = null;
+      script.remove();
       reject(new Error('Failed to load Google Identity Services client script (accounts.google.com/gsi/client).'));
     };
     document.head.appendChild(script);
@@ -443,10 +462,9 @@ export async function requestGoogleDriveToken(options?: {
   scopes?: string[];
 }): Promise<string> {
   const clientId = getGoogleOAuthClientId();
-  const scopes = (options?.scopes && options.scopes.length > 0
-    ? options.scopes
-    : GOOGLE_DRIVE_SHEETS_SCOPES
-  ).join(' ');
+  const requestedScopes =
+    options?.scopes && options.scopes.length > 0 ? options.scopes : GOOGLE_DRIVE_SHEETS_SCOPES;
+  const scopes = requestedScopes.join(' ');
 
   // Load Google Identity Services client script
   await loadGoogleIdentityServicesScript();
@@ -495,13 +513,13 @@ export async function requestGoogleDriveToken(options?: {
           if (window.google?.accounts?.oauth2?.hasGrantedAllScopes) {
             const hasAll = window.google.accounts.oauth2.hasGrantedAllScopes(
               res,
-              GOOGLE_DRIVE_SHEETS_SCOPES[0],
-              ...GOOGLE_DRIVE_SHEETS_SCOPES.slice(1)
+              requestedScopes[0],
+              ...requestedScopes.slice(1)
             );
             if (!hasAll) {
               reject(
                 new Error(
-                  `Google authorization granted partial permissions (${res.scope || 'insufficient'}). Both Google Sheets and Google Drive permissions are required. Please re-authenticate and check all permission checkboxes on Google's consent screen.`
+                  `Google authorization granted partial permissions (${res.scope || 'insufficient'}). All requested permissions (${requestedScopes.join(', ')}) are required. Please re-authenticate and check all permission checkboxes on Google's consent screen.`
                 )
               );
               return;
