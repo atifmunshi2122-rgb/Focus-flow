@@ -23,7 +23,8 @@ import {
   type HealthSystemRole,
   type RunningAbility,
 } from '../../../lib/fitness/healthSystemEngine.ts';
-import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput } from '../../ui/ThemePrimitives.tsx';
+import { ThemeBadge, ThemeButton, ThemeInput } from '../../ui/ThemePrimitives.tsx';
+import { SystemWindow } from './SystemWindow.tsx';
 
 interface HealthSystemOnboardingProps {
   initialProfile: HealthSystemProfile;
@@ -172,7 +173,7 @@ export const HealthSystemOnboarding: React.FC<HealthSystemOnboardingProps> = ({
 
   if (step === 6) {
     return (
-      <ThemeCard className="p-6 sm:p-8 text-center space-y-5 border-[var(--ff-accent-border)]">
+      <SystemWindow className="p-6 sm:p-8 text-center space-y-5" label="System Initialized">
         <div className="w-16 h-16 mx-auto rounded-2xl bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center text-emerald-400 animate-pulse">
           <Sparkles className="w-8 h-8" />
         </div>
@@ -191,12 +192,12 @@ export const HealthSystemOnboarding: React.FC<HealthSystemOnboardingProps> = ({
         <ThemeButton variant="primary" size="md" onClick={handleFinalize}>
           Enter THE SYSTEM Dashboard <ArrowRight className="w-4 h-4 ml-1" />
         </ThemeButton>
-      </ThemeCard>
+      </SystemWindow>
     );
   }
 
   return (
-    <ThemeCard className="p-5 sm:p-6 space-y-5">
+    <SystemWindow className="p-5 sm:p-6 space-y-5" label={`System Initialization · Step ${step} of 5`}>
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ff-border-color)] pb-3">
         <div className="flex items-center gap-2.5">
           <div className="w-9 h-9 rounded-xl bg-[var(--ff-accent-soft)] text-[var(--ff-accent-text)] flex items-center justify-center">
@@ -457,6 +458,6 @@ export const HealthSystemOnboarding: React.FC<HealthSystemOnboardingProps> = ({
           {step === 5 ? 'Complete Setup' : 'Continue'} <ArrowRight className="w-3.5 h-3.5 ml-1" />
         </ThemeButton>
       </div>
-    </ThemeCard>
+    </SystemWindow>
   );
 };

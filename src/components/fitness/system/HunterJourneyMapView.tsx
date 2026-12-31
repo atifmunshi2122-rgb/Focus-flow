@@ -4,7 +4,8 @@ import type {
   HunterJourneyEvaluation,
   JourneyMilestone,
 } from '../../../lib/fitness/hunterJourneyEngine.ts';
-import { ThemeBadge, ThemeButton, ThemeCard } from '../../ui/ThemePrimitives.tsx';
+import { ThemeBadge, ThemeButton } from '../../ui/ThemePrimitives.tsx';
+import { SystemWindow } from './SystemWindow.tsx';
 
 interface HunterJourneyMapViewProps {
   evaluation: HunterJourneyEvaluation;
@@ -45,42 +46,41 @@ export const HunterJourneyMapView: React.FC<HunterJourneyMapViewProps> = ({
 
   return (
     <div className="space-y-4 health-section-reveal">
-      <ThemeCard className="p-5 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div className="text-[10px] font-mono uppercase tracking-widest text-[var(--ff-accent-text)]">
-              Hunter Journey Map · Verified Milestones
-            </div>
-            <h4 className="text-base font-extrabold text-[var(--ff-text-primary)] flex items-center gap-2">
-              <Compass className="w-4 h-4 text-[var(--ff-accent-text)]" />
-              <span>{evaluation.currentStageTitle}</span>
-            </h4>
-          </div>
+      <SystemWindow
+        className="p-5 space-y-3"
+        label="Hunter Journey Map · Verified Milestones"
+        rightSlot={
           <ThemeBadge tone="info">
             {evaluation.completedCount}/{evaluation.totalCount} Milestones ({progressPct}%)
           </ThemeBadge>
-        </div>
+        }
+      >
+        <h4 className="text-base font-extrabold text-[var(--ff-text-primary)] flex items-center gap-2">
+          <Compass className="w-4 h-4 text-[var(--ff-accent-text)]" />
+          <span>{evaluation.currentStageTitle}</span>
+        </h4>
         <div className="h-2 rounded-full bg-[var(--ff-surface-muted)] overflow-hidden">
           <div
             className="h-full rounded-full transition-all"
             style={{ width: `${progressPct}%`, backgroundColor: accentColor }}
           />
         </div>
-      </ThemeCard>
+      </SystemWindow>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {/* Connected Milestone Map */}
         <div className="lg:col-span-2 space-y-4">
           {stages.map(([stageNum, group]) => (
-            <ThemeCard key={stageNum} className="p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-mono font-bold uppercase tracking-wider text-[var(--ff-accent-text)]">
-                  {group.title}
-                </span>
+            <SystemWindow
+              key={stageNum}
+              className="p-4 space-y-3"
+              label={group.title}
+              rightSlot={
                 <span className="text-[11px] font-mono text-[var(--ff-text-muted)]">
                   {group.items.filter((i) => i.completed).length}/{group.items.length}
                 </span>
-              </div>
+              }
+            >
               <div className="relative pl-5 space-y-2.5">
                 <div
                   aria-hidden="true"
@@ -138,24 +138,24 @@ export const HunterJourneyMapView: React.FC<HunterJourneyMapViewProps> = ({
                   );
                 })}
               </div>
-            </ThemeCard>
+            </SystemWindow>
           ))}
         </div>
 
         {/* Selected Milestone Detail Panel */}
         <div>
           {selected && (
-            <ThemeCard className="p-5 space-y-3 lg:sticky lg:top-4 border-[var(--ff-accent-border)]">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[10px] font-mono uppercase tracking-widest text-[var(--ff-accent-text)]">
-                  {selected.stageTitle}
-                </span>
+            <SystemWindow
+              className="p-5 space-y-3 lg:sticky lg:top-4"
+              label={selected.stageTitle}
+              rightSlot={
                 <ThemeBadge
                   tone={selected.completed ? 'success' : selected.isCurrent ? 'info' : 'neutral'}
                 >
                   {selected.completed ? 'Completed' : selected.isCurrent ? 'Active' : 'Locked'}
                 </ThemeBadge>
-              </div>
+              }
+            >
               <h5 className="text-base font-extrabold text-[var(--ff-text-primary)]">
                 {selected.title}
               </h5>
@@ -198,7 +198,7 @@ export const HunterJourneyMapView: React.FC<HunterJourneyMapViewProps> = ({
                 <span>Open Related Section</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </ThemeButton>
-            </ThemeCard>
+            </SystemWindow>
           )}
         </div>
       </div>

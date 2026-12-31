@@ -4,7 +4,8 @@ import type {
   EvaluatedWeeklyDungeon,
   WeeklyDungeonRecord,
 } from '../../../lib/fitness/weeklyDungeonEngine.ts';
-import { ThemeBadge, ThemeButton, ThemeCard } from '../../ui/ThemePrimitives.tsx';
+import { ThemeBadge, ThemeButton } from '../../ui/ThemePrimitives.tsx';
+import { SystemWindow } from './SystemWindow.tsx';
 
 interface WeeklyDungeonViewProps {
   dungeon: EvaluatedWeeklyDungeon;
@@ -26,20 +27,10 @@ export const WeeklyDungeonView: React.FC<WeeklyDungeonViewProps> = ({
 
   return (
     <div className="space-y-4 health-section-reveal">
-      <ThemeCard className="p-5 space-y-4 border-[var(--ff-accent-border)]">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <div className="text-[10px] font-mono uppercase tracking-[0.22em] text-[var(--ff-accent-text)]">
-              {statusBannerCopy}
-            </div>
-            <h4 className="text-lg font-extrabold text-[var(--ff-text-primary)] flex items-center gap-2 mt-0.5">
-              <Swords className="w-4 h-4 text-[var(--ff-accent-text)]" />
-              <span>{record.title}</span>
-            </h4>
-            <p className="text-xs font-mono text-[var(--ff-text-muted)] mt-0.5">
-              Week: {record.weekStart} → {record.weekEnd}
-            </p>
-          </div>
+      <SystemWindow
+        className="p-5 space-y-4"
+        label={statusBannerCopy}
+        rightSlot={
           <div className="flex flex-wrap items-center gap-2">
             <ThemeBadge tone="info">{record.difficulty}</ThemeBadge>
             <ThemeBadge
@@ -53,6 +44,18 @@ export const WeeklyDungeonView: React.FC<WeeklyDungeonViewProps> = ({
             >
               {record.status}
             </ThemeBadge>
+          </div>
+        }
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h4 className="text-lg font-extrabold text-[var(--ff-text-primary)] flex items-center gap-2 mt-0.5">
+              <Swords className="w-4 h-4 text-[var(--ff-accent-text)]" />
+              <span>{record.title}</span>
+            </h4>
+            <p className="text-xs font-mono text-[var(--ff-text-muted)] mt-0.5">
+              Week: {record.weekStart} → {record.weekEnd}
+            </p>
           </div>
         </div>
 
@@ -125,10 +128,10 @@ export const WeeklyDungeonView: React.FC<WeeklyDungeonViewProps> = ({
             )}
           </div>
         </div>
-      </ThemeCard>
+      </SystemWindow>
 
       {history.length > 0 && (
-        <ThemeCard className="p-4 space-y-2.5">
+        <SystemWindow className="p-4 space-y-2.5" label="Dungeon Archive">
           <div className="text-xs font-bold text-[var(--ff-text-primary)] flex items-center gap-1.5">
             <Shield className="w-3.5 h-3.5 text-[var(--ff-accent-text)]" />
             <span>Dungeon Archive</span>
@@ -151,7 +154,7 @@ export const WeeklyDungeonView: React.FC<WeeklyDungeonViewProps> = ({
               </div>
             ))}
           </div>
-        </ThemeCard>
+        </SystemWindow>
       )}
     </div>
   );

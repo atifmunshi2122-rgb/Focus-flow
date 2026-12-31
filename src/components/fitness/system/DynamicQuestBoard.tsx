@@ -1,7 +1,8 @@
 import React from 'react';
 import { ArrowRight, CheckCircle2, Sparkles, XCircle } from 'lucide-react';
 import type { EvaluatedDynamicQuest } from '../../../lib/fitness/dynamicQuestEngine.ts';
-import { ThemeBadge, ThemeButton, ThemeCard } from '../../ui/ThemePrimitives.tsx';
+import { ThemeBadge, ThemeButton } from '../../ui/ThemePrimitives.tsx';
+import { SystemWindow } from './SystemWindow.tsx';
 
 interface DynamicQuestBoardProps {
   quests: EvaluatedDynamicQuest[];
@@ -21,21 +22,19 @@ export const DynamicQuestBoard: React.FC<DynamicQuestBoardProps> = ({
   const visible = quests.filter((q) => q.status !== 'DISMISSED');
 
   return (
-    <ThemeCard className="p-5 space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <div className="text-[10px] font-mono uppercase tracking-widest text-[var(--ff-accent-text)]">
-            Adaptive Daily Directives · Deterministic Rules
-          </div>
-          <h4 className="text-sm font-bold text-[var(--ff-text-primary)] flex items-center gap-1.5">
-            <Sparkles className="w-4 h-4 text-[var(--ff-accent-text)]" />
-            <span>Dynamic Quest Generator</span>
-          </h4>
-        </div>
+    <SystemWindow
+      className="p-5 space-y-3"
+      label="Adaptive Daily Directives · Deterministic Rules"
+      rightSlot={
         <ThemeBadge tone="info">
           {visible.filter((q) => q.status === 'CLAIMED').length}/{visible.length} Claimed
         </ThemeBadge>
-      </div>
+      }
+    >
+      <h4 className="text-sm font-bold text-[var(--ff-text-primary)] flex items-center gap-1.5">
+        <Sparkles className="w-4 h-4 text-[var(--ff-accent-text)]" />
+        <span>Dynamic Quest Generator</span>
+      </h4>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
         {visible.map((q) => (
@@ -110,7 +109,7 @@ export const DynamicQuestBoard: React.FC<DynamicQuestBoardProps> = ({
           </div>
         ))}
       </div>
-    </ThemeCard>
+    </SystemWindow>
   );
 };
 
