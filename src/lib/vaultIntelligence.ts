@@ -55,6 +55,14 @@ export function allocateTargetPaise(
 /**
  * Calculate member contribution stats, target shares, and completion percentages.
  */
+function isVaultMemberActive(member: VaultMember, vault: JointVault): boolean {
+  if (member.status === 'active') return true;
+  if (member.status == null) {
+    return !Array.isArray(vault.memberUids) || vault.memberUids.includes(member.uid);
+  }
+  return false;
+}
+
 export function computeMemberContributionStats(
   vault: JointVault,
   members: VaultMember[],
@@ -63,17 +71,39 @@ export function computeMemberContributionStats(
   const stats: Record<string, MemberContributionStats> = {};
   const activeContributions = contributions.filter((c) => c.status === 'active');
 
-  const uidA = vault.memberUids[0] || '';
-  const uidB = vault.memberUids[1] || '';
-  const ratioA = vault.targetRatio[uidA] ?? 50;
-  const targets = uidA && uidB ? allocateTargetPaise(vault.targetPaise, ratioA, uidA, uidB) : { [uidA]: vault.targetPaise };
+  const activeMembers = members.filter((m) => m && m.uid && isVaultMemberActive(m, vault));
+  const uidA = activeMembers[0]?.uid || (Array.isArray(vault.memberUids) ? vault.memberUids[0] : '') || '';
+  const uidB =
+    activeMembers.length >= 2
+      ? activeMembers[1]?.uid || (Array.isArray(vault.memberUids) ? vault.memberUids[1] : '') || ''
+      : '';
+
+  const rawRatioA = uidA && vault.targetRatio && typeof vault.targetRatio[uidA] === 'number' ? vault.targetRatio[uidA] : 50;
+  const ratioA = Number.isFinite(rawRatioA) ? Math.max(0, Math.min(100, rawRatioA)) : 50;
+  const targets =
+    uidA && uidB
+      ? allocateTargetPaise(vault.targetPaise, ratioA, uidA, uidB)
+      : uidA
+      ? { [uidA]: vault.targetPaise }
+      : {};
 
   for (const member of members) {
     const memberContribs = activeContributions.filter((c) => c.contributedByUid === member.uid);
     const totalPaise = memberContribs.reduce((acc, c) => acc + c.amountPaise, 0);
-    const targetSharePaise = targets[member.uid] || Math.floor(vault.targetPaise / Math.max(1, members.length));
-    const targetRatioPercent = vault.targetRatio[member.uid] ?? 50;
-    const progressPercent = targetSharePaise > 0 ? Math.min(100, Math.round((totalPaise / targetSharePaise) * 100)) : 100;
+    const isActive = isVaultMemberActive(member, vault);
+
+    const targetSharePaise = isActive ? targets[member.uid] ?? 0 : 0;
+    const targetRatioPercent = !isActive
+      ? 0
+      : activeMembers.length <= 1
+      ? 100
+      : member.uid === uidA
+      ? ratioA
+      : 100 - ratioA;
+    const progressPercent =
+      isActive && targetSharePaise > 0 && Number.isFinite(totalPaise)
+        ? Math.min(100, Math.round((totalPaise / targetSharePaise) * 100))
+        : 0;
 
     stats[member.uid] = {
       uid: member.uid,
