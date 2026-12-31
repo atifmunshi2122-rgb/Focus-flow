@@ -28,6 +28,7 @@ import {
   CORE_UNIFIED_QUESTS,
   RELIC_EXCHANGE_CATALOG,
   acquireGlobalActiveSessionLock,
+  activateServerDoubleXpBoost,
   buildUnifiedProfileResponse,
   getServerProgressionEpoch,
   isStaleProgressionEpoch,
@@ -44,7 +45,12 @@ import {
   migrateServerLegacyHunterCoins,
   purchaseServerCosmeticItem,
   purchaseServerRelicItem,
+  recordServerDailyHealthQuestXp,
+  recordServerDynamicHabitDailyPool,
+  recordServerPomodoroDailyBonus,
   recordServerUnifiedEvent,
+  recordServerWeeklyDungeonXp,
+  recordServerWorkoutXp,
   summonServerLegionAlly,
   transitionGlobalActiveSessionLock,
   useServerUnifiedRelic,
@@ -163,11 +169,30 @@ gamificationRouter.post('/gamification/award', asyncHandler(async (req: Request,
         result.transactions
       );
       if (persisted.duplicateSkipped) {
+        // Idempotent recovery: ensure Unified mirror is reconciled even if an earlier
+        // request committed legacy XP and failed before syncLegacyAwardIntoUnifiedState.
+        await syncLegacyAwardIntoUnifiedState(db, userId, {
+          eventId: eventId.trim(),
+          source: source as XPSource,
+          sourceId: sourceId.trim(),
+          authoritativeTotalXp: result.profile.totalXP,
+        });
+        await dbService.save();
         res.json({ ...result, awarded: false, alreadyAwarded: true, xpAdded: 0 });
         return;
       }
       // Atomically mirror verified award into authoritative Unified RPG profile, branch stats, wallet & quests
       // (zero-XP mirror so overallXp is never double-minted).
+      await syncLegacyAwardIntoUnifiedState(db, userId, {
+        eventId: eventId.trim(),
+        source: source as XPSource,
+        sourceId: sourceId.trim(),
+        authoritativeTotalXp: result.profile.totalXP,
+      });
+      await dbService.save();
+    } else if (result.alreadyAwarded) {
+      // Idempotent recovery: if legacy XP was already awarded on a prior attempt whose
+      // Unified mirror failed, reconcile Unified C2 state without double-minting XP/coins.
       await syncLegacyAwardIntoUnifiedState(db, userId, {
         eventId: eventId.trim(),
         source: source as XPSource,
@@ -1028,5 +1053,248 @@ gamificationRouter.post('/gamification/session-lock/transition', asyncHandler(as
       return;
     }
     res.status(500).json({ error: 'Failed to transition global session lock' });
+  }
+}));
+
+function resolveServerLocalDateAndWeekStart(timezone: string): {
+  localDate: string;
+  weekStart: string;
+} {
+  const now = new Date();
+  let localDate: string;
+  try {
+    localDate = new Intl.DateTimeFormat('en-CA', {
+      timeZone: timezone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(now);
+  } catch {
+    localDate = now.toISOString().slice(0, 10);
+  }
+  const [y, m, d] = localDate.split('-').map(Number);
+  const utcMid = new Date(Date.UTC(y || 2026, (m || 1) - 1, d || 1));
+  const dayOfWeek = utcMid.getUTCDay(); // 0=Sun..6=Sat
+  const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+  utcMid.setUTCDate(utcMid.getUTCDate() + diffToMonday);
+  const weekStart = utcMid.toISOString().slice(0, 10);
+  return { localDate, weekStart };
+}
+
+gamificationRouter.post('/gamification/double-xp/activate', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  const { chargeId } = req.body || {};
+  try {
+    const db = dbService.getRawDatabase();
+    const result = await activateServerDoubleXpBoost(
+      db,
+      userId,
+      typeof chargeId === 'string' ? chargeId : ''
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    if (result.status === 'invalid') {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to activate Double XP boost' });
+  }
+}));
+
+gamificationRouter.post('/gamification/health/workout', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  const {
+    workoutId,
+    mode,
+    presetCategory,
+    allRequiredExercisesCompleted,
+    customUnits,
+    eligibleActiveMinutes,
+    progressionEpoch,
+  } = req.body || {};
+  try {
+    const db = dbService.getRawDatabase();
+    const { localDate } = resolveServerLocalDateAndWeekStart(getUserTimezone(db, userId));
+    const result = await recordServerWorkoutXp(db, userId, {
+      workoutId: typeof workoutId === 'string' ? workoutId : '',
+      localDate,
+      mode: mode === 'custom' ? 'custom' : 'preset',
+      presetCategory,
+      allRequiredExercisesCompleted: Boolean(allRequiredExercisesCompleted),
+      customUnits: Array.isArray(customUnits) ? customUnits : undefined,
+      eligibleActiveMinutes:
+        typeof eligibleActiveMinutes === 'number' ? eligibleActiveMinutes : undefined,
+      progressionEpoch: typeof progressionEpoch === 'number' ? progressionEpoch : undefined,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    if (result.status === 'stale_epoch') {
+      res.status(409).json(result);
+      return;
+    }
+    if (result.status === 'invalid') {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to record workout XP' });
+  }
+}));
+
+gamificationRouter.post('/gamification/health/quest', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  const { questKey, progressionEpoch } = req.body || {};
+  try {
+    const db = dbService.getRawDatabase();
+    const { localDate } = resolveServerLocalDateAndWeekStart(getUserTimezone(db, userId));
+    const result = await recordServerDailyHealthQuestXp(
+      db,
+      userId,
+      localDate,
+      questKey,
+      typeof progressionEpoch === 'number' ? progressionEpoch : undefined
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    if (result.status === 'stale_epoch') {
+      res.status(409).json(result);
+      return;
+    }
+    if (result.status === 'invalid') {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to record daily health quest XP' });
+  }
+}));
+
+gamificationRouter.post('/gamification/habits/daily-pool', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  const { completedHabitCount, progressionEpoch } = req.body || {};
+  try {
+    const db = dbService.getRawDatabase();
+    const { localDate } = resolveServerLocalDateAndWeekStart(getUserTimezone(db, userId));
+    const result = await recordServerDynamicHabitDailyPool(
+      db,
+      userId,
+      localDate,
+      Number(completedHabitCount ?? 0),
+      typeof progressionEpoch === 'number' ? progressionEpoch : undefined
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    if (result.status === 'stale_epoch') {
+      res.status(409).json(result);
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to record dynamic habit daily pool XP' });
+  }
+}));
+
+gamificationRouter.post('/gamification/pomodoro/daily-bonus', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  const { qualifyingSessionsCount, progressionEpoch } = req.body || {};
+  try {
+    const db = dbService.getRawDatabase();
+    const { localDate } = resolveServerLocalDateAndWeekStart(getUserTimezone(db, userId));
+    const result = await recordServerPomodoroDailyBonus(
+      db,
+      userId,
+      localDate,
+      Number(qualifyingSessionsCount ?? 0),
+      typeof progressionEpoch === 'number' ? progressionEpoch : undefined
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    if (result.status === 'stale_epoch') {
+      res.status(409).json(result);
+      return;
+    }
+    if (result.status === 'invalid') {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to record Pomodoro daily bonus XP' });
+  }
+}));
+
+gamificationRouter.post('/gamification/weekly-dungeon', asyncHandler(async (req: Request, res: Response) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  const { difficulty, progressionEpoch } = req.body || {};
+  const validDiff = difficulty === 'NORMAL' || difficulty === 'HARD' || difficulty === 'ELITE' ? difficulty : null;
+  if (!validDiff) {
+    res.status(400).json({ error: 'Valid difficulty (NORMAL, HARD, ELITE) is required.' });
+    return;
+  }
+  try {
+    const db = dbService.getRawDatabase();
+    const { weekStart } = resolveServerLocalDateAndWeekStart(getUserTimezone(db, userId));
+    const result = await recordServerWeeklyDungeonXp(
+      db,
+      userId,
+      weekStart,
+      validDiff,
+      typeof progressionEpoch === 'number' ? progressionEpoch : undefined
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    if (result.status === 'stale_epoch') {
+      res.status(409).json(result);
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to record weekly dungeon XP' });
   }
 }));

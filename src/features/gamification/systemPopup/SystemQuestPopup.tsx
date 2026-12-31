@@ -552,7 +552,30 @@ export const SystemQuestPopup: React.FC = () => {
   const isAchievementUnlock = Boolean(current && current.kind === 'ACHIEVEMENT_UNLOCKED');
   const isStreakMilestone = Boolean(current && isStreakMilestoneNotification(current));
   const nextQueuedIsLevelUp = Boolean(state.queue[1] && state.queue[1].kind === 'LEVEL_UP');
-  const xpProgress = useMemo(() => calculateXPProgress(state.totalXP), [state.totalXP]);
+  const xpProgress = useMemo(() => {
+    const snap = loadUnifiedServerSnapshot(uid);
+    if (
+      snap &&
+      snap.progressionModelVersion === 'c2_policy_c_v1' &&
+      typeof snap.levelXpRequired === 'number' &&
+      snap.levelXpRequired > 0
+    ) {
+      const currentLevelXP = Math.max(0, Math.floor(snap.currentLevelXp ?? 0));
+      const levelXPRequired = Math.max(1, Math.floor(snap.levelXpRequired));
+      return {
+        totalXP: snap.overallXp,
+        level: snap.overallLevel,
+        currentLevelXP,
+        nextLevelXP: snap.overallXp + Math.max(0, levelXPRequired - currentLevelXP),
+        levelXPRequired,
+        progressPercent:
+          typeof snap.progressPercent === 'number'
+            ? snap.progressPercent
+            : Math.min(100, Math.max(0, Math.round((currentLevelXP / levelXPRequired) * 1000) / 10)),
+      };
+    }
+    return calculateXPProgress(state.totalXP);
+  }, [state.totalXP, uid]);
 
   // Mark genuinely triggered one-shot event keys so rerenders/duplicates never replay them
   useEffect(() => {

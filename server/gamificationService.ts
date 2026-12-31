@@ -168,27 +168,66 @@ function getOrCreateProfile(db: DatabaseSchema, userId: string, timezone: string
   return profile;
 }
 
+function parseResetTimestampMs(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return raw;
+  if (typeof raw === 'string' && raw.trim()) {
+    const parsed = Date.parse(raw.trim());
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return null;
+}
+
+function isOnOrAfterReset(rawTs: unknown, resetMs: number | null): boolean {
+  if (resetMs === null) return true;
+  if (typeof rawTs === 'number' && Number.isFinite(rawTs)) return rawTs >= resetMs;
+  if (typeof rawTs === 'string' && rawTs.trim()) {
+    const parsed = Date.parse(rawTs.trim());
+    return Number.isFinite(parsed) && parsed >= resetMs;
+  }
+  return false;
+}
+
 function computeAchievementMetrics(
   db: DatabaseSchema,
   userId: string,
   profile: UserGamificationProfile,
   timezone: string
 ): Record<AchievementMetric, number> {
+  const resetMs = parseResetTimestampMs(
+    (profile as unknown as { progressionResetAt?: unknown }).progressionResetAt
+  );
+  const resetDateStr =
+    resetMs !== null ? formatDateInTimezone(new Date(resetMs), timezone) : null;
+
   const completedTasks = db.tasks.filter(
-    (t: Task) => t.userId === userId && !t.deletedAt && t.status === 'completed'
+    (t: Task) =>
+      t.userId === userId &&
+      !t.deletedAt &&
+      t.status === 'completed' &&
+      isOnOrAfterReset((t as unknown as { completedAt?: unknown; updatedAt?: unknown }).completedAt ?? t.updatedAt ?? t.createdAt, resetMs)
   ).length;
   const completedSessions = db.focusSessions.filter(
     (s: FocusSession) =>
-      s.userId === userId && s.completed && s.mode === 'work' && (s.durationMinutes || 0) >= 5
+      s.userId === userId &&
+      s.completed &&
+      s.mode === 'work' &&
+      (s.durationMinutes || 0) >= 5 &&
+      isOnOrAfterReset((s as unknown as { endedAt?: unknown }).endedAt ?? s.startedAt, resetMs)
   );
   const completedTopics = (db.studyTopics || []).filter(
-    (t) => t.userId === userId && !t.deletedAt && t.theory && t.practice
+    (t) =>
+      t.userId === userId &&
+      !t.deletedAt &&
+      t.theory &&
+      t.practice &&
+      isOnOrAfterReset((t as unknown as { updatedAt?: unknown; createdAt?: unknown }).updatedAt ?? (t as unknown as { createdAt?: unknown }).createdAt, resetMs)
   ).length;
   const completedRevisions = (db.studyRevisions || []).filter(
     (r) =>
       r.userId === userId &&
       !r.deletedAt &&
-      (r.status === 'mastered' || (r.repetition ?? 0) > 0)
+      (r.status === 'mastered' || (r.repetition ?? 0) > 0) &&
+      isOnOrAfterReset((r as unknown as { lastReviewedAt?: unknown; updatedAt?: unknown; createdAt?: unknown }).lastReviewedAt ?? (r as unknown as { updatedAt?: unknown }).updatedAt ?? (r as unknown as { createdAt?: unknown }).createdAt, resetMs)
   ).length;
 
   let nightOwlSessions = 0;
@@ -210,7 +249,7 @@ function computeAchievementMetrics(
   }
 
   for (const tx of db.xpTransactions || []) {
-    if (tx.userId === userId && tx.createdAt) {
+    if (tx.userId === userId && tx.createdAt && isOnOrAfterReset(tx.createdAt, resetMs)) {
       activeDaySet.add(formatDateInTimezone(new Date(tx.createdAt), timezone));
     }
   }
@@ -219,14 +258,24 @@ function computeAchievementMetrics(
   let habitCheckins = 0;
   for (const h of rawHabits) {
     if (h.userId === userId && !h.deletedAt && Array.isArray(h.completedDates)) {
-      habitCheckins += h.completedDates.length;
+      habitCheckins += resetDateStr
+        ? h.completedDates.filter((d) => typeof d === 'string' && d >= resetDateStr).length
+        : h.completedDates.length;
     }
   }
 
   const paidBills = (db.bills || []).filter(
-    (b) => b.userId === userId && !b.deletedAt && b.status === 'PAID'
+    (b) =>
+      b.userId === userId &&
+      !b.deletedAt &&
+      b.status === 'PAID' &&
+      isOnOrAfterReset((b as unknown as { paidAt?: unknown; updatedAt?: unknown; createdAt?: unknown }).paidAt ?? (b as unknown as { updatedAt?: unknown }).updatedAt ?? (b as unknown as { createdAt?: unknown }).createdAt, resetMs)
   ).length;
-  const userGoals = (db.savingsGoals || []).filter((g) => g.userId === userId);
+  const userGoals = (db.savingsGoals || []).filter(
+    (g) =>
+      g.userId === userId &&
+      isOnOrAfterReset((g as unknown as { updatedAt?: unknown; createdAt?: unknown }).updatedAt ?? (g as unknown as { createdAt?: unknown }).createdAt, resetMs)
+  );
   const fundedGoals = userGoals.filter((g) => (g.savedPaise || 0) > 0).length;
   const completedGoals = userGoals.filter(
     (g) => (g.targetPaise || 0) > 0 && (g.savedPaise || 0) >= g.targetPaise
@@ -260,10 +309,9 @@ export function buildUserAchievements(
   const metrics = computeAchievementMetrics(db, userId, profile, timezone);
   const unlockedSet = new Set(profile.unlockedAchievementIds || []);
 
-  const isPostReset = Boolean((profile as unknown as { progressionResetAt?: unknown }).progressionResetAt);
   return ACHIEVEMENT_CATALOG.map((def) => {
-    const val = isPostReset ? 0 : (metrics[def.metric] || 0);
-    const unlocked = unlockedSet.has(def.id) || (!isPostReset && val >= def.requirement);
+    const val = metrics[def.metric] || 0;
+    const unlocked = unlockedSet.has(def.id) || val >= def.requirement;
     const progress = Math.max(0, Math.floor(val));
 
     return {

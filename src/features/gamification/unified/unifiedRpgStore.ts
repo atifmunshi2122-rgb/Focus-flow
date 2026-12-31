@@ -32,6 +32,7 @@ export const UNIFIED_RPG_UPDATED_EVENT = 'ff-unified-rpg-updated';
 export interface UnifiedServerHydrationSnapshot {
   ownerUid: string;
   progressionEpoch?: number;
+  progressionResetAt?: string;
   progressionModelVersion?: ProgressionModelVersion;
   timezone?: string;
   overallXp: number;

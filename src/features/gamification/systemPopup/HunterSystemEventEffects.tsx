@@ -13,6 +13,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { calculateXPProgress } from '../xp-calculator.ts';
+import { getC2XpForLevelGap } from '../unified/unifiedRpgEngine.ts';
 import type { SystemPopupNotification } from './systemPopupStore.ts';
 import {
   extractConfirmedStreakCount,
@@ -57,7 +58,18 @@ export const HunterLevelUpSequence: React.FC<{
   noAnim: boolean;
   isTouchDevice: boolean;
 }> = ({ previousLevel, newLevel, totalXP, earnedXP, accentHex, noAnim, isTouchDevice }) => {
-  const xpProgress = useMemo(() => calculateXPProgress(totalXP), [totalXP]);
+  const xpProgress = useMemo(() => {
+    const legacy = calculateXPProgress(totalXP);
+    const c2Gap = getC2XpForLevelGap(newLevel);
+    if (newLevel >= 1 && c2Gap > 0) {
+      return {
+        ...legacy,
+        level: newLevel,
+        levelXPRequired: c2Gap,
+      };
+    }
+    return legacy;
+  }, [totalXP, newLevel]);
   const particleCount = resolveParticleCount('levelUp', { noAnim, isTouchDevice });
   const particles = useMemo(() => buildRadialParticles(particleCount, 96), [particleCount]);
 

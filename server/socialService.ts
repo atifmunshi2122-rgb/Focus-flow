@@ -102,13 +102,34 @@ function toSafeSocialProfile(db: DatabaseSchema, targetUserId: string): SocialPr
   if (!user) return null;
   const privacy = getUserPrivacy(db, targetUserId);
   const gam = (db.gamificationProfiles || []).find((g) => g.userId === targetUserId);
+  const unifiedChar = (
+    db as unknown as {
+      unifiedRpgStates?: Record<
+        string,
+        {
+          character?: {
+            overallXp?: number;
+            overallLevel?: number;
+            progressionModelVersion?: string;
+          };
+        }
+      >;
+    }
+  ).unifiedRpgStates?.[targetUserId]?.character;
+  const isC2 = unifiedChar?.progressionModelVersion === 'c2_policy_c_v1';
+  const resolvedTotalXp = isC2
+    ? (unifiedChar?.overallXp ?? gam?.totalXP ?? 0)
+    : (gam?.totalXP ?? 0);
+  const resolvedLevel = isC2
+    ? (unifiedChar?.overallLevel ?? 1)
+    : calculateLevel(resolvedTotalXp);
 
   return {
     userId: user.id,
     displayName: user.name || 'Focus Student',
     avatarUrl: user.avatarUrl || undefined,
-    level: privacy.showStudyProgress ? calculateLevel(gam?.totalXP || 0) : undefined,
-    totalXP: privacy.showStudyProgress ? gam?.totalXP || 0 : undefined,
+    level: privacy.showStudyProgress ? resolvedLevel : undefined,
+    totalXP: privacy.showStudyProgress ? resolvedTotalXp : undefined,
     currentStreak: privacy.showStudyProgress ? gam?.currentStreak || 0 : undefined,
     isOnline: privacy.showOnlineStatus ? true : undefined,
     allowRoomInvites: privacy.allowRoomInvites,

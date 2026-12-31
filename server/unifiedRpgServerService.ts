@@ -38,6 +38,7 @@ import { DEFAULT_TIMEZONE, formatDateInTimezone } from '../src/lib/dateTime.js';
 import {
   applyPolicyCXpAward,
   applyUnifiedActivityOnce,
+  applyDoubleXpSplit,
   applyHealthXpCap,
   buildC2LevelProgress,
   calculateUnifiedLevelProgress,
@@ -1587,9 +1588,14 @@ export function buildUnifiedProfileResponse(
   );
   const skillPointsAvailable = Math.max(0, skillPointsTotal - char.skillPointsSpent);
 
+  const latestResetEntry = (state.xpLedger?.recentEntries || []).find(
+    (entry) => entry.source === 'progression_reset' && typeof entry.createdAt === 'string'
+  );
+
   return {
     ownerUid: state.ownerUid,
     progressionEpoch: getServerProgressionEpoch(state),
+    ...(latestResetEntry?.createdAt ? { progressionResetAt: latestResetEntry.createdAt } : {}),
     ...(char.progressionModelVersion ? { progressionModelVersion: char.progressionModelVersion } : {}),
     schemaVersion: 1,
     migrationStatus: 'unified_active',
@@ -1776,9 +1782,44 @@ export async function recordServerUnifiedEvent(
       }
     }
 
+    let nextChar = applyRes.state;
+    let totalXpAwarded = applyRes.xpAwarded;
+    let nextBoost = current.doubleXpBoost;
+    let multiplierApplied = 1;
+    if (
+      (normalizedEvent.type === 'VERIFIED_FOCUS_SESSION_COMPLETED' ||
+        normalizedEvent.type === 'VERIFIED_STUDY_SESSION_COMPLETED') &&
+      nextBoost &&
+      (nextBoost.status === 'READY' || nextBoost.status === 'ACTIVE') &&
+      nextBoost.remainingActiveMinutes > 0 &&
+      applyRes.xpAwarded > 0
+    ) {
+      const eligibleMinutes = Math.max(
+        0,
+        Math.floor(Number(normalizedEvent.metadata?.durationMinutes ?? applyRes.xpAwarded))
+      );
+      const split = applyDoubleXpSplit(eligibleMinutes, nextBoost.remainingActiveMinutes);
+      const bonusXp = Math.max(0, split.xp - eligibleMinutes);
+      if (bonusXp > 0) {
+        nextChar = advanceServerCharacterXp(nextChar, bonusXp);
+        totalXpAwarded += bonusXp;
+        multiplierApplied =
+          eligibleMinutes > 0 ? Number((split.xp / eligibleMinutes).toFixed(4)) : 1;
+      }
+      const remainingBoost = Math.max(
+        0,
+        nextBoost.remainingActiveMinutes - split.consumedBoostMinutes
+      );
+      nextBoost = {
+        ...nextBoost,
+        status: remainingBoost > 0 ? 'ACTIVE' : 'IDLE',
+        remainingActiveMinutes: remainingBoost,
+      };
+    }
+
     const currentLedger = current.xpLedger || createDefaultXpLedgerState();
     const nextLedger: XpLedgerState =
-      isXpLedgerV2Enabled() && applyRes.xpAwarded > 0 && !currentLedger.processedEventIds.includes(normalizedEvent.eventId)
+      isXpLedgerV2Enabled() && totalXpAwarded > 0 && !currentLedger.processedEventIds.includes(normalizedEvent.eventId)
         ? {
             recentEntries: [
               {
@@ -1788,9 +1829,9 @@ export async function recordServerUnifiedEvent(
                 source: normalizedEvent.type,
                 entryType: 'award',
                 baseXp: applyRes.xpAwarded,
-                multiplierApplied: 1,
+                multiplierApplied,
                 capDeduction: 0,
-                finalXp: applyRes.xpAwarded,
+                finalXp: totalXpAwarded,
                 metadata: {
                   sourceKey: canonicalKey,
                   sourceRecordId: normalizedEvent.sourceRecordId,
@@ -1806,7 +1847,8 @@ export async function recordServerUnifiedEvent(
 
     const nextState: UnifiedServerState = {
       ...current,
-      character: applyRes.state,
+      character: nextChar,
+      ...(nextBoost ? { doubleXpBoost: nextBoost } : {}),
       wallet: nextWallet,
       quests: nextQuests,
       rpgState: nextRpgState,
@@ -1819,7 +1861,7 @@ export async function recordServerUnifiedEvent(
       changed: true,
       result: {
         status: 'applied',
-        xpAwarded: applyRes.xpAwarded,
+        xpAwarded: totalXpAwarded,
         coinsAwarded,
         profile: buildUnifiedProfileResponse(nextState, serverOccurredAt, tz, nextCap),
       },
@@ -3573,9 +3615,10 @@ export async function recordServerWorkoutXp(
     allRequiredExercisesCompleted?: boolean;
     customUnits?: Array<{ exercise: CustomWorkoutExerciseKey; units: number }>;
     eligibleActiveMinutes?: number;
+    progressionEpoch?: number;
   }
 ): Promise<{
-  status: 'applied' | 'duplicate' | 'invalid' | 'disabled';
+  status: 'applied' | 'duplicate' | 'invalid' | 'disabled' | 'stale_epoch';
   xpAwarded: number;
   capDeduction: number;
   overallXp: number;
@@ -3599,7 +3642,7 @@ export async function recordServerWorkoutXp(
   const eventId = `workout:${workoutId}`;
 
   return runUnifiedStateMutation<{
-    status: 'applied' | 'duplicate' | 'invalid' | 'disabled';
+    status: 'applied' | 'duplicate' | 'invalid' | 'disabled' | 'stale_epoch';
     xpAwarded: number;
     capDeduction: number;
     overallXp: number;
@@ -3608,6 +3651,14 @@ export async function recordServerWorkoutXp(
     db,
     userId,
     (current) => {
+      const serverEpoch = getServerProgressionEpoch(current);
+      if (isStaleProgressionEpoch(serverEpoch, input.progressionEpoch)) {
+        return {
+          next: current,
+          changed: false,
+          result: { status: 'stale_epoch' as const, xpAwarded: 0, capDeduction: 0, overallXp: current.character.overallXp, overallLevel: current.character.overallLevel },
+        };
+      }
       const ledger = current.xpLedger || createDefaultXpLedgerState();
       if (ledger.processedEventIds.includes(eventId)) {
         return {
@@ -3687,7 +3738,8 @@ export async function recordServerDailyHealthQuestXp(
   db: DatabaseSchema,
   userId: string,
   localDate: string,
-  questKey: DailyHealthQuestKey
+  questKey: DailyHealthQuestKey,
+  progressionEpoch?: number
 ) {
   if (!isXpLedgerV2Enabled()) {
     const cur = await loadUnifiedServerState(db, userId);
@@ -3701,7 +3753,7 @@ export async function recordServerDailyHealthQuestXp(
   const eventId = `health_quest:${localDate}:${questKey}`;
 
   return runUnifiedStateMutation<{
-    status: 'applied' | 'duplicate' | 'invalid' | 'disabled';
+    status: 'applied' | 'duplicate' | 'invalid' | 'disabled' | 'stale_epoch';
     xpAwarded: number;
     capDeduction: number;
     overallXp: number;
@@ -3710,6 +3762,14 @@ export async function recordServerDailyHealthQuestXp(
     db,
     userId,
     (current) => {
+      const serverEpoch = getServerProgressionEpoch(current);
+      if (isStaleProgressionEpoch(serverEpoch, progressionEpoch)) {
+        return {
+          next: current,
+          changed: false,
+          result: { status: 'stale_epoch' as const, xpAwarded: 0, capDeduction: 0, overallXp: current.character.overallXp, overallLevel: current.character.overallLevel },
+        };
+      }
       const ledger = current.xpLedger || createDefaultXpLedgerState();
       if (ledger.processedEventIds.includes(eventId)) {
         return {

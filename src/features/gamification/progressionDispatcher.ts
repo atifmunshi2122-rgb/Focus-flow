@@ -42,7 +42,9 @@ import { saveCachedAuthoritativeStudyXp } from './unified/unifiedRpgViewModel.ts
 
 export const PROGRESSION_UPDATED_EVENT = 'ff-progression-updated';
 const RETRY_QUEUE_PREFIX = 'ff_progression_retry_queue_v1_';
+const DEAD_LETTER_QUEUE_PREFIX = 'ff_progression_dead_letter_v1_';
 const MAX_RETRY_QUEUE = 50;
+const MAX_DEAD_LETTER_QUEUE = 200;
 const MAX_UNIFIED_RETRY_ATTEMPTS = 5;
 
 export type UnifiedOutboxStatus =
@@ -136,6 +138,63 @@ export function getPendingProgressionRetries(
   }
 }
 
+function deadLetterStorageKey(uid: string): string {
+  return `${DEAD_LETTER_QUEUE_PREFIX}${uid.trim() || 'usr_guest'}`;
+}
+
+export function getBlockedProgressionEvents(
+  uid: string | null | undefined
+): PendingProgressionRetryItem[] {
+  if (typeof localStorage === 'undefined') return [];
+  const safeUid = uid?.trim() || 'usr_guest';
+  try {
+    const raw = localStorage.getItem(deadLetterStorageKey(safeUid));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is PendingProgressionRetryItem =>
+        Boolean(item && typeof item === 'object' && validateProgressionEvent(item.event).valid)
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveBlockedProgressionEvents(
+  uid: string,
+  items: PendingProgressionRetryItem[]
+): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const key = deadLetterStorageKey(uid);
+    if (items.length === 0) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, JSON.stringify(items.slice(0, MAX_DEAD_LETTER_QUEUE)));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function appendBlockedProgressionEvents(
+  uid: string,
+  additions: PendingProgressionRetryItem[]
+): void {
+  if (additions.length === 0) return;
+  const existing = getBlockedProgressionEvents(uid);
+  const additionIds = new Set(additions.map((a) => a.event.eventId));
+  const merged = [
+    ...additions.map((a) => ({
+      ...a,
+      unifiedStatus: 'blocked' as const,
+    })),
+    ...existing.filter((x) => !additionIds.has(x.event.eventId)),
+  ];
+  saveBlockedProgressionEvents(uid, merged);
+}
+
 function savePendingProgressionRetries(
   uid: string,
   items: PendingProgressionRetryItem[]
@@ -146,7 +205,12 @@ function savePendingProgressionRetries(
     if (items.length === 0) {
       localStorage.removeItem(key);
     } else {
-      localStorage.setItem(key, JSON.stringify(items.slice(0, MAX_RETRY_QUEUE)));
+      const active = items.slice(0, MAX_RETRY_QUEUE);
+      const overflow = items.slice(MAX_RETRY_QUEUE);
+      if (overflow.length > 0) {
+        appendBlockedProgressionEvents(uid, overflow);
+      }
+      localStorage.setItem(key, JSON.stringify(active));
     }
   } catch {
     // ignore storage quota errors
@@ -180,6 +244,32 @@ export function recordFailedProgressionForRetry(
     const filtered = existing.filter((x) => x.event.eventId !== event.eventId);
     if (filtered.length !== existing.length) {
       savePendingProgressionRetries(uid, filtered);
+    }
+    if (snapshot?.unifiedStatus === 'blocked') {
+      appendBlockedProgressionEvents(uid, [
+        {
+          event,
+          failedStudyRpg: !report.studyRpg.ok,
+          failedHunter: !report.hunter.ok,
+          failedUnifiedServer: true,
+          ...(snapshot.unifiedEvent ? { unifiedEvent: snapshot.unifiedEvent } : {}),
+          ...(snapshot.unifiedAttempts !== undefined
+            ? { unifiedAttempts: snapshot.unifiedAttempts }
+            : {}),
+          unifiedStatus: 'blocked',
+          ...(snapshot.unifiedLastErrorCode
+            ? { unifiedLastErrorCode: snapshot.unifiedLastErrorCode }
+            : {}),
+          ...(snapshot.hunterEligibleAtEmit !== undefined
+            ? { hunterEligibleAtEmit: snapshot.hunterEligibleAtEmit }
+            : {}),
+          ...(snapshot.hunterOptionsAtEmit
+            ? { hunterOptionsAtEmit: snapshot.hunterOptionsAtEmit }
+            : {}),
+          lastError: snapshot.unifiedError || report.studyRpg.error || report.hunter.error,
+          queuedAt: new Date().toISOString(),
+        },
+      ]);
     }
     return;
   }
@@ -290,6 +380,16 @@ async function deliverUnifiedEventOnce(params: {
       unifiedError: res.error || `Permanent Unified server rejection (${res.statusCode}).`,
     };
   } catch (err) {
+    const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    if (isOffline) {
+      return {
+        failedUnifiedServer: true,
+        unifiedAttempts: params.previousAttempts,
+        unifiedStatus: 'retryable_failure',
+        unifiedLastErrorCode: 'OFFLINE',
+        unifiedError: 'Device offline while delivering Unified event; kept in retry queue.',
+      };
+    }
     if (attempts < MAX_UNIFIED_RETRY_ATTEMPTS) {
       return {
         failedUnifiedServer: true,
@@ -315,6 +415,7 @@ export async function dispatchAndTrackProgressionEvent(
   options?: {
     unifiedEventFn?: UnifiedEventDeliveryFn;
     refreshProfileFn?: () => Promise<UnifiedServerHydrationSnapshot | null>;
+    allowStaleEpochRecovery?: boolean;
   }
 ): Promise<ProgressionDispatchReport<AwardXPResponse, HunterSystemState>> {
   const uid = event.ownerUid?.trim() || 'usr_guest';
@@ -457,6 +558,56 @@ export async function dispatchAndTrackProgressionEvent(
           unifiedLastErrorCode = outcome.unifiedLastErrorCode;
           unifiedError = outcome.unifiedError;
         }
+      }
+    }
+
+    // Audit A recovery: ONLY for genuinely new live emissions (never queued retries),
+    // if server returned 409 stale_epoch and refreshed authoritative epoch is higher
+    // AND event occurred after any recorded progressionResetAt, re-dispatch once with
+    // the authoritative epoch so the user's first post-reset action is not lost.
+    if (
+      options?.allowStaleEpochRecovery === true &&
+      (unifiedStatus === 'stale_epoch' || report.studyRpg.reason === 'stale_epoch') &&
+      !isGuestOrLocalUid(uid)
+    ) {
+      let freshSnapshot = loadUnifiedServerSnapshot(uid);
+      if (
+        (!freshSnapshot ||
+          typeof freshSnapshot.progressionEpoch !== 'number' ||
+          freshSnapshot.progressionEpoch <= (event.progressionEpoch ?? 1)) &&
+        options?.refreshProfileFn
+      ) {
+        try {
+          const refreshed = await options.refreshProfileFn();
+          if (refreshed && refreshed.ownerUid === uid) {
+            saveUnifiedServerSnapshot(uid, refreshed);
+            freshSnapshot = refreshed;
+          }
+        } catch {
+          // Ignore refresh failure; do not upgrade epoch blindly
+        }
+      }
+
+      const freshEpoch = freshSnapshot?.progressionEpoch;
+      const resetAtMs = freshSnapshot?.progressionResetAt
+        ? Date.parse(freshSnapshot.progressionResetAt)
+        : NaN;
+      const occurredAtMs = Date.parse(event.occurredAt);
+      const isAfterReset =
+        !Number.isFinite(resetAtMs) ||
+        (Number.isFinite(occurredAtMs) && occurredAtMs > resetAtMs);
+
+      if (
+        typeof freshEpoch === 'number' &&
+        Number.isInteger(freshEpoch) &&
+        freshEpoch > (event.progressionEpoch ?? 1) &&
+        isAfterReset
+      ) {
+        return dispatchAndTrackProgressionEvent(
+          { ...event, progressionEpoch: freshEpoch },
+          awardXPFn,
+          { ...options, allowStaleEpochRecovery: false }
+        );
       }
     }
 
@@ -646,5 +797,6 @@ export async function emitVerifiedProgressionEvent(
   return dispatchAndTrackProgressionEvent(event, params.awardXPFn, {
     unifiedEventFn: params.unifiedEventFn,
     refreshProfileFn: params.refreshProfileFn,
+    allowStaleEpochRecovery: true,
   });
 }

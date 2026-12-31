@@ -4624,6 +4624,122 @@ export const api = {
     }
   },
 
+  activateDoubleXpBoost: async (chargeId: string): Promise<{
+    status: 'activated' | 'already_active' | 'invalid';
+    boost: { status: string; remainingActiveMinutes: number; activeChargeId?: string; activatedAt?: string };
+  } | null> => {
+    try {
+      return await request('/gamification/double-xp/activate', {
+        method: 'POST',
+        body: JSON.stringify({ chargeId }),
+      });
+    } catch {
+      return null;
+    }
+  },
+
+  recordWorkoutXp: async (payload: {
+    workoutId: string;
+    mode: 'preset' | 'custom';
+    presetCategory?: string;
+    allRequiredExercisesCompleted?: boolean;
+    customUnits?: Array<{ exercise: string; units: number }>;
+    eligibleActiveMinutes?: number;
+    progressionEpoch?: number;
+  }): Promise<{
+    status: 'applied' | 'duplicate' | 'invalid' | 'disabled' | 'stale_epoch';
+    xpAwarded: number;
+    capDeduction: number;
+    overallXp: number;
+    overallLevel: number;
+  } | null> => {
+    try {
+      return await request('/gamification/health/workout', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      return null;
+    }
+  },
+
+  recordDailyHealthQuestXp: async (payload: {
+    questKey: 'workout' | 'walking' | 'hydration' | 'mobility' | 'sleep' | 'custom';
+    progressionEpoch?: number;
+  }): Promise<{
+    status: 'applied' | 'duplicate' | 'invalid' | 'disabled' | 'stale_epoch';
+    xpAwarded: number;
+    capDeduction: number;
+    overallXp: number;
+    overallLevel: number;
+  } | null> => {
+    try {
+      return await request('/gamification/health/quest', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      return null;
+    }
+  },
+
+  recordDynamicHabitDailyPool: async (payload: {
+    completedHabitCount: number;
+    progressionEpoch?: number;
+  }): Promise<{
+    status: 'applied' | 'duplicate' | 'invalid' | 'disabled' | 'stale_epoch';
+    xpAwarded: number;
+    overallXp: number;
+    overallLevel: number;
+  } | null> => {
+    try {
+      return await request('/gamification/habits/daily-pool', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      return null;
+    }
+  },
+
+  recordPomodoroDailyBonus: async (payload: {
+    qualifyingSessionsCount: number;
+    progressionEpoch?: number;
+  }): Promise<{
+    status: 'applied' | 'duplicate' | 'invalid' | 'disabled' | 'stale_epoch';
+    xpAwarded: number;
+    overallXp: number;
+    overallLevel: number;
+  } | null> => {
+    try {
+      return await request('/gamification/pomodoro/daily-bonus', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      return null;
+    }
+  },
+
+  recordWeeklyDungeonXp: async (payload: {
+    difficulty: 'NORMAL' | 'HARD' | 'ELITE';
+    progressionEpoch?: number;
+  }): Promise<{
+    status: 'applied' | 'duplicate' | 'invalid' | 'disabled' | 'stale_epoch';
+    xpAwarded: number;
+    overallXp: number;
+    overallLevel: number;
+  } | null> => {
+    try {
+      return await request('/gamification/weekly-dungeon', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      return null;
+    }
+  },
+
   getUnifiedWallet: async (): Promise<{
     wallet: import('../features/gamification/unified/unifiedCoinWallet.ts').UniversalCoinWalletState;
     inventory: import('../features/gamification/unified/unifiedSystemsEngine.ts').UnifiedInventoryState;
