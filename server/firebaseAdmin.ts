@@ -3,6 +3,7 @@ import { getFirestore, type Firestore } from 'firebase-admin/firestore';
 import { getMessaging, type Messaging } from 'firebase-admin/messaging';
 import type { Auth } from 'firebase-admin/auth';
 import { createRequire } from 'module';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { resolveServerFirebaseProjectId } from './auth.js';
@@ -23,6 +24,11 @@ export interface ServiceAccountMetadata {
 }
 
 let initializedApp: App | null = null;
+let activeServiceAccountCreds: {
+  projectId: string;
+  clientEmail: string;
+  privateKey: string;
+} | null = null;
 let activeMetadata: ServiceAccountMetadata = {
   clientEmail: null,
   projectId: null,
@@ -118,6 +124,7 @@ export function getFirebaseAdminApp(): App {
   let credential: any = null;
   let source: CredentialSource = 'none';
   let clientEmail: string | null = null;
+  let resolvedCreds: { projectId: string; clientEmail: string; privateKey: string } | null = null;
 
   // 1. Check for FIREBASE_SERVICE_ACCOUNT_JSON (preferred) or FIREBASE_SERVICE_ACCOUNT_KEY
   const rawEnvJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
@@ -135,6 +142,11 @@ export function getFirebaseAdminApp(): App {
           credential = cert(result.credentialObj);
           source = envSource;
           clientEmail = result.metadata.clientEmail;
+          resolvedCreds = {
+            projectId: result.credentialObj.project_id,
+            clientEmail: result.credentialObj.client_email,
+            privateKey: result.credentialObj.private_key,
+          };
         }
       } else {
         // File path reference
@@ -146,6 +158,11 @@ export function getFirebaseAdminApp(): App {
             credential = cert(result.credentialObj);
             source = 'file';
             clientEmail = result.metadata.clientEmail;
+            resolvedCreds = {
+              projectId: result.credentialObj.project_id,
+              clientEmail: result.credentialObj.client_email,
+              privateKey: result.credentialObj.private_key,
+            };
           }
         } else {
           console.warn('[FirebaseAdmin] Service account file path specified in environment does not exist.');
@@ -180,6 +197,7 @@ export function getFirebaseAdminApp(): App {
     source = 'project_id_only';
   }
 
+  activeServiceAccountCreds = resolvedCreds;
   activeMetadata = {
     clientEmail,
     projectId,
@@ -228,6 +246,139 @@ export function getAdminAuth(): Auth {
   return getAuth(app);
 }
 
+function signRs256Jwt(
+  payload: Record<string, unknown>,
+  privateKey: string
+): string {
+  const headerB64 = Buffer.from(
+    JSON.stringify({ alg: 'RS256', typ: 'JWT' })
+  ).toString('base64url');
+  const payloadB64 = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const unsigned = `${headerB64}.${payloadB64}`;
+  const signature = crypto
+    .createSign('RSA-SHA256')
+    .update(unsigned)
+    .end()
+    .sign(privateKey)
+    .toString('base64url');
+  return `${unsigned}.${signature}`;
+}
+
+function requireActiveServiceAccountCreds() {
+  getFirebaseAdminApp();
+  if (!activeServiceAccountCreds) {
+    throw new Error(
+      'Service account credentials are required for Firebase Auth fallback operations.'
+    );
+  }
+  return activeServiceAccountCreds;
+}
+
+/**
+ * Signs a Firebase Custom Token using the active service account's RSA private key
+ * without loading firebase-admin/auth (avoids jwks-rsa -> jose ERR_REQUIRE_ESM).
+ */
+export async function createCustomTokenWithServiceAccount(
+  uid: string
+): Promise<string> {
+  const creds = requireActiveServiceAccountCreds();
+  const nowSec = Math.floor(Date.now() / 1000);
+  return signRs256Jwt(
+    {
+      iss: creds.clientEmail,
+      sub: creds.clientEmail,
+      aud: 'https://identitytoolkit.googleapis.com/google.identity.identitytoolkit.v1.IdentityToolkit',
+      iat: nowSec,
+      exp: nowSec + 3600,
+      uid,
+    },
+    creds.privateKey
+  );
+}
+
+/**
+ * Looks up a Firebase Auth user via Identity Toolkit REST API using an OAuth2
+ * service-account access token (avoids jwks-rsa -> jose ERR_REQUIRE_ESM).
+ */
+export async function lookupFirebaseUserWithServiceAccount(uid: string): Promise<{
+  uid: string;
+  disabled: boolean;
+  email?: string;
+  displayName?: string;
+  photoURL?: string;
+  providerData?: Array<{ providerId: string }>;
+} | null> {
+  const creds = requireActiveServiceAccountCreds();
+  const nowSec = Math.floor(Date.now() / 1000);
+  const assertion = signRs256Jwt(
+    {
+      iss: creds.clientEmail,
+      scope: 'https://www.googleapis.com/auth/identitytoolkit',
+      aud: 'https://oauth2.googleapis.com/token',
+      iat: nowSec,
+      exp: nowSec + 3600,
+    },
+    creds.privateKey
+  );
+
+  const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion,
+    }),
+  });
+  if (!tokenRes.ok) {
+    throw new Error(`OAuth token exchange failed (${tokenRes.status})`);
+  }
+  const tokenData = (await tokenRes.json()) as { access_token?: string };
+  if (!tokenData.access_token) {
+    throw new Error('OAuth token response missing access_token');
+  }
+
+  const lookupRes = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(
+      creds.projectId
+    )}/accounts:lookup`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${tokenData.access_token}`,
+      },
+      body: JSON.stringify({ localId: [uid] }),
+    }
+  );
+  if (!lookupRes.ok) {
+    throw new Error(`Identity Toolkit lookup failed (${lookupRes.status})`);
+  }
+
+  const lookupData = (await lookupRes.json()) as {
+    users?: Array<{
+      localId?: string;
+      disabled?: boolean;
+      email?: string;
+      displayName?: string;
+      photoUrl?: string;
+      providerUserInfo?: Array<{ providerId?: string }>;
+    }>;
+  };
+  const user = lookupData.users?.[0];
+  if (!user) return null;
+
+  return {
+    uid: user.localId || uid,
+    disabled: Boolean(user.disabled),
+    email: user.email,
+    displayName: user.displayName,
+    photoURL: user.photoUrl,
+    providerData: Array.isArray(user.providerUserInfo)
+      ? user.providerUserInfo.map((p) => ({ providerId: String(p.providerId || '') }))
+      : [],
+  };
+}
+
 /**
  * Returns safe metadata regarding current Firebase Admin credentials without exposing private keys.
  */
@@ -264,6 +415,7 @@ export function resetFirebaseAdminForTests(): void {
       // Ignore
     }
   }
+  activeServiceAccountCreds = null;
   activeMetadata = {
     clientEmail: null,
     projectId: null,

@@ -1,7 +1,12 @@
 import crypto from 'crypto';
 import type { Firestore } from 'firebase-admin/firestore';
 import type { Auth } from 'firebase-admin/auth';
-import { getAdminAuth, getAdminFirestore } from '../firebaseAdmin.js';
+import {
+  createCustomTokenWithServiceAccount,
+  getAdminAuth,
+  getAdminFirestore,
+  lookupFirebaseUserWithServiceAccount,
+} from '../firebaseAdmin.js';
 
 /**
  * Unambiguous 32-character uppercase alphanumeric alphabet.
@@ -213,13 +218,42 @@ export function createFirestoreFocusFlowIdStore(
   };
 }
 
+function isEsmRequireError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = 'code' in err ? String((err as { code?: unknown }).code) : '';
+  const msg = 'message' in err ? String((err as { message?: unknown }).message) : '';
+  return code === 'ERR_REQUIRE_ESM' || msg.includes('require() of ES Module');
+}
+
 export function createFirebaseAdminAuthAdapter(
-  auth: Auth = getAdminAuth()
+  auth?: Auth
 ): FocusFlowIdAuthAdapter {
+  let cachedAuth: Auth | null = auth ?? null;
+  let useServiceAccountFallback = false;
+
+  const resolveAuth = (): Auth | null => {
+    if (useServiceAccountFallback) return null;
+    if (cachedAuth) return cachedAuth;
+    try {
+      cachedAuth = getAdminAuth();
+      return cachedAuth;
+    } catch (err) {
+      if (isEsmRequireError(err)) {
+        useServiceAccountFallback = true;
+        return null;
+      }
+      throw err;
+    }
+  };
+
   return {
     async getUser(uid: string) {
+      const resolvedAuth = resolveAuth();
+      if (!resolvedAuth) {
+        return lookupFirebaseUserWithServiceAccount(uid);
+      }
       try {
-        const record = await auth.getUser(uid);
+        const record = await resolvedAuth.getUser(uid);
         return {
           uid: record.uid,
           disabled: record.disabled,
@@ -240,7 +274,11 @@ export function createFirebaseAdminAuthAdapter(
       }
     },
     async createCustomToken(uid: string) {
-      return auth.createCustomToken(uid);
+      const resolvedAuth = resolveAuth();
+      if (!resolvedAuth) {
+        return createCustomTokenWithServiceAccount(uid);
+      }
+      return resolvedAuth.createCustomToken(uid);
     },
   };
 }
