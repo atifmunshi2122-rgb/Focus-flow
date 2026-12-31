@@ -129,20 +129,41 @@ export function computeVaultSettlement(
   let paidByB = 0;
   let shareOfA = 0;
   let shareOfB = 0;
+  const unresolvedExpenseIds: string[] = [];
 
   for (const exp of activeExpenses) {
-    if (exp.paidByUid === memberA.uid) {
-      paidByA += exp.amountPaise;
-    } else if (exp.paidByUid === memberB.uid) {
-      paidByB += exp.amountPaise;
-    } else {
+    if (exp.paidByUid !== memberA.uid && exp.paidByUid !== memberB.uid) {
       continue;
     }
 
-    const rawA = exp.memberShares && typeof exp.memberShares[memberA.uid] === 'number' ? exp.memberShares[memberA.uid] : 0;
-    const rawB = exp.memberShares && typeof exp.memberShares[memberB.uid] === 'number' ? exp.memberShares[memberB.uid] : 0;
-    shareOfA += Number.isSafeInteger(rawA) && rawA >= 0 ? rawA : 0;
-    shareOfB += Number.isSafeInteger(rawB) && rawB >= 0 ? rawB : 0;
+    const rawA = exp.memberShares && typeof exp.memberShares[memberA.uid] === 'number' ? exp.memberShares[memberA.uid] : -1;
+    const rawB = exp.memberShares && typeof exp.memberShares[memberB.uid] === 'number' ? exp.memberShares[memberB.uid] : -1;
+    const hasValidCompleteShares =
+      Number.isSafeInteger(rawA) &&
+      rawA >= 0 &&
+      Number.isSafeInteger(rawB) &&
+      rawB >= 0 &&
+      rawA + rawB === exp.amountPaise;
+
+    if (hasValidCompleteShares) {
+      if (exp.paidByUid === memberA.uid) paidByA += exp.amountPaise;
+      else paidByB += exp.amountPaise;
+      shareOfA += rawA;
+      shareOfB += rawB;
+    } else if (exp.splitMode === 'equal') {
+      // Equal split has one deterministic reconstruction: 50/50
+      if (exp.paidByUid === memberA.uid) paidByA += exp.amountPaise;
+      else paidByB += exp.amountPaise;
+      const half = Math.floor(exp.amountPaise / 2);
+      const rem = exp.amountPaise - half * 2;
+      const fallbackA = half + (exp.paidByUid === memberA.uid ? rem : 0);
+      const fallbackB = exp.amountPaise - fallbackA;
+      shareOfA += fallbackA;
+      shareOfB += fallbackB;
+    } else {
+      // Non-equal legacy expense without valid shares cannot be safely guessed as 50/50 -> needs_review
+      unresolvedExpenseIds.push(exp.id);
+    }
   }
 
   let settledByAtoB = 0;
@@ -192,6 +213,8 @@ export function computeVaultSettlement(
     creditorUid,
     creditorName,
     settled: netBalancePaise === 0,
+    unresolvedExpenseCount: unresolvedExpenseIds.length,
+    unresolvedExpenseIds,
   };
 }
 
@@ -286,6 +309,13 @@ export function buildVaultSummary(
     })
     .slice(0, 30);
 
+  const reversedContributionIds = Array.from(
+    new Set(contributions.filter((c) => c && c.status === 'reversed' && c.id).map((c) => c.id))
+  );
+  const reversedExpenseIds = Array.from(
+    new Set(expenses.filter((e) => e && e.status === 'reversed' && e.id).map((e) => e.id))
+  );
+
   return {
     vault,
     members,
@@ -296,6 +326,8 @@ export function buildVaultSummary(
     settlement,
     milestones,
     recentActivity,
+    reversedContributionIds,
+    reversedExpenseIds,
   };
 }
 

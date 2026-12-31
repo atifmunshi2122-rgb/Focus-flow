@@ -11,6 +11,7 @@ import {
   VaultExpense,
   VaultSettlement,
   VaultSummary,
+  VaultActivity,
   ExpenseSplitMode,
 } from '../../types/vault.ts';
 import { ThemeCard, ThemeButton, ThemeBadge, ThemeInput, ThemeModal, ThemeSelect } from '../ui/ThemePrimitives.tsx';
@@ -189,17 +190,34 @@ const JoinJointVaultModal: React.FC<JoinJointVaultModalProps> = ({
   </ThemeModal>
 );
 
-export const JointVaultsView: React.FC = () => {
-  const { user, currency, showToast, refreshKey, confirmAction } = useApp();
+export interface JointVaultsViewProps {
+  initialVaults?: VaultSummary[];
+  initialTab?: 'overview' | 'contributions' | 'expenses' | 'activity';
+  initialExtraActivity?: VaultActivity[];
+  userOverride?: { id?: string; name?: string } | null;
+}
+
+export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
+  initialVaults,
+  initialTab,
+  initialExtraActivity,
+  userOverride,
+} = {}) => {
+  const { user: appUser, currency, showToast, refreshKey, confirmAction } = useApp();
+  const user = userOverride !== undefined ? userOverride : appUser;
   const [reversalTargetId, setReversalTargetId] = useState<string | null>(null);
   const [reversalReason, setReversalReason] = useState('');
   const [isReversing, setIsReversing] = useState(false);
   const { isDisabled } = useMotionPreferences();
 
-  const [vaults, setVaults] = useState<VaultSummary[]>([]);
-  const [selectedVaultId, setSelectedVaultId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'overview' | 'contributions' | 'expenses' | 'activity'>('overview');
-  const [loading, setLoading] = useState(true);
+  const [vaults, setVaults] = useState<VaultSummary[]>(initialVaults || []);
+  const [selectedVaultId, setSelectedVaultId] = useState<string | null>(
+    initialVaults && initialVaults.length > 0 ? initialVaults[0].vault.id : null
+  );
+  const [activeTab, setActiveTab] = useState<'overview' | 'contributions' | 'expenses' | 'activity'>(
+    initialTab || 'overview'
+  );
+  const [loading, setLoading] = useState(initialVaults ? false : true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   // Modals
@@ -212,7 +230,14 @@ export const JointVaultsView: React.FC = () => {
   const [isExpenseModalOpen, setIsExpenseModalOpen] = useState(false);
   const [isSettleModalOpen, setIsSettleModalOpen] = useState(false);
   const [isSubmittingSettlement, setIsSubmittingSettlement] = useState(false);
+  const [pendingSettlementRequestId, setPendingSettlementRequestId] = useState<string | null>(null);
   const [isRatioModalOpen, setIsRatioModalOpen] = useState(false);
+
+  // Paginated ledger state (extends beyond initial 30 recentActivity items)
+  const [extraActivity, setExtraActivity] = useState<VaultActivity[]>(initialExtraActivity || []);
+  const [activityCursor, setActivityCursor] = useState<{ timestamp: string; id: string } | null>(null);
+  const [hasMoreActivity, setHasMoreActivity] = useState(false);
+  const [isLoadingMoreActivity, setIsLoadingMoreActivity] = useState(false);
 
   // Form states
   const [createName, setCreateName] = useState('');
@@ -280,6 +305,48 @@ export const JointVaultsView: React.FC = () => {
   const currentSummary = useMemo(() => {
     return vaults.find((v) => v.vault.id === selectedVaultId) || (vaults.length > 0 ? vaults[0] : null);
   }, [vaults, selectedVaultId]);
+
+  useEffect(() => {
+    setExtraActivity([]);
+    setActivityCursor(null);
+    setHasMoreActivity((currentSummary?.recentActivity?.length || 0) >= 30);
+  }, [currentSummary?.vault.id]);
+
+  const allActivity = useMemo(() => {
+    const base = currentSummary?.recentActivity || [];
+    if (extraActivity.length === 0) return base;
+    const seen = new Set<string>();
+    const merged: VaultActivity[] = [];
+    for (const item of [...base, ...extraActivity]) {
+      if (!item || !item.id || seen.has(item.id)) continue;
+      seen.add(item.id);
+      merged.push(item);
+    }
+    return merged;
+  }, [currentSummary?.recentActivity, extraActivity]);
+
+  const handleLoadMoreActivity = useCallback(async () => {
+    if (!currentSummary || isLoadingMoreActivity) return;
+    const base = currentSummary.recentActivity || [];
+    const fallbackLast = base[base.length - 1];
+    const cursor = activityCursor || (fallbackLast ? { timestamp: fallbackLast.timestamp, id: fallbackLast.id } : undefined);
+    if (!cursor) {
+      setHasMoreActivity(false);
+      return;
+    }
+    setIsLoadingMoreActivity(true);
+    try {
+      const page = await api.getVaultActivityPage(currentSummary.vault.id, 30, cursor);
+      setExtraActivity((prev) => [...prev, ...page.items]);
+      setActivityCursor(page.nextCursor);
+      setHasMoreActivity(Boolean(page.nextCursor));
+    } catch (err) {
+      console.warn('[JointVaults] Failed to load older ledger entries:', err);
+      showToast('Failed to load older ledger entries', 'error');
+    } finally {
+      setIsLoadingMoreActivity(false);
+    }
+  }, [currentSummary, activityCursor, isLoadingMoreActivity, showToast]);
 
   // Real-time subscription to active vault
   useEffect(() => {
@@ -496,6 +563,11 @@ export const JointVaultsView: React.FC = () => {
 
     if (isSubmittingSettlement) return;
 
+    if ((currentSummary.settlement.unresolvedExpenseCount || 0) > 0) {
+      showToast('Settlement blocked: resolve legacy expenses needing share review first.', 'error');
+      return;
+    }
+
     const { debtorUid, creditorUid, debtorName, creditorName, netBalancePaise, settled } =
       currentSummary.settlement;
     if (settled || netBalancePaise === 0) {
@@ -520,9 +592,13 @@ export const JointVaultsView: React.FC = () => {
     }
 
     const requestId =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      pendingSettlementRequestId ||
+      (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
         ? crypto.randomUUID()
-        : `stl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        : `stl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+    if (!pendingSettlementRequestId) {
+      setPendingSettlementRequestId(requestId);
+    }
 
     setIsSubmittingSettlement(true);
     try {
@@ -534,11 +610,13 @@ export const JointVaultsView: React.FC = () => {
         requestId,
       });
       showToast('Settlement payment recorded!', 'success');
+      setPendingSettlementRequestId(null);
       setIsSettleModalOpen(false);
       setSettleAmount('');
       setSettleNotes('');
       loadVaults();
     } catch (err) {
+      // Preserve pendingSettlementRequestId on failure so retries reuse the same idempotency key
       showToast(err instanceof Error ? err.message : 'Failed to record settlement', 'error');
     } finally {
       setIsSubmittingSettlement(false);
@@ -1061,11 +1139,20 @@ export const JointVaultsView: React.FC = () => {
                     vault.currency
                   )} to balance shared expenses.`}
               </p>
+              {(settlement.unresolvedExpenseCount || 0) > 0 && (
+                <p className="text-[11px] font-medium text-amber-600 dark:text-amber-300 mt-1">
+                  {settlement.unresolvedExpenseCount} legacy expense(s) require share review (needs_review) and are excluded from settlement until resolved.
+                </p>
+              )}
             </div>
           </div>
 
           {!settlement.settled && (
-            user?.id && settlement.debtorUid && user.id === settlement.debtorUid && user.id !== settlement.creditorUid ? (
+            (settlement.unresolvedExpenseCount || 0) > 0 ? (
+              <span className="text-[11px] font-medium px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 shrink-0">
+                Settlement blocked until share review is resolved
+              </span>
+            ) : user?.id && settlement.debtorUid && user.id === settlement.debtorUid && user.id !== settlement.creditorUid ? (
               <ThemeButton variant="primary" size="xs" onClick={() => setIsSettleModalOpen(true)} className="shrink-0">
                 <CheckCircle2 className="w-3.5 h-3.5 mr-1" />
                 <span>Record Settlement</span>
@@ -1222,28 +1309,51 @@ export const JointVaultsView: React.FC = () => {
             </ThemeButton>
           </div>
 
-          {recentActivity.filter((a) => a.type === 'contribution_added').length === 0 ? (
+          {allActivity.filter((a) => a.type === 'contribution_added' || a.type === 'contribution_reversed').length === 0 ? (
             <p className="text-xs text-[var(--ff-text-muted)] text-center py-6">No contributions yet.</p>
           ) : (
             <div className="divide-y divide-[var(--ff-border)]">
-              {recentActivity
-                .filter((a) => a.type === 'contribution_added')
-                .map((a) => (
-                  <div key={a.id} className="py-2.5 flex items-center justify-between text-xs">
-                    <div>
-                      <div className="font-semibold text-[var(--ff-text-primary)]">{a.description}</div>
-                      <div className="text-[11px] text-[var(--ff-text-muted)] flex items-center gap-1.5 mt-0.5">
-                        <Calendar className="w-3 h-3" />
-                        <span>{new Date(a.timestamp).toLocaleDateString()}</span>
+              {(() => {
+                const reversedContributionIds = new Set<string>(currentSummary?.reversedContributionIds || []);
+                for (const x of allActivity) {
+                  if (x.type === 'contribution_reversed' && typeof x.metadata?.contributionId === 'string') {
+                    reversedContributionIds.add(x.metadata.contributionId);
+                  }
+                }
+                return allActivity
+                  .filter((a) => a.type === 'contribution_added' || a.type === 'contribution_reversed')
+                  .map((a) => {
+                    const origId = typeof a.metadata?.contributionId === 'string' ? a.metadata.contributionId : '';
+                    const isReversed =
+                      a.type === 'contribution_reversed' || (Boolean(origId) && reversedContributionIds.has(origId));
+                    return (
+                      <div key={a.id} className="py-2.5 flex items-center justify-between text-xs">
+                        <div>
+                          <div className={`font-semibold flex items-center gap-2 ${isReversed ? 'line-through text-[var(--ff-text-muted)]' : 'text-[var(--ff-text-primary)]'}`}>
+                            <span>{a.description}</span>
+                            {isReversed && <ThemeBadge tone="warning">Reversed</ThemeBadge>}
+                          </div>
+                          <div className="text-[11px] text-[var(--ff-text-muted)] flex items-center gap-1.5 mt-0.5">
+                            <Calendar className="w-3 h-3" />
+                            <span>{new Date(a.timestamp).toLocaleDateString()}</span>
+                          </div>
+                        </div>
+                        <div className="text-right">
+                          <span className={`font-mono font-bold ${isReversed ? 'line-through text-[var(--ff-text-muted)]' : 'text-emerald-400'}`}>
+                            {isReversed ? '' : '+'}{formatCurrency(a.amountPaise || 0, vault.currency)}
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                    <div className="text-right">
-                      <span className="font-mono font-bold text-emerald-400">
-                        +{formatCurrency(a.amountPaise || 0, vault.currency)}
-                      </span>
-                    </div>
-                  </div>
-                ))}
+                    );
+                  });
+              })()}
+            </div>
+          )}
+          {hasMoreActivity && (
+            <div className="pt-2 text-center">
+              <ThemeButton variant="secondary" size="xs" onClick={handleLoadMoreActivity} disabled={isLoadingMoreActivity}>
+                {isLoadingMoreActivity ? 'Loading...' : 'Load older entries'}
+              </ThemeButton>
             </div>
           )}
         </ThemeCard>
@@ -1260,28 +1370,51 @@ export const JointVaultsView: React.FC = () => {
             </ThemeButton>
           </div>
 
-          {recentActivity.filter((a) => a.type === 'expense_added').length === 0 ? (
+          {allActivity.filter((a) => a.type === 'expense_added' || a.type === 'expense_reversed').length === 0 ? (
             <p className="text-xs text-[var(--ff-text-muted)] text-center py-6">No joint expenses recorded yet.</p>
           ) : (
             <div className="divide-y divide-[var(--ff-border)]">
-              {recentActivity
-                .filter((a) => a.type === 'expense_added')
-                .map((a) => (
-                  <div key={a.id} className="py-2.5 flex items-center justify-between text-xs">
-                    <div>
-                      <div className="font-semibold text-[var(--ff-text-primary)]">{a.description}</div>
-                      <div className="text-[11px] text-[var(--ff-text-muted)] flex items-center gap-1.5 mt-0.5">
-                        <Calendar className="w-3 h-3" />
-                        <span>{new Date(a.timestamp).toLocaleDateString()}</span>
+              {(() => {
+                const reversedExpenseIds = new Set<string>(currentSummary?.reversedExpenseIds || []);
+                for (const x of allActivity) {
+                  if (x.type === 'expense_reversed' && typeof x.metadata?.expenseId === 'string') {
+                    reversedExpenseIds.add(x.metadata.expenseId);
+                  }
+                }
+                return allActivity
+                  .filter((a) => a.type === 'expense_added' || a.type === 'expense_reversed')
+                  .map((a) => {
+                    const origId = typeof a.metadata?.expenseId === 'string' ? a.metadata.expenseId : '';
+                    const isReversed =
+                      a.type === 'expense_reversed' || (Boolean(origId) && reversedExpenseIds.has(origId));
+                    return (
+                      <div key={a.id} className="py-2.5 flex items-center justify-between text-xs">
+                        <div>
+                          <div className={`font-semibold flex items-center gap-2 ${isReversed ? 'line-through text-[var(--ff-text-muted)]' : 'text-[var(--ff-text-primary)]'}`}>
+                            <span>{a.description}</span>
+                            {isReversed && <ThemeBadge tone="warning">Reversed</ThemeBadge>}
+                          </div>
+                          <div className="text-[11px] text-[var(--ff-text-muted)] flex items-center gap-1.5 mt-0.5">
+                            <Calendar className="w-3 h-3" />
+                            <span>{new Date(a.timestamp).toLocaleDateString()}</span>
+                          </div>
+                        </div>
+                        <div className="text-right">
+                          <span className={`font-mono font-bold ${isReversed ? 'line-through text-[var(--ff-text-muted)]' : 'text-rose-400'}`}>
+                            {isReversed ? '' : '-'}{formatCurrency(a.amountPaise || 0, vault.currency)}
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                    <div className="text-right">
-                      <span className="font-mono font-bold text-rose-400">
-                        -{formatCurrency(a.amountPaise || 0, vault.currency)}
-                      </span>
-                    </div>
-                  </div>
-                ))}
+                    );
+                  });
+              })()}
+            </div>
+          )}
+          {hasMoreActivity && (
+            <div className="pt-2 text-center">
+              <ThemeButton variant="secondary" size="xs" onClick={handleLoadMoreActivity} disabled={isLoadingMoreActivity}>
+                {isLoadingMoreActivity ? 'Loading...' : 'Load older entries'}
+              </ThemeButton>
             </div>
           )}
         </ThemeCard>
@@ -1292,7 +1425,7 @@ export const JointVaultsView: React.FC = () => {
         <ThemeCard className="p-4 space-y-3">
           <h4 className="text-xs font-bold text-[var(--ff-text-primary)]">Real-Time Vault Activity</h4>
           <div className="divide-y divide-[var(--ff-border)]">
-            {recentActivity.map((act) => (
+            {allActivity.map((act) => (
               <div key={act.id} className="py-2.5 flex items-start gap-3 text-xs">
                 <div className="w-7 h-7 rounded-lg bg-[var(--ff-accent-soft)] text-[var(--ff-accent)] flex items-center justify-center shrink-0 mt-0.5">
                   <Clock className="w-3.5 h-3.5" />
@@ -1307,6 +1440,13 @@ export const JointVaultsView: React.FC = () => {
               </div>
             ))}
           </div>
+          {hasMoreActivity && (
+            <div className="pt-2 text-center">
+              <ThemeButton variant="secondary" size="xs" onClick={handleLoadMoreActivity} disabled={isLoadingMoreActivity}>
+                {isLoadingMoreActivity ? 'Loading...' : 'Load older entries'}
+              </ThemeButton>
+            </div>
+          )}
         </ThemeCard>
       )}
 

@@ -3882,10 +3882,10 @@ export const api = {
   getVaultActivityPage: async (
     vaultId: string,
     pageSize = 30,
-    cursorTimestamp?: string
-  ): Promise<{ items: import('../types/index.ts').VaultActivity[]; nextCursor: string | null }> => {
+    cursor?: { timestamp: string; id: string }
+  ): Promise<{ items: import('../types/index.ts').VaultActivity[]; nextCursor: { timestamp: string; id: string } | null }> => {
     if (auth.currentUser) {
-      return firestoreService.getVaultActivityPage(vaultId, pageSize, cursorTimestamp);
+      return firestoreService.getVaultActivityPage(vaultId, pageSize, cursor);
     }
     return { items: [], nextCursor: null };
   },

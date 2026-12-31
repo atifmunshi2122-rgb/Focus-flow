@@ -3808,6 +3808,7 @@ export class DatabaseService {
       description: `${user.name || 'Member'} contributed ${formatCurrency(contribution.amountPaise, vault.currency)}`,
       amountPaise: contribution.amountPaise,
       timestamp: nowIso,
+      metadata: { contributionId: contribution.id },
     });
 
     vault.updatedAt = nowIso;
@@ -3851,6 +3852,7 @@ export class DatabaseService {
       description: `Contribution of ${formatCurrency(contribution.amountPaise, vault.currency)} was reversed: ${contribution.reversalReason}`,
       amountPaise: contribution.amountPaise,
       timestamp: nowIso,
+      metadata: { contributionId: contribution.id },
     });
 
     vault.updatedAt = nowIso;
@@ -3922,6 +3924,7 @@ export class DatabaseService {
       description: `${user.name || 'Member'} paid ${formatCurrency(expense.amountPaise, vault.currency)} for "${expense.description}"`,
       amountPaise: expense.amountPaise,
       timestamp: nowIso,
+      metadata: { expenseId: expense.id },
     });
 
     vault.updatedAt = nowIso;
@@ -3958,6 +3961,7 @@ export class DatabaseService {
       description: `Expense "${expense.description}" of ${formatCurrency(expense.amountPaise, vault.currency)} was reversed`,
       amountPaise: expense.amountPaise,
       timestamp: nowIso,
+      metadata: { expenseId: expense.id },
     });
 
     vault.updatedAt = nowIso;
@@ -4010,6 +4014,12 @@ export class DatabaseService {
     const expenses = (this.db.vaultExpenses || []).filter((e) => e.vaultId === vaultId);
     const settlements = (this.db.vaultSettlements || []).filter((s) => s.vaultId === vaultId);
     const calc = computeVaultSettlement(members, expenses, settlements);
+    if (calc && (calc.unresolvedExpenseCount || 0) > 0) {
+      const err = new Error('Cannot record settlement while legacy expenses require share review (needs_review).');
+      (err as any).code = 'NEEDS_REVIEW_EXPENSES';
+      (err as any).status = 409;
+      throw err;
+    }
     if (!calc || calc.settled || calc.netBalancePaise === 0) {
       throw new Error('Vault has no outstanding debt to settle');
     }
