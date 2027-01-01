@@ -1,0 +1,34 @@
+{
+  "modelName": "FocusPoseTCN-v1",
+  "modelVersion": "1.0.0",
+  "featureSchemaVersion": "ff_pose_64d_v1",
+  "featureSchemaHash": "b3518637a7665936",
+  "windowFrames": 30,
+  "inputDim": 64,
+  "classes": [
+    "squat",
+    "pushup",
+    "situp",
+    "plank",
+    "lunge",
+    "jumping_jack",
+    "bicep_curl",
+    "shoulder_press",
+    "unknown_exercise",
+    "transition_movement",
+    "rest_idle"
+  ],
+  "phases": [
+    "ready",
+    "eccentric_down",
+    "bottom_peak",
+    "concentric_up",
+    "isometric_hold"
+  ],
+  "unknownRejection": {
+    "min_confidence": 0.65,
+    "min_margin": 0.18,
+    "energy_percentile": 95
+  },
+  "onnxSha256": "f3aa9d550ff880c4cd408313d8ae12e195be4337ada4be737be5c08133306d77"
+}

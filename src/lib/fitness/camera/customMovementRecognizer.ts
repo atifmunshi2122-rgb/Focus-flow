@@ -7,6 +7,10 @@ import {
   type PoseLandmark,
 } from './poseGeometry.ts';
 import { normalizePoseSequenceFrame } from './temporalRecognizer.ts';
+import type {
+  CompletedHoldIntervalTiming,
+  CompletedRepTiming,
+} from './repCountingStateMachine.ts';
 
 export type CustomExerciseStatus =
   | 'Learning'
@@ -343,6 +347,41 @@ export class DtwMovementClassifier implements MovementSequenceClassifier {
  * Evaluates held-out positive validation sequences and negative/confusion sequences
  * against a candidate custom exercise profile before marking it Validated.
  */
+/**
+ * Builds negative validation sequences from other validated profiles plus neutral
+ * static idle sequences so validation rejects static/ambiguous movements.
+ */
+export function buildDefaultNegativeSequences(
+  candidateId: string,
+  otherProfiles: CustomExerciseProfile[]
+): PoseFeatureVector[][] {
+  const negatives: PoseFeatureVector[][] = [];
+  for (const profile of otherProfiles) {
+    if (profile.id === candidateId || profile.status !== 'Validated') continue;
+    for (const tpl of profile.templates) {
+      if (tpl.featureVectors.length >= 4) {
+        negatives.push(
+          tpl.featureVectors.map((features, idx) => ({
+            features,
+            normalizedLandmarks: tpl.normalizedFrames[idx] ?? [],
+            reliability: 0.9,
+          }))
+        );
+      }
+    }
+  }
+  const makeStaticSeq = (features: number[]): PoseFeatureVector[] =>
+    Array.from({ length: 8 }, () => ({
+      features,
+      normalizedLandmarks: [],
+      reliability: 0.9,
+    }));
+  // Neutral standing idle & static horizontal idle
+  negatives.push(makeStaticSeq([1, 1, 1, 1, 0.5, 0.5, 0.5, 0.5, 0.4, 0.25]));
+  negatives.push(makeStaticSeq([0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.2, 0.2, 0.5, 0.5]));
+  return negatives;
+}
+
 export function validateCustomExerciseProfile(params: {
   candidate: CustomExerciseProfile;
   positiveValidationSequences: PoseFeatureVector[][];
@@ -404,6 +443,7 @@ export function validateCustomExerciseProfile(params: {
 /**
  * Tracks repetitions or isometric hold duration for an active custom exercise,
  * using its learned dominant feature range and requiring sequence pattern confirmation.
+ * Emits the same per-rep and isometric hold timing structures as built-in exercises.
  */
 export class CustomExerciseRepTracker {
   private phase: 'READY' | 'MOVING' | 'PEAK' | 'RETURNING' | 'REP_COMPLETE' = 'READY';
@@ -411,8 +451,20 @@ export class CustomExerciseRepTracker {
   private holdMs = 0;
   private lastTimestampMs: number | null = null;
   private cycleStartMs: number | null = null;
+  private peakReachedAtMs: number | null = null;
   private lastRepAtMs: number | null = null;
   private reachedPeak = false;
+  private cycleMinVal: number | null = null;
+  private cycleMaxVal: number | null = null;
+  private cyclePeakRomPct = 0;
+
+  // Isometric hold interval tracking
+  private activeHoldStartMs: number | null = null;
+  private activeHoldLastMs: number | null = null;
+  private activeHoldValueSum = 0;
+  private activeHoldValueCount = 0;
+  private missingFrameStreak = 0;
+  private readonly maxMissingGraceFrames = 4;
 
   constructor(private profile: CustomExerciseProfile) {}
 
@@ -420,11 +472,49 @@ export class CustomExerciseRepTracker {
     this.profile = profile;
   }
 
+  private resetCycleTrackers(): void {
+    this.peakReachedAtMs = null;
+    this.cycleMinVal = null;
+    this.cycleMaxVal = null;
+    this.cyclePeakRomPct = 0;
+  }
+
+  flushActiveHold(
+    endedAtMs: number,
+    interruptedBy: CompletedHoldIntervalTiming['interruptedBy']
+  ): CompletedHoldIntervalTiming | null {
+    if (this.activeHoldStartMs === null) return null;
+    const endTs = Math.max(this.activeHoldStartMs, endedAtMs);
+    const durationMs = Math.max(0, Math.round(endTs - this.activeHoldStartMs));
+    const avgAlignmentValue =
+      this.activeHoldValueCount > 0
+        ? Math.round((this.activeHoldValueSum / this.activeHoldValueCount) * 1000) / 1000
+        : null;
+    const interval: CompletedHoldIntervalTiming = {
+      startedAtMs: this.activeHoldStartMs,
+      endedAtMs: endTs,
+      durationMs,
+      avgAlignmentValue,
+      interruptedBy,
+    };
+    this.activeHoldStartMs = null;
+    this.activeHoldLastMs = null;
+    this.activeHoldValueSum = 0;
+    this.activeHoldValueCount = 0;
+    return durationMs > 0 ? interval : null;
+  }
+
   reset(resetCounters = true): void {
     this.phase = 'READY';
     this.reachedPeak = false;
     this.cycleStartMs = null;
     this.lastTimestampMs = null;
+    this.missingFrameStreak = 0;
+    this.resetCycleTrackers();
+    this.activeHoldStartMs = null;
+    this.activeHoldLastMs = null;
+    this.activeHoldValueSum = 0;
+    this.activeHoldValueCount = 0;
     if (resetCounters) {
       this.reps = 0;
       this.holdMs = 0;
@@ -440,40 +530,107 @@ export class CustomExerciseRepTracker {
     featureVector: PoseFeatureVector;
     timestampMs: number;
     sequenceConfirmed: boolean;
-  }): { reps: number; holdMs: number; repIncremented: boolean } {
+  }): {
+    reps: number;
+    holdMs: number;
+    repIncremented: boolean;
+    completedRepTiming?: CompletedRepTiming;
+    completedHoldInterval?: CompletedHoldIntervalTiming;
+    exceededOcclusionGrace?: boolean;
+  } {
     const { featureVector, timestampMs, sequenceConfirmed } = params;
     if (featureVector.reliability < 0.45) {
+      this.missingFrameStreak += 1;
+      const exceeded = this.missingFrameStreak > this.maxMissingGraceFrames;
+      let completedHoldInterval: CompletedHoldIntervalTiming | undefined;
+      if (exceeded) {
+        if (this.profile.mode === 'isometric') {
+          const flushed = this.flushActiveHold(
+            this.activeHoldLastMs ?? timestampMs,
+            'tracking_lost'
+          );
+          if (flushed) completedHoldInterval = flushed;
+        }
+        this.phase = 'READY';
+        this.reachedPeak = false;
+        this.cycleStartMs = null;
+        this.resetCycleTrackers();
+      }
       this.lastTimestampMs = null;
-      return { reps: this.reps, holdMs: this.holdMs, repIncremented: false };
+      return {
+        reps: this.reps,
+        holdMs: this.holdMs,
+        repIncremented: false,
+        completedHoldInterval,
+        exceededOcclusionGrace: exceeded,
+      };
     }
 
+    this.missingFrameStreak = 0;
     const prevTs = this.lastTimestampMs;
     if (prevTs !== null && timestampMs <= prevTs) {
       return { reps: this.reps, holdMs: this.holdMs, repIncremented: false };
     }
     this.lastTimestampMs = timestampMs;
 
+    const val = featureVector.features[this.profile.dominantFeatureIndex] ?? 0.5;
+
     if (this.profile.mode === 'isometric') {
-      if (sequenceConfirmed && prevTs !== null) {
-        const dt = timestampMs - prevTs;
-        if (dt > 0 && dt <= 1500) {
-          this.holdMs += dt;
+      let completedHoldInterval: CompletedHoldIntervalTiming | undefined;
+      if (sequenceConfirmed) {
+        if (this.activeHoldStartMs === null) {
+          this.activeHoldStartMs = timestampMs;
+          this.activeHoldValueSum = val;
+          this.activeHoldValueCount = 1;
+        } else {
+          this.activeHoldValueSum += val;
+          this.activeHoldValueCount += 1;
+        }
+        this.activeHoldLastMs = timestampMs;
+        if (prevTs !== null) {
+          const dt = timestampMs - prevTs;
+          if (dt > 0 && dt <= 1500) {
+            this.holdMs += dt;
+          }
         }
         this.phase = 'PEAK';
       } else {
+        if (this.activeHoldStartMs !== null) {
+          const flushed = this.flushActiveHold(
+            this.activeHoldLastMs ?? timestampMs,
+            'alignment_lost'
+          );
+          if (flushed) completedHoldInterval = flushed;
+        }
         this.phase = 'READY';
       }
-      return { reps: this.reps, holdMs: this.holdMs, repIncremented: false };
+      return {
+        reps: this.reps,
+        holdMs: this.holdMs,
+        repIncremented: false,
+        completedHoldInterval,
+      };
     }
 
-    const val = featureVector.features[this.profile.dominantFeatureIndex] ?? 0.5;
     const start = this.profile.startFeatureValue;
     const peak = this.profile.peakFeatureValue;
     const span = Math.max(0.06, Math.abs(peak - start));
     const dir = peak >= start ? 1 : -1;
     const progress = ((val - start) * dir) / span;
+    const romPct = Math.max(0, Math.min(100, Math.round(progress * 100)));
 
     let repIncremented = false;
+    let completedRepTiming: CompletedRepTiming | undefined;
+
+    const updateExtremes = () => {
+      const scaledDeg = Math.round(val * 180 * 10) / 10;
+      this.cycleMinVal =
+        this.cycleMinVal === null ? scaledDeg : Math.min(this.cycleMinVal, scaledDeg);
+      this.cycleMaxVal =
+        this.cycleMaxVal === null ? scaledDeg : Math.max(this.cycleMaxVal, scaledDeg);
+      this.cyclePeakRomPct = Math.max(this.cyclePeakRomPct, romPct);
+    };
+
     switch (this.phase) {
       case 'READY':
       case 'REP_COMPLETE': {
@@ -481,42 +638,74 @@ export class CustomExerciseRepTracker {
           this.phase = 'READY';
           this.reachedPeak = false;
           this.cycleStartMs = null;
+          this.resetCycleTrackers();
         } else if (progress >= 0.35) {
           this.phase = 'MOVING';
           this.cycleStartMs = timestampMs;
+          this.resetCycleTrackers();
+          updateExtremes();
           if (progress >= 0.72) {
             this.phase = 'PEAK';
             this.reachedPeak = true;
+            this.peakReachedAtMs = timestampMs;
           }
         }
         break;
       }
       case 'MOVING': {
+        updateExtremes();
         if (progress >= 0.72) {
           this.phase = 'PEAK';
           this.reachedPeak = true;
+          this.peakReachedAtMs = timestampMs;
         } else if (progress <= 0.2) {
           this.phase = 'READY';
           this.cycleStartMs = null;
           this.reachedPeak = false;
+          this.resetCycleTrackers();
         }
         break;
       }
       case 'PEAK':
       case 'RETURNING': {
+        updateExtremes();
         if (progress <= 0.25 && this.reachedPeak && sequenceConfirmed) {
           const pastCooldown = this.lastRepAtMs === null || timestampMs - this.lastRepAtMs >= 400;
           const longEnough = this.cycleStartMs === null || timestampMs - this.cycleStartMs >= 380;
           if (pastCooldown && longEnough) {
+            const startMs = this.cycleStartMs ?? timestampMs;
+            const durationMs = Math.max(0, Math.round(timestampMs - startMs));
+            const eccentricMs =
+              this.peakReachedAtMs !== null
+                ? Math.max(0, Math.round(this.peakReachedAtMs - startMs))
+                : null;
+            const concentricMs =
+              this.peakReachedAtMs !== null
+                ? Math.max(0, Math.round(timestampMs - this.peakReachedAtMs))
+                : null;
+
             this.reps += 1;
             this.lastRepAtMs = timestampMs;
             this.phase = 'REP_COMPLETE';
             repIncremented = true;
+            completedRepTiming = {
+              repNumber: this.reps,
+              startedAtMs: startMs,
+              bottomReachedAtMs: this.peakReachedAtMs,
+              completedAtMs: timestampMs,
+              durationMs,
+              eccentricMs,
+              concentricMs,
+              romMin: this.cycleMinVal,
+              romMax: this.cycleMaxVal,
+              peakRomPct: this.cyclePeakRomPct,
+            };
           } else {
             this.phase = 'READY';
           }
           this.reachedPeak = false;
           this.cycleStartMs = null;
+          this.resetCycleTrackers();
         } else if (progress < 0.65 && progress > 0.25) {
           this.phase = 'RETURNING';
         }
@@ -524,6 +713,6 @@ export class CustomExerciseRepTracker {
       }
     }
 
-    return { reps: this.reps, holdMs: this.holdMs, repIncremented };
+    return { reps: this.reps, holdMs: this.holdMs, repIncremented, completedRepTiming };
   }
 }

@@ -39,6 +39,17 @@ import {
   type CustomExerciseProfile,
   type PoseFeatureVector,
 } from './customMovementRecognizer.ts';
+import {
+  DetectionReliabilityGuard,
+  type ReliabilityEvaluation,
+  type ReliabilityStatus,
+} from './detectionReliabilityGuard.ts';
+import {
+  MovementQualitySessionTracker,
+  type RepPerformanceRecord,
+  type WorkoutCameraAnalyticsSummary,
+} from './movementQualityEngine.ts';
+import type { AdaptivePerformanceSnapshot } from './adaptivePerformanceScheduler.ts';
 
 export type CameraErrorKind = 'permission_denied' | 'camera_unavailable' | 'stream_error';
 
@@ -109,6 +120,7 @@ export interface CameraDiagnosticsSnapshot {
   phase: RepPhase;
   activeExerciseId: CameraExerciseId;
   statusReason: string;
+  reliabilityStatus: ReliabilityStatus;
 }
 
 export interface CameraFrameAnalysis {
@@ -133,6 +145,8 @@ export interface CameraFrameAnalysis {
   diagnostics: CameraDiagnosticsSnapshot;
   environment: BodyEnvironmentAnalysis | null;
   calibration: CalibrationProgressSnapshot;
+  reliability: ReliabilityEvaluation;
+  lastRepRecord: RepPerformanceRecord | null;
 }
 
 function avgRegionVisibility(landmarks: PoseLandmark[], indices: number[]): number {
@@ -172,6 +186,9 @@ export class CameraWorkoutController {
   private customTrackers = new Map<string, CustomExerciseRepTracker>();
   private customClassifier = new DtwMovementClassifier();
   private featureWindow: PoseFeatureVector[] = [];
+  private reliabilityGuards = new Map<string, DetectionReliabilityGuard>();
+  private qualityTracker = new MovementQualitySessionTracker();
+  private lastProcessedTsMs = 0;
 
   constructor(
     initialExerciseId: CameraExerciseId = 'squat',
@@ -290,7 +307,57 @@ export class CameraWorkoutController {
     this.getOrCreateMachine(exerciseId);
   }
 
+  private getReliabilityGuard(key: string): DetectionReliabilityGuard {
+    let guard = this.reliabilityGuards.get(key);
+    if (!guard) {
+      guard = new DetectionReliabilityGuard();
+      this.reliabilityGuards.set(key, guard);
+    }
+    return guard;
+  }
+
+  private flushActiveHoldsFor(interruptedBy: 'paused' | 'completed'): void {
+    const endTs = this.lastProcessedTsMs || Date.now();
+    for (const [id, machine] of this.machines.entries()) {
+      const rule = EXERCISE_DETECTOR_REGISTRY[id];
+      if (rule.mode !== 'isometric') continue;
+      const flushed = machine.flushActiveHold(endTs, interruptedBy);
+      if (flushed) {
+        this.qualityTracker.recordIsometricHoldInterval({
+          exerciseId: id,
+          exerciseName: rule.name,
+          isCustom: false,
+          validated: true,
+          startedAtMs: flushed.startedAtMs,
+          endedAtMs: flushed.endedAtMs,
+          avgAlignmentValue: flushed.avgAlignmentValue,
+          interruptedBy: flushed.interruptedBy,
+        });
+      }
+    }
+    for (const cp of this.customProfiles) {
+      if (cp.mode !== 'isometric') continue;
+      const tracker = this.customTrackers.get(cp.id);
+      const flushed = tracker?.flushActiveHold(endTs, interruptedBy);
+      if (flushed) {
+        this.qualityTracker.recordIsometricHoldInterval({
+          exerciseId: cp.id,
+          exerciseName: cp.name,
+          isCustom: true,
+          validated: cp.status === 'Validated',
+          startedAtMs: flushed.startedAtMs,
+          endedAtMs: flushed.endedAtMs,
+          avgAlignmentValue: flushed.avgAlignmentValue,
+          interruptedBy: flushed.interruptedBy,
+        });
+      }
+    }
+  }
+
   setPaused(paused: boolean): void {
+    if (paused && !this.paused) {
+      this.flushActiveHoldsFor('paused');
+    }
     this.paused = paused;
     for (const machine of this.machines.values()) {
       machine.setPaused(paused);
@@ -304,6 +371,10 @@ export class CameraWorkoutController {
     for (const tracker of this.customTrackers.values()) {
       tracker.reset(true);
     }
+    for (const guard of this.reliabilityGuards.values()) {
+      guard.reset();
+    }
+    this.qualityTracker.reset();
     this.unknownSampleCount = 0;
     this.normalizedSequenceBuffer = [];
     this.featureWindow = [];
@@ -311,11 +382,63 @@ export class CameraWorkoutController {
   }
 
   resetExercise(exerciseId: string): void {
+    const endTs = this.lastProcessedTsMs || Date.now();
     if (this.customTrackers.has(exerciseId)) {
-      this.customTrackers.get(exerciseId)?.reset(true);
+      const cp = this.customProfiles.find((p) => p.id === exerciseId);
+      const tracker = this.customTrackers.get(exerciseId);
+      if (cp?.mode === 'isometric' && tracker) {
+        const flushed = tracker.flushActiveHold(endTs, 'completed');
+        if (flushed) {
+          this.qualityTracker.recordIsometricHoldInterval({
+            exerciseId: cp.id,
+            exerciseName: cp.name,
+            isCustom: true,
+            validated: cp.status === 'Validated',
+            startedAtMs: flushed.startedAtMs,
+            endedAtMs: flushed.endedAtMs,
+            avgAlignmentValue: flushed.avgAlignmentValue,
+            interruptedBy: flushed.interruptedBy,
+          });
+        }
+      }
+      tracker?.reset(true);
+      this.reliabilityGuards.get(exerciseId)?.reset();
+      this.qualityTracker.resetExerciseCycle(exerciseId);
       return;
     }
-    this.machines.get(exerciseId as CameraExerciseId)?.reset(true);
+    const rule = EXERCISE_DETECTOR_REGISTRY[exerciseId as CameraExerciseId];
+    const machine = this.machines.get(exerciseId as CameraExerciseId);
+    if (rule?.mode === 'isometric' && machine) {
+      const flushed = machine.flushActiveHold(endTs, 'completed');
+      if (flushed) {
+        this.qualityTracker.recordIsometricHoldInterval({
+          exerciseId,
+          exerciseName: rule.name,
+          isCustom: false,
+          validated: true,
+          startedAtMs: flushed.startedAtMs,
+          endedAtMs: flushed.endedAtMs,
+          avgAlignmentValue: flushed.avgAlignmentValue,
+          interruptedBy: flushed.interruptedBy,
+        });
+      }
+    }
+    machine?.reset(true);
+    this.reliabilityGuards.get(exerciseId)?.reset();
+    this.qualityTracker.resetExerciseCycle(exerciseId);
+  }
+
+  getSessionAnalyticsSnapshot(
+    performanceTelemetry: AdaptivePerformanceSnapshot | null = null
+  ): WorkoutCameraAnalyticsSummary {
+    return this.qualityTracker.buildSummary(performanceTelemetry);
+  }
+
+  finalizeSessionAnalytics(
+    performanceTelemetry: AdaptivePerformanceSnapshot | null = null
+  ): WorkoutCameraAnalyticsSummary {
+    this.flushActiveHoldsFor('completed');
+    return this.qualityTracker.buildSummary(performanceTelemetry);
   }
 
   getNormalizedSampleSequence(): number[][][] {
@@ -412,6 +535,9 @@ export class CameraWorkoutController {
       frameLuma?: number | null;
     }
   ): CameraFrameAnalysis {
+    if (Number.isFinite(timestampMs)) {
+      this.lastProcessedTsMs = timestampMs;
+    }
     const poseCount = meta?.poseCount ?? (rawLandmarks && rawLandmarks.length > 0 ? 1 : 0);
     const inferenceMs = meta?.inferenceMs ?? 0;
     const delegate = meta?.delegate ?? 'CPU';
@@ -420,13 +546,39 @@ export class CameraWorkoutController {
     const usingWorldLandmarks = Array.isArray(worldLandmarks) && worldLandmarks.length > 0;
     const multiplePeopleDetected = poseCount > 1;
     const currentMachine = this.getOrCreateMachine(this.exerciseId);
+    const currentRule = EXERCISE_DETECTOR_REGISTRY[this.exerciseId];
     const emptyScores = {} as Record<CameraExerciseId, number>;
     for (const id of Object.keys(EXERCISE_DETECTOR_REGISTRY) as CameraExerciseId[]) {
       emptyScores[id] = 0;
     }
 
     if (!rawLandmarks || rawLandmarks.length === 0) {
-      const snap = currentMachine.handleTrackingLost();
+      const lossRes = currentMachine.handleTrackingLostWithInterval(timestampMs);
+      const snap = lossRes.snapshot;
+      const guard = this.getReliabilityGuard(this.exerciseId);
+      const reliability = guard.recordTrackingLoss(lossRes.exceededGrace);
+      if (lossRes.completedHoldInterval) {
+        this.qualityTracker.recordIsometricHoldInterval({
+          exerciseId: this.exerciseId,
+          exerciseName: currentRule.name,
+          isCustom: false,
+          validated: true,
+          startedAtMs: lossRes.completedHoldInterval.startedAtMs,
+          endedAtMs: lossRes.completedHoldInterval.endedAtMs,
+          avgAlignmentValue: lossRes.completedHoldInterval.avgAlignmentValue,
+          interruptedBy: lossRes.completedHoldInterval.interruptedBy,
+        });
+      }
+      if (lossRes.exceededGrace) {
+        this.qualityTracker.recordReliabilityEvent({
+          exerciseId: this.exerciseId,
+          exerciseName: currentRule.name,
+          isCustom: false,
+          validated: true,
+          mode: currentRule.mode,
+          event: 'interruption',
+        });
+      }
       const feedback = evaluatePostureFeedback({
         exerciseId: this.exerciseId,
         trackingOk: false,
@@ -456,6 +608,8 @@ export class CameraWorkoutController {
         sessionCounters: this.getSessionCounters(),
         environment: null,
         calibration: this.calibrationCollector.getSnapshot(),
+        reliability,
+        lastRepRecord: null,
         diagnostics: {
           poseCount,
           inferenceMs,
@@ -477,7 +631,10 @@ export class CameraWorkoutController {
           romPct: 0,
           phase: snap.phase,
           activeExerciseId: this.exerciseId,
-          statusReason: 'Full body not visible / no pose landmarks detected',
+          statusReason: lossRes.exceededGrace
+            ? 'Tracking lost — full body not visible'
+            : 'Brief occlusion — preserving current movement progress',
+          reliabilityStatus: reliability.status,
         },
       };
     }
@@ -529,7 +686,7 @@ export class CameraWorkoutController {
     this.featureWindow.push(featVec);
     if (this.featureWindow.length > 20) this.featureWindow.shift();
 
-    if (this.autoDetectMode) {
+    if (this.autoDetectMode && !this.calibrationActive) {
       const torsoVisible =
         hasMinimumVisibility(this.smoothed, [POSE_LANDMARKS.LEFT_SHOULDER, POSE_LANDMARKS.LEFT_HIP], 0.4) ||
         hasMinimumVisibility(this.smoothed, [POSE_LANDMARKS.RIGHT_SHOULDER, POSE_LANDMARKS.RIGHT_HIP], 0.4);
@@ -578,11 +735,175 @@ export class CameraWorkoutController {
           tracker = new CustomExerciseRepTracker(activeCustom);
           this.customTrackers.set(activeCustom.id, tracker);
         }
+
+        const isValidatedCustom = activeCustom.status === 'Validated';
+        const templateDurations = activeCustom.templates
+          .map((t) => t.durationMs)
+          .filter((d) => Number.isFinite(d) && d > 0);
+        const avgTemplateDurationMs =
+          templateDurations.length > 0
+            ? templateDurations.reduce((s, d) => s + d, 0) / templateDurations.length
+            : null;
+        const dominantVal = featVec.features[activeCustom.dominantFeatureIndex] ?? 0.5;
+        const customGuard = this.getReliabilityGuard(activeCustom.id);
+        const customReliability =
+          featVec.reliability >= 0.45
+            ? customGuard.evaluateFrame({
+                exerciseId: activeCustom.id,
+                primaryValue: dominantVal * 180,
+                landmarks: this.smoothed,
+                activeIndices: [11, 12, 13, 14, 23, 24, 25, 26],
+                timestampMs,
+              })
+            : customGuard.recordTrackingLoss(false);
+
+        if (featVec.reliability >= 0.45 && !customReliability.accepted) {
+          if (
+            customReliability.status === 'impossible_jump' ||
+            customReliability.status === 'unstable_landmarks'
+          ) {
+            this.qualityTracker.recordReliabilityEvent({
+              exerciseId: activeCustom.id,
+              exerciseName: activeCustom.name,
+              isCustom: true,
+              validated: isValidatedCustom,
+              mode: activeCustom.mode,
+              event: customReliability.status,
+            });
+          }
+          const snap = tracker.getSnapshot();
+          return {
+            landmarks: this.smoothed,
+            trackingOk: false,
+            framing: envAnalysis.framing === 'too_far' ? 'out_of_frame' : envAnalysis.framing,
+            activeExerciseId: this.exerciseId,
+            activeCustomExerciseId: activeCustom.id,
+            activeCustomExerciseName: activeCustom.name,
+            recognizedMovement: this.recognizedMovement,
+            unknownMovementDetected: false,
+            unknownSampleCount: this.unknownSampleCount,
+            multiplePeopleDetected,
+            phase: 'READY',
+            reps: snap.reps,
+            holdMs: snap.holdMs,
+            repIncremented: false,
+            romPct: Math.round(customMatch.confidence * 100),
+            feedback: {
+              message:
+                customReliability.reason ??
+                'Unstable landmark reading — holding current movement progress.',
+              severity: 'caution',
+              highlightWarning: true,
+            },
+            sample: null,
+            sessionCounters: this.getSessionCounters(),
+            environment: envAnalysis,
+            calibration: this.calibrationCollector.getSnapshot(),
+            reliability: customReliability,
+            lastRepRecord: null,
+            diagnostics: {
+              poseCount,
+              inferenceMs,
+              delegate,
+              usingWorldLandmarks,
+              overallVisibility,
+              upperBodyVisibility,
+              lowerBodyVisibility,
+              framing: envAnalysis.framing === 'too_far' ? 'out_of_frame' : envAnalysis.framing,
+              orientation: temporal.orientation,
+              recognitionScores: temporal.scores,
+              topCandidate: temporal.topCandidate,
+              topScore: customMatch.confidence,
+              secondCandidate: temporal.secondCandidate,
+              secondScore: customMatch.secondBestConfidence,
+              confidenceMargin: customMatch.margin,
+              jointAngle: null,
+              calibratedBaseline: null,
+              romPct: Math.round(customMatch.confidence * 100),
+              phase: 'READY',
+              activeExerciseId: this.exerciseId,
+              statusReason: customReliability.reason ?? 'Unreliable landmark reading',
+              reliabilityStatus: customReliability.status,
+            },
+          };
+        }
+
+        if (featVec.reliability >= 0.45) {
+          this.qualityTracker.observeFrame({
+            exerciseId: activeCustom.id,
+            exerciseName: activeCustom.name,
+            isCustom: true,
+            validated: isValidatedCustom,
+            mode: activeCustom.mode,
+            landmarks: this.smoothed,
+            worldLandmarks,
+            landmarkReliability: featVec.reliability,
+            customTemplateDurationMs: avgTemplateDurationMs,
+          });
+        }
+
         const stepRes = tracker.step({
           featureVector: featVec,
           timestampMs,
           sequenceConfirmed: customMatch.matchedId === activeCustom.id,
         });
+
+        if (stepRes.exceededOcclusionGrace) {
+          customGuard.recordTrackingLoss(true);
+          this.qualityTracker.recordReliabilityEvent({
+            exerciseId: activeCustom.id,
+            exerciseName: activeCustom.name,
+            isCustom: true,
+            validated: isValidatedCustom,
+            mode: activeCustom.mode,
+            event: 'interruption',
+          });
+        }
+
+        if (stepRes.completedHoldInterval) {
+          this.qualityTracker.recordIsometricHoldInterval({
+            exerciseId: activeCustom.id,
+            exerciseName: activeCustom.name,
+            isCustom: true,
+            validated: isValidatedCustom,
+            startedAtMs: stepRes.completedHoldInterval.startedAtMs,
+            endedAtMs: stepRes.completedHoldInterval.endedAtMs,
+            avgAlignmentValue: stepRes.completedHoldInterval.avgAlignmentValue,
+            interruptedBy: stepRes.completedHoldInterval.interruptedBy,
+          });
+        }
+
+        let lastRepRecord: RepPerformanceRecord | null = null;
+        if (stepRes.completedRepTiming) {
+          lastRepRecord = this.qualityTracker.recordCompletedRep({
+            exerciseId: activeCustom.id,
+            exerciseName: activeCustom.name,
+            isCustom: true,
+            validated: isValidatedCustom,
+            repNumber: stepRes.completedRepTiming.repNumber,
+            startedAtMs: stepRes.completedRepTiming.startedAtMs,
+            completedAtMs: stepRes.completedRepTiming.completedAtMs,
+            eccentricMs: stepRes.completedRepTiming.eccentricMs,
+            concentricMs: stepRes.completedRepTiming.concentricMs,
+            romMin: stepRes.completedRepTiming.romMin,
+            romMax: stepRes.completedRepTiming.romMax,
+            romPct: stepRes.completedRepTiming.peakRomPct,
+            customTemplateDurationMs: avgTemplateDurationMs,
+          });
+        }
+
+        const effectiveCustomReliability: ReliabilityEvaluation =
+          stepRes.exceededOcclusionGrace
+            ? {
+                accepted: false,
+                status: 'tracking_lost',
+                reason: 'Tracking lost — custom exercise cycle reset',
+                angleDeltaDeg: null,
+                angularVelocityDegPerSec: null,
+                landmarkJitter: 0,
+              }
+            : customReliability;
+
         return {
           landmarks: this.smoothed,
           trackingOk: featVec.reliability >= 0.45,
@@ -608,6 +929,8 @@ export class CameraWorkoutController {
           sessionCounters: this.getSessionCounters(),
           environment: envAnalysis,
           calibration: this.calibrationCollector.getSnapshot(),
+          reliability: effectiveCustomReliability,
+          lastRepRecord,
           diagnostics: {
             poseCount,
             inferenceMs,
@@ -627,9 +950,10 @@ export class CameraWorkoutController {
             jointAngle: null,
             calibratedBaseline: null,
             romPct: Math.round(customMatch.confidence * 100),
-            phase: 'DOWN',
+            phase: stepRes.repIncremented ? 'REP_COMPLETE' : 'DOWN',
             activeExerciseId: this.exerciseId,
             statusReason: `Custom Exercise: ${activeCustom.name}`,
+            reliabilityStatus: effectiveCustomReliability.status,
           },
         };
       }
@@ -652,6 +976,14 @@ export class CameraWorkoutController {
       const statusReason = temporal.ambiguous
         ? temporal.reason
         : 'Unknown Exercise / New Movement Detected';
+      const unknownReliability: ReliabilityEvaluation = {
+        accepted: true,
+        status: 'reliable',
+        reason: null,
+        angleDeltaDeg: null,
+        angularVelocityDegPerSec: null,
+        landmarkJitter: 0,
+      };
       return {
         landmarks: this.smoothed,
         trackingOk: true,
@@ -679,6 +1011,8 @@ export class CameraWorkoutController {
         sessionCounters: this.getSessionCounters(),
         environment: envAnalysis,
         calibration: this.calibrationCollector.getSnapshot(),
+        reliability: unknownReliability,
+        lastRepRecord: null,
         diagnostics: {
           poseCount,
           inferenceMs,
@@ -701,12 +1035,14 @@ export class CameraWorkoutController {
           phase: snap.phase,
           activeExerciseId: this.exerciseId,
           statusReason,
+          reliabilityStatus: 'reliable',
         },
       };
     }
 
     const rule = EXERCISE_DETECTOR_REGISTRY[this.exerciseId];
     const activeMachine = this.getOrCreateMachine(this.exerciseId);
+    const guard = this.getReliabilityGuard(this.exerciseId);
     const calProfile = this.calibrations[this.exerciseId];
     const useWorld = calProfile?.preferredGeometrySource !== '2d_image';
     const sample = rule.extractSample(this.smoothed, useWorld ? worldLandmarks : null);
@@ -719,7 +1055,31 @@ export class CameraWorkoutController {
     );
 
     if (!trackingOk || !sample) {
-      const snap = activeMachine.handleTrackingLost();
+      const lossRes = activeMachine.handleTrackingLostWithInterval(timestampMs);
+      const snap = lossRes.snapshot;
+      const reliability = guard.recordTrackingLoss(lossRes.exceededGrace);
+      if (lossRes.completedHoldInterval) {
+        this.qualityTracker.recordIsometricHoldInterval({
+          exerciseId: this.exerciseId,
+          exerciseName: rule.name,
+          isCustom: false,
+          validated: true,
+          startedAtMs: lossRes.completedHoldInterval.startedAtMs,
+          endedAtMs: lossRes.completedHoldInterval.endedAtMs,
+          avgAlignmentValue: lossRes.completedHoldInterval.avgAlignmentValue,
+          interruptedBy: lossRes.completedHoldInterval.interruptedBy,
+        });
+      }
+      if (lossRes.exceededGrace) {
+        this.qualityTracker.recordReliabilityEvent({
+          exerciseId: this.exerciseId,
+          exerciseName: rule.name,
+          isCustom: false,
+          validated: true,
+          mode: rule.mode,
+          event: 'interruption',
+        });
+      }
       const feedback = evaluatePostureFeedback({
         exerciseId: this.exerciseId,
         trackingOk: false,
@@ -727,12 +1087,13 @@ export class CameraWorkoutController {
         phase: snap.phase,
         sample: null,
       });
-      const reason =
-        framing === 'out_of_frame'
-          ? 'Full body not visible in frame'
-          : sample === null
-          ? 'Required landmarks unavailable'
-          : 'Pose confidence too low';
+      const reason = !lossRes.exceededGrace
+        ? 'Brief occlusion — preserving current movement progress'
+        : framing === 'out_of_frame'
+        ? 'Full body not visible in frame'
+        : sample === null
+        ? 'Required landmarks unavailable'
+        : 'Pose confidence too low';
       return {
         landmarks: this.smoothed,
         trackingOk: false,
@@ -754,6 +1115,8 @@ export class CameraWorkoutController {
         sessionCounters: this.getSessionCounters(),
         environment: envAnalysis,
         calibration: this.calibrationCollector.getSnapshot(),
+        reliability,
+        lastRepRecord: null,
         diagnostics: {
           poseCount,
           inferenceMs,
@@ -776,11 +1139,137 @@ export class CameraWorkoutController {
           phase: snap.phase,
           activeExerciseId: this.exerciseId,
           statusReason: reason,
+          reliabilityStatus: reliability.status,
         },
       };
     }
 
+    // Phase 8: Reject sudden impossible joint-angle jumps or severe landmark jitter
+    const reliability = guard.evaluateFrame({
+      exerciseId: this.exerciseId,
+      primaryValue: sample.primaryValue,
+      landmarks: this.smoothed,
+      activeIndices: sample.activeJointIndices,
+      timestampMs,
+    });
+
+    if (!reliability.accepted) {
+      if (
+        reliability.status === 'impossible_jump' ||
+        reliability.status === 'unstable_landmarks'
+      ) {
+        this.qualityTracker.recordReliabilityEvent({
+          exerciseId: this.exerciseId,
+          exerciseName: rule.name,
+          isCustom: false,
+          validated: true,
+          mode: rule.mode,
+          event: reliability.status,
+        });
+      }
+      const snap = activeMachine.getSnapshot();
+      return {
+        landmarks: this.smoothed,
+        trackingOk: false,
+        framing,
+        activeExerciseId: this.exerciseId,
+        activeCustomExerciseId: null,
+        activeCustomExerciseName: null,
+        recognizedMovement: this.recognizedMovement,
+        unknownMovementDetected: false,
+        unknownSampleCount: this.unknownSampleCount,
+        multiplePeopleDetected,
+        phase: snap.phase,
+        reps: snap.reps,
+        holdMs: snap.holdMs,
+        repIncremented: false,
+        romPct: snap.romPct,
+        feedback: {
+          message:
+            reliability.reason ??
+            'Unstable landmark sequence detected — ignoring outlier frame.',
+          severity: 'caution',
+          highlightWarning: true,
+        },
+        sample,
+        sessionCounters: this.getSessionCounters(),
+        environment: envAnalysis,
+        calibration: this.calibrationCollector.getSnapshot(),
+        reliability,
+        lastRepRecord: null,
+        diagnostics: {
+          poseCount,
+          inferenceMs,
+          delegate,
+          usingWorldLandmarks,
+          overallVisibility,
+          upperBodyVisibility,
+          lowerBodyVisibility,
+          framing,
+          orientation,
+          recognitionScores: temporal.scores,
+          topCandidate: temporal.topCandidate,
+          topScore: temporal.topScore,
+          secondCandidate: temporal.secondCandidate,
+          secondScore: temporal.secondScore,
+          confidenceMargin: temporal.confidenceMargin,
+          jointAngle: Math.round(sample.primaryValue * 10) / 10,
+          calibratedBaseline: snap.calibratedBaseline,
+          romPct: snap.romPct,
+          phase: snap.phase,
+          activeExerciseId: this.exerciseId,
+          statusReason: reliability.reason ?? 'Rejected unreliable landmark reading',
+          reliabilityStatus: reliability.status,
+        },
+      };
+    }
+
+    const activeLandmarkRel = avgRegionVisibility(this.smoothed, sample.activeJointIndices);
+    this.qualityTracker.observeFrame({
+      exerciseId: this.exerciseId,
+      exerciseName: rule.name,
+      isCustom: false,
+      validated: true,
+      mode: rule.mode,
+      landmarks: this.smoothed,
+      worldLandmarks,
+      landmarkReliability: activeLandmarkRel,
+      secondaryValue: sample.secondaryValue ?? null,
+    });
+
     const stepRes = activeMachine.step(sample.primaryValue, sample.romPct, timestampMs);
+
+    if (stepRes.completedHoldInterval) {
+      this.qualityTracker.recordIsometricHoldInterval({
+        exerciseId: this.exerciseId,
+        exerciseName: rule.name,
+        isCustom: false,
+        validated: true,
+        startedAtMs: stepRes.completedHoldInterval.startedAtMs,
+        endedAtMs: stepRes.completedHoldInterval.endedAtMs,
+        avgAlignmentValue: stepRes.completedHoldInterval.avgAlignmentValue,
+        interruptedBy: stepRes.completedHoldInterval.interruptedBy,
+      });
+    }
+
+    let lastRepRecord: RepPerformanceRecord | null = null;
+    if (stepRes.completedRepTiming) {
+      lastRepRecord = this.qualityTracker.recordCompletedRep({
+        exerciseId: this.exerciseId,
+        exerciseName: rule.name,
+        isCustom: false,
+        validated: true,
+        repNumber: stepRes.completedRepTiming.repNumber,
+        startedAtMs: stepRes.completedRepTiming.startedAtMs,
+        completedAtMs: stepRes.completedRepTiming.completedAtMs,
+        eccentricMs: stepRes.completedRepTiming.eccentricMs,
+        concentricMs: stepRes.completedRepTiming.concentricMs,
+        romMin: stepRes.completedRepTiming.romMin,
+        romMax: stepRes.completedRepTiming.romMax,
+        romPct: stepRes.completedRepTiming.peakRomPct,
+      });
+    }
+
     let feedback = evaluatePostureFeedback({
       exerciseId: this.exerciseId,
       trackingOk: true,
@@ -828,6 +1317,8 @@ export class CameraWorkoutController {
       sessionCounters: this.getSessionCounters(),
       environment: envAnalysis,
       calibration: this.calibrationCollector.getSnapshot(),
+      reliability,
+      lastRepRecord,
       diagnostics: {
         poseCount,
         inferenceMs,
@@ -850,6 +1341,7 @@ export class CameraWorkoutController {
         phase: stepRes.snapshot.phase,
         activeExerciseId: this.exerciseId,
         statusReason,
+        reliabilityStatus: reliability.status,
       },
     };
   }

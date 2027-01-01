@@ -12,3 +12,10 @@ data/idempotency_ledger.json
 
 .vercel
 desktop-companion/src-tauri/target/
+
+# Universal ML training workspace (raw data, checkpoints, venvs)
+ml-training/data/
+ml-training/checkpoints/
+ml-training/artifacts/
+ml-training/.venv/
+ml-training/**/__pycache__/

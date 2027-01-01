@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "datasets": {
+    "mmfit": {
+      "name": "MM-Fit",
+      "license": "CC-BY-4.0",
+      "approvedForCommercialTraining": true,
+      "url": "https://mmfit.github.io/",
+      "citationRequired": true
+    },
+    "uiprmd": {
+      "name": "UI-PRMD",
+      "license": "PDDL-1.0",
+      "approvedForCommercialTraining": true,
+      "url": "https://www.idahofallshighered.org/vakanski/ui-prmd.html",
+      "citationRequired": true
+    },
+    "mex": {
+      "name": "MEx (UCI #500)",
+      "license": "CC-BY-4.0",
+      "approvedForCommercialTraining": true,
+      "url": "https://archive.ics.uci.edu/dataset/500/mex",
+      "citationRequired": true
+    },
+    "focusflow_consented": {
+      "name": "FocusFlow Consented Landmark-Only",
+      "license": "INTERNAL-CONSENTED",
+      "approvedForCommercialTraining": true,
+      "url": "local",
+      "citationRequired": false
+    },
+    "fit3d": {
+      "name": "Fit3D",
+      "license": "NON-COMMERCIAL-RESEARCH-ONLY",
+      "approvedForCommercialTraining": false,
+      "blockedReason": "Non-commercial research license prohibits commercial model training without written permission.",
+      "url": "https://fit3d.imar.ro/"
+    }
+  }
+}

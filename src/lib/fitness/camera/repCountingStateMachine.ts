@@ -2,6 +2,27 @@ import type { ExerciseDetectorRule } from './exerciseDetectorRegistry.ts';
 
 export type RepPhase = 'READY' | 'DOWN' | 'BOTTOM' | 'UP' | 'REP_COMPLETE';
 
+export interface CompletedRepTiming {
+  repNumber: number;
+  startedAtMs: number;
+  bottomReachedAtMs: number | null;
+  completedAtMs: number;
+  durationMs: number;
+  eccentricMs: number | null;
+  concentricMs: number | null;
+  romMin: number | null;
+  romMax: number | null;
+  peakRomPct: number;
+}
+
+export interface CompletedHoldIntervalTiming {
+  startedAtMs: number;
+  endedAtMs: number;
+  durationMs: number;
+  avgAlignmentValue: number | null;
+  interruptedBy: 'alignment_lost' | 'tracking_lost' | 'paused' | 'completed';
+}
+
 export interface RepStateSnapshot {
   phase: RepPhase;
   reps: number;
@@ -23,6 +44,8 @@ export interface RepStepResult {
   snapshot: RepStateSnapshot;
   repIncremented: boolean;
   rejectedReason?: 'too_fast' | 'incomplete_rom' | 'cooldown';
+  completedRepTiming?: CompletedRepTiming;
+  completedHoldInterval?: CompletedHoldIntervalTiming;
 }
 
 export class RepCountingStateMachine {
@@ -46,6 +69,18 @@ export class RepCountingStateMachine {
   private readonly maxMissingGraceFrames = 4;
   private readonly minCycleDurationMs = 380;
 
+  // Phase 8 per-cycle timing & ROM tracking
+  private bottomReachedAtMs: number | null = null;
+  private cycleMinPrimary: number | null = null;
+  private cycleMaxPrimary: number | null = null;
+  private cyclePeakRomPct = 0;
+
+  // Phase 8 isometric hold interval tracking
+  private activeHoldStartMs: number | null = null;
+  private activeHoldLastMs: number | null = null;
+  private activeHoldValueSum = 0;
+  private activeHoldValueCount = 0;
+
   constructor(private rule: ExerciseDetectorRule) {}
 
   setRule(rule: ExerciseDetectorRule): void {
@@ -57,9 +92,55 @@ export class RepCountingStateMachine {
     return { ...this.state };
   }
 
+  private resetCycleTrackers(): void {
+    this.bottomReachedAtMs = null;
+    this.cycleMinPrimary = null;
+    this.cycleMaxPrimary = null;
+    this.cyclePeakRomPct = 0;
+  }
+
+  private updateCycleExtremes(primaryValue: number, romPct: number): void {
+    this.cycleMinPrimary =
+      this.cycleMinPrimary === null ? primaryValue : Math.min(this.cycleMinPrimary, primaryValue);
+    this.cycleMaxPrimary =
+      this.cycleMaxPrimary === null ? primaryValue : Math.max(this.cycleMaxPrimary, primaryValue);
+    this.cyclePeakRomPct = Math.max(this.cyclePeakRomPct, romPct);
+  }
+
+  /**
+   * Flushes an active isometric hold interval (on pause, tracking loss, alignment loss, or workout completion).
+   */
+  flushActiveHold(
+    endedAtMs: number,
+    interruptedBy: CompletedHoldIntervalTiming['interruptedBy']
+  ): CompletedHoldIntervalTiming | null {
+    if (this.activeHoldStartMs === null) return null;
+    const endTs = Math.max(this.activeHoldStartMs, endedAtMs);
+    const durationMs = Math.max(0, Math.round(endTs - this.activeHoldStartMs));
+    const avgAlignmentValue =
+      this.activeHoldValueCount > 0
+        ? Math.round((this.activeHoldValueSum / this.activeHoldValueCount) * 10) / 10
+        : null;
+    const interval: CompletedHoldIntervalTiming = {
+      startedAtMs: this.activeHoldStartMs,
+      endedAtMs: endTs,
+      durationMs,
+      avgAlignmentValue,
+      interruptedBy,
+    };
+    this.activeHoldStartMs = null;
+    this.activeHoldLastMs = null;
+    this.activeHoldValueSum = 0;
+    this.activeHoldValueCount = 0;
+    return durationMs > 0 ? interval : null;
+  }
+
   setPaused(paused: boolean): RepStateSnapshot {
     this.state.paused = paused;
     if (paused) {
+      if (this.activeHoldLastMs !== null) {
+        this.flushActiveHold(this.activeHoldLastMs, 'paused');
+      }
       this.state.isHolding = false;
       this.state.lastTimestampMs = null;
     }
@@ -91,6 +172,11 @@ export class RepCountingStateMachine {
       romPct: 0,
       primaryValue: null,
     };
+    this.resetCycleTrackers();
+    this.activeHoldStartMs = null;
+    this.activeHoldLastMs = null;
+    this.activeHoldValueSum = 0;
+    this.activeHoldValueCount = 0;
     if (resetReps) {
       this.baselineSamples = [];
     }
@@ -111,8 +197,34 @@ export class RepCountingStateMachine {
       this.state.reachedBottom = false;
       this.state.cycleStartMs = null;
       this.state.romPct = 0;
+      this.resetCycleTrackers();
     }
     return this.getSnapshot();
+  }
+
+  /**
+   * Helper for callers that also want to know if grace window was exceeded
+   * and whether an active isometric hold interval was interrupted.
+   */
+  handleTrackingLostWithInterval(
+    timestampMs: number,
+    forceReset = false
+  ): {
+    snapshot: RepStateSnapshot;
+    exceededGrace: boolean;
+    completedHoldInterval: CompletedHoldIntervalTiming | null;
+  } {
+    const prevStreak = this.state.missingFrameStreak;
+    const exceededGrace = forceReset || prevStreak + 1 > this.maxMissingGraceFrames;
+    let completedHoldInterval: CompletedHoldIntervalTiming | null = null;
+    if (exceededGrace && this.rule.mode === 'isometric') {
+      completedHoldInterval = this.flushActiveHold(
+        this.activeHoldLastMs ?? timestampMs,
+        'tracking_lost'
+      );
+    }
+    const snapshot = this.handleTrackingLost(forceReset);
+    return { snapshot, exceededGrace, completedHoldInterval };
   }
 
   step(primaryValue: number, romPct: number, timestampMs: number): RepStepResult {
@@ -138,13 +250,38 @@ export class RepCountingStateMachine {
       const aligned = primaryValue >= this.rule.bottomThreshold;
       this.state.isHolding = aligned;
       this.state.phase = aligned ? 'BOTTOM' : 'READY';
-      if (aligned && prevTimestampMs !== null) {
-        const dt = timestampMs - prevTimestampMs;
-        if (dt > 0 && dt <= 1500) {
-          this.state.holdMs += dt;
+      let completedHoldInterval: CompletedHoldIntervalTiming | undefined;
+
+      if (aligned) {
+        if (this.activeHoldStartMs === null) {
+          this.activeHoldStartMs = timestampMs;
+          this.activeHoldValueSum = primaryValue;
+          this.activeHoldValueCount = 1;
+        } else {
+          this.activeHoldValueSum += primaryValue;
+          this.activeHoldValueCount += 1;
         }
+        this.activeHoldLastMs = timestampMs;
+
+        if (prevTimestampMs !== null) {
+          const dt = timestampMs - prevTimestampMs;
+          if (dt > 0 && dt <= 1500) {
+            this.state.holdMs += dt;
+          }
+        }
+      } else if (this.activeHoldStartMs !== null) {
+        const flushed = this.flushActiveHold(
+          this.activeHoldLastMs ?? timestampMs,
+          'alignment_lost'
+        );
+        if (flushed) completedHoldInterval = flushed;
       }
-      return { snapshot: this.getSnapshot(), repIncremented: false };
+
+      return {
+        snapshot: this.getSnapshot(),
+        repIncremented: false,
+        completedHoldInterval,
+      };
     }
 
     // Exercise-specific baseline calibration while user is in starting READY posture
@@ -165,6 +302,7 @@ export class RepCountingStateMachine {
 
     let repIncremented = false;
     let rejectedReason: RepStepResult['rejectedReason'];
+    let completedRepTiming: CompletedRepTiming | undefined;
     const {
       direction,
       enterDownThreshold,
@@ -205,6 +343,36 @@ export class RepCountingStateMachine {
         ? primaryValue >= effectiveReturnUp
         : primaryValue <= effectiveReturnUp;
 
+    const finalizeRep = () => {
+      const startMs = this.state.cycleStartMs ?? timestampMs;
+      const durationMs = Math.max(0, Math.round(timestampMs - startMs));
+      const eccentricMs =
+        this.bottomReachedAtMs !== null
+          ? Math.max(0, Math.round(this.bottomReachedAtMs - startMs))
+          : null;
+      const concentricMs =
+        this.bottomReachedAtMs !== null
+          ? Math.max(0, Math.round(timestampMs - this.bottomReachedAtMs))
+          : null;
+
+      this.state.reps += 1;
+      this.state.lastRepAtMs = timestampMs;
+      this.state.phase = 'REP_COMPLETE';
+      repIncremented = true;
+      completedRepTiming = {
+        repNumber: this.state.reps,
+        startedAtMs: startMs,
+        bottomReachedAtMs: this.bottomReachedAtMs,
+        completedAtMs: timestampMs,
+        durationMs,
+        eccentricMs,
+        concentricMs,
+        romMin: this.cycleMinPrimary,
+        romMax: this.cycleMaxPrimary,
+        peakRomPct: this.cyclePeakRomPct,
+      };
+    };
+
     switch (this.state.phase) {
       case 'READY':
       case 'REP_COMPLETE': {
@@ -212,30 +380,41 @@ export class RepCountingStateMachine {
           this.state.phase = 'READY';
           this.state.reachedBottom = false;
           this.state.cycleStartMs = null;
+          this.resetCycleTrackers();
         } else if (isEnteringDown) {
           this.state.phase = 'DOWN';
           this.state.cycleStartMs = timestampMs;
+          this.resetCycleTrackers();
+          this.updateCycleExtremes(primaryValue, romPct);
           this.state.reachedBottom = isAtBottom;
           if (isAtBottom) {
             this.state.phase = 'BOTTOM';
+            this.bottomReachedAtMs = timestampMs;
           }
         }
         break;
       }
       case 'DOWN': {
+        this.updateCycleExtremes(primaryValue, romPct);
         if (isAtBottom) {
           this.state.phase = 'BOTTOM';
           this.state.reachedBottom = true;
+          this.bottomReachedAtMs = timestampMs;
         } else if (isAtTop) {
           // Incomplete rep: returned to top without reaching bottom
           this.state.phase = 'READY';
           this.state.reachedBottom = false;
           this.state.cycleStartMs = null;
+          this.resetCycleTrackers();
           rejectedReason = 'incomplete_rom';
         }
         break;
       }
       case 'BOTTOM': {
+        this.updateCycleExtremes(primaryValue, romPct);
+        if (isAtBottom) {
+          this.bottomReachedAtMs = timestampMs;
+        }
         if (isAtTop && this.state.reachedBottom) {
           const pastCooldown =
             this.state.lastRepAtMs === null || timestampMs - this.state.lastRepAtMs >= cooldownMs;
@@ -249,19 +428,18 @@ export class RepCountingStateMachine {
             this.state.phase = 'READY';
             rejectedReason = 'too_fast';
           } else {
-            this.state.reps += 1;
-            this.state.lastRepAtMs = timestampMs;
-            this.state.phase = 'REP_COMPLETE';
-            repIncremented = true;
+            finalizeRep();
           }
           this.state.reachedBottom = false;
           this.state.cycleStartMs = null;
+          this.resetCycleTrackers();
         } else if (isReturningUp) {
           this.state.phase = 'UP';
         }
         break;
       }
       case 'UP': {
+        this.updateCycleExtremes(primaryValue, romPct);
         if (isAtTop && this.state.reachedBottom) {
           const pastCooldown =
             this.state.lastRepAtMs === null || timestampMs - this.state.lastRepAtMs >= cooldownMs;
@@ -275,20 +453,24 @@ export class RepCountingStateMachine {
             this.state.phase = 'READY';
             rejectedReason = 'too_fast';
           } else {
-            this.state.reps += 1;
-            this.state.lastRepAtMs = timestampMs;
-            this.state.phase = 'REP_COMPLETE';
-            repIncremented = true;
+            finalizeRep();
           }
           this.state.reachedBottom = false;
           this.state.cycleStartMs = null;
+          this.resetCycleTrackers();
         } else if (isAtBottom) {
           this.state.phase = 'BOTTOM';
+          this.bottomReachedAtMs = timestampMs;
         }
         break;
       }
     }
 
-    return { snapshot: this.getSnapshot(), repIncremented, rejectedReason };
+    return {
+      snapshot: this.getSnapshot(),
+      repIncremented,
+      rejectedReason,
+      completedRepTiming,
+    };
   }
 }
