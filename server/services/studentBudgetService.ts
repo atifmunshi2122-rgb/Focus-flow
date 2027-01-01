@@ -433,6 +433,15 @@ export class StudentBudgetService {
       if (!existing) {
         throw new StudentBudgetApiError(404, 'NOT_FOUND', 'Funding plan not found.');
       }
+      const now = new Date().toISOString();
+      if (input.status === 'active') {
+        const allPlans = await tx.listPlans(ownerUid, studentId);
+        for (const p of allPlans) {
+          if (p.id !== planId && p.status === 'active') {
+            await tx.savePlan({ ...p, status: 'archived', updatedAt: now, version: p.version + 1 });
+          }
+        }
+      }
       const updated: FundingPlan = {
         ...existing,
         ...(input.plannedMonthlyAmountMinor !== undefined ? { plannedMonthlyAmountMinor: input.plannedMonthlyAmountMinor } : {}),
@@ -440,7 +449,7 @@ export class StudentBudgetService {
         ...(input.allocationMode !== undefined ? { allocationMode: input.allocationMode } : {}),
         ...(input.status !== undefined ? { status: input.status } : {}),
         version: existing.version + 1,
-        updatedAt: new Date().toISOString(),
+        updatedAt: now,
       };
       await tx.savePlan(updated);
       await this.appendAudit(tx, ownerUid, studentId, 'plan_updated', planId, 'Updated funding plan');
@@ -1076,6 +1085,7 @@ export class StudentBudgetService {
       amountMinorUnits: number;
       date: string;
       note: string;
+      useEmergencyReserve?: boolean;
     }
   ) {
     return await this.runIdempotent(ownerUid, `savings:${studentId}`, idempotencyKey, input, 201, async (tx) => {

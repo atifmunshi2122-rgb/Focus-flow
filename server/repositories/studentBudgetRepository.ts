@@ -76,6 +76,7 @@ interface MemoryOwnerBucket {
 }
 
 const memoryBuckets = new Map<string, MemoryOwnerBucket>();
+const memoryTxQueues = new Map<string, Promise<unknown>>();
 
 function getMemoryBucket(ownerUid: string): MemoryOwnerBucket {
   let b = memoryBuckets.get(ownerUid);
@@ -279,29 +280,36 @@ export class StudentBudgetRepository {
   ): Promise<T> {
     const db = this.getFirestoreOrThrowIfProd();
     if (!db) {
-      const bucket = getMemoryBucket(ownerUid);
-      // Snapshot for rollback on error
-      const snapshot: MemoryOwnerBucket = {
-        profiles: new Map(Array.from(bucket.profiles.entries()).map(([k, v]) => [k, clone(v)])),
-        plans: new Map(Array.from(bucket.plans.entries()).map(([k, v]) => [k, clone(v)])),
-        receipts: new Map(Array.from(bucket.receipts.entries()).map(([k, v]) => [k, clone(v)])),
-        periods: new Map(Array.from(bucket.periods.entries()).map(([k, v]) => [k, clone(v)])),
-        expenses: new Map(Array.from(bucket.expenses.entries()).map(([k, v]) => [k, clone(v)])),
-        transfers: new Map(Array.from(bucket.transfers.entries()).map(([k, v]) => [k, clone(v)])),
-        savings: new Map(Array.from(bucket.savings.entries()).map(([k, v]) => [k, clone(v)])),
-        recurringRules: new Map(Array.from(bucket.recurringRules.entries()).map(([k, v]) => [k, clone(v)])),
-        savingsGoals: new Map(Array.from(bucket.savingsGoals.entries()).map(([k, v]) => [k, clone(v)])),
-        fixedCommitments: new Map(Array.from(bucket.fixedCommitments.entries()).map(([k, v]) => [k, clone(v)])),
-        allowanceLink: bucket.allowanceLink ? clone(bucket.allowanceLink) : null,
-        audits: new Map(Array.from(bucket.audits.entries()).map(([k, v]) => [k, clone(v)])),
-        idempotency: new Map(Array.from(bucket.idempotency.entries()).map(([k, v]) => [k, clone(v)])),
-      };
-      try {
-        return await fn(createMemoryTxContext(bucket));
-      } catch (err) {
-        memoryBuckets.set(ownerUid, snapshot);
-        throw err;
-      }
+      const prev = memoryTxQueues.get(ownerUid) ?? Promise.resolve();
+      const next = prev
+        .catch(() => {})
+        .then(async () => {
+          const bucket = getMemoryBucket(ownerUid);
+          // Snapshot for rollback on error
+          const snapshot: MemoryOwnerBucket = {
+            profiles: new Map(Array.from(bucket.profiles.entries()).map(([k, v]) => [k, clone(v)])),
+            plans: new Map(Array.from(bucket.plans.entries()).map(([k, v]) => [k, clone(v)])),
+            receipts: new Map(Array.from(bucket.receipts.entries()).map(([k, v]) => [k, clone(v)])),
+            periods: new Map(Array.from(bucket.periods.entries()).map(([k, v]) => [k, clone(v)])),
+            expenses: new Map(Array.from(bucket.expenses.entries()).map(([k, v]) => [k, clone(v)])),
+            transfers: new Map(Array.from(bucket.transfers.entries()).map(([k, v]) => [k, clone(v)])),
+            savings: new Map(Array.from(bucket.savings.entries()).map(([k, v]) => [k, clone(v)])),
+            recurringRules: new Map(Array.from(bucket.recurringRules.entries()).map(([k, v]) => [k, clone(v)])),
+            savingsGoals: new Map(Array.from(bucket.savingsGoals.entries()).map(([k, v]) => [k, clone(v)])),
+            fixedCommitments: new Map(Array.from(bucket.fixedCommitments.entries()).map(([k, v]) => [k, clone(v)])),
+            allowanceLink: bucket.allowanceLink ? clone(bucket.allowanceLink) : null,
+            audits: new Map(Array.from(bucket.audits.entries()).map(([k, v]) => [k, clone(v)])),
+            idempotency: new Map(Array.from(bucket.idempotency.entries()).map(([k, v]) => [k, clone(v)])),
+          };
+          try {
+            return await fn(createMemoryTxContext(bucket));
+          } catch (err) {
+            memoryBuckets.set(ownerUid, snapshot);
+            throw err;
+          }
+        });
+      memoryTxQueues.set(ownerUid, next);
+      return await next;
     }
 
     return await db.runTransaction(async (tx) => {

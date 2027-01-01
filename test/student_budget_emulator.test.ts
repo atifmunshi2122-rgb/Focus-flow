@@ -3,8 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { StudentBudgetService } from '../server/services/studentBudgetService.ts';
 import { StudentBudgetRepository } from '../server/repositories/studentBudgetRepository.ts';
+import { resolveServerFirebaseProjectId } from '../server/auth.ts';
 
-const PROJECT_ID = process.env.GCLOUD_PROJECT || process.env.FIREBASE_PROJECT_ID || 'focus-flow-by-atif';
+const PROJECT_ID = resolveServerFirebaseProjectId();
 const HOST = process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8080';
 const BASE_URL = `http://${HOST}/v1/projects/${PROJECT_ID}/databases/(default)/documents`;
 
