@@ -290,3 +290,320 @@ test('Phase 18 (5): Stale claim lease recovery, stale-worker guard, definite fai
   const ungrouped = await svc.listNotifications(uid, { category: 'rpg' });
   assert.equal(ungrouped.items.length, 2);
 });
+
+test('Phase 18.1 (6): P0 outbox persistence failure, interruption recovery, and status-update failure without duplicate FCM', async () => {
+  const uid = 'uid_p18_1_outbox_1';
+  const docs = new Map<string, any>();
+  let failNotifSetOnce = false;
+  let failStatusMergeOnce = false;
+
+  const makeDocRef = (path: string) => ({
+    id: path.split('/').pop()!,
+    get: async () => ({ exists: docs.has(path), data: () => docs.get(path) }),
+    set: async (data: any, opts?: { merge?: boolean }) => {
+      if (path.includes('/notifications/') && !opts?.merge && failNotifSetOnce) {
+        failNotifSetOnce = false;
+        throw new Error('Simulated Firestore write outage');
+      }
+      if (path.includes('/notifications/') && opts?.merge && failStatusMergeOnce) {
+        failStatusMergeOnce = false;
+        throw new Error('Simulated status update failure');
+      }
+      const prev = opts?.merge ? (docs.get(path) || {}) : {};
+      docs.set(path, { ...prev, ...data });
+    },
+    update: async (data: any) => {
+      const prev = docs.get(path) || {};
+      docs.set(path, { ...prev, ...data });
+    },
+  });
+
+  const fakeDb = {
+    collection: (c1: string) => ({
+      doc: (d1: string) => ({
+        collection: (c2: string) => ({
+          doc: (d2: string) => makeDocRef(`${c1}/${d1}/${c2}/${d2}`),
+        }),
+      }),
+    }),
+    runTransaction: async (fn: (tx: any) => Promise<any>) => {
+      const tx = {
+        get: async (ref: any) => ref.get(),
+        set: (ref: any, data: any, opts?: any) => ref.set(data, opts),
+      };
+      return fn(tx);
+    },
+  };
+
+  const svc = new SmartNotificationService();
+  svc.setFirestoreForTesting(fakeDb);
+  await svc.updatePreferences(uid, {
+    masterPushEnabled: true,
+    categories: { study: { inApp: true, push: true } } as any,
+  });
+
+  let fcmCalls = 0;
+  svc.setPushSenderForTesting(async () => {
+    fcmCalls += 1;
+    return { delivered: 1, failed: 0 };
+  });
+
+  // 1. In-app record persistence failure -> FCM NOT called, retry succeeds once
+  failNotifSetOnce = true;
+  const persistFail = await svc.dispatchNotification({
+    ownerUid: uid,
+    category: 'study',
+    eventType: 'revision_due',
+    title: 'Revision Due',
+    body: 'Physics',
+    targetTab: 'study',
+    idempotencyKey: 'outbox_persist_fail_1',
+  });
+  assert.equal(persistFail.sent, false);
+  assert.equal(persistFail.skippedReason, 'persistence_failed');
+  assert.equal(fcmCalls, 0);
+
+  const persistRetry = await svc.dispatchNotification({
+    ownerUid: uid,
+    category: 'study',
+    eventType: 'revision_due',
+    title: 'Revision Due',
+    body: 'Physics',
+    targetTab: 'study',
+    idempotencyKey: 'outbox_persist_fail_1',
+  });
+  assert.equal(persistRetry.sent, true);
+  assert.equal(fcmCalls, 1);
+
+  // 2. FCM success followed by Firestore status-update failure -> in-app record preserved, retry does NOT duplicate FCM
+  failStatusMergeOnce = true;
+  const statusFail = await svc.dispatchNotification({
+    ownerUid: uid,
+    category: 'study',
+    eventType: 'exam_approaching',
+    title: 'Exam Soon',
+    body: 'Math',
+    targetTab: 'study',
+    idempotencyKey: 'outbox_status_fail_2',
+  });
+  assert.equal(statusFail.sent, true);
+  assert.equal(fcmCalls, 2);
+
+  const statusRetry = await svc.dispatchNotification({
+    ownerUid: uid,
+    category: 'study',
+    eventType: 'exam_approaching',
+    title: 'Exam Soon',
+    body: 'Math',
+    targetTab: 'study',
+    idempotencyKey: 'outbox_status_fail_2',
+  });
+  assert.equal(statusRetry.duplicate, true);
+  assert.equal(fcmCalls, 2);
+
+  // 3. Definite FCM failure followed by safe retry (without duplicating in-app record)
+  let shouldFailFcm = true;
+  svc.setPushSenderForTesting(async () => {
+    fcmCalls += 1;
+    if (shouldFailFcm) return { delivered: 0, failed: 1 };
+    return { delivered: 1, failed: 0 };
+  });
+  const defFail = await svc.dispatchNotification({
+    ownerUid: uid,
+    category: 'study',
+    eventType: 'task_deadline',
+    title: 'Task Due',
+    body: 'Essay',
+    targetTab: 'tasks',
+    idempotencyKey: 'outbox_def_fcm_3',
+  });
+  assert.equal(defFail.sent, true);
+  assert.equal(defFail.skippedReason, 'push_failed');
+  assert.equal(fcmCalls, 3);
+
+  shouldFailFcm = false;
+  const defRetry = await svc.dispatchNotification({
+    ownerUid: uid,
+    category: 'study',
+    eventType: 'task_deadline',
+    title: 'Task Due',
+    body: 'Essay',
+    targetTab: 'tasks',
+    idempotencyKey: 'outbox_def_fcm_3',
+  });
+  assert.equal(defRetry.sent, true);
+  assert.equal(defRetry.pushDelivered, 1);
+  assert.equal(fcmCalls, 4);
+
+  // 4. Successful persistence followed by process interruption during 'sending' -> expired lease does NOT blindly repeat FCM
+  const t0 = new Date('2027-01-02T10:00:00.000Z');
+  const tLater = new Date('2027-01-02T10:05:00.000Z');
+  const interruptedId = svc.buildDeterministicId(uid, 'outbox_interrupted_4');
+  const c1 = await svc.claimEventForDispatch(uid, interruptedId, 'outbox_interrupted_4', t0, true);
+  assert.equal(c1.claimed, true);
+  await makeDocRef(`users/${uid}/notifications/${interruptedId}`).set({
+    id: interruptedId,
+    ownerUid: uid,
+    category: 'study',
+    eventType: 'revision_due',
+    priority: 'normal',
+    lifecycleState: 'queued',
+    title: 'Interrupted',
+    body: 'Body',
+    severity: 'info',
+    read: false,
+    targetTab: 'study',
+    idempotencyKey: 'outbox_interrupted_4',
+    deliveryStatus: 'in_app_only',
+    createdAt: t0.toISOString(),
+  });
+  await svc.transitionClaimState(uid, interruptedId, 'sending', t0, c1.attemptCount, {
+    expectedAttemptId: c1.attemptId,
+    inAppPersisted: true,
+    pushState: 'sending',
+  });
+
+  const recoverRes = await svc.dispatchNotification({
+    ownerUid: uid,
+    category: 'study',
+    eventType: 'revision_due',
+    title: 'Interrupted',
+    body: 'Body',
+    targetTab: 'study',
+    idempotencyKey: 'outbox_interrupted_4',
+    now: tLater,
+  });
+  assert.equal(recoverRes.skippedReason, 'push_unknown');
+  assert.equal(fcmCalls, 4); // FCM was NOT blindly retried!
+});
+
+test('Phase 18.1 (7): Snooze pagination (>200 notifications + multi-page due snoozes), durable snooze recovery, and suppression', async () => {
+  const svc = new SmartNotificationService();
+  const uid = 'uid_p18_1_snooze_page';
+  await svc.updatePreferences(uid, {
+    masterPushEnabled: true,
+    antiSpam: { maxPerHour: 60, groupLowPriority: true },
+    categories: { study: { inApp: true, push: true } } as any,
+    quietHours: { enabled: false, startHour: 22, endHour: 7, timezone: 'Asia/Kolkata' },
+  });
+
+  let fcmSent = 0;
+  let failNextFcm = false;
+  svc.setPushSenderForTesting(async () => {
+    if (failNextFcm) return { delivered: 0, failed: 1 };
+    fcmSent += 1;
+    return { delivered: 1, failed: 0 };
+  });
+
+  const tBase = new Date('2027-01-02T08:00:00.000Z');
+
+  // Create 220 recent non-snoozed notifications (in an earlier hour bucket) so older snoozes sit outside listNotifications(100/200)
+  for (let i = 0; i < 220; i++) {
+    await svc.dispatchNotification({
+      ownerUid: uid,
+      category: 'study',
+      eventType: 'revision_due',
+      title: `Recent ${i}`,
+      body: 'Recent item',
+      targetTab: 'study',
+      idempotencyKey: `recent_${i}`,
+      now: new Date(tBase.getTime() - 2 * 3_600_000 + (i + 1) * 1000),
+    });
+  }
+
+  // Create 65 older notifications and snooze 60 of them (plus 2 read, 2 expired, 1 future)
+  for (let j = 0; j < 65; j++) {
+    const oldTime = new Date(tBase.getTime() - (1000 - j) * 60_000);
+    const res = await svc.dispatchNotification({
+      ownerUid: uid,
+      category: 'study',
+      eventType: 'revision_due',
+      title: `Old Snooze ${j}`,
+      body: 'Older due snooze',
+      targetTab: 'study',
+      idempotencyKey: `old_snooze_${j}`,
+      ttlSeconds: j >= 62 && j < 64 ? 60 : 7 * 86_400, // 62, 63 expire quickly
+      now: oldTime,
+    });
+    assert.ok(res.record);
+    await svc.snoozeNotification(uid, res.record.id, '10m', oldTime);
+    if (j >= 60 && j < 62) {
+      await svc.markAsRead(uid, res.record.id);
+    }
+    if (j === 64) {
+      // Future snooze (tomorrow in Asia/Kolkata)
+      await svc.snoozeNotification(uid, res.record.id, 'tomorrow', tBase);
+    }
+  }
+
+  const fcmBeforeSweep = fcmSent;
+  // Sweep with small pageSize=25 to exercise multi-page cursor pagination across all 60 due snoozes
+  const [sweepA, sweepB] = await Promise.all([
+    svc.dispatchDueSnoozedNotificationsDetailed(uid, tBase, { pageSize: 25 }),
+    svc.dispatchDueSnoozedNotificationsDetailed(uid, tBase, { pageSize: 25 }),
+  ]);
+
+  assert.equal(sweepA.dispatched + sweepB.dispatched, 60);
+  assert.equal(fcmSent - fcmBeforeSweep, 60);
+
+  // Definite failure on a due snooze keeps snoozedUntil intact so next sweep retries and fires it
+  const retryBase = new Date('2027-01-02T09:00:00.000Z');
+  const retryRec = await svc.dispatchNotification({
+    ownerUid: uid,
+    category: 'study',
+    eventType: 'revision_due',
+    title: 'Retryable Snooze',
+    body: 'Retry test',
+    targetTab: 'study',
+    idempotencyKey: 'retry_snooze_1',
+    now: retryBase,
+  });
+  await svc.snoozeNotification(uid, retryRec.record!.id, '10m', retryBase);
+
+  const dueAt = new Date(retryBase.getTime() + 15 * 60_000);
+  failNextFcm = true;
+  const failedSweep = await svc.dispatchDueSnoozedNotificationsDetailed(uid, dueAt);
+  assert.equal(failedSweep.failed, 1);
+  assert.equal(failedSweep.dispatched, 0);
+
+  // Retry after FCM recovers -> succeeds!
+  failNextFcm = false;
+  const recoveredSweep = await svc.dispatchDueSnoozedNotificationsDetailed(uid, new Date(dueAt.getTime() + 1000));
+  assert.equal(recoveredSweep.dispatched, 1);
+  assert.equal(recoveredSweep.failed, 0);
+
+  // Stale snooze lease recovery: claim -> process crashes before dispatch -> lease expires -> recovered
+  const crashBase = new Date('2027-01-02T11:00:00.000Z');
+  const crashRec = await svc.dispatchNotification({
+    ownerUid: uid,
+    category: 'study',
+    eventType: 'revision_due',
+    title: 'Crash Snooze',
+    body: 'Crash test',
+    targetTab: 'study',
+    idempotencyKey: 'crash_snooze_1',
+    now: crashBase,
+  });
+  const snoozedCrash = await svc.snoozeNotification(uid, crashRec.record!.id, '10m', crashBase);
+  const crashDueAt = new Date(crashBase.getTime() + 15 * 60_000);
+
+  const staleClaim = await svc.claimDueSnooze(uid, crashRec.record!.id, snoozedCrash!.snoozedUntil!, crashDueAt);
+  assert.equal(staleClaim.claimed, true);
+
+  // After lease expires (+2m), sweep recovers and fires it; stale worker cannot overwrite
+  const afterLease = new Date(crashDueAt.getTime() + 120_000);
+  const crashRecovered = await svc.dispatchDueSnoozedNotificationsDetailed(uid, afterLease);
+  assert.equal(crashRecovered.dispatched, 1);
+  assert.equal(
+    await svc.transitionSnoozeClaim(
+      uid,
+      crashRec.record!.id,
+      snoozedCrash!.snoozedUntil!,
+      'failed',
+      staleClaim.attemptId!,
+      afterLease,
+      false
+    ),
+    false
+  );
+});

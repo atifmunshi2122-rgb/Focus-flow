@@ -25,11 +25,44 @@ export type NotificationClaimState =
   | 'failed'
   | 'unknown';
 
+export type OutboxPushState =
+  | 'not_applicable'
+  | 'pending'
+  | 'sending'
+  | 'sent'
+  | 'skipped'
+  | 'failed'
+  | 'unknown';
+
 export interface NotificationClaimRecord {
   id: string;
   ownerUid: string;
   idempotencyKey: string;
   state: NotificationClaimState;
+  attemptId?: string;
+  inAppPersisted?: boolean;
+  pushState?: OutboxPushState;
+  pushDelivered?: number;
+  leaseExpiresAt: string;
+  attemptCount: number;
+  updatedAt: string;
+}
+
+export type SnoozeClaimState =
+  | 'pending'
+  | 'claimed'
+  | 'sending'
+  | 'fired'
+  | 'failed'
+  | 'unknown';
+
+export interface SnoozeClaimRecord {
+  id: string;
+  ownerUid: string;
+  notificationId: string;
+  snoozedUntil: string;
+  state: SnoozeClaimState;
+  attemptId: string;
   leaseExpiresAt: string;
   attemptCount: number;
   updatedAt: string;

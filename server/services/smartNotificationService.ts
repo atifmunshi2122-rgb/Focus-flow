@@ -21,10 +21,13 @@ import type {
   NotificationClaimState,
   NotificationDeliveryStatus,
   NotificationLifecycleState,
+  OutboxPushState,
   SmartNotificationCategory,
   SmartNotificationDispatchInput,
   SmartNotificationPreferences,
   SmartNotificationRecord,
+  SnoozeClaimRecord,
+  SnoozeClaimState,
 } from '../../src/types/notifications.js';
 
 const memoryPreferences = new Map<string, SmartNotificationPreferences>();
@@ -32,6 +35,7 @@ const memoryNotifications = new Map<string, Map<string, SmartNotificationRecord>
 const memoryDuplicatesPrevented = new Map<string, number>();
 const memoryHourlyPushBuckets = new Map<string, number>();
 const memoryNotificationClaims = new Map<string, NotificationClaimRecord>();
+const memorySnoozeClaims = new Map<string, SnoozeClaimRecord>();
 const CLAIM_LEASE_MS = 60_000;
 
 export class SmartNotificationService {
@@ -166,8 +170,17 @@ export class SmartNotificationService {
       }
     }
 
-    // Atomic claim before any push/persistence (prevents concurrent duplicate dispatch)
-    const claimRes = await this.claimEventForDispatch(ownerUid, notifId, idempotencyKey.trim(), now);
+    const prefs = await this.getPreferences(ownerUid);
+    const decision = evaluateNotificationDelivery(prefs, category, now);
+
+    // Atomic claim before any persistence/push (prevents concurrent duplicate dispatch)
+    const claimRes = await this.claimEventForDispatch(
+      ownerUid,
+      notifId,
+      idempotencyKey.trim(),
+      now,
+      decision.allowInApp
+    );
     if (!claimRes.claimed) {
       memoryDuplicatesPrevented.set(ownerUid, (memoryDuplicatesPrevented.get(ownerUid) || 0) + 1);
       const existingRecord = this.useFirestore
@@ -177,11 +190,14 @@ export class SmartNotificationService {
     }
 
     const claimAttempt = claimRes.attemptCount ?? 1;
-    const prefs = await this.getPreferences(ownerUid);
-    const decision = evaluateNotificationDelivery(prefs, category, now);
+    const claimAttemptId = claimRes.attemptId;
+    const priorClaim = claimRes.existingClaim;
 
     if (!decision.allowInApp && !decision.allowPush) {
-      await this.transitionClaimState(ownerUid, notifId, 'sent', now, claimAttempt);
+      await this.transitionClaimState(ownerUid, notifId, 'sent', now, claimAttempt, {
+        expectedAttemptId: claimAttemptId,
+        pushState: 'not_applicable',
+      });
       return { sent: false, skippedReason: decision.reason || 'disabled_by_preferences' };
     }
 
@@ -192,18 +208,30 @@ export class SmartNotificationService {
       eventType === 'rpg_xp_earned' &&
       decision.allowInApp
     ) {
-      const grouped = await this.upsertLowPriorityGroupRecord({
-        ownerUid,
-        category,
-        eventType,
-        idempotencyKey: idempotencyKey.trim(),
-        xpAmount: Math.max(0, Math.round(input.xpAmount ?? 0)),
-        targetTab,
-        prefs,
-        now,
-      });
-      await this.transitionClaimState(ownerUid, notifId, 'sent', now, claimAttempt);
-      return { sent: true, record: grouped, pushDelivered: 0 };
+      try {
+        const grouped = await this.upsertLowPriorityGroupRecord({
+          ownerUid,
+          category,
+          eventType,
+          idempotencyKey: idempotencyKey.trim(),
+          xpAmount: Math.max(0, Math.round(input.xpAmount ?? 0)),
+          targetTab,
+          prefs,
+          now,
+        });
+        await this.transitionClaimState(ownerUid, notifId, 'sent', now, claimAttempt, {
+          expectedAttemptId: claimAttemptId,
+          inAppPersisted: true,
+          pushState: 'not_applicable',
+        });
+        return { sent: true, record: grouped, pushDelivered: 0 };
+      } catch {
+        await this.transitionClaimState(ownerUid, notifId, 'failed', now, claimAttempt, {
+          expectedAttemptId: claimAttemptId,
+          inAppPersisted: false,
+        });
+        return { sent: false, skippedReason: 'persistence_failed' };
+      }
     }
 
     // Atomic hourly push rate limit (critical security alerts bypass general rate limits)
@@ -219,12 +247,109 @@ export class SmartNotificationService {
       }
     }
 
-    let deliveryStatus: NotificationDeliveryStatus = 'in_app_only';
-    let lifecycleState: NotificationLifecycleState = 'queued';
-    let pushDelivered = 0;
+    const priorPushState = priorClaim?.pushState;
+    const canAttemptExternalPush =
+      decision.allowPush &&
+      !suppressPushForSpam &&
+      priorPushState !== 'sent' &&
+      priorPushState !== 'unknown';
 
-    if (decision.allowPush && !suppressPushForSpam) {
-      await this.transitionClaimState(ownerUid, notifId, 'sending', now, claimAttempt);
+    let deliveryStatus: NotificationDeliveryStatus =
+      priorPushState === 'sent'
+        ? 'push_sent'
+        : priorPushState === 'unknown'
+          ? 'push_failed'
+          : decision.reason || suppressPushForSpam
+            ? 'push_skipped'
+            : 'in_app_only';
+    let lifecycleState: NotificationLifecycleState =
+      priorPushState === 'sent'
+        ? 'sent_to_fcm'
+        : priorPushState === 'unknown'
+          ? 'failed'
+          : 'queued';
+    let pushDelivered = priorClaim?.pushDelivered || 0;
+
+    const ttlSeconds = typeof input.ttlSeconds === 'number' && input.ttlSeconds > 0 ? input.ttlSeconds : 7 * 86_400;
+    const expiresAt = new Date(now.getTime() + ttlSeconds * 1000).toISOString();
+
+    let record: SmartNotificationRecord | undefined;
+
+    // STAGE 1 (Durable Outbox / Notification-First): Persist in-app notification BEFORE external push
+    if (decision.allowInApp) {
+      if (priorClaim?.inAppPersisted) {
+        record = this.useFirestore
+          ? ((await this.firestore
+              .collection('users')
+              .doc(ownerUid)
+              .collection('notifications')
+              .doc(notifId)
+              .get()
+              .catch(() => null))?.data() as SmartNotificationRecord | undefined)
+          : this.getMemoryUserMap(ownerUid).get(notifId);
+      }
+
+      if (!record) {
+        record = {
+          id: notifId,
+          ownerUid,
+          category,
+          eventType,
+          priority,
+          lifecycleState,
+          title: title.slice(0, 140),
+          body: body.slice(0, 360),
+          severity: input.severity ?? 'info',
+          read: false,
+          readAt: null,
+          openedAt: null,
+          expiresAt,
+          snoozedUntil: null,
+          targetTab,
+          ...(targetSubId ? { targetSubId } : {}),
+          deepLinkUrl: buildNotificationDeepLink(targetTab, targetSubId),
+          idempotencyKey: idempotencyKey.trim(),
+          deliveryStatus,
+          createdAt: nowIso,
+        };
+
+        try {
+          if (this.useFirestore) {
+            await this.firestore
+              .collection('users')
+              .doc(ownerUid)
+              .collection('notifications')
+              .doc(notifId)
+              .set(record, { merge: false });
+          } else {
+            this.getMemoryUserMap(ownerUid).set(notifId, record);
+          }
+        } catch {
+          // Definite persistence failure: mark claim failed so retry can recover safely without skipping
+          await this.transitionClaimState(ownerUid, notifId, 'failed', now, claimAttempt, {
+            expectedAttemptId: claimAttemptId,
+            inAppPersisted: false,
+          });
+          return { sent: false, skippedReason: 'persistence_failed' };
+        }
+      }
+
+      await this.transitionClaimState(ownerUid, notifId, 'claimed', now, claimAttempt, {
+        expectedAttemptId: claimAttemptId,
+        inAppPersisted: true,
+      });
+    }
+
+    // STAGE 2: External FCM Delivery (only when push is enabled and not already sent/unknown)
+    let nextClaimState: NotificationClaimState = 'sent';
+    let nextPushState: OutboxPushState = priorPushState || (decision.allowPush ? 'skipped' : 'not_applicable');
+
+    if (canAttemptExternalPush) {
+      await this.transitionClaimState(ownerUid, notifId, 'sending', now, claimAttempt, {
+        expectedAttemptId: claimAttemptId,
+        inAppPersisted: decision.allowInApp,
+        pushState: 'sending',
+      });
       const pushPreview = applyNotificationPrivacyPreview({
         category,
         title,
@@ -256,69 +381,73 @@ export class SmartNotificationService {
         if (pushRes.delivered > 0) {
           deliveryStatus = 'push_sent';
           lifecycleState = 'sent_to_fcm';
-          await this.transitionClaimState(ownerUid, notifId, 'sent', now, claimAttempt);
+          nextClaimState = 'sent';
+          nextPushState = 'sent';
         } else if (pushRes.failed > 0) {
           deliveryStatus = 'push_failed';
           lifecycleState = 'failed';
-          await this.transitionClaimState(ownerUid, notifId, 'failed', now, claimAttempt);
+          nextClaimState = 'failed';
+          nextPushState = 'failed';
         } else {
           deliveryStatus = 'push_skipped';
           lifecycleState = 'queued';
-          await this.transitionClaimState(ownerUid, notifId, 'sent', now, claimAttempt);
+          nextClaimState = 'sent';
+          nextPushState = 'skipped';
         }
       } catch {
         // Ambiguous external FCM failure/timeout: mark unknown to prevent blind duplicate retries
         deliveryStatus = 'push_failed';
         lifecycleState = 'failed';
-        await this.transitionClaimState(ownerUid, notifId, 'unknown', now, claimAttempt);
+        nextClaimState = 'unknown';
+        nextPushState = 'unknown';
       }
-    } else {
-      deliveryStatus = decision.reason || suppressPushForSpam ? 'push_skipped' : 'in_app_only';
-      await this.transitionClaimState(ownerUid, notifId, 'sent', now, claimAttempt);
+
+      // Best-effort status update on the already-persisted in-app notification; failure must NOT
+      // erase the in-app record or cause blind FCM re-dispatch.
+      if (decision.allowInApp && record) {
+        record = { ...record, deliveryStatus, lifecycleState };
+        try {
+          if (this.useFirestore) {
+            await this.firestore
+              .collection('users')
+              .doc(ownerUid)
+              .collection('notifications')
+              .doc(notifId)
+              .set({ deliveryStatus, lifecycleState }, { merge: true });
+          } else {
+            this.getMemoryUserMap(ownerUid).set(notifId, record);
+          }
+        } catch {
+          // Status update failed; claim still transitions to nextPushState so FCM is never duplicated
+        }
+      }
+    } else if (priorPushState === 'unknown') {
+      nextClaimState = 'unknown';
     }
+
+    await this.transitionClaimState(ownerUid, notifId, nextClaimState, now, claimAttempt, {
+      expectedAttemptId: claimAttemptId,
+      inAppPersisted: decision.allowInApp,
+      pushState: nextPushState,
+      pushDelivered,
+    });
 
     if (!decision.allowInApp) {
-      return { sent: pushDelivered > 0, pushDelivered };
+      return {
+        sent: pushDelivered > 0,
+        ...(nextClaimState === 'failed' ? { skippedReason: 'push_failed' } : {}),
+        ...(nextClaimState === 'unknown' ? { skippedReason: 'push_unknown' } : {}),
+        pushDelivered,
+      };
     }
 
-    const ttlSeconds = typeof input.ttlSeconds === 'number' && input.ttlSeconds > 0 ? input.ttlSeconds : 7 * 86_400;
-    const expiresAt = new Date(now.getTime() + ttlSeconds * 1000).toISOString();
-
-    const record: SmartNotificationRecord = {
-      id: notifId,
-      ownerUid,
-      category,
-      eventType,
-      priority,
-      lifecycleState,
-      title: title.slice(0, 140),
-      body: body.slice(0, 360),
-      severity: input.severity ?? 'info',
-      read: false,
-      readAt: null,
-      openedAt: null,
-      expiresAt,
-      snoozedUntil: null,
-      targetTab,
-      ...(targetSubId ? { targetSubId } : {}),
-      deepLinkUrl: buildNotificationDeepLink(targetTab, targetSubId),
-      idempotencyKey: idempotencyKey.trim(),
-      deliveryStatus,
-      createdAt: nowIso,
+    return {
+      sent: true,
+      record,
+      pushDelivered,
+      ...(nextClaimState === 'failed' ? { skippedReason: 'push_failed' } : {}),
+      ...(nextClaimState === 'unknown' ? { skippedReason: 'push_unknown' } : {}),
     };
-
-    if (this.useFirestore) {
-      await this.firestore
-        .collection('users')
-        .doc(ownerUid)
-        .collection('notifications')
-        .doc(notifId)
-        .set(record, { merge: false });
-    } else {
-      this.getMemoryUserMap(ownerUid).set(notifId, record);
-    }
-
-    return { sent: true, record, pushDelivered };
   }
 
   public async listNotifications(
@@ -614,33 +743,239 @@ export class SmartNotificationService {
     return true;
   }
 
-  public async dispatchDueSnoozedNotifications(
+  public async claimDueSnooze(
     ownerUid: string,
+    notificationId: string,
+    snoozeStamp: string,
     now: Date = new Date()
-  ): Promise<number> {
-    const { items } = await this.listNotifications(ownerUid, { limit: 100 });
-    let dispatched = 0;
+  ): Promise<{ claimed: boolean; reason?: string; attemptId?: string; attemptCount?: number }> {
+    const nowIso = now.toISOString();
+    const leaseExpiresAt = new Date(now.getTime() + CLAIM_LEASE_MS).toISOString();
+    const attemptId = crypto.randomUUID();
+    const idempotencyKey = `snooze_fire:${notificationId}:${snoozeStamp}`;
+    const claimId = this.buildDeterministicId(ownerUid, idempotencyKey);
 
-    for (const item of items) {
-      if (!item.snoozedUntil || item.read || isNotificationExpired(item, now)) continue;
+    const evaluate = (
+      notif: SmartNotificationRecord | undefined,
+      existing: SnoozeClaimRecord | undefined
+    ): { canClaim: boolean; reason?: string; nextRecord?: SnoozeClaimRecord } => {
+      if (!notif) return { canClaim: false, reason: 'notification_missing' };
+      if (notif.read || isNotificationExpired(notif, now)) {
+        return { canClaim: false, reason: 'suppressed_read_or_expired' };
+      }
+      if (notif.snoozedUntil !== snoozeStamp) {
+        return { canClaim: false, reason: 'snooze_stamp_changed' };
+      }
+      if (existing) {
+        if (existing.state === 'fired' || existing.state === 'unknown') {
+          return { canClaim: false, reason: `already_${existing.state}` };
+        }
+        if (
+          (existing.state === 'claimed' || existing.state === 'sending') &&
+          existing.leaseExpiresAt > nowIso
+        ) {
+          return { canClaim: false, reason: 'active_lease_held' };
+        }
+        if (existing.state === 'sending' && existing.leaseExpiresAt <= nowIso) {
+          // Lease expired while sending: mark unknown to avoid blind duplicate external push
+          return {
+            canClaim: false,
+            reason: 'ambiguous_expired_sending',
+            nextRecord: {
+              ...existing,
+              state: 'unknown',
+              updatedAt: nowIso,
+            },
+          };
+        }
+        const nextAttempt = (existing.attemptCount || 1) + 1;
+        return {
+          canClaim: true,
+          nextRecord: {
+            ...existing,
+            state: 'claimed',
+            attemptId,
+            leaseExpiresAt,
+            attemptCount: nextAttempt,
+            updatedAt: nowIso,
+          },
+        };
+      }
+      return {
+        canClaim: true,
+        nextRecord: {
+          id: claimId,
+          ownerUid,
+          notificationId,
+          snoozedUntil: snoozeStamp,
+          state: 'claimed',
+          attemptId,
+          leaseExpiresAt,
+          attemptCount: 1,
+          updatedAt: nowIso,
+        },
+      };
+    };
+
+    if (this.useFirestore && typeof this.firestore.runTransaction === 'function') {
+      const notifRef = this.firestore
+        .collection('users')
+        .doc(ownerUid)
+        .collection('notifications')
+        .doc(notificationId);
+      const claimRef = this.firestore
+        .collection('users')
+        .doc(ownerUid)
+        .collection('snooze_claims')
+        .doc(claimId);
+
+      return await this.firestore.runTransaction(async (tx: any) => {
+        const [notifSnap, claimSnap] = await Promise.all([tx.get(notifRef), tx.get(claimRef)]);
+        const notif = notifSnap.exists ? (notifSnap.data() as SmartNotificationRecord) : undefined;
+        const existing = claimSnap.exists ? (claimSnap.data() as SnoozeClaimRecord) : undefined;
+        const evaluated = evaluate(notif, existing);
+        if (!evaluated.canClaim || !evaluated.nextRecord) {
+          if (evaluated.nextRecord) {
+            tx.set(claimRef, evaluated.nextRecord, { merge: true });
+          }
+          return { claimed: false, reason: evaluated.reason };
+        }
+        tx.set(claimRef, evaluated.nextRecord, { merge: true });
+        return {
+          claimed: true,
+          attemptId,
+          attemptCount: evaluated.nextRecord.attemptCount,
+        };
+      });
+    }
+
+    const memKey = `${ownerUid}:${claimId}`;
+    const notif = this.getMemoryUserMap(ownerUid).get(notificationId);
+    const existing = memorySnoozeClaims.get(memKey);
+    const evaluated = evaluate(notif, existing);
+    if (!evaluated.canClaim || !evaluated.nextRecord) {
+      if (evaluated.nextRecord) {
+        memorySnoozeClaims.set(memKey, evaluated.nextRecord);
+      }
+      return { claimed: false, reason: evaluated.reason };
+    }
+    memorySnoozeClaims.set(memKey, evaluated.nextRecord);
+    return {
+      claimed: true,
+      attemptId,
+      attemptCount: evaluated.nextRecord.attemptCount,
+    };
+  }
+
+  public async transitionSnoozeClaim(
+    ownerUid: string,
+    notificationId: string,
+    snoozeStamp: string,
+    state: SnoozeClaimState,
+    expectedAttemptId: string,
+    now: Date = new Date(),
+    clearSnooze = false
+  ): Promise<boolean> {
+    const nowIso = now.toISOString();
+    const idempotencyKey = `snooze_fire:${notificationId}:${snoozeStamp}`;
+    const claimId = this.buildDeterministicId(ownerUid, idempotencyKey);
+
+    if (this.useFirestore && typeof this.firestore.runTransaction === 'function') {
+      const claimRef = this.firestore
+        .collection('users')
+        .doc(ownerUid)
+        .collection('snooze_claims')
+        .doc(claimId);
+      const notifRef = this.firestore
+        .collection('users')
+        .doc(ownerUid)
+        .collection('notifications')
+        .doc(notificationId);
+
+      return await this.firestore
+        .runTransaction(async (tx: any) => {
+          const [claimSnap, notifSnap] = await Promise.all([
+            tx.get(claimRef),
+            clearSnooze ? tx.get(notifRef) : Promise.resolve(null),
+          ]);
+          if (!claimSnap.exists) return false;
+          const existing = claimSnap.data() as SnoozeClaimRecord;
+          if (existing.attemptId !== expectedAttemptId) return false;
+          if (existing.state === 'fired' && state !== 'fired') return false;
+          tx.set(claimRef, { state, updatedAt: nowIso }, { merge: true });
+          if (clearSnooze && notifSnap?.exists) {
+            const notif = notifSnap.data() as SmartNotificationRecord;
+            if (notif.snoozedUntil === snoozeStamp) {
+              tx.set(notifRef, { snoozedUntil: null }, { merge: true });
+            }
+          }
+          return true;
+        })
+        .catch(() => false);
+    }
+
+    const memKey = `${ownerUid}:${claimId}`;
+    const existing = memorySnoozeClaims.get(memKey);
+    if (!existing || existing.attemptId !== expectedAttemptId) return false;
+    if (existing.state === 'fired' && state !== 'fired') return false;
+    memorySnoozeClaims.set(memKey, { ...existing, state, updatedAt: nowIso });
+    if (clearSnooze) {
+      const memNotif = this.getMemoryUserMap(ownerUid).get(notificationId);
+      if (memNotif && memNotif.snoozedUntil === snoozeStamp) {
+        this.getMemoryUserMap(ownerUid).set(notificationId, { ...memNotif, snoozedUntil: null });
+      }
+    }
+    return true;
+  }
+
+  public async dispatchDueSnoozedNotificationsDetailed(
+    ownerUid: string,
+    now: Date = new Date(),
+    opts?: { pageSize?: number; maxPages?: number }
+  ): Promise<{ dispatched: number; failed: number; skipped: number; remaining: number }> {
+    if (!ownerUid || ownerUid.startsWith('gst_')) {
+      return { dispatched: 0, failed: 0, skipped: 0, remaining: 0 };
+    }
+
+    const nowIso = now.toISOString();
+    const pageSize = Math.max(1, Math.min(500, opts?.pageSize ?? 100));
+    const maxPages = Math.max(1, Math.min(100, opts?.maxPages ?? 25));
+
+    let dispatched = 0;
+    let failed = 0;
+    let skipped = 0;
+    let remaining = 0;
+
+    const processDueItem = async (item: SmartNotificationRecord) => {
+      if (!item.snoozedUntil || item.read || isNotificationExpired(item, now)) {
+        skipped += 1;
+        return;
+      }
       const snoozeMs = Date.parse(item.snoozedUntil);
-      if (!Number.isFinite(snoozeMs) || snoozeMs > now.getTime()) continue;
+      if (!Number.isFinite(snoozeMs) || snoozeMs > now.getTime()) {
+        skipped += 1;
+        return;
+      }
 
       const snoozeStamp = item.snoozedUntil;
-      // Clear snoozedUntil first so concurrent sweeps do not re-fire
-      if (this.useFirestore) {
-        await this.firestore
-          .collection('users')
-          .doc(ownerUid)
-          .collection('notifications')
-          .doc(item.id)
-          .update({ snoozedUntil: null })
-          .catch(() => {});
-      } else {
-        const mem = this.getMemoryUserMap(ownerUid).get(item.id);
-        if (mem) {
-          this.getMemoryUserMap(ownerUid).set(item.id, { ...mem, snoozedUntil: null });
-        }
+      const claim = await this.claimDueSnooze(ownerUid, item.id, snoozeStamp, now);
+      if (!claim.claimed || !claim.attemptId) {
+        skipped += 1;
+        return;
+      }
+
+      const movedToSending = await this.transitionSnoozeClaim(
+        ownerUid,
+        item.id,
+        snoozeStamp,
+        'sending',
+        claim.attemptId,
+        now,
+        false
+      );
+      if (!movedToSending) {
+        skipped += 1;
+        return;
       }
 
       const res = await this.dispatchNotification({
@@ -657,9 +992,142 @@ export class SmartNotificationService {
         bypassSelfGuard: true,
         now,
       });
-      if (res.sent) dispatched += 1;
+
+      if (res.skippedReason === 'push_unknown' || res.skippedReason === 'already_unknown') {
+        await this.transitionSnoozeClaim(
+          ownerUid,
+          item.id,
+          snoozeStamp,
+          'unknown',
+          claim.attemptId,
+          now,
+          true
+        );
+        failed += 1;
+        return;
+      }
+
+      if (res.sent && res.skippedReason !== 'push_failed') {
+        await this.transitionSnoozeClaim(
+          ownerUid,
+          item.id,
+          snoozeStamp,
+          'fired',
+          claim.attemptId,
+          now,
+          true
+        );
+        dispatched += 1;
+        return;
+      }
+
+      if (res.duplicate && res.skippedReason === 'already_sent') {
+        await this.transitionSnoozeClaim(
+          ownerUid,
+          item.id,
+          snoozeStamp,
+          'fired',
+          claim.attemptId,
+          now,
+          true
+        );
+        skipped += 1;
+        return;
+      }
+
+      // Definite failure (e.g. persistence_failed or push_failed): keep snoozedUntil intact for safe retry
+      await this.transitionSnoozeClaim(
+        ownerUid,
+        item.id,
+        snoozeStamp,
+        'failed',
+        claim.attemptId,
+        now,
+        false
+      );
+      failed += 1;
+    };
+
+    if (this.useFirestore) {
+      let lastDoc: any = null;
+      let pages = 0;
+      const baseCol = this.firestore
+        .collection('users')
+        .doc(ownerUid)
+        .collection('notifications');
+
+      while (true) {
+        pages += 1;
+        let query = baseCol
+          .where('read', '==', false)
+          .where('snoozedUntil', '<=', nowIso)
+          .orderBy('snoozedUntil', 'asc')
+          .limit(pageSize);
+
+        if (lastDoc && typeof query.startAfter === 'function') {
+          query = query.startAfter(lastDoc);
+        }
+
+        const snap = await query.get();
+        const docs = snap?.docs || [];
+        if (docs.length === 0) break;
+
+        for (const docSnap of docs) {
+          const item = docSnap.data() as SmartNotificationRecord;
+          await processDueItem(item);
+        }
+
+        if (docs.length < pageSize || typeof query.startAfter !== 'function') {
+          break;
+        }
+        if (pages >= maxPages) {
+          remaining += 1;
+          break;
+        }
+        lastDoc = docs[docs.length - 1];
+      }
+
+      return { dispatched, failed, skipped, remaining };
     }
-    return dispatched;
+
+    // Memory mode cursor pagination sorted deterministically by (snoozedUntil ASC, id ASC)
+    const allDue = Array.from(this.getMemoryUserMap(ownerUid).values())
+      .filter(
+        (item) =>
+          typeof item.snoozedUntil === 'string' &&
+          item.snoozedUntil <= nowIso &&
+          !item.read &&
+          !isNotificationExpired(item, now)
+      )
+      .sort((a, b) => {
+        const sCmp = (a.snoozedUntil || '').localeCompare(b.snoozedUntil || '');
+        return sCmp !== 0 ? sCmp : a.id.localeCompare(b.id);
+      });
+
+    let cursorIdx = 0;
+    let pages = 0;
+    while (cursorIdx < allDue.length) {
+      pages += 1;
+      const slice = allDue.slice(cursorIdx, cursorIdx + pageSize);
+      for (const item of slice) {
+        await processDueItem(item);
+      }
+      cursorIdx += slice.length;
+      if (pages >= maxPages && cursorIdx < allDue.length) {
+        remaining = allDue.length - cursorIdx;
+        break;
+      }
+    }
+
+    return { dispatched, failed, skipped, remaining };
+  }
+
+  public async dispatchDueSnoozedNotifications(
+    ownerUid: string,
+    now: Date = new Date()
+  ): Promise<number> {
+    const res = await this.dispatchDueSnoozedNotificationsDetailed(ownerUid, now);
+    return res.dispatched;
   }
 
   public async dispatchDueDigests(
@@ -725,10 +1193,65 @@ export class SmartNotificationService {
     ownerUid: string,
     notifId: string,
     idempotencyKey: string,
-    now: Date = new Date()
-  ): Promise<{ claimed: boolean; reason?: string; attemptCount?: number }> {
+    now: Date = new Date(),
+    requiresInApp = true
+  ): Promise<{
+    claimed: boolean;
+    reason?: string;
+    attemptCount?: number;
+    attemptId?: string;
+    existingClaim?: NotificationClaimRecord;
+  }> {
     const nowIso = now.toISOString();
     const leaseExpiresAt = new Date(now.getTime() + CLAIM_LEASE_MS).toISOString();
+    const attemptId = crypto.randomUUID();
+
+    const evaluateExisting = (existing: NotificationClaimRecord): {
+      canClaim: boolean;
+      reason?: string;
+      nextRecord?: NotificationClaimRecord;
+    } => {
+      const inAppDone = !requiresInApp || existing.inAppPersisted === true;
+      if (existing.state === 'sent' && inAppDone) {
+        return { canClaim: false, reason: 'already_sent' };
+      }
+      if (existing.state === 'unknown' && inAppDone) {
+        return { canClaim: false, reason: 'already_unknown' };
+      }
+      if (
+        (existing.state === 'claimed' || existing.state === 'sending') &&
+        existing.leaseExpiresAt > nowIso
+      ) {
+        return { canClaim: false, reason: 'active_lease_held' };
+      }
+      // Recoverable: failed, expired lease, or inAppPersisted === false.
+      // If lease expired while state === 'sending', external push outcome is ambiguous -> mark pushState 'unknown'
+      // so we can persist/finalize in-app without blindly retrying FCM.
+      let nextPushState: OutboxPushState = existing.pushState || 'pending';
+      if (existing.pushState === 'sent') {
+        nextPushState = 'sent';
+      } else if (
+        existing.state === 'unknown' ||
+        existing.pushState === 'unknown' ||
+        existing.state === 'sending' ||
+        existing.pushState === 'sending'
+      ) {
+        nextPushState = 'unknown';
+      }
+
+      const nextAttempt = (existing.attemptCount || 1) + 1;
+      const nextRecord: NotificationClaimRecord = {
+        ...existing,
+        state: 'claimed',
+        attemptId,
+        inAppPersisted: Boolean(existing.inAppPersisted),
+        pushState: nextPushState,
+        leaseExpiresAt,
+        attemptCount: nextAttempt,
+        updatedAt: nowIso,
+      };
+      return { canClaim: true, nextRecord };
+    };
 
     if (this.useFirestore && typeof this.firestore.runTransaction === 'function') {
       const claimRef = this.firestore
@@ -740,75 +1263,65 @@ export class SmartNotificationService {
         const snap = await tx.get(claimRef);
         if (snap.exists) {
           const existing = snap.data() as NotificationClaimRecord;
-          if (existing.state === 'sent' || existing.state === 'unknown') {
-            return { claimed: false, reason: `already_${existing.state}` };
+          const evaluated = evaluateExisting(existing);
+          if (!evaluated.canClaim || !evaluated.nextRecord) {
+            return { claimed: false, reason: evaluated.reason };
           }
-          if (
-            (existing.state === 'claimed' || existing.state === 'sending') &&
-            existing.leaseExpiresAt > nowIso
-          ) {
-            return { claimed: false, reason: 'active_lease_held' };
-          }
-          const nextAttempt = (existing.attemptCount || 1) + 1;
-          tx.set(
-            claimRef,
-            {
-              ...existing,
-              state: 'claimed',
-              leaseExpiresAt,
-              attemptCount: nextAttempt,
-              updatedAt: nowIso,
-            },
-            { merge: true }
-          );
-          return { claimed: true, attemptCount: nextAttempt };
+          tx.set(claimRef, evaluated.nextRecord, { merge: true });
+          return {
+            claimed: true,
+            attemptCount: evaluated.nextRecord.attemptCount,
+            attemptId,
+            existingClaim: evaluated.nextRecord,
+          };
         }
-        tx.set(claimRef, {
+        const created: NotificationClaimRecord = {
           id: notifId,
           ownerUid,
           idempotencyKey,
           state: 'claimed',
+          attemptId,
+          inAppPersisted: false,
+          pushState: 'pending',
           leaseExpiresAt,
           attemptCount: 1,
           updatedAt: nowIso,
-        });
-        return { claimed: true, attemptCount: 1 };
+        };
+        tx.set(claimRef, created);
+        return { claimed: true, attemptCount: 1, attemptId, existingClaim: created };
       });
     }
 
     const memKey = `${ownerUid}:${notifId}`;
     const existing = memoryNotificationClaims.get(memKey);
     if (existing) {
-      if (existing.state === 'sent' || existing.state === 'unknown') {
-        return { claimed: false, reason: `already_${existing.state}` };
+      const evaluated = evaluateExisting(existing);
+      if (!evaluated.canClaim || !evaluated.nextRecord) {
+        return { claimed: false, reason: evaluated.reason };
       }
-      if (
-        (existing.state === 'claimed' || existing.state === 'sending') &&
-        existing.leaseExpiresAt > nowIso
-      ) {
-        return { claimed: false, reason: 'active_lease_held' };
-      }
-      const nextAttempt = existing.attemptCount + 1;
-      memoryNotificationClaims.set(memKey, {
-        ...existing,
-        state: 'claimed',
-        leaseExpiresAt,
-        attemptCount: nextAttempt,
-        updatedAt: nowIso,
-      });
-      return { claimed: true, attemptCount: nextAttempt };
+      memoryNotificationClaims.set(memKey, evaluated.nextRecord);
+      return {
+        claimed: true,
+        attemptCount: evaluated.nextRecord.attemptCount,
+        attemptId,
+        existingClaim: evaluated.nextRecord,
+      };
     }
 
-    memoryNotificationClaims.set(memKey, {
+    const created: NotificationClaimRecord = {
       id: notifId,
       ownerUid,
       idempotencyKey,
       state: 'claimed',
+      attemptId,
+      inAppPersisted: false,
+      pushState: 'pending',
       leaseExpiresAt,
       attemptCount: 1,
       updatedAt: nowIso,
-    });
-    return { claimed: true, attemptCount: 1 };
+    };
+    memoryNotificationClaims.set(memKey, created);
+    return { claimed: true, attemptCount: 1, attemptId, existingClaim: created };
   }
 
   public async transitionClaimState(
@@ -816,9 +1329,23 @@ export class SmartNotificationService {
     notifId: string,
     state: NotificationClaimState,
     now: Date = new Date(),
-    expectedAttemptCount?: number
+    expectedAttemptCount?: number,
+    extraPatch?: {
+      expectedAttemptId?: string;
+      inAppPersisted?: boolean;
+      pushState?: OutboxPushState;
+      pushDelivered?: number;
+    }
   ): Promise<boolean> {
     const nowIso = now.toISOString();
+    const patch: Partial<NotificationClaimRecord> = {
+      state,
+      updatedAt: nowIso,
+      ...(typeof extraPatch?.inAppPersisted === 'boolean' ? { inAppPersisted: extraPatch.inAppPersisted } : {}),
+      ...(extraPatch?.pushState ? { pushState: extraPatch.pushState } : {}),
+      ...(typeof extraPatch?.pushDelivered === 'number' ? { pushDelivered: extraPatch.pushDelivered } : {}),
+    };
+
     if (this.useFirestore && typeof this.firestore.runTransaction === 'function') {
       const claimRef = this.firestore
         .collection('users')
@@ -836,10 +1363,13 @@ export class SmartNotificationService {
           ) {
             return false;
           }
-          if (existing.state === 'sent' && state !== 'sent') {
+          if (extraPatch?.expectedAttemptId && existing.attemptId !== extraPatch.expectedAttemptId) {
             return false;
           }
-          tx.set(claimRef, { state, updatedAt: nowIso }, { merge: true });
+          if (existing.state === 'sent' && existing.inAppPersisted && state !== 'sent') {
+            return false;
+          }
+          tx.set(claimRef, patch, { merge: true });
           return true;
         })
         .catch(() => false);
@@ -850,10 +1380,13 @@ export class SmartNotificationService {
     if (typeof expectedAttemptCount === 'number' && existing.attemptCount !== expectedAttemptCount) {
       return false;
     }
-    if (existing.state === 'sent' && state !== 'sent') {
+    if (extraPatch?.expectedAttemptId && existing.attemptId !== extraPatch.expectedAttemptId) {
       return false;
     }
-    memoryNotificationClaims.set(memKey, { ...existing, state, updatedAt: nowIso });
+    if (existing.state === 'sent' && existing.inAppPersisted && state !== 'sent') {
+      return false;
+    }
+    memoryNotificationClaims.set(memKey, { ...existing, ...patch });
     return true;
   }
 
