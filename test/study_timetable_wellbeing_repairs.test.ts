@@ -7,6 +7,7 @@ import {
 } from '../src/features/dailyMissionEngine/engine/timetableImporterEngine.ts';
 import { evaluateDeterministicNotifications } from '../src/lib/notificationsEngine.ts';
 import { PushNotificationService } from '../server/integrations/pushNotificationService.ts';
+import { smartNotificationService } from '../server/services/smartNotificationService.ts';
 import type { CollegeScheduleConfig } from '../src/features/dailyMissionEngine/engine/collegeScheduleEngine.ts';
 
 test('P1 Fix 4: Scheduled push notifications fetch study_revisions & study_exams and trigger Study OS reminders', async () => {
@@ -39,11 +40,24 @@ test('P1 Fix 4: Scheduled push notifications fetch study_revisions & study_exams
   // Verify PushNotificationService queries study_revisions & study_exams collections
   const queriedCollections: string[] = [];
   const sentMessages: any[] = [];
+  await smartNotificationService.updatePreferences('u_push_study', {
+    masterPushEnabled: true,
+    categories: {
+      study: { inApp: true, push: true },
+    },
+  });
   const mockFirestore = {
     collection: (colName: string) => ({
       get: async () => ({ docs: colName === 'users' ? [{ id: 'u_push_study' }] : [] }),
-      doc: (_docId: string) => ({
+      doc: (docId: string) => ({
         collection: (subCol: string) => {
+          if (docId !== 'u_push_study') {
+            return {
+              where: () => ({ get: async () => ({ empty: true, docs: [] }) }),
+              get: async () => ({ empty: true, docs: [] }),
+              doc: () => ({ get: async () => ({ exists: false }) }),
+            };
+          }
           queriedCollections.push(`${colName}/${subCol}`);
           if (subCol === 'fcm_installations') {
             return { get: async () => ({ docs: [{ data: () => ({ installationId: 'inst_1', token: 'tok_1', enabled: true }) }] }) };

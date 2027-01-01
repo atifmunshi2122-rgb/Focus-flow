@@ -9,6 +9,7 @@ import {
 import { computePeriodicFocusStats } from '../src/lib/pomodoroAnalytics.ts';
 import { resolveNavTabFromLocation } from '../src/context/AppContext.tsx';
 import { PushNotificationService } from '../server/integrations/pushNotificationService.ts';
+import { smartNotificationService } from '../server/services/smartNotificationService.ts';
 import type { FocusSession, Habit, Task, UserSettings } from '../src/types/index.ts';
 
 test('Bug 1 — computeHabitStreak terminates immediately for archived, deleted, or unscheduled habits', () => {
@@ -58,6 +59,14 @@ test('Bug 2 — PushNotificationService reads authoritative settings/default (re
   const service = new PushNotificationService();
   const userId = 'usr_push_default_settings_test';
   const readPaths: string[] = [];
+
+  await smartNotificationService.updatePreferences(userId, {
+    masterPushEnabled: true,
+    categories: {
+      finance: { inApp: true, push: true },
+      study: { inApp: true, push: true },
+    },
+  });
 
   service.setFirestoreForTesting({
     collection: (col: string) => ({
