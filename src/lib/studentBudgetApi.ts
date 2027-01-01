@@ -204,6 +204,12 @@ export const studentBudgetApi = {
       { method: 'POST', body: JSON.stringify({ reason }) }
     );
   },
+  reverseReceipt(studentId: string, receiptId: string, reason: string): Promise<FundingReceipt> {
+    return sbFetch(
+      `/profiles/${encodeURIComponent(studentId)}/receipts/${encodeURIComponent(receiptId)}/reverse`,
+      { method: 'POST', body: JSON.stringify({ reason }) }
+    );
+  },
   approveTransfer(
     studentId: string,
     payload: {

@@ -2083,6 +2083,19 @@ financeRouter.post('/finance/student-budgets/profiles/:studentId/receipts', asyn
   }
 }));
 
+financeRouter.post('/finance/student-budgets/profiles/:studentId/receipts/:receiptId/reverse', asyncHandler(async (req: Request, res: Response) => {
+  try {
+    const { userId } = getAuth(req);
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const reason = optionalStr(body.reason, 'reason', 240) ?? 'Owner reversal';
+    res.json(
+      await studentBudgetService.reverseReceipt(userId, req.params.studentId, req.params.receiptId, reason)
+    );
+  } catch (err) {
+    handleStudentBudgetError(res, err);
+  }
+}));
+
 financeRouter.get('/finance/student-budgets/profiles/:studentId/periods', asyncHandler(async (req: Request, res: Response) => {
   try {
     const { userId } = getAuth(req);

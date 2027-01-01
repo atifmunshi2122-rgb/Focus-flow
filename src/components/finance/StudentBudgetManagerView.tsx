@@ -500,6 +500,42 @@ export const StudentBudgetManagerView: React.FC = () => {
                         <ThemeButton size="sm" variant="secondary" onClick={handleExportJsonBackup}>
                           Backup JSON
                         </ThemeButton>
+                        {report.summary.student.status === 'archived' ? (
+                          <ThemeButton
+                            size="sm"
+                            variant="secondary"
+                            onClick={async () => {
+                              setErrMsg(null);
+                              try {
+                                await studentBudgetApi.restoreProfile(report.summary.student.id);
+                                await loadProfiles(report.summary.student.id);
+                              } catch (err) {
+                                setErrMsg(err instanceof Error ? err.message : 'Failed to restore profile');
+                              }
+                            }}
+                          >
+                            Restore Profile
+                          </ThemeButton>
+                        ) : (
+                          <ThemeButton
+                            size="sm"
+                            variant="ghost"
+                            onClick={async () => {
+                              if (!window.confirm(`Archive "${report.summary.student.displayName}"? Historical records will be preserved.`)) {
+                                return;
+                              }
+                              setErrMsg(null);
+                              try {
+                                await studentBudgetApi.archiveProfile(report.summary.student.id);
+                                await loadProfiles(report.summary.student.id);
+                              } catch (err) {
+                                setErrMsg(err instanceof Error ? err.message : 'Failed to archive profile');
+                              }
+                            }}
+                          >
+                            Archive Profile
+                          </ThemeButton>
+                        )}
                         {isThisStudentConnected ? (
                           <ThemeButton
                             size="sm"
@@ -693,6 +729,11 @@ export const StudentBudgetManagerView: React.FC = () => {
                   onRecordReceipt={async (payload) => {
                     const id = report.summary.student.id;
                     await studentBudgetApi.recordReceipt(id, payload);
+                    await refreshSelected(id);
+                  }}
+                  onReverseReceipt={async (receiptId, reason) => {
+                    const id = report.summary.student.id;
+                    await studentBudgetApi.reverseReceipt(id, receiptId, reason);
                     await refreshSelected(id);
                   }}
                   onCreateCommitment={async (payload) => {

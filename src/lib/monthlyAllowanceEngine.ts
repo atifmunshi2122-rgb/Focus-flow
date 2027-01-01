@@ -176,6 +176,8 @@ export interface SmartAllowanceDashboardSnapshot {
   budgetCoverageDays: number; // Spendable Monthly Balance / Daily Budget
   avgDailySpendPaise: number; // Actual avg daily spend across elapsed days
   actualRunwayDays: number | null; // Spendable Monthly Balance / avgDailySpendPaise
+  hasSufficientRunwayHistory: boolean;
+  runwayHistoryDays: number;
   willExhaustBeforeMonthEnd: boolean;
   // Savings Vault
   savingsVaultBalancePaise: number;
@@ -1236,13 +1238,14 @@ export function buildSmartAllowanceDashboard(params: {
   const avgDailySpendPaise = excludeFixed
     ? Math.round(monthVariableSpentPaise / Math.max(1, dayOfMonth))
     : currentMonth.avgDailySpendPaise;
+  const hasSufficientRunwayHistory = dayOfMonth >= 7;
   const actualRunwayDays =
     avgDailySpendPaise > 0 ? Math.floor(spendableMonthlyPaise / avgDailySpendPaise) : null;
 
   const willExhaustBeforeMonthEnd =
     spendableMonthlyPaise <= 0
       ? totalReceivedPaise > 0
-      : (actualRunwayDays !== null && actualRunwayDays < daysRemainingInMonth) ||
+      : (hasSufficientRunwayHistory && actualRunwayDays !== null && actualRunwayDays < daysRemainingInMonth) ||
         (effectiveDailyBudgetForRunway > 0 && budgetCoverageDays < daysRemainingInMonth);
 
   const daysRemainingAfterToday = Math.max(0, daysInMonth - dayOfMonth);
@@ -1348,7 +1351,7 @@ export function buildSmartAllowanceDashboard(params: {
         message: `On track to save ${formatINRPaise(todayProjectedSavingsPaise)} today into your Savings Vault!`,
       });
     }
-    if (actualRunwayDays !== null && actualRunwayDays < daysRemainingInMonth) {
+    if (hasSufficientRunwayHistory && actualRunwayDays !== null && actualRunwayDays < daysRemainingInMonth) {
       warnings.push({
         id: 'exhaust_early',
         severity: 'warning',
@@ -1404,6 +1407,8 @@ export function buildSmartAllowanceDashboard(params: {
     budgetCoverageDays,
     avgDailySpendPaise,
     actualRunwayDays,
+    hasSufficientRunwayHistory,
+    runwayHistoryDays: dayOfMonth,
     willExhaustBeforeMonthEnd,
     savingsVaultBalancePaise: vault.balancePaise,
     savingsGoalPaise: vault.goalPaise,

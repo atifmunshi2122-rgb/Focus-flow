@@ -779,6 +779,69 @@ export class StudentBudgetService {
     });
   }
 
+  async reverseReceipt(
+    ownerUid: string,
+    studentId: string,
+    receiptId: string,
+    reason: string
+  ): Promise<FundingReceipt> {
+    return await this.repo.runTransaction(ownerUid, async (tx) => {
+      await this.requireOwnedProfile(tx, ownerUid, studentId);
+      const [receipts, existingPeriods] = await Promise.all([
+        tx.listReceipts(ownerUid, studentId),
+        tx.listPeriods(ownerUid, studentId),
+      ]);
+      const existing = receipts.find((r) => r.id === receiptId);
+      if (!existing) {
+        throw new StudentBudgetApiError(404, 'NOT_FOUND', 'Funding receipt not found.');
+      }
+      if (existing.reversedAt) {
+        return existing;
+      }
+
+      const periodByMonth = new Map(existingPeriods.map((p) => [p.monthKey, p]));
+      for (const alloc of existing.allocations) {
+        const period = periodByMonth.get(alloc.monthKey);
+        if (period && period.status === 'closed') {
+          throw new StudentBudgetApiError(
+            422,
+            'PERIOD_CLOSED',
+            `Period ${alloc.monthKey} is closed; reopen it before reversing this receipt.`
+          );
+        }
+      }
+
+      const now = new Date().toISOString();
+      const updatedPeriods: StudentBudgetPeriod[] = [];
+      for (const alloc of existing.allocations) {
+        const period = periodByMonth.get(alloc.monthKey);
+        if (!period) continue;
+        const nextPeriod: StudentBudgetPeriod = {
+          ...period,
+          fundedAllocationMinor: Math.max(0, period.fundedAllocationMinor - alloc.amountMinor),
+          version: period.version + 1,
+          updatedAt: now,
+        };
+        nextPeriod.endingUnspentMinor = computePeriodUnspent(nextPeriod);
+        await tx.savePeriod(nextPeriod);
+        updatedPeriods.push(nextPeriod);
+      }
+
+      if (updatedPeriods.length > 0) {
+        await this.syncPeriodsCarryForward(tx, existingPeriods, updatedPeriods);
+      }
+
+      const reversed: FundingReceipt = {
+        ...existing,
+        reversedAt: now,
+        reversalReason: reason,
+      };
+      await tx.saveReceipt(reversed);
+      await this.appendAudit(tx, ownerUid, studentId, 'receipt_reversed', receiptId, `Reversed receipt: ${reason}`);
+      return reversed;
+    });
+  }
+
   async approveTransfer(
     ownerUid: string,
     studentId: string,
@@ -1182,6 +1245,7 @@ export class StudentBudgetService {
         currencyCode: rule.currencyCode,
         categoryName: rule.categoryName,
         description: `${rule.title} (Recurring)`,
+        expenseKind: 'recurring',
         ...(input?.useEmergencyReserve ? { isEmergencyUse: true } : {}),
         idempotencyKey,
         createdAt: now,
@@ -1426,6 +1490,7 @@ export class StudentBudgetService {
         currencyCode: commitment.currencyCode,
         categoryName: commitment.categoryName,
         description: `${commitment.title} (Fixed Commitment)`,
+        expenseKind: 'fixed_commitment',
         idempotencyKey,
         createdAt: now,
         updatedAt: now,

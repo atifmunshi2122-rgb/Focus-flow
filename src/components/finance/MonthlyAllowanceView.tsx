@@ -87,6 +87,7 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
   const [excludeFixedInput, setExcludeFixedInput] = useState(true);
   const [reservedBillsInput, setReservedBillsInput] = useState('');
   const [savingBudget, setSavingBudget] = useState(false);
+  const [budgetConfigError, setBudgetConfigError] = useState<string | null>(null);
 
   // Savings Vault Deposit / Withdraw / Goal Modal
   const [savingsModalMode, setSavingsModalMode] = useState<'manual_deposit' | 'withdrawal' | 'goal' | null>(null);
@@ -325,10 +326,30 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
   const handleSaveBudgetConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     if (savingBudget) return;
+    setBudgetConfigError(null);
     const dailyRupees = Number(dailyBudgetInput || 0);
     const reservedRupees = Number(reservedBillsInput || 0);
-    if (!Number.isFinite(dailyRupees) || dailyRupees < 0) return;
-    if (!Number.isFinite(reservedRupees) || reservedRupees < 0) return;
+    if (!Number.isFinite(dailyRupees) || dailyRupees < 0) {
+      setBudgetConfigError('Daily budget must be zero or a positive amount.');
+      return;
+    }
+    if (!Number.isFinite(reservedRupees) || reservedRupees < 0) {
+      setBudgetConfigError('Reserved bills buffer must be zero or a positive amount.');
+      return;
+    }
+
+    const dailyPaise = Math.round(dailyRupees * 100);
+    const reservedPaise = Math.round(reservedRupees * 100);
+    const availableAfterReserved = Math.max(
+      0,
+      dashboard.spendableMonthlyPaise + dashboard.reservedBillsPaise - reservedPaise
+    );
+    if (dailyPaise > 0 && dailyPaise > availableAfterReserved) {
+      setBudgetConfigError(
+        `Daily budget (${formatINRPaise(dailyPaise)}) cannot exceed remaining spendable monthly allowance (${formatINRPaise(availableAfterReserved)}).`
+      );
+      return;
+    }
 
     setSavingBudget(true);
     try {
@@ -337,11 +358,11 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
         isFirebaseSignedIn,
         patch: {
           mode: modeInput,
-          fixedDailyBudgetPaise: Math.round(dailyRupees * 100),
+          fixedDailyBudgetPaise: dailyPaise,
           overspendingMode: overspendingModeInput,
           deductOverspendingFromNextDay: overspendingModeInput === 'next_day_adjustment',
           excludeFixedAndBillsFromDailyLimit: excludeFixedInput,
-          reservedBillsPaise: Math.round(reservedRupees * 100),
+          reservedBillsPaise: reservedPaise,
         },
         expenses,
       });
@@ -698,7 +719,7 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
             <div className="flex items-center justify-between gap-2">
               <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#42C98A]">
                 <Compass className="w-4 h-4" />
-                <span>Money Runway</span>
+                <span>Current Monthly Allowance Runway</span>
               </div>
               {dashboard.willExhaustBeforeMonthEnd && dashboard.totalReceivedPaise > 0 && (
                 <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-[10px] font-semibold text-amber-300">
@@ -706,6 +727,9 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
                 </span>
               )}
             </div>
+            <p className="mt-1 text-[11px] text-[#A5AEA5]">
+              Uses only this month&apos;s remaining spendable allowance ({formatINRPaise(dashboard.spendableMonthlyPaise)}) after reserved bills.
+            </p>
 
             <div className="mt-3 text-lg sm:text-xl font-bold text-[#F1F5EF] leading-snug">
               {dashboard.configuredDailyBudgetPaise > 0 ? (
@@ -741,7 +765,11 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
                     : 'text-[#42C98A]'
                 }`}
               >
-                {dashboard.actualRunwayDays !== null ? `${dashboard.actualRunwayDays} days` : 'No spend yet'}
+                {dashboard.actualRunwayDays !== null
+                  ? !dashboard.hasSufficientRunwayHistory && dashboard.spendableMonthlyPaise > 0
+                    ? `${dashboard.actualRunwayDays} days (low history: ${dashboard.runwayHistoryDays}/7d)`
+                    : `${dashboard.actualRunwayDays} days`
+                  : 'No spend yet'}
               </span>
             </div>
             {dashboard.smartSuggestedDailyBudgetPaise > 0 &&
@@ -850,8 +878,23 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
                 ? `Extra ${formatINRPaise(dashboard.todayOverspendPaise)} is drawn from your unallocated monthly pool (Savings Vault untouched).`
                 : dashboard.todayAllocatedPaise > 0
                   ? `Unused daily budget (${formatINRPaise(dashboard.todayProjectedSavingsPaise)}) automatically sweeps into your Savings Vault at day end.`
-                  : 'Add allowance and set a daily budget to activate automatic daily wallet allocation.'}
+                  : 'Monthly Allowance sync is connected, but no daily spending budget is configured yet. Set a daily budget to activate daily wallet allocation.'}
             </p>
+            {dashboard.configuredDailyBudgetPaise <= 0 && (
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBudgetConfigError(null);
+                    setBudgetModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#B8F36B] text-[#090D0A] text-xs font-bold hover:bg-[#c6f882] transition-colors cursor-pointer"
+                >
+                  <Settings2 className="w-3.5 h-3.5" />
+                  <span>Set Daily Budget</span>
+                </button>
+              </div>
+            )}
             {dashboard.todayFixedSpentPaise > 0 && (
               <p className="text-[11px] text-[#42C98A]">
                 Fixed/subscription bills today ({formatINRPaise(dashboard.todayFixedSpentPaise)}) are drawn from your monthly pool without exceeding your daily limit.
@@ -1356,6 +1399,11 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
             </div>
 
             <form onSubmit={handleSaveBudgetConfig} className="space-y-4">
+              {budgetConfigError && (
+                <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-400">
+                  {budgetConfigError}
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-2">
                 {(
                   [

@@ -43,6 +43,7 @@ interface Props {
     sourceLabel?: string;
     note?: string;
   }) => Promise<void>;
+  onReverseReceipt?: (receiptId: string, reason: string) => Promise<void>;
   onCreateCommitment?: (payload: {
     title: string;
     categoryName: string;
@@ -71,6 +72,7 @@ export const FundingAndReceiptsPanel: React.FC<Props> = ({
   defaultDate,
   onCreatePlan,
   onRecordReceipt,
+  onReverseReceipt,
   onCreateCommitment,
   onPayCommitment,
   onDeleteCommitment,
@@ -429,7 +431,7 @@ export const FundingAndReceiptsPanel: React.FC<Props> = ({
                 key={r.id}
                 className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-[var(--ff-surface-elevated)] text-xs"
               >
-                <div>
+                <div className={r.reversedAt ? 'line-through opacity-60' : ''}>
                   <span className="font-semibold text-[var(--ff-text-primary)]">
                     {formatCurrency(r.receivedAmountMinor, r.currencyCode)}
                   </span>{' '}
@@ -439,8 +441,23 @@ export const FundingAndReceiptsPanel: React.FC<Props> = ({
                     ? ` · One-time: ${formatCurrency(r.oneTimeExpensesMinor ?? 0, r.currencyCode)} · Available: ${formatCurrency(r.availableBudgetMinor ?? r.receivedAmountMinor, r.currencyCode)}`
                     : ''}
                 </div>
-                <div className="text-[var(--ff-text-secondary)]">
-                  {r.allocations.map((a) => `${a.monthKey}: ${formatCurrency(a.amountMinor, r.currencyCode)}`).join(' · ')}
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="text-[var(--ff-text-secondary)]">
+                    {r.allocations.map((a) => `${a.monthKey}: ${formatCurrency(a.amountMinor, r.currencyCode)}`).join(' · ')}
+                  </div>
+                  {r.reversedAt ? (
+                    <ThemeBadge tone="neutral">Reversed</ThemeBadge>
+                  ) : (
+                    onReverseReceipt && (
+                      <ThemeButton
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => void onReverseReceipt(r.id, 'Owner reversal')}
+                      >
+                        Reverse
+                      </ThemeButton>
+                    )
+                  )}
                 </div>
               </div>
             ))}
