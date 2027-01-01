@@ -18,6 +18,7 @@ import {
   dispatchAppsScriptWriteback,
 } from '../server/appsScriptBridgeWorker.ts';
 import { PushNotificationService } from '../server/integrations/pushNotificationService.ts';
+import { smartNotificationService } from '../server/services/smartNotificationService.ts';
 import { requireUserContext } from '../server/auth.ts';
 import { corsHandler } from '../server/security.ts';
 import { cronNotificationRouter } from '../server/routes/cronNotificationRoutes.ts';
@@ -334,6 +335,14 @@ describe('Regression Suite for 8 Security, Gamification, Push & Apps Script Brid
       const uid = `usr_push_cron_${Date.now()}`;
       const todayIst = formatDateInTimezone(new Date(), 'Asia/Kolkata');
 
+      await smartNotificationService.updatePreferences(uid, {
+        masterPushEnabled: true,
+        categories: {
+          finance: { inApp: true, push: true },
+          focus: { inApp: true, push: true },
+        },
+      });
+
       service.setMessagingForTesting({
         sendEachForMulticast: async (msg: any) => {
           sentNotifications.push({
@@ -356,6 +365,13 @@ describe('Regression Suite for 8 Security, Gamification, Push & Apps Script Brid
               get: async () => ({ docs: [{ id: uid, data: () => ({ id: uid }) }] }),
               doc: (docId: string) => ({
                 collection: (subCol: string) => {
+                  if (docId !== uid) {
+                    return {
+                      where: () => ({ get: async () => ({ empty: true, docs: [] }) }),
+                      get: async () => ({ empty: true, docs: [] }),
+                      doc: () => ({ get: async () => ({ exists: false, data: () => null }) }),
+                    };
+                  }
                   if (subCol === 'fcm_installations') {
                     const docs = [
                       {
@@ -479,6 +495,13 @@ describe('Regression Suite for 8 Security, Gamification, Push & Apps Script Brid
     it('chunks >500 tokens per FCM multicast call, chunks stale token deletes, filters disabled devices, and allows test push despite category opt-outs', async () => {
       const service = new PushNotificationService();
       const uid = `usr_push_bulk_${Date.now()}`;
+
+      await smartNotificationService.updatePreferences(uid, {
+        masterPushEnabled: true,
+        categories: {
+          focus: { inApp: true, push: true },
+        },
+      });
 
       // 1,200 enabled devices + 2 disabled devices in collection
       const allDeviceDocs = Array.from({ length: 1200 }, (_, i) => ({
