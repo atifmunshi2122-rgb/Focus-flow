@@ -1,0 +1,48 @@
+model_name: FocusPoseTCN-v1
+model_version: 1.0.0
+feature_schema_version: ff_pose_64d_v1
+window_frames: 30
+window_stride: 5
+target_fps: 15
+min_landmark_visibility: 0.45
+
+classes:
+  - squat
+  - pushup
+  - situp
+  - plank
+  - lunge
+  - jumping_jack
+  - bicep_curl
+  - shoulder_press
+  - unknown_exercise
+  - transition_movement
+  - rest_idle
+
+phases:
+  - ready
+  - eccentric_down
+  - bottom_peak
+  - concentric_up
+  - isometric_hold
+
+model:
+  input_dim: 64
+  hidden_dim: 64
+  dilations: [1, 2, 4]
+  kernel_size: 3
+  dropout: 0.2
+
+training:
+  seed: 42
+  epochs: 60
+  batch_size: 64
+  learning_rate: 0.001
+  weight_decay: 0.0001
+  val_subject_ratio: 0.15
+  test_subject_ratio: 0.15
+
+unknown_rejection:
+  min_confidence: 0.65
+  min_margin: 0.18
+  energy_percentile: 95
