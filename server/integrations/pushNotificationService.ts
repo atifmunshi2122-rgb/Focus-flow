@@ -413,6 +413,8 @@ export class PushNotificationService {
       );
       let savingsGoals = (rawDb.savingsGoals || []).filter((g: any) => g.userId === userId);
       let habits = ((rawDb as any).habits || []).filter((h: any) => h.userId === userId && !h.deletedAt);
+      let studyRevisions = ((rawDb as any).studyRevisions || []).filter((r: any) => r.userId === userId && !r.deletedAt);
+      let studyExams = ((rawDb as any).studyExams || []).filter((e: any) => e.userId === userId && !e.deletedAt);
 
       if (hasServiceAccountCredentials() || this.customFirestore) {
         try {
@@ -433,6 +435,8 @@ export class PushNotificationService {
             eSnap,
             fSnap,
             hSnap,
+            srSnap,
+            seSnap,
             defaultSnap,
             legacySnap,
             categoriesDoc,
@@ -443,6 +447,8 @@ export class PushNotificationService {
             safeGetCol('expenses'),
             safeGetCol('focus_sessions'),
             safeGetCol('habits'),
+            safeGetCol('study_revisions'),
+            safeGetCol('study_exams'),
             safeGetSettingsDoc('default'),
             safeGetSettingsDoc('preferences'),
             safeGetSettingsDoc('categories'),
@@ -463,6 +469,12 @@ export class PushNotificationService {
           }
           if (hSnap && Array.isArray(hSnap.docs) && (hSnap.docs.length > 0 || habits.length === 0)) {
             habits = hSnap.docs.map((d: any) => d.data()).filter((h: any) => !h.deletedAt);
+          }
+          if (srSnap && Array.isArray(srSnap.docs) && (srSnap.docs.length > 0 || studyRevisions.length === 0)) {
+            studyRevisions = srSnap.docs.map((d: any) => d.data()).filter((r: any) => !r.deletedAt);
+          }
+          if (seSnap && Array.isArray(seSnap.docs) && (seSnap.docs.length > 0 || studyExams.length === 0)) {
+            studyExams = seSnap.docs.map((d: any) => d.data()).filter((e: any) => !e.deletedAt);
           }
           if (defaultSnap?.exists) {
             settings = defaultSnap.data() as any;
@@ -579,6 +591,8 @@ export class PushNotificationService {
         expenses,
         savingsGoals,
         habits,
+        studyRevisions,
+        studyExams,
         now,
       });
 
