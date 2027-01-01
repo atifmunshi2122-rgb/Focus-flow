@@ -173,8 +173,11 @@ export class StudentBudgetService {
       .filter((e) => !e.reversedAt)
       .reduce((s, e) => s + e.amountMinorUnits, 0);
     const savingsBal = computeSavingsBalance(savingsMovements);
+    const externalSavingsWithdrawals = savingsMovements
+      .filter((m) => !m.reversedAt && m.type === 'withdrawal' && !m.periodId)
+      .reduce((s, m) => s + m.amountMinorUnits, 0);
     const availableBeforeDeductionMinor =
-      totalReceived - totalOneTime - totalRegular - savingsBal;
+      totalReceived - totalOneTime - totalRegular - savingsBal - externalSavingsWithdrawals;
     const resultingBalanceMinor = availableBeforeDeductionMinor - proposedDeductionMinor;
 
     if (resultingBalanceMinor < reserveMinor && !useEmergencyReserve) {
