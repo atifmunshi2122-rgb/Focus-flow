@@ -4,6 +4,11 @@
 
 import type { Bill, ExpenseTransaction, SubscriptionPlan } from '../types/index.ts';
 import { addDays } from './dateTime.ts';
+import {
+  computeHistoryAwareDailyBurn,
+  getOrdinarySpendingPaise,
+  type BurnHistoryConfidence,
+} from './loanClassificationEngine.ts';
 
 export interface NoSpendDayCell {
   date: string;
@@ -32,6 +37,9 @@ export interface CashflowRunwaySummary {
   safeUntilDate: string | null; // YYYY-MM-DD
   safeUntilLabel: string;
   status: 'healthy' | 'caution' | 'critical';
+  historyConfidence?: BurnHistoryConfidence;
+  observedSpanDays?: number;
+  activeSpendDays?: number;
 }
 
 export function computeNoSpendSummary(
@@ -44,10 +52,12 @@ export function computeNoSpendSummary(
   const dailySpend = new Map<string, number>();
   for (const e of expenses) {
     if (e.deletedAt) continue;
-    // Count variable/discretionary spends against No-Spend challenge (fixed bills/rent excluded)
+    // Count variable/discretionary ordinary spends against No-Spend challenge (fixed bills & loan principals excluded)
     if (e.type === 'fixed') continue;
     if (!e.date?.startsWith(monthPrefix)) continue;
-    dailySpend.set(e.date, (dailySpend.get(e.date) || 0) + (e.amountPaise || 0));
+    const ordinaryPaise = getOrdinarySpendingPaise(e);
+    if (ordinaryPaise <= 0) continue;
+    dailySpend.set(e.date, (dailySpend.get(e.date) || 0) + ordinaryPaise);
   }
 
   const days: NoSpendDayCell[] = [];
@@ -95,14 +105,8 @@ export function computeCashflowRunway(input: {
   const { availableBalancePaise, expenses, bills, subscriptions, todayStr } = input;
   const cutoff30 = addDays(todayStr, -29);
 
-  let last30VariablePaise = 0;
-  for (const e of expenses) {
-    if (e.deletedAt || e.type === 'fixed') continue;
-    if (e.date >= cutoff30 && e.date <= todayStr) {
-      last30VariablePaise += e.amountPaise || 0;
-    }
-  }
-  const avgDailyVariableBurnPaise = Math.round(last30VariablePaise / 30);
+  const burn = computeHistoryAwareDailyBurn(expenses, todayStr, cutoff30, 30);
+  const avgDailyVariableBurnPaise = burn.avgDailyVariableBurnPaise;
 
   const upcomingBillsPaise = bills
     .filter((b) => !b.deletedAt && b.status !== 'PAID')
@@ -131,6 +135,9 @@ export function computeCashflowRunway(input: {
       safeUntilDate: todayStr,
       safeUntilLabel: 'Action Needed Today',
       status: 'critical',
+      historyConfidence: burn.confidence,
+      observedSpanDays: burn.observedSpanDays,
+      activeSpendDays: burn.activeSpendDays,
     };
   }
 
@@ -145,6 +152,9 @@ export function computeCashflowRunway(input: {
       safeUntilDate: null,
       safeUntilLabel: '90+ days (Zero Burn)',
       status: 'healthy',
+      historyConfidence: burn.confidence,
+      observedSpanDays: burn.observedSpanDays,
+      activeSpendDays: burn.activeSpendDays,
     };
   }
 
@@ -168,5 +178,8 @@ export function computeCashflowRunway(input: {
     safeUntilDate,
     safeUntilLabel,
     status,
+    historyConfidence: burn.confidence,
+    observedSpanDays: burn.observedSpanDays,
+    activeSpendDays: burn.activeSpendDays,
   };
 }
