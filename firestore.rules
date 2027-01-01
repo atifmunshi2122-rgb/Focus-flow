@@ -2193,6 +2193,10 @@ service cloud.firestore {
         allow read, write: if false;
       }
 
+      match /snooze_claims/{claimId} {
+        allow read, write: if false;
+      }
+
       match /notification_rate_limits/{bucketId} {
         allow read, write: if false;
       }
@@ -3631,6 +3635,11 @@ service cloud.firestore {
           )
         );
       allow delete: if request.auth != null && request.auth.uid == userId;
+    }
+
+    // Background scheduler cursor and lease state (Admin SDK only)
+    match /system_scheduler/{docId} {
+      allow read, write: if false;
     }
   }
 }

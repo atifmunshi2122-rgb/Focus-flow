@@ -9,6 +9,7 @@ import {
 } from '../../src/lib/notificationPreferences.js';
 import { smartNotificationService } from '../services/smartNotificationService.js';
 import type { DashboardData, FinanceSummaryData } from '../../src/types/index.js';
+import type { SnoozeSchedulerState } from '../../src/types/notifications.js';
 
 export interface FcmInstallation {
   installationId: string;
@@ -706,15 +707,30 @@ export class PushNotificationService {
   }
 
   /**
-   * Lightweight sweep for due snoozed reminders (invoked by /api/cron/notifications/snooze).
+   * Fair, durable cursor-paginated sweep for due snoozed reminders (invoked by /api/cron/notifications/snooze).
+   * Persists the last processed user document ID in system_scheduler/snooze_sweep with a lease lock
+   * so >10,000 users are all reached fairly across invocations without concurrent cursor corruption.
    */
-  public async processDueSnoozedSweep(): Promise<{
+  public async processDueSnoozedSweep(opts?: {
+    pageSize?: number;
+    maxPages?: number;
+    now?: Date;
+    snoozeService?: {
+      dispatchDueSnoozedNotificationsDetailed: (
+        ownerUid: string,
+        now?: Date
+      ) => Promise<{ dispatched: number; failed: number; skipped: number; remaining: number }>;
+    };
+  }): Promise<{
     processedUsers: number;
     dispatchedCount: number;
     failedCount: number;
     skippedCount: number;
     remainingCount: number;
     errorsCount: number;
+    cursorUserId: string | null;
+    wrappedAround: boolean;
+    leaseSkipped?: boolean;
   }> {
     if (!hasServiceAccountCredentials() && !this.customFirestore) {
       return {
@@ -724,57 +740,160 @@ export class PushNotificationService {
         skippedCount: 0,
         remainingCount: 0,
         errorsCount: 0,
+        cursorUserId: null,
+        wrappedAround: false,
       };
     }
-    const now = new Date();
+
+    const now = opts?.now ?? new Date();
+    const nowIso = now.toISOString();
+    const SCHEDULER_LEASE_MS = 120_000;
+    const leaseId = crypto.randomUUID();
+    const leaseExpiresAt = new Date(now.getTime() + SCHEDULER_LEASE_MS).toISOString();
+    const PAGE_SIZE = Math.max(1, Math.min(500, opts?.pageSize ?? 250));
+    const MAX_USER_PAGES = Math.max(1, Math.min(100, opts?.maxPages ?? 40));
+    const snoozeSvc = opts?.snoozeService ?? smartNotificationService;
+
+    const hasTx = typeof this.firestore.runTransaction === 'function';
+    const schedRef = hasTx
+      ? this.firestore.collection('system_scheduler').doc('snooze_sweep')
+      : null;
+
+    let initialCursor: string | null = null;
+    let currentWrapCount = 0;
+
+    if (hasTx && schedRef) {
+      const acquired = await this.firestore.runTransaction(async (tx: any) => {
+        const snap = await tx.get(schedRef);
+        const existing = snap.exists ? (snap.data() as SnoozeSchedulerState) : null;
+        if (existing?.leaseExpiresAt && existing.leaseExpiresAt > nowIso) {
+          return { ok: false, cursorUserId: existing.cursorUserId ?? null, wrapAroundCount: existing.wrapAroundCount || 0 };
+        }
+        const nextState: SnoozeSchedulerState = {
+          cursorUserId: existing?.cursorUserId ?? null,
+          leaseOwner: leaseId,
+          leaseExpiresAt,
+          lastRunStartedAt: nowIso,
+          lastRunCompletedAt: existing?.lastRunCompletedAt ?? null,
+          wrapAroundCount: existing?.wrapAroundCount ?? 0,
+          updatedAt: nowIso,
+        };
+        tx.set(schedRef, nextState, { merge: true });
+        return { ok: true, cursorUserId: nextState.cursorUserId, wrapAroundCount: nextState.wrapAroundCount };
+      });
+
+      if (!acquired.ok) {
+        return {
+          processedUsers: 0,
+          dispatchedCount: 0,
+          failedCount: 0,
+          skippedCount: 0,
+          remainingCount: 0,
+          errorsCount: 0,
+          cursorUserId: acquired.cursorUserId,
+          wrappedAround: false,
+          leaseSkipped: true,
+        };
+      }
+      initialCursor = acquired.cursorUserId;
+      currentWrapCount = acquired.wrapAroundCount;
+    }
+
     let processedUsers = 0;
     let dispatchedCount = 0;
     let failedCount = 0;
     let skippedCount = 0;
     let remainingCount = 0;
     let errorsCount = 0;
-    const PAGE_SIZE = 250;
-    const MAX_USER_PAGES = 40;
-    let lastDoc: any = null;
+    let activeCursor: string | null = initialCursor;
+    let lastCommittedCursor: string | null = initialCursor;
+    let nextCursorToPersist: string | null = initialCursor;
+    let wrappedAround = false;
     let userPage = 0;
 
-    while (true) {
-      userPage += 1;
-      const baseCol = this.firestore.collection('users');
-      const query =
-        lastDoc && typeof baseCol.startAfter === 'function'
-          ? baseCol.startAfter(lastDoc).limit(PAGE_SIZE)
-          : baseCol.limit(PAGE_SIZE);
-      const usersSnap = await query.get();
-      if (!usersSnap || usersSnap.empty || !(usersSnap.docs || []).length) {
-        break;
-      }
-
-      for (const userDoc of usersSnap.docs) {
-        const userId = userDoc.id;
-        if (!userId || userId.startsWith('gst_')) continue;
-        processedUsers += 1;
-        try {
-          const stats = await smartNotificationService.dispatchDueSnoozedNotificationsDetailed(userId, now);
-          dispatchedCount += stats.dispatched;
-          failedCount += stats.failed;
-          skippedCount += stats.skipped;
-          remainingCount += stats.remaining;
-        } catch (err) {
-          errorsCount += 1;
-          const msg = err instanceof Error ? err.message : 'unknown_error';
-          console.error(`[CronSnooze] User sweep failed (uid=${userId.slice(0, 8)}...): ${msg}`);
+    try {
+      while (true) {
+        userPage += 1;
+        const baseCol = this.firestore.collection('users');
+        let query: any = baseCol;
+        if (typeof baseCol.orderBy === 'function') {
+          query = baseCol.orderBy('__name__', 'asc');
+          if (activeCursor && typeof query.startAfter === 'function') {
+            query = query.startAfter(activeCursor);
+          }
+        } else if (activeCursor && typeof baseCol.startAfter === 'function') {
+          query = baseCol.startAfter(activeCursor);
         }
-      }
+        query = query.limit(PAGE_SIZE);
 
-      if (usersSnap.docs.length < PAGE_SIZE || typeof baseCol.startAfter !== 'function') {
-        break;
+        const usersSnap = await query.get();
+        const docs = usersSnap?.docs || [];
+        if (!usersSnap || usersSnap.empty || docs.length === 0) {
+          // Reached end of collection -> wrap around to beginning on next run
+          wrappedAround = activeCursor !== null;
+          nextCursorToPersist = null;
+          break;
+        }
+
+        for (const userDoc of docs) {
+          const userId = userDoc.id;
+          if (userId && !userId.startsWith('gst_')) {
+            processedUsers += 1;
+            try {
+              const stats = await snoozeSvc.dispatchDueSnoozedNotificationsDetailed(userId, now);
+              dispatchedCount += stats.dispatched;
+              failedCount += stats.failed;
+              skippedCount += stats.skipped;
+              remainingCount += stats.remaining;
+            } catch (err) {
+              errorsCount += 1;
+              const msg = err instanceof Error ? err.message : 'unknown_error';
+              console.error(`[CronSnooze] User sweep failed (uid=${userId.slice(0, 8)}...): ${msg}`);
+            }
+          }
+          // Only advance committed cursor after this user has been handled
+          lastCommittedCursor = userId;
+          nextCursorToPersist = lastCommittedCursor;
+        }
+
+        if (docs.length < PAGE_SIZE) {
+          wrappedAround = true;
+          nextCursorToPersist = null;
+          break;
+        }
+        if (userPage >= MAX_USER_PAGES) {
+          remainingCount += 1;
+          nextCursorToPersist = lastCommittedCursor;
+          break;
+        }
+        activeCursor = lastCommittedCursor;
       }
-      if (userPage >= MAX_USER_PAGES) {
-        remainingCount += 1;
-        break;
+    } finally {
+      if (hasTx && schedRef) {
+        const doneIso = new Date().toISOString();
+        await this.firestore
+          .runTransaction(async (tx: any) => {
+            const snap = await tx.get(schedRef);
+            const existing = snap.exists ? (snap.data() as SnoozeSchedulerState) : null;
+            if (existing && existing.leaseOwner && existing.leaseOwner !== leaseId) {
+              // Stale scheduler worker must not overwrite a newer worker's cursor or lease
+              return;
+            }
+            tx.set(
+              schedRef,
+              {
+                cursorUserId: nextCursorToPersist,
+                leaseOwner: null,
+                leaseExpiresAt: null,
+                lastRunCompletedAt: doneIso,
+                wrapAroundCount: wrappedAround ? currentWrapCount + 1 : currentWrapCount,
+                updatedAt: doneIso,
+              },
+              { merge: true }
+            );
+          })
+          .catch(() => {});
       }
-      lastDoc = usersSnap.docs[usersSnap.docs.length - 1];
     }
 
     return {
@@ -784,6 +903,8 @@ export class PushNotificationService {
       skippedCount,
       remainingCount,
       errorsCount,
+      cursorUserId: nextCursorToPersist,
+      wrappedAround,
     };
   }
 }
