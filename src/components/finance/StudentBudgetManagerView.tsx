@@ -9,11 +9,13 @@ import {
 import { studentBudgetApi, type StudentFullReport } from '../../lib/studentBudgetApi.ts';
 import { api } from '../../lib/api.ts';
 import {
+  deriveAllowanceConnectionState,
   flushAllowanceSyncQueue,
-  loadAllowanceSyncQueue,
+  getAllowanceSyncQueueStatus,
   runIntegrationConsistencyCheck,
   setLocalAllowanceLinkFlag,
 } from '../../lib/studentBudgetAllowanceAdapter.ts';
+import { auth } from '../../lib/firebase.ts';
 import type { CurrencyCode, ExpenseTransaction } from '../../types/index.ts';
 import type { StudentAllowanceLink, StudentBudgetMode, StudentDashboardSummary } from '../../types/studentBudget.ts';
 import { FundingAndReceiptsPanel } from './student-budget/FundingAndReceiptsPanel.tsx';
@@ -37,6 +39,7 @@ export const StudentBudgetManagerView: React.FC = () => {
   const [allowanceLink, setAllowanceLink] = useState<StudentAllowanceLink | null>(null);
   const [linkingAllowance, setLinkingAllowance] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadingReport, setLoadingReport] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
   const [showAddForm, setShowAddForm] = useState(false);
@@ -74,8 +77,10 @@ export const StudentBudgetManagerView: React.FC = () => {
   const loadReport = useCallback(async (studentId: string | null) => {
     if (!studentId) {
       setReport(null);
+      setLoadingReport(false);
       return;
     }
+    setLoadingReport(true);
     setReport((prev) => (prev?.summary.student.id === studentId ? prev : null));
     try {
       const [r, maRes] = await Promise.all([
@@ -88,6 +93,10 @@ export const StudentBudgetManagerView: React.FC = () => {
       }
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : 'Failed to load student report');
+    } finally {
+      if (selectedIdRef.current === studentId) {
+        setLoadingReport(false);
+      }
     }
   }, []);
 
@@ -97,7 +106,12 @@ export const StudentBudgetManagerView: React.FC = () => {
       .getAllowanceLink()
       .then(({ link }) => {
         setAllowanceLink(link);
-        setLocalAllowanceLinkFlag(Boolean(link?.connected), link?.currencyCode);
+        setLocalAllowanceLinkFlag(
+          Boolean(link?.connected),
+          link?.currencyCode,
+          auth.currentUser?.uid,
+          link?.studentId ?? null
+        );
       })
       .catch(() => {
         // non-fatal
@@ -407,30 +421,13 @@ export const StudentBudgetManagerView: React.FC = () => {
                     </ThemeButton>
                   ))}
                 </div>
-                {report.summary.student.status === 'active' ? (
-                  <ThemeButton
-                    size="sm"
-                    variant="secondary"
-                    onClick={async () => {
-                      await studentBudgetApi.archiveProfile(report.summary.student.id);
-                      await refreshSelected();
-                    }}
-                  >
-                    Archive Student
-                  </ThemeButton>
-                ) : (
-                  <ThemeButton
-                    size="sm"
-                    variant="secondary"
-                    onClick={async () => {
-                      await studentBudgetApi.restoreProfile(report.summary.student.id);
-                      await refreshSelected();
-                    }}
-                  >
-                    Restore Student
-                  </ThemeButton>
-                )}
               </div>
+
+              {loadingReport && !report && (
+                <ThemeCard className="p-4 text-xs text-[var(--ff-text-secondary)]">
+                  Loading student financial report...
+                </ThemeCard>
+              )}
 
               {detailTab === 'overview' && (() => {
                 const threshold = evaluateBudgetThreshold(
@@ -448,14 +445,29 @@ export const StudentBudgetManagerView: React.FC = () => {
                 const isThisStudentConnected =
                   Boolean(allowanceLink?.connected) &&
                   allowanceLink?.studentId === report.summary.student.id;
-                const pendingQueueCount = loadAllowanceSyncQueue().length;
+                const queueStatus = getAllowanceSyncQueueStatus(auth.currentUser?.uid);
                 const consistency = runIntegrationConsistencyCheck({
                   link: allowanceLink,
                   summary: report.summary,
                   studentExpenses: report.expenses,
                   maExpenses,
-                  pendingQueueCount,
+                  pendingQueueCount: queueStatus.pendingCount,
                 });
+                const connectionStatus = deriveAllowanceConnectionState({
+                  link: allowanceLink,
+                  connecting: linkingAllowance,
+                  pendingCount: queueStatus.pendingCount,
+                  quarantinedCount: queueStatus.quarantinedCount,
+                  consistency: isThisStudentConnected ? consistency : null,
+                });
+                const planStatusLabel =
+                  report.planningMetrics.planStatus === 'expired'
+                    ? 'Period ended — historical summary preserved'
+                    : report.planningMetrics.planStatus === 'upcoming'
+                      ? `Starts in future · ${report.planningMetrics.remainingDaysInPlan} days in plan`
+                      : report.planningMetrics.planStatus === 'ending_today'
+                        ? 'Ends today'
+                        : `${report.planningMetrics.remainingDaysInPlan} days left`;
                 return (
                 <div className="space-y-4">
                   <ThemeCard className="p-3.5 space-y-2">
@@ -468,11 +480,7 @@ export const StudentBudgetManagerView: React.FC = () => {
                             : 'Mode B — Monthly Allocation'}
                         </ThemeBadge>
                         <span className="text-[var(--ff-text-secondary)]">
-                          {report.planningMetrics.planningDurationMonths}m · Ends {report.planningMetrics.planningEndDate} (
-                          {report.planningMetrics.planStatus === 'expired'
-                            ? 'Period ended — historical summary preserved'
-                            : `${report.planningMetrics.remainingDaysInPlan} days left`}
-                          )
+                          {report.planningMetrics.planningDurationMonths}m · Ends {report.planningMetrics.planningEndDate} ({planStatusLabel})
                         </span>
                       </div>
                       <ThemeButton
@@ -557,8 +565,8 @@ export const StudentBudgetManagerView: React.FC = () => {
                         <span className="text-xs font-bold text-[var(--ff-text-primary)]">
                           Monthly Allowance Integration
                         </span>
-                        <ThemeBadge tone={isThisStudentConnected ? 'success' : 'neutral'}>
-                          {isThisStudentConnected ? 'Connected' : 'Not Connected'}
+                        <ThemeBadge tone={connectionStatus.tone}>
+                          {connectionStatus.label}
                         </ThemeBadge>
                         {isThisStudentConnected && (
                           <ThemeBadge tone={consistency.healthy ? 'success' : 'warning'}>
@@ -572,16 +580,24 @@ export const StudentBudgetManagerView: React.FC = () => {
                         )}
                       </div>
                       <div className="flex flex-wrap gap-2">
-                        {pendingQueueCount > 0 && (
+                        {queueStatus.pendingCount > 0 && (
                           <ThemeButton
                             size="sm"
                             variant="secondary"
                             onClick={async () => {
-                              await flushAllowanceSyncQueue();
-                              await refreshSelected(report.summary.student.id);
+                              setErrMsg(null);
+                              try {
+                                await flushAllowanceSyncQueue(
+                                  auth.currentUser?.uid,
+                                  allowanceLink?.studentId || report.summary.student.id
+                                );
+                                await refreshSelected(report.summary.student.id);
+                              } catch (err) {
+                                setErrMsg(err instanceof Error ? err.message : 'Failed to flush offline sync queue');
+                              }
                             }}
                           >
-                            Retry Offline Queue ({pendingQueueCount})
+                            Retry Offline Queue ({queueStatus.pendingCount})
                           </ThemeButton>
                         )}
                         <ThemeButton size="sm" variant="secondary" onClick={handleExportJsonBackup}>
@@ -634,7 +650,7 @@ export const StudentBudgetManagerView: React.FC = () => {
                               try {
                                 const { link } = await studentBudgetApi.disconnectAllowanceLink();
                                 setAllowanceLink(link);
-                                setLocalAllowanceLinkFlag(false, null);
+                                setLocalAllowanceLinkFlag(false, null, auth.currentUser?.uid, null);
                               } catch (err) {
                                 setErrMsg(err instanceof Error ? err.message : 'Failed to disconnect Monthly Allowance');
                               } finally {
@@ -655,7 +671,7 @@ export const StudentBudgetManagerView: React.FC = () => {
                               try {
                                 const { link } = await studentBudgetApi.connectAllowanceLink(report.summary.student.id);
                                 setAllowanceLink(link);
-                                setLocalAllowanceLinkFlag(true, link.currencyCode);
+                                setLocalAllowanceLinkFlag(true, link.currencyCode, auth.currentUser?.uid, link.studentId);
                               } catch (err) {
                                 setErrMsg(err instanceof Error ? err.message : 'Failed to connect Monthly Allowance');
                               } finally {
@@ -707,6 +723,21 @@ export const StudentBudgetManagerView: React.FC = () => {
                     )}
                     {allowanceLink?.lastSyncError && (
                       <div className="text-xs text-rose-400">Sync Error: {allowanceLink.lastSyncError}</div>
+                    )}
+                    {!isThisStudentConnected && (
+                      <div className="text-[11px] text-[var(--ff-text-secondary)]">{connectionStatus.summary}</div>
+                    )}
+                    {queueStatus.quarantinedCount > 0 && (
+                      <div className="text-[11px] text-amber-300">
+                        {queueStatus.quarantinedCount} queued sync item(s) belong to another student profile and are quarantined to prevent cross-profile corruption.
+                      </div>
+                    )}
+                    {isThisStudentConnected && consistency.issues.length > 0 && (
+                      <ul className="text-[11px] text-amber-300 list-disc pl-4 space-y-0.5">
+                        {consistency.issues.map((issue, idx) => (
+                          <li key={idx}>{issue}</li>
+                        ))}
+                      </ul>
                     )}
                   </ThemeCard>
                   {report.alerts.map((al) => (
@@ -760,7 +791,8 @@ export const StudentBudgetManagerView: React.FC = () => {
                         {formatCurrency(report.summary.totalRegularExpensesMinor, report.summary.student.currencyCode)}
                       </div>
                       <div className="text-[11px] text-[var(--ff-text-muted)]">
-                        Remaining total: {formatCurrency(report.summary.totalRemainingMoneyMinor, report.summary.student.currencyCode)}
+                        Remaining total: {formatCurrency(report.summary.totalRemainingMoneyMinor, report.summary.student.currencyCode)} · Spendable after reserve:{' '}
+                        {formatCurrency(report.summary.spendableAfterReserveMinor, report.summary.student.currencyCode)}
                       </div>
                     </ThemeCard>
                     <ThemeCard className="p-3.5">
@@ -768,21 +800,24 @@ export const StudentBudgetManagerView: React.FC = () => {
                         {report.summary.currentMonthKey} Base + Carry Forward
                       </div>
                       <div className="text-lg font-extrabold text-[var(--ff-text-primary)]">
-                        {formatCurrency(report.summary.currentMonthFundedMinor, report.summary.student.currencyCode)}
+                        {formatCurrency(
+                          report.summary.currentMonthFundedMinor + report.summary.currentMonthCarryForwardMinor,
+                          report.summary.student.currencyCode
+                        )}
                       </div>
                       <div className="text-[11px] text-cyan-400">
-                        Carry forward: +{formatCurrency(report.summary.currentMonthCarryForwardMinor, report.summary.student.currencyCode)}
+                        Base: {formatCurrency(report.summary.currentMonthFundedMinor, report.summary.student.currencyCode)} · Carry: +{formatCurrency(report.summary.currentMonthCarryForwardMinor, report.summary.student.currencyCode)}
                       </div>
                     </ThemeCard>
                     <ThemeCard className="p-3.5">
                       <div className="text-[11px] text-[var(--ff-text-secondary)]">
-                        {report.summary.currentMonthKey} Available / Spent
+                        {report.summary.currentMonthKey} Unspent Balance
                       </div>
                       <div className="text-lg font-extrabold text-emerald-400">
                         {formatCurrency(report.summary.currentMonthUnspentMinor, report.summary.student.currencyCode)}
                       </div>
                       <div className="text-[11px] text-[var(--ff-text-muted)]">
-                        Available: {formatCurrency(report.summary.currentMonthFundedMinor + report.summary.currentMonthCarryForwardMinor, report.summary.student.currencyCode)} · Spent: {formatCurrency(report.summary.currentMonthExpensesMinor, report.summary.student.currencyCode)}
+                        Spendable: {formatCurrency(report.summary.currentMonthSpendableMinor, report.summary.student.currencyCode)} · Spent: {formatCurrency(report.summary.currentMonthExpensesMinor, report.summary.student.currencyCode)}
                       </div>
                     </ThemeCard>
                     <ThemeCard className="p-3.5">
@@ -791,7 +826,7 @@ export const StudentBudgetManagerView: React.FC = () => {
                         {formatCurrency(report.summary.nextMonthProjectedBudgetMinor, report.summary.student.currencyCode)}
                       </div>
                       <div className="text-[11px] text-[var(--ff-text-muted)]">
-                        Protected future: {formatCurrency(report.summary.protectedFutureFundsMinor, report.summary.student.currencyCode)} · Savings: {formatCurrency(report.summary.savingsBalanceMinor, report.summary.student.currencyCode)}
+                        Reserve: {formatCurrency(report.summary.emergencyReserveMinor, report.summary.student.currencyCode)} · Future: {formatCurrency(report.summary.protectedFutureFundsMinor, report.summary.student.currencyCode)} · Savings: {formatCurrency(report.summary.savingsBalanceMinor, report.summary.student.currencyCode)}
                       </div>
                     </ThemeCard>
                   </div>
@@ -801,6 +836,7 @@ export const StudentBudgetManagerView: React.FC = () => {
 
               {detailTab === 'funding' && (
                 <FundingAndReceiptsPanel
+                  key={report.summary.student.id}
                   studentId={report.summary.student.id}
                   currencyCode={report.summary.student.currencyCode}
                   activePlan={report.summary.activePlan}
@@ -843,6 +879,7 @@ export const StudentBudgetManagerView: React.FC = () => {
 
               {detailTab === 'periods' && (
                 <PeriodsAndExpensesPanel
+                  key={report.summary.student.id}
                   currencyCode={report.summary.student.currencyCode}
                   periods={report.periods}
                   expenses={report.expenses}
@@ -883,6 +920,7 @@ export const StudentBudgetManagerView: React.FC = () => {
 
               {detailTab === 'recurring' && (
                 <RecurringAndForecastPanel
+                  key={report.summary.student.id}
                   currencyCode={report.summary.student.currencyCode}
                   summary={report.summary}
                   forecast={report.forecast}
@@ -913,6 +951,7 @@ export const StudentBudgetManagerView: React.FC = () => {
 
               {detailTab === 'savings' && (
                 <SavingsAndHistoryPanel
+                  key={report.summary.student.id}
                   currencyCode={report.summary.student.currencyCode}
                   savingsBalanceMinor={report.summary.savingsBalanceMinor}
                   isAllowanceLinked={Boolean(allowanceLink?.connected && allowanceLink.studentId === report.summary.student.id)}

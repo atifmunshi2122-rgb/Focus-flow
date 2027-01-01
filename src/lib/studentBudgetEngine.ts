@@ -222,6 +222,24 @@ export function computeSavingsBalance(movements: readonly SavingsMovement[]): nu
   return balance;
 }
 
+export function selectSingleActivePlan(
+  plans: readonly FundingPlan[],
+  studentId?: string
+): FundingPlan | null {
+  const active = plans.filter(
+    (p) => p.status === 'active' && (studentId === undefined || p.studentId === studentId)
+  );
+  if (active.length === 0) return null;
+  if (active.length === 1) return active[0];
+  return [...active].sort((a, b) => {
+    const uCmp = (b.updatedAt || '').localeCompare(a.updatedAt || '');
+    if (uCmp !== 0) return uCmp;
+    const cCmp = (b.createdAt || '').localeCompare(a.createdAt || '');
+    if (cCmp !== 0) return cCmp;
+    return b.id.localeCompare(a.id);
+  })[0];
+}
+
 export function computeStudentSummary(params: {
   student: StudentProfile;
   plans: readonly FundingPlan[];
@@ -232,8 +250,7 @@ export function computeStudentSummary(params: {
   currentMonthKey: string;
 }): StudentDashboardSummary {
   const { student, plans, receipts, periods, savingsMovements, currentMonthKey } = params;
-  const activePlan =
-    plans.find((p) => p.studentId === student.id && p.status === 'active') ?? null;
+  const activePlan = selectSingleActivePlan(plans, student.id);
 
   const activeReceipts = receipts.filter((r) => r.studentId === student.id && !r.reversedAt);
   const totalReceivedMinor = activeReceipts.reduce((s, r) => s + r.receivedAmountMinor, 0);

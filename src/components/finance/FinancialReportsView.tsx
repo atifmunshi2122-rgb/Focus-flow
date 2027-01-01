@@ -12,6 +12,10 @@ import {
   exportSpecificFinancialReportCsv,
   openPrintableSpecificFinancialReport,
 } from '../../lib/exportReports.ts';
+import {
+  computePeriodFinancialBreakdown,
+  getOrdinarySpendingPaise,
+} from '../../lib/loanClassificationEngine.ts';
 import type {
   Bill,
   ExpenseTransaction,
@@ -73,10 +77,12 @@ export const FinancialReportsView: React.FC = () => {
   const categoryRows = useMemo(() => {
     const map = new Map<string, { name: string; count: number; totalPaise: number }>();
     for (const e of activeExpenses) {
+      const ordinary = getOrdinarySpendingPaise(e);
+      if (ordinary <= 0) continue;
       const name = e.categoryName || e.categoryId || 'Uncategorized';
       const cur = map.get(name) || { name, count: 0, totalPaise: 0 };
       cur.count += 1;
-      cur.totalPaise += e.amountPaise;
+      cur.totalPaise += ordinary;
       map.set(name, cur);
     }
     return Array.from(map.values()).sort((a, b) => b.totalPaise - a.totalPaise);
@@ -85,11 +91,13 @@ export const FinancialReportsView: React.FC = () => {
     const spentByCat = new Map<string, number>();
     let monthTotalPaise = 0;
     for (const e of monthlyExpenses) {
-      monthTotalPaise += e.amountPaise;
+      const ordinary = getOrdinarySpendingPaise(e);
+      if (ordinary <= 0) continue;
+      monthTotalPaise += ordinary;
       const catKey = e.categoryId || e.categoryName || 'Uncategorized';
-      spentByCat.set(catKey, (spentByCat.get(catKey) || 0) + e.amountPaise);
+      spentByCat.set(catKey, (spentByCat.get(catKey) || 0) + ordinary);
       if (e.categoryName && e.categoryName !== catKey) {
-        spentByCat.set(e.categoryName, (spentByCat.get(e.categoryName) || 0) + e.amountPaise);
+        spentByCat.set(e.categoryName, (spentByCat.get(e.categoryName) || 0) + ordinary);
       }
     }
     const rows: Array<{ id: string; label: string; spentPaise: number; budgetPaise: number }> = [];
@@ -144,9 +152,13 @@ export const FinancialReportsView: React.FC = () => {
     }
   };
 
-  const totalInflow = activeIncomes.reduce((s, i) => s + i.amountPaise, 0);
-  const totalOutflow = activeExpenses.reduce((s, e) => s + e.amountPaise, 0);
-  const netBalance = totalInflow - totalOutflow;
+  const periodBreakdown = useMemo(
+    () => computePeriodFinancialBreakdown(activeExpenses, activeIncomes),
+    [activeExpenses, activeIncomes]
+  );
+  const totalInflow = periodBreakdown.earnedIncomePaise;
+  const totalOutflow = periodBreakdown.ordinarySpendingPaise;
+  const netBalance = periodBreakdown.netCashBalancePaise;
 
   return (
     <div className="flex flex-col" style={{ gap: 'var(--ff-section-gap)' }}>

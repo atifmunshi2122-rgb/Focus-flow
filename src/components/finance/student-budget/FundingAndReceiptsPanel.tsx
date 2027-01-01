@@ -547,7 +547,9 @@ export const FundingAndReceiptsPanel: React.FC<Props> = ({
             </ThemeButton>
           </form>
 
-          {commitments.length > 0 && (
+          {commitments.length === 0 ? (
+            <div className="text-xs text-[var(--ff-text-secondary)]">No fixed commitments added yet.</div>
+          ) : (
             <div className="space-y-1.5">
               {commitments.map((c) => (
                 <div

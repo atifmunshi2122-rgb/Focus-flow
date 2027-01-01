@@ -438,7 +438,7 @@ export const SavingsAndHistoryPanel: React.FC<Props> = ({
             <h4 className="text-sm font-bold text-[var(--ff-text-primary)]">Financial Reports</h4>
             <ThemeBadge tone={summary.reconciliationDiffMinor === 0 ? 'success' : 'danger'}>
               {summary.reconciliationDiffMinor === 0
-                ? 'Reconciled (₹0.00 diff)'
+                ? `Reconciled (${formatCurrency(0, currencyCode)} diff)`
                 : `Diff: ${formatCurrency(summary.reconciliationDiffMinor, currencyCode)}`}
             </ThemeBadge>
           </div>
@@ -631,12 +631,16 @@ export const SavingsAndHistoryPanel: React.FC<Props> = ({
           <h4 className="text-sm font-bold text-[var(--ff-text-primary)]">Audit History ({auditEvents.length})</h4>
         </div>
         <div className="space-y-1 max-h-52 overflow-y-auto">
-          {auditEvents.map((ev) => (
-            <div key={ev.id} className="flex items-center justify-between gap-2 text-xs p-2 rounded bg-[var(--ff-surface-elevated)]">
-              <span className="text-[var(--ff-text-primary)]">{ev.summary}</span>
-              <span className="text-[var(--ff-text-muted)] shrink-0">{ev.createdAt.slice(0, 16).replace('T', ' ')}</span>
-            </div>
-          ))}
+          {auditEvents.length === 0 ? (
+            <div className="text-xs text-[var(--ff-text-secondary)]">No audit events recorded yet.</div>
+          ) : (
+            auditEvents.map((ev) => (
+              <div key={ev.id} className="flex items-center justify-between gap-2 text-xs p-2 rounded bg-[var(--ff-surface-elevated)]">
+                <span className="text-[var(--ff-text-primary)]">{ev.summary}</span>
+                <span className="text-[var(--ff-text-muted)] shrink-0">{ev.createdAt.slice(0, 16).replace('T', ' ')}</span>
+              </div>
+            ))
+          )}
         </div>
       </ThemeCard>
     </div>

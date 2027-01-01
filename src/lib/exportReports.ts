@@ -10,6 +10,7 @@ import type {
 } from '../types/index.ts';
 import { formatCurrency } from './currency.ts';
 import { DEFAULT_TIMEZONE, addDays, getTodayDateString } from './dateTime.ts';
+import { getOrdinarySpendingPaise } from './loanClassificationEngine.ts';
 
 export function escapeCsvCell(value: unknown): string {
   const raw = value === null || value === undefined ? '' : String(value);
@@ -46,7 +47,16 @@ export function exportFinanceCsv(input: {
   expenses: ExpenseTransaction[];
   bills: Bill[];
 }): void {
-  const headers = ['Record Type', 'Date', 'Title / Source', 'Category', 'Status / Method', 'Amount (INR)'];
+  const headers = [
+    'Record Type',
+    'Date',
+    'Title / Source',
+    'Category',
+    'Status / Method',
+    'Transaction Kind',
+    'Amount',
+    'Ordinary Spending',
+  ];
   const rows: Array<Array<unknown>> = [
     ...input.incomes
       .filter((i) => !i.deletedAt)
@@ -56,7 +66,9 @@ export function exportFinanceCsv(input: {
         i.source,
         i.category,
         i.notes || 'Credited',
+        'income',
         (i.amountPaise / 100).toFixed(2),
+        '0.00',
       ]),
     ...input.expenses
       .filter((e) => !e.deletedAt)
@@ -66,7 +78,9 @@ export function exportFinanceCsv(input: {
         e.description,
         e.categoryName || e.categoryId,
         e.paymentMethod,
+        e.transactionKind || 'expense',
         (-e.amountPaise / 100).toFixed(2),
+        (getOrdinarySpendingPaise(e) / 100).toFixed(2),
       ]),
     ...input.bills
       .filter((b) => !b.deletedAt)
@@ -76,7 +90,9 @@ export function exportFinanceCsv(input: {
         b.name,
         b.categoryName || b.categoryId,
         b.status,
+        'bill',
         (b.amountPaise / 100).toFixed(2),
+        '0.00',
       ]),
   ];
   const dateStamp = getTodayDateString(DEFAULT_TIMEZONE);
@@ -399,10 +415,12 @@ export function exportSpecificFinancialReportCsv(input: SpecificReportInput): vo
       const catMap: Record<string, { name: string; categoryId: string; spent: number; count: number }> = {};
       const thisMonthExp = activeExpenses.filter((e) => e.date.startsWith(currMonthKey));
       for (const exp of thisMonthExp) {
+        const ordinary = getOrdinarySpendingPaise(exp);
+        if (ordinary <= 0) continue;
         const catId = exp.categoryId || exp.categoryName || 'General';
         const name = exp.categoryName || exp.categoryId || 'General';
         catMap[catId] = catMap[catId] || { name, categoryId: catId, spent: 0, count: 0 };
-        catMap[catId].spent += exp.amountPaise;
+        catMap[catId].spent += ordinary;
         catMap[catId].count += 1;
       }
       rows = Object.values(catMap).map((data) => {
@@ -434,7 +452,7 @@ export function exportSpecificFinancialReportCsv(input: SpecificReportInput): vo
       headers = ['Budget Target', `Allocated Cap (${currencyCode})`, `Spent This Month (${currencyCode})`, `Remaining Headroom (${currencyCode})`, 'Utilization (%)'];
       const spentThisMonth = activeExpenses
         .filter((e) => e.date.startsWith(currMonthKey))
-        .reduce((s, e) => s + e.amountPaise, 0);
+        .reduce((s, e) => s + getOrdinarySpendingPaise(e), 0);
       const cap = monthlyBudgetPaise || 0;
       const remaining = Math.max(0, cap - spentThisMonth);
       const util = cap > 0 ? `${Math.round((spentThisMonth / cap) * 100)}%` : 'N/A';
@@ -445,7 +463,7 @@ export function exportSpecificFinancialReportCsv(input: SpecificReportInput): vo
             (e) => e.date.startsWith(currMonthKey) && (e.categoryId === catId || e.categoryName === catId)
           );
           const catName = matching.find((e) => e.categoryName)?.categoryName || catId;
-          const catSpent = matching.reduce((s, e) => s + e.amountPaise, 0);
+          const catSpent = matching.reduce((s, e) => s + getOrdinarySpendingPaise(e), 0);
           const catRemain = Math.max(0, catCap - catSpent);
           const catUtil = catCap > 0 ? `${Math.round((catSpent / catCap) * 100)}%` : 'N/A';
           rows.push([`Category: ${catName}`, (catCap / 100).toFixed(2), (catSpent / 100).toFixed(2), (catRemain / 100).toFixed(2), catUtil]);

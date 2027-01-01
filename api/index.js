@@ -28279,9 +28279,23 @@ function computeSavingsBalance(movements) {
   }
   return balance;
 }
+function selectSingleActivePlan(plans, studentId) {
+  const active = plans.filter(
+    (p) => p.status === "active" && (studentId === void 0 || p.studentId === studentId)
+  );
+  if (active.length === 0) return null;
+  if (active.length === 1) return active[0];
+  return [...active].sort((a, b) => {
+    const uCmp = (b.updatedAt || "").localeCompare(a.updatedAt || "");
+    if (uCmp !== 0) return uCmp;
+    const cCmp = (b.createdAt || "").localeCompare(a.createdAt || "");
+    if (cCmp !== 0) return cCmp;
+    return b.id.localeCompare(a.id);
+  })[0];
+}
 function computeStudentSummary(params) {
   const { student, plans, receipts, periods, savingsMovements, currentMonthKey } = params;
-  const activePlan = plans.find((p) => p.studentId === student.id && p.status === "active") ?? null;
+  const activePlan = selectSingleActivePlan(plans, student.id);
   const activeReceipts = receipts.filter((r) => r.studentId === student.id && !r.reversedAt);
   const totalReceivedMinor = activeReceipts.reduce((s, r) => s + r.receivedAmountMinor, 0);
   const totalOneTimeExpensesMinor = activeReceipts.reduce(
@@ -29496,7 +29510,7 @@ var StudentBudgetService = class {
       });
       const currentMonthKey = getCurrentMonthKey(student.timezone);
       const plans = await tx.listPlans(ownerUid, studentId);
-      const activePlan = plans.find((p) => p.status === "active") ?? null;
+      const activePlan = selectSingleActivePlan(plans, studentId);
       const [existingPeriods, periodDocs] = await Promise.all([
         tx.listPeriods(ownerUid, studentId),
         Promise.all(allocations.map((a) => tx.getPeriod(ownerUid, studentId, a.monthKey)))
