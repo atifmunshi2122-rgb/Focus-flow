@@ -109,7 +109,10 @@ export const GoogleCalendarSyncPanel: React.FC<GoogleCalendarSyncPanelProps> = (
     try {
       let savedPrefs: Partial<GoogleCalendarConnectionStatus> = {};
       try {
-        const raw = localStorage.getItem(`ff_gcal_prefs_${user?.id || 'guest'}`);
+        const uidKey = user?.id || 'usr_guest';
+        const raw =
+          localStorage.getItem(`focusflow_gcal_prefs_${uidKey}`) ||
+          localStorage.getItem(`ff_gcal_prefs_${user?.id || 'guest'}`);
         if (raw) savedPrefs = JSON.parse(raw) as Partial<GoogleCalendarConnectionStatus>;
       } catch {
         // ignore storage parse errors

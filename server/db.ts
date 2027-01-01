@@ -170,6 +170,7 @@ export interface FocusSession {
   source?: 'live_timer' | 'expired_recovery' | 'stopwatch' | 'manual_log' | 'import' | 'unverified_direct' | string | null;
   serverStartedAt?: string | null;
   serverVerified?: boolean;
+  pomodoroCounted?: boolean;
   durationMinutes: number;
   durationSeconds: number;
   actualDurationSeconds?: number;

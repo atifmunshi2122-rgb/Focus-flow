@@ -226,6 +226,62 @@ const MainContent: React.FC = () => {
   const [quickActionInitialDate, setQuickActionInitialDate] = useState<string | undefined>(undefined);
   const [quickActionContext, setQuickActionContext] = useState<'global' | 'finance' | 'calendar'>('global');
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const mobileMoreDrawerRef = useRef<HTMLDivElement | null>(null);
+  const mobileMorePreviousFocusRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (mobileMoreOpen) {
+      mobileMorePreviousFocusRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const rafId = window.requestAnimationFrame(() => {
+        const container = mobileMoreDrawerRef.current;
+        if (!container) return;
+        const focusable = container.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        );
+        if (focusable.length > 0) {
+          focusable[0].focus();
+        } else {
+          container.focus();
+        }
+      });
+
+      const handleTrapKeyDown = (e: KeyboardEvent) => {
+        if (e.key !== 'Tab') return;
+        const container = mobileMoreDrawerRef.current;
+        if (!container) return;
+        const focusable = Array.from(
+          container.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter((el) => el.offsetParent !== null);
+        if (focusable.length === 0) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (e.shiftKey) {
+          if (document.activeElement === first || !container.contains(document.activeElement)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (document.activeElement === last || !container.contains(document.activeElement)) {
+          e.preventDefault();
+          first.focus();
+        }
+      };
+
+      document.addEventListener('keydown', handleTrapKeyDown);
+      return () => {
+        window.cancelAnimationFrame(rafId);
+        document.removeEventListener('keydown', handleTrapKeyDown);
+      };
+    }
+
+    const prev = mobileMorePreviousFocusRef.current;
+    if (prev && prev.isConnected) {
+      prev.focus();
+    }
+    mobileMorePreviousFocusRef.current = null;
+  }, [mobileMoreOpen]);
   const [guestBannerDismissed, setGuestBannerDismissed] = useState(false);
   const gameModeUid = firebaseUser?.uid || user?.id || 'usr_guest';
   const [gameModeEnabled, setGameModeEnabled] = useState(() =>
@@ -527,13 +583,15 @@ const MainContent: React.FC = () => {
         }
       }
 
-      // If user is currently typing in an input field or an overlay modal is open, do not trigger single-key shortcuts
+      // If user is currently typing in an input field or an overlay modal/drawer is open, do not trigger single-key shortcuts
       if (
         isFormElement(document.activeElement) ||
         quickActionOpen ||
         quickCaptureOpen ||
         keyboardShortcutsGuideOpen ||
-        confirmDialogState?.isOpen
+        confirmDialogState?.isOpen ||
+        mobileMoreOpen ||
+        mobileOpen
       ) {
         return;
       }
@@ -1124,6 +1182,8 @@ const MainContent: React.FC = () => {
           )}
           {mobileMoreOpen && (
             <motion.div
+              ref={mobileMoreDrawerRef}
+              tabIndex={-1}
               key="mobile-more-drawer"
               role="dialog"
               aria-modal="true"

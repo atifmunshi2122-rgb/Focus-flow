@@ -823,7 +823,7 @@ export class GoogleCalendarService {
       const rawDb = dbService.getRaw() as any;
       const localExams = (rawDb.studyExams || []).filter((e: any) => e.userId === userId && !e.deletedAt);
       const localRevs = (rawDb.studyRevisions || []).filter(
-        (r: any) => r.userId === userId && !r.deletedAt && r.status !== 'completed'
+        (r: any) => r.userId === userId && !r.deletedAt && r.status !== 'completed' && r.completed !== true
       );
       for (const exam of localExams) {
         const ymd = String(exam.examDate || exam.date || '').slice(0, 10);
@@ -837,11 +837,13 @@ export class GoogleCalendarService {
         }
       }
       for (const rev of localRevs as any[]) {
-        const ymd = String(rev.nextReviewDate || rev.dueDate || rev.scheduledDate || '').slice(0, 10);
+        const ymd = String(
+          rev.nextRevisionAt || rev.nextReviewDate || rev.dueDate || rev.scheduledDate || ''
+        ).slice(0, 10);
         if (parseDateString(ymd)) {
           studyDeadlines.push({
             sourceId: `rev_${rev.id}`,
-            title: `[Revision] ${rev.topicTitle || rev.title || 'Spaced Repetition Due'}`,
+            title: `[Revision] ${rev.topicTitle || rev.topicName || rev.title || 'Spaced Repetition Due'}`,
             dateYmd: ymd,
             description: `FocusFlow Spaced Repetition Deadline\nID: ${rev.id}`,
           });
@@ -889,12 +891,14 @@ export class GoogleCalendarService {
           }
           for (const d of revsSnap?.docs || []) {
             const rev = d.data();
-            if (rev?.deletedAt || rev?.status === 'completed') continue;
-            const ymd = String(rev.dueDate || rev.scheduledDate || '').slice(0, 10);
+            if (rev?.deletedAt || rev?.status === 'completed' || rev?.completed === true) continue;
+            const ymd = String(
+              rev.nextRevisionAt || rev.nextReviewDate || rev.dueDate || rev.scheduledDate || ''
+            ).slice(0, 10);
             if (parseDateString(ymd)) {
               nextDeadlines.push({
                 sourceId: `rev_${rev.id || d.id}`,
-                title: `[Revision] ${rev.topicTitle || rev.title || 'Spaced Repetition Due'}`,
+                title: `[Revision] ${rev.topicTitle || rev.topicName || rev.title || 'Spaced Repetition Due'}`,
                 dateYmd: ymd,
                 description: `FocusFlow Spaced Repetition Deadline\nID: ${rev.id || d.id}`,
               });
@@ -919,6 +923,63 @@ export class GoogleCalendarService {
     let updated = 0;
     let removed = 0;
 
+    const upsertManagedEvent = async (params: {
+      linkKey: string;
+      sourceType: CalendarEventLink['sourceType'];
+      existingLink?: CalendarEventLink;
+      checksum: string;
+      eventPayload: {
+        summary: string;
+        description: string;
+        start: { date?: string; dateTime?: string; timeZone?: string };
+        end: { date?: string; dateTime?: string; timeZone?: string };
+      };
+    }) => {
+      const { linkKey, sourceType, existingLink, checksum, eventPayload } = params;
+      if (!existingLink) {
+        const created = await this.createEvent(userId, { ...eventPayload, calendarId });
+        await linksRef.doc(linkKey).set({
+          sourceId: linkKey,
+          sourceType,
+          googleEventId: created.id,
+          calendarId,
+          lastSyncedAt: new Date().toISOString(),
+          checksum,
+          managePolicy: 'focusflow_managed',
+        });
+        synced++;
+        return;
+      }
+
+      if (existingLink.calendarId && existingLink.calendarId !== calendarId) {
+        // Target calendar changed: create in new calendar first, update mapping, then delete old event
+        const created = await this.createEvent(userId, { ...eventPayload, calendarId });
+        await linksRef.doc(existingLink.sourceId).set({
+          sourceId: existingLink.sourceId,
+          sourceType,
+          googleEventId: created.id,
+          calendarId,
+          lastSyncedAt: new Date().toISOString(),
+          checksum,
+          managePolicy: 'focusflow_managed',
+        });
+        await this.deleteEvent(userId, existingLink.googleEventId, existingLink.calendarId).catch(
+          () => undefined
+        );
+        updated++;
+        return;
+      }
+
+      if (existingLink.checksum !== checksum) {
+        await this.updateEvent(userId, existingLink.googleEventId, { ...eventPayload, calendarId });
+        await linksRef.doc(existingLink.sourceId).update({
+          checksum,
+          lastSyncedAt: new Date().toISOString(),
+        });
+        updated++;
+      }
+    };
+
     // 1. Sync Active Tasks with Due Dates
     for (const task of tasks) {
       if (!task.dueDate) continue;
@@ -936,51 +997,21 @@ export class GoogleCalendarService {
         .update(`${title}|${dueDateYmd}|${endDateYmd}|${status}|${priority}`)
         .digest('hex');
 
-      const existingLink = linkMap.get(task.id);
-
-      if (!existingLink) {
-        // Create new event
-        try {
-          const created = await this.createEvent(userId, {
+      try {
+        await upsertManagedEvent({
+          linkKey: task.id,
+          sourceType: 'task',
+          existingLink: linkMap.get(task.id),
+          checksum,
+          eventPayload: {
             summary: title,
             description,
             start: { date: dueDateYmd },
             end: { date: endDateYmd },
-            calendarId,
-          });
-
-          await linksRef.doc(task.id).set({
-            sourceId: task.id,
-            sourceType: 'task',
-            googleEventId: created.id,
-            calendarId,
-            lastSyncedAt: new Date().toISOString(),
-            checksum,
-            managePolicy: 'focusflow_managed',
-          });
-          synced++;
-        } catch (err) {
-          console.warn(`[GoogleCalendarSync] Failed to create event for task ${task.id}:`, err);
-        }
-      } else if (existingLink.checksum !== checksum) {
-        // Update existing event
-        try {
-          await this.updateEvent(userId, existingLink.googleEventId, {
-            summary: title,
-            description,
-            start: { date: dueDateYmd },
-            end: { date: endDateYmd },
-            calendarId,
-          });
-
-          await linksRef.doc(task.id).update({
-            checksum,
-            lastSyncedAt: new Date().toISOString(),
-          });
-          updated++;
-        } catch (err) {
-          console.warn(`[GoogleCalendarSync] Failed to update event for task ${task.id}:`, err);
-        }
+          },
+        });
+      } catch (err) {
+        console.warn(`[GoogleCalendarSync] Failed to sync event for task ${task.id}:`, err);
       }
     }
 
@@ -1070,47 +1101,21 @@ export class GoogleCalendarService {
       const linkKey = `tb_${block.id}`;
       const existingLink = linkMap.get(linkKey) || linkMap.get(block.id);
 
-      if (!existingLink) {
-        try {
-          const created = await this.createEvent(userId, {
+      try {
+        await upsertManagedEvent({
+          linkKey,
+          sourceType: 'timeblock',
+          existingLink,
+          checksum,
+          eventPayload: {
             summary: title,
             description,
             start: { dateTime: startIso, timeZone: userTimezone },
             end: { dateTime: endIso, timeZone: userTimezone },
-            calendarId,
-          });
-
-          await linksRef.doc(linkKey).set({
-            sourceId: linkKey,
-            sourceType: 'timeblock',
-            googleEventId: created.id,
-            calendarId,
-            lastSyncedAt: new Date().toISOString(),
-            checksum,
-            managePolicy: 'focusflow_managed',
-          });
-          synced++;
-        } catch (err) {
-          console.warn(`[GoogleCalendarSync] Failed to create event for time block ${block.id}:`, err);
-        }
-      } else if (existingLink.checksum !== checksum) {
-        try {
-          await this.updateEvent(userId, existingLink.googleEventId, {
-            summary: title,
-            description,
-            start: { dateTime: startIso, timeZone: userTimezone },
-            end: { dateTime: endIso, timeZone: userTimezone },
-            calendarId,
-          });
-
-          await linksRef.doc(existingLink.sourceId).update({
-            checksum,
-            lastSyncedAt: new Date().toISOString(),
-          });
-          updated++;
-        } catch (err) {
-          console.warn(`[GoogleCalendarSync] Failed to update event for time block ${block.id}:`, err);
-        }
+          },
+        });
+      } catch (err) {
+        console.warn(`[GoogleCalendarSync] Failed to sync event for time block ${block.id}:`, err);
       }
     }
 
@@ -1121,46 +1126,21 @@ export class GoogleCalendarService {
         .createHash('sha256')
         .update(`${item.title}|${item.dateYmd}|${endDateYmd}|${item.description}`)
         .digest('hex');
-      const existingLink = linkMap.get(item.sourceId);
-      if (!existingLink) {
-        try {
-          const created = await this.createEvent(userId, {
+      try {
+        await upsertManagedEvent({
+          linkKey: item.sourceId,
+          sourceType: 'study_plan',
+          existingLink: linkMap.get(item.sourceId),
+          checksum,
+          eventPayload: {
             summary: item.title,
             description: item.description,
             start: { date: item.dateYmd },
             end: { date: endDateYmd },
-            calendarId,
-          });
-          await linksRef.doc(item.sourceId).set({
-            sourceId: item.sourceId,
-            sourceType: 'study_plan',
-            googleEventId: created.id,
-            calendarId,
-            lastSyncedAt: new Date().toISOString(),
-            checksum,
-            managePolicy: 'focusflow_managed',
-          });
-          synced++;
-        } catch (err) {
-          console.warn(`[GoogleCalendarSync] Failed to create study deadline event ${item.sourceId}:`, err);
-        }
-      } else if (existingLink.checksum !== checksum) {
-        try {
-          await this.updateEvent(userId, existingLink.googleEventId, {
-            summary: item.title,
-            description: item.description,
-            start: { date: item.dateYmd },
-            end: { date: endDateYmd },
-            calendarId,
-          });
-          await linksRef.doc(existingLink.sourceId).update({
-            checksum,
-            lastSyncedAt: new Date().toISOString(),
-          });
-          updated++;
-        } catch (err) {
-          console.warn(`[GoogleCalendarSync] Failed to update study deadline event ${item.sourceId}:`, err);
-        }
+          },
+        });
+      } catch (err) {
+        console.warn(`[GoogleCalendarSync] Failed to sync study deadline event ${item.sourceId}:`, err);
       }
     }
 

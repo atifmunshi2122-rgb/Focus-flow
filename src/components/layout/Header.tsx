@@ -9,6 +9,7 @@ import { MOTION_DURATION, MOTION_EASING } from '../../theme/motionTokens.ts';
 import { NotificationCenter } from '../common/NotificationCenter.tsx';
 import { AmbientMixerPopover } from '../common/AmbientMixerPopover.tsx';
 import { GameModeToggle } from '../../features/gamification/gameMode/GameModeToggle.tsx';
+import { getNavigationItem, NAV_AREAS } from '../../config/navigationConfig.ts';
 import type { QuickActionType } from '../common/QuickActionModal.tsx';
 import {
   Menu,
@@ -120,122 +121,11 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
     return () => window.removeEventListener('scroll', onScroll);
   }, []);
 
-  const tabLabels: Record<string, string> = {
-    dashboard: 'Executive Dashboard',
-    calendar: 'Productivity Calendar',
-    focus: 'Focus & Pomodoro Timer',
-    clock: 'Real Clock & World Time',
-    wellbeing: 'Digital Wellbeing 2.0',
-    timeblocks: 'Daily Time-Block Planner',
-    tasks: 'Task Management',
-    habits: 'Habit Tracker & Streaks',
-    fitness: 'Fitness & Home Workout',
-    diary: 'Personal Diary OS',
-    environment_studio: 'Personal Environment Studio',
-    ai_command: 'AI Command Center',
-    opportunity_os: 'Opportunity OS',
-    mistake_memory: 'Mistake Memory OS',
-    personal_memory: 'Personal Memory OS',
-    study: 'Study & Academic Management',
-    leaderboard: 'Study Leaderboard & Squads',
-    gamification: 'Study RPG & XP',
-    hunter_system: 'Hunter System',
-    achievement_passport: 'Achievement Passport',
-    social: 'Social & Squads',
-    planner: 'Smart Planner',
-    my_home: 'My Home 3D',
-    avatar_studio: '3D Avatar Studio',
-    finance: 'Financial Command',
-    transactions: 'Transaction Ledger',
-    bills: 'Bills & Payments Tracker',
-    envelopes: 'Envelope Budgets',
-    subscriptions: 'Recurring Subscriptions',
-    analytics: 'Visual Intelligence & Reports',
-    exports: 'Export Center',
-    recovery: 'Data Recovery Center',
-    settings: 'Settings & Theme Studio',
-    vaults: 'Couple Shared Vaults',
-    sheet_hub: 'Universal Sheet Sync Hub',
-    career: 'Career OS & DSA Tracker',
-  };
-
-  const mobileTabLabels: Record<string, string> = {
-    dashboard: 'Dashboard',
-    calendar: 'Calendar',
-    focus: 'Focus Timer',
-    clock: 'Real Clock',
-    wellbeing: 'Wellbeing',
-    timeblocks: 'Time Blocks',
-    tasks: 'Tasks',
-    habits: 'Habits',
-    fitness: 'Fitness',
-    diary: 'Diary',
-    environment_studio: 'Environments',
-    ai_command: 'AI Command',
-    opportunity_os: 'Opportunities',
-    mistake_memory: 'Mistakes',
-    personal_memory: 'Memory',
-    study: 'Study OS',
-    leaderboard: 'Leaderboard',
-    gamification: 'Study RPG',
-    hunter_system: 'Hunter',
-    achievement_passport: 'Passport',
-    social: 'Social',
-    planner: 'Planner',
-    my_home: 'My Home',
-    avatar_studio: 'Avatar Studio',
-    finance: 'Finance',
-    transactions: 'Transactions',
-    bills: 'Bills',
-    envelopes: 'Envelopes',
-    subscriptions: 'Subscriptions',
-    analytics: 'Analytics',
-    exports: 'Exports',
-    recovery: 'Recovery',
-    settings: 'Settings',
-    vaults: 'Vaults',
-    sheet_hub: 'Sheet Hub',
-    career: 'Career OS',
-  };
-
-  const tabSectionMap: Record<string, string> = {
-    dashboard: 'Overview',
-    calendar: 'Overview',
-    focus: 'Focus Lab',
-    clock: 'Focus Lab',
-    wellbeing: 'Focus Lab',
-    timeblocks: 'Focus Lab',
-    tasks: 'Focus Lab',
-    habits: 'Focus Lab',
-    fitness: 'Focus Lab',
-    diary: 'Focus Lab',
-    environment_studio: 'Workspace',
-    ai_command: 'Intelligence',
-    opportunity_os: 'Career & Study',
-    mistake_memory: 'Focus Lab',
-    personal_memory: 'Focus Lab',
-    study: 'Academics & Focus',
-    leaderboard: 'Academics & Focus',
-    gamification: 'Academics & Focus',
-    hunter_system: 'Gamification & Worlds',
-    achievement_passport: 'Gamification & Worlds',
-    social: 'Academics & Focus',
-    planner: 'Focus Lab',
-    my_home: 'Overview',
-    avatar_studio: 'Preferences',
-    finance: 'Wealth Command',
-    transactions: 'Wealth Command',
-    bills: 'Wealth Command',
-    envelopes: 'Wealth Command',
-    subscriptions: 'Wealth Command',
-    analytics: 'Intelligence',
-    exports: 'System',
-    recovery: 'Intelligence',
-    settings: 'Preferences',
-    vaults: 'Wealth Command',
-    sheet_hub: 'Data & Integrations',
-    career: 'Academics & Focus',
-  };
+  const currentNavItem = getNavigationItem(currentTab);
+  const currentArea = currentNavItem ? NAV_AREAS.find((a) => a.id === currentNavItem.area) : undefined;
+  const resolvedTitle = currentNavItem?.label || 'Executive Dashboard';
+  const resolvedMobileTitle = currentNavItem?.shortLabel || resolvedTitle;
+  const resolvedSection = currentArea?.label || 'Workspace';
 
   const formatTimerMinSec = (seconds: number) => {
     const safeSecs = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
@@ -268,12 +158,12 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
               animate={{ opacity: 1, y: 0 }}
               exit={isDisabled ? { opacity: 0 } : { opacity: 0, y: -5 }}
               transition={{ duration: MOTION_DURATION.dropdown * 0.8, ease: MOTION_EASING.decelerate }}
-              aria-label={tabLabels[currentTab] || 'Executive Dashboard'}
-              title={tabLabels[currentTab] || 'Executive Dashboard'}
+              aria-label={resolvedTitle}
+              title={resolvedTitle}
               className="ff-heading text-sm sm:text-base md:text-lg font-bold text-[var(--ff-text-primary)] truncate block min-w-0 max-[375px]:sr-only"
             >
-              <span className="hidden sm:inline">{tabLabels[currentTab] || 'Executive Dashboard'}</span>
-              <span className="sm:hidden">{mobileTabLabels[currentTab] || tabLabels[currentTab] || 'Dashboard'}</span>
+              <span className="hidden sm:inline">{resolvedTitle}</span>
+              <span className="sm:hidden">{resolvedMobileTitle}</span>
             </motion.div>
           </AnimatePresence>
         </div>
@@ -291,7 +181,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
         </button>
         <span className="text-[var(--ff-text-muted)] opacity-50 select-none">/</span>
         <span className="text-[var(--ff-text-muted)] font-medium whitespace-nowrap shrink-0">
-          {tabSectionMap[currentTab] || 'Workspace'}
+          {resolvedSection}
         </span>
         <span className="text-[var(--ff-text-muted)] opacity-50 select-none">/</span>
         <AnimatePresence mode="wait">
@@ -303,7 +193,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu, onOpenQuickAct
             transition={{ duration: 0.16 }}
             className="font-bold text-[var(--ff-accent-text)] whitespace-nowrap shrink-0"
           >
-            {tabLabels[currentTab] || 'Dashboard'}
+            {resolvedTitle}
           </motion.span>
         </AnimatePresence>
       </div>

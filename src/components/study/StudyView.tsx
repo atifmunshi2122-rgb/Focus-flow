@@ -207,6 +207,30 @@ export const StudyView: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [headerToolsOpen, setHeaderToolsOpen] = useState(false);
   const [moreTabsOpen, setMoreTabsOpen] = useState(false);
+  const toolsWrapperRef = useRef<HTMLDivElement | null>(null);
+  const moreLabsBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!headerToolsOpen && !moreTabsOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      if (headerToolsOpen) {
+        setHeaderToolsOpen(false);
+        requestAnimationFrame(() => {
+          toolsWrapperRef.current?.querySelector<HTMLButtonElement>('button')?.focus();
+        });
+      }
+      if (moreTabsOpen) {
+        setMoreTabsOpen(false);
+        requestAnimationFrame(() => {
+          moreLabsBtnRef.current?.focus();
+        });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [headerToolsOpen, moreTabsOpen]);
   const [expandedModuleKeys, setExpandedModuleKeys] = useState<Record<string, boolean>>({});
   const [mistakeSeverityFilter, setMistakeSeverityFilter] = useState<'All' | 'High' | 'Medium' | 'Low'>('All');
 
@@ -1758,7 +1782,7 @@ export const StudyView: React.FC = () => {
           </ThemeButton>
 
           {/* Tools Dropdown */}
-          <div className="relative">
+          <div className="relative" ref={toolsWrapperRef}>
             <ThemeButton
               variant="secondary"
               size="sm"
@@ -2236,6 +2260,7 @@ export const StudyView: React.FC = () => {
               {/* More Tools & Labs Dropdown Pill (outside overflow-x-auto so popover never clips) */}
               <div className="relative shrink-0">
                 <button
+                  ref={moreLabsBtnRef}
                   type="button"
                   onClick={() => {
                     setHeaderToolsOpen(false);

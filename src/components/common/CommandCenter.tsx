@@ -144,8 +144,25 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
   const [recentSearchesList, setRecentSearchesList] = useState<string[]>([]);
   const [recentActionsList, setRecentActionsList] = useState<string[]>([]);
 
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const resultsContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (commandCenterOpen) {
+      previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    } else if (previousFocusRef.current) {
+      const prev = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (
+        prev.isConnected &&
+        (!document.activeElement || document.activeElement === document.body || dialogRef.current?.contains(document.activeElement))
+      ) {
+        requestAnimationFrame(() => prev.focus());
+      }
+    }
+  }, [commandCenterOpen]);
 
   // Load data on open (with cancellation guard against stale results)
   useEffect(() => {
@@ -449,6 +466,12 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
         e.preventDefault();
         setSelectedIndex((prev) => (prev > 0 ? prev - 1 : Math.max(0, searchResults.length - 1)));
       } else if (e.key === 'Enter') {
+        const activeEl = document.activeElement as HTMLElement | null;
+        const isInputFocused = activeEl === inputRef.current;
+        const isResultItemFocused = Boolean(activeEl?.closest('[data-search-item]'));
+        if (!isInputFocused && !isResultItemFocused) {
+          return;
+        }
         e.preventDefault();
         const selected = searchResults[selectedIndex];
         if (selected) {
@@ -458,12 +481,44 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
           recordRecentAction(selected.id);
           selected.run();
         }
+      } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+        const activeEl = document.activeElement as HTMLElement | null;
+        const filterId = activeEl?.getAttribute('data-cmd-filter-tab');
+        if (filterId) {
+          e.preventDefault();
+          const currentIdx = FILTER_TABS.findIndex((f) => f.id === activeFilter);
+          const delta = e.key === 'ArrowRight' ? 1 : -1;
+          const nextIdx = (currentIdx + delta + FILTER_TABS.length) % FILTER_TABS.length;
+          const nextTab = FILTER_TABS[nextIdx];
+          setActiveFilter(nextTab.id);
+          requestAnimationFrame(() => {
+            dialogRef.current?.querySelector<HTMLElement>(`[data-cmd-filter-tab="${nextTab.id}"]`)?.focus();
+          });
+        }
       } else if (e.key === 'Tab') {
-        e.preventDefault();
-        // Cycle filter tabs
-        const currentIdx = FILTER_TABS.findIndex((f) => f.id === activeFilter);
-        const nextIdx = (currentIdx + 1) % FILTER_TABS.length;
-        setActiveFilter(FILTER_TABS[nextIdx].id);
+        const container = dialogRef.current;
+        if (!container) return;
+        const focusable = Array.from(
+          container.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+        if (focusable.length === 0) {
+          e.preventDefault();
+          return;
+        }
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        if (e.shiftKey) {
+          if (!active || active === first || !container.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (!active || active === last || !container.contains(active)) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
 
@@ -530,6 +585,10 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
 
           {/* Palette Dialog */}
           <motion.div
+            ref={dialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Universal Command Center"
             initial={isDisabled ? false : { opacity: 0, scale: 0.96, y: -14 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={isDisabled ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: -10 }}
@@ -566,13 +625,19 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onOpenQuickAction 
             </div>
 
             {/* Category Filter Pills */}
-            <div className="flex items-center gap-1 px-3 py-2 border-b border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)]/50 overflow-x-auto no-scrollbar">
+            <div
+              role="group"
+              aria-label="Filter results"
+              className="flex items-center gap-1 px-3 py-2 border-b border-[var(--ff-border-color)] bg-[var(--ff-surface-muted)]/50 overflow-x-auto no-scrollbar"
+            >
               {FILTER_TABS.map((tab) => {
                 const isActive = activeFilter === tab.id;
                 return (
                   <button
                     key={tab.id}
                     type="button"
+                    data-cmd-filter-tab={tab.id}
+                    aria-pressed={isActive}
                     onClick={() => setActiveFilter(tab.id)}
                     className={`relative px-2.5 py-1 text-xs font-semibold rounded-lg whitespace-nowrap transition-colors ${
                       isActive

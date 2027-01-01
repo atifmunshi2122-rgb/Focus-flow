@@ -200,3 +200,47 @@ test('Extra Fix: Study Chat rate limit persists across reloads via localStorage'
     (globalThis as any).localStorage = prevStorage;
   }
 });
+
+test('P2 Fix: Room invitation accept atomically adds participant, enables room chat, and blocks uninvited outsider join', () => {
+  const db = makeMinimalDb();
+  db.users.push({
+    id: 'u_outsider',
+    name: 'Outsider',
+    email: 'outsider@test.com',
+    createdAt: '2027-01-01T00:00:00.000Z',
+  } as any);
+
+  // Host creates a non-squad study room session
+  const session = socialService.createGroupStudySession(db, 'u_owner', {
+    roomId: 'global_lounge',
+    durationSeconds: 1500,
+  });
+
+  // Outsider without invitation cannot join or chat in the room
+  assert.throws(
+    () => socialService.transitionGroupStudySession(db, 'u_outsider', session.id, 'join'),
+    /accepted room invitation is required/i
+  );
+  assert.throws(
+    () => socialService.sendChatMessage(db, 'u_outsider', { roomId: session.id, text: 'Uninvited' }),
+    /Unauthorized/i
+  );
+
+  // Host invites u_member -> accept atomically adds u_member to session.participantIds & enables chat
+  const inv = socialService.sendRoomInvitation(db, 'u_owner', {
+    roomId: session.id,
+    roomName: 'Quiet Pomodoro Room',
+    recipientId: 'u_member',
+  });
+  const accepted = socialService.respondRoomInvitation(db, 'u_member', inv.id, 'accept');
+  assert.equal(accepted.status, 'accepted');
+  assert.equal(session.participantIds.includes('u_member'), true);
+
+  const chatMsg = socialService.sendChatMessage(db, 'u_member', {
+    roomId: session.id,
+    text: 'Joined via invite!',
+  });
+  assert.equal(chatMsg.senderId, 'u_member');
+  const roomMessages = socialService.getChatMessages(db, 'u_member', { roomId: session.id });
+  assert.equal(roomMessages.length, 1);
+});

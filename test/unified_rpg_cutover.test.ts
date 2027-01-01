@@ -97,6 +97,7 @@ function seedCompletedFocusSession(
     durationMinutes,
     actualDurationSeconds: durationMinutes * 60,
     source,
+    serverVerified: source !== 'manual_log' && source !== 'import',
     endedAt,
     deletedAt: null,
   });

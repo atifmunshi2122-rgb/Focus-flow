@@ -10080,7 +10080,7 @@ function awardAuthoritativeXP(db, userId, req) {
       (s) => s.id === sourceId && s.userId === userId
     );
     const sf = session;
-    if (!sf || sf.deletedAt || !sf.completed || sf.mode !== "work" || sf.source === "manual_log" || sf.source === "import" || sf.source === "unverified_direct" || sf.serverVerified === false || (sf.durationMinutes || 0) < 5) {
+    if (!sf || sf.deletedAt || !sf.completed || sf.mode !== "work" || sf.source === "manual_log" || sf.source === "import" || sf.source === "unverified_direct" || sf.serverVerified !== true || (sf.durationMinutes || 0) < 5) {
       return {
         awarded: false,
         alreadyAwarded: false,
@@ -10786,19 +10786,25 @@ function sendRoomInvitation(db, senderId, input) {
   if (!privacy.allowRoomInvites || isBlockedBetween(db, senderId, input.recipientId)) {
     throw new Error("Recipient is not accepting study room invitations.");
   }
-  const activeRoom = db.groupSessions?.find((s) => s.id === input.roomId && s.status !== "completed");
-  if (activeRoom && activeRoom.participantIds.length >= MAX_ROOM_CAPACITY) {
-    throw new Error("Study room has reached maximum capacity.");
+  const activeRoom = db.groupSessions?.find((s) => s.id === input.roomId && s.status !== "completed") || (input.squadId ? db.groupSessions?.find((s) => s.squadId === input.squadId && s.status !== "completed") : void 0);
+  if (activeRoom) {
+    if (!activeRoom.participantIds.includes(senderId) && activeRoom.hostId !== senderId) {
+      throw new Error("Only active room participants can send invitations to this session.");
+    }
+    if (activeRoom.participantIds.length >= MAX_ROOM_CAPACITY) {
+      throw new Error("Study room has reached maximum capacity.");
+    }
   }
+  const canonicalRoomId = activeRoom ? activeRoom.id : input.roomId;
   const now = Date.now();
   const dup = db.roomInvitations.find(
-    (r) => r.roomId === input.roomId && r.recipientId === input.recipientId && r.status === "pending" && r.expiresAt > now
+    (r) => r.roomId === canonicalRoomId && r.recipientId === input.recipientId && r.status === "pending" && r.expiresAt > now
   );
   if (dup) throw new Error("Room invitation already pending.");
   const sender = db.users.find((u) => u.id === senderId);
   const inv = {
     id: `rinv_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-    roomId: input.roomId,
+    roomId: canonicalRoomId,
     squadId: input.squadId,
     roomName: (input.roomName || "Study Lounge").slice(0, 64),
     senderId,
@@ -10829,6 +10835,21 @@ function respondRoomInvitation(db, userId, invitationId, action) {
     throw new Error("Room invitation has expired.");
   }
   inv.status = action === "accept" ? "accepted" : "rejected";
+  if (action === "accept") {
+    const targetSession = db.groupSessions?.find(
+      (s) => s.status !== "completed" && (s.id === inv.roomId || inv.squadId && s.squadId === inv.squadId || !inv.squadId && s.roomId === inv.roomId && s.hostId === inv.senderId)
+    );
+    if (targetSession && !targetSession.participantIds.includes(userId)) {
+      if (targetSession.squadId && !getMemberRole(db, targetSession.squadId, userId)) {
+        throw new Error("Unauthorized to join private squad session.");
+      }
+      if (targetSession.participantIds.length >= MAX_ROOM_CAPACITY) {
+        throw new Error("Session room capacity reached.");
+      }
+      targetSession.participantIds.push(userId);
+      targetSession.updatedAt = Date.now();
+    }
+  }
   return inv;
 }
 function createGroupStudySession(db, hostId, input) {
@@ -10859,8 +10880,17 @@ function transitionGroupStudySession(db, actorId, sessionId, action) {
   const session = db.groupSessions.find((s) => s.id === sessionId);
   if (!session) throw new Error("Group study session not found.");
   if (action === "join") {
-    if (session.squadId && !getMemberRole(db, session.squadId, actorId)) {
-      throw new Error("Unauthorized to join private squad session.");
+    if (session.squadId) {
+      if (!getMemberRole(db, session.squadId, actorId)) {
+        throw new Error("Unauthorized to join private squad session.");
+      }
+    } else if (session.hostId !== actorId && !session.participantIds.includes(actorId)) {
+      const hasAcceptedInvite = db.roomInvitations.some(
+        (r) => r.recipientId === actorId && r.status === "accepted" && (r.roomId === session.id || r.roomId === session.roomId && r.senderId === session.hostId)
+      );
+      if (!hasAcceptedInvite) {
+        throw new Error("Unauthorized: an accepted room invitation is required to join this study room.");
+      }
     }
     if (!session.participantIds.includes(actorId)) {
       if (session.participantIds.length >= MAX_ROOM_CAPACITY) {
@@ -17526,7 +17556,7 @@ var GoogleCalendarService = class {
       const rawDb = dbService.getRaw();
       const localExams = (rawDb.studyExams || []).filter((e) => e.userId === userId && !e.deletedAt);
       const localRevs = (rawDb.studyRevisions || []).filter(
-        (r) => r.userId === userId && !r.deletedAt && r.status !== "completed"
+        (r) => r.userId === userId && !r.deletedAt && r.status !== "completed" && r.completed !== true
       );
       for (const exam of localExams) {
         const ymd = String(exam.examDate || exam.date || "").slice(0, 10);
@@ -17542,11 +17572,13 @@ ID: ${exam.id}`
         }
       }
       for (const rev of localRevs) {
-        const ymd = String(rev.nextReviewDate || rev.dueDate || rev.scheduledDate || "").slice(0, 10);
+        const ymd = String(
+          rev.nextRevisionAt || rev.nextReviewDate || rev.dueDate || rev.scheduledDate || ""
+        ).slice(0, 10);
         if (parseDateString(ymd)) {
           studyDeadlines.push({
             sourceId: `rev_${rev.id}`,
-            title: `[Revision] ${rev.topicTitle || rev.title || "Spaced Repetition Due"}`,
+            title: `[Revision] ${rev.topicTitle || rev.topicName || rev.title || "Spaced Repetition Due"}`,
             dateYmd: ymd,
             description: `FocusFlow Spaced Repetition Deadline
 ID: ${rev.id}`
@@ -17587,12 +17619,14 @@ ID: ${exam.id || d.id}`
           }
           for (const d of revsSnap?.docs || []) {
             const rev = d.data();
-            if (rev?.deletedAt || rev?.status === "completed") continue;
-            const ymd = String(rev.dueDate || rev.scheduledDate || "").slice(0, 10);
+            if (rev?.deletedAt || rev?.status === "completed" || rev?.completed === true) continue;
+            const ymd = String(
+              rev.nextRevisionAt || rev.nextReviewDate || rev.dueDate || rev.scheduledDate || ""
+            ).slice(0, 10);
             if (parseDateString(ymd)) {
               nextDeadlines.push({
                 sourceId: `rev_${rev.id || d.id}`,
-                title: `[Revision] ${rev.topicTitle || rev.title || "Spaced Repetition Due"}`,
+                title: `[Revision] ${rev.topicTitle || rev.topicName || rev.title || "Spaced Repetition Due"}`,
                 dateYmd: ymd,
                 description: `FocusFlow Spaced Repetition Deadline
 ID: ${rev.id || d.id}`
@@ -17615,6 +17649,48 @@ ID: ${rev.id || d.id}`
     let synced = 0;
     let updated = 0;
     let removed = 0;
+    const upsertManagedEvent = async (params) => {
+      const { linkKey, sourceType, existingLink, checksum, eventPayload } = params;
+      if (!existingLink) {
+        const created = await this.createEvent(userId, { ...eventPayload, calendarId });
+        await linksRef.doc(linkKey).set({
+          sourceId: linkKey,
+          sourceType,
+          googleEventId: created.id,
+          calendarId,
+          lastSyncedAt: (/* @__PURE__ */ new Date()).toISOString(),
+          checksum,
+          managePolicy: "focusflow_managed"
+        });
+        synced++;
+        return;
+      }
+      if (existingLink.calendarId && existingLink.calendarId !== calendarId) {
+        const created = await this.createEvent(userId, { ...eventPayload, calendarId });
+        await linksRef.doc(existingLink.sourceId).set({
+          sourceId: existingLink.sourceId,
+          sourceType,
+          googleEventId: created.id,
+          calendarId,
+          lastSyncedAt: (/* @__PURE__ */ new Date()).toISOString(),
+          checksum,
+          managePolicy: "focusflow_managed"
+        });
+        await this.deleteEvent(userId, existingLink.googleEventId, existingLink.calendarId).catch(
+          () => void 0
+        );
+        updated++;
+        return;
+      }
+      if (existingLink.checksum !== checksum) {
+        await this.updateEvent(userId, existingLink.googleEventId, { ...eventPayload, calendarId });
+        await linksRef.doc(existingLink.sourceId).update({
+          checksum,
+          lastSyncedAt: (/* @__PURE__ */ new Date()).toISOString()
+        });
+        updated++;
+      }
+    };
     for (const task of tasks) {
       if (!task.dueDate) continue;
       const dueDateYmd = String(task.dueDate).slice(0, 10);
@@ -17627,46 +17703,21 @@ ID: ${rev.id || d.id}`
 Status: ${status}
 FocusFlow Task ID: ${task.id}`;
       const checksum = crypto8.createHash("sha256").update(`${title}|${dueDateYmd}|${endDateYmd}|${status}|${priority}`).digest("hex");
-      const existingLink = linkMap.get(task.id);
-      if (!existingLink) {
-        try {
-          const created = await this.createEvent(userId, {
+      try {
+        await upsertManagedEvent({
+          linkKey: task.id,
+          sourceType: "task",
+          existingLink: linkMap.get(task.id),
+          checksum,
+          eventPayload: {
             summary: title,
             description,
             start: { date: dueDateYmd },
-            end: { date: endDateYmd },
-            calendarId
-          });
-          await linksRef.doc(task.id).set({
-            sourceId: task.id,
-            sourceType: "task",
-            googleEventId: created.id,
-            calendarId,
-            lastSyncedAt: (/* @__PURE__ */ new Date()).toISOString(),
-            checksum,
-            managePolicy: "focusflow_managed"
-          });
-          synced++;
-        } catch (err) {
-          console.warn(`[GoogleCalendarSync] Failed to create event for task ${task.id}:`, err);
-        }
-      } else if (existingLink.checksum !== checksum) {
-        try {
-          await this.updateEvent(userId, existingLink.googleEventId, {
-            summary: title,
-            description,
-            start: { date: dueDateYmd },
-            end: { date: endDateYmd },
-            calendarId
-          });
-          await linksRef.doc(task.id).update({
-            checksum,
-            lastSyncedAt: (/* @__PURE__ */ new Date()).toISOString()
-          });
-          updated++;
-        } catch (err) {
-          console.warn(`[GoogleCalendarSync] Failed to update event for task ${task.id}:`, err);
-        }
+            end: { date: endDateYmd }
+          }
+        });
+      } catch (err) {
+        console.warn(`[GoogleCalendarSync] Failed to sync event for task ${task.id}:`, err);
       }
     }
     const resolveUserTimezone = async () => {
@@ -17728,90 +17779,41 @@ FocusFlow TimeBlock ID: ${block.id}`;
       const checksum = crypto8.createHash("sha256").update(`${title}|${startIso}|${endIso}|${userTimezone}|${block.completed ? "1" : "0"}|${block.category || ""}`).digest("hex");
       const linkKey = `tb_${block.id}`;
       const existingLink = linkMap.get(linkKey) || linkMap.get(block.id);
-      if (!existingLink) {
-        try {
-          const created = await this.createEvent(userId, {
+      try {
+        await upsertManagedEvent({
+          linkKey,
+          sourceType: "timeblock",
+          existingLink,
+          checksum,
+          eventPayload: {
             summary: title,
             description,
             start: { dateTime: startIso, timeZone: userTimezone },
-            end: { dateTime: endIso, timeZone: userTimezone },
-            calendarId
-          });
-          await linksRef.doc(linkKey).set({
-            sourceId: linkKey,
-            sourceType: "timeblock",
-            googleEventId: created.id,
-            calendarId,
-            lastSyncedAt: (/* @__PURE__ */ new Date()).toISOString(),
-            checksum,
-            managePolicy: "focusflow_managed"
-          });
-          synced++;
-        } catch (err) {
-          console.warn(`[GoogleCalendarSync] Failed to create event for time block ${block.id}:`, err);
-        }
-      } else if (existingLink.checksum !== checksum) {
-        try {
-          await this.updateEvent(userId, existingLink.googleEventId, {
-            summary: title,
-            description,
-            start: { dateTime: startIso, timeZone: userTimezone },
-            end: { dateTime: endIso, timeZone: userTimezone },
-            calendarId
-          });
-          await linksRef.doc(existingLink.sourceId).update({
-            checksum,
-            lastSyncedAt: (/* @__PURE__ */ new Date()).toISOString()
-          });
-          updated++;
-        } catch (err) {
-          console.warn(`[GoogleCalendarSync] Failed to update event for time block ${block.id}:`, err);
-        }
+            end: { dateTime: endIso, timeZone: userTimezone }
+          }
+        });
+      } catch (err) {
+        console.warn(`[GoogleCalendarSync] Failed to sync event for time block ${block.id}:`, err);
       }
     }
     for (const item of studyDeadlines) {
       const endDateYmd = addDays(item.dateYmd, 1);
       const checksum = crypto8.createHash("sha256").update(`${item.title}|${item.dateYmd}|${endDateYmd}|${item.description}`).digest("hex");
-      const existingLink = linkMap.get(item.sourceId);
-      if (!existingLink) {
-        try {
-          const created = await this.createEvent(userId, {
+      try {
+        await upsertManagedEvent({
+          linkKey: item.sourceId,
+          sourceType: "study_plan",
+          existingLink: linkMap.get(item.sourceId),
+          checksum,
+          eventPayload: {
             summary: item.title,
             description: item.description,
             start: { date: item.dateYmd },
-            end: { date: endDateYmd },
-            calendarId
-          });
-          await linksRef.doc(item.sourceId).set({
-            sourceId: item.sourceId,
-            sourceType: "study_plan",
-            googleEventId: created.id,
-            calendarId,
-            lastSyncedAt: (/* @__PURE__ */ new Date()).toISOString(),
-            checksum,
-            managePolicy: "focusflow_managed"
-          });
-          synced++;
-        } catch (err) {
-          console.warn(`[GoogleCalendarSync] Failed to create study deadline event ${item.sourceId}:`, err);
-        }
-      } else if (existingLink.checksum !== checksum) {
-        try {
-          await this.updateEvent(userId, existingLink.googleEventId, {
-            summary: item.title,
-            description: item.description,
-            start: { date: item.dateYmd },
-            end: { date: endDateYmd },
-            calendarId
-          });
-          await linksRef.doc(existingLink.sourceId).update({
-            checksum,
-            lastSyncedAt: (/* @__PURE__ */ new Date()).toISOString()
-          });
-          updated++;
-        } catch (err) {
-          console.warn(`[GoogleCalendarSync] Failed to update study deadline event ${item.sourceId}:`, err);
-        }
+            end: { date: endDateYmd }
+          }
+        });
+      } catch (err) {
+        console.warn(`[GoogleCalendarSync] Failed to sync study deadline event ${item.sourceId}:`, err);
       }
     }
     for (const [sourceId, link] of linkMap.entries()) {
@@ -20893,6 +20895,4133 @@ authRouter.delete("/emergency-profile", asyncHandler(async (req, res) => {
   }
 }));
 
+// server/unifiedRpgServerService.ts
+init_firebaseAdmin();
+import { createHash } from "node:crypto";
+import { FieldValue } from "firebase-admin/firestore";
+
+// server/gamificationFirestoreStore.ts
+init_firebaseAdmin();
+function isDurableFirebaseUserId(userId) {
+  if (!userId || typeof userId !== "string") return false;
+  const trimmed = userId.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith("guest_") || trimmed.startsWith("gst_") || trimmed === "usr_guest" || trimmed === "default_user" || trimmed === "usr_atif_default") {
+    return false;
+  }
+  return true;
+}
+function isProductionRuntime() {
+  return process.env.VERCEL === "1" || Boolean(process.env.VERCEL_ENV) || process.env.NODE_ENV === "production";
+}
+function hasDurableFirestoreAccess() {
+  return hasServiceAccountCredentials() || Boolean(process.env.FIRESTORE_EMULATOR_HOST);
+}
+var GamificationPersistenceError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "GamificationPersistenceError";
+  }
+};
+async function readAndHydrateGamificationStateDoc(db, userId) {
+  if (!isDurableFirebaseUserId(userId)) return { hydrated: false, rawDoc: null };
+  if (!hasDurableFirestoreAccess()) {
+    if (isProductionRuntime()) {
+      throw new GamificationPersistenceError(
+        "Firebase Admin credentials missing in production; refusing ephemeral JSON storage for authenticated XP."
+      );
+    }
+    return { hydrated: false, rawDoc: null };
+  }
+  try {
+    const adminDb = getAdminFirestore();
+    const stateRef = adminDb.collection("users").doc(userId).collection("gamification").doc("state");
+    const stateSnap = await stateRef.get();
+    if (!stateSnap.exists) return { hydrated: true, rawDoc: null };
+    const data = stateSnap.data();
+    if (data?.profile && data.profile.userId === userId) {
+      db.gamificationProfiles = db.gamificationProfiles || [];
+      const idx = db.gamificationProfiles.findIndex((p) => p.userId === userId);
+      if (idx >= 0) {
+        const existing = db.gamificationProfiles[idx];
+        if ((data.profile.totalXP || 0) >= (existing.totalXP || 0)) {
+          db.gamificationProfiles[idx] = data.profile;
+        }
+      } else {
+        db.gamificationProfiles.push(data.profile);
+      }
+    }
+    if (Array.isArray(data?.recentEventIds) && data.recentEventIds.length > 0) {
+      db.xpTransactions = db.xpTransactions || [];
+      const existingIds = new Set(db.xpTransactions.map((t) => t.id));
+      for (const txId of data.recentEventIds) {
+        if (typeof txId === "string" && txId && !existingIds.has(txId)) {
+          db.xpTransactions.push({
+            id: txId,
+            userId,
+            source: "task_completion",
+            sourceId: txId,
+            amount: 0,
+            description: "Hydrated idempotency marker",
+            createdAt: Date.now()
+          });
+          existingIds.add(txId);
+        }
+      }
+    }
+    return { hydrated: true, rawDoc: data ?? null };
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) throw err;
+    throw new GamificationPersistenceError(
+      `Failed to read authoritative XP state from Firestore: ${err instanceof Error ? err.message : "unknown error"}`
+    );
+  }
+}
+async function hydrateUserGamificationFromFirestore(db, userId) {
+  const res = await readAndHydrateGamificationStateDoc(db, userId);
+  return res.hydrated;
+}
+function buildSanitizedSyncDiagnostic(userId, rawDoc, checkedAt = (/* @__PURE__ */ new Date()).toISOString()) {
+  const profile = rawDoc?.profile && typeof rawDoc.profile === "object" ? rawDoc.profile : null;
+  const unifiedState = rawDoc?.unifiedState && typeof rawDoc.unifiedState === "object" ? rawDoc.unifiedState : null;
+  const unifiedChar = unifiedState?.character && typeof unifiedState.character === "object" ? unifiedState.character : null;
+  const unifiedWallet = unifiedState?.wallet && typeof unifiedState.wallet === "object" ? unifiedState.wallet : null;
+  const toFiniteNum2 = (v) => typeof v === "number" && Number.isFinite(v) ? v : null;
+  return {
+    hasPersistedStateDoc: rawDoc !== null,
+    hasPersistedProfile: profile !== null,
+    profileTotalXP: profile ? toFiniteNum2(profile.totalXP) : null,
+    profileLevel: profile ? toFiniteNum2(profile.level) : null,
+    profileUserIdMatchesAuth: profile && typeof profile.userId === "string" ? profile.userId === userId : null,
+    hasPersistedUnifiedState: unifiedState !== null,
+    unifiedOverallXp: unifiedChar ? toFiniteNum2(unifiedChar.overallXp) : null,
+    unifiedOverallLevel: unifiedChar ? toFiniteNum2(unifiedChar.overallLevel) : null,
+    unifiedUpdatedAt: unifiedState && typeof unifiedState.updatedAt === "string" ? unifiedState.updatedAt : null,
+    unifiedOwnerUidMatchesAuth: unifiedState && typeof unifiedState.ownerUid === "string" ? unifiedState.ownerUid === userId : null,
+    recentEventIdsCount: Array.isArray(rawDoc?.recentEventIds) ? rawDoc.recentEventIds.length : 0,
+    unifiedLifetimeUniqueSourceKeysCount: unifiedChar && Array.isArray(unifiedChar.lifetimeUniqueSourceKeys) ? unifiedChar.lifetimeUniqueSourceKeys.length : null,
+    unifiedWalletBalance: unifiedWallet ? toFiniteNum2(unifiedWallet.balance) : null,
+    unifiedLegacyCoinsMigrated: unifiedWallet && typeof unifiedWallet.legacyCoinsMigrated === "boolean" ? unifiedWallet.legacyCoinsMigrated : null,
+    readOnly: true,
+    checkedAt
+  };
+}
+async function persistUserGamificationToFirestore(userId, profile, newTransactions) {
+  if (!isDurableFirebaseUserId(userId)) {
+    return { persisted: false, duplicateSkipped: false };
+  }
+  if (!hasDurableFirestoreAccess()) {
+    if (isProductionRuntime()) {
+      throw new GamificationPersistenceError(
+        "Firebase Admin credentials missing in production; refusing ephemeral JSON write for authenticated XP."
+      );
+    }
+    return { persisted: false, duplicateSkipped: false };
+  }
+  if (profile.userId !== userId) {
+    throw new GamificationPersistenceError("Cross-user XP profile write rejected.");
+  }
+  const adminDb = getAdminFirestore();
+  const userRef = adminDb.collection("users").doc(userId);
+  const stateRef = userRef.collection("gamification").doc("state");
+  try {
+    return await adminDb.runTransaction(async (tx) => {
+      const stateSnap = await tx.get(stateRef);
+      const prevData = stateSnap.exists ? stateSnap.data() : void 0;
+      const prevRecentIds = Array.isArray(prevData?.recentEventIds) ? prevData.recentEventIds : [];
+      const prevSourceKeys = Array.isArray(prevData?.recentSourceKeys) ? prevData.recentSourceKeys : [];
+      const prevIdSet = new Set(prevRecentIds);
+      const prevSourceSet = new Set(prevSourceKeys);
+      const freshTransactions = [];
+      for (const item of newTransactions) {
+        if (item.userId !== userId) {
+          throw new GamificationPersistenceError("Cross-user XP event rejected.");
+        }
+        const sourceKey = `${item.source}:${item.sourceId}`;
+        if (prevIdSet.has(item.id) || prevSourceSet.has(sourceKey)) {
+          continue;
+        }
+        const evRef = userRef.collection("gamificationEvents").doc(item.id);
+        const evSnap = await tx.get(evRef);
+        if (evSnap.exists) {
+          prevIdSet.add(item.id);
+          continue;
+        }
+        freshTransactions.push(item);
+        prevIdSet.add(item.id);
+        prevSourceSet.add(sourceKey);
+      }
+      if (freshTransactions.length === 0) {
+        return { persisted: true, duplicateSkipped: true };
+      }
+      const existingXP = prevData?.profile?.totalXP || 0;
+      const mergedProfile = (profile.totalXP || 0) >= existingXP ? profile : prevData.profile;
+      const mergedRecentIds = Array.from(prevIdSet).slice(-250);
+      const mergedSourceKeys = Array.from(prevSourceSet).slice(-250);
+      tx.set(
+        stateRef,
+        {
+          profile: mergedProfile,
+          recentEventIds: mergedRecentIds,
+          recentSourceKeys: mergedSourceKeys,
+          updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+        },
+        { merge: true }
+      );
+      for (const item of freshTransactions) {
+        const evRef = userRef.collection("gamificationEvents").doc(item.id);
+        tx.set(evRef, item);
+      }
+      return { persisted: true, duplicateSkipped: false };
+    });
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) throw err;
+    throw new GamificationPersistenceError(
+      `Atomic Firestore XP transaction failed: ${err instanceof Error ? err.message : "unknown error"}`
+    );
+  }
+}
+async function hydrateGamificationSourceFromFirestore(db, userId, source, sourceId) {
+  if (!sourceId || !isDurableFirebaseUserId(userId) || !hasDurableFirestoreAccess()) {
+    return false;
+  }
+  try {
+    const adminDb = getAdminFirestore();
+    const userRef = adminDb.collection("users").doc(userId);
+    if (source === "topic_completion") {
+      db.studyTopics = db.studyTopics || [];
+      const existingIdx = db.studyTopics.findIndex((t) => t.id === sourceId && t.userId === userId);
+      const existing = existingIdx >= 0 ? db.studyTopics[existingIdx] : null;
+      if (existing && Boolean(existing.theory && existing.practice)) {
+        return true;
+      }
+      const snap = await userRef.collection("study_topics").doc(sourceId).get();
+      if (!snap.exists) return Boolean(existing);
+      const raw = snap.data();
+      if (!raw || raw.deletedAt) return false;
+      const hydrated = { ...raw, id: sourceId, userId };
+      if (existingIdx >= 0) {
+        db.studyTopics[existingIdx] = hydrated;
+      } else {
+        db.studyTopics.push(hydrated);
+      }
+      return true;
+    }
+    if (source === "task_completion") {
+      db.tasks = db.tasks || [];
+      const existingIdx = db.tasks.findIndex((t) => t.id === sourceId && t.userId === userId);
+      const existing = existingIdx >= 0 ? db.tasks[existingIdx] : null;
+      const existingCompleted = Boolean(
+        existing && (existing.status === "completed" || existing.completed === true)
+      );
+      if (existingCompleted) {
+        return true;
+      }
+      const snap = await userRef.collection("tasks").doc(sourceId).get();
+      if (!snap.exists) return Boolean(existing);
+      const raw = snap.data();
+      if (!raw || raw.deletedAt) return false;
+      const hydrated = { ...raw, id: sourceId, userId };
+      if (existingIdx >= 0) {
+        db.tasks[existingIdx] = hydrated;
+      } else {
+        db.tasks.push(hydrated);
+      }
+      return true;
+    }
+    if (source === "focus_session") {
+      db.focusSessions = db.focusSessions || [];
+      const existingIdx = db.focusSessions.findIndex((s) => s.id === sourceId && s.userId === userId);
+      const existing = existingIdx >= 0 ? db.focusSessions[existingIdx] : null;
+      const existingCompleted = Boolean(
+        existing && (existing.status === "completed" || existing.completed === true)
+      );
+      if (existingCompleted) {
+        return true;
+      }
+      const snap = await userRef.collection("focus_sessions").doc(sourceId).get();
+      if (!snap.exists) return Boolean(existing);
+      const raw = snap.data();
+      if (!raw || raw.deletedAt) return false;
+      const hydrated = { ...raw, id: sourceId, userId };
+      if (existingIdx >= 0) {
+        db.focusSessions[existingIdx] = hydrated;
+      } else {
+        db.focusSessions.push(hydrated);
+      }
+      return true;
+    }
+  } catch {
+  }
+  return false;
+}
+async function hydrateUnifiedSourceFromFirestore(db, userId, source, sourceId) {
+  if (!sourceId || !isDurableFirebaseUserId(userId) || !hasDurableFirestoreAccess()) {
+    return false;
+  }
+  try {
+    const adminDb = getAdminFirestore();
+    const userRef = adminDb.collection("users").doc(userId);
+    if (source === "habit") {
+      const target = db;
+      target.habits = target.habits || [];
+      const snap = await userRef.collection("habits").doc(sourceId).get();
+      if (!snap.exists) return false;
+      const raw = snap.data();
+      if (!raw || raw.deletedAt) return false;
+      const hydrated = { ...raw, id: sourceId, userId };
+      const idx = target.habits.findIndex((h) => h.id === sourceId && h.userId === userId);
+      if (idx >= 0) target.habits[idx] = hydrated;
+      else target.habits.push(hydrated);
+      return true;
+    }
+    if (source === "study_revision") {
+      db.studyRevisions = db.studyRevisions || [];
+      const snap = await userRef.collection("study_revisions").doc(sourceId).get();
+      if (!snap.exists) return false;
+      const raw = snap.data();
+      if (!raw || raw.deletedAt) return false;
+      const hydrated = {
+        ...raw,
+        id: sourceId,
+        userId
+      };
+      const idx = db.studyRevisions.findIndex((r) => r.id === sourceId && r.userId === userId);
+      if (idx >= 0) db.studyRevisions[idx] = hydrated;
+      else db.studyRevisions.push(hydrated);
+      return true;
+    }
+    if (source === "study_goal") {
+      const target = db;
+      target.studyGoals = target.studyGoals || [];
+      const snap = await userRef.collection("study_goals").doc(sourceId).get();
+      if (!snap.exists) return false;
+      const raw = snap.data();
+      if (!raw || raw.deletedAt) return false;
+      const hydrated = { ...raw, id: sourceId, userId };
+      const idx = target.studyGoals.findIndex((g) => g.id === sourceId && g.userId === userId);
+      if (idx >= 0) target.studyGoals[idx] = hydrated;
+      else target.studyGoals.push(hydrated);
+      return true;
+    }
+  } catch {
+  }
+  return false;
+}
+
+// server/unifiedRpgServerService.ts
+init_dateTime();
+
+// src/features/gamification/unified/unifiedRpgTypes.ts
+var C2_POLICY_C_MODEL_VERSION = "c2_policy_c_v1";
+
+// src/features/gamification/unified/unifiedRpgEngine.ts
+var RECENT_EVENT_LIMIT = 500;
+var CURVE_BASE_GAP = 100;
+var CURVE_LINEAR_STEP = 25;
+var CURVE_QUADRATIC_DIVISOR = 12;
+var CUMULATIVE_XP_CACHE = [0, 0];
+var UNIFIED_RANK_STAGES = [
+  { id: "E_MINUS", tierId: "E", stageOrder: 1, substage: 1, defaultLabel: "E\u2212", minLevel: 1, minAcademicCount: 0, minCombatCount: 0, trialRequired: false },
+  { id: "E", tierId: "E", stageOrder: 2, substage: 2, defaultLabel: "E", minLevel: 4, minAcademicCount: 2, minCombatCount: 2, trialRequired: false },
+  { id: "E_PLUS", tierId: "E", stageOrder: 3, substage: 3, defaultLabel: "E+", minLevel: 8, minAcademicCount: 5, minCombatCount: 5, trialRequired: true },
+  { id: "D_MINUS", tierId: "D", stageOrder: 4, substage: 1, defaultLabel: "D\u2212", minLevel: 12, minAcademicCount: 10, minCombatCount: 10, trialRequired: false },
+  { id: "D", tierId: "D", stageOrder: 5, substage: 2, defaultLabel: "D", minLevel: 18, minAcademicCount: 18, minCombatCount: 18, trialRequired: false },
+  { id: "D_PLUS", tierId: "D", stageOrder: 6, substage: 3, defaultLabel: "D+", minLevel: 26, minAcademicCount: 28, minCombatCount: 28, trialRequired: true },
+  { id: "C_MINUS", tierId: "C", stageOrder: 7, substage: 1, defaultLabel: "C\u2212", minLevel: 35, minAcademicCount: 40, minCombatCount: 40, trialRequired: false },
+  { id: "C", tierId: "C", stageOrder: 8, substage: 2, defaultLabel: "C", minLevel: 45, minAcademicCount: 55, minCombatCount: 55, trialRequired: false },
+  { id: "C_PLUS", tierId: "C", stageOrder: 9, substage: 3, defaultLabel: "C+", minLevel: 55, minAcademicCount: 70, minCombatCount: 70, trialRequired: true },
+  { id: "B_MINUS", tierId: "B", stageOrder: 10, substage: 1, defaultLabel: "B\u2212", minLevel: 68, minAcademicCount: 90, minCombatCount: 90, trialRequired: false },
+  { id: "B", tierId: "B", stageOrder: 11, substage: 2, defaultLabel: "B", minLevel: 82, minAcademicCount: 115, minCombatCount: 115, trialRequired: false },
+  { id: "B_PLUS", tierId: "B", stageOrder: 12, substage: 3, defaultLabel: "B+", minLevel: 96, minAcademicCount: 140, minCombatCount: 140, trialRequired: true },
+  { id: "A_MINUS", tierId: "A", stageOrder: 13, substage: 1, defaultLabel: "A\u2212", minLevel: 112, minAcademicCount: 170, minCombatCount: 170, trialRequired: false },
+  { id: "A", tierId: "A", stageOrder: 14, substage: 2, defaultLabel: "A", minLevel: 130, minAcademicCount: 205, minCombatCount: 205, trialRequired: false },
+  { id: "A_PLUS", tierId: "A", stageOrder: 15, substage: 3, defaultLabel: "A+", minLevel: 150, minAcademicCount: 245, minCombatCount: 245, trialRequired: true },
+  { id: "S_MINUS", tierId: "S", stageOrder: 16, substage: 1, defaultLabel: "S\u2212", minLevel: 172, minAcademicCount: 290, minCombatCount: 290, trialRequired: false },
+  { id: "S", tierId: "S", stageOrder: 17, substage: 2, defaultLabel: "S", minLevel: 196, minAcademicCount: 340, minCombatCount: 340, trialRequired: false },
+  { id: "S_PLUS", tierId: "S", stageOrder: 18, substage: 3, defaultLabel: "S+", minLevel: 222, minAcademicCount: 400, minCombatCount: 400, trialRequired: true },
+  { id: "MONARCH_I", tierId: "MONARCH", stageOrder: 19, substage: 1, defaultLabel: "Monarch I", minLevel: 251, minAcademicCount: 475, minCombatCount: 475, trialRequired: false },
+  { id: "MONARCH_II", tierId: "MONARCH", stageOrder: 20, substage: 2, defaultLabel: "Monarch II", minLevel: 290, minAcademicCount: 560, minCombatCount: 560, trialRequired: false },
+  { id: "MONARCH_III", tierId: "MONARCH", stageOrder: 21, substage: 3, defaultLabel: "Monarch III", minLevel: 335, minAcademicCount: 650, minCombatCount: 650, trialRequired: true }
+];
+function getUnifiedXpForLevelGap(level) {
+  const safeLevel = Math.max(1, Math.floor(Number.isFinite(level) ? level : 1));
+  const offset = safeLevel - 1;
+  return CURVE_BASE_GAP + CURVE_LINEAR_STEP * offset + Math.floor(offset * offset / CURVE_QUADRATIC_DIVISOR);
+}
+function getUnifiedTotalXpForLevel(level) {
+  const safeLevel = Math.max(1, Math.floor(Number.isFinite(level) ? level : 1));
+  if (safeLevel <= 1) return 0;
+  while (CUMULATIVE_XP_CACHE.length <= safeLevel) {
+    const prevLevel = CUMULATIVE_XP_CACHE.length - 1;
+    CUMULATIVE_XP_CACHE.push(CUMULATIVE_XP_CACHE[prevLevel] + getUnifiedXpForLevelGap(prevLevel));
+  }
+  return CUMULATIVE_XP_CACHE[safeLevel];
+}
+function computePresetWorkoutXp(category, allRequiredExercisesCompleted) {
+  if (!allRequiredExercisesCompleted) return 0;
+  return PRESET_WORKOUT_XP[category] ?? 0;
+}
+function computeCustomWorkoutXp(completedUnits) {
+  let rawSum = 0;
+  for (const item of completedUnits) {
+    const units = Number.isFinite(item.units) ? Math.max(0, item.units) : 0;
+    const rate = CUSTOM_WORKOUT_RATES[item.exercise] ?? 0;
+    rawSum += units * rate;
+  }
+  return Math.round(rawSum);
+}
+function applyHealthXpCap(grossHealthXp, usedTodayHealthXp, dailyCap = UNIFIED_EXTRA_XP_REWARDS.health_daily_cap) {
+  const safeGross = Math.max(0, Math.floor(Number.isFinite(grossHealthXp) ? grossHealthXp : 0));
+  const safeUsed = Math.max(0, Math.floor(Number.isFinite(usedTodayHealthXp) ? usedTodayHealthXp : 0));
+  const remaining = Math.max(0, dailyCap - safeUsed);
+  const awardedXp = Math.min(safeGross, remaining);
+  return { awardedXp, capDeduction: Math.max(0, safeGross - awardedXp) };
+}
+function applyDoubleXpSplit(eligibleActiveMinutes, remainingBoostMinutes) {
+  const safeMins = Math.max(0, Math.floor(Number.isFinite(eligibleActiveMinutes) ? eligibleActiveMinutes : 0));
+  const safeBoost = Math.max(0, Math.floor(Number.isFinite(remainingBoostMinutes) ? remainingBoostMinutes : 0));
+  const boostedMins = Math.min(safeMins, safeBoost);
+  const normalMins = safeMins - boostedMins;
+  return {
+    xp: boostedMins * 2 + normalMins,
+    consumedBoostMinutes: boostedMins
+  };
+}
+function calculateUnifiedLevelProgress(overallXp) {
+  const safeXp = Math.max(0, Math.floor(Number.isFinite(overallXp) ? overallXp : 0));
+  let low = 1;
+  let high = 16;
+  while (getUnifiedTotalXpForLevel(high) <= safeXp && high < 1e5) {
+    high *= 2;
+  }
+  while (low < high) {
+    const mid = Math.floor((low + high + 1) / 2);
+    if (getUnifiedTotalXpForLevel(mid) <= safeXp) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+  const level = low;
+  const levelStartXp = getUnifiedTotalXpForLevel(level);
+  const levelXpRequired = getUnifiedXpForLevelGap(level);
+  const nextLevelXp = levelStartXp + levelXpRequired;
+  const currentLevelXp = safeXp - levelStartXp;
+  const progressPercent = Math.min(
+    100,
+    Math.max(0, Math.round(currentLevelXp / levelXpRequired * 1e3) / 10)
+  );
+  return {
+    overallXp: safeXp,
+    overallLevel: level,
+    levelStartXp,
+    nextLevelXp,
+    levelXpRequired,
+    currentLevelXp,
+    progressPercent
+  };
+}
+var MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+var MAX_LEVEL_UPS_PER_EVENT = 1e4;
+var DECIMAL_INT_RE = /^\d+$/;
+function parseSafeBigInt(value, fallback) {
+  if (typeof value === "bigint") {
+    return value >= 0n ? value : null;
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value) || !Number.isInteger(value) || value < 0) return null;
+    if (!Number.isSafeInteger(value)) return null;
+    return BigInt(value);
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!DECIMAL_INT_RE.test(trimmed)) return null;
+    return BigInt(trimmed);
+  }
+  return fallback !== void 0 ? fallback : null;
+}
+function computeBigIntProgressPercent(currentLevelXp, levelXpRequired) {
+  if (levelXpRequired <= 0n || currentLevelXp <= 0n) return 0;
+  if (currentLevelXp >= levelXpRequired) return 100;
+  const scaled = currentLevelXp * 1000n / levelXpRequired;
+  const pct = Number(scaled) / 10;
+  return Math.min(100, Math.max(0, pct));
+}
+function getC2XpForLevelGapBigInt(level) {
+  const parsed = parseSafeBigInt(level, 1n) ?? 1n;
+  const safeLevel = parsed < 1n ? 1n : parsed;
+  const n = safeLevel - 1n;
+  return 100n + 15n * n + n * n / 18n + n * n * n / 15000n;
+}
+function toSafeNumberAndOptionalStr(val) {
+  if (val <= MAX_SAFE_BIGINT) {
+    return { num: Number(val) };
+  }
+  return { num: Number.MAX_SAFE_INTEGER, str: val.toString() };
+}
+function applyPolicyCXpAward(state, awardedXpInput) {
+  const startOverallXp = parseSafeBigInt(state.overallXp);
+  const startLevel = parseSafeBigInt(state.overallLevel);
+  const startCurrentXp = parseSafeBigInt(state.currentLevelXp);
+  const awardedXp = parseSafeBigInt(awardedXpInput);
+  if (startOverallXp === null || startLevel === null || startLevel < 1n || startCurrentXp === null || awardedXp === null) {
+    const safeLvl = startLevel && startLevel >= 1n ? startLevel : 1n;
+    const req = getC2XpForLevelGapBigInt(safeLvl);
+    const cur = startCurrentXp ?? 0n;
+    const rem = req > cur ? req - cur : 0n;
+    return {
+      status: "invalid",
+      reason: "invalid_xp_state_or_award",
+      overallXp: Number(startOverallXp ?? 0n),
+      overallLevel: Number(safeLvl),
+      currentLevelXp: Number(cur),
+      levelXpRequired: Number(req <= MAX_SAFE_BIGINT ? req : MAX_SAFE_BIGINT),
+      remainingXp: Number(rem <= MAX_SAFE_BIGINT ? rem : MAX_SAFE_BIGINT),
+      progressPercent: computeBigIntProgressPercent(cur, req),
+      levelsGained: 0,
+      consumedXp: 0n,
+      leftoverAddedXp: 0n,
+      awardedXp: 0n
+    };
+  }
+  let level = startLevel;
+  let currentXp = startCurrentXp;
+  const nextOverallXp = startOverallXp + awardedXp;
+  let remaining = awardedXp;
+  let consumed = 0n;
+  let levelsGained = 0;
+  while (true) {
+    const req = getC2XpForLevelGapBigInt(level);
+    if (currentXp + remaining < req) {
+      break;
+    }
+    if (levelsGained >= MAX_LEVEL_UPS_PER_EVENT) {
+      const safeReq = getC2XpForLevelGapBigInt(startLevel);
+      const safeRem = safeReq > startCurrentXp ? safeReq - startCurrentXp : 0n;
+      return {
+        status: "invalid",
+        reason: "unbounded_award_exceeded",
+        overallXp: Number(startOverallXp <= MAX_SAFE_BIGINT ? startOverallXp : MAX_SAFE_BIGINT),
+        overallLevel: Number(startLevel <= MAX_SAFE_BIGINT ? startLevel : MAX_SAFE_BIGINT),
+        currentLevelXp: Number(startCurrentXp <= MAX_SAFE_BIGINT ? startCurrentXp : MAX_SAFE_BIGINT),
+        levelXpRequired: Number(safeReq <= MAX_SAFE_BIGINT ? safeReq : MAX_SAFE_BIGINT),
+        remainingXp: Number(safeRem <= MAX_SAFE_BIGINT ? safeRem : MAX_SAFE_BIGINT),
+        progressPercent: computeBigIntProgressPercent(startCurrentXp, safeReq),
+        levelsGained: 0,
+        consumedXp: 0n,
+        leftoverAddedXp: 0n,
+        awardedXp: 0n
+      };
+    }
+    const needed = req > currentXp ? req - currentXp : 0n;
+    remaining -= needed;
+    consumed += needed;
+    level += 1n;
+    levelsGained += 1;
+    currentXp = 1n;
+  }
+  currentXp += remaining;
+  const finalReq = getC2XpForLevelGapBigInt(level);
+  const finalRemaining = finalReq > currentXp ? finalReq - currentXp : 0n;
+  const ox = toSafeNumberAndOptionalStr(nextOverallXp);
+  const ol = toSafeNumberAndOptionalStr(level);
+  const cx = toSafeNumberAndOptionalStr(currentXp);
+  const rq = toSafeNumberAndOptionalStr(finalReq);
+  const rm = toSafeNumberAndOptionalStr(finalRemaining);
+  return {
+    status: "applied",
+    overallXp: ox.num,
+    ...ox.str ? { overallXpStr: ox.str } : {},
+    overallLevel: ol.num,
+    ...ol.str ? { overallLevelStr: ol.str } : {},
+    currentLevelXp: cx.num,
+    ...cx.str ? { currentLevelXpStr: cx.str } : {},
+    levelXpRequired: rq.num,
+    ...rq.str ? { levelXpRequiredStr: rq.str } : {},
+    remainingXp: rm.num,
+    ...rm.str ? { remainingXpStr: rm.str } : {},
+    progressPercent: computeBigIntProgressPercent(currentXp, finalReq),
+    levelsGained,
+    consumedXp: consumed,
+    leftoverAddedXp: remaining,
+    awardedXp
+  };
+}
+function buildC2LevelProgress(char) {
+  const oxBig = parseSafeBigInt(char.overallXpStr ?? char.overallXp, 0n) ?? 0n;
+  const olBig = parseSafeBigInt(char.overallLevelStr ?? char.overallLevel, 1n) ?? 1n;
+  const safeOl = olBig < 1n ? 1n : olBig;
+  const cxBig = parseSafeBigInt(char.currentLevelXpStr ?? char.currentLevelXp ?? 0, 0n) ?? 0n;
+  const reqBig = getC2XpForLevelGapBigInt(safeOl);
+  const remBig = reqBig > cxBig ? reqBig - cxBig : 0n;
+  const ox = toSafeNumberAndOptionalStr(oxBig);
+  const ol = toSafeNumberAndOptionalStr(safeOl);
+  const cx = toSafeNumberAndOptionalStr(cxBig);
+  const rq = toSafeNumberAndOptionalStr(reqBig);
+  const rm = toSafeNumberAndOptionalStr(remBig);
+  return {
+    overallXp: ox.num,
+    overallLevel: ol.num,
+    levelStartXp: 0,
+    nextLevelXp: rq.num,
+    levelXpRequired: rq.num,
+    currentLevelXp: cx.num,
+    remainingXp: rm.num,
+    progressPercent: computeBigIntProgressPercent(cxBig, reqBig),
+    ...ox.str ? { overallXpStr: ox.str } : {},
+    ...ol.str ? { overallLevelStr: ol.str } : {},
+    ...cx.str ? { currentLevelXpStr: cx.str } : {},
+    ...rq.str ? { levelXpRequiredStr: rq.str } : {},
+    ...rm.str ? { remainingXpStr: rm.str } : {}
+  };
+}
+function computeRetroactiveSkillPoints(overallLevel) {
+  const safeLevel = Math.max(1, Math.floor(Number.isFinite(overallLevel) ? overallLevel : 1));
+  return Math.floor(safeLevel / 2);
+}
+function getAcademicContributionCount(state) {
+  const a = state.branchStats.academic;
+  return a.topicsMastered + a.goalsCompleted + a.revisionsCompleted + a.studySessionsCompleted;
+}
+function getCombatContributionCount(state) {
+  const c = state.branchStats.combat;
+  return c.verifiedFocusSessions + Math.floor(c.tasksCompleted / 2) + c.streakMilestones;
+}
+function resolveUnifiedRankStage(state) {
+  const academicCount = getAcademicContributionCount(state);
+  const combatCount = getCombatContributionCount(state);
+  const trials = new Set(state.completedTrialStageIds);
+  const currentIdx = Math.max(
+    0,
+    UNIFIED_RANK_STAGES.findIndex((s) => s.id === state.currentStageId)
+  );
+  let highestIdx = currentIdx;
+  for (let i = currentIdx + 1; i < UNIFIED_RANK_STAGES.length; i++) {
+    const prev = UNIFIED_RANK_STAGES[i - 1];
+    const candidate = UNIFIED_RANK_STAGES[i];
+    const meetsStats = state.overallLevel >= candidate.minLevel && academicCount >= candidate.minAcademicCount && combatCount >= candidate.minCombatCount;
+    const trialOk = !prev.trialRequired || trials.has(prev.id);
+    if (meetsStats && trialOk) {
+      highestIdx = i;
+    } else {
+      break;
+    }
+  }
+  const stage = UNIFIED_RANK_STAGES[highestIdx];
+  const nextStage = UNIFIED_RANK_STAGES[highestIdx + 1] ?? null;
+  const eligibleForNextTrial = Boolean(
+    nextStage && stage.trialRequired && !trials.has(stage.id) && state.overallLevel >= nextStage.minLevel && academicCount >= nextStage.minAcademicCount && combatCount >= nextStage.minCombatCount
+  );
+  const monarchIIIMinLevel = UNIFIED_RANK_STAGES[UNIFIED_RANK_STAGES.length - 1].minLevel;
+  const prestigeLevelOffset = stage.id === "MONARCH_III" ? Math.max(0, state.overallLevel - monarchIIIMinLevel) : 0;
+  return {
+    stage,
+    nextStage,
+    eligibleForNextTrial,
+    isMaxRankStage: stage.id === "MONARCH_III",
+    prestigeLevelOffset
+  };
+}
+function createDefaultUnifiedCharacterProgress(ownerUid, options) {
+  return {
+    ownerUid: ownerUid.trim() || "usr_guest",
+    unifiedRpgEnabled: Boolean(options?.unifiedRpgEnabled),
+    overallXp: 0,
+    overallLevel: 1,
+    currentStageId: "E_MINUS",
+    completedTrialStageIds: [],
+    skillPointsTotal: 0,
+    skillPointsSpent: 0,
+    branchStats: {
+      academic: {
+        topicsMastered: 0,
+        revisionsCompleted: 0,
+        goalsCompleted: 0,
+        studySessionsCompleted: 0
+      },
+      combat: {
+        verifiedFocusSessions: 0,
+        verifiedFocusMinutes: 0,
+        tasksCompleted: 0,
+        habitsCompleted: 0,
+        streakMilestones: 0
+      }
+    },
+    questProgress: 0,
+    bossProgress: 0,
+    lifetimeUniqueSourceKeys: [],
+    processedEventIds: [],
+    lastEventAt: null,
+    schemaVersion: 1
+  };
+}
+function resolveUnifiedActivityPolicy(event) {
+  switch (event.type) {
+    case "STUDY_TOPIC_MASTERED":
+      return {
+        overallXp: XP_REWARDS.topic_completion,
+        academicDelta: 1,
+        combatDelta: 0,
+        questProgressDelta: 1,
+        bossProgressDelta: 1,
+        lifetimeUnique: true
+      };
+    case "STUDY_TOPIC_REOPENED":
+      return {
+        overallXp: 0,
+        academicDelta: 0,
+        combatDelta: 0,
+        questProgressDelta: 0,
+        bossProgressDelta: 0,
+        lifetimeUnique: false
+      };
+    case "STUDY_REVISION_COMPLETED":
+      return {
+        overallXp: UNIFIED_EXTRA_XP_REWARDS.study_revision,
+        academicDelta: 1,
+        combatDelta: 0,
+        questProgressDelta: 1,
+        bossProgressDelta: 1,
+        lifetimeUnique: true
+      };
+    case "STUDY_GOAL_COMPLETED":
+      return {
+        overallXp: XP_REWARDS.daily_goal,
+        academicDelta: 1,
+        combatDelta: 0,
+        questProgressDelta: 1,
+        bossProgressDelta: 2,
+        lifetimeUnique: true
+      };
+    case "VERIFIED_STUDY_SESSION_COMPLETED": {
+      const mins = Math.max(0, Math.floor(Number(event.metadata?.durationMinutes ?? 0)));
+      const xp = calculateStudySessionXP(mins);
+      if (xp <= 0) return null;
+      return {
+        overallXp: xp,
+        academicDelta: 1,
+        combatDelta: 1,
+        questProgressDelta: 1,
+        bossProgressDelta: 1,
+        lifetimeUnique: true
+      };
+    }
+    case "VERIFIED_FOCUS_SESSION_COMPLETED": {
+      const mins = Math.max(0, Math.floor(Number(event.metadata?.durationMinutes ?? 0)));
+      const xp = calculateFocusSessionXP(mins);
+      if (xp <= 0) return null;
+      return {
+        overallXp: xp,
+        academicDelta: 0,
+        combatDelta: 1,
+        questProgressDelta: 1,
+        bossProgressDelta: 1,
+        lifetimeUnique: true
+      };
+    }
+    case "TASK_COMPLETED":
+      return {
+        overallXp: XP_REWARDS.task_completion,
+        academicDelta: 0,
+        combatDelta: 1,
+        questProgressDelta: 1,
+        bossProgressDelta: 0,
+        lifetimeUnique: true
+      };
+    case "HABIT_COMPLETED":
+      return {
+        overallXp: UNIFIED_EXTRA_XP_REWARDS.habit_completion,
+        academicDelta: 0,
+        combatDelta: 1,
+        questProgressDelta: 1,
+        bossProgressDelta: 0,
+        lifetimeUnique: true
+      };
+    case "STREAK_MILESTONE_REACHED": {
+      const milestone = Number(event.metadata?.streakDays ?? event.sourceRecordId);
+      const milestoneXp = Number.isInteger(milestone) ? STREAK_REWARDS[milestone] : void 0;
+      if (!milestoneXp) return null;
+      return {
+        overallXp: milestoneXp,
+        academicDelta: 0,
+        combatDelta: 1,
+        questProgressDelta: 1,
+        bossProgressDelta: 2,
+        lifetimeUnique: true
+      };
+    }
+    case "ACHIEVEMENT_UNLOCKED":
+      return {
+        overallXp: XP_REWARDS.achievement,
+        academicDelta: 0,
+        combatDelta: 0,
+        questProgressDelta: 0,
+        bossProgressDelta: 1,
+        lifetimeUnique: true
+      };
+    default:
+      return null;
+  }
+}
+function applyUnifiedActivityOnce(state, event, policyOverride) {
+  if (!event.verified || !event.eventId.trim() || !event.sourceKey.trim() || event.ownerUid.trim() !== state.ownerUid) {
+    return {
+      status: "ineligible",
+      reason: event.ownerUid.trim() !== state.ownerUid ? "owner_mismatch" : "unverified_or_invalid_event",
+      xpAwarded: 0,
+      levelsGained: 0,
+      skillPointsAwarded: 0,
+      state
+    };
+  }
+  if (state.processedEventIds.includes(event.eventId)) {
+    return {
+      status: "duplicate",
+      reason: "duplicate_event_id",
+      xpAwarded: 0,
+      levelsGained: 0,
+      skillPointsAwarded: 0,
+      state
+    };
+  }
+  const policy = policyOverride ?? resolveUnifiedActivityPolicy(event);
+  if (!policy) {
+    return {
+      status: "ineligible",
+      reason: "policy_ineligible",
+      xpAwarded: 0,
+      levelsGained: 0,
+      skillPointsAwarded: 0,
+      state
+    };
+  }
+  if (policy.lifetimeUnique && state.lifetimeUniqueSourceKeys.includes(event.sourceKey)) {
+    return {
+      status: "duplicate",
+      reason: "duplicate_lifetime_source_key",
+      xpAwarded: 0,
+      levelsGained: 0,
+      skillPointsAwarded: 0,
+      state
+    };
+  }
+  const isC2 = state.progressionModelVersion === C2_POLICY_C_MODEL_VERSION;
+  let nextOverallXp = state.overallXp + policy.overallXp;
+  let nextOverallLevel = state.overallLevel;
+  let nextCurrentLevelXp = state.currentLevelXp;
+  let nextOverallXpStr = state.overallXpStr;
+  let nextOverallLevelStr = state.overallLevelStr;
+  let nextCurrentLevelXpStr = state.currentLevelXpStr;
+  let levelsGained = 0;
+  if (isC2) {
+    const reduced = applyPolicyCXpAward(
+      {
+        overallXp: state.overallXpStr ?? state.overallXp,
+        overallLevel: state.overallLevelStr ?? state.overallLevel,
+        currentLevelXp: state.currentLevelXpStr ?? state.currentLevelXp ?? 0
+      },
+      policy.overallXp
+    );
+    if (reduced.status !== "applied") {
+      return {
+        status: "ineligible",
+        reason: reduced.reason || "invalid_xp_award",
+        xpAwarded: 0,
+        levelsGained: 0,
+        skillPointsAwarded: 0,
+        state
+      };
+    }
+    nextOverallXp = reduced.overallXp;
+    nextOverallLevel = reduced.overallLevel;
+    nextCurrentLevelXp = reduced.currentLevelXp;
+    nextOverallXpStr = reduced.overallXpStr;
+    nextOverallLevelStr = reduced.overallLevelStr;
+    nextCurrentLevelXpStr = reduced.currentLevelXpStr;
+    levelsGained = reduced.levelsGained;
+  } else {
+    const levelInfo = calculateUnifiedLevelProgress(nextOverallXp);
+    nextOverallLevel = levelInfo.overallLevel;
+    levelsGained = Math.max(0, levelInfo.overallLevel - state.overallLevel);
+  }
+  const expectedSkillPoints = computeRetroactiveSkillPoints(nextOverallLevel);
+  const skillPointsAwarded = Math.max(0, expectedSkillPoints - state.skillPointsTotal);
+  const academic = { ...state.branchStats.academic };
+  const combat = { ...state.branchStats.combat };
+  switch (event.type) {
+    case "STUDY_TOPIC_MASTERED":
+      academic.topicsMastered += policy.academicDelta;
+      break;
+    case "STUDY_REVISION_COMPLETED":
+      academic.revisionsCompleted += policy.academicDelta;
+      break;
+    case "STUDY_GOAL_COMPLETED":
+      academic.goalsCompleted += policy.academicDelta;
+      break;
+    case "VERIFIED_STUDY_SESSION_COMPLETED":
+      academic.studySessionsCompleted += policy.academicDelta;
+      combat.verifiedFocusSessions += policy.combatDelta;
+      combat.verifiedFocusMinutes += Math.max(0, Math.round(Number(event.metadata?.durationMinutes ?? 0)));
+      break;
+    case "VERIFIED_FOCUS_SESSION_COMPLETED":
+      combat.verifiedFocusSessions += policy.combatDelta;
+      combat.verifiedFocusMinutes += Math.max(0, Math.round(Number(event.metadata?.durationMinutes ?? 0)));
+      break;
+    case "TASK_COMPLETED":
+      combat.tasksCompleted += policy.combatDelta;
+      break;
+    case "HABIT_COMPLETED":
+      combat.habitsCompleted += policy.combatDelta;
+      break;
+    case "STREAK_MILESTONE_REACHED":
+      combat.streakMilestones += policy.combatDelta;
+      break;
+    default:
+      break;
+  }
+  const nextLifetimeKeys = policy.lifetimeUnique && !state.lifetimeUniqueSourceKeys.includes(event.sourceKey) ? [...state.lifetimeUniqueSourceKeys, event.sourceKey] : state.lifetimeUniqueSourceKeys;
+  const nextProcessedIds = [event.eventId, ...state.processedEventIds].slice(0, RECENT_EVENT_LIMIT);
+  const provisional = {
+    ...state,
+    overallXp: nextOverallXp,
+    overallLevel: nextOverallLevel,
+    ...nextCurrentLevelXp !== void 0 ? { currentLevelXp: nextCurrentLevelXp } : {},
+    ...nextOverallXpStr !== void 0 ? { overallXpStr: nextOverallXpStr } : {},
+    ...nextOverallLevelStr !== void 0 ? { overallLevelStr: nextOverallLevelStr } : {},
+    ...nextCurrentLevelXpStr !== void 0 ? { currentLevelXpStr: nextCurrentLevelXpStr } : {},
+    skillPointsTotal: state.skillPointsTotal + skillPointsAwarded,
+    branchStats: { academic, combat },
+    questProgress: state.questProgress + policy.questProgressDelta,
+    bossProgress: state.bossProgress + policy.bossProgressDelta,
+    lifetimeUniqueSourceKeys: nextLifetimeKeys,
+    processedEventIds: nextProcessedIds,
+    lastEventAt: event.occurredAt
+  };
+  const rankResolution = resolveUnifiedRankStage(provisional);
+  const nextState = {
+    ...provisional,
+    currentStageId: rankResolution.stage.id
+  };
+  return {
+    status: "applied",
+    xpAwarded: policy.overallXp,
+    levelsGained,
+    skillPointsAwarded,
+    state: nextState
+  };
+}
+var MAX_INLINE_LIFETIME_KEYS = 2e3;
+function compactLifetimeSourceKeys(keys, maxInline = MAX_INLINE_LIFETIME_KEYS) {
+  const seen = /* @__PURE__ */ new Set();
+  const deduped = [];
+  for (const key of keys) {
+    if (typeof key === "string" && key.length > 0 && !seen.has(key)) {
+      seen.add(key);
+      deduped.push(key);
+    }
+  }
+  const safeMax = Math.max(1, Math.floor(maxInline));
+  if (deduped.length <= safeMax) {
+    return { inlineKeys: deduped, overflowKeys: [] };
+  }
+  const splitIndex = deduped.length - safeMax;
+  return {
+    overflowKeys: deduped.slice(0, splitIndex),
+    inlineKeys: deduped.slice(splitIndex)
+  };
+}
+function estimateDocumentBytes(value) {
+  const serialized = JSON.stringify(value) ?? "";
+  return new TextEncoder().encode(serialized).byteLength;
+}
+function recordPromotionTrialCompletion(state, stageId) {
+  const completed = state.completedTrialStageIds.includes(stageId) ? state.completedTrialStageIds : [...state.completedTrialStageIds, stageId];
+  const updated = {
+    ...state,
+    completedTrialStageIds: completed
+  };
+  const resolved = resolveUnifiedRankStage(updated);
+  return {
+    ...updated,
+    currentStageId: resolved.stage.id
+  };
+}
+
+// src/features/gamification/unified/unifiedCoinWallet.ts
+var COSMETIC_SHOP_CATALOG = [
+  {
+    id: "frame_monarch_mist",
+    name: "Shadow Mist Frame",
+    slot: "frame",
+    rarity: "rare",
+    costCoins: 150,
+    description: "Deep indigo holographic profile frame.",
+    xpMultiplier: 0
+  },
+  {
+    id: "aura_cyan_pulse",
+    name: "Cyber Pulse Aura",
+    slot: "aura",
+    rarity: "epic",
+    costCoins: 300,
+    description: "Ambient cyan energy ring for your character card.",
+    xpMultiplier: 0
+  },
+  {
+    id: "nameplate_ember_grace",
+    name: "Ember Grace Nameplate",
+    slot: "nameplate",
+    rarity: "rare",
+    costCoins: 180,
+    description: "Warm gilded nameplate inspired by ancient sanctuaries.",
+    xpMultiplier: 0
+  },
+  {
+    id: "skin_astral_scholar",
+    name: "Astral Scholar Attire",
+    slot: "skin",
+    rarity: "legendary",
+    costCoins: 600,
+    description: "Ceremonial starlight cloak for the Achievement Hall.",
+    xpMultiplier: 0
+  },
+  {
+    id: "relic_hourglass_sigil",
+    name: "Chrono Sigil Relic",
+    slot: "relic",
+    rarity: "mythic",
+    costCoins: 1e3,
+    description: "Collectible display relic honoring long-term focus.",
+    xpMultiplier: 0
+  }
+];
+var MAX_WALLET_TX_HISTORY = 500;
+function compactWalletLedgerWithOverflow(wallet, maxInline = MAX_WALLET_TX_HISTORY) {
+  const safeMax = Math.max(1, Math.floor(maxInline));
+  const inlineTx = wallet.transactions.slice(0, safeMax);
+  const overflowTransactions = wallet.transactions.slice(safeMax);
+  const inlineEvents = wallet.processedEventIds.slice(0, safeMax);
+  const overflowEventIds = wallet.processedEventIds.slice(safeMax);
+  if (overflowTransactions.length === 0 && overflowEventIds.length === 0) {
+    return { wallet, overflowTransactions: [], overflowEventIds: [] };
+  }
+  return {
+    wallet: {
+      ...wallet,
+      archivedTransactionsCount: (wallet.archivedTransactionsCount ?? 0) + overflowTransactions.length,
+      transactions: inlineTx,
+      processedEventIds: inlineEvents
+    },
+    overflowTransactions,
+    overflowEventIds
+  };
+}
+function createDefaultCoinWallet(ownerUid) {
+  return {
+    ownerUid: ownerUid.trim() || "usr_guest",
+    balance: 0,
+    totalEarned: 0,
+    totalSpent: 0,
+    totalRefunded: 0,
+    migratedLegacyCoins: 0,
+    legacyCoinsMigrated: false,
+    processedEventIds: [],
+    transactions: [],
+    ownedItemIds: [],
+    schemaVersion: 1
+  };
+}
+function migrateLegacyHunterCoins(wallet, legacyCoins, occurredAt = (/* @__PURE__ */ new Date()).toISOString()) {
+  const safeCoins = Math.max(0, Math.floor(Number.isFinite(legacyCoins) ? legacyCoins : 0));
+  const eventId = `migration_legacy_hunter_coins_${wallet.ownerUid}`;
+  if (wallet.legacyCoinsMigrated || wallet.processedEventIds.includes(eventId) || safeCoins === 0) {
+    return { applied: false, wallet };
+  }
+  const balanceBefore = wallet.balance;
+  const nextBalance = balanceBefore + safeCoins;
+  const tx = {
+    txId: `tx_${eventId}`,
+    sourceEventId: eventId,
+    type: "migration",
+    reason: "hunter_coin_migration",
+    amount: safeCoins,
+    balanceBefore,
+    balanceAfter: nextBalance,
+    note: "Preserved legacy Hunter Combat Coin balance",
+    occurredAt
+  };
+  return {
+    applied: true,
+    wallet: {
+      ...wallet,
+      balance: nextBalance,
+      totalEarned: wallet.totalEarned + safeCoins,
+      migratedLegacyCoins: safeCoins,
+      legacyCoinsMigrated: true,
+      processedEventIds: [eventId, ...wallet.processedEventIds],
+      transactions: [tx, ...wallet.transactions]
+    }
+  };
+}
+function earnUniversalCoins(wallet, params) {
+  const eventId = params.sourceEventId.trim();
+  const safeAmount = Math.floor(Number.isFinite(params.amount) ? params.amount : 0);
+  if (!eventId || safeAmount <= 0) {
+    return { status: "invalid", wallet };
+  }
+  if (wallet.processedEventIds.includes(eventId)) {
+    return { status: "duplicate", wallet };
+  }
+  const balanceBefore = wallet.balance;
+  const nextBalance = balanceBefore + safeAmount;
+  const tx = {
+    txId: `tx_earn_${eventId}`,
+    sourceEventId: eventId,
+    type: "earn",
+    reason: params.reason,
+    amount: safeAmount,
+    balanceBefore,
+    balanceAfter: nextBalance,
+    note: params.note,
+    occurredAt: params.occurredAt || (/* @__PURE__ */ new Date()).toISOString()
+  };
+  return {
+    status: "earned",
+    transaction: tx,
+    wallet: {
+      ...wallet,
+      balance: nextBalance,
+      totalEarned: wallet.totalEarned + safeAmount,
+      processedEventIds: [eventId, ...wallet.processedEventIds],
+      transactions: [tx, ...wallet.transactions]
+    }
+  };
+}
+function spendUniversalCoins(wallet, params) {
+  const eventId = params.sourceEventId.trim();
+  const safeAmount = Math.floor(Number.isFinite(params.amount) ? params.amount : 0);
+  if (!eventId || safeAmount <= 0) {
+    return { status: "invalid", wallet };
+  }
+  if (wallet.processedEventIds.includes(eventId)) {
+    return { status: "duplicate", wallet };
+  }
+  if (wallet.balance < safeAmount) {
+    return { status: "insufficient_funds", wallet };
+  }
+  const balanceBefore = wallet.balance;
+  const nextBalance = balanceBefore - safeAmount;
+  const tx = {
+    txId: `tx_spend_${eventId}`,
+    sourceEventId: eventId,
+    type: "spend",
+    reason: params.reason,
+    amount: safeAmount,
+    balanceBefore,
+    balanceAfter: nextBalance,
+    note: params.note,
+    occurredAt: params.occurredAt || (/* @__PURE__ */ new Date()).toISOString()
+  };
+  return {
+    status: "spent",
+    transaction: tx,
+    wallet: {
+      ...wallet,
+      balance: nextBalance,
+      totalSpent: wallet.totalSpent + safeAmount,
+      processedEventIds: [eventId, ...wallet.processedEventIds],
+      transactions: [tx, ...wallet.transactions]
+    }
+  };
+}
+function purchaseCosmeticItem(wallet, itemId, purchaseRequestId, occurredAt = (/* @__PURE__ */ new Date()).toISOString()) {
+  const item = COSMETIC_SHOP_CATALOG.find((i) => i.id === itemId);
+  if (!item) return { status: "not_found", wallet };
+  if (wallet.ownedItemIds.includes(item.id)) return { status: "already_owned", wallet, item };
+  const spend = spendUniversalCoins(wallet, {
+    sourceEventId: purchaseRequestId,
+    amount: item.costCoins,
+    reason: "shop_purchase",
+    note: `Purchased cosmetic: ${item.name}`,
+    occurredAt
+  });
+  if (spend.status !== "spent") {
+    return { status: spend.status, wallet: spend.wallet, item };
+  }
+  return {
+    status: "purchased",
+    item,
+    wallet: {
+      ...spend.wallet,
+      ownedItemIds: [...spend.wallet.ownedItemIds, item.id]
+    }
+  };
+}
+
+// src/features/gamification/unified/unifiedSystemsEngine.ts
+init_dateTime();
+function resolveBossPhase(currentHp, maxHp) {
+  if (maxHp <= 0) return "final_awakening";
+  const ratio = currentHp / maxHp;
+  if (ratio > 0.7) return "awakening";
+  if (ratio > 0.4) return "defense_break";
+  if (ratio > 0.1) return "enrage";
+  return "final_awakening";
+}
+function applyBossDamageOnce(boss, eventId, damage) {
+  const safeDamage = Math.floor(Number.isFinite(damage) ? damage : 0);
+  if (!eventId.trim() || safeDamage <= 0) return { status: "invalid", boss };
+  if (boss.appliedEventIds.includes(eventId)) return { status: "duplicate", boss };
+  if (boss.defeated) return { status: "duplicate", boss };
+  const nextHp = Math.max(0, boss.currentHp - safeDamage);
+  const defeated = nextHp === 0;
+  const nextBoss = {
+    ...boss,
+    currentHp: nextHp,
+    phase: resolveBossPhase(nextHp, boss.maxHp),
+    defeated,
+    appliedEventIds: [eventId, ...boss.appliedEventIds].slice(0, 500)
+  };
+  return { status: defeated ? "defeated" : "damaged", boss: nextBoss };
+}
+function advanceDungeonFloorOnce(dungeon, eventId) {
+  if (!eventId.trim() || dungeon.clearedEventIds.includes(eventId)) {
+    return { status: "duplicate", dungeon };
+  }
+  const nextFloor = dungeon.currentFloor + 1;
+  return {
+    status: "advanced",
+    dungeon: {
+      ...dungeon,
+      currentFloor: nextFloor,
+      maxClearedFloor: Math.max(dungeon.maxClearedFloor, dungeon.currentFloor),
+      clearedEventIds: [eventId, ...dungeon.clearedEventIds].slice(0, 500)
+    }
+  };
+}
+var CORE_SKILL_TREE = [
+  { id: "skill_acad_recall", branch: "academic", name: "Spaced Recall Insight", costPoints: 1, rarity: "common" },
+  { id: "skill_acad_synthesis", branch: "academic", name: "Deep Synthesis", costPoints: 2, rarity: "rare", requiresSkillId: "skill_acad_recall" },
+  { id: "skill_combat_tempo", branch: "combat", name: "Steady Tempo", costPoints: 1, rarity: "common" },
+  { id: "skill_combat_endurance", branch: "combat", name: "Focus Endurance", costPoints: 2, rarity: "rare", requiresSkillId: "skill_combat_tempo" },
+  { id: "skill_ult_sovereign", branch: "ultimate", name: "Sovereign Resolve", costPoints: 3, rarity: "legendary", requiresSkillId: "skill_acad_synthesis" }
+];
+function resolveUnlockedSkillEffects(unlockedSkillIds) {
+  const unlocked = new Set(unlockedSkillIds);
+  let academicBossDamageBonus = 0;
+  let combatBossDamageBonus = 0;
+  let relicDropBonusPct = 0;
+  let hasSovereignAura = false;
+  const activeEffectLabels = [];
+  if (unlocked.has("skill_acad_recall")) {
+    academicBossDamageBonus += 2;
+    activeEffectLabels.push("+2 Academic Boss Damage");
+  }
+  if (unlocked.has("skill_acad_synthesis")) {
+    academicBossDamageBonus += 4;
+    relicDropBonusPct += 5;
+    activeEffectLabels.push("+4 Academic Boss Damage, +5% Relic Find");
+  }
+  if (unlocked.has("skill_combat_tempo")) {
+    combatBossDamageBonus += 2;
+    activeEffectLabels.push("+2 Combat Boss Damage");
+  }
+  if (unlocked.has("skill_combat_endurance")) {
+    combatBossDamageBonus += 4;
+    relicDropBonusPct += 5;
+    activeEffectLabels.push("+4 Combat Boss Damage, +5% Relic Find");
+  }
+  if (unlocked.has("skill_ult_sovereign")) {
+    academicBossDamageBonus += 5;
+    combatBossDamageBonus += 5;
+    hasSovereignAura = true;
+    activeEffectLabels.push("+5 All Boss Damage & Sovereign Aura");
+  }
+  return {
+    academicBossDamageBonus,
+    combatBossDamageBonus,
+    relicDropBonusPct,
+    hasSovereignAura,
+    xpMultiplier: 0,
+    activeEffectLabels
+  };
+}
+function unlockSkillNode(state, unlockedSkillIds, skillId) {
+  const node = CORE_SKILL_TREE.find((n) => n.id === skillId);
+  if (!node) return { status: "not_found", state, unlockedSkillIds };
+  if (unlockedSkillIds.includes(node.id)) return { status: "already_unlocked", state, unlockedSkillIds };
+  if (node.requiresSkillId && !unlockedSkillIds.includes(node.requiresSkillId)) {
+    return { status: "missing_dependency", state, unlockedSkillIds };
+  }
+  const levelInfo = state.progressionModelVersion === C2_POLICY_C_MODEL_VERSION ? buildC2LevelProgress(state) : calculateUnifiedLevelProgress(state.overallXp);
+  const effectiveTotal = Math.max(
+    0,
+    Math.floor(Number.isFinite(state.skillPointsTotal) ? state.skillPointsTotal : 0),
+    computeRetroactiveSkillPoints(levelInfo.overallLevel)
+  );
+  const safeSpent = Math.max(
+    0,
+    Math.floor(Number.isFinite(state.skillPointsSpent) ? state.skillPointsSpent : 0)
+  );
+  const available = Math.max(0, effectiveTotal - safeSpent);
+  if (available < node.costPoints) {
+    return { status: "insufficient_points", state, unlockedSkillIds };
+  }
+  return {
+    status: "unlocked",
+    state: {
+      ...state,
+      skillPointsTotal: effectiveTotal,
+      skillPointsSpent: safeSpent + node.costPoints
+    },
+    unlockedSkillIds: [...unlockedSkillIds, node.id]
+  };
+}
+function getQuestPeriodKey(cadence, nowIso = (/* @__PURE__ */ new Date()).toISOString(), timezone = DEFAULT_TIMEZONE) {
+  const parsed = new Date(nowIso);
+  const dt = Number.isNaN(parsed.getTime()) ? /* @__PURE__ */ new Date() : parsed;
+  const safeTz = timezone?.trim() || DEFAULT_TIMEZONE;
+  const dateStr = formatDateInTimezone(dt, safeTz);
+  if (cadence === "daily") return dateStr;
+  if (cadence === "weekly") {
+    const [y, m, d] = dateStr.split("-").map(Number);
+    const tmp = new Date(Date.UTC(y || 2026, (m || 1) - 1, d || 1));
+    const dayNum = tmp.getUTCDay() || 7;
+    tmp.setUTCDate(tmp.getUTCDate() + 4 - dayNum);
+    const yearStart = new Date(Date.UTC(tmp.getUTCFullYear(), 0, 1));
+    const weekNo = Math.ceil(((tmp.getTime() - yearStart.getTime()) / 864e5 + 1) / 7);
+    return `${tmp.getUTCFullYear()}-W${String(weekNo).padStart(2, "0")}`;
+  }
+  return "lifetime";
+}
+function normalizeQuestEntryForPeriod(def, entry, nowIso = (/* @__PURE__ */ new Date()).toISOString(), timezone = DEFAULT_TIMEZONE) {
+  if (!entry) return void 0;
+  if (def.cadence !== "daily" && def.cadence !== "weekly") return entry;
+  const currentPeriod = getQuestPeriodKey(def.cadence, nowIso, timezone);
+  const entryPeriod = entry.periodKey || getQuestPeriodKey(def.cadence, entry.updatedAt || nowIso, timezone);
+  if (entryPeriod === currentPeriod) {
+    return entry.periodKey ? entry : { ...entry, periodKey: currentPeriod };
+  }
+  return {
+    questId: def.id,
+    progress: 0,
+    status: "active",
+    periodKey: currentPeriod,
+    appliedEventIds: [],
+    updatedAt: nowIso
+  };
+}
+var CORE_UNIFIED_QUESTS = [
+  {
+    id: "q_daily_focus_1",
+    cadence: "daily",
+    category: "focus",
+    title: "Complete 2 Verified Focus Sessions",
+    description: "Finish two live Pomodoro/focus sessions to build daily momentum.",
+    target: 2,
+    verificationSource: "verified_event",
+    eventTypes: ["VERIFIED_FOCUS_SESSION_COMPLETED"],
+    rewardCoins: 30,
+    rewardXp: 0
+    // XP comes strictly from the source activity event (no double-mint)
+  },
+  {
+    id: "q_daily_topic_1",
+    cadence: "daily",
+    category: "study",
+    title: "Master 1 Study Topic",
+    description: "Persist mastery of one Study OS syllabus topic.",
+    target: 1,
+    verificationSource: "verified_event",
+    eventTypes: ["STUDY_TOPIC_MASTERED"],
+    rewardCoins: 25,
+    rewardXp: 0
+  },
+  {
+    id: "q_daily_tasks_3",
+    cadence: "daily",
+    category: "tasks",
+    title: "Complete 3 Tasks",
+    description: "Complete three verified tasks owned by your account today.",
+    target: 3,
+    verificationSource: "verified_event",
+    eventTypes: ["TASK_COMPLETED"],
+    rewardCoins: 15,
+    rewardXp: 0
+  },
+  {
+    id: "q_daily_habits_3",
+    cadence: "daily",
+    category: "habits",
+    title: "Build Your Habit Rhythm",
+    description: "Complete three distinct verified habit check-ins today.",
+    target: 3,
+    verificationSource: "verified_event",
+    eventTypes: ["HABIT_COMPLETED"],
+    rewardCoins: 15,
+    rewardXp: 0
+  },
+  {
+    id: "q_weekly_consistency_5",
+    cadence: "weekly",
+    category: "weekly",
+    title: "Weekly Focus Vanguard",
+    description: "Complete 5 verified focus or study sessions this week.",
+    target: 5,
+    verificationSource: "verified_event",
+    eventTypes: ["VERIFIED_FOCUS_SESSION_COMPLETED", "VERIFIED_STUDY_SESSION_COMPLETED"],
+    rewardCoins: 90,
+    rewardXp: 0
+  },
+  {
+    id: "q_personal_journal",
+    cadence: "personal",
+    category: "personal",
+    title: "Personal Daily Reflection",
+    description: "Self-reported reflection check-in (tracks habit only \u2014 mints 0 verified XP).",
+    target: 1,
+    verificationSource: "self_reported",
+    rewardCoins: 0,
+    rewardXp: 0
+  }
+];
+function advanceUnifiedQuestOnce(def, entry, eventId, delta, nowIso = (/* @__PURE__ */ new Date()).toISOString(), timezone = DEFAULT_TIMEZONE) {
+  const periodKey = getQuestPeriodKey(def.cadence, nowIso, timezone);
+  const normalized = normalizeQuestEntryForPeriod(def, entry, nowIso, timezone);
+  const current = normalized ?? {
+    questId: def.id,
+    progress: 0,
+    status: "active",
+    periodKey,
+    appliedEventIds: [],
+    updatedAt: nowIso
+  };
+  if (current.status === "claimed") {
+    return { status: "already_claimed", entry: current };
+  }
+  if (!eventId.trim() || current.appliedEventIds.includes(eventId) || delta <= 0) {
+    return { status: "duplicate", entry: current };
+  }
+  const nextProgress = Math.min(def.target, current.progress + Math.floor(delta));
+  const nextStatus = nextProgress >= def.target ? "completed" : "active";
+  return {
+    status: nextStatus === "completed" ? "completed" : "updated",
+    entry: {
+      ...current,
+      periodKey,
+      progress: nextProgress,
+      status: nextStatus,
+      appliedEventIds: [eventId, ...current.appliedEventIds].slice(0, 200),
+      updatedAt: nowIso
+    }
+  };
+}
+function claimUnifiedQuestRewardOnce(def, entry, claimEventId, nowIso = (/* @__PURE__ */ new Date()).toISOString(), timezone = DEFAULT_TIMEZONE) {
+  const normalized = normalizeQuestEntryForPeriod(def, entry, nowIso, timezone) ?? entry;
+  if (normalized.status === "claimed") {
+    return { status: "already_claimed", entry: normalized, coinsAwarded: 0, xpAwarded: 0 };
+  }
+  if (normalized.progress < def.target || normalized.status !== "completed") {
+    return { status: "not_ready", entry: normalized, coinsAwarded: 0, xpAwarded: 0 };
+  }
+  const claimedEntry = {
+    ...normalized,
+    status: "claimed",
+    claimedEventId: claimEventId,
+    updatedAt: nowIso
+  };
+  if (def.verificationSource === "self_reported") {
+    return {
+      status: "self_reported_no_verified_reward",
+      entry: claimedEntry,
+      coinsAwarded: 0,
+      xpAwarded: 0
+    };
+  }
+  return {
+    status: "claimed",
+    entry: claimedEntry,
+    coinsAwarded: Math.max(0, def.rewardCoins),
+    xpAwarded: Math.max(0, def.rewardXp)
+  };
+}
+function createDefaultInventoryState(ownedItemIds = []) {
+  return {
+    ownedItemIds: Array.from(new Set(ownedItemIds)),
+    equippedBySlot: {}
+  };
+}
+function equipInventoryItem(inventory, slot, itemId) {
+  if (!inventory.ownedItemIds.includes(itemId)) {
+    return { status: "not_owned", inventory };
+  }
+  return {
+    status: "equipped",
+    inventory: {
+      ...inventory,
+      equippedBySlot: {
+        ...inventory.equippedBySlot,
+        [slot]: itemId
+      }
+    }
+  };
+}
+
+// src/features/gamification/unified/canonicalCatalog.ts
+var CANONICAL_CATALOG_VERSION = 1;
+var CANONICAL_RELIC_ITEMS = [
+  {
+    id: "shadow_stone",
+    displayName: "Shadow Extraction Stone",
+    description: "Summoning material used in the Shadow Legion tab to extract an ally.",
+    category: "material",
+    costCoins: 100,
+    allowedOperations: ["buy"],
+    effectKey: "summon_legion_ally",
+    effectVersion: 1,
+    xpMultiplier: 0,
+    legacyAliases: []
+  },
+  {
+    id: "focus_elixir",
+    displayName: "Focus Elixir",
+    description: "Stored focus relic in your Universal Vault (server activation pending balance approval).",
+    category: "consumable",
+    costCoins: 75,
+    purchasable: false,
+    unavailableReason: "Purchase temporarily disabled until Focus Elixir server effect is active.",
+    allowedOperations: ["buy"],
+    effectKey: "focus_elixir_reserved",
+    effectVersion: 1,
+    xpMultiplier: 0,
+    legacyAliases: []
+  },
+  {
+    id: "streak_shield",
+    displayName: "Streak Shield",
+    description: "Stored streak protection relic (server activation pending balance approval).",
+    category: "consumable",
+    costCoins: 150,
+    purchasable: false,
+    unavailableReason: "Purchase temporarily disabled until Streak Shield server effect is active.",
+    allowedOperations: ["buy"],
+    effectKey: "streak_shield_reserved",
+    effectVersion: 1,
+    xpMultiplier: 0,
+    legacyAliases: []
+  },
+  {
+    id: "hidden_dungeon_key",
+    displayName: "Hidden Dungeon Key",
+    description: "Consumed automatically when creating an eligible S-Rank Gate.",
+    category: "key",
+    costCoins: 120,
+    allowedOperations: ["buy"],
+    effectKey: "activate_gate_key",
+    effectVersion: 1,
+    xpMultiplier: 0,
+    legacyAliases: ["dungeon_key"]
+  }
+];
+var CANONICAL_NON_SHOP_CONSUMABLES = [
+  {
+    id: "health_potion",
+    displayName: "Health Potion",
+    description: "Deals a +10 bonus strike against your active server Boss.",
+    category: "consumable",
+    allowedOperations: ["use"],
+    effectKey: "boss_bonus_strike_10",
+    effectVersion: 1,
+    xpMultiplier: 0,
+    legacyAliases: []
+  }
+];
+var CANONICAL_COSMETIC_ITEMS = COSMETIC_SHOP_CATALOG.map((item) => ({
+  id: item.id,
+  displayName: item.name,
+  description: item.description,
+  category: "cosmetic",
+  costCoins: item.costCoins,
+  allowedOperations: ["buy", "equip"],
+  effectKey: `equip_${item.slot}`,
+  effectVersion: 1,
+  xpMultiplier: 0,
+  legacyAliases: []
+}));
+var CANONICAL_ITEM_CATALOG = [
+  ...CANONICAL_COSMETIC_ITEMS,
+  ...CANONICAL_RELIC_ITEMS,
+  ...CANONICAL_NON_SHOP_CONSUMABLES
+];
+var CANONICAL_VAULT_ITEMS = [
+  ...CANONICAL_RELIC_ITEMS,
+  ...CANONICAL_NON_SHOP_CONSUMABLES
+];
+function findCanonicalItem(requestedId, catalog = CANONICAL_ITEM_CATALOG) {
+  const id = requestedId.trim().toLowerCase();
+  if (!id) return void 0;
+  return catalog.find((item) => item.id === id || item.legacyAliases.includes(id));
+}
+
+// server/unifiedRpgServerService.ts
+var MAX_VERIFIED_FOCUS_MINUTES = 240;
+var MIN_VERIFIED_FOCUS_MINUTES = 5;
+var MAX_LEGACY_COIN_MIGRATION_CEILING = 2500;
+var ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+var RELIC_EXCHANGE_CATALOG = CANONICAL_RELIC_ITEMS.map(
+  (item) => ({
+    id: item.id,
+    name: item.displayName,
+    costCoins: item.costCoins ?? 0,
+    xpMultiplier: 0
+  })
+);
+var MAX_INLINE_XP_LEDGER_ENTRIES = 200;
+var MAX_INLINE_XP_EVENT_IDS = 500;
+function isXpLedgerV2Enabled() {
+  return process.env.XP_LEDGER_V2_ENABLED !== "false";
+}
+function createDefaultXpLedgerState() {
+  return {
+    recentEntries: [],
+    processedEventIds: [],
+    totalEntriesCount: 0
+  };
+}
+function compactXpLedgerWithOverflow(ledger, maxRecent = MAX_INLINE_XP_LEDGER_ENTRIES, maxIds = MAX_INLINE_XP_EVENT_IDS) {
+  const entries = Array.isArray(ledger.recentEntries) ? ledger.recentEntries : [];
+  const ids = Array.isArray(ledger.processedEventIds) ? ledger.processedEventIds : [];
+  const inlineEntries = entries.slice(0, maxRecent);
+  const overflowEntries = entries.slice(maxRecent);
+  const inlineIds = ids.slice(-maxIds);
+  const overflowEventIds = ids.length > maxIds ? ids.slice(0, ids.length - maxIds) : [];
+  return {
+    ledger: {
+      recentEntries: inlineEntries,
+      processedEventIds: inlineIds,
+      totalEntriesCount: Math.max(ledger.totalEntriesCount || 0, entries.length)
+    },
+    overflowEntries,
+    overflowEventIds
+  };
+}
+function getServerProgressionEpoch(state) {
+  return typeof state.progressionEpoch === "number" && Number.isInteger(state.progressionEpoch) && state.progressionEpoch >= 1 ? state.progressionEpoch : 1;
+}
+function isStaleProgressionEpoch(serverEpoch, clientEpoch) {
+  if (clientEpoch === void 0 || clientEpoch === null) {
+    return serverEpoch > 1;
+  }
+  return typeof clientEpoch !== "number" || !Number.isInteger(clientEpoch) || clientEpoch !== serverEpoch;
+}
+var MEMORY_UNIFIED_STATES = /* @__PURE__ */ new Map();
+function cacheMemoryUnifiedState(userId, state) {
+  MEMORY_UNIFIED_STATES.set(userId, state);
+}
+function isProductionRuntime2() {
+  return process.env.VERCEL === "1" || Boolean(process.env.VERCEL_ENV) || process.env.NODE_ENV === "production";
+}
+function hasDurableFirestoreAccess2() {
+  return hasServiceAccountCredentials() || Boolean(process.env.FIRESTORE_EMULATOR_HOST);
+}
+function buildDeterministicLedgerEntryId(userId, eventId) {
+  const digest = createHash("sha256").update(`${userId}::${eventId}`).digest("hex");
+  return `xpl_${digest.slice(0, 24)}`;
+}
+function getUserTimezone(db, userId) {
+  const settings = (db.userSettings || []).find((s) => s.userId === userId);
+  return settings?.timezone?.trim() || DEFAULT_TIMEZONE;
+}
+function createDefaultRpgExtendedState() {
+  return {
+    unlockedSkillIds: [],
+    activeDungeon: {
+      dungeonId: "dungeon_focus_spire",
+      tier: "infinite",
+      currentFloor: 1,
+      maxClearedFloor: 0,
+      clearedEventIds: []
+    },
+    activeBoss: {
+      bossId: "boss_weekly_deadline",
+      category: "supreme",
+      name: "The Deadline Sovereign",
+      maxHp: 10,
+      currentHp: 10,
+      phase: "awakening",
+      defeated: false,
+      appliedEventIds: []
+    },
+    legionSoldiers: [],
+    relicInventory: {
+      shadow_stone: 0,
+      focus_elixir: 0,
+      streak_shield: 0,
+      hidden_dungeon_key: 0
+    }
+  };
+}
+function getVerifiedTopics(db, userId) {
+  return (db.studyTopics || []).filter((t) => {
+    const tf = t;
+    return tf.userId === userId && !tf.deletedAt && Boolean(
+      tf.theory && tf.practice || tf.status === "mastered" || tf.status === "completed" || tf.completed === true
+    );
+  });
+}
+function getVerifiedFocusSessions(db, userId) {
+  return (db.focusSessions || []).filter((s) => {
+    const sf = s;
+    return sf.userId === userId && !sf.deletedAt && sf.mode === "work" && (sf.status === "completed" || sf.completed === true) && sf.source !== "manual_log" && sf.source !== "import" && sf.source !== "unverified_direct" && sf.serverVerified === true;
+  });
+}
+function getVerifiedTasks(db, userId) {
+  return (db.tasks || []).filter(
+    (t) => t.userId === userId && !t.deletedAt && t.status === "completed"
+  );
+}
+function extractVerifiedFocusMinutes(session) {
+  const secs = session.actualDurationSeconds;
+  const rawMins = typeof secs === "number" && Number.isFinite(secs) && secs > 0 ? Math.round(secs / 60) : Math.round(Number(session.durationMinutes || 0));
+  if (!Number.isFinite(rawMins) || rawMins < MIN_VERIFIED_FOCUS_MINUTES) return 0;
+  return Math.min(MAX_VERIFIED_FOCUS_MINUTES, rawMins);
+}
+function extractValidIsoTimestamp(...candidates) {
+  for (const c of candidates) {
+    if (typeof c === "string" && c.trim()) {
+      const parsed = new Date(c);
+      if (!Number.isNaN(parsed.getTime())) {
+        return parsed.toISOString();
+      }
+    }
+  }
+  return (/* @__PURE__ */ new Date()).toISOString();
+}
+function computeVerifiedLegacyCoinCap(db, userId, state) {
+  const verifiedTopics = getVerifiedTopics(db, userId);
+  const verifiedFocus = getVerifiedFocusSessions(db, userId);
+  const verifiedTasks = getVerifiedTasks(db, userId);
+  const dbDerived = verifiedFocus.length * 25 + verifiedTopics.length * 20 + verifiedTasks.length * 10;
+  const stateDerived = state?.character?.branchStats ? Math.max(0, Number(state.character.branchStats.combat?.verifiedFocusSessions || 0)) * 25 + Math.max(0, Number(state.character.branchStats.academic?.topicsMastered || 0)) * 20 + Math.max(0, Number(state.character.branchStats.combat?.tasksCompleted || 0)) * 10 : 0;
+  const derived = Math.max(dbDerived, stateDerived);
+  return Math.min(MAX_LEGACY_COIN_MIGRATION_CEILING, Math.max(0, Math.floor(derived)));
+}
+function buildBaselineUnifiedServerState(db, userId) {
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const profile = (db.gamificationProfiles || []).find((p) => p.userId === userId);
+  const overallXp = Math.max(0, Math.floor(Number(profile?.totalXP ?? 0)));
+  const levelInfo = calculateUnifiedLevelProgress(overallXp);
+  const verifiedTopics = getVerifiedTopics(db, userId);
+  const verifiedFocus = getVerifiedFocusSessions(db, userId);
+  const verifiedTasks = getVerifiedTasks(db, userId);
+  const verifiedFocusMinutes = verifiedFocus.reduce(
+    (acc, s) => acc + extractVerifiedFocusMinutes(
+      s
+    ),
+    0
+  );
+  const baselineSourceKeys = Array.from(
+    /* @__PURE__ */ new Set([
+      ...verifiedTopics.map((t) => `topic:${t.id}`),
+      ...verifiedFocus.map((s) => `focus:${s.id}`),
+      ...verifiedTasks.map((t) => `task:${t.id}`)
+    ])
+  );
+  const baseChar = createDefaultUnifiedCharacterProgress(userId, { unifiedRpgEnabled: true });
+  const character = {
+    ...baseChar,
+    overallXp,
+    overallLevel: levelInfo.overallLevel,
+    skillPointsTotal: computeRetroactiveSkillPoints(levelInfo.overallLevel),
+    lifetimeUniqueSourceKeys: baselineSourceKeys,
+    branchStats: {
+      academic: {
+        topicsMastered: verifiedTopics.length,
+        revisionsCompleted: verifiedTopics.reduce(
+          (acc, t) => acc + Math.max(0, Number(t.revisionCount || 0)),
+          0
+        ),
+        goalsCompleted: 0,
+        studySessionsCompleted: 0
+      },
+      combat: {
+        verifiedFocusSessions: verifiedFocus.length,
+        verifiedFocusMinutes,
+        tasksCompleted: verifiedTasks.length,
+        habitsCompleted: 0,
+        streakMilestones: 0
+      }
+    }
+  };
+  const rankRes = resolveUnifiedRankStage(character);
+  character.currentStageId = rankRes.stage.id;
+  return {
+    ownerUid: userId,
+    character,
+    wallet: createDefaultCoinWallet(userId),
+    quests: {},
+    inventory: createDefaultInventoryState([]),
+    rpgState: createDefaultRpgExtendedState(),
+    updatedAt: nowIso,
+    schemaVersion: 1
+  };
+}
+function normalizeQuestsMapForPeriod(quests, nowIso = (/* @__PURE__ */ new Date()).toISOString(), timezone = DEFAULT_TIMEZONE) {
+  const normalized = { ...quests };
+  for (const def of CORE_UNIFIED_QUESTS) {
+    const existing = normalized[def.id];
+    if (existing) {
+      const next = normalizeQuestEntryForPeriod(def, existing, nowIso, timezone);
+      if (next) normalized[def.id] = next;
+    }
+  }
+  return normalized;
+}
+function normalizeRpgExtendedState(raw) {
+  const def = createDefaultRpgExtendedState();
+  if (!raw || typeof raw !== "object") return def;
+  return {
+    unlockedSkillIds: Array.isArray(raw.unlockedSkillIds) ? Array.from(new Set(raw.unlockedSkillIds.filter((x) => typeof x === "string"))) : def.unlockedSkillIds,
+    activeDungeon: raw.activeDungeon ? {
+      ...def.activeDungeon,
+      ...raw.activeDungeon,
+      clearedEventIds: Array.isArray(raw.activeDungeon.clearedEventIds) ? raw.activeDungeon.clearedEventIds : []
+    } : def.activeDungeon,
+    dungeonRuns: Array.isArray(raw.dungeonRuns) ? raw.dungeonRuns.slice(0, 25) : [],
+    activeBoss: raw.activeBoss ? {
+      ...def.activeBoss,
+      ...raw.activeBoss,
+      appliedEventIds: Array.isArray(raw.activeBoss.appliedEventIds) ? raw.activeBoss.appliedEventIds : []
+    } : def.activeBoss,
+    legionSoldiers: Array.isArray(raw.legionSoldiers) ? raw.legionSoldiers : [],
+    defeatedBossIds: Array.isArray(raw.defeatedBossIds) ? Array.from(new Set(raw.defeatedBossIds.filter((x) => typeof x === "string"))).slice(0, 50) : [],
+    relicInventory: {
+      ...def.relicInventory,
+      ...raw.relicInventory && typeof raw.relicInventory === "object" ? raw.relicInventory : {}
+    }
+  };
+}
+function normalizeUnifiedServerState(raw, fallback, timezone = DEFAULT_TIMEZONE) {
+  if (!raw || typeof raw !== "object") return fallback;
+  const char = raw.character ? {
+    ...fallback.character,
+    ...raw.character,
+    ownerUid: fallback.ownerUid,
+    branchStats: {
+      academic: {
+        ...fallback.character.branchStats.academic,
+        ...raw.character.branchStats?.academic || {}
+      },
+      combat: {
+        ...fallback.character.branchStats.combat,
+        ...raw.character.branchStats?.combat || {}
+      }
+    },
+    completedTrialStageIds: Array.isArray(raw.character.completedTrialStageIds) ? raw.character.completedTrialStageIds : fallback.character.completedTrialStageIds,
+    lifetimeUniqueSourceKeys: Array.isArray(raw.character.lifetimeUniqueSourceKeys) ? raw.character.lifetimeUniqueSourceKeys : fallback.character.lifetimeUniqueSourceKeys,
+    processedEventIds: Array.isArray(raw.character.processedEventIds) ? raw.character.processedEventIds : fallback.character.processedEventIds,
+    schemaVersion: 1
+  } : fallback.character;
+  const hasProgressionReset = Array.isArray(raw.xpLedger?.processedEventIds) && raw.xpLedger.processedEventIds.some((id) => typeof id === "string" && id.startsWith("progression_reset:"));
+  if (!hasProgressionReset && fallback.character.overallXp > char.overallXp) {
+    char.overallXp = fallback.character.overallXp;
+    const lvl = calculateUnifiedLevelProgress(char.overallXp);
+    char.overallLevel = lvl.overallLevel;
+    char.skillPointsTotal = Math.max(
+      char.skillPointsTotal,
+      computeRetroactiveSkillPoints(lvl.overallLevel)
+    );
+  }
+  char.currentStageId = resolveUnifiedRankStage(char).stage.id;
+  const wallet = raw.wallet ? {
+    ...fallback.wallet,
+    ...raw.wallet,
+    ownerUid: fallback.ownerUid,
+    processedEventIds: Array.isArray(raw.wallet.processedEventIds) ? raw.wallet.processedEventIds : [],
+    transactions: Array.isArray(raw.wallet.transactions) ? raw.wallet.transactions : [],
+    ownedItemIds: Array.isArray(raw.wallet.ownedItemIds) ? raw.wallet.ownedItemIds : [],
+    schemaVersion: 1
+  } : fallback.wallet;
+  const ownedMerged = Array.from(
+    /* @__PURE__ */ new Set([...raw.inventory?.ownedItemIds || [], ...wallet.ownedItemIds])
+  );
+  const inventory = {
+    ownedItemIds: ownedMerged,
+    equippedBySlot: raw.inventory?.equippedBySlot || {}
+  };
+  const rawLedger = raw.xpLedger;
+  const xpLedger = rawLedger ? {
+    recentEntries: Array.isArray(rawLedger.recentEntries) ? rawLedger.recentEntries : [],
+    processedEventIds: Array.isArray(rawLedger.processedEventIds) ? rawLedger.processedEventIds : [],
+    totalEntriesCount: typeof rawLedger.totalEntriesCount === "number" && Number.isFinite(rawLedger.totalEntriesCount) ? Math.max(0, Math.floor(rawLedger.totalEntriesCount)) : Array.isArray(rawLedger.recentEntries) ? rawLedger.recentEntries.length : 0
+  } : createDefaultXpLedgerState();
+  const activeSessionLock = raw.activeSessionLock && typeof raw.activeSessionLock === "object" && typeof raw.activeSessionLock.sessionId === "string" && raw.activeSessionLock.userId === fallback.ownerUid ? raw.activeSessionLock : null;
+  return {
+    ownerUid: fallback.ownerUid,
+    character: char,
+    wallet: { ...wallet, ownedItemIds: ownedMerged },
+    quests: raw.quests && typeof raw.quests === "object" ? normalizeQuestsMapForPeriod(raw.quests, (/* @__PURE__ */ new Date()).toISOString(), timezone) : {},
+    inventory,
+    rpgState: normalizeRpgExtendedState(raw.rpgState),
+    xpLedger,
+    activeSessionLock,
+    doubleXpBoost: raw.doubleXpBoost && typeof raw.doubleXpBoost === "object" ? {
+      status: raw.doubleXpBoost.status === "READY" || raw.doubleXpBoost.status === "ACTIVE" ? raw.doubleXpBoost.status : "IDLE",
+      remainingActiveMinutes: Math.max(
+        0,
+        Math.floor(Number(raw.doubleXpBoost.remainingActiveMinutes ?? 0))
+      ),
+      ...typeof raw.doubleXpBoost.activeChargeId === "string" ? { activeChargeId: raw.doubleXpBoost.activeChargeId } : {},
+      ...typeof raw.doubleXpBoost.activatedAt === "string" ? { activatedAt: raw.doubleXpBoost.activatedAt } : {}
+    } : { status: "IDLE", remainingActiveMinutes: 0 },
+    healthXpByDate: raw.healthXpByDate && typeof raw.healthXpByDate === "object" ? raw.healthXpByDate : {},
+    progressionEpoch: getServerProgressionEpoch({
+      progressionEpoch: typeof raw.progressionEpoch === "number" ? raw.progressionEpoch : fallback.progressionEpoch
+    }),
+    updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : fallback.updatedAt,
+    schemaVersion: 1
+  };
+}
+async function loadUnifiedServerState(db, userId) {
+  const { rawDoc } = await readAndHydrateGamificationStateDoc(db, userId);
+  const timezone = getUserTimezone(db, userId);
+  const baseline = buildBaselineUnifiedServerState(db, userId);
+  if (!isDurableFirebaseUserId(userId) || !hasDurableFirestoreAccess2()) {
+    if (isDurableFirebaseUserId(userId) && isProductionRuntime2()) {
+      throw new GamificationPersistenceError(
+        "Firebase Admin credentials missing in production; refusing ephemeral storage for Unified RPG state."
+      );
+    }
+    const mem = MEMORY_UNIFIED_STATES.get(userId);
+    const normalized2 = normalizeUnifiedServerState(mem, baseline, timezone);
+    MEMORY_UNIFIED_STATES.set(userId, normalized2);
+    return normalized2;
+  }
+  const docData = rawDoc;
+  if (!docData) {
+    MEMORY_UNIFIED_STATES.delete(userId);
+  }
+  const normalized = normalizeUnifiedServerState(docData?.unifiedState, baseline, timezone);
+  if (docData?.unifiedState) {
+    MEMORY_UNIFIED_STATES.set(userId, normalized);
+  }
+  return normalized;
+}
+var MAX_UNIFIED_STATE_DOC_BYTES = 8e5;
+function getLifetimeDedupeShardId(sourceKey) {
+  let hash = 2166136261;
+  for (let i = 0; i < sourceKey.length; i++) {
+    hash ^= sourceKey.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const bucket = (hash >>> 0) % 16;
+  return `shard_${String(bucket).padStart(2, "0")}`;
+}
+async function runUnifiedStateMutation(db, userId, mutator, options) {
+  const timezone = getUserTimezone(db, userId);
+  if (!isDurableFirebaseUserId(userId) || !hasDurableFirestoreAccess2()) {
+    if (isDurableFirebaseUserId(userId) && isProductionRuntime2()) {
+      throw new GamificationPersistenceError(
+        "Firebase Admin credentials missing in production; refusing ephemeral write for Unified RPG state."
+      );
+    }
+    const baseline = buildBaselineUnifiedServerState(db, userId);
+    const current = normalizeUnifiedServerState(MEMORY_UNIFIED_STATES.get(userId), baseline, timezone);
+    const { next, result, changed } = mutator(current, timezone);
+    if (changed) {
+      MEMORY_UNIFIED_STATES.set(userId, { ...next, updatedAt: (/* @__PURE__ */ new Date()).toISOString() });
+    } else {
+      MEMORY_UNIFIED_STATES.set(userId, current);
+    }
+    return result;
+  }
+  const adminDb = getAdminFirestore();
+  const stateRef = adminDb.collection("users").doc(userId).collection("gamification").doc("state");
+  try {
+    let committedState = null;
+    const result = await adminDb.runTransaction(async (tx) => {
+      committedState = null;
+      const snap = await tx.get(stateRef);
+      const docData = snap.exists ? snap.data() : void 0;
+      let txDb = db;
+      if (docData?.profile && typeof docData.profile.totalXP === "number") {
+        const existingProfiles = db.gamificationProfiles || [];
+        const existingIdx = existingProfiles.findIndex((p) => p.userId === userId);
+        const nextProfiles = [...existingProfiles];
+        if (existingIdx >= 0) {
+          nextProfiles[existingIdx] = {
+            ...nextProfiles[existingIdx],
+            ...docData.profile
+          };
+        } else {
+          nextProfiles.push({
+            userId,
+            ...docData.profile
+          });
+        }
+        txDb = { ...db, gamificationProfiles: nextProfiles };
+      }
+      const baseline = buildBaselineUnifiedServerState(txDb, userId);
+      let current = normalizeUnifiedServerState(docData?.unifiedState, baseline, timezone);
+      const checkKey = options?.lifetimeCheckSourceKey;
+      if (checkKey && !current.character.lifetimeUniqueSourceKeys.includes(checkKey)) {
+        const shardId = getLifetimeDedupeShardId(checkKey);
+        const shardRef = stateRef.collection("lifetime_dedupe").doc(shardId);
+        const shardSnap = await tx.get(shardRef);
+        const shardKeys = shardSnap.exists ? shardSnap.data()?.keys : void 0;
+        if (Array.isArray(shardKeys) && shardKeys.includes(checkKey)) {
+          current = {
+            ...current,
+            character: {
+              ...current.character,
+              lifetimeUniqueSourceKeys: [...current.character.lifetimeUniqueSourceKeys, checkKey]
+            }
+          };
+        }
+      }
+      const coinCheckKey = options?.coinIdempotencyCheckKey;
+      if (coinCheckKey && !current.wallet.processedEventIds.includes(coinCheckKey)) {
+        const coinShardId = getLifetimeDedupeShardId(coinCheckKey);
+        const coinShardRef = stateRef.collection("coin_idempotency").doc(coinShardId);
+        const coinShardSnap = await tx.get(coinShardRef);
+        const coinShardKeys = coinShardSnap.exists ? coinShardSnap.data()?.keys : void 0;
+        if (Array.isArray(coinShardKeys) && coinShardKeys.includes(coinCheckKey)) {
+          current = {
+            ...current,
+            wallet: {
+              ...current.wallet,
+              processedEventIds: [...current.wallet.processedEventIds, coinCheckKey]
+            }
+          };
+        }
+      }
+      const xpCheckKey = options?.xpLedgerCheckEventId;
+      const currentLedger = current.xpLedger || createDefaultXpLedgerState();
+      if (xpCheckKey && !currentLedger.processedEventIds.includes(xpCheckKey)) {
+        const xpShardId = getLifetimeDedupeShardId(xpCheckKey);
+        const xpShardRef = stateRef.collection("xp_idempotency").doc(xpShardId);
+        const xpShardSnap = await tx.get(xpShardRef);
+        const xpShardKeys = xpShardSnap.exists ? xpShardSnap.data()?.keys : void 0;
+        if (Array.isArray(xpShardKeys) && xpShardKeys.includes(xpCheckKey)) {
+          current = {
+            ...current,
+            xpLedger: {
+              ...currentLedger,
+              processedEventIds: [...currentLedger.processedEventIds, xpCheckKey]
+            }
+          };
+        }
+      }
+      const xpTargetCheckKey = options?.xpLedgerTargetEventId;
+      const postCheckLedger = current.xpLedger || createDefaultXpLedgerState();
+      if (xpTargetCheckKey && !postCheckLedger.processedEventIds.includes(xpTargetCheckKey)) {
+        const targetShardId = getLifetimeDedupeShardId(xpTargetCheckKey);
+        const targetShardRef = stateRef.collection("xp_idempotency").doc(targetShardId);
+        const targetShardSnap = await tx.get(targetShardRef);
+        const targetShardKeys = targetShardSnap.exists ? targetShardSnap.data()?.keys : void 0;
+        if (Array.isArray(targetShardKeys) && targetShardKeys.includes(xpTargetCheckKey)) {
+          current = {
+            ...current,
+            xpLedger: {
+              ...postCheckLedger,
+              processedEventIds: [...postCheckLedger.processedEventIds, xpTargetCheckKey]
+            }
+          };
+        }
+      }
+      const { next, result: txResult, changed } = mutator(current, timezone);
+      if (changed) {
+        const { inlineKeys, overflowKeys } = compactLifetimeSourceKeys(
+          next.character.lifetimeUniqueSourceKeys,
+          MAX_INLINE_LIFETIME_KEYS
+        );
+        const {
+          wallet: inlineWallet,
+          overflowTransactions,
+          overflowEventIds
+        } = compactWalletLedgerWithOverflow(next.wallet, MAX_WALLET_TX_HISTORY);
+        const {
+          ledger: inlineXpLedger,
+          overflowEntries: overflowXpEntries,
+          overflowEventIds: overflowXpEventIds
+        } = compactXpLedgerWithOverflow(next.xpLedger || createDefaultXpLedgerState());
+        const stamped = {
+          ...next,
+          character: {
+            ...next.character,
+            lifetimeUniqueSourceKeys: inlineKeys
+          },
+          wallet: inlineWallet,
+          xpLedger: inlineXpLedger,
+          updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+        };
+        const payload = {
+          unifiedState: stamped,
+          profile: {
+            ...docData?.profile || {},
+            totalXP: stamped.character.overallXp,
+            level: stamped.character.overallLevel,
+            updatedAt: stamped.updatedAt
+          },
+          updatedAt: stamped.updatedAt
+        };
+        const estimatedBytes = estimateDocumentBytes(payload);
+        if (estimatedBytes > MAX_UNIFIED_STATE_DOC_BYTES) {
+          throw new GamificationPersistenceError(
+            `Unified RPG state document (${estimatedBytes} bytes) exceeds safe budget (${MAX_UNIFIED_STATE_DOC_BYTES} bytes).`
+          );
+        }
+        if (overflowKeys.length > 0) {
+          const byShard = /* @__PURE__ */ new Map();
+          for (const key of overflowKeys) {
+            const shardId = getLifetimeDedupeShardId(key);
+            const bucket = byShard.get(shardId) ?? [];
+            bucket.push(key);
+            byShard.set(shardId, bucket);
+          }
+          for (const [shardId, keys] of byShard.entries()) {
+            const shardRef = stateRef.collection("lifetime_dedupe").doc(shardId);
+            tx.set(
+              shardRef,
+              {
+                keys: FieldValue.arrayUnion(...keys),
+                updatedAt: stamped.updatedAt
+              },
+              { merge: true }
+            );
+          }
+        }
+        if (overflowTransactions.length > 0) {
+          for (const overflowTx of overflowTransactions) {
+            const ledgerRef = stateRef.collection("coin_ledger").doc(overflowTx.txId);
+            tx.set(ledgerRef, overflowTx, { merge: false });
+          }
+        }
+        if (overflowEventIds.length > 0) {
+          const coinByShard = /* @__PURE__ */ new Map();
+          for (const eventKey of overflowEventIds) {
+            const shardId = getLifetimeDedupeShardId(eventKey);
+            const bucket = coinByShard.get(shardId) ?? [];
+            bucket.push(eventKey);
+            coinByShard.set(shardId, bucket);
+          }
+          for (const [shardId, keys] of coinByShard.entries()) {
+            const shardRef = stateRef.collection("coin_idempotency").doc(shardId);
+            tx.set(
+              shardRef,
+              {
+                keys: FieldValue.arrayUnion(...keys),
+                updatedAt: stamped.updatedAt
+              },
+              { merge: true }
+            );
+          }
+        }
+        if (overflowXpEntries.length > 0) {
+          for (const overflowEntry of overflowXpEntries) {
+            const xpDocRef = stateRef.collection("xp_ledger").doc(overflowEntry.entryId);
+            tx.set(xpDocRef, overflowEntry, { merge: false });
+          }
+        }
+        if (overflowXpEventIds.length > 0) {
+          const xpByShard = /* @__PURE__ */ new Map();
+          for (const eventKey of overflowXpEventIds) {
+            const shardId = getLifetimeDedupeShardId(eventKey);
+            const bucket = xpByShard.get(shardId) ?? [];
+            bucket.push(eventKey);
+            xpByShard.set(shardId, bucket);
+          }
+          for (const [shardId, keys] of xpByShard.entries()) {
+            const shardRef = stateRef.collection("xp_idempotency").doc(shardId);
+            tx.set(
+              shardRef,
+              {
+                keys: FieldValue.arrayUnion(...keys),
+                updatedAt: stamped.updatedAt
+              },
+              { merge: true }
+            );
+          }
+        }
+        tx.set(stateRef, payload, { merge: true });
+        committedState = stamped;
+      } else {
+        committedState = current;
+      }
+      return txResult;
+    });
+    const postCommitState = committedState;
+    if (postCommitState) {
+      MEMORY_UNIFIED_STATES.set(userId, postCommitState);
+      db.gamificationProfiles = db.gamificationProfiles || [];
+      const existingIdx = db.gamificationProfiles.findIndex((p) => p.userId === userId);
+      if (existingIdx >= 0) {
+        db.gamificationProfiles[existingIdx] = {
+          ...db.gamificationProfiles[existingIdx],
+          totalXP: postCommitState.character.overallXp,
+          level: postCommitState.character.overallLevel,
+          updatedAt: postCommitState.updatedAt
+        };
+      }
+    }
+    return result;
+  } catch (err) {
+    if (err instanceof GamificationPersistenceError) throw err;
+    throw new GamificationPersistenceError(
+      `Atomic Unified RPG Firestore transaction failed: ${err instanceof Error ? err.message : "unknown error"}`
+    );
+  }
+}
+function advanceQuestsForActivity(quests, event, timezone = DEFAULT_TIMEZONE) {
+  if (!event.verified) return quests;
+  const nextQuests = normalizeQuestsMapForPeriod(quests, event.occurredAt, timezone);
+  for (const def of CORE_UNIFIED_QUESTS) {
+    if (def.verificationSource !== "verified_event") continue;
+    if (!def.eventTypes || !def.eventTypes.includes(event.type)) continue;
+    const res = advanceUnifiedQuestOnce(
+      def,
+      nextQuests[def.id],
+      event.eventId,
+      1,
+      event.occurredAt,
+      timezone
+    );
+    nextQuests[def.id] = res.entry;
+  }
+  return nextQuests;
+}
+var MAX_LEGION_BONUS_PER_STAT = 25;
+function calculateLegionBonuses(legionSoldiers = []) {
+  const byStat = {
+    STR: 0,
+    INT: 0,
+    VIT: 0,
+    AGI: 0,
+    LUK: 0
+  };
+  const seenIds = /* @__PURE__ */ new Set();
+  let activeAllyCount = 0;
+  for (const ally of legionSoldiers) {
+    if (!ally || typeof ally.id !== "string" || !ally.id || seenIds.has(ally.id)) continue;
+    const statKey = String(ally.bonusStat || "").trim().toUpperCase();
+    if (!(statKey in byStat)) continue;
+    const amount = Number(ally.bonusAmount);
+    if (!Number.isFinite(amount) || amount <= 0) continue;
+    seenIds.add(ally.id);
+    activeAllyCount += 1;
+    byStat[statKey] = Math.min(MAX_LEGION_BONUS_PER_STAT, byStat[statKey] + Math.round(amount));
+  }
+  const totalPassivePoints = byStat.STR + byStat.INT + byStat.VIT + byStat.AGI + byStat.LUK;
+  return {
+    byStat,
+    totalPassivePoints,
+    activeAllyCount,
+    academicBossDamageBonus: Math.floor(byStat.INT / 3),
+    combatBossDamageBonus: Math.floor(byStat.STR / 3)
+  };
+}
+function computeServerBossDamage(event, unlockedSkillIds, legionSoldiers = []) {
+  if (!event.verified) return 0;
+  const effects = resolveUnlockedSkillEffects(unlockedSkillIds);
+  const legion = calculateLegionBonuses(legionSoldiers);
+  if (event.type === "STUDY_TOPIC_MASTERED" || event.type === "STUDY_GOAL_COMPLETED") {
+    return 1 + Math.max(0, effects.academicBossDamageBonus) + legion.academicBossDamageBonus;
+  }
+  if (event.type === "VERIFIED_FOCUS_SESSION_COMPLETED" || event.type === "VERIFIED_STUDY_SESSION_COMPLETED") {
+    return 1 + Math.max(0, effects.combatBossDamageBonus) + legion.combatBossDamageBonus;
+  }
+  return 0;
+}
+function advanceRpgStateForActivity(rpgState, event) {
+  if (!event.verified) return rpgState;
+  const damage = computeServerBossDamage(event, rpgState.unlockedSkillIds, rpgState.legionSoldiers);
+  if (damage <= 0) return rpgState;
+  const bossRes = applyBossDamageOnce(rpgState.activeBoss, event.eventId, damage);
+  const existingDefeated = Array.isArray(rpgState.defeatedBossIds) ? rpgState.defeatedBossIds : [];
+  const defeatedBossIds = bossRes.status === "defeated" && !existingDefeated.includes(bossRes.boss.bossId) ? [bossRes.boss.bossId, ...existingDefeated].slice(0, 50) : existingDefeated;
+  const dungeonRes = event.type === "VERIFIED_FOCUS_SESSION_COMPLETED" || event.type === "VERIFIED_STUDY_SESSION_COMPLETED" ? advanceDungeonFloorOnce(rpgState.activeDungeon, event.eventId) : { dungeon: rpgState.activeDungeon };
+  let nextDungeonRuns = Array.isArray(rpgState.dungeonRuns) ? rpgState.dungeonRuns : [];
+  if ((event.type === "VERIFIED_FOCUS_SESSION_COMPLETED" || event.type === "VERIFIED_STUDY_SESSION_COMPLETED") && nextDungeonRuns.length > 0) {
+    const firstActiveIdx = nextDungeonRuns.findIndex((r) => r.status === "active");
+    if (firstActiveIdx >= 0) {
+      const targetRun = nextDungeonRuns[firstActiveIdx];
+      const dedupeKey = event.sourceKey || event.sourceRecordId;
+      if (!targetRun.linkedSourceIds.includes(dedupeKey)) {
+        const nextCount = targetRun.completedVerifiedSessions + 1;
+        const cleared = nextCount >= targetRun.targetVerifiedSessions;
+        const updatedRun = {
+          ...targetRun,
+          completedVerifiedSessions: nextCount,
+          status: cleared ? "cleared" : "active",
+          linkedSourceIds: [dedupeKey, ...targetRun.linkedSourceIds].slice(0, 50),
+          ...cleared ? { completedAt: event.occurredAt } : {}
+        };
+        nextDungeonRuns = nextDungeonRuns.map((r, i) => i === firstActiveIdx ? updatedRun : r);
+      }
+    }
+  }
+  return {
+    ...rpgState,
+    activeBoss: bossRes.boss,
+    defeatedBossIds,
+    activeDungeon: dungeonRes.dungeon,
+    dungeonRuns: nextDungeonRuns
+  };
+}
+function resolveCoinRewardForActivity(event) {
+  if (!event.verified) return null;
+  switch (event.type) {
+    case "VERIFIED_FOCUS_SESSION_COMPLETED":
+      return { amount: 25, reason: "focus_session" };
+    case "VERIFIED_STUDY_SESSION_COMPLETED":
+      return { amount: 25, reason: "study_activity" };
+    case "STUDY_TOPIC_MASTERED":
+      return { amount: 20, reason: "study_activity" };
+    case "STUDY_GOAL_COMPLETED":
+      return { amount: 25, reason: "study_activity" };
+    case "STUDY_REVISION_COMPLETED":
+      return { amount: 10, reason: "study_activity" };
+    case "TASK_COMPLETED":
+      return { amount: 10, reason: "task_completion" };
+    default:
+      return null;
+  }
+}
+async function verifyUnifiedEventAgainstDatabase(db, userId, event) {
+  const sourceId = event.sourceRecordId.trim();
+  if (!sourceId) return { ok: false, reason: "missing_source_record_id" };
+  if (event.type === "STUDY_TOPIC_MASTERED" || event.type === "STUDY_TOPIC_REOPENED") {
+    await hydrateGamificationSourceFromFirestore(db, userId, "topic_completion", sourceId);
+    const topic = (db.studyTopics || []).find(
+      (t) => t.id === sourceId && t.userId === userId && !t.deletedAt
+    );
+    if (!topic) return { ok: false, reason: "unverified_source_record" };
+    const tf = topic;
+    const verifiedOccurredAt = extractValidIsoTimestamp(tf.completedAt, tf.updatedAt, tf.createdAt);
+    if (event.type === "STUDY_TOPIC_REOPENED") {
+      return { ok: true, canonicalSourceKey: `topic_reopen:${sourceId}`, verifiedOccurredAt };
+    }
+    const isMastered = Boolean(
+      tf.theory && tf.practice || tf.status === "mastered" || tf.status === "completed" || tf.completed === true
+    );
+    if (!isMastered) return { ok: false, reason: "unverified_source_record" };
+    return { ok: true, canonicalSourceKey: `topic:${sourceId}`, verifiedOccurredAt };
+  }
+  if (event.type === "VERIFIED_FOCUS_SESSION_COMPLETED" || event.type === "VERIFIED_STUDY_SESSION_COMPLETED") {
+    await hydrateGamificationSourceFromFirestore(db, userId, "focus_session", sourceId);
+    const session = (db.focusSessions || []).find(
+      (s) => s.id === sourceId && s.userId === userId
+    );
+    const sf = session;
+    if (!sf || sf.deletedAt || sf.mode !== "work" || !(sf.status === "completed" || sf.completed === true) || sf.source === "manual_log" || sf.source === "import" || sf.source === "unverified_direct" || sf.serverVerified !== true) {
+      return { ok: false, reason: "unverified_source_record" };
+    }
+    const mins = extractVerifiedFocusMinutes(sf);
+    if (mins < MIN_VERIFIED_FOCUS_MINUTES) {
+      return { ok: false, reason: "unverified_focus_duration" };
+    }
+    const verifiedOccurredAt = extractValidIsoTimestamp(sf.endedAt, sf.updatedAt, sf.startedAt);
+    return {
+      ok: true,
+      canonicalSourceKey: `focus:${sourceId}`,
+      verifiedOccurredAt,
+      verifiedDurationMinutes: mins
+    };
+  }
+  if (event.type === "TASK_COMPLETED") {
+    await hydrateGamificationSourceFromFirestore(db, userId, "task_completion", sourceId);
+    const task = (db.tasks || []).find(
+      (t) => t.id === sourceId && t.userId === userId && !t.deletedAt && t.status === "completed"
+    );
+    if (!task) return { ok: false, reason: "unverified_source_record" };
+    const tf = task;
+    return {
+      ok: true,
+      canonicalSourceKey: `task:${sourceId}`,
+      verifiedOccurredAt: extractValidIsoTimestamp(tf.completedAt, tf.updatedAt)
+    };
+  }
+  if (event.type === "STUDY_REVISION_COMPLETED") {
+    await hydrateUnifiedSourceFromFirestore(db, userId, "study_revision", sourceId);
+    const rev = (db.studyRevisions || []).find(
+      (r) => r.id === sourceId && r.userId === userId && !r.deletedAt && (r.status === "mastered" || (r.repetition ?? 0) > 0)
+    );
+    if (!rev) return { ok: false, reason: "unverified_source_record" };
+    const authoritativeRep = Math.max(1, Math.floor(Number(rev.repetition ?? 0)));
+    const rf = rev;
+    return {
+      ok: true,
+      // Occurrence-scoped identity derived strictly from persisted DB `rev.repetition`
+      // (never client-supplied metadata) so genuine 2nd/3rd revisions reward cleanly
+      // while replays of the same occurrence are permanently blocked.
+      canonicalSourceKey: `revision:${sourceId}:${authoritativeRep}`,
+      verifiedOccurredAt: extractValidIsoTimestamp(rf.lastReviewedAt, rf.updatedAt)
+    };
+  }
+  if (event.type === "STUDY_GOAL_COMPLETED") {
+    await hydrateUnifiedSourceFromFirestore(db, userId, "study_goal", sourceId);
+    const studyGoals = db.studyGoals || [];
+    const goal = studyGoals.find(
+      (g) => g.id === sourceId && g.userId === userId && !g.deletedAt && (g.status === "completed" || (g.targetValue || 0) > 0 && (g.currentValue || 0) >= (g.targetValue || 0))
+    );
+    if (!goal) return { ok: false, reason: "unverified_source_record" };
+    return {
+      ok: true,
+      canonicalSourceKey: `goal:${sourceId}`,
+      verifiedOccurredAt: extractValidIsoTimestamp(goal.completedAt, goal.updatedAt)
+    };
+  }
+  if (event.type === "HABIT_COMPLETED") {
+    await hydrateUnifiedSourceFromFirestore(db, userId, "habit", sourceId);
+    const rawHabitDate = typeof event.metadata?.habitDate === "string" ? event.metadata.habitDate.trim() : "";
+    if (!ISO_DATE_RE.test(rawHabitDate)) {
+      return { ok: false, reason: "invalid_or_missing_habit_date" };
+    }
+    const habits = db.habits || [];
+    const habit = habits.find(
+      (h) => h.id === sourceId && h.userId === userId && !h.deletedAt && Array.isArray(h.completedDates) && h.completedDates.length > 0
+    );
+    if (!habit || !Array.isArray(habit.completedDates)) {
+      return { ok: false, reason: "unverified_source_record" };
+    }
+    if (!habit.completedDates.includes(rawHabitDate)) {
+      return { ok: false, reason: "unverified_habit_date" };
+    }
+    return {
+      ok: true,
+      canonicalSourceKey: `habit:${sourceId}:${rawHabitDate}`,
+      verifiedOccurredAt: `${rawHabitDate}T12:00:00.000Z`
+    };
+  }
+  if (event.type === "STREAK_MILESTONE_REACHED") {
+    const milestone = Number(sourceId);
+    if (!Number.isInteger(milestone) || !Object.prototype.hasOwnProperty.call(STREAK_REWARDS, milestone)) {
+      return { ok: false, reason: "invalid_streak_milestone" };
+    }
+    await readAndHydrateGamificationStateDoc(db, userId);
+    const profile = (db.gamificationProfiles || []).find((p) => p.userId === userId);
+    if (!profile || Math.max(profile.currentStreak || 0, profile.longestStreak || 0) < milestone) {
+      return { ok: false, reason: "unverified_source_record" };
+    }
+    return {
+      ok: true,
+      canonicalSourceKey: `streak:${milestone}`,
+      verifiedOccurredAt: (/* @__PURE__ */ new Date()).toISOString(),
+      verifiedStreakDays: milestone
+    };
+  }
+  return { ok: false, reason: "unverified_source_record" };
+}
+function advanceServerCharacterXp(char, awardedXp) {
+  const safeDelta = Math.max(0, Math.floor(Number.isFinite(awardedXp) ? awardedXp : 0));
+  if (char.progressionModelVersion === C2_POLICY_C_MODEL_VERSION) {
+    const reduced = applyPolicyCXpAward(
+      {
+        overallXp: char.overallXpStr ?? char.overallXp,
+        overallLevel: char.overallLevelStr ?? char.overallLevel,
+        currentLevelXp: char.currentLevelXpStr ?? char.currentLevelXp ?? 0
+      },
+      safeDelta
+    );
+    if (reduced.status !== "applied") {
+      return char;
+    }
+    const nextChar2 = {
+      ...char,
+      overallXp: reduced.overallXp,
+      overallLevel: reduced.overallLevel,
+      currentLevelXp: reduced.currentLevelXp,
+      ...reduced.overallXpStr ? { overallXpStr: reduced.overallXpStr } : {},
+      ...reduced.overallLevelStr ? { overallLevelStr: reduced.overallLevelStr } : {},
+      ...reduced.currentLevelXpStr ? { currentLevelXpStr: reduced.currentLevelXpStr } : {},
+      skillPointsTotal: Math.max(
+        char.skillPointsTotal,
+        computeRetroactiveSkillPoints(reduced.overallLevel)
+      )
+    };
+    nextChar2.currentStageId = resolveUnifiedRankStage(nextChar2).stage.id;
+    return nextChar2;
+  }
+  const nextOverallXp = Math.max(0, char.overallXp + safeDelta);
+  const lvl = calculateUnifiedLevelProgress(nextOverallXp);
+  const nextChar = {
+    ...char,
+    overallXp: nextOverallXp,
+    overallLevel: lvl.overallLevel,
+    skillPointsTotal: Math.max(
+      char.skillPointsTotal,
+      computeRetroactiveSkillPoints(lvl.overallLevel)
+    )
+  };
+  nextChar.currentStageId = resolveUnifiedRankStage(nextChar).stage.id;
+  return nextChar;
+}
+function buildUnifiedProfileResponse(state, nowIso = (/* @__PURE__ */ new Date()).toISOString(), timezone = DEFAULT_TIMEZONE, maxAllowedLegacyCoins = 0) {
+  const char = state.character;
+  const levelInfo = char.progressionModelVersion === C2_POLICY_C_MODEL_VERSION ? buildC2LevelProgress(char) : calculateUnifiedLevelProgress(char.overallXp);
+  const rankRes = resolveUnifiedRankStage({
+    ...char,
+    overallLevel: levelInfo.overallLevel
+  });
+  const academicCurrent = getAcademicContributionCount(char);
+  const combatCurrent = getCombatContributionCount(char);
+  const nextStageRequirements = rankRes.nextStage ? {
+    stageId: rankRes.nextStage.id,
+    tierId: rankRes.nextStage.tierId,
+    stageOrder: rankRes.nextStage.stageOrder,
+    defaultLabel: rankRes.nextStage.defaultLabel,
+    minLevel: rankRes.nextStage.minLevel,
+    levelsRemaining: Math.max(0, rankRes.nextStage.minLevel - levelInfo.overallLevel),
+    minAcademicCount: rankRes.nextStage.minAcademicCount,
+    academicCurrent,
+    academicRemaining: Math.max(0, rankRes.nextStage.minAcademicCount - academicCurrent),
+    minCombatCount: rankRes.nextStage.minCombatCount,
+    combatCurrent,
+    combatRemaining: Math.max(0, rankRes.nextStage.minCombatCount - combatCurrent),
+    trialRequired: rankRes.nextStage.trialRequired,
+    eligibleForTrial: rankRes.eligibleForNextTrial
+  } : null;
+  const skillPointsTotal = Math.max(
+    char.skillPointsTotal,
+    computeRetroactiveSkillPoints(levelInfo.overallLevel)
+  );
+  const skillPointsAvailable = Math.max(0, skillPointsTotal - char.skillPointsSpent);
+  const latestResetEntry = (state.xpLedger?.recentEntries || []).find(
+    (entry) => entry.source === "progression_reset" && typeof entry.createdAt === "string"
+  );
+  return {
+    ownerUid: state.ownerUid,
+    progressionEpoch: getServerProgressionEpoch(state),
+    ...latestResetEntry?.createdAt ? { progressionResetAt: latestResetEntry.createdAt } : {},
+    ...char.progressionModelVersion ? { progressionModelVersion: char.progressionModelVersion } : {},
+    schemaVersion: 1,
+    migrationStatus: "unified_active",
+    sourceAuthority: "server_unified_rpg",
+    timezone,
+    overallXp: levelInfo.overallXp,
+    overallLevel: levelInfo.overallLevel,
+    currentLevelXp: levelInfo.currentLevelXp,
+    levelXpRequired: levelInfo.levelXpRequired,
+    remainingXp: levelInfo.remainingXp ?? Math.max(0, levelInfo.levelXpRequired - levelInfo.currentLevelXp),
+    progressPercent: levelInfo.progressPercent,
+    ...levelInfo.overallXpStr ? { overallXpStr: levelInfo.overallXpStr } : {},
+    ...levelInfo.overallLevelStr ? { overallLevelStr: levelInfo.overallLevelStr } : {},
+    ...levelInfo.currentLevelXpStr ? { currentLevelXpStr: levelInfo.currentLevelXpStr } : {},
+    ...levelInfo.levelXpRequiredStr ? { levelXpRequiredStr: levelInfo.levelXpRequiredStr } : {},
+    ...levelInfo.remainingXpStr ? { remainingXpStr: levelInfo.remainingXpStr } : {},
+    rankStageId: rankRes.stage.id,
+    rankTierId: rankRes.stage.tierId,
+    rankStageOrder: rankRes.stage.stageOrder,
+    skillPointsTotal,
+    skillPointsSpent: char.skillPointsSpent,
+    skillPointsAvailable,
+    eligibleForNextTrial: rankRes.eligibleForNextTrial,
+    isMaxRankStage: rankRes.isMaxRankStage,
+    nextStageRequirements,
+    branchStats: char.branchStats,
+    wallet: {
+      balance: state.wallet.balance,
+      totalEarned: state.wallet.totalEarned,
+      totalSpent: state.wallet.totalSpent,
+      migratedLegacyCoins: state.wallet.migratedLegacyCoins,
+      legacyCoinsMigrated: Boolean(state.wallet.legacyCoinsMigrated),
+      maxAllowedLegacyCoins,
+      ownedItemIds: state.wallet.ownedItemIds
+    },
+    quests: normalizeQuestsMapForPeriod(state.quests, nowIso, timezone),
+    inventory: state.inventory,
+    rpgState: normalizeRpgExtendedState(state.rpgState),
+    updatedAt: state.updatedAt
+  };
+}
+async function recordServerUnifiedEvent(db, userId, event) {
+  const timezone = getUserTimezone(db, userId);
+  const preState = await loadUnifiedServerState(db, userId);
+  const preEpoch = getServerProgressionEpoch(preState);
+  if (isStaleProgressionEpoch(preEpoch, event.progressionEpoch)) {
+    const preCap = computeVerifiedLegacyCoinCap(db, userId, preState);
+    return {
+      status: "stale_epoch",
+      reason: "stale_or_missing_progression_epoch",
+      progressionEpoch: preEpoch,
+      xpAwarded: 0,
+      coinsAwarded: 0,
+      profile: buildUnifiedProfileResponse(preState, (/* @__PURE__ */ new Date()).toISOString(), timezone, preCap)
+    };
+  }
+  const verification = await verifyUnifiedEventAgainstDatabase(db, userId, event);
+  if (!verification.ok) {
+    const current = await loadUnifiedServerState(db, userId);
+    const cap = computeVerifiedLegacyCoinCap(db, userId, current);
+    return {
+      status: "ineligible",
+      reason: verification.reason || "unverified_source_record",
+      xpAwarded: 0,
+      coinsAwarded: 0,
+      profile: buildUnifiedProfileResponse(current, (/* @__PURE__ */ new Date()).toISOString(), timezone, cap)
+    };
+  }
+  return runUnifiedStateMutation(db, userId, (current, tz) => {
+    const serverEpoch = getServerProgressionEpoch(current);
+    const serverOccurredAt = verification.verifiedOccurredAt || (/* @__PURE__ */ new Date()).toISOString();
+    const currentCap = computeVerifiedLegacyCoinCap(db, userId, current);
+    if (isStaleProgressionEpoch(serverEpoch, event.progressionEpoch)) {
+      return {
+        next: current,
+        changed: false,
+        result: {
+          status: "stale_epoch",
+          reason: "stale_or_missing_progression_epoch",
+          progressionEpoch: serverEpoch,
+          xpAwarded: 0,
+          coinsAwarded: 0,
+          profile: buildUnifiedProfileResponse(current, serverOccurredAt, tz, currentCap)
+        }
+      };
+    }
+    const normalizedEvent = {
+      ...event,
+      ownerUid: userId,
+      sourceKey: verification.canonicalSourceKey || event.sourceKey,
+      occurredAt: serverOccurredAt,
+      verified: true,
+      metadata: {
+        ...verification.verifiedDurationMinutes !== void 0 ? { durationMinutes: verification.verifiedDurationMinutes } : {},
+        ...verification.verifiedStreakDays !== void 0 ? { streakDays: verification.verifiedStreakDays } : {}
+      }
+    };
+    const applyRes = applyUnifiedActivityOnce(current.character, normalizedEvent);
+    if (applyRes.status !== "applied") {
+      return {
+        next: current,
+        changed: false,
+        result: {
+          status: applyRes.status,
+          reason: applyRes.reason,
+          xpAwarded: 0,
+          coinsAwarded: 0,
+          profile: buildUnifiedProfileResponse(current, serverOccurredAt, tz, currentCap)
+        }
+      };
+    }
+    const activityPolicy = resolveUnifiedActivityPolicy(normalizedEvent);
+    const canonicalKey = verification.canonicalSourceKey || normalizedEvent.sourceKey;
+    const directCoinEventId = activityPolicy?.lifetimeUnique ? `direct_coin:${canonicalKey}` : `direct_coin:${normalizedEvent.eventId}`;
+    if (activityPolicy?.lifetimeUnique && current.wallet.processedEventIds.includes(directCoinEventId)) {
+      return {
+        next: current,
+        changed: false,
+        result: {
+          status: "duplicate",
+          reason: "duplicate_canonical_source_coin_key",
+          xpAwarded: 0,
+          coinsAwarded: 0,
+          profile: buildUnifiedProfileResponse(current, serverOccurredAt, tz, currentCap)
+        }
+      };
+    }
+    const nextQuests = advanceQuestsForActivity(current.quests, normalizedEvent, tz);
+    const nextRpgState = advanceRpgStateForActivity(current.rpgState, normalizedEvent);
+    let nextWallet = current.wallet;
+    let coinsAwarded = 0;
+    const coinPolicy = resolveCoinRewardForActivity(normalizedEvent);
+    if (coinPolicy) {
+      const earnRes = earnUniversalCoins(nextWallet, {
+        sourceEventId: directCoinEventId,
+        amount: coinPolicy.amount,
+        reason: coinPolicy.reason,
+        note: `Verified ${normalizedEvent.type}`,
+        occurredAt: serverOccurredAt
+      });
+      if (earnRes.status === "earned") {
+        nextWallet = earnRes.wallet;
+        coinsAwarded = coinPolicy.amount;
+      }
+    }
+    let nextChar = applyRes.state;
+    let totalXpAwarded = applyRes.xpAwarded;
+    let nextBoost = current.doubleXpBoost;
+    let multiplierApplied = 1;
+    if ((normalizedEvent.type === "VERIFIED_FOCUS_SESSION_COMPLETED" || normalizedEvent.type === "VERIFIED_STUDY_SESSION_COMPLETED") && nextBoost && (nextBoost.status === "READY" || nextBoost.status === "ACTIVE") && nextBoost.remainingActiveMinutes > 0 && applyRes.xpAwarded > 0) {
+      const eligibleMinutes = Math.max(
+        0,
+        Math.floor(Number(normalizedEvent.metadata?.durationMinutes ?? applyRes.xpAwarded))
+      );
+      const split = applyDoubleXpSplit(eligibleMinutes, nextBoost.remainingActiveMinutes);
+      const bonusXp = Math.max(0, split.xp - eligibleMinutes);
+      if (bonusXp > 0) {
+        nextChar = advanceServerCharacterXp(nextChar, bonusXp);
+        totalXpAwarded += bonusXp;
+        multiplierApplied = eligibleMinutes > 0 ? Number((split.xp / eligibleMinutes).toFixed(4)) : 1;
+      }
+      const remainingBoost = Math.max(
+        0,
+        nextBoost.remainingActiveMinutes - split.consumedBoostMinutes
+      );
+      nextBoost = {
+        ...nextBoost,
+        status: remainingBoost > 0 ? "ACTIVE" : "IDLE",
+        remainingActiveMinutes: remainingBoost
+      };
+    }
+    const currentLedger = current.xpLedger || createDefaultXpLedgerState();
+    const nextLedger = isXpLedgerV2Enabled() && totalXpAwarded > 0 && !currentLedger.processedEventIds.includes(normalizedEvent.eventId) ? {
+      recentEntries: [
+        {
+          entryId: buildDeterministicLedgerEntryId(userId, normalizedEvent.eventId),
+          eventId: normalizedEvent.eventId,
+          userId,
+          source: normalizedEvent.type,
+          entryType: "award",
+          baseXp: applyRes.xpAwarded,
+          multiplierApplied,
+          capDeduction: 0,
+          finalXp: totalXpAwarded,
+          metadata: {
+            sourceKey: canonicalKey,
+            sourceRecordId: normalizedEvent.sourceRecordId
+          },
+          createdAt: serverOccurredAt
+        },
+        ...currentLedger.recentEntries
+      ],
+      processedEventIds: [...currentLedger.processedEventIds, normalizedEvent.eventId],
+      totalEntriesCount: (currentLedger.totalEntriesCount || 0) + 1
+    } : currentLedger;
+    const nextState = {
+      ...current,
+      character: nextChar,
+      ...nextBoost ? { doubleXpBoost: nextBoost } : {},
+      wallet: nextWallet,
+      quests: nextQuests,
+      rpgState: nextRpgState,
+      xpLedger: nextLedger
+    };
+    const nextCap = computeVerifiedLegacyCoinCap(db, userId, nextState);
+    return {
+      next: nextState,
+      changed: true,
+      result: {
+        status: "applied",
+        xpAwarded: totalXpAwarded,
+        coinsAwarded,
+        profile: buildUnifiedProfileResponse(nextState, serverOccurredAt, tz, nextCap)
+      }
+    };
+  }, {
+    lifetimeCheckSourceKey: verification.canonicalSourceKey || event.sourceKey,
+    coinIdempotencyCheckKey: `direct_coin:${verification.canonicalSourceKey || event.sourceKey}`,
+    xpLedgerCheckEventId: event.eventId
+  });
+}
+async function syncLegacyAwardIntoUnifiedState(db, userId, params) {
+  const typeMap = {
+    topic_completion: "STUDY_TOPIC_MASTERED",
+    focus_session: "VERIFIED_FOCUS_SESSION_COMPLETED",
+    task_completion: "TASK_COMPLETED",
+    daily_goal: "STUDY_GOAL_COMPLETED",
+    streak: "STREAK_MILESTONE_REACHED",
+    achievement: null
+  };
+  const sourceKeyPrefix = {
+    topic_completion: "topic",
+    focus_session: "focus",
+    task_completion: "task",
+    daily_goal: "goal",
+    streak: "streak",
+    achievement: "achievement"
+  };
+  const mappedType = typeMap[params.source];
+  if (!mappedType) return;
+  if (mappedType === "VERIFIED_FOCUS_SESSION_COMPLETED") {
+    const dbSession = (db.focusSessions || []).find(
+      (s) => s.id === params.sourceId && s.userId === userId
+    );
+    if (!dbSession || dbSession.deletedAt || !dbSession.completed || dbSession.mode !== "work" || dbSession.source === "manual_log" || dbSession.source === "import" || dbSession.source === "unverified_direct" || dbSession.serverVerified !== true) {
+      return;
+    }
+  }
+  await runUnifiedStateMutation(db, userId, (current, tz) => {
+    let durationMinutes;
+    if (mappedType === "VERIFIED_FOCUS_SESSION_COMPLETED") {
+      const dbSession = (db.focusSessions || []).find(
+        (s) => s.id === params.sourceId && s.userId === userId
+      );
+      durationMinutes = dbSession ? Math.max(
+        MIN_VERIFIED_FOCUS_MINUTES,
+        extractVerifiedFocusMinutes(
+          dbSession
+        ) || MIN_VERIFIED_FOCUS_MINUTES
+      ) : Math.max(
+        MIN_VERIFIED_FOCUS_MINUTES,
+        Math.min(MAX_VERIFIED_FOCUS_MINUTES, Math.round(Number(params.durationMinutes ?? 25)))
+      );
+    }
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const unifiedEvent = {
+      eventId: params.eventId,
+      sourceKey: `${sourceKeyPrefix[params.source]}:${params.sourceId}`,
+      ownerUid: userId,
+      type: mappedType,
+      sourceRecordId: params.sourceId,
+      occurredAt: nowIso,
+      verified: true,
+      metadata: {
+        ...durationMinutes !== void 0 ? { durationMinutes } : {},
+        ...mappedType === "STREAK_MILESTONE_REACHED" ? { streakDays: Number(params.sourceId) } : {}
+      }
+    };
+    const basePolicy = resolveUnifiedActivityPolicy(unifiedEvent);
+    const zeroXpMirrorPolicy = basePolicy ? { ...basePolicy, overallXp: 0 } : void 0;
+    const applyRes = zeroXpMirrorPolicy ? applyUnifiedActivityOnce(current.character, unifiedEvent, zeroXpMirrorPolicy) : { status: "ineligible", state: current.character };
+    let syncedChar = { ...applyRes.state };
+    const targetXp = Math.max(syncedChar.overallXp, Math.floor(params.authoritativeTotalXp));
+    if (targetXp > syncedChar.overallXp) {
+      syncedChar = advanceServerCharacterXp(syncedChar, targetXp - syncedChar.overallXp);
+    }
+    const canonicalSourceKey = `${sourceKeyPrefix[params.source]}:${params.sourceId}`;
+    const directCoinEventId = basePolicy?.lifetimeUnique ? `direct_coin:${canonicalSourceKey}` : `direct_coin:${params.eventId}`;
+    const alreadyProcessedEvent = current.character.processedEventIds.includes(params.eventId);
+    const alreadyGrantedDirectCoin = current.wallet.processedEventIds.includes(directCoinEventId) || current.wallet.processedEventIds.includes(`coin_${params.eventId}`);
+    const shouldGrantEventSideEffects = !alreadyProcessedEvent && !alreadyGrantedDirectCoin;
+    if (!alreadyProcessedEvent && !syncedChar.processedEventIds.includes(params.eventId)) {
+      syncedChar.processedEventIds = [params.eventId, ...syncedChar.processedEventIds].slice(0, 500);
+    }
+    const nextQuests = shouldGrantEventSideEffects ? advanceQuestsForActivity(current.quests, unifiedEvent, tz) : current.quests;
+    const nextRpgState = shouldGrantEventSideEffects ? advanceRpgStateForActivity(current.rpgState, unifiedEvent) : current.rpgState;
+    let nextWallet = current.wallet;
+    const coinPolicy = shouldGrantEventSideEffects ? resolveCoinRewardForActivity(unifiedEvent) : null;
+    if (coinPolicy) {
+      const earnRes = earnUniversalCoins(nextWallet, {
+        sourceEventId: directCoinEventId,
+        amount: coinPolicy.amount,
+        reason: coinPolicy.reason,
+        note: `Verified ${unifiedEvent.type}`,
+        occurredAt: nowIso
+      });
+      if (earnRes.status === "earned") {
+        nextWallet = earnRes.wallet;
+      }
+    }
+    const nextState = {
+      ...current,
+      character: syncedChar,
+      wallet: nextWallet,
+      quests: nextQuests,
+      rpgState: nextRpgState
+    };
+    return { next: nextState, changed: true, result: void 0 };
+  }, {
+    lifetimeCheckSourceKey: `${sourceKeyPrefix[params.source]}:${params.sourceId}`,
+    coinIdempotencyCheckKey: `direct_coin:${sourceKeyPrefix[params.source]}:${params.sourceId}`
+  });
+}
+async function migrateServerLegacyHunterCoins(db, userId, legacyCoins) {
+  const initialCap = computeVerifiedLegacyCoinCap(db, userId);
+  const requested = Math.max(0, Math.floor(Number.isFinite(legacyCoins) ? legacyCoins : 0));
+  return runUnifiedStateMutation(db, userId, (current) => {
+    const maxAllowedLegacyCoins = Math.max(
+      initialCap,
+      computeVerifiedLegacyCoinCap(db, userId, current)
+    );
+    if (current.wallet.legacyCoinsMigrated) {
+      return {
+        next: current,
+        changed: false,
+        result: {
+          applied: false,
+          reason: "already_migrated",
+          maxAllowedLegacyCoins,
+          wallet: current.wallet
+        }
+      };
+    }
+    if (requested <= 0 || maxAllowedLegacyCoins <= 0 || requested > maxAllowedLegacyCoins) {
+      return {
+        next: current,
+        changed: false,
+        result: {
+          applied: false,
+          reason: "unverified_legacy_coin_claim",
+          maxAllowedLegacyCoins,
+          wallet: current.wallet
+        }
+      };
+    }
+    const res = migrateLegacyHunterCoins(current.wallet, requested);
+    if (!res.applied) {
+      return {
+        next: current,
+        changed: false,
+        result: {
+          applied: false,
+          maxAllowedLegacyCoins,
+          wallet: current.wallet
+        }
+      };
+    }
+    const nextState = { ...current, wallet: res.wallet };
+    return {
+      next: nextState,
+      changed: true,
+      result: { applied: true, maxAllowedLegacyCoins, wallet: res.wallet }
+    };
+  });
+}
+async function completeServerPromotionTrial(db, userId) {
+  return runUnifiedStateMutation(db, userId, (current, tz) => {
+    const rankRes = resolveUnifiedRankStage(current.character);
+    const currentCap = computeVerifiedLegacyCoinCap(db, userId, current);
+    if (current.character.completedTrialStageIds.includes(rankRes.stage.id)) {
+      return {
+        next: current,
+        changed: false,
+        result: {
+          status: "already_completed",
+          promotedToStageId: rankRes.stage.id,
+          profile: buildUnifiedProfileResponse(current, (/* @__PURE__ */ new Date()).toISOString(), tz, currentCap)
+        }
+      };
+    }
+    if (!rankRes.eligibleForNextTrial) {
+      return {
+        next: current,
+        changed: false,
+        result: {
+          status: "not_eligible",
+          promotedToStageId: rankRes.stage.id,
+          profile: buildUnifiedProfileResponse(current, (/* @__PURE__ */ new Date()).toISOString(), tz, currentCap)
+        }
+      };
+    }
+    const promotedChar = recordPromotionTrialCompletion(current.character, rankRes.stage.id);
+    const nextState = {
+      ...current,
+      character: promotedChar
+    };
+    const nextCap = computeVerifiedLegacyCoinCap(db, userId, nextState);
+    return {
+      next: nextState,
+      changed: true,
+      result: {
+        status: "completed",
+        promotedToStageId: promotedChar.currentStageId,
+        profile: buildUnifiedProfileResponse(nextState, (/* @__PURE__ */ new Date()).toISOString(), tz, nextCap)
+      }
+    };
+  });
+}
+async function purchaseServerCosmeticItem(db, userId, itemId, purchaseRequestId) {
+  return runUnifiedStateMutation(db, userId, (current) => {
+    const res = purchaseCosmeticItem(current.wallet, itemId, purchaseRequestId);
+    if (res.status !== "purchased") {
+      return {
+        next: current,
+        changed: false,
+        result: { status: res.status, wallet: current.wallet, inventory: current.inventory }
+      };
+    }
+    const nextInventory = {
+      ...current.inventory,
+      ownedItemIds: Array.from(/* @__PURE__ */ new Set([...current.inventory.ownedItemIds, itemId]))
+    };
+    const nextState = {
+      ...current,
+      wallet: res.wallet,
+      inventory: nextInventory
+    };
+    return {
+      next: nextState,
+      changed: true,
+      result: { status: "purchased", wallet: res.wallet, inventory: nextInventory }
+    };
+  });
+}
+async function purchaseServerRelicItem(db, userId, relicId, purchaseRequestId) {
+  const item = RELIC_EXCHANGE_CATALOG.find((r) => r.id === relicId);
+  if (!item) {
+    const current = await loadUnifiedServerState(db, userId);
+    return { status: "not_found", wallet: current.wallet, rpgState: current.rpgState };
+  }
+  const canonical = findCanonicalItem(item.id, CANONICAL_RELIC_ITEMS);
+  if (canonical && canonical.purchasable === false) {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: "unavailable",
+      reason: canonical.unavailableReason || "Item activation effect is pending approval; purchase disabled.",
+      wallet: current.wallet,
+      rpgState: current.rpgState
+    };
+  }
+  const safeReqId = purchaseRequestId.trim();
+  if (!safeReqId) {
+    const current = await loadUnifiedServerState(db, userId);
+    return { status: "invalid", wallet: current.wallet, rpgState: current.rpgState };
+  }
+  const txEventId = `relic_buy_${safeReqId}`;
+  return runUnifiedStateMutation(
+    db,
+    userId,
+    (current) => {
+      const spend = spendUniversalCoins(current.wallet, {
+        sourceEventId: txEventId,
+        amount: item.costCoins,
+        reason: "shop_purchase",
+        note: `Relic Exchange: ${item.name}`,
+        occurredAt: (/* @__PURE__ */ new Date()).toISOString()
+      });
+      if (spend.status !== "spent") {
+        return {
+          next: current,
+          changed: false,
+          result: { status: spend.status, wallet: current.wallet, rpgState: current.rpgState }
+        };
+      }
+      const nextRpgState = {
+        ...current.rpgState,
+        relicInventory: {
+          ...current.rpgState.relicInventory,
+          [item.id]: (current.rpgState.relicInventory[item.id] || 0) + 1
+        }
+      };
+      const nextState = {
+        ...current,
+        wallet: spend.wallet,
+        rpgState: nextRpgState
+      };
+      return {
+        next: nextState,
+        changed: true,
+        result: { status: "purchased", wallet: spend.wallet, rpgState: nextRpgState }
+      };
+    },
+    { coinIdempotencyCheckKey: txEventId }
+  );
+}
+async function equipServerCosmeticItem(db, userId, slot, itemId) {
+  return runUnifiedStateMutation(db, userId, (current) => {
+    const res = equipInventoryItem(current.inventory, slot, itemId);
+    if (res.status !== "equipped") {
+      return {
+        next: current,
+        changed: false,
+        result: { status: "not_owned", inventory: current.inventory }
+      };
+    }
+    const nextState = { ...current, inventory: res.inventory };
+    return {
+      next: nextState,
+      changed: true,
+      result: { status: "equipped", inventory: res.inventory }
+    };
+  });
+}
+async function unlockServerSkillNode(db, userId, skillId) {
+  return runUnifiedStateMutation(db, userId, (current, tz) => {
+    const res = unlockSkillNode(current.character, current.rpgState.unlockedSkillIds, skillId);
+    if (res.status !== "unlocked") {
+      const cap2 = computeVerifiedLegacyCoinCap(db, userId, current);
+      return {
+        next: current,
+        changed: false,
+        result: {
+          status: res.status,
+          profile: buildUnifiedProfileResponse(current, (/* @__PURE__ */ new Date()).toISOString(), tz, cap2)
+        }
+      };
+    }
+    const nextState = {
+      ...current,
+      character: res.state,
+      rpgState: {
+        ...current.rpgState,
+        unlockedSkillIds: res.unlockedSkillIds
+      }
+    };
+    const cap = computeVerifiedLegacyCoinCap(db, userId, nextState);
+    return {
+      next: nextState,
+      changed: true,
+      result: {
+        status: "unlocked",
+        profile: buildUnifiedProfileResponse(nextState, (/* @__PURE__ */ new Date()).toISOString(), tz, cap)
+      }
+    };
+  });
+}
+var ALLOWED_ALLY_BONUS_STATS = /* @__PURE__ */ new Set(["STR", "INT", "VIT", "AGI", "LUK"]);
+async function summonServerLegionAlly(db, userId, params) {
+  const cleanName = params.name.trim().slice(0, 48);
+  const cleanOrigin = params.origin.trim().slice(0, 64) || "Verified Milestone";
+  const rawStat = params.bonusStat.trim().toUpperCase();
+  const cleanStat = ALLOWED_ALLY_BONUS_STATS.has(rawStat) ? rawStat : "";
+  const rawReqId = typeof params.requestId === "string" ? params.requestId.trim() : "";
+  if (!rawReqId) {
+    const current = await loadUnifiedServerState(db, userId);
+    return { status: "invalid", rpgState: current.rpgState };
+  }
+  const cleanRequestId = rawReqId.slice(0, 96).replace(/[^a-zA-Z0-9_-]/g, "_");
+  if (!cleanName || !cleanStat || !cleanRequestId) {
+    const current = await loadUnifiedServerState(db, userId);
+    return { status: "invalid", rpgState: current.rpgState };
+  }
+  const scopedIdemKey = `legion_summon:${userId}:${cleanRequestId}`;
+  return runUnifiedStateMutation(
+    db,
+    userId,
+    (current) => {
+      const existingAlly = current.rpgState.legionSoldiers.find(
+        (a) => a.id === `ally_${cleanRequestId}`
+      );
+      if (existingAlly || current.wallet.processedEventIds.includes(scopedIdemKey)) {
+        return {
+          next: current,
+          changed: false,
+          result: { status: "duplicate", ally: existingAlly, rpgState: current.rpgState }
+        };
+      }
+      const stones = current.rpgState.relicInventory.shadow_stone || 0;
+      if (stones < 1) {
+        return {
+          next: current,
+          changed: false,
+          result: { status: "insufficient_stones", rpgState: current.rpgState }
+        };
+      }
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      const ally = {
+        id: `ally_${cleanRequestId}`,
+        name: cleanName,
+        origin: cleanOrigin,
+        rank: current.character.currentStageId,
+        bonusStat: cleanStat,
+        bonusAmount: 1,
+        summonedAt: nowIso
+      };
+      const nextRpgState = {
+        ...current.rpgState,
+        relicInventory: {
+          ...current.rpgState.relicInventory,
+          shadow_stone: stones - 1
+        },
+        legionSoldiers: [ally, ...current.rpgState.legionSoldiers].slice(0, 100)
+      };
+      const nextWallet = {
+        ...current.wallet,
+        processedEventIds: [scopedIdemKey, ...current.wallet.processedEventIds]
+      };
+      return {
+        next: { ...current, rpgState: nextRpgState, wallet: nextWallet },
+        changed: true,
+        result: { status: "summoned", ally, rpgState: nextRpgState }
+      };
+    },
+    { coinIdempotencyCheckKey: scopedIdemKey }
+  );
+}
+async function useServerUnifiedRelic(db, userId, params) {
+  const requestedId = params.relicId.trim().toLowerCase();
+  const canonical = findCanonicalItem(requestedId);
+  if (canonical?.id === "shadow_stone") {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: "invalid",
+      message: "Shadow Extraction Stones are used in the Shadow Legion tab to summon allies.",
+      rpgState: current.rpgState
+    };
+  }
+  if (canonical?.id === "hidden_dungeon_key") {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: "invalid",
+      message: "Hidden Dungeon Keys are consumed automatically when creating an S-Rank Gate.",
+      rpgState: current.rpgState
+    };
+  }
+  if (!canonical || !canonical.allowedOperations.includes("use")) {
+    const current = await loadUnifiedServerState(db, userId);
+    return { status: "invalid", message: "Unsupported consumable relic item.", rpgState: current.rpgState };
+  }
+  const rawRequestId = typeof params.requestId === "string" ? params.requestId.trim() : "";
+  if (!rawRequestId) {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: "invalid",
+      message: "A stable operation requestId is required to consume a relic.",
+      rpgState: current.rpgState
+    };
+  }
+  const cleanRequestId = `relic_use:${userId}:${canonical.id}:${rawRequestId.slice(0, 96).replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+  return runUnifiedStateMutation(
+    db,
+    userId,
+    (current) => {
+      if (current.wallet.processedEventIds.includes(cleanRequestId)) {
+        return {
+          next: current,
+          changed: false,
+          result: { status: "duplicate", message: "Relic already used for this request.", rpgState: current.rpgState }
+        };
+      }
+      const inventorySlot = (current.rpgState.relicInventory[canonical.id] || 0) > 0 ? canonical.id : canonical.legacyAliases.find((alias) => (current.rpgState.relicInventory[alias] || 0) > 0) ?? canonical.id;
+      const owned = current.rpgState.relicInventory[inventorySlot] || 0;
+      if (owned < 1) {
+        return {
+          next: current,
+          changed: false,
+          result: {
+            status: "insufficient_quantity",
+            message: `You do not have enough ${canonical.displayName}.`,
+            rpgState: current.rpgState
+          }
+        };
+      }
+      let nextBoss = current.rpgState.activeBoss;
+      let message = `Consumed 1 ${canonical.displayName}.`;
+      if (canonical.id === "health_potion") {
+        if (!nextBoss || !nextBoss.bossId || nextBoss.defeated || nextBoss.currentHp <= 0) {
+          return {
+            next: current,
+            changed: false,
+            result: {
+              status: "invalid",
+              message: "No active Boss to strike \u2014 Health Potion was not consumed.",
+              rpgState: current.rpgState
+            }
+          };
+        }
+        const bonusDmg = 10;
+        const dmgRes = applyBossDamageOnce(nextBoss, cleanRequestId, bonusDmg);
+        nextBoss = dmgRes.boss;
+        message = `Used Health Potion for a +${bonusDmg} bonus strike against ${nextBoss.name}!`;
+      }
+      const existingDefeated = Array.isArray(current.rpgState.defeatedBossIds) ? current.rpgState.defeatedBossIds : [];
+      const defeatedBossIds = nextBoss.defeated && !existingDefeated.includes(nextBoss.bossId) ? [nextBoss.bossId, ...existingDefeated].slice(0, 50) : existingDefeated;
+      const nextRpgState = {
+        ...current.rpgState,
+        relicInventory: {
+          ...current.rpgState.relicInventory,
+          [inventorySlot]: owned - 1
+        },
+        activeBoss: nextBoss,
+        defeatedBossIds
+      };
+      const nextWallet = {
+        ...current.wallet,
+        processedEventIds: [cleanRequestId, ...current.wallet.processedEventIds]
+      };
+      return {
+        next: { ...current, rpgState: nextRpgState, wallet: nextWallet },
+        changed: true,
+        result: { status: "used", message, rpgState: nextRpgState }
+      };
+    },
+    { coinIdempotencyCheckKey: cleanRequestId }
+  );
+}
+var GATE_TARGETS_BY_GRADE = {
+  normal: 4,
+  hard: 8,
+  s_rank: 12
+};
+var S_RANK_GATE_MIN_VERIFIED_SESSIONS = 300;
+var MAX_SERVER_DUNGEON_RUNS = 25;
+var MAX_ACTIVE_SERVER_DUNGEON_RUNS = 10;
+async function createServerDungeonRun(db, userId, params) {
+  const cleanTitle = params.title.trim().slice(0, 64);
+  if (!cleanTitle || !(params.grade in GATE_TARGETS_BY_GRADE)) {
+    const current = await loadUnifiedServerState(db, userId);
+    return { status: "invalid", reason: "Valid title and grade are required.", rpgState: current.rpgState };
+  }
+  const rawRequestId = typeof params.requestId === "string" ? params.requestId.trim() : "";
+  if (!rawRequestId) {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: "invalid",
+      reason: "A stable operation requestId is required to create a Gate.",
+      rpgState: current.rpgState
+    };
+  }
+  const cleanRequestId = `run_${rawRequestId.slice(0, 96).replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+  const scopedGateKey = `dungeon_create:${userId}:${cleanRequestId}`;
+  return runUnifiedStateMutation(
+    db,
+    userId,
+    (current) => {
+      const runs = Array.isArray(current.rpgState.dungeonRuns) ? current.rpgState.dungeonRuns : [];
+      const existing = runs.find((r) => r.runId === cleanRequestId);
+      if (existing || current.wallet.processedEventIds.includes(scopedGateKey)) {
+        return {
+          next: current,
+          changed: false,
+          result: { status: "duplicate", run: existing, rpgState: current.rpgState }
+        };
+      }
+      const activeRunCount = runs.filter((r) => r.status === "active").length;
+      if (activeRunCount >= MAX_ACTIVE_SERVER_DUNGEON_RUNS) {
+        return {
+          next: current,
+          changed: false,
+          result: {
+            status: "not_eligible",
+            reason: `Active Gate limit reached (${MAX_ACTIVE_SERVER_DUNGEON_RUNS}). Complete or claim an active Gate before opening a new one.`,
+            rpgState: current.rpgState
+          }
+        };
+      }
+      let consumedKey = false;
+      const nextInventory = { ...current.rpgState.relicInventory };
+      if (params.grade === "s_rank") {
+        const viaRank = current.character.branchStats.combat.verifiedFocusSessions >= S_RANK_GATE_MIN_VERIFIED_SESSIONS;
+        if (!viaRank) {
+          const keySlot = (nextInventory.hidden_dungeon_key || 0) > 0 ? "hidden_dungeon_key" : (nextInventory.dungeon_key || 0) > 0 ? "dungeon_key" : null;
+          if (!keySlot) {
+            return {
+              next: current,
+              changed: false,
+              result: {
+                status: "not_eligible",
+                reason: `S-Rank gates require ${S_RANK_GATE_MIN_VERIFIED_SESSIONS} verified focus sessions or 1 Hidden Dungeon Key.`,
+                rpgState: current.rpgState
+              }
+            };
+          }
+          nextInventory[keySlot] = (nextInventory[keySlot] || 0) - 1;
+          consumedKey = true;
+        }
+      }
+      const newRun = {
+        runId: cleanRequestId,
+        title: cleanTitle,
+        grade: params.grade,
+        status: "active",
+        targetVerifiedSessions: GATE_TARGETS_BY_GRADE[params.grade],
+        completedVerifiedSessions: 0,
+        linkedSourceIds: [],
+        createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+        rewardClaimed: false,
+        ...consumedKey ? { consumedKey: true } : {}
+      };
+      const allWithNew = [newRun, ...runs];
+      const activeRuns = allWithNew.filter((r) => r.status === "active");
+      const archivedRuns = allWithNew.filter((r) => r.status !== "active");
+      const retainedRuns = [
+        ...activeRuns,
+        ...archivedRuns.slice(0, Math.max(0, MAX_SERVER_DUNGEON_RUNS - activeRuns.length))
+      ];
+      const nextRpgState = {
+        ...current.rpgState,
+        relicInventory: nextInventory,
+        dungeonRuns: retainedRuns
+      };
+      const nextWallet = {
+        ...current.wallet,
+        processedEventIds: [scopedGateKey, ...current.wallet.processedEventIds]
+      };
+      return {
+        next: { ...current, rpgState: nextRpgState, wallet: nextWallet },
+        changed: true,
+        result: { status: "created", run: newRun, rpgState: nextRpgState }
+      };
+    },
+    { coinIdempotencyCheckKey: scopedGateKey }
+  );
+}
+async function claimServerDungeonRun(db, userId, runId) {
+  const cleanId = runId.trim();
+  return runUnifiedStateMutation(db, userId, (current) => {
+    const runs = Array.isArray(current.rpgState.dungeonRuns) ? current.rpgState.dungeonRuns : [];
+    const idx = runs.findIndex((r) => r.runId === cleanId);
+    if (idx < 0) {
+      return {
+        next: current,
+        changed: false,
+        result: { status: "not_found", rpgState: current.rpgState }
+      };
+    }
+    const target = runs[idx];
+    if (target.rewardClaimed) {
+      return {
+        next: current,
+        changed: false,
+        result: { status: "already_claimed", run: target, rpgState: current.rpgState }
+      };
+    }
+    if (target.status !== "cleared" || target.completedVerifiedSessions < target.targetVerifiedSessions) {
+      return {
+        next: current,
+        changed: false,
+        result: { status: "not_ready", run: target, rpgState: current.rpgState }
+      };
+    }
+    const updated = { ...target, rewardClaimed: true };
+    const nextRuns = runs.map((r, i) => i === idx ? updated : r);
+    const nextRpgState = {
+      ...current.rpgState,
+      dungeonRuns: nextRuns
+    };
+    return {
+      next: { ...current, rpgState: nextRpgState },
+      changed: true,
+      result: { status: "claimed", run: updated, rpgState: nextRpgState }
+    };
+  });
+}
+async function spawnNextServerBoss(db, userId, previousBossId) {
+  return runUnifiedStateMutation(db, userId, (current) => {
+    const active = current.rpgState.activeBoss;
+    const cleanPrev = typeof previousBossId === "string" ? previousBossId.trim() : "";
+    if (cleanPrev && cleanPrev !== active.bossId) {
+      return {
+        next: current,
+        changed: false,
+        result: { status: "already_spawned", rpgState: current.rpgState }
+      };
+    }
+    if (!active.defeated) {
+      return {
+        next: current,
+        changed: false,
+        result: { status: "boss_still_active", rpgState: current.rpgState }
+      };
+    }
+    const existingDefeated = Array.isArray(current.rpgState.defeatedBossIds) ? current.rpgState.defeatedBossIds : [];
+    const defeatedBossIds = existingDefeated.includes(active.bossId) ? existingDefeated : [active.bossId, ...existingDefeated].slice(0, 50);
+    const nextMaxHp = Math.min(2e3, Math.round(active.maxHp * 1.35));
+    const nextBoss = {
+      bossId: `boss_tier_${current.character.overallLevel}_${Date.now()}`,
+      category: active.category,
+      name: `Ascended ${active.name.replace(/^Ascended\s+/, "")}`,
+      maxHp: nextMaxHp,
+      currentHp: nextMaxHp,
+      phase: "awakening",
+      defeated: false,
+      appliedEventIds: []
+    };
+    const nextRpgState = {
+      ...current.rpgState,
+      activeBoss: nextBoss,
+      defeatedBossIds
+    };
+    return {
+      next: { ...current, rpgState: nextRpgState },
+      changed: true,
+      result: { status: "spawned", rpgState: nextRpgState }
+    };
+  });
+}
+async function claimServerUnifiedQuest(db, userId, questId, claimEventId, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
+  return runUnifiedStateMutation(db, userId, (current, tz) => {
+    const def = CORE_UNIFIED_QUESTS.find((q) => q.id === questId);
+    if (!def) {
+      return {
+        next: current,
+        changed: false,
+        result: {
+          status: "not_found",
+          coinsAwarded: 0,
+          xpAwarded: 0,
+          quests: current.quests,
+          wallet: current.wallet
+        }
+      };
+    }
+    const normalizedQuests = normalizeQuestsMapForPeriod(current.quests, nowIso, tz);
+    const entry = normalizedQuests[questId];
+    if (!entry) {
+      return {
+        next: current,
+        changed: false,
+        result: {
+          status: "not_ready",
+          coinsAwarded: 0,
+          xpAwarded: 0,
+          quests: normalizedQuests,
+          wallet: current.wallet
+        }
+      };
+    }
+    const claimRes = claimUnifiedQuestRewardOnce(def, entry, claimEventId, nowIso, tz);
+    if (claimRes.status === "not_ready" || claimRes.status === "already_claimed" || claimRes.status === "self_reported_no_verified_reward") {
+      return {
+        next: current,
+        changed: false,
+        result: {
+          status: claimRes.status,
+          coinsAwarded: 0,
+          xpAwarded: 0,
+          quests: normalizedQuests,
+          wallet: current.wallet
+        }
+      };
+    }
+    let nextWallet = current.wallet;
+    let coinsAwarded = 0;
+    if (claimRes.status === "claimed" && claimRes.coinsAwarded > 0) {
+      const earnRes = earnUniversalCoins(nextWallet, {
+        sourceEventId: `quest_reward:${questId}:${claimRes.entry.periodKey}`,
+        amount: claimRes.coinsAwarded,
+        reason: "quest_reward",
+        note: `Claimed quest: ${def.title}`,
+        occurredAt: nowIso
+      });
+      if (earnRes.status === "earned") {
+        nextWallet = earnRes.wallet;
+        coinsAwarded = claimRes.coinsAwarded;
+      }
+    }
+    const nextQuests = { ...normalizedQuests, [questId]: claimRes.entry };
+    const nextState = {
+      ...current,
+      quests: nextQuests,
+      wallet: nextWallet
+    };
+    return {
+      next: nextState,
+      changed: true,
+      result: {
+        status: claimRes.status,
+        coinsAwarded,
+        xpAwarded: 0,
+        // Verified XP is minted solely by source activity events (no double-mint)
+        quests: nextQuests,
+        wallet: nextWallet
+      }
+    };
+  });
+}
+var ALLOWED_SESSION_ACTIVITY_TYPES = /* @__PURE__ */ new Set([
+  "pomodoro",
+  "study",
+  "preset_workout",
+  "custom_workout"
+]);
+async function recordServerXpLedgerEvent(db, userId, input) {
+  if (!isXpLedgerV2Enabled()) {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: "disabled",
+      xpAwarded: 0,
+      overallXp: current.character.overallXp,
+      overallLevel: current.character.overallLevel
+    };
+  }
+  const eventId = typeof input.eventId === "string" ? input.eventId.trim() : "";
+  const source = typeof input.source === "string" ? input.source.trim() : "";
+  const baseXp = Number.isFinite(input.baseXp) ? Math.max(0, Math.floor(input.baseXp)) : -1;
+  const capDeduction = Number.isFinite(input.capDeduction ?? 0) ? Math.max(0, Math.floor(input.capDeduction ?? 0)) : 0;
+  const multiplierApplied = typeof input.multiplierApplied === "number" && Number.isFinite(input.multiplierApplied) ? Math.max(1, input.multiplierApplied) : 1;
+  if (!eventId || !source || baseXp < 0) {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: "invalid",
+      xpAwarded: 0,
+      overallXp: current.character.overallXp,
+      overallLevel: current.character.overallLevel
+    };
+  }
+  return runUnifiedStateMutation(
+    db,
+    userId,
+    (current) => {
+      const serverEpoch = getServerProgressionEpoch(current);
+      if (isStaleProgressionEpoch(serverEpoch, input.progressionEpoch)) {
+        return {
+          next: current,
+          changed: false,
+          result: {
+            status: "stale_epoch",
+            reason: "stale_or_missing_progression_epoch",
+            progressionEpoch: serverEpoch,
+            xpAwarded: 0,
+            overallXp: current.character.overallXp,
+            overallLevel: current.character.overallLevel
+          }
+        };
+      }
+      const ledger = current.xpLedger || createDefaultXpLedgerState();
+      if (ledger.processedEventIds.includes(eventId)) {
+        return {
+          next: current,
+          changed: false,
+          result: {
+            status: "duplicate",
+            xpAwarded: 0,
+            overallXp: current.character.overallXp,
+            overallLevel: current.character.overallLevel
+          }
+        };
+      }
+      const grossXp = Math.floor(baseXp * multiplierApplied);
+      const finalXp = Math.max(0, grossXp - capDeduction);
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      const entry = {
+        entryId: buildDeterministicLedgerEntryId(userId, eventId),
+        eventId,
+        userId,
+        source,
+        entryType: "award",
+        baseXp,
+        multiplierApplied,
+        capDeduction,
+        finalXp,
+        ...input.metadata ? { metadata: input.metadata } : {},
+        createdAt: nowIso
+      };
+      const nextChar = advanceServerCharacterXp(current.character, finalXp);
+      const nextLedger = {
+        recentEntries: [entry, ...ledger.recentEntries],
+        processedEventIds: [...ledger.processedEventIds, eventId],
+        totalEntriesCount: (ledger.totalEntriesCount || 0) + 1
+      };
+      return {
+        next: {
+          ...current,
+          character: nextChar,
+          xpLedger: nextLedger
+        },
+        changed: true,
+        result: {
+          status: "applied",
+          xpAwarded: finalXp,
+          overallXp: nextChar.overallXp,
+          overallLevel: nextChar.overallLevel,
+          entry
+        }
+      };
+    },
+    { xpLedgerCheckEventId: eventId }
+  );
+}
+async function getServerXpLedgerHistory(db, userId, limit = 50) {
+  const state = await loadUnifiedServerState(db, userId);
+  const ledger = state.xpLedger || createDefaultXpLedgerState();
+  const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+  let entries = ledger.recentEntries.slice(0, safeLimit);
+  if (entries.length < safeLimit && (ledger.totalEntriesCount || 0) > ledger.recentEntries.length && isDurableFirebaseUserId(userId) && hasDurableFirestoreAccess2()) {
+    const adminDb = getAdminFirestore();
+    const stateRef = adminDb.collection("users").doc(userId).collection("gamification").doc("state");
+    const archiveSnap = await stateRef.collection("xp_ledger").orderBy("createdAt", "desc").limit(safeLimit).get();
+    const seen = new Set(entries.map((e) => e.entryId));
+    for (const docSnap of archiveSnap.docs) {
+      const archived = docSnap.data();
+      if (archived && typeof archived.entryId === "string" && !seen.has(archived.entryId)) {
+        seen.add(archived.entryId);
+        entries.push(archived);
+        if (entries.length >= safeLimit) break;
+      }
+    }
+  }
+  return {
+    entries,
+    totalEntriesCount: ledger.totalEntriesCount || ledger.recentEntries.length,
+    ledgerEnabled: isXpLedgerV2Enabled()
+  };
+}
+async function getGlobalActiveSessionLock(db, userId) {
+  const state = await loadUnifiedServerState(db, userId);
+  return state.activeSessionLock || null;
+}
+async function acquireGlobalActiveSessionLock(db, userId, input) {
+  const sessionId = typeof input.sessionId === "string" ? input.sessionId.trim() : "";
+  const deviceId = typeof input.deviceId === "string" && input.deviceId.trim() ? input.deviceId.trim().slice(0, 64) : void 0;
+  if (!sessionId || !ALLOWED_SESSION_ACTIVITY_TYPES.has(input.activityType)) {
+    return { status: "invalid", lock: null };
+  }
+  return runUnifiedStateMutation(db, userId, (current) => {
+    const existing = current.activeSessionLock || null;
+    if (existing) {
+      if (existing.sessionId === sessionId && existing.activityType === input.activityType && (existing.deviceId || void 0) === deviceId) {
+        return {
+          next: current,
+          changed: false,
+          result: { status: "already_held", lock: existing }
+        };
+      }
+      return {
+        next: current,
+        changed: false,
+        result: { status: "conflict", lock: existing }
+      };
+    }
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const lock = {
+      sessionId,
+      userId,
+      activityType: input.activityType,
+      status: "running",
+      ...deviceId ? { deviceId } : {},
+      startedAt: nowIso,
+      updatedAt: nowIso,
+      lastTransitionAt: nowIso
+    };
+    return {
+      next: {
+        ...current,
+        activeSessionLock: lock
+      },
+      changed: true,
+      result: { status: "acquired", lock }
+    };
+  });
+}
+var ALLOWED_SESSION_TRANSITIONS = {
+  running: /* @__PURE__ */ new Set(["pause", "interrupt", "complete", "abandon"]),
+  paused: /* @__PURE__ */ new Set(["resume", "interrupt", "complete", "abandon"]),
+  interrupted: /* @__PURE__ */ new Set(["resume", "complete", "abandon"])
+};
+async function transitionGlobalActiveSessionLock(db, userId, input) {
+  const sessionId = typeof input.sessionId === "string" ? input.sessionId.trim() : "";
+  if (!sessionId || !["pause", "resume", "interrupt", "complete", "abandon"].includes(input.action)) {
+    return { status: "invalid", lock: null };
+  }
+  return runUnifiedStateMutation(db, userId, (current) => {
+    const existing = current.activeSessionLock || null;
+    if (!existing) {
+      return {
+        next: current,
+        changed: false,
+        result: { status: "not_found", lock: null }
+      };
+    }
+    if (existing.sessionId !== sessionId) {
+      return {
+        next: current,
+        changed: false,
+        result: { status: "mismatch", lock: existing }
+      };
+    }
+    const allowed = ALLOWED_SESSION_TRANSITIONS[existing.status];
+    if (!allowed || !allowed.has(input.action)) {
+      return {
+        next: current,
+        changed: false,
+        result: { status: "invalid_transition", lock: existing }
+      };
+    }
+    if (input.action === "complete" || input.action === "abandon") {
+      return {
+        next: {
+          ...current,
+          activeSessionLock: null
+        },
+        changed: true,
+        result: { status: "released", lock: null }
+      };
+    }
+    const nextStatus = input.action === "pause" ? "paused" : input.action === "interrupt" ? "interrupted" : "running";
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const updated = {
+      ...existing,
+      status: nextStatus,
+      updatedAt: nowIso,
+      lastTransitionAt: nowIso
+    };
+    return {
+      next: {
+        ...current,
+        activeSessionLock: updated
+      },
+      changed: true,
+      result: { status: "updated", lock: updated }
+    };
+  });
+}
+async function recordServerDynamicHabitDailyPool(db, userId, localDate, _clientCompletedHabitCount, progressionEpoch) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(localDate)) {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: "invalid",
+      xpAwarded: 0,
+      overallXp: current.character.overallXp,
+      overallLevel: current.character.overallLevel
+    };
+  }
+  const dbWithHabits = db;
+  let userHabits = (dbWithHabits.habits || []).filter((h) => h.userId === userId && !h.deletedAt);
+  if (userHabits.length === 0 && hasServiceAccountCredentials()) {
+    try {
+      const snap = await getAdminFirestore().collection("users").doc(userId).collection("habits").get();
+      userHabits = snap.docs.map((d) => d.data()).filter((h) => !h.deletedAt);
+    } catch {
+    }
+  }
+  const verifiedHabitCount = userHabits.filter(
+    (h) => Array.isArray(h.completedDates) && h.completedDates.includes(localDate)
+  ).length;
+  if (verifiedHabitCount <= 0) {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: "invalid",
+      xpAwarded: 0,
+      overallXp: current.character.overallXp,
+      overallLevel: current.character.overallLevel
+    };
+  }
+  const dailyXp = Math.min(5 * verifiedHabitCount, 100);
+  return recordServerXpLedgerEvent(db, userId, {
+    eventId: `habit_daily_pool:${localDate}`,
+    source: "habit_daily_pool",
+    baseXp: dailyXp,
+    progressionEpoch,
+    metadata: { localDate, completedHabits: verifiedHabitCount }
+  });
+}
+async function hydrateUserFocusSessionsIfNeeded(db, userId) {
+  const hasLocal = (db.focusSessions || []).some((s) => s.userId === userId);
+  if (hasLocal || !hasServiceAccountCredentials()) return;
+  try {
+    const snap = await getAdminFirestore().collection("users").doc(userId).collection("focus_sessions").get();
+    for (const d of snap.docs) {
+      const data = d.data();
+      if (data && data.id && !(db.focusSessions || []).some((s) => s.id === data.id && s.userId === userId)) {
+        db.focusSessions.push({ ...data, userId });
+      }
+    }
+  } catch {
+  }
+}
+async function recordServerPomodoroDailyBonus(db, userId, localDate, _clientQualifyingSessionsCount, progressionEpoch) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(localDate)) {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: "invalid",
+      xpAwarded: 0,
+      overallXp: current.character.overallXp,
+      overallLevel: current.character.overallLevel
+    };
+  }
+  await hydrateUserFocusSessionsIfNeeded(db, userId);
+  const tz = getUserTimezone(db, userId);
+  const verifiedSessionsCount = getVerifiedFocusSessions(db, userId).filter((s) => {
+    const sf = s;
+    const ts = sf.startedAt || sf.endedAt;
+    if (!ts) return false;
+    const d = formatDateInTimezone(ts, tz);
+    return d === localDate && extractVerifiedFocusMinutes(sf) >= MIN_VERIFIED_FOCUS_MINUTES;
+  }).length;
+  if (verifiedSessionsCount < 4) {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: "invalid",
+      xpAwarded: 0,
+      overallXp: current.character.overallXp,
+      overallLevel: current.character.overallLevel
+    };
+  }
+  return recordServerXpLedgerEvent(db, userId, {
+    eventId: `pomodoro_daily_bonus:${localDate}`,
+    source: "pomodoro_daily_bonus",
+    baseXp: 25,
+    progressionEpoch,
+    metadata: { localDate, qualifyingSessionsCount: verifiedSessionsCount }
+  });
+}
+async function recordServerWeeklyDungeonXp(db, userId, weekStart, difficulty, progressionEpoch) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(weekStart)) {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: "invalid",
+      xpAwarded: 0,
+      overallXp: current.character.overallXp,
+      overallLevel: current.character.overallLevel
+    };
+  }
+  await hydrateUserFocusSessionsIfNeeded(db, userId);
+  const tz = getUserTimezone(db, userId);
+  const weekEnd = addDays(weekStart, 6);
+  const verifiedFocusMinutes = getVerifiedFocusSessions(db, userId).filter((s) => {
+    const sf = s;
+    const ts = sf.startedAt || sf.endedAt;
+    if (!ts) return false;
+    const d = formatDateInTimezone(ts, tz);
+    return d >= weekStart && d <= weekEnd;
+  }).reduce((sum, s) => sum + extractVerifiedFocusMinutes(s), 0);
+  const requiredFocusByDiff = { NORMAL: 60, HARD: 120, ELITE: 180 };
+  if (verifiedFocusMinutes < requiredFocusByDiff[difficulty]) {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: "invalid",
+      xpAwarded: 0,
+      overallXp: current.character.overallXp,
+      overallLevel: current.character.overallLevel
+    };
+  }
+  const xpByDiff = { NORMAL: 25, HARD: 50, ELITE: 75 };
+  return recordServerXpLedgerEvent(db, userId, {
+    eventId: `weekly_dungeon:${weekStart}`,
+    source: "weekly_dungeon",
+    baseXp: xpByDiff[difficulty],
+    progressionEpoch,
+    metadata: { weekStart, difficulty, verifiedFocusMinutes }
+  });
+}
+var DAILY_HEALTH_QUEST_BONUS_XP = {
+  workout: 35,
+  walking: 45,
+  hydration: 20,
+  mobility: 20,
+  sleep: 20,
+  custom: 15
+};
+async function activateServerDoubleXpBoost(db, userId, chargeId) {
+  const safeChargeId = typeof chargeId === "string" ? chargeId.trim() : "";
+  if (!safeChargeId) {
+    return { status: "invalid", boost: { status: "IDLE", remainingActiveMinutes: 0 } };
+  }
+  return runUnifiedStateMutation(
+    db,
+    userId,
+    (current) => {
+      const existing = current.doubleXpBoost || { status: "IDLE", remainingActiveMinutes: 0 };
+      if (existing.status === "READY" || existing.status === "ACTIVE" && existing.remainingActiveMinutes > 0) {
+        return { next: current, changed: false, result: { status: "already_active", boost: existing } };
+      }
+      const nextBoost = {
+        status: "READY",
+        remainingActiveMinutes: 30,
+        activeChargeId: safeChargeId,
+        activatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      return {
+        next: { ...current, doubleXpBoost: nextBoost },
+        changed: true,
+        result: { status: "activated", boost: nextBoost }
+      };
+    }
+  );
+}
+async function recordServerWorkoutXp(db, userId, input) {
+  if (!isXpLedgerV2Enabled()) {
+    const cur = await loadUnifiedServerState(db, userId);
+    return { status: "disabled", xpAwarded: 0, capDeduction: 0, overallXp: cur.character.overallXp, overallLevel: cur.character.overallLevel };
+  }
+  const workoutId = typeof input.workoutId === "string" ? input.workoutId.trim() : "";
+  const localDate = typeof input.localDate === "string" ? input.localDate.trim() : "";
+  if (!/^[a-zA-Z0-9_-]{3,128}$/.test(workoutId) || !/^\d{4}-\d{2}-\d{2}$/.test(localDate)) {
+    const cur = await loadUnifiedServerState(db, userId);
+    return { status: "invalid", xpAwarded: 0, capDeduction: 0, overallXp: cur.character.overallXp, overallLevel: cur.character.overallLevel };
+  }
+  if (input.mode === "preset" && !input.allRequiredExercisesCompleted) {
+    const cur = await loadUnifiedServerState(db, userId);
+    return { status: "invalid", xpAwarded: 0, capDeduction: 0, overallXp: cur.character.overallXp, overallLevel: cur.character.overallLevel };
+  }
+  if (input.mode === "custom") {
+    const units = Array.isArray(input.customUnits) ? input.customUnits : [];
+    const validUnits = units.filter(
+      (u) => u && typeof u.units === "number" && Number.isFinite(u.units) && u.units > 0 && u.units <= 500
+    );
+    if (validUnits.length === 0 || validUnits.length > 10) {
+      const cur = await loadUnifiedServerState(db, userId);
+      return { status: "invalid", xpAwarded: 0, capDeduction: 0, overallXp: cur.character.overallXp, overallLevel: cur.character.overallLevel };
+    }
+  }
+  const activeMinsCheck = input.eligibleActiveMinutes ?? 15;
+  if (typeof activeMinsCheck !== "number" || !Number.isFinite(activeMinsCheck) || activeMinsCheck < 5 || activeMinsCheck > 240) {
+    const cur = await loadUnifiedServerState(db, userId);
+    return { status: "invalid", xpAwarded: 0, capDeduction: 0, overallXp: cur.character.overallXp, overallLevel: cur.character.overallLevel };
+  }
+  const baseXp = input.mode === "preset" ? computePresetWorkoutXp(input.presetCategory || "home", Boolean(input.allRequiredExercisesCompleted)) : computeCustomWorkoutXp(Array.isArray(input.customUnits) ? input.customUnits : []);
+  if (baseXp <= 0) {
+    const cur = await loadUnifiedServerState(db, userId);
+    return { status: "invalid", xpAwarded: 0, capDeduction: 0, overallXp: cur.character.overallXp, overallLevel: cur.character.overallLevel };
+  }
+  const eventId = `workout:${workoutId}`;
+  return runUnifiedStateMutation(
+    db,
+    userId,
+    (current) => {
+      const serverEpoch = getServerProgressionEpoch(current);
+      if (isStaleProgressionEpoch(serverEpoch, input.progressionEpoch)) {
+        return {
+          next: current,
+          changed: false,
+          result: { status: "stale_epoch", xpAwarded: 0, capDeduction: 0, overallXp: current.character.overallXp, overallLevel: current.character.overallLevel }
+        };
+      }
+      const ledger = current.xpLedger || createDefaultXpLedgerState();
+      if (ledger.processedEventIds.includes(eventId)) {
+        return {
+          next: current,
+          changed: false,
+          result: { status: "duplicate", xpAwarded: 0, capDeduction: 0, overallXp: current.character.overallXp, overallLevel: current.character.overallLevel }
+        };
+      }
+      const workoutsTodayCount = (ledger.recentEntries || []).filter(
+        (e) => (e.source === "workout_preset" || e.source === "workout_custom") && e.metadata?.localDate === localDate
+      ).length;
+      if (workoutsTodayCount >= 3) {
+        return {
+          next: current,
+          changed: false,
+          result: { status: "invalid", xpAwarded: 0, capDeduction: 0, overallXp: current.character.overallXp, overallLevel: current.character.overallLevel }
+        };
+      }
+      let boost = current.doubleXpBoost || { status: "IDLE", remainingActiveMinutes: 0 };
+      let multiplierApplied = 1;
+      let grossXp = baseXp;
+      if ((boost.status === "READY" || boost.status === "ACTIVE") && boost.remainingActiveMinutes > 0 && baseXp > 0) {
+        const activeMins = Math.max(1, Math.floor(Number(input.eligibleActiveMinutes ?? 15)));
+        const consumed = Math.min(activeMins, boost.remainingActiveMinutes);
+        const remaining = boost.remainingActiveMinutes - consumed;
+        multiplierApplied = consumed >= activeMins ? 2 : 1 + consumed / activeMins;
+        grossXp = Math.round(baseXp * multiplierApplied);
+        boost = {
+          ...boost,
+          status: remaining > 0 ? "ACTIVE" : "IDLE",
+          remainingActiveMinutes: remaining
+        };
+      }
+      const healthMap = { ...current.healthXpByDate || {} };
+      const usedToday = healthMap[localDate] || 0;
+      const { awardedXp, capDeduction } = applyHealthXpCap(grossXp, usedToday);
+      healthMap[localDate] = usedToday + awardedXp;
+      const boundedHealthMap = {};
+      for (const k of Object.keys(healthMap).sort().slice(-14)) {
+        boundedHealthMap[k] = healthMap[k];
+      }
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      const entry = {
+        entryId: buildDeterministicLedgerEntryId(userId, eventId),
+        eventId,
+        userId,
+        source: `workout_${input.mode}`,
+        entryType: "award",
+        baseXp,
+        multiplierApplied,
+        capDeduction,
+        finalXp: awardedXp,
+        metadata: { localDate, mode: input.mode },
+        createdAt: nowIso
+      };
+      const nextChar = advanceServerCharacterXp(current.character, awardedXp);
+      return {
+        next: {
+          ...current,
+          character: nextChar,
+          doubleXpBoost: boost,
+          healthXpByDate: boundedHealthMap,
+          xpLedger: {
+            recentEntries: [entry, ...ledger.recentEntries],
+            processedEventIds: [...ledger.processedEventIds, eventId],
+            totalEntriesCount: (ledger.totalEntriesCount || 0) + 1
+          }
+        },
+        changed: true,
+        result: {
+          status: "applied",
+          xpAwarded: awardedXp,
+          capDeduction,
+          overallXp: nextChar.overallXp,
+          overallLevel: nextChar.overallLevel
+        }
+      };
+    },
+    { xpLedgerCheckEventId: eventId }
+  );
+}
+async function recordServerDailyHealthQuestXp(db, userId, localDate, questKey, progressionEpoch) {
+  if (!isXpLedgerV2Enabled()) {
+    const cur = await loadUnifiedServerState(db, userId);
+    return { status: "disabled", xpAwarded: 0, capDeduction: 0, overallXp: cur.character.overallXp, overallLevel: cur.character.overallLevel };
+  }
+  const baseXp = DAILY_HEALTH_QUEST_BONUS_XP[questKey];
+  if (!baseXp || !/^\d{4}-\d{2}-\d{2}$/.test(localDate)) {
+    const cur = await loadUnifiedServerState(db, userId);
+    return { status: "invalid", xpAwarded: 0, capDeduction: 0, overallXp: cur.character.overallXp, overallLevel: cur.character.overallLevel };
+  }
+  const eventId = `health_quest:${localDate}:${questKey}`;
+  return runUnifiedStateMutation(
+    db,
+    userId,
+    (current) => {
+      const serverEpoch = getServerProgressionEpoch(current);
+      if (isStaleProgressionEpoch(serverEpoch, progressionEpoch)) {
+        return {
+          next: current,
+          changed: false,
+          result: { status: "stale_epoch", xpAwarded: 0, capDeduction: 0, overallXp: current.character.overallXp, overallLevel: current.character.overallLevel }
+        };
+      }
+      const ledger = current.xpLedger || createDefaultXpLedgerState();
+      if (ledger.processedEventIds.includes(eventId)) {
+        return {
+          next: current,
+          changed: false,
+          result: { status: "duplicate", xpAwarded: 0, capDeduction: 0, overallXp: current.character.overallXp, overallLevel: current.character.overallLevel }
+        };
+      }
+      const questsTodayCount = (ledger.recentEntries || []).filter(
+        (e) => e.source === "health_quest" && e.metadata?.localDate === localDate
+      ).length;
+      if (questsTodayCount >= 4) {
+        return {
+          next: current,
+          changed: false,
+          result: { status: "invalid", xpAwarded: 0, capDeduction: 0, overallXp: current.character.overallXp, overallLevel: current.character.overallLevel }
+        };
+      }
+      if (questKey === "workout") {
+        const hasWorkoutToday = (ledger.recentEntries || []).some(
+          (e) => (e.source === "workout_preset" || e.source === "workout_custom") && e.metadata?.localDate === localDate
+        );
+        if (!hasWorkoutToday) {
+          return {
+            next: current,
+            changed: false,
+            result: { status: "invalid", xpAwarded: 0, capDeduction: 0, overallXp: current.character.overallXp, overallLevel: current.character.overallLevel }
+          };
+        }
+      }
+      const healthMap = { ...current.healthXpByDate || {} };
+      const usedToday = healthMap[localDate] || 0;
+      const { awardedXp, capDeduction } = applyHealthXpCap(baseXp, usedToday);
+      healthMap[localDate] = usedToday + awardedXp;
+      const boundedHealthMap = {};
+      for (const k of Object.keys(healthMap).sort().slice(-14)) {
+        boundedHealthMap[k] = healthMap[k];
+      }
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      const entry = {
+        entryId: buildDeterministicLedgerEntryId(userId, eventId),
+        eventId,
+        userId,
+        source: "health_quest",
+        entryType: "award",
+        baseXp,
+        multiplierApplied: 1,
+        capDeduction,
+        finalXp: awardedXp,
+        metadata: { localDate, questKey },
+        createdAt: nowIso
+      };
+      const nextChar = advanceServerCharacterXp(current.character, awardedXp);
+      return {
+        next: {
+          ...current,
+          character: nextChar,
+          healthXpByDate: boundedHealthMap,
+          xpLedger: {
+            recentEntries: [entry, ...ledger.recentEntries],
+            processedEventIds: [...ledger.processedEventIds, eventId],
+            totalEntriesCount: (ledger.totalEntriesCount || 0) + 1
+          }
+        },
+        changed: true,
+        result: {
+          status: "applied",
+          xpAwarded: awardedXp,
+          capDeduction,
+          overallXp: nextChar.overallXp,
+          overallLevel: nextChar.overallLevel
+        }
+      };
+    },
+    { xpLedgerCheckEventId: eventId }
+  );
+}
+
 // server/routes/focus.routes.ts
 var focusRouter = Router6();
 focusRouter.get("/focus/sessions", (req, res) => {
@@ -20984,17 +25113,49 @@ focusRouter.post("/focus/sessions", asyncHandler(async (req, res, _next) => {
   const resolvedSessionId = clientProvidedId || `foc_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
   const existing = clientProvidedId ? db.focusSessions.find((s) => s.id === resolvedSessionId && s.userId === userId) : void 0;
   const wasCompleted = Boolean(existing?.completed);
+  if (existing && mode !== void 0 && parsedMode !== existing.mode) {
+    res.status(409).json({ error: "Cannot change mode of an existing focus session." });
+    return;
+  }
+  const effectiveMode = existing ? existing.mode : parsedMode;
+  if (!existing && !isCompleted) {
+    const activeInDb = db.focusSessions.find(
+      (s) => s.userId === userId && s.status === "in_progress" && !s.completed && !s.deletedAt
+    );
+    if (activeInDb) {
+      const activeStartMs = Date.parse(activeInDb.serverStartedAt || activeInDb.startedAt);
+      const maxLifetimeMs = ((activeInDb.durationSeconds || 1500) + 3600) * 1e3;
+      if (Number.isFinite(activeStartMs) && Date.now() - activeStartMs <= maxLifetimeMs) {
+        res.status(409).json({
+          error: "Another focus session is already in progress.",
+          code: "ACTIVE_SESSION_EXISTS",
+          activeSessionId: activeInDb.id
+        });
+        return;
+      }
+      activeInDb.status = "interrupted";
+      activeInDb.completed = false;
+      activeInDb.endReason = "abandoned";
+      activeInDb.serverVerified = false;
+    }
+    const lockRes = await acquireGlobalActiveSessionLock(db, userId, {
+      sessionId: resolvedSessionId,
+      activityType: "pomodoro"
+    });
+    if (lockRes.status === "conflict") {
+      res.status(409).json({
+        error: "Another focus session is already in progress.",
+        code: "ACTIVE_SESSION_EXISTS",
+        activeSessionId: lockRes.lock?.sessionId
+      });
+      return;
+    }
+  }
   let taskTitle = existing?.taskTitle;
   const resolvedTaskId = typeof taskId === "string" && taskId.trim() ? taskId.trim() : null;
-  if (resolvedTaskId) {
-    const task = db.tasks.find((t) => t.id === resolvedTaskId && t.userId === userId && !t.deletedAt);
-    if (task) {
-      taskTitle = task.title;
-      if (!wasCompleted && isCompleted && parsedMode === "work") {
-        task.completedPomodoros = (task.completedPomodoros || 0) + 1;
-        task.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-      }
-    }
+  const taskRecord = resolvedTaskId ? db.tasks.find((t) => t.id === resolvedTaskId && t.userId === userId && !t.deletedAt) : void 0;
+  if (taskRecord) {
+    taskTitle = taskRecord.title;
   }
   const resolvedSubjectCode = typeof subjectCode === "string" && subjectCode.trim() ? subjectCode.trim() : null;
   const resolvedSubjectId = typeof subjectId === "string" && subjectId.trim() ? subjectId.trim() : null;
@@ -21022,8 +25183,20 @@ focusRouter.post("/focus/sessions", asyncHandler(async (req, res, _next) => {
       const elapsedSeconds = Number.isFinite(startMs) ? Math.max(0, Math.floor((Date.now() - startMs) / 1e3)) : 0;
       resolvedActualSeconds = Math.min(parsedActualDurationSeconds, elapsedSeconds + 15);
       const requiredSeconds = Math.max(300, Math.floor(Math.max(300, resolvedActualSeconds) * 0.8) - 15);
-      serverVerified = parsedMode === "work" && Boolean(existing.serverStartedAt) && resolvedSource !== "manual_log" && resolvedSource !== "import" && resolvedSource !== "unverified_direct" && elapsedSeconds >= requiredSeconds;
+      serverVerified = effectiveMode === "work" && Boolean(existing.serverStartedAt) && resolvedSource !== "manual_log" && resolvedSource !== "import" && resolvedSource !== "unverified_direct" && elapsedSeconds >= requiredSeconds;
     }
+  }
+  let pomodoroCounted = Boolean(existing?.pomodoroCounted);
+  if (serverVerified && effectiveMode === "work" && !pomodoroCounted && taskRecord) {
+    taskRecord.completedPomodoros = (taskRecord.completedPomodoros || 0) + 1;
+    taskRecord.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    pomodoroCounted = true;
+  }
+  if (existing && (isCompleted || resolvedStatus === "interrupted")) {
+    await transitionGlobalActiveSessionLock(db, userId, {
+      sessionId: resolvedSessionId,
+      action: isCompleted ? "complete" : "abandon"
+    }).catch(() => void 0);
   }
   const sessionPayload = {
     id: resolvedSessionId,
@@ -21034,11 +25207,12 @@ focusRouter.post("/focus/sessions", asyncHandler(async (req, res, _next) => {
     subjectId: resolvedSubjectId,
     topicId: resolvedTopicId,
     activityType: resolvedActivityType,
-    mode: parsedMode,
+    mode: effectiveMode,
     presetId: resolvedPresetId,
     source: resolvedSource,
     serverStartedAt,
     serverVerified,
+    pomodoroCounted,
     durationMinutes: parsedMinutes,
     durationSeconds: parsedSeconds,
     actualDurationSeconds: resolvedActualSeconds,
@@ -21075,6 +25249,10 @@ focusRouter.patch("/focus/sessions/:id", asyncHandler(async (req, res) => {
   }
   const body = req.body && typeof req.body === "object" ? req.body : {};
   const wasCompleted = Boolean(session.completed);
+  if (body.mode !== void 0 && body.mode !== session.mode) {
+    res.status(409).json({ error: "Cannot change mode of an existing focus session." });
+    return;
+  }
   if (body.status !== void 0) {
     const parsedStatus = parseEnum(body.status, ["in_progress", "completed", "interrupted"]);
     if (!parsedStatus) {
@@ -21159,12 +25337,19 @@ focusRouter.patch("/focus/sessions/:id", asyncHandler(async (req, res) => {
     const requiredSeconds = Math.max(300, Math.floor(Math.max(300, effectiveActual) * 0.8) - 15);
     session.serverVerified = session.mode === "work" && Boolean(session.serverStartedAt) && session.source !== "manual_log" && session.source !== "import" && session.source !== "unverified_direct" && elapsedSeconds >= requiredSeconds;
   }
-  if (!wasCompleted && session.completed && session.mode === "work" && session.taskId) {
+  if (session.serverVerified === true && session.mode === "work" && !session.pomodoroCounted && session.taskId) {
     const task = db.tasks.find((t) => t.id === session.taskId && t.userId === userId && !t.deletedAt);
     if (task) {
       task.completedPomodoros = (task.completedPomodoros || 0) + 1;
       task.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+      session.pomodoroCounted = true;
     }
+  }
+  if (session.completed || session.status === "interrupted") {
+    await transitionGlobalActiveSessionLock(db, userId, {
+      sessionId: session.id,
+      action: session.completed ? "complete" : "abandon"
+    }).catch(() => void 0);
   }
   try {
     await dbService.save();
@@ -26625,315 +30810,6 @@ financeRouter.post("/finance/student-budgets/allowance-sync/expense", asyncHandl
   }
 }));
 
-// server/gamificationFirestoreStore.ts
-init_firebaseAdmin();
-function isDurableFirebaseUserId(userId) {
-  if (!userId || typeof userId !== "string") return false;
-  const trimmed = userId.trim();
-  if (!trimmed) return false;
-  if (trimmed.startsWith("guest_") || trimmed.startsWith("gst_") || trimmed === "usr_guest" || trimmed === "default_user" || trimmed === "usr_atif_default") {
-    return false;
-  }
-  return true;
-}
-function isProductionRuntime() {
-  return process.env.VERCEL === "1" || Boolean(process.env.VERCEL_ENV) || process.env.NODE_ENV === "production";
-}
-function hasDurableFirestoreAccess() {
-  return hasServiceAccountCredentials() || Boolean(process.env.FIRESTORE_EMULATOR_HOST);
-}
-var GamificationPersistenceError = class extends Error {
-  constructor(message) {
-    super(message);
-    this.name = "GamificationPersistenceError";
-  }
-};
-async function readAndHydrateGamificationStateDoc(db, userId) {
-  if (!isDurableFirebaseUserId(userId)) return { hydrated: false, rawDoc: null };
-  if (!hasDurableFirestoreAccess()) {
-    if (isProductionRuntime()) {
-      throw new GamificationPersistenceError(
-        "Firebase Admin credentials missing in production; refusing ephemeral JSON storage for authenticated XP."
-      );
-    }
-    return { hydrated: false, rawDoc: null };
-  }
-  try {
-    const adminDb = getAdminFirestore();
-    const stateRef = adminDb.collection("users").doc(userId).collection("gamification").doc("state");
-    const stateSnap = await stateRef.get();
-    if (!stateSnap.exists) return { hydrated: true, rawDoc: null };
-    const data = stateSnap.data();
-    if (data?.profile && data.profile.userId === userId) {
-      db.gamificationProfiles = db.gamificationProfiles || [];
-      const idx = db.gamificationProfiles.findIndex((p) => p.userId === userId);
-      if (idx >= 0) {
-        const existing = db.gamificationProfiles[idx];
-        if ((data.profile.totalXP || 0) >= (existing.totalXP || 0)) {
-          db.gamificationProfiles[idx] = data.profile;
-        }
-      } else {
-        db.gamificationProfiles.push(data.profile);
-      }
-    }
-    if (Array.isArray(data?.recentEventIds) && data.recentEventIds.length > 0) {
-      db.xpTransactions = db.xpTransactions || [];
-      const existingIds = new Set(db.xpTransactions.map((t) => t.id));
-      for (const txId of data.recentEventIds) {
-        if (typeof txId === "string" && txId && !existingIds.has(txId)) {
-          db.xpTransactions.push({
-            id: txId,
-            userId,
-            source: "task_completion",
-            sourceId: txId,
-            amount: 0,
-            description: "Hydrated idempotency marker",
-            createdAt: Date.now()
-          });
-          existingIds.add(txId);
-        }
-      }
-    }
-    return { hydrated: true, rawDoc: data ?? null };
-  } catch (err) {
-    if (err instanceof GamificationPersistenceError) throw err;
-    throw new GamificationPersistenceError(
-      `Failed to read authoritative XP state from Firestore: ${err instanceof Error ? err.message : "unknown error"}`
-    );
-  }
-}
-async function hydrateUserGamificationFromFirestore(db, userId) {
-  const res = await readAndHydrateGamificationStateDoc(db, userId);
-  return res.hydrated;
-}
-function buildSanitizedSyncDiagnostic(userId, rawDoc, checkedAt = (/* @__PURE__ */ new Date()).toISOString()) {
-  const profile = rawDoc?.profile && typeof rawDoc.profile === "object" ? rawDoc.profile : null;
-  const unifiedState = rawDoc?.unifiedState && typeof rawDoc.unifiedState === "object" ? rawDoc.unifiedState : null;
-  const unifiedChar = unifiedState?.character && typeof unifiedState.character === "object" ? unifiedState.character : null;
-  const unifiedWallet = unifiedState?.wallet && typeof unifiedState.wallet === "object" ? unifiedState.wallet : null;
-  const toFiniteNum2 = (v) => typeof v === "number" && Number.isFinite(v) ? v : null;
-  return {
-    hasPersistedStateDoc: rawDoc !== null,
-    hasPersistedProfile: profile !== null,
-    profileTotalXP: profile ? toFiniteNum2(profile.totalXP) : null,
-    profileLevel: profile ? toFiniteNum2(profile.level) : null,
-    profileUserIdMatchesAuth: profile && typeof profile.userId === "string" ? profile.userId === userId : null,
-    hasPersistedUnifiedState: unifiedState !== null,
-    unifiedOverallXp: unifiedChar ? toFiniteNum2(unifiedChar.overallXp) : null,
-    unifiedOverallLevel: unifiedChar ? toFiniteNum2(unifiedChar.overallLevel) : null,
-    unifiedUpdatedAt: unifiedState && typeof unifiedState.updatedAt === "string" ? unifiedState.updatedAt : null,
-    unifiedOwnerUidMatchesAuth: unifiedState && typeof unifiedState.ownerUid === "string" ? unifiedState.ownerUid === userId : null,
-    recentEventIdsCount: Array.isArray(rawDoc?.recentEventIds) ? rawDoc.recentEventIds.length : 0,
-    unifiedLifetimeUniqueSourceKeysCount: unifiedChar && Array.isArray(unifiedChar.lifetimeUniqueSourceKeys) ? unifiedChar.lifetimeUniqueSourceKeys.length : null,
-    unifiedWalletBalance: unifiedWallet ? toFiniteNum2(unifiedWallet.balance) : null,
-    unifiedLegacyCoinsMigrated: unifiedWallet && typeof unifiedWallet.legacyCoinsMigrated === "boolean" ? unifiedWallet.legacyCoinsMigrated : null,
-    readOnly: true,
-    checkedAt
-  };
-}
-async function persistUserGamificationToFirestore(userId, profile, newTransactions) {
-  if (!isDurableFirebaseUserId(userId)) {
-    return { persisted: false, duplicateSkipped: false };
-  }
-  if (!hasDurableFirestoreAccess()) {
-    if (isProductionRuntime()) {
-      throw new GamificationPersistenceError(
-        "Firebase Admin credentials missing in production; refusing ephemeral JSON write for authenticated XP."
-      );
-    }
-    return { persisted: false, duplicateSkipped: false };
-  }
-  if (profile.userId !== userId) {
-    throw new GamificationPersistenceError("Cross-user XP profile write rejected.");
-  }
-  const adminDb = getAdminFirestore();
-  const userRef = adminDb.collection("users").doc(userId);
-  const stateRef = userRef.collection("gamification").doc("state");
-  try {
-    return await adminDb.runTransaction(async (tx) => {
-      const stateSnap = await tx.get(stateRef);
-      const prevData = stateSnap.exists ? stateSnap.data() : void 0;
-      const prevRecentIds = Array.isArray(prevData?.recentEventIds) ? prevData.recentEventIds : [];
-      const prevSourceKeys = Array.isArray(prevData?.recentSourceKeys) ? prevData.recentSourceKeys : [];
-      const prevIdSet = new Set(prevRecentIds);
-      const prevSourceSet = new Set(prevSourceKeys);
-      const freshTransactions = [];
-      for (const item of newTransactions) {
-        if (item.userId !== userId) {
-          throw new GamificationPersistenceError("Cross-user XP event rejected.");
-        }
-        const sourceKey = `${item.source}:${item.sourceId}`;
-        if (prevIdSet.has(item.id) || prevSourceSet.has(sourceKey)) {
-          continue;
-        }
-        const evRef = userRef.collection("gamificationEvents").doc(item.id);
-        const evSnap = await tx.get(evRef);
-        if (evSnap.exists) {
-          prevIdSet.add(item.id);
-          continue;
-        }
-        freshTransactions.push(item);
-        prevIdSet.add(item.id);
-        prevSourceSet.add(sourceKey);
-      }
-      if (freshTransactions.length === 0) {
-        return { persisted: true, duplicateSkipped: true };
-      }
-      const existingXP = prevData?.profile?.totalXP || 0;
-      const mergedProfile = (profile.totalXP || 0) >= existingXP ? profile : prevData.profile;
-      const mergedRecentIds = Array.from(prevIdSet).slice(-250);
-      const mergedSourceKeys = Array.from(prevSourceSet).slice(-250);
-      tx.set(
-        stateRef,
-        {
-          profile: mergedProfile,
-          recentEventIds: mergedRecentIds,
-          recentSourceKeys: mergedSourceKeys,
-          updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-        },
-        { merge: true }
-      );
-      for (const item of freshTransactions) {
-        const evRef = userRef.collection("gamificationEvents").doc(item.id);
-        tx.set(evRef, item);
-      }
-      return { persisted: true, duplicateSkipped: false };
-    });
-  } catch (err) {
-    if (err instanceof GamificationPersistenceError) throw err;
-    throw new GamificationPersistenceError(
-      `Atomic Firestore XP transaction failed: ${err instanceof Error ? err.message : "unknown error"}`
-    );
-  }
-}
-async function hydrateGamificationSourceFromFirestore(db, userId, source, sourceId) {
-  if (!sourceId || !isDurableFirebaseUserId(userId) || !hasDurableFirestoreAccess()) {
-    return false;
-  }
-  try {
-    const adminDb = getAdminFirestore();
-    const userRef = adminDb.collection("users").doc(userId);
-    if (source === "topic_completion") {
-      db.studyTopics = db.studyTopics || [];
-      const existingIdx = db.studyTopics.findIndex((t) => t.id === sourceId && t.userId === userId);
-      const existing = existingIdx >= 0 ? db.studyTopics[existingIdx] : null;
-      if (existing && Boolean(existing.theory && existing.practice)) {
-        return true;
-      }
-      const snap = await userRef.collection("study_topics").doc(sourceId).get();
-      if (!snap.exists) return Boolean(existing);
-      const raw = snap.data();
-      if (!raw || raw.deletedAt) return false;
-      const hydrated = { ...raw, id: sourceId, userId };
-      if (existingIdx >= 0) {
-        db.studyTopics[existingIdx] = hydrated;
-      } else {
-        db.studyTopics.push(hydrated);
-      }
-      return true;
-    }
-    if (source === "task_completion") {
-      db.tasks = db.tasks || [];
-      const existingIdx = db.tasks.findIndex((t) => t.id === sourceId && t.userId === userId);
-      const existing = existingIdx >= 0 ? db.tasks[existingIdx] : null;
-      const existingCompleted = Boolean(
-        existing && (existing.status === "completed" || existing.completed === true)
-      );
-      if (existingCompleted) {
-        return true;
-      }
-      const snap = await userRef.collection("tasks").doc(sourceId).get();
-      if (!snap.exists) return Boolean(existing);
-      const raw = snap.data();
-      if (!raw || raw.deletedAt) return false;
-      const hydrated = { ...raw, id: sourceId, userId };
-      if (existingIdx >= 0) {
-        db.tasks[existingIdx] = hydrated;
-      } else {
-        db.tasks.push(hydrated);
-      }
-      return true;
-    }
-    if (source === "focus_session") {
-      db.focusSessions = db.focusSessions || [];
-      const existingIdx = db.focusSessions.findIndex((s) => s.id === sourceId && s.userId === userId);
-      const existing = existingIdx >= 0 ? db.focusSessions[existingIdx] : null;
-      const existingCompleted = Boolean(
-        existing && (existing.status === "completed" || existing.completed === true)
-      );
-      if (existingCompleted) {
-        return true;
-      }
-      const snap = await userRef.collection("focus_sessions").doc(sourceId).get();
-      if (!snap.exists) return Boolean(existing);
-      const raw = snap.data();
-      if (!raw || raw.deletedAt) return false;
-      const hydrated = { ...raw, id: sourceId, userId };
-      if (existingIdx >= 0) {
-        db.focusSessions[existingIdx] = hydrated;
-      } else {
-        db.focusSessions.push(hydrated);
-      }
-      return true;
-    }
-  } catch {
-  }
-  return false;
-}
-async function hydrateUnifiedSourceFromFirestore(db, userId, source, sourceId) {
-  if (!sourceId || !isDurableFirebaseUserId(userId) || !hasDurableFirestoreAccess()) {
-    return false;
-  }
-  try {
-    const adminDb = getAdminFirestore();
-    const userRef = adminDb.collection("users").doc(userId);
-    if (source === "habit") {
-      const target = db;
-      target.habits = target.habits || [];
-      const snap = await userRef.collection("habits").doc(sourceId).get();
-      if (!snap.exists) return false;
-      const raw = snap.data();
-      if (!raw || raw.deletedAt) return false;
-      const hydrated = { ...raw, id: sourceId, userId };
-      const idx = target.habits.findIndex((h) => h.id === sourceId && h.userId === userId);
-      if (idx >= 0) target.habits[idx] = hydrated;
-      else target.habits.push(hydrated);
-      return true;
-    }
-    if (source === "study_revision") {
-      db.studyRevisions = db.studyRevisions || [];
-      const snap = await userRef.collection("study_revisions").doc(sourceId).get();
-      if (!snap.exists) return false;
-      const raw = snap.data();
-      if (!raw || raw.deletedAt) return false;
-      const hydrated = {
-        ...raw,
-        id: sourceId,
-        userId
-      };
-      const idx = db.studyRevisions.findIndex((r) => r.id === sourceId && r.userId === userId);
-      if (idx >= 0) db.studyRevisions[idx] = hydrated;
-      else db.studyRevisions.push(hydrated);
-      return true;
-    }
-    if (source === "study_goal") {
-      const target = db;
-      target.studyGoals = target.studyGoals || [];
-      const snap = await userRef.collection("study_goals").doc(sourceId).get();
-      if (!snap.exists) return false;
-      const raw = snap.data();
-      if (!raw || raw.deletedAt) return false;
-      const hydrated = { ...raw, id: sourceId, userId };
-      const idx = target.studyGoals.findIndex((g) => g.id === sourceId && g.userId === userId);
-      if (idx >= 0) target.studyGoals[idx] = hydrated;
-      else target.studyGoals.push(hydrated);
-      return true;
-    }
-  } catch {
-  }
-  return false;
-}
-
 // server/gamificationBaselineService.ts
 init_dateTime();
 
@@ -27471,3826 +31347,8 @@ function computeGamificationFromRealData(input) {
   };
 }
 
-// src/features/gamification/unified/unifiedRpgTypes.ts
-var C2_POLICY_C_MODEL_VERSION = "c2_policy_c_v1";
-
-// src/features/gamification/unified/unifiedRpgEngine.ts
-var RECENT_EVENT_LIMIT = 500;
-var CURVE_BASE_GAP = 100;
-var CURVE_LINEAR_STEP = 25;
-var CURVE_QUADRATIC_DIVISOR = 12;
-var CUMULATIVE_XP_CACHE = [0, 0];
-var UNIFIED_RANK_STAGES = [
-  { id: "E_MINUS", tierId: "E", stageOrder: 1, substage: 1, defaultLabel: "E\u2212", minLevel: 1, minAcademicCount: 0, minCombatCount: 0, trialRequired: false },
-  { id: "E", tierId: "E", stageOrder: 2, substage: 2, defaultLabel: "E", minLevel: 4, minAcademicCount: 2, minCombatCount: 2, trialRequired: false },
-  { id: "E_PLUS", tierId: "E", stageOrder: 3, substage: 3, defaultLabel: "E+", minLevel: 8, minAcademicCount: 5, minCombatCount: 5, trialRequired: true },
-  { id: "D_MINUS", tierId: "D", stageOrder: 4, substage: 1, defaultLabel: "D\u2212", minLevel: 12, minAcademicCount: 10, minCombatCount: 10, trialRequired: false },
-  { id: "D", tierId: "D", stageOrder: 5, substage: 2, defaultLabel: "D", minLevel: 18, minAcademicCount: 18, minCombatCount: 18, trialRequired: false },
-  { id: "D_PLUS", tierId: "D", stageOrder: 6, substage: 3, defaultLabel: "D+", minLevel: 26, minAcademicCount: 28, minCombatCount: 28, trialRequired: true },
-  { id: "C_MINUS", tierId: "C", stageOrder: 7, substage: 1, defaultLabel: "C\u2212", minLevel: 35, minAcademicCount: 40, minCombatCount: 40, trialRequired: false },
-  { id: "C", tierId: "C", stageOrder: 8, substage: 2, defaultLabel: "C", minLevel: 45, minAcademicCount: 55, minCombatCount: 55, trialRequired: false },
-  { id: "C_PLUS", tierId: "C", stageOrder: 9, substage: 3, defaultLabel: "C+", minLevel: 55, minAcademicCount: 70, minCombatCount: 70, trialRequired: true },
-  { id: "B_MINUS", tierId: "B", stageOrder: 10, substage: 1, defaultLabel: "B\u2212", minLevel: 68, minAcademicCount: 90, minCombatCount: 90, trialRequired: false },
-  { id: "B", tierId: "B", stageOrder: 11, substage: 2, defaultLabel: "B", minLevel: 82, minAcademicCount: 115, minCombatCount: 115, trialRequired: false },
-  { id: "B_PLUS", tierId: "B", stageOrder: 12, substage: 3, defaultLabel: "B+", minLevel: 96, minAcademicCount: 140, minCombatCount: 140, trialRequired: true },
-  { id: "A_MINUS", tierId: "A", stageOrder: 13, substage: 1, defaultLabel: "A\u2212", minLevel: 112, minAcademicCount: 170, minCombatCount: 170, trialRequired: false },
-  { id: "A", tierId: "A", stageOrder: 14, substage: 2, defaultLabel: "A", minLevel: 130, minAcademicCount: 205, minCombatCount: 205, trialRequired: false },
-  { id: "A_PLUS", tierId: "A", stageOrder: 15, substage: 3, defaultLabel: "A+", minLevel: 150, minAcademicCount: 245, minCombatCount: 245, trialRequired: true },
-  { id: "S_MINUS", tierId: "S", stageOrder: 16, substage: 1, defaultLabel: "S\u2212", minLevel: 172, minAcademicCount: 290, minCombatCount: 290, trialRequired: false },
-  { id: "S", tierId: "S", stageOrder: 17, substage: 2, defaultLabel: "S", minLevel: 196, minAcademicCount: 340, minCombatCount: 340, trialRequired: false },
-  { id: "S_PLUS", tierId: "S", stageOrder: 18, substage: 3, defaultLabel: "S+", minLevel: 222, minAcademicCount: 400, minCombatCount: 400, trialRequired: true },
-  { id: "MONARCH_I", tierId: "MONARCH", stageOrder: 19, substage: 1, defaultLabel: "Monarch I", minLevel: 251, minAcademicCount: 475, minCombatCount: 475, trialRequired: false },
-  { id: "MONARCH_II", tierId: "MONARCH", stageOrder: 20, substage: 2, defaultLabel: "Monarch II", minLevel: 290, minAcademicCount: 560, minCombatCount: 560, trialRequired: false },
-  { id: "MONARCH_III", tierId: "MONARCH", stageOrder: 21, substage: 3, defaultLabel: "Monarch III", minLevel: 335, minAcademicCount: 650, minCombatCount: 650, trialRequired: true }
-];
-function getUnifiedXpForLevelGap(level) {
-  const safeLevel = Math.max(1, Math.floor(Number.isFinite(level) ? level : 1));
-  const offset = safeLevel - 1;
-  return CURVE_BASE_GAP + CURVE_LINEAR_STEP * offset + Math.floor(offset * offset / CURVE_QUADRATIC_DIVISOR);
-}
-function getUnifiedTotalXpForLevel(level) {
-  const safeLevel = Math.max(1, Math.floor(Number.isFinite(level) ? level : 1));
-  if (safeLevel <= 1) return 0;
-  while (CUMULATIVE_XP_CACHE.length <= safeLevel) {
-    const prevLevel = CUMULATIVE_XP_CACHE.length - 1;
-    CUMULATIVE_XP_CACHE.push(CUMULATIVE_XP_CACHE[prevLevel] + getUnifiedXpForLevelGap(prevLevel));
-  }
-  return CUMULATIVE_XP_CACHE[safeLevel];
-}
-function computePresetWorkoutXp(category, allRequiredExercisesCompleted) {
-  if (!allRequiredExercisesCompleted) return 0;
-  return PRESET_WORKOUT_XP[category] ?? 0;
-}
-function computeCustomWorkoutXp(completedUnits) {
-  let rawSum = 0;
-  for (const item of completedUnits) {
-    const units = Number.isFinite(item.units) ? Math.max(0, item.units) : 0;
-    const rate = CUSTOM_WORKOUT_RATES[item.exercise] ?? 0;
-    rawSum += units * rate;
-  }
-  return Math.round(rawSum);
-}
-function applyHealthXpCap(grossHealthXp, usedTodayHealthXp, dailyCap = UNIFIED_EXTRA_XP_REWARDS.health_daily_cap) {
-  const safeGross = Math.max(0, Math.floor(Number.isFinite(grossHealthXp) ? grossHealthXp : 0));
-  const safeUsed = Math.max(0, Math.floor(Number.isFinite(usedTodayHealthXp) ? usedTodayHealthXp : 0));
-  const remaining = Math.max(0, dailyCap - safeUsed);
-  const awardedXp = Math.min(safeGross, remaining);
-  return { awardedXp, capDeduction: Math.max(0, safeGross - awardedXp) };
-}
-function applyDoubleXpSplit(eligibleActiveMinutes, remainingBoostMinutes) {
-  const safeMins = Math.max(0, Math.floor(Number.isFinite(eligibleActiveMinutes) ? eligibleActiveMinutes : 0));
-  const safeBoost = Math.max(0, Math.floor(Number.isFinite(remainingBoostMinutes) ? remainingBoostMinutes : 0));
-  const boostedMins = Math.min(safeMins, safeBoost);
-  const normalMins = safeMins - boostedMins;
-  return {
-    xp: boostedMins * 2 + normalMins,
-    consumedBoostMinutes: boostedMins
-  };
-}
-function calculateUnifiedLevelProgress(overallXp) {
-  const safeXp = Math.max(0, Math.floor(Number.isFinite(overallXp) ? overallXp : 0));
-  let low = 1;
-  let high = 16;
-  while (getUnifiedTotalXpForLevel(high) <= safeXp && high < 1e5) {
-    high *= 2;
-  }
-  while (low < high) {
-    const mid = Math.floor((low + high + 1) / 2);
-    if (getUnifiedTotalXpForLevel(mid) <= safeXp) {
-      low = mid;
-    } else {
-      high = mid - 1;
-    }
-  }
-  const level = low;
-  const levelStartXp = getUnifiedTotalXpForLevel(level);
-  const levelXpRequired = getUnifiedXpForLevelGap(level);
-  const nextLevelXp = levelStartXp + levelXpRequired;
-  const currentLevelXp = safeXp - levelStartXp;
-  const progressPercent = Math.min(
-    100,
-    Math.max(0, Math.round(currentLevelXp / levelXpRequired * 1e3) / 10)
-  );
-  return {
-    overallXp: safeXp,
-    overallLevel: level,
-    levelStartXp,
-    nextLevelXp,
-    levelXpRequired,
-    currentLevelXp,
-    progressPercent
-  };
-}
-var MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
-var MAX_LEVEL_UPS_PER_EVENT = 1e4;
-var DECIMAL_INT_RE = /^\d+$/;
-function parseSafeBigInt(value, fallback) {
-  if (typeof value === "bigint") {
-    return value >= 0n ? value : null;
-  }
-  if (typeof value === "number") {
-    if (!Number.isFinite(value) || !Number.isInteger(value) || value < 0) return null;
-    if (!Number.isSafeInteger(value)) return null;
-    return BigInt(value);
-  }
-  if (typeof value === "string") {
-    const trimmed = value.trim();
-    if (!DECIMAL_INT_RE.test(trimmed)) return null;
-    return BigInt(trimmed);
-  }
-  return fallback !== void 0 ? fallback : null;
-}
-function computeBigIntProgressPercent(currentLevelXp, levelXpRequired) {
-  if (levelXpRequired <= 0n || currentLevelXp <= 0n) return 0;
-  if (currentLevelXp >= levelXpRequired) return 100;
-  const scaled = currentLevelXp * 1000n / levelXpRequired;
-  const pct = Number(scaled) / 10;
-  return Math.min(100, Math.max(0, pct));
-}
-function getC2XpForLevelGapBigInt(level) {
-  const parsed = parseSafeBigInt(level, 1n) ?? 1n;
-  const safeLevel = parsed < 1n ? 1n : parsed;
-  const n = safeLevel - 1n;
-  return 100n + 15n * n + n * n / 18n + n * n * n / 15000n;
-}
-function toSafeNumberAndOptionalStr(val) {
-  if (val <= MAX_SAFE_BIGINT) {
-    return { num: Number(val) };
-  }
-  return { num: Number.MAX_SAFE_INTEGER, str: val.toString() };
-}
-function applyPolicyCXpAward(state, awardedXpInput) {
-  const startOverallXp = parseSafeBigInt(state.overallXp);
-  const startLevel = parseSafeBigInt(state.overallLevel);
-  const startCurrentXp = parseSafeBigInt(state.currentLevelXp);
-  const awardedXp = parseSafeBigInt(awardedXpInput);
-  if (startOverallXp === null || startLevel === null || startLevel < 1n || startCurrentXp === null || awardedXp === null) {
-    const safeLvl = startLevel && startLevel >= 1n ? startLevel : 1n;
-    const req = getC2XpForLevelGapBigInt(safeLvl);
-    const cur = startCurrentXp ?? 0n;
-    const rem = req > cur ? req - cur : 0n;
-    return {
-      status: "invalid",
-      reason: "invalid_xp_state_or_award",
-      overallXp: Number(startOverallXp ?? 0n),
-      overallLevel: Number(safeLvl),
-      currentLevelXp: Number(cur),
-      levelXpRequired: Number(req <= MAX_SAFE_BIGINT ? req : MAX_SAFE_BIGINT),
-      remainingXp: Number(rem <= MAX_SAFE_BIGINT ? rem : MAX_SAFE_BIGINT),
-      progressPercent: computeBigIntProgressPercent(cur, req),
-      levelsGained: 0,
-      consumedXp: 0n,
-      leftoverAddedXp: 0n,
-      awardedXp: 0n
-    };
-  }
-  let level = startLevel;
-  let currentXp = startCurrentXp;
-  const nextOverallXp = startOverallXp + awardedXp;
-  let remaining = awardedXp;
-  let consumed = 0n;
-  let levelsGained = 0;
-  while (true) {
-    const req = getC2XpForLevelGapBigInt(level);
-    if (currentXp + remaining < req) {
-      break;
-    }
-    if (levelsGained >= MAX_LEVEL_UPS_PER_EVENT) {
-      const safeReq = getC2XpForLevelGapBigInt(startLevel);
-      const safeRem = safeReq > startCurrentXp ? safeReq - startCurrentXp : 0n;
-      return {
-        status: "invalid",
-        reason: "unbounded_award_exceeded",
-        overallXp: Number(startOverallXp <= MAX_SAFE_BIGINT ? startOverallXp : MAX_SAFE_BIGINT),
-        overallLevel: Number(startLevel <= MAX_SAFE_BIGINT ? startLevel : MAX_SAFE_BIGINT),
-        currentLevelXp: Number(startCurrentXp <= MAX_SAFE_BIGINT ? startCurrentXp : MAX_SAFE_BIGINT),
-        levelXpRequired: Number(safeReq <= MAX_SAFE_BIGINT ? safeReq : MAX_SAFE_BIGINT),
-        remainingXp: Number(safeRem <= MAX_SAFE_BIGINT ? safeRem : MAX_SAFE_BIGINT),
-        progressPercent: computeBigIntProgressPercent(startCurrentXp, safeReq),
-        levelsGained: 0,
-        consumedXp: 0n,
-        leftoverAddedXp: 0n,
-        awardedXp: 0n
-      };
-    }
-    const needed = req > currentXp ? req - currentXp : 0n;
-    remaining -= needed;
-    consumed += needed;
-    level += 1n;
-    levelsGained += 1;
-    currentXp = 1n;
-  }
-  currentXp += remaining;
-  const finalReq = getC2XpForLevelGapBigInt(level);
-  const finalRemaining = finalReq > currentXp ? finalReq - currentXp : 0n;
-  const ox = toSafeNumberAndOptionalStr(nextOverallXp);
-  const ol = toSafeNumberAndOptionalStr(level);
-  const cx = toSafeNumberAndOptionalStr(currentXp);
-  const rq = toSafeNumberAndOptionalStr(finalReq);
-  const rm = toSafeNumberAndOptionalStr(finalRemaining);
-  return {
-    status: "applied",
-    overallXp: ox.num,
-    ...ox.str ? { overallXpStr: ox.str } : {},
-    overallLevel: ol.num,
-    ...ol.str ? { overallLevelStr: ol.str } : {},
-    currentLevelXp: cx.num,
-    ...cx.str ? { currentLevelXpStr: cx.str } : {},
-    levelXpRequired: rq.num,
-    ...rq.str ? { levelXpRequiredStr: rq.str } : {},
-    remainingXp: rm.num,
-    ...rm.str ? { remainingXpStr: rm.str } : {},
-    progressPercent: computeBigIntProgressPercent(currentXp, finalReq),
-    levelsGained,
-    consumedXp: consumed,
-    leftoverAddedXp: remaining,
-    awardedXp
-  };
-}
-function buildC2LevelProgress(char) {
-  const oxBig = parseSafeBigInt(char.overallXpStr ?? char.overallXp, 0n) ?? 0n;
-  const olBig = parseSafeBigInt(char.overallLevelStr ?? char.overallLevel, 1n) ?? 1n;
-  const safeOl = olBig < 1n ? 1n : olBig;
-  const cxBig = parseSafeBigInt(char.currentLevelXpStr ?? char.currentLevelXp ?? 0, 0n) ?? 0n;
-  const reqBig = getC2XpForLevelGapBigInt(safeOl);
-  const remBig = reqBig > cxBig ? reqBig - cxBig : 0n;
-  const ox = toSafeNumberAndOptionalStr(oxBig);
-  const ol = toSafeNumberAndOptionalStr(safeOl);
-  const cx = toSafeNumberAndOptionalStr(cxBig);
-  const rq = toSafeNumberAndOptionalStr(reqBig);
-  const rm = toSafeNumberAndOptionalStr(remBig);
-  return {
-    overallXp: ox.num,
-    overallLevel: ol.num,
-    levelStartXp: 0,
-    nextLevelXp: rq.num,
-    levelXpRequired: rq.num,
-    currentLevelXp: cx.num,
-    remainingXp: rm.num,
-    progressPercent: computeBigIntProgressPercent(cxBig, reqBig),
-    ...ox.str ? { overallXpStr: ox.str } : {},
-    ...ol.str ? { overallLevelStr: ol.str } : {},
-    ...cx.str ? { currentLevelXpStr: cx.str } : {},
-    ...rq.str ? { levelXpRequiredStr: rq.str } : {},
-    ...rm.str ? { remainingXpStr: rm.str } : {}
-  };
-}
-function computeRetroactiveSkillPoints(overallLevel) {
-  const safeLevel = Math.max(1, Math.floor(Number.isFinite(overallLevel) ? overallLevel : 1));
-  return Math.floor(safeLevel / 2);
-}
-function getAcademicContributionCount(state) {
-  const a = state.branchStats.academic;
-  return a.topicsMastered + a.goalsCompleted + a.revisionsCompleted + a.studySessionsCompleted;
-}
-function getCombatContributionCount(state) {
-  const c = state.branchStats.combat;
-  return c.verifiedFocusSessions + Math.floor(c.tasksCompleted / 2) + c.streakMilestones;
-}
-function resolveUnifiedRankStage(state) {
-  const academicCount = getAcademicContributionCount(state);
-  const combatCount = getCombatContributionCount(state);
-  const trials = new Set(state.completedTrialStageIds);
-  const currentIdx = Math.max(
-    0,
-    UNIFIED_RANK_STAGES.findIndex((s) => s.id === state.currentStageId)
-  );
-  let highestIdx = currentIdx;
-  for (let i = currentIdx + 1; i < UNIFIED_RANK_STAGES.length; i++) {
-    const prev = UNIFIED_RANK_STAGES[i - 1];
-    const candidate = UNIFIED_RANK_STAGES[i];
-    const meetsStats = state.overallLevel >= candidate.minLevel && academicCount >= candidate.minAcademicCount && combatCount >= candidate.minCombatCount;
-    const trialOk = !prev.trialRequired || trials.has(prev.id);
-    if (meetsStats && trialOk) {
-      highestIdx = i;
-    } else {
-      break;
-    }
-  }
-  const stage = UNIFIED_RANK_STAGES[highestIdx];
-  const nextStage = UNIFIED_RANK_STAGES[highestIdx + 1] ?? null;
-  const eligibleForNextTrial = Boolean(
-    nextStage && stage.trialRequired && !trials.has(stage.id) && state.overallLevel >= nextStage.minLevel && academicCount >= nextStage.minAcademicCount && combatCount >= nextStage.minCombatCount
-  );
-  const monarchIIIMinLevel = UNIFIED_RANK_STAGES[UNIFIED_RANK_STAGES.length - 1].minLevel;
-  const prestigeLevelOffset = stage.id === "MONARCH_III" ? Math.max(0, state.overallLevel - monarchIIIMinLevel) : 0;
-  return {
-    stage,
-    nextStage,
-    eligibleForNextTrial,
-    isMaxRankStage: stage.id === "MONARCH_III",
-    prestigeLevelOffset
-  };
-}
-function createDefaultUnifiedCharacterProgress(ownerUid, options) {
-  return {
-    ownerUid: ownerUid.trim() || "usr_guest",
-    unifiedRpgEnabled: Boolean(options?.unifiedRpgEnabled),
-    overallXp: 0,
-    overallLevel: 1,
-    currentStageId: "E_MINUS",
-    completedTrialStageIds: [],
-    skillPointsTotal: 0,
-    skillPointsSpent: 0,
-    branchStats: {
-      academic: {
-        topicsMastered: 0,
-        revisionsCompleted: 0,
-        goalsCompleted: 0,
-        studySessionsCompleted: 0
-      },
-      combat: {
-        verifiedFocusSessions: 0,
-        verifiedFocusMinutes: 0,
-        tasksCompleted: 0,
-        habitsCompleted: 0,
-        streakMilestones: 0
-      }
-    },
-    questProgress: 0,
-    bossProgress: 0,
-    lifetimeUniqueSourceKeys: [],
-    processedEventIds: [],
-    lastEventAt: null,
-    schemaVersion: 1
-  };
-}
-function resolveUnifiedActivityPolicy(event) {
-  switch (event.type) {
-    case "STUDY_TOPIC_MASTERED":
-      return {
-        overallXp: XP_REWARDS.topic_completion,
-        academicDelta: 1,
-        combatDelta: 0,
-        questProgressDelta: 1,
-        bossProgressDelta: 1,
-        lifetimeUnique: true
-      };
-    case "STUDY_TOPIC_REOPENED":
-      return {
-        overallXp: 0,
-        academicDelta: 0,
-        combatDelta: 0,
-        questProgressDelta: 0,
-        bossProgressDelta: 0,
-        lifetimeUnique: false
-      };
-    case "STUDY_REVISION_COMPLETED":
-      return {
-        overallXp: UNIFIED_EXTRA_XP_REWARDS.study_revision,
-        academicDelta: 1,
-        combatDelta: 0,
-        questProgressDelta: 1,
-        bossProgressDelta: 1,
-        lifetimeUnique: true
-      };
-    case "STUDY_GOAL_COMPLETED":
-      return {
-        overallXp: XP_REWARDS.daily_goal,
-        academicDelta: 1,
-        combatDelta: 0,
-        questProgressDelta: 1,
-        bossProgressDelta: 2,
-        lifetimeUnique: true
-      };
-    case "VERIFIED_STUDY_SESSION_COMPLETED": {
-      const mins = Math.max(0, Math.floor(Number(event.metadata?.durationMinutes ?? 0)));
-      const xp = calculateStudySessionXP(mins);
-      if (xp <= 0) return null;
-      return {
-        overallXp: xp,
-        academicDelta: 1,
-        combatDelta: 1,
-        questProgressDelta: 1,
-        bossProgressDelta: 1,
-        lifetimeUnique: true
-      };
-    }
-    case "VERIFIED_FOCUS_SESSION_COMPLETED": {
-      const mins = Math.max(0, Math.floor(Number(event.metadata?.durationMinutes ?? 0)));
-      const xp = calculateFocusSessionXP(mins);
-      if (xp <= 0) return null;
-      return {
-        overallXp: xp,
-        academicDelta: 0,
-        combatDelta: 1,
-        questProgressDelta: 1,
-        bossProgressDelta: 1,
-        lifetimeUnique: true
-      };
-    }
-    case "TASK_COMPLETED":
-      return {
-        overallXp: XP_REWARDS.task_completion,
-        academicDelta: 0,
-        combatDelta: 1,
-        questProgressDelta: 1,
-        bossProgressDelta: 0,
-        lifetimeUnique: true
-      };
-    case "HABIT_COMPLETED":
-      return {
-        overallXp: UNIFIED_EXTRA_XP_REWARDS.habit_completion,
-        academicDelta: 0,
-        combatDelta: 1,
-        questProgressDelta: 1,
-        bossProgressDelta: 0,
-        lifetimeUnique: true
-      };
-    case "STREAK_MILESTONE_REACHED": {
-      const milestone = Number(event.metadata?.streakDays ?? event.sourceRecordId);
-      const milestoneXp = Number.isInteger(milestone) ? STREAK_REWARDS[milestone] : void 0;
-      if (!milestoneXp) return null;
-      return {
-        overallXp: milestoneXp,
-        academicDelta: 0,
-        combatDelta: 1,
-        questProgressDelta: 1,
-        bossProgressDelta: 2,
-        lifetimeUnique: true
-      };
-    }
-    case "ACHIEVEMENT_UNLOCKED":
-      return {
-        overallXp: XP_REWARDS.achievement,
-        academicDelta: 0,
-        combatDelta: 0,
-        questProgressDelta: 0,
-        bossProgressDelta: 1,
-        lifetimeUnique: true
-      };
-    default:
-      return null;
-  }
-}
-function applyUnifiedActivityOnce(state, event, policyOverride) {
-  if (!event.verified || !event.eventId.trim() || !event.sourceKey.trim() || event.ownerUid.trim() !== state.ownerUid) {
-    return {
-      status: "ineligible",
-      reason: event.ownerUid.trim() !== state.ownerUid ? "owner_mismatch" : "unverified_or_invalid_event",
-      xpAwarded: 0,
-      levelsGained: 0,
-      skillPointsAwarded: 0,
-      state
-    };
-  }
-  if (state.processedEventIds.includes(event.eventId)) {
-    return {
-      status: "duplicate",
-      reason: "duplicate_event_id",
-      xpAwarded: 0,
-      levelsGained: 0,
-      skillPointsAwarded: 0,
-      state
-    };
-  }
-  const policy = policyOverride ?? resolveUnifiedActivityPolicy(event);
-  if (!policy) {
-    return {
-      status: "ineligible",
-      reason: "policy_ineligible",
-      xpAwarded: 0,
-      levelsGained: 0,
-      skillPointsAwarded: 0,
-      state
-    };
-  }
-  if (policy.lifetimeUnique && state.lifetimeUniqueSourceKeys.includes(event.sourceKey)) {
-    return {
-      status: "duplicate",
-      reason: "duplicate_lifetime_source_key",
-      xpAwarded: 0,
-      levelsGained: 0,
-      skillPointsAwarded: 0,
-      state
-    };
-  }
-  const isC2 = state.progressionModelVersion === C2_POLICY_C_MODEL_VERSION;
-  let nextOverallXp = state.overallXp + policy.overallXp;
-  let nextOverallLevel = state.overallLevel;
-  let nextCurrentLevelXp = state.currentLevelXp;
-  let nextOverallXpStr = state.overallXpStr;
-  let nextOverallLevelStr = state.overallLevelStr;
-  let nextCurrentLevelXpStr = state.currentLevelXpStr;
-  let levelsGained = 0;
-  if (isC2) {
-    const reduced = applyPolicyCXpAward(
-      {
-        overallXp: state.overallXpStr ?? state.overallXp,
-        overallLevel: state.overallLevelStr ?? state.overallLevel,
-        currentLevelXp: state.currentLevelXpStr ?? state.currentLevelXp ?? 0
-      },
-      policy.overallXp
-    );
-    if (reduced.status !== "applied") {
-      return {
-        status: "ineligible",
-        reason: reduced.reason || "invalid_xp_award",
-        xpAwarded: 0,
-        levelsGained: 0,
-        skillPointsAwarded: 0,
-        state
-      };
-    }
-    nextOverallXp = reduced.overallXp;
-    nextOverallLevel = reduced.overallLevel;
-    nextCurrentLevelXp = reduced.currentLevelXp;
-    nextOverallXpStr = reduced.overallXpStr;
-    nextOverallLevelStr = reduced.overallLevelStr;
-    nextCurrentLevelXpStr = reduced.currentLevelXpStr;
-    levelsGained = reduced.levelsGained;
-  } else {
-    const levelInfo = calculateUnifiedLevelProgress(nextOverallXp);
-    nextOverallLevel = levelInfo.overallLevel;
-    levelsGained = Math.max(0, levelInfo.overallLevel - state.overallLevel);
-  }
-  const expectedSkillPoints = computeRetroactiveSkillPoints(nextOverallLevel);
-  const skillPointsAwarded = Math.max(0, expectedSkillPoints - state.skillPointsTotal);
-  const academic = { ...state.branchStats.academic };
-  const combat = { ...state.branchStats.combat };
-  switch (event.type) {
-    case "STUDY_TOPIC_MASTERED":
-      academic.topicsMastered += policy.academicDelta;
-      break;
-    case "STUDY_REVISION_COMPLETED":
-      academic.revisionsCompleted += policy.academicDelta;
-      break;
-    case "STUDY_GOAL_COMPLETED":
-      academic.goalsCompleted += policy.academicDelta;
-      break;
-    case "VERIFIED_STUDY_SESSION_COMPLETED":
-      academic.studySessionsCompleted += policy.academicDelta;
-      combat.verifiedFocusSessions += policy.combatDelta;
-      combat.verifiedFocusMinutes += Math.max(0, Math.round(Number(event.metadata?.durationMinutes ?? 0)));
-      break;
-    case "VERIFIED_FOCUS_SESSION_COMPLETED":
-      combat.verifiedFocusSessions += policy.combatDelta;
-      combat.verifiedFocusMinutes += Math.max(0, Math.round(Number(event.metadata?.durationMinutes ?? 0)));
-      break;
-    case "TASK_COMPLETED":
-      combat.tasksCompleted += policy.combatDelta;
-      break;
-    case "HABIT_COMPLETED":
-      combat.habitsCompleted += policy.combatDelta;
-      break;
-    case "STREAK_MILESTONE_REACHED":
-      combat.streakMilestones += policy.combatDelta;
-      break;
-    default:
-      break;
-  }
-  const nextLifetimeKeys = policy.lifetimeUnique && !state.lifetimeUniqueSourceKeys.includes(event.sourceKey) ? [...state.lifetimeUniqueSourceKeys, event.sourceKey] : state.lifetimeUniqueSourceKeys;
-  const nextProcessedIds = [event.eventId, ...state.processedEventIds].slice(0, RECENT_EVENT_LIMIT);
-  const provisional = {
-    ...state,
-    overallXp: nextOverallXp,
-    overallLevel: nextOverallLevel,
-    ...nextCurrentLevelXp !== void 0 ? { currentLevelXp: nextCurrentLevelXp } : {},
-    ...nextOverallXpStr !== void 0 ? { overallXpStr: nextOverallXpStr } : {},
-    ...nextOverallLevelStr !== void 0 ? { overallLevelStr: nextOverallLevelStr } : {},
-    ...nextCurrentLevelXpStr !== void 0 ? { currentLevelXpStr: nextCurrentLevelXpStr } : {},
-    skillPointsTotal: state.skillPointsTotal + skillPointsAwarded,
-    branchStats: { academic, combat },
-    questProgress: state.questProgress + policy.questProgressDelta,
-    bossProgress: state.bossProgress + policy.bossProgressDelta,
-    lifetimeUniqueSourceKeys: nextLifetimeKeys,
-    processedEventIds: nextProcessedIds,
-    lastEventAt: event.occurredAt
-  };
-  const rankResolution = resolveUnifiedRankStage(provisional);
-  const nextState = {
-    ...provisional,
-    currentStageId: rankResolution.stage.id
-  };
-  return {
-    status: "applied",
-    xpAwarded: policy.overallXp,
-    levelsGained,
-    skillPointsAwarded,
-    state: nextState
-  };
-}
-var MAX_INLINE_LIFETIME_KEYS = 2e3;
-function compactLifetimeSourceKeys(keys, maxInline = MAX_INLINE_LIFETIME_KEYS) {
-  const seen = /* @__PURE__ */ new Set();
-  const deduped = [];
-  for (const key of keys) {
-    if (typeof key === "string" && key.length > 0 && !seen.has(key)) {
-      seen.add(key);
-      deduped.push(key);
-    }
-  }
-  const safeMax = Math.max(1, Math.floor(maxInline));
-  if (deduped.length <= safeMax) {
-    return { inlineKeys: deduped, overflowKeys: [] };
-  }
-  const splitIndex = deduped.length - safeMax;
-  return {
-    overflowKeys: deduped.slice(0, splitIndex),
-    inlineKeys: deduped.slice(splitIndex)
-  };
-}
-function estimateDocumentBytes(value) {
-  const serialized = JSON.stringify(value) ?? "";
-  return new TextEncoder().encode(serialized).byteLength;
-}
-function recordPromotionTrialCompletion(state, stageId) {
-  const completed = state.completedTrialStageIds.includes(stageId) ? state.completedTrialStageIds : [...state.completedTrialStageIds, stageId];
-  const updated = {
-    ...state,
-    completedTrialStageIds: completed
-  };
-  const resolved = resolveUnifiedRankStage(updated);
-  return {
-    ...updated,
-    currentStageId: resolved.stage.id
-  };
-}
-
-// src/features/gamification/unified/unifiedCoinWallet.ts
-var COSMETIC_SHOP_CATALOG = [
-  {
-    id: "frame_monarch_mist",
-    name: "Shadow Mist Frame",
-    slot: "frame",
-    rarity: "rare",
-    costCoins: 150,
-    description: "Deep indigo holographic profile frame.",
-    xpMultiplier: 0
-  },
-  {
-    id: "aura_cyan_pulse",
-    name: "Cyber Pulse Aura",
-    slot: "aura",
-    rarity: "epic",
-    costCoins: 300,
-    description: "Ambient cyan energy ring for your character card.",
-    xpMultiplier: 0
-  },
-  {
-    id: "nameplate_ember_grace",
-    name: "Ember Grace Nameplate",
-    slot: "nameplate",
-    rarity: "rare",
-    costCoins: 180,
-    description: "Warm gilded nameplate inspired by ancient sanctuaries.",
-    xpMultiplier: 0
-  },
-  {
-    id: "skin_astral_scholar",
-    name: "Astral Scholar Attire",
-    slot: "skin",
-    rarity: "legendary",
-    costCoins: 600,
-    description: "Ceremonial starlight cloak for the Achievement Hall.",
-    xpMultiplier: 0
-  },
-  {
-    id: "relic_hourglass_sigil",
-    name: "Chrono Sigil Relic",
-    slot: "relic",
-    rarity: "mythic",
-    costCoins: 1e3,
-    description: "Collectible display relic honoring long-term focus.",
-    xpMultiplier: 0
-  }
-];
-var MAX_WALLET_TX_HISTORY = 500;
-function compactWalletLedgerWithOverflow(wallet, maxInline = MAX_WALLET_TX_HISTORY) {
-  const safeMax = Math.max(1, Math.floor(maxInline));
-  const inlineTx = wallet.transactions.slice(0, safeMax);
-  const overflowTransactions = wallet.transactions.slice(safeMax);
-  const inlineEvents = wallet.processedEventIds.slice(0, safeMax);
-  const overflowEventIds = wallet.processedEventIds.slice(safeMax);
-  if (overflowTransactions.length === 0 && overflowEventIds.length === 0) {
-    return { wallet, overflowTransactions: [], overflowEventIds: [] };
-  }
-  return {
-    wallet: {
-      ...wallet,
-      archivedTransactionsCount: (wallet.archivedTransactionsCount ?? 0) + overflowTransactions.length,
-      transactions: inlineTx,
-      processedEventIds: inlineEvents
-    },
-    overflowTransactions,
-    overflowEventIds
-  };
-}
-function createDefaultCoinWallet(ownerUid) {
-  return {
-    ownerUid: ownerUid.trim() || "usr_guest",
-    balance: 0,
-    totalEarned: 0,
-    totalSpent: 0,
-    totalRefunded: 0,
-    migratedLegacyCoins: 0,
-    legacyCoinsMigrated: false,
-    processedEventIds: [],
-    transactions: [],
-    ownedItemIds: [],
-    schemaVersion: 1
-  };
-}
-function migrateLegacyHunterCoins(wallet, legacyCoins, occurredAt = (/* @__PURE__ */ new Date()).toISOString()) {
-  const safeCoins = Math.max(0, Math.floor(Number.isFinite(legacyCoins) ? legacyCoins : 0));
-  const eventId = `migration_legacy_hunter_coins_${wallet.ownerUid}`;
-  if (wallet.legacyCoinsMigrated || wallet.processedEventIds.includes(eventId) || safeCoins === 0) {
-    return { applied: false, wallet };
-  }
-  const balanceBefore = wallet.balance;
-  const nextBalance = balanceBefore + safeCoins;
-  const tx = {
-    txId: `tx_${eventId}`,
-    sourceEventId: eventId,
-    type: "migration",
-    reason: "hunter_coin_migration",
-    amount: safeCoins,
-    balanceBefore,
-    balanceAfter: nextBalance,
-    note: "Preserved legacy Hunter Combat Coin balance",
-    occurredAt
-  };
-  return {
-    applied: true,
-    wallet: {
-      ...wallet,
-      balance: nextBalance,
-      totalEarned: wallet.totalEarned + safeCoins,
-      migratedLegacyCoins: safeCoins,
-      legacyCoinsMigrated: true,
-      processedEventIds: [eventId, ...wallet.processedEventIds],
-      transactions: [tx, ...wallet.transactions]
-    }
-  };
-}
-function earnUniversalCoins(wallet, params) {
-  const eventId = params.sourceEventId.trim();
-  const safeAmount = Math.floor(Number.isFinite(params.amount) ? params.amount : 0);
-  if (!eventId || safeAmount <= 0) {
-    return { status: "invalid", wallet };
-  }
-  if (wallet.processedEventIds.includes(eventId)) {
-    return { status: "duplicate", wallet };
-  }
-  const balanceBefore = wallet.balance;
-  const nextBalance = balanceBefore + safeAmount;
-  const tx = {
-    txId: `tx_earn_${eventId}`,
-    sourceEventId: eventId,
-    type: "earn",
-    reason: params.reason,
-    amount: safeAmount,
-    balanceBefore,
-    balanceAfter: nextBalance,
-    note: params.note,
-    occurredAt: params.occurredAt || (/* @__PURE__ */ new Date()).toISOString()
-  };
-  return {
-    status: "earned",
-    transaction: tx,
-    wallet: {
-      ...wallet,
-      balance: nextBalance,
-      totalEarned: wallet.totalEarned + safeAmount,
-      processedEventIds: [eventId, ...wallet.processedEventIds],
-      transactions: [tx, ...wallet.transactions]
-    }
-  };
-}
-function spendUniversalCoins(wallet, params) {
-  const eventId = params.sourceEventId.trim();
-  const safeAmount = Math.floor(Number.isFinite(params.amount) ? params.amount : 0);
-  if (!eventId || safeAmount <= 0) {
-    return { status: "invalid", wallet };
-  }
-  if (wallet.processedEventIds.includes(eventId)) {
-    return { status: "duplicate", wallet };
-  }
-  if (wallet.balance < safeAmount) {
-    return { status: "insufficient_funds", wallet };
-  }
-  const balanceBefore = wallet.balance;
-  const nextBalance = balanceBefore - safeAmount;
-  const tx = {
-    txId: `tx_spend_${eventId}`,
-    sourceEventId: eventId,
-    type: "spend",
-    reason: params.reason,
-    amount: safeAmount,
-    balanceBefore,
-    balanceAfter: nextBalance,
-    note: params.note,
-    occurredAt: params.occurredAt || (/* @__PURE__ */ new Date()).toISOString()
-  };
-  return {
-    status: "spent",
-    transaction: tx,
-    wallet: {
-      ...wallet,
-      balance: nextBalance,
-      totalSpent: wallet.totalSpent + safeAmount,
-      processedEventIds: [eventId, ...wallet.processedEventIds],
-      transactions: [tx, ...wallet.transactions]
-    }
-  };
-}
-function purchaseCosmeticItem(wallet, itemId, purchaseRequestId, occurredAt = (/* @__PURE__ */ new Date()).toISOString()) {
-  const item = COSMETIC_SHOP_CATALOG.find((i) => i.id === itemId);
-  if (!item) return { status: "not_found", wallet };
-  if (wallet.ownedItemIds.includes(item.id)) return { status: "already_owned", wallet, item };
-  const spend = spendUniversalCoins(wallet, {
-    sourceEventId: purchaseRequestId,
-    amount: item.costCoins,
-    reason: "shop_purchase",
-    note: `Purchased cosmetic: ${item.name}`,
-    occurredAt
-  });
-  if (spend.status !== "spent") {
-    return { status: spend.status, wallet: spend.wallet, item };
-  }
-  return {
-    status: "purchased",
-    item,
-    wallet: {
-      ...spend.wallet,
-      ownedItemIds: [...spend.wallet.ownedItemIds, item.id]
-    }
-  };
-}
-
-// src/features/gamification/unified/unifiedSystemsEngine.ts
-init_dateTime();
-function resolveBossPhase(currentHp, maxHp) {
-  if (maxHp <= 0) return "final_awakening";
-  const ratio = currentHp / maxHp;
-  if (ratio > 0.7) return "awakening";
-  if (ratio > 0.4) return "defense_break";
-  if (ratio > 0.1) return "enrage";
-  return "final_awakening";
-}
-function applyBossDamageOnce(boss, eventId, damage) {
-  const safeDamage = Math.floor(Number.isFinite(damage) ? damage : 0);
-  if (!eventId.trim() || safeDamage <= 0) return { status: "invalid", boss };
-  if (boss.appliedEventIds.includes(eventId)) return { status: "duplicate", boss };
-  if (boss.defeated) return { status: "duplicate", boss };
-  const nextHp = Math.max(0, boss.currentHp - safeDamage);
-  const defeated = nextHp === 0;
-  const nextBoss = {
-    ...boss,
-    currentHp: nextHp,
-    phase: resolveBossPhase(nextHp, boss.maxHp),
-    defeated,
-    appliedEventIds: [eventId, ...boss.appliedEventIds].slice(0, 500)
-  };
-  return { status: defeated ? "defeated" : "damaged", boss: nextBoss };
-}
-function advanceDungeonFloorOnce(dungeon, eventId) {
-  if (!eventId.trim() || dungeon.clearedEventIds.includes(eventId)) {
-    return { status: "duplicate", dungeon };
-  }
-  const nextFloor = dungeon.currentFloor + 1;
-  return {
-    status: "advanced",
-    dungeon: {
-      ...dungeon,
-      currentFloor: nextFloor,
-      maxClearedFloor: Math.max(dungeon.maxClearedFloor, dungeon.currentFloor),
-      clearedEventIds: [eventId, ...dungeon.clearedEventIds].slice(0, 500)
-    }
-  };
-}
-var CORE_SKILL_TREE = [
-  { id: "skill_acad_recall", branch: "academic", name: "Spaced Recall Insight", costPoints: 1, rarity: "common" },
-  { id: "skill_acad_synthesis", branch: "academic", name: "Deep Synthesis", costPoints: 2, rarity: "rare", requiresSkillId: "skill_acad_recall" },
-  { id: "skill_combat_tempo", branch: "combat", name: "Steady Tempo", costPoints: 1, rarity: "common" },
-  { id: "skill_combat_endurance", branch: "combat", name: "Focus Endurance", costPoints: 2, rarity: "rare", requiresSkillId: "skill_combat_tempo" },
-  { id: "skill_ult_sovereign", branch: "ultimate", name: "Sovereign Resolve", costPoints: 3, rarity: "legendary", requiresSkillId: "skill_acad_synthesis" }
-];
-function resolveUnlockedSkillEffects(unlockedSkillIds) {
-  const unlocked = new Set(unlockedSkillIds);
-  let academicBossDamageBonus = 0;
-  let combatBossDamageBonus = 0;
-  let relicDropBonusPct = 0;
-  let hasSovereignAura = false;
-  const activeEffectLabels = [];
-  if (unlocked.has("skill_acad_recall")) {
-    academicBossDamageBonus += 2;
-    activeEffectLabels.push("+2 Academic Boss Damage");
-  }
-  if (unlocked.has("skill_acad_synthesis")) {
-    academicBossDamageBonus += 4;
-    relicDropBonusPct += 5;
-    activeEffectLabels.push("+4 Academic Boss Damage, +5% Relic Find");
-  }
-  if (unlocked.has("skill_combat_tempo")) {
-    combatBossDamageBonus += 2;
-    activeEffectLabels.push("+2 Combat Boss Damage");
-  }
-  if (unlocked.has("skill_combat_endurance")) {
-    combatBossDamageBonus += 4;
-    relicDropBonusPct += 5;
-    activeEffectLabels.push("+4 Combat Boss Damage, +5% Relic Find");
-  }
-  if (unlocked.has("skill_ult_sovereign")) {
-    academicBossDamageBonus += 5;
-    combatBossDamageBonus += 5;
-    hasSovereignAura = true;
-    activeEffectLabels.push("+5 All Boss Damage & Sovereign Aura");
-  }
-  return {
-    academicBossDamageBonus,
-    combatBossDamageBonus,
-    relicDropBonusPct,
-    hasSovereignAura,
-    xpMultiplier: 0,
-    activeEffectLabels
-  };
-}
-function unlockSkillNode(state, unlockedSkillIds, skillId) {
-  const node = CORE_SKILL_TREE.find((n) => n.id === skillId);
-  if (!node) return { status: "not_found", state, unlockedSkillIds };
-  if (unlockedSkillIds.includes(node.id)) return { status: "already_unlocked", state, unlockedSkillIds };
-  if (node.requiresSkillId && !unlockedSkillIds.includes(node.requiresSkillId)) {
-    return { status: "missing_dependency", state, unlockedSkillIds };
-  }
-  const levelInfo = state.progressionModelVersion === C2_POLICY_C_MODEL_VERSION ? buildC2LevelProgress(state) : calculateUnifiedLevelProgress(state.overallXp);
-  const effectiveTotal = Math.max(
-    0,
-    Math.floor(Number.isFinite(state.skillPointsTotal) ? state.skillPointsTotal : 0),
-    computeRetroactiveSkillPoints(levelInfo.overallLevel)
-  );
-  const safeSpent = Math.max(
-    0,
-    Math.floor(Number.isFinite(state.skillPointsSpent) ? state.skillPointsSpent : 0)
-  );
-  const available = Math.max(0, effectiveTotal - safeSpent);
-  if (available < node.costPoints) {
-    return { status: "insufficient_points", state, unlockedSkillIds };
-  }
-  return {
-    status: "unlocked",
-    state: {
-      ...state,
-      skillPointsTotal: effectiveTotal,
-      skillPointsSpent: safeSpent + node.costPoints
-    },
-    unlockedSkillIds: [...unlockedSkillIds, node.id]
-  };
-}
-function getQuestPeriodKey(cadence, nowIso = (/* @__PURE__ */ new Date()).toISOString(), timezone = DEFAULT_TIMEZONE) {
-  const parsed = new Date(nowIso);
-  const dt = Number.isNaN(parsed.getTime()) ? /* @__PURE__ */ new Date() : parsed;
-  const safeTz = timezone?.trim() || DEFAULT_TIMEZONE;
-  const dateStr = formatDateInTimezone(dt, safeTz);
-  if (cadence === "daily") return dateStr;
-  if (cadence === "weekly") {
-    const [y, m, d] = dateStr.split("-").map(Number);
-    const tmp = new Date(Date.UTC(y || 2026, (m || 1) - 1, d || 1));
-    const dayNum = tmp.getUTCDay() || 7;
-    tmp.setUTCDate(tmp.getUTCDate() + 4 - dayNum);
-    const yearStart = new Date(Date.UTC(tmp.getUTCFullYear(), 0, 1));
-    const weekNo = Math.ceil(((tmp.getTime() - yearStart.getTime()) / 864e5 + 1) / 7);
-    return `${tmp.getUTCFullYear()}-W${String(weekNo).padStart(2, "0")}`;
-  }
-  return "lifetime";
-}
-function normalizeQuestEntryForPeriod(def, entry, nowIso = (/* @__PURE__ */ new Date()).toISOString(), timezone = DEFAULT_TIMEZONE) {
-  if (!entry) return void 0;
-  if (def.cadence !== "daily" && def.cadence !== "weekly") return entry;
-  const currentPeriod = getQuestPeriodKey(def.cadence, nowIso, timezone);
-  const entryPeriod = entry.periodKey || getQuestPeriodKey(def.cadence, entry.updatedAt || nowIso, timezone);
-  if (entryPeriod === currentPeriod) {
-    return entry.periodKey ? entry : { ...entry, periodKey: currentPeriod };
-  }
-  return {
-    questId: def.id,
-    progress: 0,
-    status: "active",
-    periodKey: currentPeriod,
-    appliedEventIds: [],
-    updatedAt: nowIso
-  };
-}
-var CORE_UNIFIED_QUESTS = [
-  {
-    id: "q_daily_focus_1",
-    cadence: "daily",
-    category: "focus",
-    title: "Complete 2 Verified Focus Sessions",
-    description: "Finish two live Pomodoro/focus sessions to build daily momentum.",
-    target: 2,
-    verificationSource: "verified_event",
-    eventTypes: ["VERIFIED_FOCUS_SESSION_COMPLETED"],
-    rewardCoins: 30,
-    rewardXp: 0
-    // XP comes strictly from the source activity event (no double-mint)
-  },
-  {
-    id: "q_daily_topic_1",
-    cadence: "daily",
-    category: "study",
-    title: "Master 1 Study Topic",
-    description: "Persist mastery of one Study OS syllabus topic.",
-    target: 1,
-    verificationSource: "verified_event",
-    eventTypes: ["STUDY_TOPIC_MASTERED"],
-    rewardCoins: 25,
-    rewardXp: 0
-  },
-  {
-    id: "q_daily_tasks_3",
-    cadence: "daily",
-    category: "tasks",
-    title: "Complete 3 Tasks",
-    description: "Complete three verified tasks owned by your account today.",
-    target: 3,
-    verificationSource: "verified_event",
-    eventTypes: ["TASK_COMPLETED"],
-    rewardCoins: 15,
-    rewardXp: 0
-  },
-  {
-    id: "q_daily_habits_3",
-    cadence: "daily",
-    category: "habits",
-    title: "Build Your Habit Rhythm",
-    description: "Complete three distinct verified habit check-ins today.",
-    target: 3,
-    verificationSource: "verified_event",
-    eventTypes: ["HABIT_COMPLETED"],
-    rewardCoins: 15,
-    rewardXp: 0
-  },
-  {
-    id: "q_weekly_consistency_5",
-    cadence: "weekly",
-    category: "weekly",
-    title: "Weekly Focus Vanguard",
-    description: "Complete 5 verified focus or study sessions this week.",
-    target: 5,
-    verificationSource: "verified_event",
-    eventTypes: ["VERIFIED_FOCUS_SESSION_COMPLETED", "VERIFIED_STUDY_SESSION_COMPLETED"],
-    rewardCoins: 90,
-    rewardXp: 0
-  },
-  {
-    id: "q_personal_journal",
-    cadence: "personal",
-    category: "personal",
-    title: "Personal Daily Reflection",
-    description: "Self-reported reflection check-in (tracks habit only \u2014 mints 0 verified XP).",
-    target: 1,
-    verificationSource: "self_reported",
-    rewardCoins: 0,
-    rewardXp: 0
-  }
-];
-function advanceUnifiedQuestOnce(def, entry, eventId, delta, nowIso = (/* @__PURE__ */ new Date()).toISOString(), timezone = DEFAULT_TIMEZONE) {
-  const periodKey = getQuestPeriodKey(def.cadence, nowIso, timezone);
-  const normalized = normalizeQuestEntryForPeriod(def, entry, nowIso, timezone);
-  const current = normalized ?? {
-    questId: def.id,
-    progress: 0,
-    status: "active",
-    periodKey,
-    appliedEventIds: [],
-    updatedAt: nowIso
-  };
-  if (current.status === "claimed") {
-    return { status: "already_claimed", entry: current };
-  }
-  if (!eventId.trim() || current.appliedEventIds.includes(eventId) || delta <= 0) {
-    return { status: "duplicate", entry: current };
-  }
-  const nextProgress = Math.min(def.target, current.progress + Math.floor(delta));
-  const nextStatus = nextProgress >= def.target ? "completed" : "active";
-  return {
-    status: nextStatus === "completed" ? "completed" : "updated",
-    entry: {
-      ...current,
-      periodKey,
-      progress: nextProgress,
-      status: nextStatus,
-      appliedEventIds: [eventId, ...current.appliedEventIds].slice(0, 200),
-      updatedAt: nowIso
-    }
-  };
-}
-function claimUnifiedQuestRewardOnce(def, entry, claimEventId, nowIso = (/* @__PURE__ */ new Date()).toISOString(), timezone = DEFAULT_TIMEZONE) {
-  const normalized = normalizeQuestEntryForPeriod(def, entry, nowIso, timezone) ?? entry;
-  if (normalized.status === "claimed") {
-    return { status: "already_claimed", entry: normalized, coinsAwarded: 0, xpAwarded: 0 };
-  }
-  if (normalized.progress < def.target || normalized.status !== "completed") {
-    return { status: "not_ready", entry: normalized, coinsAwarded: 0, xpAwarded: 0 };
-  }
-  const claimedEntry = {
-    ...normalized,
-    status: "claimed",
-    claimedEventId: claimEventId,
-    updatedAt: nowIso
-  };
-  if (def.verificationSource === "self_reported") {
-    return {
-      status: "self_reported_no_verified_reward",
-      entry: claimedEntry,
-      coinsAwarded: 0,
-      xpAwarded: 0
-    };
-  }
-  return {
-    status: "claimed",
-    entry: claimedEntry,
-    coinsAwarded: Math.max(0, def.rewardCoins),
-    xpAwarded: Math.max(0, def.rewardXp)
-  };
-}
-function createDefaultInventoryState(ownedItemIds = []) {
-  return {
-    ownedItemIds: Array.from(new Set(ownedItemIds)),
-    equippedBySlot: {}
-  };
-}
-function equipInventoryItem(inventory, slot, itemId) {
-  if (!inventory.ownedItemIds.includes(itemId)) {
-    return { status: "not_owned", inventory };
-  }
-  return {
-    status: "equipped",
-    inventory: {
-      ...inventory,
-      equippedBySlot: {
-        ...inventory.equippedBySlot,
-        [slot]: itemId
-      }
-    }
-  };
-}
-
 // server/gamificationBaselineService.ts
 init_firebaseAdmin();
-
-// server/unifiedRpgServerService.ts
-init_firebaseAdmin();
-import { createHash } from "node:crypto";
-import { FieldValue } from "firebase-admin/firestore";
-init_dateTime();
-
-// src/features/gamification/unified/canonicalCatalog.ts
-var CANONICAL_CATALOG_VERSION = 1;
-var CANONICAL_RELIC_ITEMS = [
-  {
-    id: "shadow_stone",
-    displayName: "Shadow Extraction Stone",
-    description: "Summoning material used in the Shadow Legion tab to extract an ally.",
-    category: "material",
-    costCoins: 100,
-    allowedOperations: ["buy"],
-    effectKey: "summon_legion_ally",
-    effectVersion: 1,
-    xpMultiplier: 0,
-    legacyAliases: []
-  },
-  {
-    id: "focus_elixir",
-    displayName: "Focus Elixir",
-    description: "Stored focus relic in your Universal Vault (server activation pending balance approval).",
-    category: "consumable",
-    costCoins: 75,
-    purchasable: false,
-    unavailableReason: "Purchase temporarily disabled until Focus Elixir server effect is active.",
-    allowedOperations: ["buy"],
-    effectKey: "focus_elixir_reserved",
-    effectVersion: 1,
-    xpMultiplier: 0,
-    legacyAliases: []
-  },
-  {
-    id: "streak_shield",
-    displayName: "Streak Shield",
-    description: "Stored streak protection relic (server activation pending balance approval).",
-    category: "consumable",
-    costCoins: 150,
-    purchasable: false,
-    unavailableReason: "Purchase temporarily disabled until Streak Shield server effect is active.",
-    allowedOperations: ["buy"],
-    effectKey: "streak_shield_reserved",
-    effectVersion: 1,
-    xpMultiplier: 0,
-    legacyAliases: []
-  },
-  {
-    id: "hidden_dungeon_key",
-    displayName: "Hidden Dungeon Key",
-    description: "Consumed automatically when creating an eligible S-Rank Gate.",
-    category: "key",
-    costCoins: 120,
-    allowedOperations: ["buy"],
-    effectKey: "activate_gate_key",
-    effectVersion: 1,
-    xpMultiplier: 0,
-    legacyAliases: ["dungeon_key"]
-  }
-];
-var CANONICAL_NON_SHOP_CONSUMABLES = [
-  {
-    id: "health_potion",
-    displayName: "Health Potion",
-    description: "Deals a +10 bonus strike against your active server Boss.",
-    category: "consumable",
-    allowedOperations: ["use"],
-    effectKey: "boss_bonus_strike_10",
-    effectVersion: 1,
-    xpMultiplier: 0,
-    legacyAliases: []
-  }
-];
-var CANONICAL_COSMETIC_ITEMS = COSMETIC_SHOP_CATALOG.map((item) => ({
-  id: item.id,
-  displayName: item.name,
-  description: item.description,
-  category: "cosmetic",
-  costCoins: item.costCoins,
-  allowedOperations: ["buy", "equip"],
-  effectKey: `equip_${item.slot}`,
-  effectVersion: 1,
-  xpMultiplier: 0,
-  legacyAliases: []
-}));
-var CANONICAL_ITEM_CATALOG = [
-  ...CANONICAL_COSMETIC_ITEMS,
-  ...CANONICAL_RELIC_ITEMS,
-  ...CANONICAL_NON_SHOP_CONSUMABLES
-];
-var CANONICAL_VAULT_ITEMS = [
-  ...CANONICAL_RELIC_ITEMS,
-  ...CANONICAL_NON_SHOP_CONSUMABLES
-];
-function findCanonicalItem(requestedId, catalog = CANONICAL_ITEM_CATALOG) {
-  const id = requestedId.trim().toLowerCase();
-  if (!id) return void 0;
-  return catalog.find((item) => item.id === id || item.legacyAliases.includes(id));
-}
-
-// server/unifiedRpgServerService.ts
-var MAX_VERIFIED_FOCUS_MINUTES = 240;
-var MIN_VERIFIED_FOCUS_MINUTES = 5;
-var MAX_LEGACY_COIN_MIGRATION_CEILING = 2500;
-var ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-var RELIC_EXCHANGE_CATALOG = CANONICAL_RELIC_ITEMS.map(
-  (item) => ({
-    id: item.id,
-    name: item.displayName,
-    costCoins: item.costCoins ?? 0,
-    xpMultiplier: 0
-  })
-);
-var MAX_INLINE_XP_LEDGER_ENTRIES = 200;
-var MAX_INLINE_XP_EVENT_IDS = 500;
-function isXpLedgerV2Enabled() {
-  return process.env.XP_LEDGER_V2_ENABLED !== "false";
-}
-function createDefaultXpLedgerState() {
-  return {
-    recentEntries: [],
-    processedEventIds: [],
-    totalEntriesCount: 0
-  };
-}
-function compactXpLedgerWithOverflow(ledger, maxRecent = MAX_INLINE_XP_LEDGER_ENTRIES, maxIds = MAX_INLINE_XP_EVENT_IDS) {
-  const entries = Array.isArray(ledger.recentEntries) ? ledger.recentEntries : [];
-  const ids = Array.isArray(ledger.processedEventIds) ? ledger.processedEventIds : [];
-  const inlineEntries = entries.slice(0, maxRecent);
-  const overflowEntries = entries.slice(maxRecent);
-  const inlineIds = ids.slice(-maxIds);
-  const overflowEventIds = ids.length > maxIds ? ids.slice(0, ids.length - maxIds) : [];
-  return {
-    ledger: {
-      recentEntries: inlineEntries,
-      processedEventIds: inlineIds,
-      totalEntriesCount: Math.max(ledger.totalEntriesCount || 0, entries.length)
-    },
-    overflowEntries,
-    overflowEventIds
-  };
-}
-function getServerProgressionEpoch(state) {
-  return typeof state.progressionEpoch === "number" && Number.isInteger(state.progressionEpoch) && state.progressionEpoch >= 1 ? state.progressionEpoch : 1;
-}
-function isStaleProgressionEpoch(serverEpoch, clientEpoch) {
-  if (clientEpoch === void 0 || clientEpoch === null) {
-    return serverEpoch > 1;
-  }
-  return typeof clientEpoch !== "number" || !Number.isInteger(clientEpoch) || clientEpoch !== serverEpoch;
-}
-var MEMORY_UNIFIED_STATES = /* @__PURE__ */ new Map();
-function cacheMemoryUnifiedState(userId, state) {
-  MEMORY_UNIFIED_STATES.set(userId, state);
-}
-function isProductionRuntime2() {
-  return process.env.VERCEL === "1" || Boolean(process.env.VERCEL_ENV) || process.env.NODE_ENV === "production";
-}
-function hasDurableFirestoreAccess2() {
-  return hasServiceAccountCredentials() || Boolean(process.env.FIRESTORE_EMULATOR_HOST);
-}
-function buildDeterministicLedgerEntryId(userId, eventId) {
-  const digest = createHash("sha256").update(`${userId}::${eventId}`).digest("hex");
-  return `xpl_${digest.slice(0, 24)}`;
-}
-function getUserTimezone(db, userId) {
-  const settings = (db.userSettings || []).find((s) => s.userId === userId);
-  return settings?.timezone?.trim() || DEFAULT_TIMEZONE;
-}
-function createDefaultRpgExtendedState() {
-  return {
-    unlockedSkillIds: [],
-    activeDungeon: {
-      dungeonId: "dungeon_focus_spire",
-      tier: "infinite",
-      currentFloor: 1,
-      maxClearedFloor: 0,
-      clearedEventIds: []
-    },
-    activeBoss: {
-      bossId: "boss_weekly_deadline",
-      category: "supreme",
-      name: "The Deadline Sovereign",
-      maxHp: 10,
-      currentHp: 10,
-      phase: "awakening",
-      defeated: false,
-      appliedEventIds: []
-    },
-    legionSoldiers: [],
-    relicInventory: {
-      shadow_stone: 0,
-      focus_elixir: 0,
-      streak_shield: 0,
-      hidden_dungeon_key: 0
-    }
-  };
-}
-function getVerifiedTopics(db, userId) {
-  return (db.studyTopics || []).filter((t) => {
-    const tf = t;
-    return tf.userId === userId && !tf.deletedAt && Boolean(
-      tf.theory && tf.practice || tf.status === "mastered" || tf.status === "completed" || tf.completed === true
-    );
-  });
-}
-function getVerifiedFocusSessions(db, userId) {
-  return (db.focusSessions || []).filter((s) => {
-    const sf = s;
-    return sf.userId === userId && !sf.deletedAt && sf.mode === "work" && (sf.status === "completed" || sf.completed === true) && sf.source !== "manual_log" && sf.source !== "import" && sf.source !== "unverified_direct" && sf.serverVerified !== false;
-  });
-}
-function getVerifiedTasks(db, userId) {
-  return (db.tasks || []).filter(
-    (t) => t.userId === userId && !t.deletedAt && t.status === "completed"
-  );
-}
-function extractVerifiedFocusMinutes(session) {
-  const secs = session.actualDurationSeconds;
-  const rawMins = typeof secs === "number" && Number.isFinite(secs) && secs > 0 ? Math.round(secs / 60) : Math.round(Number(session.durationMinutes || 0));
-  if (!Number.isFinite(rawMins) || rawMins < MIN_VERIFIED_FOCUS_MINUTES) return 0;
-  return Math.min(MAX_VERIFIED_FOCUS_MINUTES, rawMins);
-}
-function extractValidIsoTimestamp(...candidates) {
-  for (const c of candidates) {
-    if (typeof c === "string" && c.trim()) {
-      const parsed = new Date(c);
-      if (!Number.isNaN(parsed.getTime())) {
-        return parsed.toISOString();
-      }
-    }
-  }
-  return (/* @__PURE__ */ new Date()).toISOString();
-}
-function computeVerifiedLegacyCoinCap(db, userId, state) {
-  const verifiedTopics = getVerifiedTopics(db, userId);
-  const verifiedFocus = getVerifiedFocusSessions(db, userId);
-  const verifiedTasks = getVerifiedTasks(db, userId);
-  const dbDerived = verifiedFocus.length * 25 + verifiedTopics.length * 20 + verifiedTasks.length * 10;
-  const stateDerived = state?.character?.branchStats ? Math.max(0, Number(state.character.branchStats.combat?.verifiedFocusSessions || 0)) * 25 + Math.max(0, Number(state.character.branchStats.academic?.topicsMastered || 0)) * 20 + Math.max(0, Number(state.character.branchStats.combat?.tasksCompleted || 0)) * 10 : 0;
-  const derived = Math.max(dbDerived, stateDerived);
-  return Math.min(MAX_LEGACY_COIN_MIGRATION_CEILING, Math.max(0, Math.floor(derived)));
-}
-function buildBaselineUnifiedServerState(db, userId) {
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  const profile = (db.gamificationProfiles || []).find((p) => p.userId === userId);
-  const overallXp = Math.max(0, Math.floor(Number(profile?.totalXP ?? 0)));
-  const levelInfo = calculateUnifiedLevelProgress(overallXp);
-  const verifiedTopics = getVerifiedTopics(db, userId);
-  const verifiedFocus = getVerifiedFocusSessions(db, userId);
-  const verifiedTasks = getVerifiedTasks(db, userId);
-  const verifiedFocusMinutes = verifiedFocus.reduce(
-    (acc, s) => acc + extractVerifiedFocusMinutes(
-      s
-    ),
-    0
-  );
-  const baselineSourceKeys = Array.from(
-    /* @__PURE__ */ new Set([
-      ...verifiedTopics.map((t) => `topic:${t.id}`),
-      ...verifiedFocus.map((s) => `focus:${s.id}`),
-      ...verifiedTasks.map((t) => `task:${t.id}`)
-    ])
-  );
-  const baseChar = createDefaultUnifiedCharacterProgress(userId, { unifiedRpgEnabled: true });
-  const character = {
-    ...baseChar,
-    overallXp,
-    overallLevel: levelInfo.overallLevel,
-    skillPointsTotal: computeRetroactiveSkillPoints(levelInfo.overallLevel),
-    lifetimeUniqueSourceKeys: baselineSourceKeys,
-    branchStats: {
-      academic: {
-        topicsMastered: verifiedTopics.length,
-        revisionsCompleted: verifiedTopics.reduce(
-          (acc, t) => acc + Math.max(0, Number(t.revisionCount || 0)),
-          0
-        ),
-        goalsCompleted: 0,
-        studySessionsCompleted: 0
-      },
-      combat: {
-        verifiedFocusSessions: verifiedFocus.length,
-        verifiedFocusMinutes,
-        tasksCompleted: verifiedTasks.length,
-        habitsCompleted: 0,
-        streakMilestones: 0
-      }
-    }
-  };
-  const rankRes = resolveUnifiedRankStage(character);
-  character.currentStageId = rankRes.stage.id;
-  return {
-    ownerUid: userId,
-    character,
-    wallet: createDefaultCoinWallet(userId),
-    quests: {},
-    inventory: createDefaultInventoryState([]),
-    rpgState: createDefaultRpgExtendedState(),
-    updatedAt: nowIso,
-    schemaVersion: 1
-  };
-}
-function normalizeQuestsMapForPeriod(quests, nowIso = (/* @__PURE__ */ new Date()).toISOString(), timezone = DEFAULT_TIMEZONE) {
-  const normalized = { ...quests };
-  for (const def of CORE_UNIFIED_QUESTS) {
-    const existing = normalized[def.id];
-    if (existing) {
-      const next = normalizeQuestEntryForPeriod(def, existing, nowIso, timezone);
-      if (next) normalized[def.id] = next;
-    }
-  }
-  return normalized;
-}
-function normalizeRpgExtendedState(raw) {
-  const def = createDefaultRpgExtendedState();
-  if (!raw || typeof raw !== "object") return def;
-  return {
-    unlockedSkillIds: Array.isArray(raw.unlockedSkillIds) ? Array.from(new Set(raw.unlockedSkillIds.filter((x) => typeof x === "string"))) : def.unlockedSkillIds,
-    activeDungeon: raw.activeDungeon ? {
-      ...def.activeDungeon,
-      ...raw.activeDungeon,
-      clearedEventIds: Array.isArray(raw.activeDungeon.clearedEventIds) ? raw.activeDungeon.clearedEventIds : []
-    } : def.activeDungeon,
-    dungeonRuns: Array.isArray(raw.dungeonRuns) ? raw.dungeonRuns.slice(0, 25) : [],
-    activeBoss: raw.activeBoss ? {
-      ...def.activeBoss,
-      ...raw.activeBoss,
-      appliedEventIds: Array.isArray(raw.activeBoss.appliedEventIds) ? raw.activeBoss.appliedEventIds : []
-    } : def.activeBoss,
-    legionSoldiers: Array.isArray(raw.legionSoldiers) ? raw.legionSoldiers : [],
-    defeatedBossIds: Array.isArray(raw.defeatedBossIds) ? Array.from(new Set(raw.defeatedBossIds.filter((x) => typeof x === "string"))).slice(0, 50) : [],
-    relicInventory: {
-      ...def.relicInventory,
-      ...raw.relicInventory && typeof raw.relicInventory === "object" ? raw.relicInventory : {}
-    }
-  };
-}
-function normalizeUnifiedServerState(raw, fallback, timezone = DEFAULT_TIMEZONE) {
-  if (!raw || typeof raw !== "object") return fallback;
-  const char = raw.character ? {
-    ...fallback.character,
-    ...raw.character,
-    ownerUid: fallback.ownerUid,
-    branchStats: {
-      academic: {
-        ...fallback.character.branchStats.academic,
-        ...raw.character.branchStats?.academic || {}
-      },
-      combat: {
-        ...fallback.character.branchStats.combat,
-        ...raw.character.branchStats?.combat || {}
-      }
-    },
-    completedTrialStageIds: Array.isArray(raw.character.completedTrialStageIds) ? raw.character.completedTrialStageIds : fallback.character.completedTrialStageIds,
-    lifetimeUniqueSourceKeys: Array.isArray(raw.character.lifetimeUniqueSourceKeys) ? raw.character.lifetimeUniqueSourceKeys : fallback.character.lifetimeUniqueSourceKeys,
-    processedEventIds: Array.isArray(raw.character.processedEventIds) ? raw.character.processedEventIds : fallback.character.processedEventIds,
-    schemaVersion: 1
-  } : fallback.character;
-  const hasProgressionReset = Array.isArray(raw.xpLedger?.processedEventIds) && raw.xpLedger.processedEventIds.some((id) => typeof id === "string" && id.startsWith("progression_reset:"));
-  if (!hasProgressionReset && fallback.character.overallXp > char.overallXp) {
-    char.overallXp = fallback.character.overallXp;
-    const lvl = calculateUnifiedLevelProgress(char.overallXp);
-    char.overallLevel = lvl.overallLevel;
-    char.skillPointsTotal = Math.max(
-      char.skillPointsTotal,
-      computeRetroactiveSkillPoints(lvl.overallLevel)
-    );
-  }
-  char.currentStageId = resolveUnifiedRankStage(char).stage.id;
-  const wallet = raw.wallet ? {
-    ...fallback.wallet,
-    ...raw.wallet,
-    ownerUid: fallback.ownerUid,
-    processedEventIds: Array.isArray(raw.wallet.processedEventIds) ? raw.wallet.processedEventIds : [],
-    transactions: Array.isArray(raw.wallet.transactions) ? raw.wallet.transactions : [],
-    ownedItemIds: Array.isArray(raw.wallet.ownedItemIds) ? raw.wallet.ownedItemIds : [],
-    schemaVersion: 1
-  } : fallback.wallet;
-  const ownedMerged = Array.from(
-    /* @__PURE__ */ new Set([...raw.inventory?.ownedItemIds || [], ...wallet.ownedItemIds])
-  );
-  const inventory = {
-    ownedItemIds: ownedMerged,
-    equippedBySlot: raw.inventory?.equippedBySlot || {}
-  };
-  const rawLedger = raw.xpLedger;
-  const xpLedger = rawLedger ? {
-    recentEntries: Array.isArray(rawLedger.recentEntries) ? rawLedger.recentEntries : [],
-    processedEventIds: Array.isArray(rawLedger.processedEventIds) ? rawLedger.processedEventIds : [],
-    totalEntriesCount: typeof rawLedger.totalEntriesCount === "number" && Number.isFinite(rawLedger.totalEntriesCount) ? Math.max(0, Math.floor(rawLedger.totalEntriesCount)) : Array.isArray(rawLedger.recentEntries) ? rawLedger.recentEntries.length : 0
-  } : createDefaultXpLedgerState();
-  const activeSessionLock = raw.activeSessionLock && typeof raw.activeSessionLock === "object" && typeof raw.activeSessionLock.sessionId === "string" && raw.activeSessionLock.userId === fallback.ownerUid ? raw.activeSessionLock : null;
-  return {
-    ownerUid: fallback.ownerUid,
-    character: char,
-    wallet: { ...wallet, ownedItemIds: ownedMerged },
-    quests: raw.quests && typeof raw.quests === "object" ? normalizeQuestsMapForPeriod(raw.quests, (/* @__PURE__ */ new Date()).toISOString(), timezone) : {},
-    inventory,
-    rpgState: normalizeRpgExtendedState(raw.rpgState),
-    xpLedger,
-    activeSessionLock,
-    doubleXpBoost: raw.doubleXpBoost && typeof raw.doubleXpBoost === "object" ? {
-      status: raw.doubleXpBoost.status === "READY" || raw.doubleXpBoost.status === "ACTIVE" ? raw.doubleXpBoost.status : "IDLE",
-      remainingActiveMinutes: Math.max(
-        0,
-        Math.floor(Number(raw.doubleXpBoost.remainingActiveMinutes ?? 0))
-      ),
-      ...typeof raw.doubleXpBoost.activeChargeId === "string" ? { activeChargeId: raw.doubleXpBoost.activeChargeId } : {},
-      ...typeof raw.doubleXpBoost.activatedAt === "string" ? { activatedAt: raw.doubleXpBoost.activatedAt } : {}
-    } : { status: "IDLE", remainingActiveMinutes: 0 },
-    healthXpByDate: raw.healthXpByDate && typeof raw.healthXpByDate === "object" ? raw.healthXpByDate : {},
-    progressionEpoch: getServerProgressionEpoch({
-      progressionEpoch: typeof raw.progressionEpoch === "number" ? raw.progressionEpoch : fallback.progressionEpoch
-    }),
-    updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : fallback.updatedAt,
-    schemaVersion: 1
-  };
-}
-async function loadUnifiedServerState(db, userId) {
-  const { rawDoc } = await readAndHydrateGamificationStateDoc(db, userId);
-  const timezone = getUserTimezone(db, userId);
-  const baseline = buildBaselineUnifiedServerState(db, userId);
-  if (!isDurableFirebaseUserId(userId) || !hasDurableFirestoreAccess2()) {
-    if (isDurableFirebaseUserId(userId) && isProductionRuntime2()) {
-      throw new GamificationPersistenceError(
-        "Firebase Admin credentials missing in production; refusing ephemeral storage for Unified RPG state."
-      );
-    }
-    const mem = MEMORY_UNIFIED_STATES.get(userId);
-    const normalized2 = normalizeUnifiedServerState(mem, baseline, timezone);
-    MEMORY_UNIFIED_STATES.set(userId, normalized2);
-    return normalized2;
-  }
-  const docData = rawDoc;
-  if (!docData) {
-    MEMORY_UNIFIED_STATES.delete(userId);
-  }
-  const normalized = normalizeUnifiedServerState(docData?.unifiedState, baseline, timezone);
-  if (docData?.unifiedState) {
-    MEMORY_UNIFIED_STATES.set(userId, normalized);
-  }
-  return normalized;
-}
-var MAX_UNIFIED_STATE_DOC_BYTES = 8e5;
-function getLifetimeDedupeShardId(sourceKey) {
-  let hash = 2166136261;
-  for (let i = 0; i < sourceKey.length; i++) {
-    hash ^= sourceKey.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  const bucket = (hash >>> 0) % 16;
-  return `shard_${String(bucket).padStart(2, "0")}`;
-}
-async function runUnifiedStateMutation(db, userId, mutator, options) {
-  const timezone = getUserTimezone(db, userId);
-  if (!isDurableFirebaseUserId(userId) || !hasDurableFirestoreAccess2()) {
-    if (isDurableFirebaseUserId(userId) && isProductionRuntime2()) {
-      throw new GamificationPersistenceError(
-        "Firebase Admin credentials missing in production; refusing ephemeral write for Unified RPG state."
-      );
-    }
-    const baseline = buildBaselineUnifiedServerState(db, userId);
-    const current = normalizeUnifiedServerState(MEMORY_UNIFIED_STATES.get(userId), baseline, timezone);
-    const { next, result, changed } = mutator(current, timezone);
-    if (changed) {
-      MEMORY_UNIFIED_STATES.set(userId, { ...next, updatedAt: (/* @__PURE__ */ new Date()).toISOString() });
-    } else {
-      MEMORY_UNIFIED_STATES.set(userId, current);
-    }
-    return result;
-  }
-  const adminDb = getAdminFirestore();
-  const stateRef = adminDb.collection("users").doc(userId).collection("gamification").doc("state");
-  try {
-    let committedState = null;
-    const result = await adminDb.runTransaction(async (tx) => {
-      committedState = null;
-      const snap = await tx.get(stateRef);
-      const docData = snap.exists ? snap.data() : void 0;
-      let txDb = db;
-      if (docData?.profile && typeof docData.profile.totalXP === "number") {
-        const existingProfiles = db.gamificationProfiles || [];
-        const existingIdx = existingProfiles.findIndex((p) => p.userId === userId);
-        const nextProfiles = [...existingProfiles];
-        if (existingIdx >= 0) {
-          nextProfiles[existingIdx] = {
-            ...nextProfiles[existingIdx],
-            ...docData.profile
-          };
-        } else {
-          nextProfiles.push({
-            userId,
-            ...docData.profile
-          });
-        }
-        txDb = { ...db, gamificationProfiles: nextProfiles };
-      }
-      const baseline = buildBaselineUnifiedServerState(txDb, userId);
-      let current = normalizeUnifiedServerState(docData?.unifiedState, baseline, timezone);
-      const checkKey = options?.lifetimeCheckSourceKey;
-      if (checkKey && !current.character.lifetimeUniqueSourceKeys.includes(checkKey)) {
-        const shardId = getLifetimeDedupeShardId(checkKey);
-        const shardRef = stateRef.collection("lifetime_dedupe").doc(shardId);
-        const shardSnap = await tx.get(shardRef);
-        const shardKeys = shardSnap.exists ? shardSnap.data()?.keys : void 0;
-        if (Array.isArray(shardKeys) && shardKeys.includes(checkKey)) {
-          current = {
-            ...current,
-            character: {
-              ...current.character,
-              lifetimeUniqueSourceKeys: [...current.character.lifetimeUniqueSourceKeys, checkKey]
-            }
-          };
-        }
-      }
-      const coinCheckKey = options?.coinIdempotencyCheckKey;
-      if (coinCheckKey && !current.wallet.processedEventIds.includes(coinCheckKey)) {
-        const coinShardId = getLifetimeDedupeShardId(coinCheckKey);
-        const coinShardRef = stateRef.collection("coin_idempotency").doc(coinShardId);
-        const coinShardSnap = await tx.get(coinShardRef);
-        const coinShardKeys = coinShardSnap.exists ? coinShardSnap.data()?.keys : void 0;
-        if (Array.isArray(coinShardKeys) && coinShardKeys.includes(coinCheckKey)) {
-          current = {
-            ...current,
-            wallet: {
-              ...current.wallet,
-              processedEventIds: [...current.wallet.processedEventIds, coinCheckKey]
-            }
-          };
-        }
-      }
-      const xpCheckKey = options?.xpLedgerCheckEventId;
-      const currentLedger = current.xpLedger || createDefaultXpLedgerState();
-      if (xpCheckKey && !currentLedger.processedEventIds.includes(xpCheckKey)) {
-        const xpShardId = getLifetimeDedupeShardId(xpCheckKey);
-        const xpShardRef = stateRef.collection("xp_idempotency").doc(xpShardId);
-        const xpShardSnap = await tx.get(xpShardRef);
-        const xpShardKeys = xpShardSnap.exists ? xpShardSnap.data()?.keys : void 0;
-        if (Array.isArray(xpShardKeys) && xpShardKeys.includes(xpCheckKey)) {
-          current = {
-            ...current,
-            xpLedger: {
-              ...currentLedger,
-              processedEventIds: [...currentLedger.processedEventIds, xpCheckKey]
-            }
-          };
-        }
-      }
-      const xpTargetCheckKey = options?.xpLedgerTargetEventId;
-      const postCheckLedger = current.xpLedger || createDefaultXpLedgerState();
-      if (xpTargetCheckKey && !postCheckLedger.processedEventIds.includes(xpTargetCheckKey)) {
-        const targetShardId = getLifetimeDedupeShardId(xpTargetCheckKey);
-        const targetShardRef = stateRef.collection("xp_idempotency").doc(targetShardId);
-        const targetShardSnap = await tx.get(targetShardRef);
-        const targetShardKeys = targetShardSnap.exists ? targetShardSnap.data()?.keys : void 0;
-        if (Array.isArray(targetShardKeys) && targetShardKeys.includes(xpTargetCheckKey)) {
-          current = {
-            ...current,
-            xpLedger: {
-              ...postCheckLedger,
-              processedEventIds: [...postCheckLedger.processedEventIds, xpTargetCheckKey]
-            }
-          };
-        }
-      }
-      const { next, result: txResult, changed } = mutator(current, timezone);
-      if (changed) {
-        const { inlineKeys, overflowKeys } = compactLifetimeSourceKeys(
-          next.character.lifetimeUniqueSourceKeys,
-          MAX_INLINE_LIFETIME_KEYS
-        );
-        const {
-          wallet: inlineWallet,
-          overflowTransactions,
-          overflowEventIds
-        } = compactWalletLedgerWithOverflow(next.wallet, MAX_WALLET_TX_HISTORY);
-        const {
-          ledger: inlineXpLedger,
-          overflowEntries: overflowXpEntries,
-          overflowEventIds: overflowXpEventIds
-        } = compactXpLedgerWithOverflow(next.xpLedger || createDefaultXpLedgerState());
-        const stamped = {
-          ...next,
-          character: {
-            ...next.character,
-            lifetimeUniqueSourceKeys: inlineKeys
-          },
-          wallet: inlineWallet,
-          xpLedger: inlineXpLedger,
-          updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-        };
-        const payload = {
-          unifiedState: stamped,
-          profile: {
-            ...docData?.profile || {},
-            totalXP: stamped.character.overallXp,
-            level: stamped.character.overallLevel,
-            updatedAt: stamped.updatedAt
-          },
-          updatedAt: stamped.updatedAt
-        };
-        const estimatedBytes = estimateDocumentBytes(payload);
-        if (estimatedBytes > MAX_UNIFIED_STATE_DOC_BYTES) {
-          throw new GamificationPersistenceError(
-            `Unified RPG state document (${estimatedBytes} bytes) exceeds safe budget (${MAX_UNIFIED_STATE_DOC_BYTES} bytes).`
-          );
-        }
-        if (overflowKeys.length > 0) {
-          const byShard = /* @__PURE__ */ new Map();
-          for (const key of overflowKeys) {
-            const shardId = getLifetimeDedupeShardId(key);
-            const bucket = byShard.get(shardId) ?? [];
-            bucket.push(key);
-            byShard.set(shardId, bucket);
-          }
-          for (const [shardId, keys] of byShard.entries()) {
-            const shardRef = stateRef.collection("lifetime_dedupe").doc(shardId);
-            tx.set(
-              shardRef,
-              {
-                keys: FieldValue.arrayUnion(...keys),
-                updatedAt: stamped.updatedAt
-              },
-              { merge: true }
-            );
-          }
-        }
-        if (overflowTransactions.length > 0) {
-          for (const overflowTx of overflowTransactions) {
-            const ledgerRef = stateRef.collection("coin_ledger").doc(overflowTx.txId);
-            tx.set(ledgerRef, overflowTx, { merge: false });
-          }
-        }
-        if (overflowEventIds.length > 0) {
-          const coinByShard = /* @__PURE__ */ new Map();
-          for (const eventKey of overflowEventIds) {
-            const shardId = getLifetimeDedupeShardId(eventKey);
-            const bucket = coinByShard.get(shardId) ?? [];
-            bucket.push(eventKey);
-            coinByShard.set(shardId, bucket);
-          }
-          for (const [shardId, keys] of coinByShard.entries()) {
-            const shardRef = stateRef.collection("coin_idempotency").doc(shardId);
-            tx.set(
-              shardRef,
-              {
-                keys: FieldValue.arrayUnion(...keys),
-                updatedAt: stamped.updatedAt
-              },
-              { merge: true }
-            );
-          }
-        }
-        if (overflowXpEntries.length > 0) {
-          for (const overflowEntry of overflowXpEntries) {
-            const xpDocRef = stateRef.collection("xp_ledger").doc(overflowEntry.entryId);
-            tx.set(xpDocRef, overflowEntry, { merge: false });
-          }
-        }
-        if (overflowXpEventIds.length > 0) {
-          const xpByShard = /* @__PURE__ */ new Map();
-          for (const eventKey of overflowXpEventIds) {
-            const shardId = getLifetimeDedupeShardId(eventKey);
-            const bucket = xpByShard.get(shardId) ?? [];
-            bucket.push(eventKey);
-            xpByShard.set(shardId, bucket);
-          }
-          for (const [shardId, keys] of xpByShard.entries()) {
-            const shardRef = stateRef.collection("xp_idempotency").doc(shardId);
-            tx.set(
-              shardRef,
-              {
-                keys: FieldValue.arrayUnion(...keys),
-                updatedAt: stamped.updatedAt
-              },
-              { merge: true }
-            );
-          }
-        }
-        tx.set(stateRef, payload, { merge: true });
-        committedState = stamped;
-      } else {
-        committedState = current;
-      }
-      return txResult;
-    });
-    const postCommitState = committedState;
-    if (postCommitState) {
-      MEMORY_UNIFIED_STATES.set(userId, postCommitState);
-      db.gamificationProfiles = db.gamificationProfiles || [];
-      const existingIdx = db.gamificationProfiles.findIndex((p) => p.userId === userId);
-      if (existingIdx >= 0) {
-        db.gamificationProfiles[existingIdx] = {
-          ...db.gamificationProfiles[existingIdx],
-          totalXP: postCommitState.character.overallXp,
-          level: postCommitState.character.overallLevel,
-          updatedAt: postCommitState.updatedAt
-        };
-      }
-    }
-    return result;
-  } catch (err) {
-    if (err instanceof GamificationPersistenceError) throw err;
-    throw new GamificationPersistenceError(
-      `Atomic Unified RPG Firestore transaction failed: ${err instanceof Error ? err.message : "unknown error"}`
-    );
-  }
-}
-function advanceQuestsForActivity(quests, event, timezone = DEFAULT_TIMEZONE) {
-  if (!event.verified) return quests;
-  const nextQuests = normalizeQuestsMapForPeriod(quests, event.occurredAt, timezone);
-  for (const def of CORE_UNIFIED_QUESTS) {
-    if (def.verificationSource !== "verified_event") continue;
-    if (!def.eventTypes || !def.eventTypes.includes(event.type)) continue;
-    const res = advanceUnifiedQuestOnce(
-      def,
-      nextQuests[def.id],
-      event.eventId,
-      1,
-      event.occurredAt,
-      timezone
-    );
-    nextQuests[def.id] = res.entry;
-  }
-  return nextQuests;
-}
-var MAX_LEGION_BONUS_PER_STAT = 25;
-function calculateLegionBonuses(legionSoldiers = []) {
-  const byStat = {
-    STR: 0,
-    INT: 0,
-    VIT: 0,
-    AGI: 0,
-    LUK: 0
-  };
-  const seenIds = /* @__PURE__ */ new Set();
-  let activeAllyCount = 0;
-  for (const ally of legionSoldiers) {
-    if (!ally || typeof ally.id !== "string" || !ally.id || seenIds.has(ally.id)) continue;
-    const statKey = String(ally.bonusStat || "").trim().toUpperCase();
-    if (!(statKey in byStat)) continue;
-    const amount = Number(ally.bonusAmount);
-    if (!Number.isFinite(amount) || amount <= 0) continue;
-    seenIds.add(ally.id);
-    activeAllyCount += 1;
-    byStat[statKey] = Math.min(MAX_LEGION_BONUS_PER_STAT, byStat[statKey] + Math.round(amount));
-  }
-  const totalPassivePoints = byStat.STR + byStat.INT + byStat.VIT + byStat.AGI + byStat.LUK;
-  return {
-    byStat,
-    totalPassivePoints,
-    activeAllyCount,
-    academicBossDamageBonus: Math.floor(byStat.INT / 3),
-    combatBossDamageBonus: Math.floor(byStat.STR / 3)
-  };
-}
-function computeServerBossDamage(event, unlockedSkillIds, legionSoldiers = []) {
-  if (!event.verified) return 0;
-  const effects = resolveUnlockedSkillEffects(unlockedSkillIds);
-  const legion = calculateLegionBonuses(legionSoldiers);
-  if (event.type === "STUDY_TOPIC_MASTERED" || event.type === "STUDY_GOAL_COMPLETED") {
-    return 1 + Math.max(0, effects.academicBossDamageBonus) + legion.academicBossDamageBonus;
-  }
-  if (event.type === "VERIFIED_FOCUS_SESSION_COMPLETED" || event.type === "VERIFIED_STUDY_SESSION_COMPLETED") {
-    return 1 + Math.max(0, effects.combatBossDamageBonus) + legion.combatBossDamageBonus;
-  }
-  return 0;
-}
-function advanceRpgStateForActivity(rpgState, event) {
-  if (!event.verified) return rpgState;
-  const damage = computeServerBossDamage(event, rpgState.unlockedSkillIds, rpgState.legionSoldiers);
-  if (damage <= 0) return rpgState;
-  const bossRes = applyBossDamageOnce(rpgState.activeBoss, event.eventId, damage);
-  const existingDefeated = Array.isArray(rpgState.defeatedBossIds) ? rpgState.defeatedBossIds : [];
-  const defeatedBossIds = bossRes.status === "defeated" && !existingDefeated.includes(bossRes.boss.bossId) ? [bossRes.boss.bossId, ...existingDefeated].slice(0, 50) : existingDefeated;
-  const dungeonRes = event.type === "VERIFIED_FOCUS_SESSION_COMPLETED" || event.type === "VERIFIED_STUDY_SESSION_COMPLETED" ? advanceDungeonFloorOnce(rpgState.activeDungeon, event.eventId) : { dungeon: rpgState.activeDungeon };
-  let nextDungeonRuns = Array.isArray(rpgState.dungeonRuns) ? rpgState.dungeonRuns : [];
-  if ((event.type === "VERIFIED_FOCUS_SESSION_COMPLETED" || event.type === "VERIFIED_STUDY_SESSION_COMPLETED") && nextDungeonRuns.length > 0) {
-    const firstActiveIdx = nextDungeonRuns.findIndex((r) => r.status === "active");
-    if (firstActiveIdx >= 0) {
-      const targetRun = nextDungeonRuns[firstActiveIdx];
-      const dedupeKey = event.sourceKey || event.sourceRecordId;
-      if (!targetRun.linkedSourceIds.includes(dedupeKey)) {
-        const nextCount = targetRun.completedVerifiedSessions + 1;
-        const cleared = nextCount >= targetRun.targetVerifiedSessions;
-        const updatedRun = {
-          ...targetRun,
-          completedVerifiedSessions: nextCount,
-          status: cleared ? "cleared" : "active",
-          linkedSourceIds: [dedupeKey, ...targetRun.linkedSourceIds].slice(0, 50),
-          ...cleared ? { completedAt: event.occurredAt } : {}
-        };
-        nextDungeonRuns = nextDungeonRuns.map((r, i) => i === firstActiveIdx ? updatedRun : r);
-      }
-    }
-  }
-  return {
-    ...rpgState,
-    activeBoss: bossRes.boss,
-    defeatedBossIds,
-    activeDungeon: dungeonRes.dungeon,
-    dungeonRuns: nextDungeonRuns
-  };
-}
-function resolveCoinRewardForActivity(event) {
-  if (!event.verified) return null;
-  switch (event.type) {
-    case "VERIFIED_FOCUS_SESSION_COMPLETED":
-      return { amount: 25, reason: "focus_session" };
-    case "VERIFIED_STUDY_SESSION_COMPLETED":
-      return { amount: 25, reason: "study_activity" };
-    case "STUDY_TOPIC_MASTERED":
-      return { amount: 20, reason: "study_activity" };
-    case "STUDY_GOAL_COMPLETED":
-      return { amount: 25, reason: "study_activity" };
-    case "STUDY_REVISION_COMPLETED":
-      return { amount: 10, reason: "study_activity" };
-    case "TASK_COMPLETED":
-      return { amount: 10, reason: "task_completion" };
-    default:
-      return null;
-  }
-}
-async function verifyUnifiedEventAgainstDatabase(db, userId, event) {
-  const sourceId = event.sourceRecordId.trim();
-  if (!sourceId) return { ok: false, reason: "missing_source_record_id" };
-  if (event.type === "STUDY_TOPIC_MASTERED" || event.type === "STUDY_TOPIC_REOPENED") {
-    await hydrateGamificationSourceFromFirestore(db, userId, "topic_completion", sourceId);
-    const topic = (db.studyTopics || []).find(
-      (t) => t.id === sourceId && t.userId === userId && !t.deletedAt
-    );
-    if (!topic) return { ok: false, reason: "unverified_source_record" };
-    const tf = topic;
-    const verifiedOccurredAt = extractValidIsoTimestamp(tf.completedAt, tf.updatedAt, tf.createdAt);
-    if (event.type === "STUDY_TOPIC_REOPENED") {
-      return { ok: true, canonicalSourceKey: `topic_reopen:${sourceId}`, verifiedOccurredAt };
-    }
-    const isMastered = Boolean(
-      tf.theory && tf.practice || tf.status === "mastered" || tf.status === "completed" || tf.completed === true
-    );
-    if (!isMastered) return { ok: false, reason: "unverified_source_record" };
-    return { ok: true, canonicalSourceKey: `topic:${sourceId}`, verifiedOccurredAt };
-  }
-  if (event.type === "VERIFIED_FOCUS_SESSION_COMPLETED" || event.type === "VERIFIED_STUDY_SESSION_COMPLETED") {
-    await hydrateGamificationSourceFromFirestore(db, userId, "focus_session", sourceId);
-    const session = (db.focusSessions || []).find(
-      (s) => s.id === sourceId && s.userId === userId
-    );
-    const sf = session;
-    if (!sf || sf.deletedAt || sf.mode !== "work" || !(sf.status === "completed" || sf.completed === true) || sf.source === "manual_log" || sf.source === "import" || sf.source === "unverified_direct" || sf.serverVerified === false) {
-      return { ok: false, reason: "unverified_source_record" };
-    }
-    const mins = extractVerifiedFocusMinutes(sf);
-    if (mins < MIN_VERIFIED_FOCUS_MINUTES) {
-      return { ok: false, reason: "unverified_focus_duration" };
-    }
-    const verifiedOccurredAt = extractValidIsoTimestamp(sf.endedAt, sf.updatedAt, sf.startedAt);
-    return {
-      ok: true,
-      canonicalSourceKey: `focus:${sourceId}`,
-      verifiedOccurredAt,
-      verifiedDurationMinutes: mins
-    };
-  }
-  if (event.type === "TASK_COMPLETED") {
-    await hydrateGamificationSourceFromFirestore(db, userId, "task_completion", sourceId);
-    const task = (db.tasks || []).find(
-      (t) => t.id === sourceId && t.userId === userId && !t.deletedAt && t.status === "completed"
-    );
-    if (!task) return { ok: false, reason: "unverified_source_record" };
-    const tf = task;
-    return {
-      ok: true,
-      canonicalSourceKey: `task:${sourceId}`,
-      verifiedOccurredAt: extractValidIsoTimestamp(tf.completedAt, tf.updatedAt)
-    };
-  }
-  if (event.type === "STUDY_REVISION_COMPLETED") {
-    await hydrateUnifiedSourceFromFirestore(db, userId, "study_revision", sourceId);
-    const rev = (db.studyRevisions || []).find(
-      (r) => r.id === sourceId && r.userId === userId && !r.deletedAt && (r.status === "mastered" || (r.repetition ?? 0) > 0)
-    );
-    if (!rev) return { ok: false, reason: "unverified_source_record" };
-    const authoritativeRep = Math.max(1, Math.floor(Number(rev.repetition ?? 0)));
-    const rf = rev;
-    return {
-      ok: true,
-      // Occurrence-scoped identity derived strictly from persisted DB `rev.repetition`
-      // (never client-supplied metadata) so genuine 2nd/3rd revisions reward cleanly
-      // while replays of the same occurrence are permanently blocked.
-      canonicalSourceKey: `revision:${sourceId}:${authoritativeRep}`,
-      verifiedOccurredAt: extractValidIsoTimestamp(rf.lastReviewedAt, rf.updatedAt)
-    };
-  }
-  if (event.type === "STUDY_GOAL_COMPLETED") {
-    await hydrateUnifiedSourceFromFirestore(db, userId, "study_goal", sourceId);
-    const studyGoals = db.studyGoals || [];
-    const goal = studyGoals.find(
-      (g) => g.id === sourceId && g.userId === userId && !g.deletedAt && (g.status === "completed" || (g.targetValue || 0) > 0 && (g.currentValue || 0) >= (g.targetValue || 0))
-    );
-    if (!goal) return { ok: false, reason: "unverified_source_record" };
-    return {
-      ok: true,
-      canonicalSourceKey: `goal:${sourceId}`,
-      verifiedOccurredAt: extractValidIsoTimestamp(goal.completedAt, goal.updatedAt)
-    };
-  }
-  if (event.type === "HABIT_COMPLETED") {
-    await hydrateUnifiedSourceFromFirestore(db, userId, "habit", sourceId);
-    const rawHabitDate = typeof event.metadata?.habitDate === "string" ? event.metadata.habitDate.trim() : "";
-    if (!ISO_DATE_RE.test(rawHabitDate)) {
-      return { ok: false, reason: "invalid_or_missing_habit_date" };
-    }
-    const habits = db.habits || [];
-    const habit = habits.find(
-      (h) => h.id === sourceId && h.userId === userId && !h.deletedAt && Array.isArray(h.completedDates) && h.completedDates.length > 0
-    );
-    if (!habit || !Array.isArray(habit.completedDates)) {
-      return { ok: false, reason: "unverified_source_record" };
-    }
-    if (!habit.completedDates.includes(rawHabitDate)) {
-      return { ok: false, reason: "unverified_habit_date" };
-    }
-    return {
-      ok: true,
-      canonicalSourceKey: `habit:${sourceId}:${rawHabitDate}`,
-      verifiedOccurredAt: `${rawHabitDate}T12:00:00.000Z`
-    };
-  }
-  if (event.type === "STREAK_MILESTONE_REACHED") {
-    const milestone = Number(sourceId);
-    if (!Number.isInteger(milestone) || !Object.prototype.hasOwnProperty.call(STREAK_REWARDS, milestone)) {
-      return { ok: false, reason: "invalid_streak_milestone" };
-    }
-    await readAndHydrateGamificationStateDoc(db, userId);
-    const profile = (db.gamificationProfiles || []).find((p) => p.userId === userId);
-    if (!profile || Math.max(profile.currentStreak || 0, profile.longestStreak || 0) < milestone) {
-      return { ok: false, reason: "unverified_source_record" };
-    }
-    return {
-      ok: true,
-      canonicalSourceKey: `streak:${milestone}`,
-      verifiedOccurredAt: (/* @__PURE__ */ new Date()).toISOString(),
-      verifiedStreakDays: milestone
-    };
-  }
-  return { ok: false, reason: "unverified_source_record" };
-}
-function advanceServerCharacterXp(char, awardedXp) {
-  const safeDelta = Math.max(0, Math.floor(Number.isFinite(awardedXp) ? awardedXp : 0));
-  if (char.progressionModelVersion === C2_POLICY_C_MODEL_VERSION) {
-    const reduced = applyPolicyCXpAward(
-      {
-        overallXp: char.overallXpStr ?? char.overallXp,
-        overallLevel: char.overallLevelStr ?? char.overallLevel,
-        currentLevelXp: char.currentLevelXpStr ?? char.currentLevelXp ?? 0
-      },
-      safeDelta
-    );
-    if (reduced.status !== "applied") {
-      return char;
-    }
-    const nextChar2 = {
-      ...char,
-      overallXp: reduced.overallXp,
-      overallLevel: reduced.overallLevel,
-      currentLevelXp: reduced.currentLevelXp,
-      ...reduced.overallXpStr ? { overallXpStr: reduced.overallXpStr } : {},
-      ...reduced.overallLevelStr ? { overallLevelStr: reduced.overallLevelStr } : {},
-      ...reduced.currentLevelXpStr ? { currentLevelXpStr: reduced.currentLevelXpStr } : {},
-      skillPointsTotal: Math.max(
-        char.skillPointsTotal,
-        computeRetroactiveSkillPoints(reduced.overallLevel)
-      )
-    };
-    nextChar2.currentStageId = resolveUnifiedRankStage(nextChar2).stage.id;
-    return nextChar2;
-  }
-  const nextOverallXp = Math.max(0, char.overallXp + safeDelta);
-  const lvl = calculateUnifiedLevelProgress(nextOverallXp);
-  const nextChar = {
-    ...char,
-    overallXp: nextOverallXp,
-    overallLevel: lvl.overallLevel,
-    skillPointsTotal: Math.max(
-      char.skillPointsTotal,
-      computeRetroactiveSkillPoints(lvl.overallLevel)
-    )
-  };
-  nextChar.currentStageId = resolveUnifiedRankStage(nextChar).stage.id;
-  return nextChar;
-}
-function buildUnifiedProfileResponse(state, nowIso = (/* @__PURE__ */ new Date()).toISOString(), timezone = DEFAULT_TIMEZONE, maxAllowedLegacyCoins = 0) {
-  const char = state.character;
-  const levelInfo = char.progressionModelVersion === C2_POLICY_C_MODEL_VERSION ? buildC2LevelProgress(char) : calculateUnifiedLevelProgress(char.overallXp);
-  const rankRes = resolveUnifiedRankStage({
-    ...char,
-    overallLevel: levelInfo.overallLevel
-  });
-  const academicCurrent = getAcademicContributionCount(char);
-  const combatCurrent = getCombatContributionCount(char);
-  const nextStageRequirements = rankRes.nextStage ? {
-    stageId: rankRes.nextStage.id,
-    tierId: rankRes.nextStage.tierId,
-    stageOrder: rankRes.nextStage.stageOrder,
-    defaultLabel: rankRes.nextStage.defaultLabel,
-    minLevel: rankRes.nextStage.minLevel,
-    levelsRemaining: Math.max(0, rankRes.nextStage.minLevel - levelInfo.overallLevel),
-    minAcademicCount: rankRes.nextStage.minAcademicCount,
-    academicCurrent,
-    academicRemaining: Math.max(0, rankRes.nextStage.minAcademicCount - academicCurrent),
-    minCombatCount: rankRes.nextStage.minCombatCount,
-    combatCurrent,
-    combatRemaining: Math.max(0, rankRes.nextStage.minCombatCount - combatCurrent),
-    trialRequired: rankRes.nextStage.trialRequired,
-    eligibleForTrial: rankRes.eligibleForNextTrial
-  } : null;
-  const skillPointsTotal = Math.max(
-    char.skillPointsTotal,
-    computeRetroactiveSkillPoints(levelInfo.overallLevel)
-  );
-  const skillPointsAvailable = Math.max(0, skillPointsTotal - char.skillPointsSpent);
-  const latestResetEntry = (state.xpLedger?.recentEntries || []).find(
-    (entry) => entry.source === "progression_reset" && typeof entry.createdAt === "string"
-  );
-  return {
-    ownerUid: state.ownerUid,
-    progressionEpoch: getServerProgressionEpoch(state),
-    ...latestResetEntry?.createdAt ? { progressionResetAt: latestResetEntry.createdAt } : {},
-    ...char.progressionModelVersion ? { progressionModelVersion: char.progressionModelVersion } : {},
-    schemaVersion: 1,
-    migrationStatus: "unified_active",
-    sourceAuthority: "server_unified_rpg",
-    timezone,
-    overallXp: levelInfo.overallXp,
-    overallLevel: levelInfo.overallLevel,
-    currentLevelXp: levelInfo.currentLevelXp,
-    levelXpRequired: levelInfo.levelXpRequired,
-    remainingXp: levelInfo.remainingXp ?? Math.max(0, levelInfo.levelXpRequired - levelInfo.currentLevelXp),
-    progressPercent: levelInfo.progressPercent,
-    ...levelInfo.overallXpStr ? { overallXpStr: levelInfo.overallXpStr } : {},
-    ...levelInfo.overallLevelStr ? { overallLevelStr: levelInfo.overallLevelStr } : {},
-    ...levelInfo.currentLevelXpStr ? { currentLevelXpStr: levelInfo.currentLevelXpStr } : {},
-    ...levelInfo.levelXpRequiredStr ? { levelXpRequiredStr: levelInfo.levelXpRequiredStr } : {},
-    ...levelInfo.remainingXpStr ? { remainingXpStr: levelInfo.remainingXpStr } : {},
-    rankStageId: rankRes.stage.id,
-    rankTierId: rankRes.stage.tierId,
-    rankStageOrder: rankRes.stage.stageOrder,
-    skillPointsTotal,
-    skillPointsSpent: char.skillPointsSpent,
-    skillPointsAvailable,
-    eligibleForNextTrial: rankRes.eligibleForNextTrial,
-    isMaxRankStage: rankRes.isMaxRankStage,
-    nextStageRequirements,
-    branchStats: char.branchStats,
-    wallet: {
-      balance: state.wallet.balance,
-      totalEarned: state.wallet.totalEarned,
-      totalSpent: state.wallet.totalSpent,
-      migratedLegacyCoins: state.wallet.migratedLegacyCoins,
-      legacyCoinsMigrated: Boolean(state.wallet.legacyCoinsMigrated),
-      maxAllowedLegacyCoins,
-      ownedItemIds: state.wallet.ownedItemIds
-    },
-    quests: normalizeQuestsMapForPeriod(state.quests, nowIso, timezone),
-    inventory: state.inventory,
-    rpgState: normalizeRpgExtendedState(state.rpgState),
-    updatedAt: state.updatedAt
-  };
-}
-async function recordServerUnifiedEvent(db, userId, event) {
-  const timezone = getUserTimezone(db, userId);
-  const preState = await loadUnifiedServerState(db, userId);
-  const preEpoch = getServerProgressionEpoch(preState);
-  if (isStaleProgressionEpoch(preEpoch, event.progressionEpoch)) {
-    const preCap = computeVerifiedLegacyCoinCap(db, userId, preState);
-    return {
-      status: "stale_epoch",
-      reason: "stale_or_missing_progression_epoch",
-      progressionEpoch: preEpoch,
-      xpAwarded: 0,
-      coinsAwarded: 0,
-      profile: buildUnifiedProfileResponse(preState, (/* @__PURE__ */ new Date()).toISOString(), timezone, preCap)
-    };
-  }
-  const verification = await verifyUnifiedEventAgainstDatabase(db, userId, event);
-  if (!verification.ok) {
-    const current = await loadUnifiedServerState(db, userId);
-    const cap = computeVerifiedLegacyCoinCap(db, userId, current);
-    return {
-      status: "ineligible",
-      reason: verification.reason || "unverified_source_record",
-      xpAwarded: 0,
-      coinsAwarded: 0,
-      profile: buildUnifiedProfileResponse(current, (/* @__PURE__ */ new Date()).toISOString(), timezone, cap)
-    };
-  }
-  return runUnifiedStateMutation(db, userId, (current, tz) => {
-    const serverEpoch = getServerProgressionEpoch(current);
-    const serverOccurredAt = verification.verifiedOccurredAt || (/* @__PURE__ */ new Date()).toISOString();
-    const currentCap = computeVerifiedLegacyCoinCap(db, userId, current);
-    if (isStaleProgressionEpoch(serverEpoch, event.progressionEpoch)) {
-      return {
-        next: current,
-        changed: false,
-        result: {
-          status: "stale_epoch",
-          reason: "stale_or_missing_progression_epoch",
-          progressionEpoch: serverEpoch,
-          xpAwarded: 0,
-          coinsAwarded: 0,
-          profile: buildUnifiedProfileResponse(current, serverOccurredAt, tz, currentCap)
-        }
-      };
-    }
-    const normalizedEvent = {
-      ...event,
-      ownerUid: userId,
-      sourceKey: verification.canonicalSourceKey || event.sourceKey,
-      occurredAt: serverOccurredAt,
-      verified: true,
-      metadata: {
-        ...verification.verifiedDurationMinutes !== void 0 ? { durationMinutes: verification.verifiedDurationMinutes } : {},
-        ...verification.verifiedStreakDays !== void 0 ? { streakDays: verification.verifiedStreakDays } : {}
-      }
-    };
-    const applyRes = applyUnifiedActivityOnce(current.character, normalizedEvent);
-    if (applyRes.status !== "applied") {
-      return {
-        next: current,
-        changed: false,
-        result: {
-          status: applyRes.status,
-          reason: applyRes.reason,
-          xpAwarded: 0,
-          coinsAwarded: 0,
-          profile: buildUnifiedProfileResponse(current, serverOccurredAt, tz, currentCap)
-        }
-      };
-    }
-    const activityPolicy = resolveUnifiedActivityPolicy(normalizedEvent);
-    const canonicalKey = verification.canonicalSourceKey || normalizedEvent.sourceKey;
-    const directCoinEventId = activityPolicy?.lifetimeUnique ? `direct_coin:${canonicalKey}` : `direct_coin:${normalizedEvent.eventId}`;
-    if (activityPolicy?.lifetimeUnique && current.wallet.processedEventIds.includes(directCoinEventId)) {
-      return {
-        next: current,
-        changed: false,
-        result: {
-          status: "duplicate",
-          reason: "duplicate_canonical_source_coin_key",
-          xpAwarded: 0,
-          coinsAwarded: 0,
-          profile: buildUnifiedProfileResponse(current, serverOccurredAt, tz, currentCap)
-        }
-      };
-    }
-    const nextQuests = advanceQuestsForActivity(current.quests, normalizedEvent, tz);
-    const nextRpgState = advanceRpgStateForActivity(current.rpgState, normalizedEvent);
-    let nextWallet = current.wallet;
-    let coinsAwarded = 0;
-    const coinPolicy = resolveCoinRewardForActivity(normalizedEvent);
-    if (coinPolicy) {
-      const earnRes = earnUniversalCoins(nextWallet, {
-        sourceEventId: directCoinEventId,
-        amount: coinPolicy.amount,
-        reason: coinPolicy.reason,
-        note: `Verified ${normalizedEvent.type}`,
-        occurredAt: serverOccurredAt
-      });
-      if (earnRes.status === "earned") {
-        nextWallet = earnRes.wallet;
-        coinsAwarded = coinPolicy.amount;
-      }
-    }
-    let nextChar = applyRes.state;
-    let totalXpAwarded = applyRes.xpAwarded;
-    let nextBoost = current.doubleXpBoost;
-    let multiplierApplied = 1;
-    if ((normalizedEvent.type === "VERIFIED_FOCUS_SESSION_COMPLETED" || normalizedEvent.type === "VERIFIED_STUDY_SESSION_COMPLETED") && nextBoost && (nextBoost.status === "READY" || nextBoost.status === "ACTIVE") && nextBoost.remainingActiveMinutes > 0 && applyRes.xpAwarded > 0) {
-      const eligibleMinutes = Math.max(
-        0,
-        Math.floor(Number(normalizedEvent.metadata?.durationMinutes ?? applyRes.xpAwarded))
-      );
-      const split = applyDoubleXpSplit(eligibleMinutes, nextBoost.remainingActiveMinutes);
-      const bonusXp = Math.max(0, split.xp - eligibleMinutes);
-      if (bonusXp > 0) {
-        nextChar = advanceServerCharacterXp(nextChar, bonusXp);
-        totalXpAwarded += bonusXp;
-        multiplierApplied = eligibleMinutes > 0 ? Number((split.xp / eligibleMinutes).toFixed(4)) : 1;
-      }
-      const remainingBoost = Math.max(
-        0,
-        nextBoost.remainingActiveMinutes - split.consumedBoostMinutes
-      );
-      nextBoost = {
-        ...nextBoost,
-        status: remainingBoost > 0 ? "ACTIVE" : "IDLE",
-        remainingActiveMinutes: remainingBoost
-      };
-    }
-    const currentLedger = current.xpLedger || createDefaultXpLedgerState();
-    const nextLedger = isXpLedgerV2Enabled() && totalXpAwarded > 0 && !currentLedger.processedEventIds.includes(normalizedEvent.eventId) ? {
-      recentEntries: [
-        {
-          entryId: buildDeterministicLedgerEntryId(userId, normalizedEvent.eventId),
-          eventId: normalizedEvent.eventId,
-          userId,
-          source: normalizedEvent.type,
-          entryType: "award",
-          baseXp: applyRes.xpAwarded,
-          multiplierApplied,
-          capDeduction: 0,
-          finalXp: totalXpAwarded,
-          metadata: {
-            sourceKey: canonicalKey,
-            sourceRecordId: normalizedEvent.sourceRecordId
-          },
-          createdAt: serverOccurredAt
-        },
-        ...currentLedger.recentEntries
-      ],
-      processedEventIds: [...currentLedger.processedEventIds, normalizedEvent.eventId],
-      totalEntriesCount: (currentLedger.totalEntriesCount || 0) + 1
-    } : currentLedger;
-    const nextState = {
-      ...current,
-      character: nextChar,
-      ...nextBoost ? { doubleXpBoost: nextBoost } : {},
-      wallet: nextWallet,
-      quests: nextQuests,
-      rpgState: nextRpgState,
-      xpLedger: nextLedger
-    };
-    const nextCap = computeVerifiedLegacyCoinCap(db, userId, nextState);
-    return {
-      next: nextState,
-      changed: true,
-      result: {
-        status: "applied",
-        xpAwarded: totalXpAwarded,
-        coinsAwarded,
-        profile: buildUnifiedProfileResponse(nextState, serverOccurredAt, tz, nextCap)
-      }
-    };
-  }, {
-    lifetimeCheckSourceKey: verification.canonicalSourceKey || event.sourceKey,
-    coinIdempotencyCheckKey: `direct_coin:${verification.canonicalSourceKey || event.sourceKey}`,
-    xpLedgerCheckEventId: event.eventId
-  });
-}
-async function syncLegacyAwardIntoUnifiedState(db, userId, params) {
-  const typeMap = {
-    topic_completion: "STUDY_TOPIC_MASTERED",
-    focus_session: "VERIFIED_FOCUS_SESSION_COMPLETED",
-    task_completion: "TASK_COMPLETED",
-    daily_goal: "STUDY_GOAL_COMPLETED",
-    streak: "STREAK_MILESTONE_REACHED",
-    achievement: null
-  };
-  const sourceKeyPrefix = {
-    topic_completion: "topic",
-    focus_session: "focus",
-    task_completion: "task",
-    daily_goal: "goal",
-    streak: "streak",
-    achievement: "achievement"
-  };
-  const mappedType = typeMap[params.source];
-  if (!mappedType) return;
-  if (mappedType === "VERIFIED_FOCUS_SESSION_COMPLETED") {
-    const dbSession = (db.focusSessions || []).find(
-      (s) => s.id === params.sourceId && s.userId === userId
-    );
-    if (!dbSession || dbSession.deletedAt || !dbSession.completed || dbSession.mode !== "work" || dbSession.source === "manual_log" || dbSession.source === "import" || dbSession.source === "unverified_direct" || dbSession.serverVerified === false) {
-      return;
-    }
-  }
-  await runUnifiedStateMutation(db, userId, (current, tz) => {
-    let durationMinutes;
-    if (mappedType === "VERIFIED_FOCUS_SESSION_COMPLETED") {
-      const dbSession = (db.focusSessions || []).find(
-        (s) => s.id === params.sourceId && s.userId === userId
-      );
-      durationMinutes = dbSession ? Math.max(
-        MIN_VERIFIED_FOCUS_MINUTES,
-        extractVerifiedFocusMinutes(
-          dbSession
-        ) || MIN_VERIFIED_FOCUS_MINUTES
-      ) : Math.max(
-        MIN_VERIFIED_FOCUS_MINUTES,
-        Math.min(MAX_VERIFIED_FOCUS_MINUTES, Math.round(Number(params.durationMinutes ?? 25)))
-      );
-    }
-    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    const unifiedEvent = {
-      eventId: params.eventId,
-      sourceKey: `${sourceKeyPrefix[params.source]}:${params.sourceId}`,
-      ownerUid: userId,
-      type: mappedType,
-      sourceRecordId: params.sourceId,
-      occurredAt: nowIso,
-      verified: true,
-      metadata: {
-        ...durationMinutes !== void 0 ? { durationMinutes } : {},
-        ...mappedType === "STREAK_MILESTONE_REACHED" ? { streakDays: Number(params.sourceId) } : {}
-      }
-    };
-    const basePolicy = resolveUnifiedActivityPolicy(unifiedEvent);
-    const zeroXpMirrorPolicy = basePolicy ? { ...basePolicy, overallXp: 0 } : void 0;
-    const applyRes = zeroXpMirrorPolicy ? applyUnifiedActivityOnce(current.character, unifiedEvent, zeroXpMirrorPolicy) : { status: "ineligible", state: current.character };
-    let syncedChar = { ...applyRes.state };
-    const targetXp = Math.max(syncedChar.overallXp, Math.floor(params.authoritativeTotalXp));
-    if (targetXp > syncedChar.overallXp) {
-      syncedChar = advanceServerCharacterXp(syncedChar, targetXp - syncedChar.overallXp);
-    }
-    const canonicalSourceKey = `${sourceKeyPrefix[params.source]}:${params.sourceId}`;
-    const directCoinEventId = basePolicy?.lifetimeUnique ? `direct_coin:${canonicalSourceKey}` : `direct_coin:${params.eventId}`;
-    const alreadyProcessedEvent = current.character.processedEventIds.includes(params.eventId);
-    const alreadyGrantedDirectCoin = current.wallet.processedEventIds.includes(directCoinEventId) || current.wallet.processedEventIds.includes(`coin_${params.eventId}`);
-    const shouldGrantEventSideEffects = !alreadyProcessedEvent && !alreadyGrantedDirectCoin;
-    if (!alreadyProcessedEvent && !syncedChar.processedEventIds.includes(params.eventId)) {
-      syncedChar.processedEventIds = [params.eventId, ...syncedChar.processedEventIds].slice(0, 500);
-    }
-    const nextQuests = shouldGrantEventSideEffects ? advanceQuestsForActivity(current.quests, unifiedEvent, tz) : current.quests;
-    const nextRpgState = shouldGrantEventSideEffects ? advanceRpgStateForActivity(current.rpgState, unifiedEvent) : current.rpgState;
-    let nextWallet = current.wallet;
-    const coinPolicy = shouldGrantEventSideEffects ? resolveCoinRewardForActivity(unifiedEvent) : null;
-    if (coinPolicy) {
-      const earnRes = earnUniversalCoins(nextWallet, {
-        sourceEventId: directCoinEventId,
-        amount: coinPolicy.amount,
-        reason: coinPolicy.reason,
-        note: `Verified ${unifiedEvent.type}`,
-        occurredAt: nowIso
-      });
-      if (earnRes.status === "earned") {
-        nextWallet = earnRes.wallet;
-      }
-    }
-    const nextState = {
-      ...current,
-      character: syncedChar,
-      wallet: nextWallet,
-      quests: nextQuests,
-      rpgState: nextRpgState
-    };
-    return { next: nextState, changed: true, result: void 0 };
-  }, {
-    lifetimeCheckSourceKey: `${sourceKeyPrefix[params.source]}:${params.sourceId}`,
-    coinIdempotencyCheckKey: `direct_coin:${sourceKeyPrefix[params.source]}:${params.sourceId}`
-  });
-}
-async function migrateServerLegacyHunterCoins(db, userId, legacyCoins) {
-  const initialCap = computeVerifiedLegacyCoinCap(db, userId);
-  const requested = Math.max(0, Math.floor(Number.isFinite(legacyCoins) ? legacyCoins : 0));
-  return runUnifiedStateMutation(db, userId, (current) => {
-    const maxAllowedLegacyCoins = Math.max(
-      initialCap,
-      computeVerifiedLegacyCoinCap(db, userId, current)
-    );
-    if (current.wallet.legacyCoinsMigrated) {
-      return {
-        next: current,
-        changed: false,
-        result: {
-          applied: false,
-          reason: "already_migrated",
-          maxAllowedLegacyCoins,
-          wallet: current.wallet
-        }
-      };
-    }
-    if (requested <= 0 || maxAllowedLegacyCoins <= 0 || requested > maxAllowedLegacyCoins) {
-      return {
-        next: current,
-        changed: false,
-        result: {
-          applied: false,
-          reason: "unverified_legacy_coin_claim",
-          maxAllowedLegacyCoins,
-          wallet: current.wallet
-        }
-      };
-    }
-    const res = migrateLegacyHunterCoins(current.wallet, requested);
-    if (!res.applied) {
-      return {
-        next: current,
-        changed: false,
-        result: {
-          applied: false,
-          maxAllowedLegacyCoins,
-          wallet: current.wallet
-        }
-      };
-    }
-    const nextState = { ...current, wallet: res.wallet };
-    return {
-      next: nextState,
-      changed: true,
-      result: { applied: true, maxAllowedLegacyCoins, wallet: res.wallet }
-    };
-  });
-}
-async function completeServerPromotionTrial(db, userId) {
-  return runUnifiedStateMutation(db, userId, (current, tz) => {
-    const rankRes = resolveUnifiedRankStage(current.character);
-    const currentCap = computeVerifiedLegacyCoinCap(db, userId, current);
-    if (current.character.completedTrialStageIds.includes(rankRes.stage.id)) {
-      return {
-        next: current,
-        changed: false,
-        result: {
-          status: "already_completed",
-          promotedToStageId: rankRes.stage.id,
-          profile: buildUnifiedProfileResponse(current, (/* @__PURE__ */ new Date()).toISOString(), tz, currentCap)
-        }
-      };
-    }
-    if (!rankRes.eligibleForNextTrial) {
-      return {
-        next: current,
-        changed: false,
-        result: {
-          status: "not_eligible",
-          promotedToStageId: rankRes.stage.id,
-          profile: buildUnifiedProfileResponse(current, (/* @__PURE__ */ new Date()).toISOString(), tz, currentCap)
-        }
-      };
-    }
-    const promotedChar = recordPromotionTrialCompletion(current.character, rankRes.stage.id);
-    const nextState = {
-      ...current,
-      character: promotedChar
-    };
-    const nextCap = computeVerifiedLegacyCoinCap(db, userId, nextState);
-    return {
-      next: nextState,
-      changed: true,
-      result: {
-        status: "completed",
-        promotedToStageId: promotedChar.currentStageId,
-        profile: buildUnifiedProfileResponse(nextState, (/* @__PURE__ */ new Date()).toISOString(), tz, nextCap)
-      }
-    };
-  });
-}
-async function purchaseServerCosmeticItem(db, userId, itemId, purchaseRequestId) {
-  return runUnifiedStateMutation(db, userId, (current) => {
-    const res = purchaseCosmeticItem(current.wallet, itemId, purchaseRequestId);
-    if (res.status !== "purchased") {
-      return {
-        next: current,
-        changed: false,
-        result: { status: res.status, wallet: current.wallet, inventory: current.inventory }
-      };
-    }
-    const nextInventory = {
-      ...current.inventory,
-      ownedItemIds: Array.from(/* @__PURE__ */ new Set([...current.inventory.ownedItemIds, itemId]))
-    };
-    const nextState = {
-      ...current,
-      wallet: res.wallet,
-      inventory: nextInventory
-    };
-    return {
-      next: nextState,
-      changed: true,
-      result: { status: "purchased", wallet: res.wallet, inventory: nextInventory }
-    };
-  });
-}
-async function purchaseServerRelicItem(db, userId, relicId, purchaseRequestId) {
-  const item = RELIC_EXCHANGE_CATALOG.find((r) => r.id === relicId);
-  if (!item) {
-    const current = await loadUnifiedServerState(db, userId);
-    return { status: "not_found", wallet: current.wallet, rpgState: current.rpgState };
-  }
-  const canonical = findCanonicalItem(item.id, CANONICAL_RELIC_ITEMS);
-  if (canonical && canonical.purchasable === false) {
-    const current = await loadUnifiedServerState(db, userId);
-    return {
-      status: "unavailable",
-      reason: canonical.unavailableReason || "Item activation effect is pending approval; purchase disabled.",
-      wallet: current.wallet,
-      rpgState: current.rpgState
-    };
-  }
-  const safeReqId = purchaseRequestId.trim();
-  if (!safeReqId) {
-    const current = await loadUnifiedServerState(db, userId);
-    return { status: "invalid", wallet: current.wallet, rpgState: current.rpgState };
-  }
-  const txEventId = `relic_buy_${safeReqId}`;
-  return runUnifiedStateMutation(
-    db,
-    userId,
-    (current) => {
-      const spend = spendUniversalCoins(current.wallet, {
-        sourceEventId: txEventId,
-        amount: item.costCoins,
-        reason: "shop_purchase",
-        note: `Relic Exchange: ${item.name}`,
-        occurredAt: (/* @__PURE__ */ new Date()).toISOString()
-      });
-      if (spend.status !== "spent") {
-        return {
-          next: current,
-          changed: false,
-          result: { status: spend.status, wallet: current.wallet, rpgState: current.rpgState }
-        };
-      }
-      const nextRpgState = {
-        ...current.rpgState,
-        relicInventory: {
-          ...current.rpgState.relicInventory,
-          [item.id]: (current.rpgState.relicInventory[item.id] || 0) + 1
-        }
-      };
-      const nextState = {
-        ...current,
-        wallet: spend.wallet,
-        rpgState: nextRpgState
-      };
-      return {
-        next: nextState,
-        changed: true,
-        result: { status: "purchased", wallet: spend.wallet, rpgState: nextRpgState }
-      };
-    },
-    { coinIdempotencyCheckKey: txEventId }
-  );
-}
-async function equipServerCosmeticItem(db, userId, slot, itemId) {
-  return runUnifiedStateMutation(db, userId, (current) => {
-    const res = equipInventoryItem(current.inventory, slot, itemId);
-    if (res.status !== "equipped") {
-      return {
-        next: current,
-        changed: false,
-        result: { status: "not_owned", inventory: current.inventory }
-      };
-    }
-    const nextState = { ...current, inventory: res.inventory };
-    return {
-      next: nextState,
-      changed: true,
-      result: { status: "equipped", inventory: res.inventory }
-    };
-  });
-}
-async function unlockServerSkillNode(db, userId, skillId) {
-  return runUnifiedStateMutation(db, userId, (current, tz) => {
-    const res = unlockSkillNode(current.character, current.rpgState.unlockedSkillIds, skillId);
-    if (res.status !== "unlocked") {
-      const cap2 = computeVerifiedLegacyCoinCap(db, userId, current);
-      return {
-        next: current,
-        changed: false,
-        result: {
-          status: res.status,
-          profile: buildUnifiedProfileResponse(current, (/* @__PURE__ */ new Date()).toISOString(), tz, cap2)
-        }
-      };
-    }
-    const nextState = {
-      ...current,
-      character: res.state,
-      rpgState: {
-        ...current.rpgState,
-        unlockedSkillIds: res.unlockedSkillIds
-      }
-    };
-    const cap = computeVerifiedLegacyCoinCap(db, userId, nextState);
-    return {
-      next: nextState,
-      changed: true,
-      result: {
-        status: "unlocked",
-        profile: buildUnifiedProfileResponse(nextState, (/* @__PURE__ */ new Date()).toISOString(), tz, cap)
-      }
-    };
-  });
-}
-var ALLOWED_ALLY_BONUS_STATS = /* @__PURE__ */ new Set(["STR", "INT", "VIT", "AGI", "LUK"]);
-async function summonServerLegionAlly(db, userId, params) {
-  const cleanName = params.name.trim().slice(0, 48);
-  const cleanOrigin = params.origin.trim().slice(0, 64) || "Verified Milestone";
-  const rawStat = params.bonusStat.trim().toUpperCase();
-  const cleanStat = ALLOWED_ALLY_BONUS_STATS.has(rawStat) ? rawStat : "";
-  const rawReqId = typeof params.requestId === "string" ? params.requestId.trim() : "";
-  if (!rawReqId) {
-    const current = await loadUnifiedServerState(db, userId);
-    return { status: "invalid", rpgState: current.rpgState };
-  }
-  const cleanRequestId = rawReqId.slice(0, 96).replace(/[^a-zA-Z0-9_-]/g, "_");
-  if (!cleanName || !cleanStat || !cleanRequestId) {
-    const current = await loadUnifiedServerState(db, userId);
-    return { status: "invalid", rpgState: current.rpgState };
-  }
-  const scopedIdemKey = `legion_summon:${userId}:${cleanRequestId}`;
-  return runUnifiedStateMutation(
-    db,
-    userId,
-    (current) => {
-      const existingAlly = current.rpgState.legionSoldiers.find(
-        (a) => a.id === `ally_${cleanRequestId}`
-      );
-      if (existingAlly || current.wallet.processedEventIds.includes(scopedIdemKey)) {
-        return {
-          next: current,
-          changed: false,
-          result: { status: "duplicate", ally: existingAlly, rpgState: current.rpgState }
-        };
-      }
-      const stones = current.rpgState.relicInventory.shadow_stone || 0;
-      if (stones < 1) {
-        return {
-          next: current,
-          changed: false,
-          result: { status: "insufficient_stones", rpgState: current.rpgState }
-        };
-      }
-      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-      const ally = {
-        id: `ally_${cleanRequestId}`,
-        name: cleanName,
-        origin: cleanOrigin,
-        rank: current.character.currentStageId,
-        bonusStat: cleanStat,
-        bonusAmount: 1,
-        summonedAt: nowIso
-      };
-      const nextRpgState = {
-        ...current.rpgState,
-        relicInventory: {
-          ...current.rpgState.relicInventory,
-          shadow_stone: stones - 1
-        },
-        legionSoldiers: [ally, ...current.rpgState.legionSoldiers].slice(0, 100)
-      };
-      const nextWallet = {
-        ...current.wallet,
-        processedEventIds: [scopedIdemKey, ...current.wallet.processedEventIds]
-      };
-      return {
-        next: { ...current, rpgState: nextRpgState, wallet: nextWallet },
-        changed: true,
-        result: { status: "summoned", ally, rpgState: nextRpgState }
-      };
-    },
-    { coinIdempotencyCheckKey: scopedIdemKey }
-  );
-}
-async function useServerUnifiedRelic(db, userId, params) {
-  const requestedId = params.relicId.trim().toLowerCase();
-  const canonical = findCanonicalItem(requestedId);
-  if (canonical?.id === "shadow_stone") {
-    const current = await loadUnifiedServerState(db, userId);
-    return {
-      status: "invalid",
-      message: "Shadow Extraction Stones are used in the Shadow Legion tab to summon allies.",
-      rpgState: current.rpgState
-    };
-  }
-  if (canonical?.id === "hidden_dungeon_key") {
-    const current = await loadUnifiedServerState(db, userId);
-    return {
-      status: "invalid",
-      message: "Hidden Dungeon Keys are consumed automatically when creating an S-Rank Gate.",
-      rpgState: current.rpgState
-    };
-  }
-  if (!canonical || !canonical.allowedOperations.includes("use")) {
-    const current = await loadUnifiedServerState(db, userId);
-    return { status: "invalid", message: "Unsupported consumable relic item.", rpgState: current.rpgState };
-  }
-  const rawRequestId = typeof params.requestId === "string" ? params.requestId.trim() : "";
-  if (!rawRequestId) {
-    const current = await loadUnifiedServerState(db, userId);
-    return {
-      status: "invalid",
-      message: "A stable operation requestId is required to consume a relic.",
-      rpgState: current.rpgState
-    };
-  }
-  const cleanRequestId = `relic_use:${userId}:${canonical.id}:${rawRequestId.slice(0, 96).replace(/[^a-zA-Z0-9_-]/g, "_")}`;
-  return runUnifiedStateMutation(
-    db,
-    userId,
-    (current) => {
-      if (current.wallet.processedEventIds.includes(cleanRequestId)) {
-        return {
-          next: current,
-          changed: false,
-          result: { status: "duplicate", message: "Relic already used for this request.", rpgState: current.rpgState }
-        };
-      }
-      const inventorySlot = (current.rpgState.relicInventory[canonical.id] || 0) > 0 ? canonical.id : canonical.legacyAliases.find((alias) => (current.rpgState.relicInventory[alias] || 0) > 0) ?? canonical.id;
-      const owned = current.rpgState.relicInventory[inventorySlot] || 0;
-      if (owned < 1) {
-        return {
-          next: current,
-          changed: false,
-          result: {
-            status: "insufficient_quantity",
-            message: `You do not have enough ${canonical.displayName}.`,
-            rpgState: current.rpgState
-          }
-        };
-      }
-      let nextBoss = current.rpgState.activeBoss;
-      let message = `Consumed 1 ${canonical.displayName}.`;
-      if (canonical.id === "health_potion") {
-        if (!nextBoss || !nextBoss.bossId || nextBoss.defeated || nextBoss.currentHp <= 0) {
-          return {
-            next: current,
-            changed: false,
-            result: {
-              status: "invalid",
-              message: "No active Boss to strike \u2014 Health Potion was not consumed.",
-              rpgState: current.rpgState
-            }
-          };
-        }
-        const bonusDmg = 10;
-        const dmgRes = applyBossDamageOnce(nextBoss, cleanRequestId, bonusDmg);
-        nextBoss = dmgRes.boss;
-        message = `Used Health Potion for a +${bonusDmg} bonus strike against ${nextBoss.name}!`;
-      }
-      const existingDefeated = Array.isArray(current.rpgState.defeatedBossIds) ? current.rpgState.defeatedBossIds : [];
-      const defeatedBossIds = nextBoss.defeated && !existingDefeated.includes(nextBoss.bossId) ? [nextBoss.bossId, ...existingDefeated].slice(0, 50) : existingDefeated;
-      const nextRpgState = {
-        ...current.rpgState,
-        relicInventory: {
-          ...current.rpgState.relicInventory,
-          [inventorySlot]: owned - 1
-        },
-        activeBoss: nextBoss,
-        defeatedBossIds
-      };
-      const nextWallet = {
-        ...current.wallet,
-        processedEventIds: [cleanRequestId, ...current.wallet.processedEventIds]
-      };
-      return {
-        next: { ...current, rpgState: nextRpgState, wallet: nextWallet },
-        changed: true,
-        result: { status: "used", message, rpgState: nextRpgState }
-      };
-    },
-    { coinIdempotencyCheckKey: cleanRequestId }
-  );
-}
-var GATE_TARGETS_BY_GRADE = {
-  normal: 4,
-  hard: 8,
-  s_rank: 12
-};
-var S_RANK_GATE_MIN_VERIFIED_SESSIONS = 300;
-var MAX_SERVER_DUNGEON_RUNS = 25;
-var MAX_ACTIVE_SERVER_DUNGEON_RUNS = 10;
-async function createServerDungeonRun(db, userId, params) {
-  const cleanTitle = params.title.trim().slice(0, 64);
-  if (!cleanTitle || !(params.grade in GATE_TARGETS_BY_GRADE)) {
-    const current = await loadUnifiedServerState(db, userId);
-    return { status: "invalid", reason: "Valid title and grade are required.", rpgState: current.rpgState };
-  }
-  const rawRequestId = typeof params.requestId === "string" ? params.requestId.trim() : "";
-  if (!rawRequestId) {
-    const current = await loadUnifiedServerState(db, userId);
-    return {
-      status: "invalid",
-      reason: "A stable operation requestId is required to create a Gate.",
-      rpgState: current.rpgState
-    };
-  }
-  const cleanRequestId = `run_${rawRequestId.slice(0, 96).replace(/[^a-zA-Z0-9_-]/g, "_")}`;
-  const scopedGateKey = `dungeon_create:${userId}:${cleanRequestId}`;
-  return runUnifiedStateMutation(
-    db,
-    userId,
-    (current) => {
-      const runs = Array.isArray(current.rpgState.dungeonRuns) ? current.rpgState.dungeonRuns : [];
-      const existing = runs.find((r) => r.runId === cleanRequestId);
-      if (existing || current.wallet.processedEventIds.includes(scopedGateKey)) {
-        return {
-          next: current,
-          changed: false,
-          result: { status: "duplicate", run: existing, rpgState: current.rpgState }
-        };
-      }
-      const activeRunCount = runs.filter((r) => r.status === "active").length;
-      if (activeRunCount >= MAX_ACTIVE_SERVER_DUNGEON_RUNS) {
-        return {
-          next: current,
-          changed: false,
-          result: {
-            status: "not_eligible",
-            reason: `Active Gate limit reached (${MAX_ACTIVE_SERVER_DUNGEON_RUNS}). Complete or claim an active Gate before opening a new one.`,
-            rpgState: current.rpgState
-          }
-        };
-      }
-      let consumedKey = false;
-      const nextInventory = { ...current.rpgState.relicInventory };
-      if (params.grade === "s_rank") {
-        const viaRank = current.character.branchStats.combat.verifiedFocusSessions >= S_RANK_GATE_MIN_VERIFIED_SESSIONS;
-        if (!viaRank) {
-          const keySlot = (nextInventory.hidden_dungeon_key || 0) > 0 ? "hidden_dungeon_key" : (nextInventory.dungeon_key || 0) > 0 ? "dungeon_key" : null;
-          if (!keySlot) {
-            return {
-              next: current,
-              changed: false,
-              result: {
-                status: "not_eligible",
-                reason: `S-Rank gates require ${S_RANK_GATE_MIN_VERIFIED_SESSIONS} verified focus sessions or 1 Hidden Dungeon Key.`,
-                rpgState: current.rpgState
-              }
-            };
-          }
-          nextInventory[keySlot] = (nextInventory[keySlot] || 0) - 1;
-          consumedKey = true;
-        }
-      }
-      const newRun = {
-        runId: cleanRequestId,
-        title: cleanTitle,
-        grade: params.grade,
-        status: "active",
-        targetVerifiedSessions: GATE_TARGETS_BY_GRADE[params.grade],
-        completedVerifiedSessions: 0,
-        linkedSourceIds: [],
-        createdAt: (/* @__PURE__ */ new Date()).toISOString(),
-        rewardClaimed: false,
-        ...consumedKey ? { consumedKey: true } : {}
-      };
-      const allWithNew = [newRun, ...runs];
-      const activeRuns = allWithNew.filter((r) => r.status === "active");
-      const archivedRuns = allWithNew.filter((r) => r.status !== "active");
-      const retainedRuns = [
-        ...activeRuns,
-        ...archivedRuns.slice(0, Math.max(0, MAX_SERVER_DUNGEON_RUNS - activeRuns.length))
-      ];
-      const nextRpgState = {
-        ...current.rpgState,
-        relicInventory: nextInventory,
-        dungeonRuns: retainedRuns
-      };
-      const nextWallet = {
-        ...current.wallet,
-        processedEventIds: [scopedGateKey, ...current.wallet.processedEventIds]
-      };
-      return {
-        next: { ...current, rpgState: nextRpgState, wallet: nextWallet },
-        changed: true,
-        result: { status: "created", run: newRun, rpgState: nextRpgState }
-      };
-    },
-    { coinIdempotencyCheckKey: scopedGateKey }
-  );
-}
-async function claimServerDungeonRun(db, userId, runId) {
-  const cleanId = runId.trim();
-  return runUnifiedStateMutation(db, userId, (current) => {
-    const runs = Array.isArray(current.rpgState.dungeonRuns) ? current.rpgState.dungeonRuns : [];
-    const idx = runs.findIndex((r) => r.runId === cleanId);
-    if (idx < 0) {
-      return {
-        next: current,
-        changed: false,
-        result: { status: "not_found", rpgState: current.rpgState }
-      };
-    }
-    const target = runs[idx];
-    if (target.rewardClaimed) {
-      return {
-        next: current,
-        changed: false,
-        result: { status: "already_claimed", run: target, rpgState: current.rpgState }
-      };
-    }
-    if (target.status !== "cleared" || target.completedVerifiedSessions < target.targetVerifiedSessions) {
-      return {
-        next: current,
-        changed: false,
-        result: { status: "not_ready", run: target, rpgState: current.rpgState }
-      };
-    }
-    const updated = { ...target, rewardClaimed: true };
-    const nextRuns = runs.map((r, i) => i === idx ? updated : r);
-    const nextRpgState = {
-      ...current.rpgState,
-      dungeonRuns: nextRuns
-    };
-    return {
-      next: { ...current, rpgState: nextRpgState },
-      changed: true,
-      result: { status: "claimed", run: updated, rpgState: nextRpgState }
-    };
-  });
-}
-async function spawnNextServerBoss(db, userId, previousBossId) {
-  return runUnifiedStateMutation(db, userId, (current) => {
-    const active = current.rpgState.activeBoss;
-    const cleanPrev = typeof previousBossId === "string" ? previousBossId.trim() : "";
-    if (cleanPrev && cleanPrev !== active.bossId) {
-      return {
-        next: current,
-        changed: false,
-        result: { status: "already_spawned", rpgState: current.rpgState }
-      };
-    }
-    if (!active.defeated) {
-      return {
-        next: current,
-        changed: false,
-        result: { status: "boss_still_active", rpgState: current.rpgState }
-      };
-    }
-    const existingDefeated = Array.isArray(current.rpgState.defeatedBossIds) ? current.rpgState.defeatedBossIds : [];
-    const defeatedBossIds = existingDefeated.includes(active.bossId) ? existingDefeated : [active.bossId, ...existingDefeated].slice(0, 50);
-    const nextMaxHp = Math.min(2e3, Math.round(active.maxHp * 1.35));
-    const nextBoss = {
-      bossId: `boss_tier_${current.character.overallLevel}_${Date.now()}`,
-      category: active.category,
-      name: `Ascended ${active.name.replace(/^Ascended\s+/, "")}`,
-      maxHp: nextMaxHp,
-      currentHp: nextMaxHp,
-      phase: "awakening",
-      defeated: false,
-      appliedEventIds: []
-    };
-    const nextRpgState = {
-      ...current.rpgState,
-      activeBoss: nextBoss,
-      defeatedBossIds
-    };
-    return {
-      next: { ...current, rpgState: nextRpgState },
-      changed: true,
-      result: { status: "spawned", rpgState: nextRpgState }
-    };
-  });
-}
-async function claimServerUnifiedQuest(db, userId, questId, claimEventId, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
-  return runUnifiedStateMutation(db, userId, (current, tz) => {
-    const def = CORE_UNIFIED_QUESTS.find((q) => q.id === questId);
-    if (!def) {
-      return {
-        next: current,
-        changed: false,
-        result: {
-          status: "not_found",
-          coinsAwarded: 0,
-          xpAwarded: 0,
-          quests: current.quests,
-          wallet: current.wallet
-        }
-      };
-    }
-    const normalizedQuests = normalizeQuestsMapForPeriod(current.quests, nowIso, tz);
-    const entry = normalizedQuests[questId];
-    if (!entry) {
-      return {
-        next: current,
-        changed: false,
-        result: {
-          status: "not_ready",
-          coinsAwarded: 0,
-          xpAwarded: 0,
-          quests: normalizedQuests,
-          wallet: current.wallet
-        }
-      };
-    }
-    const claimRes = claimUnifiedQuestRewardOnce(def, entry, claimEventId, nowIso, tz);
-    if (claimRes.status === "not_ready" || claimRes.status === "already_claimed" || claimRes.status === "self_reported_no_verified_reward") {
-      return {
-        next: current,
-        changed: false,
-        result: {
-          status: claimRes.status,
-          coinsAwarded: 0,
-          xpAwarded: 0,
-          quests: normalizedQuests,
-          wallet: current.wallet
-        }
-      };
-    }
-    let nextWallet = current.wallet;
-    let coinsAwarded = 0;
-    if (claimRes.status === "claimed" && claimRes.coinsAwarded > 0) {
-      const earnRes = earnUniversalCoins(nextWallet, {
-        sourceEventId: `quest_reward:${questId}:${claimRes.entry.periodKey}`,
-        amount: claimRes.coinsAwarded,
-        reason: "quest_reward",
-        note: `Claimed quest: ${def.title}`,
-        occurredAt: nowIso
-      });
-      if (earnRes.status === "earned") {
-        nextWallet = earnRes.wallet;
-        coinsAwarded = claimRes.coinsAwarded;
-      }
-    }
-    const nextQuests = { ...normalizedQuests, [questId]: claimRes.entry };
-    const nextState = {
-      ...current,
-      quests: nextQuests,
-      wallet: nextWallet
-    };
-    return {
-      next: nextState,
-      changed: true,
-      result: {
-        status: claimRes.status,
-        coinsAwarded,
-        xpAwarded: 0,
-        // Verified XP is minted solely by source activity events (no double-mint)
-        quests: nextQuests,
-        wallet: nextWallet
-      }
-    };
-  });
-}
-var ALLOWED_SESSION_ACTIVITY_TYPES = /* @__PURE__ */ new Set([
-  "pomodoro",
-  "study",
-  "preset_workout",
-  "custom_workout"
-]);
-async function recordServerXpLedgerEvent(db, userId, input) {
-  if (!isXpLedgerV2Enabled()) {
-    const current = await loadUnifiedServerState(db, userId);
-    return {
-      status: "disabled",
-      xpAwarded: 0,
-      overallXp: current.character.overallXp,
-      overallLevel: current.character.overallLevel
-    };
-  }
-  const eventId = typeof input.eventId === "string" ? input.eventId.trim() : "";
-  const source = typeof input.source === "string" ? input.source.trim() : "";
-  const baseXp = Number.isFinite(input.baseXp) ? Math.max(0, Math.floor(input.baseXp)) : -1;
-  const capDeduction = Number.isFinite(input.capDeduction ?? 0) ? Math.max(0, Math.floor(input.capDeduction ?? 0)) : 0;
-  const multiplierApplied = typeof input.multiplierApplied === "number" && Number.isFinite(input.multiplierApplied) ? Math.max(1, input.multiplierApplied) : 1;
-  if (!eventId || !source || baseXp < 0) {
-    const current = await loadUnifiedServerState(db, userId);
-    return {
-      status: "invalid",
-      xpAwarded: 0,
-      overallXp: current.character.overallXp,
-      overallLevel: current.character.overallLevel
-    };
-  }
-  return runUnifiedStateMutation(
-    db,
-    userId,
-    (current) => {
-      const serverEpoch = getServerProgressionEpoch(current);
-      if (isStaleProgressionEpoch(serverEpoch, input.progressionEpoch)) {
-        return {
-          next: current,
-          changed: false,
-          result: {
-            status: "stale_epoch",
-            reason: "stale_or_missing_progression_epoch",
-            progressionEpoch: serverEpoch,
-            xpAwarded: 0,
-            overallXp: current.character.overallXp,
-            overallLevel: current.character.overallLevel
-          }
-        };
-      }
-      const ledger = current.xpLedger || createDefaultXpLedgerState();
-      if (ledger.processedEventIds.includes(eventId)) {
-        return {
-          next: current,
-          changed: false,
-          result: {
-            status: "duplicate",
-            xpAwarded: 0,
-            overallXp: current.character.overallXp,
-            overallLevel: current.character.overallLevel
-          }
-        };
-      }
-      const grossXp = Math.floor(baseXp * multiplierApplied);
-      const finalXp = Math.max(0, grossXp - capDeduction);
-      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-      const entry = {
-        entryId: buildDeterministicLedgerEntryId(userId, eventId),
-        eventId,
-        userId,
-        source,
-        entryType: "award",
-        baseXp,
-        multiplierApplied,
-        capDeduction,
-        finalXp,
-        ...input.metadata ? { metadata: input.metadata } : {},
-        createdAt: nowIso
-      };
-      const nextChar = advanceServerCharacterXp(current.character, finalXp);
-      const nextLedger = {
-        recentEntries: [entry, ...ledger.recentEntries],
-        processedEventIds: [...ledger.processedEventIds, eventId],
-        totalEntriesCount: (ledger.totalEntriesCount || 0) + 1
-      };
-      return {
-        next: {
-          ...current,
-          character: nextChar,
-          xpLedger: nextLedger
-        },
-        changed: true,
-        result: {
-          status: "applied",
-          xpAwarded: finalXp,
-          overallXp: nextChar.overallXp,
-          overallLevel: nextChar.overallLevel,
-          entry
-        }
-      };
-    },
-    { xpLedgerCheckEventId: eventId }
-  );
-}
-async function getServerXpLedgerHistory(db, userId, limit = 50) {
-  const state = await loadUnifiedServerState(db, userId);
-  const ledger = state.xpLedger || createDefaultXpLedgerState();
-  const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
-  let entries = ledger.recentEntries.slice(0, safeLimit);
-  if (entries.length < safeLimit && (ledger.totalEntriesCount || 0) > ledger.recentEntries.length && isDurableFirebaseUserId(userId) && hasDurableFirestoreAccess2()) {
-    const adminDb = getAdminFirestore();
-    const stateRef = adminDb.collection("users").doc(userId).collection("gamification").doc("state");
-    const archiveSnap = await stateRef.collection("xp_ledger").orderBy("createdAt", "desc").limit(safeLimit).get();
-    const seen = new Set(entries.map((e) => e.entryId));
-    for (const docSnap of archiveSnap.docs) {
-      const archived = docSnap.data();
-      if (archived && typeof archived.entryId === "string" && !seen.has(archived.entryId)) {
-        seen.add(archived.entryId);
-        entries.push(archived);
-        if (entries.length >= safeLimit) break;
-      }
-    }
-  }
-  return {
-    entries,
-    totalEntriesCount: ledger.totalEntriesCount || ledger.recentEntries.length,
-    ledgerEnabled: isXpLedgerV2Enabled()
-  };
-}
-async function getGlobalActiveSessionLock(db, userId) {
-  const state = await loadUnifiedServerState(db, userId);
-  return state.activeSessionLock || null;
-}
-async function acquireGlobalActiveSessionLock(db, userId, input) {
-  const sessionId = typeof input.sessionId === "string" ? input.sessionId.trim() : "";
-  const deviceId = typeof input.deviceId === "string" && input.deviceId.trim() ? input.deviceId.trim().slice(0, 64) : void 0;
-  if (!sessionId || !ALLOWED_SESSION_ACTIVITY_TYPES.has(input.activityType)) {
-    return { status: "invalid", lock: null };
-  }
-  return runUnifiedStateMutation(db, userId, (current) => {
-    const existing = current.activeSessionLock || null;
-    if (existing) {
-      if (existing.sessionId === sessionId && existing.activityType === input.activityType && (existing.deviceId || void 0) === deviceId) {
-        return {
-          next: current,
-          changed: false,
-          result: { status: "already_held", lock: existing }
-        };
-      }
-      return {
-        next: current,
-        changed: false,
-        result: { status: "conflict", lock: existing }
-      };
-    }
-    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    const lock = {
-      sessionId,
-      userId,
-      activityType: input.activityType,
-      status: "running",
-      ...deviceId ? { deviceId } : {},
-      startedAt: nowIso,
-      updatedAt: nowIso,
-      lastTransitionAt: nowIso
-    };
-    return {
-      next: {
-        ...current,
-        activeSessionLock: lock
-      },
-      changed: true,
-      result: { status: "acquired", lock }
-    };
-  });
-}
-var ALLOWED_SESSION_TRANSITIONS = {
-  running: /* @__PURE__ */ new Set(["pause", "interrupt", "complete", "abandon"]),
-  paused: /* @__PURE__ */ new Set(["resume", "interrupt", "complete", "abandon"]),
-  interrupted: /* @__PURE__ */ new Set(["resume", "complete", "abandon"])
-};
-async function transitionGlobalActiveSessionLock(db, userId, input) {
-  const sessionId = typeof input.sessionId === "string" ? input.sessionId.trim() : "";
-  if (!sessionId || !["pause", "resume", "interrupt", "complete", "abandon"].includes(input.action)) {
-    return { status: "invalid", lock: null };
-  }
-  return runUnifiedStateMutation(db, userId, (current) => {
-    const existing = current.activeSessionLock || null;
-    if (!existing) {
-      return {
-        next: current,
-        changed: false,
-        result: { status: "not_found", lock: null }
-      };
-    }
-    if (existing.sessionId !== sessionId) {
-      return {
-        next: current,
-        changed: false,
-        result: { status: "mismatch", lock: existing }
-      };
-    }
-    const allowed = ALLOWED_SESSION_TRANSITIONS[existing.status];
-    if (!allowed || !allowed.has(input.action)) {
-      return {
-        next: current,
-        changed: false,
-        result: { status: "invalid_transition", lock: existing }
-      };
-    }
-    if (input.action === "complete" || input.action === "abandon") {
-      return {
-        next: {
-          ...current,
-          activeSessionLock: null
-        },
-        changed: true,
-        result: { status: "released", lock: null }
-      };
-    }
-    const nextStatus = input.action === "pause" ? "paused" : input.action === "interrupt" ? "interrupted" : "running";
-    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    const updated = {
-      ...existing,
-      status: nextStatus,
-      updatedAt: nowIso,
-      lastTransitionAt: nowIso
-    };
-    return {
-      next: {
-        ...current,
-        activeSessionLock: updated
-      },
-      changed: true,
-      result: { status: "updated", lock: updated }
-    };
-  });
-}
-async function recordServerDynamicHabitDailyPool(db, userId, localDate, _clientCompletedHabitCount, progressionEpoch) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(localDate)) {
-    const current = await loadUnifiedServerState(db, userId);
-    return {
-      status: "invalid",
-      xpAwarded: 0,
-      overallXp: current.character.overallXp,
-      overallLevel: current.character.overallLevel
-    };
-  }
-  const dbWithHabits = db;
-  let userHabits = (dbWithHabits.habits || []).filter((h) => h.userId === userId && !h.deletedAt);
-  if (userHabits.length === 0 && hasServiceAccountCredentials()) {
-    try {
-      const snap = await getAdminFirestore().collection("users").doc(userId).collection("habits").get();
-      userHabits = snap.docs.map((d) => d.data()).filter((h) => !h.deletedAt);
-    } catch {
-    }
-  }
-  const verifiedHabitCount = userHabits.filter(
-    (h) => Array.isArray(h.completedDates) && h.completedDates.includes(localDate)
-  ).length;
-  if (verifiedHabitCount <= 0) {
-    const current = await loadUnifiedServerState(db, userId);
-    return {
-      status: "invalid",
-      xpAwarded: 0,
-      overallXp: current.character.overallXp,
-      overallLevel: current.character.overallLevel
-    };
-  }
-  const dailyXp = Math.min(5 * verifiedHabitCount, 100);
-  return recordServerXpLedgerEvent(db, userId, {
-    eventId: `habit_daily_pool:${localDate}`,
-    source: "habit_daily_pool",
-    baseXp: dailyXp,
-    progressionEpoch,
-    metadata: { localDate, completedHabits: verifiedHabitCount }
-  });
-}
-async function hydrateUserFocusSessionsIfNeeded(db, userId) {
-  const hasLocal = (db.focusSessions || []).some((s) => s.userId === userId);
-  if (hasLocal || !hasServiceAccountCredentials()) return;
-  try {
-    const snap = await getAdminFirestore().collection("users").doc(userId).collection("focus_sessions").get();
-    for (const d of snap.docs) {
-      const data = d.data();
-      if (data && data.id && !(db.focusSessions || []).some((s) => s.id === data.id && s.userId === userId)) {
-        db.focusSessions.push({ ...data, userId });
-      }
-    }
-  } catch {
-  }
-}
-async function recordServerPomodoroDailyBonus(db, userId, localDate, _clientQualifyingSessionsCount, progressionEpoch) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(localDate)) {
-    const current = await loadUnifiedServerState(db, userId);
-    return {
-      status: "invalid",
-      xpAwarded: 0,
-      overallXp: current.character.overallXp,
-      overallLevel: current.character.overallLevel
-    };
-  }
-  await hydrateUserFocusSessionsIfNeeded(db, userId);
-  const tz = getUserTimezone(db, userId);
-  const verifiedSessionsCount = getVerifiedFocusSessions(db, userId).filter((s) => {
-    const sf = s;
-    const ts = sf.startedAt || sf.endedAt;
-    if (!ts) return false;
-    const d = formatDateInTimezone(ts, tz);
-    return d === localDate && extractVerifiedFocusMinutes(sf) >= MIN_VERIFIED_FOCUS_MINUTES;
-  }).length;
-  if (verifiedSessionsCount < 4) {
-    const current = await loadUnifiedServerState(db, userId);
-    return {
-      status: "invalid",
-      xpAwarded: 0,
-      overallXp: current.character.overallXp,
-      overallLevel: current.character.overallLevel
-    };
-  }
-  return recordServerXpLedgerEvent(db, userId, {
-    eventId: `pomodoro_daily_bonus:${localDate}`,
-    source: "pomodoro_daily_bonus",
-    baseXp: 25,
-    progressionEpoch,
-    metadata: { localDate, qualifyingSessionsCount: verifiedSessionsCount }
-  });
-}
-async function recordServerWeeklyDungeonXp(db, userId, weekStart, difficulty, progressionEpoch) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(weekStart)) {
-    const current = await loadUnifiedServerState(db, userId);
-    return {
-      status: "invalid",
-      xpAwarded: 0,
-      overallXp: current.character.overallXp,
-      overallLevel: current.character.overallLevel
-    };
-  }
-  await hydrateUserFocusSessionsIfNeeded(db, userId);
-  const tz = getUserTimezone(db, userId);
-  const weekEnd = addDays(weekStart, 6);
-  const verifiedFocusMinutes = getVerifiedFocusSessions(db, userId).filter((s) => {
-    const sf = s;
-    const ts = sf.startedAt || sf.endedAt;
-    if (!ts) return false;
-    const d = formatDateInTimezone(ts, tz);
-    return d >= weekStart && d <= weekEnd;
-  }).reduce((sum, s) => sum + extractVerifiedFocusMinutes(s), 0);
-  const requiredFocusByDiff = { NORMAL: 60, HARD: 120, ELITE: 180 };
-  if (verifiedFocusMinutes < requiredFocusByDiff[difficulty]) {
-    const current = await loadUnifiedServerState(db, userId);
-    return {
-      status: "invalid",
-      xpAwarded: 0,
-      overallXp: current.character.overallXp,
-      overallLevel: current.character.overallLevel
-    };
-  }
-  const xpByDiff = { NORMAL: 25, HARD: 50, ELITE: 75 };
-  return recordServerXpLedgerEvent(db, userId, {
-    eventId: `weekly_dungeon:${weekStart}`,
-    source: "weekly_dungeon",
-    baseXp: xpByDiff[difficulty],
-    progressionEpoch,
-    metadata: { weekStart, difficulty, verifiedFocusMinutes }
-  });
-}
-var DAILY_HEALTH_QUEST_BONUS_XP = {
-  workout: 35,
-  walking: 45,
-  hydration: 20,
-  mobility: 20,
-  sleep: 20,
-  custom: 15
-};
-async function activateServerDoubleXpBoost(db, userId, chargeId) {
-  const safeChargeId = typeof chargeId === "string" ? chargeId.trim() : "";
-  if (!safeChargeId) {
-    return { status: "invalid", boost: { status: "IDLE", remainingActiveMinutes: 0 } };
-  }
-  return runUnifiedStateMutation(
-    db,
-    userId,
-    (current) => {
-      const existing = current.doubleXpBoost || { status: "IDLE", remainingActiveMinutes: 0 };
-      if (existing.status === "READY" || existing.status === "ACTIVE" && existing.remainingActiveMinutes > 0) {
-        return { next: current, changed: false, result: { status: "already_active", boost: existing } };
-      }
-      const nextBoost = {
-        status: "READY",
-        remainingActiveMinutes: 30,
-        activeChargeId: safeChargeId,
-        activatedAt: (/* @__PURE__ */ new Date()).toISOString()
-      };
-      return {
-        next: { ...current, doubleXpBoost: nextBoost },
-        changed: true,
-        result: { status: "activated", boost: nextBoost }
-      };
-    }
-  );
-}
-async function recordServerWorkoutXp(db, userId, input) {
-  if (!isXpLedgerV2Enabled()) {
-    const cur = await loadUnifiedServerState(db, userId);
-    return { status: "disabled", xpAwarded: 0, capDeduction: 0, overallXp: cur.character.overallXp, overallLevel: cur.character.overallLevel };
-  }
-  const workoutId = typeof input.workoutId === "string" ? input.workoutId.trim() : "";
-  const localDate = typeof input.localDate === "string" ? input.localDate.trim() : "";
-  if (!/^[a-zA-Z0-9_-]{3,128}$/.test(workoutId) || !/^\d{4}-\d{2}-\d{2}$/.test(localDate)) {
-    const cur = await loadUnifiedServerState(db, userId);
-    return { status: "invalid", xpAwarded: 0, capDeduction: 0, overallXp: cur.character.overallXp, overallLevel: cur.character.overallLevel };
-  }
-  if (input.mode === "preset" && !input.allRequiredExercisesCompleted) {
-    const cur = await loadUnifiedServerState(db, userId);
-    return { status: "invalid", xpAwarded: 0, capDeduction: 0, overallXp: cur.character.overallXp, overallLevel: cur.character.overallLevel };
-  }
-  if (input.mode === "custom") {
-    const units = Array.isArray(input.customUnits) ? input.customUnits : [];
-    const validUnits = units.filter(
-      (u) => u && typeof u.units === "number" && Number.isFinite(u.units) && u.units > 0 && u.units <= 500
-    );
-    if (validUnits.length === 0 || validUnits.length > 10) {
-      const cur = await loadUnifiedServerState(db, userId);
-      return { status: "invalid", xpAwarded: 0, capDeduction: 0, overallXp: cur.character.overallXp, overallLevel: cur.character.overallLevel };
-    }
-  }
-  const activeMinsCheck = input.eligibleActiveMinutes ?? 15;
-  if (typeof activeMinsCheck !== "number" || !Number.isFinite(activeMinsCheck) || activeMinsCheck < 5 || activeMinsCheck > 240) {
-    const cur = await loadUnifiedServerState(db, userId);
-    return { status: "invalid", xpAwarded: 0, capDeduction: 0, overallXp: cur.character.overallXp, overallLevel: cur.character.overallLevel };
-  }
-  const baseXp = input.mode === "preset" ? computePresetWorkoutXp(input.presetCategory || "home", Boolean(input.allRequiredExercisesCompleted)) : computeCustomWorkoutXp(Array.isArray(input.customUnits) ? input.customUnits : []);
-  if (baseXp <= 0) {
-    const cur = await loadUnifiedServerState(db, userId);
-    return { status: "invalid", xpAwarded: 0, capDeduction: 0, overallXp: cur.character.overallXp, overallLevel: cur.character.overallLevel };
-  }
-  const eventId = `workout:${workoutId}`;
-  return runUnifiedStateMutation(
-    db,
-    userId,
-    (current) => {
-      const serverEpoch = getServerProgressionEpoch(current);
-      if (isStaleProgressionEpoch(serverEpoch, input.progressionEpoch)) {
-        return {
-          next: current,
-          changed: false,
-          result: { status: "stale_epoch", xpAwarded: 0, capDeduction: 0, overallXp: current.character.overallXp, overallLevel: current.character.overallLevel }
-        };
-      }
-      const ledger = current.xpLedger || createDefaultXpLedgerState();
-      if (ledger.processedEventIds.includes(eventId)) {
-        return {
-          next: current,
-          changed: false,
-          result: { status: "duplicate", xpAwarded: 0, capDeduction: 0, overallXp: current.character.overallXp, overallLevel: current.character.overallLevel }
-        };
-      }
-      const workoutsTodayCount = (ledger.recentEntries || []).filter(
-        (e) => (e.source === "workout_preset" || e.source === "workout_custom") && e.metadata?.localDate === localDate
-      ).length;
-      if (workoutsTodayCount >= 3) {
-        return {
-          next: current,
-          changed: false,
-          result: { status: "invalid", xpAwarded: 0, capDeduction: 0, overallXp: current.character.overallXp, overallLevel: current.character.overallLevel }
-        };
-      }
-      let boost = current.doubleXpBoost || { status: "IDLE", remainingActiveMinutes: 0 };
-      let multiplierApplied = 1;
-      let grossXp = baseXp;
-      if ((boost.status === "READY" || boost.status === "ACTIVE") && boost.remainingActiveMinutes > 0 && baseXp > 0) {
-        const activeMins = Math.max(1, Math.floor(Number(input.eligibleActiveMinutes ?? 15)));
-        const consumed = Math.min(activeMins, boost.remainingActiveMinutes);
-        const remaining = boost.remainingActiveMinutes - consumed;
-        multiplierApplied = consumed >= activeMins ? 2 : 1 + consumed / activeMins;
-        grossXp = Math.round(baseXp * multiplierApplied);
-        boost = {
-          ...boost,
-          status: remaining > 0 ? "ACTIVE" : "IDLE",
-          remainingActiveMinutes: remaining
-        };
-      }
-      const healthMap = { ...current.healthXpByDate || {} };
-      const usedToday = healthMap[localDate] || 0;
-      const { awardedXp, capDeduction } = applyHealthXpCap(grossXp, usedToday);
-      healthMap[localDate] = usedToday + awardedXp;
-      const boundedHealthMap = {};
-      for (const k of Object.keys(healthMap).sort().slice(-14)) {
-        boundedHealthMap[k] = healthMap[k];
-      }
-      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-      const entry = {
-        entryId: buildDeterministicLedgerEntryId(userId, eventId),
-        eventId,
-        userId,
-        source: `workout_${input.mode}`,
-        entryType: "award",
-        baseXp,
-        multiplierApplied,
-        capDeduction,
-        finalXp: awardedXp,
-        metadata: { localDate, mode: input.mode },
-        createdAt: nowIso
-      };
-      const nextChar = advanceServerCharacterXp(current.character, awardedXp);
-      return {
-        next: {
-          ...current,
-          character: nextChar,
-          doubleXpBoost: boost,
-          healthXpByDate: boundedHealthMap,
-          xpLedger: {
-            recentEntries: [entry, ...ledger.recentEntries],
-            processedEventIds: [...ledger.processedEventIds, eventId],
-            totalEntriesCount: (ledger.totalEntriesCount || 0) + 1
-          }
-        },
-        changed: true,
-        result: {
-          status: "applied",
-          xpAwarded: awardedXp,
-          capDeduction,
-          overallXp: nextChar.overallXp,
-          overallLevel: nextChar.overallLevel
-        }
-      };
-    },
-    { xpLedgerCheckEventId: eventId }
-  );
-}
-async function recordServerDailyHealthQuestXp(db, userId, localDate, questKey, progressionEpoch) {
-  if (!isXpLedgerV2Enabled()) {
-    const cur = await loadUnifiedServerState(db, userId);
-    return { status: "disabled", xpAwarded: 0, capDeduction: 0, overallXp: cur.character.overallXp, overallLevel: cur.character.overallLevel };
-  }
-  const baseXp = DAILY_HEALTH_QUEST_BONUS_XP[questKey];
-  if (!baseXp || !/^\d{4}-\d{2}-\d{2}$/.test(localDate)) {
-    const cur = await loadUnifiedServerState(db, userId);
-    return { status: "invalid", xpAwarded: 0, capDeduction: 0, overallXp: cur.character.overallXp, overallLevel: cur.character.overallLevel };
-  }
-  const eventId = `health_quest:${localDate}:${questKey}`;
-  return runUnifiedStateMutation(
-    db,
-    userId,
-    (current) => {
-      const serverEpoch = getServerProgressionEpoch(current);
-      if (isStaleProgressionEpoch(serverEpoch, progressionEpoch)) {
-        return {
-          next: current,
-          changed: false,
-          result: { status: "stale_epoch", xpAwarded: 0, capDeduction: 0, overallXp: current.character.overallXp, overallLevel: current.character.overallLevel }
-        };
-      }
-      const ledger = current.xpLedger || createDefaultXpLedgerState();
-      if (ledger.processedEventIds.includes(eventId)) {
-        return {
-          next: current,
-          changed: false,
-          result: { status: "duplicate", xpAwarded: 0, capDeduction: 0, overallXp: current.character.overallXp, overallLevel: current.character.overallLevel }
-        };
-      }
-      const questsTodayCount = (ledger.recentEntries || []).filter(
-        (e) => e.source === "health_quest" && e.metadata?.localDate === localDate
-      ).length;
-      if (questsTodayCount >= 4) {
-        return {
-          next: current,
-          changed: false,
-          result: { status: "invalid", xpAwarded: 0, capDeduction: 0, overallXp: current.character.overallXp, overallLevel: current.character.overallLevel }
-        };
-      }
-      if (questKey === "workout") {
-        const hasWorkoutToday = (ledger.recentEntries || []).some(
-          (e) => (e.source === "workout_preset" || e.source === "workout_custom") && e.metadata?.localDate === localDate
-        );
-        if (!hasWorkoutToday) {
-          return {
-            next: current,
-            changed: false,
-            result: { status: "invalid", xpAwarded: 0, capDeduction: 0, overallXp: current.character.overallXp, overallLevel: current.character.overallLevel }
-          };
-        }
-      }
-      const healthMap = { ...current.healthXpByDate || {} };
-      const usedToday = healthMap[localDate] || 0;
-      const { awardedXp, capDeduction } = applyHealthXpCap(baseXp, usedToday);
-      healthMap[localDate] = usedToday + awardedXp;
-      const boundedHealthMap = {};
-      for (const k of Object.keys(healthMap).sort().slice(-14)) {
-        boundedHealthMap[k] = healthMap[k];
-      }
-      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-      const entry = {
-        entryId: buildDeterministicLedgerEntryId(userId, eventId),
-        eventId,
-        userId,
-        source: "health_quest",
-        entryType: "award",
-        baseXp,
-        multiplierApplied: 1,
-        capDeduction,
-        finalXp: awardedXp,
-        metadata: { localDate, questKey },
-        createdAt: nowIso
-      };
-      const nextChar = advanceServerCharacterXp(current.character, awardedXp);
-      return {
-        next: {
-          ...current,
-          character: nextChar,
-          healthXpByDate: boundedHealthMap,
-          xpLedger: {
-            recentEntries: [entry, ...ledger.recentEntries],
-            processedEventIds: [...ledger.processedEventIds, eventId],
-            totalEntriesCount: (ledger.totalEntriesCount || 0) + 1
-          }
-        },
-        changed: true,
-        result: {
-          status: "applied",
-          xpAwarded: awardedXp,
-          capDeduction,
-          overallXp: nextChar.overallXp,
-          overallLevel: nextChar.overallLevel
-        }
-      };
-    },
-    { xpLedgerCheckEventId: eventId }
-  );
-}
-
-// server/gamificationBaselineService.ts
 function isProductionRuntime3() {
   return process.env.VERCEL === "1" || Boolean(process.env.VERCEL_ENV);
 }
