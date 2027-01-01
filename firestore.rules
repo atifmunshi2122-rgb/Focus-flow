@@ -2286,6 +2286,62 @@ service cloud.firestore {
           && request.resource.data.dsaProblems.size() <= 1000;
         allow delete: if isOwner(userId);
       }
+
+      // ==========================================
+      // STUDENT BUDGET MANAGER
+      // ==========================================
+      match /student_budget_profiles/{studentId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidId(studentId)
+          && request.resource.data.ownerUid == userId
+          && isNonEmptyString(request.resource.data.displayName, 120)
+          && request.resource.data.currencyCode in ['INR', 'USD', 'EUR', 'GBP']
+          && request.resource.data.status == 'active';
+        allow update: if isOwner(userId)
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.currencyCode == resource.data.currencyCode;
+        allow delete: if false; // Archive only via API
+
+        match /funding_plans/{planId} {
+          allow read: if isOwner(userId);
+          allow write: if false; // API-only Admin SDK transactions in MVP
+        }
+
+        match /receipts/{receiptId} {
+          allow read: if isOwner(userId);
+          allow write: if false; // API-only Admin SDK transactions in MVP
+        }
+
+        match /periods/{periodId} {
+          allow read: if isOwner(userId);
+          allow write: if false; // API-only Admin SDK transactions in MVP
+        }
+
+        match /expenses/{expenseId} {
+          allow read: if isOwner(userId);
+          allow write: if false; // API-only Admin SDK transactions in MVP
+        }
+
+        match /transfers/{transferId} {
+          allow read: if isOwner(userId);
+          allow write: if false; // API-only Admin SDK transactions in MVP
+        }
+
+        match /savings_movements/{movementId} {
+          allow read: if isOwner(userId);
+          allow write: if false; // API-only Admin SDK transactions in MVP
+        }
+
+        match /audit_events/{eventId} {
+          allow read: if isOwner(userId);
+          allow write: if false; // API-only Admin SDK transactions in MVP
+        }
+      }
+
+      match /student_budget_idempotency/{keyId} {
+        allow read, write: if false; // Server-only idempotency records
+      }
     }
 
     // ==========================================
