@@ -20,7 +20,7 @@ import {
   DocumentReference,
 } from 'firebase/firestore';
 import type { User as FirebaseUser } from 'firebase/auth';
-import { db, handleFirestoreError, OperationType } from './firebase.ts';
+import { auth, db, handleFirestoreError, OperationType } from './firebase.ts';
 import {
   DEFAULT_TIMEZONE,
   addDays,
@@ -4341,9 +4341,22 @@ export const firestoreService = {
         getDocs(collection(db, `sharedVaults/${vaultId}/contributions`)),
         getDocs(collection(db, `sharedVaults/${vaultId}/expenses`)),
         getDocs(collection(db, `sharedVaults/${vaultId}/settlements`)),
-        getDocs(collection(db, `sharedVaults/${vaultId}/withdrawalRequests`)).catch((err: any) => {
+        getDocs(collection(db, `sharedVaults/${vaultId}/withdrawalRequests`)).catch(async (err: any) => {
           if (err?.code === 'permission-denied' || String(err?.message || '').includes('Missing or insufficient permissions')) {
-            console.warn('[firestoreService] withdrawalRequests read denied by rules; falling back to empty list until rules are deployed.');
+            try {
+              const idToken = await user.getIdToken();
+              const res = await fetch(`/api/joint-vaults/${encodeURIComponent(vaultId)}`, {
+                headers: { Authorization: `Bearer ${idToken}` },
+              });
+              if (res.ok) {
+                const summary = (await res.json()) as VaultSummary;
+                const list = Array.isArray(summary?.withdrawalRequests) ? summary.withdrawalRequests : [];
+                return { docs: list.map((w) => ({ data: () => w })) };
+              }
+            } catch {
+              // Fall through to empty list if backend is unreachable
+            }
+            console.warn('[firestoreService] withdrawalRequests read denied by rules; backend fallback unavailable.');
             return { docs: [] };
           }
           throw err;
@@ -4730,6 +4743,21 @@ export const firestoreService = {
     const actRef = doc(db, `sharedVaults/${vaultId}/activity`, actId);
 
     try {
+      const [allContribsSnap, allWithdrawalsSnap] = await Promise.all([
+        getDocs(collection(db, `sharedVaults/${vaultId}/contributions`)),
+        getDocs(collection(db, `sharedVaults/${vaultId}/withdrawalRequests`)).catch((err: any) => {
+          if (err?.code === 'permission-denied' || String(err?.message || '').includes('Missing or insufficient permissions')) {
+            return { docs: [] };
+          }
+          throw err;
+        }),
+      ]);
+      const activeContribs = allContribsSnap.docs.map((d) => d.data() as VaultContribution).filter((c) => c.status === 'active');
+      const committedWithdrawals = allWithdrawalsSnap.docs
+        .map((d) => d.data() as VaultWithdrawalRequest)
+        .filter((w) => w.status === 'approved' || w.status === 'pending')
+        .reduce((acc, w) => acc + w.amountPaise, 0);
+
       return await runTransaction(db, async (tx) => {
         const [vaultSnap, contribSnap] = await Promise.all([tx.get(vaultRef), tx.get(contribRef)]);
         if (!vaultSnap.exists()) throw new Error('Vault not found');
@@ -4743,6 +4771,14 @@ export const firestoreService = {
           throw new Error('Only the original contributor can reverse this contribution.');
         }
         if (contribution.status !== 'active') throw new Error('Already reversed');
+
+        const remainingActiveAfterReversal =
+          activeContribs.reduce((acc, c) => acc + (c.id === contribution.id ? 0 : c.amountPaise), 0);
+        if (remainingActiveAfterReversal < committedWithdrawals) {
+          throw new Error(
+            'Cannot reverse contribution because those funds have already been withdrawn or reserved by a pending withdrawal request.'
+          );
+        }
 
         const nowIso = new Date().toISOString();
         const safeReason = (reason || 'Reversed by member').trim().slice(0, 512);
@@ -5314,9 +5350,28 @@ export const firestoreService = {
         },
         (err: any) => {
           if (err?.code === 'permission-denied' || String(err?.message || '').includes('Missing or insufficient permissions')) {
-            console.warn('[firestoreService] withdrawalRequests listener denied by rules; continuing without live withdrawal updates.');
+            const fbUser = auth.currentUser;
+            if (fbUser) {
+              fbUser
+                .getIdToken()
+                .then((idToken) =>
+                  fetch(`/api/joint-vaults/${encodeURIComponent(vaultId)}`, {
+                    headers: { Authorization: `Bearer ${idToken}` },
+                  })
+                )
+                .then((res) => (res.ok ? res.json() : null))
+                .then((summary: VaultSummary | null) => {
+                  loaded.withdrawalRequests = true;
+                  withdrawalRequests = Array.isArray(summary?.withdrawalRequests) ? summary.withdrawalRequests : [];
+                  emitIfReady();
+                })
+                .catch(() => {
+                  loaded.withdrawalRequests = true;
+                  emitIfReady();
+                });
+              return;
+            }
             loaded.withdrawalRequests = true;
-            withdrawalRequests = [];
             emitIfReady();
             return;
           }

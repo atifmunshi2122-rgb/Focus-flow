@@ -226,6 +226,7 @@ export const studentBudgetApi = {
       periodId?: string | null;
       goalId?: string | null;
       type: 'deposit' | 'withdrawal';
+      creditToMonthlyAllowance?: boolean;
       amountMinorUnits: number;
       date: string;
       note: string;

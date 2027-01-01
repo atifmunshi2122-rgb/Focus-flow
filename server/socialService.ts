@@ -124,6 +124,16 @@ function toSafeSocialProfile(db: DatabaseSchema, targetUserId: string): SocialPr
     ? (unifiedChar?.overallLevel ?? 1)
     : calculateLevel(resolvedTotalXp);
 
+  const lastSeenRaw = (user as { lastActiveAt?: unknown }).lastActiveAt;
+  const lastSeenMs =
+    typeof lastSeenRaw === 'number'
+      ? lastSeenRaw
+      : typeof lastSeenRaw === 'string'
+        ? Date.parse(lastSeenRaw)
+        : 0;
+  const isRecentlyActive =
+    Number.isFinite(lastSeenMs) && lastSeenMs > 0 && Date.now() - lastSeenMs <= 5 * 60 * 1000;
+
   return {
     userId: user.id,
     displayName: user.name || 'Focus Student',
@@ -131,7 +141,7 @@ function toSafeSocialProfile(db: DatabaseSchema, targetUserId: string): SocialPr
     level: privacy.showStudyProgress ? resolvedLevel : undefined,
     totalXP: privacy.showStudyProgress ? resolvedTotalXp : undefined,
     currentStreak: privacy.showStudyProgress ? gam?.currentStreak || 0 : undefined,
-    isOnline: privacy.showOnlineStatus ? true : undefined,
+    isOnline: privacy.showOnlineStatus ? isRecentlyActive : undefined,
     allowRoomInvites: privacy.allowRoomInvites,
   };
 }
@@ -570,6 +580,11 @@ export function manageSocialSquadMember(
     db.squadMembers = db.squadMembers!.filter(
       (m) => !(m.squadId === squadId && m.userId === actorId)
     );
+    for (const sess of db.groupSessions || []) {
+      if (sess.squadId === squadId && sess.status !== 'completed' && Array.isArray(sess.participantIds)) {
+        sess.participantIds = sess.participantIds.filter((uid) => uid !== actorId);
+      }
+    }
     squad.memberCount = db.squadMembers.filter((m) => m.squadId === squadId).length;
     squad.updatedAt = Date.now();
     return squad;
@@ -589,6 +604,11 @@ export function manageSocialSquadMember(
     db.squadMembers = db.squadMembers!.filter(
       (m) => !(m.squadId === squadId && m.userId === targetUserId)
     );
+    for (const sess of db.groupSessions || []) {
+      if (sess.squadId === squadId && sess.status !== 'completed' && Array.isArray(sess.participantIds)) {
+        sess.participantIds = sess.participantIds.filter((uid) => uid !== targetUserId);
+      }
+    }
     squad.memberCount = db.squadMembers.filter((m) => m.squadId === squadId).length;
     squad.updatedAt = Date.now();
     return squad;
@@ -801,11 +821,17 @@ function ensureRoomChatAuthorized(db: DatabaseSchema, roomId: string, userId: st
   if (!activeRoom) {
     throw new Error('Unauthorized: Study room not found or no longer active.');
   }
+  if (activeRoom.squadId) {
+    // Private squad sessions require active squad membership (even if UID was previously in participantIds)
+    if (!getMemberRole(db, activeRoom.squadId, userId)) {
+      throw new Error('Unauthorized: Not an active member of this squad.');
+    }
+    return;
+  }
   const isParticipant =
     activeRoom.hostId === userId ||
     (Array.isArray(activeRoom.participantIds) && activeRoom.participantIds.includes(userId));
-  const isSquadMember = activeRoom.squadId ? Boolean(getMemberRole(db, activeRoom.squadId, userId)) : false;
-  if (!isParticipant && !isSquadMember) {
+  if (!isParticipant) {
     throw new Error('Unauthorized: Not a participant of this study room.');
   }
 }
@@ -819,7 +845,7 @@ export function getChatMessages(
   if (input.squadId && !getMemberRole(db, input.squadId, userId)) {
     throw new Error('Unauthorized: Not a member of this squad.');
   }
-  if (!input.squadId && input.roomId) {
+  if (input.roomId) {
     ensureRoomChatAuthorized(db, input.roomId, userId);
   }
   if (!input.squadId && !input.roomId) {
@@ -849,7 +875,7 @@ export function sendChatMessage(
   if (input.squadId && !getMemberRole(db, input.squadId, senderId)) {
     throw new Error('Unauthorized: Not a member of this squad.');
   }
-  if (!input.squadId && input.roomId) {
+  if (input.roomId) {
     ensureRoomChatAuthorized(db, input.roomId, senderId);
   }
   if (!input.squadId && !input.roomId) {
@@ -898,6 +924,9 @@ export function reactToChatMessage(
   if (!msg || msg.deletedAt) throw new Error('Message not found.');
   if (msg.squadId && !getMemberRole(db, msg.squadId, userId)) {
     throw new Error('Unauthorized.');
+  }
+  if (msg.roomId) {
+    ensureRoomChatAuthorized(db, msg.roomId, userId);
   }
 
   if (!msg.reactionUsers) msg.reactionUsers = {};

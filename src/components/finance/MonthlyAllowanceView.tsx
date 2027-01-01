@@ -122,12 +122,17 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
         });
       setLedger(reconciledLedger);
 
-      // Sync with Student Budget Manager if linked
-      await flushAllowanceSyncQueue().catch(() => 0);
+      // Fetch current account's link first so we never flush another account's pending queue
       const linkRes = await studentBudgetApi.getAllowanceLink().catch(() => ({ link: null }));
       setAllowanceLink(linkRes.link);
-      setLocalAllowanceLinkFlag(Boolean(linkRes.link?.connected), linkRes.link?.currencyCode);
+      setLocalAllowanceLinkFlag(
+        Boolean(linkRes.link?.connected),
+        linkRes.link?.currencyCode,
+        currentUserId,
+        linkRes.link?.studentId ?? null
+      );
       if (linkRes.link?.connected) {
+        await flushAllowanceSyncQueue(currentUserId, linkRes.link.studentId).catch(() => 0);
         const rep = await studentBudgetApi.getReport(linkRes.link.studentId).catch(() => null);
         setSyncedReport(rep);
       } else {
@@ -204,6 +209,7 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
       summary: syncedReport?.summary ?? null,
       currentPeriod: syncedReport?.summary.currentPeriod ?? null,
       studentExpenses: syncedReport?.expenses ?? [],
+      planningMetrics: syncedReport?.planningMetrics ?? null,
       fundingSource: activeReceipt?.sourceLabel || 'Student Budget Manager',
       baseLedger: ledger,
       baseExpenses: expenses,

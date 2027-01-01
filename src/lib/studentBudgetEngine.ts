@@ -269,16 +269,21 @@ export function computeStudentSummary(params: {
   const totalRegularExpensesMinor = params.expenses
     .filter((e) => e.studentId === student.id && !e.reversedAt)
     .reduce((s, e) => s + e.amountMinorUnits, 0);
+  const externalSavingsWithdrawalsMinor = savingsMovements
+    .filter((m) => m.studentId === student.id && !m.reversedAt && m.type === 'withdrawal' && !m.periodId)
+    .reduce((s, m) => s + m.amountMinorUnits, 0);
   const totalRemainingMoneyMinor =
     totalReceivedMinor -
     totalOneTimeExpensesMinor -
     totalRegularExpensesMinor -
-    savingsBalanceMinor;
+    savingsBalanceMinor -
+    externalSavingsWithdrawalsMinor;
   const emergencyReserveMinor = student.emergencyReserveMinor ?? 0;
   const spendableAfterReserveMinor = totalRemainingMoneyMinor - emergencyReserveMinor;
 
   // Exact ledger reconciliation:
   // Total Received = One-Time Expenses + Regular Expenses + Savings Balance
+  //   + External Savings Withdrawals (not returned to monthly allowance)
   //   + Sum(period funded + transfersIn - transfersOut - expenses - savingsOut) + Unallocated
   const periodNetSum = studentPeriods.reduce(
     (s, p) =>
@@ -295,6 +300,7 @@ export function computeStudentSummary(params: {
     (totalOneTimeExpensesMinor +
       totalRegularExpensesMinor +
       savingsBalanceMinor +
+      externalSavingsWithdrawalsMinor +
       periodNetSum +
       unallocatedReceiptBalanceMinor);
 
@@ -606,9 +612,11 @@ export function computeStudentPlanningMetrics(params: {
       (sortedPeriods.length || 1)
   );
   const endMonthKey =
-    sortedPeriods.length > 0 && sortedPeriods[sortedPeriods.length - 1].monthKey >= planningStartMonth
-      ? sortedPeriods[sortedPeriods.length - 1].monthKey
-      : addMonthsToMonthKey(planningStartMonth, planningDurationMonths - 1);
+    student.planningDurationMonths
+      ? addMonthsToMonthKey(planningStartMonth, planningDurationMonths - 1)
+      : sortedPeriods.length > 0 && sortedPeriods[sortedPeriods.length - 1].monthKey >= planningStartMonth
+        ? sortedPeriods[sortedPeriods.length - 1].monthKey
+        : addMonthsToMonthKey(planningStartMonth, planningDurationMonths - 1);
   const planningEndDate = getMonthEndDate(endMonthKey);
   const remainingDaysInPlan = Math.max(1, computeRemainingCalendarDays(todayDate, planningEndDate));
 
@@ -624,8 +632,9 @@ export function computeStudentPlanningMetrics(params: {
   // Count remaining active/upcoming months from currentMonthKey through endMonthKey
   const remainingMonths = Math.max(
     1,
-    periods.filter((p) => p.monthKey >= summary.currentMonthKey && p.status !== 'closed').length ||
-      planningDurationMonths
+    periods.filter(
+      (p) => p.monthKey >= summary.currentMonthKey && p.monthKey <= endMonthKey && p.status !== 'closed'
+    ).length || planningDurationMonths
   );
 
   const recommendedMonthlyMinor =

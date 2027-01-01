@@ -7,6 +7,7 @@
  */
 
 import { api } from './api.ts';
+import { auth } from './firebase.ts';
 import { computeBackupDiff, type BackupDiffSummary } from './backupDiffEngine.ts';
 import { getTodayDateString } from './dateTime.ts';
 
@@ -302,11 +303,27 @@ export function previewFullWorkspaceRestoreDryRun(
   };
 }
 
-export async function exportFullWorkspaceBackupJson(): Promise<{
+export async function exportFullWorkspaceBackupJson(options?: {
+  ownerUid?: string;
+  allowPartial?: boolean;
+}): Promise<{
   filename: string;
   localKeysCount: number;
   totalRecordsCount: number;
+  completenessStatus: 'complete' | 'incomplete';
+  unavailableCategories: string[];
 }> {
+  const unavailableCategories: string[] = [];
+  const fetchTracked = async <T,>(category: string, fn: () => Promise<T[]>): Promise<T[]> => {
+    try {
+      const res = await fn();
+      return Array.isArray(res) ? res : [];
+    } catch {
+      unavailableCategories.push(category);
+      return [];
+    }
+  };
+
   const [
     tasks,
     incomes,
@@ -320,20 +337,31 @@ export async function exportFullWorkspaceBackupJson(): Promise<{
     studyTopics,
     studyExams,
   ] = await Promise.all([
-    api.getTasks().catch(() => []),
-    api.getIncomes().catch(() => []),
-    api.getExpenses().catch(() => []),
-    api.getBills('ALL').catch(() => []),
-    api.getEnvelopes().catch(() => []),
-    api.getSubscriptions().catch(() => []),
-    api.getHabits().catch(() => []),
-    api.getTimeBlocks().catch(() => []),
-    api.getStudySubjects().catch(() => []),
-    api.getStudyTopics().catch(() => []),
-    api.getStudyExams().catch(() => []),
+    fetchTracked('tasks', () => api.getTasks()),
+    fetchTracked('incomes', () => api.getIncomes()),
+    fetchTracked('expenses', () => api.getExpenses()),
+    fetchTracked('bills', () => api.getBills('ALL')),
+    fetchTracked('envelopes', () => api.getEnvelopes()),
+    fetchTracked('subscriptions', () => api.getSubscriptions()),
+    fetchTracked('habits', () => api.getHabits()),
+    fetchTracked('timeBlocks', () => api.getTimeBlocks()),
+    fetchTracked('studySubjects', () => api.getStudySubjects()),
+    fetchTracked('studyTopics', () => api.getStudyTopics()),
+    fetchTracked('studyExams', () => api.getStudyExams()),
   ]);
 
-  const fullApiBackup = await api.exportBackup().catch(() => null);
+  let fullApiBackup: Record<string, unknown> | null = null;
+  try {
+    fullApiBackup = (await api.exportBackup()) as unknown as Record<string, unknown>;
+  } catch {
+    unavailableCategories.push('fullApiBackup');
+  }
+
+  if (unavailableCategories.length > 0 && !options?.allowPartial) {
+    throw new Error(
+      `Backup aborted: failed to fetch ${unavailableCategories.join(', ')}. Please check your connection and retry.`
+    );
+  }
 
   const localStorageSnapshot: Record<string, string> = {};
   if (typeof window !== 'undefined' && window.localStorage) {
@@ -347,26 +375,38 @@ export async function exportFullWorkspaceBackupJson(): Promise<{
     }
   }
 
+  const exportedAt = new Date().toISOString();
+  const ownerUid = options?.ownerUid || auth.currentUser?.uid || 'guest';
+  const workspaceData: FullWorkspaceBackupPayload['workspaceData'] = {
+    tasks,
+    incomes,
+    expenses,
+    incomeTransactions: incomes,
+    expenseTransactions: expenses,
+    bills,
+    envelopes,
+    subscriptions,
+    habits,
+    timeBlocks,
+    studySubjects,
+    studyTopics,
+    studyExams,
+  };
+  const manifest = buildWorkspaceBackupManifest(
+    ownerUid,
+    localStorageSnapshot,
+    workspaceData,
+    unavailableCategories,
+    exportedAt
+  );
+
   const payload: FullWorkspaceBackupPayload = {
     schema: 'focusflow_full_backup_v2',
-    exportedAt: new Date().toISOString(),
+    exportedAt,
+    manifest,
     localStorageSnapshot,
-    ...(fullApiBackup ? { fullApiBackup: fullApiBackup as unknown as Record<string, unknown> } : {}),
-    workspaceData: {
-      tasks,
-      incomes,
-      expenses,
-      incomeTransactions: incomes,
-      expenseTransactions: expenses,
-      bills,
-      envelopes,
-      subscriptions,
-      habits,
-      timeBlocks,
-      studySubjects,
-      studyTopics,
-      studyExams,
-    },
+    ...(fullApiBackup ? { fullApiBackup } : {}),
+    workspaceData,
   };
 
   const json = JSON.stringify(payload, null, 2);
@@ -398,11 +438,14 @@ export async function exportFullWorkspaceBackupJson(): Promise<{
     filename,
     localKeysCount: Object.keys(localStorageSnapshot).length,
     totalRecordsCount,
+    completenessStatus: manifest.completenessStatus,
+    unavailableCategories,
   };
 }
 
 export async function restoreFullWorkspaceBackupJson(
-  jsonText: string
+  jsonText: string,
+  options?: { currentUid?: string; allowLegacyUnverified?: boolean }
 ): Promise<{ restoredLocalKeys: number; restoredRecords: number }> {
   let parsed: Partial<FullWorkspaceBackupPayload>;
   try {
@@ -410,8 +453,21 @@ export async function restoreFullWorkspaceBackupJson(
   } catch {
     throw new Error('Corrupt backup file: could not parse JSON.');
   }
-  if (parsed.schema !== 'focusflow_full_backup_v2' && !parsed.localStorageSnapshot && !parsed.workspaceData) {
-    throw new Error('Invalid FocusFlow backup file format.');
+  if (parsed.schema !== 'focusflow_full_backup_v2') {
+    throw new Error('Invalid FocusFlow backup file schema.');
+  }
+  const currentUid = options?.currentUid || auth.currentUser?.uid || 'guest';
+  const preview = previewFullWorkspaceBackupRestore(jsonText, currentUid);
+  if (!preview.valid) {
+    throw new Error(preview.errorReason || 'Backup validation failed.');
+  }
+  if (!parsed.manifest && !options?.allowLegacyUnverified) {
+    throw new Error('Backup is missing a verification manifest (checksum and owner metadata).');
+  }
+  if (parsed.manifest?.completenessStatus === 'incomplete') {
+    throw new Error(
+      `Refusing to restore incomplete backup (missing: ${(parsed.manifest.unavailableCategories || []).join(', ')}).`
+    );
   }
 
   let restoredLocalKeys = 0;

@@ -837,7 +837,7 @@ export const ExportCenterView: React.FC = () => {
               onClick={async () => {
                 setBackingUpAll(true);
                 try {
-                  const res = await exportFullWorkspaceBackupJson();
+                  const res = await exportFullWorkspaceBackupJson({ ownerUid: user?.id });
                   showToast(
                     `Saved full backup (${res.totalRecordsCount} records + ${res.localKeysCount} local hubs)!`,
                     'success'
@@ -864,7 +864,7 @@ export const ExportCenterView: React.FC = () => {
                 setRestoringAll(true);
                 try {
                   const text = await file.text();
-                  const res = await restoreFullWorkspaceBackupJson(text);
+                  const res = await restoreFullWorkspaceBackupJson(text, { currentUid: user?.id });
                   showToast(
                     `Restored ${res.restoredLocalKeys} local hubs & ${res.restoredRecords} records!`,
                     'success'

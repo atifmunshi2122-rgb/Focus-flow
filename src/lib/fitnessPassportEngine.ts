@@ -142,6 +142,9 @@ export function evaluateActivityStampUnlocks(
   }
 
   mergedHistory.sort((a, b) => b.recordedAt.localeCompare(a.recordedAt));
+  const chronological = [...mergedHistory].sort(
+    (a, b) => a.recordedAt.localeCompare(b.recordedAt) || a.id.localeCompare(b.id)
+  );
 
   const nextUnlocked: Record<string, ActivityStamp> = { ...collection.unlockedStamps };
   const newlyUnlocked: ActivityStamp[] = [];
@@ -153,12 +156,33 @@ export function evaluateActivityStampUnlocks(
 
     const progress = getStampProgress(def, mergedHistory, 0, customRoutineCount);
     if (progress >= def.targetCount) {
-      const sourceEntry =
-        mergedHistory.find((a) =>
+      let sourceEntry: PassportActivityEntry | null = null;
+      if (def.requiredDistinctSports) {
+        const seenSports = new Set<string>();
+        for (const a of chronological) {
+          if (a.sportId) {
+            seenSports.add(a.sportId);
+            if (seenSports.size >= def.targetCount) {
+              sourceEntry = a;
+              break;
+            }
+          }
+        }
+      } else if (def.requiredDistinctCategories) {
+        const seenCats = new Set<string>();
+        for (const a of chronological) {
+          seenCats.add(a.category);
+          if (seenCats.size >= def.targetCount) {
+            sourceEntry = a;
+            break;
+          }
+        }
+      } else {
+        const matching = chronological.filter((a) =>
           def.requiredSportId ? a.sportId === def.requiredSportId : a.category === def.category
-        ) ||
-        mergedHistory[0] ||
-        null;
+        );
+        sourceEntry = matching[def.targetCount - 1] || matching[matching.length - 1] || chronological[0] || null;
+      }
 
       const unlockedStamp: ActivityStamp = {
         ...def,

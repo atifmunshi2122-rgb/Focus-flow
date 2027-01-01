@@ -127,9 +127,11 @@ socialRouter.get('/social/overview', (req: Request, res: Response) => {
       return false;
     }
     if (socialService.isBlockedBetween(db, userId, s.hostId)) return false;
+    if (s.squadId) {
+      return mySquadIds.has(s.squadId);
+    }
     if (s.hostId === userId) return true;
     if (Array.isArray(s.participantIds) && s.participantIds.includes(userId)) return true;
-    if (s.squadId) return mySquadIds.has(s.squadId);
     return acceptedFriendIds.has(s.hostId);
   });
   res.json({

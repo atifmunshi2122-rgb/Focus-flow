@@ -288,6 +288,7 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
   const [rejectReason, setRejectReason] = useState('');
   const [isRejectingWithdrawal, setIsRejectingWithdrawal] = useState(false);
   const seenWithdrawalStatusesRef = React.useRef<Record<string, string>>({});
+  const approvalRetryKeysRef = React.useRef<Record<string, string>>({});
 
   // Ratio Form
   const [ratioPreset, setRatioPreset] = useState<'50/50' | '60/40' | '70/30' | 'custom'>('50/50');
@@ -637,16 +638,25 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
   const handleApproveWithdrawal = async (req: VaultWithdrawalRequest) => {
     if (!currentSummary || activeWithdrawalActionId) return;
     setActiveWithdrawalActionId(req.id);
+    if (!approvalRetryKeysRef.current[req.id]) {
+      approvalRetryKeysRef.current[req.id] = `approve_${req.id}_${Date.now()}`;
+    }
+    const stableRequestId = approvalRetryKeysRef.current[req.id];
     try {
       const res = await api.approveVaultWithdrawalRequest(currentSummary.vault.id, req.id, {
-        requestId: `approve_${req.id}_${Date.now()}`,
+        requestId: stableRequestId,
       });
+      delete approvalRetryKeysRef.current[req.id];
       showToast(
         `Approved withdrawal of ${formatCurrency(req.amountPaise, currentSummary.vault.currency)}`,
         'success'
       );
       applySummaryUpdate(res.summary);
-    } catch (err) {
+    } catch (err: any) {
+      const status = err?.status;
+      if (status === 403 || status === 404 || status === 409) {
+        delete approvalRetryKeysRef.current[req.id];
+      }
       showToast(err instanceof Error ? err.message : 'Failed to approve withdrawal', 'error');
     } finally {
       setActiveWithdrawalActionId(null);

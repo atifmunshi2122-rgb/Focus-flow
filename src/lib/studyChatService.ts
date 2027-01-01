@@ -37,6 +37,38 @@ export interface ChatChannelRef {
   kind: ChatChannelKind;
   /** Squad ID (for kind === 'squad') or sorted `uidA__uidB` (for kind === 'dm') */
   id: string;
+  /** Shared squad ID authorizing a DM channel under Firestore rules */
+  squadId?: string;
+}
+
+const STUDY_CHAT_RATE_LIMIT_MAX = 8;
+const STUDY_CHAT_RATE_LIMIT_WINDOW_MS = 15_000;
+const senderRateHistory = new Map<string, number[]>();
+
+export function checkAndRecordStudyChatRateLimit(senderId: string, now = Date.now()): void {
+  const prev = senderRateHistory.get(senderId) || [];
+  const recent = prev.filter((ts) => now - ts < STUDY_CHAT_RATE_LIMIT_WINDOW_MS);
+  if (recent.length >= STUDY_CHAT_RATE_LIMIT_MAX) {
+    senderRateHistory.set(senderId, recent);
+    throw new Error('Rate limit exceeded. Please wait a few seconds before sending more messages.');
+  }
+  recent.push(now);
+  senderRateHistory.set(senderId, recent);
+}
+
+export function mergeAuthoritativeWithUnsyncedLocal(
+  remoteMessages: readonly StudyChatMessage[],
+  localMessages: readonly StudyChatMessage[]
+): StudyChatMessage[] {
+  const remoteIds = new Set(remoteMessages.map((m) => m.id));
+  const unsyncedLocal = localMessages.filter(
+    (m) =>
+      m &&
+      m.id &&
+      !remoteIds.has(m.id) &&
+      (m.syncStatus === 'pending' || m.syncStatus === 'failed')
+  );
+  return [...remoteMessages, ...unsyncedLocal].sort((a, b) => a.createdAt - b.createdAt);
 }
 
 export interface TypingUser {
@@ -200,13 +232,13 @@ export function subscribeStudyChatMessages(
         (snap) => {
           notifyChatSyncWarning(null);
           latestRemote = snap.docs
-            .map((d) => d.data() as StudyChatMessage)
+            .map((d) => ({ ...(d.data() as StudyChatMessage), syncStatus: 'synced' as const }))
             .filter((m) => Boolean(m?.id && m?.senderId));
-          // Treat authoritative Firestore snapshot as source of truth so deletions & clear-chat sync cleanly
-          latestLocal = latestRemote;
+          // Merge authoritative Firestore snapshot with any unsynced local pending/failed messages
+          latestLocal = mergeAuthoritativeWithUnsyncedLocal(latestRemote, latestLocal);
           if (typeof window !== 'undefined') {
             try {
-              window.localStorage.setItem(channelStorageKey(channel), JSON.stringify(latestRemote));
+              window.localStorage.setItem(channelStorageKey(channel), JSON.stringify(latestLocal));
             } catch {
               // ignore
             }
@@ -252,8 +284,12 @@ export async function sendStudyChatMessage(input: {
   }
 
   const now = Date.now();
+  checkAndRecordStudyChatRateLimit(input.senderId, now);
   const id = `msg_${now}_${Math.random().toString(36).slice(2, 8)}`;
-  const msg: StudyChatMessage = stripUndefined({
+  const willSyncCloud =
+    input.isAuthenticated !== false && Boolean(input.senderId) && !input.senderId.startsWith('usr_guest');
+
+  const cloudMsg: StudyChatMessage = stripUndefined({
     id,
     roomId: `${input.channel.kind}_${input.channel.id}`,
     squadId: input.channel.kind === 'squad' ? input.channel.id : undefined,
@@ -275,27 +311,76 @@ export async function sendStudyChatMessage(input: {
     createdAt: now,
   } as Record<string, unknown>) as unknown as StudyChatMessage;
 
+  const localMsg: StudyChatMessage = {
+    ...cloudMsg,
+    syncStatus: willSyncCloud ? 'pending' : 'synced',
+  };
+
   // Persist locally immediately so UI is instant even offline
   const existingLocal = readLocalMessages(input.channel);
-  writeLocalMessages(input.channel, [...existingLocal.filter((m) => m.id !== msg.id), msg]);
+  writeLocalMessages(input.channel, [...existingLocal.filter((m) => m.id !== localMsg.id), localMsg]);
 
   // Persist to Firestore if authenticated
-  if (input.isAuthenticated !== false && input.senderId && !input.senderId.startsWith('usr_guest')) {
+  if (willSyncCloud) {
     try {
+      if (input.channel.kind === 'dm' && input.channel.squadId) {
+        const parts = input.channel.id.split('__');
+        if (parts.length === 2) {
+          await setDoc(
+            doc(db, 'study_dms', input.channel.id),
+            {
+              participantUids: parts,
+              squadId: input.channel.squadId,
+              createdAt: new Date(now).toISOString(),
+              updatedAt: new Date(now).toISOString(),
+            },
+            { merge: true }
+          );
+        }
+      }
       const msgRef = doc(getFirestoreMessagesCollection(input.channel), id);
-      await setDoc(msgRef, msg);
+      await setDoc(msgRef, cloudMsg);
+      const syncedList = readLocalMessages(input.channel).map((m) =>
+        m.id === id ? { ...m, syncStatus: 'synced' as const, syncError: undefined } : m
+      );
+      writeLocalMessages(input.channel, syncedList);
       notifyChatSyncWarning(null);
-    } catch (err) {
+      return { ...cloudMsg, syncStatus: 'synced' };
+    } catch (err: any) {
+      const errText = err instanceof Error ? err.message : 'Failed to sync message to cloud';
+      const failedList = readLocalMessages(input.channel).map((m) =>
+        m.id === id ? { ...m, syncStatus: 'failed' as const, syncError: errText } : m
+      );
+      writeLocalMessages(input.channel, failedList);
       if (isFirestorePermissionError(err)) {
         notifyChatSyncWarning(
           'Cloud chat rules not deployed — message saved locally only (not visible on other devices).'
         );
       }
-      console.warn('[StudyChat] Firestore message write fell back to local storage:', err);
+      console.warn('[StudyChat] Firestore message write marked failed in local storage:', err);
+      return { ...cloudMsg, syncStatus: 'failed', syncError: errText };
     }
   }
 
-  return msg;
+  return localMsg;
+}
+
+export async function retryFailedStudyChatMessage(
+  channel: ChatChannelRef,
+  messageId: string
+): Promise<StudyChatMessage | null> {
+  const local = readLocalMessages(channel);
+  const target = local.find((m) => m.id === messageId);
+  if (!target) return null;
+  const { syncStatus: _s, syncError: _e, ...cleanMsg } = target;
+  const msgRef = doc(getFirestoreMessagesCollection(channel), messageId);
+  await setDoc(msgRef, stripUndefined(cleanMsg as Record<string, unknown>));
+  const updatedList = readLocalMessages(channel).map((m) =>
+    m.id === messageId ? { ...m, syncStatus: 'synced' as const, syncError: undefined } : m
+  );
+  writeLocalMessages(channel, updatedList);
+  notifyChatSyncWarning(null);
+  return { ...(cleanMsg as StudyChatMessage), syncStatus: 'synced' };
 }
 
 export async function toggleStudyChatReaction(input: {

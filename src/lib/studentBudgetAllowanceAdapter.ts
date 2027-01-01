@@ -4,17 +4,33 @@ import type {
   StudentBudgetPeriod,
   StudentDashboardSummary,
   StudentExpense,
+  StudentPlanningMetrics,
 } from '../types/studentBudget.ts';
 import type { MonthlyAllowanceLedger } from './monthlyAllowanceEngine.ts';
+import { auth } from './firebase.ts';
 import { studentBudgetApi } from './studentBudgetApi.ts';
 import { computePeriodSpendable } from './studentBudgetEngine.ts';
 
-const LINK_FLAG_KEY = 'ff_sb_allowance_link_connected';
-const LINK_CURRENCY_KEY = 'ff_sb_allowance_link_currency';
-const SYNC_QUEUE_KEY = 'ff_sb_ma_sync_queue_v1';
+const LINK_FLAG_KEY_PREFIX = 'ff_sb_allowance_link_connected';
+const LINK_CURRENCY_KEY_PREFIX = 'ff_sb_allowance_link_currency';
+const LINK_STUDENT_KEY_PREFIX = 'ff_sb_allowance_link_student';
+const SYNC_QUEUE_KEY_PREFIX = 'ff_sb_ma_sync_queue_v2';
+
+let activeAllowanceOwnerUid: string | null = null;
+
+function resolveOwnerScope(ownerUid?: string | null): string {
+  const uid = ownerUid || activeAllowanceOwnerUid || auth.currentUser?.uid || 'guest';
+  return uid.replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
+function scopedKey(prefix: string, ownerUid?: string | null): string {
+  return `${prefix}:${resolveOwnerScope(ownerUid)}`;
+}
 
 export interface QueuedAllowanceSyncOp {
   idempotencyKey: string;
+  ownerUid?: string;
+  studentId?: string;
   externalExpenseId: string;
   action: 'upsert' | 'delete';
   date?: string;
@@ -25,22 +41,33 @@ export interface QueuedAllowanceSyncOp {
   notes?: string;
 }
 
-export function setLocalAllowanceLinkFlag(connected: boolean, currencyCode?: CurrencyCode | null): void {
+export function setLocalAllowanceLinkFlag(
+  connected: boolean,
+  currencyCode?: CurrencyCode | null,
+  ownerUid?: string | null,
+  studentId?: string | null
+): void {
+  if (ownerUid) activeAllowanceOwnerUid = ownerUid;
   try {
-    localStorage.setItem(LINK_FLAG_KEY, connected ? '1' : '0');
+    localStorage.setItem(scopedKey(LINK_FLAG_KEY_PREFIX, ownerUid), connected ? '1' : '0');
     if (connected && currencyCode) {
-      localStorage.setItem(LINK_CURRENCY_KEY, currencyCode);
+      localStorage.setItem(scopedKey(LINK_CURRENCY_KEY_PREFIX, ownerUid), currencyCode);
     } else if (!connected) {
-      localStorage.removeItem(LINK_CURRENCY_KEY);
+      localStorage.removeItem(scopedKey(LINK_CURRENCY_KEY_PREFIX, ownerUid));
+    }
+    if (connected && studentId) {
+      localStorage.setItem(scopedKey(LINK_STUDENT_KEY_PREFIX, ownerUid), studentId);
+    } else if (!connected) {
+      localStorage.removeItem(scopedKey(LINK_STUDENT_KEY_PREFIX, ownerUid));
     }
   } catch {
     // ignore
   }
 }
 
-export function getLocalAllowanceLinkCurrency(): CurrencyCode | null {
+export function getLocalAllowanceLinkCurrency(ownerUid?: string | null): CurrencyCode | null {
   try {
-    const val = localStorage.getItem(LINK_CURRENCY_KEY);
+    const val = localStorage.getItem(scopedKey(LINK_CURRENCY_KEY_PREFIX, ownerUid));
     if (val === 'INR' || val === 'USD' || val === 'EUR' || val === 'GBP') return val;
     return null;
   } catch {
@@ -48,42 +75,62 @@ export function getLocalAllowanceLinkCurrency(): CurrencyCode | null {
   }
 }
 
-export function isLocalAllowanceLinkFlagSet(): boolean {
+export function getLocalAllowanceLinkStudentId(ownerUid?: string | null): string | null {
   try {
-    return localStorage.getItem(LINK_FLAG_KEY) === '1';
+    return localStorage.getItem(scopedKey(LINK_STUDENT_KEY_PREFIX, ownerUid)) || null;
+  } catch {
+    return null;
+  }
+}
+
+export function isLocalAllowanceLinkFlagSet(ownerUid?: string | null): boolean {
+  try {
+    return localStorage.getItem(scopedKey(LINK_FLAG_KEY_PREFIX, ownerUid)) === '1';
   } catch {
     return false;
   }
 }
 
-export function loadAllowanceSyncQueue(): QueuedAllowanceSyncOp[] {
+export function loadAllowanceSyncQueue(ownerUid?: string | null): QueuedAllowanceSyncOp[] {
   try {
-    const raw = localStorage.getItem(SYNC_QUEUE_KEY);
-    return raw ? (JSON.parse(raw) as QueuedAllowanceSyncOp[]) : [];
+    const raw = localStorage.getItem(scopedKey(SYNC_QUEUE_KEY_PREFIX, ownerUid));
+    const parsed = raw ? (JSON.parse(raw) as QueuedAllowanceSyncOp[]) : [];
+    const scope = resolveOwnerScope(ownerUid);
+    return parsed.filter((item) => !item.ownerUid || resolveOwnerScope(item.ownerUid) === scope);
   } catch {
     return [];
   }
 }
 
-function saveAllowanceSyncQueue(queue: QueuedAllowanceSyncOp[]): void {
+function saveAllowanceSyncQueue(queue: QueuedAllowanceSyncOp[], ownerUid?: string | null): void {
   try {
-    localStorage.setItem(SYNC_QUEUE_KEY, JSON.stringify(queue));
+    localStorage.setItem(scopedKey(SYNC_QUEUE_KEY_PREFIX, ownerUid), JSON.stringify(queue));
   } catch {
     // ignore
   }
 }
 
-export async function enqueueAndSyncAllowanceExpense(op: Omit<QueuedAllowanceSyncOp, 'idempotencyKey'>): Promise<void> {
-  if (!isLocalAllowanceLinkFlagSet()) return;
-  const resolvedCurrency = op.currencyCode || getLocalAllowanceLinkCurrency();
+export async function enqueueAndSyncAllowanceExpense(
+  op: Omit<QueuedAllowanceSyncOp, 'idempotencyKey'>
+): Promise<void> {
+  const ownerScope = resolveOwnerScope(op.ownerUid);
+  if (!isLocalAllowanceLinkFlagSet(ownerScope)) return;
+  const resolvedCurrency = op.currencyCode || getLocalAllowanceLinkCurrency(ownerScope);
   if (!resolvedCurrency) return;
+  const resolvedStudentId = op.studentId || getLocalAllowanceLinkStudentId(ownerScope) || undefined;
   const idempotencyKey =
     op.amountMinorUnits !== undefined
       ? `ma_sync_${op.action}_${op.externalExpenseId}_${op.amountMinorUnits}_${op.date ?? ''}`
       : `ma_sync_${op.action}_${op.externalExpenseId}_meta_${op.date ?? ''}_${op.categoryName ?? ''}_${op.description ?? ''}`;
-  const fullOp: QueuedAllowanceSyncOp = { ...op, currencyCode: resolvedCurrency, idempotencyKey };
+  const fullOp: QueuedAllowanceSyncOp = {
+    ...op,
+    ownerUid: ownerScope,
+    ...(resolvedStudentId ? { studentId: resolvedStudentId } : {}),
+    currencyCode: resolvedCurrency,
+    idempotencyKey,
+  };
   try {
-    await studentBudgetApi.syncAllowanceExpense(
+    const res = await studentBudgetApi.syncAllowanceExpense(
       {
         externalExpenseId: fullOp.externalExpenseId,
         action: fullOp.action,
@@ -96,22 +143,38 @@ export async function enqueueAndSyncAllowanceExpense(op: Omit<QueuedAllowanceSyn
       },
       fullOp.idempotencyKey
     );
+    if (!res?.synced) {
+      const q = loadAllowanceSyncQueue(ownerScope);
+      if (!q.some((item) => item.idempotencyKey === fullOp.idempotencyKey)) {
+        saveAllowanceSyncQueue([...q, fullOp], ownerScope);
+      }
+    }
   } catch {
-    const q = loadAllowanceSyncQueue();
+    const q = loadAllowanceSyncQueue(ownerScope);
     if (!q.some((item) => item.idempotencyKey === fullOp.idempotencyKey)) {
-      saveAllowanceSyncQueue([...q, fullOp]);
+      saveAllowanceSyncQueue([...q, fullOp], ownerScope);
     }
   }
 }
 
-export async function flushAllowanceSyncQueue(): Promise<number> {
-  const q = loadAllowanceSyncQueue();
+export async function flushAllowanceSyncQueue(
+  ownerUid?: string | null,
+  expectedStudentId?: string | null
+): Promise<number> {
+  if (expectedStudentId === null) return 0;
+  const ownerScope = resolveOwnerScope(ownerUid);
+  const q = loadAllowanceSyncQueue(ownerScope);
   if (q.length === 0) return 0;
   const remaining: QueuedAllowanceSyncOp[] = [];
   let flushed = 0;
   for (const op of q) {
+    if (expectedStudentId && op.studentId && op.studentId !== expectedStudentId) {
+      // Belongs to a different student profile; keep isolated instead of corrupting current profile
+      remaining.push(op);
+      continue;
+    }
     try {
-      await studentBudgetApi.syncAllowanceExpense(
+      const res = await studentBudgetApi.syncAllowanceExpense(
         {
           externalExpenseId: op.externalExpenseId,
           action: op.action,
@@ -124,12 +187,16 @@ export async function flushAllowanceSyncQueue(): Promise<number> {
         },
         op.idempotencyKey
       );
-      flushed += 1;
+      if (res?.synced) {
+        flushed += 1;
+      } else {
+        remaining.push(op);
+      }
     } catch {
       remaining.push(op);
     }
   }
-  saveAllowanceSyncQueue(remaining);
+  saveAllowanceSyncQueue(remaining, ownerScope);
   return flushed;
 }
 
@@ -237,6 +304,7 @@ export function buildSyncedAllowanceOverlay(params: {
   summary: StudentDashboardSummary | null;
   currentPeriod: StudentBudgetPeriod | null;
   studentExpenses: readonly StudentExpense[];
+  planningMetrics?: StudentPlanningMetrics | null;
   fundingSource?: string;
   baseLedger: MonthlyAllowanceLedger;
   baseExpenses: readonly ExpenseTransaction[];
@@ -245,7 +313,7 @@ export function buildSyncedAllowanceOverlay(params: {
   effectiveLedger: MonthlyAllowanceLedger;
   effectiveExpenses: ExpenseTransaction[];
 } {
-  const { link, summary, currentPeriod, studentExpenses, fundingSource, baseLedger, baseExpenses } = params;
+  const { link, summary, currentPeriod, studentExpenses, planningMetrics, fundingSource, baseLedger, baseExpenses } = params;
 
   if (!link || !link.connected || !summary || summary.student.id !== link.studentId) {
     return {
@@ -256,11 +324,18 @@ export function buildSyncedAllowanceOverlay(params: {
   }
 
   const monthKey = summary.currentMonthKey;
-  const baseMonthlyBudgetMinor = currentPeriod?.fundedAllocationMinor ?? summary.currentMonthFundedMinor;
-  const carryForwardMinor = currentPeriod?.beginningCarryForwardMinor ?? summary.currentMonthCarryForwardMinor;
-  const availableMonthlyBudgetMinor = currentPeriod
-    ? computePeriodSpendable(currentPeriod)
-    : summary.currentMonthSpendableMinor;
+  const isFullBalanceMode = summary.student.budgetMode === 'full_balance' && Boolean(planningMetrics);
+  const baseMonthlyBudgetMinor = isFullBalanceMode
+    ? planningMetrics!.recommendedMonthlyMinor
+    : (currentPeriod?.fundedAllocationMinor ?? summary.currentMonthFundedMinor);
+  const carryForwardMinor = isFullBalanceMode
+    ? 0
+    : (currentPeriod?.beginningCarryForwardMinor ?? summary.currentMonthCarryForwardMinor);
+  const availableMonthlyBudgetMinor = isFullBalanceMode
+    ? planningMetrics!.recommendedMonthlyMinor
+    : currentPeriod
+      ? computePeriodSpendable(currentPeriod)
+      : summary.currentMonthSpendableMinor;
 
   const context: SyncedAllowanceContext = {
     connected: true,

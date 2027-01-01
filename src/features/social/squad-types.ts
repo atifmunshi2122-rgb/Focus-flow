@@ -98,6 +98,8 @@ export interface StudyChatMessage {
   };
   createdAt: number;
   updatedAt?: number;
+  syncStatus?: 'synced' | 'pending' | 'failed';
+  syncError?: string;
   replyToId?: string;
   replyPreview?: {
     senderName: string;

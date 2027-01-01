@@ -3447,19 +3447,63 @@ service cloud.firestore {
           && parts.size() == 2
           && isValidId(parts[0])
           && isValidId(parts[1])
+          && parts[0] != parts[1]
           && (parts[0] == request.auth.uid || parts[1] == request.auth.uid);
       }
 
+      function isValidDmTimestamp(val) {
+        return (val is int && val >= 0)
+          || (val is timestamp)
+          || (isIsoDate(val) && val.size() <= 64);
+      }
+
+      function isSharedSquadMembers(squadId) {
+        let parts = dmRoomId.split('__');
+        return isValidId(squadId)
+          && exists(/databases/$(database)/documents/study_squads/$(squadId))
+          && (parts[0] in get(/databases/$(database)/documents/study_squads/$(squadId)).data.memberUids)
+          && (parts[1] in get(/databases/$(database)/documents/study_squads/$(squadId)).data.memberUids);
+      }
+
+      function isValidDmRoom(data) {
+        let parts = dmRoomId.split('__');
+        return data.keys().hasOnly(['participantUids', 'squadId', 'createdAt', 'updatedAt'])
+          && data.keys().hasAll(['participantUids', 'squadId'])
+          && data.participantUids is list
+          && data.participantUids.size() == 2
+          && (parts[0] in data.participantUids)
+          && (parts[1] in data.participantUids)
+          && (!('createdAt' in data) || isValidDmTimestamp(data.createdAt))
+          && (!('updatedAt' in data) || isValidDmTimestamp(data.updatedAt))
+          && isSharedSquadMembers(data.squadId);
+      }
+
+      function hasActiveDmRoom() {
+        return exists(/databases/$(database)/documents/study_dms/$(dmRoomId))
+          && ('squadId' in get(/databases/$(database)/documents/study_dms/$(dmRoomId)).data)
+          && isSharedSquadMembers(get(/databases/$(database)/documents/study_dms/$(dmRoomId)).data.squadId);
+      }
+
+      allow read: if isDmParticipant();
+      allow create: if isDmParticipant() && isValidDmRoom(request.resource.data);
+      allow update: if isDmParticipant()
+        && isValidDmRoom(request.resource.data)
+        && (!('createdAt' in resource.data) || request.resource.data.get('createdAt', null) == resource.data.createdAt);
+
       match /messages/{messageId} {
-        allow read: if isDmParticipant();
+        allow read: if isDmParticipant() && hasActiveDmRoom();
         allow create: if isDmParticipant()
+          && hasActiveDmRoom()
           && isValidStudyChatMessageCreate(request.resource.data, messageId, request.auth.uid);
         allow update: if isDmParticipant()
+          && hasActiveDmRoom()
           && (
             isValidStudyChatReactionUpdate(resource.data, request.resource.data, request.auth.uid)
             || isValidStudyChatSoftDelete(resource.data, request.resource.data, request.auth.uid)
           );
-        allow delete: if isDmParticipant() && resource.data.senderId == request.auth.uid;
+        allow delete: if isDmParticipant()
+          && hasActiveDmRoom()
+          && resource.data.senderId == request.auth.uid;
       }
 
       match /typing/{typingUid} {

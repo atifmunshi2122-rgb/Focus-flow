@@ -300,9 +300,15 @@ export async function applyDriveRestoreStrategy(params: {
       throw new Error(verified.error);
     }
 
+    const deletedIds = verified.envelope.payload.deletedIds || [];
+    const deletedSet = new Set(deletedIds);
+
     const validMemories: PersonalMemoryItem[] = [];
     let invalidRejected = 0;
     for (const raw of verified.envelope.payload.memories) {
+      if (typeof raw?.id === 'string' && deletedSet.has(raw.id)) {
+        continue;
+      }
       const check = validateRecordForWrite({
         authenticatedUid: params.authenticatedUid,
         recordType: 'memory',
@@ -314,8 +320,6 @@ export async function applyDriveRestoreStrategy(params: {
         invalidRejected += 1;
       }
     }
-    const deletedIds = verified.envelope.payload.deletedIds || [];
-    const deletedSet = new Set(deletedIds);
 
     const validLessons: LessonMemoryItem[] = [];
     for (const rawLesson of verified.envelope.payload.lessons || []) {

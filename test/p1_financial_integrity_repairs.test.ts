@@ -1,0 +1,242 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { StudentBudgetService } from '../server/services/studentBudgetService.ts';
+import {
+  StudentBudgetRepository,
+  clearMemoryStudentBudgetStore,
+} from '../server/repositories/studentBudgetRepository.ts';
+import { computePeriodSpendable, computeStudentPlanningMetrics } from '../src/lib/studentBudgetEngine.ts';
+import {
+  buildSyncedAllowanceOverlay,
+  flushAllowanceSyncQueue,
+  loadAllowanceSyncQueue,
+  setLocalAllowanceLinkFlag,
+} from '../src/lib/studentBudgetAllowanceAdapter.ts';
+import { dbService } from '../server/db.ts';
+
+function ensureLocalStorageMock() {
+  const store = new Map<string, string>();
+  (globalThis as any).localStorage = {
+    getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+    setItem: (k: string, v: string) => { store.set(k, String(v)); },
+    removeItem: (k: string) => { store.delete(k); },
+    clear: () => { store.clear(); },
+  };
+  return store;
+}
+
+test('P1 Fix 1 & 4: Student Personal Savings YES credits Monthly Allowance and both YES/NO reconcile to 0 diff', async () => {
+  clearMemoryStudentBudgetStore();
+  const svc = new StudentBudgetService(new StudentBudgetRepository({ forceMemory: true }));
+  const ownerUid = 'u_sav_rec_1';
+
+  const student = (
+    await svc.createProfile(ownerUid, 'id_p1', {
+      displayName: 'Savings Student',
+      currencyCode: 'INR',
+      timezone: 'Asia/Kolkata',
+    })
+  ).result;
+  await svc.recordReceipt(ownerUid, student.id, 'id_rcpt1', {
+    receivedAmountMinor: 1200_00,
+    oneTimeExpensesMinor: 0,
+    currencyCode: 'INR',
+    coverageMonths: 2,
+    coverageStartMonth: '2027-01',
+    allocationMode: 'equal',
+    receivedDate: '2027-01-01',
+    sourceLabel: 'Family',
+    note: 'Initial',
+  });
+
+  // Deposit ₹200 (20,000 minor) from 2027-01
+  await svc.recordSavingsMovement(ownerUid, student.id, 'id_dep1', {
+    periodId: '2027-01',
+    type: 'deposit',
+    amountMinorUnits: 200_00,
+    date: '2027-01-05',
+    note: 'Save 200',
+  });
+  let report = await svc.getStudentReport(ownerUid, student.id);
+  assert.equal(report.summary.savingsBalanceMinor, 200_00);
+  assert.equal(report.summary.reconciliationDiffMinor, 0);
+  const spendableBefore = computePeriodSpendable(report.periods.find((p) => p.monthKey === '2027-01')!);
+  assert.equal(spendableBefore, 600_00);
+
+  // Withdraw ₹100 WITH creditToMonthlyAllowance: true -> spendable increases by ₹100 to ₹700 and diff === 0
+  await svc.recordSavingsMovement(ownerUid, student.id, 'id_wdr_yes', {
+    periodId: '2027-01',
+    type: 'withdrawal',
+    creditToMonthlyAllowance: true,
+    amountMinorUnits: 100_00,
+    date: '2027-01-06',
+    note: 'YES [Added to Monthly Allowance]',
+  });
+  report = await svc.getStudentReport(ownerUid, student.id);
+  assert.equal(report.summary.savingsBalanceMinor, 100_00);
+  assert.equal(report.summary.reconciliationDiffMinor, 0);
+  const spendableAfterYes = computePeriodSpendable(report.periods.find((p) => p.monthKey === '2027-01')!);
+  assert.equal(spendableAfterYes, 700_00);
+
+  // Withdraw ₹50 WITHOUT creditToMonthlyAllowance -> spendable remains ₹700 and diff === 0
+  await svc.recordSavingsMovement(ownerUid, student.id, 'id_wdr_no', {
+    periodId: null,
+    type: 'withdrawal',
+    creditToMonthlyAllowance: false,
+    amountMinorUnits: 50_00,
+    date: '2027-01-07',
+    note: 'NO [Withdrawn without adding]',
+  });
+  report = await svc.getStudentReport(ownerUid, student.id);
+  assert.equal(report.summary.savingsBalanceMinor, 50_00);
+  assert.equal(report.summary.reconciliationDiffMinor, 0);
+  const spendableAfterNo = computePeriodSpendable(report.periods.find((p) => p.monthKey === '2027-01')!);
+  assert.equal(spendableAfterNo, 700_00);
+});
+
+test('P1 Fix 2: Offline allowance sync queue is UID-isolated and refuses flush when unlinked', async () => {
+  ensureLocalStorageMock();
+  setLocalAllowanceLinkFlag(true, 'INR', 'user_a', 'stu_a');
+  localStorage.setItem(
+    'ff_sb_ma_sync_queue_v2:user_a',
+    JSON.stringify([
+      {
+        idempotencyKey: 'k_a_1',
+        ownerUid: 'user_a',
+        studentId: 'stu_a',
+        externalExpenseId: 'exp_1',
+        action: 'upsert',
+        amountMinorUnits: 1000,
+        currencyCode: 'INR',
+      },
+    ])
+  );
+  assert.equal(loadAllowanceSyncQueue('user_a').length, 1);
+  assert.equal(loadAllowanceSyncQueue('user_b').length, 0);
+
+  // Unlinked user (expectedStudentId = null) must not flush or drop queue
+  const flushed = await flushAllowanceSyncQueue('user_a', null);
+  assert.equal(flushed, 0);
+  assert.equal(loadAllowanceSyncQueue('user_a').length, 1);
+});
+
+test('P1 Fix 3 & P2 Fix 8: Couple Vault blocks contribution reversal after withdrawal and blocks archiving with pending withdrawal', () => {
+  const ts = Date.now();
+  const uidA = `u_rev_a_${ts}`;
+  const uidB = `u_rev_b_${ts}`;
+  const vault = dbService.createJointVault(
+    { name: 'Reversal Guard Vault', targetPaise: 200_000, monthlyTargetPaise: 20_000, currency: 'INR' },
+    { id: uidA, name: 'A' }
+  );
+  const inv = dbService.createVaultInvitation(vault.id, { id: uidA, name: 'A' });
+  dbService.acceptVaultInvitation(inv.inviteCode, { id: uidB, name: 'B' });
+  const contrib = dbService.addVaultContribution(vault.id, { id: uidA, name: 'A' }, {
+    amountPaise: 100_000,
+    description: 'Deposit 1000',
+  });
+
+  // Partner A requests ₹800 withdrawal -> pending
+  const { request: wReq } = dbService.createVaultWithdrawalRequest(vault.id, { id: uidA, name: 'A' }, {
+    amountPaise: 80_000,
+    reason: 'Trip',
+  });
+
+  // Archiving while pending exists must fail with 409
+  assert.throws(
+    () => dbService.archiveVault(vault.id, uidA),
+    /pending withdrawal requests exist/i
+  );
+
+  // Reversing contribution while pending/approved withdrawal relies on it must fail
+  assert.throws(
+    () => dbService.reverseVaultContribution(vault.id, contrib.id, uidA, 'Test'),
+    /withdrawn or reserved/i
+  );
+
+  // Approve withdrawal -> still cannot reverse contribution
+  dbService.approveVaultWithdrawalRequest(vault.id, wReq.id, { id: uidB, name: 'B' });
+  assert.throws(
+    () => dbService.reverseVaultContribution(vault.id, contrib.id, uidA, 'Test'),
+    /withdrawn or reserved/i
+  );
+
+  // Now no pending requests remain -> archive succeeds
+  const archived = dbService.archiveVault(vault.id, uidA);
+  assert.equal(archived.status, 'archived');
+});
+
+test('P2 Fix 5, 6 & 7: Full Balance overlay, shortened plan duration metrics, and recurring commitment auto-scheduling', async () => {
+  clearMemoryStudentBudgetStore();
+  const svc = new StudentBudgetService(new StudentBudgetRepository({ forceMemory: true }));
+  const ownerUid = 'u_p2_fixes';
+
+  const student = (
+    await svc.createProfile(ownerUid, 'id_p2_prof', {
+      displayName: 'Full Balance Student',
+      currencyCode: 'INR',
+      timezone: 'Asia/Kolkata',
+      budgetMode: 'full_balance',
+    })
+  ).result;
+  await svc.recordReceipt(ownerUid, student.id, 'id_p2_rcpt', {
+    receivedAmountMinor: 6000_00,
+    oneTimeExpensesMinor: 0,
+    currencyCode: 'INR',
+    coverageMonths: 6,
+    coverageStartMonth: '2027-01',
+    allocationMode: 'equal',
+    receivedDate: '2027-01-01',
+    sourceLabel: 'Parents',
+    note: '6m plan',
+  });
+
+  // Shorten from 6 months to 3 months
+  await svc.reallocatePlanDuration(ownerUid, student.id, { coverageMonths: 3, startMonth: '2027-01' });
+  const report = await svc.getStudentReport(ownerUid, student.id);
+  const metrics = computeStudentPlanningMetrics({
+    summary: report.summary,
+    periods: report.periods,
+    commitments: report.commitments,
+    todayDate: '2027-01-01',
+  });
+  assert.equal(metrics.planningDurationMonths, 3);
+  assert.equal(metrics.planningEndDate, '2027-03-31');
+  assert.equal(metrics.recommendedMonthlyMinor, 2000_00);
+
+  // Full Balance overlay uses recommendedMonthlyMinor (2000_00)
+  const overlay = buildSyncedAllowanceOverlay({
+    link: {
+      ownerUid,
+      studentId: student.id,
+      studentName: 'Full Balance Student',
+      currencyCode: 'INR',
+      connected: true,
+      connectedAt: '2027-01-01T00:00:00.000Z',
+    },
+    summary: report.summary,
+    currentPeriod: report.summary.currentPeriod,
+    studentExpenses: report.expenses,
+    planningMetrics: metrics,
+    baseLedger: { activeMonthKey: '2027-01', deposits: [], closedMonths: {}, currencyCode: 'INR' } as any,
+    baseExpenses: [],
+  });
+  assert.equal(overlay.context?.availableMonthlyBudgetMinor, 2000_00);
+
+  // Recurring commitment auto-schedules next month unpaid commitment on pay
+  const cmt = (
+    await svc.createFixedCommitment(ownerUid, student.id, 'id_cmt_rec', {
+      title: 'Hostel Rent',
+      categoryName: 'Rent',
+      amountMinor: 500_00,
+      currencyCode: 'INR',
+      kind: 'recurring',
+      dueDate: '2027-01-05',
+    })
+  ).result;
+  await svc.payFixedCommitment(ownerUid, student.id, cmt.id, 'id_pay_cmt', { paidDate: '2027-01-05' });
+  const afterPay = await svc.getStudentReport(ownerUid, student.id);
+  const nextMonthUnpaid = afterPay.commitments.find(
+    (c) => c.title === 'Hostel Rent' && c.status === 'unpaid' && c.dueDate === '2027-02-05'
+  );
+  assert.ok(nextMonthUnpaid, 'Recurring fixed commitment must schedule next month unpaid installment');
+});
