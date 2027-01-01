@@ -245,6 +245,10 @@ export interface IncomeTransaction {
   notes: string;
   deletedAt?: string | null;
   createdAt: string;
+  sourceModule?: 'finance_os' | 'student_budget' | 'monthly_allowance';
+  sourceRecordId?: string;
+  sourceStudentId?: string;
+  sourceRevision?: number;
 }
 
 export type FinancialTransactionKind =
@@ -275,6 +279,10 @@ export interface ExpenseTransaction {
   notes: string;
   deletedAt?: string | null;
   createdAt: string;
+  sourceModule?: 'finance_os' | 'student_budget' | 'monthly_allowance';
+  sourceRecordId?: string;
+  sourceStudentId?: string;
+  sourceRevision?: number;
 }
 
 export interface SavingsGoal {
@@ -481,6 +489,12 @@ export interface FinanceSummaryData {
     incomePaise: number;
     expensePaise: number;
   }>;
+  integrationMeta?: {
+    studentBudgetExpensesIncluded: number;
+    studentBudgetReceiptsIncluded: number;
+    deduplicatedMaCount: number;
+    excludedMultiCurrencyProfiles: string[];
+  };
 }
 
 export type FinancialReportType =

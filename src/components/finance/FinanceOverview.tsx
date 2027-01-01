@@ -6,6 +6,7 @@ import { clientDataCache } from '../../lib/dataCache.ts';
 import { FinanceSummaryData } from '../../types/index.ts';
 import { formatCurrency } from '../../lib/currency.ts';
 import { getOrdinarySpendingPaise } from '../../lib/loanClassificationEngine.ts';
+import { loadUnifiedFinanceSnapshot } from '../../lib/unifiedFinanceLedger.ts';
 import { AnalyticsCharts } from './AnalyticsCharts.tsx';
 import { IncomeManager } from './IncomeManager.tsx';
 import { ExpenseManager } from './ExpenseManager.tsx';
@@ -86,7 +87,7 @@ type FinanceSubTab =
   | 'student_budgets';
 
 export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAction }) => {
-  const { currency, refreshKey, triggerRefresh, setTrashModalOpen, setCurrentTab } = useApp();
+  const { currency, settings, refreshKey, triggerRefresh, setTrashModalOpen, setCurrentTab } = useApp();
   const [subTab, setSubTab] = useState<FinanceSubTab>(() => {
     try {
       const requested = sessionStorage.getItem('focusflow_finance_initial_subtab');
@@ -218,37 +219,24 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
     }
     setLoadError(null);
 
-    Promise.all([
-      api.getFinanceSummary(f, start, end).catch(() => null),
-      api.getExpenses().catch(() => clientDataCache.getExpenses() || []),
-      api.getIncomes().catch(() => clientDataCache.getIncomes() || []),
-      api.getBills('ALL').catch(() => clientDataCache.getBills() || []),
-      api.getSubscriptions().catch(() => clientDataCache.getSubscriptions() || []),
-      api.getCategories().catch(() => clientDataCache.getCategories() || []),
-    ])
-      .then(([sum, exps, incs, billsRes, subsRes, catsRes]) => {
+    loadUnifiedFinanceSnapshot({
+      filter: f,
+      startDate: start,
+      endDate: end,
+      timezone: settings?.timezone,
+      currency,
+    })
+      .then((snap) => {
         // Discard out-of-order responses when user switched filters rapidly
         if (seq !== fetchSeqRef.current) return;
 
-        if (Array.isArray(billsRes)) setAllBills(billsRes);
-        if (Array.isArray(subsRes)) setAllSubscriptions(subsRes);
-        if (Array.isArray(catsRes)) setCategories(catsRes);
-        if (sum) {
-          setSummary(sum);
-          setIsStale(false);
-        } else if (!summaryRef.current) {
-          setLoadError('Failed to load financial summary. Please check your connection.');
-        } else {
-          setIsStale(true);
-        }
-        if (exps) {
-          setAllExpenses(exps);
-          clientDataCache.setExpenses(exps);
-        }
-        if (incs) {
-          setAllIncomes(incs);
-          clientDataCache.setIncomes(incs);
-        }
+        setAllBills(snap.ledger.bills);
+        setAllSubscriptions(snap.subscriptions);
+        setCategories(snap.categories);
+        setSummary(snap.summary);
+        setIsStale(false);
+        setAllExpenses(snap.ledger.expenses);
+        setAllIncomes(snap.ledger.incomes);
       })
       .catch((err) => {
         if (seq !== fetchSeqRef.current) return;
@@ -782,7 +770,7 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
             todayStr={getTodayDateString()}
             currency={currency}
           />
-          <BudgetSavingsManager showBudgets={true} showSavings={false} />
+          <BudgetSavingsManager showBudgets={true} showSavings={false} summaryOverride={summary} />
           <AnalyticsCharts data={summary} />
         </>
       ) : null}
@@ -897,6 +885,11 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
                             <span className="font-semibold text-[var(--ff-text-primary)] truncate">
                               {exp.description}
                             </span>
+                            {exp.sourceModule === 'student_budget' && (
+                              <span className="text-[10px] px-1.5 py-0.2 rounded bg-cyan-500/15 text-cyan-300 font-semibold shrink-0">
+                                Student Budget
+                              </span>
+                            )}
                             <span className="text-[10px] px-1.5 py-0.2 rounded bg-[var(--ff-surface-muted)] text-[var(--ff-text-muted)] uppercase shrink-0">
                               {exp.paymentMethod.replace('_', ' ')}
                             </span>

@@ -49,6 +49,7 @@ export function exportFinanceCsv(input: {
 }): void {
   const headers = [
     'Record Type',
+    'Source',
     'Date',
     'Title / Source',
     'Category',
@@ -62,6 +63,7 @@ export function exportFinanceCsv(input: {
       .filter((i) => !i.deletedAt)
       .map((i) => [
         'Income',
+        i.sourceModule === 'student_budget' ? 'Student Budget' : 'Finance OS',
         i.date,
         i.source,
         i.category,
@@ -74,6 +76,7 @@ export function exportFinanceCsv(input: {
       .filter((e) => !e.deletedAt)
       .map((e) => [
         e.type === 'fixed' ? 'Fixed Expense' : 'Variable Expense',
+        e.sourceModule === 'student_budget' ? 'Student Budget' : 'Finance OS',
         e.date,
         e.description,
         e.categoryName || e.categoryId,
@@ -86,6 +89,7 @@ export function exportFinanceCsv(input: {
       .filter((b) => !b.deletedAt)
       .map((b) => [
         'Bill',
+        b.id.startsWith('sb_') ? 'Student Budget' : 'Finance OS',
         b.dueDate,
         b.name,
         b.categoryName || b.categoryId,
@@ -431,14 +435,22 @@ export function exportSpecificFinancialReportCsv(input: SpecificReportInput): vo
       break;
     }
     case 'income': {
-      headers = ['Date', 'Source', 'Category', `Amount (${currencyCode})`, 'Notes'];
-      rows = activeIncomes.map((i) => [i.date, i.source, i.category, (i.amountPaise / 100).toFixed(2), i.notes || '']);
+      headers = ['Date', 'Source Module', 'Source', 'Category', `Amount (${currencyCode})`, 'Notes'];
+      rows = activeIncomes.map((i) => [
+        i.date,
+        i.sourceModule === 'student_budget' ? 'Student Budget' : 'Finance OS',
+        i.source,
+        i.category,
+        (i.amountPaise / 100).toFixed(2),
+        i.notes || '',
+      ]);
       break;
     }
     case 'expense': {
-      headers = ['Date', 'Description', 'Category', 'Type', 'Payment Method', `Amount (${currencyCode})`, 'Notes'];
+      headers = ['Date', 'Source Module', 'Description', 'Category', 'Type', 'Payment Method', `Amount (${currencyCode})`, 'Notes'];
       rows = activeExpenses.map((e) => [
         e.date,
+        e.sourceModule === 'student_budget' ? 'Student Budget' : 'Finance OS',
         e.description,
         e.categoryName || e.categoryId,
         e.type,

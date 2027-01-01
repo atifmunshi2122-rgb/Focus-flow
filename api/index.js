@@ -137,15 +137,6 @@ function getEndOfWeek(input = /* @__PURE__ */ new Date(), timezone = DEFAULT_TIM
   const d = String(base.getUTCDate()).padStart(2, "0");
   return `${y}-${m}-${d}`;
 }
-function getStartOfMonth(input = /* @__PURE__ */ new Date(), timezone = DEFAULT_TIMEZONE) {
-  const parts = getZonedDateParts(input, timezone);
-  return formatYmd(parts.year, parts.month, 1);
-}
-function getEndOfMonth(input = /* @__PURE__ */ new Date(), timezone = DEFAULT_TIMEZONE) {
-  const parts = getZonedDateParts(input, timezone);
-  const lastDay = getDaysInMonth(parts.year, parts.month);
-  return formatYmd(parts.year, parts.month, lastDay);
-}
 function addDays(dateStr, days) {
   const parsed = parseDateString(dateStr);
   if (!parsed) return dateStr;
@@ -9918,6 +9909,1346 @@ var init_vaultBackendService = __esm({
   }
 });
 
+// src/features/gamification/xp-calculator.ts
+function getXPForLevelGap(level) {
+  const safeLevel = Math.max(1, Math.floor(Number.isFinite(level) ? level : 1));
+  return BASE_XP_PER_LEVEL + (safeLevel - 1) * XP_STEP_PER_LEVEL;
+}
+function getTotalXPForLevel(level) {
+  const safeLevel = Math.max(1, Math.floor(Number.isFinite(level) ? level : 1));
+  const n = safeLevel - 1;
+  return n * BASE_XP_PER_LEVEL + n * (n - 1) / 2 * XP_STEP_PER_LEVEL;
+}
+function calculateLevel(totalXP) {
+  const safeXP = Math.max(0, Math.floor(Number.isFinite(totalXP) ? totalXP : 0));
+  let level = 1;
+  let remaining = safeXP;
+  while (remaining >= getXPForLevelGap(level)) {
+    remaining -= getXPForLevelGap(level);
+    level += 1;
+  }
+  return level;
+}
+function calculateXPProgress(totalXP) {
+  const safeXP = Math.max(0, Math.floor(Number.isFinite(totalXP) ? totalXP : 0));
+  const level = calculateLevel(safeXP);
+  const levelStartXP = getTotalXPForLevel(level);
+  const levelXPRequired = getXPForLevelGap(level);
+  const nextLevelXP = levelStartXP + levelXPRequired;
+  const currentLevelXP = safeXP - levelStartXP;
+  const progressPercent = Math.min(
+    100,
+    Math.max(0, Math.round(currentLevelXP / levelXPRequired * 1e3) / 10)
+  );
+  return {
+    totalXP: safeXP,
+    level,
+    currentLevelXP,
+    nextLevelXP,
+    levelXPRequired,
+    progressPercent
+  };
+}
+function calculateFocusSessionXP(durationMinutes) {
+  const safeMins = Math.floor(Math.max(0, Number.isFinite(durationMinutes) ? durationMinutes : 0));
+  if (safeMins < 5) return 0;
+  return safeMins;
+}
+function calculateStudySessionXP(durationMinutes) {
+  const safeMins = Math.floor(Math.max(0, Number.isFinite(durationMinutes) ? durationMinutes : 0));
+  if (safeMins < 1) return 0;
+  return safeMins;
+}
+var BASE_XP_PER_LEVEL, XP_STEP_PER_LEVEL;
+var init_xp_calculator = __esm({
+  "src/features/gamification/xp-calculator.ts"() {
+    BASE_XP_PER_LEVEL = 500;
+    XP_STEP_PER_LEVEL = 250;
+  }
+});
+
+// src/features/gamification/reward-config.ts
+var XP_REWARDS, STREAK_REWARDS, UNIFIED_EXTRA_XP_REWARDS, PRESET_WORKOUT_XP, CUSTOM_WORKOUT_RATES, ACHIEVEMENT_CATALOG;
+var init_reward_config = __esm({
+  "src/features/gamification/reward-config.ts"() {
+    XP_REWARDS = {
+      task_completion: 10,
+      focus_session: 20,
+      topic_completion: 30,
+      daily_goal: 25,
+      streak: 30,
+      achievement: 50
+    };
+    STREAK_REWARDS = {
+      3: 30,
+      7: 75,
+      30: 300
+    };
+    UNIFIED_EXTRA_XP_REWARDS = {
+      study_revision: 10,
+      habit_completion: 5,
+      pomodoro_daily_4_bonus: 25,
+      habit_daily_cap: 100,
+      health_daily_cap: 260,
+      double_xp_active_minutes: 30
+    };
+    PRESET_WORKOUT_XP = {
+      strength: 40,
+      home: 15,
+      cardio: 25,
+      mobility: 5,
+      recovery: 0
+    };
+    CUSTOM_WORKOUT_RATES = {
+      push_up: 0.8,
+      squat: 0.6,
+      sit_up: 0.6,
+      pull_up: 1.5,
+      lunge: 0.5,
+      burpee: 1.2,
+      jumping_jack: 0.25,
+      mountain_climber: 0.2,
+      plank_sec: 0.1,
+      wall_sit_sec: 0.1,
+      stretching_min: 0.5,
+      yoga_min: 0.5,
+      running_km: 10,
+      cycling_km: 3,
+      walking_km: 2
+    };
+    ACHIEVEMENT_CATALOG = [
+      // ── 1. TASKS (12) ──────────────────────────────────────────────────────────
+      {
+        id: "first_step",
+        title: "First Step",
+        description: "Complete your first study or productivity task",
+        icon: "\u{1F331}",
+        category: "tasks",
+        rarity: "common",
+        requirement: 1,
+        rewardXP: 25,
+        metric: "completed_tasks"
+      },
+      {
+        id: "task_trio",
+        title: "Momentum Spark",
+        description: "Complete 3 tasks cleanly",
+        icon: "\u2705",
+        category: "tasks",
+        rarity: "common",
+        requirement: 3,
+        rewardXP: 30,
+        metric: "completed_tasks"
+      },
+      {
+        id: "task_five",
+        title: "Daily Finisher",
+        description: "Complete 5 tracked tasks",
+        icon: "\u2705",
+        category: "tasks",
+        rarity: "common",
+        requirement: 5,
+        rewardXP: 35,
+        metric: "completed_tasks"
+      },
+      {
+        id: "getting_started",
+        title: "Getting Started",
+        description: "Complete 10 tasks",
+        icon: "\u2705",
+        category: "tasks",
+        rarity: "rare",
+        requirement: 10,
+        rewardXP: 50,
+        metric: "completed_tasks"
+      },
+      {
+        id: "task_25",
+        title: "Task Tactician",
+        description: "Complete 25 tasks across your workspace",
+        icon: "\u2705",
+        category: "tasks",
+        rarity: "rare",
+        requirement: 25,
+        rewardXP: 75,
+        metric: "completed_tasks"
+      },
+      {
+        id: "task_50",
+        title: "Execution Engine",
+        description: "Complete 50 tasks",
+        icon: "\u2705",
+        category: "tasks",
+        rarity: "rare",
+        requirement: 50,
+        rewardXP: 110,
+        metric: "completed_tasks"
+      },
+      {
+        id: "task_75",
+        title: "Checklist Commander",
+        description: "Complete 75 tasks",
+        icon: "\u2705",
+        category: "tasks",
+        rarity: "epic",
+        requirement: 75,
+        rewardXP: 140,
+        metric: "completed_tasks"
+      },
+      {
+        id: "task_100",
+        title: "Centurion Operator",
+        description: "Complete 100 tasks",
+        icon: "\u2705",
+        category: "tasks",
+        rarity: "epic",
+        requirement: 100,
+        rewardXP: 180,
+        metric: "completed_tasks"
+      },
+      {
+        id: "task_150",
+        title: "Relentless Executor",
+        description: "Complete 150 tasks",
+        icon: "\u2705",
+        category: "tasks",
+        rarity: "epic",
+        requirement: 150,
+        rewardXP: 220,
+        metric: "completed_tasks"
+      },
+      {
+        id: "task_250",
+        title: "Productivity Architect",
+        description: "Complete 250 tasks",
+        icon: "\u2705",
+        category: "tasks",
+        rarity: "epic",
+        requirement: 250,
+        rewardXP: 300,
+        metric: "completed_tasks"
+      },
+      {
+        id: "task_500",
+        title: "Master of Delivery",
+        description: "Complete 500 tasks",
+        icon: "\u{1F451}",
+        category: "tasks",
+        rarity: "legendary",
+        requirement: 500,
+        rewardXP: 450,
+        metric: "completed_tasks"
+      },
+      {
+        id: "task_1000",
+        title: "Thousand-Task Titan",
+        description: "Complete 1,000 lifetime tasks",
+        icon: "\u{1F451}",
+        category: "tasks",
+        rarity: "legendary",
+        requirement: 1e3,
+        rewardXP: 750,
+        metric: "completed_tasks"
+      },
+      // ── 2. FOCUS SESSIONS (12) ─────────────────────────────────────────────────
+      {
+        id: "focus_first",
+        title: "First Deep Block",
+        description: "Complete your very first verified focus session",
+        icon: "\u23F1\uFE0F",
+        category: "focus",
+        rarity: "common",
+        requirement: 1,
+        rewardXP: 25,
+        metric: "completed_sessions"
+      },
+      {
+        id: "focus_beginner",
+        title: "Focus Beginner",
+        description: "Complete 5 verified focus sessions",
+        icon: "\u23F1\uFE0F",
+        category: "focus",
+        rarity: "common",
+        requirement: 5,
+        rewardXP: 50,
+        metric: "completed_sessions"
+      },
+      {
+        id: "focus_10",
+        title: "Locked In",
+        description: "Complete 10 verified focus sessions",
+        icon: "\u23F1\uFE0F",
+        category: "focus",
+        rarity: "common",
+        requirement: 10,
+        rewardXP: 65,
+        metric: "completed_sessions"
+      },
+      {
+        id: "focus_20",
+        title: "Flow Builder",
+        description: "Complete 20 verified focus sessions",
+        icon: "\u{1F3AF}",
+        category: "focus",
+        rarity: "rare",
+        requirement: 20,
+        rewardXP: 90,
+        metric: "completed_sessions"
+      },
+      {
+        id: "focus_35",
+        title: "Deep Work Adept",
+        description: "Complete 35 verified focus sessions",
+        icon: "\u{1F3AF}",
+        category: "focus",
+        rarity: "rare",
+        requirement: 35,
+        rewardXP: 120,
+        metric: "completed_sessions"
+      },
+      {
+        id: "focus_master",
+        title: "Focus Master",
+        description: "Complete 50 verified focus sessions",
+        icon: "\u{1F3AF}",
+        category: "focus",
+        rarity: "epic",
+        requirement: 50,
+        rewardXP: 150,
+        metric: "completed_sessions"
+      },
+      {
+        id: "focus_75",
+        title: "Concentration Specialist",
+        description: "Complete 75 verified focus sessions",
+        icon: "\u{1F3AF}",
+        category: "focus",
+        rarity: "epic",
+        requirement: 75,
+        rewardXP: 190,
+        metric: "completed_sessions"
+      },
+      {
+        id: "focus_100",
+        title: "Century Pomodoro",
+        description: "Complete 100 verified focus sessions",
+        icon: "\u{1F3AF}",
+        category: "focus",
+        rarity: "epic",
+        requirement: 100,
+        rewardXP: 240,
+        metric: "completed_sessions"
+      },
+      {
+        id: "focus_150",
+        title: "Monk Mode Initiate",
+        description: "Complete 150 verified focus sessions",
+        icon: "\u{1F3AF}",
+        category: "focus",
+        rarity: "epic",
+        requirement: 150,
+        rewardXP: 300,
+        metric: "completed_sessions"
+      },
+      {
+        id: "focus_250",
+        title: "Quarter-Thousand Scholar",
+        description: "Complete 250 verified focus sessions",
+        icon: "\u{1F451}",
+        category: "focus",
+        rarity: "legendary",
+        requirement: 250,
+        rewardXP: 400,
+        metric: "completed_sessions"
+      },
+      {
+        id: "focus_500",
+        title: "Iron Focus Sovereign",
+        description: "Complete 500 verified focus sessions",
+        icon: "\u{1F451}",
+        category: "focus",
+        rarity: "legendary",
+        requirement: 500,
+        rewardXP: 600,
+        metric: "completed_sessions"
+      },
+      {
+        id: "focus_1000",
+        title: "Grandmaster of Flow",
+        description: "Complete 1,000 verified focus sessions",
+        icon: "\u{1F451}",
+        category: "focus",
+        rarity: "legendary",
+        requirement: 1e3,
+        rewardXP: 1e3,
+        metric: "completed_sessions"
+      },
+      // ── 3. DEEP FOCUS TIME (12) ────────────────────────────────────────────────
+      {
+        id: "mins_30",
+        title: "Half-Hour Sprint",
+        description: "Accumulate 30 minutes of verified focus time",
+        icon: "\u23F1\uFE0F",
+        category: "focus",
+        rarity: "common",
+        requirement: 30,
+        rewardXP: 20,
+        metric: "total_focus_minutes"
+      },
+      {
+        id: "mins_60",
+        title: "First Full Hour",
+        description: "Accumulate 1 hour (60 min) of verified focus time",
+        icon: "\u23F1\uFE0F",
+        category: "focus",
+        rarity: "common",
+        requirement: 60,
+        rewardXP: 30,
+        metric: "total_focus_minutes"
+      },
+      {
+        id: "mins_180",
+        title: "Three-Hour Foundation",
+        description: "Accumulate 3 hours (180 min) of verified focus time",
+        icon: "\u23F1\uFE0F",
+        category: "focus",
+        rarity: "common",
+        requirement: 180,
+        rewardXP: 45,
+        metric: "total_focus_minutes"
+      },
+      {
+        id: "mins_300",
+        title: "Five-Hour Club",
+        description: "Accumulate 5 hours (300 min) of verified focus time",
+        icon: "\u23F1\uFE0F",
+        category: "focus",
+        rarity: "rare",
+        requirement: 300,
+        rewardXP: 65,
+        metric: "total_focus_minutes"
+      },
+      {
+        id: "mins_600",
+        title: "Ten-Hour Grinder",
+        description: "Accumulate 10 hours (600 min) of verified focus time",
+        icon: "\u23F1\uFE0F",
+        category: "focus",
+        rarity: "rare",
+        requirement: 600,
+        rewardXP: 100,
+        metric: "total_focus_minutes"
+      },
+      {
+        id: "mins_1500",
+        title: "25-Hour Scholar",
+        description: "Accumulate 25 hours (1,500 min) of deep focus",
+        icon: "\u{1F3AF}",
+        category: "focus",
+        rarity: "rare",
+        requirement: 1500,
+        rewardXP: 150,
+        metric: "total_focus_minutes"
+      },
+      {
+        id: "mins_3000",
+        title: "50-Hour Deep Worker",
+        description: "Accumulate 50 hours (3,000 min) of deep focus",
+        icon: "\u{1F3AF}",
+        category: "focus",
+        rarity: "epic",
+        requirement: 3e3,
+        rewardXP: 220,
+        metric: "total_focus_minutes"
+      },
+      {
+        id: "mins_6000",
+        title: "100-Hour Centurion",
+        description: "Accumulate 100 hours (6,000 min) of deep focus",
+        icon: "\u{1F3AF}",
+        category: "focus",
+        rarity: "epic",
+        requirement: 6e3,
+        rewardXP: 320,
+        metric: "total_focus_minutes"
+      },
+      {
+        id: "mins_12000",
+        title: "200-Hour Virtuoso",
+        description: "Accumulate 200 hours (12,000 min) of deep focus",
+        icon: "\u{1F451}",
+        category: "focus",
+        rarity: "epic",
+        requirement: 12e3,
+        rewardXP: 450,
+        metric: "total_focus_minutes"
+      },
+      {
+        id: "mins_18000",
+        title: "300-Hour Strategist",
+        description: "Accumulate 300 hours (18,000 min) of deep focus",
+        icon: "\u{1F451}",
+        category: "focus",
+        rarity: "legendary",
+        requirement: 18e3,
+        rewardXP: 550,
+        metric: "total_focus_minutes"
+      },
+      {
+        id: "mins_30000",
+        title: "500-Hour Luminary",
+        description: "Accumulate 500 hours (30,000 min) of deep focus",
+        icon: "\u{1F451}",
+        category: "focus",
+        rarity: "legendary",
+        requirement: 3e4,
+        rewardXP: 750,
+        metric: "total_focus_minutes"
+      },
+      {
+        id: "mins_60000",
+        title: "1,000-Hour Legend",
+        description: "Accumulate 1,000 hours (60,000 min) of deep focus",
+        icon: "\u{1F451}",
+        category: "focus",
+        rarity: "legendary",
+        requirement: 6e4,
+        rewardXP: 1200,
+        metric: "total_focus_minutes"
+      },
+      // ── 4. FOCUS SPECIALTIES: NIGHT OWL, EARLY BIRD, DEEP BLOCKS (16) ──────────
+      {
+        id: "night_owl",
+        title: "Night Owl",
+        description: "Complete a verified focus session between 10 PM and 4 AM",
+        icon: "\u{1F989}",
+        category: "focus",
+        rarity: "rare",
+        requirement: 1,
+        rewardXP: 40,
+        metric: "night_owl_sessions"
+      },
+      {
+        id: "night_owl_5",
+        title: "Midnight Scholar",
+        description: "Complete 5 late-night focus sessions (10 PM \u2013 4 AM)",
+        icon: "\u{1F989}",
+        category: "focus",
+        rarity: "rare",
+        requirement: 5,
+        rewardXP: 70,
+        metric: "night_owl_sessions"
+      },
+      {
+        id: "night_owl_15",
+        title: "Nocturnal Grinder",
+        description: "Complete 15 late-night focus sessions",
+        icon: "\u{1F989}",
+        category: "focus",
+        rarity: "epic",
+        requirement: 15,
+        rewardXP: 120,
+        metric: "night_owl_sessions"
+      },
+      {
+        id: "night_owl_30",
+        title: "Moonlight Strategist",
+        description: "Complete 30 late-night focus sessions",
+        icon: "\u{1F989}",
+        category: "focus",
+        rarity: "epic",
+        requirement: 30,
+        rewardXP: 180,
+        metric: "night_owl_sessions"
+      },
+      {
+        id: "night_owl_50",
+        title: "Phantom of the Library",
+        description: "Complete 50 late-night focus sessions",
+        icon: "\u{1F989}",
+        category: "focus",
+        rarity: "legendary",
+        requirement: 50,
+        rewardXP: 260,
+        metric: "night_owl_sessions"
+      },
+      {
+        id: "night_owl_100",
+        title: "Sovereign of the Night",
+        description: "Complete 100 late-night focus sessions",
+        icon: "\u{1F989}",
+        category: "focus",
+        rarity: "legendary",
+        requirement: 100,
+        rewardXP: 420,
+        metric: "night_owl_sessions"
+      },
+      {
+        id: "early_bird",
+        title: "Early Bird",
+        description: "Complete a verified focus session between 5 AM and 8 AM",
+        icon: "\u{1F305}",
+        category: "focus",
+        rarity: "rare",
+        requirement: 1,
+        rewardXP: 40,
+        metric: "early_bird_sessions"
+      },
+      {
+        id: "early_bird_5",
+        title: "Sunrise Starter",
+        description: "Complete 5 early-morning focus sessions (5 AM \u2013 8 AM)",
+        icon: "\u{1F305}",
+        category: "focus",
+        rarity: "rare",
+        requirement: 5,
+        rewardXP: 70,
+        metric: "early_bird_sessions"
+      },
+      {
+        id: "early_bird_15",
+        title: "Dawn Disciplinarian",
+        description: "Complete 15 early-morning focus sessions",
+        icon: "\u{1F305}",
+        category: "focus",
+        rarity: "epic",
+        requirement: 15,
+        rewardXP: 120,
+        metric: "early_bird_sessions"
+      },
+      {
+        id: "early_bird_30",
+        title: "Morning Architect",
+        description: "Complete 30 early-morning focus sessions",
+        icon: "\u{1F305}",
+        category: "focus",
+        rarity: "epic",
+        requirement: 30,
+        rewardXP: 180,
+        metric: "early_bird_sessions"
+      },
+      {
+        id: "early_bird_50",
+        title: "First-Light Champion",
+        description: "Complete 50 early-morning focus sessions",
+        icon: "\u{1F305}",
+        category: "focus",
+        rarity: "legendary",
+        requirement: 50,
+        rewardXP: 260,
+        metric: "early_bird_sessions"
+      },
+      {
+        id: "early_bird_100",
+        title: "Solar Grandmaster",
+        description: "Complete 100 early-morning focus sessions",
+        icon: "\u{1F305}",
+        category: "focus",
+        rarity: "legendary",
+        requirement: 100,
+        rewardXP: 420,
+        metric: "early_bird_sessions"
+      },
+      {
+        id: "deep_block_1",
+        title: "Deep Dive Initiate",
+        description: "Complete a single focus session of 45 minutes or longer",
+        icon: "\u{1F3AF}",
+        category: "focus",
+        rarity: "common",
+        requirement: 1,
+        rewardXP: 35,
+        metric: "long_focus_sessions"
+      },
+      {
+        id: "deep_block_5",
+        title: "Endurance Thinker",
+        description: "Complete 5 focus sessions of 45+ minutes",
+        icon: "\u{1F3AF}",
+        category: "focus",
+        rarity: "rare",
+        requirement: 5,
+        rewardXP: 80,
+        metric: "long_focus_sessions"
+      },
+      {
+        id: "deep_block_15",
+        title: "Ultra-Focus Specialist",
+        description: "Complete 15 focus sessions of 45+ minutes",
+        icon: "\u{1F3AF}",
+        category: "focus",
+        rarity: "epic",
+        requirement: 15,
+        rewardXP: 150,
+        metric: "long_focus_sessions"
+      },
+      {
+        id: "deep_block_50",
+        title: "Marathon Mind",
+        description: "Complete 50 focus sessions of 45+ minutes",
+        icon: "\u{1F451}",
+        category: "focus",
+        rarity: "legendary",
+        requirement: 50,
+        rewardXP: 320,
+        metric: "long_focus_sessions"
+      },
+      // ── 5. STUDY STREAKS (10) ──────────────────────────────────────────────────
+      {
+        id: "streak_2",
+        title: "Back-to-Back",
+        description: "Maintain a 2-day study streak",
+        icon: "\u{1F525}",
+        category: "streaks",
+        rarity: "common",
+        requirement: 2,
+        rewardXP: 20,
+        metric: "streak_days"
+      },
+      {
+        id: "streak_3",
+        title: "Three-Day Cadence",
+        description: "Maintain a 3-day study streak",
+        icon: "\u{1F525}",
+        category: "streaks",
+        rarity: "common",
+        requirement: 3,
+        rewardXP: 35,
+        metric: "streak_days"
+      },
+      {
+        id: "streak_5",
+        title: "Workweek Rhythm",
+        description: "Maintain a 5-day study streak",
+        icon: "\u{1F525}",
+        category: "streaks",
+        rarity: "common",
+        requirement: 5,
+        rewardXP: 50,
+        metric: "streak_days"
+      },
+      {
+        id: "consistent_learner",
+        title: "Consistent Learner",
+        description: "Maintain a 7-day study streak",
+        icon: "\u{1F525}",
+        category: "streaks",
+        rarity: "rare",
+        requirement: 7,
+        rewardXP: 75,
+        metric: "streak_days"
+      },
+      {
+        id: "streak_14",
+        title: "Fortnight Focus",
+        description: "Maintain a 14-day study streak",
+        icon: "\u{1F525}",
+        category: "streaks",
+        rarity: "rare",
+        requirement: 14,
+        rewardXP: 130,
+        metric: "streak_days"
+      },
+      {
+        id: "streak_21",
+        title: "Habit Forged",
+        description: "Maintain a 21-day study streak",
+        icon: "\u{1F525}",
+        category: "streaks",
+        rarity: "epic",
+        requirement: 21,
+        rewardXP: 200,
+        metric: "streak_days"
+      },
+      {
+        id: "study_warrior",
+        title: "Study Warrior",
+        description: "Maintain a 30-day study streak",
+        icon: "\u2694\uFE0F",
+        category: "streaks",
+        rarity: "epic",
+        requirement: 30,
+        rewardXP: 300,
+        metric: "streak_days"
+      },
+      {
+        id: "streak_60",
+        title: "Two-Month Iron Will",
+        description: "Maintain a 60-day study streak",
+        icon: "\u2694\uFE0F",
+        category: "streaks",
+        rarity: "epic",
+        requirement: 60,
+        rewardXP: 450,
+        metric: "streak_days"
+      },
+      {
+        id: "streak_100",
+        title: "Century Streak",
+        description: "Maintain a 100-day study streak",
+        icon: "\u{1F451}",
+        category: "streaks",
+        rarity: "legendary",
+        requirement: 100,
+        rewardXP: 700,
+        metric: "streak_days"
+      },
+      {
+        id: "streak_365",
+        title: "Unbroken Year",
+        description: "Maintain a 365-day study streak",
+        icon: "\u{1F451}",
+        category: "streaks",
+        rarity: "legendary",
+        requirement: 365,
+        rewardXP: 1500,
+        metric: "streak_days"
+      },
+      // ── 6. ACTIVE STUDY DAYS (8) ───────────────────────────────────────────────
+      {
+        id: "active_3",
+        title: "Showing Up",
+        description: "Record XP activity on 3 different days",
+        icon: "\u{1F4C5}",
+        category: "streaks",
+        rarity: "common",
+        requirement: 3,
+        rewardXP: 25,
+        metric: "active_days"
+      },
+      {
+        id: "active_7",
+        title: "Active Week",
+        description: "Record XP activity on 7 different days",
+        icon: "\u{1F4C5}",
+        category: "streaks",
+        rarity: "common",
+        requirement: 7,
+        rewardXP: 45,
+        metric: "active_days"
+      },
+      {
+        id: "active_15",
+        title: "Half-Month Presence",
+        description: "Record XP activity on 15 different days",
+        icon: "\u{1F4C5}",
+        category: "streaks",
+        rarity: "rare",
+        requirement: 15,
+        rewardXP: 75,
+        metric: "active_days"
+      },
+      {
+        id: "active_30",
+        title: "Monthly Regular",
+        description: "Record XP activity on 30 different days",
+        icon: "\u{1F4C5}",
+        category: "streaks",
+        rarity: "rare",
+        requirement: 30,
+        rewardXP: 120,
+        metric: "active_days"
+      },
+      {
+        id: "active_60",
+        title: "Semester Veteran",
+        description: "Record XP activity on 60 different days",
+        icon: "\u{1F4C5}",
+        category: "streaks",
+        rarity: "epic",
+        requirement: 60,
+        rewardXP: 200,
+        metric: "active_days"
+      },
+      {
+        id: "active_100",
+        title: "Hundred-Day Club",
+        description: "Record XP activity on 100 different days",
+        icon: "\u{1F4C5}",
+        category: "streaks",
+        rarity: "epic",
+        requirement: 100,
+        rewardXP: 320,
+        metric: "active_days"
+      },
+      {
+        id: "active_200",
+        title: "Bicentennial Scholar",
+        description: "Record XP activity on 200 different days",
+        icon: "\u{1F451}",
+        category: "streaks",
+        rarity: "legendary",
+        requirement: 200,
+        rewardXP: 500,
+        metric: "active_days"
+      },
+      {
+        id: "active_365",
+        title: "Year-Round Dedication",
+        description: "Record XP activity on 365 different days",
+        icon: "\u{1F451}",
+        category: "streaks",
+        rarity: "legendary",
+        requirement: 365,
+        rewardXP: 900,
+        metric: "active_days"
+      },
+      // ── 7. ACADEMICS: SYLLABUS TOPICS (10) ─────────────────────────────────────
+      {
+        id: "topic_1",
+        title: "First Concept Mastered",
+        description: "Master your first syllabus topic (Theory + Practice)",
+        icon: "\u{1F4DA}",
+        category: "academics",
+        rarity: "common",
+        requirement: 1,
+        rewardXP: 30,
+        metric: "completed_topics"
+      },
+      {
+        id: "topic_5",
+        title: "Chapter Finisher",
+        description: "Master 5 syllabus topics",
+        icon: "\u{1F4DA}",
+        category: "academics",
+        rarity: "common",
+        requirement: 5,
+        rewardXP: 55,
+        metric: "completed_topics"
+      },
+      {
+        id: "topic_10",
+        title: "Unit Specialist",
+        description: "Master 10 syllabus topics",
+        icon: "\u{1F4DA}",
+        category: "academics",
+        rarity: "rare",
+        requirement: 10,
+        rewardXP: 80,
+        metric: "completed_topics"
+      },
+      {
+        id: "topic_15",
+        title: "Curriculum Climber",
+        description: "Master 15 syllabus topics",
+        icon: "\u{1F4DA}",
+        category: "academics",
+        rarity: "rare",
+        requirement: 15,
+        rewardXP: 100,
+        metric: "completed_topics"
+      },
+      {
+        id: "knowledge_seeker",
+        title: "Knowledge Seeker",
+        description: "Complete 25 syllabus topics",
+        icon: "\u{1F4DA}",
+        category: "academics",
+        rarity: "epic",
+        requirement: 25,
+        rewardXP: 120,
+        metric: "completed_topics"
+      },
+      {
+        id: "topic_40",
+        title: "Subject Strategist",
+        description: "Master 40 syllabus topics",
+        icon: "\u{1F4DA}",
+        category: "academics",
+        rarity: "epic",
+        requirement: 40,
+        rewardXP: 180,
+        metric: "completed_topics"
+      },
+      {
+        id: "topic_60",
+        title: "Exam-Ready Scholar",
+        description: "Master 60 syllabus topics",
+        icon: "\u{1F4DA}",
+        category: "academics",
+        rarity: "epic",
+        requirement: 60,
+        rewardXP: 240,
+        metric: "completed_topics"
+      },
+      {
+        id: "topic_100",
+        title: "Polymath Initiate",
+        description: "Master 100 syllabus topics",
+        icon: "\u{1F451}",
+        category: "academics",
+        rarity: "legendary",
+        requirement: 100,
+        rewardXP: 360,
+        metric: "completed_topics"
+      },
+      {
+        id: "topic_150",
+        title: "Dean\u2019s List Laureate",
+        description: "Master 150 syllabus topics",
+        icon: "\u{1F451}",
+        category: "academics",
+        rarity: "legendary",
+        requirement: 150,
+        rewardXP: 500,
+        metric: "completed_topics"
+      },
+      {
+        id: "topic_250",
+        title: "Encyclopedic Mind",
+        description: "Master 250 syllabus topics",
+        icon: "\u{1F451}",
+        category: "academics",
+        rarity: "legendary",
+        requirement: 250,
+        rewardXP: 800,
+        metric: "completed_topics"
+      },
+      // ── 8. ACADEMICS: SPACED REVISIONS (6) ─────────────────────────────────────
+      {
+        id: "rev_1",
+        title: "Memory Refresh",
+        description: "Complete your first spaced repetition review",
+        icon: "\u{1F9E0}",
+        category: "academics",
+        rarity: "common",
+        requirement: 1,
+        rewardXP: 25,
+        metric: "completed_revisions"
+      },
+      {
+        id: "rev_5",
+        title: "Recall Builder",
+        description: "Complete 5 revision reviews",
+        icon: "\u{1F9E0}",
+        category: "academics",
+        rarity: "common",
+        requirement: 5,
+        rewardXP: 50,
+        metric: "completed_revisions"
+      },
+      {
+        id: "rev_15",
+        title: "Retention Engine",
+        description: "Complete 15 revision reviews",
+        icon: "\u{1F9E0}",
+        category: "academics",
+        rarity: "rare",
+        requirement: 15,
+        rewardXP: 90,
+        metric: "completed_revisions"
+      },
+      {
+        id: "rev_30",
+        title: "Active Recall Pro",
+        description: "Complete 30 revision reviews",
+        icon: "\u{1F9E0}",
+        category: "academics",
+        rarity: "epic",
+        requirement: 30,
+        rewardXP: 150,
+        metric: "completed_revisions"
+      },
+      {
+        id: "rev_60",
+        title: "Long-Term Memory Vault",
+        description: "Complete 60 revision reviews",
+        icon: "\u{1F9E0}",
+        category: "academics",
+        rarity: "epic",
+        requirement: 60,
+        rewardXP: 240,
+        metric: "completed_revisions"
+      },
+      {
+        id: "rev_120",
+        title: "Photographic Recall",
+        description: "Complete 120 revision reviews",
+        icon: "\u{1F451}",
+        category: "academics",
+        rarity: "legendary",
+        requirement: 120,
+        rewardXP: 400,
+        metric: "completed_revisions"
+      },
+      // ── 9. HABITS (8) ──────────────────────────────────────────────────────────
+      {
+        id: "habit_1",
+        title: "Tiny Habit Seed",
+        description: "Log your first daily habit check-in",
+        icon: "\u{1F331}",
+        category: "habits",
+        rarity: "common",
+        requirement: 1,
+        rewardXP: 20,
+        metric: "habit_checkins"
+      },
+      {
+        id: "habit_7",
+        title: "Routine Builder",
+        description: "Complete 7 habit check-ins",
+        icon: "\u{1F331}",
+        category: "habits",
+        rarity: "common",
+        requirement: 7,
+        rewardXP: 40,
+        metric: "habit_checkins"
+      },
+      {
+        id: "habit_15",
+        title: "Daily Ritualist",
+        description: "Complete 15 habit check-ins",
+        icon: "\u{1F331}",
+        category: "habits",
+        rarity: "rare",
+        requirement: 15,
+        rewardXP: 65,
+        metric: "habit_checkins"
+      },
+      {
+        id: "habit_30",
+        title: "Discipline Loop",
+        description: "Complete 30 habit check-ins",
+        icon: "\u{1F525}",
+        category: "habits",
+        rarity: "rare",
+        requirement: 30,
+        rewardXP: 100,
+        metric: "habit_checkins"
+      },
+      {
+        id: "habit_60",
+        title: "Compound Consistency",
+        description: "Complete 60 habit check-ins",
+        icon: "\u{1F525}",
+        category: "habits",
+        rarity: "epic",
+        requirement: 60,
+        rewardXP: 160,
+        metric: "habit_checkins"
+      },
+      {
+        id: "habit_100",
+        title: "Century of Habits",
+        description: "Complete 100 habit check-ins",
+        icon: "\u{1F525}",
+        category: "habits",
+        rarity: "epic",
+        requirement: 100,
+        rewardXP: 240,
+        metric: "habit_checkins"
+      },
+      {
+        id: "habit_250",
+        title: "Atomic System Master",
+        description: "Complete 250 habit check-ins",
+        icon: "\u{1F451}",
+        category: "habits",
+        rarity: "legendary",
+        requirement: 250,
+        rewardXP: 400,
+        metric: "habit_checkins"
+      },
+      {
+        id: "habit_500",
+        title: "Unshakeable Lifestyle",
+        description: "Complete 500 habit check-ins",
+        icon: "\u{1F451}",
+        category: "habits",
+        rarity: "legendary",
+        requirement: 500,
+        rewardXP: 700,
+        metric: "habit_checkins"
+      },
+      // ── 10. FINANCE DISCIPLINE (8) ─────────────────────────────────────────────
+      {
+        id: "bill_1",
+        title: "First Bill Settled",
+        description: "Mark your first bill as paid cleanly",
+        icon: "\u{1F4B3}",
+        category: "finance",
+        rarity: "common",
+        requirement: 1,
+        rewardXP: 25,
+        metric: "paid_bills"
+      },
+      {
+        id: "bill_5",
+        title: "Zero Late Fees",
+        description: "Pay 5 bills through your tracker",
+        icon: "\u{1F4B3}",
+        category: "finance",
+        rarity: "common",
+        requirement: 5,
+        rewardXP: 50,
+        metric: "paid_bills"
+      },
+      {
+        id: "bill_15",
+        title: "Cashflow Guardian",
+        description: "Pay 15 bills cleanly",
+        icon: "\u{1F4B3}",
+        category: "finance",
+        rarity: "rare",
+        requirement: 15,
+        rewardXP: 90,
+        metric: "paid_bills"
+      },
+      {
+        id: "bill_30",
+        title: "Financial Steward",
+        description: "Pay 30 bills cleanly",
+        icon: "\u{1F4B3}",
+        category: "finance",
+        rarity: "epic",
+        requirement: 30,
+        rewardXP: 160,
+        metric: "paid_bills"
+      },
+      {
+        id: "bill_60",
+        title: "Ledger Master",
+        description: "Pay 60 bills cleanly",
+        icon: "\u{1F451}",
+        category: "finance",
+        rarity: "legendary",
+        requirement: 60,
+        rewardXP: 280,
+        metric: "paid_bills"
+      },
+      {
+        id: "goal_funded_1",
+        title: "Reserve Builder",
+        description: "Fund your first savings goal",
+        icon: "\u{1F3E6}",
+        category: "finance",
+        rarity: "common",
+        requirement: 1,
+        rewardXP: 35,
+        metric: "funded_goals"
+      },
+      {
+        id: "goal_funded_3",
+        title: "Multi-Goal Saver",
+        description: "Fund 3 separate savings goals",
+        icon: "\u{1F3E6}",
+        category: "finance",
+        rarity: "rare",
+        requirement: 3,
+        rewardXP: 85,
+        metric: "funded_goals"
+      },
+      {
+        id: "goal_completed_1",
+        title: "Target Achieved",
+        description: "Reach 100% on a savings goal",
+        icon: "\u{1F3C6}",
+        category: "finance",
+        rarity: "epic",
+        requirement: 1,
+        rewardXP: 150,
+        metric: "completed_goals"
+      },
+      // ── 11. LIFETIME XP MILESTONES (8) ─────────────────────────────────────────
+      {
+        id: "xp_250",
+        title: "First Spark of XP",
+        description: "Earn 250 lifetime XP",
+        icon: "\u26A1",
+        category: "milestones",
+        rarity: "common",
+        requirement: 250,
+        rewardXP: 25,
+        metric: "total_xp"
+      },
+      {
+        id: "xp_500",
+        title: "Rising Scholar",
+        description: "Earn 500 lifetime XP",
+        icon: "\u26A1",
+        category: "milestones",
+        rarity: "common",
+        requirement: 500,
+        rewardXP: 40,
+        metric: "total_xp"
+      },
+      {
+        id: "xp_1000",
+        title: "One-Thousand Club",
+        description: "Earn 1,000 lifetime XP",
+        icon: "\u26A1",
+        category: "milestones",
+        rarity: "rare",
+        requirement: 1e3,
+        rewardXP: 75,
+        metric: "total_xp"
+      },
+      {
+        id: "xp_2500",
+        title: "Seasoned Achiever",
+        description: "Earn 2,500 lifetime XP",
+        icon: "\u26A1",
+        category: "milestones",
+        rarity: "rare",
+        requirement: 2500,
+        rewardXP: 120,
+        metric: "total_xp"
+      },
+      {
+        id: "xp_5000",
+        title: "Five-Thousand Vanguard",
+        description: "Earn 5,000 lifetime XP",
+        icon: "\u{1F451}",
+        category: "milestones",
+        rarity: "epic",
+        requirement: 5e3,
+        rewardXP: 200,
+        metric: "total_xp"
+      },
+      {
+        id: "century_club",
+        title: "Century Club",
+        description: "Earn 10,000 lifetime XP",
+        icon: "\u{1F451}",
+        category: "milestones",
+        rarity: "legendary",
+        requirement: 1e4,
+        rewardXP: 500,
+        metric: "total_xp"
+      },
+      {
+        id: "xp_25000",
+        title: "Apex Scholar",
+        description: "Earn 25,000 lifetime XP",
+        icon: "\u{1F451}",
+        category: "milestones",
+        rarity: "legendary",
+        requirement: 25e3,
+        rewardXP: 750,
+        metric: "total_xp"
+      },
+      {
+        id: "xp_50000",
+        title: "Virus Immortal",
+        description: "Earn 50,000 lifetime XP",
+        icon: "\u{1F451}",
+        category: "milestones",
+        rarity: "legendary",
+        requirement: 5e4,
+        rewardXP: 1200,
+        metric: "total_xp"
+      }
+    ];
+  }
+});
+
+// src/data/studySeedData.ts
+var init_studySeedData = __esm({
+  "src/data/studySeedData.ts"() {
+    init_dateTime();
+  }
+});
+
 // src/lib/sheetHub/schemaDetector.ts
 var schemaDetector_exports = {};
 __export(schemaDetector_exports, {
@@ -11169,6 +12500,1571 @@ var init_localXlsxParser = __esm({
   }
 });
 
+// src/features/gamification/unified/unifiedRpgTypes.ts
+var C2_POLICY_C_MODEL_VERSION;
+var init_unifiedRpgTypes = __esm({
+  "src/features/gamification/unified/unifiedRpgTypes.ts"() {
+    C2_POLICY_C_MODEL_VERSION = "c2_policy_c_v1";
+  }
+});
+
+// src/features/gamification/unified/unifiedRpgEngine.ts
+function getUnifiedXpForLevelGap(level) {
+  const safeLevel = Math.max(1, Math.floor(Number.isFinite(level) ? level : 1));
+  const offset = safeLevel - 1;
+  return CURVE_BASE_GAP + CURVE_LINEAR_STEP * offset + Math.floor(offset * offset / CURVE_QUADRATIC_DIVISOR);
+}
+function getUnifiedTotalXpForLevel(level) {
+  const safeLevel = Math.max(1, Math.floor(Number.isFinite(level) ? level : 1));
+  if (safeLevel <= 1) return 0;
+  while (CUMULATIVE_XP_CACHE.length <= safeLevel) {
+    const prevLevel = CUMULATIVE_XP_CACHE.length - 1;
+    CUMULATIVE_XP_CACHE.push(CUMULATIVE_XP_CACHE[prevLevel] + getUnifiedXpForLevelGap(prevLevel));
+  }
+  return CUMULATIVE_XP_CACHE[safeLevel];
+}
+function computePresetWorkoutXp(category, allRequiredExercisesCompleted) {
+  if (!allRequiredExercisesCompleted) return 0;
+  return PRESET_WORKOUT_XP[category] ?? 0;
+}
+function computeCustomWorkoutXp(completedUnits) {
+  let rawSum = 0;
+  for (const item of completedUnits) {
+    const units = Number.isFinite(item.units) ? Math.max(0, item.units) : 0;
+    const rate = CUSTOM_WORKOUT_RATES[item.exercise] ?? 0;
+    rawSum += units * rate;
+  }
+  return Math.round(rawSum);
+}
+function applyHealthXpCap(grossHealthXp, usedTodayHealthXp, dailyCap = UNIFIED_EXTRA_XP_REWARDS.health_daily_cap) {
+  const safeGross = Math.max(0, Math.floor(Number.isFinite(grossHealthXp) ? grossHealthXp : 0));
+  const safeUsed = Math.max(0, Math.floor(Number.isFinite(usedTodayHealthXp) ? usedTodayHealthXp : 0));
+  const remaining = Math.max(0, dailyCap - safeUsed);
+  const awardedXp = Math.min(safeGross, remaining);
+  return { awardedXp, capDeduction: Math.max(0, safeGross - awardedXp) };
+}
+function applyDoubleXpSplit(eligibleActiveMinutes, remainingBoostMinutes) {
+  const safeMins = Math.max(0, Math.floor(Number.isFinite(eligibleActiveMinutes) ? eligibleActiveMinutes : 0));
+  const safeBoost = Math.max(0, Math.floor(Number.isFinite(remainingBoostMinutes) ? remainingBoostMinutes : 0));
+  const boostedMins = Math.min(safeMins, safeBoost);
+  const normalMins = safeMins - boostedMins;
+  return {
+    xp: boostedMins * 2 + normalMins,
+    consumedBoostMinutes: boostedMins
+  };
+}
+function calculateUnifiedLevelProgress(overallXp) {
+  const safeXp = Math.max(0, Math.floor(Number.isFinite(overallXp) ? overallXp : 0));
+  let low = 1;
+  let high = 16;
+  while (getUnifiedTotalXpForLevel(high) <= safeXp && high < 1e5) {
+    high *= 2;
+  }
+  while (low < high) {
+    const mid = Math.floor((low + high + 1) / 2);
+    if (getUnifiedTotalXpForLevel(mid) <= safeXp) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+  const level = low;
+  const levelStartXp = getUnifiedTotalXpForLevel(level);
+  const levelXpRequired = getUnifiedXpForLevelGap(level);
+  const nextLevelXp = levelStartXp + levelXpRequired;
+  const currentLevelXp = safeXp - levelStartXp;
+  const progressPercent = Math.min(
+    100,
+    Math.max(0, Math.round(currentLevelXp / levelXpRequired * 1e3) / 10)
+  );
+  return {
+    overallXp: safeXp,
+    overallLevel: level,
+    levelStartXp,
+    nextLevelXp,
+    levelXpRequired,
+    currentLevelXp,
+    progressPercent
+  };
+}
+function parseSafeBigInt(value, fallback) {
+  if (typeof value === "bigint") {
+    return value >= 0n ? value : null;
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value) || !Number.isInteger(value) || value < 0) return null;
+    if (!Number.isSafeInteger(value)) return null;
+    return BigInt(value);
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!DECIMAL_INT_RE.test(trimmed)) return null;
+    return BigInt(trimmed);
+  }
+  return fallback !== void 0 ? fallback : null;
+}
+function computeBigIntProgressPercent(currentLevelXp, levelXpRequired) {
+  if (levelXpRequired <= 0n || currentLevelXp <= 0n) return 0;
+  if (currentLevelXp >= levelXpRequired) return 100;
+  const scaled = currentLevelXp * 1000n / levelXpRequired;
+  const pct = Number(scaled) / 10;
+  return Math.min(100, Math.max(0, pct));
+}
+function getC2XpForLevelGapBigInt(level) {
+  const parsed = parseSafeBigInt(level, 1n) ?? 1n;
+  const safeLevel = parsed < 1n ? 1n : parsed;
+  const n = safeLevel - 1n;
+  return 100n + 15n * n + n * n / 18n + n * n * n / 15000n;
+}
+function toSafeNumberAndOptionalStr(val) {
+  if (val <= MAX_SAFE_BIGINT) {
+    return { num: Number(val) };
+  }
+  return { num: Number.MAX_SAFE_INTEGER, str: val.toString() };
+}
+function applyPolicyCXpAward(state, awardedXpInput) {
+  const startOverallXp = parseSafeBigInt(state.overallXp);
+  const startLevel = parseSafeBigInt(state.overallLevel);
+  const startCurrentXp = parseSafeBigInt(state.currentLevelXp);
+  const awardedXp = parseSafeBigInt(awardedXpInput);
+  if (startOverallXp === null || startLevel === null || startLevel < 1n || startCurrentXp === null || awardedXp === null) {
+    const safeLvl = startLevel && startLevel >= 1n ? startLevel : 1n;
+    const req = getC2XpForLevelGapBigInt(safeLvl);
+    const cur = startCurrentXp ?? 0n;
+    const rem = req > cur ? req - cur : 0n;
+    return {
+      status: "invalid",
+      reason: "invalid_xp_state_or_award",
+      overallXp: Number(startOverallXp ?? 0n),
+      overallLevel: Number(safeLvl),
+      currentLevelXp: Number(cur),
+      levelXpRequired: Number(req <= MAX_SAFE_BIGINT ? req : MAX_SAFE_BIGINT),
+      remainingXp: Number(rem <= MAX_SAFE_BIGINT ? rem : MAX_SAFE_BIGINT),
+      progressPercent: computeBigIntProgressPercent(cur, req),
+      levelsGained: 0,
+      consumedXp: 0n,
+      leftoverAddedXp: 0n,
+      awardedXp: 0n
+    };
+  }
+  let level = startLevel;
+  let currentXp = startCurrentXp;
+  const nextOverallXp = startOverallXp + awardedXp;
+  let remaining = awardedXp;
+  let consumed = 0n;
+  let levelsGained = 0;
+  while (true) {
+    const req = getC2XpForLevelGapBigInt(level);
+    if (currentXp + remaining < req) {
+      break;
+    }
+    if (levelsGained >= MAX_LEVEL_UPS_PER_EVENT) {
+      const safeReq = getC2XpForLevelGapBigInt(startLevel);
+      const safeRem = safeReq > startCurrentXp ? safeReq - startCurrentXp : 0n;
+      return {
+        status: "invalid",
+        reason: "unbounded_award_exceeded",
+        overallXp: Number(startOverallXp <= MAX_SAFE_BIGINT ? startOverallXp : MAX_SAFE_BIGINT),
+        overallLevel: Number(startLevel <= MAX_SAFE_BIGINT ? startLevel : MAX_SAFE_BIGINT),
+        currentLevelXp: Number(startCurrentXp <= MAX_SAFE_BIGINT ? startCurrentXp : MAX_SAFE_BIGINT),
+        levelXpRequired: Number(safeReq <= MAX_SAFE_BIGINT ? safeReq : MAX_SAFE_BIGINT),
+        remainingXp: Number(safeRem <= MAX_SAFE_BIGINT ? safeRem : MAX_SAFE_BIGINT),
+        progressPercent: computeBigIntProgressPercent(startCurrentXp, safeReq),
+        levelsGained: 0,
+        consumedXp: 0n,
+        leftoverAddedXp: 0n,
+        awardedXp: 0n
+      };
+    }
+    const needed = req > currentXp ? req - currentXp : 0n;
+    remaining -= needed;
+    consumed += needed;
+    level += 1n;
+    levelsGained += 1;
+    currentXp = 1n;
+  }
+  currentXp += remaining;
+  const finalReq = getC2XpForLevelGapBigInt(level);
+  const finalRemaining = finalReq > currentXp ? finalReq - currentXp : 0n;
+  const ox = toSafeNumberAndOptionalStr(nextOverallXp);
+  const ol = toSafeNumberAndOptionalStr(level);
+  const cx = toSafeNumberAndOptionalStr(currentXp);
+  const rq = toSafeNumberAndOptionalStr(finalReq);
+  const rm = toSafeNumberAndOptionalStr(finalRemaining);
+  return {
+    status: "applied",
+    overallXp: ox.num,
+    ...ox.str ? { overallXpStr: ox.str } : {},
+    overallLevel: ol.num,
+    ...ol.str ? { overallLevelStr: ol.str } : {},
+    currentLevelXp: cx.num,
+    ...cx.str ? { currentLevelXpStr: cx.str } : {},
+    levelXpRequired: rq.num,
+    ...rq.str ? { levelXpRequiredStr: rq.str } : {},
+    remainingXp: rm.num,
+    ...rm.str ? { remainingXpStr: rm.str } : {},
+    progressPercent: computeBigIntProgressPercent(currentXp, finalReq),
+    levelsGained,
+    consumedXp: consumed,
+    leftoverAddedXp: remaining,
+    awardedXp
+  };
+}
+function buildC2LevelProgress(char) {
+  const oxBig = parseSafeBigInt(char.overallXpStr ?? char.overallXp, 0n) ?? 0n;
+  const olBig = parseSafeBigInt(char.overallLevelStr ?? char.overallLevel, 1n) ?? 1n;
+  const safeOl = olBig < 1n ? 1n : olBig;
+  const cxBig = parseSafeBigInt(char.currentLevelXpStr ?? char.currentLevelXp ?? 0, 0n) ?? 0n;
+  const reqBig = getC2XpForLevelGapBigInt(safeOl);
+  const remBig = reqBig > cxBig ? reqBig - cxBig : 0n;
+  const ox = toSafeNumberAndOptionalStr(oxBig);
+  const ol = toSafeNumberAndOptionalStr(safeOl);
+  const cx = toSafeNumberAndOptionalStr(cxBig);
+  const rq = toSafeNumberAndOptionalStr(reqBig);
+  const rm = toSafeNumberAndOptionalStr(remBig);
+  return {
+    overallXp: ox.num,
+    overallLevel: ol.num,
+    levelStartXp: 0,
+    nextLevelXp: rq.num,
+    levelXpRequired: rq.num,
+    currentLevelXp: cx.num,
+    remainingXp: rm.num,
+    progressPercent: computeBigIntProgressPercent(cxBig, reqBig),
+    ...ox.str ? { overallXpStr: ox.str } : {},
+    ...ol.str ? { overallLevelStr: ol.str } : {},
+    ...cx.str ? { currentLevelXpStr: cx.str } : {},
+    ...rq.str ? { levelXpRequiredStr: rq.str } : {},
+    ...rm.str ? { remainingXpStr: rm.str } : {}
+  };
+}
+function computeRetroactiveSkillPoints(overallLevel) {
+  const safeLevel = Math.max(1, Math.floor(Number.isFinite(overallLevel) ? overallLevel : 1));
+  return Math.floor(safeLevel / 2);
+}
+function getAcademicContributionCount(state) {
+  const a = state.branchStats.academic;
+  return a.topicsMastered + a.goalsCompleted + a.revisionsCompleted + a.studySessionsCompleted;
+}
+function getCombatContributionCount(state) {
+  const c = state.branchStats.combat;
+  return c.verifiedFocusSessions + Math.floor(c.tasksCompleted / 2) + c.streakMilestones;
+}
+function resolveUnifiedRankStage(state) {
+  const academicCount = getAcademicContributionCount(state);
+  const combatCount = getCombatContributionCount(state);
+  const trials = new Set(state.completedTrialStageIds);
+  const currentIdx = Math.max(
+    0,
+    UNIFIED_RANK_STAGES.findIndex((s) => s.id === state.currentStageId)
+  );
+  let highestIdx = currentIdx;
+  for (let i = currentIdx + 1; i < UNIFIED_RANK_STAGES.length; i++) {
+    const prev = UNIFIED_RANK_STAGES[i - 1];
+    const candidate = UNIFIED_RANK_STAGES[i];
+    const meetsStats = state.overallLevel >= candidate.minLevel && academicCount >= candidate.minAcademicCount && combatCount >= candidate.minCombatCount;
+    const trialOk = !prev.trialRequired || trials.has(prev.id);
+    if (meetsStats && trialOk) {
+      highestIdx = i;
+    } else {
+      break;
+    }
+  }
+  const stage = UNIFIED_RANK_STAGES[highestIdx];
+  const nextStage = UNIFIED_RANK_STAGES[highestIdx + 1] ?? null;
+  const eligibleForNextTrial = Boolean(
+    nextStage && stage.trialRequired && !trials.has(stage.id) && state.overallLevel >= nextStage.minLevel && academicCount >= nextStage.minAcademicCount && combatCount >= nextStage.minCombatCount
+  );
+  const monarchIIIMinLevel = UNIFIED_RANK_STAGES[UNIFIED_RANK_STAGES.length - 1].minLevel;
+  const prestigeLevelOffset = stage.id === "MONARCH_III" ? Math.max(0, state.overallLevel - monarchIIIMinLevel) : 0;
+  return {
+    stage,
+    nextStage,
+    eligibleForNextTrial,
+    isMaxRankStage: stage.id === "MONARCH_III",
+    prestigeLevelOffset
+  };
+}
+function createDefaultUnifiedCharacterProgress(ownerUid, options) {
+  return {
+    ownerUid: ownerUid.trim() || "usr_guest",
+    unifiedRpgEnabled: Boolean(options?.unifiedRpgEnabled),
+    overallXp: 0,
+    overallLevel: 1,
+    currentStageId: "E_MINUS",
+    completedTrialStageIds: [],
+    skillPointsTotal: 0,
+    skillPointsSpent: 0,
+    branchStats: {
+      academic: {
+        topicsMastered: 0,
+        revisionsCompleted: 0,
+        goalsCompleted: 0,
+        studySessionsCompleted: 0
+      },
+      combat: {
+        verifiedFocusSessions: 0,
+        verifiedFocusMinutes: 0,
+        tasksCompleted: 0,
+        habitsCompleted: 0,
+        streakMilestones: 0
+      }
+    },
+    questProgress: 0,
+    bossProgress: 0,
+    lifetimeUniqueSourceKeys: [],
+    processedEventIds: [],
+    lastEventAt: null,
+    schemaVersion: 1
+  };
+}
+function resolveUnifiedActivityPolicy(event) {
+  switch (event.type) {
+    case "STUDY_TOPIC_MASTERED":
+      return {
+        overallXp: XP_REWARDS.topic_completion,
+        academicDelta: 1,
+        combatDelta: 0,
+        questProgressDelta: 1,
+        bossProgressDelta: 1,
+        lifetimeUnique: true
+      };
+    case "STUDY_TOPIC_REOPENED":
+      return {
+        overallXp: 0,
+        academicDelta: 0,
+        combatDelta: 0,
+        questProgressDelta: 0,
+        bossProgressDelta: 0,
+        lifetimeUnique: false
+      };
+    case "STUDY_REVISION_COMPLETED":
+      return {
+        overallXp: UNIFIED_EXTRA_XP_REWARDS.study_revision,
+        academicDelta: 1,
+        combatDelta: 0,
+        questProgressDelta: 1,
+        bossProgressDelta: 1,
+        lifetimeUnique: true
+      };
+    case "STUDY_GOAL_COMPLETED":
+      return {
+        overallXp: XP_REWARDS.daily_goal,
+        academicDelta: 1,
+        combatDelta: 0,
+        questProgressDelta: 1,
+        bossProgressDelta: 2,
+        lifetimeUnique: true
+      };
+    case "VERIFIED_STUDY_SESSION_COMPLETED": {
+      const mins = Math.max(0, Math.floor(Number(event.metadata?.durationMinutes ?? 0)));
+      const xp = calculateStudySessionXP(mins);
+      if (xp <= 0) return null;
+      return {
+        overallXp: xp,
+        academicDelta: 1,
+        combatDelta: 1,
+        questProgressDelta: 1,
+        bossProgressDelta: 1,
+        lifetimeUnique: true
+      };
+    }
+    case "VERIFIED_FOCUS_SESSION_COMPLETED": {
+      const mins = Math.max(0, Math.floor(Number(event.metadata?.durationMinutes ?? 0)));
+      const xp = calculateFocusSessionXP(mins);
+      if (xp <= 0) return null;
+      return {
+        overallXp: xp,
+        academicDelta: 0,
+        combatDelta: 1,
+        questProgressDelta: 1,
+        bossProgressDelta: 1,
+        lifetimeUnique: true
+      };
+    }
+    case "TASK_COMPLETED":
+      return {
+        overallXp: XP_REWARDS.task_completion,
+        academicDelta: 0,
+        combatDelta: 1,
+        questProgressDelta: 1,
+        bossProgressDelta: 0,
+        lifetimeUnique: true
+      };
+    case "HABIT_COMPLETED":
+      return {
+        overallXp: UNIFIED_EXTRA_XP_REWARDS.habit_completion,
+        academicDelta: 0,
+        combatDelta: 1,
+        questProgressDelta: 1,
+        bossProgressDelta: 0,
+        lifetimeUnique: true
+      };
+    case "STREAK_MILESTONE_REACHED": {
+      const milestone = Number(event.metadata?.streakDays ?? event.sourceRecordId);
+      const milestoneXp = Number.isInteger(milestone) ? STREAK_REWARDS[milestone] : void 0;
+      if (!milestoneXp) return null;
+      return {
+        overallXp: milestoneXp,
+        academicDelta: 0,
+        combatDelta: 1,
+        questProgressDelta: 1,
+        bossProgressDelta: 2,
+        lifetimeUnique: true
+      };
+    }
+    case "ACHIEVEMENT_UNLOCKED":
+      return {
+        overallXp: XP_REWARDS.achievement,
+        academicDelta: 0,
+        combatDelta: 0,
+        questProgressDelta: 0,
+        bossProgressDelta: 1,
+        lifetimeUnique: true
+      };
+    default:
+      return null;
+  }
+}
+function applyUnifiedActivityOnce(state, event, policyOverride) {
+  if (!event.verified || !event.eventId.trim() || !event.sourceKey.trim() || event.ownerUid.trim() !== state.ownerUid) {
+    return {
+      status: "ineligible",
+      reason: event.ownerUid.trim() !== state.ownerUid ? "owner_mismatch" : "unverified_or_invalid_event",
+      xpAwarded: 0,
+      levelsGained: 0,
+      skillPointsAwarded: 0,
+      state
+    };
+  }
+  if (state.processedEventIds.includes(event.eventId)) {
+    return {
+      status: "duplicate",
+      reason: "duplicate_event_id",
+      xpAwarded: 0,
+      levelsGained: 0,
+      skillPointsAwarded: 0,
+      state
+    };
+  }
+  const policy = policyOverride ?? resolveUnifiedActivityPolicy(event);
+  if (!policy) {
+    return {
+      status: "ineligible",
+      reason: "policy_ineligible",
+      xpAwarded: 0,
+      levelsGained: 0,
+      skillPointsAwarded: 0,
+      state
+    };
+  }
+  if (policy.lifetimeUnique && state.lifetimeUniqueSourceKeys.includes(event.sourceKey)) {
+    return {
+      status: "duplicate",
+      reason: "duplicate_lifetime_source_key",
+      xpAwarded: 0,
+      levelsGained: 0,
+      skillPointsAwarded: 0,
+      state
+    };
+  }
+  const isC2 = state.progressionModelVersion === C2_POLICY_C_MODEL_VERSION;
+  let nextOverallXp = state.overallXp + policy.overallXp;
+  let nextOverallLevel = state.overallLevel;
+  let nextCurrentLevelXp = state.currentLevelXp;
+  let nextOverallXpStr = state.overallXpStr;
+  let nextOverallLevelStr = state.overallLevelStr;
+  let nextCurrentLevelXpStr = state.currentLevelXpStr;
+  let levelsGained = 0;
+  if (isC2) {
+    const reduced = applyPolicyCXpAward(
+      {
+        overallXp: state.overallXpStr ?? state.overallXp,
+        overallLevel: state.overallLevelStr ?? state.overallLevel,
+        currentLevelXp: state.currentLevelXpStr ?? state.currentLevelXp ?? 0
+      },
+      policy.overallXp
+    );
+    if (reduced.status !== "applied") {
+      return {
+        status: "ineligible",
+        reason: reduced.reason || "invalid_xp_award",
+        xpAwarded: 0,
+        levelsGained: 0,
+        skillPointsAwarded: 0,
+        state
+      };
+    }
+    nextOverallXp = reduced.overallXp;
+    nextOverallLevel = reduced.overallLevel;
+    nextCurrentLevelXp = reduced.currentLevelXp;
+    nextOverallXpStr = reduced.overallXpStr;
+    nextOverallLevelStr = reduced.overallLevelStr;
+    nextCurrentLevelXpStr = reduced.currentLevelXpStr;
+    levelsGained = reduced.levelsGained;
+  } else {
+    const levelInfo = calculateUnifiedLevelProgress(nextOverallXp);
+    nextOverallLevel = levelInfo.overallLevel;
+    levelsGained = Math.max(0, levelInfo.overallLevel - state.overallLevel);
+  }
+  const expectedSkillPoints = computeRetroactiveSkillPoints(nextOverallLevel);
+  const skillPointsAwarded = Math.max(0, expectedSkillPoints - state.skillPointsTotal);
+  const academic = { ...state.branchStats.academic };
+  const combat = { ...state.branchStats.combat };
+  switch (event.type) {
+    case "STUDY_TOPIC_MASTERED":
+      academic.topicsMastered += policy.academicDelta;
+      break;
+    case "STUDY_REVISION_COMPLETED":
+      academic.revisionsCompleted += policy.academicDelta;
+      break;
+    case "STUDY_GOAL_COMPLETED":
+      academic.goalsCompleted += policy.academicDelta;
+      break;
+    case "VERIFIED_STUDY_SESSION_COMPLETED":
+      academic.studySessionsCompleted += policy.academicDelta;
+      combat.verifiedFocusSessions += policy.combatDelta;
+      combat.verifiedFocusMinutes += Math.max(0, Math.round(Number(event.metadata?.durationMinutes ?? 0)));
+      break;
+    case "VERIFIED_FOCUS_SESSION_COMPLETED":
+      combat.verifiedFocusSessions += policy.combatDelta;
+      combat.verifiedFocusMinutes += Math.max(0, Math.round(Number(event.metadata?.durationMinutes ?? 0)));
+      break;
+    case "TASK_COMPLETED":
+      combat.tasksCompleted += policy.combatDelta;
+      break;
+    case "HABIT_COMPLETED":
+      combat.habitsCompleted += policy.combatDelta;
+      break;
+    case "STREAK_MILESTONE_REACHED":
+      combat.streakMilestones += policy.combatDelta;
+      break;
+    default:
+      break;
+  }
+  const nextLifetimeKeys = policy.lifetimeUnique && !state.lifetimeUniqueSourceKeys.includes(event.sourceKey) ? [...state.lifetimeUniqueSourceKeys, event.sourceKey] : state.lifetimeUniqueSourceKeys;
+  const nextProcessedIds = [event.eventId, ...state.processedEventIds].slice(0, RECENT_EVENT_LIMIT);
+  const provisional = {
+    ...state,
+    overallXp: nextOverallXp,
+    overallLevel: nextOverallLevel,
+    ...nextCurrentLevelXp !== void 0 ? { currentLevelXp: nextCurrentLevelXp } : {},
+    ...nextOverallXpStr !== void 0 ? { overallXpStr: nextOverallXpStr } : {},
+    ...nextOverallLevelStr !== void 0 ? { overallLevelStr: nextOverallLevelStr } : {},
+    ...nextCurrentLevelXpStr !== void 0 ? { currentLevelXpStr: nextCurrentLevelXpStr } : {},
+    skillPointsTotal: state.skillPointsTotal + skillPointsAwarded,
+    branchStats: { academic, combat },
+    questProgress: state.questProgress + policy.questProgressDelta,
+    bossProgress: state.bossProgress + policy.bossProgressDelta,
+    lifetimeUniqueSourceKeys: nextLifetimeKeys,
+    processedEventIds: nextProcessedIds,
+    lastEventAt: event.occurredAt
+  };
+  const rankResolution = resolveUnifiedRankStage(provisional);
+  const nextState = {
+    ...provisional,
+    currentStageId: rankResolution.stage.id
+  };
+  return {
+    status: "applied",
+    xpAwarded: policy.overallXp,
+    levelsGained,
+    skillPointsAwarded,
+    state: nextState
+  };
+}
+function compactLifetimeSourceKeys(keys, maxInline = MAX_INLINE_LIFETIME_KEYS) {
+  const seen = /* @__PURE__ */ new Set();
+  const deduped = [];
+  for (const key of keys) {
+    if (typeof key === "string" && key.length > 0 && !seen.has(key)) {
+      seen.add(key);
+      deduped.push(key);
+    }
+  }
+  const safeMax = Math.max(1, Math.floor(maxInline));
+  if (deduped.length <= safeMax) {
+    return { inlineKeys: deduped, overflowKeys: [] };
+  }
+  const splitIndex = deduped.length - safeMax;
+  return {
+    overflowKeys: deduped.slice(0, splitIndex),
+    inlineKeys: deduped.slice(splitIndex)
+  };
+}
+function estimateDocumentBytes(value) {
+  const serialized = JSON.stringify(value) ?? "";
+  return new TextEncoder().encode(serialized).byteLength;
+}
+function recordPromotionTrialCompletion(state, stageId) {
+  const completed = state.completedTrialStageIds.includes(stageId) ? state.completedTrialStageIds : [...state.completedTrialStageIds, stageId];
+  const updated = {
+    ...state,
+    completedTrialStageIds: completed
+  };
+  const resolved = resolveUnifiedRankStage(updated);
+  return {
+    ...updated,
+    currentStageId: resolved.stage.id
+  };
+}
+var RECENT_EVENT_LIMIT, CURVE_BASE_GAP, CURVE_LINEAR_STEP, CURVE_QUADRATIC_DIVISOR, CUMULATIVE_XP_CACHE, UNIFIED_RANK_STAGES, MAX_SAFE_BIGINT, MAX_LEVEL_UPS_PER_EVENT, DECIMAL_INT_RE, MAX_INLINE_LIFETIME_KEYS;
+var init_unifiedRpgEngine = __esm({
+  "src/features/gamification/unified/unifiedRpgEngine.ts"() {
+    init_unifiedRpgTypes();
+    init_reward_config();
+    init_xp_calculator();
+    RECENT_EVENT_LIMIT = 500;
+    CURVE_BASE_GAP = 100;
+    CURVE_LINEAR_STEP = 25;
+    CURVE_QUADRATIC_DIVISOR = 12;
+    CUMULATIVE_XP_CACHE = [0, 0];
+    UNIFIED_RANK_STAGES = [
+      { id: "E_MINUS", tierId: "E", stageOrder: 1, substage: 1, defaultLabel: "E\u2212", minLevel: 1, minAcademicCount: 0, minCombatCount: 0, trialRequired: false },
+      { id: "E", tierId: "E", stageOrder: 2, substage: 2, defaultLabel: "E", minLevel: 4, minAcademicCount: 2, minCombatCount: 2, trialRequired: false },
+      { id: "E_PLUS", tierId: "E", stageOrder: 3, substage: 3, defaultLabel: "E+", minLevel: 8, minAcademicCount: 5, minCombatCount: 5, trialRequired: true },
+      { id: "D_MINUS", tierId: "D", stageOrder: 4, substage: 1, defaultLabel: "D\u2212", minLevel: 12, minAcademicCount: 10, minCombatCount: 10, trialRequired: false },
+      { id: "D", tierId: "D", stageOrder: 5, substage: 2, defaultLabel: "D", minLevel: 18, minAcademicCount: 18, minCombatCount: 18, trialRequired: false },
+      { id: "D_PLUS", tierId: "D", stageOrder: 6, substage: 3, defaultLabel: "D+", minLevel: 26, minAcademicCount: 28, minCombatCount: 28, trialRequired: true },
+      { id: "C_MINUS", tierId: "C", stageOrder: 7, substage: 1, defaultLabel: "C\u2212", minLevel: 35, minAcademicCount: 40, minCombatCount: 40, trialRequired: false },
+      { id: "C", tierId: "C", stageOrder: 8, substage: 2, defaultLabel: "C", minLevel: 45, minAcademicCount: 55, minCombatCount: 55, trialRequired: false },
+      { id: "C_PLUS", tierId: "C", stageOrder: 9, substage: 3, defaultLabel: "C+", minLevel: 55, minAcademicCount: 70, minCombatCount: 70, trialRequired: true },
+      { id: "B_MINUS", tierId: "B", stageOrder: 10, substage: 1, defaultLabel: "B\u2212", minLevel: 68, minAcademicCount: 90, minCombatCount: 90, trialRequired: false },
+      { id: "B", tierId: "B", stageOrder: 11, substage: 2, defaultLabel: "B", minLevel: 82, minAcademicCount: 115, minCombatCount: 115, trialRequired: false },
+      { id: "B_PLUS", tierId: "B", stageOrder: 12, substage: 3, defaultLabel: "B+", minLevel: 96, minAcademicCount: 140, minCombatCount: 140, trialRequired: true },
+      { id: "A_MINUS", tierId: "A", stageOrder: 13, substage: 1, defaultLabel: "A\u2212", minLevel: 112, minAcademicCount: 170, minCombatCount: 170, trialRequired: false },
+      { id: "A", tierId: "A", stageOrder: 14, substage: 2, defaultLabel: "A", minLevel: 130, minAcademicCount: 205, minCombatCount: 205, trialRequired: false },
+      { id: "A_PLUS", tierId: "A", stageOrder: 15, substage: 3, defaultLabel: "A+", minLevel: 150, minAcademicCount: 245, minCombatCount: 245, trialRequired: true },
+      { id: "S_MINUS", tierId: "S", stageOrder: 16, substage: 1, defaultLabel: "S\u2212", minLevel: 172, minAcademicCount: 290, minCombatCount: 290, trialRequired: false },
+      { id: "S", tierId: "S", stageOrder: 17, substage: 2, defaultLabel: "S", minLevel: 196, minAcademicCount: 340, minCombatCount: 340, trialRequired: false },
+      { id: "S_PLUS", tierId: "S", stageOrder: 18, substage: 3, defaultLabel: "S+", minLevel: 222, minAcademicCount: 400, minCombatCount: 400, trialRequired: true },
+      { id: "MONARCH_I", tierId: "MONARCH", stageOrder: 19, substage: 1, defaultLabel: "Monarch I", minLevel: 251, minAcademicCount: 475, minCombatCount: 475, trialRequired: false },
+      { id: "MONARCH_II", tierId: "MONARCH", stageOrder: 20, substage: 2, defaultLabel: "Monarch II", minLevel: 290, minAcademicCount: 560, minCombatCount: 560, trialRequired: false },
+      { id: "MONARCH_III", tierId: "MONARCH", stageOrder: 21, substage: 3, defaultLabel: "Monarch III", minLevel: 335, minAcademicCount: 650, minCombatCount: 650, trialRequired: true }
+    ];
+    MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+    MAX_LEVEL_UPS_PER_EVENT = 1e4;
+    DECIMAL_INT_RE = /^\d+$/;
+    MAX_INLINE_LIFETIME_KEYS = 2e3;
+  }
+});
+
+// src/features/gamification/unified/unifiedSystemsEngine.ts
+function resolveBossPhase(currentHp, maxHp) {
+  if (maxHp <= 0) return "final_awakening";
+  const ratio = currentHp / maxHp;
+  if (ratio > 0.7) return "awakening";
+  if (ratio > 0.4) return "defense_break";
+  if (ratio > 0.1) return "enrage";
+  return "final_awakening";
+}
+function applyBossDamageOnce(boss, eventId, damage) {
+  const safeDamage = Math.floor(Number.isFinite(damage) ? damage : 0);
+  if (!eventId.trim() || safeDamage <= 0) return { status: "invalid", boss };
+  if (boss.appliedEventIds.includes(eventId)) return { status: "duplicate", boss };
+  if (boss.defeated) return { status: "duplicate", boss };
+  const nextHp = Math.max(0, boss.currentHp - safeDamage);
+  const defeated = nextHp === 0;
+  const nextBoss = {
+    ...boss,
+    currentHp: nextHp,
+    phase: resolveBossPhase(nextHp, boss.maxHp),
+    defeated,
+    appliedEventIds: [eventId, ...boss.appliedEventIds].slice(0, 500)
+  };
+  return { status: defeated ? "defeated" : "damaged", boss: nextBoss };
+}
+function advanceDungeonFloorOnce(dungeon, eventId) {
+  if (!eventId.trim() || dungeon.clearedEventIds.includes(eventId)) {
+    return { status: "duplicate", dungeon };
+  }
+  const nextFloor = dungeon.currentFloor + 1;
+  return {
+    status: "advanced",
+    dungeon: {
+      ...dungeon,
+      currentFloor: nextFloor,
+      maxClearedFloor: Math.max(dungeon.maxClearedFloor, dungeon.currentFloor),
+      clearedEventIds: [eventId, ...dungeon.clearedEventIds].slice(0, 500)
+    }
+  };
+}
+function resolveUnlockedSkillEffects(unlockedSkillIds) {
+  const unlocked = new Set(unlockedSkillIds);
+  let academicBossDamageBonus = 0;
+  let combatBossDamageBonus = 0;
+  let relicDropBonusPct = 0;
+  let hasSovereignAura = false;
+  const activeEffectLabels = [];
+  if (unlocked.has("skill_acad_recall")) {
+    academicBossDamageBonus += 2;
+    activeEffectLabels.push("+2 Academic Boss Damage");
+  }
+  if (unlocked.has("skill_acad_synthesis")) {
+    academicBossDamageBonus += 4;
+    relicDropBonusPct += 5;
+    activeEffectLabels.push("+4 Academic Boss Damage, +5% Relic Find");
+  }
+  if (unlocked.has("skill_combat_tempo")) {
+    combatBossDamageBonus += 2;
+    activeEffectLabels.push("+2 Combat Boss Damage");
+  }
+  if (unlocked.has("skill_combat_endurance")) {
+    combatBossDamageBonus += 4;
+    relicDropBonusPct += 5;
+    activeEffectLabels.push("+4 Combat Boss Damage, +5% Relic Find");
+  }
+  if (unlocked.has("skill_ult_sovereign")) {
+    academicBossDamageBonus += 5;
+    combatBossDamageBonus += 5;
+    hasSovereignAura = true;
+    activeEffectLabels.push("+5 All Boss Damage & Sovereign Aura");
+  }
+  return {
+    academicBossDamageBonus,
+    combatBossDamageBonus,
+    relicDropBonusPct,
+    hasSovereignAura,
+    xpMultiplier: 0,
+    activeEffectLabels
+  };
+}
+function unlockSkillNode(state, unlockedSkillIds, skillId) {
+  const node = CORE_SKILL_TREE.find((n) => n.id === skillId);
+  if (!node) return { status: "not_found", state, unlockedSkillIds };
+  if (unlockedSkillIds.includes(node.id)) return { status: "already_unlocked", state, unlockedSkillIds };
+  if (node.requiresSkillId && !unlockedSkillIds.includes(node.requiresSkillId)) {
+    return { status: "missing_dependency", state, unlockedSkillIds };
+  }
+  const levelInfo = state.progressionModelVersion === C2_POLICY_C_MODEL_VERSION ? buildC2LevelProgress(state) : calculateUnifiedLevelProgress(state.overallXp);
+  const effectiveTotal = Math.max(
+    0,
+    Math.floor(Number.isFinite(state.skillPointsTotal) ? state.skillPointsTotal : 0),
+    computeRetroactiveSkillPoints(levelInfo.overallLevel)
+  );
+  const safeSpent = Math.max(
+    0,
+    Math.floor(Number.isFinite(state.skillPointsSpent) ? state.skillPointsSpent : 0)
+  );
+  const available = Math.max(0, effectiveTotal - safeSpent);
+  if (available < node.costPoints) {
+    return { status: "insufficient_points", state, unlockedSkillIds };
+  }
+  return {
+    status: "unlocked",
+    state: {
+      ...state,
+      skillPointsTotal: effectiveTotal,
+      skillPointsSpent: safeSpent + node.costPoints
+    },
+    unlockedSkillIds: [...unlockedSkillIds, node.id]
+  };
+}
+function getQuestPeriodKey(cadence, nowIso = (/* @__PURE__ */ new Date()).toISOString(), timezone = DEFAULT_TIMEZONE) {
+  const parsed = new Date(nowIso);
+  const dt = Number.isNaN(parsed.getTime()) ? /* @__PURE__ */ new Date() : parsed;
+  const safeTz = timezone?.trim() || DEFAULT_TIMEZONE;
+  const dateStr = formatDateInTimezone(dt, safeTz);
+  if (cadence === "daily") return dateStr;
+  if (cadence === "weekly") {
+    const [y, m, d] = dateStr.split("-").map(Number);
+    const tmp = new Date(Date.UTC(y || 2026, (m || 1) - 1, d || 1));
+    const dayNum = tmp.getUTCDay() || 7;
+    tmp.setUTCDate(tmp.getUTCDate() + 4 - dayNum);
+    const yearStart = new Date(Date.UTC(tmp.getUTCFullYear(), 0, 1));
+    const weekNo = Math.ceil(((tmp.getTime() - yearStart.getTime()) / 864e5 + 1) / 7);
+    return `${tmp.getUTCFullYear()}-W${String(weekNo).padStart(2, "0")}`;
+  }
+  return "lifetime";
+}
+function normalizeQuestEntryForPeriod(def, entry, nowIso = (/* @__PURE__ */ new Date()).toISOString(), timezone = DEFAULT_TIMEZONE) {
+  if (!entry) return void 0;
+  if (def.cadence !== "daily" && def.cadence !== "weekly") return entry;
+  const currentPeriod = getQuestPeriodKey(def.cadence, nowIso, timezone);
+  const entryPeriod = entry.periodKey || getQuestPeriodKey(def.cadence, entry.updatedAt || nowIso, timezone);
+  if (entryPeriod === currentPeriod) {
+    return entry.periodKey ? entry : { ...entry, periodKey: currentPeriod };
+  }
+  return {
+    questId: def.id,
+    progress: 0,
+    status: "active",
+    periodKey: currentPeriod,
+    appliedEventIds: [],
+    updatedAt: nowIso
+  };
+}
+function advanceUnifiedQuestOnce(def, entry, eventId, delta, nowIso = (/* @__PURE__ */ new Date()).toISOString(), timezone = DEFAULT_TIMEZONE) {
+  const periodKey = getQuestPeriodKey(def.cadence, nowIso, timezone);
+  const normalized = normalizeQuestEntryForPeriod(def, entry, nowIso, timezone);
+  const current = normalized ?? {
+    questId: def.id,
+    progress: 0,
+    status: "active",
+    periodKey,
+    appliedEventIds: [],
+    updatedAt: nowIso
+  };
+  if (current.status === "claimed") {
+    return { status: "already_claimed", entry: current };
+  }
+  if (!eventId.trim() || current.appliedEventIds.includes(eventId) || delta <= 0) {
+    return { status: "duplicate", entry: current };
+  }
+  const nextProgress = Math.min(def.target, current.progress + Math.floor(delta));
+  const nextStatus = nextProgress >= def.target ? "completed" : "active";
+  return {
+    status: nextStatus === "completed" ? "completed" : "updated",
+    entry: {
+      ...current,
+      periodKey,
+      progress: nextProgress,
+      status: nextStatus,
+      appliedEventIds: [eventId, ...current.appliedEventIds].slice(0, 200),
+      updatedAt: nowIso
+    }
+  };
+}
+function claimUnifiedQuestRewardOnce(def, entry, claimEventId, nowIso = (/* @__PURE__ */ new Date()).toISOString(), timezone = DEFAULT_TIMEZONE) {
+  const normalized = normalizeQuestEntryForPeriod(def, entry, nowIso, timezone) ?? entry;
+  if (normalized.status === "claimed") {
+    return { status: "already_claimed", entry: normalized, coinsAwarded: 0, xpAwarded: 0 };
+  }
+  if (normalized.progress < def.target || normalized.status !== "completed") {
+    return { status: "not_ready", entry: normalized, coinsAwarded: 0, xpAwarded: 0 };
+  }
+  const claimedEntry = {
+    ...normalized,
+    status: "claimed",
+    claimedEventId: claimEventId,
+    updatedAt: nowIso
+  };
+  if (def.verificationSource === "self_reported") {
+    return {
+      status: "self_reported_no_verified_reward",
+      entry: claimedEntry,
+      coinsAwarded: 0,
+      xpAwarded: 0
+    };
+  }
+  return {
+    status: "claimed",
+    entry: claimedEntry,
+    coinsAwarded: Math.max(0, def.rewardCoins),
+    xpAwarded: Math.max(0, def.rewardXp)
+  };
+}
+function createDefaultInventoryState(ownedItemIds = []) {
+  return {
+    ownedItemIds: Array.from(new Set(ownedItemIds)),
+    equippedBySlot: {}
+  };
+}
+function equipInventoryItem(inventory, slot, itemId) {
+  if (!inventory.ownedItemIds.includes(itemId)) {
+    return { status: "not_owned", inventory };
+  }
+  return {
+    status: "equipped",
+    inventory: {
+      ...inventory,
+      equippedBySlot: {
+        ...inventory.equippedBySlot,
+        [slot]: itemId
+      }
+    }
+  };
+}
+var CORE_SKILL_TREE, CORE_UNIFIED_QUESTS;
+var init_unifiedSystemsEngine = __esm({
+  "src/features/gamification/unified/unifiedSystemsEngine.ts"() {
+    init_unifiedRpgTypes();
+    init_unifiedRpgEngine();
+    init_dateTime();
+    CORE_SKILL_TREE = [
+      { id: "skill_acad_recall", branch: "academic", name: "Spaced Recall Insight", costPoints: 1, rarity: "common" },
+      { id: "skill_acad_synthesis", branch: "academic", name: "Deep Synthesis", costPoints: 2, rarity: "rare", requiresSkillId: "skill_acad_recall" },
+      { id: "skill_combat_tempo", branch: "combat", name: "Steady Tempo", costPoints: 1, rarity: "common" },
+      { id: "skill_combat_endurance", branch: "combat", name: "Focus Endurance", costPoints: 2, rarity: "rare", requiresSkillId: "skill_combat_tempo" },
+      { id: "skill_ult_sovereign", branch: "ultimate", name: "Sovereign Resolve", costPoints: 3, rarity: "legendary", requiresSkillId: "skill_acad_synthesis" }
+    ];
+    CORE_UNIFIED_QUESTS = [
+      {
+        id: "q_daily_focus_1",
+        cadence: "daily",
+        category: "focus",
+        title: "Complete 2 Verified Focus Sessions",
+        description: "Finish two live Pomodoro/focus sessions to build daily momentum.",
+        target: 2,
+        verificationSource: "verified_event",
+        eventTypes: ["VERIFIED_FOCUS_SESSION_COMPLETED"],
+        rewardCoins: 30,
+        rewardXp: 0
+        // XP comes strictly from the source activity event (no double-mint)
+      },
+      {
+        id: "q_daily_topic_1",
+        cadence: "daily",
+        category: "study",
+        title: "Master 1 Study Topic",
+        description: "Persist mastery of one Study OS syllabus topic.",
+        target: 1,
+        verificationSource: "verified_event",
+        eventTypes: ["STUDY_TOPIC_MASTERED"],
+        rewardCoins: 25,
+        rewardXp: 0
+      },
+      {
+        id: "q_daily_tasks_3",
+        cadence: "daily",
+        category: "tasks",
+        title: "Complete 3 Tasks",
+        description: "Complete three verified tasks owned by your account today.",
+        target: 3,
+        verificationSource: "verified_event",
+        eventTypes: ["TASK_COMPLETED"],
+        rewardCoins: 15,
+        rewardXp: 0
+      },
+      {
+        id: "q_daily_habits_3",
+        cadence: "daily",
+        category: "habits",
+        title: "Build Your Habit Rhythm",
+        description: "Complete three distinct verified habit check-ins today.",
+        target: 3,
+        verificationSource: "verified_event",
+        eventTypes: ["HABIT_COMPLETED"],
+        rewardCoins: 15,
+        rewardXp: 0
+      },
+      {
+        id: "q_weekly_consistency_5",
+        cadence: "weekly",
+        category: "weekly",
+        title: "Weekly Focus Vanguard",
+        description: "Complete 5 verified focus or study sessions this week.",
+        target: 5,
+        verificationSource: "verified_event",
+        eventTypes: ["VERIFIED_FOCUS_SESSION_COMPLETED", "VERIFIED_STUDY_SESSION_COMPLETED"],
+        rewardCoins: 90,
+        rewardXp: 0
+      },
+      {
+        id: "q_personal_journal",
+        cadence: "personal",
+        category: "personal",
+        title: "Personal Daily Reflection",
+        description: "Self-reported reflection check-in (tracks habit only \u2014 mints 0 verified XP).",
+        target: 1,
+        verificationSource: "self_reported",
+        rewardCoins: 0,
+        rewardXp: 0
+      }
+    ];
+  }
+});
+
+// src/lib/loanClassificationEngine.ts
+function getCashMovementPaise(tx) {
+  const amount = Math.max(0, Math.round(tx.amountPaise || 0));
+  const kind = resolveTransactionKind(tx);
+  if (kind === "money_borrowed" || kind === "loan_recovery") {
+    return { cashInPaise: amount, cashOutPaise: 0 };
+  }
+  return { cashInPaise: 0, cashOutPaise: amount };
+}
+function computePeriodFinancialBreakdown(transactions, incomes) {
+  const earnedIncomePaise = incomes.filter((i) => !i.deletedAt).reduce((acc, i) => acc + Math.max(0, Math.round(i.amountPaise || 0)), 0);
+  let loanCashInPaise = 0;
+  let totalCashOutPaise = 0;
+  let fixedOrdinarySpendingPaise = 0;
+  let variableOrdinarySpendingPaise = 0;
+  for (const tx of transactions) {
+    if (tx.deletedAt) continue;
+    const { cashInPaise, cashOutPaise } = getCashMovementPaise(tx);
+    loanCashInPaise += cashInPaise;
+    totalCashOutPaise += cashOutPaise;
+    const ordinaryPaise = getOrdinarySpendingPaise(tx);
+    if (ordinaryPaise > 0) {
+      if (tx.type === "fixed") {
+        fixedOrdinarySpendingPaise += ordinaryPaise;
+      } else {
+        variableOrdinarySpendingPaise += ordinaryPaise;
+      }
+    }
+  }
+  const loanSummary = computeLoanSummary(transactions);
+  const totalCashInPaise = earnedIncomePaise + loanCashInPaise;
+  const netCashBalancePaise = totalCashInPaise - totalCashOutPaise;
+  return {
+    earnedIncomePaise,
+    loanCashInPaise,
+    totalCashInPaise,
+    totalCashOutPaise,
+    netCashBalancePaise,
+    ordinarySpendingPaise: fixedOrdinarySpendingPaise + variableOrdinarySpendingPaise,
+    fixedOrdinarySpendingPaise,
+    variableOrdinarySpendingPaise,
+    loanSummary
+  };
+}
+function resolveTransactionKind(tx) {
+  return tx.transactionKind ?? "expense";
+}
+function getOrdinarySpendingPaise(tx) {
+  const amount = Math.max(0, Math.round(tx.amountPaise || 0));
+  const kind = resolveTransactionKind(tx);
+  if (kind === "expense") return amount;
+  if (kind === "loan_repayment") {
+    const interest = Math.max(0, Math.round(tx.interestPaise ?? 0));
+    return Math.min(amount, interest);
+  }
+  return 0;
+}
+function computeLoanSummary(transactions) {
+  let totalBorrowedPrincipalPaise = 0;
+  let totalRepaidPrincipalPaise = 0;
+  let totalInterestPaidPaise = 0;
+  let totalLentPrincipalPaise = 0;
+  let totalRecoveredPrincipalPaise = 0;
+  let ordinarySpendingPaise = 0;
+  for (const tx of transactions) {
+    if (!tx || tx.deletedAt) continue;
+    const amount = Math.max(0, Math.round(tx.amountPaise || 0));
+    const kind = resolveTransactionKind(tx);
+    if (kind === "money_borrowed") {
+      totalBorrowedPrincipalPaise += Math.max(0, Math.round(tx.principalPaise ?? amount));
+    } else if (kind === "loan_repayment") {
+      const interest = Math.min(amount, Math.max(0, Math.round(tx.interestPaise ?? 0)));
+      const principal = Math.max(0, Math.round(tx.principalPaise ?? amount - interest));
+      totalRepaidPrincipalPaise += principal;
+      totalInterestPaidPaise += interest;
+      ordinarySpendingPaise += interest;
+    } else if (kind === "money_lent") {
+      totalLentPrincipalPaise += Math.max(0, Math.round(tx.principalPaise ?? amount));
+    } else if (kind === "loan_recovery") {
+      totalRecoveredPrincipalPaise += Math.max(0, Math.round(tx.principalPaise ?? amount));
+    } else {
+      ordinarySpendingPaise += amount;
+    }
+  }
+  return {
+    totalBorrowedPrincipalPaise,
+    totalRepaidPrincipalPaise,
+    totalInterestPaidPaise,
+    outstandingBorrowedPaise: Math.max(0, totalBorrowedPrincipalPaise - totalRepaidPrincipalPaise),
+    totalLentPrincipalPaise,
+    totalRecoveredPrincipalPaise,
+    outstandingLentPaise: Math.max(0, totalLentPrincipalPaise - totalRecoveredPrincipalPaise),
+    ordinarySpendingPaise
+  };
+}
+var init_loanClassificationEngine = __esm({
+  "src/lib/loanClassificationEngine.ts"() {
+  }
+});
+
+// src/lib/studentBudgetEngine.ts
+function assertSafeMinorInt(value, fieldName = "amount") {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > MAX_SAFE_MINOR_UNITS) {
+    throw new Error(`${fieldName} must be a non-negative safe integer within bounds`);
+  }
+  return value;
+}
+function assertPositiveMinorInt(value, fieldName = "amount") {
+  assertSafeMinorInt(value, fieldName);
+  if (value <= 0) {
+    throw new Error(`${fieldName} must be a positive integer`);
+  }
+  return value;
+}
+function isValidMonthKey(monthKey) {
+  if (typeof monthKey !== "string" || !/^\d{4}-\d{2}$/.test(monthKey)) return false;
+  const [y, m] = monthKey.split("-").map(Number);
+  return y >= 1970 && y <= 2100 && m >= 1 && m <= 12;
+}
+function isValidCalendarDate(dateStr) {
+  if (typeof dateStr !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return false;
+  const [y, m, d] = dateStr.split("-").map(Number);
+  if (y < 1970 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+function daysInMonth(year, month1To12) {
+  return new Date(Date.UTC(year, month1To12, 0)).getUTCDate();
+}
+function addMonthsToMonthKey(monthKey, deltaMonths) {
+  if (!isValidMonthKey(monthKey)) throw new Error(`Invalid monthKey: ${monthKey}`);
+  const [y, m] = monthKey.split("-").map(Number);
+  const totalMonths = y * 12 + (m - 1) + deltaMonths;
+  const nextY = Math.floor(totalMonths / 12);
+  const nextM = totalMonths % 12 + 1;
+  return `${String(nextY).padStart(4, "0")}-${String(nextM).padStart(2, "0")}`;
+}
+function addMonthsClampedDate(dateStr, deltaMonths) {
+  if (!isValidCalendarDate(dateStr)) throw new Error(`Invalid calendar date: ${dateStr}`);
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const targetMonthKey = addMonthsToMonthKey(`${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}`, deltaMonths);
+  const [ny, nm] = targetMonthKey.split("-").map(Number);
+  const clampedDay = Math.min(d, daysInMonth(ny, nm));
+  return `${targetMonthKey}-${String(clampedDay).padStart(2, "0")}`;
+}
+function enumerateCoverageMonths(startMonthKey, coverageMonths) {
+  if (!isValidMonthKey(startMonthKey)) throw new Error(`Invalid coverageStartMonth: ${startMonthKey}`);
+  if (!Number.isSafeInteger(coverageMonths) || coverageMonths < 1 || coverageMonths > 24) {
+    throw new Error("coverageMonths must be an integer between 1 and 24");
+  }
+  return Array.from({ length: coverageMonths }, (_, idx) => addMonthsToMonthKey(startMonthKey, idx));
+}
+function allocateReceiptToPeriods(params) {
+  const received = assertPositiveMinorInt(params.receivedAmountMinor, "receivedAmountMinor");
+  const oneTime = assertSafeMinorInt(params.oneTimeExpensesMinor ?? 0, "oneTimeExpensesMinor");
+  if (oneTime > received) {
+    throw new Error("One-time expenses cannot exceed receivedAmountMinor");
+  }
+  const availableBudgetMinor = received - oneTime;
+  const months = enumerateCoverageMonths(params.coverageStartMonth, params.coverageMonths);
+  if (params.allocationMode === "equal") {
+    const base = Math.floor(availableBudgetMinor / months.length);
+    const remainder = availableBudgetMinor % months.length;
+    const allocations2 = months.map((monthKey, idx) => ({
+      monthKey,
+      amountMinor: base + (idx < remainder ? 1 : 0)
+    }));
+    return { availableBudgetMinor, allocations: allocations2, unallocatedAmountMinor: 0 };
+  }
+  const custom = params.customAllocations ?? [];
+  const byMonth = /* @__PURE__ */ new Map();
+  for (const entry of custom) {
+    if (!months.includes(entry.monthKey)) {
+      throw new Error(`Allocation month ${entry.monthKey} is outside coverage period`);
+    }
+    if (byMonth.has(entry.monthKey)) {
+      throw new Error(`Duplicate custom allocation for month ${entry.monthKey}`);
+    }
+    byMonth.set(entry.monthKey, assertSafeMinorInt(entry.amountMinor, `allocation.${entry.monthKey}`));
+  }
+  const allocations = months.map((monthKey) => ({
+    monthKey,
+    amountMinor: byMonth.get(monthKey) ?? 0
+  }));
+  const allocatedSum = allocations.reduce((sum, a) => sum + a.amountMinor, 0);
+  if (allocatedSum > availableBudgetMinor) {
+    throw new Error("Custom month allocations cannot exceed availableBudgetMinor");
+  }
+  return {
+    availableBudgetMinor,
+    allocations,
+    unallocatedAmountMinor: availableBudgetMinor - allocatedSum
+  };
+}
+function recomputePeriodsWithAutoCarryForward(periods) {
+  const sorted = [...periods].sort((a, b) => a.monthKey.localeCompare(b.monthKey));
+  let carryIn = 0;
+  return sorted.map((p) => {
+    const next = {
+      ...p,
+      beginningCarryForwardMinor: carryIn
+    };
+    const remaining = computePeriodUnspent(next);
+    next.endingUnspentMinor = remaining;
+    carryIn = next.carryForwardDisabled ? 0 : remaining > 0 ? remaining : 0;
+    return next;
+  });
+}
+function computePeriodSpendable(period) {
+  return period.fundedAllocationMinor + period.beginningCarryForwardMinor + period.approvedTransfersInMinor - period.approvedTransfersOutMinor;
+}
+function computePeriodUnspent(period) {
+  return computePeriodSpendable(period) - period.expensesTotalMinor - period.savingsTransfersOutMinor;
+}
+function reconcilePeriod(period) {
+  const lhs = period.beginningCarryForwardMinor + period.fundedAllocationMinor + period.approvedTransfersInMinor;
+  const rhs = period.expensesTotalMinor + period.savingsTransfersOutMinor + period.approvedTransfersOutMinor + period.endingUnspentMinor;
+  return lhs - rhs;
+}
+function computeProtectedFutureFunds(currentMonthKey, periods) {
+  if (!isValidMonthKey(currentMonthKey)) throw new Error(`Invalid currentMonthKey: ${currentMonthKey}`);
+  let total = 0;
+  for (const p of periods) {
+    if (p.monthKey > currentMonthKey) {
+      const baseRemaining = p.fundedAllocationMinor + p.approvedTransfersInMinor - p.approvedTransfersOutMinor - p.expensesTotalMinor - p.savingsTransfersOutMinor;
+      if (baseRemaining > 0) total += baseRemaining;
+    }
+  }
+  return total;
+}
+function computeSavingsBalance(movements) {
+  let balance = 0;
+  for (const m of movements) {
+    if (m.reversedAt) continue;
+    if (m.type === "deposit") balance += m.amountMinorUnits;
+    else balance -= m.amountMinorUnits;
+  }
+  return balance;
+}
+function selectSingleActivePlan(plans, studentId) {
+  const active = plans.filter(
+    (p) => p.status === "active" && (studentId === void 0 || p.studentId === studentId)
+  );
+  if (active.length === 0) return null;
+  if (active.length === 1) return active[0];
+  return [...active].sort((a, b) => {
+    const uCmp = (b.updatedAt || "").localeCompare(a.updatedAt || "");
+    if (uCmp !== 0) return uCmp;
+    const cCmp = (b.createdAt || "").localeCompare(a.createdAt || "");
+    if (cCmp !== 0) return cCmp;
+    return b.id.localeCompare(a.id);
+  })[0];
+}
+function computeStudentSummary(params) {
+  const { student, plans, receipts, periods, savingsMovements, currentMonthKey } = params;
+  const activePlan = selectSingleActivePlan(plans, student.id);
+  const activeReceipts = receipts.filter((r) => r.studentId === student.id && !r.reversedAt);
+  const totalReceivedMinor = activeReceipts.reduce((s, r) => s + r.receivedAmountMinor, 0);
+  const totalOneTimeExpensesMinor = activeReceipts.reduce(
+    (s, r) => s + (r.oneTimeExpensesMinor ?? 0),
+    0
+  );
+  const unallocatedReceiptBalanceMinor = activeReceipts.reduce(
+    (s, r) => s + r.unallocatedAmountMinor,
+    0
+  );
+  const studentPeriods = recomputePeriodsWithAutoCarryForward(
+    periods.filter((p) => p.studentId === student.id)
+  );
+  const currentPeriod = studentPeriods.find((p) => p.monthKey === currentMonthKey) ?? null;
+  const nextMonthKey = addMonthsToMonthKey(currentMonthKey, 1);
+  const nextPeriod = studentPeriods.find((p) => p.monthKey === nextMonthKey) ?? null;
+  const currentMonthFundedMinor = currentPeriod?.fundedAllocationMinor ?? 0;
+  const currentMonthCarryForwardMinor = currentPeriod?.beginningCarryForwardMinor ?? 0;
+  const currentMonthSpendableMinor = currentPeriod ? computePeriodSpendable(currentPeriod) : 0;
+  const currentMonthExpensesMinor = currentPeriod?.expensesTotalMinor ?? 0;
+  const currentMonthUnspentMinor = currentPeriod ? computePeriodUnspent(currentPeriod) : 0;
+  const nextMonthProjectedBudgetMinor = nextPeriod ? computePeriodSpendable(nextPeriod) : Math.max(0, currentMonthUnspentMinor);
+  const protectedFutureFundsMinor = computeProtectedFutureFunds(currentMonthKey, studentPeriods);
+  const savingsBalanceMinor = computeSavingsBalance(
+    savingsMovements.filter((m) => m.studentId === student.id)
+  );
+  const totalRegularExpensesMinor = params.expenses.filter((e) => e.studentId === student.id && !e.reversedAt).reduce((s, e) => s + e.amountMinorUnits, 0);
+  const externalSavingsWithdrawalsMinor = savingsMovements.filter((m) => m.studentId === student.id && !m.reversedAt && m.type === "withdrawal" && !m.periodId).reduce((s, m) => s + m.amountMinorUnits, 0);
+  const totalRemainingMoneyMinor = totalReceivedMinor - totalOneTimeExpensesMinor - totalRegularExpensesMinor - savingsBalanceMinor - externalSavingsWithdrawalsMinor;
+  const emergencyReserveMinor = student.emergencyReserveMinor ?? 0;
+  const spendableAfterReserveMinor = totalRemainingMoneyMinor - emergencyReserveMinor;
+  const periodNetSum = studentPeriods.reduce(
+    (s, p) => s + (p.fundedAllocationMinor + p.approvedTransfersInMinor - p.approvedTransfersOutMinor - p.expensesTotalMinor - p.savingsTransfersOutMinor),
+    0
+  );
+  const reconciliationDiffMinor = totalReceivedMinor - (totalOneTimeExpensesMinor + totalRegularExpensesMinor + savingsBalanceMinor + externalSavingsWithdrawalsMinor + periodNetSum + unallocatedReceiptBalanceMinor);
+  return {
+    student,
+    activePlan,
+    currentMonthKey,
+    currentPeriod,
+    totalReceivedMinor,
+    totalOneTimeExpensesMinor,
+    totalRegularExpensesMinor,
+    totalRemainingMoneyMinor,
+    emergencyReserveMinor,
+    spendableAfterReserveMinor,
+    currentMonthFundedMinor,
+    currentMonthCarryForwardMinor,
+    currentMonthSpendableMinor,
+    currentMonthExpensesMinor,
+    currentMonthUnspentMinor,
+    nextMonthProjectedBudgetMinor,
+    protectedFutureFundsMinor,
+    unallocatedReceiptBalanceMinor,
+    savingsBalanceMinor,
+    expectedNextReceiptDate: activePlan?.expectedNextReceiptDate ?? null,
+    expectedNextReceiptAmountMinor: activePlan ? activePlan.plannedMonthlyAmountMinor * activePlan.coverageMonths : 0,
+    reconciliationDiffMinor
+  };
+}
+function evaluateBudgetThreshold(spendableMinor, expensesMinor) {
+  if (spendableMinor <= 0) {
+    return {
+      level: expensesMinor > 0 ? "overspent_100" : "ok",
+      usagePercent: expensesMinor > 0 ? 100 : 0
+    };
+  }
+  const rawPct = Math.round(expensesMinor / spendableMinor * 100);
+  if (expensesMinor > spendableMinor) {
+    return { level: "overspent_100", usagePercent: Math.max(101, rawPct) };
+  }
+  if (expensesMinor === spendableMinor) {
+    return { level: "budget_100", usagePercent: 100 };
+  }
+  const usagePercent = Math.min(99, rawPct);
+  if (expensesMinor * 100 >= spendableMinor * 80) {
+    return { level: "warning_80", usagePercent };
+  }
+  return { level: "ok", usagePercent };
+}
+function addDaysToDate(dateStr, days) {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(dt.getUTCDate()).padStart(2, "0");
+  return `${yy}-${mm}-${dd}`;
+}
+function advanceRecurringDueDate(currentDueDate, frequency, intervalDays) {
+  if (frequency === "weekly") return addDaysToDate(currentDueDate, 7);
+  if (frequency === "monthly") return addMonthsClampedDate(currentDueDate, 1);
+  if (frequency === "quarterly") return addMonthsClampedDate(currentDueDate, 3);
+  return addDaysToDate(currentDueDate, Math.max(1, intervalDays ?? 30));
+}
+function computeStudentForecast(params) {
+  const { summary, periods, expenses, todayDate } = params;
+  const windowStartDate = addDaysToDate(todayDate, -(ROLLING_FORECAST_WINDOW_DAYS - 1));
+  const validHistorical = expenses.filter(
+    (e) => !e.reversedAt && typeof e.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(e.date) && e.date <= todayDate
+  );
+  const windowExpenses = validHistorical.filter((e) => e.date >= windowStartDate);
+  const variableWindowExpenses = windowExpenses.filter(
+    (e) => e.expenseKind !== "fixed_commitment" && e.expenseKind !== "recurring"
+  );
+  const recurringAndFixedWindowExpenses = windowExpenses.filter(
+    (e) => e.expenseKind === "fixed_commitment" || e.expenseKind === "recurring"
+  );
+  const variableSpendingWindowMinor = variableWindowExpenses.reduce((s, e) => s + e.amountMinorUnits, 0);
+  const recurringAndFixedWindowMinor = recurringAndFixedWindowExpenses.reduce(
+    (s, e) => s + e.amountMinorUnits,
+    0
+  );
+  let historyDaysCount = 0;
+  if (windowExpenses.length > 0) {
+    const earliest = windowExpenses.reduce(
+      (min, e) => e.date < min ? e.date : min,
+      windowExpenses[0].date
+    );
+    const msDiff = Date.parse(`${todayDate}T00:00:00Z`) - Date.parse(`${earliest}T00:00:00Z`);
+    const days = Math.floor(msDiff / 864e5) + 1;
+    historyDaysCount = Math.max(1, Math.min(ROLLING_FORECAST_WINDOW_DAYS, Number.isFinite(days) ? days : 1));
+  }
+  const activeSpendDaysCount = new Set(
+    variableWindowExpenses.filter((e) => e.amountMinorUnits > 0).map((e) => e.date)
+  ).size;
+  const hasSufficientHistory = windowExpenses.length > 0 && historyDaysCount >= MIN_HISTORY_DAYS_FOR_RELIABLE_FORECAST;
+  const confidence = !hasSufficientHistory ? "insufficient" : historyDaysCount >= 30 ? "high" : historyDaysCount >= 14 ? "medium" : "low";
+  const confidenceReason = windowExpenses.length === 0 ? "No spending history yet. Add expenses to build a rolling forecast." : !hasSufficientHistory ? `Insufficient spending history (${historyDaysCount} of ${MIN_HISTORY_DAYS_FOR_RELIABLE_FORECAST} days). A single day or short burst is not extrapolated across future months.` : `Based on a ${historyDaysCount}-day rolling window (${activeSpendDaysCount} active spend day${activeSpendDaysCount === 1 ? "" : "s"}).`;
+  const variableDailyMinor = historyDaysCount > 0 ? Math.round(variableSpendingWindowMinor / historyDaysCount) : 0;
+  const activeMonthsInWindow = Math.max(
+    1,
+    new Set(windowExpenses.map((e) => e.periodId)).size
+  );
+  const fixedAndRecurringDailyMinor = historyDaysCount > 0 ? Math.round(recurringAndFixedWindowMinor / Math.max(30, historyDaysCount)) : 0;
+  const averageDailySpendingMinor = variableDailyMinor + fixedAndRecurringDailyMinor;
+  const averageMonthlySpendingMinor = hasSufficientHistory ? Math.round(
+    variableDailyMinor * 30 + recurringAndFixedWindowMinor / activeMonthsInWindow
+  ) : variableSpendingWindowMinor + recurringAndFixedWindowMinor;
+  const activeSpendableTotalMinor = Math.max(0, summary.spendableAfterReserveMinor);
+  const estimatedRemainingDays = !hasSufficientHistory ? null : averageDailySpendingMinor > 0 ? Math.floor(activeSpendableTotalMinor / averageDailySpendingMinor) : null;
+  const [ty, tm, td] = todayDate.split("-").map(Number);
+  const daysInMonth2 = new Date(Date.UTC(ty, tm, 0)).getUTCDate();
+  const remainingDaysInMonth = Math.max(0, daysInMonth2 - td);
+  const projectedEndOfMonthBalanceMinor = hasSufficientHistory ? summary.currentMonthUnspentMinor - averageDailySpendingMinor * remainingDaysInMonth : summary.currentMonthUnspentMinor;
+  const futureMonthsCount = periods.filter(
+    (p) => p.monthKey > summary.currentMonthKey && p.status !== "closed"
+  ).length;
+  const projectedFullDurationRemainingMinor = hasSufficientHistory ? summary.totalRemainingMoneyMinor - averageDailySpendingMinor * remainingDaysInMonth - averageMonthlySpendingMinor * futureMonthsCount : summary.totalRemainingMoneyMinor;
+  return {
+    averageDailySpendingMinor,
+    averageMonthlySpendingMinor,
+    estimatedRemainingDays,
+    projectedEndOfMonthBalanceMinor,
+    projectedFullDurationRemainingMinor,
+    activeSpendableTotalMinor,
+    confidence,
+    hasSufficientHistory,
+    historyDaysCount,
+    activeSpendDaysCount,
+    rollingWindowDays: ROLLING_FORECAST_WINDOW_DAYS,
+    variableSpendingWindowMinor,
+    recurringAndFixedWindowMinor,
+    confidenceReason
+  };
+}
+function computeCategoryBreakdown(expenses) {
+  const active = expenses.filter((e) => !e.reversedAt);
+  const grandTotal = active.reduce((s, e) => s + e.amountMinorUnits, 0);
+  const byCat = /* @__PURE__ */ new Map();
+  for (const e of active) {
+    const cur = byCat.get(e.categoryName) ?? { totalMinor: 0, count: 0 };
+    cur.totalMinor += e.amountMinorUnits;
+    cur.count += 1;
+    byCat.set(e.categoryName, cur);
+  }
+  return Array.from(byCat.entries()).map(([categoryName, data]) => ({
+    categoryName,
+    totalMinor: data.totalMinor,
+    count: data.count,
+    percent: grandTotal > 0 ? Math.round(data.totalMinor / grandTotal * 100) : 0
+  })).sort((a, b) => b.totalMinor - a.totalMinor);
+}
+function computeStudentAlerts(params) {
+  const { summary, recurringRules, todayDate } = params;
+  const alerts = [];
+  const threshold = evaluateBudgetThreshold(
+    summary.currentMonthSpendableMinor,
+    summary.currentMonthExpensesMinor
+  );
+  if (threshold.level === "overspent_100") {
+    alerts.push({
+      id: `alert_overspent_${summary.currentMonthKey}`,
+      kind: "overspent",
+      severity: "danger",
+      title: "Overspending Alert (100%+)",
+      message: `${summary.currentMonthKey} spending reached ${threshold.usagePercent}% of available monthly budget. Future months remain protected.`
+    });
+  } else if (threshold.level === "budget_100") {
+    alerts.push({
+      id: `alert_100_${summary.currentMonthKey}`,
+      kind: "budget_100",
+      severity: "warning",
+      title: "100% Monthly Budget Used",
+      message: `${summary.currentMonthKey} has reached 100% of its available monthly budget.`
+    });
+  } else if (threshold.level === "warning_80") {
+    alerts.push({
+      id: `alert_80_${summary.currentMonthKey}`,
+      kind: "budget_80",
+      severity: "warning",
+      title: "80% Budget Warning",
+      message: `${summary.currentMonthKey} spending is at ${threshold.usagePercent}% of your available monthly budget.`
+    });
+  }
+  if (summary.totalReceivedMinor > 0 && summary.currentMonthFundedMinor > 0 && summary.spendableAfterReserveMinor <= Math.round(summary.currentMonthFundedMinor * 0.2)) {
+    alerts.push({
+      id: `alert_low_balance_${summary.student.id}`,
+      kind: "low_balance",
+      severity: summary.spendableAfterReserveMinor <= 0 ? "danger" : "warning",
+      title: "Low Spendable Balance",
+      message: "Spendable funds after Emergency Reserve are below 20% of one monthly allocation."
+    });
+  }
+  if (summary.emergencyReserveMinor > 0 && summary.totalRemainingMoneyMinor < summary.emergencyReserveMinor) {
+    alerts.push({
+      id: `alert_emergency_${summary.student.id}`,
+      kind: "emergency_reserve",
+      severity: "danger",
+      title: "Emergency Reserve Dipped",
+      message: "Total remaining funds are below your configured Emergency Reserve target."
+    });
+  }
+  const reminderHorizon = addDaysToDate(todayDate, 3);
+  for (const rule of recurringRules) {
+    if (rule.status === "active" && (!rule.endDate || rule.nextDueDate <= rule.endDate) && rule.nextDueDate <= reminderHorizon && rule.lastConfirmedDueDate !== rule.nextDueDate) {
+      alerts.push({
+        id: `alert_rec_${rule.id}_${rule.nextDueDate}`,
+        kind: "recurring_due",
+        severity: rule.nextDueDate <= todayDate ? "warning" : "info",
+        title: `Upcoming Bill: ${rule.title}`,
+        message: `Due ${rule.nextDueDate} (${rule.categoryName}). Confirm payment to record expense.`
+      });
+    }
+  }
+  return alerts;
+}
+function getMonthEndDate(monthKey) {
+  const [y, m] = monthKey.split("-").map(Number);
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return `${monthKey}-${String(lastDay).padStart(2, "0")}`;
+}
+function computeRemainingCalendarDays(todayDate, endDate) {
+  const startMs = Date.parse(`${todayDate}T00:00:00Z`);
+  const endMs = Date.parse(`${endDate}T00:00:00Z`);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return 0;
+  return Math.floor((endMs - startMs) / 864e5) + 1;
+}
+function computeStudentPlanningMetrics(params) {
+  const { summary, periods, commitments, todayDate } = params;
+  const student = summary.student;
+  const budgetMode = student.budgetMode ?? "monthly_allocation";
+  const sortedPeriods = [...periods].sort((a, b) => a.monthKey.localeCompare(b.monthKey));
+  const planningStartMonth = student.planningStartMonth ?? sortedPeriods[0]?.monthKey ?? summary.currentMonthKey;
+  const planningDurationMonths = Math.max(
+    1,
+    student.planningDurationMonths ?? summary.activePlan?.coverageMonths ?? (sortedPeriods.length || 1)
+  );
+  const endMonthKey = student.planningDurationMonths ? addMonthsToMonthKey(planningStartMonth, planningDurationMonths - 1) : sortedPeriods.length > 0 && sortedPeriods[sortedPeriods.length - 1].monthKey >= planningStartMonth ? sortedPeriods[sortedPeriods.length - 1].monthKey : addMonthsToMonthKey(planningStartMonth, planningDurationMonths - 1);
+  const planningStartDate = `${planningStartMonth}-01`;
+  const planningEndDate = getMonthEndDate(endMonthKey);
+  const rawRemainingDays = computeRemainingCalendarDays(todayDate, planningEndDate);
+  const planStatus = todayDate < planningStartDate ? "upcoming" : rawRemainingDays === 0 ? "expired" : todayDate === planningEndDate ? "ending_today" : "active";
+  const remainingDaysInPlan = planStatus === "expired" ? 0 : Math.max(1, rawRemainingDays);
+  const unpaidCommitmentsMinor = commitments.filter((c) => c.status === "unpaid").reduce((sum, c) => sum + c.amountMinor, 0);
+  const availableDiscretionaryMinor = Math.max(
+    0,
+    summary.totalRemainingMoneyMinor - unpaidCommitmentsMinor - summary.emergencyReserveMinor
+  );
+  const remainingMonths = planStatus === "expired" ? 0 : Math.max(
+    1,
+    periods.filter(
+      (p) => p.monthKey >= summary.currentMonthKey && p.monthKey <= endMonthKey && p.status !== "closed"
+    ).length || planningDurationMonths
+  );
+  const recommendedMonthlyMinor = planStatus === "expired" || remainingMonths === 0 ? 0 : budgetMode === "full_balance" ? Math.floor(availableDiscretionaryMinor / remainingMonths) : summary.currentMonthSpendableMinor > 0 ? summary.currentMonthSpendableMinor : Math.floor(availableDiscretionaryMinor / remainingMonths);
+  const recommendedDailyMinor = planStatus === "expired" || remainingDaysInPlan === 0 ? 0 : Math.floor(availableDiscretionaryMinor / remainingDaysInPlan);
+  const finalMonthRoundingMinor = planStatus === "expired" || remainingMonths === 0 ? 0 : availableDiscretionaryMinor - Math.floor(availableDiscretionaryMinor / remainingMonths) * (remainingMonths - 1);
+  return {
+    budgetMode,
+    planningDurationMonths,
+    planningStartMonth,
+    planningEndDate,
+    planStatus,
+    remainingDaysInPlan,
+    unpaidCommitmentsMinor,
+    availableDiscretionaryMinor,
+    recommendedMonthlyMinor,
+    recommendedDailyMinor,
+    finalMonthRoundingMinor
+  };
+}
+var MAX_SAFE_MINOR_UNITS, ROLLING_FORECAST_WINDOW_DAYS, MIN_HISTORY_DAYS_FOR_RELIABLE_FORECAST;
+var init_studentBudgetEngine = __esm({
+  "src/lib/studentBudgetEngine.ts"() {
+    MAX_SAFE_MINOR_UNITS = 1e12;
+    ROLLING_FORECAST_WINDOW_DAYS = 30;
+    MIN_HISTORY_DAYS_FOR_RELIABLE_FORECAST = 7;
+  }
+});
+
+// src/features/gamification/systemPopup/popupEligibility.ts
+var init_popupEligibility = __esm({
+  "src/features/gamification/systemPopup/popupEligibility.ts"() {
+  }
+});
+
+// src/features/gamification/systemPopup/systemPopupStore.ts
+function getDateKeyInTimezone(nowIsoOrDate = /* @__PURE__ */ new Date(), timezone = DEFAULT_QUEST_TIMEZONE) {
+  try {
+    const dt = typeof nowIsoOrDate === "string" ? new Date(nowIsoOrDate) : nowIsoOrDate;
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: timezone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit"
+    }).formatToParts(dt);
+    const y = parts.find((p) => p.type === "year")?.value || "2026";
+    const m = parts.find((p) => p.type === "month")?.value || "01";
+    const d = parts.find((p) => p.type === "day")?.value || "01";
+    return `${y}-${m}-${d}`;
+  } catch {
+    return (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+  }
+}
+var DEFAULT_QUEST_TIMEZONE;
+var init_systemPopupStore = __esm({
+  "src/features/gamification/systemPopup/systemPopupStore.ts"() {
+    init_xp_calculator();
+    init_popupEligibility();
+    DEFAULT_QUEST_TIMEZONE = "Asia/Kolkata";
+  }
+});
+
 // server/serverless.ts
 import express from "express";
 
@@ -11177,1330 +14073,9 @@ init_db();
 init_vaultBackendService();
 import { Router as Router6 } from "express";
 
-// src/features/gamification/xp-calculator.ts
-var BASE_XP_PER_LEVEL = 500;
-var XP_STEP_PER_LEVEL = 250;
-function getXPForLevelGap(level) {
-  const safeLevel = Math.max(1, Math.floor(Number.isFinite(level) ? level : 1));
-  return BASE_XP_PER_LEVEL + (safeLevel - 1) * XP_STEP_PER_LEVEL;
-}
-function getTotalXPForLevel(level) {
-  const safeLevel = Math.max(1, Math.floor(Number.isFinite(level) ? level : 1));
-  const n = safeLevel - 1;
-  return n * BASE_XP_PER_LEVEL + n * (n - 1) / 2 * XP_STEP_PER_LEVEL;
-}
-function calculateLevel(totalXP) {
-  const safeXP = Math.max(0, Math.floor(Number.isFinite(totalXP) ? totalXP : 0));
-  let level = 1;
-  let remaining = safeXP;
-  while (remaining >= getXPForLevelGap(level)) {
-    remaining -= getXPForLevelGap(level);
-    level += 1;
-  }
-  return level;
-}
-function calculateXPProgress(totalXP) {
-  const safeXP = Math.max(0, Math.floor(Number.isFinite(totalXP) ? totalXP : 0));
-  const level = calculateLevel(safeXP);
-  const levelStartXP = getTotalXPForLevel(level);
-  const levelXPRequired = getXPForLevelGap(level);
-  const nextLevelXP = levelStartXP + levelXPRequired;
-  const currentLevelXP = safeXP - levelStartXP;
-  const progressPercent = Math.min(
-    100,
-    Math.max(0, Math.round(currentLevelXP / levelXPRequired * 1e3) / 10)
-  );
-  return {
-    totalXP: safeXP,
-    level,
-    currentLevelXP,
-    nextLevelXP,
-    levelXPRequired,
-    progressPercent
-  };
-}
-function calculateFocusSessionXP(durationMinutes) {
-  const safeMins = Math.floor(Math.max(0, Number.isFinite(durationMinutes) ? durationMinutes : 0));
-  if (safeMins < 5) return 0;
-  return safeMins;
-}
-function calculateStudySessionXP(durationMinutes) {
-  const safeMins = Math.floor(Math.max(0, Number.isFinite(durationMinutes) ? durationMinutes : 0));
-  if (safeMins < 1) return 0;
-  return safeMins;
-}
-
-// src/features/gamification/reward-config.ts
-var XP_REWARDS = {
-  task_completion: 10,
-  focus_session: 20,
-  topic_completion: 30,
-  daily_goal: 25,
-  streak: 30,
-  achievement: 50
-};
-var STREAK_REWARDS = {
-  3: 30,
-  7: 75,
-  30: 300
-};
-var UNIFIED_EXTRA_XP_REWARDS = {
-  study_revision: 10,
-  habit_completion: 5,
-  pomodoro_daily_4_bonus: 25,
-  habit_daily_cap: 100,
-  health_daily_cap: 260,
-  double_xp_active_minutes: 30
-};
-var PRESET_WORKOUT_XP = {
-  strength: 40,
-  home: 15,
-  cardio: 25,
-  mobility: 5,
-  recovery: 0
-};
-var CUSTOM_WORKOUT_RATES = {
-  push_up: 0.8,
-  squat: 0.6,
-  sit_up: 0.6,
-  pull_up: 1.5,
-  lunge: 0.5,
-  burpee: 1.2,
-  jumping_jack: 0.25,
-  mountain_climber: 0.2,
-  plank_sec: 0.1,
-  wall_sit_sec: 0.1,
-  stretching_min: 0.5,
-  yoga_min: 0.5,
-  running_km: 10,
-  cycling_km: 3,
-  walking_km: 2
-};
-var ACHIEVEMENT_CATALOG = [
-  // ── 1. TASKS (12) ──────────────────────────────────────────────────────────
-  {
-    id: "first_step",
-    title: "First Step",
-    description: "Complete your first study or productivity task",
-    icon: "\u{1F331}",
-    category: "tasks",
-    rarity: "common",
-    requirement: 1,
-    rewardXP: 25,
-    metric: "completed_tasks"
-  },
-  {
-    id: "task_trio",
-    title: "Momentum Spark",
-    description: "Complete 3 tasks cleanly",
-    icon: "\u2705",
-    category: "tasks",
-    rarity: "common",
-    requirement: 3,
-    rewardXP: 30,
-    metric: "completed_tasks"
-  },
-  {
-    id: "task_five",
-    title: "Daily Finisher",
-    description: "Complete 5 tracked tasks",
-    icon: "\u2705",
-    category: "tasks",
-    rarity: "common",
-    requirement: 5,
-    rewardXP: 35,
-    metric: "completed_tasks"
-  },
-  {
-    id: "getting_started",
-    title: "Getting Started",
-    description: "Complete 10 tasks",
-    icon: "\u2705",
-    category: "tasks",
-    rarity: "rare",
-    requirement: 10,
-    rewardXP: 50,
-    metric: "completed_tasks"
-  },
-  {
-    id: "task_25",
-    title: "Task Tactician",
-    description: "Complete 25 tasks across your workspace",
-    icon: "\u2705",
-    category: "tasks",
-    rarity: "rare",
-    requirement: 25,
-    rewardXP: 75,
-    metric: "completed_tasks"
-  },
-  {
-    id: "task_50",
-    title: "Execution Engine",
-    description: "Complete 50 tasks",
-    icon: "\u2705",
-    category: "tasks",
-    rarity: "rare",
-    requirement: 50,
-    rewardXP: 110,
-    metric: "completed_tasks"
-  },
-  {
-    id: "task_75",
-    title: "Checklist Commander",
-    description: "Complete 75 tasks",
-    icon: "\u2705",
-    category: "tasks",
-    rarity: "epic",
-    requirement: 75,
-    rewardXP: 140,
-    metric: "completed_tasks"
-  },
-  {
-    id: "task_100",
-    title: "Centurion Operator",
-    description: "Complete 100 tasks",
-    icon: "\u2705",
-    category: "tasks",
-    rarity: "epic",
-    requirement: 100,
-    rewardXP: 180,
-    metric: "completed_tasks"
-  },
-  {
-    id: "task_150",
-    title: "Relentless Executor",
-    description: "Complete 150 tasks",
-    icon: "\u2705",
-    category: "tasks",
-    rarity: "epic",
-    requirement: 150,
-    rewardXP: 220,
-    metric: "completed_tasks"
-  },
-  {
-    id: "task_250",
-    title: "Productivity Architect",
-    description: "Complete 250 tasks",
-    icon: "\u2705",
-    category: "tasks",
-    rarity: "epic",
-    requirement: 250,
-    rewardXP: 300,
-    metric: "completed_tasks"
-  },
-  {
-    id: "task_500",
-    title: "Master of Delivery",
-    description: "Complete 500 tasks",
-    icon: "\u{1F451}",
-    category: "tasks",
-    rarity: "legendary",
-    requirement: 500,
-    rewardXP: 450,
-    metric: "completed_tasks"
-  },
-  {
-    id: "task_1000",
-    title: "Thousand-Task Titan",
-    description: "Complete 1,000 lifetime tasks",
-    icon: "\u{1F451}",
-    category: "tasks",
-    rarity: "legendary",
-    requirement: 1e3,
-    rewardXP: 750,
-    metric: "completed_tasks"
-  },
-  // ── 2. FOCUS SESSIONS (12) ─────────────────────────────────────────────────
-  {
-    id: "focus_first",
-    title: "First Deep Block",
-    description: "Complete your very first verified focus session",
-    icon: "\u23F1\uFE0F",
-    category: "focus",
-    rarity: "common",
-    requirement: 1,
-    rewardXP: 25,
-    metric: "completed_sessions"
-  },
-  {
-    id: "focus_beginner",
-    title: "Focus Beginner",
-    description: "Complete 5 verified focus sessions",
-    icon: "\u23F1\uFE0F",
-    category: "focus",
-    rarity: "common",
-    requirement: 5,
-    rewardXP: 50,
-    metric: "completed_sessions"
-  },
-  {
-    id: "focus_10",
-    title: "Locked In",
-    description: "Complete 10 verified focus sessions",
-    icon: "\u23F1\uFE0F",
-    category: "focus",
-    rarity: "common",
-    requirement: 10,
-    rewardXP: 65,
-    metric: "completed_sessions"
-  },
-  {
-    id: "focus_20",
-    title: "Flow Builder",
-    description: "Complete 20 verified focus sessions",
-    icon: "\u{1F3AF}",
-    category: "focus",
-    rarity: "rare",
-    requirement: 20,
-    rewardXP: 90,
-    metric: "completed_sessions"
-  },
-  {
-    id: "focus_35",
-    title: "Deep Work Adept",
-    description: "Complete 35 verified focus sessions",
-    icon: "\u{1F3AF}",
-    category: "focus",
-    rarity: "rare",
-    requirement: 35,
-    rewardXP: 120,
-    metric: "completed_sessions"
-  },
-  {
-    id: "focus_master",
-    title: "Focus Master",
-    description: "Complete 50 verified focus sessions",
-    icon: "\u{1F3AF}",
-    category: "focus",
-    rarity: "epic",
-    requirement: 50,
-    rewardXP: 150,
-    metric: "completed_sessions"
-  },
-  {
-    id: "focus_75",
-    title: "Concentration Specialist",
-    description: "Complete 75 verified focus sessions",
-    icon: "\u{1F3AF}",
-    category: "focus",
-    rarity: "epic",
-    requirement: 75,
-    rewardXP: 190,
-    metric: "completed_sessions"
-  },
-  {
-    id: "focus_100",
-    title: "Century Pomodoro",
-    description: "Complete 100 verified focus sessions",
-    icon: "\u{1F3AF}",
-    category: "focus",
-    rarity: "epic",
-    requirement: 100,
-    rewardXP: 240,
-    metric: "completed_sessions"
-  },
-  {
-    id: "focus_150",
-    title: "Monk Mode Initiate",
-    description: "Complete 150 verified focus sessions",
-    icon: "\u{1F3AF}",
-    category: "focus",
-    rarity: "epic",
-    requirement: 150,
-    rewardXP: 300,
-    metric: "completed_sessions"
-  },
-  {
-    id: "focus_250",
-    title: "Quarter-Thousand Scholar",
-    description: "Complete 250 verified focus sessions",
-    icon: "\u{1F451}",
-    category: "focus",
-    rarity: "legendary",
-    requirement: 250,
-    rewardXP: 400,
-    metric: "completed_sessions"
-  },
-  {
-    id: "focus_500",
-    title: "Iron Focus Sovereign",
-    description: "Complete 500 verified focus sessions",
-    icon: "\u{1F451}",
-    category: "focus",
-    rarity: "legendary",
-    requirement: 500,
-    rewardXP: 600,
-    metric: "completed_sessions"
-  },
-  {
-    id: "focus_1000",
-    title: "Grandmaster of Flow",
-    description: "Complete 1,000 verified focus sessions",
-    icon: "\u{1F451}",
-    category: "focus",
-    rarity: "legendary",
-    requirement: 1e3,
-    rewardXP: 1e3,
-    metric: "completed_sessions"
-  },
-  // ── 3. DEEP FOCUS TIME (12) ────────────────────────────────────────────────
-  {
-    id: "mins_30",
-    title: "Half-Hour Sprint",
-    description: "Accumulate 30 minutes of verified focus time",
-    icon: "\u23F1\uFE0F",
-    category: "focus",
-    rarity: "common",
-    requirement: 30,
-    rewardXP: 20,
-    metric: "total_focus_minutes"
-  },
-  {
-    id: "mins_60",
-    title: "First Full Hour",
-    description: "Accumulate 1 hour (60 min) of verified focus time",
-    icon: "\u23F1\uFE0F",
-    category: "focus",
-    rarity: "common",
-    requirement: 60,
-    rewardXP: 30,
-    metric: "total_focus_minutes"
-  },
-  {
-    id: "mins_180",
-    title: "Three-Hour Foundation",
-    description: "Accumulate 3 hours (180 min) of verified focus time",
-    icon: "\u23F1\uFE0F",
-    category: "focus",
-    rarity: "common",
-    requirement: 180,
-    rewardXP: 45,
-    metric: "total_focus_minutes"
-  },
-  {
-    id: "mins_300",
-    title: "Five-Hour Club",
-    description: "Accumulate 5 hours (300 min) of verified focus time",
-    icon: "\u23F1\uFE0F",
-    category: "focus",
-    rarity: "rare",
-    requirement: 300,
-    rewardXP: 65,
-    metric: "total_focus_minutes"
-  },
-  {
-    id: "mins_600",
-    title: "Ten-Hour Grinder",
-    description: "Accumulate 10 hours (600 min) of verified focus time",
-    icon: "\u23F1\uFE0F",
-    category: "focus",
-    rarity: "rare",
-    requirement: 600,
-    rewardXP: 100,
-    metric: "total_focus_minutes"
-  },
-  {
-    id: "mins_1500",
-    title: "25-Hour Scholar",
-    description: "Accumulate 25 hours (1,500 min) of deep focus",
-    icon: "\u{1F3AF}",
-    category: "focus",
-    rarity: "rare",
-    requirement: 1500,
-    rewardXP: 150,
-    metric: "total_focus_minutes"
-  },
-  {
-    id: "mins_3000",
-    title: "50-Hour Deep Worker",
-    description: "Accumulate 50 hours (3,000 min) of deep focus",
-    icon: "\u{1F3AF}",
-    category: "focus",
-    rarity: "epic",
-    requirement: 3e3,
-    rewardXP: 220,
-    metric: "total_focus_minutes"
-  },
-  {
-    id: "mins_6000",
-    title: "100-Hour Centurion",
-    description: "Accumulate 100 hours (6,000 min) of deep focus",
-    icon: "\u{1F3AF}",
-    category: "focus",
-    rarity: "epic",
-    requirement: 6e3,
-    rewardXP: 320,
-    metric: "total_focus_minutes"
-  },
-  {
-    id: "mins_12000",
-    title: "200-Hour Virtuoso",
-    description: "Accumulate 200 hours (12,000 min) of deep focus",
-    icon: "\u{1F451}",
-    category: "focus",
-    rarity: "epic",
-    requirement: 12e3,
-    rewardXP: 450,
-    metric: "total_focus_minutes"
-  },
-  {
-    id: "mins_18000",
-    title: "300-Hour Strategist",
-    description: "Accumulate 300 hours (18,000 min) of deep focus",
-    icon: "\u{1F451}",
-    category: "focus",
-    rarity: "legendary",
-    requirement: 18e3,
-    rewardXP: 550,
-    metric: "total_focus_minutes"
-  },
-  {
-    id: "mins_30000",
-    title: "500-Hour Luminary",
-    description: "Accumulate 500 hours (30,000 min) of deep focus",
-    icon: "\u{1F451}",
-    category: "focus",
-    rarity: "legendary",
-    requirement: 3e4,
-    rewardXP: 750,
-    metric: "total_focus_minutes"
-  },
-  {
-    id: "mins_60000",
-    title: "1,000-Hour Legend",
-    description: "Accumulate 1,000 hours (60,000 min) of deep focus",
-    icon: "\u{1F451}",
-    category: "focus",
-    rarity: "legendary",
-    requirement: 6e4,
-    rewardXP: 1200,
-    metric: "total_focus_minutes"
-  },
-  // ── 4. FOCUS SPECIALTIES: NIGHT OWL, EARLY BIRD, DEEP BLOCKS (16) ──────────
-  {
-    id: "night_owl",
-    title: "Night Owl",
-    description: "Complete a verified focus session between 10 PM and 4 AM",
-    icon: "\u{1F989}",
-    category: "focus",
-    rarity: "rare",
-    requirement: 1,
-    rewardXP: 40,
-    metric: "night_owl_sessions"
-  },
-  {
-    id: "night_owl_5",
-    title: "Midnight Scholar",
-    description: "Complete 5 late-night focus sessions (10 PM \u2013 4 AM)",
-    icon: "\u{1F989}",
-    category: "focus",
-    rarity: "rare",
-    requirement: 5,
-    rewardXP: 70,
-    metric: "night_owl_sessions"
-  },
-  {
-    id: "night_owl_15",
-    title: "Nocturnal Grinder",
-    description: "Complete 15 late-night focus sessions",
-    icon: "\u{1F989}",
-    category: "focus",
-    rarity: "epic",
-    requirement: 15,
-    rewardXP: 120,
-    metric: "night_owl_sessions"
-  },
-  {
-    id: "night_owl_30",
-    title: "Moonlight Strategist",
-    description: "Complete 30 late-night focus sessions",
-    icon: "\u{1F989}",
-    category: "focus",
-    rarity: "epic",
-    requirement: 30,
-    rewardXP: 180,
-    metric: "night_owl_sessions"
-  },
-  {
-    id: "night_owl_50",
-    title: "Phantom of the Library",
-    description: "Complete 50 late-night focus sessions",
-    icon: "\u{1F989}",
-    category: "focus",
-    rarity: "legendary",
-    requirement: 50,
-    rewardXP: 260,
-    metric: "night_owl_sessions"
-  },
-  {
-    id: "night_owl_100",
-    title: "Sovereign of the Night",
-    description: "Complete 100 late-night focus sessions",
-    icon: "\u{1F989}",
-    category: "focus",
-    rarity: "legendary",
-    requirement: 100,
-    rewardXP: 420,
-    metric: "night_owl_sessions"
-  },
-  {
-    id: "early_bird",
-    title: "Early Bird",
-    description: "Complete a verified focus session between 5 AM and 8 AM",
-    icon: "\u{1F305}",
-    category: "focus",
-    rarity: "rare",
-    requirement: 1,
-    rewardXP: 40,
-    metric: "early_bird_sessions"
-  },
-  {
-    id: "early_bird_5",
-    title: "Sunrise Starter",
-    description: "Complete 5 early-morning focus sessions (5 AM \u2013 8 AM)",
-    icon: "\u{1F305}",
-    category: "focus",
-    rarity: "rare",
-    requirement: 5,
-    rewardXP: 70,
-    metric: "early_bird_sessions"
-  },
-  {
-    id: "early_bird_15",
-    title: "Dawn Disciplinarian",
-    description: "Complete 15 early-morning focus sessions",
-    icon: "\u{1F305}",
-    category: "focus",
-    rarity: "epic",
-    requirement: 15,
-    rewardXP: 120,
-    metric: "early_bird_sessions"
-  },
-  {
-    id: "early_bird_30",
-    title: "Morning Architect",
-    description: "Complete 30 early-morning focus sessions",
-    icon: "\u{1F305}",
-    category: "focus",
-    rarity: "epic",
-    requirement: 30,
-    rewardXP: 180,
-    metric: "early_bird_sessions"
-  },
-  {
-    id: "early_bird_50",
-    title: "First-Light Champion",
-    description: "Complete 50 early-morning focus sessions",
-    icon: "\u{1F305}",
-    category: "focus",
-    rarity: "legendary",
-    requirement: 50,
-    rewardXP: 260,
-    metric: "early_bird_sessions"
-  },
-  {
-    id: "early_bird_100",
-    title: "Solar Grandmaster",
-    description: "Complete 100 early-morning focus sessions",
-    icon: "\u{1F305}",
-    category: "focus",
-    rarity: "legendary",
-    requirement: 100,
-    rewardXP: 420,
-    metric: "early_bird_sessions"
-  },
-  {
-    id: "deep_block_1",
-    title: "Deep Dive Initiate",
-    description: "Complete a single focus session of 45 minutes or longer",
-    icon: "\u{1F3AF}",
-    category: "focus",
-    rarity: "common",
-    requirement: 1,
-    rewardXP: 35,
-    metric: "long_focus_sessions"
-  },
-  {
-    id: "deep_block_5",
-    title: "Endurance Thinker",
-    description: "Complete 5 focus sessions of 45+ minutes",
-    icon: "\u{1F3AF}",
-    category: "focus",
-    rarity: "rare",
-    requirement: 5,
-    rewardXP: 80,
-    metric: "long_focus_sessions"
-  },
-  {
-    id: "deep_block_15",
-    title: "Ultra-Focus Specialist",
-    description: "Complete 15 focus sessions of 45+ minutes",
-    icon: "\u{1F3AF}",
-    category: "focus",
-    rarity: "epic",
-    requirement: 15,
-    rewardXP: 150,
-    metric: "long_focus_sessions"
-  },
-  {
-    id: "deep_block_50",
-    title: "Marathon Mind",
-    description: "Complete 50 focus sessions of 45+ minutes",
-    icon: "\u{1F451}",
-    category: "focus",
-    rarity: "legendary",
-    requirement: 50,
-    rewardXP: 320,
-    metric: "long_focus_sessions"
-  },
-  // ── 5. STUDY STREAKS (10) ──────────────────────────────────────────────────
-  {
-    id: "streak_2",
-    title: "Back-to-Back",
-    description: "Maintain a 2-day study streak",
-    icon: "\u{1F525}",
-    category: "streaks",
-    rarity: "common",
-    requirement: 2,
-    rewardXP: 20,
-    metric: "streak_days"
-  },
-  {
-    id: "streak_3",
-    title: "Three-Day Cadence",
-    description: "Maintain a 3-day study streak",
-    icon: "\u{1F525}",
-    category: "streaks",
-    rarity: "common",
-    requirement: 3,
-    rewardXP: 35,
-    metric: "streak_days"
-  },
-  {
-    id: "streak_5",
-    title: "Workweek Rhythm",
-    description: "Maintain a 5-day study streak",
-    icon: "\u{1F525}",
-    category: "streaks",
-    rarity: "common",
-    requirement: 5,
-    rewardXP: 50,
-    metric: "streak_days"
-  },
-  {
-    id: "consistent_learner",
-    title: "Consistent Learner",
-    description: "Maintain a 7-day study streak",
-    icon: "\u{1F525}",
-    category: "streaks",
-    rarity: "rare",
-    requirement: 7,
-    rewardXP: 75,
-    metric: "streak_days"
-  },
-  {
-    id: "streak_14",
-    title: "Fortnight Focus",
-    description: "Maintain a 14-day study streak",
-    icon: "\u{1F525}",
-    category: "streaks",
-    rarity: "rare",
-    requirement: 14,
-    rewardXP: 130,
-    metric: "streak_days"
-  },
-  {
-    id: "streak_21",
-    title: "Habit Forged",
-    description: "Maintain a 21-day study streak",
-    icon: "\u{1F525}",
-    category: "streaks",
-    rarity: "epic",
-    requirement: 21,
-    rewardXP: 200,
-    metric: "streak_days"
-  },
-  {
-    id: "study_warrior",
-    title: "Study Warrior",
-    description: "Maintain a 30-day study streak",
-    icon: "\u2694\uFE0F",
-    category: "streaks",
-    rarity: "epic",
-    requirement: 30,
-    rewardXP: 300,
-    metric: "streak_days"
-  },
-  {
-    id: "streak_60",
-    title: "Two-Month Iron Will",
-    description: "Maintain a 60-day study streak",
-    icon: "\u2694\uFE0F",
-    category: "streaks",
-    rarity: "epic",
-    requirement: 60,
-    rewardXP: 450,
-    metric: "streak_days"
-  },
-  {
-    id: "streak_100",
-    title: "Century Streak",
-    description: "Maintain a 100-day study streak",
-    icon: "\u{1F451}",
-    category: "streaks",
-    rarity: "legendary",
-    requirement: 100,
-    rewardXP: 700,
-    metric: "streak_days"
-  },
-  {
-    id: "streak_365",
-    title: "Unbroken Year",
-    description: "Maintain a 365-day study streak",
-    icon: "\u{1F451}",
-    category: "streaks",
-    rarity: "legendary",
-    requirement: 365,
-    rewardXP: 1500,
-    metric: "streak_days"
-  },
-  // ── 6. ACTIVE STUDY DAYS (8) ───────────────────────────────────────────────
-  {
-    id: "active_3",
-    title: "Showing Up",
-    description: "Record XP activity on 3 different days",
-    icon: "\u{1F4C5}",
-    category: "streaks",
-    rarity: "common",
-    requirement: 3,
-    rewardXP: 25,
-    metric: "active_days"
-  },
-  {
-    id: "active_7",
-    title: "Active Week",
-    description: "Record XP activity on 7 different days",
-    icon: "\u{1F4C5}",
-    category: "streaks",
-    rarity: "common",
-    requirement: 7,
-    rewardXP: 45,
-    metric: "active_days"
-  },
-  {
-    id: "active_15",
-    title: "Half-Month Presence",
-    description: "Record XP activity on 15 different days",
-    icon: "\u{1F4C5}",
-    category: "streaks",
-    rarity: "rare",
-    requirement: 15,
-    rewardXP: 75,
-    metric: "active_days"
-  },
-  {
-    id: "active_30",
-    title: "Monthly Regular",
-    description: "Record XP activity on 30 different days",
-    icon: "\u{1F4C5}",
-    category: "streaks",
-    rarity: "rare",
-    requirement: 30,
-    rewardXP: 120,
-    metric: "active_days"
-  },
-  {
-    id: "active_60",
-    title: "Semester Veteran",
-    description: "Record XP activity on 60 different days",
-    icon: "\u{1F4C5}",
-    category: "streaks",
-    rarity: "epic",
-    requirement: 60,
-    rewardXP: 200,
-    metric: "active_days"
-  },
-  {
-    id: "active_100",
-    title: "Hundred-Day Club",
-    description: "Record XP activity on 100 different days",
-    icon: "\u{1F4C5}",
-    category: "streaks",
-    rarity: "epic",
-    requirement: 100,
-    rewardXP: 320,
-    metric: "active_days"
-  },
-  {
-    id: "active_200",
-    title: "Bicentennial Scholar",
-    description: "Record XP activity on 200 different days",
-    icon: "\u{1F451}",
-    category: "streaks",
-    rarity: "legendary",
-    requirement: 200,
-    rewardXP: 500,
-    metric: "active_days"
-  },
-  {
-    id: "active_365",
-    title: "Year-Round Dedication",
-    description: "Record XP activity on 365 different days",
-    icon: "\u{1F451}",
-    category: "streaks",
-    rarity: "legendary",
-    requirement: 365,
-    rewardXP: 900,
-    metric: "active_days"
-  },
-  // ── 7. ACADEMICS: SYLLABUS TOPICS (10) ─────────────────────────────────────
-  {
-    id: "topic_1",
-    title: "First Concept Mastered",
-    description: "Master your first syllabus topic (Theory + Practice)",
-    icon: "\u{1F4DA}",
-    category: "academics",
-    rarity: "common",
-    requirement: 1,
-    rewardXP: 30,
-    metric: "completed_topics"
-  },
-  {
-    id: "topic_5",
-    title: "Chapter Finisher",
-    description: "Master 5 syllabus topics",
-    icon: "\u{1F4DA}",
-    category: "academics",
-    rarity: "common",
-    requirement: 5,
-    rewardXP: 55,
-    metric: "completed_topics"
-  },
-  {
-    id: "topic_10",
-    title: "Unit Specialist",
-    description: "Master 10 syllabus topics",
-    icon: "\u{1F4DA}",
-    category: "academics",
-    rarity: "rare",
-    requirement: 10,
-    rewardXP: 80,
-    metric: "completed_topics"
-  },
-  {
-    id: "topic_15",
-    title: "Curriculum Climber",
-    description: "Master 15 syllabus topics",
-    icon: "\u{1F4DA}",
-    category: "academics",
-    rarity: "rare",
-    requirement: 15,
-    rewardXP: 100,
-    metric: "completed_topics"
-  },
-  {
-    id: "knowledge_seeker",
-    title: "Knowledge Seeker",
-    description: "Complete 25 syllabus topics",
-    icon: "\u{1F4DA}",
-    category: "academics",
-    rarity: "epic",
-    requirement: 25,
-    rewardXP: 120,
-    metric: "completed_topics"
-  },
-  {
-    id: "topic_40",
-    title: "Subject Strategist",
-    description: "Master 40 syllabus topics",
-    icon: "\u{1F4DA}",
-    category: "academics",
-    rarity: "epic",
-    requirement: 40,
-    rewardXP: 180,
-    metric: "completed_topics"
-  },
-  {
-    id: "topic_60",
-    title: "Exam-Ready Scholar",
-    description: "Master 60 syllabus topics",
-    icon: "\u{1F4DA}",
-    category: "academics",
-    rarity: "epic",
-    requirement: 60,
-    rewardXP: 240,
-    metric: "completed_topics"
-  },
-  {
-    id: "topic_100",
-    title: "Polymath Initiate",
-    description: "Master 100 syllabus topics",
-    icon: "\u{1F451}",
-    category: "academics",
-    rarity: "legendary",
-    requirement: 100,
-    rewardXP: 360,
-    metric: "completed_topics"
-  },
-  {
-    id: "topic_150",
-    title: "Dean\u2019s List Laureate",
-    description: "Master 150 syllabus topics",
-    icon: "\u{1F451}",
-    category: "academics",
-    rarity: "legendary",
-    requirement: 150,
-    rewardXP: 500,
-    metric: "completed_topics"
-  },
-  {
-    id: "topic_250",
-    title: "Encyclopedic Mind",
-    description: "Master 250 syllabus topics",
-    icon: "\u{1F451}",
-    category: "academics",
-    rarity: "legendary",
-    requirement: 250,
-    rewardXP: 800,
-    metric: "completed_topics"
-  },
-  // ── 8. ACADEMICS: SPACED REVISIONS (6) ─────────────────────────────────────
-  {
-    id: "rev_1",
-    title: "Memory Refresh",
-    description: "Complete your first spaced repetition review",
-    icon: "\u{1F9E0}",
-    category: "academics",
-    rarity: "common",
-    requirement: 1,
-    rewardXP: 25,
-    metric: "completed_revisions"
-  },
-  {
-    id: "rev_5",
-    title: "Recall Builder",
-    description: "Complete 5 revision reviews",
-    icon: "\u{1F9E0}",
-    category: "academics",
-    rarity: "common",
-    requirement: 5,
-    rewardXP: 50,
-    metric: "completed_revisions"
-  },
-  {
-    id: "rev_15",
-    title: "Retention Engine",
-    description: "Complete 15 revision reviews",
-    icon: "\u{1F9E0}",
-    category: "academics",
-    rarity: "rare",
-    requirement: 15,
-    rewardXP: 90,
-    metric: "completed_revisions"
-  },
-  {
-    id: "rev_30",
-    title: "Active Recall Pro",
-    description: "Complete 30 revision reviews",
-    icon: "\u{1F9E0}",
-    category: "academics",
-    rarity: "epic",
-    requirement: 30,
-    rewardXP: 150,
-    metric: "completed_revisions"
-  },
-  {
-    id: "rev_60",
-    title: "Long-Term Memory Vault",
-    description: "Complete 60 revision reviews",
-    icon: "\u{1F9E0}",
-    category: "academics",
-    rarity: "epic",
-    requirement: 60,
-    rewardXP: 240,
-    metric: "completed_revisions"
-  },
-  {
-    id: "rev_120",
-    title: "Photographic Recall",
-    description: "Complete 120 revision reviews",
-    icon: "\u{1F451}",
-    category: "academics",
-    rarity: "legendary",
-    requirement: 120,
-    rewardXP: 400,
-    metric: "completed_revisions"
-  },
-  // ── 9. HABITS (8) ──────────────────────────────────────────────────────────
-  {
-    id: "habit_1",
-    title: "Tiny Habit Seed",
-    description: "Log your first daily habit check-in",
-    icon: "\u{1F331}",
-    category: "habits",
-    rarity: "common",
-    requirement: 1,
-    rewardXP: 20,
-    metric: "habit_checkins"
-  },
-  {
-    id: "habit_7",
-    title: "Routine Builder",
-    description: "Complete 7 habit check-ins",
-    icon: "\u{1F331}",
-    category: "habits",
-    rarity: "common",
-    requirement: 7,
-    rewardXP: 40,
-    metric: "habit_checkins"
-  },
-  {
-    id: "habit_15",
-    title: "Daily Ritualist",
-    description: "Complete 15 habit check-ins",
-    icon: "\u{1F331}",
-    category: "habits",
-    rarity: "rare",
-    requirement: 15,
-    rewardXP: 65,
-    metric: "habit_checkins"
-  },
-  {
-    id: "habit_30",
-    title: "Discipline Loop",
-    description: "Complete 30 habit check-ins",
-    icon: "\u{1F525}",
-    category: "habits",
-    rarity: "rare",
-    requirement: 30,
-    rewardXP: 100,
-    metric: "habit_checkins"
-  },
-  {
-    id: "habit_60",
-    title: "Compound Consistency",
-    description: "Complete 60 habit check-ins",
-    icon: "\u{1F525}",
-    category: "habits",
-    rarity: "epic",
-    requirement: 60,
-    rewardXP: 160,
-    metric: "habit_checkins"
-  },
-  {
-    id: "habit_100",
-    title: "Century of Habits",
-    description: "Complete 100 habit check-ins",
-    icon: "\u{1F525}",
-    category: "habits",
-    rarity: "epic",
-    requirement: 100,
-    rewardXP: 240,
-    metric: "habit_checkins"
-  },
-  {
-    id: "habit_250",
-    title: "Atomic System Master",
-    description: "Complete 250 habit check-ins",
-    icon: "\u{1F451}",
-    category: "habits",
-    rarity: "legendary",
-    requirement: 250,
-    rewardXP: 400,
-    metric: "habit_checkins"
-  },
-  {
-    id: "habit_500",
-    title: "Unshakeable Lifestyle",
-    description: "Complete 500 habit check-ins",
-    icon: "\u{1F451}",
-    category: "habits",
-    rarity: "legendary",
-    requirement: 500,
-    rewardXP: 700,
-    metric: "habit_checkins"
-  },
-  // ── 10. FINANCE DISCIPLINE (8) ─────────────────────────────────────────────
-  {
-    id: "bill_1",
-    title: "First Bill Settled",
-    description: "Mark your first bill as paid cleanly",
-    icon: "\u{1F4B3}",
-    category: "finance",
-    rarity: "common",
-    requirement: 1,
-    rewardXP: 25,
-    metric: "paid_bills"
-  },
-  {
-    id: "bill_5",
-    title: "Zero Late Fees",
-    description: "Pay 5 bills through your tracker",
-    icon: "\u{1F4B3}",
-    category: "finance",
-    rarity: "common",
-    requirement: 5,
-    rewardXP: 50,
-    metric: "paid_bills"
-  },
-  {
-    id: "bill_15",
-    title: "Cashflow Guardian",
-    description: "Pay 15 bills cleanly",
-    icon: "\u{1F4B3}",
-    category: "finance",
-    rarity: "rare",
-    requirement: 15,
-    rewardXP: 90,
-    metric: "paid_bills"
-  },
-  {
-    id: "bill_30",
-    title: "Financial Steward",
-    description: "Pay 30 bills cleanly",
-    icon: "\u{1F4B3}",
-    category: "finance",
-    rarity: "epic",
-    requirement: 30,
-    rewardXP: 160,
-    metric: "paid_bills"
-  },
-  {
-    id: "bill_60",
-    title: "Ledger Master",
-    description: "Pay 60 bills cleanly",
-    icon: "\u{1F451}",
-    category: "finance",
-    rarity: "legendary",
-    requirement: 60,
-    rewardXP: 280,
-    metric: "paid_bills"
-  },
-  {
-    id: "goal_funded_1",
-    title: "Reserve Builder",
-    description: "Fund your first savings goal",
-    icon: "\u{1F3E6}",
-    category: "finance",
-    rarity: "common",
-    requirement: 1,
-    rewardXP: 35,
-    metric: "funded_goals"
-  },
-  {
-    id: "goal_funded_3",
-    title: "Multi-Goal Saver",
-    description: "Fund 3 separate savings goals",
-    icon: "\u{1F3E6}",
-    category: "finance",
-    rarity: "rare",
-    requirement: 3,
-    rewardXP: 85,
-    metric: "funded_goals"
-  },
-  {
-    id: "goal_completed_1",
-    title: "Target Achieved",
-    description: "Reach 100% on a savings goal",
-    icon: "\u{1F3C6}",
-    category: "finance",
-    rarity: "epic",
-    requirement: 1,
-    rewardXP: 150,
-    metric: "completed_goals"
-  },
-  // ── 11. LIFETIME XP MILESTONES (8) ─────────────────────────────────────────
-  {
-    id: "xp_250",
-    title: "First Spark of XP",
-    description: "Earn 250 lifetime XP",
-    icon: "\u26A1",
-    category: "milestones",
-    rarity: "common",
-    requirement: 250,
-    rewardXP: 25,
-    metric: "total_xp"
-  },
-  {
-    id: "xp_500",
-    title: "Rising Scholar",
-    description: "Earn 500 lifetime XP",
-    icon: "\u26A1",
-    category: "milestones",
-    rarity: "common",
-    requirement: 500,
-    rewardXP: 40,
-    metric: "total_xp"
-  },
-  {
-    id: "xp_1000",
-    title: "One-Thousand Club",
-    description: "Earn 1,000 lifetime XP",
-    icon: "\u26A1",
-    category: "milestones",
-    rarity: "rare",
-    requirement: 1e3,
-    rewardXP: 75,
-    metric: "total_xp"
-  },
-  {
-    id: "xp_2500",
-    title: "Seasoned Achiever",
-    description: "Earn 2,500 lifetime XP",
-    icon: "\u26A1",
-    category: "milestones",
-    rarity: "rare",
-    requirement: 2500,
-    rewardXP: 120,
-    metric: "total_xp"
-  },
-  {
-    id: "xp_5000",
-    title: "Five-Thousand Vanguard",
-    description: "Earn 5,000 lifetime XP",
-    icon: "\u{1F451}",
-    category: "milestones",
-    rarity: "epic",
-    requirement: 5e3,
-    rewardXP: 200,
-    metric: "total_xp"
-  },
-  {
-    id: "century_club",
-    title: "Century Club",
-    description: "Earn 10,000 lifetime XP",
-    icon: "\u{1F451}",
-    category: "milestones",
-    rarity: "legendary",
-    requirement: 1e4,
-    rewardXP: 500,
-    metric: "total_xp"
-  },
-  {
-    id: "xp_25000",
-    title: "Apex Scholar",
-    description: "Earn 25,000 lifetime XP",
-    icon: "\u{1F451}",
-    category: "milestones",
-    rarity: "legendary",
-    requirement: 25e3,
-    rewardXP: 750,
-    metric: "total_xp"
-  },
-  {
-    id: "xp_50000",
-    title: "Virus Immortal",
-    description: "Earn 50,000 lifetime XP",
-    icon: "\u{1F451}",
-    category: "milestones",
-    rarity: "legendary",
-    requirement: 5e4,
-    rewardXP: 1200,
-    metric: "total_xp"
-  }
-];
-
 // server/gamificationService.ts
+init_xp_calculator();
+init_reward_config();
 init_dateTime();
 function getIsoWeekKey(dateStr) {
   const [y, m, d] = dateStr.split("-").map(Number);
@@ -13053,6 +14628,7 @@ __export(socialService_exports, {
   transitionGroupStudySession: () => transitionGroupStudySession,
   updateUserPrivacy: () => updateUserPrivacy
 });
+init_xp_calculator();
 init_smartNotificationService();
 
 // src/features/social/types.ts
@@ -14193,10 +15769,8 @@ function validateAndSanitizeAvatarConfig(raw) {
   };
 }
 
-// src/data/studySeedData.ts
-init_dateTime();
-
 // server/routes/shared.ts
+init_studySeedData();
 init_auth();
 init_security();
 init_dateTime2();
@@ -23056,643 +24630,10 @@ async function hydrateUnifiedSourceFromFirestore(db, userId, source, sourceId) {
 }
 
 // server/unifiedRpgServerService.ts
+init_reward_config();
 init_dateTime();
-
-// src/features/gamification/unified/unifiedRpgTypes.ts
-var C2_POLICY_C_MODEL_VERSION = "c2_policy_c_v1";
-
-// src/features/gamification/unified/unifiedRpgEngine.ts
-var RECENT_EVENT_LIMIT = 500;
-var CURVE_BASE_GAP = 100;
-var CURVE_LINEAR_STEP = 25;
-var CURVE_QUADRATIC_DIVISOR = 12;
-var CUMULATIVE_XP_CACHE = [0, 0];
-var UNIFIED_RANK_STAGES = [
-  { id: "E_MINUS", tierId: "E", stageOrder: 1, substage: 1, defaultLabel: "E\u2212", minLevel: 1, minAcademicCount: 0, minCombatCount: 0, trialRequired: false },
-  { id: "E", tierId: "E", stageOrder: 2, substage: 2, defaultLabel: "E", minLevel: 4, minAcademicCount: 2, minCombatCount: 2, trialRequired: false },
-  { id: "E_PLUS", tierId: "E", stageOrder: 3, substage: 3, defaultLabel: "E+", minLevel: 8, minAcademicCount: 5, minCombatCount: 5, trialRequired: true },
-  { id: "D_MINUS", tierId: "D", stageOrder: 4, substage: 1, defaultLabel: "D\u2212", minLevel: 12, minAcademicCount: 10, minCombatCount: 10, trialRequired: false },
-  { id: "D", tierId: "D", stageOrder: 5, substage: 2, defaultLabel: "D", minLevel: 18, minAcademicCount: 18, minCombatCount: 18, trialRequired: false },
-  { id: "D_PLUS", tierId: "D", stageOrder: 6, substage: 3, defaultLabel: "D+", minLevel: 26, minAcademicCount: 28, minCombatCount: 28, trialRequired: true },
-  { id: "C_MINUS", tierId: "C", stageOrder: 7, substage: 1, defaultLabel: "C\u2212", minLevel: 35, minAcademicCount: 40, minCombatCount: 40, trialRequired: false },
-  { id: "C", tierId: "C", stageOrder: 8, substage: 2, defaultLabel: "C", minLevel: 45, minAcademicCount: 55, minCombatCount: 55, trialRequired: false },
-  { id: "C_PLUS", tierId: "C", stageOrder: 9, substage: 3, defaultLabel: "C+", minLevel: 55, minAcademicCount: 70, minCombatCount: 70, trialRequired: true },
-  { id: "B_MINUS", tierId: "B", stageOrder: 10, substage: 1, defaultLabel: "B\u2212", minLevel: 68, minAcademicCount: 90, minCombatCount: 90, trialRequired: false },
-  { id: "B", tierId: "B", stageOrder: 11, substage: 2, defaultLabel: "B", minLevel: 82, minAcademicCount: 115, minCombatCount: 115, trialRequired: false },
-  { id: "B_PLUS", tierId: "B", stageOrder: 12, substage: 3, defaultLabel: "B+", minLevel: 96, minAcademicCount: 140, minCombatCount: 140, trialRequired: true },
-  { id: "A_MINUS", tierId: "A", stageOrder: 13, substage: 1, defaultLabel: "A\u2212", minLevel: 112, minAcademicCount: 170, minCombatCount: 170, trialRequired: false },
-  { id: "A", tierId: "A", stageOrder: 14, substage: 2, defaultLabel: "A", minLevel: 130, minAcademicCount: 205, minCombatCount: 205, trialRequired: false },
-  { id: "A_PLUS", tierId: "A", stageOrder: 15, substage: 3, defaultLabel: "A+", minLevel: 150, minAcademicCount: 245, minCombatCount: 245, trialRequired: true },
-  { id: "S_MINUS", tierId: "S", stageOrder: 16, substage: 1, defaultLabel: "S\u2212", minLevel: 172, minAcademicCount: 290, minCombatCount: 290, trialRequired: false },
-  { id: "S", tierId: "S", stageOrder: 17, substage: 2, defaultLabel: "S", minLevel: 196, minAcademicCount: 340, minCombatCount: 340, trialRequired: false },
-  { id: "S_PLUS", tierId: "S", stageOrder: 18, substage: 3, defaultLabel: "S+", minLevel: 222, minAcademicCount: 400, minCombatCount: 400, trialRequired: true },
-  { id: "MONARCH_I", tierId: "MONARCH", stageOrder: 19, substage: 1, defaultLabel: "Monarch I", minLevel: 251, minAcademicCount: 475, minCombatCount: 475, trialRequired: false },
-  { id: "MONARCH_II", tierId: "MONARCH", stageOrder: 20, substage: 2, defaultLabel: "Monarch II", minLevel: 290, minAcademicCount: 560, minCombatCount: 560, trialRequired: false },
-  { id: "MONARCH_III", tierId: "MONARCH", stageOrder: 21, substage: 3, defaultLabel: "Monarch III", minLevel: 335, minAcademicCount: 650, minCombatCount: 650, trialRequired: true }
-];
-function getUnifiedXpForLevelGap(level) {
-  const safeLevel = Math.max(1, Math.floor(Number.isFinite(level) ? level : 1));
-  const offset = safeLevel - 1;
-  return CURVE_BASE_GAP + CURVE_LINEAR_STEP * offset + Math.floor(offset * offset / CURVE_QUADRATIC_DIVISOR);
-}
-function getUnifiedTotalXpForLevel(level) {
-  const safeLevel = Math.max(1, Math.floor(Number.isFinite(level) ? level : 1));
-  if (safeLevel <= 1) return 0;
-  while (CUMULATIVE_XP_CACHE.length <= safeLevel) {
-    const prevLevel = CUMULATIVE_XP_CACHE.length - 1;
-    CUMULATIVE_XP_CACHE.push(CUMULATIVE_XP_CACHE[prevLevel] + getUnifiedXpForLevelGap(prevLevel));
-  }
-  return CUMULATIVE_XP_CACHE[safeLevel];
-}
-function computePresetWorkoutXp(category, allRequiredExercisesCompleted) {
-  if (!allRequiredExercisesCompleted) return 0;
-  return PRESET_WORKOUT_XP[category] ?? 0;
-}
-function computeCustomWorkoutXp(completedUnits) {
-  let rawSum = 0;
-  for (const item of completedUnits) {
-    const units = Number.isFinite(item.units) ? Math.max(0, item.units) : 0;
-    const rate = CUSTOM_WORKOUT_RATES[item.exercise] ?? 0;
-    rawSum += units * rate;
-  }
-  return Math.round(rawSum);
-}
-function applyHealthXpCap(grossHealthXp, usedTodayHealthXp, dailyCap = UNIFIED_EXTRA_XP_REWARDS.health_daily_cap) {
-  const safeGross = Math.max(0, Math.floor(Number.isFinite(grossHealthXp) ? grossHealthXp : 0));
-  const safeUsed = Math.max(0, Math.floor(Number.isFinite(usedTodayHealthXp) ? usedTodayHealthXp : 0));
-  const remaining = Math.max(0, dailyCap - safeUsed);
-  const awardedXp = Math.min(safeGross, remaining);
-  return { awardedXp, capDeduction: Math.max(0, safeGross - awardedXp) };
-}
-function applyDoubleXpSplit(eligibleActiveMinutes, remainingBoostMinutes) {
-  const safeMins = Math.max(0, Math.floor(Number.isFinite(eligibleActiveMinutes) ? eligibleActiveMinutes : 0));
-  const safeBoost = Math.max(0, Math.floor(Number.isFinite(remainingBoostMinutes) ? remainingBoostMinutes : 0));
-  const boostedMins = Math.min(safeMins, safeBoost);
-  const normalMins = safeMins - boostedMins;
-  return {
-    xp: boostedMins * 2 + normalMins,
-    consumedBoostMinutes: boostedMins
-  };
-}
-function calculateUnifiedLevelProgress(overallXp) {
-  const safeXp = Math.max(0, Math.floor(Number.isFinite(overallXp) ? overallXp : 0));
-  let low = 1;
-  let high = 16;
-  while (getUnifiedTotalXpForLevel(high) <= safeXp && high < 1e5) {
-    high *= 2;
-  }
-  while (low < high) {
-    const mid = Math.floor((low + high + 1) / 2);
-    if (getUnifiedTotalXpForLevel(mid) <= safeXp) {
-      low = mid;
-    } else {
-      high = mid - 1;
-    }
-  }
-  const level = low;
-  const levelStartXp = getUnifiedTotalXpForLevel(level);
-  const levelXpRequired = getUnifiedXpForLevelGap(level);
-  const nextLevelXp = levelStartXp + levelXpRequired;
-  const currentLevelXp = safeXp - levelStartXp;
-  const progressPercent = Math.min(
-    100,
-    Math.max(0, Math.round(currentLevelXp / levelXpRequired * 1e3) / 10)
-  );
-  return {
-    overallXp: safeXp,
-    overallLevel: level,
-    levelStartXp,
-    nextLevelXp,
-    levelXpRequired,
-    currentLevelXp,
-    progressPercent
-  };
-}
-var MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
-var MAX_LEVEL_UPS_PER_EVENT = 1e4;
-var DECIMAL_INT_RE = /^\d+$/;
-function parseSafeBigInt(value, fallback) {
-  if (typeof value === "bigint") {
-    return value >= 0n ? value : null;
-  }
-  if (typeof value === "number") {
-    if (!Number.isFinite(value) || !Number.isInteger(value) || value < 0) return null;
-    if (!Number.isSafeInteger(value)) return null;
-    return BigInt(value);
-  }
-  if (typeof value === "string") {
-    const trimmed = value.trim();
-    if (!DECIMAL_INT_RE.test(trimmed)) return null;
-    return BigInt(trimmed);
-  }
-  return fallback !== void 0 ? fallback : null;
-}
-function computeBigIntProgressPercent(currentLevelXp, levelXpRequired) {
-  if (levelXpRequired <= 0n || currentLevelXp <= 0n) return 0;
-  if (currentLevelXp >= levelXpRequired) return 100;
-  const scaled = currentLevelXp * 1000n / levelXpRequired;
-  const pct = Number(scaled) / 10;
-  return Math.min(100, Math.max(0, pct));
-}
-function getC2XpForLevelGapBigInt(level) {
-  const parsed = parseSafeBigInt(level, 1n) ?? 1n;
-  const safeLevel = parsed < 1n ? 1n : parsed;
-  const n = safeLevel - 1n;
-  return 100n + 15n * n + n * n / 18n + n * n * n / 15000n;
-}
-function toSafeNumberAndOptionalStr(val) {
-  if (val <= MAX_SAFE_BIGINT) {
-    return { num: Number(val) };
-  }
-  return { num: Number.MAX_SAFE_INTEGER, str: val.toString() };
-}
-function applyPolicyCXpAward(state, awardedXpInput) {
-  const startOverallXp = parseSafeBigInt(state.overallXp);
-  const startLevel = parseSafeBigInt(state.overallLevel);
-  const startCurrentXp = parseSafeBigInt(state.currentLevelXp);
-  const awardedXp = parseSafeBigInt(awardedXpInput);
-  if (startOverallXp === null || startLevel === null || startLevel < 1n || startCurrentXp === null || awardedXp === null) {
-    const safeLvl = startLevel && startLevel >= 1n ? startLevel : 1n;
-    const req = getC2XpForLevelGapBigInt(safeLvl);
-    const cur = startCurrentXp ?? 0n;
-    const rem = req > cur ? req - cur : 0n;
-    return {
-      status: "invalid",
-      reason: "invalid_xp_state_or_award",
-      overallXp: Number(startOverallXp ?? 0n),
-      overallLevel: Number(safeLvl),
-      currentLevelXp: Number(cur),
-      levelXpRequired: Number(req <= MAX_SAFE_BIGINT ? req : MAX_SAFE_BIGINT),
-      remainingXp: Number(rem <= MAX_SAFE_BIGINT ? rem : MAX_SAFE_BIGINT),
-      progressPercent: computeBigIntProgressPercent(cur, req),
-      levelsGained: 0,
-      consumedXp: 0n,
-      leftoverAddedXp: 0n,
-      awardedXp: 0n
-    };
-  }
-  let level = startLevel;
-  let currentXp = startCurrentXp;
-  const nextOverallXp = startOverallXp + awardedXp;
-  let remaining = awardedXp;
-  let consumed = 0n;
-  let levelsGained = 0;
-  while (true) {
-    const req = getC2XpForLevelGapBigInt(level);
-    if (currentXp + remaining < req) {
-      break;
-    }
-    if (levelsGained >= MAX_LEVEL_UPS_PER_EVENT) {
-      const safeReq = getC2XpForLevelGapBigInt(startLevel);
-      const safeRem = safeReq > startCurrentXp ? safeReq - startCurrentXp : 0n;
-      return {
-        status: "invalid",
-        reason: "unbounded_award_exceeded",
-        overallXp: Number(startOverallXp <= MAX_SAFE_BIGINT ? startOverallXp : MAX_SAFE_BIGINT),
-        overallLevel: Number(startLevel <= MAX_SAFE_BIGINT ? startLevel : MAX_SAFE_BIGINT),
-        currentLevelXp: Number(startCurrentXp <= MAX_SAFE_BIGINT ? startCurrentXp : MAX_SAFE_BIGINT),
-        levelXpRequired: Number(safeReq <= MAX_SAFE_BIGINT ? safeReq : MAX_SAFE_BIGINT),
-        remainingXp: Number(safeRem <= MAX_SAFE_BIGINT ? safeRem : MAX_SAFE_BIGINT),
-        progressPercent: computeBigIntProgressPercent(startCurrentXp, safeReq),
-        levelsGained: 0,
-        consumedXp: 0n,
-        leftoverAddedXp: 0n,
-        awardedXp: 0n
-      };
-    }
-    const needed = req > currentXp ? req - currentXp : 0n;
-    remaining -= needed;
-    consumed += needed;
-    level += 1n;
-    levelsGained += 1;
-    currentXp = 1n;
-  }
-  currentXp += remaining;
-  const finalReq = getC2XpForLevelGapBigInt(level);
-  const finalRemaining = finalReq > currentXp ? finalReq - currentXp : 0n;
-  const ox = toSafeNumberAndOptionalStr(nextOverallXp);
-  const ol = toSafeNumberAndOptionalStr(level);
-  const cx = toSafeNumberAndOptionalStr(currentXp);
-  const rq = toSafeNumberAndOptionalStr(finalReq);
-  const rm = toSafeNumberAndOptionalStr(finalRemaining);
-  return {
-    status: "applied",
-    overallXp: ox.num,
-    ...ox.str ? { overallXpStr: ox.str } : {},
-    overallLevel: ol.num,
-    ...ol.str ? { overallLevelStr: ol.str } : {},
-    currentLevelXp: cx.num,
-    ...cx.str ? { currentLevelXpStr: cx.str } : {},
-    levelXpRequired: rq.num,
-    ...rq.str ? { levelXpRequiredStr: rq.str } : {},
-    remainingXp: rm.num,
-    ...rm.str ? { remainingXpStr: rm.str } : {},
-    progressPercent: computeBigIntProgressPercent(currentXp, finalReq),
-    levelsGained,
-    consumedXp: consumed,
-    leftoverAddedXp: remaining,
-    awardedXp
-  };
-}
-function buildC2LevelProgress(char) {
-  const oxBig = parseSafeBigInt(char.overallXpStr ?? char.overallXp, 0n) ?? 0n;
-  const olBig = parseSafeBigInt(char.overallLevelStr ?? char.overallLevel, 1n) ?? 1n;
-  const safeOl = olBig < 1n ? 1n : olBig;
-  const cxBig = parseSafeBigInt(char.currentLevelXpStr ?? char.currentLevelXp ?? 0, 0n) ?? 0n;
-  const reqBig = getC2XpForLevelGapBigInt(safeOl);
-  const remBig = reqBig > cxBig ? reqBig - cxBig : 0n;
-  const ox = toSafeNumberAndOptionalStr(oxBig);
-  const ol = toSafeNumberAndOptionalStr(safeOl);
-  const cx = toSafeNumberAndOptionalStr(cxBig);
-  const rq = toSafeNumberAndOptionalStr(reqBig);
-  const rm = toSafeNumberAndOptionalStr(remBig);
-  return {
-    overallXp: ox.num,
-    overallLevel: ol.num,
-    levelStartXp: 0,
-    nextLevelXp: rq.num,
-    levelXpRequired: rq.num,
-    currentLevelXp: cx.num,
-    remainingXp: rm.num,
-    progressPercent: computeBigIntProgressPercent(cxBig, reqBig),
-    ...ox.str ? { overallXpStr: ox.str } : {},
-    ...ol.str ? { overallLevelStr: ol.str } : {},
-    ...cx.str ? { currentLevelXpStr: cx.str } : {},
-    ...rq.str ? { levelXpRequiredStr: rq.str } : {},
-    ...rm.str ? { remainingXpStr: rm.str } : {}
-  };
-}
-function computeRetroactiveSkillPoints(overallLevel) {
-  const safeLevel = Math.max(1, Math.floor(Number.isFinite(overallLevel) ? overallLevel : 1));
-  return Math.floor(safeLevel / 2);
-}
-function getAcademicContributionCount(state) {
-  const a = state.branchStats.academic;
-  return a.topicsMastered + a.goalsCompleted + a.revisionsCompleted + a.studySessionsCompleted;
-}
-function getCombatContributionCount(state) {
-  const c = state.branchStats.combat;
-  return c.verifiedFocusSessions + Math.floor(c.tasksCompleted / 2) + c.streakMilestones;
-}
-function resolveUnifiedRankStage(state) {
-  const academicCount = getAcademicContributionCount(state);
-  const combatCount = getCombatContributionCount(state);
-  const trials = new Set(state.completedTrialStageIds);
-  const currentIdx = Math.max(
-    0,
-    UNIFIED_RANK_STAGES.findIndex((s) => s.id === state.currentStageId)
-  );
-  let highestIdx = currentIdx;
-  for (let i = currentIdx + 1; i < UNIFIED_RANK_STAGES.length; i++) {
-    const prev = UNIFIED_RANK_STAGES[i - 1];
-    const candidate = UNIFIED_RANK_STAGES[i];
-    const meetsStats = state.overallLevel >= candidate.minLevel && academicCount >= candidate.minAcademicCount && combatCount >= candidate.minCombatCount;
-    const trialOk = !prev.trialRequired || trials.has(prev.id);
-    if (meetsStats && trialOk) {
-      highestIdx = i;
-    } else {
-      break;
-    }
-  }
-  const stage = UNIFIED_RANK_STAGES[highestIdx];
-  const nextStage = UNIFIED_RANK_STAGES[highestIdx + 1] ?? null;
-  const eligibleForNextTrial = Boolean(
-    nextStage && stage.trialRequired && !trials.has(stage.id) && state.overallLevel >= nextStage.minLevel && academicCount >= nextStage.minAcademicCount && combatCount >= nextStage.minCombatCount
-  );
-  const monarchIIIMinLevel = UNIFIED_RANK_STAGES[UNIFIED_RANK_STAGES.length - 1].minLevel;
-  const prestigeLevelOffset = stage.id === "MONARCH_III" ? Math.max(0, state.overallLevel - monarchIIIMinLevel) : 0;
-  return {
-    stage,
-    nextStage,
-    eligibleForNextTrial,
-    isMaxRankStage: stage.id === "MONARCH_III",
-    prestigeLevelOffset
-  };
-}
-function createDefaultUnifiedCharacterProgress(ownerUid, options) {
-  return {
-    ownerUid: ownerUid.trim() || "usr_guest",
-    unifiedRpgEnabled: Boolean(options?.unifiedRpgEnabled),
-    overallXp: 0,
-    overallLevel: 1,
-    currentStageId: "E_MINUS",
-    completedTrialStageIds: [],
-    skillPointsTotal: 0,
-    skillPointsSpent: 0,
-    branchStats: {
-      academic: {
-        topicsMastered: 0,
-        revisionsCompleted: 0,
-        goalsCompleted: 0,
-        studySessionsCompleted: 0
-      },
-      combat: {
-        verifiedFocusSessions: 0,
-        verifiedFocusMinutes: 0,
-        tasksCompleted: 0,
-        habitsCompleted: 0,
-        streakMilestones: 0
-      }
-    },
-    questProgress: 0,
-    bossProgress: 0,
-    lifetimeUniqueSourceKeys: [],
-    processedEventIds: [],
-    lastEventAt: null,
-    schemaVersion: 1
-  };
-}
-function resolveUnifiedActivityPolicy(event) {
-  switch (event.type) {
-    case "STUDY_TOPIC_MASTERED":
-      return {
-        overallXp: XP_REWARDS.topic_completion,
-        academicDelta: 1,
-        combatDelta: 0,
-        questProgressDelta: 1,
-        bossProgressDelta: 1,
-        lifetimeUnique: true
-      };
-    case "STUDY_TOPIC_REOPENED":
-      return {
-        overallXp: 0,
-        academicDelta: 0,
-        combatDelta: 0,
-        questProgressDelta: 0,
-        bossProgressDelta: 0,
-        lifetimeUnique: false
-      };
-    case "STUDY_REVISION_COMPLETED":
-      return {
-        overallXp: UNIFIED_EXTRA_XP_REWARDS.study_revision,
-        academicDelta: 1,
-        combatDelta: 0,
-        questProgressDelta: 1,
-        bossProgressDelta: 1,
-        lifetimeUnique: true
-      };
-    case "STUDY_GOAL_COMPLETED":
-      return {
-        overallXp: XP_REWARDS.daily_goal,
-        academicDelta: 1,
-        combatDelta: 0,
-        questProgressDelta: 1,
-        bossProgressDelta: 2,
-        lifetimeUnique: true
-      };
-    case "VERIFIED_STUDY_SESSION_COMPLETED": {
-      const mins = Math.max(0, Math.floor(Number(event.metadata?.durationMinutes ?? 0)));
-      const xp = calculateStudySessionXP(mins);
-      if (xp <= 0) return null;
-      return {
-        overallXp: xp,
-        academicDelta: 1,
-        combatDelta: 1,
-        questProgressDelta: 1,
-        bossProgressDelta: 1,
-        lifetimeUnique: true
-      };
-    }
-    case "VERIFIED_FOCUS_SESSION_COMPLETED": {
-      const mins = Math.max(0, Math.floor(Number(event.metadata?.durationMinutes ?? 0)));
-      const xp = calculateFocusSessionXP(mins);
-      if (xp <= 0) return null;
-      return {
-        overallXp: xp,
-        academicDelta: 0,
-        combatDelta: 1,
-        questProgressDelta: 1,
-        bossProgressDelta: 1,
-        lifetimeUnique: true
-      };
-    }
-    case "TASK_COMPLETED":
-      return {
-        overallXp: XP_REWARDS.task_completion,
-        academicDelta: 0,
-        combatDelta: 1,
-        questProgressDelta: 1,
-        bossProgressDelta: 0,
-        lifetimeUnique: true
-      };
-    case "HABIT_COMPLETED":
-      return {
-        overallXp: UNIFIED_EXTRA_XP_REWARDS.habit_completion,
-        academicDelta: 0,
-        combatDelta: 1,
-        questProgressDelta: 1,
-        bossProgressDelta: 0,
-        lifetimeUnique: true
-      };
-    case "STREAK_MILESTONE_REACHED": {
-      const milestone = Number(event.metadata?.streakDays ?? event.sourceRecordId);
-      const milestoneXp = Number.isInteger(milestone) ? STREAK_REWARDS[milestone] : void 0;
-      if (!milestoneXp) return null;
-      return {
-        overallXp: milestoneXp,
-        academicDelta: 0,
-        combatDelta: 1,
-        questProgressDelta: 1,
-        bossProgressDelta: 2,
-        lifetimeUnique: true
-      };
-    }
-    case "ACHIEVEMENT_UNLOCKED":
-      return {
-        overallXp: XP_REWARDS.achievement,
-        academicDelta: 0,
-        combatDelta: 0,
-        questProgressDelta: 0,
-        bossProgressDelta: 1,
-        lifetimeUnique: true
-      };
-    default:
-      return null;
-  }
-}
-function applyUnifiedActivityOnce(state, event, policyOverride) {
-  if (!event.verified || !event.eventId.trim() || !event.sourceKey.trim() || event.ownerUid.trim() !== state.ownerUid) {
-    return {
-      status: "ineligible",
-      reason: event.ownerUid.trim() !== state.ownerUid ? "owner_mismatch" : "unverified_or_invalid_event",
-      xpAwarded: 0,
-      levelsGained: 0,
-      skillPointsAwarded: 0,
-      state
-    };
-  }
-  if (state.processedEventIds.includes(event.eventId)) {
-    return {
-      status: "duplicate",
-      reason: "duplicate_event_id",
-      xpAwarded: 0,
-      levelsGained: 0,
-      skillPointsAwarded: 0,
-      state
-    };
-  }
-  const policy = policyOverride ?? resolveUnifiedActivityPolicy(event);
-  if (!policy) {
-    return {
-      status: "ineligible",
-      reason: "policy_ineligible",
-      xpAwarded: 0,
-      levelsGained: 0,
-      skillPointsAwarded: 0,
-      state
-    };
-  }
-  if (policy.lifetimeUnique && state.lifetimeUniqueSourceKeys.includes(event.sourceKey)) {
-    return {
-      status: "duplicate",
-      reason: "duplicate_lifetime_source_key",
-      xpAwarded: 0,
-      levelsGained: 0,
-      skillPointsAwarded: 0,
-      state
-    };
-  }
-  const isC2 = state.progressionModelVersion === C2_POLICY_C_MODEL_VERSION;
-  let nextOverallXp = state.overallXp + policy.overallXp;
-  let nextOverallLevel = state.overallLevel;
-  let nextCurrentLevelXp = state.currentLevelXp;
-  let nextOverallXpStr = state.overallXpStr;
-  let nextOverallLevelStr = state.overallLevelStr;
-  let nextCurrentLevelXpStr = state.currentLevelXpStr;
-  let levelsGained = 0;
-  if (isC2) {
-    const reduced = applyPolicyCXpAward(
-      {
-        overallXp: state.overallXpStr ?? state.overallXp,
-        overallLevel: state.overallLevelStr ?? state.overallLevel,
-        currentLevelXp: state.currentLevelXpStr ?? state.currentLevelXp ?? 0
-      },
-      policy.overallXp
-    );
-    if (reduced.status !== "applied") {
-      return {
-        status: "ineligible",
-        reason: reduced.reason || "invalid_xp_award",
-        xpAwarded: 0,
-        levelsGained: 0,
-        skillPointsAwarded: 0,
-        state
-      };
-    }
-    nextOverallXp = reduced.overallXp;
-    nextOverallLevel = reduced.overallLevel;
-    nextCurrentLevelXp = reduced.currentLevelXp;
-    nextOverallXpStr = reduced.overallXpStr;
-    nextOverallLevelStr = reduced.overallLevelStr;
-    nextCurrentLevelXpStr = reduced.currentLevelXpStr;
-    levelsGained = reduced.levelsGained;
-  } else {
-    const levelInfo = calculateUnifiedLevelProgress(nextOverallXp);
-    nextOverallLevel = levelInfo.overallLevel;
-    levelsGained = Math.max(0, levelInfo.overallLevel - state.overallLevel);
-  }
-  const expectedSkillPoints = computeRetroactiveSkillPoints(nextOverallLevel);
-  const skillPointsAwarded = Math.max(0, expectedSkillPoints - state.skillPointsTotal);
-  const academic = { ...state.branchStats.academic };
-  const combat = { ...state.branchStats.combat };
-  switch (event.type) {
-    case "STUDY_TOPIC_MASTERED":
-      academic.topicsMastered += policy.academicDelta;
-      break;
-    case "STUDY_REVISION_COMPLETED":
-      academic.revisionsCompleted += policy.academicDelta;
-      break;
-    case "STUDY_GOAL_COMPLETED":
-      academic.goalsCompleted += policy.academicDelta;
-      break;
-    case "VERIFIED_STUDY_SESSION_COMPLETED":
-      academic.studySessionsCompleted += policy.academicDelta;
-      combat.verifiedFocusSessions += policy.combatDelta;
-      combat.verifiedFocusMinutes += Math.max(0, Math.round(Number(event.metadata?.durationMinutes ?? 0)));
-      break;
-    case "VERIFIED_FOCUS_SESSION_COMPLETED":
-      combat.verifiedFocusSessions += policy.combatDelta;
-      combat.verifiedFocusMinutes += Math.max(0, Math.round(Number(event.metadata?.durationMinutes ?? 0)));
-      break;
-    case "TASK_COMPLETED":
-      combat.tasksCompleted += policy.combatDelta;
-      break;
-    case "HABIT_COMPLETED":
-      combat.habitsCompleted += policy.combatDelta;
-      break;
-    case "STREAK_MILESTONE_REACHED":
-      combat.streakMilestones += policy.combatDelta;
-      break;
-    default:
-      break;
-  }
-  const nextLifetimeKeys = policy.lifetimeUnique && !state.lifetimeUniqueSourceKeys.includes(event.sourceKey) ? [...state.lifetimeUniqueSourceKeys, event.sourceKey] : state.lifetimeUniqueSourceKeys;
-  const nextProcessedIds = [event.eventId, ...state.processedEventIds].slice(0, RECENT_EVENT_LIMIT);
-  const provisional = {
-    ...state,
-    overallXp: nextOverallXp,
-    overallLevel: nextOverallLevel,
-    ...nextCurrentLevelXp !== void 0 ? { currentLevelXp: nextCurrentLevelXp } : {},
-    ...nextOverallXpStr !== void 0 ? { overallXpStr: nextOverallXpStr } : {},
-    ...nextOverallLevelStr !== void 0 ? { overallLevelStr: nextOverallLevelStr } : {},
-    ...nextCurrentLevelXpStr !== void 0 ? { currentLevelXpStr: nextCurrentLevelXpStr } : {},
-    skillPointsTotal: state.skillPointsTotal + skillPointsAwarded,
-    branchStats: { academic, combat },
-    questProgress: state.questProgress + policy.questProgressDelta,
-    bossProgress: state.bossProgress + policy.bossProgressDelta,
-    lifetimeUniqueSourceKeys: nextLifetimeKeys,
-    processedEventIds: nextProcessedIds,
-    lastEventAt: event.occurredAt
-  };
-  const rankResolution = resolveUnifiedRankStage(provisional);
-  const nextState = {
-    ...provisional,
-    currentStageId: rankResolution.stage.id
-  };
-  return {
-    status: "applied",
-    xpAwarded: policy.overallXp,
-    levelsGained,
-    skillPointsAwarded,
-    state: nextState
-  };
-}
-var MAX_INLINE_LIFETIME_KEYS = 2e3;
-function compactLifetimeSourceKeys(keys, maxInline = MAX_INLINE_LIFETIME_KEYS) {
-  const seen = /* @__PURE__ */ new Set();
-  const deduped = [];
-  for (const key of keys) {
-    if (typeof key === "string" && key.length > 0 && !seen.has(key)) {
-      seen.add(key);
-      deduped.push(key);
-    }
-  }
-  const safeMax = Math.max(1, Math.floor(maxInline));
-  if (deduped.length <= safeMax) {
-    return { inlineKeys: deduped, overflowKeys: [] };
-  }
-  const splitIndex = deduped.length - safeMax;
-  return {
-    overflowKeys: deduped.slice(0, splitIndex),
-    inlineKeys: deduped.slice(splitIndex)
-  };
-}
-function estimateDocumentBytes(value) {
-  const serialized = JSON.stringify(value) ?? "";
-  return new TextEncoder().encode(serialized).byteLength;
-}
-function recordPromotionTrialCompletion(state, stageId) {
-  const completed = state.completedTrialStageIds.includes(stageId) ? state.completedTrialStageIds : [...state.completedTrialStageIds, stageId];
-  const updated = {
-    ...state,
-    completedTrialStageIds: completed
-  };
-  const resolved = resolveUnifiedRankStage(updated);
-  return {
-    ...updated,
-    currentStageId: resolved.stage.id
-  };
-}
+init_unifiedRpgEngine();
+init_unifiedRpgTypes();
 
 // src/features/gamification/unified/unifiedCoinWallet.ts
 var COSMETIC_SHOP_CATALOG = [
@@ -23905,314 +24846,8 @@ function purchaseCosmeticItem(wallet, itemId, purchaseRequestId, occurredAt = (/
   };
 }
 
-// src/features/gamification/unified/unifiedSystemsEngine.ts
-init_dateTime();
-function resolveBossPhase(currentHp, maxHp) {
-  if (maxHp <= 0) return "final_awakening";
-  const ratio = currentHp / maxHp;
-  if (ratio > 0.7) return "awakening";
-  if (ratio > 0.4) return "defense_break";
-  if (ratio > 0.1) return "enrage";
-  return "final_awakening";
-}
-function applyBossDamageOnce(boss, eventId, damage) {
-  const safeDamage = Math.floor(Number.isFinite(damage) ? damage : 0);
-  if (!eventId.trim() || safeDamage <= 0) return { status: "invalid", boss };
-  if (boss.appliedEventIds.includes(eventId)) return { status: "duplicate", boss };
-  if (boss.defeated) return { status: "duplicate", boss };
-  const nextHp = Math.max(0, boss.currentHp - safeDamage);
-  const defeated = nextHp === 0;
-  const nextBoss = {
-    ...boss,
-    currentHp: nextHp,
-    phase: resolveBossPhase(nextHp, boss.maxHp),
-    defeated,
-    appliedEventIds: [eventId, ...boss.appliedEventIds].slice(0, 500)
-  };
-  return { status: defeated ? "defeated" : "damaged", boss: nextBoss };
-}
-function advanceDungeonFloorOnce(dungeon, eventId) {
-  if (!eventId.trim() || dungeon.clearedEventIds.includes(eventId)) {
-    return { status: "duplicate", dungeon };
-  }
-  const nextFloor = dungeon.currentFloor + 1;
-  return {
-    status: "advanced",
-    dungeon: {
-      ...dungeon,
-      currentFloor: nextFloor,
-      maxClearedFloor: Math.max(dungeon.maxClearedFloor, dungeon.currentFloor),
-      clearedEventIds: [eventId, ...dungeon.clearedEventIds].slice(0, 500)
-    }
-  };
-}
-var CORE_SKILL_TREE = [
-  { id: "skill_acad_recall", branch: "academic", name: "Spaced Recall Insight", costPoints: 1, rarity: "common" },
-  { id: "skill_acad_synthesis", branch: "academic", name: "Deep Synthesis", costPoints: 2, rarity: "rare", requiresSkillId: "skill_acad_recall" },
-  { id: "skill_combat_tempo", branch: "combat", name: "Steady Tempo", costPoints: 1, rarity: "common" },
-  { id: "skill_combat_endurance", branch: "combat", name: "Focus Endurance", costPoints: 2, rarity: "rare", requiresSkillId: "skill_combat_tempo" },
-  { id: "skill_ult_sovereign", branch: "ultimate", name: "Sovereign Resolve", costPoints: 3, rarity: "legendary", requiresSkillId: "skill_acad_synthesis" }
-];
-function resolveUnlockedSkillEffects(unlockedSkillIds) {
-  const unlocked = new Set(unlockedSkillIds);
-  let academicBossDamageBonus = 0;
-  let combatBossDamageBonus = 0;
-  let relicDropBonusPct = 0;
-  let hasSovereignAura = false;
-  const activeEffectLabels = [];
-  if (unlocked.has("skill_acad_recall")) {
-    academicBossDamageBonus += 2;
-    activeEffectLabels.push("+2 Academic Boss Damage");
-  }
-  if (unlocked.has("skill_acad_synthesis")) {
-    academicBossDamageBonus += 4;
-    relicDropBonusPct += 5;
-    activeEffectLabels.push("+4 Academic Boss Damage, +5% Relic Find");
-  }
-  if (unlocked.has("skill_combat_tempo")) {
-    combatBossDamageBonus += 2;
-    activeEffectLabels.push("+2 Combat Boss Damage");
-  }
-  if (unlocked.has("skill_combat_endurance")) {
-    combatBossDamageBonus += 4;
-    relicDropBonusPct += 5;
-    activeEffectLabels.push("+4 Combat Boss Damage, +5% Relic Find");
-  }
-  if (unlocked.has("skill_ult_sovereign")) {
-    academicBossDamageBonus += 5;
-    combatBossDamageBonus += 5;
-    hasSovereignAura = true;
-    activeEffectLabels.push("+5 All Boss Damage & Sovereign Aura");
-  }
-  return {
-    academicBossDamageBonus,
-    combatBossDamageBonus,
-    relicDropBonusPct,
-    hasSovereignAura,
-    xpMultiplier: 0,
-    activeEffectLabels
-  };
-}
-function unlockSkillNode(state, unlockedSkillIds, skillId) {
-  const node = CORE_SKILL_TREE.find((n) => n.id === skillId);
-  if (!node) return { status: "not_found", state, unlockedSkillIds };
-  if (unlockedSkillIds.includes(node.id)) return { status: "already_unlocked", state, unlockedSkillIds };
-  if (node.requiresSkillId && !unlockedSkillIds.includes(node.requiresSkillId)) {
-    return { status: "missing_dependency", state, unlockedSkillIds };
-  }
-  const levelInfo = state.progressionModelVersion === C2_POLICY_C_MODEL_VERSION ? buildC2LevelProgress(state) : calculateUnifiedLevelProgress(state.overallXp);
-  const effectiveTotal = Math.max(
-    0,
-    Math.floor(Number.isFinite(state.skillPointsTotal) ? state.skillPointsTotal : 0),
-    computeRetroactiveSkillPoints(levelInfo.overallLevel)
-  );
-  const safeSpent = Math.max(
-    0,
-    Math.floor(Number.isFinite(state.skillPointsSpent) ? state.skillPointsSpent : 0)
-  );
-  const available = Math.max(0, effectiveTotal - safeSpent);
-  if (available < node.costPoints) {
-    return { status: "insufficient_points", state, unlockedSkillIds };
-  }
-  return {
-    status: "unlocked",
-    state: {
-      ...state,
-      skillPointsTotal: effectiveTotal,
-      skillPointsSpent: safeSpent + node.costPoints
-    },
-    unlockedSkillIds: [...unlockedSkillIds, node.id]
-  };
-}
-function getQuestPeriodKey(cadence, nowIso = (/* @__PURE__ */ new Date()).toISOString(), timezone = DEFAULT_TIMEZONE) {
-  const parsed = new Date(nowIso);
-  const dt = Number.isNaN(parsed.getTime()) ? /* @__PURE__ */ new Date() : parsed;
-  const safeTz = timezone?.trim() || DEFAULT_TIMEZONE;
-  const dateStr = formatDateInTimezone(dt, safeTz);
-  if (cadence === "daily") return dateStr;
-  if (cadence === "weekly") {
-    const [y, m, d] = dateStr.split("-").map(Number);
-    const tmp = new Date(Date.UTC(y || 2026, (m || 1) - 1, d || 1));
-    const dayNum = tmp.getUTCDay() || 7;
-    tmp.setUTCDate(tmp.getUTCDate() + 4 - dayNum);
-    const yearStart = new Date(Date.UTC(tmp.getUTCFullYear(), 0, 1));
-    const weekNo = Math.ceil(((tmp.getTime() - yearStart.getTime()) / 864e5 + 1) / 7);
-    return `${tmp.getUTCFullYear()}-W${String(weekNo).padStart(2, "0")}`;
-  }
-  return "lifetime";
-}
-function normalizeQuestEntryForPeriod(def, entry, nowIso = (/* @__PURE__ */ new Date()).toISOString(), timezone = DEFAULT_TIMEZONE) {
-  if (!entry) return void 0;
-  if (def.cadence !== "daily" && def.cadence !== "weekly") return entry;
-  const currentPeriod = getQuestPeriodKey(def.cadence, nowIso, timezone);
-  const entryPeriod = entry.periodKey || getQuestPeriodKey(def.cadence, entry.updatedAt || nowIso, timezone);
-  if (entryPeriod === currentPeriod) {
-    return entry.periodKey ? entry : { ...entry, periodKey: currentPeriod };
-  }
-  return {
-    questId: def.id,
-    progress: 0,
-    status: "active",
-    periodKey: currentPeriod,
-    appliedEventIds: [],
-    updatedAt: nowIso
-  };
-}
-var CORE_UNIFIED_QUESTS = [
-  {
-    id: "q_daily_focus_1",
-    cadence: "daily",
-    category: "focus",
-    title: "Complete 2 Verified Focus Sessions",
-    description: "Finish two live Pomodoro/focus sessions to build daily momentum.",
-    target: 2,
-    verificationSource: "verified_event",
-    eventTypes: ["VERIFIED_FOCUS_SESSION_COMPLETED"],
-    rewardCoins: 30,
-    rewardXp: 0
-    // XP comes strictly from the source activity event (no double-mint)
-  },
-  {
-    id: "q_daily_topic_1",
-    cadence: "daily",
-    category: "study",
-    title: "Master 1 Study Topic",
-    description: "Persist mastery of one Study OS syllabus topic.",
-    target: 1,
-    verificationSource: "verified_event",
-    eventTypes: ["STUDY_TOPIC_MASTERED"],
-    rewardCoins: 25,
-    rewardXp: 0
-  },
-  {
-    id: "q_daily_tasks_3",
-    cadence: "daily",
-    category: "tasks",
-    title: "Complete 3 Tasks",
-    description: "Complete three verified tasks owned by your account today.",
-    target: 3,
-    verificationSource: "verified_event",
-    eventTypes: ["TASK_COMPLETED"],
-    rewardCoins: 15,
-    rewardXp: 0
-  },
-  {
-    id: "q_daily_habits_3",
-    cadence: "daily",
-    category: "habits",
-    title: "Build Your Habit Rhythm",
-    description: "Complete three distinct verified habit check-ins today.",
-    target: 3,
-    verificationSource: "verified_event",
-    eventTypes: ["HABIT_COMPLETED"],
-    rewardCoins: 15,
-    rewardXp: 0
-  },
-  {
-    id: "q_weekly_consistency_5",
-    cadence: "weekly",
-    category: "weekly",
-    title: "Weekly Focus Vanguard",
-    description: "Complete 5 verified focus or study sessions this week.",
-    target: 5,
-    verificationSource: "verified_event",
-    eventTypes: ["VERIFIED_FOCUS_SESSION_COMPLETED", "VERIFIED_STUDY_SESSION_COMPLETED"],
-    rewardCoins: 90,
-    rewardXp: 0
-  },
-  {
-    id: "q_personal_journal",
-    cadence: "personal",
-    category: "personal",
-    title: "Personal Daily Reflection",
-    description: "Self-reported reflection check-in (tracks habit only \u2014 mints 0 verified XP).",
-    target: 1,
-    verificationSource: "self_reported",
-    rewardCoins: 0,
-    rewardXp: 0
-  }
-];
-function advanceUnifiedQuestOnce(def, entry, eventId, delta, nowIso = (/* @__PURE__ */ new Date()).toISOString(), timezone = DEFAULT_TIMEZONE) {
-  const periodKey = getQuestPeriodKey(def.cadence, nowIso, timezone);
-  const normalized = normalizeQuestEntryForPeriod(def, entry, nowIso, timezone);
-  const current = normalized ?? {
-    questId: def.id,
-    progress: 0,
-    status: "active",
-    periodKey,
-    appliedEventIds: [],
-    updatedAt: nowIso
-  };
-  if (current.status === "claimed") {
-    return { status: "already_claimed", entry: current };
-  }
-  if (!eventId.trim() || current.appliedEventIds.includes(eventId) || delta <= 0) {
-    return { status: "duplicate", entry: current };
-  }
-  const nextProgress = Math.min(def.target, current.progress + Math.floor(delta));
-  const nextStatus = nextProgress >= def.target ? "completed" : "active";
-  return {
-    status: nextStatus === "completed" ? "completed" : "updated",
-    entry: {
-      ...current,
-      periodKey,
-      progress: nextProgress,
-      status: nextStatus,
-      appliedEventIds: [eventId, ...current.appliedEventIds].slice(0, 200),
-      updatedAt: nowIso
-    }
-  };
-}
-function claimUnifiedQuestRewardOnce(def, entry, claimEventId, nowIso = (/* @__PURE__ */ new Date()).toISOString(), timezone = DEFAULT_TIMEZONE) {
-  const normalized = normalizeQuestEntryForPeriod(def, entry, nowIso, timezone) ?? entry;
-  if (normalized.status === "claimed") {
-    return { status: "already_claimed", entry: normalized, coinsAwarded: 0, xpAwarded: 0 };
-  }
-  if (normalized.progress < def.target || normalized.status !== "completed") {
-    return { status: "not_ready", entry: normalized, coinsAwarded: 0, xpAwarded: 0 };
-  }
-  const claimedEntry = {
-    ...normalized,
-    status: "claimed",
-    claimedEventId: claimEventId,
-    updatedAt: nowIso
-  };
-  if (def.verificationSource === "self_reported") {
-    return {
-      status: "self_reported_no_verified_reward",
-      entry: claimedEntry,
-      coinsAwarded: 0,
-      xpAwarded: 0
-    };
-  }
-  return {
-    status: "claimed",
-    entry: claimedEntry,
-    coinsAwarded: Math.max(0, def.rewardCoins),
-    xpAwarded: Math.max(0, def.rewardXp)
-  };
-}
-function createDefaultInventoryState(ownedItemIds = []) {
-  return {
-    ownedItemIds: Array.from(new Set(ownedItemIds)),
-    equippedBySlot: {}
-  };
-}
-function equipInventoryItem(inventory, slot, itemId) {
-  if (!inventory.ownedItemIds.includes(itemId)) {
-    return { status: "not_owned", inventory };
-  }
-  return {
-    status: "equipped",
-    inventory: {
-      ...inventory,
-      equippedBySlot: {
-        ...inventory.equippedBySlot,
-        [slot]: itemId
-      }
-    }
-  };
-}
+// server/unifiedRpgServerService.ts
+init_unifiedSystemsEngine();
 
 // src/features/gamification/unified/canonicalCatalog.ts
 var CANONICAL_CATALOG_VERSION = 1;
@@ -28039,572 +28674,326 @@ focusRouter.delete("/habits/:id", asyncHandler(async (req, res) => {
   }
 }));
 
-// src/lib/loanClassificationEngine.ts
-function getCashMovementPaise(tx) {
-  const amount = Math.max(0, Math.round(tx.amountPaise || 0));
-  const kind = resolveTransactionKind(tx);
-  if (kind === "money_borrowed" || kind === "loan_recovery") {
-    return { cashInPaise: amount, cashOutPaise: 0 };
+// src/lib/unifiedFinanceLedger.ts
+init_dateTime();
+init_loanClassificationEngine();
+function buildUnifiedFinanceLedger(input) {
+  const targetCurrency = input.targetCurrency || "INR";
+  const financeExpensesById = /* @__PURE__ */ new Map();
+  const deletedFinanceExpenseIds = /* @__PURE__ */ new Set();
+  const unifiedExpenses = [];
+  for (const exp of input.financeExpenses) {
+    if (exp.deletedAt) {
+      deletedFinanceExpenseIds.add(exp.id);
+      continue;
+    }
+    financeExpensesById.set(exp.id, exp);
+    unifiedExpenses.push({
+      ...exp,
+      sourceModule: exp.sourceModule || "finance_os",
+      sourceRecordId: exp.sourceRecordId || exp.id
+    });
   }
-  return { cashInPaise: 0, cashOutPaise: amount };
-}
-function computePeriodFinancialBreakdown(transactions, incomes) {
-  const earnedIncomePaise = incomes.filter((i) => !i.deletedAt).reduce((acc, i) => acc + Math.max(0, Math.round(i.amountPaise || 0)), 0);
-  let loanCashInPaise = 0;
-  let totalCashOutPaise = 0;
-  let fixedOrdinarySpendingPaise = 0;
-  let variableOrdinarySpendingPaise = 0;
-  for (const tx of transactions) {
-    if (tx.deletedAt) continue;
-    const { cashInPaise, cashOutPaise } = getCashMovementPaise(tx);
-    loanCashInPaise += cashInPaise;
-    totalCashOutPaise += cashOutPaise;
-    const ordinaryPaise = getOrdinarySpendingPaise(tx);
-    if (ordinaryPaise > 0) {
-      if (tx.type === "fixed") {
-        fixedOrdinarySpendingPaise += ordinaryPaise;
-      } else {
-        variableOrdinarySpendingPaise += ordinaryPaise;
+  const unifiedIncomes = [];
+  for (const inc of input.financeIncomes) {
+    if (inc.deletedAt) continue;
+    unifiedIncomes.push({
+      ...inc,
+      sourceModule: inc.sourceModule || "finance_os",
+      sourceRecordId: inc.sourceRecordId || inc.id
+    });
+  }
+  const unifiedBills = (input.financeBills || []).filter((b) => !b.deletedAt);
+  let studentBudgetExpensesIncluded = 0;
+  let studentBudgetReceiptsIncluded = 0;
+  let deduplicatedMaCount = 0;
+  const excludedMultiCurrencyProfiles = [];
+  const seenStudentExpenseIds = /* @__PURE__ */ new Set();
+  const seenStudentReceiptIds = /* @__PURE__ */ new Set();
+  for (const slice of input.studentReports) {
+    if (slice.student.currencyCode !== targetCurrency) {
+      excludedMultiCurrencyProfiles.push(
+        `${slice.student.displayName} (${slice.student.currencyCode})`
+      );
+      continue;
+    }
+    for (const se of slice.expenses) {
+      if (se.reversedAt) continue;
+      if (seenStudentExpenseIds.has(se.id)) continue;
+      if (se.sourceModule === "monthly_allowance" && se.externalSourceId?.startsWith("ma_exp:")) {
+        const origId = se.externalSourceId.slice("ma_exp:".length);
+        if (financeExpensesById.has(origId) || deletedFinanceExpenseIds.has(origId)) {
+          deduplicatedMaCount += 1;
+          continue;
+        }
+      }
+      seenStudentExpenseIds.add(se.id);
+      studentBudgetExpensesIncluded += 1;
+      unifiedExpenses.push({
+        id: `sb_exp_${se.id}`,
+        userId: se.ownerUid,
+        billId: null,
+        type: se.expenseKind === "fixed_commitment" || se.expenseKind === "recurring" ? "fixed" : "variable",
+        transactionKind: "expense",
+        categoryId: se.categoryId || se.categoryName || "cat_other",
+        categoryName: se.categoryName || "General",
+        amountPaise: se.amountMinorUnits,
+        date: se.date,
+        description: se.description,
+        paymentMethod: se.paymentMethod || "upi_bank",
+        notes: se.notes || `Student Budget (${slice.student.displayName})`,
+        createdAt: se.createdAt,
+        sourceModule: "student_budget",
+        sourceRecordId: se.id,
+        sourceStudentId: se.studentId,
+        sourceRevision: se.syncRevision ?? 1
+      });
+    }
+    for (const rcpt of slice.receipts) {
+      if (rcpt.reversedAt) continue;
+      if (seenStudentReceiptIds.has(rcpt.id)) continue;
+      seenStudentReceiptIds.add(rcpt.id);
+      studentBudgetReceiptsIncluded += 1;
+      unifiedIncomes.push({
+        id: `sb_rcpt_${rcpt.id}`,
+        userId: rcpt.ownerUid,
+        source: `${rcpt.sourceLabel} (${slice.student.displayName})`,
+        amountPaise: rcpt.receivedAmountMinor,
+        date: rcpt.receivedDate,
+        category: "Student Funding",
+        notes: rcpt.note || `Student Budget receipt (${rcpt.coverageMonths}m)`,
+        createdAt: rcpt.createdAt,
+        sourceModule: "student_budget",
+        sourceRecordId: rcpt.id,
+        sourceStudentId: rcpt.studentId
+      });
+      const items = rcpt.oneTimeItems && rcpt.oneTimeItems.length > 0 ? rcpt.oneTimeItems.map((it, idx) => ({
+        key: String(idx),
+        categoryName: it.categoryName,
+        amountMinor: it.amountMinor,
+        notes: it.description
+      })) : (rcpt.oneTimeExpensesMinor ?? 0) > 0 ? [
+        {
+          key: "summary",
+          categoryName: "One-Time Fee",
+          amountMinor: rcpt.oneTimeExpensesMinor ?? 0,
+          notes: "One-time fee deducted from funding receipt"
+        }
+      ] : [];
+      for (const item of items) {
+        if (item.amountMinor <= 0) continue;
+        studentBudgetExpensesIncluded += 1;
+        unifiedExpenses.push({
+          id: `sb_onetime_${rcpt.id}_${item.key}`,
+          userId: rcpt.ownerUid,
+          billId: null,
+          type: "fixed",
+          transactionKind: "expense",
+          categoryId: item.categoryName || "One-Time Fee",
+          categoryName: item.categoryName || "One-Time Fee",
+          amountPaise: item.amountMinor,
+          date: rcpt.receivedDate,
+          description: item.notes || item.categoryName || "One-Time Student Fee",
+          paymentMethod: "upi_bank",
+          notes: `One-time deduction from ${rcpt.sourceLabel} (${slice.student.displayName})`,
+          createdAt: rcpt.createdAt,
+          sourceModule: "student_budget",
+          sourceRecordId: rcpt.id,
+          sourceStudentId: rcpt.studentId
+        });
       }
     }
-  }
-  const loanSummary = computeLoanSummary(transactions);
-  const totalCashInPaise = earnedIncomePaise + loanCashInPaise;
-  const netCashBalancePaise = totalCashInPaise - totalCashOutPaise;
-  return {
-    earnedIncomePaise,
-    loanCashInPaise,
-    totalCashInPaise,
-    totalCashOutPaise,
-    netCashBalancePaise,
-    ordinarySpendingPaise: fixedOrdinarySpendingPaise + variableOrdinarySpendingPaise,
-    fixedOrdinarySpendingPaise,
-    variableOrdinarySpendingPaise,
-    loanSummary
-  };
-}
-function resolveTransactionKind(tx) {
-  return tx.transactionKind ?? "expense";
-}
-function getOrdinarySpendingPaise(tx) {
-  const amount = Math.max(0, Math.round(tx.amountPaise || 0));
-  const kind = resolveTransactionKind(tx);
-  if (kind === "expense") return amount;
-  if (kind === "loan_repayment") {
-    const interest = Math.max(0, Math.round(tx.interestPaise ?? 0));
-    return Math.min(amount, interest);
-  }
-  return 0;
-}
-function computeLoanSummary(transactions) {
-  let totalBorrowedPrincipalPaise = 0;
-  let totalRepaidPrincipalPaise = 0;
-  let totalInterestPaidPaise = 0;
-  let totalLentPrincipalPaise = 0;
-  let totalRecoveredPrincipalPaise = 0;
-  let ordinarySpendingPaise = 0;
-  for (const tx of transactions) {
-    if (!tx || tx.deletedAt) continue;
-    const amount = Math.max(0, Math.round(tx.amountPaise || 0));
-    const kind = resolveTransactionKind(tx);
-    if (kind === "money_borrowed") {
-      totalBorrowedPrincipalPaise += Math.max(0, Math.round(tx.principalPaise ?? amount));
-    } else if (kind === "loan_repayment") {
-      const interest = Math.min(amount, Math.max(0, Math.round(tx.interestPaise ?? 0)));
-      const principal = Math.max(0, Math.round(tx.principalPaise ?? amount - interest));
-      totalRepaidPrincipalPaise += principal;
-      totalInterestPaidPaise += interest;
-      ordinarySpendingPaise += interest;
-    } else if (kind === "money_lent") {
-      totalLentPrincipalPaise += Math.max(0, Math.round(tx.principalPaise ?? amount));
-    } else if (kind === "loan_recovery") {
-      totalRecoveredPrincipalPaise += Math.max(0, Math.round(tx.principalPaise ?? amount));
-    } else {
-      ordinarySpendingPaise += amount;
+    for (const cmt of slice.commitments || []) {
+      if (cmt.status !== "unpaid" || cmt.paidExpenseId) continue;
+      unifiedBills.push({
+        id: `sb_cmt_${cmt.id}`,
+        userId: cmt.ownerUid,
+        recurringExpenseId: null,
+        name: `${cmt.title} (${slice.student.displayName})`,
+        categoryId: cmt.categoryName || "Fixed Commitment",
+        categoryName: cmt.categoryName || "Fixed Commitment",
+        amountPaise: cmt.amountMinor,
+        dueDate: cmt.dueDate,
+        status: "UNPAID",
+        paymentDate: null,
+        notes: "",
+        periodKey: cmt.dueDate.slice(0, 7),
+        createdAt: cmt.createdAt,
+        updatedAt: cmt.updatedAt
+      });
+    }
+    for (const rule of slice.recurringRules || []) {
+      if (rule.status !== "active") continue;
+      unifiedBills.push({
+        id: `sb_rec_${rule.id}`,
+        userId: rule.ownerUid,
+        recurringExpenseId: rule.id,
+        name: `${rule.title} (${slice.student.displayName})`,
+        categoryId: rule.categoryName || "Recurring",
+        categoryName: rule.categoryName || "Recurring",
+        amountPaise: rule.amountMinor,
+        dueDate: rule.nextDueDate,
+        status: "UNPAID",
+        paymentDate: null,
+        notes: "",
+        periodKey: rule.nextDueDate.slice(0, 7),
+        createdAt: rule.createdAt,
+        updatedAt: rule.updatedAt
+      });
     }
   }
   return {
-    totalBorrowedPrincipalPaise,
-    totalRepaidPrincipalPaise,
-    totalInterestPaidPaise,
-    outstandingBorrowedPaise: Math.max(0, totalBorrowedPrincipalPaise - totalRepaidPrincipalPaise),
-    totalLentPrincipalPaise,
-    totalRecoveredPrincipalPaise,
-    outstandingLentPaise: Math.max(0, totalLentPrincipalPaise - totalRecoveredPrincipalPaise),
-    ordinarySpendingPaise
+    expenses: unifiedExpenses,
+    incomes: unifiedIncomes,
+    bills: unifiedBills,
+    integrationMeta: {
+      studentBudgetExpensesIncluded,
+      studentBudgetReceiptsIncluded,
+      deduplicatedMaCount,
+      excludedMultiCurrencyProfiles
+    }
+  };
+}
+function resolveFinanceFilterDateRange(filter, timezone = DEFAULT_TIMEZONE, customStart, customEnd) {
+  const todayStr = getTodayDateString(timezone);
+  const [currentY, currentM] = todayStr.split("-").map(Number);
+  if (filter === "today") {
+    return { startDateStr: todayStr, endDateStr: todayStr, todayStr };
+  }
+  if (filter === "this_week") {
+    return {
+      startDateStr: getStartOfWeek(todayStr, timezone),
+      endDateStr: getEndOfWeek(todayStr, timezone),
+      todayStr
+    };
+  }
+  if (filter === "last_month") {
+    let lmYear = currentY;
+    let lmMonth = currentM - 1;
+    if (lmMonth === 0) {
+      lmMonth = 12;
+      lmYear -= 1;
+    }
+    const lastDay2 = new Date(lmYear, lmMonth, 0).getDate();
+    return {
+      startDateStr: `${lmYear}-${String(lmMonth).padStart(2, "0")}-01`,
+      endDateStr: `${lmYear}-${String(lmMonth).padStart(2, "0")}-${String(lastDay2).padStart(2, "0")}`,
+      todayStr
+    };
+  }
+  if (filter === "custom" && customStart && customEnd) {
+    return { startDateStr: customStart, endDateStr: customEnd, todayStr };
+  }
+  const lastDay = new Date(currentY, currentM, 0).getDate();
+  return {
+    startDateStr: `${currentY}-${String(currentM).padStart(2, "0")}-01`,
+    endDateStr: `${currentY}-${String(currentM).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`,
+    todayStr
+  };
+}
+function computeUnifiedFinanceSummary(params) {
+  const filter = params.filter || "this_month";
+  const tz = params.timezone || DEFAULT_TIMEZONE;
+  const { startDateStr, endDateStr, todayStr } = resolveFinanceFilterDateRange(
+    filter,
+    tz,
+    params.customStart,
+    params.customEnd
+  );
+  const [currentY, currentM] = todayStr.split("-").map(Number);
+  const periodIncomes = params.incomes.filter(
+    (i) => !i.deletedAt && i.date >= startDateStr && i.date <= endDateStr
+  );
+  const periodExpenses = params.expenses.filter(
+    (e) => !e.deletedAt && e.date >= startDateStr && e.date <= endDateStr
+  );
+  const breakdown = computePeriodFinancialBreakdown(periodExpenses, periodIncomes);
+  const periodBills = params.bills.filter(
+    (b) => !b.deletedAt && b.dueDate >= startDateStr && b.dueDate <= endDateStr
+  );
+  const paidBills = periodBills.filter((b) => b.status === "PAID");
+  const unpaidBills = periodBills.filter((b) => b.status === "UNPAID" || b.status === "OVERDUE");
+  const categoryMap = {};
+  for (const exp of periodExpenses) {
+    const ordinaryPaise = getOrdinarySpendingPaise(exp);
+    if (ordinaryPaise <= 0) continue;
+    const cat = params.categories.find(
+      (c) => c.id === exp.categoryId || c.name === exp.categoryName
+    );
+    const key = cat?.id || exp.categoryId || exp.categoryName || "other";
+    if (!categoryMap[key]) {
+      categoryMap[key] = {
+        categoryId: key,
+        name: cat?.name || exp.categoryName || (exp.type === "fixed" ? "Fixed Expense" : "Variable Expense"),
+        color: cat?.color || "#94a3b8",
+        amountPaise: 0
+      };
+    }
+    categoryMap[key].amountPaise += ordinaryPaise;
+  }
+  const monthNames = [
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec"
+  ];
+  const monthlyTrend = [];
+  for (let m = 5; m >= 0; m--) {
+    let y = currentY;
+    let mo = currentM - m;
+    while (mo <= 0) {
+      mo += 12;
+      y -= 1;
+    }
+    const key = `${y}-${String(mo).padStart(2, "0")}`;
+    const label = `${monthNames[mo - 1]} ${String(y).slice(-2)}`;
+    monthlyTrend.push({
+      month: label,
+      incomePaise: params.incomes.filter((i) => !i.deletedAt && i.date.startsWith(key)).reduce((acc, i) => acc + i.amountPaise, 0),
+      expensePaise: params.expenses.filter((e) => !e.deletedAt && e.date.startsWith(key)).reduce((acc, e) => acc + getOrdinarySpendingPaise(e), 0)
+    });
+  }
+  return {
+    filter,
+    startDate: startDateStr,
+    endDate: endDateStr,
+    totalIncomePaise: breakdown.earnedIncomePaise,
+    totalExpensePaise: breakdown.ordinarySpendingPaise,
+    fixedExpensesPaise: breakdown.fixedOrdinarySpendingPaise,
+    variableExpensesPaise: breakdown.variableOrdinarySpendingPaise,
+    remainingBalancePaise: breakdown.netCashBalancePaise,
+    cashInPaise: breakdown.totalCashInPaise,
+    cashOutPaise: breakdown.totalCashOutPaise,
+    ordinarySpendingPaise: breakdown.ordinarySpendingPaise,
+    loanSummary: breakdown.loanSummary,
+    totalPaidAmountPaise: paidBills.reduce((acc, b) => acc + b.amountPaise, 0),
+    totalUnpaidAmountPaise: unpaidBills.reduce((acc, b) => acc + b.amountPaise, 0),
+    paidBillsCount: paidBills.length,
+    unpaidBillsCount: unpaidBills.length,
+    categoryBreakdown: Object.values(categoryMap).sort((a, b) => b.amountPaise - a.amountPaise),
+    monthlyTrend,
+    ...params.integrationMeta ? { integrationMeta: params.integrationMeta } : {}
   };
 }
 
 // server/services/studentBudgetService.ts
 init_smartNotificationService();
+init_studentBudgetEngine();
 import crypto15 from "node:crypto";
-
-// src/lib/studentBudgetEngine.ts
-var MAX_SAFE_MINOR_UNITS = 1e12;
-function assertSafeMinorInt(value, fieldName = "amount") {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > MAX_SAFE_MINOR_UNITS) {
-    throw new Error(`${fieldName} must be a non-negative safe integer within bounds`);
-  }
-  return value;
-}
-function assertPositiveMinorInt(value, fieldName = "amount") {
-  assertSafeMinorInt(value, fieldName);
-  if (value <= 0) {
-    throw new Error(`${fieldName} must be a positive integer`);
-  }
-  return value;
-}
-function isValidMonthKey(monthKey) {
-  if (typeof monthKey !== "string" || !/^\d{4}-\d{2}$/.test(monthKey)) return false;
-  const [y, m] = monthKey.split("-").map(Number);
-  return y >= 1970 && y <= 2100 && m >= 1 && m <= 12;
-}
-function isValidCalendarDate(dateStr) {
-  if (typeof dateStr !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return false;
-  const [y, m, d] = dateStr.split("-").map(Number);
-  if (y < 1970 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return false;
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
-}
-function daysInMonth(year, month1To12) {
-  return new Date(Date.UTC(year, month1To12, 0)).getUTCDate();
-}
-function addMonthsToMonthKey(monthKey, deltaMonths) {
-  if (!isValidMonthKey(monthKey)) throw new Error(`Invalid monthKey: ${monthKey}`);
-  const [y, m] = monthKey.split("-").map(Number);
-  const totalMonths = y * 12 + (m - 1) + deltaMonths;
-  const nextY = Math.floor(totalMonths / 12);
-  const nextM = totalMonths % 12 + 1;
-  return `${String(nextY).padStart(4, "0")}-${String(nextM).padStart(2, "0")}`;
-}
-function addMonthsClampedDate(dateStr, deltaMonths) {
-  if (!isValidCalendarDate(dateStr)) throw new Error(`Invalid calendar date: ${dateStr}`);
-  const [y, m, d] = dateStr.split("-").map(Number);
-  const targetMonthKey = addMonthsToMonthKey(`${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}`, deltaMonths);
-  const [ny, nm] = targetMonthKey.split("-").map(Number);
-  const clampedDay = Math.min(d, daysInMonth(ny, nm));
-  return `${targetMonthKey}-${String(clampedDay).padStart(2, "0")}`;
-}
-function enumerateCoverageMonths(startMonthKey, coverageMonths) {
-  if (!isValidMonthKey(startMonthKey)) throw new Error(`Invalid coverageStartMonth: ${startMonthKey}`);
-  if (!Number.isSafeInteger(coverageMonths) || coverageMonths < 1 || coverageMonths > 24) {
-    throw new Error("coverageMonths must be an integer between 1 and 24");
-  }
-  return Array.from({ length: coverageMonths }, (_, idx) => addMonthsToMonthKey(startMonthKey, idx));
-}
-function allocateReceiptToPeriods(params) {
-  const received = assertPositiveMinorInt(params.receivedAmountMinor, "receivedAmountMinor");
-  const oneTime = assertSafeMinorInt(params.oneTimeExpensesMinor ?? 0, "oneTimeExpensesMinor");
-  if (oneTime > received) {
-    throw new Error("One-time expenses cannot exceed receivedAmountMinor");
-  }
-  const availableBudgetMinor = received - oneTime;
-  const months = enumerateCoverageMonths(params.coverageStartMonth, params.coverageMonths);
-  if (params.allocationMode === "equal") {
-    const base = Math.floor(availableBudgetMinor / months.length);
-    const remainder = availableBudgetMinor % months.length;
-    const allocations2 = months.map((monthKey, idx) => ({
-      monthKey,
-      amountMinor: base + (idx < remainder ? 1 : 0)
-    }));
-    return { availableBudgetMinor, allocations: allocations2, unallocatedAmountMinor: 0 };
-  }
-  const custom = params.customAllocations ?? [];
-  const byMonth = /* @__PURE__ */ new Map();
-  for (const entry of custom) {
-    if (!months.includes(entry.monthKey)) {
-      throw new Error(`Allocation month ${entry.monthKey} is outside coverage period`);
-    }
-    if (byMonth.has(entry.monthKey)) {
-      throw new Error(`Duplicate custom allocation for month ${entry.monthKey}`);
-    }
-    byMonth.set(entry.monthKey, assertSafeMinorInt(entry.amountMinor, `allocation.${entry.monthKey}`));
-  }
-  const allocations = months.map((monthKey) => ({
-    monthKey,
-    amountMinor: byMonth.get(monthKey) ?? 0
-  }));
-  const allocatedSum = allocations.reduce((sum, a) => sum + a.amountMinor, 0);
-  if (allocatedSum > availableBudgetMinor) {
-    throw new Error("Custom month allocations cannot exceed availableBudgetMinor");
-  }
-  return {
-    availableBudgetMinor,
-    allocations,
-    unallocatedAmountMinor: availableBudgetMinor - allocatedSum
-  };
-}
-function recomputePeriodsWithAutoCarryForward(periods) {
-  const sorted = [...periods].sort((a, b) => a.monthKey.localeCompare(b.monthKey));
-  let carryIn = 0;
-  return sorted.map((p) => {
-    const next = {
-      ...p,
-      beginningCarryForwardMinor: carryIn
-    };
-    const remaining = computePeriodUnspent(next);
-    next.endingUnspentMinor = remaining;
-    carryIn = next.carryForwardDisabled ? 0 : remaining > 0 ? remaining : 0;
-    return next;
-  });
-}
-function computePeriodSpendable(period) {
-  return period.fundedAllocationMinor + period.beginningCarryForwardMinor + period.approvedTransfersInMinor - period.approvedTransfersOutMinor;
-}
-function computePeriodUnspent(period) {
-  return computePeriodSpendable(period) - period.expensesTotalMinor - period.savingsTransfersOutMinor;
-}
-function reconcilePeriod(period) {
-  const lhs = period.beginningCarryForwardMinor + period.fundedAllocationMinor + period.approvedTransfersInMinor;
-  const rhs = period.expensesTotalMinor + period.savingsTransfersOutMinor + period.approvedTransfersOutMinor + period.endingUnspentMinor;
-  return lhs - rhs;
-}
-function computeProtectedFutureFunds(currentMonthKey, periods) {
-  if (!isValidMonthKey(currentMonthKey)) throw new Error(`Invalid currentMonthKey: ${currentMonthKey}`);
-  let total = 0;
-  for (const p of periods) {
-    if (p.monthKey > currentMonthKey) {
-      const baseRemaining = p.fundedAllocationMinor + p.approvedTransfersInMinor - p.approvedTransfersOutMinor - p.expensesTotalMinor - p.savingsTransfersOutMinor;
-      if (baseRemaining > 0) total += baseRemaining;
-    }
-  }
-  return total;
-}
-function computeSavingsBalance(movements) {
-  let balance = 0;
-  for (const m of movements) {
-    if (m.reversedAt) continue;
-    if (m.type === "deposit") balance += m.amountMinorUnits;
-    else balance -= m.amountMinorUnits;
-  }
-  return balance;
-}
-function selectSingleActivePlan(plans, studentId) {
-  const active = plans.filter(
-    (p) => p.status === "active" && (studentId === void 0 || p.studentId === studentId)
-  );
-  if (active.length === 0) return null;
-  if (active.length === 1) return active[0];
-  return [...active].sort((a, b) => {
-    const uCmp = (b.updatedAt || "").localeCompare(a.updatedAt || "");
-    if (uCmp !== 0) return uCmp;
-    const cCmp = (b.createdAt || "").localeCompare(a.createdAt || "");
-    if (cCmp !== 0) return cCmp;
-    return b.id.localeCompare(a.id);
-  })[0];
-}
-function computeStudentSummary(params) {
-  const { student, plans, receipts, periods, savingsMovements, currentMonthKey } = params;
-  const activePlan = selectSingleActivePlan(plans, student.id);
-  const activeReceipts = receipts.filter((r) => r.studentId === student.id && !r.reversedAt);
-  const totalReceivedMinor = activeReceipts.reduce((s, r) => s + r.receivedAmountMinor, 0);
-  const totalOneTimeExpensesMinor = activeReceipts.reduce(
-    (s, r) => s + (r.oneTimeExpensesMinor ?? 0),
-    0
-  );
-  const unallocatedReceiptBalanceMinor = activeReceipts.reduce(
-    (s, r) => s + r.unallocatedAmountMinor,
-    0
-  );
-  const studentPeriods = recomputePeriodsWithAutoCarryForward(
-    periods.filter((p) => p.studentId === student.id)
-  );
-  const currentPeriod = studentPeriods.find((p) => p.monthKey === currentMonthKey) ?? null;
-  const nextMonthKey = addMonthsToMonthKey(currentMonthKey, 1);
-  const nextPeriod = studentPeriods.find((p) => p.monthKey === nextMonthKey) ?? null;
-  const currentMonthFundedMinor = currentPeriod?.fundedAllocationMinor ?? 0;
-  const currentMonthCarryForwardMinor = currentPeriod?.beginningCarryForwardMinor ?? 0;
-  const currentMonthSpendableMinor = currentPeriod ? computePeriodSpendable(currentPeriod) : 0;
-  const currentMonthExpensesMinor = currentPeriod?.expensesTotalMinor ?? 0;
-  const currentMonthUnspentMinor = currentPeriod ? computePeriodUnspent(currentPeriod) : 0;
-  const nextMonthProjectedBudgetMinor = nextPeriod ? computePeriodSpendable(nextPeriod) : Math.max(0, currentMonthUnspentMinor);
-  const protectedFutureFundsMinor = computeProtectedFutureFunds(currentMonthKey, studentPeriods);
-  const savingsBalanceMinor = computeSavingsBalance(
-    savingsMovements.filter((m) => m.studentId === student.id)
-  );
-  const totalRegularExpensesMinor = params.expenses.filter((e) => e.studentId === student.id && !e.reversedAt).reduce((s, e) => s + e.amountMinorUnits, 0);
-  const externalSavingsWithdrawalsMinor = savingsMovements.filter((m) => m.studentId === student.id && !m.reversedAt && m.type === "withdrawal" && !m.periodId).reduce((s, m) => s + m.amountMinorUnits, 0);
-  const totalRemainingMoneyMinor = totalReceivedMinor - totalOneTimeExpensesMinor - totalRegularExpensesMinor - savingsBalanceMinor - externalSavingsWithdrawalsMinor;
-  const emergencyReserveMinor = student.emergencyReserveMinor ?? 0;
-  const spendableAfterReserveMinor = totalRemainingMoneyMinor - emergencyReserveMinor;
-  const periodNetSum = studentPeriods.reduce(
-    (s, p) => s + (p.fundedAllocationMinor + p.approvedTransfersInMinor - p.approvedTransfersOutMinor - p.expensesTotalMinor - p.savingsTransfersOutMinor),
-    0
-  );
-  const reconciliationDiffMinor = totalReceivedMinor - (totalOneTimeExpensesMinor + totalRegularExpensesMinor + savingsBalanceMinor + externalSavingsWithdrawalsMinor + periodNetSum + unallocatedReceiptBalanceMinor);
-  return {
-    student,
-    activePlan,
-    currentMonthKey,
-    currentPeriod,
-    totalReceivedMinor,
-    totalOneTimeExpensesMinor,
-    totalRegularExpensesMinor,
-    totalRemainingMoneyMinor,
-    emergencyReserveMinor,
-    spendableAfterReserveMinor,
-    currentMonthFundedMinor,
-    currentMonthCarryForwardMinor,
-    currentMonthSpendableMinor,
-    currentMonthExpensesMinor,
-    currentMonthUnspentMinor,
-    nextMonthProjectedBudgetMinor,
-    protectedFutureFundsMinor,
-    unallocatedReceiptBalanceMinor,
-    savingsBalanceMinor,
-    expectedNextReceiptDate: activePlan?.expectedNextReceiptDate ?? null,
-    expectedNextReceiptAmountMinor: activePlan ? activePlan.plannedMonthlyAmountMinor * activePlan.coverageMonths : 0,
-    reconciliationDiffMinor
-  };
-}
-function evaluateBudgetThreshold(spendableMinor, expensesMinor) {
-  if (spendableMinor <= 0) {
-    return {
-      level: expensesMinor > 0 ? "overspent_100" : "ok",
-      usagePercent: expensesMinor > 0 ? 100 : 0
-    };
-  }
-  const rawPct = Math.round(expensesMinor / spendableMinor * 100);
-  if (expensesMinor > spendableMinor) {
-    return { level: "overspent_100", usagePercent: Math.max(101, rawPct) };
-  }
-  if (expensesMinor === spendableMinor) {
-    return { level: "budget_100", usagePercent: 100 };
-  }
-  const usagePercent = Math.min(99, rawPct);
-  if (expensesMinor * 100 >= spendableMinor * 80) {
-    return { level: "warning_80", usagePercent };
-  }
-  return { level: "ok", usagePercent };
-}
-function addDaysToDate(dateStr, days) {
-  const [y, m, d] = dateStr.split("-").map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d + days));
-  const yy = dt.getUTCFullYear();
-  const mm = String(dt.getUTCMonth() + 1).padStart(2, "0");
-  const dd = String(dt.getUTCDate()).padStart(2, "0");
-  return `${yy}-${mm}-${dd}`;
-}
-function advanceRecurringDueDate(currentDueDate, frequency, intervalDays) {
-  if (frequency === "weekly") return addDaysToDate(currentDueDate, 7);
-  if (frequency === "monthly") return addMonthsClampedDate(currentDueDate, 1);
-  if (frequency === "quarterly") return addMonthsClampedDate(currentDueDate, 3);
-  return addDaysToDate(currentDueDate, Math.max(1, intervalDays ?? 30));
-}
-var ROLLING_FORECAST_WINDOW_DAYS = 30;
-var MIN_HISTORY_DAYS_FOR_RELIABLE_FORECAST = 7;
-function computeStudentForecast(params) {
-  const { summary, periods, expenses, todayDate } = params;
-  const windowStartDate = addDaysToDate(todayDate, -(ROLLING_FORECAST_WINDOW_DAYS - 1));
-  const validHistorical = expenses.filter(
-    (e) => !e.reversedAt && typeof e.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(e.date) && e.date <= todayDate
-  );
-  const windowExpenses = validHistorical.filter((e) => e.date >= windowStartDate);
-  const variableWindowExpenses = windowExpenses.filter(
-    (e) => e.expenseKind !== "fixed_commitment" && e.expenseKind !== "recurring"
-  );
-  const recurringAndFixedWindowExpenses = windowExpenses.filter(
-    (e) => e.expenseKind === "fixed_commitment" || e.expenseKind === "recurring"
-  );
-  const variableSpendingWindowMinor = variableWindowExpenses.reduce((s, e) => s + e.amountMinorUnits, 0);
-  const recurringAndFixedWindowMinor = recurringAndFixedWindowExpenses.reduce(
-    (s, e) => s + e.amountMinorUnits,
-    0
-  );
-  let historyDaysCount = 0;
-  if (windowExpenses.length > 0) {
-    const earliest = windowExpenses.reduce(
-      (min, e) => e.date < min ? e.date : min,
-      windowExpenses[0].date
-    );
-    const msDiff = Date.parse(`${todayDate}T00:00:00Z`) - Date.parse(`${earliest}T00:00:00Z`);
-    const days = Math.floor(msDiff / 864e5) + 1;
-    historyDaysCount = Math.max(1, Math.min(ROLLING_FORECAST_WINDOW_DAYS, Number.isFinite(days) ? days : 1));
-  }
-  const activeSpendDaysCount = new Set(
-    variableWindowExpenses.filter((e) => e.amountMinorUnits > 0).map((e) => e.date)
-  ).size;
-  const hasSufficientHistory = windowExpenses.length > 0 && historyDaysCount >= MIN_HISTORY_DAYS_FOR_RELIABLE_FORECAST;
-  const confidence = !hasSufficientHistory ? "insufficient" : historyDaysCount >= 30 ? "high" : historyDaysCount >= 14 ? "medium" : "low";
-  const confidenceReason = windowExpenses.length === 0 ? "No spending history yet. Add expenses to build a rolling forecast." : !hasSufficientHistory ? `Insufficient spending history (${historyDaysCount} of ${MIN_HISTORY_DAYS_FOR_RELIABLE_FORECAST} days). A single day or short burst is not extrapolated across future months.` : `Based on a ${historyDaysCount}-day rolling window (${activeSpendDaysCount} active spend day${activeSpendDaysCount === 1 ? "" : "s"}).`;
-  const variableDailyMinor = historyDaysCount > 0 ? Math.round(variableSpendingWindowMinor / historyDaysCount) : 0;
-  const activeMonthsInWindow = Math.max(
-    1,
-    new Set(windowExpenses.map((e) => e.periodId)).size
-  );
-  const fixedAndRecurringDailyMinor = historyDaysCount > 0 ? Math.round(recurringAndFixedWindowMinor / Math.max(30, historyDaysCount)) : 0;
-  const averageDailySpendingMinor = variableDailyMinor + fixedAndRecurringDailyMinor;
-  const averageMonthlySpendingMinor = hasSufficientHistory ? Math.round(
-    variableDailyMinor * 30 + recurringAndFixedWindowMinor / activeMonthsInWindow
-  ) : variableSpendingWindowMinor + recurringAndFixedWindowMinor;
-  const activeSpendableTotalMinor = Math.max(0, summary.spendableAfterReserveMinor);
-  const estimatedRemainingDays = !hasSufficientHistory ? null : averageDailySpendingMinor > 0 ? Math.floor(activeSpendableTotalMinor / averageDailySpendingMinor) : null;
-  const [ty, tm, td] = todayDate.split("-").map(Number);
-  const daysInMonth2 = new Date(Date.UTC(ty, tm, 0)).getUTCDate();
-  const remainingDaysInMonth = Math.max(0, daysInMonth2 - td);
-  const projectedEndOfMonthBalanceMinor = hasSufficientHistory ? summary.currentMonthUnspentMinor - averageDailySpendingMinor * remainingDaysInMonth : summary.currentMonthUnspentMinor;
-  const futureMonthsCount = periods.filter(
-    (p) => p.monthKey > summary.currentMonthKey && p.status !== "closed"
-  ).length;
-  const projectedFullDurationRemainingMinor = hasSufficientHistory ? summary.totalRemainingMoneyMinor - averageDailySpendingMinor * remainingDaysInMonth - averageMonthlySpendingMinor * futureMonthsCount : summary.totalRemainingMoneyMinor;
-  return {
-    averageDailySpendingMinor,
-    averageMonthlySpendingMinor,
-    estimatedRemainingDays,
-    projectedEndOfMonthBalanceMinor,
-    projectedFullDurationRemainingMinor,
-    activeSpendableTotalMinor,
-    confidence,
-    hasSufficientHistory,
-    historyDaysCount,
-    activeSpendDaysCount,
-    rollingWindowDays: ROLLING_FORECAST_WINDOW_DAYS,
-    variableSpendingWindowMinor,
-    recurringAndFixedWindowMinor,
-    confidenceReason
-  };
-}
-function computeCategoryBreakdown(expenses) {
-  const active = expenses.filter((e) => !e.reversedAt);
-  const grandTotal = active.reduce((s, e) => s + e.amountMinorUnits, 0);
-  const byCat = /* @__PURE__ */ new Map();
-  for (const e of active) {
-    const cur = byCat.get(e.categoryName) ?? { totalMinor: 0, count: 0 };
-    cur.totalMinor += e.amountMinorUnits;
-    cur.count += 1;
-    byCat.set(e.categoryName, cur);
-  }
-  return Array.from(byCat.entries()).map(([categoryName, data]) => ({
-    categoryName,
-    totalMinor: data.totalMinor,
-    count: data.count,
-    percent: grandTotal > 0 ? Math.round(data.totalMinor / grandTotal * 100) : 0
-  })).sort((a, b) => b.totalMinor - a.totalMinor);
-}
-function computeStudentAlerts(params) {
-  const { summary, recurringRules, todayDate } = params;
-  const alerts = [];
-  const threshold = evaluateBudgetThreshold(
-    summary.currentMonthSpendableMinor,
-    summary.currentMonthExpensesMinor
-  );
-  if (threshold.level === "overspent_100") {
-    alerts.push({
-      id: `alert_overspent_${summary.currentMonthKey}`,
-      kind: "overspent",
-      severity: "danger",
-      title: "Overspending Alert (100%+)",
-      message: `${summary.currentMonthKey} spending reached ${threshold.usagePercent}% of available monthly budget. Future months remain protected.`
-    });
-  } else if (threshold.level === "budget_100") {
-    alerts.push({
-      id: `alert_100_${summary.currentMonthKey}`,
-      kind: "budget_100",
-      severity: "warning",
-      title: "100% Monthly Budget Used",
-      message: `${summary.currentMonthKey} has reached 100% of its available monthly budget.`
-    });
-  } else if (threshold.level === "warning_80") {
-    alerts.push({
-      id: `alert_80_${summary.currentMonthKey}`,
-      kind: "budget_80",
-      severity: "warning",
-      title: "80% Budget Warning",
-      message: `${summary.currentMonthKey} spending is at ${threshold.usagePercent}% of your available monthly budget.`
-    });
-  }
-  if (summary.totalReceivedMinor > 0 && summary.currentMonthFundedMinor > 0 && summary.spendableAfterReserveMinor <= Math.round(summary.currentMonthFundedMinor * 0.2)) {
-    alerts.push({
-      id: `alert_low_balance_${summary.student.id}`,
-      kind: "low_balance",
-      severity: summary.spendableAfterReserveMinor <= 0 ? "danger" : "warning",
-      title: "Low Spendable Balance",
-      message: "Spendable funds after Emergency Reserve are below 20% of one monthly allocation."
-    });
-  }
-  if (summary.emergencyReserveMinor > 0 && summary.totalRemainingMoneyMinor < summary.emergencyReserveMinor) {
-    alerts.push({
-      id: `alert_emergency_${summary.student.id}`,
-      kind: "emergency_reserve",
-      severity: "danger",
-      title: "Emergency Reserve Dipped",
-      message: "Total remaining funds are below your configured Emergency Reserve target."
-    });
-  }
-  const reminderHorizon = addDaysToDate(todayDate, 3);
-  for (const rule of recurringRules) {
-    if (rule.status === "active" && (!rule.endDate || rule.nextDueDate <= rule.endDate) && rule.nextDueDate <= reminderHorizon && rule.lastConfirmedDueDate !== rule.nextDueDate) {
-      alerts.push({
-        id: `alert_rec_${rule.id}_${rule.nextDueDate}`,
-        kind: "recurring_due",
-        severity: rule.nextDueDate <= todayDate ? "warning" : "info",
-        title: `Upcoming Bill: ${rule.title}`,
-        message: `Due ${rule.nextDueDate} (${rule.categoryName}). Confirm payment to record expense.`
-      });
-    }
-  }
-  return alerts;
-}
-function getMonthEndDate(monthKey) {
-  const [y, m] = monthKey.split("-").map(Number);
-  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
-  return `${monthKey}-${String(lastDay).padStart(2, "0")}`;
-}
-function computeRemainingCalendarDays(todayDate, endDate) {
-  const startMs = Date.parse(`${todayDate}T00:00:00Z`);
-  const endMs = Date.parse(`${endDate}T00:00:00Z`);
-  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return 0;
-  return Math.floor((endMs - startMs) / 864e5) + 1;
-}
-function computeStudentPlanningMetrics(params) {
-  const { summary, periods, commitments, todayDate } = params;
-  const student = summary.student;
-  const budgetMode = student.budgetMode ?? "monthly_allocation";
-  const sortedPeriods = [...periods].sort((a, b) => a.monthKey.localeCompare(b.monthKey));
-  const planningStartMonth = student.planningStartMonth ?? sortedPeriods[0]?.monthKey ?? summary.currentMonthKey;
-  const planningDurationMonths = Math.max(
-    1,
-    student.planningDurationMonths ?? summary.activePlan?.coverageMonths ?? (sortedPeriods.length || 1)
-  );
-  const endMonthKey = student.planningDurationMonths ? addMonthsToMonthKey(planningStartMonth, planningDurationMonths - 1) : sortedPeriods.length > 0 && sortedPeriods[sortedPeriods.length - 1].monthKey >= planningStartMonth ? sortedPeriods[sortedPeriods.length - 1].monthKey : addMonthsToMonthKey(planningStartMonth, planningDurationMonths - 1);
-  const planningStartDate = `${planningStartMonth}-01`;
-  const planningEndDate = getMonthEndDate(endMonthKey);
-  const rawRemainingDays = computeRemainingCalendarDays(todayDate, planningEndDate);
-  const planStatus = todayDate < planningStartDate ? "upcoming" : rawRemainingDays === 0 ? "expired" : todayDate === planningEndDate ? "ending_today" : "active";
-  const remainingDaysInPlan = planStatus === "expired" ? 0 : Math.max(1, rawRemainingDays);
-  const unpaidCommitmentsMinor = commitments.filter((c) => c.status === "unpaid").reduce((sum, c) => sum + c.amountMinor, 0);
-  const availableDiscretionaryMinor = Math.max(
-    0,
-    summary.totalRemainingMoneyMinor - unpaidCommitmentsMinor - summary.emergencyReserveMinor
-  );
-  const remainingMonths = planStatus === "expired" ? 0 : Math.max(
-    1,
-    periods.filter(
-      (p) => p.monthKey >= summary.currentMonthKey && p.monthKey <= endMonthKey && p.status !== "closed"
-    ).length || planningDurationMonths
-  );
-  const recommendedMonthlyMinor = planStatus === "expired" || remainingMonths === 0 ? 0 : budgetMode === "full_balance" ? Math.floor(availableDiscretionaryMinor / remainingMonths) : summary.currentMonthSpendableMinor > 0 ? summary.currentMonthSpendableMinor : Math.floor(availableDiscretionaryMinor / remainingMonths);
-  const recommendedDailyMinor = planStatus === "expired" || remainingDaysInPlan === 0 ? 0 : Math.floor(availableDiscretionaryMinor / remainingDaysInPlan);
-  const finalMonthRoundingMinor = planStatus === "expired" || remainingMonths === 0 ? 0 : availableDiscretionaryMinor - Math.floor(availableDiscretionaryMinor / remainingMonths) * (remainingMonths - 1);
-  return {
-    budgetMode,
-    planningDurationMonths,
-    planningStartMonth,
-    planningEndDate,
-    planStatus,
-    remainingDaysInPlan,
-    unpaidCommitmentsMinor,
-    availableDiscretionaryMinor,
-    recommendedMonthlyMinor,
-    recommendedDailyMinor,
-    finalMonthRoundingMinor
-  };
-}
 
 // server/repositories/studentBudgetRepository.ts
 init_firebaseAdmin();
 
 // server/validators/studentBudgetValidators.ts
+init_studentBudgetEngine();
 var StudentBudgetApiError = class extends Error {
   constructor(status, code, message, details) {
     super(message);
@@ -30997,7 +31386,7 @@ financeRouter.post("/finance/categories", asyncHandler(async (req, res, next) =>
     res.status(500).json({ error: "Database persistence failed" });
   }
 }));
-financeRouter.get("/finance/summary", (req, res) => {
+financeRouter.get("/finance/summary", asyncHandler(async (req, res) => {
   const auth = getAuth(req);
   const userId = auth.userId;
   dbService.ensureUserWorkspace(userId, auth);
@@ -31008,118 +31397,59 @@ financeRouter.get("/finance/summary", (req, res) => {
   const customEnd = req.query.endDate;
   const userSettings = db.userSettings.find((s) => s.userId === userId);
   const tz = userSettings?.timezone || DEFAULT_TIMEZONE;
-  const todayStr = getTodayDateString(tz);
-  let startDateStr = "";
-  let endDateStr = "";
-  if (filter === "today") {
-    startDateStr = todayStr;
-    endDateStr = todayStr;
-  } else if (filter === "this_week") {
-    startDateStr = getStartOfWeek(todayStr);
-    endDateStr = getEndOfWeek(todayStr);
-  } else if (filter === "this_month") {
-    startDateStr = getStartOfMonth(todayStr);
-    endDateStr = getEndOfMonth(todayStr);
-  } else if (filter === "last_month") {
-    const [yStr, mStr] = todayStr.split("-");
-    let y = parseInt(yStr, 10);
-    let m = parseInt(mStr, 10) - 1;
-    if (m === 0) {
-      m = 12;
-      y -= 1;
-    }
-    const lastMonthSample = `${y}-${String(m).padStart(2, "0")}-01`;
-    startDateStr = getStartOfMonth(lastMonthSample);
-    endDateStr = getEndOfMonth(lastMonthSample);
-  } else if (filter === "custom" && customStart && customEnd) {
+  if (filter === "custom" && customStart && customEnd) {
     const validStart = parseIsoDate(customStart);
     const validEnd = parseIsoDate(customEnd);
     if (!validStart || !validEnd) {
       res.status(400).json({ error: "Custom range requires valid YYYY-MM-DD startDate and endDate" });
       return;
     }
-    startDateStr = validStart;
-    endDateStr = validEnd;
-  } else {
-    startDateStr = getStartOfMonth(todayStr);
-    endDateStr = getEndOfMonth(todayStr);
   }
-  const incomes = db.incomeTransactions.filter(
-    (inc) => inc.userId === userId && !inc.deletedAt && inc.date >= startDateStr && inc.date <= endDateStr
+  const financeIncomes = db.incomeTransactions.filter((inc) => inc.userId === userId);
+  const financeExpenses = db.expenseTransactions.filter((exp) => exp.userId === userId);
+  const financeBills = db.bills.filter((b) => b.userId === userId);
+  const categories = db.categories.filter(
+    (c) => c.userId === userId || c.userId === "usr_atif_default"
   );
-  const totalIncomePaise = incomes.reduce((acc, inc) => acc + inc.amountPaise, 0);
-  const expenses = db.expenseTransactions.filter(
-    (exp) => exp.userId === userId && !exp.deletedAt && exp.date >= startDateStr && exp.date <= endDateStr
-  );
-  const breakdown = computePeriodFinancialBreakdown(expenses, incomes);
-  const totalExpensePaise = breakdown.ordinarySpendingPaise;
-  const fixedExpensesPaise = breakdown.fixedOrdinarySpendingPaise;
-  const variableExpensesPaise = breakdown.variableOrdinarySpendingPaise;
-  const remainingBalancePaise = breakdown.netCashBalancePaise;
-  const bills = db.bills.filter(
-    (b) => b.userId === userId && !b.deletedAt && b.dueDate >= startDateStr && b.dueDate <= endDateStr
-  );
-  const paidBills = bills.filter((b) => b.status === "PAID");
-  const unpaidBills = bills.filter((b) => b.status === "UNPAID" || b.status === "OVERDUE");
-  const totalPaidAmountPaise = paidBills.reduce((acc, b) => acc + b.amountPaise, 0);
-  const totalUnpaidAmountPaise = unpaidBills.reduce((acc, b) => acc + b.amountPaise, 0);
-  const categoryMap = {};
-  for (const exp of expenses) {
-    const ordinaryPaise = getOrdinarySpendingPaise(exp);
-    if (ordinaryPaise <= 0) continue;
-    const cat = db.categories.find(
-      (c) => c.id === exp.categoryId && (c.userId === userId || c.userId === "usr_atif_default")
+  const studentReports = [];
+  try {
+    const profiles = await studentBudgetService.listProfilesWithSummaries(userId);
+    const reports = await Promise.all(
+      profiles.map((p) => studentBudgetService.getStudentReport(userId, p.student.id).catch(() => null))
     );
-    const catId = exp.categoryId || "other";
-    const catName = cat?.name || (exp.type === "fixed" ? "Fixed Expense" : "Uncategorized");
-    const catColor = cat?.color || "#94a3b8";
-    if (!categoryMap[catId]) {
-      categoryMap[catId] = { categoryId: catId, name: catName, color: catColor, amountPaise: 0 };
+    for (const rep of reports) {
+      if (!rep) continue;
+      studentReports.push({
+        student: rep.summary.student,
+        receipts: rep.receipts,
+        expenses: rep.expenses,
+        commitments: rep.commitments,
+        recurringRules: rep.recurringRules,
+        savingsMovements: rep.savingsMovements
+      });
     }
-    categoryMap[catId].amountPaise += ordinaryPaise;
+  } catch {
   }
-  const categoryBreakdown = Object.values(categoryMap).sort((a, b) => b.amountPaise - a.amountPaise);
-  const monthlyTrend = [];
-  const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  const [currentY, currentM] = todayStr.split("-").map(Number);
-  for (let m = 5; m >= 0; m--) {
-    let y = currentY;
-    let mo = currentM - m;
-    while (mo <= 0) {
-      mo += 12;
-      y -= 1;
-    }
-    const key = `${y}-${String(mo).padStart(2, "0")}`;
-    const label = `${monthNames[mo - 1]} ${String(y).slice(-2)}`;
-    const mInc = db.incomeTransactions.filter((inc) => inc.userId === userId && !inc.deletedAt && inc.date.startsWith(key)).reduce((acc, inc) => acc + inc.amountPaise, 0);
-    const mExp = db.expenseTransactions.filter((exp) => exp.userId === userId && !exp.deletedAt && exp.date.startsWith(key)).reduce((acc, exp) => acc + getOrdinarySpendingPaise(exp), 0);
-    monthlyTrend.push({
-      month: label,
-      incomePaise: mInc,
-      expensePaise: mExp
-    });
-  }
-  res.json({
-    filter,
-    startDate: startDateStr,
-    endDate: endDateStr,
-    totalIncomePaise,
-    totalExpensePaise,
-    fixedExpensesPaise,
-    variableExpensesPaise,
-    remainingBalancePaise,
-    cashInPaise: breakdown.totalCashInPaise,
-    cashOutPaise: breakdown.totalCashOutPaise,
-    ordinarySpendingPaise: breakdown.ordinarySpendingPaise,
-    loanSummary: breakdown.loanSummary,
-    totalPaidAmountPaise,
-    totalUnpaidAmountPaise,
-    paidBillsCount: paidBills.length,
-    unpaidBillsCount: unpaidBills.length,
-    categoryBreakdown,
-    monthlyTrend
+  const ledger = buildUnifiedFinanceLedger({
+    financeExpenses,
+    financeIncomes,
+    financeBills,
+    studentReports,
+    targetCurrency: userSettings?.currency || "INR"
   });
-});
+  const summary = computeUnifiedFinanceSummary({
+    expenses: ledger.expenses,
+    incomes: ledger.incomes,
+    bills: ledger.bills,
+    categories,
+    filter,
+    customStart,
+    customEnd,
+    timezone: tz,
+    integrationMeta: ledger.integrationMeta
+  });
+  res.json(summary);
+}));
 financeRouter.get("/finance/income", (req, res) => {
   const { userId } = getAuth(req);
   const db = dbService.getRaw();
@@ -33107,6 +33437,8 @@ init_dateTime();
 init_pomodoroAnalytics();
 init_dateTime();
 init_productivityIntelligence();
+init_reward_config();
+init_xp_calculator();
 function toTimestampMs(val, fallbackMs = Date.now()) {
   if (typeof val === "number" && Number.isFinite(val)) return val;
   if (typeof val === "string" && val.trim()) {
@@ -33640,6 +33972,9 @@ function computeGamificationFromRealData(input) {
 }
 
 // server/gamificationBaselineService.ts
+init_unifiedRpgEngine();
+init_unifiedRpgTypes();
+init_unifiedSystemsEngine();
 init_firebaseAdmin();
 function isProductionRuntime3() {
   return process.env.VERCEL === "1" || Boolean(process.env.VERCEL_ENV);
@@ -39277,26 +39612,7 @@ intelligenceRouter.post(
 
 // src/features/dailyMissionEngine/engine/sequentialRotation.ts
 init_dateTime();
-
-// src/features/gamification/systemPopup/systemPopupStore.ts
-var DEFAULT_QUEST_TIMEZONE = "Asia/Kolkata";
-function getDateKeyInTimezone(nowIsoOrDate = /* @__PURE__ */ new Date(), timezone = DEFAULT_QUEST_TIMEZONE) {
-  try {
-    const dt = typeof nowIsoOrDate === "string" ? new Date(nowIsoOrDate) : nowIsoOrDate;
-    const parts = new Intl.DateTimeFormat("en-CA", {
-      timeZone: timezone,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit"
-    }).formatToParts(dt);
-    const y = parts.find((p) => p.type === "year")?.value || "2026";
-    const m = parts.find((p) => p.type === "month")?.value || "01";
-    const d = parts.find((p) => p.type === "day")?.value || "01";
-    return `${y}-${m}-${d}`;
-  } catch {
-    return (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
-  }
-}
+init_systemPopupStore();
 
 // src/features/dailyMissionEngine/types/sequentialRotation.types.ts
 var ROTATION_OS_ORDER = ["study", "habit", "health"];
@@ -43082,6 +43398,9 @@ var DEFAULT_TIMER_SNAPSHOT = {
   isRunning: false
 };
 var currentSnapshot = { ...DEFAULT_TIMER_SNAPSHOT };
+
+// src/features/dailyMissionEngine/engine/calendarInterop.ts
+init_systemPopupStore();
 
 // src/features/dailyMissionEngine/engine/collegeScheduleEngine.ts
 var WEEKDAYS = [0, 1, 2, 3, 4, 5, 6];

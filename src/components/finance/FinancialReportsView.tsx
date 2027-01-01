@@ -5,8 +5,8 @@ import {
   Printer,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
-import { api } from '../../lib/api.ts';
 import { formatCurrency } from '../../lib/currency.ts';
+import { loadUnifiedFinanceSnapshot } from '../../lib/unifiedFinanceLedger.ts';
 import { addDays, getTodayDateString } from '../../lib/dateTime.ts';
 import {
   exportSpecificFinancialReportCsv,
@@ -38,21 +38,20 @@ export const FinancialReportsView: React.FC = () => {
 
   useEffect(() => {
     setLoading(true);
-    Promise.all([
-      api.getIncomes().catch(() => []),
-      api.getExpenses().catch(() => []),
-      api.getBills().catch(() => []),
-      api.getSavingsGoals().catch(() => []),
-    ])
-      .then(([incList, expList, billList, goalList]) => {
-        setIncomes(incList);
-        setExpenses(expList);
-        setBills(billList);
-        setGoals(goalList);
+    loadUnifiedFinanceSnapshot({
+      filter: 'this_month',
+      timezone: settings?.timezone,
+      currency,
+    })
+      .then((snap) => {
+        setIncomes(snap.ledger.incomes);
+        setExpenses(snap.ledger.expenses);
+        setBills(snap.ledger.bills);
+        setGoals(snap.savingsGoals);
       })
       .catch(console.error)
       .finally(() => setLoading(false));
-  }, [refreshKey]);
+  }, [refreshKey, settings?.timezone, currency]);
 
   const activeIncomes = useMemo(() => incomes.filter((i) => !i.deletedAt), [incomes]);
   const activeExpenses = useMemo(() => expenses.filter((e) => !e.deletedAt), [expenses]);
