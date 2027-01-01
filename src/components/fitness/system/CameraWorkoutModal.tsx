@@ -53,6 +53,10 @@ import {
   type CustomExerciseTemplate,
   type PoseFeatureVector,
 } from '../../../lib/fitness/camera/customMovementRecognizer.ts';
+import {
+  AdaptivePerformanceScheduler,
+  type AdaptivePerformanceSnapshot,
+} from '../../../lib/fitness/camera/adaptivePerformanceScheduler.ts';
 import { ThemeBadge, ThemeButton, ThemeInput } from '../../ui/ThemePrimitives.tsx';
 import { SystemWindow } from './SystemWindow.tsx';
 
@@ -140,6 +144,7 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
   learnRecordingRef.current = learnRecordingDemo;
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [diagnostics, setDiagnostics] = useState<CameraDiagnosticsSnapshot | null>(null);
+  const [perfSnapshot, setPerfSnapshot] = useState<AdaptivePerformanceSnapshot | null>(null);
   const [envAnalysis, setEnvAnalysis] = useState<BodyEnvironmentAnalysis | null>(null);
   const [calSnapshot, setCalSnapshot] = useState<CalibrationProgressSnapshot | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -157,12 +162,31 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
   const lumaCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const poseServiceRef = useRef<PoseDetectionService | null>(null);
   const controllerRef = useRef<CameraWorkoutController | null>(null);
+  const schedulerRef = useRef<AdaptivePerformanceScheduler | null>(null);
+  const showDiagnosticsRef = useRef(showDiagnostics);
   const rafRef = useRef<number | null>(null);
   const pausedRef = useRef(false);
   const stageRef = useRef(stage);
   const progressMapRef = useRef(exerciseProgressMap);
   const sessionIdRef = useRef(0);
   const submittingSetRef = useRef(false);
+  const lastUiSnapshotRef = useRef<{
+    trackingOk: boolean;
+    activeExerciseId: CameraExerciseId;
+    activeCustomExerciseId: string | null;
+    phase: RepPhase;
+    reps: number;
+    holdSec: number;
+    romPct: number;
+    feedbackMsg: string;
+    feedbackSeverity: 'good' | 'caution' | 'warning';
+    unknownDetected: boolean;
+    unknownSampleCount: number;
+    multiplePeopleDetected: boolean;
+    counterSig: string;
+  } | null>(null);
+
+  showDiagnosticsRef.current = showDiagnostics;
 
   pausedRef.current = paused;
   stageRef.current = stage;
@@ -282,10 +306,18 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
   };
 
   const startDetectionLoop = () => {
-    let lastInferenceMs = 0;
+    if (!schedulerRef.current) {
+      schedulerRef.current = new AdaptivePerformanceScheduler({
+        baseIntervalMs: 66,
+        minIntervalMs: 50,
+        maxIntervalMs: 160,
+      });
+    } else {
+      schedulerRef.current.reset();
+    }
+    lastUiSnapshotRef.current = null;
     let lastUiUpdateMs = 0;
-    let framesProcessed = 0;
-    let fpsWindowStart = performance.now();
+    let lastTelemetryUpdateMs = 0;
 
     const tick = (now: number) => {
       if (!open) return;
@@ -293,86 +325,138 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
       const canvas = canvasRef.current;
       const ctrl = controllerRef.current;
       const poseSvc = poseServiceRef.current;
+      const scheduler = schedulerRef.current;
 
-      if (video && canvas && ctrl && poseSvc && video.readyState >= 2) {
+      if (video && canvas && ctrl && poseSvc && scheduler && video.readyState >= 2) {
         if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
           canvas.width = video.videoWidth || 640;
           canvas.height = video.videoHeight || 480;
         }
 
-        // Throttle inference to ~15 FPS (66ms) to protect battery & mobile CPUs
-        if (now - lastInferenceMs >= 66 && !pausedRef.current && stageRef.current !== 'resting') {
-          lastInferenceMs = now;
-          const {
-            landmarks: rawLandmarks,
-            worldLandmarks,
-            poseCount,
-            inferenceMs,
-            delegate,
-          } = poseSvc.detectFrameWithMeta(video, now);
-          if (!lumaCanvasRef.current && typeof document !== 'undefined') {
-            lumaCanvasRef.current = document.createElement('canvas');
-          }
-          const frameLuma = sampleVideoFrameLuma(video, lumaCanvasRef.current);
-          if (learnRecordingRef.current && rawLandmarks && rawLandmarks.length > 0) {
-            const fv = extractPoseFeatureVector(rawLandmarks);
-            if (fv.reliability >= 0.45 && learnBufferRef.current.length < 32) {
-              learnBufferRef.current.push(fv);
+        if (!pausedRef.current && stageRef.current !== 'resting' && scheduler.tryBeginInference(now)) {
+          try {
+            const {
+              landmarks: rawLandmarks,
+              worldLandmarks,
+              poseCount,
+              inferenceMs,
+              delegate,
+            } = poseSvc.detectFrameWithMeta(video, now);
+            if (!lumaCanvasRef.current && typeof document !== 'undefined') {
+              lumaCanvasRef.current = document.createElement('canvas');
             }
-          }
-          const analysis = ctrl.processLandmarks(rawLandmarks, now, {
-            poseCount,
-            inferenceMs,
-            worldLandmarks,
-            delegate,
-            frameLuma,
-          });
-
-          const ctx = canvas.getContext('2d');
-          if (ctx) {
-            drawSkeletonOverlay(ctx, canvas.width, canvas.height, analysis, accentColor);
-          }
-
-          framesProcessed += 1;
-          if (now - fpsWindowStart >= 1000) {
-            setFpsEstimate(framesProcessed);
-            framesProcessed = 0;
-            fpsWindowStart = now;
-          }
-
-          if (analysis.repIncremented) {
-            onPlayRepSound?.();
-          }
-
-          if (now - lastUiUpdateMs >= 100 || analysis.repIncremented) {
-            lastUiUpdateMs = now;
-            setTrackingOk(analysis.trackingOk);
-            if (analysis.trackingOk && stageRef.current === 'calibrating') {
-              setStage('active');
+            const frameLuma = sampleVideoFrameLuma(video, lumaCanvasRef.current);
+            if (learnRecordingRef.current && rawLandmarks && rawLandmarks.length > 0) {
+              const fv = extractPoseFeatureVector(rawLandmarks);
+              if (fv.reliability >= 0.45 && learnBufferRef.current.length < 32) {
+                learnBufferRef.current.push(fv);
+              }
             }
-            setSelectedExercise(analysis.activeExerciseId);
-            setActiveCustomId(analysis.activeCustomExerciseId);
-            setPhase(analysis.phase);
-            setReps(analysis.reps);
-            setHoldSec(Math.floor(analysis.holdMs / 1000));
-            setRomPct(analysis.romPct);
-            setFeedbackMsg(analysis.feedback.message);
-            setFeedbackSeverity(analysis.feedback.severity);
-            setUnknownDetected(analysis.unknownMovementDetected);
-            setUnknownSampleCount(analysis.unknownSampleCount);
-            setMultiplePeopleDetected(analysis.multiplePeopleDetected);
-            setSessionCounters(analysis.sessionCounters);
-            setDiagnostics(analysis.diagnostics);
-            setEnvAnalysis(analysis.environment);
-            setCalSnapshot(analysis.calibration);
-            if (
-              analysis.calibration.status === 'ready' &&
-              analysis.calibration.profile &&
-              savedCalibrations[analysis.calibration.profile.exerciseId]?.calibratedAt !==
-                analysis.calibration.profile.calibratedAt
-            ) {
-              onSaveCalibration?.(analysis.calibration.profile);
+            const analysis = ctrl.processLandmarks(rawLandmarks, now, {
+              poseCount,
+              inferenceMs,
+              worldLandmarks,
+              delegate,
+              frameLuma,
+            });
+
+            scheduler.completeInference({
+              nowMs: now,
+              inferenceMs,
+              trackingOk: analysis.trackingOk,
+            });
+
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              drawSkeletonOverlay(ctx, canvas.width, canvas.height, analysis, accentColor);
             }
+
+            if (analysis.repIncremented) {
+              onPlayRepSound?.();
+            }
+
+            if (now - lastUiUpdateMs >= 120 || analysis.repIncremented) {
+              lastUiUpdateMs = now;
+              const uiStart = performance.now();
+              const nextHoldSec = Math.floor(analysis.holdMs / 1000);
+              const nextCounterSig = analysis.sessionCounters
+                .map((c) => `${c.exerciseId}:${c.reps}:${Math.floor(c.holdMs / 1000)}`)
+                .join('|');
+              const prev = lastUiSnapshotRef.current;
+
+              if (!prev || prev.trackingOk !== analysis.trackingOk) setTrackingOk(analysis.trackingOk);
+              if (analysis.trackingOk && stageRef.current === 'calibrating') {
+                setStage('active');
+              }
+              if (!prev || prev.activeExerciseId !== analysis.activeExerciseId) {
+                setSelectedExercise(analysis.activeExerciseId);
+              }
+              if (!prev || prev.activeCustomExerciseId !== analysis.activeCustomExerciseId) {
+                setActiveCustomId(analysis.activeCustomExerciseId);
+              }
+              if (!prev || prev.phase !== analysis.phase) setPhase(analysis.phase);
+              if (!prev || prev.reps !== analysis.reps) setReps(analysis.reps);
+              if (!prev || prev.holdSec !== nextHoldSec) setHoldSec(nextHoldSec);
+              if (!prev || Math.abs(prev.romPct - analysis.romPct) >= 2) setRomPct(analysis.romPct);
+              if (!prev || prev.feedbackMsg !== analysis.feedback.message) {
+                setFeedbackMsg(analysis.feedback.message);
+              }
+              if (!prev || prev.feedbackSeverity !== analysis.feedback.severity) {
+                setFeedbackSeverity(analysis.feedback.severity);
+              }
+              if (!prev || prev.unknownDetected !== analysis.unknownMovementDetected) {
+                setUnknownDetected(analysis.unknownMovementDetected);
+              }
+              if (!prev || prev.unknownSampleCount !== analysis.unknownSampleCount) {
+                setUnknownSampleCount(analysis.unknownSampleCount);
+              }
+              if (!prev || prev.multiplePeopleDetected !== analysis.multiplePeopleDetected) {
+                setMultiplePeopleDetected(analysis.multiplePeopleDetected);
+              }
+              if (!prev || prev.counterSig !== nextCounterSig) {
+                setSessionCounters(analysis.sessionCounters);
+              }
+              setEnvAnalysis(analysis.environment);
+              setCalSnapshot(analysis.calibration);
+
+              if (now - lastTelemetryUpdateMs >= 500 || showDiagnosticsRef.current) {
+                lastTelemetryUpdateMs = now;
+                const perf = scheduler.getSnapshot();
+                setFpsEstimate(Math.round(perf.effectiveFps));
+                setPerfSnapshot(perf);
+                if (showDiagnosticsRef.current) {
+                  setDiagnostics(analysis.diagnostics);
+                }
+              }
+
+              lastUiSnapshotRef.current = {
+                trackingOk: analysis.trackingOk,
+                activeExerciseId: analysis.activeExerciseId,
+                activeCustomExerciseId: analysis.activeCustomExerciseId,
+                phase: analysis.phase,
+                reps: analysis.reps,
+                holdSec: nextHoldSec,
+                romPct: analysis.romPct,
+                feedbackMsg: analysis.feedback.message,
+                feedbackSeverity: analysis.feedback.severity,
+                unknownDetected: analysis.unknownMovementDetected,
+                unknownSampleCount: analysis.unknownSampleCount,
+                multiplePeopleDetected: analysis.multiplePeopleDetected,
+                counterSig: nextCounterSig,
+              };
+
+              if (
+                analysis.calibration.status === 'ready' &&
+                analysis.calibration.profile &&
+                savedCalibrations[analysis.calibration.profile.exerciseId]?.calibratedAt !==
+                  analysis.calibration.profile.calibratedAt
+              ) {
+                onSaveCalibration?.(analysis.calibration.profile);
+              }
+              scheduler.recordUiRenderOverhead(performance.now() - uiStart);
+            }
+          } catch {
+            scheduler.abortInference();
           }
         }
       }
@@ -515,6 +599,9 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
     onPlaySetSound?.();
 
     if (res.updatedProgress.completedSets >= res.updatedProgress.targetSets) {
+      const cameraAnalytics = controllerRef.current?.finalizeSessionAnalytics(
+        schedulerRef.current?.getSnapshot() ?? null
+      );
       const snapshot = buildImmutableWorkoutSnapshot({
         progressMap: res.nextMap,
         activeExerciseId: activeId,
@@ -522,6 +609,7 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
         uncommittedLiveHoldSeconds: 0,
         elapsedSeconds: elapsedSec,
         formNote: feedbackMsg,
+        cameraAnalytics,
       });
       stopAllCameraResources();
       controllerRef.current = null;
@@ -546,6 +634,9 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
     if (submittingSetRef.current) return;
     submittingSetRef.current = true;
     const activeId = activeCustomId || selectedExercise;
+    const cameraAnalytics = controllerRef.current?.finalizeSessionAnalytics(
+      schedulerRef.current?.getSnapshot() ?? null
+    );
     const snapshot = buildImmutableWorkoutSnapshot({
       progressMap: progressMapRef.current,
       activeExerciseId: activeId,
@@ -553,6 +644,7 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
       uncommittedLiveHoldSeconds: holdSec,
       elapsedSeconds: elapsedSec,
       formNote: feedbackMsg,
+      cameraAnalytics,
     });
     stopAllCameraResources();
     controllerRef.current = null;
@@ -1357,11 +1449,16 @@ export const CameraWorkoutModal: React.FC<CameraWorkoutModalProps> = ({
                   {showDiagnostics && diagnostics && (
                     <div className="mt-2 p-2.5 rounded-xl border border-[var(--ff-border-color)] bg-[#070a12]/80 font-mono text-[10px] space-y-1 text-[var(--ff-text-secondary)]">
                       <div>
-                        Status: <span className="text-[var(--ff-text-primary)]">{diagnostics.statusReason}</span>
+                        Status: <span className="text-[var(--ff-text-primary)]">{diagnostics.statusReason}</span> | Reliability: {diagnostics.reliabilityStatus}
                       </div>
                       <div>
-                        FPS: {fpsEstimate} | Inference: {diagnostics.inferenceMs}ms ({diagnostics.delegate}) | 3D World: {diagnostics.usingWorldLandmarks ? 'YES' : '2D Fallback'} | Poses: {diagnostics.poseCount}
+                        FPS: {perfSnapshot?.effectiveFps ?? fpsEstimate} | Inference: {diagnostics.inferenceMs}ms (Avg {perfSnapshot?.avgInferenceMs ?? '—'}ms · P95 {perfSnapshot?.p95InferenceMs ?? '—'}ms · {diagnostics.delegate}) | 3D World: {diagnostics.usingWorldLandmarks ? 'YES' : '2D Fallback'} | Poses: {diagnostics.poseCount}
                       </div>
+                      {perfSnapshot && (
+                        <div>
+                          Scheduler: {perfSnapshot.targetIntervalMs}ms{perfSnapshot.adaptiveThrottleActive ? ' (Adaptive)' : ''} | Skipped: {perfSnapshot.skippedFrames} | Dropped: {perfSnapshot.droppedFrames} | Overlaps Blocked: {perfSnapshot.overlapsPrevented} | UI: {perfSnapshot.avgUiRenderOverheadMs ?? '—'}ms | Interrupts: {perfSnapshot.detectionInterruptions}
+                        </div>
+                      )}
                       <div>
                         Vis: All {diagnostics.overallVisibility} · Upper {diagnostics.upperBodyVisibility} · Lower {diagnostics.lowerBodyVisibility}
                       </div>

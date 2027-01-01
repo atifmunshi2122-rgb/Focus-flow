@@ -1,5 +1,6 @@
 import { addDays } from './dateTime.ts';
 import { loadGamingZoneStore, saveGamingZoneStore } from './gamingZoneEngine.ts';
+import type { WorkoutCameraAnalyticsSummary } from './fitness/camera/movementQualityEngine.ts';
 
 export type WorkoutCategory = 'push' | 'pull' | 'legs' | 'home' | 'cardio' | 'custom';
 export type ActivityLevel = 'sedentary' | 'light' | 'moderate' | 'active' | 'athlete';
@@ -71,6 +72,8 @@ export interface WorkoutLog {
   exercises: WorkoutExerciseEntry[];
   prsBroken: string[];
   createdAt: string;
+  /** Optional Phase 8 camera movement analytics (backward compatible with legacy logs). */
+  cameraAnalytics?: WorkoutCameraAnalyticsSummary;
 }
 
 export interface DailyHealthLog {

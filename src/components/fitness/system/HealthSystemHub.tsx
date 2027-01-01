@@ -119,6 +119,8 @@ import {
   type CameraWorkoutCompletionPayload,
 } from './CameraWorkoutModal.tsx';
 import { CustomExerciseLibraryPanel } from './CustomExerciseLibraryPanel.tsx';
+import { CameraAnalyticsPanel } from './CameraAnalyticsPanel.tsx';
+import type { WorkoutCameraAnalyticsSummary } from '../../../lib/fitness/camera/movementQualityEngine.ts';
 import {
   deleteCustomExerciseProfileAsync,
   loadCustomExerciseProfilesAsync,
@@ -226,6 +228,7 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
   const [activeTab, setActiveTab] = useState<SystemTab>('dashboard');
   const [radarTimeframe, setRadarTimeframe] = useState<RadarTimeframe>('30d');
   const [cameraModalOpen, setCameraModalOpen] = useState(false);
+  const [lastCameraAnalytics, setLastCameraAnalytics] = useState<WorkoutCameraAnalyticsSummary | null>(null);
   const [customProfiles, setCustomProfiles] = useState<CustomExerciseProfile[]>([]);
   const [selectedCustomExerciseId, setSelectedCustomExerciseId] = useState<string | null>(null);
   const [editingOnboarding, setEditingOnboarding] = useState(false);
@@ -371,6 +374,7 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
       exercises,
       prsBroken: [],
       createdAt: new Date().toISOString(),
+      cameraAnalytics: payload.cameraAnalytics,
     };
     persistFitnessStore((prev) => ({
       ...prev,
@@ -378,6 +382,9 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
       totalFitnessTokensEarned: (prev.totalFitnessTokensEarned || 0) + 10,
     }));
     awardFitnessGamingBonus(uid, 10, 1);
+    if (payload.cameraAnalytics) {
+      setLastCameraAnalytics(payload.cameraAnalytics);
+    }
     soundEngineRef.current?.play('workout-completed', `wk_cam_${newLog.id}`);
     dispatchSystemAnimation({
       type: 'WORKOUT_COMPLETE',
@@ -2753,6 +2760,16 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
             </div>
           </SystemWindow>
 
+          {lastCameraAnalytics && (
+            <CameraAnalyticsPanel
+              workouts={fitnessStore.workouts}
+              todayStr={todayStr}
+              latestSession={lastCameraAnalytics}
+              compact
+              onDismissLatest={() => setLastCameraAnalytics(null)}
+            />
+          )}
+
           <CustomExerciseLibraryPanel
             profiles={customProfiles}
             onTestRecognition={(p) => {
@@ -4097,6 +4114,11 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
               prCount={trainingAnalysis.prCount}
             />
           </Suspense>
+          <CameraAnalyticsPanel
+            workouts={fitnessStore.workouts}
+            todayStr={todayStr}
+            latestSession={lastCameraAnalytics}
+          />
           <SystemWindow
             className="p-5 space-y-3"
             label="System Analytics · Real Records"

@@ -4,6 +4,7 @@ import {
 } from './exerciseDetectorRegistry.ts';
 import type { CustomExerciseProfile } from './customMovementRecognizer.ts';
 import type { WorkoutExerciseEntry } from '../../fitnessEngine.ts';
+import type { WorkoutCameraAnalyticsSummary } from './movementQualityEngine.ts';
 
 export type AnyCameraExerciseId = CameraExerciseId | string;
 
@@ -38,6 +39,7 @@ export interface CameraWorkoutCompletionPayload {
   durationMinutes: number;
   formNote: string;
   exercises: CameraWorkoutExerciseSnapshot[];
+  cameraAnalytics?: WorkoutCameraAnalyticsSummary;
 }
 
 export function createInitialExerciseProgress(
@@ -155,6 +157,7 @@ export function buildImmutableWorkoutSnapshot(params: {
   uncommittedLiveHoldSeconds?: number;
   elapsedSeconds: number;
   formNote: string;
+  cameraAnalytics?: WorkoutCameraAnalyticsSummary;
 }): CameraWorkoutCompletionPayload | null {
   const {
     progressMap,
@@ -163,6 +166,7 @@ export function buildImmutableWorkoutSnapshot(params: {
     uncommittedLiveHoldSeconds = 0,
     elapsedSeconds,
     formNote,
+    cameraAnalytics,
   } = params;
 
   const exercises: CameraWorkoutExerciseSnapshot[] = [];
@@ -218,6 +222,7 @@ export function buildImmutableWorkoutSnapshot(params: {
     durationMinutes: Math.max(1, Math.round(Math.max(1, elapsedSeconds) / 60)),
     formNote,
     exercises,
+    ...(cameraAnalytics ? { cameraAnalytics } : {}),
   };
 }
 
