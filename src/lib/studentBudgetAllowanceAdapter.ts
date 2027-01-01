@@ -10,25 +10,41 @@ import { studentBudgetApi } from './studentBudgetApi.ts';
 import { computePeriodSpendable } from './studentBudgetEngine.ts';
 
 const LINK_FLAG_KEY = 'ff_sb_allowance_link_connected';
+const LINK_CURRENCY_KEY = 'ff_sb_allowance_link_currency';
 const SYNC_QUEUE_KEY = 'ff_sb_ma_sync_queue_v1';
 
 export interface QueuedAllowanceSyncOp {
   idempotencyKey: string;
   externalExpenseId: string;
   action: 'upsert' | 'delete';
-  date: string;
-  amountMinorUnits: number;
+  date?: string;
+  amountMinorUnits?: number;
   currencyCode: CurrencyCode;
-  categoryName: string;
-  description: string;
+  categoryName?: string;
+  description?: string;
   notes?: string;
 }
 
-export function setLocalAllowanceLinkFlag(connected: boolean): void {
+export function setLocalAllowanceLinkFlag(connected: boolean, currencyCode?: CurrencyCode | null): void {
   try {
     localStorage.setItem(LINK_FLAG_KEY, connected ? '1' : '0');
+    if (connected && currencyCode) {
+      localStorage.setItem(LINK_CURRENCY_KEY, currencyCode);
+    } else if (!connected) {
+      localStorage.removeItem(LINK_CURRENCY_KEY);
+    }
   } catch {
     // ignore
+  }
+}
+
+export function getLocalAllowanceLinkCurrency(): CurrencyCode | null {
+  try {
+    const val = localStorage.getItem(LINK_CURRENCY_KEY);
+    if (val === 'INR' || val === 'USD' || val === 'EUR' || val === 'GBP') return val;
+    return null;
+  } catch {
+    return null;
   }
 }
 
@@ -59,18 +75,23 @@ function saveAllowanceSyncQueue(queue: QueuedAllowanceSyncOp[]): void {
 
 export async function enqueueAndSyncAllowanceExpense(op: Omit<QueuedAllowanceSyncOp, 'idempotencyKey'>): Promise<void> {
   if (!isLocalAllowanceLinkFlagSet()) return;
-  const idempotencyKey = `ma_sync_${op.action}_${op.externalExpenseId}_${op.amountMinorUnits}_${op.date}`;
-  const fullOp: QueuedAllowanceSyncOp = { ...op, idempotencyKey };
+  const resolvedCurrency = op.currencyCode || getLocalAllowanceLinkCurrency();
+  if (!resolvedCurrency) return;
+  const idempotencyKey =
+    op.amountMinorUnits !== undefined
+      ? `ma_sync_${op.action}_${op.externalExpenseId}_${op.amountMinorUnits}_${op.date ?? ''}`
+      : `ma_sync_${op.action}_${op.externalExpenseId}_meta_${op.date ?? ''}_${op.categoryName ?? ''}_${op.description ?? ''}`;
+  const fullOp: QueuedAllowanceSyncOp = { ...op, currencyCode: resolvedCurrency, idempotencyKey };
   try {
     await studentBudgetApi.syncAllowanceExpense(
       {
         externalExpenseId: fullOp.externalExpenseId,
         action: fullOp.action,
-        date: fullOp.date,
-        amountMinorUnits: fullOp.amountMinorUnits,
+        ...(fullOp.date !== undefined ? { date: fullOp.date } : {}),
+        ...(fullOp.amountMinorUnits !== undefined ? { amountMinorUnits: fullOp.amountMinorUnits } : {}),
         currencyCode: fullOp.currencyCode,
-        categoryName: fullOp.categoryName,
-        description: fullOp.description,
+        ...(fullOp.categoryName !== undefined ? { categoryName: fullOp.categoryName } : {}),
+        ...(fullOp.description !== undefined ? { description: fullOp.description } : {}),
         ...(fullOp.notes !== undefined ? { notes: fullOp.notes } : {}),
       },
       fullOp.idempotencyKey
@@ -94,11 +115,11 @@ export async function flushAllowanceSyncQueue(): Promise<number> {
         {
           externalExpenseId: op.externalExpenseId,
           action: op.action,
-          date: op.date,
-          amountMinorUnits: op.amountMinorUnits,
+          ...(op.date !== undefined ? { date: op.date } : {}),
+          ...(op.amountMinorUnits !== undefined ? { amountMinorUnits: op.amountMinorUnits } : {}),
           currencyCode: op.currencyCode,
-          categoryName: op.categoryName,
-          description: op.description,
+          ...(op.categoryName !== undefined ? { categoryName: op.categoryName } : {}),
+          ...(op.description !== undefined ? { description: op.description } : {}),
           ...(op.notes !== undefined ? { notes: op.notes } : {}),
         },
         op.idempotencyKey

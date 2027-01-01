@@ -126,7 +126,7 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
       await flushAllowanceSyncQueue().catch(() => 0);
       const linkRes = await studentBudgetApi.getAllowanceLink().catch(() => ({ link: null }));
       setAllowanceLink(linkRes.link);
-      setLocalAllowanceLinkFlag(Boolean(linkRes.link?.connected));
+      setLocalAllowanceLinkFlag(Boolean(linkRes.link?.connected), linkRes.link?.currencyCode);
       if (linkRes.link?.connected) {
         const rep = await studentBudgetApi.getReport(linkRes.link.studentId).catch(() => null);
         setSyncedReport(rep);

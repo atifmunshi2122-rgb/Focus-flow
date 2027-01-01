@@ -22,6 +22,8 @@ export type StudentPaymentMethod =
   | 'credit_card'
   | 'other';
 
+export type StudentBudgetMode = 'full_balance' | 'monthly_allocation';
+
 export interface StudentProfile {
   id: string;
   ownerUid: string;
@@ -29,12 +31,45 @@ export interface StudentProfile {
   currencyCode: CurrencyCode;
   timezone: string;
   status: StudentProfileStatus;
+  budgetMode?: StudentBudgetMode;
+  planningDurationMonths?: number;
+  planningStartMonth?: string;
   emergencyReserveMinor?: number;
   notes?: string;
   schemaVersion: 1;
   createdAt: string;
   updatedAt: string;
   archivedAt?: string | null;
+}
+
+export interface StudentFixedCommitment {
+  id: string;
+  studentId: string;
+  ownerUid: string;
+  title: string;
+  categoryName: string;
+  amountMinor: number;
+  currencyCode: CurrencyCode;
+  kind: 'one_time' | 'recurring';
+  dueDate: string; // YYYY-MM-DD
+  status: 'unpaid' | 'paid';
+  paidDate?: string | null;
+  paidExpenseId?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StudentPlanningMetrics {
+  budgetMode: StudentBudgetMode;
+  planningDurationMonths: number;
+  planningStartMonth: string;
+  planningEndDate: string; // YYYY-MM-DD
+  remainingDaysInPlan: number;
+  unpaidCommitmentsMinor: number;
+  availableDiscretionaryMinor: number;
+  recommendedMonthlyMinor: number;
+  recommendedDailyMinor: number;
+  finalMonthRoundingMinor: number;
 }
 
 export type RecurringExpenseFrequency = 'weekly' | 'monthly' | 'quarterly' | 'custom';
@@ -156,6 +191,7 @@ export interface StudentBudgetPeriod {
   savingsTransfersOutMinor: number;
   endingUnspentMinor: number;
   status: StudentPeriodStatus;
+  carryForwardDisabled?: boolean;
   version: number;
   updatedAt: string;
   closedAt?: string | null;
@@ -245,7 +281,12 @@ export interface StudentAuditEvent {
     | 'emergency_reserve_used'
     | 'allowance_connected'
     | 'allowance_disconnected'
-    | 'allowance_expense_synced';
+    | 'allowance_expense_synced'
+    | 'budget_mode_updated'
+    | 'commitment_created'
+    | 'commitment_paid'
+    | 'commitment_deleted'
+    | 'plan_reallocated';
   entityId: string;
   actorUid: string;
   summary: string;

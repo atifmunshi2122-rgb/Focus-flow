@@ -11,7 +11,7 @@ test.describe('Monthly Allowance — Permission-Based Vault Withdrawal', () => {
     });
 
     await page.goto('/#allowance');
-    await page.getByRole('button', { name: /Explore (Guest Mode|local preview)/i }).click({ timeout: 15_000 });
+    await page.getByRole('button', { name: /Explore (Guest Mode|local preview)/i }).click({ timeout: 30_000 });
     await expect(page.getByRole('heading', { name: /Smart Daily Allowance/i })).toBeVisible({ timeout: 15_000 });
 
     // 1. Add ₹1,000 Monthly Allowance

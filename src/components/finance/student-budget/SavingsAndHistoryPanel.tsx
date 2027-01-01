@@ -21,6 +21,7 @@ import type {
 interface Props {
   currencyCode: CurrencyCode;
   savingsBalanceMinor: number;
+  isAllowanceLinked?: boolean;
   summary: StudentDashboardSummary;
   periods: StudentBudgetPeriod[];
   receipts: FundingReceipt[];
@@ -51,6 +52,7 @@ type TxFilter = 'all' | 'receipt' | 'expense' | 'transfer' | 'savings';
 export const SavingsAndHistoryPanel: React.FC<Props> = ({
   currencyCode,
   savingsBalanceMinor,
+  isAllowanceLinked = false,
   summary,
   periods,
   receipts,
@@ -76,6 +78,11 @@ export const SavingsAndHistoryPanel: React.FC<Props> = ({
   const [goalTarget, setGoalTarget] = useState('');
   const [busy, setBusy] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
+  const [pendingWithdrawal, setPendingWithdrawal] = useState<{
+    amountMinorUnits: number;
+    goalId: string | null;
+    note: string;
+  } | null>(null);
   const [reportScope, setReportScope] = useState<ReportScope>('overall');
   const [txFilter, setTxFilter] = useState<TxFilter>('all');
 
@@ -153,6 +160,18 @@ export const SavingsAndHistoryPanel: React.FC<Props> = ({
       setErrMsg('Positive amount and note are required.');
       return;
     }
+    if (type === 'withdrawal' && isAllowanceLinked) {
+      if (minor > savingsBalanceMinor) {
+        setErrMsg(`Insufficient savings balance (${formatCurrency(savingsBalanceMinor, currencyCode)} available).`);
+        return;
+      }
+      setPendingWithdrawal({
+        amountMinorUnits: minor,
+        goalId: selectedGoalId || null,
+        note: note.trim(),
+      });
+      return;
+    }
     setBusy(true);
     try {
       await onSavingsMovement({
@@ -167,6 +186,32 @@ export const SavingsAndHistoryPanel: React.FC<Props> = ({
       setNote('');
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : 'Savings movement failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const executeSavingsWithdrawal = async (addToMonthlyAllowance: boolean) => {
+    if (!pendingWithdrawal || busy) return;
+    setBusy(true);
+    setErrMsg(null);
+    try {
+      const taggedNote = addToMonthlyAllowance
+        ? `${pendingWithdrawal.note} [Added to Monthly Allowance]`
+        : `${pendingWithdrawal.note} [Withdrawn without adding to Monthly Allowance]`;
+      await onSavingsMovement({
+        periodId: null,
+        goalId: pendingWithdrawal.goalId,
+        type: 'withdrawal',
+        amountMinorUnits: pendingWithdrawal.amountMinorUnits,
+        date: defaultDate,
+        note: taggedNote,
+      });
+      setPendingWithdrawal(null);
+      setAmount('');
+      setNote('');
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : 'Savings withdrawal failed');
     } finally {
       setBusy(false);
     }
@@ -260,15 +305,62 @@ export const SavingsAndHistoryPanel: React.FC<Props> = ({
       <ThemeCard className="p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h4 className="text-sm font-bold text-[var(--ff-text-primary)]">Explicit Student Savings</h4>
+            <h4 className="text-sm font-bold text-[var(--ff-text-primary)]">Personal Savings (User-Controlled)</h4>
             <p className="text-xs text-[var(--ff-text-secondary)]">
-              Unspent budget is never counted as savings until explicitly moved here.
+              Carry Forward is NOT Savings. Unused budget stays available; Personal Savings only changes when you deliberately deposit or withdraw.
+              {isAllowanceLinked ? ' Monthly Allowance Auto Savings Vault remains separate unless explicitly transferred.' : ''}
             </p>
           </div>
           <div className="text-lg font-extrabold text-emerald-400">
             {formatCurrency(savingsBalanceMinor, currencyCode)}
           </div>
         </div>
+
+        {pendingWithdrawal && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="p-3.5 rounded-xl bg-[var(--ff-surface-elevated)] border border-amber-500/40 space-y-2.5 text-xs"
+          >
+            <div className="flex items-center justify-between">
+              <strong className="text-sm text-[var(--ff-text-primary)]">
+                Withdraw {formatCurrency(pendingWithdrawal.amountMinorUnits, currencyCode)} from Personal Savings?
+              </strong>
+              <ThemeButton
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={busy}
+                onClick={() => setPendingWithdrawal(null)}
+              >
+                Close
+              </ThemeButton>
+            </div>
+            <p className="text-[var(--ff-text-secondary)]">
+              Would you like to add this withdrawn amount to Monthly Allowance?
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <ThemeButton
+                type="button"
+                size="sm"
+                variant="primary"
+                disabled={busy}
+                onClick={() => void executeSavingsWithdrawal(true)}
+              >
+                YES — Add to Monthly Allowance
+              </ThemeButton>
+              <ThemeButton
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={busy}
+                onClick={() => void executeSavingsWithdrawal(false)}
+              >
+                NO — Withdraw Without Adding
+              </ThemeButton>
+            </div>
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="grid grid-cols-1 sm:grid-cols-5 gap-2">
           <select

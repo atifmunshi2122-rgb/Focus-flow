@@ -13,13 +13,16 @@ import type {
   StudentAllowanceLink,
   StudentAllocationMode,
   StudentAuditEvent,
+  StudentBudgetMode,
   StudentBudgetPeriod,
   StudentBudgetTransfer,
   StudentDashboardSummary,
   StudentExpense,
+  StudentFixedCommitment,
   StudentForecast,
   StudentFundingCadence,
   StudentPaymentMethod,
+  StudentPlanningMetrics,
   StudentProfile,
   StudentSavingsGoal,
 } from '../types/studentBudget.ts';
@@ -72,6 +75,7 @@ async function sbFetch<T>(
 
 export interface StudentFullReport {
   summary: StudentDashboardSummary;
+  planningMetrics: StudentPlanningMetrics;
   plans: FundingPlan[];
   receipts: FundingReceipt[];
   periods: StudentBudgetPeriod[];
@@ -80,6 +84,7 @@ export interface StudentFullReport {
   savingsMovements: SavingsMovement[];
   recurringRules: RecurringExpenseRule[];
   savingsGoals: StudentSavingsGoal[];
+  commitments: StudentFixedCommitment[];
   forecast: StudentForecast;
   alerts: BudgetAlertItem[];
   categoryBreakdown: Array<{ categoryName: string; totalMinor: number; count: number; percent: number }>;
@@ -95,6 +100,9 @@ export const studentBudgetApi = {
       displayName: string;
       currencyCode: CurrencyCode;
       timezone: string;
+      budgetMode?: StudentBudgetMode;
+      planningDurationMonths?: number;
+      planningStartMonth?: string;
       notes?: string;
     },
     idempotencyKey = createIdempotencyKey('stu')
@@ -313,6 +321,59 @@ export const studentBudgetApi = {
       body: JSON.stringify({ amountMinor }),
     });
   },
+  setBudgetMode(
+    studentId: string,
+    payload: { budgetMode: StudentBudgetMode; planningDurationMonths?: number; planningStartMonth?: string }
+  ): Promise<StudentProfile> {
+    return sbFetch(`/profiles/${encodeURIComponent(studentId)}/planning-mode`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+  createCommitment(
+    studentId: string,
+    payload: {
+      title: string;
+      categoryName: string;
+      amountMinor: number;
+      currencyCode: CurrencyCode;
+      kind: 'one_time' | 'recurring';
+      dueDate: string;
+    },
+    idempotencyKey = createIdempotencyKey('cmt')
+  ): Promise<StudentFixedCommitment> {
+    return sbFetch(
+      `/profiles/${encodeURIComponent(studentId)}/commitments`,
+      { method: 'POST', body: JSON.stringify(payload) },
+      idempotencyKey
+    );
+  },
+  payCommitment(
+    studentId: string,
+    commitmentId: string,
+    paidDate: string,
+    idempotencyKey = createIdempotencyKey('cmtpay')
+  ): Promise<{ commitment: StudentFixedCommitment; expense: StudentExpense }> {
+    return sbFetch(
+      `/profiles/${encodeURIComponent(studentId)}/commitments/${encodeURIComponent(commitmentId)}/pay`,
+      { method: 'POST', body: JSON.stringify({ paidDate }) },
+      idempotencyKey
+    );
+  },
+  deleteCommitment(studentId: string, commitmentId: string): Promise<{ deleted: boolean }> {
+    return sbFetch(`/profiles/${encodeURIComponent(studentId)}/commitments/${encodeURIComponent(commitmentId)}`, {
+      method: 'DELETE',
+    });
+  },
+  reallocatePlan(
+    studentId: string,
+    payload: { coverageMonths: number; startMonth?: string }
+  ): Promise<{ periods: StudentBudgetPeriod[] }> {
+    return sbFetch(`/profiles/${encodeURIComponent(studentId)}/reallocate`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
   getAllowanceLink(): Promise<{ link: StudentAllowanceLink | null }> {
     return sbFetch('/allowance-link');
   },
@@ -332,11 +393,12 @@ export const studentBudgetApi = {
     payload: {
       externalExpenseId: string;
       action: 'upsert' | 'delete';
-      date: string;
-      amountMinorUnits: number;
+      date?: string;
+      amountMinorUnits?: number;
       currencyCode: CurrencyCode;
-      categoryName: string;
-      description: string;
+      categoryName?: string;
+      description?: string;
+      expectedUpdatedAt?: string | null;
       notes?: string;
     },
     idempotencyKey = createIdempotencyKey('masync')

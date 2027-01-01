@@ -113,6 +113,8 @@ export async function readPersonalMemoryFromIndexedDb(
   }
 }
 
+const writeQueues = new Map<string, Promise<unknown>>();
+
 export async function writePersonalMemoryToIndexedDb(
   uid: string,
   store: PersonalMemoryStore
@@ -121,71 +123,122 @@ export async function writePersonalMemoryToIndexedDb(
     return { ok: false, error: 'IndexedDB is unavailable in this environment.' };
   }
 
-  try {
-    return await new Promise((resolve) => {
-      let settled = false;
-      const finish = (val: { ok: true } | { ok: false; error: string }) => {
-        if (!settled) {
-          settled = true;
-          resolve(val);
-        }
-      };
+  const prev = writeQueues.get(uid) ?? Promise.resolve();
+  const runWrite = async (): Promise<{ ok: true } | { ok: false; error: string }> => {
+    try {
+      return await new Promise((resolve) => {
+        let settled = false;
+        const finish = (val: { ok: true } | { ok: false; error: string }) => {
+          if (!settled) {
+            settled = true;
+            resolve(val);
+          }
+        };
 
-      const req = indexedDB.open(IDB_NAME, IDB_VERSION);
-      req.onupgradeneeded = () => {
-        try {
-          const db = req.result;
-          if (!db.objectStoreNames.contains(IDB_STORE)) {
-            db.createObjectStore(IDB_STORE);
-          }
-        } catch (err) {
-          finish({
-            ok: false,
-            error: err instanceof Error ? err.message : 'IndexedDB upgrade failed.',
-          });
-        }
-      };
-      req.onblocked = () => {
-        finish({ ok: false, error: 'IndexedDB write blocked by another tab.' });
-      };
-      req.onerror = () => {
-        finish({
-          ok: false,
-          error: req.error?.message || 'IndexedDB open error.',
-        });
-      };
-      req.onsuccess = () => {
-        const db = req.result;
-        try {
-          const tx = db.transaction(IDB_STORE, 'readwrite');
-          tx.objectStore(IDB_STORE).put(store, uid);
-          tx.oncomplete = () => {
-            db.close();
-            finish({ ok: true });
-          };
-          tx.onerror = () => {
-            db.close();
-            finish({ ok: false, error: tx.error?.message || 'IndexedDB write transaction failed.' });
-          };
-        } catch (err) {
+        const req = indexedDB.open(IDB_NAME, IDB_VERSION);
+        req.onupgradeneeded = () => {
           try {
-            db.close();
-          } catch {
-            // ignore close error
+            const db = req.result;
+            if (!db.objectStoreNames.contains(IDB_STORE)) {
+              db.createObjectStore(IDB_STORE);
+            }
+          } catch (err) {
+            finish({
+              ok: false,
+              error: err instanceof Error ? err.message : 'IndexedDB upgrade failed.',
+            });
           }
+        };
+        req.onblocked = () => {
+          finish({ ok: false, error: 'IndexedDB write blocked by another tab.' });
+        };
+        req.onerror = () => {
           finish({
             ok: false,
-            error: err instanceof Error ? err.message : 'IndexedDB write exception.',
+            error: req.error?.message || 'IndexedDB open error.',
           });
-        }
+        };
+        req.onsuccess = () => {
+          const db = req.result;
+          try {
+            const tx = db.transaction(IDB_STORE, 'readwrite');
+            const objectStore = tx.objectStore(IDB_STORE);
+            const getReq = objectStore.get(uid);
+            let rejectedStale = false;
+
+            getReq.onsuccess = () => {
+              const existing = getReq.result as PersonalMemoryStore | undefined;
+              const existingTs = existing ? parseTimestampMs(existing.updatedAt) : 0;
+              const incomingTs = parseTimestampMs(store.updatedAt);
+              if (existing && incomingTs > 0 && existingTs > incomingTs) {
+                rejectedStale = true;
+                try {
+                  tx.abort();
+                } catch {
+                  // ignore abort error
+                }
+                return;
+              }
+              objectStore.put(store, uid);
+            };
+            getReq.onerror = () => {
+              try {
+                tx.abort();
+              } catch {
+                // ignore abort error
+              }
+            };
+            tx.oncomplete = () => {
+              db.close();
+              finish({ ok: true });
+            };
+            tx.onabort = () => {
+              db.close();
+              finish({
+                ok: false,
+                error: rejectedStale
+                  ? 'Stale Personal Memory snapshot rejected — a newer version exists in IndexedDB.'
+                  : tx.error?.message || 'IndexedDB write transaction aborted.',
+              });
+            };
+            tx.onerror = () => {
+              db.close();
+              finish({
+                ok: false,
+                error: tx.error?.message || 'IndexedDB write transaction failed.',
+              });
+            };
+          } catch (err) {
+            try {
+              db.close();
+            } catch {
+              // ignore close error
+            }
+            finish({
+              ok: false,
+              error: err instanceof Error ? err.message : 'IndexedDB write exception.',
+            });
+          }
+        };
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'IndexedDB write unavailable.',
       };
-    });
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : 'IndexedDB write unavailable.',
-    };
-  }
+    }
+  };
+
+  const next = prev.then(runWrite, runWrite);
+  writeQueues.set(
+    uid,
+    next.finally(() => {
+      if (writeQueues.get(uid) === next) {
+        writeQueues.delete(uid);
+      }
+    })
+  );
+  return next;
 }
 
 /**

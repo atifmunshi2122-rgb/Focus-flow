@@ -47,6 +47,10 @@ test.describe('Student Budget Manager — Real Browser E2E', () => {
         if (method === 'POST' && path === '/allowance-link/disconnect') {
           return respond(200, { link: await svc.disconnectAllowanceLink(ownerUid) });
         }
+        if (method === 'POST' && path === '/allowance-sync/expense') {
+          const r = await svc.syncAllowanceExpense(ownerUid, idemp, body as any);
+          return respond(r.statusCode, r.result);
+        }
 
         const reportMatch = path.match(/^\/profiles\/([^/]+)\/report$/);
         if (method === 'GET' && reportMatch) {
@@ -106,6 +110,85 @@ test.describe('Student Budget Manager — Real Browser E2E', () => {
           const r = await svc.createSavingsGoal(ownerUid, decodeURIComponent(golMatch[1]), idemp, body as any);
           return respond(r.statusCode, r.result);
         }
+        const reserveMatch = path.match(/^\/profiles\/([^/]+)\/emergency-reserve$/);
+        if (method === 'PATCH' && reserveMatch) {
+          return respond(
+            200,
+            await svc.setEmergencyReserve(ownerUid, decodeURIComponent(reserveMatch[1]), body.amountMinor)
+          );
+        }
+        const revExpMatch = path.match(/^\/profiles\/([^/]+)\/expenses\/([^/]+)\/reverse$/);
+        if (method === 'POST' && revExpMatch) {
+          return respond(
+            200,
+            await svc.reverseExpense(
+              ownerUid,
+              decodeURIComponent(revExpMatch[1]),
+              decodeURIComponent(revExpMatch[2]),
+              body.reason
+            )
+          );
+        }
+        const closePeriodMatch = path.match(/^\/profiles\/([^/]+)\/periods\/([^/]+)\/close$/);
+        if (method === 'POST' && closePeriodMatch) {
+          return respond(
+            200,
+            await svc.closePeriod(
+              ownerUid,
+              decodeURIComponent(closePeriodMatch[1]),
+              decodeURIComponent(closePeriodMatch[2]),
+              body.carryForwardUnspent === true
+            )
+          );
+        }
+        const reopenPeriodMatch = path.match(/^\/profiles\/([^/]+)\/periods\/([^/]+)\/reopen$/);
+        if (method === 'POST' && reopenPeriodMatch) {
+          return respond(
+            200,
+            await svc.reopenPeriod(
+              ownerUid,
+              decodeURIComponent(reopenPeriodMatch[1]),
+              decodeURIComponent(reopenPeriodMatch[2]),
+              body.reason
+            )
+          );
+        }
+        const modeMatch = path.match(/^\/profiles\/([^/]+)\/planning-mode$/);
+        if (method === 'PATCH' && modeMatch) {
+          return respond(200, await svc.setBudgetMode(ownerUid, decodeURIComponent(modeMatch[1]), body as any));
+        }
+        const cmtMatch = path.match(/^\/profiles\/([^/]+)\/commitments$/);
+        if (method === 'POST' && cmtMatch) {
+          const r = await svc.createFixedCommitment(ownerUid, decodeURIComponent(cmtMatch[1]), idemp, body as any);
+          return respond(r.statusCode, r.result);
+        }
+        const payCmtMatch = path.match(/^\/profiles\/([^/]+)\/commitments\/([^/]+)\/pay$/);
+        if (method === 'POST' && payCmtMatch) {
+          const r = await svc.payFixedCommitment(
+            ownerUid,
+            decodeURIComponent(payCmtMatch[1]),
+            decodeURIComponent(payCmtMatch[2]),
+            idemp,
+            body as any
+          );
+          return respond(r.statusCode, r.result);
+        }
+        const delCmtMatch = path.match(/^\/profiles\/([^/]+)\/commitments\/([^/]+)$/);
+        if (method === 'DELETE' && delCmtMatch) {
+          await svc.deleteFixedCommitment(
+            ownerUid,
+            decodeURIComponent(delCmtMatch[1]),
+            decodeURIComponent(delCmtMatch[2])
+          );
+          return respond(200, { deleted: true });
+        }
+        const reallocMatch = path.match(/^\/profiles\/([^/]+)\/reallocate$/);
+        if (method === 'POST' && reallocMatch) {
+          return respond(
+            200,
+            { periods: await svc.reallocatePlanDuration(ownerUid, decodeURIComponent(reallocMatch[1]), body as any) }
+          );
+        }
         return respond(404, { error: `Unhandled route: ${method} ${path}` });
       } catch (err) {
         if (err instanceof StudentBudgetApiError) {
@@ -162,7 +245,7 @@ test.describe('Student Budget Manager — Real Browser E2E', () => {
     // Record valid ₹99,200 receipt with ₹75,200 one-time College fee
     await page.locator('form').nth(1).locator('input[type="number"]').first().fill('99200');
     await page.getByRole('button', { name: '+ Add One-Time Fee' }).click();
-    await page.getByPlaceholder(/Amount \(INR\)/i).fill('75200');
+    await page.locator('form').nth(1).getByPlaceholder(/Amount \(INR\)/i).fill('75200');
     await expect(page.getByText(/₹24,000\.00/)).toBeVisible();
     await expect(page.getByText(/₹8,000\.00\/mo/i)).toBeVisible();
     await page.getByRole('button', { name: 'Confirm & Auto-Generate Monthly Budget' }).click();
@@ -200,9 +283,12 @@ test.describe('Student Budget Manager — Real Browser E2E', () => {
     await page.getByRole('button', { name: 'Add Category' }).click();
     await expect(expForm.locator('select')).toHaveValue('Lab Fees');
 
-    // Test Recurring, Reserve & Forecast tab
+    // Test Recurring, Reserve & Forecast tab (including Emergency Reserve route bridge)
     await page.getByRole('button', { name: 'Recurring, Reserve & Forecast' }).click();
     await expect(page.getByText(/Money Forecast/i)).toBeVisible();
+    await page.locator('input[type="number"][step="0.01"]').first().fill('4000');
+    await page.getByRole('button', { name: 'Save Reserve' }).click();
+    await expect(page.getByText(/₹4,000\.00/).first()).toBeVisible({ timeout: 10_000 });
     await page.getByPlaceholder(/Bill name/i).fill('Wi-Fi');
     await page.locator('form').nth(1).locator('input[type="number"]').first().fill('500');
     await page.getByRole('button', { name: 'Create Recurring Rule' }).click();

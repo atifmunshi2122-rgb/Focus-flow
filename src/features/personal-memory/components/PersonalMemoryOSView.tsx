@@ -137,6 +137,10 @@ export const PersonalMemoryOSView: React.FC = () => {
   activeUidRef.current = uid;
 
   const persist = async (next: PersonalMemoryStore): Promise<boolean> => {
+    if (isHydrating) {
+      showToast('Still loading memories. Please wait a moment.', 'info');
+      return false;
+    }
     const requestUid = uid;
     setSaveError(null);
     setPendingRetryStore(null);

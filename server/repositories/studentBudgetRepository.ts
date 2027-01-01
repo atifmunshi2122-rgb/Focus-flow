@@ -9,6 +9,7 @@ import type {
   StudentBudgetPeriod,
   StudentBudgetTransfer,
   StudentExpense,
+  StudentFixedCommitment,
   StudentProfile,
   StudentSavingsGoal,
 } from '../../src/types/studentBudget.js';
@@ -48,6 +49,10 @@ export interface StudentBudgetTxContext {
   saveSavingsGoal(goal: StudentSavingsGoal): Promise<void>;
   getAllowanceLink(ownerUid: string): Promise<StudentAllowanceLink | null>;
   saveAllowanceLink(link: StudentAllowanceLink): Promise<void>;
+  getFixedCommitment(ownerUid: string, studentId: string, commitmentId: string): Promise<StudentFixedCommitment | null>;
+  listFixedCommitments(ownerUid: string, studentId: string): Promise<StudentFixedCommitment[]>;
+  saveFixedCommitment(commitment: StudentFixedCommitment): Promise<void>;
+  deleteFixedCommitment(ownerUid: string, studentId: string, commitmentId: string): Promise<void>;
   saveAuditEvent(event: StudentAuditEvent): Promise<void>;
   listAuditEvents(ownerUid: string, studentId: string): Promise<StudentAuditEvent[]>;
   getIdempotency(ownerUid: string, key: string): Promise<IdempotencyRecord | null>;
@@ -64,6 +69,7 @@ interface MemoryOwnerBucket {
   savings: Map<string, SavingsMovement>;
   recurringRules: Map<string, RecurringExpenseRule>;
   savingsGoals: Map<string, StudentSavingsGoal>;
+  fixedCommitments: Map<string, StudentFixedCommitment>;
   allowanceLink: StudentAllowanceLink | null;
   audits: Map<string, StudentAuditEvent>;
   idempotency: Map<string, IdempotencyRecord>;
@@ -84,6 +90,7 @@ function getMemoryBucket(ownerUid: string): MemoryOwnerBucket {
       savings: new Map(),
       recurringRules: new Map(),
       savingsGoals: new Map(),
+      fixedCommitments: new Map(),
       allowanceLink: null,
       audits: new Map(),
       idempotency: new Map(),
@@ -199,6 +206,21 @@ function createMemoryTxContext(bucket: MemoryOwnerBucket): StudentBudgetTxContex
     async saveAllowanceLink(link) {
       bucket.allowanceLink = clone(link);
     },
+    async getFixedCommitment(_ownerUid, studentId, commitmentId) {
+      const c = bucket.fixedCommitments.get(`${studentId}:${commitmentId}`);
+      return c ? clone(c) : null;
+    },
+    async listFixedCommitments(_ownerUid, studentId) {
+      return Array.from(bucket.fixedCommitments.values())
+        .filter((c) => c.studentId === studentId)
+        .map(clone);
+    },
+    async saveFixedCommitment(commitment) {
+      bucket.fixedCommitments.set(`${commitment.studentId}:${commitment.id}`, clone(commitment));
+    },
+    async deleteFixedCommitment(_ownerUid, studentId, commitmentId) {
+      bucket.fixedCommitments.delete(`${studentId}:${commitmentId}`);
+    },
     async saveAuditEvent(event) {
       bucket.audits.set(`${event.studentId}:${event.id}`, clone(event));
     },
@@ -269,6 +291,7 @@ export class StudentBudgetRepository {
         savings: new Map(Array.from(bucket.savings.entries()).map(([k, v]) => [k, clone(v)])),
         recurringRules: new Map(Array.from(bucket.recurringRules.entries()).map(([k, v]) => [k, clone(v)])),
         savingsGoals: new Map(Array.from(bucket.savingsGoals.entries()).map(([k, v]) => [k, clone(v)])),
+        fixedCommitments: new Map(Array.from(bucket.fixedCommitments.entries()).map(([k, v]) => [k, clone(v)])),
         allowanceLink: bucket.allowanceLink ? clone(bucket.allowanceLink) : null,
         audits: new Map(Array.from(bucket.audits.entries()).map(([k, v]) => [k, clone(v)])),
         idempotency: new Map(Array.from(bucket.idempotency.entries()).map(([k, v]) => [k, clone(v)])),
@@ -381,6 +404,20 @@ export class StudentBudgetRepository {
         },
         async saveAllowanceLink(link) {
           tx.set(userRef.collection('student_budget_settings').doc('allowance_link'), link);
+        },
+        async getFixedCommitment(_uid, studentId, commitmentId) {
+          const snap = await tx.get(profileCol.doc(studentId).collection('fixed_commitments').doc(commitmentId));
+          return snap.exists ? (snap.data() as StudentFixedCommitment) : null;
+        },
+        async listFixedCommitments(_uid, studentId) {
+          const snap = await tx.get(profileCol.doc(studentId).collection('fixed_commitments'));
+          return snap.docs.map((d) => d.data() as StudentFixedCommitment);
+        },
+        async saveFixedCommitment(commitment) {
+          tx.set(profileCol.doc(commitment.studentId).collection('fixed_commitments').doc(commitment.id), commitment);
+        },
+        async deleteFixedCommitment(_uid, studentId, commitmentId) {
+          tx.delete(profileCol.doc(studentId).collection('fixed_commitments').doc(commitmentId));
         },
         async saveAuditEvent(event) {
           tx.set(profileCol.doc(event.studentId).collection('audit_events').doc(event.id), event);

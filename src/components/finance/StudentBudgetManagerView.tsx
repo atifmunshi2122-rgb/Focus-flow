@@ -14,7 +14,7 @@ import {
   setLocalAllowanceLinkFlag,
 } from '../../lib/studentBudgetAllowanceAdapter.ts';
 import type { CurrencyCode } from '../../types/index.ts';
-import type { StudentAllowanceLink, StudentDashboardSummary } from '../../types/studentBudget.ts';
+import type { StudentAllowanceLink, StudentBudgetMode, StudentDashboardSummary } from '../../types/studentBudget.ts';
 import { FundingAndReceiptsPanel } from './student-budget/FundingAndReceiptsPanel.tsx';
 import { PeriodsAndExpensesPanel } from './student-budget/PeriodsAndExpensesPanel.tsx';
 import { RecurringAndForecastPanel } from './student-budget/RecurringAndForecastPanel.tsx';
@@ -40,7 +40,10 @@ export const StudentBudgetManagerView: React.FC = () => {
   const [showAddForm, setShowAddForm] = useState(false);
   const [newName, setNewName] = useState('');
   const [newCurrency, setNewCurrency] = useState<CurrencyCode>('INR');
+  const [newBudgetMode, setNewBudgetMode] = useState<StudentBudgetMode>('monthly_allocation');
+  const [newDurationMonths, setNewDurationMonths] = useState<number>(3);
   const [newNotes, setNewNotes] = useState('');
+  const [pendingModeSwitch, setPendingModeSwitch] = useState<StudentBudgetMode | null>(null);
   const [creating, setCreating] = useState(false);
 
   const loadProfiles = useCallback(async (keepId?: string | null, silent = false) => {
@@ -88,7 +91,7 @@ export const StudentBudgetManagerView: React.FC = () => {
       .getAllowanceLink()
       .then(({ link }) => {
         setAllowanceLink(link);
-        setLocalAllowanceLinkFlag(Boolean(link?.connected));
+        setLocalAllowanceLinkFlag(Boolean(link?.connected), link?.currencyCode);
       })
       .catch(() => {
         // non-fatal
@@ -111,6 +114,9 @@ export const StudentBudgetManagerView: React.FC = () => {
         displayName: newName.trim(),
         currencyCode: newCurrency,
         timezone: 'Asia/Kolkata',
+        budgetMode: newBudgetMode,
+        planningDurationMonths: newDurationMonths,
+        planningStartMonth: currentMonth,
         notes: newNotes.trim() || undefined,
       });
       setNewName('');
@@ -184,10 +190,10 @@ export const StudentBudgetManagerView: React.FC = () => {
         <div>
           <div className="flex items-center gap-2">
             <h3 className="text-base font-extrabold text-[var(--ff-text-primary)]">Student Budget Manager</h3>
-            <ThemeBadge tone="accent">Separate Ledger</ThemeBadge>
+            <ThemeBadge tone="accent">Personal Financial Plan</ThemeBadge>
           </div>
           <p className="text-xs text-[var(--ff-text-secondary)]">
-            Manage multiple students with distinct payment cycles (monthly, quarterly, custom). Student Budget Manager records are separate from your main Finance transactions.
+            Manage money received, college fees &amp; fixed commitments, monthly/daily spending limits, carry-forward, and personal savings.
           </p>
         </div>
         <ThemeButton variant="primary" size="sm" onClick={() => setShowAddForm((v) => !v)}>
@@ -203,10 +209,10 @@ export const StudentBudgetManagerView: React.FC = () => {
 
       {showAddForm && (
         <ThemeCard className="p-4 space-y-3">
-          <h4 className="text-sm font-bold text-[var(--ff-text-primary)]">New Student Profile</h4>
-          <form onSubmit={handleAddStudent} className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+          <h4 className="text-sm font-bold text-[var(--ff-text-primary)]">Create Financial Plan</h4>
+          <form onSubmit={handleAddStudent} className="grid grid-cols-1 sm:grid-cols-5 gap-2">
             <ThemeInput
-              placeholder="Student name (e.g. Student A)"
+              placeholder="Student name (e.g. My Plan or Student A)"
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
             />
@@ -220,11 +226,24 @@ export const StudentBudgetManagerView: React.FC = () => {
               <option value="EUR">EUR (€)</option>
               <option value="GBP">GBP (£)</option>
             </select>
-            <ThemeInput
-              placeholder="Optional education note"
-              value={newNotes}
-              onChange={(e) => setNewNotes(e.target.value)}
-            />
+            <select
+              value={newBudgetMode}
+              onChange={(e) => setNewBudgetMode(e.target.value as StudentBudgetMode)}
+              className="rounded-lg bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] px-2.5 py-2 text-xs text-[var(--ff-text-primary)]"
+            >
+              <option value="monthly_allocation">Mode B: Monthly Allocation</option>
+              <option value="full_balance">Mode A: Full Balance Tracking</option>
+            </select>
+            <select
+              value={newDurationMonths}
+              onChange={(e) => setNewDurationMonths(Number(e.target.value))}
+              className="rounded-lg bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] px-2.5 py-2 text-xs text-[var(--ff-text-primary)]"
+            >
+              <option value={3}>3 Months</option>
+              <option value={6}>6 Months</option>
+              <option value={9}>9 Months</option>
+              <option value={12}>12 Months</option>
+            </select>
             <ThemeButton type="submit" variant="primary" size="sm" disabled={creating}>
               {creating ? 'Creating...' : 'Create Student'}
             </ThemeButton>
@@ -358,6 +377,95 @@ export const StudentBudgetManagerView: React.FC = () => {
                 <div className="space-y-4">
                   <ThemeCard className="p-3.5 space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="font-bold text-[var(--ff-text-primary)]">Planning Mode:</span>
+                        <ThemeBadge tone="accent">
+                          {report.planningMetrics.budgetMode === 'full_balance'
+                            ? 'Mode A — Full Balance Tracking'
+                            : 'Mode B — Monthly Allocation'}
+                        </ThemeBadge>
+                        <span className="text-[var(--ff-text-secondary)]">
+                          {report.planningMetrics.planningDurationMonths}m · Ends {report.planningMetrics.planningEndDate} ({report.planningMetrics.remainingDaysInPlan} days left)
+                        </span>
+                      </div>
+                      <ThemeButton
+                        size="sm"
+                        variant="secondary"
+                        onClick={() =>
+                          setPendingModeSwitch(
+                            report.planningMetrics.budgetMode === 'full_balance'
+                              ? 'monthly_allocation'
+                              : 'full_balance'
+                          )
+                        }
+                      >
+                        Switch to{' '}
+                        {report.planningMetrics.budgetMode === 'full_balance'
+                          ? 'Monthly Allocation'
+                          : 'Full Balance Tracking'}
+                      </ThemeButton>
+                    </div>
+                    {pendingModeSwitch && (
+                      <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs space-y-2">
+                        <p className="text-amber-200">
+                          Confirm switching to{' '}
+                          <strong>
+                            {pendingModeSwitch === 'full_balance'
+                              ? 'Full Balance Tracking (Mode A)'
+                              : 'Monthly Allocation (Mode B)'}
+                          </strong>
+                          ? All historical expenses, receipts, savings, and closed periods remain intact; only future spending guidance updates.
+                        </p>
+                        <div className="flex gap-2">
+                          <ThemeButton
+                            size="sm"
+                            variant="primary"
+                            onClick={async () => {
+                              await studentBudgetApi.setBudgetMode(report.summary.student.id, {
+                                budgetMode: pendingModeSwitch,
+                              });
+                              setPendingModeSwitch(null);
+                              await refreshSelected(report.summary.student.id);
+                            }}
+                          >
+                            Confirm Mode Switch
+                          </ThemeButton>
+                          <ThemeButton size="sm" variant="secondary" onClick={() => setPendingModeSwitch(null)}>
+                            Cancel
+                          </ThemeButton>
+                        </div>
+                      </div>
+                    )}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs pt-1">
+                      <div>
+                        <span className="text-[var(--ff-text-secondary)]">Available Discretionary: </span>
+                        <strong className="text-emerald-400">
+                          {formatCurrency(report.planningMetrics.availableDiscretionaryMinor, report.summary.student.currencyCode)}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-[var(--ff-text-secondary)]">Unpaid Commitments: </span>
+                        <strong className="text-amber-300">
+                          {formatCurrency(report.planningMetrics.unpaidCommitmentsMinor, report.summary.student.currencyCode)}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-[var(--ff-text-secondary)]">Recommended Monthly: </span>
+                        <strong className="text-cyan-400">
+                          {formatCurrency(report.planningMetrics.recommendedMonthlyMinor, report.summary.student.currencyCode)}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-[var(--ff-text-secondary)]">Recommended Daily: </span>
+                        <strong className="text-cyan-400">
+                          {formatCurrency(report.planningMetrics.recommendedDailyMinor, report.summary.student.currencyCode)}/day
+                        </strong>
+                      </div>
+                    </div>
+                  </ThemeCard>
+
+                  <ThemeCard className="p-3.5 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-xs font-bold text-[var(--ff-text-primary)]">
                           Monthly Allowance Integration
@@ -399,10 +507,13 @@ export const StudentBudgetManagerView: React.FC = () => {
                             disabled={linkingAllowance}
                             onClick={async () => {
                               setLinkingAllowance(true);
+                              setErrMsg(null);
                               try {
                                 const { link } = await studentBudgetApi.disconnectAllowanceLink();
                                 setAllowanceLink(link);
-                                setLocalAllowanceLinkFlag(false);
+                                setLocalAllowanceLinkFlag(false, null);
+                              } catch (err) {
+                                setErrMsg(err instanceof Error ? err.message : 'Failed to disconnect Monthly Allowance');
                               } finally {
                                 setLinkingAllowance(false);
                               }
@@ -417,10 +528,13 @@ export const StudentBudgetManagerView: React.FC = () => {
                             disabled={linkingAllowance || report.summary.student.status === 'archived'}
                             onClick={async () => {
                               setLinkingAllowance(true);
+                              setErrMsg(null);
                               try {
                                 const { link } = await studentBudgetApi.connectAllowanceLink(report.summary.student.id);
                                 setAllowanceLink(link);
-                                setLocalAllowanceLinkFlag(true);
+                                setLocalAllowanceLinkFlag(true, link.currencyCode);
+                              } catch (err) {
+                                setErrMsg(err instanceof Error ? err.message : 'Failed to connect Monthly Allowance');
                               } finally {
                                 setLinkingAllowance(false);
                               }
@@ -568,6 +682,7 @@ export const StudentBudgetManagerView: React.FC = () => {
                   currencyCode={report.summary.student.currencyCode}
                   activePlan={report.summary.activePlan}
                   receipts={report.receipts}
+                  commitments={report.commitments}
                   defaultMonthKey={currentMonth}
                   defaultDate={today}
                   onCreatePlan={async (payload) => {
@@ -578,6 +693,21 @@ export const StudentBudgetManagerView: React.FC = () => {
                   onRecordReceipt={async (payload) => {
                     const id = report.summary.student.id;
                     await studentBudgetApi.recordReceipt(id, payload);
+                    await refreshSelected(id);
+                  }}
+                  onCreateCommitment={async (payload) => {
+                    const id = report.summary.student.id;
+                    await studentBudgetApi.createCommitment(id, payload);
+                    await refreshSelected(id);
+                  }}
+                  onPayCommitment={async (commitmentId, paidDate) => {
+                    const id = report.summary.student.id;
+                    await studentBudgetApi.payCommitment(id, commitmentId, paidDate);
+                    await refreshSelected(id);
+                  }}
+                  onDeleteCommitment={async (commitmentId) => {
+                    const id = report.summary.student.id;
+                    await studentBudgetApi.deleteCommitment(id, commitmentId);
                     await refreshSelected(id);
                   }}
                 />
@@ -657,6 +787,7 @@ export const StudentBudgetManagerView: React.FC = () => {
                 <SavingsAndHistoryPanel
                   currencyCode={report.summary.student.currencyCode}
                   savingsBalanceMinor={report.summary.savingsBalanceMinor}
+                  isAllowanceLinked={Boolean(allowanceLink?.connected && allowanceLink.studentId === report.summary.student.id)}
                   summary={report.summary}
                   periods={report.periods}
                   receipts={report.receipts}

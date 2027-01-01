@@ -8,6 +8,7 @@ import type {
   FundingReceipt,
   OneTimeExpenseItem,
   StudentAllocationMode,
+  StudentFixedCommitment,
   StudentFundingCadence,
 } from '../../../types/studentBudget.ts';
 
@@ -16,6 +17,7 @@ interface Props {
   currencyCode: CurrencyCode;
   activePlan: FundingPlan | null;
   receipts: FundingReceipt[];
+  commitments?: StudentFixedCommitment[];
   defaultMonthKey: string;
   defaultDate: string;
   onCreatePlan: (payload: {
@@ -41,6 +43,16 @@ interface Props {
     sourceLabel?: string;
     note?: string;
   }) => Promise<void>;
+  onCreateCommitment?: (payload: {
+    title: string;
+    categoryName: string;
+    amountMinor: number;
+    currencyCode: CurrencyCode;
+    kind: 'one_time' | 'recurring';
+    dueDate: string;
+  }) => Promise<void>;
+  onPayCommitment?: (commitmentId: string, paidDate: string) => Promise<void>;
+  onDeleteCommitment?: (commitmentId: string) => Promise<void>;
 }
 
 const CADENCE_DEFAULT_MONTHS: Record<Exclude<StudentFundingCadence, 'custom'>, number> = {
@@ -54,11 +66,21 @@ export const FundingAndReceiptsPanel: React.FC<Props> = ({
   currencyCode,
   activePlan,
   receipts,
+  commitments = [],
   defaultMonthKey,
   defaultDate,
   onCreatePlan,
   onRecordReceipt,
+  onCreateCommitment,
+  onPayCommitment,
+  onDeleteCommitment,
 }) => {
+  const [cmtTitle, setCmtTitle] = useState('');
+  const [cmtCategory, setCmtCategory] = useState('College Fees');
+  const [cmtAmount, setCmtAmount] = useState('');
+  const [cmtKind, setCmtKind] = useState<'one_time' | 'recurring'>('one_time');
+  const [cmtDueDate, setCmtDueDate] = useState(defaultDate);
+  const [savingCmt, setSavingCmt] = useState(false);
   const [cadence, setCadence] = useState<StudentFundingCadence>(activePlan?.cadence ?? 'quarterly');
   const [customMonths, setCustomMonths] = useState<number>(activePlan?.coverageMonths ?? 3);
   const [plannedMonthlyRupees, setPlannedMonthlyRupees] = useState<string>(
@@ -425,6 +447,129 @@ export const FundingAndReceiptsPanel: React.FC<Props> = ({
           </div>
         )}
       </ThemeCard>
+
+      {onCreateCommitment && (
+        <ThemeCard className="p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="text-sm font-bold text-[var(--ff-text-primary)]">
+                Fixed Commitments (Fees, Hostel, Tuition &amp; Bills)
+              </h4>
+              <p className="text-xs text-[var(--ff-text-secondary)]">
+                Unpaid commitments reserve funds from your discretionary balance without counting as already spent until marked paid.
+              </p>
+            </div>
+            <ThemeBadge tone="warning">
+              Unpaid: {formatCurrency(commitments.filter((c) => c.status === 'unpaid').reduce((s, c) => s + c.amountMinor, 0), currencyCode)}
+            </ThemeBadge>
+          </div>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setErrMsg(null);
+              const minor = Math.round(Number(cmtAmount) * 100);
+              if (!cmtTitle.trim() || !Number.isSafeInteger(minor) || minor <= 0) {
+                setErrMsg('Commitment title and positive amount are required.');
+                return;
+              }
+              setSavingCmt(true);
+              try {
+                await onCreateCommitment({
+                  title: cmtTitle.trim(),
+                  categoryName: cmtCategory,
+                  amountMinor: minor,
+                  currencyCode,
+                  kind: cmtKind,
+                  dueDate: cmtDueDate,
+                });
+                setCmtTitle('');
+                setCmtAmount('');
+              } catch (err) {
+                setErrMsg(err instanceof Error ? err.message : 'Failed to add commitment');
+              } finally {
+                setSavingCmt(false);
+              }
+            }}
+            className="grid grid-cols-1 sm:grid-cols-6 gap-2"
+          >
+            <ThemeInput
+              placeholder="Title (e.g. Hostel Fee)"
+              value={cmtTitle}
+              onChange={(e) => setCmtTitle(e.target.value)}
+            />
+            <select
+              value={cmtCategory}
+              onChange={(e) => setCmtCategory(e.target.value)}
+              className="rounded-lg bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] px-2.5 py-2 text-xs text-[var(--ff-text-primary)]"
+            >
+              <option value="College Fees">College Fees</option>
+              <option value="Hostel & Rent">Hostel &amp; Rent</option>
+              <option value="Tuition">Tuition</option>
+              <option value="Utilities">Electricity / Water</option>
+              <option value="Internet & Mobile">Internet &amp; Mobile</option>
+              <option value="Other">Other</option>
+            </select>
+            <ThemeInput
+              type="number"
+              step="0.01"
+              placeholder={`Amount (${currencyCode})`}
+              value={cmtAmount}
+              onChange={(e) => setCmtAmount(e.target.value)}
+            />
+            <select
+              value={cmtKind}
+              onChange={(e) => setCmtKind(e.target.value as 'one_time' | 'recurring')}
+              className="rounded-lg bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] px-2.5 py-2 text-xs text-[var(--ff-text-primary)]"
+            >
+              <option value="one_time">One-Time</option>
+              <option value="recurring">Recurring</option>
+            </select>
+            <ThemeInput type="date" value={cmtDueDate} onChange={(e) => setCmtDueDate(e.target.value)} />
+            <ThemeButton type="submit" variant="primary" size="sm" disabled={savingCmt}>
+              {savingCmt ? 'Adding...' : 'Add Commitment'}
+            </ThemeButton>
+          </form>
+
+          {commitments.length > 0 && (
+            <div className="space-y-1.5">
+              {commitments.map((c) => (
+                <div
+                  key={c.id}
+                  className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-[var(--ff-surface-elevated)] text-xs"
+                >
+                  <div>
+                    <span className="font-semibold text-[var(--ff-text-primary)]">{c.title}</span>{' '}
+                    ({c.categoryName}) · {formatCurrency(c.amountMinor, c.currencyCode)} · Due {c.dueDate}{' '}
+                    <ThemeBadge tone={c.status === 'paid' ? 'success' : 'warning'}>{c.status}</ThemeBadge>
+                  </div>
+                  {c.status === 'unpaid' && (
+                    <div className="flex gap-1.5">
+                      {onPayCommitment && (
+                        <ThemeButton
+                          size="sm"
+                          variant="primary"
+                          onClick={() => void onPayCommitment(c.id, defaultDate)}
+                        >
+                          Mark Paid
+                        </ThemeButton>
+                      )}
+                      {onDeleteCommitment && (
+                        <ThemeButton
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => void onDeleteCommitment(c.id)}
+                        >
+                          Remove
+                        </ThemeButton>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </ThemeCard>
+      )}
     </div>
   );
 };
