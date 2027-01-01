@@ -453,6 +453,19 @@ export interface FinanceSummaryData {
   fixedExpensesPaise: number;
   variableExpensesPaise: number;
   remainingBalancePaise: number;
+  cashInPaise?: number;
+  cashOutPaise?: number;
+  ordinarySpendingPaise?: number;
+  loanSummary?: {
+    totalBorrowedPrincipalPaise: number;
+    totalRepaidPrincipalPaise: number;
+    totalInterestPaidPaise: number;
+    outstandingBorrowedPaise: number;
+    totalLentPrincipalPaise: number;
+    totalRecoveredPrincipalPaise: number;
+    outstandingLentPaise: number;
+    ordinarySpendingPaise: number;
+  };
   totalPaidAmountPaise: number;
   totalUnpaidAmountPaise: number;
   paidBillsCount: number;

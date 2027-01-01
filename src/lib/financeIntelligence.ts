@@ -4,6 +4,7 @@ import type {
   UserSettings,
 } from '../types/index.ts';
 import { DEFAULT_TIMEZONE, getTodayDateString } from './dateTime.ts';
+import { getOrdinarySpendingPaise } from './loanClassificationEngine.ts';
 
 export interface CategoryComparison {
   name: string;
@@ -91,8 +92,8 @@ export function computeSpendingInsights(input: {
   const thisMonthExpenses = activeExpenses.filter((e) => e.date.startsWith(currentMonthKey));
   const lastMonthExpenses = activeExpenses.filter((e) => e.date.startsWith(prevMonthKey));
 
-  const thisMonthExpensesPaise = thisMonthExpenses.reduce((sum, e) => sum + e.amountPaise, 0);
-  const lastMonthExpensesPaise = lastMonthExpenses.reduce((sum, e) => sum + e.amountPaise, 0);
+  const thisMonthExpensesPaise = thisMonthExpenses.reduce((sum, e) => sum + getOrdinarySpendingPaise(e), 0);
+  const lastMonthExpensesPaise = lastMonthExpenses.reduce((sum, e) => sum + getOrdinarySpendingPaise(e), 0);
 
   let monthOverMonthPctChange = 0;
   if (lastMonthExpensesPaise > 0) {
@@ -104,8 +105,10 @@ export function computeSpendingInsights(input: {
   // Category breakdown for this month
   const categoryTotals: Record<string, number> = {};
   for (const exp of thisMonthExpenses) {
+    const ordinaryPaise = getOrdinarySpendingPaise(exp);
+    if (ordinaryPaise <= 0) continue;
     const catName = exp.categoryName || exp.categoryId || 'General';
-    categoryTotals[catName] = (categoryTotals[catName] || 0) + exp.amountPaise;
+    categoryTotals[catName] = (categoryTotals[catName] || 0) + ordinaryPaise;
   }
 
   let topCategory: SpendingInsightsResult['topCategory'] = null;
@@ -120,8 +123,10 @@ export function computeSpendingInsights(input: {
   // Category breakdown for previous month to detect growth
   const prevCategoryTotals: Record<string, number> = {};
   for (const exp of lastMonthExpenses) {
+    const ordinaryPaise = getOrdinarySpendingPaise(exp);
+    if (ordinaryPaise <= 0) continue;
     const catName = exp.categoryName || exp.categoryId || 'General';
-    prevCategoryTotals[catName] = (prevCategoryTotals[catName] || 0) + exp.amountPaise;
+    prevCategoryTotals[catName] = (prevCategoryTotals[catName] || 0) + ordinaryPaise;
   }
 
   const increasingCategories: CategoryComparison[] = [];
@@ -144,9 +149,11 @@ export function computeSpendingInsights(input: {
   // Weekday distribution (this month)
   const weekdayTotals = [0, 0, 0, 0, 0, 0, 0];
   for (const exp of thisMonthExpenses) {
+    const ordinaryPaise = getOrdinarySpendingPaise(exp);
+    if (ordinaryPaise <= 0) continue;
     const d = new Date(exp.date + 'T00:00:00');
     const dayOfWeek = d.getDay();
-    weekdayTotals[dayOfWeek] += exp.amountPaise;
+    weekdayTotals[dayOfWeek] += ordinaryPaise;
   }
 
   let highestWeekday: SpendingInsightsResult['highestWeekday'] = null;
@@ -170,7 +177,9 @@ export function computeSpendingInsights(input: {
   // Day-by-day totals in current month
   const dayTotals: Record<string, number> = {};
   for (const exp of thisMonthExpenses) {
-    dayTotals[exp.date] = (dayTotals[exp.date] || 0) + exp.amountPaise;
+    const ordinaryPaise = getOrdinarySpendingPaise(exp);
+    if (ordinaryPaise <= 0) continue;
+    dayTotals[exp.date] = (dayTotals[exp.date] || 0) + ordinaryPaise;
   }
   const dayEntries = Object.entries(dayTotals);
   dayEntries.sort((a, b) => b[1] - a[1]);
@@ -189,11 +198,11 @@ export function computeSpendingInsights(input: {
   const todayExpenses = activeExpenses.filter((e) => e.date === todayStr);
   const yesterdayExpenses = activeExpenses.filter((e) => e.date === yesterdayStr);
 
-  const todayPaise = todayExpenses.reduce((s, e) => s + e.amountPaise, 0);
+  const todayPaise = todayExpenses.reduce((s, e) => s + getOrdinarySpendingPaise(e), 0);
   const todayVariablePaise = todayExpenses
     .filter((e) => e.type !== 'fixed' && !e.billId)
-    .reduce((s, e) => s + e.amountPaise, 0);
-  const yesterdayPaise = yesterdayExpenses.reduce((s, e) => s + e.amountPaise, 0);
+    .reduce((s, e) => s + getOrdinarySpendingPaise(e), 0);
+  const yesterdayPaise = yesterdayExpenses.reduce((s, e) => s + getOrdinarySpendingPaise(e), 0);
 
   // Daily limit (excludes fixed obligations & bill payments)
   const daysInMonth = new Date(currY, currM, 0).getDate();
@@ -220,7 +229,7 @@ export function computeSpendingInsights(input: {
   const sevenDaysAgoStr = sevenDaysAgo.toISOString().slice(0, 10);
 
   const weekExpenses = activeExpenses.filter((e) => e.date >= sevenDaysAgoStr && e.date <= todayStr);
-  const weekPaise = weekExpenses.reduce((s, e) => s + e.amountPaise, 0);
+  const weekPaise = weekExpenses.reduce((s, e) => s + getOrdinarySpendingPaise(e), 0);
 
   const configuredWeeklyLimit = settings?.weeklySpendingLimitPaise || 0;
   const effectiveWeeklyLimit =

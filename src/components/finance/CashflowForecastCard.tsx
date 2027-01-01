@@ -3,6 +3,7 @@ import { CalendarClock, TrendingDown, Repeat, CreditCard } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { formatCurrency } from '../../lib/currency.ts';
 import { DEFAULT_TIMEZONE, addDays, getTodayDateString } from '../../lib/dateTime.ts';
+import { computeHistoryAwareDailyBurn } from '../../lib/loanClassificationEngine.ts';
 import type { Bill, ExpenseTransaction, SubscriptionPlan } from '../../types/index.ts';
 import { ThemeCard, ThemeBadge } from '../ui/ThemePrimitives.tsx';
 
@@ -34,11 +35,8 @@ export const CashflowForecastCard: React.FC<CashflowForecastCardProps> = ({
     );
     const upcomingSubsPaise = activeSubs.reduce((s, sub) => s + sub.amountPaise, 0);
 
-    const recentVarExpenses = expenses.filter(
-      (e) => !e.deletedAt && e.type !== 'fixed' && e.date >= past30 && e.date <= todayStr
-    );
-    const recentVarTotal = recentVarExpenses.reduce((s, e) => s + e.amountPaise, 0);
-    const avgDailyVarPaise = Math.round(recentVarTotal / 30);
+    const burn = computeHistoryAwareDailyBurn(expenses, todayStr, past30, 30);
+    const avgDailyVarPaise = burn.avgDailyVariableBurnPaise;
     const projectedVar30Paise = avgDailyVarPaise * 30;
 
     const totalProjectedOutflowPaise = upcomingBillsPaise + upcomingSubsPaise + projectedVar30Paise;
@@ -54,6 +52,8 @@ export const CashflowForecastCard: React.FC<CashflowForecastCardProps> = ({
       projectedVar30Paise,
       totalProjectedOutflowPaise,
       projectedHeadroomPaise,
+      observedSpanDays: burn.observedSpanDays,
+      historyConfidence: burn.confidence,
     };
   }, [bills, subscriptions, expenses, todayStr, horizon30, past30, settings?.monthlyBudgetPaise]);
 
@@ -108,7 +108,7 @@ export const CashflowForecastCard: React.FC<CashflowForecastCardProps> = ({
             {formatCurrency(forecast.projectedVar30Paise, currency)}
           </div>
           <span className="text-[10px] text-[var(--ff-text-muted)]">
-            ~{formatCurrency(forecast.avgDailyVarPaise, currency)}/day avg (last 30d)
+            ~{formatCurrency(forecast.avgDailyVarPaise, currency)}/day avg ({forecast.observedSpanDays > 0 ? `${forecast.observedSpanDays}d history` : 'no spend history'}{forecast.historyConfidence === 'insufficient' || forecast.historyConfidence === 'low' ? ' · low confidence' : ''})
           </span>
         </div>
       </div>

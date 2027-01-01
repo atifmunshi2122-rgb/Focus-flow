@@ -261,7 +261,7 @@ export const BudgetSavingsManager: React.FC<{ showBudgets?: boolean; showSavings
   };
 
   const monthlyCapPaise = settings?.monthlyBudgetPaise || 0;
-  const spentThisMonthPaise = summary?.totalExpensePaise || 0;
+  const spentThisMonthPaise = summary?.ordinarySpendingPaise ?? summary?.totalExpensePaise ?? 0;
   const budgetPct =
     monthlyCapPaise > 0 ? Math.round((spentThisMonthPaise / monthlyCapPaise) * 100) : 0;
   const warnThreshold = settings?.notificationPrefs?.budgetWarningPercent || 80;

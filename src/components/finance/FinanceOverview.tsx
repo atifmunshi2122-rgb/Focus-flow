@@ -162,15 +162,15 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
       const cat = exp.categoryName || exp.categoryId || 'General';
       map.set(cat, (map.get(cat) || 0) + spendPaise);
     }
-    const total = summary?.totalExpensePaise || 1;
+    const ordinaryTotal = Array.from(map.values()).reduce((sum, v) => sum + v, 0) || 1;
     return Array.from(map.entries())
       .map(([name, amountPaise]) => ({
         name,
         amountPaise,
-        percentage: Math.round((amountPaise / total) * 100),
+        percentage: Math.round((amountPaise / ordinaryTotal) * 100),
       }))
       .sort((a, b) => b.amountPaise - a.amountPaise);
-  }, [filteredExpenses, summary]);
+  }, [filteredExpenses]);
 
   const incomeCategoryBreakdown = useMemo(() => {
     const map = new Map<string, number>();

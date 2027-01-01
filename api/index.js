@@ -28039,6 +28039,102 @@ focusRouter.delete("/habits/:id", asyncHandler(async (req, res) => {
   }
 }));
 
+// src/lib/loanClassificationEngine.ts
+function getCashMovementPaise(tx) {
+  const amount = Math.max(0, Math.round(tx.amountPaise || 0));
+  const kind = resolveTransactionKind(tx);
+  if (kind === "money_borrowed" || kind === "loan_recovery") {
+    return { cashInPaise: amount, cashOutPaise: 0 };
+  }
+  return { cashInPaise: 0, cashOutPaise: amount };
+}
+function computePeriodFinancialBreakdown(transactions, incomes) {
+  const earnedIncomePaise = incomes.filter((i) => !i.deletedAt).reduce((acc, i) => acc + Math.max(0, Math.round(i.amountPaise || 0)), 0);
+  let loanCashInPaise = 0;
+  let totalCashOutPaise = 0;
+  let fixedOrdinarySpendingPaise = 0;
+  let variableOrdinarySpendingPaise = 0;
+  for (const tx of transactions) {
+    if (tx.deletedAt) continue;
+    const { cashInPaise, cashOutPaise } = getCashMovementPaise(tx);
+    loanCashInPaise += cashInPaise;
+    totalCashOutPaise += cashOutPaise;
+    const ordinaryPaise = getOrdinarySpendingPaise(tx);
+    if (ordinaryPaise > 0) {
+      if (tx.type === "fixed") {
+        fixedOrdinarySpendingPaise += ordinaryPaise;
+      } else {
+        variableOrdinarySpendingPaise += ordinaryPaise;
+      }
+    }
+  }
+  const loanSummary = computeLoanSummary(transactions);
+  const totalCashInPaise = earnedIncomePaise + loanCashInPaise;
+  const netCashBalancePaise = totalCashInPaise - totalCashOutPaise;
+  return {
+    earnedIncomePaise,
+    loanCashInPaise,
+    totalCashInPaise,
+    totalCashOutPaise,
+    netCashBalancePaise,
+    ordinarySpendingPaise: fixedOrdinarySpendingPaise + variableOrdinarySpendingPaise,
+    fixedOrdinarySpendingPaise,
+    variableOrdinarySpendingPaise,
+    loanSummary
+  };
+}
+function resolveTransactionKind(tx) {
+  return tx.transactionKind ?? "expense";
+}
+function getOrdinarySpendingPaise(tx) {
+  const amount = Math.max(0, Math.round(tx.amountPaise || 0));
+  const kind = resolveTransactionKind(tx);
+  if (kind === "expense") return amount;
+  if (kind === "loan_repayment") {
+    const interest = Math.max(0, Math.round(tx.interestPaise ?? 0));
+    return Math.min(amount, interest);
+  }
+  return 0;
+}
+function computeLoanSummary(transactions) {
+  let totalBorrowedPrincipalPaise = 0;
+  let totalRepaidPrincipalPaise = 0;
+  let totalInterestPaidPaise = 0;
+  let totalLentPrincipalPaise = 0;
+  let totalRecoveredPrincipalPaise = 0;
+  let ordinarySpendingPaise = 0;
+  for (const tx of transactions) {
+    if (!tx || tx.deletedAt) continue;
+    const amount = Math.max(0, Math.round(tx.amountPaise || 0));
+    const kind = resolveTransactionKind(tx);
+    if (kind === "money_borrowed") {
+      totalBorrowedPrincipalPaise += Math.max(0, Math.round(tx.principalPaise ?? amount));
+    } else if (kind === "loan_repayment") {
+      const interest = Math.min(amount, Math.max(0, Math.round(tx.interestPaise ?? 0)));
+      const principal = Math.max(0, Math.round(tx.principalPaise ?? amount - interest));
+      totalRepaidPrincipalPaise += principal;
+      totalInterestPaidPaise += interest;
+      ordinarySpendingPaise += interest;
+    } else if (kind === "money_lent") {
+      totalLentPrincipalPaise += Math.max(0, Math.round(tx.principalPaise ?? amount));
+    } else if (kind === "loan_recovery") {
+      totalRecoveredPrincipalPaise += Math.max(0, Math.round(tx.principalPaise ?? amount));
+    } else {
+      ordinarySpendingPaise += amount;
+    }
+  }
+  return {
+    totalBorrowedPrincipalPaise,
+    totalRepaidPrincipalPaise,
+    totalInterestPaidPaise,
+    outstandingBorrowedPaise: Math.max(0, totalBorrowedPrincipalPaise - totalRepaidPrincipalPaise),
+    totalLentPrincipalPaise,
+    totalRecoveredPrincipalPaise,
+    outstandingLentPaise: Math.max(0, totalLentPrincipalPaise - totalRecoveredPrincipalPaise),
+    ordinarySpendingPaise
+  };
+}
+
 // server/services/studentBudgetService.ts
 init_smartNotificationService();
 import crypto15 from "node:crypto";
@@ -30828,10 +30924,11 @@ financeRouter.get("/finance/summary", (req, res) => {
   const expenses = db.expenseTransactions.filter(
     (exp) => exp.userId === userId && !exp.deletedAt && exp.date >= startDateStr && exp.date <= endDateStr
   );
-  const totalExpensePaise = expenses.reduce((acc, exp) => acc + exp.amountPaise, 0);
-  const fixedExpensesPaise = expenses.filter((e) => e.type === "fixed").reduce((acc, e) => acc + e.amountPaise, 0);
-  const variableExpensesPaise = expenses.filter((e) => e.type === "variable").reduce((acc, e) => acc + e.amountPaise, 0);
-  const remainingBalancePaise = totalIncomePaise - totalExpensePaise;
+  const breakdown = computePeriodFinancialBreakdown(expenses, incomes);
+  const totalExpensePaise = breakdown.ordinarySpendingPaise;
+  const fixedExpensesPaise = breakdown.fixedOrdinarySpendingPaise;
+  const variableExpensesPaise = breakdown.variableOrdinarySpendingPaise;
+  const remainingBalancePaise = breakdown.netCashBalancePaise;
   const bills = db.bills.filter(
     (b) => b.userId === userId && !b.deletedAt && b.dueDate >= startDateStr && b.dueDate <= endDateStr
   );
@@ -30841,6 +30938,8 @@ financeRouter.get("/finance/summary", (req, res) => {
   const totalUnpaidAmountPaise = unpaidBills.reduce((acc, b) => acc + b.amountPaise, 0);
   const categoryMap = {};
   for (const exp of expenses) {
+    const ordinaryPaise = getOrdinarySpendingPaise(exp);
+    if (ordinaryPaise <= 0) continue;
     const cat = db.categories.find(
       (c) => c.id === exp.categoryId && (c.userId === userId || c.userId === "usr_atif_default")
     );
@@ -30850,7 +30949,7 @@ financeRouter.get("/finance/summary", (req, res) => {
     if (!categoryMap[catId]) {
       categoryMap[catId] = { categoryId: catId, name: catName, color: catColor, amountPaise: 0 };
     }
-    categoryMap[catId].amountPaise += exp.amountPaise;
+    categoryMap[catId].amountPaise += ordinaryPaise;
   }
   const categoryBreakdown = Object.values(categoryMap).sort((a, b) => b.amountPaise - a.amountPaise);
   const monthlyTrend = [];
@@ -30866,7 +30965,7 @@ financeRouter.get("/finance/summary", (req, res) => {
     const key = `${y}-${String(mo).padStart(2, "0")}`;
     const label = `${monthNames[mo - 1]} ${String(y).slice(-2)}`;
     const mInc = db.incomeTransactions.filter((inc) => inc.userId === userId && !inc.deletedAt && inc.date.startsWith(key)).reduce((acc, inc) => acc + inc.amountPaise, 0);
-    const mExp = db.expenseTransactions.filter((exp) => exp.userId === userId && !exp.deletedAt && exp.date.startsWith(key)).reduce((acc, exp) => acc + exp.amountPaise, 0);
+    const mExp = db.expenseTransactions.filter((exp) => exp.userId === userId && !exp.deletedAt && exp.date.startsWith(key)).reduce((acc, exp) => acc + getOrdinarySpendingPaise(exp), 0);
     monthlyTrend.push({
       month: label,
       incomePaise: mInc,
@@ -30882,6 +30981,10 @@ financeRouter.get("/finance/summary", (req, res) => {
     fixedExpensesPaise,
     variableExpensesPaise,
     remainingBalancePaise,
+    cashInPaise: breakdown.totalCashInPaise,
+    cashOutPaise: breakdown.totalCashOutPaise,
+    ordinarySpendingPaise: breakdown.ordinarySpendingPaise,
+    loanSummary: breakdown.loanSummary,
     totalPaidAmountPaise,
     totalUnpaidAmountPaise,
     paidBillsCount: paidBills.length,

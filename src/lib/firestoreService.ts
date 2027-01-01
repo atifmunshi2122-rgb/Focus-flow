@@ -22,6 +22,10 @@ import {
 import type { User as FirebaseUser } from 'firebase/auth';
 import { auth, db, handleFirestoreError, OperationType } from './firebase.ts';
 import {
+  computePeriodFinancialBreakdown,
+  getOrdinarySpendingPaise,
+} from './loanClassificationEngine.ts';
+import {
   DEFAULT_TIMEZONE,
   addDays,
   getTodayDateString,
@@ -1983,14 +1987,11 @@ export const firestoreService = {
     const totalIncomePaise = incomes.reduce((acc, i) => acc + i.amountPaise, 0);
 
     const expenses = allExpenses.filter((e) => e.date >= startDateStr && e.date <= endDateStr);
-    const totalExpensePaise = expenses.reduce((acc, e) => acc + e.amountPaise, 0);
-    const fixedExpensesPaise = expenses
-      .filter((e) => e.type === 'fixed')
-      .reduce((acc, e) => acc + e.amountPaise, 0);
-    const variableExpensesPaise = expenses
-      .filter((e) => e.type === 'variable')
-      .reduce((acc, e) => acc + e.amountPaise, 0);
-    const remainingBalancePaise = totalIncomePaise - totalExpensePaise;
+    const breakdown = computePeriodFinancialBreakdown(expenses, incomes);
+    const totalExpensePaise = breakdown.ordinarySpendingPaise;
+    const fixedExpensesPaise = breakdown.fixedOrdinarySpendingPaise;
+    const variableExpensesPaise = breakdown.variableOrdinarySpendingPaise;
+    const remainingBalancePaise = breakdown.netCashBalancePaise;
 
     const bills = allBills.filter((b) => b.dueDate >= startDateStr && b.dueDate <= endDateStr);
     const paidBills = bills.filter((b) => b.status === 'PAID');
@@ -2001,6 +2002,8 @@ export const firestoreService = {
       { categoryId: string; name: string; color: string; amountPaise: number }
     > = {};
     for (const exp of expenses) {
+      const ordinaryPaise = getOrdinarySpendingPaise(exp);
+      if (ordinaryPaise <= 0) continue;
       const cat = cats.find((c) => c.id === exp.categoryId);
       const key = exp.categoryId || 'other';
       if (!categoryMap[key]) {
@@ -2011,7 +2014,7 @@ export const firestoreService = {
           amountPaise: 0,
         };
       }
-      categoryMap[key].amountPaise += exp.amountPaise;
+      categoryMap[key].amountPaise += ordinaryPaise;
     }
 
     const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -2032,7 +2035,7 @@ export const firestoreService = {
           .reduce((acc, i) => acc + i.amountPaise, 0),
         expensePaise: allExpenses
           .filter((e) => e.date.startsWith(key))
-          .reduce((acc, e) => acc + e.amountPaise, 0),
+          .reduce((acc, e) => acc + getOrdinarySpendingPaise(e), 0),
       });
     }
 
@@ -2045,6 +2048,10 @@ export const firestoreService = {
       fixedExpensesPaise,
       variableExpensesPaise,
       remainingBalancePaise,
+      cashInPaise: breakdown.totalCashInPaise,
+      cashOutPaise: breakdown.totalCashOutPaise,
+      ordinarySpendingPaise: breakdown.ordinarySpendingPaise,
+      loanSummary: breakdown.loanSummary,
       totalPaidAmountPaise: paidBills.reduce((acc, b) => acc + b.amountPaise, 0),
       totalUnpaidAmountPaise: unpaidBills.reduce((acc, b) => acc + b.amountPaise, 0),
       paidBillsCount: paidBills.length,

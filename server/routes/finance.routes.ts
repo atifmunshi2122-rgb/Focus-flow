@@ -95,6 +95,10 @@ import type {
   NomineeContactRecord,
   SheetsSnapshotPayload,
 } from './shared.js';
+import {
+  computePeriodFinancialBreakdown,
+  getOrdinarySpendingPaise,
+} from '../../src/lib/loanClassificationEngine.js';
 
 import { studentBudgetService } from '../services/studentBudgetService.js';
 import {
@@ -231,15 +235,11 @@ financeRouter.get('/finance/summary', (req: Request, res: Response) => {
   const expenses = db.expenseTransactions.filter(
     (exp) => exp.userId === userId && !exp.deletedAt && exp.date >= startDateStr && exp.date <= endDateStr
   );
-  const totalExpensePaise = expenses.reduce((acc, exp) => acc + exp.amountPaise, 0);
-  const fixedExpensesPaise = expenses
-    .filter((e) => e.type === 'fixed')
-    .reduce((acc, e) => acc + e.amountPaise, 0);
-  const variableExpensesPaise = expenses
-    .filter((e) => e.type === 'variable')
-    .reduce((acc, e) => acc + e.amountPaise, 0);
-
-  const remainingBalancePaise = totalIncomePaise - totalExpensePaise;
+  const breakdown = computePeriodFinancialBreakdown(expenses, incomes);
+  const totalExpensePaise = breakdown.ordinarySpendingPaise;
+  const fixedExpensesPaise = breakdown.fixedOrdinarySpendingPaise;
+  const variableExpensesPaise = breakdown.variableOrdinarySpendingPaise;
+  const remainingBalancePaise = breakdown.netCashBalancePaise;
 
   const bills = db.bills.filter(
     (b) => b.userId === userId && !b.deletedAt && b.dueDate >= startDateStr && b.dueDate <= endDateStr
@@ -254,6 +254,8 @@ financeRouter.get('/finance/summary', (req: Request, res: Response) => {
     [catId: string]: { categoryId: string; name: string; color: string; amountPaise: number };
   } = {};
   for (const exp of expenses) {
+    const ordinaryPaise = getOrdinarySpendingPaise(exp);
+    if (ordinaryPaise <= 0) continue;
     const cat = db.categories.find(
       (c) => c.id === exp.categoryId && (c.userId === userId || c.userId === 'usr_atif_default')
     );
@@ -264,7 +266,7 @@ financeRouter.get('/finance/summary', (req: Request, res: Response) => {
     if (!categoryMap[catId]) {
       categoryMap[catId] = { categoryId: catId, name: catName, color: catColor, amountPaise: 0 };
     }
-    categoryMap[catId].amountPaise += exp.amountPaise;
+    categoryMap[catId].amountPaise += ordinaryPaise;
   }
   const categoryBreakdown = Object.values(categoryMap).sort((a, b) => b.amountPaise - a.amountPaise);
 
@@ -287,7 +289,7 @@ financeRouter.get('/finance/summary', (req: Request, res: Response) => {
 
     const mExp = db.expenseTransactions
       .filter((exp) => exp.userId === userId && !exp.deletedAt && exp.date.startsWith(key))
-      .reduce((acc, exp) => acc + exp.amountPaise, 0);
+      .reduce((acc, exp) => acc + getOrdinarySpendingPaise(exp), 0);
 
     monthlyTrend.push({
       month: label,
@@ -305,6 +307,10 @@ financeRouter.get('/finance/summary', (req: Request, res: Response) => {
     fixedExpensesPaise,
     variableExpensesPaise,
     remainingBalancePaise,
+    cashInPaise: breakdown.totalCashInPaise,
+    cashOutPaise: breakdown.totalCashOutPaise,
+    ordinarySpendingPaise: breakdown.ordinarySpendingPaise,
+    loanSummary: breakdown.loanSummary,
     totalPaidAmountPaise,
     totalUnpaidAmountPaise,
     paidBillsCount: paidBills.length,

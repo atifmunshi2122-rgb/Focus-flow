@@ -1,4 +1,4 @@
-import type { ExpenseTransaction, FinancialTransactionKind } from '../types/index.ts';
+import type { ExpenseTransaction, FinancialTransactionKind, IncomeTransaction } from '../types/index.ts';
 
 export interface LoanSummary {
   totalBorrowedPrincipalPaise: number;
@@ -9,6 +9,152 @@ export interface LoanSummary {
   totalRecoveredPrincipalPaise: number;
   outstandingLentPaise: number;
   ordinarySpendingPaise: number;
+}
+
+export interface PeriodFinancialBreakdown {
+  earnedIncomePaise: number;
+  loanCashInPaise: number;
+  totalCashInPaise: number;
+  totalCashOutPaise: number;
+  netCashBalancePaise: number;
+  ordinarySpendingPaise: number;
+  fixedOrdinarySpendingPaise: number;
+  variableOrdinarySpendingPaise: number;
+  loanSummary: LoanSummary;
+}
+
+export type BurnHistoryConfidence = 'insufficient' | 'low' | 'moderate' | 'high';
+
+export interface HistoryAwareBurnSummary {
+  totalVariableOrdinaryPaise: number;
+  avgDailyVariableBurnPaise: number;
+  observedSpanDays: number;
+  activeSpendDays: number;
+  confidence: BurnHistoryConfidence;
+}
+
+/**
+ * Returns cash inflow/outflow impact for a transaction without counting debt principal as spending.
+ */
+export function getCashMovementPaise(
+  tx: Pick<ExpenseTransaction, 'transactionKind' | 'amountPaise'>
+): { cashInPaise: number; cashOutPaise: number } {
+  const amount = Math.max(0, Math.round(tx.amountPaise || 0));
+  const kind = resolveTransactionKind(tx);
+  if (kind === 'money_borrowed' || kind === 'loan_recovery') {
+    return { cashInPaise: amount, cashOutPaise: 0 };
+  }
+  return { cashInPaise: 0, cashOutPaise: amount };
+}
+
+/**
+ * Centralized Finance OS period accounting:
+ * separates earned income, loan cash inflows/outflows, ordinary spending, and debt balances.
+ */
+export function computePeriodFinancialBreakdown(
+  transactions: readonly ExpenseTransaction[],
+  incomes: readonly Pick<IncomeTransaction, 'amountPaise' | 'deletedAt'>[]
+): PeriodFinancialBreakdown {
+  const earnedIncomePaise = incomes
+    .filter((i) => !i.deletedAt)
+    .reduce((acc, i) => acc + Math.max(0, Math.round(i.amountPaise || 0)), 0);
+
+  let loanCashInPaise = 0;
+  let totalCashOutPaise = 0;
+  let fixedOrdinarySpendingPaise = 0;
+  let variableOrdinarySpendingPaise = 0;
+
+  for (const tx of transactions) {
+    if (tx.deletedAt) continue;
+    const { cashInPaise, cashOutPaise } = getCashMovementPaise(tx);
+    loanCashInPaise += cashInPaise;
+    totalCashOutPaise += cashOutPaise;
+
+    const ordinaryPaise = getOrdinarySpendingPaise(tx);
+    if (ordinaryPaise > 0) {
+      if (tx.type === 'fixed') {
+        fixedOrdinarySpendingPaise += ordinaryPaise;
+      } else {
+        variableOrdinarySpendingPaise += ordinaryPaise;
+      }
+    }
+  }
+
+  const loanSummary = computeLoanSummary(transactions);
+  const totalCashInPaise = earnedIncomePaise + loanCashInPaise;
+  const netCashBalancePaise = totalCashInPaise - totalCashOutPaise;
+
+  return {
+    earnedIncomePaise,
+    loanCashInPaise,
+    totalCashInPaise,
+    totalCashOutPaise,
+    netCashBalancePaise,
+    ordinarySpendingPaise: fixedOrdinarySpendingPaise + variableOrdinarySpendingPaise,
+    fixedOrdinarySpendingPaise,
+    variableOrdinarySpendingPaise,
+    loanSummary,
+  };
+}
+
+/**
+ * Computes daily variable ordinary burn using observed history span instead of blindly dividing by 30.
+ */
+export function computeHistoryAwareDailyBurn(
+  expenses: readonly ExpenseTransaction[],
+  todayStr: string,
+  cutoffStr: string,
+  windowDays = 30
+): HistoryAwareBurnSummary {
+  let totalVariableOrdinaryPaise = 0;
+  let earliestDate: string | null = null;
+  const activeDates = new Set<string>();
+
+  for (const e of expenses) {
+    if (e.deletedAt || e.type === 'fixed') continue;
+    if (!e.date || e.date < cutoffStr || e.date > todayStr) continue;
+    const ordinaryPaise = getOrdinarySpendingPaise(e);
+    if (ordinaryPaise <= 0) continue;
+    totalVariableOrdinaryPaise += ordinaryPaise;
+    activeDates.add(e.date);
+    if (!earliestDate || e.date < earliestDate) {
+      earliestDate = e.date;
+    }
+  }
+
+  let observedSpanDays = 0;
+  if (earliestDate) {
+    const startMs = Date.parse(`${earliestDate}T00:00:00Z`);
+    const endMs = Date.parse(`${todayStr}T00:00:00Z`);
+    if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs) {
+      observedSpanDays = Math.min(windowDays, Math.floor((endMs - startMs) / 86_400_000) + 1);
+    } else {
+      observedSpanDays = 1;
+    }
+  }
+
+  const activeSpendDays = activeDates.size;
+  const avgDailyVariableBurnPaise =
+    observedSpanDays > 0 ? Math.round(totalVariableOrdinaryPaise / observedSpanDays) : 0;
+
+  let confidence: BurnHistoryConfidence = 'insufficient';
+  if (activeSpendDays < 3 && observedSpanDays < 7) {
+    confidence = 'insufficient';
+  } else if (observedSpanDays < 7) {
+    confidence = 'low';
+  } else if (observedSpanDays < 14) {
+    confidence = 'moderate';
+  } else {
+    confidence = 'high';
+  }
+
+  return {
+    totalVariableOrdinaryPaise,
+    avgDailyVariableBurnPaise,
+    observedSpanDays,
+    activeSpendDays,
+    confidence,
+  };
 }
 
 /**
