@@ -338,3 +338,140 @@ test('Student Budget Service: recurring idempotency, savings goals, and emergenc
   assert.equal(rep.summary.savingsBalanceMinor, 200_000);
   assert.equal(rep.summary.reconciliationDiffMinor, 0);
 });
+
+test('Phase 1 — closePeriod carry-forward does not lose or double-count carry-forward and keeps reconciliation at 0', async () => {
+  clearMemoryStudentBudgetStore();
+  const svc = new StudentBudgetService(new StudentBudgetRepository({ forceMemory: true }));
+  const owner = 'owner_close_cf';
+
+  const stu = (
+    await svc.createProfile(owner, 'k_close_stu', {
+      displayName: 'Close Period Student',
+      currencyCode: 'INR',
+      timezone: 'Asia/Kolkata',
+    })
+  ).result;
+
+  // Receive ₹24,000 for 3 months -> ₹8,000/month
+  await svc.recordReceipt(owner, stu.id, 'k_close_rcpt', {
+    receivedAmountMinor: 2_400_000,
+    currencyCode: 'INR',
+    receivedDate: '2027-01-01',
+    coverageStartMonth: '2027-01',
+    coverageMonths: 3,
+    allocationMode: 'equal',
+  });
+
+  // Month 1 spends ₹6,000 -> ₹2,000 unspent
+  await svc.recordExpense(owner, stu.id, '2027-01', 'k_close_exp1', {
+    date: '2027-01-12',
+    amountMinorUnits: 600_000,
+    currencyCode: 'INR',
+    categoryName: 'Food',
+    description: 'January meals',
+  });
+
+  // Close Month 1 with carryForwardUnspent = true
+  const closed = await svc.closePeriod(owner, stu.id, '2027-01', true);
+  assert.equal(closed.reconciliationDiffMinor, 0);
+  assert.equal(closed.closedPeriod.endingUnspentMinor, 200_000);
+  assert.equal(closed.nextMonthPeriod?.beginningCarryForwardMinor, 200_000);
+
+  // Repeated close on already-closed period is rejected
+  await assert.rejects(
+    () => svc.closePeriod(owner, stu.id, '2027-01', true),
+    (err: unknown) => err instanceof StudentBudgetApiError && err.code === 'PERIOD_CLOSED'
+  );
+
+  // Reload periods & report repeatedly -> Month 2 keeps ₹2,000 carry-forward (₹10,000 total) and diff = 0
+  for (let i = 0; i < 2; i++) {
+    const periods = await svc.listPeriods(owner, stu.id);
+    const m1 = periods.find((p) => p.monthKey === '2027-01')!;
+    const m2 = periods.find((p) => p.monthKey === '2027-02')!;
+    assert.equal(m1.endingUnspentMinor, 200_000);
+    assert.equal(m2.beginningCarryForwardMinor, 200_000);
+    assert.equal(m2.endingUnspentMinor, 1_000_000);
+
+    const rep = await svc.getStudentReport(owner, stu.id);
+    assert.equal(rep.summary.reconciliationDiffMinor, 0);
+  }
+
+  // Closing Month 2 with carryForwardUnspent = false locks Month 2 and sets Month 3 carry-forward to 0
+  await svc.closePeriod(owner, stu.id, '2027-02', false);
+  const periodsAfterNoCf = await svc.listPeriods(owner, stu.id);
+  assert.equal(periodsAfterNoCf.find((p) => p.monthKey === '2027-03')!.beginningCarryForwardMinor, 0);
+});
+
+test('Phase 2–3 — Fixed commitments (unpaid -> paid once), Mode A/B switching, and safe duration reallocation', async () => {
+  clearMemoryStudentBudgetStore();
+  const svc = new StudentBudgetService(new StudentBudgetRepository({ forceMemory: true }));
+  const owner = 'owner_plan_full';
+
+  const stu = (
+    await svc.createProfile(owner, 'k_p_stu', {
+      displayName: 'My Plan',
+      currencyCode: 'INR',
+      timezone: 'Asia/Kolkata',
+      budgetMode: 'full_balance',
+      planningDurationMonths: 3,
+      planningStartMonth: '2027-01',
+    })
+  ).result;
+
+  await svc.recordReceipt(owner, stu.id, 'k_p_rcpt', {
+    receivedAmountMinor: 10_000_000, // ₹1,00,000
+    oneTimeExpensesMinor: 3_000_000, // ₹30,000 college fee
+    currencyCode: 'INR',
+    receivedDate: '2027-01-01',
+    coverageStartMonth: '2027-01',
+    coverageMonths: 3,
+    allocationMode: 'equal',
+  });
+
+  // Add unpaid Hostel commitment ₹10,000
+  const cmt = (
+    await svc.createFixedCommitment(owner, stu.id, 'k_p_cmt', {
+      title: 'Hostel Fee',
+      categoryName: 'Hostel & Rent',
+      amountMinor: 1_000_000,
+      currencyCode: 'INR',
+      kind: 'one_time',
+      dueDate: '2027-01-15',
+    })
+  ).result;
+
+  let rep = await svc.getStudentReport(owner, stu.id);
+  assert.equal(rep.planningMetrics.unpaidCommitmentsMinor, 1_000_000);
+  assert.equal(rep.planningMetrics.availableDiscretionaryMinor, 6_000_000);
+  assert.equal(rep.summary.totalRegularExpensesMinor, 0);
+
+  // Pay commitment once -> moves from unpaidCommitments to paid expense; cannot be paid twice
+  await svc.payFixedCommitment(owner, stu.id, cmt.id, 'k_p_pay', { paidDate: '2027-01-15' });
+  await assert.rejects(
+    () => svc.payFixedCommitment(owner, stu.id, cmt.id, 'k_p_pay_dup', { paidDate: '2027-01-15' }),
+    (err: unknown) => err instanceof StudentBudgetApiError && err.code === 'COMMITMENT_ALREADY_PAID'
+  );
+
+  // Deleting a paid commitment is blocked
+  await assert.rejects(
+    () => svc.deleteFixedCommitment(owner, stu.id, cmt.id),
+    (err: unknown) => err instanceof StudentBudgetApiError && err.code === 'COMMITMENT_ALREADY_PAID'
+  );
+
+  // Switch Mode A -> Mode B and reallocate across 4 months from 2027-01 without losing/duplicating ₹70,000 funded
+  await svc.setBudgetMode(owner, stu.id, { budgetMode: 'monthly_allocation', planningDurationMonths: 4 });
+  const reallocated = await svc.reallocatePlanDuration(owner, stu.id, {
+    coverageMonths: 4,
+    startMonth: '2027-01',
+  });
+  assert.equal(
+    reallocated.reduce((s, p) => s + p.fundedAllocationMinor, 0),
+    7_000_000
+  );
+
+  rep = await svc.getStudentReport(owner, stu.id);
+  assert.equal(rep.planningMetrics.budgetMode, 'monthly_allocation');
+  assert.equal(rep.planningMetrics.unpaidCommitmentsMinor, 0);
+  assert.equal(rep.summary.totalRegularExpensesMinor, 1_000_000);
+  assert.equal(rep.summary.reconciliationDiffMinor, 0);
+});

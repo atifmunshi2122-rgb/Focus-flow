@@ -34,6 +34,10 @@ import {
   hydratePersonalMemoryStore,
   savePersonalMemoryStoreAsync,
 } from '../../features/personal-memory/engine/personalMemoryEngine.ts';
+import {
+  hydrateMistakeMemoryStoreAsync,
+  saveMistakeMemoryStoreAsync,
+} from '../../features/unifiedMemory/engine/memoryPersistenceCoordinator.ts';
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput } from '../ui/ThemePrimitives.tsx';
 
 type MistakeTab = 'overview' | 'notes' | 'repeated' | 'review' | 'analytics' | 'settings';
@@ -68,18 +72,43 @@ export const MistakeMemoryView: React.FC = () => {
   } | null>(null);
   const submitInFlightRef = useRef(false);
   const draftEventIdRef = useRef<string | null>(null);
+  const activeUidRef = useRef(uid);
+  activeUidRef.current = uid;
 
   const resetDraftEventId = () => {
     draftEventIdRef.current = null;
   };
 
   useEffect(() => {
+    let cancelled = false;
     setStore(loadMistakeMemoryStore(uid));
+    void hydrateMistakeMemoryStoreAsync(uid).then((res) => {
+      if (!cancelled && activeUidRef.current === uid) {
+        setStore(res.store);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [uid]);
 
   const persist = (next: MistakeMemoryStore) => {
-    setStore(next);
-    saveMistakeMemoryStore(uid, next);
+    const reqUid = uid;
+    const stamped: MistakeMemoryStore = {
+      ...next,
+      userId: reqUid,
+      updatedAt: new Date().toISOString(),
+    };
+    setStore(stamped);
+    saveMistakeMemoryStore(reqUid, stamped);
+    void saveMistakeMemoryStoreAsync(reqUid, stamped, {
+      priorityClass: 'essential',
+      moduleId: 'mistake_memory_view',
+    }).then((res) => {
+      if (!res.ok && activeUidRef.current === reqUid) {
+        showToast(res.error || 'Failed to persist Mistake Memory to IndexedDB', 'error');
+      }
+    });
   };
 
   const analytics = useMemo(
@@ -118,7 +147,10 @@ export const MistakeMemoryView: React.FC = () => {
       todayStr
     );
     if (memRes.captured) {
-      await savePersonalMemoryStoreAsync(uid, memRes.store);
+      const saveRes = await savePersonalMemoryStoreAsync(uid, memRes.store);
+      if (!saveRes.ok) {
+        throw new Error(saveRes.error || 'Failed to persist synced Personal Memory.');
+      }
     }
   };
 

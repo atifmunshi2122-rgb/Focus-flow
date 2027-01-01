@@ -8,10 +8,13 @@ import type {
   RecurringExpenseRule,
   SavingsMovement,
   StudentAllocationMode,
+  StudentBudgetMode,
   StudentBudgetPeriod,
   StudentDashboardSummary,
   StudentExpense,
+  StudentFixedCommitment,
   StudentForecast,
+  StudentPlanningMetrics,
   StudentProfile,
 } from '../types/studentBudget.ts';
 
@@ -150,8 +153,8 @@ export function recomputePeriodsWithAutoCarryForward(
     };
     const remaining = computePeriodUnspent(next);
     next.endingUnspentMinor = remaining;
-    // Positive unused balance carries forward; negative overspend never creates money
-    carryIn = remaining > 0 ? remaining : 0;
+    // Positive unused balance carries forward unless explicitly disabled on close; negative overspend never creates money
+    carryIn = next.carryForwardDisabled ? 0 : remaining > 0 ? remaining : 0;
     return next;
   });
 }
@@ -567,6 +570,87 @@ export function computeStudentAlerts(params: {
   }
 
   return alerts;
+}
+
+export function getMonthEndDate(monthKey: string): string {
+  const [y, m] = monthKey.split('-').map(Number);
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return `${monthKey}-${String(lastDay).padStart(2, '0')}`;
+}
+
+export function computeRemainingCalendarDays(todayDate: string, endDate: string): number {
+  const startMs = Date.parse(`${todayDate}T00:00:00Z`);
+  const endMs = Date.parse(`${endDate}T00:00:00Z`);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return 0;
+  return Math.floor((endMs - startMs) / 86_400_000) + 1;
+}
+
+export function computeStudentPlanningMetrics(params: {
+  summary: StudentDashboardSummary;
+  periods: readonly StudentBudgetPeriod[];
+  commitments: readonly StudentFixedCommitment[];
+  todayDate: string;
+}): StudentPlanningMetrics {
+  const { summary, periods, commitments, todayDate } = params;
+  const student = summary.student;
+  const budgetMode: StudentBudgetMode = student.budgetMode ?? 'monthly_allocation';
+  const sortedPeriods = [...periods].sort((a, b) => a.monthKey.localeCompare(b.monthKey));
+  const planningStartMonth =
+    student.planningStartMonth ??
+    sortedPeriods[0]?.monthKey ??
+    summary.currentMonthKey;
+  const planningDurationMonths = Math.max(
+    1,
+    student.planningDurationMonths ??
+      summary.activePlan?.coverageMonths ??
+      (sortedPeriods.length || 1)
+  );
+  const endMonthKey =
+    sortedPeriods.length > 0 && sortedPeriods[sortedPeriods.length - 1].monthKey >= planningStartMonth
+      ? sortedPeriods[sortedPeriods.length - 1].monthKey
+      : addMonthsToMonthKey(planningStartMonth, planningDurationMonths - 1);
+  const planningEndDate = getMonthEndDate(endMonthKey);
+  const remainingDaysInPlan = Math.max(1, computeRemainingCalendarDays(todayDate, planningEndDate));
+
+  const unpaidCommitmentsMinor = commitments
+    .filter((c) => c.status === 'unpaid')
+    .reduce((sum, c) => sum + c.amountMinor, 0);
+
+  const availableDiscretionaryMinor = Math.max(
+    0,
+    summary.totalRemainingMoneyMinor - unpaidCommitmentsMinor - summary.emergencyReserveMinor
+  );
+
+  // Count remaining active/upcoming months from currentMonthKey through endMonthKey
+  const remainingMonths = Math.max(
+    1,
+    periods.filter((p) => p.monthKey >= summary.currentMonthKey && p.status !== 'closed').length ||
+      planningDurationMonths
+  );
+
+  const recommendedMonthlyMinor =
+    budgetMode === 'full_balance'
+      ? Math.floor(availableDiscretionaryMinor / remainingMonths)
+      : summary.currentMonthSpendableMinor > 0
+        ? summary.currentMonthSpendableMinor
+        : Math.floor(availableDiscretionaryMinor / remainingMonths);
+
+  const recommendedDailyMinor = Math.floor(availableDiscretionaryMinor / remainingDaysInPlan);
+  const finalMonthRoundingMinor =
+    availableDiscretionaryMinor - Math.floor(availableDiscretionaryMinor / remainingMonths) * (remainingMonths - 1);
+
+  return {
+    budgetMode,
+    planningDurationMonths,
+    planningStartMonth,
+    planningEndDate,
+    remainingDaysInPlan,
+    unpaidCommitmentsMinor,
+    availableDiscretionaryMinor,
+    recommendedMonthlyMinor,
+    recommendedDailyMinor,
+    finalMonthRoundingMinor,
+  };
 }
 
 export function buildCombinedCurrencyOverview(

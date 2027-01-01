@@ -12,6 +12,7 @@ import {
   computeProtectedFutureFunds,
   computeStudentAlerts,
   computeStudentForecast,
+  computeStudentPlanningMetrics,
   computeStudentSummary,
   evaluateBudgetThreshold,
   isValidCalendarDate,
@@ -661,4 +662,110 @@ test('Forecast, recurring due-date advancement, category breakdown, and deduplic
   ]);
   assert.equal(cats[0].categoryName, 'Food');
   assert.equal(cats[0].percent, 75);
+});
+
+test('Financial Planning Metrics: ₹1,00,000 - ₹30,000 = ₹70,000 over 3m, unpaid commitment reservation & actual calendar daily rate', () => {
+  const stu: StudentProfile = {
+    id: 'stu_plan',
+    ownerUid: 'u1',
+    displayName: 'My Plan',
+    currencyCode: 'INR',
+    timezone: 'Asia/Kolkata',
+    status: 'active',
+    budgetMode: 'full_balance',
+    planningDurationMonths: 3,
+    planningStartMonth: '2027-01',
+    schemaVersion: 1,
+    createdAt: '2027-01-01T00:00:00Z',
+    updatedAt: '2027-01-01T00:00:00Z',
+  };
+  const alloc = allocateReceiptToPeriods({
+    receivedAmountMinor: 10_000_000, // ₹1,00,000
+    oneTimeExpensesMinor: 3_000_000, // ₹30,000 college fee
+    coverageStartMonth: '2027-01',
+    coverageMonths: 3,
+    allocationMode: 'equal',
+  });
+  assert.equal(alloc.availableBudgetMinor, 7_000_000);
+  assert.equal(
+    alloc.allocations.reduce((s, a) => s + a.amountMinor, 0),
+    7_000_000
+  );
+
+  const periods: StudentBudgetPeriod[] = alloc.allocations.map((a, idx) => ({
+    id: a.monthKey,
+    studentId: 'stu_plan',
+    ownerUid: 'u1',
+    monthKey: a.monthKey,
+    currencyCode: 'INR',
+    fundedAllocationMinor: a.amountMinor,
+    plannedAllocationMinor: a.amountMinor,
+    beginningCarryForwardMinor: 0,
+    approvedTransfersInMinor: 0,
+    approvedTransfersOutMinor: 0,
+    expensesTotalMinor: 0,
+    savingsTransfersOutMinor: 0,
+    endingUnspentMinor: a.amountMinor,
+    status: idx === 0 ? 'active' : 'upcoming',
+    version: 1,
+    updatedAt: '2027-01-01T00:00:00Z',
+  }));
+
+  const summary = computeStudentSummary({
+    student: stu,
+    plans: [],
+    receipts: [
+      {
+        id: 'r_plan',
+        studentId: 'stu_plan',
+        ownerUid: 'u1',
+        receivedAmountMinor: 10_000_000,
+        oneTimeExpensesMinor: 3_000_000,
+        availableBudgetMinor: 7_000_000,
+        currencyCode: 'INR',
+        receivedDate: '2027-01-01',
+        coverageStartMonth: '2027-01',
+        coverageMonths: 3,
+        allocationMode: 'equal',
+        allocations: alloc.allocations,
+        unallocatedAmountMinor: 0,
+        idempotencyKey: 'k_plan',
+        createdAt: '2027-01-01T00:00:00Z',
+      },
+    ],
+    periods,
+    expenses: [],
+    savingsMovements: [],
+    currentMonthKey: '2027-01',
+  });
+
+  // Unpaid ₹10,000 hostel commitment reserves ₹10,000 -> ₹60,000 discretionary over Jan 1..Mar 31 (90 days)
+  const metrics = computeStudentPlanningMetrics({
+    summary,
+    periods,
+    commitments: [
+      {
+        id: 'c1',
+        studentId: 'stu_plan',
+        ownerUid: 'u1',
+        title: 'Hostel Fee',
+        categoryName: 'Hostel & Rent',
+        amountMinor: 1_000_000,
+        currencyCode: 'INR',
+        kind: 'one_time',
+        dueDate: '2027-02-01',
+        status: 'unpaid',
+        createdAt: '2027-01-01T00:00:00Z',
+        updatedAt: '2027-01-01T00:00:00Z',
+      },
+    ],
+    todayDate: '2027-01-01',
+  });
+
+  assert.equal(metrics.budgetMode, 'full_balance');
+  assert.equal(metrics.remainingDaysInPlan, 90); // Jan (31) + Feb (28) + Mar (31) = 90
+  assert.equal(metrics.unpaidCommitmentsMinor, 1_000_000);
+  assert.equal(metrics.availableDiscretionaryMinor, 6_000_000);
+  assert.equal(metrics.recommendedMonthlyMinor, 2_000_000);
+  assert.equal(metrics.recommendedDailyMinor, Math.floor(6_000_000 / 90));
 });

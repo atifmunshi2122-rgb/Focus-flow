@@ -107,6 +107,7 @@ import {
   parseOneTimeItems,
   rejectUnknownFields,
   requireAllocationMode,
+  requireBudgetMode,
   requireCadence,
   requireCalendarDate,
   requireCoverageMonths,
@@ -1915,12 +1916,15 @@ financeRouter.post('/finance/student-budgets/profiles', asyncHandler(async (req:
   try {
     const { userId } = getAuth(req);
     const body = assertPlainObject(req.body);
-    rejectUnknownFields(body, new Set(['displayName', 'currencyCode', 'timezone', 'notes', 'idempotencyKey']));
+    rejectUnknownFields(body, new Set(['displayName', 'currencyCode', 'timezone', 'budgetMode', 'planningDurationMonths', 'planningStartMonth', 'notes', 'idempotencyKey']));
     const idemp = extractIdempotencyKey(req.headers['idempotency-key'], body.idempotencyKey);
     const { result, statusCode } = await studentBudgetService.createProfile(userId, idemp, {
       displayName: requireNonEmptyStr(body.displayName, 'displayName', 120),
       currencyCode: requireCurrency(body.currencyCode),
       timezone: optionalStr(body.timezone, 'timezone', 64) || DEFAULT_TIMEZONE,
+      ...(body.budgetMode !== undefined ? { budgetMode: requireBudgetMode(body.budgetMode) } : {}),
+      ...(body.planningDurationMonths !== undefined ? { planningDurationMonths: requireCoverageMonths('custom', body.planningDurationMonths) } : {}),
+      ...(body.planningStartMonth !== undefined ? { planningStartMonth: requireMonthKey(body.planningStartMonth, 'planningStartMonth') } : {}),
       notes: optionalStr(body.notes, 'notes', 500),
     });
     res.status(statusCode).json(result);
@@ -2392,6 +2396,95 @@ financeRouter.patch('/finance/student-budgets/profiles/:studentId/emergency-rese
   }
 }));
 
+financeRouter.patch('/finance/student-budgets/profiles/:studentId/planning-mode', asyncHandler(async (req: Request, res: Response) => {
+  try {
+    const { userId } = getAuth(req);
+    const body = assertPlainObject(req.body);
+    rejectUnknownFields(body, new Set(['budgetMode', 'planningDurationMonths', 'planningStartMonth']));
+    res.json(
+      await studentBudgetService.setBudgetMode(userId, req.params.studentId, {
+        budgetMode: requireBudgetMode(body.budgetMode),
+        ...(body.planningDurationMonths !== undefined
+          ? { planningDurationMonths: requireCoverageMonths('custom', body.planningDurationMonths) }
+          : {}),
+        ...(body.planningStartMonth !== undefined
+          ? { planningStartMonth: requireMonthKey(body.planningStartMonth, 'planningStartMonth') }
+          : {}),
+      })
+    );
+  } catch (err) {
+    handleStudentBudgetError(res, err);
+  }
+}));
+
+financeRouter.post('/finance/student-budgets/profiles/:studentId/commitments', asyncHandler(async (req: Request, res: Response) => {
+  try {
+    const { userId } = getAuth(req);
+    const body = assertPlainObject(req.body);
+    rejectUnknownFields(body, new Set(['title', 'categoryName', 'amountMinor', 'currencyCode', 'kind', 'dueDate', 'idempotencyKey']));
+    const idemp = extractIdempotencyKey(req.headers['idempotency-key'], body.idempotencyKey);
+    if (body.kind !== 'one_time' && body.kind !== 'recurring') {
+      throw new StudentBudgetApiError(400, 'VALIDATION_ERROR', 'kind must be one_time or recurring.');
+    }
+    const { result, statusCode } = await studentBudgetService.createFixedCommitment(userId, req.params.studentId, idemp, {
+      title: requireNonEmptyStr(body.title, 'title', 120),
+      categoryName: requireNonEmptyStr(body.categoryName, 'categoryName', 80),
+      amountMinor: requirePositiveMinor(body.amountMinor, 'amountMinor'),
+      currencyCode: requireCurrency(body.currencyCode),
+      kind: body.kind,
+      dueDate: requireCalendarDate(body.dueDate, 'dueDate'),
+    });
+    res.status(statusCode).json(result);
+  } catch (err) {
+    handleStudentBudgetError(res, err);
+  }
+}));
+
+financeRouter.post('/finance/student-budgets/profiles/:studentId/commitments/:commitmentId/pay', asyncHandler(async (req: Request, res: Response) => {
+  try {
+    const { userId } = getAuth(req);
+    const body = assertPlainObject(req.body ?? {});
+    rejectUnknownFields(body, new Set(['paidDate', 'idempotencyKey']));
+    const idemp = extractIdempotencyKey(req.headers['idempotency-key'], body.idempotencyKey);
+    const { result, statusCode } = await studentBudgetService.payFixedCommitment(
+      userId,
+      req.params.studentId,
+      req.params.commitmentId,
+      idemp,
+      { paidDate: requireCalendarDate(body.paidDate, 'paidDate') }
+    );
+    res.status(statusCode).json(result);
+  } catch (err) {
+    handleStudentBudgetError(res, err);
+  }
+}));
+
+financeRouter.delete('/finance/student-budgets/profiles/:studentId/commitments/:commitmentId', asyncHandler(async (req: Request, res: Response) => {
+  try {
+    const { userId } = getAuth(req);
+    await studentBudgetService.deleteFixedCommitment(userId, req.params.studentId, req.params.commitmentId);
+    res.json({ deleted: true });
+  } catch (err) {
+    handleStudentBudgetError(res, err);
+  }
+}));
+
+financeRouter.post('/finance/student-budgets/profiles/:studentId/reallocate', asyncHandler(async (req: Request, res: Response) => {
+  try {
+    const { userId } = getAuth(req);
+    const body = assertPlainObject(req.body);
+    rejectUnknownFields(body, new Set(['coverageMonths', 'startMonth']));
+    res.json({
+      periods: await studentBudgetService.reallocatePlanDuration(userId, req.params.studentId, {
+        coverageMonths: requireCoverageMonths('custom', body.coverageMonths),
+        ...(body.startMonth !== undefined ? { startMonth: requireMonthKey(body.startMonth, 'startMonth') } : {}),
+      }),
+    });
+  } catch (err) {
+    handleStudentBudgetError(res, err);
+  }
+}));
+
 financeRouter.get('/finance/student-budgets/allowance-link', asyncHandler(async (req: Request, res: Response) => {
   try {
     const { userId } = getAuth(req);
@@ -2438,11 +2531,22 @@ financeRouter.post('/finance/student-budgets/allowance-sync/expense', asyncHandl
     const { result, statusCode } = await studentBudgetService.syncAllowanceExpense(userId, idemp, {
       externalExpenseId: requireNonEmptyStr(body.externalExpenseId, 'externalExpenseId', 128),
       action: body.action,
-      date: requireCalendarDate(body.date, 'date'),
-      amountMinorUnits: body.action === 'delete' ? requireNonNegativeMinor(body.amountMinorUnits ?? 0, 'amountMinorUnits') : requirePositiveMinor(body.amountMinorUnits, 'amountMinorUnits'),
+      ...(body.date !== undefined && body.date !== null ? { date: requireCalendarDate(body.date, 'date') } : {}),
+      ...(body.amountMinorUnits !== undefined && body.amountMinorUnits !== null
+        ? {
+            amountMinorUnits:
+              body.action === 'delete'
+                ? requireNonNegativeMinor(body.amountMinorUnits, 'amountMinorUnits')
+                : requirePositiveMinor(body.amountMinorUnits, 'amountMinorUnits'),
+          }
+        : {}),
       currencyCode: requireCurrency(body.currencyCode),
-      categoryName: requireNonEmptyStr(body.categoryName, 'categoryName', 80),
-      description: requireNonEmptyStr(body.description, 'description', 200),
+      ...(body.categoryName !== undefined && body.categoryName !== null
+        ? { categoryName: requireNonEmptyStr(body.categoryName, 'categoryName', 80) }
+        : {}),
+      ...(body.description !== undefined && body.description !== null
+        ? { description: requireNonEmptyStr(body.description, 'description', 200) }
+        : {}),
       ...(body.expectedUpdatedAt ? { expectedUpdatedAt: optionalStr(body.expectedUpdatedAt, 'expectedUpdatedAt', 64) ?? null } : {}),
       notes: optionalStr(body.notes, 'notes', 500),
     });

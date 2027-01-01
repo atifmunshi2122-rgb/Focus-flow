@@ -72,6 +72,9 @@ export function loadMistakeMemoryStore(uid?: string | null): MistakeMemoryStore 
       shownPopupKeys: Array.isArray(parsed.shownPopupKeys) ? parsed.shownPopupKeys : [],
       settings: { ...defaults.settings, ...(parsed.settings || {}) },
       schemaVersion: parsed.schemaVersion === 2 ? 2 : 1,
+      ...(typeof parsed.userId === 'string' ? { userId: parsed.userId } : {}),
+      ...(typeof parsed.updatedAt === 'string' ? { updatedAt: parsed.updatedAt } : {}),
+      ...(typeof parsed.version === 'number' ? { version: parsed.version } : {}),
     };
   } catch {
     return defaultMistakeMemoryStore();

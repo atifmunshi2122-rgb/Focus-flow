@@ -4,6 +4,7 @@ import type {
   ReceiptMonthAllocation,
   RecurringExpenseFrequency,
   StudentAllocationMode,
+  StudentBudgetMode,
   StudentFundingCadence,
   StudentPaymentMethod,
 } from '../../src/types/studentBudget.js';
@@ -254,6 +255,13 @@ export function requireRecurringFrequency(val: unknown): RecurringExpenseFrequen
     );
   }
   return val as RecurringExpenseFrequency;
+}
+
+export function requireBudgetMode(val: unknown): StudentBudgetMode {
+  if (val !== 'full_balance' && val !== 'monthly_allocation') {
+    throw new StudentBudgetApiError(400, 'VALIDATION_ERROR', 'budgetMode must be full_balance or monthly_allocation.');
+  }
+  return val;
 }
 
 export function requireIntervalDays(val: unknown): number {

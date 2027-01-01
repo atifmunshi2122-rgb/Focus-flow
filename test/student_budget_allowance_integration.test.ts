@@ -314,3 +314,95 @@ test('Integration Hardening: conflict detection, currency isolation, closed peri
     (err: unknown) => err instanceof StudentBudgetApiError && err.code === 'PERIOD_CLOSED'
   );
 });
+
+test('Phase 1 — Metadata-only expense sync (description, category, date, cross-month move) & non-INR link guard', async () => {
+  clearMemoryStudentBudgetStore();
+  const svc = new StudentBudgetService(new StudentBudgetRepository({ forceMemory: true }));
+  const owner = 'owner_meta_sync';
+
+  const stuUsd = (
+    await svc.createProfile(owner, 'k_usd_stu', {
+      displayName: 'USD Student',
+      currencyCode: 'USD',
+      timezone: 'Asia/Kolkata',
+    })
+  ).result;
+
+  // Connecting a non-INR profile to Monthly Allowance is rejected explicitly
+  await assert.rejects(
+    () => svc.connectAllowanceLink(owner, stuUsd.id),
+    (err: unknown) => err instanceof StudentBudgetApiError && err.code === 'CURRENCY_UNSUPPORTED_FOR_ALLOWANCE'
+  );
+
+  const stuInr = (
+    await svc.createProfile(owner, 'k_inr_stu', {
+      displayName: 'INR Student',
+      currencyCode: 'INR',
+      timezone: 'Asia/Kolkata',
+    })
+  ).result;
+
+  await svc.recordReceipt(owner, stuInr.id, 'k_inr_rcpt', {
+    receivedAmountMinor: 2_000_000, // ₹20,000 across Jan & Feb (₹10,000/mo)
+    currencyCode: 'INR',
+    receivedDate: '2027-01-01',
+    coverageStartMonth: '2027-01',
+    coverageMonths: 2,
+    allocationMode: 'equal',
+  });
+  await svc.connectAllowanceLink(owner, stuInr.id);
+
+  // Create initial expense in Jan (₹3,000)
+  await svc.syncAllowanceExpense(owner, 'k_m_create', {
+    externalExpenseId: 'ma_meta_1',
+    action: 'upsert',
+    date: '2027-01-10',
+    amountMinorUnits: 300_000,
+    currencyCode: 'INR',
+    categoryName: 'Food',
+    description: 'Initial meal',
+  });
+
+  // 1. Metadata-only: update description only (no amountMinorUnits)
+  await svc.syncAllowanceExpense(owner, 'k_m_desc', {
+    externalExpenseId: 'ma_meta_1',
+    action: 'upsert',
+    currencyCode: 'INR',
+    description: 'Updated meal description',
+  });
+
+  // 2. Metadata-only: update category only
+  await svc.syncAllowanceExpense(owner, 'k_m_cat', {
+    externalExpenseId: 'ma_meta_1',
+    action: 'upsert',
+    currencyCode: 'INR',
+    categoryName: 'Groceries',
+  });
+
+  // 3. Metadata-only: move date to Feb (cross-month) without passing amountMinorUnits
+  await svc.syncAllowanceExpense(owner, 'k_m_move', {
+    externalExpenseId: 'ma_meta_1',
+    action: 'upsert',
+    date: '2027-02-05',
+    currencyCode: 'INR',
+  });
+
+  // Replay the same move idempotency key -> no duplicate
+  const replay = await svc.syncAllowanceExpense(owner, 'k_m_move', {
+    externalExpenseId: 'ma_meta_1',
+    action: 'upsert',
+    date: '2027-02-05',
+    currencyCode: 'INR',
+  });
+  assert.equal(replay.replayed, true);
+
+  const rep = await svc.getStudentReport(owner, stuInr.id);
+  assert.equal(rep.expenses.length, 1);
+  assert.equal(rep.expenses[0].amountMinorUnits, 300_000);
+  assert.equal(rep.expenses[0].description, 'Updated meal description');
+  assert.equal(rep.expenses[0].categoryName, 'Groceries');
+  assert.equal(rep.expenses[0].periodId, '2027-02');
+  assert.equal(rep.periods.find((p) => p.monthKey === '2027-01')!.expensesTotalMinor, 0);
+  assert.equal(rep.periods.find((p) => p.monthKey === '2027-02')!.expensesTotalMinor, 300_000);
+  assert.equal(rep.summary.reconciliationDiffMinor, 0);
+});
