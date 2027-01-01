@@ -43,17 +43,46 @@ export interface ChatChannelRef {
 
 const STUDY_CHAT_RATE_LIMIT_MAX = 8;
 const STUDY_CHAT_RATE_LIMIT_WINDOW_MS = 15_000;
+const STUDY_CHAT_RATE_LIMIT_KEY_PREFIX = 'ff_study_chat_rate_v1:';
 const senderRateHistory = new Map<string, number[]>();
 
+function loadPersistedRateHistory(senderId: string): number[] {
+  if (typeof localStorage === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(`${STUDY_CHAT_RATE_LIMIT_KEY_PREFIX}${senderId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((n): n is number => typeof n === 'number' && Number.isFinite(n)) : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistRateHistory(senderId: string, timestamps: number[]): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    if (timestamps.length === 0) {
+      localStorage.removeItem(`${STUDY_CHAT_RATE_LIMIT_KEY_PREFIX}${senderId}`);
+    } else {
+      localStorage.setItem(`${STUDY_CHAT_RATE_LIMIT_KEY_PREFIX}${senderId}`, JSON.stringify(timestamps));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export function checkAndRecordStudyChatRateLimit(senderId: string, now = Date.now()): void {
-  const prev = senderRateHistory.get(senderId) || [];
+  const inMemory = senderRateHistory.get(senderId);
+  const prev = inMemory && inMemory.length > 0 ? inMemory : loadPersistedRateHistory(senderId);
   const recent = prev.filter((ts) => now - ts < STUDY_CHAT_RATE_LIMIT_WINDOW_MS);
   if (recent.length >= STUDY_CHAT_RATE_LIMIT_MAX) {
     senderRateHistory.set(senderId, recent);
+    persistRateHistory(senderId, recent);
     throw new Error('Rate limit exceeded. Please wait a few seconds before sending more messages.');
   }
   recent.push(now);
   senderRateHistory.set(senderId, recent);
+  persistRateHistory(senderId, recent);
 }
 
 export function mergeAuthoritativeWithUnsyncedLocal(

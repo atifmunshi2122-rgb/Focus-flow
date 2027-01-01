@@ -570,18 +570,19 @@ test('Emulator 3. Expired, Revoked, Rejected, Replayed Invitations & Wrong/Unver
   });
   assert.equal(badExpRes.status, 403, 'Creating an already-expired invitation must be rejected');
 
-  // A2. Short-lived invite that expires in 1.2 seconds -> after expiry, get & accept both denied
+  // A2. Short-lived invite that expires in 1.8 seconds -> after expiry, get & accept both denied
   const shortExpCode = generateSecureInviteCode(16);
+  const shortNowIso = new Date().toISOString();
   const shortExpRes = await createInviteAsMember({
     vaultId,
     inviteCode: shortExpCode,
     inviterUid: creatorUid,
     inviterToken: creatorToken,
-    expiresOffsetMs: 1200,
-    nowIso,
+    expiresOffsetMs: 1800,
+    nowIso: shortNowIso,
   });
   assert.equal(shortExpRes.status, 200);
-  await new Promise((r) => setTimeout(r, 1500));
+  await new Promise((r) => setTimeout(r, 2200));
 
   const expiredRead = await txGet(`vaultInvitations/${shortExpCode}`, partnerToken);
   assert.equal(expiredRead.status, 403, 'Reading expired invitation must be denied by request.time');

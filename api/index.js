@@ -10079,7 +10079,8 @@ function awardAuthoritativeXP(db, userId, req) {
     const session = db.focusSessions.find(
       (s) => s.id === sourceId && s.userId === userId
     );
-    if (!session || !session.completed || session.mode !== "work" || (session.durationMinutes || 0) < 5) {
+    const sf = session;
+    if (!sf || sf.deletedAt || !sf.completed || sf.mode !== "work" || sf.source === "manual_log" || (sf.durationMinutes || 0) < 5) {
       return {
         awarded: false,
         alreadyAwarded: false,
@@ -10093,8 +10094,8 @@ function awardAuthoritativeXP(db, userId, req) {
         transactions: []
       };
     }
-    rewardAmount = calculateFocusSessionXP(session.durationMinutes || 0);
-    description = `Completed ${session.durationMinutes}m focus session`;
+    rewardAmount = calculateFocusSessionXP(sf.durationMinutes || 0);
+    description = `Completed ${sf.durationMinutes}m focus session`;
   } else if (source === "topic_completion") {
     const topic = (db.studyTopics || []).find((t) => t.id === sourceId && t.userId === userId);
     const tWithFlags = topic;
@@ -20774,6 +20775,7 @@ focusRouter.post("/focus/sessions", asyncHandler(async (req, res, _next) => {
     topicId,
     activityType,
     mode,
+    source,
     presetId,
     durationMinutes,
     durationSeconds,
@@ -20861,6 +20863,7 @@ focusRouter.post("/focus/sessions", asyncHandler(async (req, res, _next) => {
   const resolvedTopicId = typeof topicId === "string" && topicId.trim() ? topicId.trim() : null;
   const resolvedPresetId = typeof presetId === "string" && presetId.trim() ? presetId.trim() : null;
   const resolvedActivityType = typeof activityType === "string" && ["study", "practice", "theory", "revision"].includes(activityType) ? activityType : null;
+  const resolvedSource = typeof source === "string" && ["live_timer", "expired_recovery", "stopwatch", "manual_log", "import"].includes(source) ? source : existing?.source ?? void 0;
   const sessionPayload = {
     id: resolvedSessionId,
     userId,
@@ -20872,6 +20875,7 @@ focusRouter.post("/focus/sessions", asyncHandler(async (req, res, _next) => {
     activityType: resolvedActivityType,
     mode: parsedMode,
     presetId: resolvedPresetId,
+    ...resolvedSource ? { source: resolvedSource } : {},
     durationMinutes: parsedMinutes,
     durationSeconds: parsedSeconds,
     actualDurationSeconds: parsedActualDurationSeconds,
@@ -29720,6 +29724,14 @@ async function syncLegacyAwardIntoUnifiedState(db, userId, params) {
   };
   const mappedType = typeMap[params.source];
   if (!mappedType) return;
+  if (mappedType === "VERIFIED_FOCUS_SESSION_COMPLETED") {
+    const dbSession = (db.focusSessions || []).find(
+      (s) => s.id === params.sourceId && s.userId === userId
+    );
+    if (!dbSession || dbSession.deletedAt || !dbSession.completed || dbSession.mode !== "work" || dbSession.source === "manual_log") {
+      return;
+    }
+  }
   await runUnifiedStateMutation(db, userId, (current, tz) => {
     let durationMinutes;
     if (mappedType === "VERIFIED_FOCUS_SESSION_COMPLETED") {
@@ -30205,6 +30217,7 @@ var GATE_TARGETS_BY_GRADE = {
 };
 var S_RANK_GATE_MIN_VERIFIED_SESSIONS = 300;
 var MAX_SERVER_DUNGEON_RUNS = 25;
+var MAX_ACTIVE_SERVER_DUNGEON_RUNS = 10;
 async function createServerDungeonRun(db, userId, params) {
   const cleanTitle = params.title.trim().slice(0, 64);
   if (!cleanTitle || !(params.grade in GATE_TARGETS_BY_GRADE)) {
@@ -30233,6 +30246,18 @@ async function createServerDungeonRun(db, userId, params) {
           next: current,
           changed: false,
           result: { status: "duplicate", run: existing, rpgState: current.rpgState }
+        };
+      }
+      const activeRunCount = runs.filter((r) => r.status === "active").length;
+      if (activeRunCount >= MAX_ACTIVE_SERVER_DUNGEON_RUNS) {
+        return {
+          next: current,
+          changed: false,
+          result: {
+            status: "not_eligible",
+            reason: `Active Gate limit reached (${MAX_ACTIVE_SERVER_DUNGEON_RUNS}). Complete or claim an active Gate before opening a new one.`,
+            rpgState: current.rpgState
+          }
         };
       }
       let consumedKey = false;
@@ -30268,10 +30293,17 @@ async function createServerDungeonRun(db, userId, params) {
         rewardClaimed: false,
         ...consumedKey ? { consumedKey: true } : {}
       };
+      const allWithNew = [newRun, ...runs];
+      const activeRuns = allWithNew.filter((r) => r.status === "active");
+      const archivedRuns = allWithNew.filter((r) => r.status !== "active");
+      const retainedRuns = [
+        ...activeRuns,
+        ...archivedRuns.slice(0, Math.max(0, MAX_SERVER_DUNGEON_RUNS - activeRuns.length))
+      ];
       const nextRpgState = {
         ...current.rpgState,
         relicInventory: nextInventory,
-        dungeonRuns: [newRun, ...runs].slice(0, MAX_SERVER_DUNGEON_RUNS)
+        dungeonRuns: retainedRuns
       };
       const nextWallet = {
         ...current.wallet,
@@ -40895,83 +40927,94 @@ async function saveDailyMissionConfigCloud(userId, incoming) {
     return { ok: true, saved: clean };
   });
 }
-async function saveLifeOsObjectivesCloud(userId, objectives) {
-  const check = validatePayloadSecurityAndSize(objectives);
-  if (!check.ok) throw new Error(check.reason);
-  if (!shouldUseFirestore2(userId)) {
-    const b = getMemoryBucket2(userId);
-    for (const obj of objectives) {
-      if (!obj.id) continue;
-      const prev = b.objectives[obj.id];
-      if (!prev || obj.version >= prev.version) {
-        b.objectives[obj.id] = { ...obj, uid: userId };
-      }
-    }
-    return { ok: true, count: objectives.length };
+var MAX_LIFE_OS_COLLECTION_SYNC_ITEMS = 500;
+var FIRESTORE_COLLECTION_TX_CHUNK_SIZE = 100;
+async function saveVersionedCollectionCloud(params) {
+  const { userId, items, collectionName, memoryKey, getId } = params;
+  if (!Array.isArray(items)) {
+    throw new Error("Items must be an array.");
   }
-  const db = getAdminFirestore();
-  const batch = db.batch();
-  for (const obj of objectives.slice(0, 100)) {
-    if (!obj.id) continue;
-    batch.set(
-      db.collection("users").doc(userId).collection("life_os_objectives").doc(obj.id),
-      { ...obj, uid: userId }
+  if (items.length > MAX_LIFE_OS_COLLECTION_SYNC_ITEMS) {
+    throw new Error(
+      `Too many items (${items.length}). Maximum ${MAX_LIFE_OS_COLLECTION_SYNC_ITEMS} items per sync request.`
     );
   }
-  await batch.commit();
-  return { ok: true, count: objectives.length };
+  const check = validatePayloadSecurityAndSize(items);
+  if (!check.ok) throw new Error(check.reason);
+  const validItems = items.filter((item) => {
+    const id = getId(item);
+    return typeof id === "string" && id.trim().length > 0;
+  });
+  if (!shouldUseFirestore2(userId)) {
+    const b = getMemoryBucket2(userId);
+    const store = b[memoryKey];
+    let writtenCount2 = 0;
+    for (const item of validItems) {
+      const id = getId(item);
+      const prev = store[id];
+      const nextVersion = Number(item.version ?? 0);
+      const prevVersion = prev ? Number(prev.version ?? 0) : -Infinity;
+      if (!prev || nextVersion >= prevVersion) {
+        store[id] = { ...item, uid: userId };
+        writtenCount2 += 1;
+      }
+    }
+    return { ok: true, count: writtenCount2 };
+  }
+  const db = getAdminFirestore();
+  let writtenCount = 0;
+  for (let i = 0; i < validItems.length; i += FIRESTORE_COLLECTION_TX_CHUNK_SIZE) {
+    const chunk = validItems.slice(i, i + FIRESTORE_COLLECTION_TX_CHUNK_SIZE);
+    const chunkWritten = await db.runTransaction(async (tx) => {
+      const refs = chunk.map(
+        (item) => db.collection("users").doc(userId).collection(collectionName).doc(getId(item))
+      );
+      const snaps = await Promise.all(refs.map((ref) => tx.get(ref)));
+      let countInChunk = 0;
+      for (let idx = 0; idx < chunk.length; idx++) {
+        const item = chunk[idx];
+        const snap = snaps[idx];
+        const existing = snap.exists ? snap.data() : null;
+        const nextVersion = Number(item.version ?? 0);
+        const prevVersion = existing ? Number(existing.version ?? 0) : -Infinity;
+        if (existing && prevVersion > nextVersion) {
+          continue;
+        }
+        tx.set(refs[idx], { ...item, uid: userId });
+        countInChunk += 1;
+      }
+      return countInChunk;
+    });
+    writtenCount += chunkWritten;
+  }
+  return { ok: true, count: writtenCount };
+}
+async function saveLifeOsObjectivesCloud(userId, objectives) {
+  return saveVersionedCollectionCloud({
+    userId,
+    items: objectives,
+    collectionName: "life_os_objectives",
+    memoryKey: "objectives",
+    getId: (obj) => obj?.id
+  });
 }
 async function saveLifeOsTemplatesCloud(userId, templates) {
-  const check = validatePayloadSecurityAndSize(templates);
-  if (!check.ok) throw new Error(check.reason);
-  if (!shouldUseFirestore2(userId)) {
-    const b = getMemoryBucket2(userId);
-    for (const tpl of templates) {
-      if (!tpl.id) continue;
-      const prev = b.templates[tpl.id];
-      if (!prev || tpl.version >= prev.version) {
-        b.templates[tpl.id] = { ...tpl, uid: userId };
-      }
-    }
-    return { ok: true, count: templates.length };
-  }
-  const db = getAdminFirestore();
-  const batch = db.batch();
-  for (const tpl of templates.slice(0, 100)) {
-    if (!tpl.id) continue;
-    batch.set(
-      db.collection("users").doc(userId).collection("life_os_templates").doc(tpl.id),
-      { ...tpl, uid: userId }
-    );
-  }
-  await batch.commit();
-  return { ok: true, count: templates.length };
+  return saveVersionedCollectionCloud({
+    userId,
+    items: templates,
+    collectionName: "life_os_templates",
+    memoryKey: "templates",
+    getId: (tpl) => tpl?.id
+  });
 }
 async function saveLifeOsOverridesCloud(userId, overrides) {
-  const check = validatePayloadSecurityAndSize(overrides);
-  if (!check.ok) throw new Error(check.reason);
-  if (!shouldUseFirestore2(userId)) {
-    const b = getMemoryBucket2(userId);
-    for (const ov of overrides) {
-      if (!ov.missionId) continue;
-      const prev = b.overrides[ov.missionId];
-      if (!prev || ov.version >= prev.version) {
-        b.overrides[ov.missionId] = { ...ov, uid: userId };
-      }
-    }
-    return { ok: true, count: overrides.length };
-  }
-  const db = getAdminFirestore();
-  const batch = db.batch();
-  for (const ov of overrides.slice(0, 100)) {
-    if (!ov.missionId) continue;
-    batch.set(
-      db.collection("users").doc(userId).collection("life_os_overrides").doc(ov.missionId),
-      { ...ov, uid: userId }
-    );
-  }
-  await batch.commit();
-  return { ok: true, count: overrides.length };
+  return saveVersionedCollectionCloud({
+    userId,
+    items: overrides,
+    collectionName: "life_os_overrides",
+    memoryKey: "overrides",
+    getId: (ov) => ov?.missionId
+  });
 }
 async function runSafeLocalToCloudMigration(userId, payload) {
   const outcomes = [];
@@ -41344,8 +41387,15 @@ lifeOsSyncRouter.put(
     const authUser = requireAuthUser(req, res);
     if (!authUser) return;
     try {
-      const items = Array.isArray(req.body?.objectives) ? req.body.objectives : [];
-      const result = await saveLifeOsObjectivesCloud(authUser.userId, items);
+      if (!Array.isArray(req.body?.objectives)) {
+        res.status(400).json({ error: "objectives must be an array" });
+        return;
+      }
+      if (req.body.objectives.length > 500) {
+        res.status(400).json({ error: "Maximum 500 objectives per sync request" });
+        return;
+      }
+      const result = await saveLifeOsObjectivesCloud(authUser.userId, req.body.objectives);
       res.json(result);
     } catch (err) {
       if (err instanceof LifeOsPersistenceError) {
@@ -41363,8 +41413,15 @@ lifeOsSyncRouter.put(
     const authUser = requireAuthUser(req, res);
     if (!authUser) return;
     try {
-      const items = Array.isArray(req.body?.templates) ? req.body.templates : [];
-      const result = await saveLifeOsTemplatesCloud(authUser.userId, items);
+      if (!Array.isArray(req.body?.templates)) {
+        res.status(400).json({ error: "templates must be an array" });
+        return;
+      }
+      if (req.body.templates.length > 500) {
+        res.status(400).json({ error: "Maximum 500 templates per sync request" });
+        return;
+      }
+      const result = await saveLifeOsTemplatesCloud(authUser.userId, req.body.templates);
       res.json(result);
     } catch (err) {
       if (err instanceof LifeOsPersistenceError) {
@@ -41382,8 +41439,15 @@ lifeOsSyncRouter.put(
     const authUser = requireAuthUser(req, res);
     if (!authUser) return;
     try {
-      const items = Array.isArray(req.body?.overrides) ? req.body.overrides : [];
-      const result = await saveLifeOsOverridesCloud(authUser.userId, items);
+      if (!Array.isArray(req.body?.overrides)) {
+        res.status(400).json({ error: "overrides must be an array" });
+        return;
+      }
+      if (req.body.overrides.length > 500) {
+        res.status(400).json({ error: "Maximum 500 overrides per sync request" });
+        return;
+      }
+      const result = await saveLifeOsOverridesCloud(authUser.userId, req.body.overrides);
       res.json(result);
     } catch (err) {
       if (err instanceof LifeOsPersistenceError) {

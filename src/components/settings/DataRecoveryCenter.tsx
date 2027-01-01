@@ -6,6 +6,10 @@ import { ThemeCard, ThemeButton, ThemeBadge, ThemeInput } from '../ui/ThemePrimi
 import { OutboxInspectorModal } from '../common/OutboxInspectorModal.tsx';
 import { getTodayDateString } from '../../lib/dateTime.ts';
 import {
+  previewFullWorkspaceBackupRestore,
+  restoreFullWorkspaceBackupJson,
+} from '../../lib/fullWorkspaceBackup.ts';
+import {
   executeSafeLocalToCloudMigration,
   loadMigrationCheckpoint,
 } from '../../features/dailyMissionEngine/services/lifeOsCloudSync.ts';
@@ -198,6 +202,29 @@ export const DataRecoveryCenter: React.FC = () => {
         throw new Error('Invalid JSON format');
       }
 
+      const isFullBackupV2 =
+        parsed.schema === 'focusflow_full_backup_v2' || Boolean(parsed.manifest);
+      if (isFullBackupV2) {
+        const preview = previewFullWorkspaceBackupRestore(text, uid);
+        if (!preview.valid) {
+          throw new Error(preview.errorReason || 'Invalid or corrupted FocusFlow backup.');
+        }
+        if (!preview.checksumValid) {
+          throw new Error('Backup checksum mismatch — file may have been altered.');
+        }
+        if (!preview.ownerMatches) {
+          throw new Error('This backup belongs to a different FocusFlow account.');
+        }
+        if (parsed.manifest?.completenessStatus === 'incomplete') {
+          const missing = Array.isArray(parsed.manifest.unavailableCategories)
+            ? parsed.manifest.unavailableCategories.join(', ')
+            : 'unknown';
+          throw new Error(
+            `Backup is incomplete (${missing}) and cannot safely overwrite workspace data.`
+          );
+        }
+      }
+
       const confirmed = await confirmAction({
         title: 'Restore Workspace Backup?',
         message: 'Restoring this JSON backup will overwrite or merge your current workspace records. Export a fresh snapshot first if you want a safety copy.',
@@ -208,7 +235,18 @@ export const DataRecoveryCenter: React.FC = () => {
       if (!confirmed) return;
 
       setRestoring(true);
-      const res = await api.restoreBackup(parsed);
+      if (isFullBackupV2 && !parsed.fullApiBackup) {
+        const result = await restoreFullWorkspaceBackupJson(text, { currentUid: uid });
+        setRestoreStats({
+          localStorageKeys: result.restoredLocalKeys,
+          records: result.restoredRecords,
+        });
+        showToast('Workspace data restored successfully!', 'success');
+        triggerRefresh();
+        return;
+      }
+      const restorePayload = isFullBackupV2 && parsed.fullApiBackup ? parsed.fullApiBackup : parsed;
+      const res = await api.restoreBackup(restorePayload);
       if (
         parsed.clientPreferences &&
         typeof parsed.clientPreferences === 'object' &&

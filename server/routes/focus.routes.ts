@@ -122,6 +122,7 @@ focusRouter.post('/focus/sessions', asyncHandler(async (req: Request, res: Respo
     topicId,
     activityType,
     mode,
+    source,
     presetId,
     durationMinutes,
     durationSeconds,
@@ -265,6 +266,11 @@ focusRouter.post('/focus/sessions', asyncHandler(async (req: Request, res: Respo
     typeof activityType === 'string' && ['study', 'practice', 'theory', 'revision'].includes(activityType)
       ? (activityType as 'study' | 'practice' | 'theory' | 'revision')
       : null;
+  const resolvedSource =
+    typeof source === 'string' &&
+    ['live_timer', 'expired_recovery', 'stopwatch', 'manual_log', 'import'].includes(source)
+      ? source
+      : existing?.source ?? undefined;
 
   const sessionPayload: FocusSession = {
     id: resolvedSessionId,
@@ -277,6 +283,7 @@ focusRouter.post('/focus/sessions', asyncHandler(async (req: Request, res: Respo
     activityType: resolvedActivityType,
     mode: parsedMode,
     presetId: resolvedPresetId,
+    ...(resolvedSource ? { source: resolvedSource } : {}),
     durationMinutes: parsedMinutes,
     durationSeconds: parsedSeconds,
     actualDurationSeconds: parsedActualDurationSeconds,

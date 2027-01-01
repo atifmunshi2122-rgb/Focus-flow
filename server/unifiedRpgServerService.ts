@@ -1908,6 +1908,21 @@ export async function syncLegacyAwardIntoUnifiedState(
   const mappedType = typeMap[params.source];
   if (!mappedType) return;
 
+  if (mappedType === 'VERIFIED_FOCUS_SESSION_COMPLETED') {
+    const dbSession = (db.focusSessions || []).find(
+      (s) => s.id === params.sourceId && s.userId === userId
+    ) as ((typeof db.focusSessions)[number] & { deletedAt?: unknown; source?: string | null }) | undefined;
+    if (
+      !dbSession ||
+      dbSession.deletedAt ||
+      !dbSession.completed ||
+      dbSession.mode !== 'work' ||
+      dbSession.source === 'manual_log'
+    ) {
+      return;
+    }
+  }
+
   await runUnifiedStateMutation(db, userId, (current, tz) => {
     let durationMinutes: number | undefined;
     if (mappedType === 'VERIFIED_FOCUS_SESSION_COMPLETED') {
@@ -2567,6 +2582,7 @@ const GATE_TARGETS_BY_GRADE: Readonly<Record<UnifiedDungeonGrade, number>> = {
 };
 const S_RANK_GATE_MIN_VERIFIED_SESSIONS = 300;
 const MAX_SERVER_DUNGEON_RUNS = 25;
+const MAX_ACTIVE_SERVER_DUNGEON_RUNS = 10;
 
 export async function createServerDungeonRun(
   db: DatabaseSchema,
@@ -2614,6 +2630,19 @@ export async function createServerDungeonRun(
         };
       }
 
+      const activeRunCount = runs.filter((r) => r.status === 'active').length;
+      if (activeRunCount >= MAX_ACTIVE_SERVER_DUNGEON_RUNS) {
+        return {
+          next: current,
+          changed: false,
+          result: {
+            status: 'not_eligible',
+            reason: `Active Gate limit reached (${MAX_ACTIVE_SERVER_DUNGEON_RUNS}). Complete or claim an active Gate before opening a new one.`,
+            rpgState: current.rpgState,
+          },
+        };
+      }
+
       let consumedKey = false;
       const nextInventory = { ...current.rpgState.relicInventory };
       if (params.grade === 's_rank') {
@@ -2656,10 +2685,18 @@ export async function createServerDungeonRun(
         ...(consumedKey ? { consumedKey: true } : {}),
       };
 
+      const allWithNew = [newRun, ...runs];
+      const activeRuns = allWithNew.filter((r) => r.status === 'active');
+      const archivedRuns = allWithNew.filter((r) => r.status !== 'active');
+      const retainedRuns = [
+        ...activeRuns,
+        ...archivedRuns.slice(0, Math.max(0, MAX_SERVER_DUNGEON_RUNS - activeRuns.length)),
+      ];
+
       const nextRpgState: UnifiedRpgExtendedState = {
         ...current.rpgState,
         relicInventory: nextInventory,
-        dungeonRuns: [newRun, ...runs].slice(0, MAX_SERVER_DUNGEON_RUNS),
+        dungeonRuns: retainedRuns,
       };
       const nextWallet = {
         ...current.wallet,

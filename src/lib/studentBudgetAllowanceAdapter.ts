@@ -15,6 +15,9 @@ const LINK_FLAG_KEY_PREFIX = 'ff_sb_allowance_link_connected';
 const LINK_CURRENCY_KEY_PREFIX = 'ff_sb_allowance_link_currency';
 const LINK_STUDENT_KEY_PREFIX = 'ff_sb_allowance_link_student';
 const SYNC_QUEUE_KEY_PREFIX = 'ff_sb_ma_sync_queue_v2';
+const LEGACY_LINK_FLAG_KEY = 'ff_sb_allowance_link_connected';
+const LEGACY_LINK_CURRENCY_KEY = 'ff_sb_allowance_link_currency';
+const LEGACY_SYNC_QUEUE_KEY = 'ff_sb_ma_sync_queue_v1';
 
 let activeAllowanceOwnerUid: string | null = null;
 
@@ -25,6 +28,53 @@ function resolveOwnerScope(ownerUid?: string | null): string {
 
 function scopedKey(prefix: string, ownerUid?: string | null): string {
   return `${prefix}:${resolveOwnerScope(ownerUid)}`;
+}
+
+function migrateLegacyAllowanceKeysIfNeeded(ownerUid?: string | null): void {
+  const scope = resolveOwnerScope(ownerUid);
+  if (scope === 'guest' && !ownerUid && !activeAllowanceOwnerUid && !auth.currentUser?.uid) {
+    return;
+  }
+  try {
+    const legacyFlag = localStorage.getItem(LEGACY_LINK_FLAG_KEY);
+    if (legacyFlag !== null) {
+      const targetFlagKey = scopedKey(LINK_FLAG_KEY_PREFIX, ownerUid);
+      if (localStorage.getItem(targetFlagKey) === null) {
+        localStorage.setItem(targetFlagKey, legacyFlag);
+      }
+      localStorage.removeItem(LEGACY_LINK_FLAG_KEY);
+    }
+
+    const legacyCurrency = localStorage.getItem(LEGACY_LINK_CURRENCY_KEY);
+    if (legacyCurrency !== null) {
+      const targetCurrencyKey = scopedKey(LINK_CURRENCY_KEY_PREFIX, ownerUid);
+      if (localStorage.getItem(targetCurrencyKey) === null) {
+        localStorage.setItem(targetCurrencyKey, legacyCurrency);
+      }
+      localStorage.removeItem(LEGACY_LINK_CURRENCY_KEY);
+    }
+
+    const legacyQueueRaw = localStorage.getItem(LEGACY_SYNC_QUEUE_KEY);
+    if (legacyQueueRaw !== null) {
+      const legacyItems = JSON.parse(legacyQueueRaw) as QueuedAllowanceSyncOp[];
+      if (Array.isArray(legacyItems) && legacyItems.length > 0) {
+        const targetQueueKey = scopedKey(SYNC_QUEUE_KEY_PREFIX, ownerUid);
+        const existingRaw = localStorage.getItem(targetQueueKey);
+        const existing: QueuedAllowanceSyncOp[] = existingRaw ? JSON.parse(existingRaw) : [];
+        const seenKeys = new Set(existing.map((i) => i.idempotencyKey));
+        const migrated = legacyItems
+          .filter((item) => !item.ownerUid || resolveOwnerScope(item.ownerUid) === scope)
+          .filter((item) => !seenKeys.has(item.idempotencyKey))
+          .map((item) => ({ ...item, ownerUid: item.ownerUid || ownerUid || scope }));
+        if (migrated.length > 0) {
+          localStorage.setItem(targetQueueKey, JSON.stringify([...existing, ...migrated]));
+        }
+      }
+      localStorage.removeItem(LEGACY_SYNC_QUEUE_KEY);
+    }
+  } catch {
+    // ignore storage/parse errors
+  }
 }
 
 export interface QueuedAllowanceSyncOp {
@@ -66,6 +116,7 @@ export function setLocalAllowanceLinkFlag(
 }
 
 export function getLocalAllowanceLinkCurrency(ownerUid?: string | null): CurrencyCode | null {
+  migrateLegacyAllowanceKeysIfNeeded(ownerUid);
   try {
     const val = localStorage.getItem(scopedKey(LINK_CURRENCY_KEY_PREFIX, ownerUid));
     if (val === 'INR' || val === 'USD' || val === 'EUR' || val === 'GBP') return val;
@@ -84,6 +135,7 @@ export function getLocalAllowanceLinkStudentId(ownerUid?: string | null): string
 }
 
 export function isLocalAllowanceLinkFlagSet(ownerUid?: string | null): boolean {
+  migrateLegacyAllowanceKeysIfNeeded(ownerUid);
   try {
     return localStorage.getItem(scopedKey(LINK_FLAG_KEY_PREFIX, ownerUid)) === '1';
   } catch {
@@ -92,6 +144,7 @@ export function isLocalAllowanceLinkFlagSet(ownerUid?: string | null): boolean {
 }
 
 export function loadAllowanceSyncQueue(ownerUid?: string | null): QueuedAllowanceSyncOp[] {
+  migrateLegacyAllowanceKeysIfNeeded(ownerUid);
   try {
     const raw = localStorage.getItem(scopedKey(SYNC_QUEUE_KEY_PREFIX, ownerUid));
     const parsed = raw ? (JSON.parse(raw) as QueuedAllowanceSyncOp[]) : [];

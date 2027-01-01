@@ -455,7 +455,15 @@ export function awardAuthoritativeXP(
     const session = db.focusSessions.find(
       (s) => s.id === sourceId && s.userId === userId
     );
-    if (!session || !session.completed || session.mode !== 'work' || (session.durationMinutes || 0) < 5) {
+    const sf = session as (typeof session & { deletedAt?: unknown; source?: string | null }) | undefined;
+    if (
+      !sf ||
+      sf.deletedAt ||
+      !sf.completed ||
+      sf.mode !== 'work' ||
+      sf.source === 'manual_log' ||
+      (sf.durationMinutes || 0) < 5
+    ) {
       return {
         awarded: false,
         alreadyAwarded: false,
@@ -469,8 +477,8 @@ export function awardAuthoritativeXP(
         transactions: [],
       };
     }
-    rewardAmount = calculateFocusSessionXP(session.durationMinutes || 0);
-    description = `Completed ${session.durationMinutes}m focus session`;
+    rewardAmount = calculateFocusSessionXP(sf.durationMinutes || 0);
+    description = `Completed ${sf.durationMinutes}m focus session`;
   } else if (source === 'topic_completion') {
     const topic = (db.studyTopics || []).find((t) => t.id === sourceId && t.userId === userId);
     const tWithFlags = topic as (typeof topic & { deletedAt?: string | null; status?: string; completed?: boolean }) | undefined;

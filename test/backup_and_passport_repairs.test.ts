@@ -112,3 +112,52 @@ test('P2 Fix 3: Fitness Passport stamp unlockedAt uses exact Nth chronological t
   );
   assert.equal(walkingExplorer.sourceActivityId, 'walk_5');
 });
+
+test('P1 Fix: fullWorkspaceBackup checksum covers fullApiBackup and rejects tampered fullApiBackup', () => {
+  const workspaceData = {
+    tasks: [],
+    incomes: [],
+    expenses: [],
+    incomeTransactions: [],
+    expenseTransactions: [],
+    bills: [],
+    envelopes: [],
+    subscriptions: [],
+    habits: [],
+    timeBlocks: [],
+    studySubjects: [],
+    studyTopics: [],
+    studyExams: [],
+  };
+  const fullApiBackup = { tasks: [{ id: 't1', title: 'Legit Task' }] };
+  const manifest = buildWorkspaceBackupManifest(
+    'uid_owner_api',
+    { ff_theme: 'dark' },
+    workspaceData,
+    [],
+    '2027-01-01T00:00:00.000Z',
+    fullApiBackup
+  );
+  const validPayload = JSON.stringify({
+    schema: 'focusflow_full_backup_v2',
+    exportedAt: '2027-01-01T00:00:00.000Z',
+    manifest,
+    localStorageSnapshot: { ff_theme: 'dark' },
+    fullApiBackup,
+    workspaceData,
+  });
+  const validPreview = previewFullWorkspaceBackupRestore(validPayload, 'uid_owner_api');
+  assert.equal(validPreview.checksumValid, true);
+  assert.equal(validPreview.ownerMatches, true);
+
+  const tamperedPayload = JSON.stringify({
+    schema: 'focusflow_full_backup_v2',
+    exportedAt: '2027-01-01T00:00:00.000Z',
+    manifest,
+    localStorageSnapshot: { ff_theme: 'dark' },
+    fullApiBackup: { tasks: [{ id: 't1', title: 'Tampered Task' }] },
+    workspaceData,
+  });
+  const tamperedPreview = previewFullWorkspaceBackupRestore(tamperedPayload, 'uid_owner_api');
+  assert.equal(tamperedPreview.checksumValid, false);
+});
