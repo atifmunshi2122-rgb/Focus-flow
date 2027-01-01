@@ -4341,7 +4341,13 @@ export const firestoreService = {
         getDocs(collection(db, `sharedVaults/${vaultId}/contributions`)),
         getDocs(collection(db, `sharedVaults/${vaultId}/expenses`)),
         getDocs(collection(db, `sharedVaults/${vaultId}/settlements`)),
-        getDocs(collection(db, `sharedVaults/${vaultId}/withdrawalRequests`)),
+        getDocs(collection(db, `sharedVaults/${vaultId}/withdrawalRequests`)).catch((err: any) => {
+          if (err?.code === 'permission-denied' || String(err?.message || '').includes('Missing or insufficient permissions')) {
+            console.warn('[firestoreService] withdrawalRequests read denied by rules; falling back to empty list until rules are deployed.');
+            return { docs: [] };
+          }
+          throw err;
+        }),
         getDocs(
           query(
             collection(db, `sharedVaults/${vaultId}/activity`),
@@ -5306,7 +5312,16 @@ export const firestoreService = {
           withdrawalRequests = snap.docs.map((d) => d.data() as VaultWithdrawalRequest);
           emitIfReady();
         },
-        handleErr
+        (err: any) => {
+          if (err?.code === 'permission-denied' || String(err?.message || '').includes('Missing or insufficient permissions')) {
+            console.warn('[firestoreService] withdrawalRequests listener denied by rules; continuing without live withdrawal updates.');
+            loaded.withdrawalRequests = true;
+            withdrawalRequests = [];
+            emitIfReady();
+            return;
+          }
+          handleErr(err);
+        }
       ),
       onSnapshot(
         query(
