@@ -1294,13 +1294,19 @@ html[data-enhanced-focus='true'] :focus-visible {
   will-change: transform, opacity;
 }
 
+.ff-login-logo-sheen {
+  animation: ff-login-border-sheen 7.2s ease-in-out 1.4s infinite;
+  will-change: transform, opacity;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ff-login-orb-ring-1,
   .ff-login-orb-ring-2,
   .ff-login-orb-core,
   .ff-login-float-card,
   .ff-login-particle,
-  .ff-login-btn-sheen {
+  .ff-login-btn-sheen,
+  .ff-login-logo-sheen {
     animation: none !important;
   }
 }
@@ -1310,6 +1316,7 @@ html[data-reduced-motion='true'] .ff-login-orb-ring-2,
 html[data-reduced-motion='true'] .ff-login-orb-core,
 html[data-reduced-motion='true'] .ff-login-float-card,
 html[data-reduced-motion='true'] .ff-login-particle,
-html[data-reduced-motion='true'] .ff-login-btn-sheen {
+html[data-reduced-motion='true'] .ff-login-btn-sheen,
+html[data-reduced-motion='true'] .ff-login-logo-sheen {
   animation: none !important;
 }

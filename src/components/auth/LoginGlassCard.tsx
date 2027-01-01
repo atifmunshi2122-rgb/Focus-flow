@@ -6,8 +6,7 @@ import {
   Loader2,
   Lock,
   Mail,
-  Shield,
-  Sparkles,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   AnimatePresence,
@@ -73,10 +72,10 @@ export const LoginGlassCard: React.FC<LoginGlassCardProps> = ({
 
   const rawCardX = useMotionValue(0);
   const rawCardY = useMotionValue(0);
-  const smoothCardX = useSpring(rawCardX, { stiffness: 180, damping: 24, mass: 0.5 });
-  const smoothCardY = useSpring(rawCardY, { stiffness: 180, damping: 24, mass: 0.5 });
-  const rotateX = useTransform(smoothCardY, [-0.5, 0.5], enable3D ? [4.5, -4.5] : [0, 0]);
-  const rotateY = useTransform(smoothCardX, [-0.5, 0.5], enable3D ? [-5, 5] : [0, 0]);
+  const smoothCardX = useSpring(rawCardX, { stiffness: 175, damping: 24, mass: 0.5 });
+  const smoothCardY = useSpring(rawCardY, { stiffness: 175, damping: 24, mass: 0.5 });
+  const rotateX = useTransform(smoothCardY, [-0.5, 0.5], enable3D ? [3.5, -3.5] : [0, 0]);
+  const rotateY = useTransform(smoothCardX, [-0.5, 0.5], enable3D ? [-4, 4] : [0, 0]);
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!enable3D || !cardRef.current) return;
@@ -96,16 +95,18 @@ export const LoginGlassCard: React.FC<LoginGlassCardProps> = ({
   };
 
   return (
-    <div className="w-full max-w-[440px] mx-auto" style={{ perspective: '1200px' }}>
+    <div className="w-full max-w-[444px] mx-auto" style={{ perspective: '1200px' }}>
       <motion.div
         ref={cardRef}
         onPointerMove={handlePointerMove}
         onPointerLeave={handlePointerLeave}
-        initial={
-          reduceMotion ? false : { opacity: 0, scale: 0.95, y: 20, rotateX: 6 }
-        }
+        initial={reduceMotion ? false : { opacity: 0, scale: 0.96, y: 18, rotateX: 4 }}
         animate={{ opacity: 1, scale: 1, y: 0, rotateX: 0 }}
-        transition={{ duration: 0.6, delay: 0.14, ease: [0.22, 1, 0.36, 1] }}
+        transition={{
+          duration: AUTH_DESIGN_TOKENS.motion.cardDuration,
+          delay: 0.1,
+          ease: AUTH_DESIGN_TOKENS.motion.easeLuxury,
+        }}
         style={
           enable3D
             ? {
@@ -123,18 +124,16 @@ export const LoginGlassCard: React.FC<LoginGlassCardProps> = ({
               : AUTH_DESIGN_TOKENS.borders.darkFrame
         }`}
       >
-        {/* Soft Holographic Outer Hover Glow */}
+        {/* Subtle Metallic Edge Bloom on Hover */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute -inset-[1px] -z-10 rounded-[28px] bg-gradient-to-r from-[#8B5CF6]/28 via-[#3B82F6]/22 to-[#22D3EE]/28 opacity-0 blur-md transition-opacity duration-300 group-hover:opacity-100"
+          className="pointer-events-none absolute -inset-[1px] -z-10 rounded-[26px] bg-gradient-to-r from-slate-200/18 via-[#38BDF8]/22 to-[#2563EB]/18 opacity-0 blur-md transition-opacity duration-300 group-hover:opacity-100"
         />
 
         <section
-          aria-label="Sign in to FocusFlow"
-          className={`relative overflow-hidden rounded-[27px] p-6 sm:p-8 backdrop-blur-2xl transition-colors duration-300 ${
-            isLightMode
-              ? 'bg-white/82 text-slate-900 shadow-[inset_0_1px_0_rgba(255,255,255,0.95)]'
-              : 'bg-[#0B1020]/80 text-[#F8FAFC] shadow-[inset_0_1px_0_rgba(255,255,255,0.11)]'
+          aria-label="FocusFlow Identity Portal Sign In"
+          className={`relative overflow-hidden ${AUTH_DESIGN_TOKENS.spacing.innerCardRadius} p-6 sm:p-8 transition-colors duration-300 ${
+            isLightMode ? AUTH_DESIGN_TOKENS.surfaces.lightCard : AUTH_DESIGN_TOKENS.surfaces.darkCard
           }`}
         >
           {/* Restrained Cursor Spotlight (desktop fine-pointer only) */}
@@ -144,46 +143,55 @@ export const LoginGlassCard: React.FC<LoginGlassCardProps> = ({
               className="pointer-events-none absolute inset-0 opacity-0 transition-opacity duration-300 group-hover:opacity-100"
               style={{
                 background: isLightMode
-                  ? 'radial-gradient(340px circle at var(--login-spot-x, 50%) var(--login-spot-y, 0%), rgba(139, 92, 246, 0.08), transparent 70%)'
-                  : 'radial-gradient(340px circle at var(--login-spot-x, 50%) var(--login-spot-y, 0%), rgba(139, 92, 246, 0.14), rgba(34, 211, 238, 0.05) 45%, transparent 72%)',
+                  ? 'radial-gradient(320px circle at var(--login-spot-x, 50%) var(--login-spot-y, 0%), rgba(37, 99, 235, 0.06), transparent 70%)'
+                  : 'radial-gradient(320px circle at var(--login-spot-x, 50%) var(--login-spot-y, 0%), rgba(56, 189, 248, 0.1), rgba(37, 99, 235, 0.05) 45%, transparent 72%)',
               }}
             />
           )}
 
-          {/* Top Hairline Specular Highlight */}
+          {/* Top Hairline Metallic Specular Highlight */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-10 top-0 h-px bg-gradient-to-r from-transparent via-[#22D3EE]/60 to-transparent"
+            className={`pointer-events-none absolute inset-x-10 top-0 h-px bg-gradient-to-r from-transparent ${
+              isLightMode ? 'via-sky-400/55' : 'via-slate-200/45'
+            } to-transparent`}
           />
 
           <div className="relative z-10">
-            {/* Card Header */}
+            {/* Portal Card Header */}
             <div className="mb-6">
-              <div className="flex items-center gap-2.5 mb-3">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#8B5CF6] via-[#3B82F6] to-[#22D3EE] shadow-[0_0_24px_-6px_rgba(139,92,246,0.7)] ring-1 ring-white/25">
-                  <Sparkles className="h-4 w-4 text-white" aria-hidden="true" />
-                </div>
+              <div className="mb-3 flex items-center justify-between gap-2">
                 <span
-                  className={`text-xs font-semibold uppercase tracking-[0.2em] ${
-                    isLightMode ? 'text-indigo-600' : 'text-[#C4B5FD]'
+                  className={`inline-flex items-center gap-2 rounded-full border px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.2em] ${
+                    isLightMode
+                      ? 'border-slate-200 bg-slate-100/90 text-slate-700'
+                      : 'border-slate-300/15 bg-slate-200/[0.05] text-slate-300'
                   }`}
                 >
-                  FocusFlow Access
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#38BDF8]" />
+                  Identity Portal
+                </span>
+                <span
+                  className={`font-mono text-[10px] uppercase tracking-[0.16em] ${
+                    isLightMode ? 'text-slate-400' : 'text-slate-500'
+                  }`}
+                >
+                  Encrypted Auth
                 </span>
               </div>
               <h2
-                className={`text-2xl font-semibold tracking-tight ${
-                  isLightMode ? 'text-slate-900' : 'text-[#F8FAFC]'
+                className={`${AUTH_DESIGN_TOKENS.typography.cardHeading} ${
+                  isLightMode ? 'text-slate-950' : 'text-[#F8FAFC]'
                 }`}
               >
-                Welcome back
+                Access your workspace
               </h2>
               <p
-                className={`mt-1 text-sm ${
-                  isLightMode ? 'text-slate-600' : 'text-[#94A3B8]'
+                className={`mt-1.5 text-sm leading-relaxed ${
+                  isLightMode ? 'text-slate-600' : 'text-slate-400'
                 }`}
               >
-                Sign in with Google or your 6-character FocusFlow ID to sync your workspace.
+                Authenticate with Google or enter your 6-character FocusFlow ID.
               </p>
             </div>
 
@@ -193,18 +201,18 @@ export const LoginGlassCard: React.FC<LoginGlassCardProps> = ({
                 <motion.div
                   key="auth-error"
                   role="alert"
-                  initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -8, scale: 0.98 }}
+                  initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -6, scale: 0.98 }}
                   animate={
                     reduceMotion
                       ? { opacity: 1 }
-                      : { opacity: 1, y: 0, scale: 1, x: [0, -4, 4, -2, 0] }
+                      : { opacity: 1, y: 0, scale: 1, x: [0, -3, 3, -2, 0] }
                   }
-                  exit={{ opacity: 0, y: -6, scale: 0.98 }}
-                  transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
+                  exit={{ opacity: 0, y: -4, scale: 0.98 }}
+                  transition={{ duration: 0.28, ease: AUTH_DESIGN_TOKENS.motion.easeLuxury }}
                   className={`mb-5 flex items-start gap-2.5 rounded-2xl border px-4 py-3 text-sm ${
                     isLightMode
                       ? 'border-rose-300 bg-rose-50 text-rose-800'
-                      : 'border-rose-400/35 bg-rose-500/12 text-rose-100 shadow-[0_8px_24px_-12px_rgba(244,63,94,0.45)]'
+                      : 'border-rose-400/35 bg-rose-500/12 text-rose-100 shadow-[0_8px_24px_-12px_rgba(244,63,94,0.38)]'
                   }`}
                 >
                   <AlertCircle
@@ -220,10 +228,10 @@ export const LoginGlassCard: React.FC<LoginGlassCardProps> = ({
                   key="auth-success"
                   role="status"
                   aria-live="polite"
-                  initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -8, scale: 0.98 }}
+                  initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -6, scale: 0.98 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: -6 }}
-                  transition={{ duration: 0.25 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.24 }}
                   className={`mb-5 flex items-start gap-2.5 rounded-2xl border px-4 py-3 text-sm ${
                     isLightMode
                       ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
@@ -243,10 +251,10 @@ export const LoginGlassCard: React.FC<LoginGlassCardProps> = ({
               {!showLegacyEmail ? (
                 <motion.div
                   key="primary-login-methods"
-                  initial={reduceMotion ? false : { opacity: 0, x: -10 }}
+                  initial={reduceMotion ? false : { opacity: 0, x: -8 }}
                   animate={{ opacity: 1, x: 0 }}
-                  exit={reduceMotion ? { opacity: 0 } : { opacity: 0, x: 10 }}
-                  transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                  exit={reduceMotion ? { opacity: 0 } : { opacity: 0, x: 8 }}
+                  transition={{ duration: 0.2, ease: AUTH_DESIGN_TOKENS.motion.easeLuxury }}
                 >
                   {/* Method A: Continue with Google */}
                   <GoogleLoginButton
@@ -258,18 +266,18 @@ export const LoginGlassCard: React.FC<LoginGlassCardProps> = ({
                     isLightMode={isLightMode}
                   />
 
-                  {/* Visual Divider */}
+                  {/* Hairline Metallic Divider */}
                   <div className="my-5 flex items-center gap-3" role="separator">
                     <div
                       className={`h-px flex-1 ${
                         isLightMode
                           ? 'bg-gradient-to-r from-transparent via-slate-300 to-slate-200'
-                          : 'bg-gradient-to-r from-transparent via-white/15 to-white/10'
+                          : 'bg-gradient-to-r from-transparent via-slate-300/18 to-slate-300/10'
                       }`}
                     />
                     <span
-                      className={`text-[11px] font-semibold uppercase tracking-[0.22em] ${
-                        isLightMode ? 'text-slate-400' : 'text-[#94A3B8]/80'
+                      className={`font-mono text-[10px] font-semibold uppercase tracking-[0.22em] ${
+                        isLightMode ? 'text-slate-400' : 'text-slate-500'
                       }`}
                     >
                       OR
@@ -278,12 +286,12 @@ export const LoginGlassCard: React.FC<LoginGlassCardProps> = ({
                       className={`h-px flex-1 ${
                         isLightMode
                           ? 'bg-gradient-to-l from-transparent via-slate-300 to-slate-200'
-                          : 'bg-gradient-to-l from-transparent via-white/15 to-white/10'
+                          : 'bg-gradient-to-l from-transparent via-slate-300/18 to-slate-300/10'
                       }`}
                     />
                   </div>
 
-                  {/* Method B: Continue with FocusFlow ID */}
+                  {/* Method B: Login with FocusFlow ID */}
                   <FocusFlowIdLogin
                     value={focusFlowId}
                     onChange={onFocusFlowIdChange}
@@ -296,22 +304,22 @@ export const LoginGlassCard: React.FC<LoginGlassCardProps> = ({
                     isLightMode={isLightMode}
                   />
 
-                  {/* Privacy & Security Assurance */}
+                  {/* Security & Provisioning Assurance */}
                   <div
                     className={`mt-5 flex items-start gap-2.5 rounded-2xl border px-3.5 py-3 text-xs leading-relaxed ${
                       isLightMode
-                        ? 'border-indigo-100 bg-indigo-50/60 text-slate-600'
-                        : 'border-white/[0.07] bg-white/[0.03] text-[#94A3B8]'
+                        ? 'border-slate-200 bg-slate-50/90 text-slate-600'
+                        : 'border-slate-300/[0.08] bg-slate-200/[0.03] text-slate-400'
                     }`}
                   >
-                    <Shield
+                    <ShieldCheck
                       className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
-                        isLightMode ? 'text-indigo-500' : 'text-[#22D3EE]'
+                        isLightMode ? 'text-[#2563EB]' : 'text-[#38BDF8]'
                       }`}
                       aria-hidden="true"
                     />
                     <span>
-                      New here? Sign in once with Google to receive your permanent 6-character FocusFlow ID. Sessions are secured by Firebase Auth.
+                      First time here? Sign in once with Google to provision your permanent 6-character FocusFlow ID. Sessions are secured by Firebase Auth.
                     </span>
                   </div>
                 </motion.div>
@@ -320,30 +328,30 @@ export const LoginGlassCard: React.FC<LoginGlassCardProps> = ({
                 <motion.form
                   key="legacy-email-form"
                   onSubmit={onLegacyEmailSubmit}
-                  initial={reduceMotion ? false : { opacity: 0, x: 12 }}
+                  initial={reduceMotion ? false : { opacity: 0, x: 10 }}
                   animate={{ opacity: 1, x: 0 }}
-                  exit={reduceMotion ? { opacity: 0 } : { opacity: 0, x: -12 }}
-                  transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                  exit={reduceMotion ? { opacity: 0 } : { opacity: 0, x: -10 }}
+                  transition={{ duration: 0.2, ease: AUTH_DESIGN_TOKENS.motion.easeLuxury }}
                   className="space-y-4"
                 >
                   <div className="flex items-center justify-between">
                     <button
                       type="button"
                       onClick={() => onToggleLegacyEmail(false)}
-                      className={`inline-flex items-center gap-1 text-xs font-medium transition-colors cursor-pointer ${
+                      className={`inline-flex items-center gap-1 text-xs font-medium transition-colors focus:outline-none focus-visible:underline cursor-pointer ${
                         isLightMode
-                          ? 'text-slate-600 hover:text-slate-900'
+                          ? 'text-slate-600 hover:text-slate-950'
                           : 'text-slate-300 hover:text-white'
                       }`}
                     >
                       <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                      Back to sign in
+                      Back to Identity Portal
                     </button>
                     <span
                       className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${
                         isLightMode
-                          ? 'border-violet-200 bg-violet-50 text-violet-700'
-                          : 'border-[#C4B5FD]/25 bg-[#8B5CF6]/12 text-[#C4B5FD]'
+                          ? 'border-blue-200 bg-blue-50 text-blue-700'
+                          : 'border-[#38BDF8]/25 bg-[#2563EB]/15 text-[#93C5FD]'
                       }`}
                     >
                       Legacy Account
@@ -352,10 +360,10 @@ export const LoginGlassCard: React.FC<LoginGlassCardProps> = ({
 
                   <p
                     className={`text-xs leading-relaxed ${
-                      isLightMode ? 'text-slate-600' : 'text-[#94A3B8]'
+                      isLightMode ? 'text-slate-600' : 'text-slate-400'
                     }`}
                   >
-                    Sign in with your existing email and password to access your account and receive your personal 6-character FocusFlow ID.
+                    Sign in with your existing email and password to access your account and receive your permanent 6-character FocusFlow ID.
                   </p>
 
                   <div>
@@ -381,10 +389,10 @@ export const LoginGlassCard: React.FC<LoginGlassCardProps> = ({
                         onChange={(e) => onLegacyEmailChange(e.target.value)}
                         disabled={isBusy}
                         placeholder="you@example.com"
-                        className={`w-full rounded-xl border py-3 pl-10 pr-4 text-sm transition focus:outline-none focus:ring-2 focus:ring-[#22D3EE]/30 ${
+                        className={`w-full rounded-xl border py-3 pl-10 pr-4 text-sm transition focus:outline-none focus:ring-2 focus:ring-[#38BDF8]/30 ${
                           isLightMode
-                            ? 'border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:border-indigo-500'
-                            : 'border-white/12 bg-[#080A12]/85 text-white placeholder:text-slate-500 focus:border-[#22D3EE]/70'
+                            ? 'border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB]'
+                            : 'border-slate-300/14 bg-[#070B13] text-white placeholder:text-slate-500 focus:border-[#38BDF8]/70'
                         }`}
                       />
                     </div>
@@ -413,10 +421,10 @@ export const LoginGlassCard: React.FC<LoginGlassCardProps> = ({
                         onChange={(e) => onLegacyPasswordChange(e.target.value)}
                         disabled={isBusy}
                         placeholder="Enter your password"
-                        className={`w-full rounded-xl border py-3 pl-10 pr-4 text-sm transition focus:outline-none focus:ring-2 focus:ring-[#22D3EE]/30 ${
+                        className={`w-full rounded-xl border py-3 pl-10 pr-4 text-sm transition focus:outline-none focus:ring-2 focus:ring-[#38BDF8]/30 ${
                           isLightMode
-                            ? 'border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:border-indigo-500'
-                            : 'border-white/12 bg-[#080A12]/85 text-white placeholder:text-slate-500 focus:border-[#22D3EE]/70'
+                            ? 'border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB]'
+                            : 'border-slate-300/14 bg-[#070B13] text-white placeholder:text-slate-500 focus:border-[#38BDF8]/70'
                         }`}
                       />
                     </div>
@@ -425,17 +433,18 @@ export const LoginGlassCard: React.FC<LoginGlassCardProps> = ({
                   <motion.button
                     type="submit"
                     disabled={isBusy || !legacyEmail.trim() || !legacyPassword}
+                    aria-busy={isLegacyLoading}
                     whileHover={
                       isBusy || !legacyEmail.trim() || !legacyPassword || reduceMotion
                         ? undefined
-                        : { y: -1, scale: 1.008 }
+                        : { y: -1, scale: 1.006 }
                     }
                     whileTap={
                       isBusy || !legacyEmail.trim() || !legacyPassword || reduceMotion
                         ? undefined
                         : { scale: 0.985 }
                     }
-                    className="flex w-full min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#8B5CF6] via-[#3B82F6] to-[#22D3EE] px-5 py-3.5 text-sm font-semibold text-white shadow-[0_12px_30px_-10px_rgba(59,130,246,0.65)] transition hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+                    className="flex w-full min-h-[50px] items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#1D4ED8] via-[#2563EB] to-[#0EA5E9] px-5 py-3.5 text-sm font-semibold text-white shadow-[0_12px_30px_-10px_rgba(37,99,235,0.65)] transition hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
                   >
                     {isLegacyLoading ? (
                       <>
@@ -459,7 +468,7 @@ export const LoginGlassCard: React.FC<LoginGlassCardProps> = ({
       {/* Discreet Secondary Actions: Legacy Email & Guest Mode */}
       <footer
         className={`mt-5 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs ${
-          isLightMode ? 'text-slate-500' : 'text-[#94A3B8]/85'
+          isLightMode ? 'text-slate-500' : 'text-slate-400'
         }`}
       >
         {!showLegacyEmail && (
@@ -467,13 +476,13 @@ export const LoginGlassCard: React.FC<LoginGlassCardProps> = ({
             <button
               type="button"
               onClick={() => onToggleLegacyEmail(true)}
-              className={`min-h-[36px] px-1 transition-colors focus:outline-none focus-visible:underline cursor-pointer ${
-                isLightMode ? 'hover:text-indigo-600' : 'hover:text-[#22D3EE]'
+              className={`min-h-[40px] px-1.5 transition-colors focus:outline-none focus-visible:underline cursor-pointer ${
+                isLightMode ? 'hover:text-[#2563EB]' : 'hover:text-[#67E8F9]'
               }`}
             >
               Legacy email sign-in
             </button>
-            <span aria-hidden="true" className="opacity-40">
+            <span aria-hidden="true" className="opacity-35">
               ·
             </span>
           </>
@@ -481,8 +490,8 @@ export const LoginGlassCard: React.FC<LoginGlassCardProps> = ({
         <button
           type="button"
           onClick={onEnterGuestMode}
-          className={`min-h-[36px] px-1 transition-colors focus:outline-none focus-visible:underline cursor-pointer ${
-            isLightMode ? 'hover:text-indigo-600' : 'hover:text-[#22D3EE]'
+          className={`min-h-[40px] px-1.5 transition-colors focus:outline-none focus-visible:underline cursor-pointer ${
+            isLightMode ? 'hover:text-[#2563EB]' : 'hover:text-[#67E8F9]'
           }`}
         >
           Explore Guest Mode

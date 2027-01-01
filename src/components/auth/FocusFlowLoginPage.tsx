@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
 import {
-  Sparkles,
   ArrowRight,
   Check,
   Copy,
@@ -12,57 +11,18 @@ import {
 } from 'lucide-react';
 import { motion, useMotionValue, useSpring } from 'motion/react';
 import { useApp } from '../../context/AppContext.tsx';
+import { auth } from '../../lib/firebase.ts';
 import { useAdaptivePerformance } from '../../lib/adaptivePerformance.ts';
 import { startSoundscape, stopSoundscape } from '../../lib/ambientAudio.ts';
 import { LoginBackground3D } from './LoginBackground3D.tsx';
 import { NeuralOrb } from './NeuralOrb.tsx';
 import { FloatingProductivityCards } from './FloatingProductivityCards.tsx';
 import { LoginGlassCard } from './LoginGlassCard.tsx';
-import { FOCUSFLOW_ID_LENGTH } from './FocusFlowIdLogin.tsx';
-
-function useDesktopFinePointer(): boolean {
-  const [isDesktopFine, setIsDesktopFine] = useState(false);
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return;
-    const mq = window.matchMedia('(hover: hover) and (pointer: fine) and (min-width: 1024px)');
-    const update = () => setIsDesktopFine(mq.matches);
-    update();
-    mq.addEventListener('change', update);
-    return () => mq.removeEventListener('change', update);
-  }, []);
-
-  return isDesktopFine;
-}
-
-function usePageVisibility(): boolean {
-  const [isVisible, setIsVisible] = useState<boolean>(
-    typeof document === 'undefined' ? true : document.visibilityState === 'visible'
-  );
-
-  useEffect(() => {
-    if (typeof document === 'undefined') return;
-    const onVisibilityChange = () => {
-      setIsVisible(document.visibilityState === 'visible');
-    };
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
-  }, []);
-
-  return isVisible;
-}
-
-function useIsLowPowerDevice(): boolean {
-  const [isLowPower] = useState(() => {
-    if (typeof navigator === 'undefined') return false;
-    const cores = typeof navigator.hardwareConcurrency === 'number' ? navigator.hardwareConcurrency : 8;
-    const mem = typeof (navigator as unknown as { deviceMemory?: number }).deviceMemory === 'number'
-      ? (navigator as unknown as { deviceMemory: number }).deviceMemory
-      : 8;
-    return cores <= 4 || mem <= 4;
-  });
-  return isLowPower;
-}
+import { AUTH_DESIGN_TOKENS } from './authDesignTokens.ts';
+import {
+  mapAuthErrorMessage,
+  validateFocusFlowIdInput,
+} from './focusFlowIdValidation.ts';
 
 function playAuthFeedbackTone(type: 'click' | 'success'): void {
   try {
@@ -77,15 +37,15 @@ function playAuthFeedbackTone(type: 'click' | 'success'): void {
     if (type === 'success') {
       osc.frequency.setValueAtTime(523.25, ctx.currentTime);
       osc.frequency.exponentialRampToValueAtTime(783.99, ctx.currentTime + 0.16);
-      gain.gain.setValueAtTime(0.03, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.35);
+      gain.gain.setValueAtTime(0.025, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.34);
       osc.connect(gain);
       gain.connect(ctx.destination);
       osc.start();
-      osc.stop(ctx.currentTime + 0.36);
+      osc.stop(ctx.currentTime + 0.35);
     } else {
       osc.frequency.setValueAtTime(440, ctx.currentTime);
-      gain.gain.setValueAtTime(0.015, ctx.currentTime);
+      gain.gain.setValueAtTime(0.012, ctx.currentTime);
       gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.08);
       osc.connect(gain);
       gain.connect(ctx.destination);
@@ -100,6 +60,71 @@ function playAuthFeedbackTone(type: 'click' | 'success'): void {
   }
 }
 
+interface FocusFlowBrandMarkProps {
+  reduceMotion: boolean;
+  isLightMode: boolean;
+}
+
+const FocusFlowBrandMark: React.FC<FocusFlowBrandMarkProps> = ({
+  reduceMotion,
+  isLightMode,
+}) => (
+  <div className="flex items-center gap-3">
+    <div
+      className={`relative flex h-10 w-10 items-center justify-center overflow-hidden rounded-xl border ${
+        isLightMode
+          ? 'border-slate-300/90 bg-gradient-to-br from-slate-900 via-slate-800 to-[#1E3A8A] shadow-[0_8px_20px_-8px_rgba(15,23,42,0.45)]'
+          : 'border-slate-200/20 bg-gradient-to-br from-[#162033] via-[#0C1322] to-[#060910] shadow-[0_10px_26px_-10px_rgba(2,6,16,0.9),inset_0_1px_0_rgba(226,232,240,0.22)]'
+      }`}
+    >
+      {!reduceMotion && (
+        <span
+          aria-hidden="true"
+          className="ff-login-logo-sheen pointer-events-none absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-white/25 to-transparent"
+        />
+      )}
+      <svg viewBox="0 0 28 28" className="relative z-10 h-5 w-5" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="ff-brand-silver-cyan" x1="4" y1="3" x2="24" y2="25">
+            <stop offset="0%" stopColor="#F8FAFC" />
+            <stop offset="55%" stopColor="#67E8F9" />
+            <stop offset="100%" stopColor="#3B82F6" />
+          </linearGradient>
+        </defs>
+        <path
+          d="M14 2.5L23 8.8L20 22L14 25.5L8 22L5 8.8L14 2.5Z"
+          stroke="url(#ff-brand-silver-cyan)"
+          strokeWidth="1.6"
+          fill="rgba(56, 189, 248, 0.12)"
+        />
+        <path
+          d="M14 2.5V25.5M5 8.8H23"
+          stroke="rgba(226, 232, 240, 0.52)"
+          strokeWidth="1.1"
+        />
+        <circle cx="14" cy="13.5" r="2.1" fill="#67E8F9" />
+      </svg>
+    </div>
+
+    <div className="leading-tight">
+      <div
+        className={`text-[15px] font-semibold tracking-[-0.02em] ${
+          isLightMode ? 'text-slate-950' : 'text-[#F8FAFC]'
+        }`}
+      >
+        FocusFlow
+      </div>
+      <div
+        className={`font-mono text-[10px] uppercase tracking-[0.2em] ${
+          isLightMode ? 'text-slate-500' : 'text-slate-400'
+        }`}
+      >
+        Identity Portal
+      </div>
+    </div>
+  </div>
+);
+
 export const FocusFlowLoginPage: React.FC = () => {
   const {
     signInWithGoogle,
@@ -108,6 +133,8 @@ export const FocusFlowLoginPage: React.FC = () => {
     enterGuestMode,
     resolvedThemeMode,
     toggleTheme,
+    authError,
+    clearAuthError,
   } = useApp();
 
   const {
@@ -157,7 +184,11 @@ export const FocusFlowLoginPage: React.FC = () => {
   const [isLegacyLoading, setIsLegacyLoading] = useState(false);
 
   const isBusy = isGoogleLoading || isIdLoading || isLegacyLoading;
-  const isIdValid = focusFlowId.length === FOCUSFLOW_ID_LENGTH;
+  const effectiveErrorMessage =
+    errorMessage ||
+    (authError
+      ? authError.summary || authError.title || 'Authentication failed. Please try again.'
+      : null);
 
   const handleContainerPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!enableInteractive) return;
@@ -176,18 +207,17 @@ export const FocusFlowLoginPage: React.FC = () => {
     if (ambientEnabled) playAuthFeedbackTone('click');
     setErrorMessage(null);
     setSuccessMessage(null);
+    clearAuthError();
     setIsGoogleLoading(true);
     try {
       await signInWithGoogle();
-      setAuthSuccessMethod('google');
-      if (ambientEnabled) playAuthFeedbackTone('success');
-      setSuccessMessage('Signed in with Google. Launching your workspace...');
+      if (auth.currentUser) {
+        setAuthSuccessMethod('google');
+        if (ambientEnabled) playAuthFeedbackTone('success');
+        setSuccessMessage('Signed in with Google. Launching your workspace...');
+      }
     } catch (err) {
-      const msg =
-        err instanceof Error && err.message
-          ? err.message
-          : 'Unable to sign in with Google. Please try again.';
-      setErrorMessage(msg);
+      setErrorMessage(mapAuthErrorMessage(err, 'google'));
     } finally {
       setIsGoogleLoading(false);
     }
@@ -196,30 +226,29 @@ export const FocusFlowLoginPage: React.FC = () => {
   const handleFocusFlowIdChange = (nextValue: string) => {
     setFocusFlowId(nextValue);
     if (errorMessage) setErrorMessage(null);
+    if (authError) clearAuthError();
   };
 
   const handleFocusFlowIdSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isBusy) return;
-    if (!isIdValid) {
-      setErrorMessage('Please enter all 6 alphanumeric characters of your FocusFlow ID.');
+    const validation = validateFocusFlowIdInput(focusFlowId);
+    if (!validation.valid) {
+      setErrorMessage(validation.error);
       return;
     }
     if (ambientEnabled) playAuthFeedbackTone('click');
     setErrorMessage(null);
     setSuccessMessage(null);
+    clearAuthError();
     setIsIdLoading(true);
     try {
-      await signInWithFocusFlowId(focusFlowId);
+      await signInWithFocusFlowId(validation.normalized);
       setAuthSuccessMethod('id');
       if (ambientEnabled) playAuthFeedbackTone('success');
       setSuccessMessage('FocusFlow ID verified. Opening your workspace...');
     } catch (err) {
-      const msg =
-        err instanceof Error && err.message
-          ? err.message
-          : 'Invalid FocusFlow ID';
-      setErrorMessage(msg);
+      setErrorMessage(mapAuthErrorMessage(err, 'id'));
     } finally {
       setIsIdLoading(false);
     }
@@ -231,6 +260,7 @@ export const FocusFlowLoginPage: React.FC = () => {
     if (ambientEnabled) playAuthFeedbackTone('click');
     setErrorMessage(null);
     setSuccessMessage(null);
+    clearAuthError();
     setIsLegacyLoading(true);
     try {
       await signInWithEmail(legacyEmail.trim(), legacyPassword);
@@ -238,11 +268,7 @@ export const FocusFlowLoginPage: React.FC = () => {
       if (ambientEnabled) playAuthFeedbackTone('success');
       setSuccessMessage('Account verified. Loading your FocusFlow workspace...');
     } catch (err) {
-      const msg =
-        err instanceof Error && err.message
-          ? err.message
-          : 'Unable to sign in with email and password.';
-      setErrorMessage(msg);
+      setErrorMessage(mapAuthErrorMessage(err, 'legacy'));
     } finally {
       setIsLegacyLoading(false);
     }
@@ -252,21 +278,22 @@ export const FocusFlowLoginPage: React.FC = () => {
     setShowLegacyEmail(show);
     setErrorMessage(null);
     setSuccessMessage(null);
+    clearAuthError();
   };
 
   const utilityButtonClass = isLightMode
-    ? 'border-slate-200/90 bg-white/75 text-slate-700 hover:bg-white hover:text-indigo-600 shadow-xs'
-    : 'border-white/10 bg-[#0B1020]/70 text-[#94A3B8] hover:border-white/20 hover:text-[#F8FAFC]';
+    ? 'border-slate-200/90 bg-white/80 text-slate-700 hover:bg-white hover:text-[#2563EB] shadow-xs'
+    : 'border-slate-300/14 bg-[#0B111E]/75 text-slate-300 hover:border-slate-200/28 hover:text-[#F8FAFC]';
 
   return (
     <div
       onPointerMove={handleContainerPointerMove}
       onPointerLeave={handleContainerPointerLeave}
       className={`relative min-h-dvh w-full overflow-x-clip flex flex-col transition-colors duration-500 ${
-        isLightMode ? 'bg-[#F8FAFC] text-slate-900' : 'bg-[#080A12] text-[#F8FAFC]'
+        isLightMode ? 'bg-[#F8FAFC] text-slate-900' : 'bg-[#05070B] text-[#F8FAFC]'
       }`}
     >
-      {/* Interactive 3D Atmospheric Background */}
+      {/* Architectural Obsidian 3D Backdrop */}
       <LoginBackground3D
         mouseX={smoothMouseX}
         mouseY={smoothMouseY}
@@ -277,38 +304,20 @@ export const FocusFlowLoginPage: React.FC = () => {
         variant="login"
       />
 
-      {/* Minimal Top Utility Bar (Ambient Sound Toggle + Theme Toggle) */}
+      {/* Top Portal Header */}
       <header className="relative z-20 mx-auto flex w-full max-w-7xl items-center justify-between px-4 pt-4 sm:px-6 lg:px-10 lg:pt-6">
         <motion.div
-          initial={prefersReducedMotion ? false : { opacity: 0, y: -10 }}
+          initial={prefersReducedMotion ? false : { opacity: 0, y: -8 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
-          className="flex items-center gap-2.5"
+          transition={{ duration: 0.45, ease: AUTH_DESIGN_TOKENS.motion.easeLuxury }}
         >
-          <div className="relative flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#8B5CF6] via-[#3B82F6] to-[#22D3EE] shadow-[0_0_24px_-4px_rgba(139,92,246,0.75)] ring-1 ring-white/25">
-            <svg viewBox="0 0 24 24" className="h-4 w-4 text-white" fill="none" aria-hidden="true">
-              <path
-                d="M12 2.5L19 8.5L16.5 19.5L12 21.5L7.5 19.5L5 8.5L12 2.5Z"
-                stroke="currentColor"
-                strokeWidth="1.6"
-                fill="rgba(255,255,255,0.18)"
-              />
-              <path d="M12 2.5V21.5M5 8.5H19" stroke="currentColor" strokeWidth="1.2" opacity="0.7" />
-            </svg>
-          </div>
-          <span
-            className={`text-base font-semibold tracking-tight ${
-              isLightMode ? 'text-slate-900' : 'text-[#F8FAFC]'
-            }`}
-          >
-            FocusFlow
-          </span>
+          <FocusFlowBrandMark reduceMotion={prefersReducedMotion} isLightMode={isLightMode} />
         </motion.div>
 
         <motion.div
-          initial={prefersReducedMotion ? false : { opacity: 0, y: -10 }}
+          initial={prefersReducedMotion ? false : { opacity: 0, y: -8 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.45, delay: 0.06, ease: [0.22, 1, 0.36, 1] }}
+          transition={{ duration: 0.45, delay: 0.05, ease: AUTH_DESIGN_TOKENS.motion.easeLuxury }}
           className="flex items-center gap-2"
         >
           <button
@@ -317,10 +326,10 @@ export const FocusFlowLoginPage: React.FC = () => {
             aria-pressed={ambientEnabled}
             aria-label={ambientEnabled ? 'Mute ambient sound' : 'Enable subtle ambient sound'}
             title={ambientEnabled ? 'Ambient sound: On' : 'Ambient sound: Off'}
-            className={`inline-flex h-10 items-center gap-1.5 rounded-xl border px-3 text-xs font-medium backdrop-blur-xl transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE] cursor-pointer ${utilityButtonClass}`}
+            className={`inline-flex h-11 items-center gap-1.5 rounded-xl border px-3 text-xs font-medium backdrop-blur-xl transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] cursor-pointer ${utilityButtonClass}`}
           >
             {ambientEnabled ? (
-              <Volume2 className="h-4 w-4 text-[#22D3EE]" aria-hidden="true" />
+              <Volume2 className="h-4 w-4 text-[#38BDF8]" aria-hidden="true" />
             ) : (
               <VolumeX className="h-4 w-4" aria-hidden="true" />
             )}
@@ -330,14 +339,14 @@ export const FocusFlowLoginPage: React.FC = () => {
           <button
             type="button"
             onClick={toggleTheme}
-            aria-label={isLightMode ? 'Switch to Midnight Dark theme' : 'Switch to Light theme'}
+            aria-label={isLightMode ? 'Switch to Obsidian Dark theme' : 'Switch to Light theme'}
             title={isLightMode ? 'Switch to Dark mode' : 'Switch to Light mode'}
-            className={`inline-flex h-10 w-10 items-center justify-center rounded-xl border backdrop-blur-xl transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE] cursor-pointer ${utilityButtonClass}`}
+            className={`inline-flex h-11 w-11 items-center justify-center rounded-xl border backdrop-blur-xl transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] cursor-pointer ${utilityButtonClass}`}
           >
             {isLightMode ? (
               <Moon className="h-4 w-4" aria-hidden="true" />
             ) : (
-              <Sun className="h-4 w-4 text-[#C4B5FD]" aria-hidden="true" />
+              <Sun className="h-4 w-4 text-slate-200" aria-hidden="true" />
             )}
           </button>
         </motion.div>
@@ -346,68 +355,57 @@ export const FocusFlowLoginPage: React.FC = () => {
       {/* Main Split-Screen (Desktop) / Compact Vertical (Mobile) Workspace */}
       <main className="relative z-10 mx-auto flex w-full max-w-7xl flex-1 flex-col justify-center px-4 py-6 sm:px-6 lg:px-10 lg:py-8">
         <div className="grid grid-cols-1 items-center gap-8 lg:grid-cols-12 lg:gap-12">
-          {/* LEFT SIDE (Desktop): Brand + Headline + Interactive 3D Neural Orb + RPG Preview Widgets */}
-          <div className="hidden lg:flex lg:col-span-7 flex-col justify-center pr-2">
-            {/* Editorial Headline & Supporting Text */}
+          {/* LEFT SIDE (Desktop): Editorial Positioning + 3D Identity Core + Telemetry Showcase */}
+          <div className="hidden lg:flex lg:col-span-7 flex-col justify-center pr-4">
             <motion.div
-              initial={prefersReducedMotion ? false : { opacity: 0, y: 14 }}
+              initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.55, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
+              transition={{
+                duration: AUTH_DESIGN_TOKENS.motion.entranceDuration,
+                delay: 0.06,
+                ease: AUTH_DESIGN_TOKENS.motion.easeLuxury,
+              }}
               className="max-w-xl"
             >
               <div
-                className={`mb-4 inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.18em] backdrop-blur-md ${
+                className={`mb-4 inline-flex items-center gap-2 rounded-full border px-3 py-1 ${AUTH_DESIGN_TOKENS.typography.eyebrow} backdrop-blur-md ${
                   isLightMode
-                    ? 'border-indigo-200 bg-indigo-50/80 text-indigo-700'
-                    : 'border-[#C4B5FD]/25 bg-[#17102D]/70 text-[#C4B5FD]'
+                    ? 'border-slate-200 bg-white/85 text-slate-700'
+                    : 'border-slate-300/15 bg-[#0D1322]/75 text-slate-300'
                 }`}
               >
-                <span className="h-1.5 w-1.5 rounded-full bg-[#22D3EE] shadow-[0_0_8px_rgba(34,211,238,0.9)]" />
-                Productivity &amp; Progression OS
+                <span className="h-1.5 w-1.5 rounded-full bg-[#38BDF8]" />
+                Productivity &amp; RPG Progression OS
               </div>
 
               <h1
-                className={`text-4xl xl:text-[46px] font-semibold leading-[1.1] tracking-tight ${
-                  isLightMode ? 'text-slate-900' : 'text-[#F8FAFC]'
+                className={`${AUTH_DESIGN_TOKENS.typography.heroHeadline} ${
+                  isLightMode ? 'text-slate-950' : 'text-[#F8FAFC]'
                 }`}
               >
-                {['Build', 'Your', 'Focus.'].map((word, idx) => (
-                  <motion.span
-                    key={word}
-                    initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.38, delay: 0.08 + idx * 0.05, ease: [0.22, 1, 0.36, 1] }}
-                    className="inline-block mr-2.5"
-                  >
-                    {word}
-                  </motion.span>
-                ))}
-                <span className="inline-block bg-gradient-to-r from-[#8B5CF6] via-[#3B82F6] to-[#22D3EE] bg-clip-text text-transparent">
-                  {['Level', 'Up', 'Your', 'Life.'].map((word, idx) => (
-                    <motion.span
-                      key={word}
-                      initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{ duration: 0.38, delay: 0.24 + idx * 0.05, ease: [0.22, 1, 0.36, 1] }}
-                      className="inline-block mr-2.5 last:mr-0"
-                    >
-                      {word}
-                    </motion.span>
-                  ))}
+                <span className="block">Master Your Focus.</span>
+                <span
+                  className={
+                    isLightMode
+                      ? AUTH_DESIGN_TOKENS.gradients.brandTextLight
+                      : AUTH_DESIGN_TOKENS.gradients.brandText
+                  }
+                >
+                  Level Up Every Session.
                 </span>
               </h1>
 
               <p
                 className={`mt-4 max-w-lg text-base leading-relaxed ${
-                  isLightMode ? 'text-slate-600' : 'text-[#94A3B8]'
+                  isLightMode ? 'text-slate-600' : 'text-slate-400'
                 }`}
               >
-                Your productivity journey, beautifully organized.
+                A unified command center for deep work, structured study, personal finance, and verified progression — synced seamlessly across your devices.
               </p>
             </motion.div>
 
-            {/* Interactive 3D Neural Crystal + Floating Sample Productivity/RPG Widgets */}
-            <div className="relative mt-8 flex h-[340px] xl:h-[370px] w-full max-w-[580px] items-center justify-center">
+            {/* Interactive 3D Identity Core + 3 Balanced Telemetry Cards */}
+            <div className="relative mt-8 flex h-[320px] xl:h-[350px] w-full max-w-[540px] items-center justify-center">
               <NeuralOrb
                 mouseX={smoothMouseX}
                 mouseY={smoothMouseY}
@@ -428,9 +426,9 @@ export const FocusFlowLoginPage: React.FC = () => {
             </div>
           </div>
 
-          {/* MOBILE COMPACT BRANDING (Dedicated < lg layout — prioritizes Auth Card) */}
+          {/* MOBILE COMPACT BRANDING (Dedicated < lg layout — immediately surfaces Auth Card) */}
           <div className="flex lg:hidden flex-col items-center text-center">
-            <div className="mb-3">
+            <div className="mb-2.5">
               <NeuralOrb
                 mouseX={smoothMouseX}
                 mouseY={smoothMouseY}
@@ -443,25 +441,31 @@ export const FocusFlowLoginPage: React.FC = () => {
               />
             </div>
             <h1
-              className={`text-2xl sm:text-3xl font-semibold tracking-tight ${
-                isLightMode ? 'text-slate-900' : 'text-[#F8FAFC]'
+              className={`${AUTH_DESIGN_TOKENS.typography.mobileHeadline} ${
+                isLightMode ? 'text-slate-950' : 'text-[#F8FAFC]'
               }`}
             >
-              Build Your Focus.{' '}
-              <span className="bg-gradient-to-r from-[#8B5CF6] via-[#3B82F6] to-[#22D3EE] bg-clip-text text-transparent">
-                Level Up Your Life.
+              Master Your Focus.{' '}
+              <span
+                className={
+                  isLightMode
+                    ? AUTH_DESIGN_TOKENS.gradients.brandTextLight
+                    : AUTH_DESIGN_TOKENS.gradients.brandText
+                }
+              >
+                Level Up Every Session.
               </span>
             </h1>
             <p
               className={`mt-1.5 max-w-sm text-xs sm:text-sm ${
-                isLightMode ? 'text-slate-600' : 'text-[#94A3B8]'
+                isLightMode ? 'text-slate-600' : 'text-slate-400'
               }`}
             >
-              Your productivity journey, beautifully organized.
+              Productivity, study, and RPG progression in one workspace.
             </p>
           </div>
 
-          {/* RIGHT SIDE (Desktop) / PRIMARY FOCUS (Mobile): Glass Authentication Panel */}
+          {/* RIGHT SIDE (Desktop) / PRIMARY FOCUS (Mobile): Obsidian Glass Identity Card */}
           <div className="lg:col-span-5 w-full">
             <LoginGlassCard
               enable3D={enableInteractive}
@@ -484,7 +488,7 @@ export const FocusFlowLoginPage: React.FC = () => {
               onLegacyPasswordChange={setLegacyPassword}
               onLegacyEmailSubmit={handleLegacyEmailSubmit}
               onEnterGuestMode={enterGuestMode}
-              errorMessage={errorMessage}
+              errorMessage={effectiveErrorMessage}
               successMessage={successMessage}
             />
           </div>
@@ -542,7 +546,7 @@ export const FocusFlowIdReadyScreen: React.FC<FocusFlowIdReadyScreenProps> = ({
         rawMouseY.set(0);
       }}
       className={`relative min-h-dvh w-full overflow-x-clip flex flex-col items-center justify-center px-4 py-10 sm:px-6 ${
-        isLightMode ? 'bg-[#F8FAFC] text-slate-900' : 'bg-[#080A12] text-[#F8FAFC]'
+        isLightMode ? 'bg-[#F8FAFC] text-slate-900' : 'bg-[#05070B] text-[#F8FAFC]'
       }`}
     >
       <LoginBackground3D
@@ -557,61 +561,57 @@ export const FocusFlowIdReadyScreen: React.FC<FocusFlowIdReadyScreenProps> = ({
 
       <main className="relative z-10 w-full max-w-[468px]" style={{ perspective: '1200px' }}>
         <motion.div
-          initial={
-            prefersReducedMotion
-              ? false
-              : { opacity: 0, scale: 0.94, y: 24, rotateX: 6 }
-          }
+          initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.95, y: 20, rotateX: 5 }}
           animate={{ opacity: 1, scale: 1, y: 0, rotateX: 0 }}
-          transition={{ duration: 0.6, ease: [0.22, 1, 0.36, 1] }}
-          className={`rounded-[28px] p-[1px] ${
+          transition={{ duration: 0.55, ease: AUTH_DESIGN_TOKENS.motion.easeLuxury }}
+          className={`${AUTH_DESIGN_TOKENS.spacing.cardRadius} p-[1px] ${
             isLightMode
-              ? 'bg-gradient-to-b from-emerald-300 via-cyan-300 to-indigo-300 shadow-[0_28px_70px_-24px_rgba(16,185,129,0.28)]'
-              : 'bg-gradient-to-b from-emerald-300/35 via-[#22D3EE]/25 to-[#8B5CF6]/20 shadow-[0_32px_90px_-20px_rgba(2,6,23,0.9),0_0_50px_-20px_rgba(16,185,129,0.35)]'
+              ? 'bg-gradient-to-b from-emerald-300 via-sky-300 to-slate-300 shadow-[0_28px_70px_-24px_rgba(16,185,129,0.22)]'
+              : 'bg-gradient-to-b from-emerald-300/35 via-[#38BDF8]/25 to-slate-500/20 shadow-[0_36px_96px_-22px_rgba(2,6,16,0.94),0_0_48px_-22px_rgba(16,185,129,0.3)]'
           }`}
         >
           <section
             aria-labelledby="focusflow-id-ready-heading"
-            className={`relative overflow-hidden rounded-[27px] p-6 sm:p-8 backdrop-blur-2xl text-center ${
+            className={`relative overflow-hidden ${AUTH_DESIGN_TOKENS.spacing.innerCardRadius} p-6 sm:p-8 backdrop-blur-2xl text-center ${
               isLightMode
-                ? 'bg-white/85 text-slate-900 shadow-[inset_0_1px_0_rgba(255,255,255,0.95)]'
-                : 'bg-[#0B1020]/82 text-[#F8FAFC] shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]'
+                ? AUTH_DESIGN_TOKENS.surfaces.lightCard
+                : AUTH_DESIGN_TOKENS.surfaces.darkCard
             }`}
           >
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-x-10 top-0 h-px bg-gradient-to-r from-transparent via-emerald-300/60 to-transparent"
+              className="pointer-events-none absolute inset-x-10 top-0 h-px bg-gradient-to-r from-transparent via-emerald-300/55 to-transparent"
             />
 
-            <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-400 via-teal-500 to-[#22D3EE] shadow-[0_0_36px_-6px_rgba(16,185,129,0.7)] ring-1 ring-white/25">
-              <ShieldCheck className="h-6 w-6 text-white" aria-hidden="true" />
+            <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl border border-emerald-300/30 bg-gradient-to-br from-emerald-500/20 via-teal-500/20 to-[#38BDF8]/20 shadow-[0_0_32px_-8px_rgba(16,185,129,0.5)]">
+              <ShieldCheck className="h-6 w-6 text-emerald-400" aria-hidden="true" />
             </div>
 
             <h1
               id="focusflow-id-ready-heading"
               className="text-2xl font-semibold tracking-tight"
             >
-              Your FocusFlow ID is Ready!
+              Your FocusFlow ID is Ready
             </h1>
             <p
-              className={`mt-2 text-sm ${
-                isLightMode ? 'text-slate-600' : 'text-[#94A3B8]'
+              className={`mt-2 text-sm leading-relaxed ${
+                isLightMode ? 'text-slate-600' : 'text-slate-400'
               }`}
             >
               Use this personal 6-character ID anytime to sign straight back into your account without a password.
             </p>
 
-            {/* Prominent ID Display */}
+            {/* Prominent 6-Slot ID Display */}
             <div
               className={`mt-6 rounded-2xl border p-5 ${
                 isLightMode
-                  ? 'border-cyan-200 bg-slate-50/90'
-                  : 'border-[#22D3EE]/25 bg-[#080A12]/85 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
+                  ? 'border-sky-200 bg-slate-50/90'
+                  : 'border-[#38BDF8]/22 bg-[#070B13]/90 shadow-[inset_0_1px_0_rgba(226,232,240,0.06)]'
               }`}
             >
               <p
-                className={`text-[11px] font-semibold uppercase tracking-[0.22em] ${
-                  isLightMode ? 'text-cyan-700' : 'text-[#22D3EE]'
+                className={`font-mono text-[10px] font-semibold uppercase tracking-[0.22em] ${
+                  isLightMode ? 'text-sky-700' : 'text-[#67E8F9]'
                 }`}
               >
                 Personal FocusFlow ID
@@ -623,17 +623,17 @@ export const FocusFlowIdReadyScreen: React.FC<FocusFlowIdReadyScreenProps> = ({
                 {focusFlowId.split('').map((char, idx) => (
                   <motion.span
                     key={idx}
-                    initial={prefersReducedMotion ? false : { opacity: 0, y: 10, scale: 0.85 }}
+                    initial={prefersReducedMotion ? false : { opacity: 0, y: 8, scale: 0.88 }}
                     animate={{ opacity: 1, y: 0, scale: 1 }}
                     transition={{
-                      duration: 0.35,
-                      delay: 0.12 + idx * 0.05,
-                      ease: [0.22, 1, 0.36, 1],
+                      duration: 0.32,
+                      delay: 0.1 + idx * 0.045,
+                      ease: AUTH_DESIGN_TOKENS.motion.easeLuxury,
                     }}
                     className={`flex h-12 w-10 sm:h-13 sm:w-11 items-center justify-center rounded-xl border font-mono text-xl font-bold ${
                       isLightMode
-                        ? 'border-indigo-200 bg-white text-slate-900 shadow-xs'
-                        : 'border-[#22D3EE]/25 bg-white/[0.05] text-white shadow-[0_0_20px_-10px_rgba(34,211,238,0.5)]'
+                        ? 'border-slate-300 bg-white text-slate-950 shadow-xs'
+                        : 'border-slate-200/20 bg-slate-200/[0.06] text-white shadow-[0_0_20px_-10px_rgba(56,189,248,0.45)]'
                     }`}
                   >
                     {char}
@@ -644,12 +644,12 @@ export const FocusFlowIdReadyScreen: React.FC<FocusFlowIdReadyScreenProps> = ({
               <motion.button
                 type="button"
                 onClick={handleCopy}
-                whileHover={prefersReducedMotion ? undefined : { scale: 1.03 }}
+                whileHover={prefersReducedMotion ? undefined : { scale: 1.02 }}
                 whileTap={prefersReducedMotion ? undefined : { scale: 0.97 }}
-                className={`mt-4 inline-flex min-h-[38px] items-center justify-center gap-2 rounded-xl border px-4 py-2 text-xs font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE] cursor-pointer ${
+                className={`mt-4 inline-flex min-h-[40px] items-center justify-center gap-2 rounded-xl border px-4 py-2 text-xs font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] cursor-pointer ${
                   isLightMode
                     ? 'border-slate-200 bg-white text-slate-800 hover:bg-slate-100'
-                    : 'border-white/12 bg-white/[0.07] text-slate-100 hover:bg-white/[0.14]'
+                    : 'border-slate-300/15 bg-slate-200/[0.06] text-slate-100 hover:bg-slate-200/[0.12]'
                 }`}
               >
                 {copied ? (
@@ -681,9 +681,9 @@ export const FocusFlowIdReadyScreen: React.FC<FocusFlowIdReadyScreenProps> = ({
             <motion.button
               type="button"
               onClick={onContinue}
-              whileHover={prefersReducedMotion ? undefined : { y: -1.5, scale: 1.008 }}
+              whileHover={prefersReducedMotion ? undefined : { y: -1, scale: 1.006 }}
               whileTap={prefersReducedMotion ? undefined : { scale: 0.985 }}
-              className="mt-6 flex w-full min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#8B5CF6] via-[#3B82F6] to-[#22D3EE] px-5 py-3.5 text-sm font-semibold text-white shadow-[0_14px_34px_-10px_rgba(59,130,246,0.7)] transition hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0B1020] cursor-pointer"
+              className="mt-6 flex w-full min-h-[50px] items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#1D4ED8] via-[#2563EB] to-[#0EA5E9] px-5 py-3.5 text-sm font-semibold text-white shadow-[0_14px_34px_-12px_rgba(37,99,235,0.68)] transition hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0A0F1A] cursor-pointer"
             >
               <span>Continue to FocusFlow</span>
               <ArrowRight className="h-4 w-4" aria-hidden="true" />

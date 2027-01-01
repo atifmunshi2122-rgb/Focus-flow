@@ -49,8 +49,8 @@ export const GoogleLoginButton: React.FC<GoogleLoginButtonProps> = ({
   const handlePointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
     if (reduceMotion || disabled || e.pointerType === 'touch' || !btnRef.current) return;
     const rect = btnRef.current.getBoundingClientRect();
-    const dx = ((e.clientX - rect.left) / rect.width - 0.5) * 7;
-    const dy = ((e.clientY - rect.top) / rect.height - 0.5) * 5;
+    const dx = ((e.clientX - rect.left) / rect.width - 0.5) * 6;
+    const dy = ((e.clientY - rect.top) / rect.height - 0.5) * 4;
     magX.set(dx);
     magY.set(dy);
   };
@@ -68,28 +68,30 @@ export const GoogleLoginButton: React.FC<GoogleLoginButtonProps> = ({
       onPointerMove={handlePointerMove}
       onPointerLeave={handlePointerLeave}
       disabled={disabled}
+      aria-busy={isLoading}
       style={reduceMotion ? undefined : { x: springX, y: springY }}
-      whileHover={disabled || reduceMotion ? undefined : { scale: 1.008 }}
+      whileHover={disabled || reduceMotion ? undefined : { scale: 1.006 }}
       whileTap={disabled || reduceMotion ? undefined : { scale: 0.985 }}
       transition={{ type: 'spring', stiffness: 420, damping: 28 }}
-      className={`group/google relative flex w-full min-h-[48px] items-center justify-center gap-3 overflow-hidden rounded-2xl px-5 py-3.5 text-sm font-semibold transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer ${
+      className={`group/google relative flex w-full min-h-[50px] items-center justify-center gap-3 overflow-hidden rounded-2xl px-5 py-3.5 text-sm font-semibold tracking-[-0.01em] transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-55 cursor-pointer ${
         isSuccess
-          ? 'bg-emerald-500 text-white shadow-[0_12px_30px_-10px_rgba(16,185,129,0.6)] focus-visible:ring-offset-[#0B1020]'
+          ? 'bg-emerald-500 text-white shadow-[0_12px_30px_-10px_rgba(16,185,129,0.55)] focus-visible:ring-offset-[#0A0F1A]'
           : isLightMode
-            ? 'bg-slate-900 text-white hover:bg-slate-800 shadow-[0_10px_28px_-10px_rgba(15,23,42,0.45)] focus-visible:ring-offset-white'
-            : 'bg-[#F8FAFC] text-slate-900 hover:bg-white shadow-[0_12px_30px_-12px_rgba(248,250,252,0.42),0_0_0_1px_rgba(255,255,255,0.55)] focus-visible:ring-offset-[#0B1020]'
+            ? 'border border-slate-300/90 bg-slate-900 text-white hover:bg-slate-800 shadow-[0_12px_28px_-12px_rgba(15,23,42,0.42)] focus-visible:ring-offset-white'
+            : 'border border-white/60 bg-gradient-to-b from-[#FFFFFF] to-[#EDF2F7] text-slate-950 hover:from-[#FFFFFF] hover:to-[#F8FAFC] shadow-[0_14px_34px_-14px_rgba(226,232,240,0.34),inset_0_1px_0_rgba(255,255,255,0.95)] focus-visible:ring-offset-[#0A0F1A]'
       }`}
     >
+      {/* Subtle Metallic Sweep on Hover */}
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 -translate-x-full bg-gradient-to-r from-transparent via-indigo-300/30 to-transparent transition-transform duration-700 group-hover/google:translate-x-full motion-reduce:transition-none"
+        className="pointer-events-none absolute inset-0 -translate-x-full bg-gradient-to-r from-transparent via-sky-300/25 to-transparent transition-transform duration-700 group-hover/google:translate-x-full motion-reduce:transition-none"
       />
       {isSuccess ? (
         <Check className="relative z-10 h-5 w-5 shrink-0 text-white" aria-hidden="true" />
       ) : isLoading ? (
         <Loader2
           className={`relative z-10 h-5 w-5 animate-spin motion-reduce:animate-none ${
-            isLightMode ? 'text-[#22D3EE]' : 'text-[#8B5CF6]'
+            isLightMode ? 'text-[#38BDF8]' : 'text-[#2563EB]'
           }`}
           aria-hidden="true"
         />
@@ -98,7 +100,7 @@ export const GoogleLoginButton: React.FC<GoogleLoginButtonProps> = ({
       )}
       <span className="relative z-10">
         {isSuccess
-          ? 'Signed in with Google!'
+          ? 'Signed in with Google'
           : isLoading
             ? 'Connecting to Google...'
             : 'Continue with Google'}
