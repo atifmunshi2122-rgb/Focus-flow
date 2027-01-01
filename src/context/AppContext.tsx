@@ -1588,11 +1588,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       },
       () => {
         const hadFbUser = restoredFirebaseUidRef.current !== null;
-        clearUserScopedState();
-        setAuthStatus('guest');
         if (hadFbUser) {
+          clearUserScopedState();
           triggerRefresh();
         }
+        setAuthStatus('guest');
       }
     );
 

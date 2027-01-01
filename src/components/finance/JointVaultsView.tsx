@@ -307,11 +307,23 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
     } catch (err: any) {
       console.error('Failed to load joint vaults:', err);
       const code = err?.code || '';
+      const status = err?.status;
       const msg = String(err?.message || '');
-      if (code === 'permission-denied' || msg.includes('permission-denied') || msg.includes('Permission denied')) {
+      if (
+        code === 'permission-denied' ||
+        msg.includes('permission-denied') ||
+        msg.includes('Permission denied') ||
+        msg.includes('Missing or insufficient permissions')
+      ) {
         setLoadError('Access to joint vaults was denied by security rules. Please verify your account permissions.');
-      } else if (code === 'unauthenticated' || msg.includes('unauthenticated')) {
-        setLoadError('Your session has expired. Please sign in again to access joint vaults.');
+      } else if (
+        status === 401 ||
+        code === 'AUTH_REQUIRED' ||
+        code === 'unauthenticated' ||
+        msg.includes('unauthenticated') ||
+        msg.includes('Authentication required')
+      ) {
+        setLoadError('Please sign in with Google to access Couple Shared Vaults.');
       } else if (code === 'unavailable' || msg.includes('unavailable') || msg.includes('Failed to fetch') || msg.includes('network')) {
         setLoadError('Network connection issue. Please check your internet connection and retry.');
       } else {
@@ -1069,8 +1081,9 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
     withdrawalRequests = [],
   } = currentSummary!;
   const pendingWithdrawals = withdrawalRequests.filter((w) => w.status === 'pending');
+  const effectiveUserId = user?.id || 'guest_user';
   const isFull = vault.memberUids.length >= 2;
-  const isCreator = vault.createdBy === user?.id;
+  const isCreator = vault.createdBy === effectiveUserId;
 
   return (
     <div className="space-y-6">
@@ -1410,7 +1423,7 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
       {pendingWithdrawals.length > 0 && (
         <div className="space-y-2" data-testid="pending-withdrawals-banner">
           {pendingWithdrawals.map((req) => {
-            const isRequester = req.requestedByUid === user?.id;
+            const isRequester = req.requestedByUid === effectiveUserId;
             const isBusy = activeWithdrawalActionId === req.id;
             return (
               <div
@@ -1998,7 +2011,7 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
           ) : (
             <div className="space-y-2">
               {withdrawalRequests.map((req) => {
-                const isRequester = req.requestedByUid === user?.id;
+                const isRequester = req.requestedByUid === effectiveUserId;
                 const isBusy = activeWithdrawalActionId === req.id;
                 const statusTone =
                   req.status === 'approved'
