@@ -183,9 +183,11 @@ function slugifyId(raw: string): string {
 export function buildStableImportedBlockId(
   weekday: WeekdayIndex,
   subjectName: string,
-  startTime: string
+  startTime: string,
+  weekParity: WeekParity = 'all'
 ): string {
-  return `imp_${weekday}_${slugifyId(subjectName)}_${startTime.replace(':', '')}`;
+  const paritySuffix = weekParity && weekParity !== 'all' ? `_${weekParity}` : '';
+  return `imp_${weekday}_${slugifyId(subjectName)}_${startTime.replace(':', '')}${paritySuffix}`;
 }
 
 /* ─── Study OS Subject Matching ────────────────────────────────────────────── */
@@ -996,14 +998,16 @@ export function compareImportWithExistingSchedule(
     const stableId = buildStableImportedBlockId(
       inc.weekday,
       inc.subjectName,
-      inc.startTime
+      inc.startTime,
+      inc.weekParity
     );
     const exactMatch = dayBlocks.find(
       (b) =>
         b.id === stableId ||
         ((b.subjectName || b.title).toLowerCase() ===
           inc.subjectName.toLowerCase() &&
-          b.startTime === inc.startTime)
+          b.startTime === inc.startTime &&
+          (b.weekParity ?? 'all') === (inc.weekParity ?? 'all'))
     );
 
     if (exactMatch) {
@@ -1011,7 +1015,9 @@ export function compareImportWithExistingSchedule(
       if (
         exactMatch.endTime === inc.endTime &&
         (exactMatch.room ?? '') === (inc.room ?? '') &&
-        (exactMatch.teacherName ?? '') === (inc.teacherName ?? '')
+        (exactMatch.teacherName ?? '') === (inc.teacherName ?? '') &&
+        (exactMatch.weekParity ?? 'all') === (inc.weekParity ?? 'all') &&
+        (exactMatch.classType ?? 'lecture') === (inc.classType ?? 'lecture')
       ) {
         unchangedCount += 1;
       } else {
@@ -1176,7 +1182,8 @@ export function applyTimetableImport(input: {
     const stableId = buildStableImportedBlockId(
       wd,
       entry.subjectName,
-      entry.startTime
+      entry.startTime,
+      entry.weekParity
     );
     const newBlock: CollegeScheduleBlock = {
       id: stableId,

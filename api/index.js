@@ -18855,6 +18855,8 @@ var PushNotificationService = class {
       );
       let savingsGoals = (rawDb.savingsGoals || []).filter((g) => g.userId === userId);
       let habits = (rawDb.habits || []).filter((h) => h.userId === userId && !h.deletedAt);
+      let studyRevisions = (rawDb.studyRevisions || []).filter((r) => r.userId === userId && !r.deletedAt);
+      let studyExams = (rawDb.studyExams || []).filter((e) => e.userId === userId && !e.deletedAt);
       if (hasServiceAccountCredentials() || this.customFirestore) {
         try {
           const userRef = this.firestore.collection("users").doc(userId);
@@ -18867,6 +18869,8 @@ var PushNotificationService = class {
             eSnap,
             fSnap,
             hSnap,
+            srSnap,
+            seSnap,
             defaultSnap,
             legacySnap,
             categoriesDoc,
@@ -18877,6 +18881,8 @@ var PushNotificationService = class {
             safeGetCol("expenses"),
             safeGetCol("focus_sessions"),
             safeGetCol("habits"),
+            safeGetCol("study_revisions"),
+            safeGetCol("study_exams"),
             safeGetSettingsDoc("default"),
             safeGetSettingsDoc("preferences"),
             safeGetSettingsDoc("categories"),
@@ -18896,6 +18902,12 @@ var PushNotificationService = class {
           }
           if (hSnap && Array.isArray(hSnap.docs) && (hSnap.docs.length > 0 || habits.length === 0)) {
             habits = hSnap.docs.map((d) => d.data()).filter((h) => !h.deletedAt);
+          }
+          if (srSnap && Array.isArray(srSnap.docs) && (srSnap.docs.length > 0 || studyRevisions.length === 0)) {
+            studyRevisions = srSnap.docs.map((d) => d.data()).filter((r) => !r.deletedAt);
+          }
+          if (seSnap && Array.isArray(seSnap.docs) && (seSnap.docs.length > 0 || studyExams.length === 0)) {
+            studyExams = seSnap.docs.map((d) => d.data()).filter((e) => !e.deletedAt);
           }
           if (defaultSnap?.exists) {
             settings = defaultSnap.data();
@@ -18991,6 +19003,8 @@ var PushNotificationService = class {
         expenses,
         savingsGoals,
         habits,
+        studyRevisions,
+        studyExams,
         now
       });
       for (const item of items) {

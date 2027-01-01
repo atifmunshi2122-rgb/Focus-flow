@@ -333,13 +333,10 @@ export async function pullWellbeingFromCloud(
           }
         }
       }
-      if (Array.isArray(data.customRules) && data.customRules.length > 0) {
-        const local = loadCustomSiteRules(uid);
-        const byDomain = new Map<string, CustomSiteRule>();
-        for (const r of [...data.customRules, ...local]) {
-          if (r?.domain) byDomain.set(r.domain, r);
-        }
-        saveCustomSiteRules(uid, Array.from(byDomain.values()));
+      if (Array.isArray(data.customRules)) {
+        // Cloud rules are authoritative on pull (including empty [] when all rules were deleted on another device)
+        const normalizedRemote = data.customRules.filter((r): r is CustomSiteRule => Boolean(r?.domain));
+        saveCustomSiteRules(uid, normalizedRemote);
       }
       if (data.blockerConfig) {
         saveBlockerConfig(uid, data.blockerConfig);
