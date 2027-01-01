@@ -120,14 +120,16 @@ test('Student Budget Service: quarterly Student A, monthly Student B, idempotenc
     (err: unknown) => err instanceof StudentBudgetApiError && err.code === 'INSUFFICIENT_SAVINGS_BALANCE'
   );
 
-  // 5. Explicit cross-period transfer from Feb -> Jan (₹1,500) debits Feb and credits Jan atomically
+  // 5. Explicit cross-period transfer from Feb -> Jan (₹1,500) debits Feb and credits Jan atomically;
+  // Jan's unspent (₹2,500) also auto-carries forward to Feb => Feb unspent = ₹8,500 + ₹2,500 = ₹11,000
   const trfRes = await svc.approveTransfer(ownerA, stuA.id, 'k_trf_1', {
     fromMonthKey: '2027-02',
     toMonthKey: '2027-01',
     amountMinorUnits: 150_000,
     reason: 'Cover extra books',
   });
-  assert.equal(trfRes.result.fromPeriod.endingUnspentMinor, 850_000);
+  assert.equal(trfRes.result.fromPeriod.beginningCarryForwardMinor, 250_000);
+  assert.equal(trfRes.result.fromPeriod.endingUnspentMinor, 1_100_000);
   assert.equal(trfRes.result.toPeriod.approvedTransfersInMinor, 150_000);
 
   // 6. Student B remains completely isolated (0 received until actual receipt)
@@ -140,4 +142,199 @@ test('Student Budget Service: quarterly Student A, monthly Student B, idempotenc
     () => svc.getProfileSummary(ownerB, stuA.id),
     (err: unknown) => err instanceof StudentBudgetApiError && err.status === 404
   );
+});
+
+test('Student Budget Service: one-time fee deduction, auto carry-forward, expense edit/reversal recalculation & additional receipt', async () => {
+  clearMemoryStudentBudgetStore();
+  const svc = new StudentBudgetService(new StudentBudgetRepository({ forceMemory: true }));
+  const owner = 'owner_auto_cf';
+
+  const stu = (
+    await svc.createProfile(owner, 'k_cf_stu', {
+      displayName: 'Auto CF Student',
+      currencyCode: 'INR',
+      timezone: 'Asia/Kolkata',
+    })
+  ).result;
+
+  // Receive ₹99,200 with College fee ₹75,200 across 3 months -> ₹8,000/mo
+  const rcpt = (
+    await svc.recordReceipt(owner, stu.id, 'k_cf_rcpt1', {
+      receivedAmountMinor: 9_920_000,
+      oneTimeExpensesMinor: 7_520_000,
+      oneTimeItems: [{ categoryName: 'College fee', description: 'College fee', amountMinor: 7_520_000 }],
+      currencyCode: 'INR',
+      receivedDate: '2027-01-01',
+      coverageStartMonth: '2027-01',
+      coverageMonths: 3,
+      allocationMode: 'equal',
+      sourceLabel: 'Family',
+    })
+  ).result;
+  assert.equal(rcpt.oneTimeExpensesMinor, 7_520_000);
+  assert.equal(rcpt.availableBudgetMinor, 2_400_000);
+
+  // Month 1 spend ₹6,000 -> Month 2 carry-forward ₹2,000 (available ₹10,000)
+  const exp1 = (
+    await svc.recordExpense(owner, stu.id, '2027-01', 'k_cf_exp1', {
+      date: '2027-01-10',
+      amountMinorUnits: 600_000,
+      currencyCode: 'INR',
+      categoryName: 'Food',
+      description: 'Month 1 food',
+    })
+  ).result.expense;
+
+  // Month 2 spend ₹7,000 -> Month 3 carry-forward ₹3,000 (available ₹11,000)
+  const exp2 = (
+    await svc.recordExpense(owner, stu.id, '2027-02', 'k_cf_exp2', {
+      date: '2027-02-10',
+      amountMinorUnits: 700_000,
+      currencyCode: 'INR',
+      categoryName: 'Books',
+      description: 'Month 2 books',
+    })
+  ).result.expense;
+
+  let rep = await svc.getStudentReport(owner, stu.id);
+  const m1 = rep.periods.find((p) => p.monthKey === '2027-01')!;
+  const m2 = rep.periods.find((p) => p.monthKey === '2027-02')!;
+  const m3 = rep.periods.find((p) => p.monthKey === '2027-03')!;
+  assert.equal(m1.endingUnspentMinor, 200_000);
+  assert.equal(m2.beginningCarryForwardMinor, 200_000);
+  assert.equal(m2.endingUnspentMinor, 300_000);
+  assert.equal(m3.beginningCarryForwardMinor, 300_000);
+  assert.equal(m3.endingUnspentMinor, 1_100_000);
+  assert.equal(rep.summary.reconciliationDiffMinor, 0);
+
+  // Edit Month 1 expense from ₹6,000 -> ₹5,000 => M1 +₹1,000, M2 carry ₹3,000 / unspent ₹4,000, M3 carry ₹4,000
+  await svc.updateExpense(owner, stu.id, exp1.id, { amountMinorUnits: 500_000 });
+  rep = await svc.getStudentReport(owner, stu.id);
+  assert.equal(rep.periods.find((p) => p.monthKey === '2027-01')!.endingUnspentMinor, 300_000);
+  assert.equal(rep.periods.find((p) => p.monthKey === '2027-02')!.beginningCarryForwardMinor, 300_000);
+  assert.equal(rep.periods.find((p) => p.monthKey === '2027-02')!.endingUnspentMinor, 400_000);
+  assert.equal(rep.periods.find((p) => p.monthKey === '2027-03')!.beginningCarryForwardMinor, 400_000);
+  assert.equal(rep.summary.reconciliationDiffMinor, 0);
+
+  // Reverse Month 2 expense => M2 unspent ₹11,000, M3 carry ₹11,000
+  await svc.reverseExpense(owner, stu.id, exp2.id, 'Refunded');
+  rep = await svc.getStudentReport(owner, stu.id);
+  assert.equal(rep.periods.find((p) => p.monthKey === '2027-02')!.endingUnspentMinor, 1_100_000);
+  assert.equal(rep.periods.find((p) => p.monthKey === '2027-03')!.beginningCarryForwardMinor, 1_100_000);
+
+  // Additional receipt ₹10,000 across Mar + Apr preserves historical expenses & adds ₹5,000 each
+  await svc.recordReceipt(owner, stu.id, 'k_cf_rcpt2', {
+    receivedAmountMinor: 1_000_000,
+    currencyCode: 'INR',
+    receivedDate: '2027-03-01',
+    coverageStartMonth: '2027-03',
+    coverageMonths: 2,
+    allocationMode: 'equal',
+    sourceLabel: 'Scholarship',
+  });
+  rep = await svc.getStudentReport(owner, stu.id);
+  assert.equal(rep.periods.find((p) => p.monthKey === '2027-03')!.fundedAllocationMinor, 1_300_000);
+  assert.equal(rep.periods.find((p) => p.monthKey === '2027-04')!.fundedAllocationMinor, 500_000);
+  assert.equal(rep.summary.reconciliationDiffMinor, 0);
+});
+
+test('Student Budget Service: recurring idempotency, savings goals, and emergency reserve guard', async () => {
+  clearMemoryStudentBudgetStore();
+  const svc = new StudentBudgetService(new StudentBudgetRepository({ forceMemory: true }));
+  const owner = 'owner_adv';
+
+  const stu = (
+    await svc.createProfile(owner, 'k_adv_stu', {
+      displayName: 'Advanced Student',
+      currencyCode: 'INR',
+      timezone: 'Asia/Kolkata',
+    })
+  ).result;
+
+  await svc.recordReceipt(owner, stu.id, 'k_adv_rcpt', {
+    receivedAmountMinor: 2_400_000, // ₹24,000
+    currencyCode: 'INR',
+    receivedDate: '2027-01-01',
+    coverageStartMonth: '2027-01',
+    coverageMonths: 3,
+    allocationMode: 'equal',
+  });
+
+  // Set Emergency Reserve = ₹20,000 (so spendable before reserve confirmation = ₹4,000)
+  await svc.setEmergencyReserve(owner, stu.id, 2_000_000);
+
+  // Recurring Wi-Fi ₹1,000/mo
+  const rec = (
+    await svc.createRecurringRule(owner, stu.id, 'k_adv_rec', {
+      title: 'Wi-Fi',
+      categoryName: 'Utilities',
+      amountMinor: 100_000,
+      currencyCode: 'INR',
+      frequency: 'monthly',
+      startDate: '2027-01-05',
+    })
+  ).result;
+
+  // Confirm once -> advances nextDueDate to 2027-02-05
+  const conf1 = (await svc.confirmRecurringExpense(owner, stu.id, rec.id, 'k_conf_1', { dueDate: '2027-01-05' })).result;
+  assert.equal(conf1.rule.nextDueDate, '2027-02-05');
+
+  // Replay with same key -> idempotent
+  const confReplay = await svc.confirmRecurringExpense(owner, stu.id, rec.id, 'k_conf_1', { dueDate: '2027-01-05' });
+  assert.equal(confReplay.replayed, true);
+
+  // Attempting to confirm stale 2027-01-05 again with new key -> rejected
+  await assert.rejects(
+    () => svc.confirmRecurringExpense(owner, stu.id, rec.id, 'k_conf_dup', { dueDate: '2027-01-05' }),
+    (err: unknown) => err instanceof StudentBudgetApiError && err.code === 'STALE_RECURRING_DUE_DATE'
+  );
+
+  // Emergency reserve guard blocks ₹5,000 expense without explicit confirmation
+  await assert.rejects(
+    () =>
+      svc.recordExpense(owner, stu.id, '2027-01', 'k_exp_res_block', {
+        date: '2027-01-10',
+        amountMinorUnits: 500_000,
+        currencyCode: 'INR',
+        categoryName: 'Medical',
+        description: 'Clinic',
+      }),
+    (err: unknown) => err instanceof StudentBudgetApiError && err.code === 'EMERGENCY_RESERVE_CONFIRMATION_REQUIRED'
+  );
+
+  // Confirming with useEmergencyReserve=true succeeds and marks expense
+  const emExp = (
+    await svc.recordExpense(owner, stu.id, '2027-01', 'k_exp_res_ok', {
+      date: '2027-01-10',
+      amountMinorUnits: 500_000,
+      currencyCode: 'INR',
+      categoryName: 'Medical',
+      description: 'Clinic',
+      useEmergencyReserve: true,
+    })
+  ).result.expense;
+  assert.equal(emExp.isEmergencyUse, true);
+
+  // Savings Goal: Emergency laptop fund (₹5,000) + ₹2,000 contribution
+  const goal = (
+    await svc.createSavingsGoal(owner, stu.id, 'k_gol_1', {
+      name: 'Emergency laptop fund',
+      targetAmountMinor: 500_000,
+      currencyCode: 'INR',
+    })
+  ).result;
+  await svc.recordSavingsMovement(owner, stu.id, 'k_sav_gol_1', {
+    periodId: '2027-01',
+    goalId: goal.id,
+    type: 'deposit',
+    amountMinorUnits: 200_000,
+    date: '2027-01-15',
+    note: 'Laptop fund deposit',
+  });
+
+  const rep = await svc.getStudentReport(owner, stu.id);
+  const updatedGoal = rep.savingsGoals.find((g) => g.id === goal.id)!;
+  assert.equal(updatedGoal.currentSavedMinor, 200_000);
+  assert.equal(rep.summary.savingsBalanceMinor, 200_000);
+  assert.equal(rep.summary.reconciliationDiffMinor, 0);
 });

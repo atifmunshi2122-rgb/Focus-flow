@@ -2,9 +2,13 @@ import { getFirebaseIdToken } from './firebase.ts';
 import { fetchWithPolicy } from './apiRequestPolicy.ts';
 import type { CurrencyCode } from '../types/index.ts';
 import type {
+  BudgetAlertItem,
   FundingPlan,
   FundingReceipt,
+  OneTimeExpenseItem,
   ReceiptMonthAllocation,
+  RecurringExpenseFrequency,
+  RecurringExpenseRule,
   SavingsMovement,
   StudentAllocationMode,
   StudentAuditEvent,
@@ -12,12 +16,27 @@ import type {
   StudentBudgetTransfer,
   StudentDashboardSummary,
   StudentExpense,
+  StudentForecast,
   StudentFundingCadence,
   StudentPaymentMethod,
   StudentProfile,
+  StudentSavingsGoal,
 } from '../types/studentBudget.ts';
 
 const BASE = '/api/finance/student-budgets';
+const GUEST_SESSION_KEY = 'ff_guest_session_id';
+
+function getGuestSessionId(): string {
+  try {
+    const existing = localStorage.getItem(GUEST_SESSION_KEY);
+    if (existing && /^[a-zA-Z0-9_-]{8,64}$/.test(existing)) return existing;
+    const created = `gst_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem(GUEST_SESSION_KEY, created);
+    return created;
+  } catch {
+    return 'gst_student_budget_fallback';
+  }
+}
 
 export function createIdempotencyKey(prefix = 'sb'): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -34,13 +53,13 @@ async function sbFetch<T>(
   const token = await getFirebaseIdToken();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(token ? { Authorization: `Bearer ${token}` } : { 'x-demo-session': getGuestSessionId() }),
     ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
     ...(options.headers as Record<string, string> | undefined),
   };
   const res = await fetchWithPolicy(
     `${BASE}${path}`,
-    { ...options, headers },
+    { cache: 'no-store', ...options, headers },
     { timeoutMs: 20_000, retry: options.method && options.method !== 'GET' ? 'never' : 'safe-read-only' }
   );
   const data = await res.json().catch(() => ({}));
@@ -58,6 +77,11 @@ export interface StudentFullReport {
   expenses: StudentExpense[];
   transfers: StudentBudgetTransfer[];
   savingsMovements: SavingsMovement[];
+  recurringRules: RecurringExpenseRule[];
+  savingsGoals: StudentSavingsGoal[];
+  forecast: StudentForecast;
+  alerts: BudgetAlertItem[];
+  categoryBreakdown: Array<{ categoryName: string; totalMinor: number; count: number; percent: number }>;
   auditEvents: StudentAuditEvent[];
 }
 
@@ -109,6 +133,8 @@ export const studentBudgetApi = {
     payload: {
       planId?: string | null;
       receivedAmountMinor: number;
+      oneTimeExpensesMinor?: number;
+      oneTimeItems?: OneTimeExpenseItem[];
       currencyCode: CurrencyCode;
       receivedDate: string;
       coverageStartMonth: string;
@@ -136,6 +162,7 @@ export const studentBudgetApi = {
       categoryName: string;
       description: string;
       paymentMethod?: StudentPaymentMethod;
+      useEmergencyReserve?: boolean;
       notes?: string;
     },
     idempotencyKey = createIdempotencyKey('exp')
@@ -144,6 +171,22 @@ export const studentBudgetApi = {
       `/profiles/${encodeURIComponent(studentId)}/periods/${encodeURIComponent(monthKey)}/expenses`,
       { method: 'POST', body: JSON.stringify(payload) },
       idempotencyKey
+    );
+  },
+  updateExpense(
+    studentId: string,
+    expenseId: string,
+    payload: {
+      amountMinorUnits?: number;
+      categoryName?: string;
+      description?: string;
+      date?: string;
+      notes?: string;
+    }
+  ): Promise<StudentExpense> {
+    return sbFetch(
+      `/profiles/${encodeURIComponent(studentId)}/expenses/${encodeURIComponent(expenseId)}`,
+      { method: 'PATCH', body: JSON.stringify(payload) }
     );
   },
   reverseExpense(studentId: string, expenseId: string, reason: string): Promise<StudentExpense> {
@@ -172,6 +215,7 @@ export const studentBudgetApi = {
     studentId: string,
     payload: {
       periodId?: string | null;
+      goalId?: string | null;
       type: 'deposit' | 'withdrawal';
       amountMinorUnits: number;
       date: string;
@@ -184,6 +228,89 @@ export const studentBudgetApi = {
       { method: 'POST', body: JSON.stringify(payload) },
       idempotencyKey
     );
+  },
+  createRecurringRule(
+    studentId: string,
+    payload: {
+      title: string;
+      categoryName: string;
+      amountMinor: number;
+      currencyCode: CurrencyCode;
+      frequency: RecurringExpenseFrequency;
+      intervalDays?: number;
+      startDate: string;
+      endDate?: string | null;
+    },
+    idempotencyKey = createIdempotencyKey('rec')
+  ): Promise<RecurringExpenseRule> {
+    return sbFetch(
+      `/profiles/${encodeURIComponent(studentId)}/recurring`,
+      { method: 'POST', body: JSON.stringify(payload) },
+      idempotencyKey
+    );
+  },
+  updateRecurringRule(
+    studentId: string,
+    ruleId: string,
+    payload: {
+      title?: string;
+      categoryName?: string;
+      amountMinor?: number;
+      frequency?: RecurringExpenseFrequency;
+      intervalDays?: number;
+      endDate?: string | null;
+      status?: 'active' | 'paused';
+    }
+  ): Promise<RecurringExpenseRule> {
+    return sbFetch(`/profiles/${encodeURIComponent(studentId)}/recurring/${encodeURIComponent(ruleId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+  confirmRecurringExpense(
+    studentId: string,
+    ruleId: string,
+    payload?: { dueDate?: string; useEmergencyReserve?: boolean },
+    idempotencyKey = createIdempotencyKey('recconf')
+  ): Promise<{ expense: StudentExpense; rule: RecurringExpenseRule }> {
+    return sbFetch(
+      `/profiles/${encodeURIComponent(studentId)}/recurring/${encodeURIComponent(ruleId)}/confirm`,
+      { method: 'POST', body: JSON.stringify(payload ?? {}) },
+      idempotencyKey
+    );
+  },
+  createSavingsGoal(
+    studentId: string,
+    payload: { name: string; targetAmountMinor: number; currencyCode: CurrencyCode },
+    idempotencyKey = createIdempotencyKey('gol')
+  ): Promise<StudentSavingsGoal> {
+    return sbFetch(
+      `/profiles/${encodeURIComponent(studentId)}/savings-goals`,
+      { method: 'POST', body: JSON.stringify(payload) },
+      idempotencyKey
+    );
+  },
+  updateSavingsGoal(
+    studentId: string,
+    goalId: string,
+    payload: { name?: string; targetAmountMinor?: number }
+  ): Promise<StudentSavingsGoal> {
+    return sbFetch(`/profiles/${encodeURIComponent(studentId)}/savings-goals/${encodeURIComponent(goalId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+  archiveSavingsGoal(studentId: string, goalId: string): Promise<StudentSavingsGoal> {
+    return sbFetch(
+      `/profiles/${encodeURIComponent(studentId)}/savings-goals/${encodeURIComponent(goalId)}/archive`,
+      { method: 'POST', body: '{}' }
+    );
+  },
+  setEmergencyReserve(studentId: string, amountMinor: number): Promise<StudentProfile> {
+    return sbFetch(`/profiles/${encodeURIComponent(studentId)}/emergency-reserve`, {
+      method: 'PATCH',
+      body: JSON.stringify({ amountMinor }),
+    });
   },
   closePeriod(
     studentId: string,

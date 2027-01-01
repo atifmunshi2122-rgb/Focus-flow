@@ -20996,6 +20996,9 @@ function isValidCalendarDate(dateStr) {
   const dt = new Date(Date.UTC(y, m - 1, d));
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 }
+function daysInMonth(year, month1To12) {
+  return new Date(Date.UTC(year, month1To12, 0)).getUTCDate();
+}
 function addMonthsToMonthKey(monthKey, deltaMonths) {
   if (!isValidMonthKey(monthKey)) throw new Error(`Invalid monthKey: ${monthKey}`);
   const [y, m] = monthKey.split("-").map(Number);
@@ -21003,6 +21006,14 @@ function addMonthsToMonthKey(monthKey, deltaMonths) {
   const nextY = Math.floor(totalMonths / 12);
   const nextM = totalMonths % 12 + 1;
   return `${String(nextY).padStart(4, "0")}-${String(nextM).padStart(2, "0")}`;
+}
+function addMonthsClampedDate(dateStr, deltaMonths) {
+  if (!isValidCalendarDate(dateStr)) throw new Error(`Invalid calendar date: ${dateStr}`);
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const targetMonthKey = addMonthsToMonthKey(`${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}`, deltaMonths);
+  const [ny, nm] = targetMonthKey.split("-").map(Number);
+  const clampedDay = Math.min(d, daysInMonth(ny, nm));
+  return `${targetMonthKey}-${String(clampedDay).padStart(2, "0")}`;
 }
 function enumerateCoverageMonths(startMonthKey, coverageMonths) {
   if (!isValidMonthKey(startMonthKey)) throw new Error(`Invalid coverageStartMonth: ${startMonthKey}`);
@@ -21013,15 +21024,20 @@ function enumerateCoverageMonths(startMonthKey, coverageMonths) {
 }
 function allocateReceiptToPeriods(params) {
   const received = assertPositiveMinorInt(params.receivedAmountMinor, "receivedAmountMinor");
+  const oneTime = assertSafeMinorInt(params.oneTimeExpensesMinor ?? 0, "oneTimeExpensesMinor");
+  if (oneTime > received) {
+    throw new Error("One-time expenses cannot exceed receivedAmountMinor");
+  }
+  const availableBudgetMinor = received - oneTime;
   const months = enumerateCoverageMonths(params.coverageStartMonth, params.coverageMonths);
   if (params.allocationMode === "equal") {
-    const base = Math.floor(received / months.length);
-    const remainder = received % months.length;
+    const base = Math.floor(availableBudgetMinor / months.length);
+    const remainder = availableBudgetMinor % months.length;
     const allocations2 = months.map((monthKey, idx) => ({
       monthKey,
       amountMinor: base + (idx < remainder ? 1 : 0)
     }));
-    return { allocations: allocations2, unallocatedAmountMinor: 0 };
+    return { availableBudgetMinor, allocations: allocations2, unallocatedAmountMinor: 0 };
   }
   const custom = params.customAllocations ?? [];
   const byMonth = /* @__PURE__ */ new Map();
@@ -21039,13 +21055,28 @@ function allocateReceiptToPeriods(params) {
     amountMinor: byMonth.get(monthKey) ?? 0
   }));
   const allocatedSum = allocations.reduce((sum, a) => sum + a.amountMinor, 0);
-  if (allocatedSum > received) {
-    throw new Error("Custom month allocations cannot exceed receivedAmountMinor");
+  if (allocatedSum > availableBudgetMinor) {
+    throw new Error("Custom month allocations cannot exceed availableBudgetMinor");
   }
   return {
+    availableBudgetMinor,
     allocations,
-    unallocatedAmountMinor: received - allocatedSum
+    unallocatedAmountMinor: availableBudgetMinor - allocatedSum
   };
+}
+function recomputePeriodsWithAutoCarryForward(periods) {
+  const sorted = [...periods].sort((a, b) => a.monthKey.localeCompare(b.monthKey));
+  let carryIn = 0;
+  return sorted.map((p) => {
+    const next = {
+      ...p,
+      beginningCarryForwardMinor: carryIn
+    };
+    const remaining = computePeriodUnspent(next);
+    next.endingUnspentMinor = remaining;
+    carryIn = remaining > 0 ? remaining : 0;
+    return next;
+  });
 }
 function computePeriodSpendable(period) {
   return period.fundedAllocationMinor + period.beginningCarryForwardMinor + period.approvedTransfersInMinor - period.approvedTransfersOutMinor;
@@ -21063,8 +21094,8 @@ function computeProtectedFutureFunds(currentMonthKey, periods) {
   let total = 0;
   for (const p of periods) {
     if (p.monthKey > currentMonthKey) {
-      const remaining = computePeriodUnspent(p);
-      if (remaining > 0) total += remaining;
+      const baseRemaining = p.fundedAllocationMinor + p.approvedTransfersInMinor - p.approvedTransfersOutMinor - p.expensesTotalMinor - p.savingsTransfersOutMinor;
+      if (baseRemaining > 0) total += baseRemaining;
     }
   }
   return total;
@@ -21083,33 +21114,56 @@ function computeStudentSummary(params) {
   const activePlan = plans.find((p) => p.studentId === student.id && p.status === "active") ?? null;
   const activeReceipts = receipts.filter((r) => r.studentId === student.id && !r.reversedAt);
   const totalReceivedMinor = activeReceipts.reduce((s, r) => s + r.receivedAmountMinor, 0);
+  const totalOneTimeExpensesMinor = activeReceipts.reduce(
+    (s, r) => s + (r.oneTimeExpensesMinor ?? 0),
+    0
+  );
   const unallocatedReceiptBalanceMinor = activeReceipts.reduce(
     (s, r) => s + r.unallocatedAmountMinor,
     0
   );
-  const studentPeriods = periods.filter((p) => p.studentId === student.id);
+  const studentPeriods = recomputePeriodsWithAutoCarryForward(
+    periods.filter((p) => p.studentId === student.id)
+  );
   const currentPeriod = studentPeriods.find((p) => p.monthKey === currentMonthKey) ?? null;
+  const nextMonthKey = addMonthsToMonthKey(currentMonthKey, 1);
+  const nextPeriod = studentPeriods.find((p) => p.monthKey === nextMonthKey) ?? null;
   const currentMonthFundedMinor = currentPeriod?.fundedAllocationMinor ?? 0;
+  const currentMonthCarryForwardMinor = currentPeriod?.beginningCarryForwardMinor ?? 0;
   const currentMonthSpendableMinor = currentPeriod ? computePeriodSpendable(currentPeriod) : 0;
   const currentMonthExpensesMinor = currentPeriod?.expensesTotalMinor ?? 0;
   const currentMonthUnspentMinor = currentPeriod ? computePeriodUnspent(currentPeriod) : 0;
+  const nextMonthProjectedBudgetMinor = nextPeriod ? computePeriodSpendable(nextPeriod) : Math.max(0, currentMonthUnspentMinor);
   const protectedFutureFundsMinor = computeProtectedFutureFunds(currentMonthKey, studentPeriods);
   const savingsBalanceMinor = computeSavingsBalance(
     savingsMovements.filter((m) => m.studentId === student.id)
   );
-  const periodEndingSum = studentPeriods.reduce((s, p) => s + computePeriodUnspent(p), 0);
-  const activeExpensesSum = params.expenses.filter((e) => e.studentId === student.id && !e.reversedAt).reduce((s, e) => s + e.amountMinorUnits, 0);
-  const reconciliationDiffMinor = totalReceivedMinor - (activeExpensesSum + savingsBalanceMinor + periodEndingSum + unallocatedReceiptBalanceMinor);
+  const totalRegularExpensesMinor = params.expenses.filter((e) => e.studentId === student.id && !e.reversedAt).reduce((s, e) => s + e.amountMinorUnits, 0);
+  const totalRemainingMoneyMinor = totalReceivedMinor - totalOneTimeExpensesMinor - totalRegularExpensesMinor - savingsBalanceMinor;
+  const emergencyReserveMinor = student.emergencyReserveMinor ?? 0;
+  const spendableAfterReserveMinor = totalRemainingMoneyMinor - emergencyReserveMinor;
+  const periodNetSum = studentPeriods.reduce(
+    (s, p) => s + (p.fundedAllocationMinor + p.approvedTransfersInMinor - p.approvedTransfersOutMinor - p.expensesTotalMinor - p.savingsTransfersOutMinor),
+    0
+  );
+  const reconciliationDiffMinor = totalReceivedMinor - (totalOneTimeExpensesMinor + totalRegularExpensesMinor + savingsBalanceMinor + periodNetSum + unallocatedReceiptBalanceMinor);
   return {
     student,
     activePlan,
     currentMonthKey,
     currentPeriod,
     totalReceivedMinor,
+    totalOneTimeExpensesMinor,
+    totalRegularExpensesMinor,
+    totalRemainingMoneyMinor,
+    emergencyReserveMinor,
+    spendableAfterReserveMinor,
     currentMonthFundedMinor,
+    currentMonthCarryForwardMinor,
     currentMonthSpendableMinor,
     currentMonthExpensesMinor,
     currentMonthUnspentMinor,
+    nextMonthProjectedBudgetMinor,
     protectedFutureFundsMinor,
     unallocatedReceiptBalanceMinor,
     savingsBalanceMinor,
@@ -21117,6 +21171,156 @@ function computeStudentSummary(params) {
     expectedNextReceiptAmountMinor: activePlan ? activePlan.plannedMonthlyAmountMinor * activePlan.coverageMonths : 0,
     reconciliationDiffMinor
   };
+}
+function evaluateBudgetThreshold(spendableMinor, expensesMinor) {
+  if (spendableMinor <= 0) {
+    return {
+      level: expensesMinor > 0 ? "overspent_100" : "ok",
+      usagePercent: expensesMinor > 0 ? 100 : 0
+    };
+  }
+  const usagePercent = Math.round(expensesMinor / spendableMinor * 100);
+  if (expensesMinor > spendableMinor) {
+    return { level: "overspent_100", usagePercent };
+  }
+  if (expensesMinor * 100 >= spendableMinor * 80) {
+    return { level: "warning_80", usagePercent };
+  }
+  return { level: "ok", usagePercent };
+}
+function addDaysToDate(dateStr, days) {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(dt.getUTCDate()).padStart(2, "0");
+  return `${yy}-${mm}-${dd}`;
+}
+function advanceRecurringDueDate(currentDueDate, frequency, intervalDays) {
+  if (frequency === "weekly") return addDaysToDate(currentDueDate, 7);
+  if (frequency === "monthly") return addMonthsClampedDate(currentDueDate, 1);
+  if (frequency === "quarterly") return addMonthsClampedDate(currentDueDate, 3);
+  return addDaysToDate(currentDueDate, Math.max(1, intervalDays ?? 30));
+}
+function computeStudentForecast(params) {
+  const { summary, periods, expenses, todayDate } = params;
+  const activeExpenses = expenses.filter((e) => !e.reversedAt);
+  const totalRegular = activeExpenses.reduce((s, e) => s + e.amountMinorUnits, 0);
+  let daySpan = 1;
+  if (activeExpenses.length > 0) {
+    const earliest = activeExpenses.reduce(
+      (min, e) => e.date < min ? e.date : min,
+      activeExpenses[0].date
+    );
+    const msDiff = Date.parse(`${todayDate}T00:00:00Z`) - Date.parse(`${earliest}T00:00:00Z`);
+    const days = Math.floor(msDiff / 864e5) + 1;
+    daySpan = Math.max(1, Number.isFinite(days) ? days : 1);
+  }
+  const activeMonths = Math.max(
+    1,
+    new Set(activeExpenses.map((e) => e.periodId)).size
+  );
+  const averageDailySpendingMinor = Math.round(totalRegular / daySpan);
+  const averageMonthlySpendingMinor = Math.round(totalRegular / activeMonths);
+  const activeSpendableTotalMinor = Math.max(0, summary.spendableAfterReserveMinor);
+  const estimatedRemainingDays = averageDailySpendingMinor > 0 ? Math.floor(activeSpendableTotalMinor / averageDailySpendingMinor) : null;
+  const [ty, tm, td] = todayDate.split("-").map(Number);
+  const daysInMonth2 = new Date(Date.UTC(ty, tm, 0)).getUTCDate();
+  const remainingDaysInMonth = Math.max(0, daysInMonth2 - td);
+  const projectedEndOfMonthBalanceMinor = summary.currentMonthUnspentMinor - averageDailySpendingMinor * remainingDaysInMonth;
+  const futureMonthsCount = periods.filter(
+    (p) => p.monthKey > summary.currentMonthKey && p.status !== "closed"
+  ).length;
+  const projectedFullDurationRemainingMinor = summary.totalRemainingMoneyMinor - averageDailySpendingMinor * remainingDaysInMonth - averageMonthlySpendingMinor * futureMonthsCount;
+  return {
+    averageDailySpendingMinor,
+    averageMonthlySpendingMinor,
+    estimatedRemainingDays,
+    projectedEndOfMonthBalanceMinor,
+    projectedFullDurationRemainingMinor,
+    activeSpendableTotalMinor
+  };
+}
+function computeCategoryBreakdown(expenses) {
+  const active = expenses.filter((e) => !e.reversedAt);
+  const grandTotal = active.reduce((s, e) => s + e.amountMinorUnits, 0);
+  const byCat = /* @__PURE__ */ new Map();
+  for (const e of active) {
+    const cur = byCat.get(e.categoryName) ?? { totalMinor: 0, count: 0 };
+    cur.totalMinor += e.amountMinorUnits;
+    cur.count += 1;
+    byCat.set(e.categoryName, cur);
+  }
+  return Array.from(byCat.entries()).map(([categoryName, data]) => ({
+    categoryName,
+    totalMinor: data.totalMinor,
+    count: data.count,
+    percent: grandTotal > 0 ? Math.round(data.totalMinor / grandTotal * 100) : 0
+  })).sort((a, b) => b.totalMinor - a.totalMinor);
+}
+function computeStudentAlerts(params) {
+  const { summary, recurringRules, todayDate } = params;
+  const alerts = [];
+  const threshold = evaluateBudgetThreshold(
+    summary.currentMonthSpendableMinor,
+    summary.currentMonthExpensesMinor
+  );
+  if (threshold.level === "overspent_100") {
+    alerts.push({
+      id: `alert_overspent_${summary.currentMonthKey}`,
+      kind: "overspent",
+      severity: "danger",
+      title: "Overspending Alert (100%+)",
+      message: `${summary.currentMonthKey} spending reached ${threshold.usagePercent}% of available monthly budget. Future months remain protected.`
+    });
+  } else if (threshold.level === "warning_80" && threshold.usagePercent >= 100) {
+    alerts.push({
+      id: `alert_100_${summary.currentMonthKey}`,
+      kind: "budget_100",
+      severity: "warning",
+      title: "100% Monthly Budget Used",
+      message: `${summary.currentMonthKey} has reached 100% of its available monthly budget.`
+    });
+  } else if (threshold.level === "warning_80") {
+    alerts.push({
+      id: `alert_80_${summary.currentMonthKey}`,
+      kind: "budget_80",
+      severity: "warning",
+      title: "80% Budget Warning",
+      message: `${summary.currentMonthKey} spending is at ${threshold.usagePercent}% of your available monthly budget.`
+    });
+  }
+  if (summary.totalReceivedMinor > 0 && summary.currentMonthFundedMinor > 0 && summary.spendableAfterReserveMinor <= Math.round(summary.currentMonthFundedMinor * 0.2)) {
+    alerts.push({
+      id: `alert_low_balance_${summary.student.id}`,
+      kind: "low_balance",
+      severity: summary.spendableAfterReserveMinor <= 0 ? "danger" : "warning",
+      title: "Low Spendable Balance",
+      message: "Spendable funds after Emergency Reserve are below 20% of one monthly allocation."
+    });
+  }
+  if (summary.emergencyReserveMinor > 0 && summary.totalRemainingMoneyMinor < summary.emergencyReserveMinor) {
+    alerts.push({
+      id: `alert_emergency_${summary.student.id}`,
+      kind: "emergency_reserve",
+      severity: "danger",
+      title: "Emergency Reserve Dipped",
+      message: "Total remaining funds are below your configured Emergency Reserve target."
+    });
+  }
+  const reminderHorizon = addDaysToDate(todayDate, 3);
+  for (const rule of recurringRules) {
+    if (rule.status === "active" && (!rule.endDate || rule.nextDueDate <= rule.endDate) && rule.nextDueDate <= reminderHorizon && rule.lastConfirmedDueDate !== rule.nextDueDate) {
+      alerts.push({
+        id: `alert_rec_${rule.id}_${rule.nextDueDate}`,
+        kind: "recurring_due",
+        severity: rule.nextDueDate <= todayDate ? "warning" : "info",
+        title: `Upcoming Bill: ${rule.title}`,
+        message: `Due ${rule.nextDueDate} (${rule.categoryName}). Confirm payment to record expense.`
+      });
+    }
+  }
+  return alerts;
 }
 
 // server/repositories/studentBudgetRepository.ts
@@ -21139,6 +21343,12 @@ var ALLOWED_CADENCES = /* @__PURE__ */ new Set([
   "custom"
 ]);
 var ALLOWED_ALLOC_MODES = /* @__PURE__ */ new Set(["equal", "custom"]);
+var ALLOWED_RECURRING_FREQS = /* @__PURE__ */ new Set([
+  "weekly",
+  "monthly",
+  "quarterly",
+  "custom"
+]);
 var ALLOWED_PAYMENT_METHODS4 = /* @__PURE__ */ new Set([
   "cash",
   "upi_bank",
@@ -21297,6 +21507,37 @@ function parseCustomAllocations(val) {
     };
   });
 }
+function parseOneTimeItems(val) {
+  if (val === void 0 || val === null) return void 0;
+  if (!Array.isArray(val)) {
+    throw new StudentBudgetApiError(400, "VALIDATION_ERROR", "oneTimeItems must be an array.");
+  }
+  return val.map((item, idx) => {
+    const row = assertPlainObject(item);
+    rejectUnknownFields(row, /* @__PURE__ */ new Set(["categoryName", "description", "amountMinor"]));
+    return {
+      categoryName: requireNonEmptyStr(row.categoryName, `oneTimeItems[${idx}].categoryName`, 80),
+      description: requireNonEmptyStr(row.description, `oneTimeItems[${idx}].description`, 200),
+      amountMinor: requirePositiveMinor(row.amountMinor, `oneTimeItems[${idx}].amountMinor`)
+    };
+  });
+}
+function requireRecurringFrequency(val) {
+  if (typeof val !== "string" || !ALLOWED_RECURRING_FREQS.has(val)) {
+    throw new StudentBudgetApiError(
+      400,
+      "VALIDATION_ERROR",
+      "frequency must be weekly, monthly, quarterly, or custom."
+    );
+  }
+  return val;
+}
+function requireIntervalDays(val) {
+  if (typeof val !== "number" || !Number.isSafeInteger(val) || val < 1 || val > 365) {
+    throw new StudentBudgetApiError(400, "VALIDATION_ERROR", "intervalDays must be an integer between 1 and 365.");
+  }
+  return val;
+}
 function extractIdempotencyKey(headerVal, bodyVal) {
   const raw = typeof headerVal === "string" && headerVal.trim() ? headerVal.trim() : typeof bodyVal === "string" && bodyVal.trim() ? bodyVal.trim() : "";
   if (!raw || raw.length > 128) {
@@ -21322,6 +21563,8 @@ function getMemoryBucket(ownerUid) {
       expenses: /* @__PURE__ */ new Map(),
       transfers: /* @__PURE__ */ new Map(),
       savings: /* @__PURE__ */ new Map(),
+      recurringRules: /* @__PURE__ */ new Map(),
+      savingsGoals: /* @__PURE__ */ new Map(),
       audits: /* @__PURE__ */ new Map(),
       idempotency: /* @__PURE__ */ new Map()
     };
@@ -21387,6 +21630,26 @@ function createMemoryTxContext(bucket) {
     async listSavingsMovements(_ownerUid, studentId) {
       return Array.from(bucket.savings.values()).filter((m) => m.studentId === studentId).map(clone);
     },
+    async getRecurringRule(_ownerUid, studentId, ruleId) {
+      const r = bucket.recurringRules.get(`${studentId}:${ruleId}`);
+      return r ? clone(r) : null;
+    },
+    async listRecurringRules(_ownerUid, studentId) {
+      return Array.from(bucket.recurringRules.values()).filter((r) => r.studentId === studentId).map(clone);
+    },
+    async saveRecurringRule(rule) {
+      bucket.recurringRules.set(`${rule.studentId}:${rule.id}`, clone(rule));
+    },
+    async getSavingsGoal(_ownerUid, studentId, goalId) {
+      const g = bucket.savingsGoals.get(`${studentId}:${goalId}`);
+      return g ? clone(g) : null;
+    },
+    async listSavingsGoals(_ownerUid, studentId) {
+      return Array.from(bucket.savingsGoals.values()).filter((g) => g.studentId === studentId).map(clone);
+    },
+    async saveSavingsGoal(goal) {
+      bucket.savingsGoals.set(`${goal.studentId}:${goal.id}`, clone(goal));
+    },
     async saveAuditEvent(event) {
       bucket.audits.set(`${event.studentId}:${event.id}`, clone(event));
     },
@@ -21438,6 +21701,8 @@ var StudentBudgetRepository = class {
         expenses: new Map(Array.from(bucket.expenses.entries()).map(([k, v]) => [k, clone(v)])),
         transfers: new Map(Array.from(bucket.transfers.entries()).map(([k, v]) => [k, clone(v)])),
         savings: new Map(Array.from(bucket.savings.entries()).map(([k, v]) => [k, clone(v)])),
+        recurringRules: new Map(Array.from(bucket.recurringRules.entries()).map(([k, v]) => [k, clone(v)])),
+        savingsGoals: new Map(Array.from(bucket.savingsGoals.entries()).map(([k, v]) => [k, clone(v)])),
         audits: new Map(Array.from(bucket.audits.entries()).map(([k, v]) => [k, clone(v)])),
         idempotency: new Map(Array.from(bucket.idempotency.entries()).map(([k, v]) => [k, clone(v)]))
       };
@@ -21517,6 +21782,28 @@ var StudentBudgetRepository = class {
           const snap = await tx.get(profileCol.doc(studentId).collection("savings_movements"));
           return snap.docs.map((d) => d.data());
         },
+        async getRecurringRule(_uid, studentId, ruleId) {
+          const snap = await tx.get(profileCol.doc(studentId).collection("recurring_rules").doc(ruleId));
+          return snap.exists ? snap.data() : null;
+        },
+        async listRecurringRules(_uid, studentId) {
+          const snap = await tx.get(profileCol.doc(studentId).collection("recurring_rules"));
+          return snap.docs.map((d) => d.data());
+        },
+        async saveRecurringRule(rule) {
+          tx.set(profileCol.doc(rule.studentId).collection("recurring_rules").doc(rule.id), rule);
+        },
+        async getSavingsGoal(_uid, studentId, goalId) {
+          const snap = await tx.get(profileCol.doc(studentId).collection("savings_goals").doc(goalId));
+          return snap.exists ? snap.data() : null;
+        },
+        async listSavingsGoals(_uid, studentId) {
+          const snap = await tx.get(profileCol.doc(studentId).collection("savings_goals"));
+          return snap.docs.map((d) => d.data());
+        },
+        async saveSavingsGoal(goal) {
+          tx.set(profileCol.doc(goal.studentId).collection("savings_goals").doc(goal.id), goal);
+        },
         async saveAuditEvent(event) {
           tx.set(profileCol.doc(event.studentId).collection("audit_events").doc(event.id), event);
         },
@@ -21547,19 +21834,24 @@ function makeId(prefix) {
 function hashPayload(payload) {
   return crypto14.createHash("sha256").update(JSON.stringify(payload)).digest("hex");
 }
-function getCurrentMonthKey(timezone = "Asia/Kolkata") {
+function getCurrentDateString(timezone = "Asia/Kolkata") {
   try {
     const parts = new Intl.DateTimeFormat("en-CA", {
       timeZone: timezone,
       year: "numeric",
-      month: "2-digit"
+      month: "2-digit",
+      day: "2-digit"
     }).formatToParts(/* @__PURE__ */ new Date());
     const y = parts.find((p) => p.type === "year")?.value || "2027";
     const m = parts.find((p) => p.type === "month")?.value || "01";
-    return `${y}-${m}`;
+    const d = parts.find((p) => p.type === "day")?.value || "01";
+    return `${y}-${m}-${d}`;
   } catch {
-    return (/* @__PURE__ */ new Date()).toISOString().slice(0, 7);
+    return (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
   }
+}
+function getCurrentMonthKey(timezone = "Asia/Kolkata") {
+  return getCurrentDateString(timezone).slice(0, 7);
 }
 var StudentBudgetService = class {
   constructor(repo = studentBudgetRepository) {
@@ -21790,6 +22082,24 @@ var StudentBudgetService = class {
       return updated;
     });
   }
+  async syncPeriodsCarryForward(tx, existingPeriods, updatedPeriods = []) {
+    const byMonth = /* @__PURE__ */ new Map();
+    for (const p of existingPeriods) byMonth.set(p.monthKey, p);
+    for (const p of updatedPeriods) byMonth.set(p.monthKey, p);
+    const merged = Array.from(byMonth.values());
+    const recomputed = recomputePeriodsWithAutoCarryForward(merged);
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    for (const p of recomputed) {
+      const prev = byMonth.get(p.monthKey);
+      if (prev && (prev.beginningCarryForwardMinor !== p.beginningCarryForwardMinor || prev.endingUnspentMinor !== p.endingUnspentMinor)) {
+        await tx.savePeriod({
+          ...p,
+          updatedAt: now
+        });
+      }
+    }
+    return recomputed;
+  }
   async recordReceipt(ownerUid, studentId, idempotencyKey, input) {
     return await this.runIdempotent(ownerUid, `receipt:${studentId}`, idempotencyKey, input, 201, async (tx) => {
       const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
@@ -21799,8 +22109,10 @@ var StudentBudgetService = class {
       if (input.currencyCode !== student.currencyCode) {
         throw new StudentBudgetApiError(400, "VALIDATION_ERROR", "Receipt currency must match student profile currency.");
       }
-      const { allocations, unallocatedAmountMinor } = allocateReceiptToPeriods({
+      const oneTimeExpensesMinor = input.oneTimeItems && input.oneTimeItems.length > 0 ? input.oneTimeItems.reduce((sum, item) => sum + item.amountMinor, 0) : input.oneTimeExpensesMinor ?? 0;
+      const { allocations, unallocatedAmountMinor, availableBudgetMinor } = allocateReceiptToPeriods({
         receivedAmountMinor: input.receivedAmountMinor,
+        oneTimeExpensesMinor,
         coverageStartMonth: input.coverageStartMonth,
         coverageMonths: input.coverageMonths,
         allocationMode: input.allocationMode,
@@ -21809,9 +22121,11 @@ var StudentBudgetService = class {
       const currentMonthKey = getCurrentMonthKey(student.timezone);
       const plans = await tx.listPlans(ownerUid, studentId);
       const activePlan = plans.find((p) => p.status === "active") ?? null;
-      const periodDocs = await Promise.all(
-        allocations.map((a) => tx.getPeriod(ownerUid, studentId, a.monthKey))
-      );
+      const [existingPeriods, periodDocs] = await Promise.all([
+        tx.listPeriods(ownerUid, studentId),
+        Promise.all(allocations.map((a) => tx.getPeriod(ownerUid, studentId, a.monthKey)))
+      ]);
+      const savedPeriods = [];
       for (let i = 0; i < allocations.length; i++) {
         const alloc = allocations[i];
         const existing = periodDocs[i];
@@ -21828,13 +22142,18 @@ var StudentBudgetService = class {
         };
         nextPeriod.endingUnspentMinor = computePeriodUnspent(nextPeriod);
         await tx.savePeriod(nextPeriod);
+        savedPeriods.push(nextPeriod);
       }
+      await this.syncPeriodsCarryForward(tx, existingPeriods, savedPeriods);
       const receipt = {
         id: makeId("rcpt"),
         studentId,
         ownerUid,
         planId: input.planId ?? activePlan?.id ?? null,
         receivedAmountMinor: input.receivedAmountMinor,
+        oneTimeExpensesMinor,
+        ...input.oneTimeItems && input.oneTimeItems.length > 0 ? { oneTimeItems: input.oneTimeItems } : {},
+        availableBudgetMinor,
         currencyCode: input.currencyCode,
         receivedDate: input.receivedDate,
         coverageStartMonth: input.coverageStartMonth,
@@ -21856,7 +22175,7 @@ var StudentBudgetService = class {
         studentId,
         "receipt_recorded",
         receipt.id,
-        `Recorded receipt ${receipt.receivedAmountMinor} across ${receipt.coverageMonths} month(s)`
+        `Recorded receipt ${receipt.receivedAmountMinor} (one-time ${oneTimeExpensesMinor}, available ${availableBudgetMinor}) across ${receipt.coverageMonths} month(s)`
       );
       return receipt;
     });
@@ -21864,13 +22183,14 @@ var StudentBudgetService = class {
   async listPeriods(ownerUid, studentId) {
     return await this.repo.runTransaction(ownerUid, async (tx) => {
       await this.requireOwnedProfile(tx, ownerUid, studentId);
-      return await tx.listPeriods(ownerUid, studentId);
+      return recomputePeriodsWithAutoCarryForward(await tx.listPeriods(ownerUid, studentId));
     });
   }
   async getPeriodDetails(ownerUid, studentId, monthKey) {
     return await this.repo.runTransaction(ownerUid, async (tx) => {
       const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
-      const period = await tx.getPeriod(ownerUid, studentId, monthKey);
+      const allPeriods = recomputePeriodsWithAutoCarryForward(await tx.listPeriods(ownerUid, studentId));
+      const period = allPeriods.find((p) => p.monthKey === monthKey) ?? null;
       const expenses = (await tx.listExpenses(ownerUid, studentId)).filter((e) => e.periodId === monthKey);
       return {
         period: period ?? this.buildEmptyPeriod(
@@ -21893,9 +22213,30 @@ var StudentBudgetService = class {
       if (input.currencyCode !== student.currencyCode) {
         throw new StudentBudgetApiError(400, "VALIDATION_ERROR", "Expense currency must match student profile currency.");
       }
-      const existingPeriod = await tx.getPeriod(ownerUid, studentId, monthKey);
+      const [existingPeriod, existingPeriods, receipts, expenses, savingsMovements] = await Promise.all([
+        tx.getPeriod(ownerUid, studentId, monthKey),
+        tx.listPeriods(ownerUid, studentId),
+        tx.listReceipts(ownerUid, studentId),
+        tx.listExpenses(ownerUid, studentId),
+        tx.listSavingsMovements(ownerUid, studentId)
+      ]);
       if (existingPeriod && existingPeriod.status === "closed") {
         throw new StudentBudgetApiError(422, "PERIOD_CLOSED", `Period ${monthKey} is closed.`);
+      }
+      const reserveMinor = student.emergencyReserveMinor ?? 0;
+      if (reserveMinor > 0) {
+        const totalReceived = receipts.filter((r) => !r.reversedAt).reduce((s, r) => s + r.receivedAmountMinor, 0);
+        const totalOneTime = receipts.filter((r) => !r.reversedAt).reduce((s, r) => s + (r.oneTimeExpensesMinor ?? 0), 0);
+        const totalRegular = expenses.filter((e) => !e.reversedAt).reduce((s, e) => s + e.amountMinorUnits, 0);
+        const savingsBal = computeSavingsBalance(savingsMovements);
+        const remainingAfter = totalReceived - totalOneTime - totalRegular - savingsBal - input.amountMinorUnits;
+        if (remainingAfter < reserveMinor && !input.useEmergencyReserve) {
+          throw new StudentBudgetApiError(
+            409,
+            "EMERGENCY_RESERVE_CONFIRMATION_REQUIRED",
+            "This expense dips into your Emergency Reserve. Confirm emergency reserve usage to proceed."
+          );
+        }
       }
       const base = existingPeriod ?? this.buildEmptyPeriod(
         ownerUid,
@@ -21925,6 +22266,7 @@ var StudentBudgetService = class {
         categoryName: input.categoryName,
         description: input.description,
         ...input.paymentMethod ? { paymentMethod: input.paymentMethod } : {},
+        ...input.useEmergencyReserve ? { isEmergencyUse: true } : {},
         ...input.notes ? { notes: input.notes } : {},
         idempotencyKey,
         createdAt: now,
@@ -21933,8 +22275,71 @@ var StudentBudgetService = class {
         reversalReason: null
       };
       await tx.saveExpense(expense);
+      const synced = await this.syncPeriodsCarryForward(tx, existingPeriods, [nextPeriod]);
       await this.appendAudit(tx, ownerUid, studentId, "expense_recorded", expense.id, `Expense ${expense.description}`);
-      return { expense, period: nextPeriod };
+      if (input.useEmergencyReserve) {
+        await this.appendAudit(
+          tx,
+          ownerUid,
+          studentId,
+          "emergency_reserve_used",
+          expense.id,
+          `Authorized emergency reserve usage for ${expense.description} (${expense.amountMinorUnits})`
+        );
+      }
+      return { expense, period: synced.find((p) => p.monthKey === monthKey) ?? nextPeriod };
+    });
+  }
+  async updateExpense(ownerUid, studentId, expenseId, input) {
+    return await this.repo.runTransaction(ownerUid, async (tx) => {
+      await this.requireOwnedProfile(tx, ownerUid, studentId);
+      const existing = await tx.getExpense(ownerUid, studentId, expenseId);
+      if (!existing) {
+        throw new StudentBudgetApiError(404, "NOT_FOUND", "Expense not found.");
+      }
+      if (existing.reversedAt) {
+        throw new StudentBudgetApiError(422, "EXPENSE_REVERSED", "Cannot edit a reversed expense.");
+      }
+      const [period, existingPeriods] = await Promise.all([
+        tx.getPeriod(ownerUid, studentId, existing.periodId),
+        tx.listPeriods(ownerUid, studentId)
+      ]);
+      if (period && period.status === "closed") {
+        throw new StudentBudgetApiError(422, "PERIOD_CLOSED", `Period ${existing.periodId} is closed.`);
+      }
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const nextAmount = input.amountMinorUnits ?? existing.amountMinorUnits;
+      const delta = nextAmount - existing.amountMinorUnits;
+      const updated = {
+        ...existing,
+        amountMinorUnits: nextAmount,
+        ...input.categoryName !== void 0 ? { categoryName: input.categoryName } : {},
+        ...input.description !== void 0 ? { description: input.description } : {},
+        ...input.date !== void 0 ? { date: input.date } : {},
+        ...input.notes !== void 0 ? { notes: input.notes } : {},
+        updatedAt: now
+      };
+      await tx.saveExpense(updated);
+      if (period && delta !== 0) {
+        const nextPeriod = {
+          ...period,
+          expensesTotalMinor: Math.max(0, period.expensesTotalMinor + delta),
+          version: period.version + 1,
+          updatedAt: now
+        };
+        nextPeriod.endingUnspentMinor = computePeriodUnspent(nextPeriod);
+        await tx.savePeriod(nextPeriod);
+        await this.syncPeriodsCarryForward(tx, existingPeriods, [nextPeriod]);
+      }
+      await this.appendAudit(
+        tx,
+        ownerUid,
+        studentId,
+        "expense_updated",
+        expenseId,
+        `Updated expense ${updated.description} (${updated.amountMinorUnits})`
+      );
+      return updated;
     });
   }
   async reverseExpense(ownerUid, studentId, expenseId, reason) {
@@ -21947,7 +22352,10 @@ var StudentBudgetService = class {
       if (existing.reversedAt) {
         return existing;
       }
-      const period = await tx.getPeriod(ownerUid, studentId, existing.periodId);
+      const [period, existingPeriods] = await Promise.all([
+        tx.getPeriod(ownerUid, studentId, existing.periodId),
+        tx.listPeriods(ownerUid, studentId)
+      ]);
       if (period && period.status === "closed") {
         throw new StudentBudgetApiError(422, "PERIOD_CLOSED", `Period ${existing.periodId} is closed.`);
       }
@@ -21961,6 +22369,7 @@ var StudentBudgetService = class {
         };
         nextPeriod.endingUnspentMinor = computePeriodUnspent(nextPeriod);
         await tx.savePeriod(nextPeriod);
+        await this.syncPeriodsCarryForward(tx, existingPeriods, [nextPeriod]);
       }
       const reversed = {
         ...existing,
@@ -21979,9 +22388,10 @@ var StudentBudgetService = class {
     }
     return await this.runIdempotent(ownerUid, `transfer:${studentId}`, idempotencyKey, input, 201, async (tx) => {
       const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
-      const [fromPeriod, toPeriod] = await Promise.all([
+      const [fromPeriod, toPeriod, existingPeriods] = await Promise.all([
         tx.getPeriod(ownerUid, studentId, input.fromMonthKey),
-        tx.getPeriod(ownerUid, studentId, input.toMonthKey)
+        tx.getPeriod(ownerUid, studentId, input.toMonthKey),
+        tx.listPeriods(ownerUid, studentId)
       ]);
       if (!fromPeriod) {
         throw new StudentBudgetApiError(409, "INSUFFICIENT_TRANSFERABLE_FUNDS", "Source period has no funds.");
@@ -22016,6 +22426,7 @@ var StudentBudgetService = class {
       nextTo.endingUnspentMinor = computePeriodUnspent(nextTo);
       await tx.savePeriod(nextFrom);
       await tx.savePeriod(nextTo);
+      const synced = await this.syncPeriodsCarryForward(tx, existingPeriods, [nextFrom, nextTo]);
       const transfer = {
         id: makeId("trf"),
         studentId,
@@ -22039,14 +22450,36 @@ var StudentBudgetService = class {
         transfer.id,
         `Transferred ${input.amountMinorUnits} from ${input.fromMonthKey} to ${input.toMonthKey}`
       );
-      return { transfer, fromPeriod: nextFrom, toPeriod: nextTo };
+      return {
+        transfer,
+        fromPeriod: synced.find((p) => p.monthKey === input.fromMonthKey) ?? nextFrom,
+        toPeriod: synced.find((p) => p.monthKey === input.toMonthKey) ?? nextTo
+      };
     });
   }
   async recordSavingsMovement(ownerUid, studentId, idempotencyKey, input) {
     return await this.runIdempotent(ownerUid, `savings:${studentId}`, idempotencyKey, input, 201, async (tx) => {
       const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
-      const movements = await tx.listSavingsMovements(ownerUid, studentId);
+      const [movements, goal, period, existingPeriods] = await Promise.all([
+        tx.listSavingsMovements(ownerUid, studentId),
+        input.goalId ? tx.getSavingsGoal(ownerUid, studentId, input.goalId) : Promise.resolve(null),
+        input.type === "deposit" && input.periodId ? tx.getPeriod(ownerUid, studentId, input.periodId) : Promise.resolve(null),
+        input.type === "deposit" && input.periodId ? tx.listPeriods(ownerUid, studentId) : Promise.resolve([])
+      ]);
       const currentSavings = computeSavingsBalance(movements);
+      if (input.goalId && !goal) {
+        throw new StudentBudgetApiError(404, "NOT_FOUND", "Savings goal not found.");
+      }
+      if (goal && input.type === "deposit" && goal.status === "archived") {
+        throw new StudentBudgetApiError(422, "GOAL_ARCHIVED", "Cannot deposit to an archived savings goal.");
+      }
+      if (goal && input.type === "withdrawal" && input.amountMinorUnits > goal.currentSavedMinor) {
+        throw new StudentBudgetApiError(
+          409,
+          "INSUFFICIENT_GOAL_BALANCE",
+          `Cannot withdraw ${input.amountMinorUnits}; goal balance is ${goal.currentSavedMinor}.`
+        );
+      }
       if (input.type === "withdrawal" && input.amountMinorUnits > currentSavings) {
         throw new StudentBudgetApiError(
           409,
@@ -22056,7 +22489,6 @@ var StudentBudgetService = class {
       }
       const now = (/* @__PURE__ */ new Date()).toISOString();
       if (input.type === "deposit" && input.periodId) {
-        const period = await tx.getPeriod(ownerUid, studentId, input.periodId);
         if (!period) {
           throw new StudentBudgetApiError(404, "NOT_FOUND", `Period ${input.periodId} not found.`);
         }
@@ -22079,12 +22511,22 @@ var StudentBudgetService = class {
         };
         nextPeriod.endingUnspentMinor = computePeriodUnspent(nextPeriod);
         await tx.savePeriod(nextPeriod);
+        await this.syncPeriodsCarryForward(tx, existingPeriods, [nextPeriod]);
+      }
+      if (goal) {
+        const updatedGoal = {
+          ...goal,
+          currentSavedMinor: input.type === "deposit" ? goal.currentSavedMinor + input.amountMinorUnits : goal.currentSavedMinor - input.amountMinorUnits,
+          updatedAt: now
+        };
+        await tx.saveSavingsGoal(updatedGoal);
       }
       const movement = {
         id: makeId("sav"),
         studentId,
         ownerUid,
         periodId: input.periodId ?? null,
+        ...goal ? { goalId: goal.id, goalName: goal.name } : {},
         type: input.type,
         amountMinorUnits: input.amountMinorUnits,
         currencyCode: student.currencyCode,
@@ -22101,12 +22543,241 @@ var StudentBudgetService = class {
         studentId,
         "savings_movement",
         movement.id,
-        `Savings ${input.type} ${input.amountMinorUnits}`
+        `Savings ${input.type} ${input.amountMinorUnits}${goal ? ` (${goal.name})` : ""}`
       );
       return {
         movement,
         savingsBalanceMinor: input.type === "deposit" ? currentSavings + input.amountMinorUnits : currentSavings - input.amountMinorUnits
       };
+    });
+  }
+  async createRecurringRule(ownerUid, studentId, idempotencyKey, input) {
+    return await this.runIdempotent(ownerUid, `create_recurring:${studentId}`, idempotencyKey, input, 201, async (tx) => {
+      const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
+      if (input.currencyCode !== student.currencyCode) {
+        throw new StudentBudgetApiError(400, "VALIDATION_ERROR", "Currency must match student profile currency.");
+      }
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const rule = {
+        id: makeId("rec"),
+        studentId,
+        ownerUid,
+        title: input.title,
+        categoryName: input.categoryName,
+        amountMinor: input.amountMinor,
+        currencyCode: input.currencyCode,
+        frequency: input.frequency,
+        ...input.intervalDays !== void 0 ? { intervalDays: input.intervalDays } : {},
+        startDate: input.startDate,
+        endDate: input.endDate ?? null,
+        nextDueDate: input.startDate,
+        status: "active",
+        lastConfirmedDueDate: null,
+        createdAt: now,
+        updatedAt: now
+      };
+      await tx.saveRecurringRule(rule);
+      await this.appendAudit(tx, ownerUid, studentId, "recurring_created", rule.id, `Created recurring rule ${rule.title}`);
+      return rule;
+    });
+  }
+  async updateRecurringRule(ownerUid, studentId, ruleId, input) {
+    return await this.repo.runTransaction(ownerUid, async (tx) => {
+      await this.requireOwnedProfile(tx, ownerUid, studentId);
+      const existing = await tx.getRecurringRule(ownerUid, studentId, ruleId);
+      if (!existing) {
+        throw new StudentBudgetApiError(404, "NOT_FOUND", "Recurring rule not found.");
+      }
+      const updated = {
+        ...existing,
+        ...input.title !== void 0 ? { title: input.title } : {},
+        ...input.categoryName !== void 0 ? { categoryName: input.categoryName } : {},
+        ...input.amountMinor !== void 0 ? { amountMinor: input.amountMinor } : {},
+        ...input.frequency !== void 0 ? { frequency: input.frequency } : {},
+        ...input.intervalDays !== void 0 ? { intervalDays: input.intervalDays } : {},
+        ...input.endDate !== void 0 ? { endDate: input.endDate } : {},
+        ...input.status !== void 0 ? { status: input.status } : {},
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      await tx.saveRecurringRule(updated);
+      await this.appendAudit(tx, ownerUid, studentId, "recurring_updated", ruleId, `Updated recurring rule ${updated.title}`);
+      return updated;
+    });
+  }
+  async confirmRecurringExpense(ownerUid, studentId, ruleId, idempotencyKey, input) {
+    return await this.runIdempotent(ownerUid, `confirm_recurring:${studentId}:${ruleId}`, idempotencyKey, input ?? {}, 201, async (tx) => {
+      const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
+      const rule = await tx.getRecurringRule(ownerUid, studentId, ruleId);
+      if (!rule) {
+        throw new StudentBudgetApiError(404, "NOT_FOUND", "Recurring rule not found.");
+      }
+      if (rule.status !== "active") {
+        throw new StudentBudgetApiError(422, "RECURRING_PAUSED", "Recurring rule is paused.");
+      }
+      const dueDate = rule.nextDueDate;
+      if (input?.dueDate && input.dueDate !== dueDate) {
+        throw new StudentBudgetApiError(409, "STALE_RECURRING_DUE_DATE", `Expected due date ${dueDate}.`);
+      }
+      if (rule.lastConfirmedDueDate === dueDate) {
+        throw new StudentBudgetApiError(409, "DUPLICATE_RECURRING_CONFIRMATION", `Due date ${dueDate} already confirmed.`);
+      }
+      if (rule.endDate && dueDate > rule.endDate) {
+        throw new StudentBudgetApiError(422, "RECURRING_ENDED", "Recurring rule has passed its end date.");
+      }
+      const monthKey = dueDate.slice(0, 7);
+      const [existingPeriod, existingPeriods, receipts, expenses, savingsMovements] = await Promise.all([
+        tx.getPeriod(ownerUid, studentId, monthKey),
+        tx.listPeriods(ownerUid, studentId),
+        tx.listReceipts(ownerUid, studentId),
+        tx.listExpenses(ownerUid, studentId),
+        tx.listSavingsMovements(ownerUid, studentId)
+      ]);
+      if (existingPeriod && existingPeriod.status === "closed") {
+        throw new StudentBudgetApiError(422, "PERIOD_CLOSED", `Period ${monthKey} is closed.`);
+      }
+      const reserveMinor = student.emergencyReserveMinor ?? 0;
+      if (reserveMinor > 0) {
+        const totalReceived = receipts.filter((r) => !r.reversedAt).reduce((s, r) => s + r.receivedAmountMinor, 0);
+        const totalOneTime = receipts.filter((r) => !r.reversedAt).reduce((s, r) => s + (r.oneTimeExpensesMinor ?? 0), 0);
+        const totalRegular = expenses.filter((e) => !e.reversedAt).reduce((s, e) => s + e.amountMinorUnits, 0);
+        const savingsBal = computeSavingsBalance(savingsMovements);
+        const remainingAfter = totalReceived - totalOneTime - totalRegular - savingsBal - rule.amountMinor;
+        if (remainingAfter < reserveMinor && !input?.useEmergencyReserve) {
+          throw new StudentBudgetApiError(
+            409,
+            "EMERGENCY_RESERVE_CONFIRMATION_REQUIRED",
+            "Confirming this recurring bill dips into your Emergency Reserve."
+          );
+        }
+      }
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const base = existingPeriod ?? this.buildEmptyPeriod(ownerUid, studentId, monthKey, student.currencyCode, getCurrentMonthKey(student.timezone));
+      const nextPeriod = {
+        ...base,
+        expensesTotalMinor: base.expensesTotalMinor + rule.amountMinor,
+        version: base.version + 1,
+        updatedAt: now
+      };
+      nextPeriod.endingUnspentMinor = computePeriodUnspent(nextPeriod);
+      await tx.savePeriod(nextPeriod);
+      const expense = {
+        id: makeId("exp"),
+        studentId,
+        ownerUid,
+        periodId: monthKey,
+        date: dueDate,
+        amountMinorUnits: rule.amountMinor,
+        currencyCode: rule.currencyCode,
+        categoryName: rule.categoryName,
+        description: `${rule.title} (Recurring)`,
+        ...input?.useEmergencyReserve ? { isEmergencyUse: true } : {},
+        idempotencyKey,
+        createdAt: now,
+        updatedAt: now,
+        reversedAt: null,
+        reversalReason: null
+      };
+      await tx.saveExpense(expense);
+      const nextDueDate = advanceRecurringDueDate(dueDate, rule.frequency, rule.intervalDays);
+      const updatedRule = {
+        ...rule,
+        lastConfirmedDueDate: dueDate,
+        nextDueDate,
+        updatedAt: now
+      };
+      await tx.saveRecurringRule(updatedRule);
+      await this.syncPeriodsCarryForward(tx, existingPeriods, [nextPeriod]);
+      await this.appendAudit(
+        tx,
+        ownerUid,
+        studentId,
+        "recurring_confirmed",
+        expense.id,
+        `Confirmed recurring expense ${rule.title} for ${dueDate}`
+      );
+      return { expense, rule: updatedRule };
+    });
+  }
+  async createSavingsGoal(ownerUid, studentId, idempotencyKey, input) {
+    return await this.runIdempotent(ownerUid, `create_goal:${studentId}`, idempotencyKey, input, 201, async (tx) => {
+      const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
+      if (input.currencyCode !== student.currencyCode) {
+        throw new StudentBudgetApiError(400, "VALIDATION_ERROR", "Goal currency must match student profile currency.");
+      }
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const goal = {
+        id: makeId("gol"),
+        studentId,
+        ownerUid,
+        name: input.name,
+        targetAmountMinor: input.targetAmountMinor,
+        currentSavedMinor: 0,
+        currencyCode: input.currencyCode,
+        status: "active",
+        createdAt: now,
+        updatedAt: now,
+        archivedAt: null
+      };
+      await tx.saveSavingsGoal(goal);
+      await this.appendAudit(tx, ownerUid, studentId, "savings_goal_created", goal.id, `Created savings goal ${goal.name}`);
+      return goal;
+    });
+  }
+  async updateSavingsGoal(ownerUid, studentId, goalId, input) {
+    return await this.repo.runTransaction(ownerUid, async (tx) => {
+      await this.requireOwnedProfile(tx, ownerUid, studentId);
+      const existing = await tx.getSavingsGoal(ownerUid, studentId, goalId);
+      if (!existing) {
+        throw new StudentBudgetApiError(404, "NOT_FOUND", "Savings goal not found.");
+      }
+      const updated = {
+        ...existing,
+        ...input.name !== void 0 ? { name: input.name } : {},
+        ...input.targetAmountMinor !== void 0 ? { targetAmountMinor: input.targetAmountMinor } : {},
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      await tx.saveSavingsGoal(updated);
+      await this.appendAudit(tx, ownerUid, studentId, "savings_goal_updated", goalId, `Updated savings goal ${updated.name}`);
+      return updated;
+    });
+  }
+  async archiveSavingsGoal(ownerUid, studentId, goalId) {
+    return await this.repo.runTransaction(ownerUid, async (tx) => {
+      await this.requireOwnedProfile(tx, ownerUid, studentId);
+      const existing = await tx.getSavingsGoal(ownerUid, studentId, goalId);
+      if (!existing) {
+        throw new StudentBudgetApiError(404, "NOT_FOUND", "Savings goal not found.");
+      }
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const updated = {
+        ...existing,
+        status: "archived",
+        archivedAt: now,
+        updatedAt: now
+      };
+      await tx.saveSavingsGoal(updated);
+      await this.appendAudit(tx, ownerUid, studentId, "savings_goal_archived", goalId, `Archived savings goal ${updated.name}`);
+      return updated;
+    });
+  }
+  async setEmergencyReserve(ownerUid, studentId, amountMinor) {
+    return await this.repo.runTransaction(ownerUid, async (tx) => {
+      const existing = await this.requireOwnedProfile(tx, ownerUid, studentId);
+      const updated = {
+        ...existing,
+        emergencyReserveMinor: amountMinor,
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      await tx.saveProfile(updated);
+      await this.appendAudit(
+        tx,
+        ownerUid,
+        studentId,
+        "emergency_reserve_updated",
+        studentId,
+        `Updated emergency reserve to ${amountMinor}`
+      );
+      return updated;
     });
   }
   async closePeriod(ownerUid, studentId, monthKey, carryForwardUnspent) {
@@ -22196,32 +22867,53 @@ var StudentBudgetService = class {
   async getStudentReport(ownerUid, studentId) {
     return await this.repo.runTransaction(ownerUid, async (tx) => {
       const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
-      const [plans, receipts, periods, expenses, transfers, savingsMovements, auditEvents] = await Promise.all([
+      const [plans, receipts, periods, expenses, transfers, savingsMovements, recurringRules, savingsGoals, auditEvents] = await Promise.all([
         tx.listPlans(ownerUid, studentId),
         tx.listReceipts(ownerUid, studentId),
         tx.listPeriods(ownerUid, studentId),
         tx.listExpenses(ownerUid, studentId),
         tx.listTransfers(ownerUid, studentId),
         tx.listSavingsMovements(ownerUid, studentId),
+        tx.listRecurringRules(ownerUid, studentId),
+        tx.listSavingsGoals(ownerUid, studentId),
         tx.listAuditEvents(ownerUid, studentId)
       ]);
+      const recomputedPeriods = recomputePeriodsWithAutoCarryForward(periods);
+      const todayDate = getCurrentDateString(student.timezone);
       const summary = computeStudentSummary({
         student,
         plans,
         receipts,
-        periods,
+        periods: recomputedPeriods,
         expenses,
         savingsMovements,
-        currentMonthKey: getCurrentMonthKey(student.timezone)
+        currentMonthKey: todayDate.slice(0, 7)
       });
+      const forecast = computeStudentForecast({
+        summary,
+        periods: recomputedPeriods,
+        expenses,
+        todayDate
+      });
+      const alerts = computeStudentAlerts({
+        summary,
+        recurringRules,
+        todayDate
+      });
+      const categoryBreakdown = computeCategoryBreakdown(expenses);
       return {
         summary,
         plans,
         receipts,
-        periods,
+        periods: recomputedPeriods,
         expenses,
         transfers,
         savingsMovements,
+        recurringRules,
+        savingsGoals,
+        forecast,
+        alerts,
+        categoryBreakdown,
         auditEvents
       };
     });
@@ -23851,6 +24543,8 @@ financeRouter.post("/finance/student-budgets/profiles/:studentId/receipts", asyn
       /* @__PURE__ */ new Set([
         "planId",
         "receivedAmountMinor",
+        "oneTimeExpensesMinor",
+        "oneTimeItems",
         "currencyCode",
         "receivedDate",
         "coverageStartMonth",
@@ -23874,6 +24568,8 @@ financeRouter.post("/finance/student-budgets/profiles/:studentId/receipts", asyn
       {
         planId: optionalStr(body.planId, "planId", 128) ?? null,
         receivedAmountMinor: requirePositiveMinor(body.receivedAmountMinor, "receivedAmountMinor"),
+        oneTimeExpensesMinor: body.oneTimeExpensesMinor !== void 0 ? requireNonNegativeMinor(body.oneTimeExpensesMinor, "oneTimeExpensesMinor") : 0,
+        oneTimeItems: parseOneTimeItems(body.oneTimeItems),
         currencyCode: requireCurrency(body.currencyCode),
         receivedDate: requireCalendarDate(body.receivedDate, "receivedDate"),
         coverageStartMonth: requireMonthKey(body.coverageStartMonth, "coverageStartMonth"),
@@ -23921,6 +24617,7 @@ financeRouter.post("/finance/student-budgets/profiles/:studentId/periods/:monthK
         "categoryName",
         "description",
         "paymentMethod",
+        "useEmergencyReserve",
         "notes",
         "idempotencyKey"
       ])
@@ -23939,10 +24636,29 @@ financeRouter.post("/finance/student-budgets/profiles/:studentId/periods/:monthK
         categoryName: requireNonEmptyStr(body.categoryName, "categoryName", 80),
         description: requireNonEmptyStr(body.description, "description", 200),
         paymentMethod: optionalPaymentMethod(body.paymentMethod),
+        useEmergencyReserve: body.useEmergencyReserve === true,
         notes: optionalStr(body.notes, "notes", 500)
       }
     );
     res.status(statusCode).json(result);
+  } catch (err) {
+    handleStudentBudgetError(res, err);
+  }
+}));
+financeRouter.patch("/finance/student-budgets/profiles/:studentId/expenses/:expenseId", asyncHandler(async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const body = assertPlainObject(req.body);
+    rejectUnknownFields(body, /* @__PURE__ */ new Set(["amountMinorUnits", "categoryName", "description", "date", "notes"]));
+    res.json(
+      await studentBudgetService.updateExpense(userId, req.params.studentId, req.params.expenseId, {
+        ...body.amountMinorUnits !== void 0 ? { amountMinorUnits: requirePositiveMinor(body.amountMinorUnits, "amountMinorUnits") } : {},
+        ...body.categoryName !== void 0 ? { categoryName: requireNonEmptyStr(body.categoryName, "categoryName", 80) } : {},
+        ...body.description !== void 0 ? { description: requireNonEmptyStr(body.description, "description", 200) } : {},
+        ...body.date !== void 0 ? { date: requireCalendarDate(body.date, "date") } : {},
+        ...body.notes !== void 0 ? { notes: optionalStr(body.notes, "notes", 500) } : {}
+      })
+    );
   } catch (err) {
     handleStudentBudgetError(res, err);
   }
@@ -23984,7 +24700,7 @@ financeRouter.post("/finance/student-budgets/profiles/:studentId/savings-movemen
   try {
     const { userId } = getAuth(req);
     const body = assertPlainObject(req.body);
-    rejectUnknownFields(body, /* @__PURE__ */ new Set(["periodId", "type", "amountMinorUnits", "date", "note", "idempotencyKey"]));
+    rejectUnknownFields(body, /* @__PURE__ */ new Set(["periodId", "goalId", "type", "amountMinorUnits", "date", "note", "idempotencyKey"]));
     const idemp = extractIdempotencyKey(req.headers["idempotency-key"], body.idempotencyKey);
     if (body.type !== "deposit" && body.type !== "withdrawal") {
       throw new StudentBudgetApiError(400, "VALIDATION_ERROR", "type must be deposit or withdrawal.");
@@ -23995,6 +24711,7 @@ financeRouter.post("/finance/student-budgets/profiles/:studentId/savings-movemen
       idemp,
       {
         periodId: body.periodId ? requireMonthKey(body.periodId, "periodId") : null,
+        goalId: body.goalId ? requireNonEmptyStr(body.goalId, "goalId", 128) : null,
         type: body.type,
         amountMinorUnits: requirePositiveMinor(body.amountMinorUnits, "amountMinorUnits"),
         date: requireCalendarDate(body.date, "date"),
@@ -24040,6 +24757,126 @@ financeRouter.get("/finance/student-budgets/profiles/:studentId/report", asyncHa
   try {
     const { userId } = getAuth(req);
     res.json(await studentBudgetService.getStudentReport(userId, req.params.studentId));
+  } catch (err) {
+    handleStudentBudgetError(res, err);
+  }
+}));
+financeRouter.post("/finance/student-budgets/profiles/:studentId/recurring", asyncHandler(async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const body = assertPlainObject(req.body);
+    rejectUnknownFields(body, /* @__PURE__ */ new Set(["title", "categoryName", "amountMinor", "currencyCode", "frequency", "intervalDays", "startDate", "endDate", "idempotencyKey"]));
+    const idemp = extractIdempotencyKey(req.headers["idempotency-key"], body.idempotencyKey);
+    const { result, statusCode } = await studentBudgetService.createRecurringRule(userId, req.params.studentId, idemp, {
+      title: requireNonEmptyStr(body.title, "title", 120),
+      categoryName: requireNonEmptyStr(body.categoryName, "categoryName", 80),
+      amountMinor: requirePositiveMinor(body.amountMinor, "amountMinor"),
+      currencyCode: requireCurrency(body.currencyCode),
+      frequency: requireRecurringFrequency(body.frequency),
+      ...body.intervalDays !== void 0 ? { intervalDays: requireIntervalDays(body.intervalDays) } : {},
+      startDate: requireCalendarDate(body.startDate, "startDate"),
+      endDate: body.endDate ? requireCalendarDate(body.endDate, "endDate") : null
+    });
+    res.status(statusCode).json(result);
+  } catch (err) {
+    handleStudentBudgetError(res, err);
+  }
+}));
+financeRouter.patch("/finance/student-budgets/profiles/:studentId/recurring/:ruleId", asyncHandler(async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const body = assertPlainObject(req.body);
+    rejectUnknownFields(body, /* @__PURE__ */ new Set(["title", "categoryName", "amountMinor", "frequency", "intervalDays", "endDate", "status"]));
+    if (body.status !== void 0 && body.status !== "active" && body.status !== "paused") {
+      throw new StudentBudgetApiError(400, "VALIDATION_ERROR", "status must be active or paused.");
+    }
+    res.json(
+      await studentBudgetService.updateRecurringRule(userId, req.params.studentId, req.params.ruleId, {
+        ...body.title !== void 0 ? { title: requireNonEmptyStr(body.title, "title", 120) } : {},
+        ...body.categoryName !== void 0 ? { categoryName: requireNonEmptyStr(body.categoryName, "categoryName", 80) } : {},
+        ...body.amountMinor !== void 0 ? { amountMinor: requirePositiveMinor(body.amountMinor, "amountMinor") } : {},
+        ...body.frequency !== void 0 ? { frequency: requireRecurringFrequency(body.frequency) } : {},
+        ...body.intervalDays !== void 0 ? { intervalDays: requireIntervalDays(body.intervalDays) } : {},
+        ...body.endDate !== void 0 ? { endDate: body.endDate ? requireCalendarDate(body.endDate, "endDate") : null } : {},
+        ...body.status !== void 0 ? { status: body.status } : {}
+      })
+    );
+  } catch (err) {
+    handleStudentBudgetError(res, err);
+  }
+}));
+financeRouter.post("/finance/student-budgets/profiles/:studentId/recurring/:ruleId/confirm", asyncHandler(async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const body = assertPlainObject(req.body ?? {});
+    rejectUnknownFields(body, /* @__PURE__ */ new Set(["dueDate", "useEmergencyReserve", "idempotencyKey"]));
+    const idemp = extractIdempotencyKey(req.headers["idempotency-key"], body.idempotencyKey);
+    const { result, statusCode } = await studentBudgetService.confirmRecurringExpense(
+      userId,
+      req.params.studentId,
+      req.params.ruleId,
+      idemp,
+      {
+        ...body.dueDate !== void 0 ? { dueDate: requireCalendarDate(body.dueDate, "dueDate") } : {},
+        useEmergencyReserve: body.useEmergencyReserve === true
+      }
+    );
+    res.status(statusCode).json(result);
+  } catch (err) {
+    handleStudentBudgetError(res, err);
+  }
+}));
+financeRouter.post("/finance/student-budgets/profiles/:studentId/savings-goals", asyncHandler(async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const body = assertPlainObject(req.body);
+    rejectUnknownFields(body, /* @__PURE__ */ new Set(["name", "targetAmountMinor", "currencyCode", "idempotencyKey"]));
+    const idemp = extractIdempotencyKey(req.headers["idempotency-key"], body.idempotencyKey);
+    const { result, statusCode } = await studentBudgetService.createSavingsGoal(userId, req.params.studentId, idemp, {
+      name: requireNonEmptyStr(body.name, "name", 120),
+      targetAmountMinor: requirePositiveMinor(body.targetAmountMinor, "targetAmountMinor"),
+      currencyCode: requireCurrency(body.currencyCode)
+    });
+    res.status(statusCode).json(result);
+  } catch (err) {
+    handleStudentBudgetError(res, err);
+  }
+}));
+financeRouter.patch("/finance/student-budgets/profiles/:studentId/savings-goals/:goalId", asyncHandler(async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const body = assertPlainObject(req.body);
+    rejectUnknownFields(body, /* @__PURE__ */ new Set(["name", "targetAmountMinor"]));
+    res.json(
+      await studentBudgetService.updateSavingsGoal(userId, req.params.studentId, req.params.goalId, {
+        ...body.name !== void 0 ? { name: requireNonEmptyStr(body.name, "name", 120) } : {},
+        ...body.targetAmountMinor !== void 0 ? { targetAmountMinor: requirePositiveMinor(body.targetAmountMinor, "targetAmountMinor") } : {}
+      })
+    );
+  } catch (err) {
+    handleStudentBudgetError(res, err);
+  }
+}));
+financeRouter.post("/finance/student-budgets/profiles/:studentId/savings-goals/:goalId/archive", asyncHandler(async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    res.json(await studentBudgetService.archiveSavingsGoal(userId, req.params.studentId, req.params.goalId));
+  } catch (err) {
+    handleStudentBudgetError(res, err);
+  }
+}));
+financeRouter.patch("/finance/student-budgets/profiles/:studentId/emergency-reserve", asyncHandler(async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const body = assertPlainObject(req.body);
+    rejectUnknownFields(body, /* @__PURE__ */ new Set(["amountMinor"]));
+    res.json(
+      await studentBudgetService.setEmergencyReserve(
+        userId,
+        req.params.studentId,
+        requireNonNegativeMinor(body.amountMinor, "amountMinor")
+      )
+    );
   } catch (err) {
     handleStudentBudgetError(res, err);
   }

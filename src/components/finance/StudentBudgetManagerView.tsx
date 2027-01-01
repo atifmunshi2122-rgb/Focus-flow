@@ -2,15 +2,19 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput } from '../ui/ThemePrimitives.tsx';
 import { formatCurrency } from '../../lib/currency.ts';
 import { getTodayDateString } from '../../lib/dateTime.ts';
-import { buildCombinedCurrencyOverview } from '../../lib/studentBudgetEngine.ts';
+import {
+  buildCombinedCurrencyOverview,
+  evaluateBudgetThreshold,
+} from '../../lib/studentBudgetEngine.ts';
 import { studentBudgetApi, type StudentFullReport } from '../../lib/studentBudgetApi.ts';
 import type { CurrencyCode } from '../../types/index.ts';
 import type { StudentDashboardSummary } from '../../types/studentBudget.ts';
 import { FundingAndReceiptsPanel } from './student-budget/FundingAndReceiptsPanel.tsx';
 import { PeriodsAndExpensesPanel } from './student-budget/PeriodsAndExpensesPanel.tsx';
+import { RecurringAndForecastPanel } from './student-budget/RecurringAndForecastPanel.tsx';
 import { SavingsAndHistoryPanel } from './student-budget/SavingsAndHistoryPanel.tsx';
 
-type DetailTab = 'overview' | 'funding' | 'periods' | 'savings';
+type DetailTab = 'overview' | 'funding' | 'periods' | 'recurring' | 'savings';
 
 export const StudentBudgetManagerView: React.FC = () => {
   const today = getTodayDateString();
@@ -18,6 +22,8 @@ export const StudentBudgetManagerView: React.FC = () => {
 
   const [profiles, setProfiles] = useState<StudentDashboardSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selectedIdRef = React.useRef<string | null>(null);
+  selectedIdRef.current = selectedId;
   const [report, setReport] = useState<StudentFullReport | null>(null);
   const [detailTab, setDetailTab] = useState<DetailTab>('overview');
   const [loading, setLoading] = useState(true);
@@ -29,21 +35,26 @@ export const StudentBudgetManagerView: React.FC = () => {
   const [newNotes, setNewNotes] = useState('');
   const [creating, setCreating] = useState(false);
 
-  const loadProfiles = useCallback(async (keepId?: string | null) => {
-    setLoading(true);
+  const loadProfiles = useCallback(async (keepId?: string | null, silent = false) => {
+    if (!silent) setLoading(true);
     setErrMsg(null);
     try {
       const res = await studentBudgetApi.listProfiles();
-      setProfiles(res.profiles);
+      const loadedProfiles = Array.isArray(res?.profiles) ? res.profiles : [];
+      setProfiles(loadedProfiles);
+      const currentId = selectedIdRef.current;
+      const preferredId = keepId ?? currentId;
       const nextId =
-        keepId && res.profiles.some((p) => p.student.id === keepId)
-          ? keepId
-          : res.profiles[0]?.student.id ?? null;
-      setSelectedId(nextId);
+        preferredId && loadedProfiles.some((p) => p.student.id === preferredId)
+          ? preferredId
+          : loadedProfiles[0]?.student.id ?? null;
+      if (!silent || !currentId || !loadedProfiles.some((p) => p.student.id === currentId)) {
+        setSelectedId(nextId);
+      }
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : 'Failed to load student budgets');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
@@ -52,9 +63,12 @@ export const StudentBudgetManagerView: React.FC = () => {
       setReport(null);
       return;
     }
+    setReport((prev) => (prev?.summary.student.id === studentId ? prev : null));
     try {
       const r = await studentBudgetApi.getReport(studentId);
-      setReport(r);
+      if (selectedIdRef.current === studentId) {
+        setReport(r);
+      }
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : 'Failed to load student report');
     }
@@ -93,9 +107,9 @@ export const StudentBudgetManagerView: React.FC = () => {
     }
   };
 
-  const refreshSelected = async () => {
-    await loadProfiles(selectedId);
-    await loadReport(selectedId);
+  const refreshSelected = async (targetId?: string) => {
+    const id = targetId ?? selectedId;
+    await Promise.all([loadProfiles(id, true), loadReport(id)]);
   };
 
   const handleExportCsv = () => {
@@ -194,13 +208,13 @@ export const StudentBudgetManagerView: React.FC = () => {
                 <ThemeBadge tone="neutral">{g.studentCount} student(s)</ThemeBadge>
               </div>
               <div className="text-xs text-[var(--ff-text-secondary)]">
-                Received: <strong>{formatCurrency(g.totalReceivedMinor / 100, g.currencyCode)}</strong>
+                Received: <strong>{formatCurrency(g.totalReceivedMinor, g.currencyCode)}</strong>
               </div>
               <div className="text-xs text-[var(--ff-text-secondary)]">
-                Protected Future: <strong>{formatCurrency(g.totalProtectedFutureMinor / 100, g.currencyCode)}</strong>
+                Protected Future: <strong>{formatCurrency(g.totalProtectedFutureMinor, g.currencyCode)}</strong>
               </div>
               <div className="text-xs text-emerald-400">
-                Savings: <strong>{formatCurrency(g.totalSavingsBalanceMinor / 100, g.currencyCode)}</strong>
+                Savings: <strong>{formatCurrency(g.totalSavingsBalanceMinor, g.currencyCode)}</strong>
               </div>
             </ThemeCard>
           ))}
@@ -244,6 +258,7 @@ export const StudentBudgetManagerView: React.FC = () => {
                       { id: 'overview', label: 'Overview' },
                       { id: 'funding', label: 'Funding & Receipts' },
                       { id: 'periods', label: 'Monthly Plan & Expenses' },
+                      { id: 'recurring', label: 'Recurring, Reserve & Forecast' },
                       { id: 'savings', label: 'Savings & History' },
                     ] as Array<{ id: DetailTab; label: string }>
                   ).map((t) => (
@@ -282,47 +297,102 @@ export const StudentBudgetManagerView: React.FC = () => {
                 )}
               </div>
 
-              {detailTab === 'overview' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  <ThemeCard className="p-3.5">
-                    <div className="text-[11px] text-[var(--ff-text-secondary)]">Available This Month ({report.summary.currentMonthKey})</div>
-                    <div className="text-lg font-extrabold text-[var(--ff-text-primary)]">
-                      {formatCurrency(report.summary.currentMonthUnspentMinor / 100, report.summary.student.currencyCode)}
+              {detailTab === 'overview' && (() => {
+                const threshold = evaluateBudgetThreshold(
+                  report.summary.currentMonthSpendableMinor,
+                  report.summary.currentMonthExpensesMinor
+                );
+                return (
+                <div className="space-y-4">
+                  {report.alerts.map((al) => (
+                    <div
+                      key={al.id}
+                      className={`p-3 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                        al.severity === 'danger'
+                          ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                          : al.severity === 'warning'
+                          ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                          : 'bg-cyan-500/10 border-cyan-500/30 text-cyan-200'
+                      }`}
+                    >
+                      <span>
+                        <strong>{al.title}:</strong> {al.message}
+                      </span>
+                      <ThemeBadge tone={al.severity === 'danger' ? 'danger' : al.severity === 'warning' ? 'warning' : 'info'}>
+                        {al.kind}
+                      </ThemeBadge>
                     </div>
-                    <div className="text-[11px] text-[var(--ff-text-muted)]">
-                      Funded: {formatCurrency(report.summary.currentMonthFundedMinor / 100, report.summary.student.currencyCode)}
+                  ))}
+                  {threshold.level === 'warning_80' && report.alerts.length === 0 && (
+                    <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300 flex items-center justify-between gap-2">
+                      <span>
+                        80% Budget Warning: {report.summary.currentMonthKey} spending has reached {threshold.usagePercent}% of your available monthly budget.
+                      </span>
+                      <ThemeBadge tone="warning">{threshold.usagePercent}% Used</ThemeBadge>
                     </div>
-                  </ThemeCard>
-                  <ThemeCard className="p-3.5">
-                    <div className="text-[11px] text-[var(--ff-text-secondary)]">Protected Future Allocation</div>
-                    <div className="text-lg font-extrabold text-cyan-400">
-                      {formatCurrency(report.summary.protectedFutureFundsMinor / 100, report.summary.student.currencyCode)}
+                  )}
+                  {threshold.level === 'overspent_100' && (
+                    <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300 flex items-center justify-between gap-2">
+                      <span>
+                        100% Overspending Alert: {report.summary.currentMonthKey} spending ({threshold.usagePercent}%) exceeded your available monthly budget. Future months remain protected.
+                      </span>
+                      <ThemeBadge tone="danger">Overspent</ThemeBadge>
                     </div>
-                    <div className="text-[11px] text-[var(--ff-text-muted)]">Virtual budget protection</div>
-                  </ThemeCard>
-                  <ThemeCard className="p-3.5">
-                    <div className="text-[11px] text-[var(--ff-text-secondary)]">Spent ({report.summary.currentMonthKey})</div>
-                    <div className="text-lg font-extrabold text-rose-400">
-                      {formatCurrency(report.summary.currentMonthExpensesMinor / 100, report.summary.student.currencyCode)}
-                    </div>
-                    <div className="text-[11px] text-[var(--ff-text-muted)]">
-                      Total Received: {formatCurrency(report.summary.totalReceivedMinor / 100, report.summary.student.currencyCode)}
-                    </div>
-                  </ThemeCard>
-                  <ThemeCard className="p-3.5">
-                    <div className="text-[11px] text-[var(--ff-text-secondary)]">Explicit Savings & Forecast</div>
-                    <div className="text-lg font-extrabold text-emerald-400">
-                      {formatCurrency(report.summary.savingsBalanceMinor / 100, report.summary.student.currencyCode)}
-                    </div>
-                    <div className="text-[11px] text-[var(--ff-text-muted)]">
-                      Expected receipt:{' '}
-                      {report.summary.expectedNextReceiptDate
-                        ? `${report.summary.expectedNextReceiptDate} (${formatCurrency(report.summary.expectedNextReceiptAmountMinor / 100, report.summary.student.currencyCode)})`
-                        : 'Not scheduled'}
-                    </div>
-                  </ThemeCard>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                    <ThemeCard className="p-3.5">
+                      <div className="text-[11px] text-[var(--ff-text-secondary)]">Total Received</div>
+                      <div className="text-lg font-extrabold text-[var(--ff-text-primary)]">
+                        {formatCurrency(report.summary.totalReceivedMinor, report.summary.student.currencyCode)}
+                      </div>
+                      <div className="text-[11px] text-[var(--ff-text-muted)]">
+                        One-time fees: {formatCurrency(report.summary.totalOneTimeExpensesMinor, report.summary.student.currencyCode)}
+                      </div>
+                    </ThemeCard>
+                    <ThemeCard className="p-3.5">
+                      <div className="text-[11px] text-[var(--ff-text-secondary)]">Total Regular Expenses</div>
+                      <div className="text-lg font-extrabold text-rose-400">
+                        {formatCurrency(report.summary.totalRegularExpensesMinor, report.summary.student.currencyCode)}
+                      </div>
+                      <div className="text-[11px] text-[var(--ff-text-muted)]">
+                        Remaining total: {formatCurrency(report.summary.totalRemainingMoneyMinor, report.summary.student.currencyCode)}
+                      </div>
+                    </ThemeCard>
+                    <ThemeCard className="p-3.5">
+                      <div className="text-[11px] text-[var(--ff-text-secondary)]">
+                        {report.summary.currentMonthKey} Base + Carry Forward
+                      </div>
+                      <div className="text-lg font-extrabold text-[var(--ff-text-primary)]">
+                        {formatCurrency(report.summary.currentMonthFundedMinor, report.summary.student.currencyCode)}
+                      </div>
+                      <div className="text-[11px] text-cyan-400">
+                        Carry forward: +{formatCurrency(report.summary.currentMonthCarryForwardMinor, report.summary.student.currencyCode)}
+                      </div>
+                    </ThemeCard>
+                    <ThemeCard className="p-3.5">
+                      <div className="text-[11px] text-[var(--ff-text-secondary)]">
+                        {report.summary.currentMonthKey} Available / Spent
+                      </div>
+                      <div className="text-lg font-extrabold text-emerald-400">
+                        {formatCurrency(report.summary.currentMonthUnspentMinor, report.summary.student.currencyCode)}
+                      </div>
+                      <div className="text-[11px] text-[var(--ff-text-muted)]">
+                        Available: {formatCurrency(report.summary.currentMonthFundedMinor + report.summary.currentMonthCarryForwardMinor, report.summary.student.currencyCode)} · Spent: {formatCurrency(report.summary.currentMonthExpensesMinor, report.summary.student.currencyCode)}
+                      </div>
+                    </ThemeCard>
+                    <ThemeCard className="p-3.5">
+                      <div className="text-[11px] text-[var(--ff-text-secondary)]">Next Month Projected</div>
+                      <div className="text-lg font-extrabold text-cyan-400">
+                        {formatCurrency(report.summary.nextMonthProjectedBudgetMinor, report.summary.student.currencyCode)}
+                      </div>
+                      <div className="text-[11px] text-[var(--ff-text-muted)]">
+                        Protected future: {formatCurrency(report.summary.protectedFutureFundsMinor, report.summary.student.currencyCode)} · Savings: {formatCurrency(report.summary.savingsBalanceMinor, report.summary.student.currencyCode)}
+                      </div>
+                    </ThemeCard>
+                  </div>
                 </div>
-              )}
+                );
+              })()}
 
               {detailTab === 'funding' && (
                 <FundingAndReceiptsPanel
@@ -333,12 +403,14 @@ export const StudentBudgetManagerView: React.FC = () => {
                   defaultMonthKey={currentMonth}
                   defaultDate={today}
                   onCreatePlan={async (payload) => {
-                    await studentBudgetApi.createPlan(report.summary.student.id, payload);
-                    await refreshSelected();
+                    const id = report.summary.student.id;
+                    await studentBudgetApi.createPlan(id, payload);
+                    await refreshSelected(id);
                   }}
                   onRecordReceipt={async (payload) => {
-                    await studentBudgetApi.recordReceipt(report.summary.student.id, payload);
-                    await refreshSelected();
+                    const id = report.summary.student.id;
+                    await studentBudgetApi.recordReceipt(id, payload);
+                    await refreshSelected(id);
                   }}
                 />
               )}
@@ -351,24 +423,64 @@ export const StudentBudgetManagerView: React.FC = () => {
                   currentMonthKey={currentMonth}
                   defaultDate={today}
                   onRecordExpense={async (monthKey, payload) => {
-                    await studentBudgetApi.recordExpense(report.summary.student.id, monthKey, payload);
-                    await refreshSelected();
+                    const id = report.summary.student.id;
+                    await studentBudgetApi.recordExpense(id, monthKey, payload);
+                    await refreshSelected(id);
+                  }}
+                  onUpdateExpense={async (expenseId, payload) => {
+                    const id = report.summary.student.id;
+                    await studentBudgetApi.updateExpense(id, expenseId, payload);
+                    await refreshSelected(id);
                   }}
                   onReverseExpense={async (expenseId, reason) => {
-                    await studentBudgetApi.reverseExpense(report.summary.student.id, expenseId, reason);
-                    await refreshSelected();
+                    const id = report.summary.student.id;
+                    await studentBudgetApi.reverseExpense(id, expenseId, reason);
+                    await refreshSelected(id);
                   }}
                   onApproveTransfer={async (payload) => {
-                    await studentBudgetApi.approveTransfer(report.summary.student.id, payload);
-                    await refreshSelected();
+                    const id = report.summary.student.id;
+                    await studentBudgetApi.approveTransfer(id, payload);
+                    await refreshSelected(id);
                   }}
                   onClosePeriod={async (monthKey, carryForward) => {
-                    await studentBudgetApi.closePeriod(report.summary.student.id, monthKey, carryForward);
-                    await refreshSelected();
+                    const id = report.summary.student.id;
+                    await studentBudgetApi.closePeriod(id, monthKey, carryForward);
+                    await refreshSelected(id);
                   }}
                   onReopenPeriod={async (monthKey, reason) => {
-                    await studentBudgetApi.reopenPeriod(report.summary.student.id, monthKey, reason);
-                    await refreshSelected();
+                    const id = report.summary.student.id;
+                    await studentBudgetApi.reopenPeriod(id, monthKey, reason);
+                    await refreshSelected(id);
+                  }}
+                />
+              )}
+
+              {detailTab === 'recurring' && (
+                <RecurringAndForecastPanel
+                  currencyCode={report.summary.student.currencyCode}
+                  summary={report.summary}
+                  forecast={report.forecast}
+                  recurringRules={report.recurringRules}
+                  defaultDate={today}
+                  onCreateRecurring={async (payload) => {
+                    const id = report.summary.student.id;
+                    await studentBudgetApi.createRecurringRule(id, payload);
+                    await refreshSelected(id);
+                  }}
+                  onUpdateRecurring={async (ruleId, payload) => {
+                    const id = report.summary.student.id;
+                    await studentBudgetApi.updateRecurringRule(id, ruleId, payload);
+                    await refreshSelected(id);
+                  }}
+                  onConfirmRecurring={async (ruleId, payload) => {
+                    const id = report.summary.student.id;
+                    await studentBudgetApi.confirmRecurringExpense(id, ruleId, payload);
+                    await refreshSelected(id);
+                  }}
+                  onSetEmergencyReserve={async (amountMinor) => {
+                    const id = report.summary.student.id;
+                    await studentBudgetApi.setEmergencyReserve(id, amountMinor);
+                    await refreshSelected(id);
                   }}
                 />
               )}
@@ -377,14 +489,31 @@ export const StudentBudgetManagerView: React.FC = () => {
                 <SavingsAndHistoryPanel
                   currencyCode={report.summary.student.currencyCode}
                   savingsBalanceMinor={report.summary.savingsBalanceMinor}
+                  summary={report.summary}
                   periods={report.periods}
+                  receipts={report.receipts}
+                  expenses={report.expenses}
+                  transfers={report.transfers}
+                  savingsGoals={report.savingsGoals}
+                  categoryBreakdown={report.categoryBreakdown}
                   movements={report.savingsMovements}
                   auditEvents={report.auditEvents}
                   defaultMonthKey={currentMonth}
                   defaultDate={today}
                   onSavingsMovement={async (payload) => {
-                    await studentBudgetApi.recordSavingsMovement(report.summary.student.id, payload);
-                    await refreshSelected();
+                    const id = report.summary.student.id;
+                    await studentBudgetApi.recordSavingsMovement(id, payload);
+                    await refreshSelected(id);
+                  }}
+                  onCreateGoal={async (payload) => {
+                    const id = report.summary.student.id;
+                    await studentBudgetApi.createSavingsGoal(id, payload);
+                    await refreshSelected(id);
+                  }}
+                  onArchiveGoal={async (goalId) => {
+                    const id = report.summary.student.id;
+                    await studentBudgetApi.archiveSavingsGoal(id, goalId);
+                    await refreshSelected(id);
                   }}
                   onExportCsv={handleExportCsv}
                 />

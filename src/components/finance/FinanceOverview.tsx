@@ -326,7 +326,7 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
               <span>More</span>
             </ThemeButton>
             {moreFinanceOpen && (
-              <div className="absolute left-0 top-full mt-1.5 w-48 rounded-xl bg-[var(--ff-surface-elevated)] border border-[var(--ff-border-color)] shadow-xl p-1.5 z-40 space-y-1">
+              <div className="absolute right-0 sm:right-auto sm:left-0 top-full mt-1.5 w-48 rounded-xl bg-[var(--ff-surface-elevated)] border border-[var(--ff-border-color)] shadow-xl p-1.5 z-40 space-y-1">
                 {(
                   [
                     { id: 'calendar', label: 'Calendar' },

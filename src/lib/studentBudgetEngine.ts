@@ -1,13 +1,17 @@
 import type {
+  BudgetAlertItem,
   CurrencyGroupSummary,
   FundingPlan,
   FundingReceipt,
   ReceiptMonthAllocation,
+  RecurringExpenseFrequency,
+  RecurringExpenseRule,
   SavingsMovement,
   StudentAllocationMode,
   StudentBudgetPeriod,
   StudentDashboardSummary,
   StudentExpense,
+  StudentForecast,
   StudentProfile,
 } from '../types/studentBudget.ts';
 
@@ -74,25 +78,32 @@ export function enumerateCoverageMonths(startMonthKey: string, coverageMonths: n
 
 export function allocateReceiptToPeriods(params: {
   receivedAmountMinor: number;
+  oneTimeExpensesMinor?: number;
   coverageStartMonth: string;
   coverageMonths: number;
   allocationMode: StudentAllocationMode;
   customAllocations?: ReceiptMonthAllocation[];
 }): {
+  availableBudgetMinor: number;
   allocations: ReceiptMonthAllocation[];
   unallocatedAmountMinor: number;
 } {
   const received = assertPositiveMinorInt(params.receivedAmountMinor, 'receivedAmountMinor');
+  const oneTime = assertSafeMinorInt(params.oneTimeExpensesMinor ?? 0, 'oneTimeExpensesMinor');
+  if (oneTime > received) {
+    throw new Error('One-time expenses cannot exceed receivedAmountMinor');
+  }
+  const availableBudgetMinor = received - oneTime;
   const months = enumerateCoverageMonths(params.coverageStartMonth, params.coverageMonths);
 
   if (params.allocationMode === 'equal') {
-    const base = Math.floor(received / months.length);
-    const remainder = received % months.length;
+    const base = Math.floor(availableBudgetMinor / months.length);
+    const remainder = availableBudgetMinor % months.length;
     const allocations = months.map((monthKey, idx) => ({
       monthKey,
       amountMinor: base + (idx < remainder ? 1 : 0),
     }));
-    return { allocations, unallocatedAmountMinor: 0 };
+    return { availableBudgetMinor, allocations, unallocatedAmountMinor: 0 };
   }
 
   const custom = params.customAllocations ?? [];
@@ -112,13 +123,37 @@ export function allocateReceiptToPeriods(params: {
     amountMinor: byMonth.get(monthKey) ?? 0,
   }));
   const allocatedSum = allocations.reduce((sum, a) => sum + a.amountMinor, 0);
-  if (allocatedSum > received) {
-    throw new Error('Custom month allocations cannot exceed receivedAmountMinor');
+  if (allocatedSum > availableBudgetMinor) {
+    throw new Error('Custom month allocations cannot exceed availableBudgetMinor');
   }
   return {
+    availableBudgetMinor,
     allocations,
-    unallocatedAmountMinor: received - allocatedSum,
+    unallocatedAmountMinor: availableBudgetMinor - allocatedSum,
   };
+}
+
+/**
+ * Recomputes beginningCarryForwardMinor and endingUnspentMinor across all periods
+ * in chronological order so unused positive balance from Month K automatically
+ * carries forward to Month K+1 without creating money from negative balances.
+ */
+export function recomputePeriodsWithAutoCarryForward(
+  periods: readonly StudentBudgetPeriod[]
+): StudentBudgetPeriod[] {
+  const sorted = [...periods].sort((a, b) => a.monthKey.localeCompare(b.monthKey));
+  let carryIn = 0;
+  return sorted.map((p) => {
+    const next: StudentBudgetPeriod = {
+      ...p,
+      beginningCarryForwardMinor: carryIn,
+    };
+    const remaining = computePeriodUnspent(next);
+    next.endingUnspentMinor = remaining;
+    // Positive unused balance carries forward; negative overspend never creates money
+    carryIn = remaining > 0 ? remaining : 0;
+    return next;
+  });
 }
 
 export function computePeriodSpendable(period: Pick<
@@ -166,8 +201,9 @@ export function computeProtectedFutureFunds(
   let total = 0;
   for (const p of periods) {
     if (p.monthKey > currentMonthKey) {
-      const remaining = computePeriodUnspent(p);
-      if (remaining > 0) total += remaining;
+      // Base funded allocations for upcoming months (excluding carry-in from current month)
+      const baseRemaining = p.fundedAllocationMinor + p.approvedTransfersInMinor - p.approvedTransfersOutMinor - p.expensesTotalMinor - p.savingsTransfersOutMinor;
+      if (baseRemaining > 0) total += baseRemaining;
     }
   }
   return total;
@@ -198,30 +234,66 @@ export function computeStudentSummary(params: {
 
   const activeReceipts = receipts.filter((r) => r.studentId === student.id && !r.reversedAt);
   const totalReceivedMinor = activeReceipts.reduce((s, r) => s + r.receivedAmountMinor, 0);
+  const totalOneTimeExpensesMinor = activeReceipts.reduce(
+    (s, r) => s + (r.oneTimeExpensesMinor ?? 0),
+    0
+  );
   const unallocatedReceiptBalanceMinor = activeReceipts.reduce(
     (s, r) => s + r.unallocatedAmountMinor,
     0
   );
 
-  const studentPeriods = periods.filter((p) => p.studentId === student.id);
+  const studentPeriods = recomputePeriodsWithAutoCarryForward(
+    periods.filter((p) => p.studentId === student.id)
+  );
   const currentPeriod = studentPeriods.find((p) => p.monthKey === currentMonthKey) ?? null;
+  const nextMonthKey = addMonthsToMonthKey(currentMonthKey, 1);
+  const nextPeriod = studentPeriods.find((p) => p.monthKey === nextMonthKey) ?? null;
 
   const currentMonthFundedMinor = currentPeriod?.fundedAllocationMinor ?? 0;
+  const currentMonthCarryForwardMinor = currentPeriod?.beginningCarryForwardMinor ?? 0;
   const currentMonthSpendableMinor = currentPeriod ? computePeriodSpendable(currentPeriod) : 0;
   const currentMonthExpensesMinor = currentPeriod?.expensesTotalMinor ?? 0;
   const currentMonthUnspentMinor = currentPeriod ? computePeriodUnspent(currentPeriod) : 0;
+  const nextMonthProjectedBudgetMinor = nextPeriod
+    ? computePeriodSpendable(nextPeriod)
+    : Math.max(0, currentMonthUnspentMinor);
   const protectedFutureFundsMinor = computeProtectedFutureFunds(currentMonthKey, studentPeriods);
   const savingsBalanceMinor = computeSavingsBalance(
     savingsMovements.filter((m) => m.studentId === student.id)
   );
 
-  const periodEndingSum = studentPeriods.reduce((s, p) => s + computePeriodUnspent(p), 0);
-  const activeExpensesSum = params.expenses
+  const totalRegularExpensesMinor = params.expenses
     .filter((e) => e.studentId === student.id && !e.reversedAt)
     .reduce((s, e) => s + e.amountMinorUnits, 0);
+  const totalRemainingMoneyMinor =
+    totalReceivedMinor -
+    totalOneTimeExpensesMinor -
+    totalRegularExpensesMinor -
+    savingsBalanceMinor;
+  const emergencyReserveMinor = student.emergencyReserveMinor ?? 0;
+  const spendableAfterReserveMinor = totalRemainingMoneyMinor - emergencyReserveMinor;
+
+  // Exact ledger reconciliation:
+  // Total Received = One-Time Expenses + Regular Expenses + Savings Balance
+  //   + Sum(period funded + transfersIn - transfersOut - expenses - savingsOut) + Unallocated
+  const periodNetSum = studentPeriods.reduce(
+    (s, p) =>
+      s +
+      (p.fundedAllocationMinor +
+        p.approvedTransfersInMinor -
+        p.approvedTransfersOutMinor -
+        p.expensesTotalMinor -
+        p.savingsTransfersOutMinor),
+    0
+  );
   const reconciliationDiffMinor =
     totalReceivedMinor -
-    (activeExpensesSum + savingsBalanceMinor + periodEndingSum + unallocatedReceiptBalanceMinor);
+    (totalOneTimeExpensesMinor +
+      totalRegularExpensesMinor +
+      savingsBalanceMinor +
+      periodNetSum +
+      unallocatedReceiptBalanceMinor);
 
   return {
     student,
@@ -229,10 +301,17 @@ export function computeStudentSummary(params: {
     currentMonthKey,
     currentPeriod,
     totalReceivedMinor,
+    totalOneTimeExpensesMinor,
+    totalRegularExpensesMinor,
+    totalRemainingMoneyMinor,
+    emergencyReserveMinor,
+    spendableAfterReserveMinor,
     currentMonthFundedMinor,
+    currentMonthCarryForwardMinor,
     currentMonthSpendableMinor,
     currentMonthExpensesMinor,
     currentMonthUnspentMinor,
+    nextMonthProjectedBudgetMinor,
     protectedFutureFundsMinor,
     unallocatedReceiptBalanceMinor,
     savingsBalanceMinor,
@@ -242,6 +321,252 @@ export function computeStudentSummary(params: {
       : 0,
     reconciliationDiffMinor,
   };
+}
+
+export type BudgetAlertLevel = 'ok' | 'warning_80' | 'overspent_100';
+
+export interface YearlyStudentReportRow {
+  year: string;
+  monthCount: number;
+  fundedMinor: number;
+  expensesMinor: number;
+  savingsOutMinor: number;
+  netRemainingMinor: number;
+}
+
+export function evaluateBudgetThreshold(
+  spendableMinor: number,
+  expensesMinor: number
+): { level: BudgetAlertLevel; usagePercent: number } {
+  if (spendableMinor <= 0) {
+    return {
+      level: expensesMinor > 0 ? 'overspent_100' : 'ok',
+      usagePercent: expensesMinor > 0 ? 100 : 0,
+    };
+  }
+  const usagePercent = Math.round((expensesMinor / spendableMinor) * 100);
+  if (expensesMinor > spendableMinor) {
+    return { level: 'overspent_100', usagePercent };
+  }
+  if (expensesMinor * 100 >= spendableMinor * 80) {
+    return { level: 'warning_80', usagePercent };
+  }
+  return { level: 'ok', usagePercent };
+}
+
+export function buildYearlyStudentReport(
+  periods: readonly StudentBudgetPeriod[]
+): YearlyStudentReportRow[] {
+  const byYear = new Map<string, YearlyStudentReportRow>();
+  for (const p of periods) {
+    const year = p.monthKey.slice(0, 4);
+    const cur = byYear.get(year) ?? {
+      year,
+      monthCount: 0,
+      fundedMinor: 0,
+      expensesMinor: 0,
+      savingsOutMinor: 0,
+      netRemainingMinor: 0,
+    };
+    cur.monthCount += 1;
+    cur.fundedMinor += p.fundedAllocationMinor;
+    cur.expensesMinor += p.expensesTotalMinor;
+    cur.savingsOutMinor += p.savingsTransfersOutMinor;
+    cur.netRemainingMinor +=
+      p.fundedAllocationMinor +
+      p.approvedTransfersInMinor -
+      p.approvedTransfersOutMinor -
+      p.expensesTotalMinor -
+      p.savingsTransfersOutMinor;
+    byYear.set(year, cur);
+  }
+  return Array.from(byYear.values()).sort((a, b) => a.year.localeCompare(b.year));
+}
+
+export function addDaysToDate(dateStr: string, days: number): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+export function advanceRecurringDueDate(
+  currentDueDate: string,
+  frequency: RecurringExpenseFrequency,
+  intervalDays?: number
+): string {
+  if (frequency === 'weekly') return addDaysToDate(currentDueDate, 7);
+  if (frequency === 'monthly') return addMonthsClampedDate(currentDueDate, 1);
+  if (frequency === 'quarterly') return addMonthsClampedDate(currentDueDate, 3);
+  return addDaysToDate(currentDueDate, Math.max(1, intervalDays ?? 30));
+}
+
+export function computeStudentForecast(params: {
+  summary: StudentDashboardSummary;
+  periods: readonly StudentBudgetPeriod[];
+  expenses: readonly StudentExpense[];
+  todayDate: string;
+}): StudentForecast {
+  const { summary, periods, expenses, todayDate } = params;
+  const activeExpenses = expenses.filter((e) => !e.reversedAt);
+  const totalRegular = activeExpenses.reduce((s, e) => s + e.amountMinorUnits, 0);
+
+  let daySpan = 1;
+  if (activeExpenses.length > 0) {
+    const earliest = activeExpenses.reduce(
+      (min, e) => (e.date < min ? e.date : min),
+      activeExpenses[0].date
+    );
+    const msDiff = Date.parse(`${todayDate}T00:00:00Z`) - Date.parse(`${earliest}T00:00:00Z`);
+    const days = Math.floor(msDiff / 86_400_000) + 1;
+    daySpan = Math.max(1, Number.isFinite(days) ? days : 1);
+  }
+
+  const activeMonths = Math.max(
+    1,
+    new Set(activeExpenses.map((e) => e.periodId)).size
+  );
+  const averageDailySpendingMinor = Math.round(totalRegular / daySpan);
+  const averageMonthlySpendingMinor = Math.round(totalRegular / activeMonths);
+
+  const activeSpendableTotalMinor = Math.max(0, summary.spendableAfterReserveMinor);
+  const estimatedRemainingDays =
+    averageDailySpendingMinor > 0
+      ? Math.floor(activeSpendableTotalMinor / averageDailySpendingMinor)
+      : null;
+
+  const [ty, tm, td] = todayDate.split('-').map(Number);
+  const daysInMonth = new Date(Date.UTC(ty, tm, 0)).getUTCDate();
+  const remainingDaysInMonth = Math.max(0, daysInMonth - td);
+  const projectedEndOfMonthBalanceMinor =
+    summary.currentMonthUnspentMinor - averageDailySpendingMinor * remainingDaysInMonth;
+
+  const futureMonthsCount = periods.filter(
+    (p) => p.monthKey > summary.currentMonthKey && p.status !== 'closed'
+  ).length;
+  const projectedFullDurationRemainingMinor =
+    summary.totalRemainingMoneyMinor -
+    averageDailySpendingMinor * remainingDaysInMonth -
+    averageMonthlySpendingMinor * futureMonthsCount;
+
+  return {
+    averageDailySpendingMinor,
+    averageMonthlySpendingMinor,
+    estimatedRemainingDays,
+    projectedEndOfMonthBalanceMinor,
+    projectedFullDurationRemainingMinor,
+    activeSpendableTotalMinor,
+  };
+}
+
+export function computeCategoryBreakdown(
+  expenses: readonly StudentExpense[]
+): Array<{ categoryName: string; totalMinor: number; count: number; percent: number }> {
+  const active = expenses.filter((e) => !e.reversedAt);
+  const grandTotal = active.reduce((s, e) => s + e.amountMinorUnits, 0);
+  const byCat = new Map<string, { totalMinor: number; count: number }>();
+  for (const e of active) {
+    const cur = byCat.get(e.categoryName) ?? { totalMinor: 0, count: 0 };
+    cur.totalMinor += e.amountMinorUnits;
+    cur.count += 1;
+    byCat.set(e.categoryName, cur);
+  }
+  return Array.from(byCat.entries())
+    .map(([categoryName, data]) => ({
+      categoryName,
+      totalMinor: data.totalMinor,
+      count: data.count,
+      percent: grandTotal > 0 ? Math.round((data.totalMinor / grandTotal) * 100) : 0,
+    }))
+    .sort((a, b) => b.totalMinor - a.totalMinor);
+}
+
+export function computeStudentAlerts(params: {
+  summary: StudentDashboardSummary;
+  recurringRules: readonly RecurringExpenseRule[];
+  todayDate: string;
+}): BudgetAlertItem[] {
+  const { summary, recurringRules, todayDate } = params;
+  const alerts: BudgetAlertItem[] = [];
+  const threshold = evaluateBudgetThreshold(
+    summary.currentMonthSpendableMinor,
+    summary.currentMonthExpensesMinor
+  );
+
+  if (threshold.level === 'overspent_100') {
+    alerts.push({
+      id: `alert_overspent_${summary.currentMonthKey}`,
+      kind: 'overspent',
+      severity: 'danger',
+      title: 'Overspending Alert (100%+)',
+      message: `${summary.currentMonthKey} spending reached ${threshold.usagePercent}% of available monthly budget. Future months remain protected.`,
+    });
+  } else if (threshold.level === 'warning_80' && threshold.usagePercent >= 100) {
+    alerts.push({
+      id: `alert_100_${summary.currentMonthKey}`,
+      kind: 'budget_100',
+      severity: 'warning',
+      title: '100% Monthly Budget Used',
+      message: `${summary.currentMonthKey} has reached 100% of its available monthly budget.`,
+    });
+  } else if (threshold.level === 'warning_80') {
+    alerts.push({
+      id: `alert_80_${summary.currentMonthKey}`,
+      kind: 'budget_80',
+      severity: 'warning',
+      title: '80% Budget Warning',
+      message: `${summary.currentMonthKey} spending is at ${threshold.usagePercent}% of your available monthly budget.`,
+    });
+  }
+
+  if (
+    summary.totalReceivedMinor > 0 &&
+    summary.currentMonthFundedMinor > 0 &&
+    summary.spendableAfterReserveMinor <= Math.round(summary.currentMonthFundedMinor * 0.2)
+  ) {
+    alerts.push({
+      id: `alert_low_balance_${summary.student.id}`,
+      kind: 'low_balance',
+      severity: summary.spendableAfterReserveMinor <= 0 ? 'danger' : 'warning',
+      title: 'Low Spendable Balance',
+      message: 'Spendable funds after Emergency Reserve are below 20% of one monthly allocation.',
+    });
+  }
+
+  if (
+    summary.emergencyReserveMinor > 0 &&
+    summary.totalRemainingMoneyMinor < summary.emergencyReserveMinor
+  ) {
+    alerts.push({
+      id: `alert_emergency_${summary.student.id}`,
+      kind: 'emergency_reserve',
+      severity: 'danger',
+      title: 'Emergency Reserve Dipped',
+      message: 'Total remaining funds are below your configured Emergency Reserve target.',
+    });
+  }
+
+  const reminderHorizon = addDaysToDate(todayDate, 3);
+  for (const rule of recurringRules) {
+    if (
+      rule.status === 'active' &&
+      (!rule.endDate || rule.nextDueDate <= rule.endDate) &&
+      rule.nextDueDate <= reminderHorizon &&
+      rule.lastConfirmedDueDate !== rule.nextDueDate
+    ) {
+      alerts.push({
+        id: `alert_rec_${rule.id}_${rule.nextDueDate}`,
+        kind: 'recurring_due',
+        severity: rule.nextDueDate <= todayDate ? 'warning' : 'info',
+        title: `Upcoming Bill: ${rule.title}`,
+        message: `Due ${rule.nextDueDate} (${rule.categoryName}). Confirm payment to record expense.`,
+      });
+    }
+  }
+
+  return alerts;
 }
 
 export function buildCombinedCurrencyOverview(
