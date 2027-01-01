@@ -6,6 +6,7 @@ import type { CurrencyCode } from '../../../types/index.ts';
 import type {
   FundingPlan,
   FundingReceipt,
+  OneTimeExpenseItem,
   StudentAllocationMode,
   StudentFundingCadence,
 } from '../../../types/studentBudget.ts';
@@ -29,6 +30,8 @@ interface Props {
   onRecordReceipt: (payload: {
     planId?: string | null;
     receivedAmountMinor: number;
+    oneTimeExpensesMinor?: number;
+    oneTimeItems?: OneTimeExpenseItem[];
     currencyCode: CurrencyCode;
     receivedDate: string;
     coverageStartMonth: string;
@@ -65,24 +68,41 @@ export const FundingAndReceiptsPanel: React.FC<Props> = ({
   const [savingPlan, setSavingPlan] = useState(false);
 
   const [rcptAmount, setRcptAmount] = useState<string>(
-    activePlan ? String((activePlan.plannedMonthlyAmountMinor * activePlan.coverageMonths) / 100) : '30000'
+    activePlan ? String((activePlan.plannedMonthlyAmountMinor * activePlan.coverageMonths) / 100) : '99200'
   );
   const [rcptDate, setRcptDate] = useState<string>(defaultDate);
   const [rcptStartMonth, setRcptStartMonth] = useState<string>(defaultMonthKey);
   const [rcptMonths, setRcptMonths] = useState<number>(activePlan?.coverageMonths ?? 3);
-  const [rcptSource, setRcptSource] = useState<string>('Family allowance');
+  const [rcptSource, setRcptSource] = useState<string>('Family');
   const [rcptNote, setRcptNote] = useState<string>('');
+  const [oneTimeDrafts, setOneTimeDrafts] = useState<Array<{ categoryName: string; description: string; amountRupees: string }>>([]);
   const [savingRcpt, setSavingRcpt] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
   const coverageMonths = cadence === 'custom' ? Math.max(1, Math.min(24, customMonths)) : CADENCE_DEFAULT_MONTHS[cadence];
 
+  const parsedOneTimeItems = useMemo<OneTimeExpenseItem[]>(() => {
+    return oneTimeDrafts
+      .map((row) => ({
+        categoryName: row.categoryName.trim() || 'One-Time Fee',
+        description: row.description.trim() || row.categoryName.trim() || 'One-time deduction',
+        amountMinor: Math.round(Number(row.amountRupees) * 100),
+      }))
+      .filter((item) => Number.isSafeInteger(item.amountMinor) && item.amountMinor > 0);
+  }, [oneTimeDrafts]);
+
+  const oneTimeTotalMinor = useMemo(
+    () => parsedOneTimeItems.reduce((sum, item) => sum + item.amountMinor, 0),
+    [parsedOneTimeItems]
+  );
+
   const preview = useMemo(() => {
     const minor = Math.round(Number(rcptAmount) * 100);
-    if (!Number.isFinite(minor) || minor <= 0) return null;
+    if (!Number.isFinite(minor) || minor <= 0 || oneTimeTotalMinor > minor) return null;
     try {
       return allocateReceiptToPeriods({
         receivedAmountMinor: minor,
+        oneTimeExpensesMinor: oneTimeTotalMinor,
         coverageStartMonth: rcptStartMonth,
         coverageMonths: rcptMonths,
         allocationMode: 'equal',
@@ -90,7 +110,7 @@ export const FundingAndReceiptsPanel: React.FC<Props> = ({
     } catch {
       return null;
     }
-  }, [rcptAmount, rcptStartMonth, rcptMonths]);
+  }, [rcptAmount, oneTimeTotalMinor, rcptStartMonth, rcptMonths]);
 
   const handleSavePlan = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -126,11 +146,17 @@ export const FundingAndReceiptsPanel: React.FC<Props> = ({
       setErrMsg('Received amount must be positive.');
       return;
     }
+    if (oneTimeTotalMinor > minor) {
+      setErrMsg('One-time expenses cannot exceed total money received.');
+      return;
+    }
     setSavingRcpt(true);
     try {
       await onRecordReceipt({
         planId: activePlan?.id ?? null,
         receivedAmountMinor: minor,
+        oneTimeExpensesMinor: oneTimeTotalMinor,
+        oneTimeItems: parsedOneTimeItems.length > 0 ? parsedOneTimeItems : undefined,
         currencyCode,
         receivedDate: rcptDate,
         coverageStartMonth: rcptStartMonth,
@@ -140,6 +166,7 @@ export const FundingAndReceiptsPanel: React.FC<Props> = ({
         note: rcptNote.trim() || undefined,
       });
       setRcptNote('');
+      setOneTimeDrafts([]);
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : 'Failed to record receipt');
     } finally {
@@ -261,22 +288,92 @@ export const FundingAndReceiptsPanel: React.FC<Props> = ({
               </label>
             </div>
             <div className="grid grid-cols-2 gap-2">
-              <ThemeInput
-                placeholder="Source label (e.g. Family allowance)"
-                value={rcptSource}
-                onChange={(e) => setRcptSource(e.target.value)}
-              />
-              <ThemeInput
-                placeholder="Optional note"
-                value={rcptNote}
-                onChange={(e) => setRcptNote(e.target.value)}
-              />
+              <label className="text-xs text-[var(--ff-text-secondary)]">
+                Funding Source
+                <select
+                  value={rcptSource}
+                  onChange={(e) => setRcptSource(e.target.value)}
+                  className="mt-1 w-full rounded-lg bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] px-2.5 py-2 text-xs text-[var(--ff-text-primary)]"
+                >
+                  <option value="Family">Family</option>
+                  <option value="Scholarship">Scholarship</option>
+                  <option value="Personal Income">Personal Income</option>
+                  <option value="Other">Other</option>
+                </select>
+              </label>
+              <label className="text-xs text-[var(--ff-text-secondary)]">
+                Optional Note
+                <ThemeInput
+                  placeholder="Optional note"
+                  value={rcptNote}
+                  onChange={(e) => setRcptNote(e.target.value)}
+                />
+              </label>
+            </div>
+
+            <div className="space-y-2 pt-1 border-t border-[var(--ff-border-color)]">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-[var(--ff-text-primary)]">
+                  One-Time Expenses (Deducted Before Monthly Split)
+                </span>
+                <ThemeButton
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() =>
+                    setOneTimeDrafts((prev) => [
+                      ...prev,
+                      { categoryName: 'College fee', description: 'College fee', amountRupees: '' },
+                    ])
+                  }
+                >
+                  + Add One-Time Fee
+                </ThemeButton>
+              </div>
+              {oneTimeDrafts.map((row, idx) => (
+                <div key={idx} className="grid grid-cols-3 gap-2 items-center">
+                  <ThemeInput
+                    placeholder="Category (e.g. College fee)"
+                    value={row.categoryName}
+                    onChange={(e) =>
+                      setOneTimeDrafts((prev) =>
+                        prev.map((r, i) => (i === idx ? { ...r, categoryName: e.target.value, description: e.target.value } : r))
+                      )
+                    }
+                  />
+                  <ThemeInput
+                    type="number"
+                    step="0.01"
+                    placeholder={`Amount (${currencyCode})`}
+                    value={row.amountRupees}
+                    onChange={(e) =>
+                      setOneTimeDrafts((prev) =>
+                        prev.map((r, i) => (i === idx ? { ...r, amountRupees: e.target.value } : r))
+                      )
+                    }
+                  />
+                  <ThemeButton
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setOneTimeDrafts((prev) => prev.filter((_, i) => i !== idx))}
+                  >
+                    Remove
+                  </ThemeButton>
+                </div>
+              ))}
             </div>
 
             {preview && (
-              <div className="p-2.5 rounded-xl bg-[var(--ff-surface-elevated)] border border-[var(--ff-border-color)] text-xs space-y-1">
-                <div className="font-semibold text-[var(--ff-text-primary)]">
-                  Allocation Preview ({preview.allocations.length} months):
+              <div className="p-2.5 rounded-xl bg-[var(--ff-surface-elevated)] border border-[var(--ff-border-color)] text-xs space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-[var(--ff-text-primary)]">
+                  <span>
+                    Available Budget: {formatCurrency(preview.availableBudgetMinor, currencyCode)}
+                    {oneTimeTotalMinor > 0 ? ` (after ${formatCurrency(oneTimeTotalMinor, currencyCode)} one-time)` : ''}
+                  </span>
+                  <span className="text-cyan-400">
+                    Auto Monthly: {formatCurrency(preview.allocations[0]?.amountMinor ?? 0, currencyCode)}/mo × {preview.allocations.length}m
+                  </span>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {preview.allocations.map((a, idx) => (
@@ -284,8 +381,8 @@ export const FundingAndReceiptsPanel: React.FC<Props> = ({
                       key={a.monthKey}
                       className="px-2 py-0.5 rounded bg-[var(--ff-surface-base)] border border-[var(--ff-border-color)]"
                     >
-                      {a.monthKey}: {formatCurrency(a.amountMinor / 100, currencyCode)}{' '}
-                      {idx === 0 ? '(Current/Start)' : '(Protected)'}
+                      {a.monthKey}: {formatCurrency(a.amountMinor, currencyCode)}{' '}
+                      {idx === 0 ? '(Start)' : '(Auto)'}
                     </span>
                   ))}
                 </div>
@@ -293,7 +390,7 @@ export const FundingAndReceiptsPanel: React.FC<Props> = ({
             )}
 
             <ThemeButton type="submit" variant="primary" size="sm" disabled={savingRcpt}>
-              {savingRcpt ? 'Recording...' : 'Confirm Actual Receipt'}
+              {savingRcpt ? 'Recording...' : 'Confirm & Auto-Generate Monthly Budget'}
             </ThemeButton>
           </form>
         </ThemeCard>
@@ -312,13 +409,16 @@ export const FundingAndReceiptsPanel: React.FC<Props> = ({
               >
                 <div>
                   <span className="font-semibold text-[var(--ff-text-primary)]">
-                    {formatCurrency(r.receivedAmountMinor / 100, r.currencyCode)}
+                    {formatCurrency(r.receivedAmountMinor, r.currencyCode)}
                   </span>{' '}
                   on {r.receivedDate} · covers {r.coverageStartMonth} ({r.coverageMonths}m)
                   {r.sourceLabel ? ` · ${r.sourceLabel}` : ''}
+                  {(r.oneTimeExpensesMinor ?? 0) > 0
+                    ? ` · One-time: ${formatCurrency(r.oneTimeExpensesMinor ?? 0, r.currencyCode)} · Available: ${formatCurrency(r.availableBudgetMinor ?? r.receivedAmountMinor, r.currencyCode)}`
+                    : ''}
                 </div>
                 <div className="text-[var(--ff-text-secondary)]">
-                  {r.allocations.map((a) => `${a.monthKey}: ${formatCurrency(a.amountMinor / 100, r.currencyCode)}`).join(' · ')}
+                  {r.allocations.map((a) => `${a.monthKey}: ${formatCurrency(a.amountMinor, r.currencyCode)}`).join(' · ')}
                 </div>
               </div>
             ))}

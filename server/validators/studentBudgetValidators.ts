@@ -1,6 +1,8 @@
 import type { CurrencyCode } from '../../src/types/index.js';
 import type {
+  OneTimeExpenseItem,
   ReceiptMonthAllocation,
+  RecurringExpenseFrequency,
   StudentAllocationMode,
   StudentFundingCadence,
   StudentPaymentMethod,
@@ -30,6 +32,12 @@ const ALLOWED_CADENCES = new Set<StudentFundingCadence>([
   'custom',
 ]);
 const ALLOWED_ALLOC_MODES = new Set<StudentAllocationMode>(['equal', 'custom']);
+const ALLOWED_RECURRING_FREQS = new Set<RecurringExpenseFrequency>([
+  'weekly',
+  'monthly',
+  'quarterly',
+  'custom',
+]);
 const ALLOWED_PAYMENT_METHODS = new Set<StudentPaymentMethod>([
   'cash',
   'upi_bank',
@@ -219,6 +227,40 @@ export function parseCustomAllocations(val: unknown): ReceiptMonthAllocation[] |
       amountMinor: requireNonNegativeMinor(row.amountMinor, `allocations[${idx}].amountMinor`),
     };
   });
+}
+
+export function parseOneTimeItems(val: unknown): OneTimeExpenseItem[] | undefined {
+  if (val === undefined || val === null) return undefined;
+  if (!Array.isArray(val)) {
+    throw new StudentBudgetApiError(400, 'VALIDATION_ERROR', 'oneTimeItems must be an array.');
+  }
+  return val.map((item, idx) => {
+    const row = assertPlainObject(item);
+    rejectUnknownFields(row, new Set(['categoryName', 'description', 'amountMinor']));
+    return {
+      categoryName: requireNonEmptyStr(row.categoryName, `oneTimeItems[${idx}].categoryName`, 80),
+      description: requireNonEmptyStr(row.description, `oneTimeItems[${idx}].description`, 200),
+      amountMinor: requirePositiveMinor(row.amountMinor, `oneTimeItems[${idx}].amountMinor`),
+    };
+  });
+}
+
+export function requireRecurringFrequency(val: unknown): RecurringExpenseFrequency {
+  if (typeof val !== 'string' || !ALLOWED_RECURRING_FREQS.has(val as RecurringExpenseFrequency)) {
+    throw new StudentBudgetApiError(
+      400,
+      'VALIDATION_ERROR',
+      'frequency must be weekly, monthly, quarterly, or custom.'
+    );
+  }
+  return val as RecurringExpenseFrequency;
+}
+
+export function requireIntervalDays(val: unknown): number {
+  if (typeof val !== 'number' || !Number.isSafeInteger(val) || val < 1 || val > 365) {
+    throw new StudentBudgetApiError(400, 'VALIDATION_ERROR', 'intervalDays must be an integer between 1 and 365.');
+  }
+  return val;
 }
 
 export function extractIdempotencyKey(

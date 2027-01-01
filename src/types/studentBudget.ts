@@ -29,11 +29,64 @@ export interface StudentProfile {
   currencyCode: CurrencyCode;
   timezone: string;
   status: StudentProfileStatus;
+  emergencyReserveMinor?: number;
   notes?: string;
   schemaVersion: 1;
   createdAt: string;
   updatedAt: string;
   archivedAt?: string | null;
+}
+
+export type RecurringExpenseFrequency = 'weekly' | 'monthly' | 'quarterly' | 'custom';
+
+export interface RecurringExpenseRule {
+  id: string;
+  studentId: string;
+  ownerUid: string;
+  title: string;
+  categoryName: string;
+  amountMinor: number;
+  currencyCode: CurrencyCode;
+  frequency: RecurringExpenseFrequency;
+  intervalDays?: number;
+  startDate: string; // YYYY-MM-DD
+  endDate?: string | null; // YYYY-MM-DD
+  nextDueDate: string; // YYYY-MM-DD
+  status: 'active' | 'paused';
+  lastConfirmedDueDate?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StudentSavingsGoal {
+  id: string;
+  studentId: string;
+  ownerUid: string;
+  name: string;
+  targetAmountMinor: number;
+  currentSavedMinor: number;
+  currencyCode: CurrencyCode;
+  status: 'active' | 'archived';
+  createdAt: string;
+  updatedAt: string;
+  archivedAt?: string | null;
+}
+
+export interface StudentForecast {
+  averageDailySpendingMinor: number;
+  averageMonthlySpendingMinor: number;
+  estimatedRemainingDays: number | null;
+  projectedEndOfMonthBalanceMinor: number;
+  projectedFullDurationRemainingMinor: number;
+  activeSpendableTotalMinor: number;
+}
+
+export interface BudgetAlertItem {
+  id: string;
+  kind: 'budget_80' | 'budget_100' | 'overspent' | 'low_balance' | 'recurring_due' | 'emergency_reserve';
+  severity: 'warning' | 'danger' | 'info';
+  title: string;
+  message: string;
 }
 
 export interface FundingPlan {
@@ -58,12 +111,21 @@ export interface ReceiptMonthAllocation {
   amountMinor: number;
 }
 
+export interface OneTimeExpenseItem {
+  categoryName: string;
+  description: string;
+  amountMinor: number;
+}
+
 export interface FundingReceipt {
   id: string;
   studentId: string;
   ownerUid: string;
   planId?: string | null;
   receivedAmountMinor: number;
+  oneTimeExpensesMinor?: number;
+  oneTimeItems?: OneTimeExpenseItem[];
+  availableBudgetMinor?: number;
   currencyCode: CurrencyCode;
   receivedDate: string; // YYYY-MM-DD
   coverageStartMonth: string; // YYYY-MM
@@ -111,6 +173,7 @@ export interface StudentExpense {
   categoryName: string;
   description: string;
   paymentMethod?: StudentPaymentMethod;
+  isEmergencyUse?: boolean;
   notes?: string;
   idempotencyKey: string;
   createdAt: string;
@@ -139,6 +202,8 @@ export interface SavingsMovement {
   studentId: string;
   ownerUid: string;
   periodId?: string | null;
+  goalId?: string | null;
+  goalName?: string | null;
   type: 'deposit' | 'withdrawal';
   amountMinorUnits: number;
   currencyCode: CurrencyCode;
@@ -167,7 +232,15 @@ export interface StudentAuditEvent {
     | 'transfer_approved'
     | 'savings_movement'
     | 'period_closed'
-    | 'period_reopened';
+    | 'period_reopened'
+    | 'recurring_created'
+    | 'recurring_updated'
+    | 'recurring_confirmed'
+    | 'savings_goal_created'
+    | 'savings_goal_updated'
+    | 'savings_goal_archived'
+    | 'emergency_reserve_updated'
+    | 'emergency_reserve_used';
   entityId: string;
   actorUid: string;
   summary: string;
@@ -180,10 +253,17 @@ export interface StudentDashboardSummary {
   currentMonthKey: string;
   currentPeriod: StudentBudgetPeriod | null;
   totalReceivedMinor: number;
+  totalOneTimeExpensesMinor: number;
+  totalRegularExpensesMinor: number;
+  totalRemainingMoneyMinor: number;
+  emergencyReserveMinor: number;
+  spendableAfterReserveMinor: number;
   currentMonthFundedMinor: number;
+  currentMonthCarryForwardMinor: number;
   currentMonthSpendableMinor: number;
   currentMonthExpensesMinor: number;
   currentMonthUnspentMinor: number;
+  nextMonthProjectedBudgetMinor: number;
   protectedFutureFundsMinor: number;
   unallocatedReceiptBalanceMinor: number;
   savingsBalanceMinor: number;
