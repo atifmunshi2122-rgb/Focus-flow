@@ -369,7 +369,7 @@ describe('FocusFlow Premium Export Center Test Suite', () => {
     assert.ok(html.includes('cover-page'));
     assert.ok(html.includes('Monthly Financial Statement'));
     assert.ok(html.includes('Document Digest Ref'));
-    assert.ok(html.includes('FF-2026-'));
+    assert.match(html, new RegExp(`FF-${new Date().getFullYear()}-`));
     assert.ok(html.includes('page-break-after: always'));
 
     // Repeating table headers & non-splitting rows
