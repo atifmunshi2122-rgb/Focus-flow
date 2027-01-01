@@ -4,8 +4,14 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   Bell,
   AlertTriangle,
+  BookOpen,
   CheckCircle2,
+  Dumbbell,
   Info,
+  Sparkles,
+  Timer,
+  Users,
+  Wallet,
   XCircle,
   Settings2,
   CheckCheck,
@@ -17,14 +23,25 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
+import { getFirebaseIdToken } from '../../lib/firebase.ts';
+import type { SmartNotificationCategory, SmartNotificationRecord } from '../../types/notifications.ts';
 import { useMotionPreferences } from '../ui/MotionPrimitives.tsx';
 import { MOTION_DURATION, MOTION_EASING } from '../../theme/motionTokens.ts';
 import { ThemeBadge } from '../ui/ThemePrimitives.tsx';
 
-type NotificationFilter = 'all' | 'unread' | 'urgent';
+type NotificationFilter = 'all' | 'unread' | SmartNotificationCategory;
+
+function mapLegacyCategoryToSmart(cat: string): SmartNotificationCategory {
+  if (cat === 'study') return 'study';
+  if (cat === 'focus') return 'focus';
+  if (cat === 'habit') return 'fitness';
+  if (cat === 'bill' || cat === 'budget') return 'finance';
+  return 'study';
+}
 
 export const NotificationCenter: React.FC = () => {
   const {
+    firebaseUser,
     activeNotifications,
     readNotificationIds,
     unreadNotificationCount,
@@ -38,6 +55,10 @@ export const NotificationCenter: React.FC = () => {
   const { isDisabled, profile } = useMotionPreferences();
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState<NotificationFilter>('all');
+  const [serverItems, setServerItems] = useState<SmartNotificationRecord[]>([]);
+  const [serverUnreadCount, setServerUnreadCount] = useState(0);
+  const [serverHasMore, setServerHasMore] = useState(false);
+  const [loadingServer, setLoadingServer] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -98,20 +119,118 @@ export const NotificationCenter: React.FC = () => {
     };
   }, [open, updatePanelPosition]);
 
+  const fetchServerNotifications = useCallback(
+    async (append = false) => {
+      if (!firebaseUser || firebaseUser.isAnonymous) {
+        setServerItems([]);
+        setServerUnreadCount(0);
+        setServerHasMore(false);
+        return;
+      }
+      const idToken = await getFirebaseIdToken();
+      if (!idToken) return;
+      setLoadingServer(true);
+      try {
+        const lastCreatedAt = append && serverItems.length > 0 ? serverItems[serverItems.length - 1].createdAt : '';
+        const params = new URLSearchParams({ limit: '20' });
+        if (lastCreatedAt) params.set('beforeCreatedAt', lastCreatedAt);
+        const res = await fetch(`/api/notifications?${params.toString()}`, {
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          items?: SmartNotificationRecord[];
+          unreadCount?: number;
+          hasMore?: boolean;
+        };
+        const nextItems = Array.isArray(data.items) ? data.items : [];
+        setServerItems((prev) => (append ? [...prev, ...nextItems] : nextItems));
+        setServerUnreadCount(Number(data.unreadCount) || 0);
+        setServerHasMore(Boolean(data.hasMore));
+      } catch {
+        // Ignore transient fetch errors
+      } finally {
+        setLoadingServer(false);
+      }
+    },
+    [firebaseUser, serverItems]
+  );
+
+  useEffect(() => {
+    void fetchServerNotifications(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [firebaseUser?.uid]);
+
+  useEffect(() => {
+    if (open) {
+      void fetchServerNotifications(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  useEffect(() => {
+    const onForegroundPush = (e: Event) => {
+      const detail = (e as CustomEvent<{ title?: string; body?: string }>).detail;
+      if (detail?.title) {
+        showToast(detail.body ? `${detail.title}: ${detail.body}` : detail.title, 'info');
+      }
+      void fetchServerNotifications(false);
+    };
+    window.addEventListener('ff:foreground-push', onForegroundPush);
+    return () => window.removeEventListener('ff:foreground-push', onForegroundPush);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const totalUnreadCount = unreadNotificationCount + serverUnreadCount;
+
+  const unifiedNotifications = useMemo(() => {
+    const serverMapped = serverItems.map((n) => ({
+      id: n.id,
+      source: 'server' as const,
+      category: n.category,
+      severity: n.severity,
+      title: n.title,
+      message: n.body,
+      targetTab: n.targetTab || 'dashboard',
+      actionLabel: 'Open',
+      isRead: n.read,
+      createdAt: n.createdAt,
+    }));
+    const localMapped = activeNotifications.map((n) => ({
+      id: n.id,
+      source: 'local' as const,
+      category: mapLegacyCategoryToSmart(n.category),
+      severity: n.severity,
+      title: n.title,
+      message: n.message,
+      targetTab: n.targetTab,
+      actionLabel: n.actionLabel,
+      isRead: readNotificationIds.includes(n.id),
+      createdAt: null as string | null,
+    }));
+    return [...serverMapped, ...localMapped];
+  }, [serverItems, activeNotifications, readNotificationIds]);
+
   // Filtered notifications
   const displayedNotifications = useMemo(() => {
-    return activeNotifications.filter((n) => {
-      if (filter === 'unread') return !readNotificationIds.includes(n.id);
-      if (filter === 'urgent') return n.severity === 'danger' || n.severity === 'warning';
-      return true;
+    return unifiedNotifications.filter((n) => {
+      if (filter === 'unread') return !n.isRead;
+      if (filter === 'all') return true;
+      return n.category === filter;
     });
-  }, [activeNotifications, readNotificationIds, filter]);
+  }, [unifiedNotifications, filter]);
 
-  const urgentCount = activeNotifications.filter(
-    (n) => (n.severity === 'danger' || n.severity === 'warning') && !readNotificationIds.includes(n.id)
+  const urgentCount = unifiedNotifications.filter(
+    (n) => (n.severity === 'danger' || n.severity === 'warning') && !n.isRead
   ).length;
 
   const getCategoryIcon = (category: string, severity: string) => {
+    if (category === 'study') return <BookOpen className="w-4 h-4 text-indigo-400" />;
+    if (category === 'focus') return <Timer className="w-4 h-4 text-cyan-400" />;
+    if (category === 'rpg') return <Sparkles className="w-4 h-4 text-amber-400" />;
+    if (category === 'fitness') return <Dumbbell className="w-4 h-4 text-emerald-400" />;
+    if (category === 'finance') return <Wallet className="w-4 h-4 text-emerald-500" />;
+    if (category === 'social') return <Users className="w-4 h-4 text-pink-400" />;
     if (category === 'task') return <Clock className="w-4 h-4 text-[var(--ff-accent-text)]" />;
     if (category === 'bill') return <CreditCard className="w-4 h-4 text-rose-500" />;
     if (category === 'habit') return <Flame className="w-4 h-4 text-amber-500" />;
@@ -123,13 +242,95 @@ export const NotificationCenter: React.FC = () => {
     return <Info className="w-4 h-4 text-[var(--ff-accent-text)]" />;
   };
 
-  const handleMarkAllRead = () => {
+  const handleMarkItemRead = async (item: { id: string; source: 'server' | 'local'; isRead: boolean }) => {
+    if (item.source === 'local') {
+      markNotificationAsRead(item.id);
+      return;
+    }
+    if (!item.isRead) {
+      setServerItems((prev) => prev.map((x) => (x.id === item.id ? { ...x, read: true } : x)));
+      setServerUnreadCount((c) => Math.max(0, c - 1));
+      const idToken = await getFirebaseIdToken();
+      if (idToken) {
+        await fetch(`/api/notifications/${encodeURIComponent(item.id)}/read`, {
+          method: 'PATCH',
+          headers: { Authorization: `Bearer ${idToken}` },
+        }).catch(() => {});
+      }
+    }
+  };
+
+  const handleDeleteServerItem = async (id: string) => {
+    const target = serverItems.find((x) => x.id === id);
+    setServerItems((prev) => prev.filter((x) => x.id !== id));
+    if (target && !target.read) {
+      setServerUnreadCount((c) => Math.max(0, c - 1));
+    }
+    const idToken = await getFirebaseIdToken();
+    if (idToken) {
+      await fetch(`/api/notifications/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${idToken}` },
+      }).catch(() => {});
+    }
+  };
+
+  const handleOpenServerItem = async (item: { id: string; source: 'server' | 'local'; isRead: boolean }) => {
+    await handleMarkItemRead(item);
+    if (item.source === 'server') {
+      const idToken = await getFirebaseIdToken();
+      if (idToken) {
+        await fetch(`/api/notifications/${encodeURIComponent(item.id)}/open`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${idToken}` },
+        }).catch(() => {});
+      }
+    }
+  };
+
+  const handleSnoozeServerItem = async (id: string, option: '10m' | '30m' | 'tomorrow') => {
+    const idToken = await getFirebaseIdToken();
+    if (!idToken) return;
+    const res = await fetch(`/api/notifications/${encodeURIComponent(id)}/snooze`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ option }),
+    }).catch(() => null);
+    if (res?.ok) {
+      showToast(`Snoozed notification (${option})`, 'info');
+    }
+  };
+
+  const handleMarkAllRead = async () => {
     markAllNotificationsAsRead();
+    setServerItems((prev) => prev.map((x) => ({ ...x, read: true })));
+    setServerUnreadCount(0);
+    const idToken = await getFirebaseIdToken();
+    if (idToken) {
+      await fetch('/api/notifications/mark-all-read', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${idToken}` },
+      }).catch(() => {});
+    }
     showToast('All notifications marked as read', 'info');
   };
 
-  const handleClearAll = () => {
+  const handleClearAll = async () => {
+    if (!window.confirm('Clear all notifications?')) return;
     clearNotifications();
+    setServerItems([]);
+    setServerUnreadCount(0);
+    setServerHasMore(false);
+    const idToken = await getFirebaseIdToken();
+    if (idToken) {
+      await fetch('/api/notifications', {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${idToken}` },
+      }).catch(() => {});
+    }
     showToast('All notifications cleared', 'info');
   };
 
@@ -157,7 +358,7 @@ export const NotificationCenter: React.FC = () => {
           <Bell className="w-4 h-4" />
         </motion.span>
         <AnimatePresence>
-          {unreadNotificationCount > 0 && (
+          {totalUnreadCount > 0 && (
             <motion.span
               key="unread-badge"
               initial={isDisabled ? { opacity: 1 } : { scale: 0.5, opacity: 0 }}
@@ -170,7 +371,7 @@ export const NotificationCenter: React.FC = () => {
                 color: '#ffffff',
               }}
             >
-              {unreadNotificationCount > 9 ? '9+' : unreadNotificationCount}
+              {totalUnreadCount > 9 ? '9+' : totalUnreadCount}
             </motion.span>
           )}
         </AnimatePresence>
@@ -223,26 +424,26 @@ export const NotificationCenter: React.FC = () => {
                   <h3 className="text-sm font-bold text-[var(--ff-text-primary)]">
                     Notification Center
                   </h3>
-                  {unreadNotificationCount > 0 && (
-                    <ThemeBadge tone="accent">{unreadNotificationCount} new</ThemeBadge>
+                  {totalUnreadCount > 0 && (
+                    <ThemeBadge tone="accent">{totalUnreadCount} new</ThemeBadge>
                   )}
                 </div>
 
                 <div className="flex items-center gap-1.5">
-                  {unreadNotificationCount > 0 && (
+                  {totalUnreadCount > 0 && (
                     <button
                       type="button"
-                      onClick={handleMarkAllRead}
+                      onClick={() => void handleMarkAllRead()}
                       className="p-1 rounded text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)] text-xs flex items-center gap-1"
                       title="Mark all as read"
                     >
                       <CheckCheck className="w-3.5 h-3.5" />
                     </button>
                   )}
-                  {activeNotifications.length > 0 && (
+                  {unifiedNotifications.length > 0 && (
                     <button
                       type="button"
-                      onClick={handleClearAll}
+                      onClick={() => void handleClearAll()}
                       className="p-1 rounded text-[var(--ff-text-muted)] hover:text-[var(--ff-danger)] hover:bg-[var(--ff-surface-hover)] text-xs flex items-center gap-1"
                       title="Clear notifications"
                     >
@@ -253,15 +454,15 @@ export const NotificationCenter: React.FC = () => {
               </div>
 
               {/* Filter Tabs with shared-layout active pill */}
-              <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[var(--ff-surface-muted)]">
-                {(['all', 'unread', 'urgent'] as const).map((tab) => {
+              <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[var(--ff-surface-muted)] overflow-x-auto no-scrollbar">
+                {(['all', 'unread', 'study', 'focus', 'rpg', 'fitness', 'finance', 'social'] as const).map((tab) => {
                   const isActive = filter === tab;
                   return (
                     <button
                       key={tab}
                       type="button"
                       onClick={() => setFilter(tab)}
-                      className={`relative flex-1 py-1 text-[11px] font-semibold rounded-md capitalize transition-colors ${
+                      className={`relative px-2 py-1 text-[11px] font-semibold rounded-md capitalize whitespace-nowrap transition-colors ${
                         isActive
                           ? 'text-[var(--ff-text-primary)]'
                           : 'text-[var(--ff-text-muted)] hover:text-[var(--ff-text-secondary)]'
@@ -276,15 +477,10 @@ export const NotificationCenter: React.FC = () => {
                         />
                       )}
                       <span className="relative z-10">
-                        {tab}
-                        {tab === 'unread' && unreadNotificationCount > 0 && (
+                        {tab === 'rpg' ? 'RPG' : tab}
+                        {tab === 'unread' && totalUnreadCount > 0 && (
                           <span className="ml-1 text-[10px] text-[var(--ff-accent-text)]">
-                            ({unreadNotificationCount})
-                          </span>
-                        )}
-                        {tab === 'urgent' && urgentCount > 0 && (
-                          <span className="ml-1 text-[10px] text-rose-500">
-                            ({urgentCount})
+                            ({totalUnreadCount})
                           </span>
                         )}
                       </span>
@@ -296,84 +492,126 @@ export const NotificationCenter: React.FC = () => {
 
             {/* Notification Items List */}
             <div className="flex-1 min-h-0 max-h-80 overflow-y-auto overscroll-contain divide-y divide-[var(--ff-border-color)]">
-              {displayedNotifications.length === 0 ? (
+              {loadingServer && unifiedNotifications.length === 0 ? (
+                <div className="px-4 py-8 text-center text-xs text-[var(--ff-text-muted)]">
+                  Loading notifications...
+                </div>
+              ) : displayedNotifications.length === 0 ? (
                 <div className="px-4 py-10 text-center space-y-1.5">
                   <CheckCircle2 className="w-7 h-7 mx-auto text-[var(--ff-success)] opacity-80" />
                   <div className="text-xs font-bold text-[var(--ff-text-primary)]">
                     {filter === 'unread'
                       ? 'No unread notifications'
-                      : filter === 'urgent'
-                      ? 'No urgent alerts'
                       : 'All caught up!'}
                   </div>
                   <p className="text-[11px] text-[var(--ff-text-muted)] max-w-xs mx-auto">
                     {filter === 'unread'
                       ? 'You have read all your system alerts and reminders.'
-                      : 'No overdue bills, due tasks, or budget threshold warnings.'}
+                      : 'No overdue bills, due tasks, or category notifications.'}
                   </p>
                 </div>
               ) : (
-                displayedNotifications.map((item) => {
-                  const isRead = readNotificationIds.includes(item.id);
-                  return (
-                    <div
-                      key={item.id}
-                      className={`px-4 py-3 flex items-start gap-3 transition-colors ${
-                        isRead ? 'opacity-70 hover:opacity-100' : 'bg-[var(--ff-accent-soft)]/10 hover:bg-[var(--ff-surface-hover)]'
-                      }`}
-                    >
-                      {/* Icon */}
-                      <div className="mt-0.5 shrink-0">
-                        {getCategoryIcon(item.category, item.severity)}
-                      </div>
+                <>
+                  {displayedNotifications.map((item) => {
+                    const isRead = item.isRead;
+                    return (
+                      <div
+                        key={item.id}
+                        className={`px-4 py-3 flex items-start gap-3 transition-colors ${
+                          isRead ? 'opacity-70 hover:opacity-100' : 'bg-[var(--ff-accent-soft)]/10 hover:bg-[var(--ff-surface-hover)]'
+                        }`}
+                      >
+                        {/* Icon */}
+                        <div className="mt-0.5 shrink-0">
+                          {getCategoryIcon(item.category, item.severity)}
+                        </div>
 
-                      {/* Content */}
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center justify-between gap-1">
-                          <p className={`text-xs ${isRead ? 'font-medium' : 'font-bold'} text-[var(--ff-text-primary)] truncate`}>
-                            {item.title}
+                        {/* Content */}
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between gap-1">
+                            <p className={`text-xs ${isRead ? 'font-medium' : 'font-bold'} text-[var(--ff-text-primary)] truncate`}>
+                              {item.title}
+                            </p>
+                            {!isRead && (
+                              <span className="w-2 h-2 rounded-full bg-[var(--ff-accent)] shrink-0" />
+                            )}
+                          </div>
+                          <p className="text-[11px] text-[var(--ff-text-secondary)] mt-0.5 leading-relaxed">
+                            {item.message}
                           </p>
-                          {!isRead && (
-                            <span className="w-2 h-2 rounded-full bg-[var(--ff-accent)] shrink-0" />
+                          {item.createdAt && (
+                            <p className="text-[10px] text-[var(--ff-text-muted)] mt-0.5">
+                              {new Date(item.createdAt).toLocaleString()}
+                            </p>
                           )}
-                        </div>
-                        <p className="text-[11px] text-[var(--ff-text-secondary)] mt-0.5 leading-relaxed">
-                          {item.message}
-                        </p>
 
-                        <div className="flex items-center justify-between gap-2 mt-2 pt-1 border-t border-[var(--ff-border-color)]/30">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              markNotificationAsRead(item.id);
-                              setOpen(false);
-                              setCurrentTab(item.targetTab);
-                            }}
-                            className="text-[11px] font-bold text-[var(--ff-accent-text)] hover:underline inline-flex items-center gap-1"
-                          >
-                            <span>{item.actionLabel}</span>
-                            <ExternalLink className="w-3 h-3" />
-                          </button>
+                          <div className="flex items-center justify-between gap-2 mt-2 pt-1 border-t border-[var(--ff-border-color)]/30">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void handleOpenServerItem(item);
+                                setOpen(false);
+                                setCurrentTab(item.targetTab as Parameters<typeof setCurrentTab>[0]);
+                              }}
+                              className="text-[11px] font-bold text-[var(--ff-accent-text)] hover:underline inline-flex items-center gap-1"
+                            >
+                              <span>{item.actionLabel}</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </button>
 
-                          <button
-                            type="button"
-                            onClick={() => markNotificationAsRead(item.id)}
-                            className="text-[10px] text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)]"
-                          >
-                            {isRead ? 'Read' : 'Mark as read'}
-                          </button>
+                            <div className="flex items-center gap-2">
+                              {item.source === 'server' && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleSnoozeServerItem(item.id, '30m')}
+                                  className="text-[10px] text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)]"
+                                >
+                                  Snooze 30m
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => void handleMarkItemRead(item)}
+                                className="text-[10px] text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)]"
+                              >
+                                {isRead ? 'Read' : 'Mark as read'}
+                              </button>
+                              {item.source === 'server' && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteServerItem(item.id)}
+                                  className="text-[10px] text-[var(--ff-text-muted)] hover:text-[var(--ff-danger)]"
+                                  aria-label={`Delete ${item.title}`}
+                                >
+                                  Delete
+                                </button>
+                              )}
+                            </div>
+                          </div>
                         </div>
                       </div>
+                    );
+                  })}
+                  {serverHasMore && (
+                    <div className="p-2 text-center">
+                      <button
+                        type="button"
+                        disabled={loadingServer}
+                        onClick={() => void fetchServerNotifications(true)}
+                        className="text-[11px] font-semibold text-[var(--ff-accent-text)] hover:underline"
+                      >
+                        {loadingServer ? 'Loading...' : 'Load older notifications'}
+                      </button>
                     </div>
-                  );
-                })
+                  )}
+                </>
               )}
             </div>
 
             {/* Panel Footer */}
             <div className="shrink-0 px-4 py-2.5 border-t border-[var(--ff-border-color)] bg-black/15 flex items-center justify-between text-xs">
               <span className="text-[10px] text-[var(--ff-text-muted)]">
-                {activeNotifications.length} active alerts
+                {unifiedNotifications.length} notifications
               </span>
               <button
                 type="button"

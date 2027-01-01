@@ -23,6 +23,7 @@
 
 import { createHash } from 'node:crypto';
 import type { DatabaseSchema } from './db.js';
+import { smartNotificationService } from './services/smartNotificationService.js';
 import type { XPSource } from '../src/features/gamification/types.js';
 import { FieldValue } from 'firebase-admin/firestore';
 import { getAdminFirestore, hasServiceAccountCredentials } from './firebaseAdmin.js';
@@ -1867,6 +1868,7 @@ export async function recordServerUnifiedEvent(
       xpLedger: nextLedger,
     };
 
+    const prevLevel = current.character.overallLevel;
     const nextCap = computeVerifiedLegacyCoinCap(db, userId, nextState);
     return {
       next: nextState,
@@ -1875,6 +1877,9 @@ export async function recordServerUnifiedEvent(
         status: 'applied',
         xpAwarded: totalXpAwarded,
         coinsAwarded,
+        prevLevel,
+        eventId: normalizedEvent.eventId,
+        eventType: normalizedEvent.type,
         profile: buildUnifiedProfileResponse(nextState, serverOccurredAt, tz, nextCap),
       },
     };
@@ -1882,6 +1887,45 @@ export async function recordServerUnifiedEvent(
     lifetimeCheckSourceKey: verification.canonicalSourceKey || event.sourceKey,
     coinIdempotencyCheckKey: `direct_coin:${verification.canonicalSourceKey || event.sourceKey}`,
     xpLedgerCheckEventId: event.eventId,
+  }).then((res) => {
+    if (res.status === 'applied') {
+      const meta = res as { prevLevel?: number; eventId?: string; eventType?: string };
+      const prevLevel = meta.prevLevel ?? res.profile.overallLevel;
+      if (res.profile.overallLevel > prevLevel) {
+        void smartNotificationService
+          .dispatchNotification({
+            ownerUid: userId,
+            category: 'rpg',
+            eventType: 'rpg_level_up',
+            priority: 'normal',
+            title: `Level Up! Level ${res.profile.overallLevel}`,
+            body: `You reached Level ${res.profile.overallLevel} in FocusFlow RPG.`,
+            severity: 'success',
+            targetTab: 'rpg',
+            idempotencyKey: `rpg_lvl:${userId}:${res.profile.overallLevel}`,
+            bypassSelfGuard: true,
+          })
+          .catch(() => {});
+      }
+      if (res.xpAwarded > 0 && meta.eventId) {
+        const label = (meta.eventType || 'activity').toLowerCase().replace(/_/g, ' ');
+        void smartNotificationService
+          .dispatchNotification({
+            ownerUid: userId,
+            category: 'rpg',
+            eventType: 'rpg_xp_earned',
+            priority: 'low',
+            title: `+${res.xpAwarded} Verified XP`,
+            body: `Earned ${res.xpAwarded} verified XP (${label}).`,
+            severity: 'info',
+            targetTab: 'rpg',
+            idempotencyKey: `rpg_xp:${userId}:${meta.eventId}`,
+            bypassSelfGuard: true,
+          })
+          .catch(() => {});
+      }
+    }
+    return res;
   });
 }
 
@@ -3934,7 +3978,26 @@ export async function recordServerWorkoutXp(
       };
     },
     { xpLedgerCheckEventId: eventId }
-  );
+  ).then((res) => {
+    if (res.status === 'applied' && res.xpAwarded > 0) {
+      void smartNotificationService
+        .dispatchNotification({
+          ownerUid: userId,
+          category: 'fitness',
+          eventType: 'fitness_workout_completed',
+          priority: 'normal',
+          title: 'Workout Completed',
+          body: `Verified workout logged (+${res.xpAwarded} XP).`,
+          severity: 'success',
+          targetTab: 'fitness',
+          targetSubId: workoutId,
+          idempotencyKey: `fitness_workout:${userId}:${workoutId}`,
+          bypassSelfGuard: true,
+        })
+        .catch(() => {});
+    }
+    return res;
+  });
 }
 
 export async function recordServerDailyHealthQuestXp(

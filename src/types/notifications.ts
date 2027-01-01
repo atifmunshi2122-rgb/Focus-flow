@@ -1,0 +1,117 @@
+export type SmartNotificationCategory =
+  | 'study'
+  | 'focus'
+  | 'rpg'
+  | 'fitness'
+  | 'finance'
+  | 'social';
+
+export type SmartNotificationSeverity = 'info' | 'success' | 'warning' | 'danger';
+
+export type SmartNotificationPriority = 'critical' | 'high' | 'normal' | 'low';
+
+export type NotificationLifecycleState =
+  | 'queued'
+  | 'sent_to_fcm'
+  | 'failed'
+  | 'opened'
+  | 'expired';
+
+export type NotificationPrivacyMode = 'full' | 'generic';
+
+export interface DigestPreferences {
+  dailySummary: boolean;
+  weeklySummary: boolean;
+  missedReminders: boolean;
+  studyRevisionSummary: boolean;
+  rpgAchievementsSummary: boolean;
+}
+
+export interface AntiSpamPreferences {
+  maxPerHour: number;
+  groupLowPriority: boolean;
+}
+
+export type NotificationDeliveryStatus =
+  | 'in_app_only'
+  | 'push_sent'
+  | 'push_skipped'
+  | 'push_failed';
+
+export interface CategoryChannelPreference {
+  inApp: boolean;
+  push: boolean;
+}
+
+export interface QuietHoursConfig {
+  enabled: boolean;
+  startHour: number; // 0-23
+  endHour: number;   // 0-23
+  timezone: string;
+}
+
+export interface SmartNotificationPreferences {
+  schemaVersion: 1;
+  masterPushEnabled: boolean;
+  inAppEnabled: boolean;
+  soundEnabled: boolean;
+  reminderLeadMinutes: number;
+  quietHours: QuietHoursConfig;
+  privacyMode: NotificationPrivacyMode;
+  digest: DigestPreferences;
+  antiSpam: AntiSpamPreferences;
+  categories: Record<SmartNotificationCategory, CategoryChannelPreference>;
+  updatedAt: string;
+}
+
+export interface SmartNotificationRecord {
+  id: string;
+  ownerUid: string;
+  category: SmartNotificationCategory;
+  eventType: string;
+  priority: SmartNotificationPriority;
+  lifecycleState: NotificationLifecycleState;
+  title: string;
+  body: string;
+  severity: SmartNotificationSeverity;
+  read: boolean;
+  readAt?: string | null;
+  openedAt?: string | null;
+  expiresAt?: string | null;
+  snoozedUntil?: string | null;
+  targetTab: string;
+  targetSubId?: string | null;
+  deepLinkUrl?: string;
+  idempotencyKey: string;
+  deliveryStatus: NotificationDeliveryStatus;
+  createdAt: string;
+}
+
+export interface NotificationAnalyticsSummary {
+  attempted: number;
+  fcmAccepted: number;
+  failed: number;
+  opened: number;
+  expired: number;
+  duplicatesPrevented: number;
+  byCategory: Record<SmartNotificationCategory, { attempted: number; opened: number }>;
+}
+
+export interface SmartNotificationDispatchInput {
+  ownerUid: string;
+  category: SmartNotificationCategory;
+  eventType: string;
+  priority?: SmartNotificationPriority;
+  title: string;
+  body: string;
+  severity?: SmartNotificationSeverity;
+  targetTab: string;
+  targetSubId?: string | null;
+  idempotencyKey: string;
+  actorUid?: string | null;
+  activeFeatureTab?: string | null;
+  ttlSeconds?: number;
+  bypassSelfGuard?: boolean;
+  validateTarget?: () => Promise<boolean> | boolean;
+  now?: Date;
+}

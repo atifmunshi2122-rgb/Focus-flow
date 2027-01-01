@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { CurrencyCode } from '../../src/types/index.js';
+import { smartNotificationService } from './smartNotificationService.js';
 import type {
   FundingPlan,
   FundingReceipt,
@@ -32,6 +33,7 @@ import {
   computeStudentForecast,
   computeStudentPlanningMetrics,
   computeStudentSummary,
+  evaluateBudgetThreshold,
   recomputePeriodsWithAutoCarryForward,
   reconcilePeriod,
 } from '../../src/lib/studentBudgetEngine.js';
@@ -663,6 +665,36 @@ export class StudentBudgetService {
         );
       }
       return { expense, period: synced.find((p) => p.monthKey === monthKey) ?? nextPeriod };
+    }).then((res) => {
+      if (!res.replayed && res.statusCode === 201 && res.result?.period) {
+        const p = res.result.period;
+        const spendable =
+          p.fundedAllocationMinor +
+          p.beginningCarryForwardMinor +
+          p.approvedTransfersInMinor -
+          p.approvedTransfersOutMinor -
+          p.savingsTransfersOutMinor;
+        const threshold = evaluateBudgetThreshold(spendable, p.expensesTotalMinor);
+        if (threshold.level === 'warning_80' || threshold.level === 'overspent_100') {
+          const isCritical = threshold.level !== 'warning_80';
+          void smartNotificationService
+            .dispatchNotification({
+              ownerUid,
+              category: 'finance',
+              eventType: isCritical ? 'budget_100' : 'budget_80',
+              priority: isCritical ? 'high' : 'normal',
+              title: isCritical ? 'Monthly Budget Limit Reached' : '80% Monthly Budget Used',
+              body: `You have used ${threshold.usagePercent}% of your ${monthKey} Student Budget.`,
+              severity: isCritical ? 'danger' : 'warning',
+              targetTab: 'finance',
+              targetSubId: studentId,
+              idempotencyKey: `budget_thresh:${studentId}:${monthKey}:${threshold.level}`,
+              bypassSelfGuard: true,
+            })
+            .catch(() => {});
+        }
+      }
+      return res;
     });
   }
 

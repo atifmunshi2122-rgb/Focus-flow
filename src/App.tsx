@@ -333,16 +333,50 @@ const MainContent: React.FC = () => {
     setQuickActionOpen(true);
   };
 
-  // Handle PWA Home-Screen Shortcuts (?shortcut=...) & PWA Share Target (?share_title=&share_text=&share_url=)
+  // Handle PWA Home-Screen Shortcuts (?shortcut=...), Push Notification Deep Links (?tab=...&nid=...), & Share Target
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
     const sc = params.get('shortcut');
+    const pushTab = params.get('tab');
+    const pushNid = params.get('nid');
+    const pushAction = params.get('action');
     const shareTitle = params.get('share_title');
     const shareText = params.get('share_text');
     const shareUrl = params.get('share_url');
 
     let dirty = false;
+    if (pushTab) {
+      dirty = true;
+      setCurrentTab(pushTab as Parameters<typeof setCurrentTab>[0]);
+      params.delete('tab');
+      params.delete('ref');
+    }
+    if (pushNid) {
+      dirty = true;
+      params.delete('nid');
+      params.delete('action');
+      void import('./lib/firebase.ts')
+        .then(({ getFirebaseIdToken }) => getFirebaseIdToken())
+        .then((idToken) => {
+          if (!idToken) return;
+          if (pushAction === 'snooze_30m') {
+            return fetch(`/api/notifications/${encodeURIComponent(pushNid)}/snooze`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${idToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ option: '30m' }),
+            });
+          }
+          return fetch(`/api/notifications/${encodeURIComponent(pushNid)}/open`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${idToken}` },
+          });
+        })
+        .catch(() => {});
+    }
     if (sc) {
       dirty = true;
       if (sc === 'focus') {

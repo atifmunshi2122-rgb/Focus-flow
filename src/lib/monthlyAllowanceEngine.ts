@@ -17,6 +17,7 @@
  */
 
 import type { ExpenseTransaction } from '../types/index.ts';
+import { getOrdinarySpendingPaise } from './loanClassificationEngine.ts';
 
 export const ALLOWANCE_TIMEZONE = 'Asia/Kolkata';
 
@@ -445,7 +446,7 @@ function sumExpensesForDate(
     if (e.deletedAt) return sum;
     if (excludeFixedAndBills && isFixedOrBillExpense(e)) return sum;
     if (extractDateKeyInKolkata(e.date) !== dateKey) return sum;
-    return sum + Math.max(0, Math.round(e.amountPaise || 0));
+    return sum + getOrdinarySpendingPaise(e);
   }, 0);
 }
 
@@ -483,7 +484,7 @@ export function computeMonthSummary(params: {
     .reduce((sum, t) => sum + Math.max(0, Math.round(t.amountPaise)), 0);
 
   const totalReceivedPaise = monthDeposits.reduce((sum, d) => sum + Math.max(0, Math.round(d.amountPaise)), 0);
-  const totalSpentPaise = monthExpenses.reduce((sum, e) => sum + Math.max(0, Math.round(e.amountPaise || 0)), 0);
+  const totalSpentPaise = monthExpenses.reduce((sum, e) => sum + getOrdinarySpendingPaise(e), 0);
   const unusedPaise = totalReceivedPaise - totalSpentPaise;
   const remainingUnallocatedPaise = totalReceivedPaise + totalWithdrawalsPaise - totalSpentPaise - totalDailySavingsPaise;
 
@@ -650,7 +651,7 @@ export function reconcileDailyAllocationsAndSavings(params: {
       .reduce((sum, t) => sum + Math.max(0, Math.round(t.amountPaise)), 0);
     const monthExpenses = activeExpenses
       .filter((e) => extractMonthKeyInKolkata(e.date) === currentMonthKey)
-      .reduce((sum, e) => sum + Math.max(0, Math.round(e.amountPaise || 0)), 0);
+      .reduce((sum, e) => sum + getOrdinarySpendingPaise(e), 0);
     const monthSwept = vault.transactions
       .filter((t) => t.monthKey === currentMonthKey && t.type === 'daily_auto_sweep')
       .reduce((sum, t) => sum + Math.max(0, Math.round(t.amountPaise)), 0);
@@ -932,7 +933,7 @@ export function updateBudgetConfigInLedger(
       .reduce((sum, t) => sum + Math.max(0, Math.round(t.amountPaise)), 0);
     const monthExpenses = activeExpenses
       .filter((e) => extractMonthKeyInKolkata(e.date) === currentMonthKey)
-      .reduce((sum, e) => sum + Math.max(0, Math.round(e.amountPaise || 0)), 0);
+      .reduce((sum, e) => sum + getOrdinarySpendingPaise(e), 0);
     const monthSwept = vault.transactions
       .filter((t) => t.monthKey === currentMonthKey && t.type === 'daily_auto_sweep')
       .reduce((sum, t) => sum + Math.max(0, Math.round(t.amountPaise)), 0);

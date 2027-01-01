@@ -199,16 +199,32 @@ self.addEventListener('push', (event) => {
     const badge = notification.badge || '/icon-192.png';
     const tag = data.tag || 'focusflow-notification';
 
+    const targetTab = data.targetTab || 'dashboard';
+    const targetSubId = data.targetSubId || '';
+    const notificationId = data.notificationId || '';
+    const queryParts = [`tab=${encodeURIComponent(targetTab)}`];
+    if (targetSubId) queryParts.push(`ref=${encodeURIComponent(targetSubId)}`);
+    if (notificationId) queryParts.push(`nid=${encodeURIComponent(notificationId)}`);
+    const defaultUrl = `/?${queryParts.join('&')}#${targetTab}`;
+
     const options = {
       body,
       icon,
       badge,
       tag,
       renotify: true,
+      actions: notificationId
+        ? [
+            { action: 'snooze_30m', title: 'Snooze 30m' },
+            { action: 'open', title: 'Open' },
+          ]
+        : undefined,
       data: {
-        targetTab: data.targetTab || 'dashboard',
+        targetTab,
+        targetSubId,
+        notificationId,
         category: data.category || 'general',
-        url: data.url || `/?tab=${data.targetTab || 'dashboard'}`,
+        url: data.url || defaultUrl,
       },
     };
 
@@ -222,7 +238,13 @@ self.addEventListener('notificationclick', (event) => {
   event.notification.close();
 
   const targetTab = event.notification.data?.targetTab || 'dashboard';
-  const targetUrl = event.notification.data?.url || `/?tab=${targetTab}`;
+  const notificationId = event.notification.data?.notificationId || '';
+  let targetUrl = event.notification.data?.url || `/?tab=${targetTab}`;
+  if (event.action === 'snooze_30m' && notificationId) {
+    const sep = targetUrl.includes('?') ? '&' : '?';
+    const [base, hash] = targetUrl.split('#');
+    targetUrl = `${base}${sep}action=snooze_30m${hash ? `#${hash}` : ''}`;
+  }
 
   event.waitUntil(
     clients

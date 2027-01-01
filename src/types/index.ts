@@ -247,11 +247,24 @@ export interface IncomeTransaction {
   createdAt: string;
 }
 
+export type FinancialTransactionKind =
+  | 'expense'
+  | 'money_borrowed'
+  | 'money_lent'
+  | 'loan_repayment'
+  | 'loan_recovery';
+
 export interface ExpenseTransaction {
   id: string;
   userId: string;
   billId: string | null;
   type: 'fixed' | 'variable';
+  transactionKind?: FinancialTransactionKind;
+  principalPaise?: number;
+  interestPaise?: number;
+  counterparty?: string;
+  linkedLoanId?: string | null;
+  idempotencyKey?: string;
   categoryId: string;
   categoryName?: string;
   categoryColor?: string;

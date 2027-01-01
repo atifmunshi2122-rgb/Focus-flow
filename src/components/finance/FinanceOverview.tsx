@@ -5,6 +5,7 @@ import { api } from '../../lib/api.ts';
 import { clientDataCache } from '../../lib/dataCache.ts';
 import { FinanceSummaryData } from '../../types/index.ts';
 import { formatCurrency } from '../../lib/currency.ts';
+import { getOrdinarySpendingPaise } from '../../lib/loanClassificationEngine.ts';
 import { AnalyticsCharts } from './AnalyticsCharts.tsx';
 import { IncomeManager } from './IncomeManager.tsx';
 import { ExpenseManager } from './ExpenseManager.tsx';
@@ -156,8 +157,10 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
   const expenseCategoryBreakdown = useMemo(() => {
     const map = new Map<string, number>();
     for (const exp of filteredExpenses) {
+      const spendPaise = getOrdinarySpendingPaise(exp);
+      if (spendPaise <= 0) continue;
       const cat = exp.categoryName || exp.categoryId || 'General';
-      map.set(cat, (map.get(cat) || 0) + exp.amountPaise);
+      map.set(cat, (map.get(cat) || 0) + spendPaise);
     }
     const total = summary?.totalExpensePaise || 1;
     return Array.from(map.entries())

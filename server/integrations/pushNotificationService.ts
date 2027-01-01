@@ -3,6 +3,7 @@ import { getAdminFirestore, getAdminMessaging, hasServiceAccountCredentials } fr
 import { dbService } from '../db.js';
 import { DEFAULT_TIMEZONE, formatDateInTimezone, getTodayDateString } from '../dateTime.js';
 import { evaluateDeterministicNotifications } from '../../src/lib/notificationsEngine.js';
+import { smartNotificationService } from '../services/smartNotificationService.js';
 import type { DashboardData, FinanceSummaryData } from '../../src/types/index.js';
 
 export interface FcmInstallation {
@@ -679,6 +680,14 @@ export class PushNotificationService {
           await ledgerRef.delete().catch(() => {});
         }
       }
+
+      // Process due snoozed reminders and opt-in daily/weekly digests
+      const snoozedCount = await smartNotificationService.dispatchDueSnoozedNotifications(userId, now).catch(() => 0);
+      const digestRes = await smartNotificationService.dispatchDueDigests(userId, now).catch(() => ({
+        dailySent: false,
+        weeklySent: false,
+      }));
+      dispatchedCount += snoozedCount + (digestRes.dailySent ? 1 : 0) + (digestRes.weeklySent ? 1 : 0);
     }
 
     return { processedUsers, dispatchedCount };

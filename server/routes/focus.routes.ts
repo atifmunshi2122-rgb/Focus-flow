@@ -6,6 +6,7 @@ import {
   requireAuthUser,
   dbService,
 } from './shared.js';
+import { smartNotificationService } from '../services/smartNotificationService.js';
 import {
   acquireGlobalActiveSessionLock,
   transitionGlobalActiveSessionLock,
@@ -401,6 +402,22 @@ focusRouter.post('/focus/sessions', asyncHandler(async (req: Request, res: Respo
 
   try {
     await dbService.save();
+    if (serverVerified && effectiveMode === 'work' && isCompleted && !existing?.completed) {
+      void smartNotificationService
+        .dispatchNotification({
+          ownerUid: userId,
+          category: 'focus',
+          eventType: 'focus_session_completed',
+          title: 'Focus Session Completed',
+          body: `Completed ${parsedMinutes} min verified focus session${taskTitle ? ` on "${taskTitle}"` : ''}.`,
+          severity: 'success',
+          targetTab: 'focus',
+          targetSubId: resolvedSessionId,
+          idempotencyKey: `focus_done:${resolvedSessionId}`,
+          bypassSelfGuard: true,
+        })
+        .catch(() => {});
+    }
     res.status(existing ? 200 : 201).json(existing || sessionPayload);
   } catch {
     res.status(500).json({ error: 'Database persistence failed' });
