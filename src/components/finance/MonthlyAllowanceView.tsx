@@ -41,6 +41,13 @@ import {
   loadLocalAllowanceLedger,
   monthlyAllowanceService,
 } from '../../lib/monthlyAllowanceService.ts';
+import { studentBudgetApi, type StudentFullReport } from '../../lib/studentBudgetApi.ts';
+import {
+  buildSyncedAllowanceOverlay,
+  flushAllowanceSyncQueue,
+  setLocalAllowanceLinkFlag,
+} from '../../lib/studentBudgetAllowanceAdapter.ts';
+import type { StudentAllowanceLink } from '../../types/studentBudget.ts';
 
 interface MonthlyAllowanceViewProps {
   onOpenQuickAction?: (type: 'expense', date?: string) => void;
@@ -57,6 +64,8 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
     loadLocalAllowanceLedger(currentUserId)
   );
   const [expenses, setExpenses] = useState<ExpenseTransaction[]>([]);
+  const [allowanceLink, setAllowanceLink] = useState<StudentAllowanceLink | null>(null);
+  const [syncedReport, setSyncedReport] = useState<StudentFullReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [clockTick, setClockTick] = useState(0);
 
@@ -106,6 +115,18 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
           expenses: cleanExpenses,
         });
       setLedger(reconciledLedger);
+
+      // Sync with Student Budget Manager if linked
+      await flushAllowanceSyncQueue().catch(() => 0);
+      const linkRes = await studentBudgetApi.getAllowanceLink().catch(() => ({ link: null }));
+      setAllowanceLink(linkRes.link);
+      setLocalAllowanceLinkFlag(Boolean(linkRes.link?.connected));
+      if (linkRes.link?.connected) {
+        const rep = await studentBudgetApi.getReport(linkRes.link.studentId).catch(() => null);
+        setSyncedReport(rep);
+      } else {
+        setSyncedReport(null);
+      }
 
       if (newlyClosedMonths.length > 0) {
         showToast?.(
@@ -162,10 +183,26 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [addModalOpen, selectedMonthKey, budgetModalOpen, savingsModalMode, submitting, savingBudget, savingVaultTx]);
 
+  const syncedOverlay = useMemo(() => {
+    const activeReceipt = syncedReport?.receipts.find((r) => !r.reversedAt);
+    return buildSyncedAllowanceOverlay({
+      link: allowanceLink,
+      summary: syncedReport?.summary ?? null,
+      currentPeriod: syncedReport?.summary.currentPeriod ?? null,
+      studentExpenses: syncedReport?.expenses ?? [],
+      fundingSource: activeReceipt?.sourceLabel || 'Student Budget Manager',
+      baseLedger: ledger,
+      baseExpenses: expenses,
+    });
+  }, [allowanceLink, syncedReport, ledger, expenses]);
+
   const dashboard = useMemo(() => {
     void clockTick;
-    return buildSmartAllowanceDashboard({ ledger, expenses });
-  }, [ledger, expenses, clockTick]);
+    return buildSmartAllowanceDashboard({
+      ledger: syncedOverlay.effectiveLedger,
+      expenses: syncedOverlay.effectiveExpenses,
+    });
+  }, [syncedOverlay, clockTick]);
 
   const { currentMonth, previousMonth, history } = dashboard;
 
@@ -434,6 +471,50 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Connected Student Budget Manager Banner */}
+      {syncedOverlay.context && (
+        <div className="p-3.5 rounded-2xl bg-[#121B15] border border-[#42C98A]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-[#B8F36B]">
+              <ShieldCheck className="w-4 h-4 text-[#42C98A]" />
+              <span>Connected to Student Budget Manager: {syncedOverlay.context.studentName}</span>
+              <span className="px-2 py-0.5 rounded bg-[#1A261E] text-[#A5AEA5] font-medium">
+                Source: {syncedOverlay.context.fundingSource}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-[#A5AEA5]">
+              <span>
+                Base Monthly: <strong className="text-[#F1F5EF]">{formatINRPaise(syncedOverlay.context.baseMonthlyBudgetMinor)}</strong>
+              </span>
+              <span>
+                Carry-Forward: <strong className="text-[#42C98A]">+{formatINRPaise(syncedOverlay.context.carryForwardMinor)}</strong>
+              </span>
+              <span>
+                Available Budget: <strong className="text-[#B8F36B]">{formatINRPaise(syncedOverlay.context.availableMonthlyBudgetMinor)}</strong>
+              </span>
+              {syncedOverlay.context.emergencyReserveMinor > 0 && (
+                <span>
+                  Emergency Reserve: <strong className="text-amber-300">{formatINRPaise(syncedOverlay.context.emergencyReserveMinor)}</strong>
+                </span>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={async () => {
+              await studentBudgetApi.disconnectAllowanceLink();
+              setLocalAllowanceLinkFlag(false);
+              setAllowanceLink((prev) => (prev ? { ...prev, connected: false } : null));
+              setSyncedReport(null);
+              showToast?.('Disconnected from Student Budget Manager. Historical transactions preserved.', 'info');
+            }}
+            className="px-3 py-1.5 rounded-xl bg-[#1A261E] hover:bg-[#243328] border border-[#243328] text-xs font-semibold text-[#F1F5EF] cursor-pointer shrink-0"
+          >
+            Disconnect
+          </button>
+        </div>
+      )}
 
       {/* Smart Warnings Banner */}
       {dashboard.warnings.length > 0 && (

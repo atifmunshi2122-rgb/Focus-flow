@@ -4,6 +4,7 @@ import type {
   FundingReceipt,
   RecurringExpenseRule,
   SavingsMovement,
+  StudentAllowanceLink,
   StudentAuditEvent,
   StudentBudgetPeriod,
   StudentBudgetTransfer,
@@ -45,6 +46,8 @@ export interface StudentBudgetTxContext {
   getSavingsGoal(ownerUid: string, studentId: string, goalId: string): Promise<StudentSavingsGoal | null>;
   listSavingsGoals(ownerUid: string, studentId: string): Promise<StudentSavingsGoal[]>;
   saveSavingsGoal(goal: StudentSavingsGoal): Promise<void>;
+  getAllowanceLink(ownerUid: string): Promise<StudentAllowanceLink | null>;
+  saveAllowanceLink(link: StudentAllowanceLink): Promise<void>;
   saveAuditEvent(event: StudentAuditEvent): Promise<void>;
   listAuditEvents(ownerUid: string, studentId: string): Promise<StudentAuditEvent[]>;
   getIdempotency(ownerUid: string, key: string): Promise<IdempotencyRecord | null>;
@@ -61,6 +64,7 @@ interface MemoryOwnerBucket {
   savings: Map<string, SavingsMovement>;
   recurringRules: Map<string, RecurringExpenseRule>;
   savingsGoals: Map<string, StudentSavingsGoal>;
+  allowanceLink: StudentAllowanceLink | null;
   audits: Map<string, StudentAuditEvent>;
   idempotency: Map<string, IdempotencyRecord>;
 }
@@ -80,6 +84,7 @@ function getMemoryBucket(ownerUid: string): MemoryOwnerBucket {
       savings: new Map(),
       recurringRules: new Map(),
       savingsGoals: new Map(),
+      allowanceLink: null,
       audits: new Map(),
       idempotency: new Map(),
     };
@@ -188,6 +193,12 @@ function createMemoryTxContext(bucket: MemoryOwnerBucket): StudentBudgetTxContex
     async saveSavingsGoal(goal) {
       bucket.savingsGoals.set(`${goal.studentId}:${goal.id}`, clone(goal));
     },
+    async getAllowanceLink() {
+      return bucket.allowanceLink ? clone(bucket.allowanceLink) : null;
+    },
+    async saveAllowanceLink(link) {
+      bucket.allowanceLink = clone(link);
+    },
     async saveAuditEvent(event) {
       bucket.audits.set(`${event.studentId}:${event.id}`, clone(event));
     },
@@ -258,6 +269,7 @@ export class StudentBudgetRepository {
         savings: new Map(Array.from(bucket.savings.entries()).map(([k, v]) => [k, clone(v)])),
         recurringRules: new Map(Array.from(bucket.recurringRules.entries()).map(([k, v]) => [k, clone(v)])),
         savingsGoals: new Map(Array.from(bucket.savingsGoals.entries()).map(([k, v]) => [k, clone(v)])),
+        allowanceLink: bucket.allowanceLink ? clone(bucket.allowanceLink) : null,
         audits: new Map(Array.from(bucket.audits.entries()).map(([k, v]) => [k, clone(v)])),
         idempotency: new Map(Array.from(bucket.idempotency.entries()).map(([k, v]) => [k, clone(v)])),
       };
@@ -362,6 +374,13 @@ export class StudentBudgetRepository {
         },
         async saveSavingsGoal(goal) {
           tx.set(profileCol.doc(goal.studentId).collection('savings_goals').doc(goal.id), goal);
+        },
+        async getAllowanceLink() {
+          const snap = await tx.get(userRef.collection('student_budget_settings').doc('allowance_link'));
+          return snap.exists ? (snap.data() as StudentAllowanceLink) : null;
+        },
+        async saveAllowanceLink(link) {
+          tx.set(userRef.collection('student_budget_settings').doc('allowance_link'), link);
         },
         async saveAuditEvent(event) {
           tx.set(profileCol.doc(event.studentId).collection('audit_events').doc(event.id), event);

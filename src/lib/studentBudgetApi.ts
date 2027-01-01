@@ -10,6 +10,7 @@ import type {
   RecurringExpenseFrequency,
   RecurringExpenseRule,
   SavingsMovement,
+  StudentAllowanceLink,
   StudentAllocationMode,
   StudentAuditEvent,
   StudentBudgetPeriod,
@@ -311,6 +312,40 @@ export const studentBudgetApi = {
       method: 'PATCH',
       body: JSON.stringify({ amountMinor }),
     });
+  },
+  getAllowanceLink(): Promise<{ link: StudentAllowanceLink | null }> {
+    return sbFetch('/allowance-link');
+  },
+  connectAllowanceLink(studentId: string): Promise<{ link: StudentAllowanceLink }> {
+    return sbFetch('/allowance-link/connect', {
+      method: 'POST',
+      body: JSON.stringify({ studentId }),
+    });
+  },
+  disconnectAllowanceLink(): Promise<{ link: StudentAllowanceLink | null }> {
+    return sbFetch('/allowance-link/disconnect', {
+      method: 'POST',
+      body: '{}',
+    });
+  },
+  syncAllowanceExpense(
+    payload: {
+      externalExpenseId: string;
+      action: 'upsert' | 'delete';
+      date: string;
+      amountMinorUnits: number;
+      currencyCode: CurrencyCode;
+      categoryName: string;
+      description: string;
+      notes?: string;
+    },
+    idempotencyKey = createIdempotencyKey('masync')
+  ): Promise<{ synced: boolean; action?: string; expenseId?: string; reason?: string }> {
+    return sbFetch(
+      '/allowance-sync/expense',
+      { method: 'POST', body: JSON.stringify(payload) },
+      idempotencyKey
+    );
   },
   closePeriod(
     studentId: string,

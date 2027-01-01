@@ -174,6 +174,8 @@ export interface StudentExpense {
   description: string;
   paymentMethod?: StudentPaymentMethod;
   isEmergencyUse?: boolean;
+  externalSourceId?: string | null;
+  sourceModule?: 'student_budget' | 'monthly_allowance';
   notes?: string;
   idempotencyKey: string;
   createdAt: string;
@@ -240,11 +242,26 @@ export interface StudentAuditEvent {
     | 'savings_goal_updated'
     | 'savings_goal_archived'
     | 'emergency_reserve_updated'
-    | 'emergency_reserve_used';
+    | 'emergency_reserve_used'
+    | 'allowance_connected'
+    | 'allowance_disconnected'
+    | 'allowance_expense_synced';
   entityId: string;
   actorUid: string;
   summary: string;
   createdAt: string;
+}
+
+export interface StudentAllowanceLink {
+  ownerUid: string;
+  studentId: string;
+  studentName: string;
+  currencyCode: CurrencyCode;
+  connected: boolean;
+  connectedAt: string;
+  disconnectedAt?: string | null;
+  lastSyncedAt?: string | null;
+  lastSyncError?: string | null;
 }
 
 export interface StudentDashboardSummary {

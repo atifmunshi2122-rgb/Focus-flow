@@ -21565,6 +21565,7 @@ function getMemoryBucket(ownerUid) {
       savings: /* @__PURE__ */ new Map(),
       recurringRules: /* @__PURE__ */ new Map(),
       savingsGoals: /* @__PURE__ */ new Map(),
+      allowanceLink: null,
       audits: /* @__PURE__ */ new Map(),
       idempotency: /* @__PURE__ */ new Map()
     };
@@ -21650,6 +21651,12 @@ function createMemoryTxContext(bucket) {
     async saveSavingsGoal(goal) {
       bucket.savingsGoals.set(`${goal.studentId}:${goal.id}`, clone(goal));
     },
+    async getAllowanceLink() {
+      return bucket.allowanceLink ? clone(bucket.allowanceLink) : null;
+    },
+    async saveAllowanceLink(link) {
+      bucket.allowanceLink = clone(link);
+    },
     async saveAuditEvent(event) {
       bucket.audits.set(`${event.studentId}:${event.id}`, clone(event));
     },
@@ -21703,6 +21710,7 @@ var StudentBudgetRepository = class {
         savings: new Map(Array.from(bucket.savings.entries()).map(([k, v]) => [k, clone(v)])),
         recurringRules: new Map(Array.from(bucket.recurringRules.entries()).map(([k, v]) => [k, clone(v)])),
         savingsGoals: new Map(Array.from(bucket.savingsGoals.entries()).map(([k, v]) => [k, clone(v)])),
+        allowanceLink: bucket.allowanceLink ? clone(bucket.allowanceLink) : null,
         audits: new Map(Array.from(bucket.audits.entries()).map(([k, v]) => [k, clone(v)])),
         idempotency: new Map(Array.from(bucket.idempotency.entries()).map(([k, v]) => [k, clone(v)]))
       };
@@ -21803,6 +21811,13 @@ var StudentBudgetRepository = class {
         },
         async saveSavingsGoal(goal) {
           tx.set(profileCol.doc(goal.studentId).collection("savings_goals").doc(goal.id), goal);
+        },
+        async getAllowanceLink() {
+          const snap = await tx.get(userRef.collection("student_budget_settings").doc("allowance_link"));
+          return snap.exists ? snap.data() : null;
+        },
+        async saveAllowanceLink(link) {
+          tx.set(userRef.collection("student_budget_settings").doc("allowance_link"), link);
         },
         async saveAuditEvent(event) {
           tx.set(profileCol.doc(event.studentId).collection("audit_events").doc(event.id), event);
@@ -22778,6 +22793,226 @@ var StudentBudgetService = class {
         `Updated emergency reserve to ${amountMinor}`
       );
       return updated;
+    });
+  }
+  async getAllowanceLink(ownerUid) {
+    return await this.repo.runTransaction(ownerUid, async (tx) => {
+      return await tx.getAllowanceLink(ownerUid);
+    });
+  }
+  async connectAllowanceLink(ownerUid, studentId) {
+    return await this.repo.runTransaction(ownerUid, async (tx) => {
+      const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
+      if (student.status === "archived") {
+        throw new StudentBudgetApiError(422, "PROFILE_ARCHIVED", "Cannot link an archived student profile.");
+      }
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const link = {
+        ownerUid,
+        studentId: student.id,
+        studentName: student.displayName,
+        currencyCode: student.currencyCode,
+        connected: true,
+        connectedAt: now,
+        disconnectedAt: null,
+        lastSyncedAt: now,
+        lastSyncError: null
+      };
+      await tx.saveAllowanceLink(link);
+      await this.appendAudit(
+        tx,
+        ownerUid,
+        student.id,
+        "allowance_connected",
+        student.id,
+        `Connected ${student.displayName} to Monthly Allowance`
+      );
+      return link;
+    });
+  }
+  async disconnectAllowanceLink(ownerUid) {
+    return await this.repo.runTransaction(ownerUid, async (tx) => {
+      const existing = await tx.getAllowanceLink(ownerUid);
+      if (!existing) return null;
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const updated = {
+        ...existing,
+        connected: false,
+        disconnectedAt: now
+      };
+      await tx.saveAllowanceLink(updated);
+      await this.appendAudit(
+        tx,
+        ownerUid,
+        existing.studentId,
+        "allowance_disconnected",
+        existing.studentId,
+        `Disconnected ${existing.studentName} from Monthly Allowance (history preserved)`
+      );
+      return updated;
+    });
+  }
+  async syncAllowanceExpense(ownerUid, idempotencyKey, input) {
+    return await this.runIdempotent(ownerUid, "allowance_sync_expense", idempotencyKey, input, 200, async (tx) => {
+      const link = await tx.getAllowanceLink(ownerUid);
+      if (!link || !link.connected) {
+        return { synced: false, reason: "NOT_CONNECTED" };
+      }
+      const student = await this.requireOwnedProfile(tx, ownerUid, link.studentId);
+      if (input.currencyCode !== student.currencyCode) {
+        return { synced: false, reason: "CURRENCY_MISMATCH" };
+      }
+      const canonicalExtId = `ma_exp:${input.externalExpenseId}`;
+      const monthKey = input.date.slice(0, 7);
+      const [existingExpenses, existingPeriods, existingPeriod] = await Promise.all([
+        tx.listExpenses(ownerUid, student.id),
+        tx.listPeriods(ownerUid, student.id),
+        tx.getPeriod(ownerUid, student.id, monthKey)
+      ]);
+      const match = existingExpenses.find((e) => e.externalSourceId === canonicalExtId) ?? null;
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      if (input.action === "delete") {
+        if (!match || match.reversedAt) {
+          return { synced: true, action: "noop" };
+        }
+        const targetPeriod = existingPeriods.find((p) => p.monthKey === match.periodId);
+        if (targetPeriod && targetPeriod.status === "closed") {
+          throw new StudentBudgetApiError(422, "PERIOD_CLOSED", `Period ${match.periodId} is closed.`);
+        }
+        if (targetPeriod) {
+          const nextPeriod2 = {
+            ...targetPeriod,
+            expensesTotalMinor: Math.max(0, targetPeriod.expensesTotalMinor - match.amountMinorUnits),
+            version: targetPeriod.version + 1,
+            updatedAt: now
+          };
+          nextPeriod2.endingUnspentMinor = computePeriodUnspent(nextPeriod2);
+          await tx.savePeriod(nextPeriod2);
+          await this.syncPeriodsCarryForward(tx, existingPeriods, [nextPeriod2]);
+        }
+        await tx.saveExpense({
+          ...match,
+          reversedAt: now,
+          reversalReason: "Deleted in Monthly Allowance",
+          updatedAt: now
+        });
+        await tx.saveAllowanceLink({ ...link, lastSyncedAt: now, lastSyncError: null });
+        await this.appendAudit(
+          tx,
+          ownerUid,
+          student.id,
+          "allowance_expense_synced",
+          match.id,
+          `Reversed synced Monthly Allowance expense: ${match.description}`
+        );
+        return { synced: true, action: "reversed", expenseId: match.id };
+      }
+      if (match && !match.reversedAt) {
+        if (match.periodId !== monthKey) {
+          const oldPeriod = existingPeriods.find((p) => p.monthKey === match.periodId);
+          if (oldPeriod?.status === "closed" || existingPeriod?.status === "closed") {
+            throw new StudentBudgetApiError(422, "PERIOD_CLOSED", "Cannot move synced expense across closed period.");
+          }
+          const changedPeriods = [];
+          if (oldPeriod) {
+            const pOld = {
+              ...oldPeriod,
+              expensesTotalMinor: Math.max(0, oldPeriod.expensesTotalMinor - match.amountMinorUnits),
+              version: oldPeriod.version + 1,
+              updatedAt: now
+            };
+            pOld.endingUnspentMinor = computePeriodUnspent(pOld);
+            await tx.savePeriod(pOld);
+            changedPeriods.push(pOld);
+          }
+          const baseNew = existingPeriod ?? this.buildEmptyPeriod(ownerUid, student.id, monthKey, student.currencyCode, getCurrentMonthKey(student.timezone));
+          const pNew = {
+            ...baseNew,
+            expensesTotalMinor: baseNew.expensesTotalMinor + input.amountMinorUnits,
+            version: baseNew.version + 1,
+            updatedAt: now
+          };
+          pNew.endingUnspentMinor = computePeriodUnspent(pNew);
+          await tx.savePeriod(pNew);
+          changedPeriods.push(pNew);
+          await this.syncPeriodsCarryForward(tx, existingPeriods, changedPeriods);
+        } else {
+          const delta = input.amountMinorUnits - match.amountMinorUnits;
+          if (delta !== 0) {
+            const p = existingPeriods.find((x) => x.monthKey === monthKey);
+            if (p && p.status === "closed") {
+              throw new StudentBudgetApiError(422, "PERIOD_CLOSED", `Period ${monthKey} is closed.`);
+            }
+            if (p) {
+              const nextP = {
+                ...p,
+                expensesTotalMinor: Math.max(0, p.expensesTotalMinor + delta),
+                version: p.version + 1,
+                updatedAt: now
+              };
+              nextP.endingUnspentMinor = computePeriodUnspent(nextP);
+              await tx.savePeriod(nextP);
+              await this.syncPeriodsCarryForward(tx, existingPeriods, [nextP]);
+            }
+          }
+        }
+        const updatedExp = {
+          ...match,
+          periodId: monthKey,
+          date: input.date,
+          amountMinorUnits: input.amountMinorUnits,
+          categoryName: input.categoryName,
+          description: input.description,
+          ...input.notes !== void 0 ? { notes: input.notes } : {},
+          updatedAt: now
+        };
+        await tx.saveExpense(updatedExp);
+        await tx.saveAllowanceLink({ ...link, lastSyncedAt: now, lastSyncError: null });
+        return { synced: true, action: "updated", expenseId: updatedExp.id };
+      }
+      if (existingPeriod && existingPeriod.status === "closed") {
+        throw new StudentBudgetApiError(422, "PERIOD_CLOSED", `Period ${monthKey} is closed.`);
+      }
+      const base = existingPeriod ?? this.buildEmptyPeriod(ownerUid, student.id, monthKey, student.currencyCode, getCurrentMonthKey(student.timezone));
+      const nextPeriod = {
+        ...base,
+        expensesTotalMinor: base.expensesTotalMinor + input.amountMinorUnits,
+        version: base.version + 1,
+        updatedAt: now
+      };
+      nextPeriod.endingUnspentMinor = computePeriodUnspent(nextPeriod);
+      await tx.savePeriod(nextPeriod);
+      const created = {
+        id: makeId("exp"),
+        studentId: student.id,
+        ownerUid,
+        periodId: monthKey,
+        date: input.date,
+        amountMinorUnits: input.amountMinorUnits,
+        currencyCode: input.currencyCode,
+        categoryName: input.categoryName,
+        description: input.description,
+        externalSourceId: canonicalExtId,
+        sourceModule: "monthly_allowance",
+        ...input.notes !== void 0 ? { notes: input.notes } : {},
+        idempotencyKey,
+        createdAt: now,
+        updatedAt: now,
+        reversedAt: null,
+        reversalReason: null
+      };
+      await tx.saveExpense(created);
+      await this.syncPeriodsCarryForward(tx, existingPeriods, [nextPeriod]);
+      await tx.saveAllowanceLink({ ...link, lastSyncedAt: now, lastSyncError: null });
+      await this.appendAudit(
+        tx,
+        ownerUid,
+        student.id,
+        "allowance_expense_synced",
+        created.id,
+        `Synced Monthly Allowance expense: ${created.description}`
+      );
+      return { synced: true, action: "created", expenseId: created.id };
     });
   }
   async closePeriod(ownerUid, studentId, monthKey, carryForwardUnspent) {
@@ -24877,6 +25112,61 @@ financeRouter.patch("/finance/student-budgets/profiles/:studentId/emergency-rese
         requireNonNegativeMinor(body.amountMinor, "amountMinor")
       )
     );
+  } catch (err) {
+    handleStudentBudgetError(res, err);
+  }
+}));
+financeRouter.get("/finance/student-budgets/allowance-link", asyncHandler(async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const link = await studentBudgetService.getAllowanceLink(userId);
+    res.json({ link });
+  } catch (err) {
+    handleStudentBudgetError(res, err);
+  }
+}));
+financeRouter.post("/finance/student-budgets/allowance-link/connect", asyncHandler(async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const body = assertPlainObject(req.body);
+    rejectUnknownFields(body, /* @__PURE__ */ new Set(["studentId"]));
+    const studentId = requireNonEmptyStr(body.studentId, "studentId", 128);
+    res.json({ link: await studentBudgetService.connectAllowanceLink(userId, studentId) });
+  } catch (err) {
+    handleStudentBudgetError(res, err);
+  }
+}));
+financeRouter.post("/finance/student-budgets/allowance-link/disconnect", asyncHandler(async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    res.json({ link: await studentBudgetService.disconnectAllowanceLink(userId) });
+  } catch (err) {
+    handleStudentBudgetError(res, err);
+  }
+}));
+financeRouter.post("/finance/student-budgets/allowance-sync/expense", asyncHandler(async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const body = assertPlainObject(req.body);
+    rejectUnknownFields(
+      body,
+      /* @__PURE__ */ new Set(["externalExpenseId", "action", "date", "amountMinorUnits", "currencyCode", "categoryName", "description", "notes", "idempotencyKey"])
+    );
+    if (body.action !== "upsert" && body.action !== "delete") {
+      throw new StudentBudgetApiError(400, "VALIDATION_ERROR", "action must be upsert or delete.");
+    }
+    const idemp = extractIdempotencyKey(req.headers["idempotency-key"], body.idempotencyKey);
+    const { result, statusCode } = await studentBudgetService.syncAllowanceExpense(userId, idemp, {
+      externalExpenseId: requireNonEmptyStr(body.externalExpenseId, "externalExpenseId", 128),
+      action: body.action,
+      date: requireCalendarDate(body.date, "date"),
+      amountMinorUnits: body.action === "delete" ? requireNonNegativeMinor(body.amountMinorUnits ?? 0, "amountMinorUnits") : requirePositiveMinor(body.amountMinorUnits, "amountMinorUnits"),
+      currencyCode: requireCurrency(body.currencyCode),
+      categoryName: requireNonEmptyStr(body.categoryName, "categoryName", 80),
+      description: requireNonEmptyStr(body.description, "description", 200),
+      notes: optionalStr(body.notes, "notes", 500)
+    });
+    res.status(statusCode).json(result);
   } catch (err) {
     handleStudentBudgetError(res, err);
   }

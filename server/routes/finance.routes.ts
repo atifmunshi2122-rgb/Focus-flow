@@ -2392,4 +2392,63 @@ financeRouter.patch('/finance/student-budgets/profiles/:studentId/emergency-rese
   }
 }));
 
+financeRouter.get('/finance/student-budgets/allowance-link', asyncHandler(async (req: Request, res: Response) => {
+  try {
+    const { userId } = getAuth(req);
+    const link = await studentBudgetService.getAllowanceLink(userId);
+    res.json({ link });
+  } catch (err) {
+    handleStudentBudgetError(res, err);
+  }
+}));
+
+financeRouter.post('/finance/student-budgets/allowance-link/connect', asyncHandler(async (req: Request, res: Response) => {
+  try {
+    const { userId } = getAuth(req);
+    const body = assertPlainObject(req.body);
+    rejectUnknownFields(body, new Set(['studentId']));
+    const studentId = requireNonEmptyStr(body.studentId, 'studentId', 128);
+    res.json({ link: await studentBudgetService.connectAllowanceLink(userId, studentId) });
+  } catch (err) {
+    handleStudentBudgetError(res, err);
+  }
+}));
+
+financeRouter.post('/finance/student-budgets/allowance-link/disconnect', asyncHandler(async (req: Request, res: Response) => {
+  try {
+    const { userId } = getAuth(req);
+    res.json({ link: await studentBudgetService.disconnectAllowanceLink(userId) });
+  } catch (err) {
+    handleStudentBudgetError(res, err);
+  }
+}));
+
+financeRouter.post('/finance/student-budgets/allowance-sync/expense', asyncHandler(async (req: Request, res: Response) => {
+  try {
+    const { userId } = getAuth(req);
+    const body = assertPlainObject(req.body);
+    rejectUnknownFields(
+      body,
+      new Set(['externalExpenseId', 'action', 'date', 'amountMinorUnits', 'currencyCode', 'categoryName', 'description', 'notes', 'idempotencyKey'])
+    );
+    if (body.action !== 'upsert' && body.action !== 'delete') {
+      throw new StudentBudgetApiError(400, 'VALIDATION_ERROR', 'action must be upsert or delete.');
+    }
+    const idemp = extractIdempotencyKey(req.headers['idempotency-key'], body.idempotencyKey);
+    const { result, statusCode } = await studentBudgetService.syncAllowanceExpense(userId, idemp, {
+      externalExpenseId: requireNonEmptyStr(body.externalExpenseId, 'externalExpenseId', 128),
+      action: body.action,
+      date: requireCalendarDate(body.date, 'date'),
+      amountMinorUnits: body.action === 'delete' ? requireNonNegativeMinor(body.amountMinorUnits ?? 0, 'amountMinorUnits') : requirePositiveMinor(body.amountMinorUnits, 'amountMinorUnits'),
+      currencyCode: requireCurrency(body.currencyCode),
+      categoryName: requireNonEmptyStr(body.categoryName, 'categoryName', 80),
+      description: requireNonEmptyStr(body.description, 'description', 200),
+      notes: optionalStr(body.notes, 'notes', 500),
+    });
+    res.status(statusCode).json(result);
+  } catch (err) {
+    handleStudentBudgetError(res, err);
+  }
+}));
+
 
