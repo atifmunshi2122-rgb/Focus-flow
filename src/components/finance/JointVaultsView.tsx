@@ -287,6 +287,7 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
   const [rejectTargetId, setRejectTargetId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [isRejectingWithdrawal, setIsRejectingWithdrawal] = useState(false);
+  const seenWithdrawalStatusesRef = React.useRef<Record<string, string>>({});
 
   // Ratio Form
   const [ratioPreset, setRatioPreset] = useState<'50/50' | '60/40' | '70/30' | 'custom'>('50/50');
@@ -389,10 +390,42 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
   useEffect(() => {
     if (!currentSummary) return;
     const subscribedId = currentSummary.vault.id;
+    const myUid = user?.id || 'guest_user';
+
+    // Seed known statuses before listening so initial snapshot does not spam toasts
+    for (const w of currentSummary.withdrawalRequests || []) {
+      if (w?.id) seenWithdrawalStatusesRef.current[w.id] = w.status;
+    }
+
     const unsub = api.subscribeToVault(
       subscribedId,
       (updated) => {
         if (updated) {
+          for (const w of updated.withdrawalRequests || []) {
+            if (!w?.id) continue;
+            const prevStatus = seenWithdrawalStatusesRef.current[w.id];
+            if (prevStatus !== w.status) {
+              seenWithdrawalStatusesRef.current[w.id] = w.status;
+              if (w.status === 'pending' && w.requestedByUid !== myUid && prevStatus === undefined) {
+                showToast(
+                  `${w.requestedByName} requested a withdrawal of ${formatCurrency(w.amountPaise, w.currency)} — review to approve or reject.`,
+                  'info'
+                );
+              } else if (prevStatus === 'pending' && w.requestedByUid === myUid) {
+                if (w.status === 'approved') {
+                  showToast(
+                    `${w.approvedByName || 'Your partner'} approved your withdrawal of ${formatCurrency(w.amountPaise, w.currency)}.`,
+                    'success'
+                  );
+                } else if (w.status === 'rejected') {
+                  showToast(
+                    `${w.rejectedByName || 'Your partner'} rejected your withdrawal request.`,
+                    'info'
+                  );
+                }
+              }
+            }
+          }
           setVaults((prev) => prev.map((v) => (v.vault.id === updated.vault.id ? updated : v)));
         } else {
           // Vault deleted or current user removed from vault -> remove from active list & clear selection
@@ -405,7 +438,7 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
       }
     );
     return () => unsub();
-  }, [currentSummary?.vault.id]);
+  }, [currentSummary?.vault.id, user?.id, showToast]);
 
   // Handlers
   const handleCreateVault = async (e: React.FormEvent) => {
